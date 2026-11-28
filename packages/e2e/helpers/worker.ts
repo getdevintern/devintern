@@ -265,6 +265,8 @@ export interface WorkerFixtureOptions {
   repoTomlExtra?: Record<string, string>;
   /** Extra environment variables for the daemon and built CLI. */
   env?: Record<string, string>;
+  /** Bun runtime flags for the daemon only, placed before the CLI path (e.g. `--preload`). */
+  daemonBunArgs?: string[];
   /** Repo names to seed; defaults to one fixture repo. */
   repos?: string[];
   /** Prefix for the isolated temporary directory. */
@@ -532,7 +534,8 @@ export class WorkerFixture {
   /** Start the real worker daemon in its own process group. */
   start(): void {
     if (this.child) throw new Error("Worker fixture is already started");
-    const child = Bun.spawn([process.execPath, cliPath, "worker"], {
+    const bunArgs = this.options.daemonBunArgs ?? [];
+    const child = Bun.spawn([process.execPath, ...bunArgs, cliPath, "worker"], {
       cwd: this.workspaceDir,
       env: this.env,
       stdout: "pipe",
