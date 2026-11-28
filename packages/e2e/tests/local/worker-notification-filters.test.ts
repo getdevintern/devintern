@@ -11,8 +11,9 @@
  * receives both, and Slack receives neither: the first for its kind, the
  * second for its severity.
  *
- * Delivery ticks every 30 s and a channel only delivers notifications created
- * after its first tick, so the tasks are enqueued once that tick has run.
+ * A channel only delivers notifications created after its first tick, so the
+ * tasks are enqueued once that tick has run. The daemon's 30 s delivery
+ * interval is shortened by a preload (`FAST_TICK_BUN_ARGS`).
  */
 
 import { expect, test } from "bun:test";
@@ -20,6 +21,7 @@ import { existsSync } from "node:fs";
 import { readQueueRows } from "../../helpers/dashboard";
 import { NotificationReceiverFixture } from "../../helpers/notification-receiver";
 import {
+  FAST_TICK_BUN_ARGS,
   HOOK_PATH,
   NOTIFY_DASHBOARD_URL,
   containsSecret,
@@ -92,6 +94,7 @@ cliTest(
       receiver = NotificationReceiverFixture.start();
       worker = new WorkerFixture({
         rootPrefix: "devintern-e2e-notify-filters-",
+        daemonBunArgs: FAST_TICK_BUN_ARGS,
         env: {
           E2E_FAIL_PROMPT_MARKER: FAIL_MARKER,
           E2E_DEVINTERN_CLI: cliPath,
@@ -266,7 +269,7 @@ cliTest(
       if (cleanupErrors.length > 0) console.warn(`cleanup incomplete: ${cleanupErrors.join("; ")}`);
     }
   },
-  // prepare + warm-up + first tick (≤30 s) + three runs + delivery tick
-  // (≤30 s) + a confirming tick (≤30 s).
+  // prepare + warm-up + first tick + three runs + delivery tick + a confirming
+  // tick.
   240_000,
 );

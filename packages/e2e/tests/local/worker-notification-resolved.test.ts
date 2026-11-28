@@ -16,6 +16,7 @@ import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { NotificationReceiverFixture } from "../../helpers/notification-receiver";
 import {
+  FAST_TICK_BUN_ARGS,
   HOOK_PATH,
   NOTIFY_DASHBOARD_URL,
   containsSecret,
@@ -50,6 +51,7 @@ cliTest(
       receiver = NotificationReceiverFixture.start();
       worker = new WorkerFixture({
         rootPrefix: "devintern-e2e-notify-resolved-",
+        daemonBunArgs: FAST_TICK_BUN_ARGS,
         workspaceTomlExtra: notificationsToml({ webhook: ["notify_resolved = true"] }),
       });
       Object.assign(worker.env, proxyEnvironment(proxy.url));
@@ -203,7 +205,7 @@ cliTest(
       if (cleanupErrors.length > 0) console.warn(`cleanup incomplete: ${cleanupErrors.join("; ")}`);
     }
   },
-  // prepare + warm-up + first tick (≤30 s) + failed run + delivery tick
-  // (≤30 s) + resumed run + resolve tick (≤30 s) + a confirming tick (≤30 s).
+  // prepare + warm-up + first tick + failed run + delivery tick + resumed run +
+  // resolve tick + a confirming tick.
   270_000,
 );

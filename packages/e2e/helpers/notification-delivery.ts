@@ -17,6 +17,11 @@ import type {
   NotificationRequestRecord,
 } from "./notification-receiver";
 
+/** Daemon flags that run delivery ticks every 2 s instead of every 30 s. */
+export const FAST_TICK_BUN_ARGS = [
+  "--preload",
+  join(import.meta.dir, "fast-notification-tick-preload.cjs"),
+];
 export const NOTIFY_DASHBOARD_URL = "https://devintern-e2e.invalid/board";
 export const SLACK_PATH_PREFIX = "/slack/services/";
 export const HOOK_PATH = "/hook";

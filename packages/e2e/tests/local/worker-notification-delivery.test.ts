@@ -8,14 +8,16 @@
  * fail marker makes the deterministic agent exit non-zero, which settles the
  * ad-hoc task failed and raises a high-severity notification.
  *
- * Delivery ticks every 30 s and a channel only delivers notifications created
- * after its first tick, so the failing task is enqueued once that tick has
- * run. Ticks are read from the queue DB, never only slept on.
+ * A channel only delivers notifications created after its first tick, so the
+ * failing task is enqueued once that tick has run. The daemon's 30 s delivery
+ * interval is shortened by a preload (`FAST_TICK_BUN_ARGS`). Ticks are read
+ * from the queue DB, never only slept on.
  */
 
 import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import {
+  FAST_TICK_BUN_ARGS,
   HOOK_PATH,
   NOTIFY_DASHBOARD_URL as DASHBOARD_URL,
   deliveryRows,
@@ -56,6 +58,7 @@ cliTest(
     const cleanupErrors: string[] = [];
     try {
       worker = new WorkerFixture({
+        daemonBunArgs: FAST_TICK_BUN_ARGS,
         env: { E2E_FAIL_PROMPT_MARKER: FAIL_MARKER },
         workspaceTomlExtra: notificationsToml(),
       });
@@ -79,7 +82,7 @@ cliTest(
         );
 
       // An injection-only worker needs queued work to start. This task
-      // succeeds; its run settles before delivery's first tick.
+      // succeeds, so it sends nothing.
       const warmup = await w.addTask({
         title: "Change the greeting",
         body: "Change the greeting to Hello, world! and run bun test.",
@@ -290,8 +293,7 @@ cliTest(
       if (cleanupErrors.length > 0) console.warn(`cleanup incomplete: ${cleanupErrors.join("; ")}`);
     }
   },
-  // prepare + warm-up run + first tick (≤30 s) + failed run + delivery tick
-  // (≤30 s) + two more failed runs + delivery tick with 5 s of retries + a
-  // confirming tick (≤30 s).
+  // prepare + warm-up run + first tick + failed run + delivery tick + two more
+  // failed runs + delivery tick with 5 s of retries + a confirming tick.
   240_000,
 );
