@@ -186,6 +186,22 @@ describe("autoMergePr", () => {
     expect(installed.agentCalls[0]).not.toContain("**not** installed");
   });
 
+  test("the agent is told CI passed only when a head check succeeded", async () => {
+    const passed = options(fakeGitHub([file("src/x.ts")]));
+    await autoMergePr(URL, passed);
+    expect(passed.agentCalls[0]).toContain("CI has already passed on this head");
+
+    // Without `requireChecks`, a code PR with no checks (or only skipped
+    // ones) still reaches the review; the prompt must not call it green.
+    for (const checks of [[], [{ name: "lint", state: "neutral" as const }]]) {
+      const none = options(fakeGitHub([file("src/x.ts")], { checks }));
+      await autoMergePr(URL, none);
+      expect(none.agentCalls).toHaveLength(1);
+      expect(none.agentCalls[0]).not.toContain("CI has already passed");
+      expect(none.agentCalls[0]).toContain("No CI check passed on this head");
+    }
+  });
+
   test("the default review checkout skips the dependency install", async () => {
     const github = fakeGitHub([file("src/x.ts")]);
     const seen: unknown[] = [];
@@ -1057,19 +1073,20 @@ describe("buildMergeSafetyPrompt policies", () => {
     expect(prompt).not.toContain("**Default flips**");
   });
 
-  test("relaxed judges dependency upgrades by green CI and the lockfile diff, not a local run", () => {
+  test("relaxed judges dependency upgrades by a passing CI check and the lockfile diff, not a local run", () => {
     const prompt = buildMergeSafetyPrompt({ ...input, policy: "relaxed" });
     expect(prompt).not.toContain("the lockfile installs cleanly and the tests pass");
     expect(prompt).toContain(
-      "dependency additions and major upgrades, when CI is green on this head and the lockfile " +
-        "changes in the diff match the manifest changes",
+      "dependency additions and major upgrades, when a CI check passed on this head and the " +
+        "lockfile changes in the diff match the manifest changes",
     );
   });
 
   test("the default review is told dependencies are not installed and not to run tests", () => {
     for (const variant of allPolicies) {
-      const prompt = buildMergeSafetyPrompt({ ...input, ...variant });
+      const prompt = buildMergeSafetyPrompt({ ...input, ...variant, ciPassed: true });
       expect(prompt).toContain("CI has already passed on this head");
+      expect(prompt).toContain('green CI stands in for "the tests pass"');
       expect(prompt).toContain("Package dependencies are **not** installed in this checkout");
       expect(prompt).toContain("do not run tests, builds, or package installs");
       expect(prompt).toContain("Judge test coverage by reading the tests and the changed code");
@@ -1078,8 +1095,28 @@ describe("buildMergeSafetyPrompt policies", () => {
     }
   });
 
+  test("a head where no CI check passed is never described as green", () => {
+    for (const ciPassed of [false, undefined]) {
+      for (const variant of allPolicies) {
+        const prompt = buildMergeSafetyPrompt({ ...input, ...variant, ciPassed });
+        expect(prompt).not.toContain("CI has already passed");
+        expect(prompt).not.toContain("green CI stands in");
+        expect(prompt).not.toContain("CI is green");
+        expect(prompt).toContain("No CI check passed on this head");
+        expect(prompt).toContain(
+          "treat any rubric requirement that depends on passing tests or green CI as unmet",
+        );
+        expect(prompt).toContain("Package dependencies are **not** installed in this checkout");
+      }
+    }
+  });
+
   test("a checkout with dependencies installed drops the not-installed wording", () => {
-    const prompt = buildMergeSafetyPrompt({ ...input, dependenciesInstalled: true });
+    const prompt = buildMergeSafetyPrompt({
+      ...input,
+      dependenciesInstalled: true,
+      ciPassed: true,
+    });
     expect(prompt).not.toContain("**not** installed");
     expect(prompt).not.toContain("do not run tests");
     expect(prompt).toContain("CI has already passed on this head");

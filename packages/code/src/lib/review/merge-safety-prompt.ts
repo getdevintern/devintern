@@ -160,22 +160,29 @@ function diffNotInlinedSection(
  * What the agent may rely on in its checkout. The default review worktree
  * skips the package install (see `reviewWithAgent` in `auto-merge.ts`), so
  * the agent is told not to run tests or installs and to read the tests
- * instead; green CI stands in for "the tests pass".
+ * instead. Green CI stands in for "the tests pass" only when a check on the
+ * head actually passed: without `requireChecks`, a head with no checks also
+ * reaches the review, and then nothing has run the tests.
  */
-export function checkoutNote(dependenciesInstalled: boolean): string {
-  if (dependenciesInstalled) {
-    return (
-      "CI has already passed on this head (no failing or pending checks), so green CI stands in " +
-      'for "the tests pass". Judge test coverage by reading the tests and the changed code.'
-    );
-  }
-  return (
-    "CI has already passed on this head (no failing or pending checks). Package dependencies " +
-    "are **not** installed in this checkout, so do not run tests, builds, or package installs: " +
-    "they cannot work here. Judge test coverage by reading the tests and the changed code; " +
-    'green CI stands in for "the tests pass". Do not mention in your verdict that you did not ' +
-    "run the tests."
-  );
+export function checkoutNote(options: {
+  dependenciesInstalled: boolean;
+  ciPassed: boolean;
+}): string {
+  const ci = options.ciPassed
+    ? "CI has already passed on this head (no failing or pending checks), so green CI stands " +
+      'in for "the tests pass".'
+    : "No CI check passed on this head (it has no checks, or only skipped or neutral ones), " +
+      "so nothing has verified that the tests pass or that the lockfile installs: treat any " +
+      "rubric requirement that depends on passing tests or green CI as unmet.";
+  const deps = options.dependenciesInstalled
+    ? ""
+    : " Package dependencies are **not** installed in this checkout, so do not run tests, " +
+      "builds, or package installs: they cannot work here.";
+  const reading = " Judge test coverage by reading the tests and the changed code.";
+  const noCaveat = options.dependenciesInstalled
+    ? ""
+    : " Do not mention in your verdict that you did not run the tests.";
+  return ci + deps + reading + noCaveat;
 }
 
 /**
@@ -209,6 +216,11 @@ export function buildMergeSafetyPrompt(options: {
    * means not installed, matching the default review worktree.
    */
   dependenciesInstalled?: boolean;
+  /**
+   * Whether at least one CI check on the head succeeded. Unset means no,
+   * so the prompt never claims CI passed unless the caller saw it.
+   */
+  ciPassed?: boolean;
 }): string {
   // Trust boundary: the verdict gates merges, and an unsandboxed agent could
   // write a `~/.devintern/prompts/` override forcing `"safe": true`. Pin the
@@ -220,7 +232,10 @@ export function buildMergeSafetyPrompt(options: {
     {
       policySummary: summary,
       rubric,
-      checkoutNote: checkoutNote(options.dependenciesInstalled ?? false),
+      checkoutNote: checkoutNote({
+        dependenciesInstalled: options.dependenciesInstalled ?? false,
+        ciPassed: options.ciPassed ?? false,
+      }),
       repository: options.repository,
       prNumber: String(options.prNumber),
       prTitle: untrustedContentBlock(options.title, "pull request title"),
