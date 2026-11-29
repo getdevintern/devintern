@@ -52,6 +52,7 @@ Packages with more involved rules keep their own `AGENTS.md` (listed under [Refe
 - Entry: `src/index.ts`; run locally: `bun start TASK-123`
 - Build: `bun run build.ts`: bundles with `Bun.build`, then replaces shebang from `node` to `bun` in `dist/index.js`
 - Tests: always `bun run test` from `packages/code`; bare `bun test` is refused. Single-file and filter usage, and the state isolation rules, are in `packages/code/AGENTS.md`
+- Changing CLI output (next steps, hints, errors, `--json` fields, exit codes, dashboard API responses)? Update and run the offline e2e tests in `packages/e2e/tests/local` in the same change; they are not in PR CI. See "Offline e2e tests" in `packages/code/AGENTS.md`
 - Uses `bun:sqlite` for the webhook queue
 
 ### `@getdevintern/pm`

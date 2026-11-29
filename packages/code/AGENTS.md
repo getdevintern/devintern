@@ -141,6 +141,16 @@ bun run test ./lock-manager.test.ts -t "acquire"   # other bun test flags pass t
 
 `tests/run-tests.ts` rewrites path arguments that exist relative to `packages/code` (or the repo root, e.g. `packages/code/tests/foo.test.ts`) into `tests/`-relative ones (`normalizeTestArgs` in `tests/setup/test-args.ts`); flag values, name filters, and paths that already resolve under `tests/` pass through unchanged. Bare `bun test` is refused by `tests/setup/guard-git-state.ts`. Do not work around that by hand-setting `GIT_CEILING_DIRECTORIES`: doing so skips the runner's other pins and guard preloads.
 
+### Offline e2e tests (`packages/e2e/tests/local`)
+
+`packages/e2e/tests/local` runs the built CLI and asserts on its output: text next steps, hints, error and refusal messages, `--json` fields, exit codes, and dashboard API responses. It does not run in PR CI; it gates `@getdevintern/code` releases, so drift you leave there turns main red later. When a change alters any of that output:
+
+1. Search `packages/e2e/tests/local` and `packages/e2e/helpers` for the old strings, flags, or field names (`rg -n '<old text>' packages/e2e/tests/local packages/e2e/helpers`) and update every matching expectation in the same change. Several files often assert the same hint.
+2. Build the CLI, then run each affected file (the tests skip when `packages/code/dist/index.js` is missing): `bun run --filter @getdevintern/code build`, then `cd packages/e2e && bun test tests/local/<file>.test.ts`.
+3. For changes that touch many commands, run the full offline suite from the repo root: `bunx turbo run test --filter=@devintern/e2e` (builds the CLI first; takes several minutes).
+
+List the e2e files you ran, and their results, in the final summary.
+
 ## Testing: state database isolation
 
 Tests must never touch a developer's real queue DB (webhook queue, worker cursors, run records, retry state, addressed PR feedback). Three layers enforce this:
