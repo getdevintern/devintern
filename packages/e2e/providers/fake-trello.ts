@@ -179,6 +179,12 @@ export class FakeTrelloTracker implements TrackerFixture {
    * with `list=true`), in order, including reads answered with a failure.
    */
   readonly blockerStatusRequests: string[] = [];
+  /**
+   * Every list change a `PUT /1/cards/:id` made (card short link and the new
+   * list name), in order. Fixture edits through {@link updateTicket} are not
+   * included, so this is exactly what the product wrote.
+   */
+  readonly listMoves: Array<{ key: string; list: string }> = [];
 
   /** HTTP status blocker status reads answer with while set; see {@link failBlockerStatusReads}. */
   private blockerStatusFailure: number | undefined;
@@ -673,7 +679,10 @@ export class FakeTrelloTracker implements TrackerFixture {
     if (form.idList) {
       const list = this.lists.find((candidate) => candidate.id === form.idList);
       if (!list) return json({ error: `List not found: ${form.idList}` }, 404);
-      if (list.id !== card.listId) old.idList = card.listId;
+      if (list.id !== card.listId) {
+        old.idList = card.listId;
+        this.listMoves.push({ key: card.shortLink, list: list.name });
+      }
       card.listId = list.id;
     }
     if (form.idLabels !== undefined) {
