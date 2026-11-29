@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+## [2.32.0] - 2026-11-29
+
+Multi-team reliability release: after a worker crash, orphaned tracker tickets in workspaces with `[[teams]]` are recovered through the tracker of the team that picked them up.
+
+### Fixed
+
+- **Orphaned tickets recovered in multi-team workspaces**: after a hard crash, each in-flight ticket in a workspace with `[[teams]]` is commented on and moved back to To Do (or resumed when its branch has commits) through its own team's tracker. Tickets of a team that was removed or can no longer connect are only marked failed, and retry state is kept per team, so two teams sharing a ticket key (for example GitHub issue `20` in two repositories) no longer share an attempt count
+
+### Technical
+
+- Removed the unused `lib/prompt/untrusted-content` and `types/index` re-export shims
+- Offline e2e coverage for post-PR tracker transitions and PR-actioned dedupe on Linear, Asana, Azure DevOps, and Trello via an offline GitLab forge, and faster notification-delivery e2e tests
+- `utils` auto-update tests no longer depend on an ambient `DEVINTERN_NO_UPDATE`
+- Agent instructions require updating and running the offline e2e tests when CLI output changes
+
 ## [2.31.0] - 2026-11-28
 
 Onboarding and reliability release: `worker init` checks the host first, has one sign-in step, defaults the ready-tasks query to a `devintern` label, and ends with a sample first task; `devintern init` and `devintern doctor` lead to the worker flow; headless setup reaches a running worker with `--start`. The worker service gets memory limits, ad-hoc tasks survive a service restart, usage limits are tracked for pinned and CI-repair runs, and auto-merge can act on teammates' PRs. `AGENT_HARNESS=deepseek` now runs DeepSeek's official `dsh` harness.
