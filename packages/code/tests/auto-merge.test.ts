@@ -165,6 +165,27 @@ describe("autoMergePr", () => {
     expect(opts.agentCalls[0]).not.toContain("- README.md");
   });
 
+  test("the agent is told its checkout has no dependencies unless the worktree installs them", async () => {
+    const github = fakeGitHub([file("src/x.ts")]);
+    const opts = options(github);
+    await autoMergePr(URL, opts);
+    expect(opts.agentCalls[0]).toContain(
+      "Package dependencies are **not** installed in this checkout, so do not run tests, " +
+        "builds, or package installs",
+    );
+
+    const installed = options(fakeGitHub([file("src/x.ts")]), {
+      worktree: {
+        prepare: async () => ({ success: true, path: "/tmp/fake-worktree" }),
+        remove: async () => {},
+        installsDependencies: true,
+      },
+    });
+    await autoMergePr(URL, installed);
+    expect(installed.agentCalls[0]).toContain("CI has already passed on this head");
+    expect(installed.agentCalls[0]).not.toContain("**not** installed");
+  });
+
   test("the default review checkout skips the dependency install", async () => {
     const github = fakeGitHub([file("src/x.ts")]);
     const seen: unknown[] = [];
@@ -1034,6 +1055,35 @@ describe("buildMergeSafetyPrompt policies", () => {
     }
     expect(prompt).not.toContain("**Dependencies**");
     expect(prompt).not.toContain("**Default flips**");
+  });
+
+  test("relaxed judges dependency upgrades by green CI and the lockfile diff, not a local run", () => {
+    const prompt = buildMergeSafetyPrompt({ ...input, policy: "relaxed" });
+    expect(prompt).not.toContain("the lockfile installs cleanly and the tests pass");
+    expect(prompt).toContain(
+      "dependency additions and major upgrades, when CI is green on this head and the lockfile " +
+        "changes in the diff match the manifest changes",
+    );
+  });
+
+  test("the default review is told dependencies are not installed and not to run tests", () => {
+    for (const variant of allPolicies) {
+      const prompt = buildMergeSafetyPrompt({ ...input, ...variant });
+      expect(prompt).toContain("CI has already passed on this head");
+      expect(prompt).toContain("Package dependencies are **not** installed in this checkout");
+      expect(prompt).toContain("do not run tests, builds, or package installs");
+      expect(prompt).toContain("Judge test coverage by reading the tests and the changed code");
+      // Before any operator text, so it is part of the fixed frame.
+      expect(prompt.indexOf("are **not** installed")).toBeLessThan(prompt.indexOf("## PR Diff"));
+    }
+  });
+
+  test("a checkout with dependencies installed drops the not-installed wording", () => {
+    const prompt = buildMergeSafetyPrompt({ ...input, dependenciesInstalled: true });
+    expect(prompt).not.toContain("**not** installed");
+    expect(prompt).not.toContain("do not run tests");
+    expect(prompt).toContain("CI has already passed on this head");
+    expect(prompt).toContain("Judge test coverage by reading the tests and the changed code");
   });
 
   test("custom puts the operator's rules after the rubric heading and before the diff", () => {

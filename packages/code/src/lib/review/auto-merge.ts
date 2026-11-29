@@ -209,6 +209,8 @@ export interface AutoMergeOptions {
       branch: string,
     ): Promise<{ success: boolean; path?: string; error?: string; inUse?: boolean }>;
     remove(path: string): Promise<void>;
+    /** `prepare` installs dependencies (default no); only changes the prompt. */
+    installsDependencies?: boolean;
   };
   /**
    * Make the PR's base commit available in the review checkout (tests);
@@ -647,6 +649,7 @@ async function decideMerge(ctx: GateContext): Promise<MergeDecision> {
       policy: reviewPolicy,
       instructions: policy.reviewInstructions,
       rules,
+      dependenciesInstalled: options.worktree?.installsDependencies ?? false,
     }),
   });
   if (verdict.kind === "base-unavailable") {

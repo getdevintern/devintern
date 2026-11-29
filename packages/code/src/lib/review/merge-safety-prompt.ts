@@ -157,6 +157,28 @@ function diffNotInlinedSection(
 }
 
 /**
+ * What the agent may rely on in its checkout. The default review worktree
+ * skips the package install (see `reviewWithAgent` in `auto-merge.ts`), so
+ * the agent is told not to run tests or installs and to read the tests
+ * instead; green CI stands in for "the tests pass".
+ */
+export function checkoutNote(dependenciesInstalled: boolean): string {
+  if (dependenciesInstalled) {
+    return (
+      "CI has already passed on this head (no failing or pending checks), so green CI stands in " +
+      'for "the tests pass". Judge test coverage by reading the tests and the changed code.'
+    );
+  }
+  return (
+    "CI has already passed on this head (no failing or pending checks). Package dependencies " +
+    "are **not** installed in this checkout, so do not run tests, builds, or package installs: " +
+    "they cannot work here. Judge test coverage by reading the tests and the changed code; " +
+    'green CI stands in for "the tests pass". Do not mention in your verdict that you did not ' +
+    "run the tests."
+  );
+}
+
+/**
  * Build the agent's merge-safety prompt: the fixed bundled frame around the
  * policy's rubric (a bundled preset, or the operator's `custom` rules).
  * Without `refs`, the diff is inlined; with `refs`, it is too large for the
@@ -182,6 +204,11 @@ export function buildMergeSafetyPrompt(options: {
   instructions?: string;
   /** The `custom` policy's rubric text (required for `custom`, ignored otherwise). */
   rules?: string;
+  /**
+   * Whether the review checkout has package dependencies installed. Unset
+   * means not installed, matching the default review worktree.
+   */
+  dependenciesInstalled?: boolean;
 }): string {
   // Trust boundary: the verdict gates merges, and an unsandboxed agent could
   // write a `~/.devintern/prompts/` override forcing `"safe": true`. Pin the
@@ -193,6 +220,7 @@ export function buildMergeSafetyPrompt(options: {
     {
       policySummary: summary,
       rubric,
+      checkoutNote: checkoutNote(options.dependenciesInstalled ?? false),
       repository: options.repository,
       prNumber: String(options.prNumber),
       prTitle: untrustedContentBlock(options.title, "pull request title"),

@@ -9,6 +9,7 @@ placeholders:
   - reviewPaths
   - alwaysReviewPaths
   - rubric
+  - checkoutNote
   - operatorSection
   - prDiff
 requiredSections:
@@ -42,7 +43,7 @@ Changed paths the operator always sends to review, even when they also match a s
 ## What Makes a Merge Unsafe
 {{rubric}}
 
-The repository is checked out at the PR's head in your working directory. Read surrounding code to verify your claims instead of guessing from the diff alone. Do not modify any files.{{operatorSection}}
+The repository is checked out at the PR's head in your working directory. Read surrounding code to verify your claims instead of guessing from the diff alone. Do not modify any files. {{checkoutNote}}{{operatorSection}}
 
 ## PR Diff
 {{prDiff}}
