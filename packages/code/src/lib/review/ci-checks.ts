@@ -102,9 +102,12 @@ export const NO_CI_CHECKS_MESSAGE =
 /** Why CI is not ready, for the status comment. */
 export type CiChecksProblem = "no-checks" | "no-passing" | "pending" | "failing";
 
+/** `passed`: at least one check succeeded (not just no failing or pending ones). */
 export type CiChecksVerdict =
-  | { ready: true }
+  | { ready: true; passed: boolean }
   | { ready: false; problem: CiChecksProblem; message: string };
+
+export type CiReady = Extract<CiChecksVerdict, { ready: true }>;
 
 /** Check names listed in a message before summarizing the rest. */
 const MAX_NAMED_CHECKS = 5;
@@ -144,7 +147,8 @@ export function evaluateCiChecks(
       message: `CI checks are still pending: ${nameList(pending)}.`,
     };
   }
-  if (!options.requireSuccess || named("success").length > 0) return { ready: true };
+  const passed = named("success").length > 0;
+  if (!options.requireSuccess || passed) return { ready: true, passed };
   if (checks.length === 0) {
     return { ready: false, problem: "no-checks", message: NO_CI_CHECKS_MESSAGE };
   }
