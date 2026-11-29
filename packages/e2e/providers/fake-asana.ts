@@ -268,6 +268,9 @@ export class FakeAsanaTracker implements TrackerFixture {
   /** Every project task listing (the worker's evaluate step and `--query` runs). */
   readonly projectTaskListings: string[] = [];
 
+  /** Every accepted `POST /sections/{gid}/addTask`, oldest first, by section name. */
+  readonly sectionMoves: Array<{ key: string; section: string }> = [];
+
   private readonly tasks = new Map<string, FakeAsanaTask>();
   private readonly dependencies = new FakeAsanaDependencies();
   /** Append-only Events API log for the watched project. */
@@ -655,6 +658,7 @@ export class FakeAsanaTracker implements TrackerFixture {
     if (!task) {
       return this.diagnostic(`Unknown fake Asana task: ${taskGid}`);
     }
+    this.sectionMoves.push({ key: task.gid, section: sectionName });
     const moved = task.section_gid !== sectionGid;
     task.section_gid = sectionGid;
     task.modified_at = this.timestamp();

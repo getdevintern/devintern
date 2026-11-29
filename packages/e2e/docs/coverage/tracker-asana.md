@@ -19,7 +19,7 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern worker` surface
 - Status: `default`
 - Evidence: `tests/local/worker-asana-polling.test.ts` (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
-- Missing: PR-actioned gate for Asana (bare remote creates no PR); live Asana Events API; multi-team Asana sources.
+- Missing: live Asana Events API (the PR-actioned gate is covered by the GitLab-forge rows below); multi-team Asana sources.
 - Last reviewed: 2026-11-17
 
 ### Asana: comment-only --estimate and re-estimation
@@ -61,6 +61,25 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Evidence: `tests/local/worker-asana-dependencies.test.ts` (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
 - Missing: Live Asana workspace without premium; other failure modes than HTTP 500 (timeouts, 401/403, malformed bodies); a 402 or 500 on a later page.
 - Last reviewed: 2026-11-21
+
+### Asana worker: polled task opens an MR, moves to the review section, and is skipped as PR-actioned (gap `e2e-tracker-asana-post-pr-actioned`)
+
+- Gap id: `e2e-tracker-asana-post-pr-actioned`
+- Surface: `devintern worker` surface: post-PR `transitionStatus` against external dependencies: Asana sections API and the GitLab merge-request API
+- Status: `default`
+- Evidence: `tests/local/worker-asana-gitlab-pr.test.ts` (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
+- Missing: Live Asana sections API and a live GitLab project; Asana section permissions errors; multi-project tasks; multi-team Asana sources.
+- Observed (unconfirmed intent): after an edit re-arms the task, the re-run opens a second MR from `feature/<key>-attempt-2` instead of continuing on the first MR (same as the Jira and Linear PR paths). The test asserts only that no two MRs share a source branch and the first MR is unchanged.
+- Last reviewed: 2026-11-29
+
+### Asana worker: a `pr_status` the tracker cannot apply degrades to the local actioned marker (gap `e2e-tracker-asana-post-pr-transition-failure`)
+
+- Gap id: `e2e-tracker-asana-post-pr-transition-failure`
+- Surface: `devintern worker` surface: `applyActionedTransition` failure path against external dependency: Asana sections API
+- Status: `default`
+- Evidence: `tests/local/worker-asana-gitlab-pr.test.ts` (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
+- Missing: Other transition failures (HTTP 403/5xx on `addTask`, timeouts); an unresolvable project for the task; a re-arm after a failed transition.
+- Last reviewed: 2026-11-29
 
 ## Tracker plan status
 
@@ -149,5 +168,23 @@ Prerequisites: none beyond the built CLI; the only skip is the built-CLI guard.
 
 ```sh
 bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test
+```
+
+### Worker Asana polling through a GitLab forge (PR path)
+
+`tests/local/worker-asana-gitlab-pr.test.ts` starts the built `devintern worker` with `tracker = "asana"`, a free-text `task_query` that matches the task name in every section, `poll_interval = 1`, and `--create-pr --skip-clarity-check` (comments on). The repo remote is a loopback GitLab project (`helpers/fake-gitlab-forge.ts` through `helpers/tracker-forge-pr.ts`) that creates merge requests, and a refusing recording proxy is the worker's `HTTP(S)_PROXY`. The Asana sections are committed in `.devintern-code/settings.json` for the project GID. The fake records every `POST /sections/{gid}/addTask` in `sectionMoves`. Because Asana polling only re-runs the query when the Events API reports a change, the test forces each edit-free sweep by expiring the fake's sync tokens (412 full sync).
+
+- PR path: one MR from `feature/<gid>` to the default branch with the fake agent's change, the section writes In Progress then In Review, one implementation story, the run's `pr_url` and the `agent_prs` row equal to the MR URL, and the PR-created actioned marker (`transitioned = 1`, `transition_status = "In Review"`).
+- Dedupe: full-sync sweeps log `skipping <gid> (already actioned; no change since the PR)` with no new run, MR POST, or story, even though the worker's own section move and comment bumped `modified_at`.
+- Re-arm: a human edit (a `changed` event that bumps `modified_at`) runs the task exactly once more. No two MRs share a source branch, the first MR is unchanged, and the task ends PR-actioned in In Review and is skipped again.
+- Failed transition: with `pr_status = "E2E Missing Review"`, the client fails with `Section ... not found` and creates no section. The run still succeeds with its MR, the worker logs `Failed to transition <gid> to 'E2E Missing Review'` and `PR was created; recording the ticket as actioned locally instead.`, the task stays In Progress, the marker has `transitioned = 0`, and later sweeps skip it with no second MR.
+- Hygiene in both tests: no unexpected or unauthorized requests on the forge or the Asana fake, nothing reaches the proxy, and neither token (raw or URL-encoded) shows up in worker output, posted bodies, or fixture files.
+
+Prerequisites: none beyond the built CLI; the only skip is the built-CLI guard.
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/worker-asana-gitlab-pr.test.ts
 bun run --filter @devintern/e2e test
 ```
