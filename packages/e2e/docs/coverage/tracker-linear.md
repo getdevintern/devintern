@@ -62,6 +62,23 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Network-level failures (connection refused, timeouts); a failing gate state DB (the "could not evaluate" path).
 - Last reviewed: 2026-11-21
 
+### Linear worker: polled issue opens an MR, moves to the review workflow state, and is skipped as PR-actioned (gap `e2e-tracker-linear-post-pr-actioned`)
+
+- Surface: `devintern worker` surface; External dependencies: Linear API (In Review), GitLab merge-request API
+- Status: `default`
+- Evidence: `tests/local/worker-linear-gitlab-pr.test.ts`, `bun run --filter @devintern/e2e test`
+- Missing: Live Linear workflow-state lookup and `issueUpdate` permissions; live GitLab MR creation; GitHub and Bitbucket forges; labels on the Linear MR path.
+- Observed (unconfirmed intent): after an edit re-arms the issue, the re-run opens a second MR from `feature/<key>-attempt-2` instead of continuing on the first MR (same as the Jira PR path). The test asserts only that no two MRs share a source branch and the first MR is unchanged.
+- Last reviewed: 2026-11-29
+
+### Linear worker: a `pr_status` the tracker cannot apply degrades to the local actioned marker (gap `e2e-tracker-linear-post-pr-transition-failure`)
+
+- Surface: `devintern worker` surface; External dependency: Linear API (workflow state lookup by name)
+- Status: `default`
+- Evidence: `tests/local/worker-linear-gitlab-pr.test.ts`, `bun run --filter @devintern/e2e test`
+- Missing: Other transition failures (permission errors, transient HTTP 5xx or GraphQL errors from `issueUpdate`); an edit re-arming the issue after a failed transition.
+- Last reviewed: 2026-11-29
+
 ## Tracker plan status
 
 ### Linear
@@ -269,3 +286,44 @@ No prerequisites beyond the built CLI; the test skips only when
 `packages/code/dist/index.js` is absent. Run it with
 `bun run --filter @devintern/e2e test`, or alone with
 `bun test tests/local/worker-linear-dependencies.test.ts` from `packages/e2e`.
+
+### Linear worker PR path through a GitLab forge
+
+`tests/local/worker-linear-gitlab-pr.test.ts` runs the built `devintern worker`
+daemon with `tracker = "linear"`, a `task_query` that matches the issue's
+description marker in every workflow state (so only the actioned gate can stop
+a re-run), `poll_interval = 1`, `--create-pr --skip-clarity-check` with tracker
+writes on, and the Linear workflow states committed in
+`.devintern-code/settings.json`. The repo remote is a loopback GitLab project
+(`helpers/fake-gitlab-forge.ts` with MR creation, wired through
+`helpers/tracker-forge-pr.ts`), and a refusing recording proxy is the HTTP(S)
+proxy. Per-test random tokens are used for Linear and the forge.
+
+The first test proves:
+
+- the polled issue gets exactly one MR from `feature/<key>` to the default
+  branch with the agent's change; the fake records the `In Progress` then
+  `In Review` workflow-state writes and one implementation comment; the run
+  record's `pr_url` and the `agent_prs` row are the MR URL; the actioned
+  marker is the PR-created one (`transitioned = 1`,
+  `transition_status = In Review`);
+- later ticks log `skipping <key> (already actioned; no change since the PR)`
+  with no second run, MR request, or comment;
+- a description edit runs the issue exactly once more, no two MRs share a
+  source branch, the first MR is unchanged, and the issue ends PR-actioned in
+  `In Review`;
+- the forge, the Linear fake, and the proxy saw no unexpected or
+  unauthenticated requests, and neither token appears in worker output,
+  posted bodies, or files under the fixture root.
+
+The second test sets `pr_status` to `E2E Missing Review`, which the fake team
+does not have. The run still succeeds with its MR, the worker logs
+`Failed to transition <key> to 'E2E Missing Review'` and
+`PR was created; recording the ticket as actioned locally instead.`, the issue
+stays `In Progress`, the marker is recorded with `transitioned = 0`, and later
+ticks skip the issue without a second MR.
+
+No prerequisites beyond the built CLI; the tests skip only when
+`packages/code/dist/index.js` is absent. Run them with
+`bun run --filter @devintern/e2e test`, or alone with
+`bun test tests/local/worker-linear-gitlab-pr.test.ts` from `packages/e2e`.

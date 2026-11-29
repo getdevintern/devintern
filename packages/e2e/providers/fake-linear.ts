@@ -169,6 +169,13 @@ export class FakeLinearTracker implements TrackerFixture {
    */
   readonly operations: string[] = [];
 
+  /**
+   * Workflow state writes the CLI made through `IssueUpdate` (`input.stateId`),
+   * oldest first, as issue identifier and state name. Human moves through
+   * {@link moveTicket} are not recorded.
+   */
+  readonly stateTransitions: Array<{ key: string; state: string }> = [];
+
   /** Every blocker (`inverseRelations`) read, oldest first. */
   readonly blockerRequests: FakeLinearBlockerRequest[] = [];
 
@@ -698,6 +705,7 @@ export class FakeLinearTracker implements TrackerFixture {
         return this.unexpected(`IssueUpdate: unknown workflow state "${String(input.stateId)}"`);
       }
       issue.stateId = input.stateId;
+      this.stateTransitions.push({ key: issue.identifier, state: this.stateName(input.stateId) });
     }
     if (input.estimate !== undefined) {
       if (typeof input.estimate !== "number") {
