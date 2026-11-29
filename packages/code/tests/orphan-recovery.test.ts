@@ -13,7 +13,7 @@ import {
 import { reportTaskFailure } from "../src/lib/task/failure-feedback";
 import { RunStore } from "../src/lib/state/run-recorder";
 import type { RunRecord } from "../src/lib/state/run-recorder";
-import { RetryStateStore, hashDescription } from "../src/lib/state/retry-state";
+import { RetryStateStore, hashDescription, retryStateKey } from "../src/lib/state/retry-state";
 import type { TaskTrackerClient } from "../src/lib/trackers/client";
 import type { Task, TaskTrackerCommentContent } from "../src/types/task-tracker";
 
@@ -502,7 +502,12 @@ describe("recoverOrphanedTaskRuns", () => {
       expect(beta.posted).toEqual(["20"]);
       expect(alpha.transitions).toEqual([{ key: "20", status: "Backlog" }]);
       expect(beta.transitions).toEqual([{ key: "20", status: "Ready" }]);
-      expect(retryStore.getRetryState("20")?.tracker).toBe("github");
+      // Each team's ticket keeps its own retry row: one attempt each, not a
+      // shared row with attempt_count 2 and the last team's description hash.
+      expect(retryStore.getRetryState(retryStateKey("20", "alpha"))?.attemptCount).toBe(1);
+      expect(retryStore.getRetryState(retryStateKey("20", "beta"))?.attemptCount).toBe(1);
+      expect(retryStore.getRetryState(retryStateKey("20", "beta"))?.tracker).toBe("github");
+      expect(retryStore.getRetryState("20")).toBeNull();
     });
 
     test("returns a resumable multi-team orphan instead of notifying it", async () => {

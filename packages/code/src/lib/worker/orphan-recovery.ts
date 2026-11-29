@@ -41,6 +41,7 @@ import { isMarkdownFilePath } from "@devintern/task-trackers";
 import type { ProjectSettings } from "../../types/settings";
 import type { FailureAttemptRecorder } from "../task/failure-feedback";
 import { reportTaskFailure } from "../task/failure-feedback";
+import { recordIncompleteAttemptForTeam, retryStateKey } from "../state/retry-state";
 import type { RunRecord, RunStore } from "../state/run-recorder";
 import { resolveSessionPickup } from "../state/session-pickup";
 import type { SessionPickupDecision } from "../state/session-pickup";
@@ -92,7 +93,11 @@ export interface OrphanRecoveryDeps {
   getInProgressStatus?: (projectKey: string) => string | null | undefined;
   /** Resolve the configured To Do status for a project (null = unknown). */
   getTodoStatus?: (projectKey: string) => string | null | undefined;
-  /** Retry-gate recorder (injected for tests; default is the shared store). */
+  /**
+   * Retry-gate recorder (default is the shared store). It receives the
+   * team-scoped row key ({@link retryStateKey}), not the bare task key, so
+   * teams sharing a ticket key keep separate retry state.
+   */
   recordAttempt?: FailureAttemptRecorder;
   /** Skip feedback for runs started before `now - maxAgeMs`. */
   maxAgeMs?: number;
@@ -339,7 +344,13 @@ export async function recoverOrphanedTaskRuns(
       projectKey,
       movedToInProgress,
       getTodoStatus: () => getTodoStatus?.(projectKey),
-      recordAttempt: deps.recordAttempt,
+      // Key on the orphan's team: the retry gate in that team's next run reads
+      // the row through its own `DEVINTERN_WORKSPACE_TEAM`.
+      recordAttempt: deps.recordAttempt
+        ? (key, type, description) =>
+            deps.recordAttempt!(retryStateKey(key, run.team), type, description)
+        : (key, type, description) =>
+            recordIncompleteAttemptForTeam(key, run.team, type, description),
       log,
       warn,
     });

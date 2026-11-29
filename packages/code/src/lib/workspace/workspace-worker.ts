@@ -367,8 +367,8 @@ export async function recoverOrphanedWorkspaceRuns(options: {
         resolveStatusName(settings, trackerType, projectKey, "inProgressStatus"),
       getTodoStatus: (projectKey) =>
         resolveStatusName(settings, trackerType, projectKey, "todoStatus"),
-      recordAttempt: (taskKey, type, description) =>
-        retryStore?.recordIncompleteAttempt(taskKey, type, description),
+      recordAttempt: (rowKey, type, description) =>
+        retryStore?.recordIncompleteAttempt(rowKey, type, description),
       maxAgeMs: orphanMaxAgeMs(),
       // Probe the run's repo base worktree so orphan recovery decides
       // resume/fresh with the same ref check the pipeline uses. A missing
