@@ -57,13 +57,33 @@ export const DEFAULT_ORPHAN_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 /** How many orphaned runs to consider per startup (bound tracker feedback). */
 const MAX_ORPHANS = 50;
 
+/**
+ * Tracker binding for one orphaned run: the client that posts its ticket
+ * feedback plus the settings that client's tracker resolves statuses with.
+ * Fields left unset fall back to the matching {@link OrphanRecoveryDeps} field.
+ */
+export interface OrphanRunTracker {
+  tracker: TaskTrackerClient;
+  trackerType?: string;
+  projectKeyFor?: (taskKey: string) => string;
+  getInProgressStatus?: (projectKey: string) => string | null | undefined;
+  getTodoStatus?: (projectKey: string) => string | null | undefined;
+}
+
 export interface OrphanRecoveryDeps {
   runStore: RunStore;
   /**
    * Tracker client for ticket feedback. Omitted (e.g. tracker credentials
    * unavailable) → reap-only with a warning, matching the old behavior.
+   * Ignored when `trackerFor` is set.
    */
   tracker?: TaskTrackerClient;
+  /**
+   * Per-run tracker resolver for workspaces with several trackers (multi-team).
+   * A run it returns `undefined` for is reaped without ticket feedback; the
+   * resolver is expected to warn about it.
+   */
+  trackerFor?: (run: RunRecord) => OrphanRunTracker | undefined;
   /** Tracker identifier stored with the retry state (`TASK_TRACKER`). */
   trackerType?: string;
   /** Resolve the tracker project key for a task key (defaults per tracker env). */
@@ -162,7 +182,7 @@ export async function recoverOrphanedTaskRuns(
   // unreadable tracker state). The pre-existing reap marks their runs `failed`,
   // so the retries_exhausted rule would alarm about a task recovery itself
   // decided was handled — skip that one rule for them.
-  const skippedTaskKeys = new Set<string>();
+  const skippedTicketKeys = new Set<string>();
   // Emit the deferred finish rules: a resumable run skips only the
   // retries_exhausted alarm (it continues as a new run), while every other
   // reaped run is evaluated exactly as before.
@@ -179,7 +199,7 @@ export async function recoverOrphanedTaskRuns(
         deferredRunIds.push(runId);
         continue;
       }
-      const leftAlone = run?.taskKey !== undefined && skippedTaskKeys.has(run.taskKey);
+      const leftAlone = run?.taskKey !== undefined && skippedTicketKeys.has(ticketKeyOf(run));
       deps.runStore.notifySettledRun(
         runId,
         resumed.has(runId) || leftAlone ? { skipRetriesExhausted: true } : {},
@@ -199,7 +219,9 @@ export async function recoverOrphanedTaskRuns(
     return { reaped, recovered: 0, skipped: 0, resumable: [], deferredRunIds };
   }
 
-  if (!deps.tracker) {
+  const bindings = resolveOrphanTrackers(deps, orphans, warn);
+
+  if (bindings.size === 0) {
     warn(
       `⚠️  ${orphans.length} orphaned task run(s) from the previous worker marked failed, ` +
         "but no tracker client is available to notify their tickets",
@@ -234,10 +256,17 @@ export async function recoverOrphanedTaskRuns(
 
   for (const run of orphans) {
     const taskKey = run.taskKey;
-    if (!taskKey || notified.has(taskKey)) {
+    const binding = bindings.get(run.id);
+    if (!taskKey || !binding) {
       continue;
     }
-    notified.add(taskKey);
+    // Teams on different trackers can share a key (`20`), so dedupe per team.
+    const ticketKey = ticketKeyOf(run);
+    if (notified.has(ticketKey)) {
+      continue;
+    }
+    notified.add(ticketKey);
+    const { tracker, trackerType, projectKeyFor, getInProgressStatus, getTodoStatus } = binding;
 
     if (isMarkdownFilePath(taskKey)) {
       // Markdown "tickets" are local files; automations recover via their
@@ -250,32 +279,32 @@ export async function recoverOrphanedTaskRuns(
       log(
         `⏭️  Orphaned run for ${taskKey} started more than ${Math.round(maxAgeMs / 86_400_000)} day(s) ago; leaving the ticket alone`,
       );
-      skippedTaskKeys.add(taskKey);
+      skippedTicketKeys.add(ticketKey);
       skipped++;
       continue;
     }
 
     // Avoid clobbering remote progress: only tickets still sitting in the
     // configured In Progress status were stranded by the crash.
-    const projectKey = (deps.projectKeyFor ?? defaultProjectKeyFor)(taskKey);
-    const inProgressStatus = deps.getInProgressStatus?.(projectKey)?.trim();
+    const projectKey = projectKeyFor(taskKey);
+    const inProgressStatus = getInProgressStatus?.(projectKey)?.trim();
     let movedToInProgress = false;
     try {
-      const task = await deps.tracker.getTask(taskKey);
+      const task = await tracker.getTask(taskKey);
       const currentStatus = task.status?.trim();
       if (inProgressStatus && currentStatus !== inProgressStatus) {
         log(
           `⏭️  ${taskKey} is now '${currentStatus ?? "unknown"}' (not '${inProgressStatus}'); ` +
             "assuming it was handled after the crash and leaving it alone",
         );
-        skippedTaskKeys.add(taskKey);
+        skippedTicketKeys.add(ticketKey);
         skipped++;
         continue;
       }
       movedToInProgress = Boolean(inProgressStatus);
     } catch (error) {
       warn(`⚠️  Could not fetch ${taskKey} to recover it: ${(error as Error).message}`);
-      skippedTaskKeys.add(taskKey);
+      skippedTicketKeys.add(ticketKey);
       skipped++;
       continue;
     }
@@ -305,11 +334,11 @@ export async function recoverOrphanedTaskRuns(
       // The child handled interruption feedback. Still retry the transition:
       // its comment may have succeeded while moving back to To Do failed.
       skipComment: run.cleanStop,
-      tracker: deps.tracker,
-      trackerType: deps.trackerType ?? process.env.TASK_TRACKER ?? "jira",
+      tracker,
+      trackerType,
       projectKey,
       movedToInProgress,
-      getTodoStatus: () => deps.getTodoStatus?.(projectKey),
+      getTodoStatus: () => getTodoStatus?.(projectKey),
       recordAttempt: deps.recordAttempt,
       log,
       warn,
@@ -333,20 +362,73 @@ export async function recoverOrphanedTaskRuns(
   return { reaped, recovered, skipped, resumable, deferredRunIds };
 }
 
+/** An {@link OrphanRunTracker} with every fallback from the deps applied. */
+type ResolvedOrphanTracker = Required<
+  Pick<OrphanRunTracker, "tracker" | "trackerType" | "projectKeyFor">
+> &
+  Pick<OrphanRunTracker, "getInProgressStatus" | "getTodoStatus">;
+
+/**
+ * Resolve the tracker binding of each orphan: `trackerFor` when set (a throw
+ * reads as unmapped), else the single `tracker`. Unmapped runs are absent.
+ */
+function resolveOrphanTrackers(
+  deps: OrphanRecoveryDeps,
+  orphans: RunRecord[],
+  warn: typeof console.warn,
+): Map<number, ResolvedOrphanTracker> {
+  const resolved = new Map<number, ResolvedOrphanTracker>();
+  for (const run of orphans) {
+    let binding: OrphanRunTracker | undefined;
+    try {
+      binding = deps.trackerFor ? deps.trackerFor(run) : deps.tracker && { tracker: deps.tracker };
+    } catch (error) {
+      warn(
+        `⚠️  Could not resolve a tracker for orphaned run #${run.id}: ${(error as Error).message}`,
+      );
+    }
+    if (!binding) continue;
+    resolved.set(run.id, {
+      tracker: binding.tracker,
+      trackerType: binding.trackerType ?? deps.trackerType ?? process.env.TASK_TRACKER ?? "jira",
+      projectKeyFor: binding.projectKeyFor ?? deps.projectKeyFor ?? defaultProjectKeyFor,
+      getInProgressStatus: binding.getInProgressStatus ?? deps.getInProgressStatus,
+      getTodoStatus: binding.getTodoStatus ?? deps.getTodoStatus,
+    });
+  }
+  return resolved;
+}
+
+/** Dedupe key for an orphan's ticket: the team (when recorded) plus task key. */
+function ticketKeyOf(run: RunRecord): string {
+  return run.team ? `${run.team}\u0000${run.taskKey ?? ""}` : (run.taskKey ?? "");
+}
+
 /**
  * Best-effort project key for a task key, mirroring the CLI's env-based
  * resolution (tracker-specific env wins; otherwise the `PROJ-1` prefix).
  */
 export function defaultProjectKeyFor(taskKey: string): string {
-  const trackerType = (process.env.TASK_TRACKER || "jira").toLowerCase();
+  return projectKeyFromEnv(taskKey, process.env.TASK_TRACKER || "jira", process.env);
+}
+
+/**
+ * {@link defaultProjectKeyFor} for an explicit tracker type and environment,
+ * e.g. a workspace team's tracker env.
+ */
+export function projectKeyFromEnv(
+  taskKey: string,
+  trackerType: string,
+  env: Record<string, string | undefined>,
+): string {
   const envKey: Record<string, string | undefined> = {
-    trello: process.env.TRELLO_DEFAULT_BOARD_ID,
-    github: process.env.GITHUB_REPO,
-    gitlab: process.env.GITLAB_PROJECT,
-    "azure-devops": process.env.AZURE_DEVOPS_PROJECT,
-    asana: process.env.ASANA_DEFAULT_PROJECT_GID,
+    trello: env.TRELLO_DEFAULT_BOARD_ID,
+    github: env.GITHUB_REPO,
+    gitlab: env.GITLAB_PROJECT,
+    "azure-devops": env.AZURE_DEVOPS_PROJECT,
+    asana: env.ASANA_DEFAULT_PROJECT_GID,
   };
-  return envKey[trackerType] || taskKey.split("-")[0] || taskKey;
+  return envKey[trackerType.toLowerCase()] || taskKey.split("-")[0] || taskKey;
 }
 
 // ---------------------------------------------------------------------------

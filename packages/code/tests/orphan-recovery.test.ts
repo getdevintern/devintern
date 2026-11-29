@@ -434,6 +434,133 @@ describe("recoverOrphanedTaskRuns", () => {
     expect(posted).toHaveLength(1);
   });
 
+  describe("per-run tracker resolver (multi-team)", () => {
+    interface TeamTracker {
+      client: TaskTrackerClient;
+      posted: string[];
+      transitions: Array<{ key: string; status: string }>;
+    }
+
+    function teamTracker(status = "In Progress"): TeamTracker {
+      const team: TeamTracker = {
+        posted: [],
+        transitions: [],
+        client: {
+          getTask: async (key: string) => ticket(key, status),
+          postComment: async (key: string) => {
+            team.posted.push(key);
+          },
+          transitionStatus: async (key: string, to: string) => {
+            team.transitions.push({ key, status: to });
+          },
+          extractDescriptionText: (t: Task): string => `description of ${t.summary}`,
+        } as unknown as TaskTrackerClient,
+      };
+      return team;
+    }
+
+    function recoverWithTeams(teams: Record<string, { tracker: TeamTracker; todo: string }>) {
+      const warnings: string[] = [];
+      const result = recoverOrphanedTaskRuns({
+        runStore: store,
+        trackerType: "multi-team",
+        trackerFor: (run) => {
+          const team = run.team ? teams[run.team] : undefined;
+          if (!team) return undefined;
+          return {
+            tracker: team.tracker.client,
+            trackerType: "github",
+            projectKeyFor: () => "acme/web",
+            getInProgressStatus: () => "In Progress",
+            getTodoStatus: () => team.todo,
+          };
+        },
+        recordAttempt: (key, type, description) =>
+          retryStore.recordIncompleteAttempt(key, type, description),
+        log: () => {},
+        warn: (message: string) => warnings.push(message),
+      });
+      return { result, warnings };
+    }
+
+    test("recovers each team's orphan through that team's own client and statuses", async () => {
+      const alpha = teamTracker();
+      const beta = teamTracker();
+      store.createRun({ origin: "task", taskKey: "20", team: "alpha", tracker: "github" });
+      store.createRun({ origin: "task", taskKey: "20", team: "beta", tracker: "github" });
+
+      const { result } = recoverWithTeams({
+        alpha: { tracker: alpha, todo: "Backlog" },
+        beta: { tracker: beta, todo: "Ready" },
+      });
+      const outcome = await result;
+
+      expect(outcome.reaped).toBe(2);
+      // The same key on two teams is two tickets, not a duplicate.
+      expect(outcome.recovered).toBe(2);
+      expect(alpha.posted).toEqual(["20"]);
+      expect(beta.posted).toEqual(["20"]);
+      expect(alpha.transitions).toEqual([{ key: "20", status: "Backlog" }]);
+      expect(beta.transitions).toEqual([{ key: "20", status: "Ready" }]);
+      expect(retryStore.getRetryState("20")?.tracker).toBe("github");
+    });
+
+    test("returns a resumable multi-team orphan instead of notifying it", async () => {
+      const alpha = teamTracker();
+      const runId = store.createRun({
+        origin: "task",
+        taskKey: "20",
+        team: "alpha",
+        tracker: "github",
+        branch: "feature/20",
+      });
+      store.addStage(
+        runId,
+        "implementation",
+        "succeeded",
+        "implemented",
+        JSON.stringify({ report: "wrote the parser" }),
+      );
+
+      const { result } = recoverWithTeams({ alpha: { tracker: alpha, todo: "To Do" } });
+      const outcome = await result;
+
+      expect(outcome.resumable.map((run) => run.id)).toEqual([runId]);
+      expect(outcome.recovered).toBe(0);
+      expect(alpha.posted).toHaveLength(0);
+    });
+
+    test("reaps an unmapped orphan without feedback while other teams still recover", async () => {
+      const alpha = teamTracker();
+      const removed = store.createRun({
+        origin: "task",
+        taskKey: "PROJ-5",
+        team: "removed",
+        tracker: "jira",
+      });
+      store.createRun({ origin: "task", taskKey: "21", team: "alpha", tracker: "github" });
+
+      const { result } = recoverWithTeams({ alpha: { tracker: alpha, todo: "To Do" } });
+      const outcome = await result;
+
+      expect(outcome.reaped).toBe(2);
+      expect(outcome.recovered).toBe(1);
+      expect(alpha.posted).toEqual(["21"]);
+      expect(store.getRun(removed)?.status).toBe("failed");
+    });
+
+    test("warns and reaps when no orphan maps to a tracker", async () => {
+      const runId = store.createRun({ origin: "task", taskKey: "PROJ-6", team: "gone" });
+
+      const { result, warnings } = recoverWithTeams({});
+      const outcome = await result;
+
+      expect(outcome).toMatchObject({ reaped: 1, recovered: 0, resumable: [] });
+      expect(store.getRun(runId)?.status).toBe("failed");
+      expect(warnings.join("\n")).toContain("no tracker client is available");
+    });
+  });
+
   test("does nothing when no runs were orphaned", async () => {
     const runId = store.createRun({ origin: "task", taskKey: "PROJ-10" });
     store.finishRun(runId, "succeeded");
