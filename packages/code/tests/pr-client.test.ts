@@ -3,6 +3,7 @@ import {
   GitHubPRClient,
   PRManager,
   isTransientPrFailure,
+  parsePrAttribution,
   parsePrLabels,
 } from "../src/lib/code-host";
 import type { PRInfo } from "../src/lib/code-host";
@@ -66,6 +67,21 @@ describe("parsePrLabels", () => {
     expect(parsePrLabels(undefined)).toEqual([]);
     expect(parsePrLabels("")).toEqual([]);
     expect(parsePrLabels(" , ")).toEqual([]);
+  });
+});
+
+describe("parsePrAttribution", () => {
+  test("defaults to on", () => {
+    expect(parsePrAttribution(undefined)).toBe(true);
+    expect(parsePrAttribution("")).toBe(true);
+    expect(parsePrAttribution("true")).toBe(true);
+    expect(parsePrAttribution("1")).toBe(true);
+  });
+
+  test("accepts the common false spellings", () => {
+    for (const value of ["false", "FALSE", "0", "no", "off", " off "]) {
+      expect(parsePrAttribution(value)).toBe(false);
+    }
   });
 });
 
@@ -269,6 +285,78 @@ describe("PRManager permanent failures", () => {
     expect(result.success).toBe(false);
     expect(result.permanent).toBe(true);
     expect(result.message).toContain("GitHub client not configured");
+  });
+});
+
+describe("PRManager attribution wiring", () => {
+  const keys = ["GITHUB_TOKEN", "PR_ATTRIBUTION"] as const;
+  const saved: Partial<Record<(typeof keys)[number], string | undefined>> = {};
+
+  afterEach(() => {
+    for (const key of keys) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+      delete saved[key];
+    }
+  });
+
+  /** Manager whose only network call is the GitHub PR create, capturing its body. */
+  const managerFor = (postedBody: { value?: string }) => {
+    process.env.GITHUB_TOKEN = "test-token";
+    globalThis.fetch = mockFetch(async (url, init) => {
+      if (String(url).endsWith("/pulls") && init?.method === "POST") {
+        postedBody.value = (JSON.parse(String(init.body)) as { body: string }).body;
+        return jsonResponse(201, {
+          html_url: "https://github.com/owner/repo/pull/7",
+          number: 7,
+        });
+      }
+      return jsonResponse(500, { message: `unexpected request to ${String(url)}` });
+    });
+    const manager = new PRManager();
+    manager.detectRepository = async () =>
+      ({
+        platform: "github",
+        provider: "github",
+        repository: "owner/repo",
+      }) as Awaited<ReturnType<PRManager["detectRepository"]>>;
+    return manager;
+  };
+
+  const createPr = (manager: PRManager) =>
+    manager.createPullRequest(
+      { key: "DEV-1", summary: "Test" } as never,
+      "feature/dev-1",
+      "main",
+      undefined,
+      {
+        labels: [],
+      },
+    );
+
+  test("omits the footer from the created PR when PR_ATTRIBUTION disables it", async () => {
+    for (const key of keys) saved[key] = process.env[key];
+    process.env.PR_ATTRIBUTION = "0";
+    const posted: { value?: string } = {};
+
+    const result = await createPr(managerFor(posted));
+
+    expect(result.success).toBe(true);
+    expect(posted.value).toContain("## Why");
+    expect(posted.value).not.toContain("Opened by");
+  });
+
+  test("adds the footer to the created PR by default", async () => {
+    for (const key of keys) saved[key] = process.env[key];
+    delete process.env.PR_ATTRIBUTION;
+    const posted: { value?: string } = {};
+
+    const result = await createPr(managerFor(posted));
+
+    expect(result.success).toBe(true);
+    expect(posted.value).toContain(
+      "🤖 Opened by [DevIntern](https://devintern.com/?ref=pr-footer) from DEV-1",
+    );
   });
 });
 

@@ -79,6 +79,47 @@ describe("composeDeliverySummary", () => {
     );
   });
 
+  test("keeps open review findings from the implementation summary", () => {
+    const base = report(`## What changed
+Added the widget.
+## Verification
+- tests pass
+## Open review findings
+- **high** \`src/a.ts:3\`: Leaks a handle.`);
+    const composed = composeDeliverySummary(base, [
+      {
+        label: "Auto-review fix 1",
+        summary: "## What changed\nFixed it.\n## Verification\n- tests pass",
+      },
+    ]);
+
+    expect(composed).toContain("## Open review findings\n- **high** `src/a.ts:3`: Leaks a handle.");
+    expect(parsePrBodySections(composed).verification).not.toContain("Leaks a handle");
+
+    const body = buildPrBody({
+      taskKey: "T-1",
+      taskSummary: "Add a widget",
+      implementationSummary: composed,
+    });
+    expect(body.match(/## Open review findings/g)).toHaveLength(1);
+    expect(body).toContain("Leaks a handle");
+  });
+
+  test("keeps open review findings a later pass reported", () => {
+    const composed = composeDeliverySummary(implementation, [
+      {
+        label: "Auto-review fix 1",
+        summary:
+          "## What changed\nx\n## Verification\n- tests pass\n## Open review findings\n- **medium** `src/b.ts:9`: Missing a test.",
+      },
+    ]);
+
+    expect(composed).toContain(
+      "## Open review findings\n**Auto-review fix 1:**\n- **medium** `src/b.ts:9`: Missing a test.",
+    );
+    expect(parsePrBodySections(composed).verification).not.toContain("Missing a test");
+  });
+
   test("PR body describes the task and every later pass's changes", () => {
     const body = buildPrBody({
       taskKey: "T-1",
