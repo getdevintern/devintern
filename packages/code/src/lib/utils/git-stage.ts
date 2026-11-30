@@ -1,27 +1,7 @@
 import { spawnSync } from "child_process";
 import { lstatSync } from "fs";
 import { join } from "path";
-
-/**
- * Worktree-root paths the agent sandbox mounts over (bwrap / nono bind
- * `/dev/null` onto them to keep the agent from reading or writing the user's
- * shell, editor, and git config). Inside the sandbox they are character
- * devices; once the sandbox exits, a mount point it had to create can remain
- * as an empty regular file. Neither is project content.
- */
-const SANDBOX_PLACEHOLDER_PATHS = new Set([
-  ".bash_profile",
-  ".bashrc",
-  ".profile",
-  ".zprofile",
-  ".zshrc",
-  ".gitconfig",
-  ".gitmodules",
-  ".mcp.json",
-  ".ripgreprc",
-  ".idea",
-  ".vscode",
-]);
+import { isSandboxPlaceholderPath } from "./sandbox-placeholders";
 
 /** Whether an untracked worktree entry is sandbox debris rather than real work. */
 function isSandboxPlaceholder(cwd: string, path: string): boolean {
@@ -34,7 +14,7 @@ function isSandboxPlaceholder(cwd: string, path: string): boolean {
   // Devices, FIFOs, and sockets are never project content (git cannot stage them).
   if (!stats.isFile() && !stats.isSymbolicLink()) return true;
   if (!stats.isFile() || stats.size !== 0) return false;
-  return SANDBOX_PLACEHOLDER_PATHS.has(path) || path.startsWith(".claude/");
+  return isSandboxPlaceholderPath(path);
 }
 
 type GitFailure = { success: false; error?: string };
