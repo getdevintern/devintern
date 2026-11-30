@@ -136,19 +136,37 @@ function finishedStage(result: AutoReviewLoopResult) {
   };
 }
 
-function erroredStage(error: Error) {
+function erroredStage(error: unknown) {
   return {
     status: "failed" as const,
-    summary: `loop errored: ${error.message}`,
+    summary: `loop errored: ${errorMessage(error)}`,
     detail: { stopReason: "error" },
   };
+}
+
+/** Message of a thrown value; a non-Error throw (a string, a plain object) is stringified. */
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** A finished loop result, as opposed to whatever the loop threw. */
+function isLoopResult(outcome: unknown): outcome is AutoReviewLoopResult {
+  return (
+    typeof outcome === "object" &&
+    outcome !== null &&
+    !(outcome instanceof Error) &&
+    "unresolved" in outcome &&
+    Array.isArray(outcome.unresolved) &&
+    "history" in outcome &&
+    Array.isArray(outcome.history)
+  );
 }
 
 /**
  * The `auto_review` run stage: status, summary, and detail of a finished loop,
  * or a failure when the loop threw before finishing.
  *
- * @param outcome - The loop result, or what the loop threw
+ * @param outcome - The loop result, or what the loop threw (any value, not only an Error)
  * @param startedAt - Epoch ms when the loop began
  */
 export function autoReviewStage(
@@ -156,10 +174,10 @@ export function autoReviewStage(
   startedAt?: number,
 ): ReturnType<typeof finishedStage> & { startedAt?: number };
 export function autoReviewStage(
-  outcome: Error,
+  outcome: unknown,
   startedAt?: number,
 ): ReturnType<typeof erroredStage> & { startedAt?: number };
-export function autoReviewStage(outcome: AutoReviewLoopResult | Error, startedAt?: number) {
-  const stage = outcome instanceof Error ? erroredStage(outcome) : finishedStage(outcome);
+export function autoReviewStage(outcome: unknown, startedAt?: number) {
+  const stage = isLoopResult(outcome) ? finishedStage(outcome) : erroredStage(outcome);
   return startedAt === undefined ? stage : { ...stage, startedAt };
 }

@@ -643,3 +643,20 @@ describe("convergence checks", () => {
     expect(detectNonConvergence([1], [again], [])).toBeNull();
   });
 });
+
+describe("autoReviewStage with a thrown value", () => {
+  test("a non-Error throw is recorded as a failed stage instead of throwing", () => {
+    expect(autoReviewStage("boom", 1)).toEqual({
+      status: "failed",
+      summary: "loop errored: boom",
+      detail: { stopReason: "error" },
+      startedAt: 1,
+    });
+    expect(autoReviewStage({ code: 1 }).summary).toBe("loop errored: [object Object]");
+    expect(autoReviewStage(undefined).status).toBe("failed");
+  });
+
+  test("an Error keeps its message", () => {
+    expect(autoReviewStage(new Error("spawn failed")).summary).toBe("loop errored: spawn failed");
+  });
+});

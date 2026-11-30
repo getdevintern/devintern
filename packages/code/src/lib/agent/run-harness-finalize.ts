@@ -468,8 +468,10 @@ export async function reviewImplementation(
   } catch (error) {
     if (error instanceof UsageLimitError) throw error;
     state.hookValidated = false;
-    recordRunStage("auto_review", autoReviewStage(error as Error, reviewStartedAt));
-    console.warn(`\n⚠️  Auto-review loop failed: ${(error as Error).message}`);
+    recordRunStage("auto_review", autoReviewStage(error, reviewStartedAt));
+    console.warn(
+      `\n⚠️  Auto-review loop failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
     console.log("   Continuing with push and PR creation...");
   }
   return true;
