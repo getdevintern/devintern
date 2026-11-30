@@ -23,6 +23,8 @@ export interface VerificationDrift {
   headSha: string;
   /** Commits between the two, when the worker recorded the count. */
   commitsAfter?: number;
+  /** The verified commit is no longer an ancestor of the head (a rebase). */
+  historyRewritten?: boolean;
   /** Self-review round that examined `headSha`, when one did. */
   reviewedRound?: number;
 }
@@ -54,6 +56,7 @@ export function verifiedCommitSha(stages: RunStageRecord[]): string | undefined 
 function delivery(stages: RunStageRecord[]): {
   headSha?: string;
   commitsAfter?: number;
+  historyRewritten?: boolean;
 } {
   const stage = [...stages].reverse().find((entry) => entry.stage === "delivery");
   if (!stage) return {};
@@ -61,7 +64,8 @@ function delivery(stages: RunStageRecord[]): {
   const headSha = stageCommitSha("delivery", stage.detail);
   const commitsAfter =
     detail && typeof detail.commitsAfterVerify === "number" ? detail.commitsAfterVerify : undefined;
-  return { headSha, commitsAfter };
+  const historyRewritten = detail?.historyRewritten === true ? true : undefined;
+  return { headSha, commitsAfter, historyRewritten };
 }
 
 /** Self-review rounds that recorded the commit they examined, oldest first. */
@@ -100,7 +104,7 @@ function reviewedRound(stages: RunStageRecord[], headSha: string): number | unde
  */
 export function verificationDrift(stages: RunStageRecord[]): VerificationDrift | undefined {
   const verifiedSha = verifiedCommitSha(stages);
-  const { headSha, commitsAfter } = delivery(stages);
+  const { headSha, commitsAfter, historyRewritten } = delivery(stages);
   if (!verifiedSha || !headSha || verifiedSha === headSha) {
     return undefined;
   }
@@ -109,6 +113,7 @@ export function verificationDrift(stages: RunStageRecord[]): VerificationDrift |
     verifiedSha,
     headSha,
     ...(commitsAfter === undefined ? {} : { commitsAfter }),
+    ...(historyRewritten === undefined ? {} : { historyRewritten }),
     ...(round === undefined ? {} : { reviewedRound: round }),
   };
 }
@@ -119,9 +124,11 @@ export function verificationDrift(stages: RunStageRecord[]): VerificationDrift |
  */
 export function verificationDriftNote(drift: VerificationDrift): string {
   const added =
-    drift.commitsAfter === undefined
-      ? "commits were added after verification"
-      : `${drift.commitsAfter} ${drift.commitsAfter === 1 ? "commit" : "commits"} added after verification`;
+    drift.historyRewritten === true
+      ? "head history changed after verification"
+      : drift.commitsAfter === undefined
+        ? "commits were added after verification"
+        : `${drift.commitsAfter} ${drift.commitsAfter === 1 ? "commit" : "commits"} added after verification`;
   const reviewed =
     drift.reviewedRound === undefined
       ? ""

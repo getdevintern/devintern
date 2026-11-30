@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdtempSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -437,5 +438,120 @@ describe("classifying the current run", () => {
       push.mockRestore();
       hasHook.mockRestore();
     }
+  });
+});
+
+/**
+ * Run the real `publishImplementation` in a child process whose cwd is a temp
+ * repository. Tests cannot `process.chdir` (tests/setup/guard-git-state.ts), and
+ * the publish path records `HEAD` from the process cwd, so the probe script is
+ * the only way to exercise the wiring against a repository fixture.
+ */
+function publishDelivery(dir: string, verifiedSha: string): unknown {
+  const finalizeModule = join(import.meta.dir, "../src/lib/agent/run-harness-finalize.ts");
+  const recorderModule = join(import.meta.dir, "../src/lib/state/run-recorder.ts");
+  const script = `
+    const { publishImplementation } = await import(${JSON.stringify(finalizeModule)});
+    const { beginRun, recordRunStage, latestRunStage } = await import(${JSON.stringify(recorderModule)});
+    beginRun({ origin: "task", taskKey: "P-PUBLISH" });
+    recordRunStage("verify", {
+      status: "succeeded",
+      summary: "Tests pass.",
+      detail: { approved: true, summary: "Tests pass.", commitSha: process.env.VERIFIED_SHA },
+    });
+    const state = {
+      hookValidated: true,
+      output: "",
+      briefing: { render: () => "" },
+      context: {
+        enableGit: true,
+        taskKey: "P-PUBLISH",
+        taskSummary: "s",
+        createPr: true,
+        task: {},
+      },
+      helpers: {
+        pushWithHookRetry: async () => ({ success: true, result: {} }),
+        createPrAndTransition: async () => undefined,
+      },
+    };
+    const step = await publishImplementation(state);
+    if (step) throw new Error("publish halted: " + JSON.stringify(step));
+    const delivery = latestRunStage("delivery");
+    console.log(
+      JSON.stringify({
+        status: delivery?.status,
+        summary: delivery?.summary,
+        detail: JSON.parse(delivery?.detail ?? "null"),
+      }),
+    );
+  `;
+  const child = spawnSync(process.execPath, ["-e", script], {
+    cwd: dir,
+    env: { ...process.env, VERIFIED_SHA: verifiedSha },
+    encoding: "utf8",
+  });
+  if (child.status !== 0) {
+    throw new Error(`publish probe failed (${child.status}): ${child.stderr}\n${child.stdout}`);
+  }
+  return JSON.parse(child.stdout.trim().split("\n").at(-1)!);
+}
+
+describe("recording the delivered head on publish", () => {
+  const GIT_IDENTITY = ["-c", "user.email=t@t.co", "-c", "user.name=T"];
+
+  function gitIn(cwd: string, ...args: string[]): string {
+    const result = spawnSync("git", [...GIT_IDENTITY, ...args], { cwd, encoding: "utf8" });
+    if (result.status !== 0) {
+      throw new Error(`git ${args.join(" ")} failed: ${result.stderr}`);
+    }
+    return result.stdout.trim();
+  }
+
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "run-publish-success-"));
+    gitIn(dir, "init", "-q");
+    writeFileSync(join(dir, "a.txt"), "v1\n");
+    gitIn(dir, "add", ".");
+    gitIn(dir, "commit", "-qm", "init");
+    writeFileSync(join(dir, "a.txt"), "v2\n");
+    gitIn(dir, "add", ".");
+    gitIn(dir, "commit", "-qm", "fix");
+  });
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("a successful push records the delivered head and commits after verification", () => {
+    const verifiedSha = gitIn(dir, "rev-parse", "HEAD~1");
+    const headSha = gitIn(dir, "rev-parse", "HEAD");
+
+    expect(publishDelivery(dir, verifiedSha)).toEqual({
+      status: "succeeded",
+      summary: `Pushed ${headSha.slice(0, 8)} (1 commit(s) after verification)`,
+      detail: { commitSha: headSha, commitsAfterVerify: 1 },
+    });
+  });
+
+  test("a successful push after a rebase records the rewritten head", () => {
+    // Verification approved the feature commit; afterwards the stack-base guard
+    // replays it onto a base that gained a commit, so the verified SHA stops
+    // being an ancestor of HEAD without the feature patch changing.
+    const verifiedSha = gitIn(dir, "rev-parse", "HEAD");
+    gitIn(dir, "checkout", "-q", "-b", "feature");
+    gitIn(dir, "checkout", "-q", "-b", "base", "HEAD~1");
+    writeFileSync(join(dir, "base.txt"), "base\n");
+    gitIn(dir, "add", ".");
+    gitIn(dir, "commit", "-qm", "base");
+    gitIn(dir, "checkout", "-q", "feature");
+    gitIn(dir, "rebase", "-q", "base");
+    const headSha = gitIn(dir, "rev-parse", "HEAD");
+
+    const delivery = publishDelivery(dir, verifiedSha) as { summary: string; detail: unknown };
+    expect(delivery.summary).toContain("head history changed after verification");
+    expect(delivery.detail).toEqual({ commitSha: headSha, historyRewritten: true });
   });
 });

@@ -721,6 +721,9 @@ export async function runAutoReviewLoop(
 
   const history: AutoReviewLoopResult["history"] = [];
   let currentFeedback: ReviewFeedback | null = null;
+  // Declared outside the loop so the result still names the last review's commit
+  // when the loop breaks before recording that review (branch mismatch).
+  let reviewCommitSha: string | undefined;
   let stopReason: AutoReviewStopReason = "cap";
   let nonConvergence: NonConvergenceSignal | undefined;
   let fixCycles = 0;
@@ -738,7 +741,7 @@ export async function runAutoReviewLoop(
     }
     const prDiff = deps.getPRDiff(baseBranch, workingDir);
     // The review describes HEAD as it is now, before this round's fixes.
-    const reviewCommitSha = deps.readHeadSha(workingDir);
+    reviewCommitSha = deps.readHeadSha(workingDir);
 
     // Step 2: Generate review prompt and request feedback
     if (iteration === 1) {
@@ -872,6 +875,15 @@ export async function runAutoReviewLoop(
     } catch (error) {
       console.error(`\n❌ ${error instanceof Error ? error.message : String(error)}`);
       stopReason = "branch_mismatch";
+      // This review ran, so it belongs in the history even though the fixes it
+      // asked for were never committed. Without the entry the recorded stage
+      // omits the review and its `commitSha` falls back to the previous round.
+      history.push({
+        iteration,
+        feedback: currentFeedback,
+        addressed: [],
+        commitSha: reviewCommitSha,
+      });
       break;
     }
 
@@ -938,7 +950,7 @@ export async function runAutoReviewLoop(
     unresolved,
     stopReason,
     ...(nonConvergence ? { nonConvergence } : {}),
-    commitSha: history.at(-1)?.commitSha,
+    commitSha: reviewCommitSha,
     history,
   };
 }

@@ -25,18 +25,39 @@ function verifiedCommitSha(): string | undefined {
   }
 }
 
-/** Commits between `verifiedSha` and `headSha`, or undefined when git cannot say. */
-async function commitsAfter(
+/** How `headSha` relates to the commit verification approved. */
+type HeadDistance =
+  | { kind: "ahead"; commits: number }
+  /** `verifiedSha` is no longer an ancestor of HEAD: the branch was rebased. */
+  | { kind: "rewritten" };
+
+/**
+ * Measure how far `headSha` moved past `verifiedSha`, or undefined when git
+ * cannot say.
+ *
+ * A differing SHA is not always added commits. The stack-base guard can rebase
+ * the branch onto a base that merged after verification, which replays the same
+ * feature patch as new commits and drops the verified SHA from HEAD's history.
+ * Counting `verifiedSha..headSha` then includes the new base's commits and
+ * reports them as review fixes. `rev-list --left-right --count` separates the
+ * two: a commit reachable from `verifiedSha` but not HEAD means the history was
+ * rewritten, so there is no meaningful count to report.
+ */
+async function headDistance(
   verifiedSha: string,
   headSha: string,
   cwd: string,
-): Promise<number | undefined> {
+): Promise<HeadDistance | undefined> {
   const result = await Utils.executeGitCommand(
-    ["rev-list", "--count", `${verifiedSha}..${headSha}`],
+    ["rev-list", "--left-right", "--count", `${verifiedSha}...${headSha}`],
     { cwd },
   );
-  const value = Number(result.output.trim());
-  return result.success && Number.isInteger(value) && value >= 0 ? value : undefined;
+  if (!result.success) return undefined;
+  const [left, right] = result.output.trim().split(/\s+/).map(Number);
+  if (!Number.isInteger(left) || !Number.isInteger(right) || left < 0 || right < 0) {
+    return undefined;
+  }
+  return left > 0 ? { kind: "rewritten" } : { kind: "ahead", commits: right };
 }
 
 /**
@@ -50,20 +71,26 @@ export async function recordDeliveredHead(cwd: string = process.cwd()): Promise<
   const headSha = readHeadSha(cwd);
   if (!headSha) return;
   const verifiedSha = verifiedCommitSha();
-  const added =
+  const distance =
     verifiedSha && verifiedSha !== headSha
-      ? await commitsAfter(verifiedSha, headSha, cwd)
+      ? await headDistance(verifiedSha, headSha, cwd)
       : undefined;
   const short = headSha.slice(0, 8);
   recordRunStage("delivery", {
     status: "succeeded",
     summary:
-      added === undefined
+      distance === undefined
         ? `Pushed ${short}`
-        : `Pushed ${short} (${added} commit(s) after verification)`,
+        : distance.kind === "rewritten"
+          ? `Pushed ${short} (head history changed after verification)`
+          : `Pushed ${short} (${distance.commits} commit(s) after verification)`,
     detail: {
       commitSha: headSha,
-      ...(added === undefined ? {} : { commitsAfterVerify: added }),
+      ...(distance?.kind === "rewritten"
+        ? { historyRewritten: true }
+        : distance?.kind === "ahead"
+          ? { commitsAfterVerify: distance.commits }
+          : {}),
     },
   });
 }

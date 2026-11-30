@@ -19,8 +19,8 @@ import {
 import type { DeliveryState } from "../src/lib/agent/run-harness-finalize";
 import { DeliveryBriefing } from "../src/lib/agent/delivery-summary";
 import type { FinalizeContext } from "../src/lib/agent/run-harness-git";
-import { beginRun, endRun, latestRunStage } from "../src/lib/state/run-recorder";
-import type { ReviewFeedback } from "../src/types/auto-review";
+import { MAX_DETAIL_LENGTH, beginRun, endRun, latestRunStage } from "../src/lib/state/run-recorder";
+import type { ReviewFeedback, ReviewFeedbackItem } from "../src/types/auto-review";
 
 let outputDir: string;
 const feedback: ReviewFeedback = {
@@ -116,6 +116,49 @@ describe("verifyImplementation", () => {
       const stage = latestRunStage("verify");
       expect(stage?.detail).toBeDefined();
       expect(JSON.parse(stage!.detail!)).toMatchObject({ approved: true, commitSha: sha });
+    } finally {
+      endRun("succeeded", "test cleanup");
+    }
+  });
+
+  test("keeps a verbose verdict's detail parseable and records the reviewed commit", async () => {
+    // The recorder cuts detail past MAX_DETAIL_LENGTH mid-JSON. A verdict with
+    // hundreds of findings used to lose the reviewed SHA and every finding:
+    // JSON.parse failed, so the delivery drift note and the dashboard showed
+    // nothing for exactly the runs with the most findings.
+    const sha = "393ffda60123456789abcdef0123456789abcdef";
+    const many: ReviewFeedbackItem[] = Array.from({ length: 250 }, (_, i) => ({
+      priority: "high",
+      category: "bug",
+      file: `src/file-${i}.ts`,
+      issue: `Finding ${i}: ${"an overlong explanation ".repeat(8)}`,
+      suggestion: "Fix it.",
+    }));
+    const run = state({ onFail: "warn" });
+    beginRun({ origin: "task", taskKey: "PROJ-VERIFY-VERBOSE" });
+    try {
+      const result = await verifyImplementation(run, {
+        ...deps({ summary: "Many findings", approved: false, items: many }),
+        readHeadSha: () => sha,
+      });
+      expect(result).toMatchObject({ kind: "warn" });
+
+      const stage = latestRunStage("verify");
+      expect(stage?.detail).toBeDefined();
+      expect(stage!.detail!.length).toBeLessThanOrEqual(MAX_DETAIL_LENGTH);
+      const detail = JSON.parse(stage!.detail!) as {
+        approved: boolean;
+        commitSha?: string;
+        blocking: number;
+        total: number;
+        items: unknown[];
+      };
+      expect(detail.approved).toBe(false);
+      expect(detail.commitSha).toBe(sha);
+      expect(detail.blocking).toBe(250);
+      expect(detail.total).toBe(250);
+      expect(detail.items.length).toBeGreaterThan(0);
+      expect(detail.items.length).toBeLessThan(250);
     } finally {
       endRun("succeeded", "test cleanup");
     }

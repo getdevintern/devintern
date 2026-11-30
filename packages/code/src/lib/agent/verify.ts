@@ -11,7 +11,7 @@ import {
 import type { ReviewFeedback, ReviewFeedbackItem, ReviewPriority } from "../../types/auto-review";
 import { isShuttingDown } from "../cli/shutdown-state";
 import { untrustedContentBlock } from "../prompts/untrusted-content";
-import { noteRunFailure, recordRunStage } from "../state/run-recorder";
+import { MAX_DETAIL_LENGTH, noteRunFailure, recordRunStage } from "../state/run-recorder";
 import { failureFromError } from "../state/run-outcome";
 import type { TaskStepResult } from "../task/step-runner";
 import type { DeliveryState } from "./run-harness-finalize";
@@ -109,6 +109,48 @@ async function saveVerification(
   } catch (error) {
     console.warn(`⚠️  Failed to save verification artifacts: ${error}`);
   }
+}
+
+/** Longest summary the bounded verify detail keeps; the stage summary has it in full. */
+const MAX_DETAIL_SUMMARY_LENGTH = 4_000;
+
+/**
+ * Build the `verify` stage detail so its serialized form stays under
+ * {@link MAX_DETAIL_LENGTH}.
+ *
+ * `recordRunStage` truncates a longer detail mid-JSON, which no reader can
+ * parse. Both `run-delivery-head.ts` and the dashboard then lose the reviewed
+ * SHA, and the drift note disappears, on exactly the runs with the most
+ * findings. Keep `commitSha` before `items` and include only the findings that
+ * fit; `total` and `blocking` still report the full counts.
+ */
+function boundedVerifyDetail(
+  feedback: ReviewFeedback,
+  blocking: ReviewFeedbackItem[],
+  commitSha: string | undefined,
+) {
+  const findings = blocking.length > 0 ? blocking : feedback.items;
+  const summary =
+    feedback.summary.length > MAX_DETAIL_SUMMARY_LENGTH
+      ? `${feedback.summary.slice(0, MAX_DETAIL_SUMMARY_LENGTH)}…`
+      : feedback.summary;
+  const base = {
+    approved: feedback.approved,
+    summary,
+    blocking: blocking.length,
+    total: feedback.items.length,
+    ...(commitSha ? { commitSha } : {}),
+  };
+  // Leave room for `,"items":[`, the closing `]}` and the dropped closing brace.
+  let remaining = MAX_DETAIL_LENGTH - JSON.stringify(base).length - 64;
+  const items: ReviewFeedbackItem[] = [];
+  for (const item of findings) {
+    const size = JSON.stringify(item).length + 1;
+    if (size > remaining) break;
+    items.push(item);
+    remaining -= size;
+  }
+  return { ...base, items };
 }
 
 /**
@@ -305,14 +347,7 @@ export async function verifyImplementation(
   recordRunStage("verify", {
     status: blocking.length === 0 ? "succeeded" : "failed",
     summary: feedback.summary,
-    detail: {
-      approved: feedback.approved,
-      summary: feedback.summary,
-      blocking: blocking.length,
-      total: feedback.items.length,
-      items: blocking.length > 0 ? blocking : feedback.items,
-      ...(commitSha ? { commitSha } : {}),
-    },
+    detail: boundedVerifyDetail(feedback, blocking, commitSha),
   });
   if (blocking.length === 0) return;
 

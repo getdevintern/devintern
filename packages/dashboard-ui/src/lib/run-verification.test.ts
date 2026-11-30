@@ -25,13 +25,18 @@ function approvedVerify(commitSha: string): RunStageRecord {
   return stage({ detail: JSON.stringify({ approved: true, summary: "Tests pass.", commitSha }) });
 }
 
-function delivery(commitSha: string, commitsAfterVerify?: number): RunStageRecord {
+function delivery(
+  commitSha: string,
+  commitsAfterVerify?: number,
+  historyRewritten?: boolean,
+): RunStageRecord {
   return stage({
     id: 3,
     stage: "delivery",
     detail: JSON.stringify({
       commitSha,
       ...(commitsAfterVerify === undefined ? {} : { commitsAfterVerify }),
+      ...(historyRewritten ? { historyRewritten: true } : {}),
     }),
   });
 }
@@ -106,5 +111,17 @@ test("drift note names the verified commit, commit count, and reviewing round", 
   );
   expect(verificationDriftNote({ verifiedSha: VERIFIED, headSha: HEAD })).toBe(
     "Verified at 393ffda6; commits were added after verification",
+  );
+});
+
+test("a rewritten head reports changed history instead of an added-commit count", () => {
+  const drift = verificationDrift([approvedVerify(VERIFIED), delivery(HEAD, undefined, true)]);
+  expect(drift).toEqual({
+    verifiedSha: VERIFIED,
+    headSha: HEAD,
+    historyRewritten: true,
+  });
+  expect(verificationDriftNote(drift!)).toBe(
+    "Verified at 393ffda6; head history changed after verification",
   );
 });
