@@ -38,7 +38,7 @@
     },
     "packages/code": {
       "name": "@getdevintern/code",
-      "version": "2.32.0",
+      "version": "2.33.0",
       "bin": {
         "devintern": "dist/index.js",
       },

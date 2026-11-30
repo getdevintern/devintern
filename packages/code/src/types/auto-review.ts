@@ -87,7 +87,7 @@ export interface AutoReviewLoopOptions {
   /** Path to the agent CLI executable */
   executablePath: string;
 
-  /** Maximum number of review iterations */
+  /** Maximum number of fix cycles; each fix is followed by a confirming review */
   maxIterations?: number;
 
   /** Minimum priority to address (default: medium) */
@@ -114,7 +114,7 @@ export interface AutoReviewLoopOptions {
  *
  * - `approved`: the last review approved with nothing blocking
  * - `no_blocking`: the last review had nothing blocking but did not approve
- * - `cap`: the last allowed review still had blocking findings
+ * - `cap`: the review after the last allowed fix still had blocking findings
  * - `non_convergent`: stopped early because reviews stopped making progress
  * - `branch_mismatch`: the worktree left the PR branch, so the loop stopped before committing
  */
@@ -129,7 +129,7 @@ export type AutoReviewStopReason =
 export type NonConvergenceSignal = "flat_blocking_count" | "repeated_findings";
 
 export interface AutoReviewLoopResult {
-  /** Number of iterations performed */
+  /** Number of fix cycles performed (reviews = `history.length`, at most one more) */
   iterations: number;
 
   /** Whether the final review, of the code the loop leaves behind, had no blocking findings */
@@ -147,7 +147,7 @@ export interface AutoReviewLoopResult {
   /** Set when `stopReason` is `non_convergent`: the check that fired */
   nonConvergence?: NonConvergenceSignal;
 
-  /** History of all review iterations */
+  /** One entry per review, in order */
   history: Array<{
     iteration: number;
     feedback: ReviewFeedback;

@@ -80,7 +80,7 @@ test.skipIf(!existsSync(cliPath))(
 
       const outputDir = autoReviewDir(run);
       const summary = readJson(join(outputDir, "auto-review-summary.json"));
-      expect(summary.iterations).toBe(2);
+      expect(summary.iterations).toBe(1);
       expect(summary.success).toBe(true);
       expect(summary.stopReason).toBe("approved");
       expect(summary.history).toHaveLength(2);
@@ -106,7 +106,9 @@ test.skipIf(!existsSync(cliPath))(
         "auto-review-feedback",
       ]);
 
-      expect(result.stdout).toContain("Auto-review loop finished after 2 iteration(s)");
+      expect(result.stdout).toContain(
+        "Auto-review loop finished after 1 fix cycle(s) and 2 review(s)",
+      );
       // The loop stops on "no important issues to address" before its
       // `approved` check, so the converged success is this line plus the
       // success status, not the unreachable `PR approved` branch.
@@ -122,19 +124,19 @@ test.skipIf(!existsSync(cliPath))(
 );
 
 test.skipIf(!existsSync(cliPath))(
-  "the --auto-review-iterations cap ends a non-converging review on a review, not a fix",
+  "the --auto-review-iterations cap still runs the fixer and ends on a review of the fix",
   async () => {
     const run = new FixtureWorkspace();
     try {
       await prepareLocalRemote(run);
       run.env.E2E_AUTO_REVIEW_STUCK = "1";
       const result = await run.runTask({
-        extraArgs: ["--auto-review", "--auto-review-iterations", "2"],
+        extraArgs: ["--auto-review", "--auto-review-iterations", "1"],
       });
 
       // A non-approved review is reported, not fatal: the branch is still
-      // delivered with the fix commit. The cap counts reviews, so the fix from
-      // the first review is checked by the second, and the second review's
+      // delivered with the fix commit. The cap counts fix cycles, so a cap of 1
+      // still runs the fixer, and a confirming review checks that fix. Its
       // findings are reported instead of fixed without a review.
       expect(result.exitCode).toBe(0);
       expect(run.agentInvocations().map((invocation) => invocation.mode)).toEqual([
@@ -150,7 +152,7 @@ test.skipIf(!existsSync(cliPath))(
       );
 
       const summary = readJson(join(autoReviewDir(run), "auto-review-summary.json"));
-      expect(summary.iterations).toBe(2);
+      expect(summary.iterations).toBe(1);
       expect(summary.success).toBe(false);
       expect(summary.stopReason).toBe("cap");
       expect(summary.history).toHaveLength(2);
@@ -161,8 +163,10 @@ test.skipIf(!existsSync(cliPath))(
         file: "src/greeting.ts",
       });
 
-      expect(result.stdout).toContain("Auto-review loop finished after 2 iteration(s)");
-      expect(result.stdout).toContain("Reached the 2-review cap with 1 unresolved");
+      expect(result.stdout).toContain(
+        "Auto-review loop finished after 1 fix cycle(s) and 2 review(s)",
+      );
+      expect(result.stdout).toContain("Reached the 1-fix-cycle cap with 1 unresolved");
       expect(result.stdout).toContain("Incomplete");
       expect(result.stdout).toContain("Unresolved medium+ priority finding(s): 1");
       expect(run.runRecords().map((record) => record.status)).toEqual(["succeeded"]);
@@ -186,7 +190,7 @@ test.skipIf(!existsSync(cliPath))(
       });
 
       // The second review repeats the finding the fixer already addressed, so
-      // the loop stops there instead of spending reviews 3 and 4, and the run
+      // the loop stops there instead of spending fix cycles 2 to 4, and the run
       // still delivers the branch.
       expect(result.exitCode).toBe(0);
       expect(run.agentInvocations().map((invocation) => invocation.mode)).toEqual([
@@ -198,7 +202,8 @@ test.skipIf(!existsSync(cliPath))(
       expect(await run.remoteSha(run.head)).toBe(await run.git("rev-parse", "HEAD"));
 
       const summary = readJson(join(autoReviewDir(run), "auto-review-summary.json"));
-      expect(summary.iterations).toBe(2);
+      expect(summary.iterations).toBe(1);
+      expect(summary.history).toHaveLength(2);
       expect(summary.success).toBe(false);
       expect(summary.stopReason).toBe("non_convergent");
       expect(summary.nonConvergence).toBe("repeated_findings");

@@ -1,10 +1,27 @@
 # @devintern/code Changelog
 
-## [Unreleased]
+## [2.33.0] - 2026-11-30
+
+Dashboard and review release: the Pull requests page shows the worker's latest run on each PR, every dashboard page works at phone widths, and the Logs page names the folders it searched. The merge-safety reviewer no longer hears that CI passed when the PR head has no passing check, and browsers start inside the Claude Code native sandbox on Linux.
+
+### Added
+
+- **Latest worker run on each PR**: the dashboard's Pull requests page has a **Last activity** column showing the worker's latest run on each PR (such as an auto-merge escalation or a CI fix), with its status and reason, and links to that run. `GET /api/agent-prs` and `devintern worker prs --json` include an optional `latestRun` object for each PR
+- **Dashboard on phones**: every page has a layout for 360–390px viewports: a one-row status strip, tables shown as cards, wrapping paths and branches, 40px touch targets, a heatmap that fits its card, and a New task dialog with a sticky footer. Desktop layouts are unchanged
+- **Readable nth-weekday schedules**: Automations and Workspace show cron schedules like `0 4 * * 1#1` as "First Monday monthly, 04:00", `5L` as "Last Friday monthly", and weekday ranges like `1-3` as "Mon–Wed"
 
 ### Fixed
 
 - **Browsers start inside the Claude Code native sandbox on Linux**: Chromium can't build its own sandbox under Claude Code's Bash sandbox, so agent-browser, Puppeteer, and the system Chromium aborted at launch with a core dump ("The SUID sandbox helper binary was found, but is not configured correctly"). Native-sandbox runs now start Chromium with `--no-sandbox` inside the agent sandbox, through `AGENT_BROWSER_ARGS`, `PUPPETEER_EXECUTABLE_PATH`, `CHROME_PATH`, and a new `DEVINTERN_CHROMIUM` launcher; values you set are kept. See `docs/code/sandboxing.md#claude-code-native-sandbox-details`
+- **Merge-safety reviewer told the truth about CI**: the reviewer prompt no longer says CI passed when the PR head has no checks or only skipped or neutral ones. It also says the review checkout has no installed dependencies. The relaxed rubric treats dependency upgrades as typically safe only when a CI check passed on the head
+- **Dashboard Logs empty state**: when no worker logs are found, the page says the worker writes `worker.stdout.log` and `worker.stderr.log` into its workspace home however it was started, lists the folders it looked in, and points to `devintern worker service logs`
+- **Overview Active work rows at 1180–1400px**: rows in a narrow Active work panel now stack instead of cutting off titles, repo names, and harness names
+
+### Technical
+
+- Knip dead-code ratchet added to `bun run lint`
+- Small simplifications in the dashboard server and notification message formatting
+- Docker `worker init` e2e test updated for the current setup flow
 
 ## [2.32.0] - 2026-11-29
 

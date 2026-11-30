@@ -4,7 +4,8 @@ import { tmpdir } from "os";
 import { join } from "path";
 import type { AgentHarness } from "@devintern/agent-harness";
 
-import { formatOpenReviewFindings, runAutoReviewLoop } from "../src/lib/review/auto-review-loop";
+import { runAutoReviewLoop } from "../src/lib/review/auto-review-loop";
+import { formatOpenReviewFindings } from "../src/lib/review/auto-review-result";
 import {
   detectNonConvergence,
   extractIdentifiers,
@@ -120,30 +121,40 @@ describe("runAutoReviewLoop", () => {
       deps,
     );
 
-  test("cap reached: the last action is a review, never an unreviewed fix", async () => {
+  test("cap reached: N fix cycles, each followed by a review", async () => {
     const last = reviewWith(1, 20);
     const { deps, actions } = fakeDeps([reviewWith(3, 0), reviewWith(2, 10), last]);
-    const result = await run(deps, 3);
+    const result = await run(deps, 2);
 
     expect(actions).toEqual(["review", "fix", "commit", "review", "fix", "commit", "review"]);
-    expect(result.iterations).toBe(3);
+    expect(result.iterations).toBe(2);
     expect(result.success).toBe(false);
     expect(result.stopReason).toBe("cap");
     expect(result.unresolved).toEqual(last.items);
     expect(result.finalFeedback).toEqual(last);
-    // The final review is recorded without claiming any fix for it.
+    // The confirming review is recorded without claiming any fix for it.
     expect(result.history.map((h) => h.addressed.length)).toEqual([3, 2, 0]);
   });
 
-  test("a cap of one reviews once and does not run the fixer", async () => {
+  test("a cap of one still runs the fixer, then reviews the fix", async () => {
     const { deps, actions } = fakeDeps([unapproved]);
     const result = await run(deps, 1);
 
-    expect(actions).toEqual(["review"]);
+    expect(actions).toEqual(["review", "fix", "commit", "review"]);
     expect(result.iterations).toBe(1);
+    expect(result.history).toHaveLength(2);
     expect(result.success).toBe(false);
     expect(result.stopReason).toBe("cap");
     expect(result.unresolved).toHaveLength(1);
+  });
+
+  test("a cap of one succeeds when the fix resolves the findings", async () => {
+    const { deps, actions } = fakeDeps([unapproved, approvedClean]);
+    const result = await run(deps, 1);
+
+    expect(actions).toEqual(["review", "fix", "commit", "review"]);
+    expect(result.iterations).toBe(1);
+    expect(result.success).toBe(true);
   });
 
   test("approved early: stops on the first clean review", async () => {
@@ -151,7 +162,7 @@ describe("runAutoReviewLoop", () => {
     const result = await run(deps, 5);
 
     expect(actions).toEqual(["review", "fix", "commit", "review"]);
-    expect(result.iterations).toBe(2);
+    expect(result.iterations).toBe(1);
     expect(result.success).toBe(true);
     expect(result.stopReason).toBe("approved");
     expect(result.unresolved).toEqual([]);
@@ -163,14 +174,14 @@ describe("runAutoReviewLoop", () => {
     const result = await run(deps, 3, "low");
 
     expect(actions).toEqual(["review", "fix", "commit", "review"]);
-    expect(result.iterations).toBe(2);
+    expect(result.iterations).toBe(1);
     expect(result.success).toBe(true);
     expect(result.finalFeedback).toEqual(approvedClean);
   });
 
   test("approved with blocking items at the cap is incomplete and reports them", async () => {
     const { deps, actions } = fakeDeps([approvedWithItems]);
-    const result = await run(deps, 2, "low");
+    const result = await run(deps, 1, "low");
 
     expect(actions).toEqual(["review", "fix", "commit", "review"]);
     expect(result.success).toBe(false);
@@ -180,7 +191,7 @@ describe("runAutoReviewLoop", () => {
 
   test("every iteration's verdict is saved for the run summary", async () => {
     const { deps } = fakeDeps([unapproved]);
-    await run(deps, 2);
+    await run(deps, 1);
     const saved = JSON.parse(
       readFileSync(join(outputDir, "iteration-2", "feedback.json"), "utf8"),
     ) as ReviewFeedback;
@@ -200,7 +211,7 @@ describe("runAutoReviewLoop", () => {
     // Review 2 matches review 1 once; review 3 makes it two in a row, so the
     // loop stops without fixing review 3's findings.
     expect(actions).toEqual(["review", "fix", "commit", "review", "fix", "commit", "review"]);
-    expect(result.iterations).toBe(3);
+    expect(result.iterations).toBe(2);
     expect(result.success).toBe(false);
     expect(result.stopReason).toBe("non_convergent");
     expect(result.nonConvergence).toBe("flat_blocking_count");
@@ -208,7 +219,7 @@ describe("runAutoReviewLoop", () => {
     expect(result.history.map((h) => h.addressed.length)).toEqual([2, 2, 0]);
     expect(formatOpenReviewFindings(result)).toBe(
       [
-        "Auto-review stopped early after 3 review(s) because the reviews were not converging (blocking count stopped decreasing).",
+        "Auto-review stopped early after 3 review(s) and 2 fix cycle(s) because the reviews were not converging (blocking count stopped decreasing).",
         "",
         "- **medium** `src/file-0.ts:1`: Handler number0 drops its error.",
         "- **medium** `src/file-21.ts:1`: Handler number21 drops its error.",
@@ -225,7 +236,7 @@ describe("runAutoReviewLoop", () => {
       reviewWith(1, 20),
       reviewWith(1, 30),
     ]);
-    const result = await run(deps, 4);
+    const result = await run(deps, 3);
 
     expect(actions.filter((action) => action === "review")).toHaveLength(4);
     expect(actions.filter((action) => action === "fix")).toHaveLength(3);
@@ -242,7 +253,7 @@ describe("runAutoReviewLoop", () => {
     ]);
     const result = await run(deps, 5);
 
-    expect(result.iterations).toBe(4);
+    expect(result.iterations).toBe(3);
     expect(result.success).toBe(true);
     expect(result.stopReason).toBe("approved");
     expect(result.nonConvergence).toBeUndefined();
@@ -251,17 +262,17 @@ describe("runAutoReviewLoop", () => {
 
   test("a decreasing count runs to the cap", async () => {
     const { deps } = fakeDeps([reviewWith(4, 0), reviewWith(3, 10), reviewWith(2, 20)]);
-    const result = await run(deps, 3);
+    const result = await run(deps, 2);
 
-    expect(result.iterations).toBe(3);
+    expect(result.iterations).toBe(2);
     expect(result.stopReason).toBe("cap");
   });
 
   test("flat counts that reach the cap on the same review report cap", async () => {
     const { deps, actions } = fakeDeps([reviewWith(2, 0), reviewWith(2, 10), reviewWith(2, 20)]);
-    const result = await run(deps, 3);
+    const result = await run(deps, 2);
 
-    // Review 3 is both the last allowed review and the second flat one; the cap wins.
+    // Review 3 both confirms the last allowed fix and is the second flat one; the cap wins.
     expect(actions).toEqual(["review", "fix", "commit", "review", "fix", "commit", "review"]);
     expect(result.stopReason).toBe("cap");
     expect(result.nonConvergence).toBeUndefined();

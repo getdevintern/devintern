@@ -16,15 +16,13 @@ import { buildArtifactComment } from "../artifacts/publication";
 import { resolveOutputDir } from "../config/output-dir";
 import { getTodoStatusForProject, resolveProjectKey } from "../config/project-settings";
 import {
-  autoReviewStageDetail,
   filterByPriority,
-  formatOpenReviewFindings,
   getPRDiff,
   parseReviewFeedback,
   runAgentPrompt,
   runAutoReviewLoop,
-  summarizeAutoReviewResult,
 } from "../review/auto-review-loop";
+import { autoReviewStage, formatOpenReviewFindings } from "../review/auto-review-result";
 import { recordIncompleteAttempt } from "../state/retry-state";
 import { noteRunFailure, recordRunStage } from "../state/run-recorder";
 import {
@@ -439,11 +437,7 @@ export async function reviewImplementation(
       mediaType: "application/json",
     });
     console.log(`\n📄 Auto-review summary saved to: ${summaryPath}`);
-    recordRunStage("auto_review", {
-      status: result.success ? "succeeded" : "failed",
-      summary: summarizeAutoReviewResult(result),
-      detail: autoReviewStageDetail(result),
-    });
+    recordRunStage("auto_review", autoReviewStage(result));
     state.autoReviewOutcome = {
       unresolvedFindings: result.unresolved.length,
       openFindings: formatOpenReviewFindings(result),

@@ -5,8 +5,9 @@
  * 1. Request review from Agent (analyze PR diff)
  * 2. Get structured JSON feedback with priorities
  * 3. Address critical/high/medium priority issues
- * 4. Repeat until all important issues are resolved; the last allowed review is
- *    never followed by an unreviewed fix
+ * 4. Repeat until all important issues are resolved or the fix-cycle cap is
+ *    reached; every fix is followed by another review, so the loop always ends
+ *    on a review
  */
 
 import { execFileSync, execSync } from "child_process";
@@ -29,7 +30,11 @@ import {
 import { resolveAgentEffort, resolveAgentModel } from "../agent/model";
 import { loadPrompt } from "../prompts/loader";
 import { untrustedContentBlock } from "../prompts/untrusted-content";
-import { validateReviewFeedback, validateReviewFeedbackStructure } from "./feedback";
+import {
+  downgradeContradictoryApproval,
+  validateReviewFeedback,
+  validateReviewFeedbackStructure,
+} from "./feedback";
 import { DEFAULT_AUTO_REVIEW_ITERATIONS } from "./auto-review-config";
 import { detectNonConvergence } from "./convergence";
 import { agentSandboxPolicy, getSandbox } from "../agent/sandbox";
@@ -269,6 +274,13 @@ export interface ParseReviewFeedbackOptions {
    * downgrades the contradiction to a rejection so `onFail` governs.
    */
   enforceApproval?: boolean;
+  /**
+   * Resolve a contradictory approval as `approved: false` (findings kept)
+   * instead of rejecting it. Defaults to `false`. The auto-review loop sets
+   * this so the findings reach the fix step rather than erroring the loop.
+   * Ignored when `enforceApproval` is `false`.
+   */
+  downgradeContradictoryApproval?: boolean;
 }
 
 /**
@@ -289,6 +301,14 @@ export function parseReviewFeedback(
     if (options.enforceApproval === false) {
       // Schema only: the caller resolves contradictions against its own policy.
       validateReviewFeedbackStructure(feedback);
+    } else if (options.downgradeContradictoryApproval) {
+      validateReviewFeedbackStructure(feedback);
+      const minPriority = options.minPriority ?? "medium";
+      if (downgradeContradictoryApproval(feedback, minPriority)) {
+        console.log(
+          `⚠️  Review approved with unresolved ${minPriority}-or-higher findings; treating it as not approved.`,
+        );
+      }
     } else {
       validateReviewFeedback(feedback, options.minPriority);
     }
@@ -688,13 +708,36 @@ const defaultLoopDeps: AutoReviewLoopDeps = {
   waitForPush: () => new Promise((resolve) => setTimeout(resolve, 2000)),
 };
 
+/** Iteration banner: reviews 1..cap may be followed by a fix; review cap + 1 only confirms. */
+function logIterationHeader(iteration: number, maxIterations: number): void {
+  console.log(
+    iteration <= maxIterations
+      ? `\n--- Iteration ${iteration}/${maxIterations} ---\n`
+      : `\n--- Final review (after ${maxIterations} fix cycle(s)) ---\n`,
+  );
+}
+
+/** Explain which non-convergence check stopped the loop before the fixer ran. */
+function logNonConvergence(
+  signal: NonConvergenceSignal,
+  openCount: number,
+  minPriority: ReviewPriority,
+): void {
+  console.log(
+    signal === "flat_blocking_count"
+      ? `\n⚠️  Stopping early: the number of ${minPriority}+ priority findings has not dropped for two consecutive reviews (${openCount} open); not running the fixer.`
+      : `\n⚠️  Stopping early: most of the ${openCount} ${minPriority}+ priority finding(s) repeat ones already addressed in an earlier iteration; not running the fixer.`,
+  );
+}
+
 /**
  * Run the iterative PR self-review loop: review, fix, commit, and optionally push.
  *
- * The cap counts reviews. Every fix is followed by another review, so the loop
- * always ends on a review of the code it leaves behind: when the last allowed
- * review still has blocking findings, the fixer is not run and the loop ends
- * incomplete with those findings in `unresolved`.
+ * The cap (`maxIterations`) counts fix cycles. Every fix is followed by
+ * another review, so the loop runs at most `maxIterations` fixes and
+ * `maxIterations + 1` reviews and always ends on a review of the code it leaves
+ * behind: when the review after the last allowed fix still has blocking
+ * findings, the loop ends incomplete with those findings in `unresolved`.
  *
  * Before the cap, the loop also stops early (`stopReason: "non_convergent"`,
  * fixer not run) when the blocking count has not dropped for two consecutive
@@ -735,9 +778,12 @@ export async function runAutoReviewLoop(
   let currentFeedback: ReviewFeedback | null = null;
   let stopReason: AutoReviewStopReason = "cap";
   let nonConvergence: NonConvergenceSignal | undefined;
+  let fixCycles = 0;
 
-  for (let iteration = 1; iteration <= maxIterations; iteration++) {
-    console.log(`\n--- Iteration ${iteration}/${maxIterations} ---\n`);
+  // `iteration` numbers reviews. Reviews 1..maxIterations may each be followed
+  // by a fix; review maxIterations + 1 only confirms the last fix.
+  for (let iteration = 1; iteration <= maxIterations + 1; iteration++) {
+    logIterationHeader(iteration, maxIterations);
 
     // Step 1: Get current PR diff
     if (iteration === 1) {
@@ -765,7 +811,10 @@ export async function runAutoReviewLoop(
 
     // Step 3: Parse feedback
     console.log("📋 Parsing review feedback...");
-    currentFeedback = parseReviewFeedback(agentReviewOutput);
+    currentFeedback = parseReviewFeedback(agentReviewOutput, {
+      minPriority,
+      downgradeContradictoryApproval: true,
+    });
 
     // Save iteration artifacts
     saveIterationArtifacts(outputDir, iteration, currentFeedback, reviewPrompt);
@@ -806,12 +855,12 @@ export async function runAutoReviewLoop(
       break;
     }
 
-    // The cap counts reviews. A fix made after the last allowed review would
-    // ship unchecked, so stop here and report what is still open instead.
-    if (iteration === maxIterations) {
+    // The cap counts fix cycles. This review checked the last allowed fix; a
+    // further fix would ship unreviewed, so stop and report what is still open.
+    if (fixCycles === maxIterations) {
       stopReason = "cap";
       console.log(
-        `\n⚠️  Reached the ${maxIterations}-review cap with ${toAddress.length} unresolved ${minPriority}+ priority finding(s); not running the fixer because its changes could not be reviewed.`,
+        `\n⚠️  Reached the ${maxIterations}-fix-cycle cap with ${toAddress.length} unresolved ${minPriority}+ priority finding(s).`,
       );
       history.push({
         iteration,
@@ -834,11 +883,7 @@ export async function runAutoReviewLoop(
     if (signal) {
       stopReason = "non_convergent";
       nonConvergence = signal;
-      console.log(
-        signal === "flat_blocking_count"
-          ? `\n⚠️  Stopping early: the number of ${minPriority}+ priority findings has not dropped for two consecutive reviews (${toAddress.length} open); not running the fixer.`
-          : `\n⚠️  Stopping early: most of the ${toAddress.length} ${minPriority}+ priority finding(s) repeat ones already addressed in an earlier iteration; not running the fixer.`,
-      );
+      logNonConvergence(signal, toAddress.length, minPriority);
       history.push({
         iteration,
         feedback: currentFeedback,
@@ -852,6 +897,7 @@ export async function runAutoReviewLoop(
     // Step 5: Generate fix prompt and run Agent to address issues
     const fixPrompt = generateFixPrompt(toAddress, iteration);
     console.log("🤖 Running Agent to address feedback...");
+    fixCycles++;
 
     try {
       await deps.runAgentPrompt(fixPrompt, workingDir, harness, executablePath);
@@ -918,7 +964,9 @@ export async function runAutoReviewLoop(
   const success = currentFeedback !== null && unresolved.length === 0;
 
   console.log(`\n${"=".repeat(60)}`);
-  console.log(`🏁 Auto-review loop finished after ${history.length} iteration(s)`);
+  console.log(
+    `🏁 Auto-review loop finished after ${fixCycles} fix cycle(s) and ${history.length} review(s)`,
+  );
   console.log(`   Status: ${success ? "✅ Success" : "⚠️  Incomplete"}`);
   console.log(`   Stop reason: ${stopReason}${nonConvergence ? ` (${nonConvergence})` : ""}`);
   if (unresolved.length > 0) {
@@ -927,60 +975,12 @@ export async function runAutoReviewLoop(
   console.log(`${"=".repeat(60)}\n`);
 
   return {
-    iterations: history.length,
+    iterations: fixCycles,
     success,
     finalFeedback: currentFeedback!,
     unresolved,
     stopReason,
     ...(nonConvergence ? { nonConvergence } : {}),
     history,
-  };
-}
-
-/**
- * Run-stage summary of a finished loop: iterations, outcome, and the open
- * findings (priority, location, issue) so a reader sees them without the
- * summary file.
- */
-export function summarizeAutoReviewResult(result: AutoReviewLoopResult): string {
-  const head = `${result.iterations} iteration(s)`;
-  if (result.success) return `${head}, approved`;
-  const outcome =
-    result.stopReason === "non_convergent" ? "stopped early, not converging" : "incomplete";
-  const findings = result.unresolved.map((item) => {
-    const location = item.file ? ` ${item.file}${item.line ? `:${item.line}` : ""}` : "";
-    return `[${item.priority}]${location}: ${item.issue}`;
-  });
-  return [`${head}, ${outcome}, ${result.unresolved.length} unresolved`, ...findings].join("\n- ");
-}
-
-/**
- * Markdown for the PR body: why the loop stopped and each blocking finding it
- * left open. `undefined` when nothing is open.
- */
-export function formatOpenReviewFindings(result: AutoReviewLoopResult): string | undefined {
-  if (result.success || result.unresolved.length === 0) return undefined;
-  const reason =
-    result.stopReason === "non_convergent"
-      ? `Auto-review stopped early after ${result.iterations} review(s) because the reviews were not converging${result.nonConvergence === "repeated_findings" ? " (mostly repeated findings already addressed)" : result.nonConvergence === "flat_blocking_count" ? " (blocking count stopped decreasing)" : ""}.`
-      : result.stopReason === "cap"
-        ? `Auto-review reached its limit of ${result.iterations} review(s) with blocking findings open.`
-        : `Auto-review ended (${result.stopReason}) with blocking findings open.`;
-  const items = result.unresolved.map((item) => {
-    const location = item.file ? ` \`${item.file}${item.line ? `:${item.line}` : ""}\`` : "";
-    return `- **${item.priority}**${location}: ${item.issue.replace(/\s*\n\s*/g, " ")}`;
-  });
-  return [reason, "", ...items].join("\n");
-}
-
-/** `auto_review` run-stage detail: the outcome, why the loop stopped, and the open findings. */
-export function autoReviewStageDetail(result: AutoReviewLoopResult) {
-  return {
-    iterations: result.iterations,
-    success: result.success,
-    stopReason: result.stopReason,
-    ...(result.nonConvergence ? { nonConvergence: result.nonConvergence } : {}),
-    finalFeedback: result.finalFeedback,
-    unresolved: result.unresolved,
   };
 }

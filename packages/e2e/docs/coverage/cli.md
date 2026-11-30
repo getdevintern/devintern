@@ -194,10 +194,11 @@ JSON verdict, and `auto-review-fix` (the bundled `fix.md` prompt) edits
 `src/greeting.ts` without committing or pushing. The reviewer reports one
 `medium` finding on iteration 1 and approves from iteration 2, so the loop
 converges; `E2E_AUTO_REVIEW_STUCK=1` keeps every iteration unapproved to prove
-`--auto-review-iterations` caps the reviews and that the loop ends on a review
-(its findings land in `unresolved`) rather than on an unreviewed fix. With a
-higher cap, the same stuck reviewer re-raises the addressed finding, so the loop
-stops early with `stopReason: "non_convergent"`. Both modes are recorded
+`--auto-review-iterations` caps the fix cycles: a cap of 1 still runs the fixer,
+and a confirming review of that fix ends the loop (its findings land in
+`unresolved`) rather than an unreviewed fix. With a higher cap, the same stuck
+reviewer re-raises the addressed finding, so the loop stops early with
+`stopReason: "non_convergent"`. Both modes are recorded
 in `E2E_AGENT_INVOCATIONS` so the test asserts the exact
 implement → review → fix → review sequence.
 
