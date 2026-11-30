@@ -113,3 +113,19 @@ describe("parseAutoMergeArgs custom rules", () => {
     }
   });
 });
+
+describe("parseAutoMergeArgs label flags", () => {
+  test("defaults, overrides, and --no- forms for both labels", () => {
+    expect(parseAutoMergeArgs([URL], gate)?.policy).toMatchObject({
+      reviewLabel: "needs-human-review",
+      mergedLabel: "auto-merged",
+    });
+    const named = parseAutoMergeArgs(
+      [URL, "--review-label", "triage", "--merged-label", "bot-merged"],
+      gate,
+    );
+    expect(named?.policy).toMatchObject({ reviewLabel: "triage", mergedLabel: "bot-merged" });
+    const off = parseAutoMergeArgs([URL, "--no-review-label", "--no-merged-label"], gate);
+    expect(off?.policy).toMatchObject({ reviewLabel: "", mergedLabel: "" });
+  });
+});

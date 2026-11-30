@@ -125,6 +125,7 @@ describe("auto-merge job", () => {
     denyPaths: ["**/prompts/**"],
     reviewPaths: ["**/AGENTS.md"],
     reviewLabel: "needs-human-review",
+    mergedLabel: "auto-merged",
     recheckOnPush: false,
     policy: "strict" as const,
     agent: { model: "sonnet" },
