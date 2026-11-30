@@ -8,6 +8,7 @@ export const STAGE_LABELS: Record<RunStageRecord["stage"], string> = {
   verify: "Verification",
   auto_review: "Self-review",
   change_request: "Change request",
+  delivery: "Delivery",
   outcome: "Outcome",
   defect_report: "DevIntern issue report",
 };

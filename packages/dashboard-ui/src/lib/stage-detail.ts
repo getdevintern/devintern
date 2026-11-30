@@ -12,12 +12,15 @@
  * Designed to be pure (no React) so it is unit-testable.
  */
 
+import { shortSha } from "@/lib/sha";
+
 export type RunStage =
   | "feasibility"
   | "implementation"
   | "verify"
   | "auto_review"
   | "change_request"
+  | "delivery"
   | "outcome"
   | "defect_report";
 
@@ -65,6 +68,46 @@ export interface ParsedStageDetail {
   raw?: string;
   /** Non-JSON text to show in a `<pre>` as-is (no friendly view). */
   fallback?: string;
+}
+
+/**
+ * Commit a verification, self-review, or delivery stage examined, when the
+ * record has one.
+ *
+ * Older stage records predate SHA capture and return `undefined`, so they keep
+ * rendering exactly as before. Auto-review details also carry per-round SHAs;
+ * the last round is the code that review left behind.
+ *
+ * @param stage - Pipeline stage name
+ * @param detail - Raw stage `detail` value
+ */
+export function stageCommitSha(stage: RunStage, detail: string | undefined): string | undefined {
+  if (!detail || (stage !== "verify" && stage !== "auto_review" && stage !== "delivery")) {
+    return undefined;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(detail);
+  } catch {
+    return undefined;
+  }
+  return isObject(parsed) ? commitShaFromObject(parsed) : undefined;
+}
+
+/** Final SHA recorded on a stage detail object (directly or on its last round). */
+function commitShaFromObject(obj: Record<string, unknown>): string | undefined {
+  const direct = optionalString(obj.commitSha);
+  if (direct) return direct;
+  if (Array.isArray(obj.rounds)) {
+    for (let i = obj.rounds.length - 1; i >= 0; i--) {
+      const round = obj.rounds[i];
+      if (isObject(round)) {
+        const sha = optionalString(round.commitSha);
+        if (sha) return sha;
+      }
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -131,6 +174,8 @@ function parseKnownShape(
       return parseChangeRequest(obj);
     case "defect_report":
       return parseDefectReport(obj);
+    case "delivery":
+      return parseDelivery(obj);
     default:
       return null;
   }
@@ -243,7 +288,9 @@ function parseAutoReview(obj: Record<string, unknown>): KnownShape | null {
     !("iterations" in obj) &&
     !("success" in obj) &&
     !("finalFeedback" in obj) &&
-    !("stopReason" in obj)
+    !("stopReason" in obj) &&
+    !("commitSha" in obj) &&
+    !("rounds" in obj)
   ) {
     return null;
   }
@@ -270,6 +317,10 @@ function parseAutoReview(obj: Record<string, unknown>): KnownShape | null {
       label: "Stop reason",
       value: { kind: "text", text: signal ? `${label} (${signal})` : label },
     });
+  }
+  const commitSha = commitShaFromObject(obj);
+  if (commitSha) {
+    fields.push({ label: "Reviewed commit", value: { kind: "text", text: shortSha(commitSha) } });
   }
 
   let markdown: string | undefined;
@@ -299,7 +350,7 @@ function parseAutoReview(obj: Record<string, unknown>): KnownShape | null {
  * when the agent produced no parseable verdict.
  */
 function parseVerify(obj: Record<string, unknown>): KnownShape | null {
-  if (!("approved" in obj) && !("summary" in obj) && !("error" in obj)) {
+  if (!("approved" in obj) && !("summary" in obj) && !("error" in obj) && !("commitSha" in obj)) {
     return null;
   }
   const fields: DetailField[] = [];
@@ -324,6 +375,10 @@ function parseVerify(obj: Record<string, unknown>): KnownShape | null {
       value: { kind: "count", n: obj.total, noun: "finding" },
     });
   }
+  const commitSha = commitShaFromObject(obj);
+  if (commitSha) {
+    fields.push({ label: "Reviewed commit", value: { kind: "text", text: shortSha(commitSha) } });
+  }
   const items = obj.items;
   if (Array.isArray(items)) {
     const reviewItems = toReviewItems(items);
@@ -346,6 +401,26 @@ function toReviewItems(items: unknown[]): ReviewItem[] {
     issue: String((item as { issue?: unknown }).issue ?? ""),
     suggestion: optionalString((item as { suggestion?: unknown }).suggestion),
   }));
+}
+
+/**
+ * Delivery detail from `@getdevintern/code` (`run-delivery-head.ts`):
+ * `{ commitSha, commitsAfterVerify? }` — the commit the run pushed and how far
+ * it moved past the commit verification approved.
+ */
+function parseDelivery(obj: Record<string, unknown>): KnownShape | null {
+  const commitSha = commitShaFromObject(obj);
+  if (!commitSha) return null;
+  const fields: DetailField[] = [
+    { label: "Delivered commit", value: { kind: "text", text: shortSha(commitSha) } },
+  ];
+  if (typeof obj.commitsAfterVerify === "number") {
+    fields.push({
+      label: "Commits after verification",
+      value: { kind: "count", n: obj.commitsAfterVerify, noun: "commit" },
+    });
+  }
+  return knownShapeResult(undefined, fields);
 }
 
 function parseChangeRequest(obj: Record<string, unknown>): KnownShape | null {

@@ -5,6 +5,7 @@ import {
   ChevronRight,
   CircleAlert,
   CirclePause,
+  Info,
   Minus,
   OctagonAlert,
   X,
@@ -17,7 +18,9 @@ import { FieldBlocks, FieldChips, splitFields } from "@/components/StageDetailFi
 import { Button } from "@/components/ui/button";
 import type { RunRecord, RunStageRecord, StageStatus } from "@/lib/api";
 import { Markdown } from "@/lib/markdown";
-import { parseStageDetail } from "@/lib/stage-detail";
+import { verificationDrift, verificationDriftNote } from "@/lib/run-verification";
+import { shortSha } from "@/lib/sha";
+import { parseStageDetail, stageCommitSha } from "@/lib/stage-detail";
 import type { ParsedStageDetail } from "@/lib/stage-detail";
 import { cn, formatDuration, formatTime } from "@/lib/utils";
 import { STAGE_LABELS, isLongSummary, reportedDuration, statusTone } from "./helpers";
@@ -138,6 +141,7 @@ function StageRow({
   const tone = statusTone(stage.status);
   const duration = reportedDuration(stage);
   const Icon = STAGE_ICONS[stage.status];
+  const commitSha = stageCommitSha(stage.stage, stage.detail);
   const expandable = isExpandable(stage);
   const long = isLongSummary(stage.summary);
   // The outcome stage repeats the run's outcome reason, which the header owns.
@@ -148,6 +152,14 @@ function StageRow({
     <>
       <span className="font-medium text-foreground">{STAGE_LABELS[stage.stage]}</span>
       {stage.status !== "succeeded" ? <StageBadge status={stage.status} /> : null}
+      {commitSha ? (
+        <code
+          title={commitSha}
+          className="rounded bg-muted px-1.5 py-0.5 font-mono text-[0.6875rem] font-normal text-muted-foreground"
+        >
+          {shortSha(commitSha)}
+        </code>
+      ) : null}
       <span className="tabular ml-auto flex items-center gap-2 text-xs text-muted-foreground">
         {duration !== undefined ? <span>{formatDuration(duration)}</span> : null}
         <span className="text-subtle-foreground">{formatTime(stage.createdAt)}</span>
@@ -232,6 +244,7 @@ export function Timeline({
 }) {
   const stages = visibleStages(allStages);
   const tight = compact && stages.length <= 1;
+  const drift = verificationDrift(stages);
   const [overrides, setOverrides] = useState<Record<number, boolean>>({});
   const expandableIds = stages.filter(isExpandable).map((stage) => stage.id);
 
@@ -259,18 +272,29 @@ export function Timeline({
       {stages.length === 0 ? (
         <EmptyState title="No stages recorded" body="This run has no stage records yet." />
       ) : (
-        <ol className="rd-timeline">
-          {stages.map((stage, index) => (
-            <StageRow
-              key={stage.id}
-              stage={stage}
-              run={run}
-              last={index === stages.length - 1}
-              open={isOpen(stage)}
-              onToggle={() => setOverrides((prev) => ({ ...prev, [stage.id]: !isOpen(stage) }))}
-            />
-          ))}
-        </ol>
+        <>
+          {drift ? (
+            <p
+              role="note"
+              className="mb-3 flex max-w-[72ch] items-start gap-2 rounded-md border border-info-border bg-info-subtle px-3 py-2 text-[0.8125rem] leading-[1.5] text-foreground"
+            >
+              <Info className="mt-0.5 size-4 shrink-0 text-info" aria-hidden="true" />
+              <span>{verificationDriftNote(drift)}</span>
+            </p>
+          ) : null}
+          <ol className="rd-timeline">
+            {stages.map((stage, index) => (
+              <StageRow
+                key={stage.id}
+                stage={stage}
+                run={run}
+                last={index === stages.length - 1}
+                open={isOpen(stage)}
+                onToggle={() => setOverrides((prev) => ({ ...prev, [stage.id]: !isOpen(stage) }))}
+              />
+            ))}
+          </ol>
+        </>
       )}
     </section>
   );

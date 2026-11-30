@@ -91,6 +91,7 @@ export interface RunStageRecord {
     | "verify"
     | "auto_review"
     | "change_request"
+    | "delivery"
     | "outcome"
     | "defect_report";
   status: StageStatus;
