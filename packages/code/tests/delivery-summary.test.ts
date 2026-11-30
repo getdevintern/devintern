@@ -139,6 +139,128 @@ describe("composeDeliverySummary", () => {
     expect(verification).toContain("**Auto-review fix 1:**\n- offline e2e: 3/3 pass");
   });
 
+  test("a caveat beside a passing check is cleared by a rerun of the skipped check alone", () => {
+    const caveatsFor = (earlier: string, later: string) => {
+      const verification = parsePrBodySections(
+        composeDeliverySummary(implementation, [
+          { label: "A 1", summary: `## What changed\nx\n## Verification\n- ${earlier}` },
+          { label: "A 2", summary: `## What changed\ny\n## Verification\n- ${later}` },
+        ]),
+      ).verification!;
+      return verification.slice(0, verification.indexOf("(including knip): passes"));
+    };
+
+    expect(caveatsFor("lint passes, typecheck skipped", "typecheck passes")).not.toContain(
+      "A 1: lint passes, typecheck skipped",
+    );
+    // Every skipped check in the line must be rerun before the caveat clears.
+    expect(caveatsFor("lint skipped, typecheck skipped", "typecheck passes")).toContain(
+      "A 1: lint skipped, typecheck skipped",
+    );
+  });
+
+  test("a short check name is cleared only by a later whole-word mention", () => {
+    const verificationFor = (later: string) =>
+      parsePrBodySections(
+        composeDeliverySummary(implementation, [
+          {
+            label: "Verification fix 1",
+            summary: "## What changed\nx\n## Verification\n- CI not run",
+          },
+          {
+            label: "Auto-review fix 1",
+            summary: `## What changed\ny\n## Verification\n- ${later}`,
+          },
+        ]),
+      ).verification!;
+
+    // "ci" inside "specific" is not a mention of CI.
+    expect(verificationFor("Fixed a specific case; typecheck passes")).toContain(
+      "- Verification fix 1: CI not run",
+    );
+    expect(verificationFor("CI: green")).not.toContain("- Verification fix 1: CI not run");
+    // Path segments still count as mentions.
+    const e2e = parsePrBodySections(
+      composeDeliverySummary(implementation, [
+        {
+          label: "Verification fix 1",
+          summary: "## What changed\nx\n## Verification\n- e2e not run",
+        },
+        {
+          label: "Auto-review fix 1",
+          summary: "## What changed\ny\n## Verification\n- packages/e2e/tests/local: 3/3 pass",
+        },
+      ]),
+    ).verification!;
+    expect(e2e).not.toContain("- Verification fix 1: e2e not run");
+  });
+
+  test("a later mention without a passing result keeps the caveat at the top", () => {
+    const caveatsFor = (earlier: string, later: string) => {
+      const verification = parsePrBodySections(
+        composeDeliverySummary(implementation, [
+          {
+            label: "Verification fix 1",
+            summary: `## What changed\nx\n## Verification\n- ${earlier}`,
+          },
+          {
+            label: "Auto-review fix 1",
+            summary: `## What changed\ny\n## Verification\n- ${later}`,
+          },
+        ]),
+      ).verification!;
+      return verification.slice(0, verification.indexOf("(including knip): passes"));
+    };
+
+    expect(caveatsFor("offline e2e not run", "offline e2e still needs network, pending")).toContain(
+      "- Verification fix 1: offline e2e not run",
+    );
+    // "not rerun" is a caveat itself, so it is lifted under its own pass.
+    const rerun = caveatsFor(
+      "typecheck skipped",
+      "Typecheck errors remain in unrelated file; not rerun",
+    );
+    expect(rerun).toContain(
+      "- Auto-review fix 1: Typecheck errors remain in unrelated file; not rerun",
+    );
+    // A passing result in a different clause does not clear the check.
+    expect(caveatsFor("offline e2e not run", "lint passes, offline e2e pending")).toContain(
+      "- Verification fix 1: offline e2e not run",
+    );
+    expect(caveatsFor("offline e2e not run", "offline e2e: 3/3 pass")).not.toContain(
+      "offline e2e not run",
+    );
+  });
+
+  test("skipped test counts and negated phrases are not caveats", () => {
+    const verification = parsePrBodySections(
+      composeDeliverySummary(implementation, [
+        {
+          label: "Auto-review fix 1",
+          summary: [
+            "## What changed",
+            "x",
+            "## Verification",
+            "- bun run test passes (3 skipped as todo)",
+            "- 12 tests skipped by the runner filter, rest pass",
+            "- No tests were not run",
+            "- No checks skipped",
+            "- lint passes; typecheck skipped",
+            "- e2e was not run (no network)",
+          ].join("\n"),
+        },
+      ]),
+    ).verification!;
+    const caveats = verification.slice(0, verification.indexOf("(including knip): passes"));
+
+    expect(caveats).not.toContain("3 skipped as todo");
+    expect(caveats).not.toContain("12 tests skipped");
+    expect(caveats).not.toContain("No tests were not run");
+    expect(caveats).not.toContain("No checks skipped");
+    expect(caveats).toContain("- Auto-review fix 1: lint passes; typecheck skipped");
+    expect(caveats).toContain("- Auto-review fix 1: e2e was not run (no network)");
+  });
+
   test("caveats come only from a pass's verification notes", () => {
     const verification = parsePrBodySections(
       composeDeliverySummary(implementation, passes),

@@ -48,7 +48,46 @@ interface DeliveryPass {
  * visible even when an earlier pass reported the check passing.
  */
 const CAVEAT_PATTERN =
-  /--no-verify|\b(?:could ?n[o']t|can ?n[o']t|cannot|unable to|did ?n[o']t|was ?n[o']t|were ?n[o']t|not) (?:be )?(?:run|ran|execute|executed)\b|\bskipped\b|\bunproven\b/i;
+  /--no-verify|\b(?:could ?n[o']t|can ?n[o']t|cannot|unable to|did ?n[o']t|was ?n[o']t|were ?n[o']t|not) (?:be )?(?:run|ran|re-?run|re-?ran|execute|executed)\b|\bskipped\b|\bunproven\b/i;
+
+/**
+ * The text before a caveat phrase, when it negates the caveat ("No tests were
+ * not run", "No checks skipped"): a negation word at most two words ahead.
+ */
+const NEGATED_PREFIX = /^\s*(?:no|none|nothing|zero)\s+(?:[a-z0-9:`'-]+\s+){0,2}$/i;
+
+/**
+ * The text before `skipped` when it counts skipped test cases ("3 skipped",
+ * "(2 tests skipped"), a test-runner statistic rather than a check that did
+ * not run.
+ */
+const SKIPPED_COUNT_PREFIX = /(?:^|[\s(,])\d+\s+(?:[a-z]+\s+)?$/i;
+
+/**
+ * Whether a report line says a check did not run or was bypassed. Each clause
+ * is judged on its own, so "lint passes; typecheck skipped" is a caveat but
+ * "bun run test passes (3 skipped as todo)" and "No tests were not run" are not.
+ */
+function isCaveatLine(line: string): boolean {
+  if (/--no-verify/i.test(line)) return true;
+  return caveatClauses(line).length > 0;
+}
+
+/**
+ * The clauses of a line that each say a check did not run ("lint passes,
+ * typecheck skipped" → `typecheck skipped`), so a caveat is matched against
+ * later reports by the checks it is about, not the ones that passed beside it.
+ */
+function caveatClauses(line: string): string[] {
+  return line.split(/[;,]|\.\s/).filter((clause) => {
+    const match = CAVEAT_PATTERN.exec(clause);
+    if (!match) return false;
+    const prefix = clause.slice(0, match.index);
+    if (NEGATED_PREFIX.test(prefix)) return false;
+    if (/^skipped$/i.test(match[0]) && SKIPPED_COUNT_PREFIX.test(prefix)) return false;
+    return true;
+  });
+}
 
 /** Bound on one fallback pass output when the agent wrote no summary block. */
 const FALLBACK_PASS_REPORT_LENGTH = 2_000;
@@ -95,7 +134,7 @@ function caveatLines(report: string): string[] {
       .replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "")
       .replace(/^#+\s*/, "")
       .trim();
-    if (line && CAVEAT_PATTERN.test(line) && !lines.includes(line)) lines.push(line);
+    if (line && isCaveatLine(line) && !lines.includes(line)) lines.push(line);
   }
   return lines;
 }
@@ -133,31 +172,77 @@ const CHECK_STOPWORDS = new Set([
 ]);
 
 /**
- * The words naming the check a caveat is about: the text before its reason
- * ("knip could not run in the sandbox" → `knip`, "Not run: offline e2e" →
- * `offline`, `e2e`). Empty for a `--no-verify` commit, which a later pass
- * cannot undo, and when no check name is recognizable.
+ * The words naming each check a caveat is about, one list per caveat clause:
+ * the clause's text before its reason ("knip could not run in the sandbox" →
+ * `knip`, "Not run: offline e2e" → `offline`, `e2e`, "lint passes, typecheck
+ * skipped" → `typecheck`). Empty for a `--no-verify` commit, which a later
+ * pass cannot undo, and when some clause names no recognizable check.
  */
-function caveatCheckTerms(caveat: string): string[] {
+function caveatCheckTerms(caveat: string): string[][] {
   if (/--no-verify/i.test(caveat)) return [];
-  const subject = caveat
+  const perClause = caveatClauses(caveat).map(clauseCheckTerms);
+  return perClause.some((terms) => terms.length === 0) ? [] : perClause;
+}
+
+/** The words naming the check one caveat clause is about. */
+function clauseCheckTerms(clause: string): string[] {
+  const subject = clause
     .replace(new RegExp(CAVEAT_PATTERN.source, "gi"), " ")
     .split(/\b(?:in|on|inside|under|because|due|since|as|here|locally)\b|[—(;]/i)[0]
     .toLowerCase();
-  return (subject.match(/[a-z0-9][a-z0-9._/-]*/g) ?? []).filter(
-    (term) => !CHECK_STOPWORDS.has(term),
-  );
+  return lineTokens(subject).filter((term) => !CHECK_STOPWORDS.has(term));
 }
 
-/** Whether a later report mentions every term naming the caveat's check. */
+/** Lowercase word tokens of a line, without trailing punctuation ("knip." → `knip`). */
+function lineTokens(line: string): string[] {
+  return (line.toLowerCase().match(/[a-z0-9][a-z0-9._/-]*/g) ?? [])
+    .map((token) => token.replace(/[._/-]+$/, ""))
+    .filter(Boolean);
+}
+
+/**
+ * The words a line mentions: each token, plus the parts of a path or dotted
+ * name ("packages/e2e/tests" also mentions `e2e`). Whole words only, so `ci`
+ * is not mentioned by "specific".
+ */
+function mentionedWords(line: string): Set<string> {
+  const words = new Set<string>();
+  for (const token of lineTokens(line)) {
+    words.add(token);
+    for (const part of token.split(/[._/-]+/)) if (part) words.add(part);
+  }
+  return words;
+}
+
+/** A word reporting that a check ran and passed ("passes", "green", "3/3"). */
+const POSITIVE_RESULT_PATTERN =
+  /\b(?:pass|passes|passed|passing|green|ok|succeeded|succeeds)\b|\b\d+\/\d+\b/i;
+
+/**
+ * Whether one later line reports the caveat's check again: the line mentions
+ * every word naming the check, and either a clause naming it reports a passing
+ * result, or the line is itself a caveat (listed under its own pass, so the
+ * earlier one would only repeat it). A mention that is neither ("offline e2e
+ * still needs network, pending") keeps the earlier caveat at the top.
+ */
 function mentionedLater(caveat: string, laterReports: readonly string[]): boolean {
-  const terms = caveatCheckTerms(caveat);
-  if (terms.length === 0) return false;
+  const clauses = caveatCheckTerms(caveat);
+  if (clauses.length === 0) return false;
+  return clauses.every((terms) => checkMentionedLater(terms, laterReports));
+}
+
+/** Whether a later line reports the check named by `terms` again. */
+function checkMentionedLater(terms: readonly string[], laterReports: readonly string[]): boolean {
   return laterReports.some((report) =>
-    report
-      .toLowerCase()
-      .split("\n")
-      .some((line) => terms.every((term) => line.includes(term))),
+    report.split("\n").some((line) => {
+      const words = mentionedWords(line);
+      if (!terms.every((term) => words.has(term))) return false;
+      if (isCaveatLine(line)) return true;
+      return line.split(/[;,]|\.\s/).some((clause) => {
+        const clauseWords = mentionedWords(clause);
+        return terms.some((term) => clauseWords.has(term)) && POSITIVE_RESULT_PATTERN.test(clause);
+      });
+    }),
   );
 }
 
@@ -224,8 +309,9 @@ export function composeDeliverySummary(base: string, passes: readonly DeliveryPa
     .filter(Boolean)
     .join("\n\n");
 
-  // A caveat stays only while no later pass mentions the same check: "Not run:
-  // offline e2e" followed by a pass that ran them 3/3 is no longer true.
+  // A caveat stays only while no later pass reports the same check passing or
+  // not run again: "Not run: offline e2e" followed by a pass that ran them 3/3
+  // is no longer true, but followed by "offline e2e pending" it still is.
   const caveats = parsedPasses.flatMap((pass, index) => {
     const later = parsedPasses.slice(index + 1).map((next) => next.verificationText);
     return pass.caveats
