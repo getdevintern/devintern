@@ -6,6 +6,7 @@ import type { AgentHarness } from "@devintern/agent-harness";
 
 import { runAutoReviewLoop } from "../src/lib/review/auto-review-loop";
 import { autoReviewStage, formatOpenReviewFindings } from "../src/lib/review/auto-review-result";
+import { MAX_DETAIL_LENGTH } from "../src/lib/state/run-recorder";
 import {
   detectNonConvergence,
   extractIdentifiers,
@@ -425,6 +426,69 @@ describe("runAutoReviewLoop", () => {
         { iteration: 2, commitSha: shas[1] },
       ],
     });
+  });
+
+  test("records each review round's verdict, findings, and fix report", async () => {
+    const { deps } = fakeDeps([unapproved, approvedWithItems]);
+    const result = await run(deps, 2, "medium");
+    const detail = autoReviewStage(result).detail;
+
+    expect(detail.rounds).toEqual([
+      {
+        iteration: 1,
+        approved: false,
+        summary: "One blocking finding remains.",
+        blocking: 1,
+        total: 1,
+        items: [
+          {
+            priority: "medium",
+            category: "code-quality",
+            file: "src/a.ts",
+            line: "1",
+            issue: "The exported value is never asserted.",
+          },
+        ],
+        fixed: 1,
+        fixSummary: "applied",
+      },
+      {
+        iteration: 2,
+        approved: true,
+        summary: "Approve; one small note.",
+        blocking: 0,
+        total: 1,
+        items: [
+          {
+            priority: "low",
+            category: "code-quality",
+            file: "src/a.ts",
+            line: "1",
+            issue: "Rename the helper.",
+          },
+        ],
+      },
+    ]);
+  });
+
+  test("drops round findings oldest first to keep the stage detail parseable", async () => {
+    const huge = (n: number): ReviewFeedback => ({
+      summary: `Round ${n}.`,
+      approved: false,
+      items: Array.from({ length: 25 }, (_, i) => ({
+        ...distinct(n * 100 + i),
+        issue: `${"x".repeat(300)} ${n}-${i}`,
+      })),
+    });
+    const { deps } = fakeDeps([huge(1), huge(2), huge(3), huge(4)]);
+    // Repeated-finding detection must not stop the loop early here.
+    const result = await run(deps, 3, "medium");
+    const detail = autoReviewStage(result).detail;
+
+    expect(JSON.stringify(detail).length).toBeLessThan(MAX_DETAIL_LENGTH);
+    expect(detail.rounds?.[0]?.items).toBeUndefined();
+    expect(detail.rounds?.at(-1)?.items?.length).toBe(25);
+    expect(detail.rounds?.map((round) => round.total)).toEqual(detail.rounds?.map(() => 25));
   });
 });
 

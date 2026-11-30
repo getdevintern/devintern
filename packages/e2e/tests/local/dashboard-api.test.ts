@@ -42,7 +42,13 @@ interface RunDetailResponse {
     attempt?: number;
     outcomeReason?: string;
   };
-  stages: Array<{ runId: number; stage: string; status: string }>;
+  stages: Array<{
+    runId: number;
+    stage: string;
+    status: string;
+    createdAt: number;
+    startedAt?: number;
+  }>;
   retry: {
     eligible: boolean;
     kind?: string;
@@ -202,6 +208,12 @@ test.skipIf(!builtCli)(
       expect(detail.stages.length).toBeGreaterThan(0);
       expect(detail.stages.every((stage) => stage.runId === run.id)).toBe(true);
       expect(detail.stages.map((stage) => stage.stage)).toContain("implementation");
+      // The implementation stage records when the agent started, so the
+      // timeline can order it before later stages even when it is re-recorded.
+      const implementation = detail.stages.find((stage) => stage.stage === "implementation");
+      expect(implementation?.startedAt).toBeTypeOf("number");
+      expect(implementation!.startedAt!).toBeLessThanOrEqual(implementation!.createdAt);
+      expect(implementation!.startedAt!).toBeGreaterThanOrEqual(detail.run.startedAt);
       // A succeeded run has no retry write path to trigger.
       expect(detail.retry.eligible).toBe(false);
       expect(detail.harnessLogs).toBeArray();

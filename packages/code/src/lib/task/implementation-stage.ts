@@ -6,14 +6,19 @@ import {
   replaceRunStage,
 } from "../state/run-recorder";
 
-/** Extract the `report` string from a recorded stage's JSON detail. */
-function readStageReport(detail: string | undefined): string | undefined {
-  if (!detail) return undefined;
+/** Extract the `report` and agent `durationMs` from a recorded stage's JSON detail. */
+function readStageDetail(detail: string | undefined): { report?: string; durationMs?: number } {
+  if (!detail) return {};
   try {
-    const parsed = JSON.parse(detail) as { report?: unknown };
-    return typeof parsed.report === "string" && parsed.report.trim() ? parsed.report : undefined;
+    const parsed = JSON.parse(detail) as { report?: unknown; durationMs?: unknown };
+    return {
+      ...(typeof parsed.report === "string" && parsed.report.trim()
+        ? { report: parsed.report }
+        : {}),
+      ...(typeof parsed.durationMs === "number" ? { durationMs: parsed.durationMs } : {}),
+    };
   } catch {
-    return undefined;
+    return {};
   }
 }
 
@@ -48,6 +53,7 @@ export function recordImplementationStage(
   const { incomplete, report } = implementationReport;
 
   const stage = {
+    startedAt: implementationStartedAt,
     status: incomplete ? ("failed" as const) : ("succeeded" as const),
     summary: incomplete
       ? `incomplete implementation with ${harnessName}`
@@ -65,13 +71,18 @@ export function recordImplementationStage(
   if (!recorded) {
     recordRunStage("implementation", stage);
   } else {
-    const recordedReport = readStageReport(recorded.detail);
+    const { report: recordedReport, durationMs: recordedDuration } = readStageDetail(
+      recorded.detail,
+    );
     const reportChanged = report !== undefined && report !== recordedReport;
     if (recorded.status !== stage.status || reportChanged) {
       replaceRunStage("implementation", {
         ...stage,
         detail: {
           ...stage.detail,
+          // Keep the agent's own time from the early record; this pass runs
+          // after verify and self-review, so its clock covers the whole run.
+          ...(recordedDuration === undefined ? {} : { durationMs: recordedDuration }),
           ...(recordedReport === undefined || recordedReport === report
             ? {}
             : { agentReport: recordedReport }),

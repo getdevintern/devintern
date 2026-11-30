@@ -797,6 +797,27 @@ describe("RunStore", () => {
     expect(stages[0]).toMatchObject({ status: "failed", summary: "halt" });
   });
 
+  test("stages record when their work began, and a replacement keeps it", () => {
+    const id = store.createRun({ origin: "task", taskKey: "PROJ-ST" });
+    store.addStage(id, "implementation", "succeeded", "early", undefined, 1_000);
+    store.addStage(id, "verify", "succeeded", "ok");
+    store.replaceStage(id, "implementation", "failed", "halt");
+
+    const stages = store.listStages(id);
+    const implementation = stages.find((stage) => stage.stage === "implementation");
+    expect(implementation?.startedAt).toBe(1_000);
+    expect(stages.find((stage) => stage.stage === "verify")?.startedAt).toBeUndefined();
+  });
+
+  test("replacing a stage without a start time keeps the old row's creation time", () => {
+    const id = store.createRun({ origin: "task", taskKey: "PROJ-ST2" });
+    store.addStage(id, "implementation", "succeeded", "early");
+    const early = store.listStages(id)[0]!;
+    store.replaceStage(id, "implementation", "failed", "halt");
+
+    expect(store.listStages(id)[0]?.startedAt).toBe(early.createdAt);
+  });
+
   test("replaceRunStage corrects the active run's recorded stage", () => {
     beginRun({ origin: "task", taskKey: "PROJ-RS2" });
     const runId = getActiveRunContext()!.id;

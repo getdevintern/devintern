@@ -97,6 +97,8 @@ export interface RunStageRecord {
   summary?: string;
   detail?: string;
   createdAt: number;
+  /** When the stage's work began (absent on records from older workers). */
+  startedAt?: number;
 }
 
 export interface TaskActivityResponse {

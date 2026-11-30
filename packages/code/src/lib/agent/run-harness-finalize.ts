@@ -419,6 +419,7 @@ export async function reviewImplementation(
 
   const branch = await Utils.getCurrentBranch();
   if (!(ctx.autoReview && branch)) return true;
+  const reviewStartedAt = Date.now();
   try {
     console.log("\n🔄 Running auto-review loop (without pushing)...");
     const baseOutputDir = resolveOutputDir();
@@ -451,7 +452,7 @@ export async function reviewImplementation(
       mediaType: "application/json",
     });
     console.log(`\n📄 Auto-review summary saved to: ${summaryPath}`);
-    recordRunStage("auto_review", autoReviewStage(result));
+    recordRunStage("auto_review", autoReviewStage(result, reviewStartedAt));
     state.autoReviewOutcome = {
       unresolvedFindings: result.unresolved.length,
       openFindings: formatOpenReviewFindings(result),
@@ -467,11 +468,7 @@ export async function reviewImplementation(
   } catch (error) {
     if (error instanceof UsageLimitError) throw error;
     state.hookValidated = false;
-    recordRunStage("auto_review", {
-      status: "failed",
-      summary: `loop errored: ${(error as Error).message}`,
-      detail: { stopReason: "error" },
-    });
+    recordRunStage("auto_review", autoReviewStage(error as Error, reviewStartedAt));
     console.warn(`\n⚠️  Auto-review loop failed: ${(error as Error).message}`);
     console.log("   Continuing with push and PR creation...");
   }
