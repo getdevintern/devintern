@@ -10,6 +10,7 @@ import type { AutomationSchedule, AutomationsResponse, RunRecord, RunsResponse }
 import { isDemoMode } from "@/lib/demo";
 import { Markdown } from "@/lib/markdown";
 import { formatRunOrigin } from "@/lib/run-origin";
+import { outcomeReasonText } from "@/lib/run-outcome";
 import {
   jobKind,
   jobKindLabel,
@@ -115,14 +116,14 @@ function RecentRuns({
                 {run.outcomeReason || run.prNumber !== undefined || run.prUrl ? (
                   <span
                     className="ad-run-detail min-w-0 truncate text-xs text-muted-foreground"
-                    title={run.outcomeReason}
+                    title={outcomeReasonText(run)}
                   >
                     {run.prNumber !== undefined || run.prUrl ? (
                       <span className="mr-2">
                         <RunResult run={run} />
                       </span>
                     ) : null}
-                    {run.outcomeReason}
+                    {outcomeReasonText(run)}
                   </span>
                 ) : null}
               </a>

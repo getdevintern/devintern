@@ -296,10 +296,13 @@ with the user and other tasks, and the sandbox blocks new worktrees. Seeing the 
 enough only for a per-file rule such as a lint max-lines limit; type errors, import cycles,
 build and test failures can come from your change in files you never touched, so re-run those.
 If every failure reproduces unchanged on the base and making that gate pass is not the task's
-goal, use status=partial with a reason that starts with pre-existing on base: and says how you
-confirmed it, like
-pre-existing on base: bun run lint max-lines in foo.ts, same error on base; task work complete.
+goal, the task counts as complete: use status=partial with a reason that starts with pre-existing on base:
+followed by one short sentence naming the failing check, like
+pre-existing on base: the line limit check fails on foo.ts the same way on the base commit.
+Describe how you confirmed it in the Verification section, not in the reason.
+Use status=partial without that prefix only when part of the task's own work is left undone.
 Use status=blocked if you cannot confirm this, or if the task's goal is to make that gate pass.
 Finding nothing to do is not blocked: if the work was already done or there was nothing
 to change, either omit the line or use status=noop. Omit the line when you met the goal.
-Keep the reason on one line, under ${OUTCOME_REASON_MAX_LENGTH} characters, without double quotes.`;
+The reason is shown to people as is: write one plain sentence, without commands, file system paths,
+commit hashes or process details. Keep it on one line, under ${OUTCOME_REASON_MAX_LENGTH} characters, without double quotes.`;
