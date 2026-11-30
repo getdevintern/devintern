@@ -370,6 +370,7 @@ describe("devintern worker read-only dashboard commands", () => {
     expect(run("stats", ["--window", "all"]).stdout).toContain(
       "Success rate:     50% (excludes auto-merge)",
     );
+    expect(run("stats", ["--window", "all"]).stdout).toContain("PRs merged:       1");
     expect(run("status", []).stdout).toContain("Ad-hoc:     1 pending, 0 running");
     expect(run("logs", []).stdout).toContain("Processing PROJ-1");
     const merged = run("prs", ["--state", "merged"]);

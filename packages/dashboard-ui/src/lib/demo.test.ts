@@ -21,6 +21,17 @@ function staticHost(files: Record<string, unknown>) {
   return { hostFetch, requests };
 }
 
+/** Monday-aligned week start the stats buckets use. */
+function mondayOf(epochMs: number): string {
+  const date = new Date(epochMs);
+  const daysSinceMonday = (date.getUTCDay() + 6) % 7;
+  return new Date(
+    Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() - daysSinceMonday),
+  )
+    .toISOString()
+    .slice(0, 10);
+}
+
 function demoFetch(files: Record<string, unknown>) {
   const host = staticHost({ "data/meta.json": { exportedAt: EXPORTED_AT }, ...files });
   const fetch = createDemoFetch({
@@ -67,6 +78,24 @@ test("filters the run list from the full recording", async () => {
   expect(body.total).toBe(1);
   expect(body.runs.map((r) => r.id)).toEqual([2]);
   expect(body.runs[0]?.startedAt).toBe(LOADED_AT);
+});
+
+test("fills merged-PR counts in a stats recording that predates them", async () => {
+  const weekStart = mondayOf(EXPORTED_AT - 60_000);
+  const { fetch } = demoFetch({
+    "data/api/stats.window-7d.json": {
+      window: "7d",
+      stats: { runsPerWeek: [{ weekStart, count: 1 }] },
+    },
+    "data/api/agent-prs.state-merged.json": {
+      prs: [{ mergedAt: EXPORTED_AT - 60_000 }],
+    },
+  });
+  const body = (await (await fetch("/api/stats?window=7d")).json()) as {
+    stats: { mergedPrs: number; mergedPrsPerWeek: { weekStart: string; count: number }[] };
+  };
+  expect(body.stats.mergedPrs).toBe(1);
+  expect(body.stats.mergedPrsPerWeek).toEqual([{ weekStart, count: 1 }]);
 });
 
 test("reports unrecorded endpoints as 404 even behind an SPA fallback", async () => {

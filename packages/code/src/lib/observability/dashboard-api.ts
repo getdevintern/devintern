@@ -24,13 +24,7 @@ import { RunStore } from "../state/run-recorder";
 import { RUN_OUTCOME_CLASSES, isRunOutcomeClass } from "../state/run-outcome";
 import type { RunOutcomeClass } from "../state/run-outcome";
 import { hostTimeZone, isValidTimeZone } from "../state/run-activity";
-import type {
-  RunOrigin,
-  RunRecord,
-  RunStageRecord,
-  RunStats,
-  RunStatus,
-} from "../state/run-recorder";
+import type { RunOrigin, RunRecord, RunStageRecord, RunStatus } from "../state/run-recorder";
 import { InjectedTaskStore } from "../state/injected-tasks";
 import { readRunLineage } from "../state/run-lineage";
 import { readTaskDependents } from "./task-links";
@@ -81,6 +75,8 @@ import {
   readConfiguredSourceHealth,
 } from "./dashboard-sources";
 import type { ConfiguredSource, DashboardSourcesResult } from "./dashboard-sources";
+import { readStats } from "./dashboard-stats";
+import type { DashboardStats } from "./dashboard-stats";
 import { scheduledJobRunFilter, toAutomationView } from "./dashboard-automation-view";
 import type { DashboardAutomationView } from "./dashboard-automation-view";
 import { RUN_ORIGINS, RUN_STATUSES } from "./dashboard-run-filters";
@@ -594,8 +590,8 @@ export class DashboardData {
     this.inflightAutomationRuns.delete(automationId);
   }
 
-  getStats(windowMs: number | null, timeZone?: string): RunStats | null {
-    return this.read(null, (stores) => stores.runs.getStats(windowMs, timeZone));
+  getStats(windowMs: number | null, timeZone?: string): DashboardStats | null {
+    return this.read(null, (stores) => readStats(stores.runs, stores.state, windowMs, timeZone));
   }
 
   getQueueStats(): WorkerQueueStats {

@@ -25,6 +25,7 @@ import {
   RUNS_ALL_FILE,
   SNAPSHOT_DATA_DIR,
   snapshotFile,
+  withDemoMergedPrs,
 } from "./demo-snapshot";
 
 /** Whether this build serves a recorded snapshot instead of a live server. */
@@ -116,6 +117,19 @@ export function createDemoFetch(options: DemoFetchOptions): typeof fetch {
     );
     return runs;
   };
+  const mergedPrsFile =
+    snapshotFile("/api/agent-prs?state=merged") ??
+    `${SNAPSHOT_DATA_DIR}/api/agent-prs.state-merged.json`;
+  let mergedPrs: Promise<{ mergedAt?: number }[]> | undefined;
+  const recordedMergedPrs = (): Promise<{ mergedAt?: number }[]> => {
+    // Older snapshots predate the stats fields; the merged list is recorded
+    // either way, so derive the counts from it.
+    mergedPrs ??= load(mergedPrsFile).then((body) => {
+      const prs = body && typeof body === "object" ? (body as { prs?: unknown }).prs : undefined;
+      return Array.isArray(prs) ? (prs as { mergedAt?: number }[]) : [];
+    });
+    return mergedPrs;
+  };
   let notifications: Promise<NotificationRecord[]> | undefined;
   const fixtureNotifications = (): Promise<NotificationRecord[]> => {
     notifications ??= recordedRuns().then((all) =>
@@ -154,6 +168,10 @@ export function createDemoFetch(options: DemoFetchOptions): typeof fetch {
       const all = await recordedRuns();
       const recordedIds = new Set(all.map((run) => run.id));
       body = classifyDemoRunDetail(pruneUnrecordedLineage(body, recordedIds), all);
+    }
+    if (target.split("?")[0] === "/api/stats") {
+      // Count merges at recording time, before the rebase shifts the weeks.
+      body = withDemoMergedPrs(body, await recordedMergedPrs(), loadedAt - delta);
     }
     return jsonResponse(200, rebaseTimestamps(body, delta));
   };

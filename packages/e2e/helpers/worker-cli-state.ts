@@ -180,6 +180,7 @@ export interface CliStats {
   stats: {
     totals: { runs: number; byStatus: Record<string, number> };
     byOrigin: Record<string, number>;
+    mergedPrs?: number;
   } | null;
 }
 

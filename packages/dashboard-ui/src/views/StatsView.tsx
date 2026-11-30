@@ -309,12 +309,17 @@ export function SummaryRow({ stats }: { stats: Stats }) {
   return (
     <div
       data-slot="stats-summary"
-      className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-border bg-border lg:grid-cols-4 [&>div]:bg-card"
+      className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-border bg-border lg:grid-cols-5 [&>div]:bg-card"
     >
       <Metric
         label="Runs"
         value={String(stats.totals.runs)}
         detail={`${weeks} week${weeks === 1 ? "" : "s"} · ${byStatus.in_progress} in progress`}
+      />
+      <Metric
+        label="PRs merged"
+        value={stats.mergedPrs === undefined ? "–" : String(stats.mergedPrs)}
+        detail="agent PRs merged"
       />
       <Metric
         label="Success rate"

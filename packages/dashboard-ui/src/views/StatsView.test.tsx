@@ -63,6 +63,17 @@ test("summary details use the non-auto-merge counts behind the rates", () => {
   expect(html).toContain("0 handed to a human");
 });
 
+test("summary shows the merged-PR count, or a dash when the worker omits it", () => {
+  const reported = renderToStaticMarkup(
+    createElement(SummaryRow, { stats: stats({ mergedPrs: 12 }) }),
+  );
+  expect(reported).toContain("PRs merged");
+  expect(reported).toContain(">12</div>");
+  const older = renderToStaticMarkup(createElement(SummaryRow, { stats: stats() }));
+  expect(older).toContain("PRs merged");
+  expect(older).toContain("–");
+});
+
 test("auto-merge summary shows merged and left-for-review counts", () => {
   const html = renderToStaticMarkup(createElement(AutoMergeSummary, { stats: stats() }));
   expect(html).toContain("Rates exclude auto-merge decisions");
