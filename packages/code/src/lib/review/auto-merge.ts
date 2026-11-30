@@ -69,6 +69,8 @@ export interface AutoMergePolicy extends MergePathPolicy {
    * merges them. Unset or empty disables labeling.
    */
   reviewLabel?: string;
+  /** Label added to PRs auto-merge merges; unset or empty disables labeling. */
+  mergedLabel?: string;
   /**
    * `false` when the worker does not review a PR again after new commits
    * (`auto_merge_recheck_on_push = false`). Only changes the status
@@ -714,6 +716,7 @@ async function mergeAtHead(
     headSha: pr.head.sha,
     ...(decision.viaReview ? { agentReason: decision.reason } : {}),
   });
+  await syncLabel(ctx, policy.mergedLabel, true);
   if (verbose) console.log(`   merge commit ${merge.sha ?? "(unknown)"}`);
   return { outcome: "merged", message };
 }
@@ -807,7 +810,7 @@ export async function autoMergePr(
   if (alreadyPosted) {
     // The status comment is already in place; re-add the label (idempotent)
     // in case it was removed while the PR still waits.
-    if (labelLeftOpen) await syncReviewLabel(ctx, true);
+    if (labelLeftOpen) await syncLabel(ctx, options.policy.reviewLabel, true);
   } else if (decision.kind === "stop" && decision.leftOpen && result.outcome !== "failed") {
     // Failures (an unreadable check status) are retried: only the final
     // attempt below posts, like any other failure.
@@ -982,19 +985,14 @@ async function postStatus(
     console.warn(`⚠️  Failed to update the auto-merge status comment: ${(error as Error).message}`);
   }
   if (options.syncLabel === false) return;
-  await syncReviewLabel(ctx, status.kind === "left-open");
+  await syncLabel(ctx, ctx.options.policy.reviewLabel, status.kind === "left-open");
 }
 
-/** Add (left open) or remove the review label; never in dry runs; failures only warn. */
-async function syncReviewLabel(ctx: GateContext, leftOpen: boolean): Promise<void> {
-  if (ctx.options.dryRun || ctx.options.noComment) return;
-  const label = ctx.options.policy.reviewLabel?.trim();
-  if (!label) return;
-  try {
-    await (leftOpen ? ctx.github.addLabel(label) : ctx.github.removeLabel(label));
-  } catch (error) {
-    console.warn(
-      `⚠️  Failed to ${leftOpen ? "add" : "remove"} the ${label} label: ${(error as Error).message}`,
-    );
-  }
+/** Add or remove a policy label; never in dry runs; failures only warn. */
+async function syncLabel(ctx: GateContext, rawLabel: string | undefined, add: boolean) {
+  const label = rawLabel?.trim();
+  if (ctx.options.dryRun || ctx.options.noComment || !label) return;
+  await (add ? ctx.github.addLabel(label) : ctx.github.removeLabel(label)).catch((error: Error) =>
+    console.warn(`⚠️  Failed to ${add ? "add" : "remove"} the ${label} label: ${error.message}`),
+  );
 }

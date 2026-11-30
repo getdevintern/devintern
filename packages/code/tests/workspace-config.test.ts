@@ -1196,6 +1196,7 @@ remote = "git@github.com:acme/api.git"
       denyPaths: [],
       reviewPaths: [],
       reviewLabel: "needs-human-review",
+      mergedLabel: "auto-merged",
       recheckOnPush: false,
       policy: "strict",
     });
@@ -1221,6 +1222,20 @@ ${base}`).workspace.autoMerge.reviewLabel;
     expect(parse('"  triage  "')).toBe("triage");
     expect(parse('""')).toBe("");
     expect(() => parse("true")).toThrow(/auto_merge_review_label must be a string/);
+  });
+
+  test("auto_merge_merged_label defaults to auto-merged; an empty string disables it", () => {
+    const parse = (line: string) =>
+      parseWorkspaceConfig(`
+[workspace]
+${line}
+${base}`).workspace.autoMerge.mergedLabel;
+    expect(parse("")).toBe("auto-merged");
+    expect(parse('auto_merge_merged_label = "  bot-merged  "')).toBe("bot-merged");
+    expect(parse('auto_merge_merged_label = ""')).toBe("");
+    expect(() => parse("auto_merge_merged_label = 1")).toThrow(
+      /auto_merge_merged_label must be a string/,
+    );
   });
 
   test("parses the policy, agent override, and per-repo path lists", () => {
@@ -1254,6 +1269,7 @@ remote = "git@github.com:acme/web.git"
       denyPaths: ["db/migrations/**"],
       reviewPaths: [],
       reviewLabel: "needs-human-review",
+      mergedLabel: "auto-merged",
       recheckOnPush: true,
       policy: "strict",
       agent: { model: "sonnet" },
