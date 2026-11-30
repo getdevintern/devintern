@@ -297,16 +297,20 @@ async function processGitLabEvent({ event, target }: QueuedGitLabWebhook): Promi
       // restart has to start the retry.
       if (claim === "inFlight") throw new Error("GitLab CI repair already in progress");
     }
-    let repaired = false;
+    let outcome: GitLabCiRepairOutcome | undefined;
     try {
-      await runGitLabCiRepair(client, target, serializationKey, current.head, snapshot);
-      repaired = true;
+      outcome = await runGitLabCiRepair(client, target, serializationKey, current.head, snapshot);
     } finally {
-      // A failed or deferred repair stays retryable by a later delivery.
-      if (ledger && repaired) {
+      // A failed or deferred repair stays retryable by a later delivery. A
+      // superseded one is settled for this head SHA (the key names it, and
+      // the head has moved), but no repair ran, so its failed jobs are not
+      // recorded as covered.
+      if (ledger && outcome === "repaired") {
         for (const jobId of failedJobIds(snapshot.failures)) {
           ledger.markProcessed(CI_REPAIR_SOURCE, ciRepairJobKey(baseKey, jobId));
         }
+        ledger.completeDelivery(CI_REPAIR_SOURCE, repairKey);
+      } else if (ledger && outcome === "superseded") {
         ledger.completeDelivery(CI_REPAIR_SOURCE, repairKey);
       } else if (ledger) ledger.abandonDelivery(CI_REPAIR_SOURCE, repairKey);
     }
@@ -360,13 +364,20 @@ function hasRetriedFailure(
   );
 }
 
+/**
+ * How a GitLab CI repair ended without throwing: `"repaired"` when the fix
+ * run completed, `"superseded"` when it never started because the MR head
+ * moved past the failing SHA.
+ */
+type GitLabCiRepairOutcome = "repaired" | "superseded";
+
 async function runGitLabCiRepair(
   client: GitLabReviewsClient,
   target: AgentPr,
   serializationKey: string,
   head: { sha: string; ref: string },
   snapshot: GitLabCiSnapshot,
-): Promise<void> {
+): Promise<GitLabCiRepairOutcome> {
   const rawLogs = await client.getJobTraces(target.projectPath, snapshot.jobIds);
   const { truncateCiLogs } = await import("../acquirers/ci-failure-watcher");
   const feedbackDir = mkdtempSync(join(tmpdir(), "devintern-gitlab-webhook-ci-"));
@@ -398,9 +409,10 @@ async function runGitLabCiRepair(
       console.log(
         `⏭️  GitLab CI repair for ${target.projectPath}!${target.changeNumber}: head moved; skipping the stale repair`,
       );
-      return;
+      return "superseded";
     }
     if (!ok) throw new Error("GitLab CI repair did not complete");
+    return "repaired";
   } finally {
     rmSync(feedbackDir, { recursive: true, force: true });
   }
