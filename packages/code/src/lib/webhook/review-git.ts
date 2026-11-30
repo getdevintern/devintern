@@ -121,7 +121,7 @@ export async function runTriggeredAutoReview(params: {
       );
     } else {
       console.warn(
-        `⚠️  Auto-review completed but some issues remain after ${autoReviewResult.iterations} fix cycle(s)`,
+        `⚠️  Auto-review completed but some issues remain after ${autoReviewResult.iterations} fix cycle(s) (stop reason: ${autoReviewResult.stopReason}${autoReviewResult.nonConvergence ? `, ${autoReviewResult.nonConvergence}` : ""})`,
       );
     }
 
@@ -328,7 +328,7 @@ export async function runAutoReviewBeforePush(
       );
     } else {
       console.warn(
-        `⚠️  Auto-review completed but some issues remain after ${autoReviewResult.iterations} fix cycle(s)`,
+        `⚠️  Auto-review completed but some issues remain after ${autoReviewResult.iterations} fix cycle(s) (stop reason: ${autoReviewResult.stopReason}${autoReviewResult.nonConvergence ? `, ${autoReviewResult.nonConvergence}` : ""})`,
       );
     }
 

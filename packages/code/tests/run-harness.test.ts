@@ -114,11 +114,12 @@ let prResult: {
   unsupportedPlatform?: boolean;
   permanent?: boolean;
 };
-let prCreateOptions: { artifactComment?: string } | undefined;
+let prCreateOptions: { artifactComment?: string; openReviewFindings?: string } | undefined;
 let postImplementationCommentMock: ReturnType<typeof mock>;
 let recordedStages: Array<{ stage: string; data: unknown }>;
 let recordedPrFailures: string[] = [];
 let autoReviewError: Error | undefined;
+let autoReviewResult: Record<string, unknown> | undefined;
 
 const HEAD_BEFORE = "1111111111111111111111111111111111111111";
 const HEAD_AFTER = "2222222222222222222222222222222222222222";
@@ -219,7 +220,7 @@ mock.module("../src/lib/code-host", () => ({
       _sourceBranch: string,
       _targetBranch: string,
       _implementationSummary: string,
-      options?: { artifactComment?: string },
+      options?: { artifactComment?: string; openReviewFindings?: string },
     ) {
       prCreateOptions = options;
       return prResult;
@@ -263,7 +264,16 @@ mock.module("../src/lib/review/auto-review-loop", () => ({
     autoReviewCalls++;
     autoReviewOptions.push(options);
     if (autoReviewError) throw autoReviewError;
-    return { success: true, iterations: 1, finalFeedback: [], unresolved: [], history: [] };
+    return (
+      autoReviewResult ?? {
+        success: true,
+        iterations: 1,
+        finalFeedback: [],
+        unresolved: [],
+        stopReason: "approved",
+        history: [],
+      }
+    );
   },
   getPRDiff: () => "diff --git a/file b/file",
   runAgentPrompt: async (
@@ -407,6 +417,7 @@ beforeEach(() => {
   recordedStages = [];
   recordedPrFailures = [];
   autoReviewError = undefined;
+  autoReviewResult = undefined;
   pipelineConfig = undefined;
   prResult = { success: true, url: "https://github.com/o/r/pull/1", warnings: [] };
   prCreateOptions = undefined;
@@ -1335,6 +1346,60 @@ describe("runAgentHarness git delivery", () => {
     expect(autoReviewCalls).toBe(1);
     expect(hookCalls).toBe(2);
     expect(tracker.transitionStatus).toHaveBeenCalledWith("TASK-1", "In Review");
+  });
+
+  test("records the auto-review stop reason and open findings in the stage", async () => {
+    scenario.stdout = "done";
+    const open = {
+      priority: "medium",
+      category: "bug",
+      file: "src/a.ts",
+      line: "4",
+      issue: "Errors are swallowed.",
+      suggestion: "Rethrow.",
+    };
+    autoReviewResult = {
+      success: false,
+      iterations: 3,
+      finalFeedback: { summary: "still open", items: [open], approved: false },
+      unresolved: [open],
+      stopReason: "non_convergent",
+      nonConvergence: "flat_blocking_count",
+      history: [],
+    };
+
+    await runAgentHarness({ ...baseInput(), createPr: true, autoReview: true });
+
+    const stage = recordedStages.find((entry) => entry.stage === "auto_review");
+    const data = stage?.data as {
+      status?: string;
+      summary?: string;
+      detail?: { stopReason?: string; nonConvergence?: string; unresolved?: unknown[] };
+    };
+    expect(data.status).toBe("failed");
+    expect(data.detail?.stopReason).toBe("non_convergent");
+    expect(data.detail?.nonConvergence).toBe("flat_blocking_count");
+    expect(data.detail?.unresolved).toEqual([open]);
+    expect(data.summary).toContain("stopped early, not converging, 1 unresolved");
+    expect(data.summary).toContain("[medium] src/a.ts:4: Errors are swallowed.");
+    // The run still delivers the PR.
+    expect(tracker.transitionStatus).toHaveBeenCalledWith("TASK-1", "In Review");
+    // The open findings go into the PR body.
+    expect(prCreateOptions?.openReviewFindings).toContain("not converging");
+    expect(prCreateOptions?.openReviewFindings).toContain(
+      "- **medium** `src/a.ts:4`: Errors are swallowed.",
+    );
+  });
+
+  test("records an errored auto-review loop with a stop reason", async () => {
+    scenario.stdout = "done";
+    autoReviewError = new Error("reviewer crashed");
+
+    await runAgentHarness({ ...baseInput(), createPr: true, autoReview: true });
+
+    const stage = recordedStages.find((entry) => entry.stage === "auto_review");
+    const data = stage?.data as { detail?: { stopReason?: string } } | undefined;
+    expect(data?.detail?.stopReason).toBe("error");
   });
 
   test("verifies the committed diff before pushing", async () => {

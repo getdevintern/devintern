@@ -316,6 +316,18 @@ describe("prompt instruction", () => {
     expect(prompt).toContain("enough only for a per-file rule such as a lint max-lines limit");
     expect(prompt).toContain("type errors, import cycles,\nbuild and test failures");
     expect(prompt).toContain("reason that starts with pre-existing on base:");
+    expect(prompt).toContain("Describe how you confirmed it in the Verification section");
+    expect(prompt).toContain(
+      "Use status=partial without that prefix only when part of the task's own work is left undone.",
+    );
+  });
+
+  test("outcome reasons are one plain sentence without process jargon", () => {
+    const prompt = withImplementationSummary("Do the task.");
+    expect(prompt).toContain("The reason is shown to people as is: write one plain sentence");
+    expect(prompt).toContain(
+      "without commands, file system paths,\ncommit hashes or process details",
+    );
     expect(prompt).toContain(
       "Use status=blocked if you cannot confirm this, or if the task's goal is to make that gate pass.",
     );
