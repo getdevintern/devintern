@@ -15,7 +15,7 @@ import {
 import type { LucideIcon } from "lucide-react";
 
 import { RunResult } from "@/components/RunResult";
-import { EmptyState, StatusBadge } from "@/components/shared";
+import { EmptyState, StatusBadge, StatusPill } from "@/components/shared";
 import type { StatusTone } from "@/components/shared";
 import { TicketKey } from "@/components/TicketKey";
 import { Button } from "@/components/ui/button";
@@ -27,7 +27,13 @@ import { dropHeadline, runReport } from "@/lib/run-report";
 import type { RunReport } from "@/lib/run-report";
 import type { RunDetailResponse, RunLineageParent, RunRecord } from "@/lib/api";
 import { formatRunOrigin } from "@/lib/run-origin";
-import { isUnsuccessfulRun, runCause } from "@/lib/run-outcome";
+import {
+  isUnsuccessfulRun,
+  KNOWN_ISSUE_LABEL,
+  outcomeReasonText,
+  runCause,
+  succeededOutcome,
+} from "@/lib/run-outcome";
 import { runPrHref, runWorkLink } from "@/lib/run-work";
 import { cn, formatDuration, formatTime } from "@/lib/utils";
 import { attemptInfo, runTitle, statusTone } from "./run-detail/helpers";
@@ -75,7 +81,29 @@ function bannerShows(run: RunRecord): boolean {
 
 /** Whether the Report card, not the outcome panel, carries this run's headline. */
 function reportLeadsHeadline(run: RunRecord, report?: RunReport): boolean {
-  return Boolean(report?.headline) && run.status === "succeeded" && !run.outcomeReason;
+  return Boolean(report?.headline) && run.status === "succeeded" && !headlineReason(run);
+}
+
+/**
+ * The outcome reason that the outcome panel states as its headline. A known
+ * issue on a completed task is not the headline: the task's result is, and
+ * the known issue gets its own secondary line.
+ */
+function headlineReason(run: RunRecord): string | undefined {
+  return succeededOutcome(run)?.kind === "known_issue" ? undefined : outcomeReasonText(run);
+}
+
+/** The outcome panel's headline, or undefined when another element states it. */
+function outcomeHeadline(run: RunRecord, report?: RunReport): string | undefined {
+  // A succeeded report run leads its Report card with the headline instead.
+  if (reportLeadsHeadline(run, report)) return undefined;
+  // The failure banner already states a classified run's cause.
+  const bannerCause = bannerShows(run) ? runCause(run) : undefined;
+  if (run.outcomeReason !== undefined && run.outcomeReason === bannerCause) return undefined;
+  const reason = headlineReason(run) ?? report?.headline;
+  if (reason || run.status !== "succeeded") return reason;
+  if (runPrHref(run) && run.prNumber !== undefined) return `Pull request #${run.prNumber} opened`;
+  return succeededOutcome(run)?.kind === "known_issue" ? "Task complete" : "Completed";
 }
 
 /** The one place every run answers "what happened": outcome, why, and retry state. */
@@ -90,28 +118,16 @@ function OutcomePanel({
 }) {
   const { confirming, setConfirming, posting, feedback, handleRetry } = retry;
   const run = data.run;
-  const tone = statusTone(run.status);
-  const Icon = PANEL_ICONS[tone];
-  const prHref = runPrHref(run);
-  // A succeeded report run leads its Report card with the headline instead.
-  const leads = reportLeadsHeadline(run, report);
-  // The failure banner already states a classified run's cause.
-  const bannerCause = bannerShows(run) ? runCause(run) : undefined;
-  const headline = leads
-    ? undefined
-    : run.outcomeReason !== undefined && run.outcomeReason === bannerCause
-      ? undefined
-      : (run.outcomeReason ??
-        report?.headline ??
-        (run.status === "succeeded"
-          ? prHref && run.prNumber !== undefined
-            ? `Pull request #${run.prNumber} opened`
-            : "Completed"
-          : undefined));
+  const outcome = succeededOutcome(run);
+  // A genuine partial is a success with work left undone: warn, don't celebrate.
+  const tone = outcome?.kind === "partial" ? "warning" : statusTone(run.status);
+  const Icon = outcome?.kind === "partial" ? OctagonAlert : PANEL_ICONS[tone];
+  const headline = outcomeHeadline(run, report);
+  const knownIssue = outcome?.kind === "known_issue" ? outcome.detail : undefined;
   const notRetriable =
     data.retry.eligible || run.status === "succeeded" ? undefined : data.retry.reason;
   const quiet = tone === "success";
-  if (!headline && !notRetriable && !confirming && !feedback) {
+  if (!headline && !knownIssue && !notRetriable && !confirming && !feedback) {
     return null;
   }
   return (
@@ -125,6 +141,17 @@ function OutcomePanel({
         >
           <Icon className={cn("mt-[3px] size-4 shrink-0", ICON_TONES[tone])} aria-hidden="true" />
           <span>{headline}</span>
+        </p>
+      ) : null}
+      {knownIssue ? (
+        <p
+          data-known-issue=""
+          className="flex max-w-[72ch] items-start gap-2.5 text-[0.8125rem] leading-[1.5] text-muted-foreground"
+        >
+          <Info className="mt-0.5 size-4 shrink-0 opacity-60" aria-hidden="true" />
+          <span>
+            {KNOWN_ISSUE_LABEL}: {knownIssue}
+          </span>
         </p>
       ) : null}
       {notRetriable ? (
@@ -455,7 +482,7 @@ function useRetry(data: RunDetailResponse | null | undefined, refresh: () => voi
 type RetryState = ReturnType<typeof useRetry>;
 
 /** Answer-first header: identity, outcome and why, what to do next. */
-function RunHeader({
+export function RunHeader({
   data,
   retry,
   report,
@@ -494,7 +521,11 @@ function RunHeader({
                 <TicketKey {...work} />
               )}
             </h2>
-            <StatusBadge status={run.status} />
+            {succeededOutcome(run)?.kind === "partial" ? (
+              <StatusPill tone="warning">partly done</StatusPill>
+            ) : (
+              <StatusBadge status={run.status} />
+            )}
           </div>
           {title ? (
             <p className="mt-1.5 max-w-[72ch] text-[0.9375rem] text-muted-foreground">{title}</p>
@@ -592,7 +623,7 @@ export function RunDetailView({ runId }: { runId: number; onBack?: () => void })
                 <ResultSection
                   report={report}
                   leadsHeadline={reportLeadsHeadline(run, report)}
-                  showsHeadline={!run.outcomeReason}
+                  showsHeadline={!headlineReason(run)}
                 />
               ) : null}
               <SpawnedWorkSection spawned={data.lineage?.spawned} />

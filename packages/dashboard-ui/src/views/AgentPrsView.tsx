@@ -8,6 +8,7 @@ import { usePoll } from "@/lib/api";
 import type { AgentPrLatestRun, AgentPrRecord, AgentPrsResponse } from "@/lib/agent-prs";
 import { runHash } from "@/lib/routes";
 import { formatRunOrigin } from "@/lib/run-origin";
+import { outcomeReasonText } from "@/lib/run-outcome";
 import { cn, formatAge, formatTime } from "@/lib/utils";
 
 // oxlint-disable-next-line import/no-unassigned-import -- view styles
@@ -71,18 +72,19 @@ function CopyBranch({ branch }: { branch: string }) {
  */
 function LatestRunLink({ run }: { run: AgentPrLatestRun }) {
   const origin = formatRunOrigin(run.origin);
+  const reason = outcomeReasonText(run);
   return (
     <a
       href={runHash(run.id)}
       className="prs-run-link"
-      title={run.outcomeReason ?? `${origin} run #${run.id}`}
-      aria-label={`Latest run #${run.id}: ${origin}${run.outcomeReason ? `, ${run.outcomeReason}` : ""}`}
+      title={reason ?? `${origin} run #${run.id}`}
+      aria-label={`Latest run #${run.id}: ${origin}${reason ? `, ${reason}` : ""}`}
     >
       <span className="prs-run-meta">
         <span className="prs-run-origin">{origin}</span>
         <StatusBadge status={run.status} />
       </span>
-      {run.outcomeReason ? <span className="prs-run-reason">{run.outcomeReason}</span> : null}
+      {reason ? <span className="prs-run-reason">{reason}</span> : null}
     </a>
   );
 }
