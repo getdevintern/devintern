@@ -20,6 +20,7 @@ import { RunStore } from "../../../code/src/lib/state/run-recorder";
 import { WebhookQueue } from "../../../code/src/lib/state/webhook-queue";
 import { WorkerState } from "../../../code/src/lib/state/worker-state";
 import { DELEGATED_RUN, DELEGATING_AUTOMATION, seedLineage } from "./seed-lineage";
+import { seedAutoMergeHold } from "./seed-pr-activity";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -973,6 +974,7 @@ for (const id of [
   );
 }
 
+seedAutoMergeHold({ db, store, startedAt: ago(35) });
 const delegatingRunId = idByAutomation.get(DELEGATING_AUTOMATION);
 if (delegatingRunId !== undefined) {
   seedLineage({

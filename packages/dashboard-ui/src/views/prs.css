@@ -8,7 +8,9 @@
 
 .prs-row {
   display: grid;
-  grid-template-columns: minmax(0, 1.3fr) minmax(0, 0.9fr) minmax(0, 1.6fr) 5rem;
+  grid-template-columns:
+    minmax(0, 1.1fr) minmax(0, 0.8fr) minmax(0, 1.2fr) minmax(0, 1.9fr)
+    5rem;
   align-items: center;
   gap: 0 16px;
   padding: 0 16px;
@@ -123,6 +125,49 @@
   color: var(--foreground);
 }
 
+/* Latest run: origin + status on one line, the reason truncated below. */
+.prs-run {
+  min-width: 0;
+}
+
+.prs-run-link {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 0;
+  border-radius: 4px;
+  color: inherit;
+  text-decoration: none;
+}
+
+.prs-run-meta {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+}
+
+.prs-run-origin {
+  overflow: hidden;
+  color: var(--foreground);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prs-run-link:hover .prs-run-origin {
+  color: var(--primary);
+  text-decoration: underline;
+}
+
+.prs-run-reason {
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .prs-age {
   text-align: right;
   font-variant-numeric: tabular-nums;
@@ -137,6 +182,7 @@
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas:
       "pr age"
+      "run run"
       "ticket ticket"
       "branch branch";
     gap: 4px 12px;
@@ -157,6 +203,19 @@
 
   .prs-branch {
     grid-area: branch;
+  }
+
+  .prs-run {
+    grid-area: run;
+  }
+
+  .prs-run-link {
+    padding: 0;
+  }
+
+  /* No run: keep the stacked card exactly as before. */
+  .prs-run-empty {
+    display: none;
   }
 
   .prs-copy {
