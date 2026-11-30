@@ -456,7 +456,43 @@
   font-size: 0.75rem;
 }
 
-/* Narrow panel: title on its own line, status and time beneath it. */
+/*
+ * Narrow panel: title on its own line, status and time beneath it.
+ *
+ * Active rows (`li.aw-row`) stack from 720px: below that the 13-17rem phase
+ * column leaves the title and its repo/harness meta under ~260px, as in the
+ * two-column split at 1180-1400px viewports. Queued rows have a narrower
+ * status column, so they keep the side-by-side layout down to 540px.
+ */
+@container (max-width: 720px) {
+  li.aw-row {
+    grid-template-columns: minmax(0, 1fr) 4.75rem;
+    gap: 8px 12px;
+  }
+
+  li.aw-row > .aw-main {
+    grid-column: 1 / -1;
+  }
+
+  li.aw-row > .aw-status {
+    grid-column: 1;
+  }
+
+  li.aw-row > .aw-time {
+    grid-column: 2;
+    grid-row: 2;
+    align-self: start;
+  }
+
+  li.aw-row .aw-open {
+    display: -webkit-box;
+    white-space: normal;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+}
+
+/* Every row, queued included, stacks below 540px. */
 @container (max-width: 540px) {
   .aw-row {
     grid-template-columns: minmax(0, 1fr) 4.75rem;
