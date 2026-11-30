@@ -87,7 +87,7 @@ export interface AutoReviewLoopOptions {
   /** Path to the agent CLI executable */
   executablePath: string;
 
-  /** Maximum number of review iterations */
+  /** Maximum number of fix cycles; each fix is followed by a confirming review */
   maxIterations?: number;
 
   /** Minimum priority to address (default: medium) */
@@ -110,7 +110,7 @@ export interface AutoReviewLoopOptions {
 }
 
 export interface AutoReviewLoopResult {
-  /** Number of iterations performed */
+  /** Number of fix cycles performed (reviews = `history.length`, at most one more) */
   iterations: number;
 
   /** Whether the final review, of the code the loop leaves behind, had no blocking findings */
@@ -122,7 +122,7 @@ export interface AutoReviewLoopResult {
   /** Blocking findings (at or above `minPriority`) from the final review; empty on success */
   unresolved: ReviewFeedbackItem[];
 
-  /** History of all review iterations */
+  /** One entry per review, in order */
   history: Array<{
     iteration: number;
     feedback: ReviewFeedback;

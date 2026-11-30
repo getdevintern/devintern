@@ -102,27 +102,37 @@ describe("runAutoReviewLoop", () => {
       deps,
     );
 
-  test("cap reached: the last action is a review, never an unreviewed fix", async () => {
+  test("cap reached: N fix cycles, each followed by a review", async () => {
     const { deps, actions } = fakeDeps([unapproved]);
-    const result = await run(deps, 3);
+    const result = await run(deps, 2);
 
     expect(actions).toEqual(["review", "fix", "commit", "review", "fix", "commit", "review"]);
-    expect(result.iterations).toBe(3);
+    expect(result.iterations).toBe(2);
     expect(result.success).toBe(false);
     expect(result.unresolved).toEqual([blocking]);
     expect(result.finalFeedback).toEqual(unapproved);
-    // The final review is recorded without claiming any fix for it.
+    // The confirming review is recorded without claiming any fix for it.
     expect(result.history.map((h) => h.addressed.length)).toEqual([1, 1, 0]);
   });
 
-  test("a cap of one reviews once and does not run the fixer", async () => {
+  test("a cap of one still runs the fixer, then reviews the fix", async () => {
     const { deps, actions } = fakeDeps([unapproved]);
     const result = await run(deps, 1);
 
-    expect(actions).toEqual(["review"]);
+    expect(actions).toEqual(["review", "fix", "commit", "review"]);
     expect(result.iterations).toBe(1);
+    expect(result.history).toHaveLength(2);
     expect(result.success).toBe(false);
     expect(result.unresolved).toHaveLength(1);
+  });
+
+  test("a cap of one succeeds when the fix resolves the findings", async () => {
+    const { deps, actions } = fakeDeps([unapproved, approvedClean]);
+    const result = await run(deps, 1);
+
+    expect(actions).toEqual(["review", "fix", "commit", "review"]);
+    expect(result.iterations).toBe(1);
+    expect(result.success).toBe(true);
   });
 
   test("approved early: stops on the first clean review", async () => {
@@ -130,7 +140,7 @@ describe("runAutoReviewLoop", () => {
     const result = await run(deps, 5);
 
     expect(actions).toEqual(["review", "fix", "commit", "review"]);
-    expect(result.iterations).toBe(2);
+    expect(result.iterations).toBe(1);
     expect(result.success).toBe(true);
     expect(result.unresolved).toEqual([]);
     expect(result.finalFeedback).toEqual(approvedClean);
@@ -141,14 +151,14 @@ describe("runAutoReviewLoop", () => {
     const result = await run(deps, 3, "low");
 
     expect(actions).toEqual(["review", "fix", "commit", "review"]);
-    expect(result.iterations).toBe(2);
+    expect(result.iterations).toBe(1);
     expect(result.success).toBe(true);
     expect(result.finalFeedback).toEqual(approvedClean);
   });
 
   test("approved with blocking items at the cap is incomplete and reports them", async () => {
     const { deps, actions } = fakeDeps([approvedWithItems]);
-    const result = await run(deps, 2, "low");
+    const result = await run(deps, 1, "low");
 
     expect(actions).toEqual(["review", "fix", "commit", "review"]);
     expect(result.success).toBe(false);
@@ -157,7 +167,7 @@ describe("runAutoReviewLoop", () => {
 
   test("every iteration's verdict is saved for the run summary", async () => {
     const { deps } = fakeDeps([unapproved]);
-    await run(deps, 2);
+    await run(deps, 1);
     const saved = JSON.parse(
       readFileSync(join(outputDir, "iteration-2", "feedback.json"), "utf8"),
     ) as ReviewFeedback;

@@ -5,8 +5,9 @@
  * 1. Request review from Agent (analyze PR diff)
  * 2. Get structured JSON feedback with priorities
  * 3. Address critical/high/medium priority issues
- * 4. Repeat until all important issues are resolved; the last allowed review is
- *    never followed by an unreviewed fix
+ * 4. Repeat until all important issues are resolved or the fix-cycle cap is
+ *    reached; every fix is followed by another review, so the loop always ends
+ *    on a review
  */
 
 import { execFileSync, execSync } from "child_process";
@@ -688,10 +689,11 @@ const defaultLoopDeps: AutoReviewLoopDeps = {
 /**
  * Run the iterative PR self-review loop: review, fix, commit, and optionally push.
  *
- * The cap counts reviews. Every fix is followed by another review, so the loop
- * always ends on a review of the code it leaves behind: when the last allowed
- * review still has blocking findings, the fixer is not run and the loop ends
- * incomplete with those findings in `unresolved`.
+ * The cap (`maxIterations`) counts fix cycles. Every fix is followed by
+ * another review, so the loop runs at most `maxIterations` fixes and
+ * `maxIterations + 1` reviews and always ends on a review of the code it leaves
+ * behind: when the review after the last allowed fix still has blocking
+ * findings, the loop ends incomplete with those findings in `unresolved`.
  *
  * @param options - Repository, branch, harness, iteration limits, and output paths
  * @param deps - Side-effecting steps; defaults to the real git and agent calls
@@ -726,9 +728,16 @@ export async function runAutoReviewLoop(
 
   const history: AutoReviewLoopResult["history"] = [];
   let currentFeedback: ReviewFeedback | null = null;
+  let fixCycles = 0;
 
-  for (let iteration = 1; iteration <= maxIterations; iteration++) {
-    console.log(`\n--- Iteration ${iteration}/${maxIterations} ---\n`);
+  // `iteration` numbers reviews. Reviews 1..maxIterations may each be followed
+  // by a fix; review maxIterations + 1 only confirms the last fix.
+  for (let iteration = 1; iteration <= maxIterations + 1; iteration++) {
+    console.log(
+      iteration <= maxIterations
+        ? `\n--- Iteration ${iteration}/${maxIterations} ---\n`
+        : `\n--- Final review (after ${maxIterations} fix cycle(s)) ---\n`,
+    );
 
     // Step 1: Get current PR diff
     if (iteration === 1) {
@@ -796,11 +805,11 @@ export async function runAutoReviewLoop(
       break;
     }
 
-    // The cap counts reviews. A fix made after the last allowed review would
-    // ship unchecked, so stop here and report what is still open instead.
-    if (iteration === maxIterations) {
+    // The cap counts fix cycles. This review checked the last allowed fix; a
+    // further fix would ship unreviewed, so stop and report what is still open.
+    if (fixCycles === maxIterations) {
       console.log(
-        `\n⚠️  Reached the ${maxIterations}-review cap with ${toAddress.length} unresolved ${minPriority}+ priority finding(s); not running the fixer because its changes could not be reviewed.`,
+        `\n⚠️  Reached the ${maxIterations}-fix-cycle cap with ${toAddress.length} unresolved ${minPriority}+ priority finding(s).`,
       );
       history.push({
         iteration,
@@ -815,6 +824,7 @@ export async function runAutoReviewLoop(
     // Step 5: Generate fix prompt and run Agent to address issues
     const fixPrompt = generateFixPrompt(toAddress, iteration);
     console.log("🤖 Running Agent to address feedback...");
+    fixCycles++;
 
     try {
       await deps.runAgentPrompt(fixPrompt, workingDir, harness, executablePath);
@@ -880,7 +890,9 @@ export async function runAutoReviewLoop(
   const success = currentFeedback !== null && unresolved.length === 0;
 
   console.log(`\n${"=".repeat(60)}`);
-  console.log(`🏁 Auto-review loop finished after ${history.length} iteration(s)`);
+  console.log(
+    `🏁 Auto-review loop finished after ${fixCycles} fix cycle(s) and ${history.length} review(s)`,
+  );
   console.log(`   Status: ${success ? "✅ Success" : "⚠️  Incomplete"}`);
   if (unresolved.length > 0) {
     console.log(`   Unresolved ${minPriority}+ priority finding(s): ${unresolved.length}`);
@@ -888,7 +900,7 @@ export async function runAutoReviewLoop(
   console.log(`${"=".repeat(60)}\n`);
 
   return {
-    iterations: history.length,
+    iterations: fixCycles,
     success,
     finalFeedback: currentFeedback!,
     unresolved,

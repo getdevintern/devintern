@@ -438,7 +438,7 @@ export async function reviewImplementation(
     console.log(`\n📄 Auto-review summary saved to: ${summaryPath}`);
     recordRunStage("auto_review", {
       status: result.success ? "succeeded" : "failed",
-      summary: `${result.iterations} iteration(s), ${result.success ? "approved" : `incomplete, ${result.unresolved.length} unresolved`}`,
+      summary: `${result.iterations} fix cycle(s), ${result.success ? "approved" : `incomplete, ${result.unresolved.length} unresolved`}`,
       detail: {
         iterations: result.iterations,
         success: result.success,
