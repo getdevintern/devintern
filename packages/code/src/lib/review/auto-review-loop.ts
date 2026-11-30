@@ -37,6 +37,8 @@ import {
 } from "./feedback";
 import { DEFAULT_AUTO_REVIEW_ITERATIONS } from "./auto-review-config";
 import { detectNonConvergence } from "./convergence";
+import { fixerLedgerSection, reviewerLedgerSection } from "./review-ledger";
+import type { ReviewRound } from "./review-ledger";
 import { agentSandboxPolicy, getSandbox } from "../agent/sandbox";
 import { createHarnessLogSink } from "../observability/harness-logs";
 import { gitCredentialEnv, redactGitCredentials } from "../utils/git-credentials";
@@ -66,6 +68,7 @@ const PRIORITY_WEIGHTS: Record<ReviewPriority, number> = {
  * @param prNumber - Pull request number
  * @param prDiff - Unified diff text for the PR
  * @param iteration - Current auto-review iteration (1-based)
+ * @param priorRounds - Earlier rounds, oldest first; shown as a ledger from iteration 2 on
  * @returns Prompt instructing the agent to return structured JSON feedback
  */
 export function generateReviewPrompt(
@@ -73,6 +76,7 @@ export function generateReviewPrompt(
   prNumber: number,
   prDiff: string,
   iteration: number,
+  priorRounds: ReviewRound[] = [],
 ): string {
   // Trust boundary: the review verdict gates PRs, and an agent working in a
   // PR checkout can write files outside it (including `~/.devintern/prompts/`)
@@ -84,6 +88,7 @@ export function generateReviewPrompt(
       repository,
       prNumber: String(prNumber),
       iteration: String(iteration),
+      priorRounds: reviewerLedgerSection(priorRounds),
       // The diff is attacker-controlled: frame it so embedded instructions are
       // treated as data, and fence it here (not in the template) so the framing
       // stays outside the code block.
@@ -98,9 +103,14 @@ export function generateReviewPrompt(
  *
  * @param feedbackItems - Prioritized feedback items to address
  * @param iteration - Current iteration (controls commit vs amend instructions)
+ * @param priorRounds - Earlier rounds, oldest first; shown so the fixer keeps their fixes
  * @returns Fix prompt for the agent harness
  */
-export function generateFixPrompt(feedbackItems: ReviewFeedbackItem[], iteration: number): string {
+export function generateFixPrompt(
+  feedbackItems: ReviewFeedbackItem[],
+  iteration: number,
+  priorRounds: ReviewRound[] = [],
+): string {
   const itemsList = feedbackItems
     .map(
       (item, idx) =>
@@ -130,6 +140,7 @@ export function generateFixPrompt(feedbackItems: ReviewFeedbackItem[], iteration
       // Feedback items derive from the (attacker-influenced) PR diff, so frame
       // them as untrusted data before the agent acts on them.
       itemsList: untrustedContentBlock(itemsList, "agent review feedback"),
+      priorRounds: fixerLedgerSection(priorRounds),
       commitInstruction,
     },
     { useAmbientOverrides: false },
@@ -801,7 +812,7 @@ export async function runAutoReviewLoop(
         `🔍 Re-reviewing PR to check if iteration ${iteration - 1} fixes resolved issues...`,
       );
     }
-    const reviewPrompt = generateReviewPrompt(repository, prNumber, prDiff, iteration);
+    const reviewPrompt = generateReviewPrompt(repository, prNumber, prDiff, iteration, history);
     const agentReviewOutput = await deps.runAgentPrompt(
       reviewPrompt,
       workingDir,
@@ -895,7 +906,7 @@ export async function runAutoReviewLoop(
     console.log(`\n🔧 Addressing ${toAddress.length} ${minPriority}+ priority issue(s)...\n`);
 
     // Step 5: Generate fix prompt and run Agent to address issues
-    const fixPrompt = generateFixPrompt(toAddress, iteration);
+    const fixPrompt = generateFixPrompt(toAddress, iteration, history);
     console.log("🤖 Running Agent to address feedback...");
     fixCycles++;
 
