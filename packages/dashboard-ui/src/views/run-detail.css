@@ -170,7 +170,7 @@ button.rd-stage-head:focus-visible {
 .rd-result-fade {
   position: absolute;
   inset: auto 0 0;
-  height: 96px;
+  height: 40px;
   background: linear-gradient(to bottom, transparent, var(--card));
   pointer-events: none;
 }
@@ -187,5 +187,91 @@ button.rd-stage-head:focus-visible {
 @media (min-width: 1024px) {
   .rd-grid[data-report] .rd-rail {
     padding-top: 1rem;
+  }
+}
+
+/* Phones: finger-sized tabs and rows, row metadata on its own left-aligned line. */
+@media (max-width: 639px) {
+  .rd-tab {
+    height: 44px;
+  }
+
+  .rd-row {
+    min-height: 44px;
+    padding: 8px 12px;
+  }
+
+  .rd-row > .ml-auto {
+    margin-left: 0;
+    flex-basis: 100%;
+    padding-left: 22px;
+  }
+}
+
+/* Phones: markdown tables become stacked cards (first column is the title). */
+@media (max-width: 639px) {
+  .md-table-wrap {
+    overflow: visible;
+    border: 0;
+  }
+
+  .md-table,
+  .md-table tbody {
+    display: block;
+    min-width: 0;
+    width: 100%;
+  }
+
+  .md-thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .md-tr {
+    display: block;
+    margin-bottom: 10px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--muted);
+  }
+
+  .md-table td {
+    display: block;
+    min-width: 0;
+    padding: 2px 0;
+    border: 0;
+    font-size: 0.8125rem;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
+  .md-table td:first-child {
+    padding-bottom: 6px;
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--foreground);
+  }
+
+  .md-table td[data-label]:not(:first-child)::before {
+    content: attr(data-label);
+    display: block;
+    margin-top: 4px;
+    color: var(--subtle-foreground);
+    font-size: 0.6875rem;
+    font-weight: 500;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+  }
+
+  .md-table td[data-label="Decision" i]:not(:first-child) {
+    margin-top: 4px;
+    padding-top: 6px;
+    border-top: 1px solid var(--border);
+    font-weight: 500;
+    color: var(--foreground);
   }
 }

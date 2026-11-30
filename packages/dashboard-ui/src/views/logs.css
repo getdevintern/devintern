@@ -189,6 +189,25 @@
   .logs-search {
     width: 100%;
   }
+
+  .logs-search input {
+    height: 40px;
+    /* 16px keeps iOS from zooming the page on focus. */
+    font-size: 1rem;
+  }
+
+  .logs-search-clear {
+    width: 32px;
+    height: 32px;
+  }
+
+  .logs-more {
+    min-height: 40px;
+  }
+
+  .logs-row {
+    padding: 8px 12px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

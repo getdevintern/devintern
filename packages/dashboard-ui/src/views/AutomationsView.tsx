@@ -196,7 +196,7 @@ function AutomationRow({
             ) : null}
           </div>
         ) : (
-          <span className="text-muted-foreground">–</span>
+          <span className="text-xs text-muted-foreground">Never run</span>
         )}
       </TableCell>
       {/* The read-only demo has no actions, so it drops the column. */}
@@ -209,14 +209,17 @@ function AutomationRow({
             <Button
               variant="outline"
               size="sm"
+              className="auto-touch"
               disabled={busy || inFlight}
               aria-busy={busy || undefined}
               onClick={() => onRunNow(automation)}
               aria-label={`Run ${title} now`}
               title={inFlight ? "An occurrence is already in flight" : runNowHint(kind)}
             >
-              {started ? <Check className="text-success" /> : <Play />}{" "}
-              {busy ? "Starting…" : started ? "Started" : "Run now"}
+              {started ? <Check className="text-success" /> : <Play />}
+              <span className="auto-run-label">
+                {busy ? "Starting…" : started ? "Started" : "Run now"}
+              </span>
             </Button>
           ) : (
             <span

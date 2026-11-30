@@ -59,7 +59,10 @@ export function NeedsYouBlock({
             · {needsYouCounts(list.total, waitingOnReview)}
           </span>
         </h2>
-        <a href={INBOX_HASH} className="ref-link inline-flex items-center gap-1 text-xs">
+        <a
+          href={INBOX_HASH}
+          className="ref-link inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-xs"
+        >
           {more > 0 ? `View all ${list.total}` : "Open inbox"}
           <ArrowRight className="size-3.5" aria-hidden="true" />
         </a>

@@ -259,7 +259,7 @@ export function AgentPrsView() {
   // Separate components (each with its own poll) so switching never shows the
   // other list's stale data while the new request is in flight.
   return (
-    <div className="space-y-4">
+    <div className="prs-view space-y-4">
       {filter === "open" ? (
         <OpenAgentPrs controls={controls} />
       ) : (
