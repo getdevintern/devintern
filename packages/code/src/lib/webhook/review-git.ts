@@ -2,6 +2,7 @@ import type { ResolvedHarness } from "@devintern/agent-harness";
 import { GitHubAppAuth } from "../code-host/github/app-auth";
 import { WorkerState } from "../state/worker-state";
 import { Utils } from "../utils";
+import { switchBackKeepingWork } from "../utils/git-stage";
 import { WorktreeBusyError } from "../worker/usage-limit-protocol";
 import { setWorktreeGitIdentity } from "../utils/worktree-setup";
 import { isCommitAlreadyComplete, runAgentHarnessToFixGitHook } from "../agent/git-hook-fixer";
@@ -142,31 +143,15 @@ export async function restoreReviewBranch(ctx: ReviewGitContext): Promise<boolea
   console.warn(
     `⚠️  Agent switched from '${ctx.branch}' to '${currentBranch}' during execution, switching back...`,
   );
-  const switchBack = await Utils.executeGitCommand(["checkout", ctx.branch], {
-    verbose: ctx.config.debug,
-    cwd: ctx.worktreePath,
-  });
-  if (!switchBack.success) {
-    // If simple checkout fails (dirty state conflicts), try stashing first
-    console.warn(`   Simple checkout failed, trying stash + checkout...`);
-    await Utils.executeGitCommand(["stash", "--include-untracked"], {
-      verbose: false,
-      cwd: ctx.worktreePath,
-    });
-    const switchAfterStash = await Utils.executeGitCommand(["checkout", ctx.branch], {
-      verbose: ctx.config.debug,
-      cwd: ctx.worktreePath,
-    });
-    if (!switchAfterStash.success) {
-      console.error(
-        `❌ Failed to switch back to branch '${ctx.branch}': ${switchAfterStash.error}`,
-      );
-      return false;
-    }
-    await Utils.executeGitCommand(["stash", "pop"], {
-      verbose: false,
-      cwd: ctx.worktreePath,
-    });
+  const switched = switchBackKeepingWork(ctx.worktreePath, ctx.branch);
+  if (switched.stashed && !switched.restored) {
+    console.warn(
+      `⚠️  Could not re-apply uncommitted work; it is still in 'git stash list': ${switched.error}`,
+    );
+  }
+  if (!switched.success) {
+    console.error(`❌ Failed to switch back to branch '${ctx.branch}': ${switched.error}`);
+    return false;
   }
   console.log(`✅ Switched back to '${ctx.branch}'`);
   return true;
