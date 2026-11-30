@@ -82,6 +82,7 @@ test.skipIf(!existsSync(cliPath))(
       const summary = readJson(join(outputDir, "auto-review-summary.json"));
       expect(summary.iterations).toBe(1);
       expect(summary.success).toBe(true);
+      expect(summary.stopReason).toBe("approved");
       expect(summary.history).toHaveLength(2);
 
       const firstFeedback = readJson(join(outputDir, "iteration-1", "feedback.json")) as {
@@ -153,6 +154,7 @@ test.skipIf(!existsSync(cliPath))(
       const summary = readJson(join(autoReviewDir(run), "auto-review-summary.json"));
       expect(summary.iterations).toBe(1);
       expect(summary.success).toBe(false);
+      expect(summary.stopReason).toBe("cap");
       expect(summary.history).toHaveLength(2);
       // The findings still open after the last review are in the summary file.
       expect(summary.unresolved).toHaveLength(1);
@@ -169,6 +171,47 @@ test.skipIf(!existsSync(cliPath))(
       expect(result.stdout).toContain("Unresolved medium+ priority finding(s): 1");
       expect(run.runRecords().map((record) => record.status)).toEqual(["succeeded"]);
       expect(await run.git("status", "--porcelain")).toBe("");
+    } finally {
+      run.dispose();
+    }
+  },
+  60_000,
+);
+
+test.skipIf(!existsSync(cliPath))(
+  "a review that re-raises an addressed finding stops the loop early, before the cap",
+  async () => {
+    const run = new FixtureWorkspace();
+    try {
+      await prepareLocalRemote(run);
+      run.env.E2E_AUTO_REVIEW_STUCK = "1";
+      const result = await run.runTask({
+        extraArgs: ["--auto-review", "--auto-review-iterations", "4"],
+      });
+
+      // The second review repeats the finding the fixer already addressed, so
+      // the loop stops there instead of spending fix cycles 2 to 4, and the run
+      // still delivers the branch.
+      expect(result.exitCode).toBe(0);
+      expect(run.agentInvocations().map((invocation) => invocation.mode)).toEqual([
+        "implement",
+        "auto-review-feedback",
+        "auto-review-fix",
+        "auto-review-feedback",
+      ]);
+      expect(await run.remoteSha(run.head)).toBe(await run.git("rev-parse", "HEAD"));
+
+      const summary = readJson(join(autoReviewDir(run), "auto-review-summary.json"));
+      expect(summary.iterations).toBe(1);
+      expect(summary.history).toHaveLength(2);
+      expect(summary.success).toBe(false);
+      expect(summary.stopReason).toBe("non_convergent");
+      expect(summary.nonConvergence).toBe("repeated_findings");
+      expect(summary.unresolved).toHaveLength(1);
+
+      expect(result.stdout).toContain("Stopping early: most of the 1 medium+ priority finding(s)");
+      expect(result.stdout).toContain("Stop reason: non_convergent (repeated_findings)");
+      expect(run.runRecords().map((record) => record.status)).toEqual(["succeeded"]);
     } finally {
       run.dispose();
     }

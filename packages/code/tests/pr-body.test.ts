@@ -26,6 +26,22 @@ describe("buildPrBody", () => {
     expect(PR_BODY_SECTION_KEYS).toHaveLength(6);
   });
 
+  test("adds open review findings after the template sections", () => {
+    const body = buildPrBody({
+      taskKey: "DEV-1",
+      taskSummary: "Add a widget",
+      openReviewFindings: "Auto-review stopped early.\n\n- **high** `src/a.ts:3`: Leaks a handle.",
+    });
+
+    expect(headings(body).at(-1)).toBe("Open review findings");
+    expect(body).toContain(
+      "## Open review findings\n\nAuto-review stopped early.\n\n- **high** `src/a.ts:3`: Leaks a handle.\n\n---",
+    );
+    expect(buildPrBody({ taskKey: "DEV-1", taskSummary: "x" })).not.toContain(
+      "Open review findings",
+    );
+  });
+
   test("marks sections with no content as N/A", () => {
     const body = buildPrBody({ taskKey: "DEV-1", taskSummary: "Add a widget" });
 

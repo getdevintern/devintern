@@ -94,6 +94,11 @@ export interface PrBodyInput {
   implementationSummary?: string;
   /** The unmerged PR this one is stacked on (it targets that PR's branch). */
   stackedOn?: StackBase;
+  /**
+   * Markdown list of blocking findings the local auto-review left open; adds an
+   * "Open review findings" section after the template sections.
+   */
+  openReviewFindings?: string;
 }
 
 /**
@@ -264,7 +269,7 @@ export function parsePrBodySections(
  * @param input - Task identity plus the optional agent summary
  */
 export function buildPrBody(input: PrBodyInput): string {
-  const { taskKey, taskSummary, implementationSummary, stackedOn } = input;
+  const { taskKey, taskSummary, implementationSummary, stackedOn, openReviewFindings } = input;
   const { sections: parsed, preamble } = parsePrBody(
     implementationSummary === undefined
       ? undefined
@@ -291,6 +296,12 @@ export function buildPrBody(input: PrBodyInput): string {
     lines.push(`## ${PR_BODY_SECTION_LABELS[key]}`);
     lines.push("");
     lines.push(content[key] || NOT_APPLICABLE);
+    lines.push("");
+  }
+  if (openReviewFindings?.trim()) {
+    lines.push("## Open review findings");
+    lines.push("");
+    lines.push(openReviewFindings.trim());
     lines.push("");
   }
   lines.push("---");

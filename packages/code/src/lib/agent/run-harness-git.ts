@@ -21,6 +21,8 @@ import type { StackBase } from "../dependencies/gate";
 export interface AutoReviewOutcome {
   /** Blocking findings the final review still reported. */
   unresolvedFindings: number;
+  /** Markdown list of those findings and why the loop stopped, for the PR body. */
+  openFindings?: string;
 }
 
 export interface FinalizeContext {
@@ -393,6 +395,7 @@ export function createGitHelpers(ctx: FinalizeContext) {
           targetBranchExplicit: prTargetBranchExplicit,
           requestedTargetBranch: requestedPrTargetBranch,
           artifactComment,
+          openReviewFindings: autoReviewOutcome?.openFindings,
         },
       );
 

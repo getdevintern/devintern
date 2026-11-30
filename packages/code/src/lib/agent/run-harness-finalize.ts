@@ -22,6 +22,7 @@ import {
   runAgentPrompt,
   runAutoReviewLoop,
 } from "../review/auto-review-loop";
+import { autoReviewStage, formatOpenReviewFindings } from "../review/auto-review-result";
 import { recordIncompleteAttempt } from "../state/retry-state";
 import { noteRunFailure, recordRunStage } from "../state/run-recorder";
 import {
@@ -436,17 +437,11 @@ export async function reviewImplementation(
       mediaType: "application/json",
     });
     console.log(`\n📄 Auto-review summary saved to: ${summaryPath}`);
-    recordRunStage("auto_review", {
-      status: result.success ? "succeeded" : "failed",
-      summary: `${result.iterations} fix cycle(s), ${result.success ? "approved" : `incomplete, ${result.unresolved.length} unresolved`}`,
-      detail: {
-        iterations: result.iterations,
-        success: result.success,
-        finalFeedback: result.finalFeedback,
-        unresolved: result.unresolved,
-      },
-    });
-    state.autoReviewOutcome = { unresolvedFindings: result.unresolved.length };
+    recordRunStage("auto_review", autoReviewStage(result));
+    state.autoReviewOutcome = {
+      unresolvedFindings: result.unresolved.length,
+      openFindings: formatOpenReviewFindings(result),
+    };
     console.log("\n🔍 Re-validating pre-push hook after auto-review improvements...");
     const postReview = await state.helpers.validatePrePushHook("post auto-review validation");
     if (!postReview.success) {
@@ -460,6 +455,7 @@ export async function reviewImplementation(
     recordRunStage("auto_review", {
       status: "failed",
       summary: `loop errored: ${(error as Error).message}`,
+      detail: { stopReason: "error" },
     });
     console.warn(`\n⚠️  Auto-review loop failed: ${(error as Error).message}`);
     console.log("   Continuing with push and PR creation...");
