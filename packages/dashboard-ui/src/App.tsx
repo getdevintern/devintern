@@ -167,9 +167,9 @@ export function App() {
             )}
           </h1>
           <StatusStrip />
-          <NotificationBell />
           {isDemoMode() ? (
             <>
+              <NotificationBell />
               <span
                 className="dashboard-demo-badge"
                 title="A recorded snapshot of a real worker. Actions are disabled."
@@ -184,7 +184,9 @@ export function App() {
               </Button>
             </>
           ) : (
-            <>
+            // On phones this group moves up to the brand row (see styles.css).
+            <div className="dashboard-topbar-actions">
+              <NotificationBell />
               <Button
                 size="sm"
                 className="dashboard-new-task"
@@ -195,7 +197,7 @@ export function App() {
                 <span className="new-task-label">New task</span>
               </Button>
               <NewTaskDialog open={newTaskOpen} onOpenChange={setNewTaskOpen} />
-            </>
+            </div>
           )}
         </header>
 
@@ -219,6 +221,11 @@ export function App() {
           {route.view === "workspace" ? <WorkspaceView /> : null}
           {route.view === "inbox" ? <InboxView /> : null}
         </main>
+
+        {/* Phones: help and feedback sit at the end of the page instead of the brand row. */}
+        <footer className="dashboard-mobile-footer">
+          <SidebarHelp />
+        </footer>
       </div>
     </div>
   );

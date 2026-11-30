@@ -90,3 +90,87 @@ export function runBranchHref(
       : undefined);
   return base ? `${base}/tree/${branch.split("/").map(encodeURIComponent).join("/")}` : undefined;
 }
+
+/**
+ * What a succeeded run's `outcome_reason` says about the delivered work. The
+ * server records the agent's outcome marker under stable prefixes (see
+ * `outcomeRunDisposition` in `packages/code`):
+ *
+ * - `partial: pre-existing on base: …`: the task is done; a check also fails
+ *   on the base commit, so it is a known issue this change did not cause.
+ * - `partial: …`: only part of the goal was met; work is left undone.
+ * - `noop: …`: nothing needed to change.
+ */
+export type SucceededOutcome =
+  | { kind: "known_issue"; detail: string }
+  | { kind: "partial"; detail: string }
+  | { kind: "noop"; detail: string };
+
+const KNOWN_ISSUE_PREFIX = /^partial:\s*pre-existing on base\s*:\s*/i;
+const PARTIAL_PREFIX = /^partial:\s*/i;
+const NOOP_PREFIX = /^noop:\s*/i;
+
+/** Upper-case the first letter so a reason reads as a sentence. */
+function sentence(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** Classify a succeeded run's outcome reason, or undefined when it has none of the known prefixes. */
+export function succeededOutcome(
+  run: Pick<RunRecord, "status" | "outcomeReason">,
+): SucceededOutcome | undefined {
+  if (run.status !== "succeeded" || !run.outcomeReason) return undefined;
+  const reason = run.outcomeReason.trim();
+  const known = reason.match(KNOWN_ISSUE_PREFIX);
+  if (known) {
+    return {
+      kind: "known_issue",
+      detail: sentence(reason.slice(known[0].length).trim() || "a check also fails on the base"),
+    };
+  }
+  const partial = reason.match(PARTIAL_PREFIX);
+  if (partial) {
+    return {
+      kind: "partial",
+      detail: sentence(reason.slice(partial[0].length).trim() || "some of the task is not done"),
+    };
+  }
+  const noop = reason.match(NOOP_PREFIX);
+  if (noop) {
+    return {
+      kind: "noop",
+      detail: sentence(reason.slice(noop[0].length).trim() || "nothing needed to change"),
+    };
+  }
+  return undefined;
+}
+
+/** Label for the secondary line of a run that is done but has a known unrelated issue. */
+export const KNOWN_ISSUE_LABEL = "Known issue not caused by this change";
+
+/** Label leading the headline of a run that only partly met its goal. */
+export const PARTIAL_LABEL = "Partly done";
+
+/**
+ * A run's outcome reason as users should read it: a succeeded run's recorded
+ * prefix (`partial: pre-existing on base:`, `partial:`, `noop:`) becomes plain
+ * words; any other reason passes through unchanged.
+ */
+export function outcomeReasonText(
+  run: Pick<RunRecord, "status" | "outcomeReason">,
+): string | undefined {
+  const outcome = succeededOutcome(run);
+  switch (outcome?.kind) {
+    case "known_issue":
+      return `${KNOWN_ISSUE_LABEL}: ${outcome.detail}`;
+    case "partial":
+      return `${PARTIAL_LABEL}: ${outcome.detail}`;
+    case "noop":
+      return `${NOOP_LABEL}: ${outcome.detail}`;
+    default:
+      return run.outcomeReason;
+  }
+}
+
+/** Label leading the headline of a run that found nothing to change. */
+export const NOOP_LABEL = "Nothing to change";

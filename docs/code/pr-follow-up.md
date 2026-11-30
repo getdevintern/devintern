@@ -116,6 +116,7 @@ auto_merge_review_paths = ["**/AGENTS.md", "**/CLAUDE.md", "**/skills/**"]  # al
 auto_merge_review = true                         # agent reviews PRs outside the safe paths
 auto_merge_method = "squash"                     # merge | squash | rebase
 auto_merge_review_label = "needs-human-review"   # label for PRs left open; "" disables
+auto_merge_merged_label = "auto-merged"          # label for PRs it merged; "" disables
 auto_merge_require_checks = false               # true: code PRs also need a passing CI check
 auto_merge_policy = "standard"                   # strict (default) | standard | relaxed | custom
 auto_merge_recheck_on_push = false               # true: agent-review again after every new commit
@@ -204,7 +205,7 @@ Tested changes elsewhere may merge. Documentation and test-only changes are safe
 
 Changing the policy, the rules, the instructions, or the review paths re-checks PRs that were left open. A PR an earlier version left open for a diff over 150,000 characters is re-checked when new commits are pushed to it (that hold ran no agent review). All of these keys apply on reload, without a restart.
 
-The worker explains each decision in one status comment on the PR, edited in place (an agent hold names the policy it ran under, such as `standard` or `custom: merge-rules.md`), and labels PRs left open with `auto_merge_review_label`. If the agent is usage-limited, the check waits for the quota to reset, and that wait does not count as a failed attempt. A check that fails (for example, the agent returns no verdict) is retried after 5 and then 10 minutes. After the third failure on the same commit, the status comment says the check kept failing, and the PR waits for new commits or a policy change. A failed check does not count as the PR's one agent review. The dashboard's **Automations** page lists an **Auto-merge** entry; its **Run now** checks every open PR immediately, except commits and PRs that already have a decision under the current policy.
+The worker explains each decision in one status comment on the PR, edited in place (an agent hold names the policy it ran under, such as `standard` or `custom: merge-rules.md`), labels PRs left open with `auto_merge_review_label`, and labels PRs it merges with `auto_merge_merged_label` (default `auto-merged`), so you can filter for them, for example with `label:auto-merged` in GitHub search. If the agent is usage-limited, the check waits for the quota to reset, and that wait does not count as a failed attempt. A check that fails (for example, the agent returns no verdict) is retried after 5 and then 10 minutes. After the third failure on the same commit, the status comment says the check kept failing, and the PR waits for new commits or a policy change. A failed check does not count as the PR's one agent review. The dashboard's **Automations** page lists an **Auto-merge** entry; its **Run now** checks every open PR immediately, except commits and PRs that already have a decision under the current policy.
 
 ### Auto-merging teammates' PRs
 

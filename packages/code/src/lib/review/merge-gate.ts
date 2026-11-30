@@ -55,6 +55,9 @@ export const DEFAULT_MERGE_SAFETY_POLICY: MergeSafetyPolicy = "strict";
 /** Default label for PRs auto-merge leaves open (`auto_merge_review_label`). */
 export const DEFAULT_AUTO_MERGE_REVIEW_LABEL = "needs-human-review";
 
+/** Default label for PRs auto-merge merged (`auto_merge_merged_label`). */
+export const DEFAULT_AUTO_MERGE_MERGED_LABEL = "auto-merged";
+
 /**
  * Paths that are never auto-merged, regardless of configuration: CI
  * workflows can exfiltrate secrets or weaken checks, and CODEOWNERS controls

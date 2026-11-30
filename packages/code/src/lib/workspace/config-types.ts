@@ -108,6 +108,11 @@ export interface AutoMergeSettings {
    */
   reviewLabel: string;
   /**
+   * Label added to PRs auto-merge merged, so they are easy to find
+   * (`auto_merge_merged_label`, default `auto-merged`; `""` disables).
+   */
+  mergedLabel: string;
+  /**
    * Review a PR again after new commits (`auto_merge_recheck_on_push`,
    * default false). When false, a PR the agent review decided is not
    * reviewed again on later commits (updates, conflict resolutions), which

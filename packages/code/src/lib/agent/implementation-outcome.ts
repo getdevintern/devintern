@@ -296,10 +296,53 @@ with the user and other tasks, and the sandbox blocks new worktrees. Seeing the 
 enough only for a per-file rule such as a lint max-lines limit; type errors, import cycles,
 build and test failures can come from your change in files you never touched, so re-run those.
 If every failure reproduces unchanged on the base and making that gate pass is not the task's
-goal, use status=partial with a reason that starts with pre-existing on base: and says how you
-confirmed it, like
-pre-existing on base: bun run lint max-lines in foo.ts, same error on base; task work complete.
+goal, the task counts as complete: use status=partial with a reason that starts with pre-existing on base:
+followed by one short sentence naming the failing check, like
+pre-existing on base: the line limit check fails on foo.ts the same way on the base commit.
+Describe how you confirmed it in the Verification section, not in the reason.
+Use status=partial without that prefix only when part of the task's own work is left undone.
 Use status=blocked if you cannot confirm this, or if the task's goal is to make that gate pass.
 Finding nothing to do is not blocked: if the work was already done or there was nothing
 to change, either omit the line or use status=noop. Omit the line when you met the goal.
-Keep the reason on one line, under ${OUTCOME_REASON_MAX_LENGTH} characters, without double quotes.`;
+The reason is shown to people as is: write one plain sentence, without commands, file system paths,
+commit hashes or process details. Keep it on one line, under ${OUTCOME_REASON_MAX_LENGTH} characters, without double quotes.`;
+
+/**
+ * Cut what the agent wrote after its final report.
+ *
+ * Headless Claude Code keeps a session alive while background tasks it
+ * started are still running: when one finishes after the agent's report, the
+ * agent is woken by the notification and its reply ("this notice is from an
+ * old monitor; my earlier summary stands") is appended to stdout. That reply
+ * is not the report. Everything after the last complete summary block is
+ * dropped except outcome marker lines, which belong to the report. Output
+ * without a complete summary block is returned unchanged: there is no
+ * reliable boundary to cut at.
+ *
+ * @param output - Agent stdout
+ * @returns The output ending at the last summary block and its outcome marker
+ */
+export function trimAfterFinalReport(output: string): string {
+  const lines = output.split(/\r?\n/);
+  const fenced = classifyLines(lines);
+  let open = false;
+  let lastEnd: number | undefined;
+  lines.forEach((line, index) => {
+    if (fenced[index]) return;
+    const trimmed = line.trim();
+    if (trimmed === SUMMARY_START) open = true;
+    else if (trimmed === SUMMARY_END && open) {
+      lastEnd = index;
+      open = false;
+    }
+  });
+  if (lastEnd === undefined) return output;
+  const markers = lines
+    .slice(lastEnd + 1)
+    .filter((line, offset) => !fenced[lastEnd! + 1 + offset] && parseMarkerLine(line.trim()));
+  if (lines.slice(lastEnd + 1).every((line) => !line.trim() || markers.includes(line))) {
+    return output;
+  }
+  const kept = [...lines.slice(0, lastEnd + 1), ...(markers.length > 0 ? ["", ...markers] : [])];
+  return `${kept.join("\n")}\n`;
+}

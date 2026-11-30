@@ -14,6 +14,8 @@ When implementation is complete, finish your response with a concise reviewer br
 between these exact marker lines. Use all six Markdown headings below. Keep progress
 messages outside the markers. Report facts from the completed work, not your plan.
 If you cannot complete the task or need user input, report that honestly instead.
+Before writing it, stop any background tasks or monitors you started, so none of them
+reports back after your summary.
 
 ${SUMMARY_START}
 ## Why

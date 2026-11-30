@@ -424,6 +424,7 @@ export function createFleetAutoMerge(deps: FleetEventDeps): (
           review: settings.review,
           method: settings.method,
           reviewLabel: settings.reviewLabel,
+          mergedLabel: settings.mergedLabel,
           recheckOnPush: settings.recheckOnPush,
           ...(autoMergeRequireChecksFor(settings, repo) ? { requireChecks: true } : {}),
           // Teammates' PRs: never rely on GitHub to refuse a merge that

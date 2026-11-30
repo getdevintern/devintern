@@ -28,7 +28,8 @@ import {
   HEADLESS_AGENT_STDIO,
 } from "../agent/spawn";
 import { resolveAgentEffort, resolveAgentModel } from "../agent/model";
-import { FIX_PASS_SUMMARY_INSTRUCTIONS, splitPassOutput } from "../agent/delivery-summary";
+import { FIX_PASS_SUMMARY_INSTRUCTIONS, fixPassHistoryFields } from "../agent/delivery-summary";
+import type { FixPassHistoryFields } from "../agent/delivery-summary";
 import { loadPrompt } from "../prompts/loader";
 import { untrustedContentBlock } from "../prompts/untrusted-content";
 import {
@@ -37,13 +38,16 @@ import {
   validateReviewFeedbackStructure,
 } from "./feedback";
 import { DEFAULT_AUTO_REVIEW_ITERATIONS } from "./auto-review-config";
+import { detectNonConvergence } from "./convergence";
 import { agentSandboxPolicy, getSandbox } from "../agent/sandbox";
-import { createHarnessLogSink } from "../observability/harness-logs";
+import { createHarnessLogSink, harnessRoundLabel } from "../observability/harness-logs";
 import { gitCredentialEnv, redactGitCredentials } from "../utils/git-credentials";
 import { hasStagedChanges, stageWorkTreeChanges } from "../utils/git-stage";
 import type {
   AutoReviewLoopOptions,
   AutoReviewLoopResult,
+  AutoReviewStopReason,
+  NonConvergenceSignal,
   ReviewFeedback,
   ReviewFeedbackItem,
   ReviewPriority,
@@ -326,6 +330,7 @@ export function parseReviewFeedback(
  * @param workingDir - Git working directory
  * @param harness - Resolved agent harness configuration
  * @param executablePath - Path to the agent CLI executable
+ * @param options - `label` names the transcript (e.g. `review #1`); defaults to `agent`
  * @returns Agent stdout on success
  * @throws When the agent times out or exits with a non-zero code
  */
@@ -334,6 +339,7 @@ export async function runAgentPrompt(
   workingDir: string,
   harness: AgentHarness,
   executablePath: string,
+  options: { label?: string } = {},
 ): Promise<string> {
   // Wait out any in-progress CLI auto-update swap before spawning, so a
   // transient `spawn ENOENT` doesn't abort the review.
@@ -370,7 +376,7 @@ export async function runAgentPrompt(
         policy: agentSandboxPolicy(),
         sink: createHarnessLogSink({
           harness,
-          label: "auto-review",
+          label: options.label ?? "agent",
           cwd: workingDir,
           command: [resolvedPath, ...agentArgs],
         }),
@@ -709,6 +715,28 @@ const defaultLoopDeps: AutoReviewLoopDeps = {
   waitForPush: () => new Promise((resolve) => setTimeout(resolve, 2000)),
 };
 
+/** Iteration banner: reviews 1..cap may be followed by a fix; review cap + 1 only confirms. */
+function logIterationHeader(iteration: number, maxIterations: number): void {
+  console.log(
+    iteration <= maxIterations
+      ? `\n--- Iteration ${iteration}/${maxIterations} ---\n`
+      : `\n--- Final review (after ${maxIterations} fix cycle(s)) ---\n`,
+  );
+}
+
+/** Explain which non-convergence check stopped the loop before the fixer ran. */
+function logNonConvergence(
+  signal: NonConvergenceSignal,
+  openCount: number,
+  minPriority: ReviewPriority,
+): void {
+  console.log(
+    signal === "flat_blocking_count"
+      ? `\n⚠️  Stopping early: the number of ${minPriority}+ priority findings has not dropped for two consecutive reviews (${openCount} open); not running the fixer.`
+      : `\n⚠️  Stopping early: most of the ${openCount} ${minPriority}+ priority finding(s) repeat ones already addressed in an earlier iteration; not running the fixer.`,
+  );
+}
+
 /**
  * Run the iterative PR self-review loop: review, fix, commit, and optionally push.
  *
@@ -717,6 +745,10 @@ const defaultLoopDeps: AutoReviewLoopDeps = {
  * `maxIterations + 1` reviews and always ends on a review of the code it leaves
  * behind: when the review after the last allowed fix still has blocking
  * findings, the loop ends incomplete with those findings in `unresolved`.
+ *
+ * Before the cap, the loop also stops early (`stopReason: "non_convergent"`,
+ * fixer not run) when the blocking count has not dropped for two consecutive
+ * reviews or most blocking findings repeat ones already handed to the fixer.
  *
  * @param options - Repository, branch, harness, iteration limits, and output paths
  * @param deps - Side-effecting steps; defaults to the real git and agent calls
@@ -751,16 +783,14 @@ export async function runAutoReviewLoop(
 
   const history: AutoReviewLoopResult["history"] = [];
   let currentFeedback: ReviewFeedback | null = null;
+  let stopReason: AutoReviewStopReason = "cap";
+  let nonConvergence: NonConvergenceSignal | undefined;
   let fixCycles = 0;
 
   // `iteration` numbers reviews. Reviews 1..maxIterations may each be followed
   // by a fix; review maxIterations + 1 only confirms the last fix.
   for (let iteration = 1; iteration <= maxIterations + 1; iteration++) {
-    console.log(
-      iteration <= maxIterations
-        ? `\n--- Iteration ${iteration}/${maxIterations} ---\n`
-        : `\n--- Final review (after ${maxIterations} fix cycle(s)) ---\n`,
-    );
+    logIterationHeader(iteration, maxIterations);
 
     // Step 1: Get current PR diff
     if (iteration === 1) {
@@ -784,6 +814,7 @@ export async function runAutoReviewLoop(
       workingDir,
       harness,
       executablePath,
+      { label: harnessRoundLabel("review", iteration) },
     );
 
     // Step 3: Parse feedback
@@ -822,6 +853,7 @@ export async function runAutoReviewLoop(
     const toAddress = filterByPriority(currentFeedback.items, minPriority);
 
     if (toAddress.length === 0) {
+      stopReason = currentFeedback.approved ? "approved" : "no_blocking";
       console.log("\n✅ No important issues to address. Review loop complete!");
       history.push({
         iteration,
@@ -834,9 +866,32 @@ export async function runAutoReviewLoop(
     // The cap counts fix cycles. This review checked the last allowed fix; a
     // further fix would ship unreviewed, so stop and report what is still open.
     if (fixCycles === maxIterations) {
+      stopReason = "cap";
       console.log(
         `\n⚠️  Reached the ${maxIterations}-fix-cycle cap with ${toAddress.length} unresolved ${minPriority}+ priority finding(s).`,
       );
+      history.push({
+        iteration,
+        feedback: currentFeedback,
+        addressed: [],
+      });
+      break;
+    }
+
+    // Before the cap, stop early when more rounds are unlikely to help: the
+    // open findings go to a human instead of another review-fix cycle.
+    const signal = detectNonConvergence(
+      [
+        ...history.map((h) => filterByPriority(h.feedback.items, minPriority).length),
+        toAddress.length,
+      ],
+      toAddress,
+      history.flatMap((h) => h.addressed),
+    );
+    if (signal) {
+      stopReason = "non_convergent";
+      nonConvergence = signal;
+      logNonConvergence(signal, toAddress.length, minPriority);
       history.push({
         iteration,
         feedback: currentFeedback,
@@ -852,10 +907,12 @@ export async function runAutoReviewLoop(
     console.log("🤖 Running Agent to address feedback...");
     fixCycles++;
 
-    let fixReport: { summary?: string; unparsedTail?: string } = {};
+    let fixReport: FixPassHistoryFields = {};
     try {
-      const fixOutput = await deps.runAgentPrompt(fixPrompt, workingDir, harness, executablePath);
-      fixReport = splitPassOutput(fixOutput);
+      const fixOutput = await deps.runAgentPrompt(fixPrompt, workingDir, harness, executablePath, {
+        label: harnessRoundLabel("review fix", iteration),
+      });
+      fixReport = fixPassHistoryFields(fixOutput);
     } catch (error) {
       if (error instanceof UsageLimitError) {
         throw error;
@@ -871,6 +928,7 @@ export async function runAutoReviewLoop(
       deps.assertOnExpectedBranch(prBranch, workingDir);
     } catch (error) {
       console.error(`\n❌ ${error instanceof Error ? error.message : String(error)}`);
+      stopReason = "branch_mismatch";
       break;
     }
 
@@ -899,8 +957,7 @@ export async function runAutoReviewLoop(
       iteration,
       feedback: currentFeedback,
       addressed: toAddress,
-      ...(fixReport.summary === undefined ? {} : { fixSummary: fixReport.summary }),
-      ...(fixReport.unparsedTail === undefined ? {} : { fixOutputTail: fixReport.unparsedTail }),
+      ...fixReport,
     });
 
     // An approval that still lists blocking items does not end the loop here:
@@ -924,6 +981,7 @@ export async function runAutoReviewLoop(
     `🏁 Auto-review loop finished after ${fixCycles} fix cycle(s) and ${history.length} review(s)`,
   );
   console.log(`   Status: ${success ? "✅ Success" : "⚠️  Incomplete"}`);
+  console.log(`   Stop reason: ${stopReason}${nonConvergence ? ` (${nonConvergence})` : ""}`);
   if (unresolved.length > 0) {
     console.log(`   Unresolved ${minPriority}+ priority finding(s): ${unresolved.length}`);
   }
@@ -934,6 +992,8 @@ export async function runAutoReviewLoop(
     success,
     finalFeedback: currentFeedback!,
     unresolved,
+    stopReason,
+    ...(nonConvergence ? { nonConvergence } : {}),
     history,
   };
 }

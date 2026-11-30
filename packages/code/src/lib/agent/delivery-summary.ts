@@ -126,6 +126,26 @@ export function splitPassOutput(output: string): { summary?: string; unparsedTai
   };
 }
 
+/** An auto-review history entry's record of its fix pass report. */
+export interface FixPassHistoryFields {
+  fixSummary?: string;
+  fixOutputTail?: string;
+}
+
+/**
+ * Split a fix pass's output into the auto-review history fields, omitting the
+ * parts it did not produce.
+ *
+ * @param output - Fix agent stdout
+ */
+export function fixPassHistoryFields(output: string): FixPassHistoryFields {
+  const { summary, unparsedTail } = splitPassOutput(output);
+  return {
+    ...(summary === undefined ? {} : { fixSummary: summary }),
+    ...(unparsedTail === undefined ? {} : { fixOutputTail: unparsedTail }),
+  };
+}
+
 /** Lines from a report that say a check did not run or was bypassed. */
 function caveatLines(report: string): string[] {
   const lines: string[] = [];

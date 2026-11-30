@@ -21,6 +21,8 @@ import type { StackBase } from "../dependencies/gate";
 export interface AutoReviewOutcome {
   /** Blocking findings the final review still reported. */
   unresolvedFindings: number;
+  /** Markdown list of those findings and why the loop stopped, for the PR body. */
+  openFindings?: string;
 }
 
 export interface FinalizeContext {
@@ -85,8 +87,10 @@ export interface FinalizeContext {
   pipelineDir: string | null;
   artifactPolicy?: import("../artifacts/types").ArtifactPolicy;
   artifactUploader?: import("../artifacts/upload").LoadedArtifactUploader;
+  /** Re-run the implementation agent; `label` names its transcript. */
   runRepair?: (
     prompt: string,
+    label: string,
   ) => Promise<{ kind: "complete"; stdout: string } | { kind: "halted" }>;
   projectSettings: ReturnType<typeof loadProjectSettings>;
   resolve: () => void;
@@ -393,6 +397,7 @@ export function createGitHelpers(ctx: FinalizeContext) {
           targetBranchExplicit: prTargetBranchExplicit,
           requestedTargetBranch: requestedPrTargetBranch,
           artifactComment,
+          openReviewFindings: autoReviewOutcome?.openFindings,
         },
       );
 

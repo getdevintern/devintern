@@ -31,6 +31,7 @@ interface HarnessLogFile {
   name: string;
   runId?: number;
   taskKey?: string;
+  label?: string;
 }
 
 interface HarnessLogContent {
@@ -226,7 +227,14 @@ test.skipIf(!builtCli)(
         `${api}/harness-logs`,
       );
       expect(harnessLogs.length, JSON.stringify(harnessLogs)).toBeGreaterThanOrEqual(2);
+      // Each agent run is labelled by role and round; the filename keeps the
+      // label in its sanitized form (`verify #1` -> `verify-1`).
+      expect(
+        harnessLogs.map((log) => log.label),
+        JSON.stringify(harnessLogs),
+      ).toEqual(expect.arrayContaining(["implementation", "verify-1"]));
       let verifyLog: HarnessLogContent | undefined;
+      let verifyLogLabel: string | undefined;
       for (const log of harnessLogs) {
         const logText = await (
           await fetch(`${api}/harness-logs/${encodeURIComponent(log.name)}`)
@@ -235,11 +243,13 @@ test.skipIf(!builtCli)(
         const parsed = JSON.parse(logText) as HarnessLogContent;
         if (parsed.content.includes("E2E verification approved the greeting change.")) {
           verifyLog = parsed;
+          verifyLogLabel = log.label;
         }
       }
       if (!verifyLog)
         throw new Error(`no harness log holds the verify turn: ${harnessLogs.length}`);
       expect(verifyLog.truncated).toBe(false);
+      expect(verifyLogLabel).toBe("verify-1");
       expect(verifyLog.content).toContain(
         `Checked the fixture with token ${REDACTED} and E2E_API_TOKEN=${REDACTED} before approving.`,
       );
