@@ -37,7 +37,7 @@ import { isCommitAlreadyComplete, runAgentHarnessToFixGitHook } from "./git-hook
 import { resolveAgentEffort, resolveAgentModel } from "./model";
 import { createPlanImplementationPrompt, detectPlanOnlyBehavior, logHookErrorToFile } from "./plan";
 import { createGitHelpers, headAdvancedDuringRun, readHeadCommit } from "./run-harness-git";
-import type { FinalizeContext } from "./run-harness-git";
+import type { AutoReviewOutcome, FinalizeContext } from "./run-harness-git";
 import { agentSandboxPolicy, getSandbox } from "./sandbox";
 import { harnessSpawnEnv } from "./spawn";
 import { createHarnessLogSink } from "../observability/harness-logs";
@@ -59,7 +59,7 @@ export interface DeliveryState extends PipelineContext {
   context: FinalizeContext;
   helpers: GitHelpers;
   planRetry: boolean;
-  autoReviewRan: boolean;
+  autoReviewOutcome: AutoReviewOutcome | null;
   hookValidated: boolean;
   pendingFeedback?: ReviewFeedback;
   failedPlugin?: boolean;
@@ -438,14 +438,15 @@ export async function reviewImplementation(
     console.log(`\n📄 Auto-review summary saved to: ${summaryPath}`);
     recordRunStage("auto_review", {
       status: result.success ? "succeeded" : "failed",
-      summary: `${result.iterations} iteration(s), ${result.success ? "approved" : "incomplete"}`,
+      summary: `${result.iterations} iteration(s), ${result.success ? "approved" : `incomplete, ${result.unresolved.length} unresolved`}`,
       detail: {
         iterations: result.iterations,
         success: result.success,
         finalFeedback: result.finalFeedback,
+        unresolved: result.unresolved,
       },
     });
-    state.autoReviewRan = true;
+    state.autoReviewOutcome = { unresolvedFindings: result.unresolved.length };
     console.log("\n🔍 Re-validating pre-push hook after auto-review improvements...");
     const postReview = await state.helpers.validatePrePushHook("post auto-review validation");
     if (!postReview.success) {
@@ -575,7 +576,7 @@ export async function publishImplementation(state: DeliveryState): Promise<TaskS
     const comment = await prepareArtifactPublication(state);
     const result = await state.helpers.createPrAndTransition(
       state.output,
-      state.autoReviewRan,
+      state.autoReviewOutcome,
       comment?.body,
     );
     if (comment && state.artifacts instanceof RunArtifactRegistry) {
@@ -938,7 +939,7 @@ export function finalizeAgentRun(ctx: FinalizeContext): void {
     output: ctx.stdoutOutput,
     committed: false,
     planRetry: false,
-    autoReviewRan: false,
+    autoReviewOutcome: null,
     hookValidated: false,
     implementationStepSeen: false,
     noChanges: false,

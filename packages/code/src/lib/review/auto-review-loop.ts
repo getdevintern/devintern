@@ -5,7 +5,8 @@
  * 1. Request review from Agent (analyze PR diff)
  * 2. Get structured JSON feedback with priorities
  * 3. Address critical/high/medium priority issues
- * 4. Repeat until all important issues resolved or max iterations reached
+ * 4. Repeat until all important issues are resolved; the last allowed review is
+ *    never followed by an unreviewed fix
  */
 
 import { execFileSync, execSync } from "child_process";
@@ -660,13 +661,45 @@ function reportIterationFeedback(
 }
 
 /**
+ * Side-effecting steps of {@link runAutoReviewLoop}. Tests replace them to
+ * drive the loop without spawning agents or touching git.
+ */
+export interface AutoReviewLoopDeps {
+  getPRDiff: typeof getPRDiff;
+  runAgentPrompt: typeof runAgentPrompt;
+  assertOnExpectedBranch: typeof assertOnExpectedBranch;
+  commitChanges: typeof commitChanges;
+  amendCommit: typeof amendCommit;
+  pushChanges: typeof pushChanges;
+  /** Pause between a push and the next review so the code host sees the push. */
+  waitForPush: () => Promise<void>;
+}
+
+const defaultLoopDeps: AutoReviewLoopDeps = {
+  getPRDiff,
+  runAgentPrompt,
+  assertOnExpectedBranch,
+  commitChanges,
+  amendCommit,
+  pushChanges,
+  waitForPush: () => new Promise((resolve) => setTimeout(resolve, 2000)),
+};
+
+/**
  * Run the iterative PR self-review loop: review, fix, commit, and optionally push.
  *
+ * The cap counts reviews. Every fix is followed by another review, so the loop
+ * always ends on a review of the code it leaves behind: when the last allowed
+ * review still has blocking findings, the fixer is not run and the loop ends
+ * incomplete with those findings in `unresolved`.
+ *
  * @param options - Repository, branch, harness, iteration limits, and output paths
+ * @param deps - Side-effecting steps; defaults to the real git and agent calls
  * @returns Summary of iterations, success flag, and final feedback history
  */
 export async function runAutoReviewLoop(
   options: AutoReviewLoopOptions,
+  deps: AutoReviewLoopDeps = defaultLoopDeps,
 ): Promise<AutoReviewLoopResult> {
   const {
     repository,
@@ -703,7 +736,7 @@ export async function runAutoReviewLoop(
     } else {
       console.log(`📥 Fetching updated PR diff (after iteration ${iteration - 1} fixes)...`);
     }
-    const prDiff = getPRDiff(baseBranch, workingDir);
+    const prDiff = deps.getPRDiff(baseBranch, workingDir);
 
     // Step 2: Generate review prompt and request feedback
     if (iteration === 1) {
@@ -714,7 +747,7 @@ export async function runAutoReviewLoop(
       );
     }
     const reviewPrompt = generateReviewPrompt(repository, prNumber, prDiff, iteration);
-    const agentReviewOutput = await runAgentPrompt(
+    const agentReviewOutput = await deps.runAgentPrompt(
       reviewPrompt,
       workingDir,
       harness,
@@ -763,6 +796,20 @@ export async function runAutoReviewLoop(
       break;
     }
 
+    // The cap counts reviews. A fix made after the last allowed review would
+    // ship unchecked, so stop here and report what is still open instead.
+    if (iteration === maxIterations) {
+      console.log(
+        `\n⚠️  Reached the ${maxIterations}-review cap with ${toAddress.length} unresolved ${minPriority}+ priority finding(s); not running the fixer because its changes could not be reviewed.`,
+      );
+      history.push({
+        iteration,
+        feedback: currentFeedback,
+        addressed: [],
+      });
+      break;
+    }
+
     console.log(`\n🔧 Addressing ${toAddress.length} ${minPriority}+ priority issue(s)...\n`);
 
     // Step 5: Generate fix prompt and run Agent to address issues
@@ -770,7 +817,7 @@ export async function runAutoReviewLoop(
     console.log("🤖 Running Agent to address feedback...");
 
     try {
-      await runAgentPrompt(fixPrompt, workingDir, harness, executablePath);
+      await deps.runAgentPrompt(fixPrompt, workingDir, harness, executablePath);
     } catch (error) {
       if (error instanceof UsageLimitError) {
         throw error;
@@ -783,7 +830,7 @@ export async function runAutoReviewLoop(
     // push. If the agent or a hook drifted HEAD onto a stray branch, stop the
     // loop rather than landing work on the wrong branch or pushing junk.
     try {
-      assertOnExpectedBranch(prBranch, workingDir);
+      deps.assertOnExpectedBranch(prBranch, workingDir);
     } catch (error) {
       console.error(`\n❌ ${error instanceof Error ? error.message : String(error)}`);
       break;
@@ -792,9 +839,9 @@ export async function runAutoReviewLoop(
     // Step 6: Commit changes (first iteration creates, subsequent amend)
     try {
       if (iteration === 1) {
-        commitChanges("fix: address PR review feedback", workingDir);
+        deps.commitChanges("fix: address PR review feedback", workingDir);
       } else {
-        amendCommit(`Iteration ${iteration}: address additional review feedback`, workingDir);
+        deps.amendCommit(`Iteration ${iteration}: address additional review feedback`, workingDir);
       }
     } catch (error) {
       console.log(`⚠️  No changes committed: ${error}`);
@@ -804,7 +851,7 @@ export async function runAutoReviewLoop(
     // After amending (iteration 2+), force-with-lease is needed
     if (!skipPush) {
       console.log("📤 Pushing changes...");
-      pushChanges(prBranch, workingDir, iteration > 1);
+      deps.pushChanges(prBranch, workingDir, iteration > 1);
     } else {
       console.log("⏸️  Skipping push (deferred mode)");
     }
@@ -816,34 +863,35 @@ export async function runAutoReviewLoop(
       addressed: toAddress,
     });
 
-    // Check if approved
-    if (currentFeedback.approved) {
-      console.log("\n✅ PR approved! Review loop complete.");
-      break;
-    }
+    // An approval that still lists blocking items does not end the loop here:
+    // the fixes just made for those items get reviewed on the next iteration.
 
     // Wait a moment for GitHub to process the push before next iteration
     // (only needed if we're actually pushing)
-    if (!skipPush && iteration < maxIterations) {
+    if (!skipPush) {
       console.log("\n⏳ Waiting for GitHub to process changes...");
-      await new Promise((resolve) => setTimeout(resolve, 2000));
+      await deps.waitForPush();
     }
   }
 
-  const success = Boolean(
-    currentFeedback?.approved ||
-    (currentFeedback?.items && filterByPriority(currentFeedback.items, minPriority).length === 0),
-  );
+  // Every fix is followed by a review, so the final review describes the code
+  // the loop leaves behind. Success means that review found nothing blocking.
+  const unresolved = currentFeedback ? filterByPriority(currentFeedback.items, minPriority) : [];
+  const success = currentFeedback !== null && unresolved.length === 0;
 
   console.log(`\n${"=".repeat(60)}`);
   console.log(`🏁 Auto-review loop finished after ${history.length} iteration(s)`);
   console.log(`   Status: ${success ? "✅ Success" : "⚠️  Incomplete"}`);
+  if (unresolved.length > 0) {
+    console.log(`   Unresolved ${minPriority}+ priority finding(s): ${unresolved.length}`);
+  }
   console.log(`${"=".repeat(60)}\n`);
 
   return {
     iterations: history.length,
     success,
     finalFeedback: currentFeedback!,
+    unresolved,
     history,
   };
 }

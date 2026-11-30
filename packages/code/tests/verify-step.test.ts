@@ -62,7 +62,7 @@ function state(verify: FinalizeContext["verify"]): DeliveryState {
     output: "implementation output",
     committed: true,
     planRetry: false,
-    autoReviewRan: false,
+    autoReviewOutcome: null,
     hookValidated: false,
     implementationStepSeen: false,
     noChanges: false,

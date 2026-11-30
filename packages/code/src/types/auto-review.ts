@@ -113,11 +113,14 @@ export interface AutoReviewLoopResult {
   /** Number of iterations performed */
   iterations: number;
 
-  /** Whether all critical/high/medium issues were addressed */
+  /** Whether the final review, of the code the loop leaves behind, had no blocking findings */
   success: boolean;
 
   /** Final review feedback */
   finalFeedback: ReviewFeedback;
+
+  /** Blocking findings (at or above `minPriority`) from the final review; empty on success */
+  unresolved: ReviewFeedbackItem[];
 
   /** History of all review iterations */
   history: Array<{

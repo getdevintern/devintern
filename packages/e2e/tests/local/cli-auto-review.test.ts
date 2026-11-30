@@ -121,23 +121,26 @@ test.skipIf(!existsSync(cliPath))(
 );
 
 test.skipIf(!existsSync(cliPath))(
-  "the --auto-review-iterations cap stops a non-converging review after one cycle",
+  "the --auto-review-iterations cap ends a non-converging review on a review, not a fix",
   async () => {
     const run = new FixtureWorkspace();
     try {
       await prepareLocalRemote(run);
       run.env.E2E_AUTO_REVIEW_STUCK = "1";
       const result = await run.runTask({
-        extraArgs: ["--auto-review", "--auto-review-iterations", "1"],
+        extraArgs: ["--auto-review", "--auto-review-iterations", "2"],
       });
 
       // A non-approved review is reported, not fatal: the branch is still
-      // delivered with the fix commit.
+      // delivered with the fix commit. The cap counts reviews, so the fix from
+      // the first review is checked by the second, and the second review's
+      // findings are reported instead of fixed without a review.
       expect(result.exitCode).toBe(0);
       expect(run.agentInvocations().map((invocation) => invocation.mode)).toEqual([
         "implement",
         "auto-review-feedback",
         "auto-review-fix",
+        "auto-review-feedback",
       ]);
       expect(await run.remoteSha(run.head)).toBe(await run.git("rev-parse", "HEAD"));
       expect(await run.git("rev-list", "--count", `${run.base}..HEAD`)).toBe("2");
@@ -146,12 +149,20 @@ test.skipIf(!existsSync(cliPath))(
       );
 
       const summary = readJson(join(autoReviewDir(run), "auto-review-summary.json"));
-      expect(summary.iterations).toBe(1);
+      expect(summary.iterations).toBe(2);
       expect(summary.success).toBe(false);
-      expect(summary.history).toHaveLength(1);
+      expect(summary.history).toHaveLength(2);
+      // The findings still open after the last review are in the summary file.
+      expect(summary.unresolved).toHaveLength(1);
+      expect((summary.unresolved as Array<Record<string, unknown>>)[0]).toMatchObject({
+        priority: "medium",
+        file: "src/greeting.ts",
+      });
 
-      expect(result.stdout).toContain("Auto-review loop finished after 1 iteration(s)");
+      expect(result.stdout).toContain("Auto-review loop finished after 2 iteration(s)");
+      expect(result.stdout).toContain("Reached the 2-review cap with 1 unresolved");
       expect(result.stdout).toContain("Incomplete");
+      expect(result.stdout).toContain("Unresolved medium+ priority finding(s): 1");
       expect(run.runRecords().map((record) => record.status)).toEqual(["succeeded"]);
       expect(await run.git("status", "--porcelain")).toBe("");
     } finally {

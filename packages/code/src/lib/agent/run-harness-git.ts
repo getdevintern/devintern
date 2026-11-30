@@ -17,6 +17,12 @@ import type { VerifyConfig } from "./verify";
 import type { ResolvedPipelineStep } from "../task/pipeline-config";
 import type { StackBase } from "../dependencies/gate";
 
+/** What the local auto-review loop left behind, for the post-PR log line. */
+export interface AutoReviewOutcome {
+  /** Blocking findings the final review still reported. */
+  unresolvedFindings: number;
+}
+
 export interface FinalizeContext {
   taskFile: string;
   taskContent: string;
@@ -336,7 +342,7 @@ export function createGitHelpers(ctx: FinalizeContext) {
 
   const createPrAndTransition = async (
     implementationOutput: string,
-    autoReviewRan = false,
+    autoReviewOutcome: AutoReviewOutcome | null = null,
     artifactComment?: string,
   ) => {
     console.log("\n🔀 Creating pull request...");
@@ -425,8 +431,13 @@ export function createGitHelpers(ctx: FinalizeContext) {
           console.log("\n⏭️  Skipping task tracker status transition (--skip-comments)");
         }
 
-        if (autoReviewRan) {
-          console.log("\n✅ Auto-review was completed before push (see summary file for details)");
+        if (autoReviewOutcome) {
+          const { unresolvedFindings } = autoReviewOutcome;
+          console.log(
+            unresolvedFindings > 0
+              ? `\n⚠️  Auto-review ended with ${unresolvedFindings} unresolved finding(s) before push (see summary file for details)`
+              : "\n✅ Auto-review was completed before push (see summary file for details)",
+          );
         }
         return prResult;
       } else {

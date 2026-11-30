@@ -28,11 +28,11 @@ After fetching a task, DevIntern always runs the full workflow (clarity check, t
 
 ## Auto-review loop
 
-With `--create-pr --auto-review`, DevIntern reviews its own PR, applies fixes, and reviews again. It stops when the review approves, when no important issues remain, or when it reaches the iteration cap. Auto-review doesn't block publishing: if the review step errors out, the PR is still pushed.
+With `--create-pr --auto-review`, DevIntern reviews its own PR, applies fixes, and reviews again. It stops when no important issues remain or when it reaches the iteration cap. The cap counts reviews, and every fix is reviewed: if the last allowed review still has important findings, DevIntern does not apply an unchecked fix. It marks the loop incomplete, lists the open findings under `unresolved` in `auto-review-summary.json`, and still opens the PR. Auto-review doesn't block publishing: if the review step errors out, the PR is still pushed.
 
 | Setting                                         | Default | Notes                                                                 |
 | ----------------------------------------------- | ------- | --------------------------------------------------------------------- |
-| `AUTO_REVIEW_ITERATIONS` / `--auto-review-iterations N` | `2`     | Maximum review–fix cycles, minimum `1`. The flag overrides the variable |
+| `AUTO_REVIEW_ITERATIONS` / `--auto-review-iterations N` | `2`     | Maximum reviews, minimum `1`. The flag overrides the variable          |
 
 The same setting covers CLI runs, workers, and the webhook server. Workers can also pass `--auto-review-iterations N` in `[defaults].worker_task_args`. The old `WEBHOOK_AUTO_REVIEW_MAX_ITERATIONS` still works but prints a deprecation warning. The number of iterations each run used is saved in the run record and in `auto-review-summary.json`.
 
