@@ -112,7 +112,7 @@ let prResult: {
   unsupportedPlatform?: boolean;
   permanent?: boolean;
 };
-let prCreateOptions: { artifactComment?: string } | undefined;
+let prCreateOptions: { artifactComment?: string; openReviewFindings?: string } | undefined;
 let postImplementationCommentMock: ReturnType<typeof mock>;
 let recordedStages: Array<{ stage: string; data: unknown }>;
 let recordedPrFailures: string[] = [];
@@ -218,7 +218,7 @@ mock.module("../src/lib/code-host", () => ({
       _sourceBranch: string,
       _targetBranch: string,
       _implementationSummary: string,
-      options?: { artifactComment?: string },
+      options?: { artifactComment?: string; openReviewFindings?: string },
     ) {
       prCreateOptions = options;
       return prResult;
@@ -1353,6 +1353,11 @@ describe("runAgentHarness git delivery", () => {
     expect(data.summary).toContain("[medium] src/a.ts:4: Errors are swallowed.");
     // The run still delivers the PR.
     expect(tracker.transitionStatus).toHaveBeenCalledWith("TASK-1", "In Review");
+    // The open findings go into the PR body.
+    expect(prCreateOptions?.openReviewFindings).toContain("not converging");
+    expect(prCreateOptions?.openReviewFindings).toContain(
+      "- **medium** `src/a.ts:4`: Errors are swallowed.",
+    );
   });
 
   test("records an errored auto-review loop with a stop reason", async () => {

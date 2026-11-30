@@ -71,7 +71,32 @@ export function extractIdentifiers(text: string): Set<string> {
       identifiers.add(match[0].toLowerCase());
     }
   }
+  for (const id of identifiers) {
+    // Prose abbreviations such as `e.g` or `i.e` are not code names.
+    if (id.includes(".") && id.split(".").some((segment) => segment.length < 2)) {
+      identifiers.delete(id);
+    }
+  }
   return identifiers;
+}
+
+/**
+ * Whether an identifier only names the finding's own file (its path, its
+ * basename, either with a `:line` suffix, or any path-like token). Both
+ * findings already share the file, so such a name says nothing about the issue.
+ */
+function namesFile(id: string, file: string): boolean {
+  if (id.includes("/") || id.includes("\\")) return true;
+  const bare = id.replace(/:\d+(?:-\d+)?$/, "");
+  const path = file.toLowerCase();
+  const basename = path.slice(path.lastIndexOf("/") + 1);
+  return bare === path || bare === basename;
+}
+
+function issueIdentifiers(item: ReviewFeedbackItem, file: string): Set<string> {
+  const ids = extractIdentifiers(item.issue);
+  for (const id of ids) if (namesFile(id, file)) ids.delete(id);
+  return ids;
 }
 
 function significantWords(text: string): Set<string> {
@@ -88,7 +113,8 @@ function wordOverlap(a: Set<string>, b: Set<string>): number {
 
 /**
  * Whether two findings are the same issue raised again: same file, and either
- * a shared code identifier or mostly the same issue wording. Line numbers and
+ * a shared code identifier (other than the file's own name) or mostly the same
+ * issue wording. Line numbers and
  * priority are ignored, since fixes shift lines and reviewers re-rate.
  * Findings without a file never match.
  *
@@ -99,8 +125,8 @@ function wordOverlap(a: Set<string>, b: Set<string>): number {
 export function isSameFinding(a: ReviewFeedbackItem, b: ReviewFeedbackItem): boolean {
   const fileA = normalizeFile(a.file);
   if (!fileA || fileA !== normalizeFile(b.file)) return false;
-  const idsB = extractIdentifiers(b.issue);
-  for (const id of extractIdentifiers(a.issue)) {
+  const idsB = issueIdentifiers(b, fileA);
+  for (const id of issueIdentifiers(a, fileA)) {
     if (idsB.has(id)) return true;
   }
   return (

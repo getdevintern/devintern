@@ -18,6 +18,7 @@ import { getTodoStatusForProject, resolveProjectKey } from "../config/project-se
 import {
   autoReviewStageDetail,
   filterByPriority,
+  formatOpenReviewFindings,
   getPRDiff,
   parseReviewFeedback,
   runAgentPrompt,
@@ -443,7 +444,10 @@ export async function reviewImplementation(
       summary: summarizeAutoReviewResult(result),
       detail: autoReviewStageDetail(result),
     });
-    state.autoReviewOutcome = { unresolvedFindings: result.unresolved.length };
+    state.autoReviewOutcome = {
+      unresolvedFindings: result.unresolved.length,
+      openFindings: formatOpenReviewFindings(result),
+    };
     console.log("\n🔍 Re-validating pre-push hook after auto-review improvements...");
     const postReview = await state.helpers.validatePrePushHook("post auto-review validation");
     if (!postReview.success) {

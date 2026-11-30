@@ -4,7 +4,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import type { AgentHarness } from "@devintern/agent-harness";
 
-import { runAutoReviewLoop } from "../src/lib/review/auto-review-loop";
+import { formatOpenReviewFindings, runAutoReviewLoop } from "../src/lib/review/auto-review-loop";
 import {
   detectNonConvergence,
   extractIdentifiers,
@@ -200,6 +200,14 @@ describe("runAutoReviewLoop", () => {
     expect(result.nonConvergence).toBe("flat_blocking_count");
     expect(result.unresolved).toEqual(reviewWith(2, 20).items);
     expect(result.history.map((h) => h.addressed.length)).toEqual([2, 2, 0]);
+    expect(formatOpenReviewFindings(result)).toBe(
+      [
+        "Auto-review stopped early after 3 review(s) because the reviews were not converging (blocking count stopped decreasing).",
+        "",
+        "- **medium** `src/file-20.ts:1`: Handler number20 drops its error.",
+        "- **medium** `src/file-21.ts:1`: Handler number21 drops its error.",
+      ].join("\n"),
+    );
   });
 
   test("a decreasing count keeps going and reaches approval", async () => {
@@ -215,6 +223,7 @@ describe("runAutoReviewLoop", () => {
     expect(result.success).toBe(true);
     expect(result.stopReason).toBe("approved");
     expect(result.nonConvergence).toBeUndefined();
+    expect(formatOpenReviewFindings(result)).toBeUndefined();
   });
 
   test("a decreasing count runs to the cap", async () => {
@@ -223,6 +232,16 @@ describe("runAutoReviewLoop", () => {
 
     expect(result.iterations).toBe(3);
     expect(result.stopReason).toBe("cap");
+  });
+
+  test("flat counts that reach the cap on the same review report cap", async () => {
+    const { deps, actions } = fakeDeps([reviewWith(2, 0), reviewWith(2, 10), reviewWith(2, 20)]);
+    const result = await run(deps, 3);
+
+    // Review 3 is both the last allowed review and the second flat one; the cap wins.
+    expect(actions).toEqual(["review", "fix", "commit", "review", "fix", "commit", "review"]);
+    expect(result.stopReason).toBe("cap");
+    expect(result.nonConvergence).toBeUndefined();
   });
 
   test("a review that mostly repeats addressed findings stops early", async () => {
@@ -306,6 +325,28 @@ describe("convergence checks", () => {
       false,
     );
     expect(isSameFinding(finding(undefined, "x"), finding(undefined, "x"))).toBe(false);
+  });
+
+  test("abbreviations and the finding's own file name are not shared identifiers", () => {
+    expect(
+      extractIdentifiers("Missing null check, e.g. when input is empty, i.e. always."),
+    ).toEqual(new Set());
+    const pairs: Array<[string, string]> = [
+      ["Missing null check, e.g. when input is empty.", "Timeout not handled, e.g. slow network."],
+      ["`src/a.ts` swallows the parse error.", "`src/a.ts` has no tests for retries."],
+      ["The handler in a.ts swallows errors.", "Tests in a.ts miss the retry path."],
+      ["`a.ts:12` swallows the parse error.", "a.ts lacks coverage for retries."],
+    ];
+    for (const [first, second] of pairs) {
+      expect(isSameFinding(finding("src/a.ts", first), finding("src/a.ts", second))).toBe(false);
+    }
+    // A real shared identifier next to the file name still matches.
+    expect(
+      isSameFinding(
+        finding("src/a.ts", "In a.ts, `parseConfig` swallows errors."),
+        finding("src/a.ts", "a.ts: parseConfig drops the cause."),
+      ),
+    ).toBe(true);
   });
 
   test("flat counts need two consecutive non-decreasing reviews", () => {

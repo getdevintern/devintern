@@ -954,6 +954,25 @@ export function summarizeAutoReviewResult(result: AutoReviewLoopResult): string 
   return [`${head}, ${outcome}, ${result.unresolved.length} unresolved`, ...findings].join("\n- ");
 }
 
+/**
+ * Markdown for the PR body: why the loop stopped and each blocking finding it
+ * left open. `undefined` when nothing is open.
+ */
+export function formatOpenReviewFindings(result: AutoReviewLoopResult): string | undefined {
+  if (result.success || result.unresolved.length === 0) return undefined;
+  const reason =
+    result.stopReason === "non_convergent"
+      ? `Auto-review stopped early after ${result.iterations} review(s) because the reviews were not converging${result.nonConvergence === "repeated_findings" ? " (mostly repeated findings already addressed)" : result.nonConvergence === "flat_blocking_count" ? " (blocking count stopped decreasing)" : ""}.`
+      : result.stopReason === "cap"
+        ? `Auto-review reached its limit of ${result.iterations} review(s) with blocking findings open.`
+        : `Auto-review ended (${result.stopReason}) with blocking findings open.`;
+  const items = result.unresolved.map((item) => {
+    const location = item.file ? ` \`${item.file}${item.line ? `:${item.line}` : ""}\`` : "";
+    return `- **${item.priority}**${location}: ${item.issue.replace(/\s*\n\s*/g, " ")}`;
+  });
+  return [reason, "", ...items].join("\n");
+}
+
 /** `auto_review` run-stage detail: the outcome, why the loop stopped, and the open findings. */
 export function autoReviewStageDetail(result: AutoReviewLoopResult) {
   return {
