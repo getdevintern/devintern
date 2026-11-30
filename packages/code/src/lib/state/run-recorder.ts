@@ -251,7 +251,7 @@ function isTerminalStatus(status: RunStatus): status is TerminalRunStatus {
 }
 
 /** ISO date (UTC) of the Monday starting the week that contains `epochMs`. */
-function weekStartIso(epochMs: number): string {
+export function weekStartIso(epochMs: number): string {
   const date = new Date(epochMs);
   // getUTCDay(): 0 = Sunday; shift so Monday starts the week.
   const daysSinceMonday = (date.getUTCDay() + 6) % 7;

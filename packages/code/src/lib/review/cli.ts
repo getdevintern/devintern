@@ -5,6 +5,8 @@ import { endRun } from "../state/run-recorder";
 import { failureFromError } from "../state/run-outcome";
 import {
   exitIfWorkerUsageLimit,
+  PR_HEAD_MOVED_EXIT_CODE,
+  PrHeadMovedError,
   WORKTREE_BUSY_EXIT_CODE,
   WorktreeBusyError,
 } from "../worker/usage-limit-protocol";
@@ -174,6 +176,13 @@ export async function runAddressReviewCommand(args: string[]): Promise<void> {
       endRun("deferred", message);
       console.warn(`⏳ ${message}`);
       process.exit(WORKTREE_BUSY_EXIT_CODE);
+    }
+    if (error instanceof PrHeadMovedError) {
+      // `--expected-head` is stale: refused before any run opened, the agent
+      // ran, or anything was pushed. Not a failure, so no error report; the
+      // worker maps this exit code to "superseded" and keeps its retry budget.
+      console.error(`❌ Error: ${message}`);
+      process.exit(PR_HEAD_MOVED_EXIT_CODE);
     }
     // Close any run record addressReview opened before it failed (no-op
     // when none is active — addressReview also ends runs it completes).

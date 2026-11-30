@@ -11,7 +11,10 @@ import { normalizeGitLabWebhook } from "../src/lib/code-host/gitlab/webhook";
 import { WebhookQueue } from "../src/lib/state/webhook-queue";
 import { WorkerState } from "../src/lib/state/worker-state";
 import { processGitLabWithPersistence } from "../src/lib/webhook/gitlab-webhook";
-import { gitLabCiMarkClosed } from "../src/lib/workspace/gitlab-fleet-events";
+import {
+  gitLabCiFixSuperseded,
+  gitLabCiMarkClosed,
+} from "../src/lib/workspace/gitlab-fleet-events";
 
 const identity = {
   provider: "gitlab" as const,
@@ -138,4 +141,13 @@ describe("GitLab close paths record merges for the dashboard Merged tab", () => 
       expect(mergedNumbers()).toEqual([...expected]);
     });
   }
+});
+
+describe("gitLabCiFixSuperseded", () => {
+  test("a moved head or a closed MR supersedes the queued repair", () => {
+    expect(gitLabCiFixSuperseded({ state: "opened", head: { sha: "new" } }, "old")).toBe(true);
+    expect(gitLabCiFixSuperseded({ state: "merged", head: { sha: "old" } }, "old")).toBe(true);
+    expect(gitLabCiFixSuperseded({ state: "closed", head: { sha: "old" } }, "old")).toBe(true);
+    expect(gitLabCiFixSuperseded({ state: "opened", head: { sha: "old" } }, "old")).toBe(false);
+  });
 });

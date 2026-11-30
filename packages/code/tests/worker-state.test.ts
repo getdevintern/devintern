@@ -398,6 +398,130 @@ describe("WorkerState", () => {
       }
     });
 
+    test("listMergedAgentChangeRequestTimes is empty on a registry without merged_at", () => {
+      const legacyPath = join(
+        tmpdir(),
+        `ws-premerge-times-${Date.now()}-${Math.random().toString(36).slice(2)}.db`,
+      );
+      const { Database } = require("bun:sqlite");
+      const legacy = new Database(legacyPath);
+      legacy.run(`
+        CREATE TABLE agent_prs (
+          provider TEXT NOT NULL,
+          instance_url TEXT NOT NULL,
+          project_id TEXT,
+          project_path TEXT NOT NULL,
+          change_number INTEGER NOT NULL,
+          web_url TEXT NOT NULL,
+          repo TEXT NOT NULL,
+          pr_number INTEGER NOT NULL,
+          branch TEXT,
+          task_key TEXT,
+          ticket_url TEXT,
+          state TEXT NOT NULL DEFAULT 'open',
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          PRIMARY KEY (provider, instance_url, project_path, change_number)
+        )
+      `);
+      legacy.run(
+        `INSERT INTO agent_prs (provider, instance_url, project_path, change_number, web_url,
+           repo, pr_number, state, created_at, updated_at)
+         VALUES ('github', 'https://github.com', 'acme/old', 1,
+           'https://github.com/acme/old/pull/1', 'acme/old', 1, 'closed', 1, 1)`,
+      );
+      legacy.close();
+
+      // A readonly reader (the dashboard) sees no merge times on the old schema.
+      const readonly = new WorkerState(legacyPath, { readonly: true });
+      expect(readonly.listMergedAgentChangeRequestTimes()).toEqual([]);
+      readonly.close();
+
+      // Opening it writable adds the columns without inventing merge times.
+      const migrated = new WorkerState(legacyPath);
+      expect(migrated.listMergedAgentChangeRequestTimes()).toEqual([]);
+      migrated.close();
+      for (const suffix of ["", "-wal", "-shm"]) {
+        rmSync(`${legacyPath}${suffix}`, { force: true });
+      }
+    });
+
+    test("listMergedAgentChangeRequestTimes falls back to merged_at without host_merged_at or close_reason", () => {
+      const legacyPath = join(
+        tmpdir(),
+        `ws-merged-times-${Date.now()}-${Math.random().toString(36).slice(2)}.db`,
+      );
+      const { Database } = require("bun:sqlite");
+      const legacy = new Database(legacyPath);
+      legacy.run(`
+        CREATE TABLE agent_prs (
+          provider TEXT NOT NULL,
+          instance_url TEXT NOT NULL,
+          project_path TEXT NOT NULL,
+          change_number INTEGER NOT NULL,
+          web_url TEXT NOT NULL,
+          repo TEXT NOT NULL,
+          pr_number INTEGER NOT NULL,
+          merged_at INTEGER,
+          state TEXT NOT NULL DEFAULT 'open',
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          PRIMARY KEY (provider, instance_url, project_path, change_number)
+        )
+      `);
+      legacy.run(`
+        INSERT INTO agent_prs (provider, instance_url, project_path, change_number, web_url,
+          repo, pr_number, merged_at, state, created_at, updated_at)
+        VALUES
+          ('github', 'https://github.com', 'acme/old', 1, 'https://github.com/acme/old/pull/1',
+            'acme/old', 1, 111, 'closed', 1, 1),
+          ('github', 'https://github.com', 'acme/old', 2, 'https://github.com/acme/old/pull/2',
+            'acme/old', 2, 222, 'closed', 1, 1),
+          ('github', 'https://github.com', 'acme/old', 3, 'https://github.com/acme/old/pull/3',
+            'acme/old', 3, NULL, 'closed', 1, 1),
+          ('github', 'https://github.com', 'acme/old', 4, 'https://github.com/acme/old/pull/4',
+            'acme/old', 4, 333, 'open', 1, 1)
+      `);
+      legacy.close();
+
+      const readonly = new WorkerState(legacyPath, { readonly: true });
+      // Only closed rows with a recorded time: open and untimed rows are out.
+      const times = readonly.listMergedAgentChangeRequestTimes();
+      expect(times).toHaveLength(2);
+      expect(times.filter((time): time is number => time !== null).sort((a, b) => a - b)).toEqual([
+        111, 222,
+      ]);
+      readonly.close();
+      for (const suffix of ["", "-wal", "-shm"]) {
+        rmSync(`${legacyPath}${suffix}`, { force: true });
+      }
+    });
+
+    test("listMergedAgentChangeRequestTimes prefers the host time and keeps legacy nulls", () => {
+      state.recordAgentPr({ repo: "acme/widgets", prNumber: 1 });
+      state.markAgentPrClosed("acme/widgets", 1, "merged", { mergedAt: 1_000 });
+      state.recordAgentPr({ repo: "acme/widgets", prNumber: 2 });
+      state.markAgentPrClosed("acme/widgets", 2, "merged");
+      state.recordAgentPr({ repo: "acme/widgets", prNumber: 3 });
+      state.markAgentPrClosed("acme/widgets", 3, "merged");
+      // Merged before the timestamp was written: known merged, but no time.
+      insertRawRow(
+        dbPath,
+        `UPDATE agent_prs SET merged_at = NULL, host_merged_at = NULL WHERE pr_number = 3`,
+      );
+      state.recordAgentPr({ repo: "acme/widgets", prNumber: 4 });
+
+      const times = state.listMergedAgentChangeRequestTimes();
+      // The host time wins over the worker's first-seen time for PR 1; PR 2
+      // falls back to the worker clock. The open PR contributes nothing.
+      const dated = times.filter((time): time is number => time !== null).sort((a, b) => a - b);
+      expect(dated).toHaveLength(2);
+      expect(dated[0]).toBe(1_000);
+      expect(dated[1]).toBeGreaterThan(1_000);
+      expect(times).toContain(null);
+      expect(times).toHaveLength(3);
+    });
+
     test("recordAgentPrFromUrl freezes the ticket URL from the tracker active at record time", () => {
       const prevTracker = process.env.TASK_TRACKER;
       const prevJira = process.env.JIRA_BASE_URL;

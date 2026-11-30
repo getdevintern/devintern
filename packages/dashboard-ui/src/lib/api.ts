@@ -664,6 +664,13 @@ export interface StatsResponse {
     /** Counts behind the rates. Absent from older workers. */
     rateBasis?: { terminal: number; succeeded: number; escalated: number };
     runsPerWeek: { weekStart: string; count: number }[];
+    /** Agent PRs merged in the window. Absent from older workers. */
+    mergedPrs?: number;
+    /**
+     * Merged PRs per week: `runsPerWeek` buckets plus merge-only weeks.
+     * Absent from older workers.
+     */
+    mergedPrsPerWeek?: { weekStart: string; count: number }[];
     medianDurationMs: number | null;
     byHarness: {
       harness: string;

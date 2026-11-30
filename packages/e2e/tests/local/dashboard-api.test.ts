@@ -75,6 +75,7 @@ interface StatsResponse {
   stats: {
     totals: { runs: number; byStatus: Record<string, number> };
     byOrigin: Record<string, number>;
+    mergedPrs?: number;
   };
 }
 
@@ -248,6 +249,7 @@ test.skipIf(!builtCli)(
       expect(stats.stats.totals.runs).toBeGreaterThanOrEqual(runs.length);
       expect(stats.stats.totals.byStatus.succeeded).toBeGreaterThanOrEqual(1);
       expect(stats.stats.byOrigin.local).toBeGreaterThanOrEqual(runs.length);
+      expect(typeof stats.stats.mergedPrs).toBe("number");
 
       // --- worker, automations, and method guard ----------------------------
       const liveWorker = await workerStatus(baseUrl);

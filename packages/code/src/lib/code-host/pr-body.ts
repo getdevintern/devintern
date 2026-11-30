@@ -48,6 +48,56 @@ const PR_BODY_SECTION_LABELS: Record<PrBodySectionKey, string> = {
 const NOT_APPLICABLE = "N/A";
 
 /**
+ * Heading for open auto-review findings, which sits after the template
+ * sections. Recognized when a body is rebuilt so the findings stay out of
+ * Verification and are emitted exactly once instead of being folded into the
+ * last section.
+ */
+export const OPEN_REVIEW_FINDINGS_LABEL = "Open review findings";
+
+/** Normalized form of {@link OPEN_REVIEW_FINDINGS_LABEL}. */
+const OPEN_REVIEW_FINDINGS_ALIAS = "open review findings";
+
+/** Landing page (with attribution) linked from the footer of DevIntern PRs. */
+const PR_ATTRIBUTION_URL = "https://devintern.com/?ref=pr-footer";
+
+/** Footer emitted before attribution existed; stripped when a body is rebuilt. */
+const LEGACY_PR_FOOTER = "*This PR was automatically created by @devintern/code*";
+
+/** A footer line: the attribution marker, optionally naming the source task. */
+const PR_ATTRIBUTION_LINE =
+  /^🤖 Opened by \[DevIntern\]\(https:\/\/devintern\.com\/\?ref=pr-footer\)(?: from \S+)?$/;
+
+/**
+ * Render the one-line footer appended to PR/MR bodies DevIntern opens.
+ *
+ * @param taskKey - Source task key; omitted from the line when empty
+ */
+function renderPrAttribution(taskKey: string | undefined): string {
+  const from = taskKey?.trim() ? ` from ${taskKey.trim()}` : "";
+  return `🤖 Opened by [DevIntern](${PR_ATTRIBUTION_URL})${from}`;
+}
+
+/**
+ * Remove a trailing attribution footer (and its leading rule) from markdown, so
+ * rebuilding an existing PR body cannot duplicate it and section parsing cannot
+ * mistake it for section content. Bodies without a footer are returned as-is.
+ *
+ * @param markdown - A PR body, implementation summary, or any markdown
+ */
+function stripPrAttribution(markdown: string | undefined): string {
+  if (!markdown) return markdown ?? "";
+  const lines = markdown.replace(/\s+$/, "").split("\n");
+  const last = lines.at(-1)?.trim() ?? "";
+  if (!(last === LEGACY_PR_FOOTER || PR_ATTRIBUTION_LINE.test(last))) return markdown;
+  lines.pop();
+  while (lines.at(-1)?.trim() === "") lines.pop();
+  if (/^\s{0,3}(-{3,}|\*{3,}|_{3,})\s*$/.test(lines.at(-1) ?? "")) lines.pop();
+  while (lines.at(-1)?.trim() === "") lines.pop();
+  return lines.join("\n");
+}
+
+/**
  * Recognized heading names (normalized) mapped to canonical sections.
  *
  * Keys are compared against {@link normalizeHeading} output, so they use
@@ -99,6 +149,11 @@ export interface PrBodyInput {
    * "Open review findings" section after the template sections.
    */
   openReviewFindings?: string;
+  /**
+   * Append the DevIntern attribution footer (default true). Opt out with
+   * `[defaults].pr_attribution = false` or `PR_ATTRIBUTION=false`.
+   */
+  attribution?: boolean;
 }
 
 /**
@@ -160,18 +215,27 @@ interface ParsedPrBody {
   sections: Partial<Record<PrBodySectionKey, SectionChunk[]>>;
   /** Lines seen before the first recognized section heading. */
   preamble: string;
+  /** Content of the "Open review findings" section (empty when absent). */
+  openReviewFindings: string;
 }
+
+/** A parser target: a canonical section or the trailing findings section. */
+const OPEN_REVIEW_FINDINGS_SECTION = "open-review-findings" as const;
+type ParsedSectionKey = PrBodySectionKey | typeof OPEN_REVIEW_FINDINGS_SECTION;
 
 const FENCE_OPEN = /^\s{0,3}(`{3,}|~{3,})/;
 const FENCE_CLOSE = /^\s{0,3}([`~]{3,})\s*$/;
 const HEADING = /^\s{0,3}#{1,6}\s+(.*\S)\s*$/;
 
 function parsePrBody(markdown: string | undefined): ParsedPrBody {
-  if (!markdown) return { sections: {}, preamble: "" };
+  if (!markdown) return { sections: {}, preamble: "", openReviewFindings: "" };
+  const source = stripPrAttribution(markdown);
+  if (!source.trim()) return { sections: {}, preamble: "", openReviewFindings: "" };
 
   const sections: Partial<Record<PrBodySectionKey, SectionChunk[]>> = {};
   const preamble: string[] = [];
-  let current: PrBodySectionKey | undefined;
+  let openReviewFindings = "";
+  let current: ParsedSectionKey | undefined;
   let currentHeading: string | undefined;
   let buffer: string[] = [];
   let fence: { marker: string; length: number } | undefined;
@@ -181,6 +245,11 @@ function parsePrBody(markdown: string | undefined): ParsedPrBody {
     const text = buffer.join("\n").trim();
     buffer = [];
     if (!text) return;
+    if (current === OPEN_REVIEW_FINDINGS_SECTION) {
+      // Keep the first occurrence, mirroring duplicate template sections.
+      openReviewFindings ||= text;
+      return;
+    }
     const chunks = (sections[current] ??= []);
     const normalized = normalizeHeading(currentHeading);
     if (chunks.some((chunk) => normalizeHeading(chunk.heading) === normalized)) return;
@@ -192,7 +261,7 @@ function parsePrBody(markdown: string | undefined): ParsedPrBody {
     else preamble.push(line);
   };
 
-  for (const line of markdown.split("\n")) {
+  for (const line of source.split("\n")) {
     const opening = line.match(FENCE_OPEN);
 
     if (fence) {
@@ -213,7 +282,14 @@ function parsePrBody(markdown: string | undefined): ParsedPrBody {
     const heading = line.match(HEADING);
     if (heading) {
       const rawHeading = heading[1].trim();
-      const mapped = HEADING_ALIASES[normalizeHeading(rawHeading)];
+      const normalized = normalizeHeading(rawHeading);
+      if (normalized === OPEN_REVIEW_FINDINGS_ALIAS) {
+        flush();
+        current = OPEN_REVIEW_FINDINGS_SECTION;
+        currentHeading = rawHeading;
+        continue;
+      }
+      const mapped = HEADING_ALIASES[normalized];
       if (mapped) {
         flush();
         current = mapped;
@@ -227,7 +303,7 @@ function parsePrBody(markdown: string | undefined): ParsedPrBody {
   }
   flush();
 
-  return { sections, preamble: preamble.join("\n").trim() };
+  return { sections, preamble: preamble.join("\n").trim(), openReviewFindings };
 }
 
 /**
@@ -240,6 +316,25 @@ function renderSection(chunks: SectionChunk[] | undefined): string {
   if (meaningful.length === 0) return "";
   if (meaningful.length === 1) return meaningful[0].text;
   return meaningful.map((chunk) => `**${chunk.heading}:**\n${chunk.text}`).join("\n\n");
+}
+
+/**
+ * Map parsed chunks onto canonical section text, folding pre-heading narrative
+ * (the preamble) into "What changed".
+ *
+ * @param parsed - Output of {@link parsePrBody}
+ */
+function renderParsedSections(parsed: ParsedPrBody): Partial<Record<PrBodySectionKey, string>> {
+  const { sections, preamble } = parsed;
+  const result: Partial<Record<PrBodySectionKey, string>> = {};
+  for (const key of PR_BODY_SECTION_KEYS) {
+    const rendered =
+      key === "what-changed"
+        ? [preamble, renderSection(sections[key])].filter(Boolean).join("\n\n")
+        : renderSection(sections[key]);
+    if (rendered) result[key] = rendered;
+  }
+  return result;
 }
 
 /**
@@ -261,42 +356,56 @@ export function parsePrBodySections(
 }
 
 /**
- * Split an implementation summary into canonical sections, folding any text
- * before the first recognized heading into "What changed" (as the PR body
- * does), so a summary without headings is not lost.
+ * A summary split into canonical sections plus its trailing "Open review
+ * findings" section.
+ */
+export interface ParsedSummary {
+  /** Canonical section text, with the preamble folded into "What changed". */
+  sections: Partial<Record<PrBodySectionKey, string>>;
+  /** Content of the "Open review findings" section (empty when absent). */
+  openReviewFindings: string;
+}
+
+/**
+ * Extract canonical sections and the trailing "Open review findings" section
+ * from a summary, for consumers that compose a summary of their own and must
+ * re-emit the findings.
  *
  * @param markdown - A summary (already extracted from agent output)
  */
-export function parseSummarySections(
-  markdown: string | undefined,
-): Partial<Record<PrBodySectionKey, string>> {
-  const { sections, preamble } = parsePrBody(markdown);
-  const result: Partial<Record<PrBodySectionKey, string>> = {};
-  for (const key of PR_BODY_SECTION_KEYS) {
-    const rendered =
-      key === "what-changed"
-        ? [preamble, renderSection(sections[key])].filter(Boolean).join("\n\n")
-        : renderSection(sections[key]);
-    if (rendered) result[key] = rendered;
-  }
-  return result;
+export function parseSummary(markdown: string | undefined): ParsedSummary {
+  const parsed = parsePrBody(markdown);
+  return {
+    sections: renderParsedSections(parsed),
+    openReviewFindings: parsed.openReviewFindings,
+  };
 }
 
 /**
  * Build the PR body from task metadata and the agent's implementation summary.
  *
  * Every canonical section is emitted in order; missing content is marked
- * `N/A`.
+ * `N/A`. When the summary already carries an "Open review findings" section
+ * (for example when an existing body is rebuilt), it is re-emitted once here
+ * unless {@link PrBodyInput.openReviewFindings} overrides it.
  *
  * @param input - Task identity plus the optional agent summary
  */
 export function buildPrBody(input: PrBodyInput): string {
-  const { taskKey, taskSummary, implementationSummary, stackedOn, openReviewFindings } = input;
-  const parsed = parseSummarySections(
+  const {
+    taskKey,
+    taskSummary,
+    implementationSummary,
+    stackedOn,
+    openReviewFindings,
+    attribution,
+  } = input;
+  const parsedBody = parsePrBody(
     implementationSummary === undefined
       ? undefined
       : extractImplementationSummary(implementationSummary),
   );
+  const parsed = renderParsedSections(parsedBody);
 
   const taskReference = `Task ${taskKey}: ${taskSummary}`.trim();
   const content: Record<PrBodySectionKey, string> = {
@@ -317,15 +426,19 @@ export function buildPrBody(input: PrBodyInput): string {
     lines.push(content[key] || NOT_APPLICABLE);
     lines.push("");
   }
-  if (openReviewFindings?.trim()) {
-    lines.push("## Open review findings");
+  // New findings win; otherwise a rebuilt body's own findings are preserved.
+  const findings = openReviewFindings?.trim() || parsedBody.openReviewFindings;
+  if (findings) {
+    lines.push(`## ${OPEN_REVIEW_FINDINGS_LABEL}`);
     lines.push("");
-    lines.push(openReviewFindings.trim());
+    lines.push(findings);
     lines.push("");
   }
-  lines.push("---");
-  lines.push("");
-  lines.push("*This PR was automatically created by @devintern/code*");
+  if (attribution !== false) {
+    lines.push("---");
+    lines.push("");
+    lines.push(renderPrAttribution(taskKey));
+  }
 
-  return lines.join("\n");
+  return lines.join("\n").trimEnd();
 }
