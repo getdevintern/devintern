@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Browsers start inside the Claude Code native sandbox on Linux**: Chromium can't build its own sandbox under Claude Code's Bash sandbox, so agent-browser, Puppeteer, and the system Chromium aborted at launch with a core dump ("The SUID sandbox helper binary was found, but is not configured correctly"). Native-sandbox runs now start Chromium with `--no-sandbox` inside the agent sandbox, through `AGENT_BROWSER_ARGS`, `PUPPETEER_EXECUTABLE_PATH`, `CHROME_PATH`, and a new `DEVINTERN_CHROMIUM` launcher; values you set are kept. See `docs/code/sandboxing.md#claude-code-native-sandbox-details`
+
 ## [2.32.0] - 2026-11-29
 
 Multi-team reliability release: after a worker crash, orphaned tracker tickets in workspaces with `[[teams]]` are recovered through the tracker of the team that picked them up.
