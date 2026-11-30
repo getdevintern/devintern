@@ -1,0 +1,207 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
+
+import {
+  composeDeliverySummary,
+  DeliveryBriefing,
+  renderDeliveryOutput,
+  summarizePassOutput,
+} from "../src/lib/agent/delivery-summary";
+import { parseImplementationOutcome } from "../src/lib/agent/implementation-outcome";
+import { readImplementationReport } from "../src/lib/agent/implementation-report";
+import { extractImplementationSummary } from "../src/lib/agent/implementation-summary";
+import { buildPrBody, parsePrBodySections } from "../src/lib/code-host/pr-body";
+
+const START = "<!-- devintern:summary:start -->";
+const END = "<!-- devintern:summary:end -->";
+
+function report(body: string, trailer = ""): string {
+  return `Working on it...\n${START}\n${body}\n${END}${trailer ? `\n${trailer}` : ""}`;
+}
+
+const implementation = report(`## Why
+Auto-review never stopped when the finding count stayed flat.
+## What changed
+Added a flat-count stop rule in \`auto-review-loop.ts\`.
+## Scope
+Included: the local auto-review loop. Excluded: remote PR review.
+## Tradeoffs
+A flat count can stop one iteration early.
+## Blast Radius
+\`run-harness-finalize.ts\` reads the loop result.
+## Verification
+- \`bun run lint\` (including knip): passes
+- Not run: offline e2e`);
+
+const verifyFix = report(
+  `## Why
+The verification review found that the stop rule ignored new findings.
+## What changed
+The stop rule now compares finding identifiers.
+## Scope
+Included: fixes for all five verification findings.
+## Tradeoffs
+None.
+## Blast Radius
+Same as before.
+## Verification
+- \`bun run test\`: passes`,
+  "<!-- devintern:outcome status=done -->",
+);
+
+const autoReviewFix1 = `## What changed
+The flat-count rule also requires an unchanged severity mix.
+## Verification
+- Offline e2e: 3/3 pass`;
+
+const autoReviewFix2 = `## What changed
+Identifier matching ignores stopwords.
+## Verification
+- knip could not run in the sandbox
+- Committed with \`--no-verify\``;
+
+const passes = [
+  { label: "Verification fix 1", output: verifyFix },
+  {
+    label: "Auto-review fix 1",
+    output: autoReviewFix1,
+    addressed: ["[high] Severity mix ignored in `src/a.ts`:12"],
+  },
+  { label: "Auto-review fix 2", output: autoReviewFix2 },
+];
+
+describe("composeDeliverySummary", () => {
+  test("returns the implementation summary unchanged without later passes", () => {
+    expect(composeDeliverySummary(implementation, [])).toBe(
+      extractImplementationSummary(implementation).trim(),
+    );
+  });
+
+  test("PR body describes the task and every later pass's changes", () => {
+    const body = buildPrBody({
+      taskKey: "T-1",
+      taskSummary: "Stop the auto-review loop",
+      implementationSummary: renderDeliveryOutput(implementation, passes, verifyFix),
+    });
+    const sections = parsePrBodySections(body);
+
+    expect(sections.why).toContain("finding count stayed flat");
+    expect(sections.why).not.toContain("verification review found");
+    expect(sections.scope).toContain("the local auto-review loop");
+    expect(sections.scope).not.toContain("five verification findings");
+
+    const changed = sections["what-changed"]!;
+    expect(changed).toContain("Added a flat-count stop rule");
+    expect(changed).toContain("Changes after review");
+    expect(changed).toContain(
+      "**Verification fix 1:**\nThe stop rule now compares finding identifiers.",
+    );
+    expect(changed).toContain("unchanged severity mix");
+    expect(changed).toContain("Findings addressed:\n- [high] Severity mix ignored");
+    expect(changed).toContain("ignores stopwords");
+    // Later passes stay inside the template's six sections.
+    expect(body.match(/^## /gm)).toHaveLength(6);
+  });
+
+  test("a later skipped check or --no-verify is surfaced in the verification notes", () => {
+    const verification = parsePrBodySections(
+      composeDeliverySummary(implementation, passes),
+    ).verification!;
+    const caveats = verification.slice(0, verification.indexOf("(including knip): passes"));
+
+    expect(caveats).toContain("Auto-review fix 2: knip could not run in the sandbox");
+    expect(caveats).toContain("Auto-review fix 2: Committed with `--no-verify`");
+    // The earlier claims stay, followed by every later pass's results.
+    expect(verification).toContain("**Auto-review fix 1:**\n- Offline e2e: 3/3 pass");
+    expect(verification).toContain("Later entries supersede earlier results");
+  });
+
+  test("a pass without a summary reports its findings and a bounded tail", () => {
+    const summary = composeDeliverySummary(implementation, [
+      { label: "Auto-review fix 1", output: "", addressed: ["[medium] Missing test"] },
+      { label: "Auto-review fix 2", output: "x".repeat(5_000) },
+    ]);
+
+    expect(summary).toContain(
+      "**Auto-review fix 1:**\nFindings addressed:\n- [medium] Missing test",
+    );
+    expect(summary).toContain("**Auto-review fix 1:**\nNot reported.");
+    expect(summarizePassOutput("x".repeat(5_000)).length).toBeLessThan(2_100);
+  });
+});
+
+describe("renderDeliveryOutput", () => {
+  test("keeps the latest session's outcome marker after the merged summary", () => {
+    const output = renderDeliveryOutput(
+      implementation,
+      passes,
+      report("## Why\nx", '<!-- devintern:outcome status=partial reason="e2e flaky" -->'),
+    );
+
+    expect(extractImplementationSummary(output)).toBe(
+      composeDeliverySummary(implementation, passes),
+    );
+    expect(parseImplementationOutcome(output)).toEqual({ status: "partial", reason: "e2e flaky" });
+  });
+});
+
+describe("DeliveryBriefing", () => {
+  let dir: string | undefined;
+  afterEach(() => {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = undefined;
+  });
+
+  test("passes through the latest output until a later pass is recorded", () => {
+    const briefing = new DeliveryBriefing(implementation);
+    expect(briefing.render(implementation)).toBe(implementation);
+    expect(briefing.rebase("plan output")).toBe("plan output");
+    expect(briefing.render("plan output")).toBe("plan output");
+  });
+
+  test("rewrites the implementation report the run stage is recorded from", () => {
+    dir = mkdtempSync(join(tmpdir(), "delivery-briefing-"));
+    const startedAt = Date.now() - 1_000;
+    const briefing = new DeliveryBriefing(implementation, dir);
+
+    expect(briefing.record("Verification fix", verifyFix)).toBe(verifyFix);
+    briefing.recordAutoReview([
+      {
+        iteration: 1,
+        feedback: { summary: "", approved: false, items: [] },
+        addressed: [
+          {
+            priority: "high",
+            category: "bug",
+            file: "src/a.ts",
+            line: "12",
+            issue: "Severity mix ignored\nmore detail",
+            suggestion: "Compare it",
+          },
+        ],
+        fixSummary: autoReviewFix1,
+      },
+      {
+        iteration: 2,
+        feedback: { summary: "", approved: false, items: [] },
+        addressed: [{ priority: "medium", category: "bug", issue: "Stopwords", suggestion: "" }],
+        fixSummary: autoReviewFix2,
+      },
+      { iteration: 3, feedback: { summary: "", approved: true, items: [] }, addressed: [] },
+    ]);
+
+    const written = readFileSync(join(dir, "implementation-summary.md"), "utf8");
+    expect(written).toBe(briefing.render("ignored once passes exist"));
+    expect(written).toContain("**Verification fix 1:**");
+    expect(written).toContain("- [high] Severity mix ignored in `src/a.ts`:12");
+    expect(written).toContain("**Auto-review fix 2:**");
+    expect(written).not.toContain("Auto-review fix 3");
+
+    const stageReport = readImplementationReport(dir, startedAt);
+    expect(stageReport.incomplete).toBe(false);
+    expect(stageReport.report).toContain("Identifier matching ignores stopwords.");
+    expect(stageReport.outcome).toEqual({ status: "done" });
+  });
+});

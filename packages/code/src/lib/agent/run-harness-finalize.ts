@@ -49,6 +49,7 @@ import { buildRepairPrompt, verifyImplementation } from "./verify";
 import type { VerifyDependencies } from "./verify";
 import { extractImplementationSummary, withImplementationSummary } from "./implementation-summary";
 import { noopOutcomeReason, parseImplementationOutcome } from "./implementation-outcome";
+import { DeliveryBriefing } from "./delivery-summary";
 import { resolveRunIdentity } from "../task/run-identity";
 import { describeMissingStackBase, ensureStackBase } from "./stack-base-guard";
 import type { RunStackDeps } from "../dependencies/stack-run";
@@ -74,6 +75,8 @@ export interface DeliveryState extends PipelineContext {
   stackBlocked?: string;
   /** Host configuration that made the commit fail (no git identity, broken signing). */
   commitConfigError?: string;
+  /** Original implementation summary plus every later pass (PR body, stage report). */
+  briefing: DeliveryBriefing;
 }
 
 /** Commit once, allowing the agent to repair pre-commit hook failures. */
@@ -335,7 +338,7 @@ export async function commitImplementation(state: DeliveryState): Promise<boolea
   if (planPath && !ctx.isPlanRetry) {
     const output = await implementPlan(ctx, taskKey, taskSummary, planPath);
     if (output !== undefined) {
-      state.output = output;
+      state.output = state.briefing.rebase(output);
       state.planRetry = true;
       state.committed = true;
       return true;
@@ -447,6 +450,7 @@ export async function reviewImplementation(
       },
     });
     state.autoReviewOutcome = { unresolvedFindings: result.unresolved.length };
+    state.briefing.recordAutoReview(result.history);
     console.log("\n🔍 Re-validating pre-push hook after auto-review improvements...");
     const postReview = await state.helpers.validatePrePushHook("post auto-review validation");
     if (!postReview.success) {
@@ -556,7 +560,7 @@ export async function publishImplementation(state: DeliveryState): Promise<TaskS
       await postImplementationComment(
         tracker,
         taskKey,
-        extractImplementationSummary(state.output),
+        extractImplementationSummary(state.briefing.render(state.output)),
         taskSummary,
       );
     } catch (error) {
@@ -575,7 +579,7 @@ export async function publishImplementation(state: DeliveryState): Promise<TaskS
   if (ctx.createPr && ctx.task) {
     const comment = await prepareArtifactPublication(state);
     const result = await state.helpers.createPrAndTransition(
-      state.output,
+      state.briefing.render(state.output),
       state.autoReviewOutcome,
       comment?.body,
     );
@@ -604,7 +608,7 @@ async function repairImplementation(state: DeliveryState) {
   if (result.kind === "halted") {
     return { kind: "halt" as const, reason: "Agent could not complete verification repairs" };
   }
-  state.output = result.stdout;
+  state.output = state.briefing.record("Verification fix", result.stdout);
   if (!(await commitImplementation(state))) {
     return { kind: "halt" as const, reason: "Verification repairs were not committed" };
   }
@@ -699,7 +703,7 @@ const implementStep: TaskStep<DeliveryState> = {
     if (result.kind === "halted") {
       return { kind: "halt", reason: "Agent could not complete implementation retry" };
     }
-    state.output = result.stdout;
+    state.output = state.briefing.record("Implementation retry", result.stdout);
     state.committed = false;
     state.hookValidated = false;
     return;
@@ -908,9 +912,7 @@ export function finalizeAgentRun(ctx: FinalizeContext): void {
     taskFile: ctx.taskFile,
     workingDir: process.cwd(),
     pipelineDir: ctx.pipelineDir,
-    outputDir: ctx.taskKey
-      ? join(resolveOutputDir(), ctx.taskKey.toLowerCase())
-      : dirname(ctx.taskFile),
+    outputDir,
     prTargetBranch: ctx.prTargetBranch,
     enableGit: ctx.enableGit,
     createPr: ctx.createPr,
@@ -943,6 +945,7 @@ export function finalizeAgentRun(ctx: FinalizeContext): void {
     hookValidated: false,
     implementationStepSeen: false,
     noChanges: false,
+    briefing: new DeliveryBriefing(ctx.stdoutOutput, ctx.taskKey ? outputDir : undefined),
   };
   runTaskSteps(deliverySteps(state), state)
     .then(async (result) => {

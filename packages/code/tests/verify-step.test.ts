@@ -17,6 +17,7 @@ import {
   untrustedContentBlock,
 } from "../src/lib/prompts/untrusted-content";
 import type { DeliveryState } from "../src/lib/agent/run-harness-finalize";
+import { DeliveryBriefing } from "../src/lib/agent/delivery-summary";
 import type { FinalizeContext } from "../src/lib/agent/run-harness-git";
 import type { ReviewFeedback } from "../src/types/auto-review";
 
@@ -66,6 +67,7 @@ function state(verify: FinalizeContext["verify"]): DeliveryState {
     hookValidated: false,
     implementationStepSeen: false,
     noChanges: false,
+    briefing: new DeliveryBriefing("implementation output"),
   };
 }
 

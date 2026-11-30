@@ -84,6 +84,15 @@ test.skipIf(!existsSync(cliPath))(
       expect(summary.success).toBe(true);
       expect(summary.history).toHaveLength(2);
 
+      // The implementation report (PR body, tracker comment, and the run's
+      // implementation stage) keeps the original summary and appends the fix.
+      const report = readFileSync(join(outputDir, "implementation-summary.md"), "utf8");
+      expect(report).toContain("Updated src/greeting.ts to export Hello, world!.");
+      expect(report).toContain("### Changes after review");
+      expect(report).toContain("**Auto-review fix 1:**");
+      expect(report).toContain("now exports Hello, reviewer!");
+      expect(report).toContain("Findings addressed:\n- [medium] The fixture test only checks");
+
       const firstFeedback = readJson(join(outputDir, "iteration-1", "feedback.json")) as {
         items: Array<Record<string, unknown>>;
       };
