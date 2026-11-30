@@ -12,6 +12,7 @@ import {
   pruneUnrecordedLineage,
   rebaseTimestamps,
   snapshotFile,
+  withDemoMergedPrs,
 } from "@/lib/demo-snapshot";
 
 test("maps API URLs to stable, static-host-safe snapshot files", () => {
@@ -96,6 +97,86 @@ test("moves epoch-ms and ISO timestamps exactly and date keys by whole weeks", (
 
 test("leaves date-only keys alone while the shift is under half a week", () => {
   expect(rebaseTimestamps({ day: "2026-11-16" }, 2 * 86_400_000)).toEqual({ day: "2026-11-16" });
+});
+
+test("fills merged-PR stats in recordings that predate the fields", () => {
+  const recordedAt = Date.parse("2026-11-25T12:00:00Z");
+  const body = {
+    window: "7d",
+    stats: {
+      totals: { runs: 5 },
+      runsPerWeek: [
+        { weekStart: "2026-11-16", count: 2 },
+        { weekStart: "2026-11-23", count: 3 },
+      ],
+    },
+  };
+  const merged = [
+    { mergedAt: Date.parse("2026-11-24T10:00:00Z") },
+    { mergedAt: Date.parse("2026-11-23T09:00:00Z") },
+    { mergedAt: Date.parse("2026-11-10T09:00:00Z") }, // outside 7d
+    {}, // merged before merge times were recorded
+  ];
+  expect(withDemoMergedPrs(body, merged, recordedAt)).toEqual({
+    window: "7d",
+    stats: {
+      totals: { runs: 5 },
+      runsPerWeek: [
+        { weekStart: "2026-11-16", count: 2 },
+        { weekStart: "2026-11-23", count: 3 },
+      ],
+      mergedPrs: 2,
+      mergedPrsPerWeek: [
+        { weekStart: "2026-11-16", count: 0 },
+        { weekStart: "2026-11-23", count: 2 },
+      ],
+    },
+  });
+});
+
+test("includes merge-only weeks so the weekly series sums to mergedPrs", () => {
+  const recordedAt = Date.parse("2026-11-25T12:00:00Z");
+  const body = {
+    window: "30d",
+    stats: { runsPerWeek: [{ weekStart: "2026-11-23", count: 3 }] },
+  };
+  // 2026-11-16 has no run starts but a merge landed in it.
+  const merged = [
+    { mergedAt: Date.parse("2026-11-24T10:00:00Z") },
+    { mergedAt: Date.parse("2026-11-17T09:00:00Z") },
+  ];
+  const result = withDemoMergedPrs(body, merged, recordedAt) as {
+    stats: { mergedPrs: number; mergedPrsPerWeek: { weekStart: string; count: number }[] };
+  };
+  expect(result.stats.mergedPrs).toBe(2);
+  expect(result.stats.mergedPrsPerWeek).toEqual([
+    { weekStart: "2026-11-16", count: 1 },
+    { weekStart: "2026-11-23", count: 1 },
+  ]);
+  expect(result.stats.mergedPrsPerWeek.reduce((sum, week) => sum + week.count, 0)).toBe(
+    result.stats.mergedPrs,
+  );
+});
+
+test("counts undated merges only for the all window", () => {
+  const body = { window: "all", stats: { runsPerWeek: [] } };
+  const mergedAt = Date.parse("2026-11-24T10:00:00Z");
+  expect(withDemoMergedPrs(body, [{}, { mergedAt }], 1000)).toEqual({
+    window: "all",
+    stats: {
+      runsPerWeek: [],
+      mergedPrs: 2,
+      mergedPrsPerWeek: [{ weekStart: "2026-11-23", count: 1 }],
+    },
+  });
+});
+
+test("leaves a recording that already has merged-PR stats unchanged", () => {
+  const body = {
+    window: "all",
+    stats: { mergedPrs: 7, mergedPrsPerWeek: [{ weekStart: "2026-11-23", count: 7 }] },
+  };
+  expect(withDemoMergedPrs(body, [{ mergedAt: 1 }], 0)).toBe(body);
 });
 
 test("parses snapshot metadata", () => {

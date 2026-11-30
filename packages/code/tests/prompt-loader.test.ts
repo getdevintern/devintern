@@ -162,6 +162,7 @@ describe("loadPrompt - bundled catalog", () => {
         repository: "acme/widgets",
         prNumber: "42",
         iteration: "1",
+        priorRounds: "",
         prDiff: "--- a/x.ts\n+++ b/x.ts\n@@\n-old\n+new",
       },
       bundledOptions(),
@@ -182,6 +183,7 @@ describe("loadPrompt - bundled catalog", () => {
         repository: "acme/widgets",
         prNumber: "42",
         iteration: "1",
+        priorRounds: "",
         prDiff: "--- a/x.ts\n+++ b/x.ts\n@@\n-old\n+new",
       },
       bundledOptions(),
@@ -200,12 +202,33 @@ describe("loadPrompt - bundled catalog", () => {
     expect(prompt).toContain("Findings without evidence");
   });
 
+  test("review prompt blocks only on issues the diff introduces or makes worse", () => {
+    const prompt = loadPrompt(
+      "review",
+      {
+        repository: "acme/widgets",
+        prNumber: "42",
+        iteration: "1",
+        priorRounds: "",
+        prDiff: "+new",
+      },
+      bundledOptions(),
+    );
+
+    expect(prompt).toContain("## Blocking Scope");
+    expect(prompt).toContain(
+      "Only a finding that this PR's diff introduces or makes worse may be rated `medium` or higher.",
+    );
+    expect(prompt).toContain("is reported as `info`: mention it, never block on it");
+  });
+
   test("fix prompt requires a runnable check for each fix", () => {
     const prompt = loadPrompt(
       "fix",
       {
         iteration: "2",
         itemsList: "1. **[HIGH] bug** in `x.ts`\n   - Issue: bad\n   - Suggestion: fix",
+        priorRounds: "",
         commitInstruction: "6. After making changes, amend them into the previous commit:",
       },
       bundledOptions(),
@@ -226,6 +249,7 @@ describe("loadPrompt - bundled catalog", () => {
       {
         iteration: "2",
         itemsList: "1. **[HIGH] bug** in `x.ts`\n   - Issue: bad\n   - Suggestion: fix",
+        priorRounds: "",
         commitInstruction: "6. After making changes, amend them into the previous commit:",
       },
       bundledOptions(),

@@ -528,6 +528,30 @@ describe("autoMergePr", () => {
     expect(failing.labels).toEqual(["+needs-human-review"]);
   });
 
+  test("adds the merged label to merged PRs only", async () => {
+    const policy = { ...basePolicy, mergedLabel: "auto-merged" };
+    const merged = fakeGitHub([file("README.md")]);
+    expect((await autoMergePr(URL, options(merged, { policy }))).outcome).toBe("merged");
+    expect(merged.labels).toEqual(["-needs-human-review", "+auto-merged"]);
+
+    const open = fakeGitHub([file("src/x.ts")]);
+    await autoMergePr(URL, options(open, { policy, verdict: '{"safe": false, "reason": "x"}' }));
+    expect(open.labels).toEqual(["+needs-human-review"]);
+
+    const disabled = fakeGitHub([file("README.md")]);
+    await autoMergePr(URL, options(disabled, { policy: { ...basePolicy, mergedLabel: "" } }));
+    expect(disabled.labels).toEqual(["-needs-human-review"]);
+
+    const dry = fakeGitHub([file("README.md")]);
+    expect((await autoMergePr(URL, options(dry, { policy, dryRun: true }))).outcome).toBe(
+      "would-merge",
+    );
+    expect(dry.labels).toEqual([]);
+
+    const broken = fakeGitHub([file("README.md")], { labelError: new Error("403") });
+    expect((await autoMergePr(URL, options(broken, { policy }))).outcome).toBe("merged");
+  });
+
   test("label calls are skipped when disabled, in dry runs, and never fail the run", async () => {
     const disabled = fakeGitHub([file("src/x.ts")]);
     await autoMergePr(URL, options(disabled, { policy: { ...basePolicy, reviewLabel: "" } }));

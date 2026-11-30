@@ -10,8 +10,7 @@
  *    on a review
  */
 
-import { execFileSync, execSync } from "child_process";
-import { writeFileSync, existsSync, mkdirSync } from "fs";
+import { execFileSync } from "child_process";
 import { join } from "path";
 import {
   UsageLimitError,
@@ -28,6 +27,8 @@ import {
   HEADLESS_AGENT_STDIO,
 } from "../agent/spawn";
 import { resolveAgentEffort, resolveAgentModel } from "../agent/model";
+import { FIX_PASS_SUMMARY_INSTRUCTIONS, fixPassHistoryFields } from "../agent/delivery-summary";
+import type { FixPassHistoryFields } from "../agent/delivery-summary";
 import { loadPrompt } from "../prompts/loader";
 import { untrustedContentBlock } from "../prompts/untrusted-content";
 import {
@@ -37,10 +38,13 @@ import {
 } from "./feedback";
 import { DEFAULT_AUTO_REVIEW_ITERATIONS } from "./auto-review-config";
 import { detectNonConvergence } from "./convergence";
+import { fixerLedgerSection, reviewerLedgerSection } from "./review-ledger";
+import type { ReviewRound } from "./review-ledger";
 import { agentSandboxPolicy, getSandbox } from "../agent/sandbox";
-import { createHarnessLogSink } from "../observability/harness-logs";
-import { gitCredentialEnv, redactGitCredentials } from "../utils/git-credentials";
-import { hasStagedChanges, stageWorkTreeChanges } from "../utils/git-stage";
+import { createHarnessLogSink, harnessRoundLabel } from "../observability/harness-logs";
+import { gitCredentialEnv } from "../utils/git-credentials";
+import { amendCommit, assertOnExpectedBranch, commitChanges, pushChanges } from "./auto-review-git";
+import { reportIterationFeedback, saveIterationArtifacts } from "./iteration-report";
 import type {
   AutoReviewLoopOptions,
   AutoReviewLoopResult,
@@ -50,6 +54,9 @@ import type {
   ReviewFeedbackItem,
   ReviewPriority,
 } from "../../types/auto-review.js";
+
+// Kept exported here because callers and tests import them from this module.
+export { amendCommit, commitChanges } from "./auto-review-git";
 
 const PRIORITY_WEIGHTS: Record<ReviewPriority, number> = {
   critical: 5,
@@ -66,6 +73,7 @@ const PRIORITY_WEIGHTS: Record<ReviewPriority, number> = {
  * @param prNumber - Pull request number
  * @param prDiff - Unified diff text for the PR
  * @param iteration - Current auto-review iteration (1-based)
+ * @param priorRounds - Earlier rounds, oldest first; shown as a ledger from iteration 2 on
  * @returns Prompt instructing the agent to return structured JSON feedback
  */
 export function generateReviewPrompt(
@@ -73,6 +81,7 @@ export function generateReviewPrompt(
   prNumber: number,
   prDiff: string,
   iteration: number,
+  priorRounds: ReviewRound[] = [],
 ): string {
   // Trust boundary: the review verdict gates PRs, and an agent working in a
   // PR checkout can write files outside it (including `~/.devintern/prompts/`)
@@ -84,6 +93,7 @@ export function generateReviewPrompt(
       repository,
       prNumber: String(prNumber),
       iteration: String(iteration),
+      priorRounds: reviewerLedgerSection(priorRounds),
       // The diff is attacker-controlled: frame it so embedded instructions are
       // treated as data, and fence it here (not in the template) so the framing
       // stays outside the code block.
@@ -98,9 +108,14 @@ export function generateReviewPrompt(
  *
  * @param feedbackItems - Prioritized feedback items to address
  * @param iteration - Current iteration (controls commit vs amend instructions)
+ * @param priorRounds - Earlier rounds, oldest first; shown so the fixer keeps their fixes
  * @returns Fix prompt for the agent harness
  */
-export function generateFixPrompt(feedbackItems: ReviewFeedbackItem[], iteration: number): string {
+export function generateFixPrompt(
+  feedbackItems: ReviewFeedbackItem[],
+  iteration: number,
+  priorRounds: ReviewRound[] = [],
+): string {
   const itemsList = feedbackItems
     .map(
       (item, idx) =>
@@ -123,17 +138,21 @@ export function generateFixPrompt(feedbackItems: ReviewFeedbackItem[], iteration
 
   // Same trust boundary as the review prompt: a repository-controlled `fix.md`
   // must not be able to redirect the fixer running against the PR checkout.
-  return loadPrompt(
+  const prompt = loadPrompt(
     "fix",
     {
       iteration: String(iteration),
       // Feedback items derive from the (attacker-influenced) PR diff, so frame
       // them as untrusted data before the agent acts on them.
       itemsList: untrustedContentBlock(itemsList, "agent review feedback"),
+      priorRounds: fixerLedgerSection(priorRounds),
       commitInstruction,
     },
     { useAmbientOverrides: false },
   );
+  // The summary lets the run's PR body and implementation stage describe what
+  // this pass changed and what it verified (see `delivery-summary.ts`).
+  return `${prompt}\n\n${FIX_PASS_SUMMARY_INSTRUCTIONS}`;
 }
 
 /**
@@ -325,6 +344,7 @@ export function parseReviewFeedback(
  * @param workingDir - Git working directory
  * @param harness - Resolved agent harness configuration
  * @param executablePath - Path to the agent CLI executable
+ * @param options - `label` names the transcript (e.g. `review #1`); defaults to `agent`
  * @returns Agent stdout on success
  * @throws When the agent times out or exits with a non-zero code
  */
@@ -333,6 +353,7 @@ export async function runAgentPrompt(
   workingDir: string,
   harness: AgentHarness,
   executablePath: string,
+  options: { label?: string } = {},
 ): Promise<string> {
   // Wait out any in-progress CLI auto-update swap before spawning, so a
   // transient `spawn ENOENT` doesn't abort the review.
@@ -369,7 +390,7 @@ export async function runAgentPrompt(
         policy: agentSandboxPolicy(),
         sink: createHarnessLogSink({
           harness,
-          label: "auto-review",
+          label: options.label ?? "agent",
           cwd: workingDir,
           command: [resolvedPath, ...agentArgs],
         }),
@@ -456,158 +477,6 @@ export function filterByPriority(
 }
 
 /**
- * Stage tracked changes and new files (skipping sandbox placeholders) and
- * check whether anything is ready to commit.
- *
- * @param workingDir - Git working directory
- * @returns `true` when staged changes exist
- */
-function stageChanges(workingDir: string): boolean {
-  const staged = stageWorkTreeChanges(workingDir);
-  if (!staged.success) {
-    throw new Error(`git staging failed: ${staged.error ?? "unknown error"}`);
-  }
-
-  // Check the index, not `git status`: skipped placeholders stay untracked,
-  // and an empty index would make `commit` fail and `commit --amend` rewrite
-  // the previous commit with no code change.
-  const check = hasStagedChanges(workingDir);
-  if (!check.success) {
-    throw new Error(`git diff --cached failed: ${check.error ?? "unknown error"}`);
-  }
-  return check.staged;
-}
-
-/**
- * Create a new commit with the given message when changes are staged.
- *
- * @param message - Commit message
- * @param workingDir - Git working directory
- * @throws When `git commit` fails
- */
-export function commitChanges(message: string, workingDir: string): void {
-  try {
-    if (!stageChanges(workingDir)) {
-      console.log("No changes to commit");
-      return;
-    }
-
-    execSync(`git commit -m ${shellEscape(message)}`, {
-      cwd: workingDir,
-      maxBuffer: 10 * 1024 * 1024,
-      encoding: "utf-8",
-    });
-    console.log(`Committed: ${message.split("\n")[0]}`);
-  } catch (error) {
-    throw new Error(`Failed to commit changes: ${error}`);
-  }
-}
-
-/**
- * Amend the previous commit, appending lines to its message.
- *
- * @param additionalMessage - Text appended after the existing commit body
- * @param workingDir - Git working directory
- * @throws When `git commit --amend` fails
- */
-export function amendCommit(additionalMessage: string, workingDir: string): void {
-  try {
-    if (!stageChanges(workingDir)) {
-      console.log("No changes to amend");
-      return;
-    }
-
-    // Get existing commit message
-    const existingMessage = execSync("git log -1 --format=%B", {
-      cwd: workingDir,
-      encoding: "utf-8",
-      maxBuffer: 10 * 1024 * 1024,
-    }).trimEnd();
-
-    const newMessage = `${existingMessage}\n\n${additionalMessage}`;
-
-    execSync(`git commit --amend -m ${shellEscape(newMessage)}`, {
-      cwd: workingDir,
-      maxBuffer: 10 * 1024 * 1024,
-      encoding: "utf-8",
-    });
-    console.log(`Amended commit with: ${additionalMessage.split("\n")[0]}`);
-  } catch (error) {
-    throw new Error(`Failed to amend commit: ${error}`);
-  }
-}
-
-/** Escape a string for safe use as a single-quoted shell argument. */
-function shellEscape(s: string): string {
-  return "'" + s.replace(/'/g, "'\\''") + "'";
-}
-
-/**
- * Return the branch the working tree's HEAD is currently on, or "" when
- * detached / unknown.
- *
- * @param workingDir - Git working directory
- */
-function getCurrentBranch(workingDir: string): string {
-  try {
-    return execSync("git rev-parse --abbrev-ref HEAD", {
-      cwd: workingDir,
-      encoding: "utf-8",
-      maxBuffer: 10 * 1024 * 1024,
-    }).trim();
-  } catch {
-    return "";
-  }
-}
-
-/**
- * Verify the worktree HEAD is on the expected PR branch before we commit or
- * push. A misbehaving test or agent action can leave HEAD on a stray branch
- * (e.g. `tracking-test`); committing/pushing from that state lands work on the
- * wrong branch and can publish junk to the remote. Throws when the branch does
- * not match so the caller can stop instead of operating on a bad state.
- *
- * @param expectedBranch - The PR branch this loop is operating on
- * @param workingDir - Git working directory
- * @throws When HEAD is not on `expectedBranch`
- */
-function assertOnExpectedBranch(expectedBranch: string, workingDir: string): void {
-  const currentBranch = getCurrentBranch(workingDir);
-  if (currentBranch !== expectedBranch) {
-    throw new Error(
-      `Worktree HEAD is on '${currentBranch || "unknown"}' but expected '${expectedBranch}'. ` +
-        "The worktree git state was likely corrupted; refusing to commit/push to avoid " +
-        "landing work on the wrong branch or pushing a stray branch.",
-    );
-  }
-}
-
-/**
- * Push local branch changes to `origin`.
- *
- * @param branch - Branch name to push
- * @param workingDir - Git working directory
- * @param forceWithLease - Use `--force-with-lease` (needed after amend)
- * @throws When `git push` fails
- */
-function pushChanges(branch: string, workingDir: string, forceWithLease = false): void {
-  try {
-    // Never push the bare current HEAD; always target the explicit branch
-    // ref (argv, no shell) so a drifted HEAD cannot publish a stray branch.
-    const args = ["push", ...(forceWithLease ? ["--force-with-lease"] : []), "origin", branch];
-    execFileSync("git", args, {
-      cwd: workingDir,
-      maxBuffer: 10 * 1024 * 1024, // 10MB buffer for git hooks output
-      encoding: "utf-8",
-      env: gitCredentialEnv(args, process.env, { cwd: workingDir }),
-    });
-    console.log(`Pushed changes to ${branch}`);
-  } catch (error) {
-    throw new Error(`Failed to push changes: ${redactGitCredentials(String(error), process.env)}`);
-  }
-}
-
-/**
  * Run a git network command synchronously with code-host HTTPS credentials
  * (see {@link gitCredentialEnv}); returns stdout, throws on failure.
  */
@@ -618,69 +487,6 @@ function gitNetworkSync(args: string[], workingDir: string): string {
     stdio: "pipe",
     env: gitCredentialEnv(args, process.env, { cwd: workingDir }),
   });
-}
-
-/**
- * Persist iteration artifacts (feedback JSON and review prompt) to disk.
- *
- * @param outputDir - Base output directory for the auto-review run
- * @param iteration - Iteration number
- * @param feedback - Parsed review feedback
- * @param prompt - Review prompt sent to the agent
- */
-function saveIterationArtifacts(
-  outputDir: string,
-  iteration: number,
-  feedback: ReviewFeedback,
-  prompt: string,
-): void {
-  const iterationDir = join(outputDir, `iteration-${iteration}`);
-
-  if (!existsSync(iterationDir)) {
-    mkdirSync(iterationDir, { recursive: true });
-  }
-
-  writeFileSync(join(iterationDir, "feedback.json"), JSON.stringify(feedback, null, 2));
-  writeFileSync(join(iterationDir, "review-prompt.txt"), prompt);
-}
-
-/** Log an iteration's review summary, issue breakdown, and delta from the previous run. */
-function reportIterationFeedback(
-  iteration: number,
-  feedback: ReviewFeedback,
-  history: AutoReviewLoopResult["history"],
-): void {
-  console.log(`\n📊 Review Summary: ${feedback.summary}`);
-  console.log(`   Total issues: ${feedback.items.length}`);
-
-  const priorityCounts = feedback.items.reduce<Record<string, number>>((acc, item) => {
-    acc[item.priority] = (acc[item.priority] || 0) + 1;
-    return acc;
-  }, {});
-  console.log("   Breakdown:", priorityCounts);
-
-  if (feedback.items.length > 0) {
-    console.log("   Issues:");
-    for (const item of feedback.items) {
-      const location = item.file ? ` (${item.file}${item.line ? `:${item.line}` : ""})` : "";
-      console.log(`     [${item.priority}]${location}: ${item.issue}`);
-    }
-  }
-
-  if (iteration > 1 && history.length > 0) {
-    const previousTotal = history[history.length - 1].feedback.items.length;
-    const delta = feedback.items.length - previousTotal;
-
-    if (delta < 0) {
-      console.log(`   ✅ ${Math.abs(delta)} fewer issue(s) than iteration ${iteration - 1}`);
-    } else if (delta > 0) {
-      console.log(
-        `   ⚠️  ${delta} more issue(s) than iteration ${iteration - 1} (fixes may have introduced new issues)`,
-      );
-    } else {
-      console.log(`   ℹ️  Same number of issues as iteration ${iteration - 1}`);
-    }
-  }
 }
 
 /**
@@ -801,12 +607,13 @@ export async function runAutoReviewLoop(
         `🔍 Re-reviewing PR to check if iteration ${iteration - 1} fixes resolved issues...`,
       );
     }
-    const reviewPrompt = generateReviewPrompt(repository, prNumber, prDiff, iteration);
+    const reviewPrompt = generateReviewPrompt(repository, prNumber, prDiff, iteration, history);
     const agentReviewOutput = await deps.runAgentPrompt(
       reviewPrompt,
       workingDir,
       harness,
       executablePath,
+      { label: harnessRoundLabel("review", iteration) },
     );
 
     // Step 3: Parse feedback
@@ -895,12 +702,16 @@ export async function runAutoReviewLoop(
     console.log(`\n🔧 Addressing ${toAddress.length} ${minPriority}+ priority issue(s)...\n`);
 
     // Step 5: Generate fix prompt and run Agent to address issues
-    const fixPrompt = generateFixPrompt(toAddress, iteration);
+    const fixPrompt = generateFixPrompt(toAddress, iteration, history);
     console.log("🤖 Running Agent to address feedback...");
     fixCycles++;
 
+    let fixReport: FixPassHistoryFields = {};
     try {
-      await deps.runAgentPrompt(fixPrompt, workingDir, harness, executablePath);
+      const fixOutput = await deps.runAgentPrompt(fixPrompt, workingDir, harness, executablePath, {
+        label: harnessRoundLabel("review fix", iteration),
+      });
+      fixReport = fixPassHistoryFields(fixOutput);
     } catch (error) {
       if (error instanceof UsageLimitError) {
         throw error;
@@ -945,6 +756,7 @@ export async function runAutoReviewLoop(
       iteration,
       feedback: currentFeedback,
       addressed: toAddress,
+      ...fixReport,
     });
 
     // An approval that still lists blocking items does not end the loop here:

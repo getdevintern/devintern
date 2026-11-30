@@ -248,6 +248,7 @@ test.skipIf(!builtCli)(
       const stats = await cliStats(worker, "all");
       expect(stats.stats?.totals.byStatus.succeeded).toBe(1);
       expect(stats.stats?.byOrigin.local).toBe(1);
+      expect(stats.stats?.mergedPrs).toBe(0);
       expect((await cliAutomations(worker)).map((automation) => automation.id)).toEqual([
         AUTOMATION_ID,
       ]);
@@ -356,6 +357,8 @@ test.skipIf(!builtCli)(
         });
         expect(result.stdout.trim().length).toBeGreaterThan(0);
       }
+      const statsText = await worker.runCli(["worker", "stats", "--window", "all"]);
+      expect(statsText.stdout).toContain("PRs merged:");
       const statusText = await worker.runCli(["worker", "status"]);
       expect(statusText.stdout).toContain("Worker:     stopped");
       const queueText = await worker.runCli(["worker", "queue"]);

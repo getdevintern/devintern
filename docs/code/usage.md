@@ -104,7 +104,9 @@ Each integration guide documents its query syntax, for example the [Linear `Issu
 
 If the agent ends by asking you a decision question, devintern posts the questions on the task and stops without committing or opening a PR. Answer in the task and run it again.
 
-The PR body uses a fixed template: Why, What changed, Scope, Tradeoffs, Blast Radius, and Verification. A section shows `N/A` when the agent did not supply it.
+The PR body uses a fixed template: Why, What changed, Scope, Tradeoffs, Blast Radius, and Verification. A section shows `N/A` when the agent did not supply it. When verification repairs or `--auto-review` fix passes change the code after the first implementation, the PR body keeps the original summary and adds each later pass under "Changes after review" and "Verification after review". A check a later pass could not run, or a commit it made with `--no-verify`, is listed at the top of Verification.
+
+PR and MR bodies end with a one-line footer, broken off by a horizontal rule: `🤖 Opened by [DevIntern](https://devintern.com/?ref=pr-footer) from TASK-123`. The `from` part appears only when the run has a task key. Turn it off for the whole workspace or one repository with `pr_attribution = false` (see [Workspaces](./workspaces.md#the-workspace-file)); updating an existing body never duplicates the footer.
 
 ### Target branch from the task
 

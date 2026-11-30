@@ -55,6 +55,7 @@ ci_failure_fix = false
 # auto_merge_review = true
 # auto_merge_method = "squash"                # merge | squash | rebase
 # auto_merge_review_label = "needs-human-review"  # label PRs left open; "" disables
+# auto_merge_merged_label = "auto-merged"          # label PRs auto-merge merged; "" disables
 # auto_merge_recheck_on_push = false          # true: review again after every new commit
 # Failing or pending CI checks always block. true: code PRs also wait until
 # at least one check passed (safe-path-only PRs do not), so repos without CI
@@ -88,6 +89,9 @@ tracker = "jira"
 worker_task_args = "--create-pr"
 # Labels applied to created PRs (GitHub only). Override per repo.
 # pr_labels = ["devintern", "auto-pr"]
+# Append the DevIntern attribution footer to created PR/MR bodies (on by
+# default). Override per repo.
+# pr_attribution = false
 # Seconds between tracker polls.
 poll_interval = 60
 

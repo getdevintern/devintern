@@ -777,10 +777,12 @@ for (const run of sorted) {
   );
   seedStages(id, run, started);
   if (run.pr && run.status === "succeeded" && run.origin !== "pr_mention") {
+    const mergedAt = run.open ? null : (finished ?? started);
     db.run(
       `INSERT INTO agent_prs (provider, instance_url, project_path, change_number, web_url,
-         repo, pr_number, branch, task_key, ticket_url, state, created_at, updated_at)
-       VALUES ('github', 'https://github.com', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         repo, pr_number, branch, task_key, ticket_url, state, close_reason,
+         merged_at, host_merged_at, created_at, updated_at)
+       VALUES ('github', 'https://github.com', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         `acme/${run.repo}`,
         run.pr,
@@ -791,6 +793,9 @@ for (const run of sorted) {
         run.key ?? null,
         ticketUrl(run) ?? null,
         run.open ? "open" : "closed",
+        run.open ? null : "merged",
+        mergedAt,
+        mergedAt,
         finished ?? started,
         finished ?? started,
       ],

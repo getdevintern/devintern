@@ -164,6 +164,86 @@ export function rebaseTimestamps(value: unknown, shiftMs: number): unknown {
   return visit(value);
 }
 
+/** Window lengths the stats endpoint accepts, matching `STATS_WINDOWS` on the server. */
+const STATS_WINDOW_MS: Record<string, number | null> = {
+  "7d": 7 * DAY_MS,
+  "30d": 30 * DAY_MS,
+  "90d": 90 * DAY_MS,
+  all: null,
+};
+
+/** Monday-aligned week start (UTC) of an epoch-ms time, as stats buckets use. */
+function statsWeekStart(epochMs: number): string {
+  const date = new Date(epochMs);
+  const daysSinceMonday = (date.getUTCDay() + 6) % 7;
+  const monday = new Date(
+    Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() - daysSinceMonday),
+  );
+  return monday.toISOString().slice(0, 10);
+}
+
+/**
+ * Fill `mergedPrs` / `mergedPrsPerWeek` in a recorded `/api/stats` body that
+ * predates those fields, using the recorded merged-PR list. The demo can then
+ * show "PRs merged" even from an older snapshot. A recording that already
+ * carries the fields is returned unchanged.
+ *
+ * Undated merges (closed before merge times were recorded) count only for the
+ * `all` window, matching the server. Weekly counts cover the union of the
+ * recording's `runsPerWeek` week starts and the weeks merges landed in, sorted
+ * by week start, so a merge in a week with no run starts still appears and the
+ * series sums to `mergedPrs` for dated merges.
+ *
+ * @param statsBody - Recorded `/api/stats` response
+ * @param mergedPrs - `prs` from the recorded `/api/agent-prs?state=merged`
+ * @param recordedAt - Epoch ms the snapshot was recorded (the window's anchor)
+ */
+export function withDemoMergedPrs(
+  statsBody: unknown,
+  mergedPrs: readonly { mergedAt?: number }[],
+  recordedAt: number,
+): unknown {
+  if (statsBody === null || typeof statsBody !== "object") return statsBody;
+  const body = statsBody as { window?: unknown; stats?: unknown };
+  const stats = body.stats;
+  if (stats === null || typeof stats !== "object") return statsBody;
+  const record = stats as Record<string, unknown>;
+  if (typeof record.mergedPrs === "number" && Array.isArray(record.mergedPrsPerWeek)) {
+    return statsBody;
+  }
+  const window = typeof body.window === "string" ? body.window : null;
+  if (window === null || !(window in STATS_WINDOW_MS)) return statsBody;
+  const windowMs = STATS_WINDOW_MS[window] ?? null;
+  const since = windowMs === null ? 0 : recordedAt - windowMs;
+  const counts = new Map<string, number>();
+  let merged = 0;
+  for (const pr of mergedPrs) {
+    const mergedAt = pr?.mergedAt;
+    if (typeof mergedAt !== "number" || !Number.isFinite(mergedAt)) {
+      if (windowMs === null) merged += 1;
+      continue;
+    }
+    if (mergedAt < since) continue;
+    merged += 1;
+    const week = statsWeekStart(mergedAt);
+    counts.set(week, (counts.get(week) ?? 0) + 1);
+  }
+  const runsPerWeek = Array.isArray(record.runsPerWeek) ? record.runsPerWeek : [];
+  const weeks = new Set<string>();
+  for (const entry of runsPerWeek) {
+    if (entry === null || typeof entry !== "object") continue;
+    const { weekStart } = entry as { weekStart?: unknown };
+    if (typeof weekStart === "string") weeks.add(weekStart);
+  }
+  // A merge can land in a week with no run starts. Emit those weeks too, or
+  // the weekly series would silently sum to less than `mergedPrs`.
+  for (const weekStart of counts.keys()) weeks.add(weekStart);
+  const mergedPrsPerWeek = [...weeks]
+    .sort((a, b) => a.localeCompare(b))
+    .map((weekStart) => ({ weekStart, count: counts.get(weekStart) ?? 0 }));
+  return { ...body, stats: { ...record, mergedPrs: merged, mergedPrsPerWeek } };
+}
+
 /** Parse `data/meta.json`, or null when it is missing a recording time. */
 export function parseSnapshotMeta(value: unknown): DemoSnapshotMeta | null {
   if (value === null || typeof value !== "object") return null;

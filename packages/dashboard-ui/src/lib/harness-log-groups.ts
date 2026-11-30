@@ -75,3 +75,26 @@ function groupLabel(file: HarnessLogFile): string {
   }
   return file.attempt !== undefined ? `Attempt ${file.attempt}` : "Run";
 }
+
+/**
+ * Roles the CLI numbers with `harnessRoundLabel` (packages/code), in their
+ * sanitized filename form. Keep in sync with its call sites.
+ */
+const ROUND_ROLES = ["verify", "verify-fix", "review", "review-fix", "implementation-retry"];
+
+const ROUND_LABEL = new RegExp(`^(${ROUND_ROLES.join("|")})-(\\d+)$`);
+
+/**
+ * Display label for a transcript. Filenames store round labels sanitized
+ * (`verify #2` becomes `verify-2`, `review fix #1` becomes `review-fix-1`);
+ * render those back as `verify #2`. Only the CLI's round roles are matched:
+ * plugin steps use their step name as the label, so `lighthouse-3` is a
+ * name, not round 3. Other labels, including the legacy `auto-review` shared
+ * by every review agent, are shown as written.
+ *
+ * @param label - Label parsed from the log filename
+ */
+export function formatHarnessLogLabel(label: string): string {
+  const round = ROUND_LABEL.exec(label);
+  return round ? `${round[1]!.replace(/-/g, " ")} #${round[2]}` : label;
+}

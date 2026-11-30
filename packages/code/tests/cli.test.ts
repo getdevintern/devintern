@@ -14,8 +14,15 @@ const CLI_SPAWN_TIMEOUT_MS = 30_000;
 const CLI_UNREACHABLE_TRACKER_URL = "http://127.0.0.1:1";
 
 function cliTrackerTestEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  // Ambient auto-review caps from the developer's shell would override the
+  // values (and the deprecated-variable fallback) these tests assert on.
+  const {
+    AUTO_REVIEW_ITERATIONS: _iterations,
+    WEBHOOK_AUTO_REVIEW_MAX_ITERATIONS: _deprecatedIterations,
+    ...ambient
+  } = process.env;
   return {
-    ...process.env,
+    ...ambient,
     JIRA_BASE_URL: CLI_UNREACHABLE_TRACKER_URL,
     JIRA_EMAIL: "test@example.com",
     JIRA_API_TOKEN: "test-token",

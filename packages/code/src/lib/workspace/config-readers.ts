@@ -1,6 +1,7 @@
 /** Typed field readers for raw `workspace.toml` tables; each collects errors instead of throwing. */
 
 import {
+  DEFAULT_AUTO_MERGE_MERGED_LABEL,
   DEFAULT_AUTO_MERGE_REVIEW_LABEL,
   MAX_AUTO_MERGE_RULES_CHARS,
   MERGE_SAFETY_POLICIES,
@@ -146,19 +147,51 @@ export function readGlobList(
   return globs;
 }
 
+/** A label setting: `fallback` when unset, `""` disables. */
+function readLabelSetting(
+  workspaceTable: Record<string, unknown>,
+  key: string,
+  fallback: string,
+  label: string,
+  errors: string[],
+): string {
+  const value = workspaceTable[key];
+  if (value === undefined || value === null) return fallback;
+  if (typeof value !== "string") {
+    errors.push(`${label}.${key} must be a string ("" disables labeling).`);
+    return fallback;
+  }
+  return value.trim();
+}
+
 /** `auto_merge_review_label`: default label when unset, `""` disables. */
 export function readReviewLabel(
   workspaceTable: Record<string, unknown>,
   label: string,
   errors: string[],
 ): string {
-  const value = workspaceTable.auto_merge_review_label;
-  if (value === undefined || value === null) return DEFAULT_AUTO_MERGE_REVIEW_LABEL;
-  if (typeof value !== "string") {
-    errors.push(`${label}.auto_merge_review_label must be a string ("" disables labeling).`);
-    return DEFAULT_AUTO_MERGE_REVIEW_LABEL;
-  }
-  return value.trim();
+  return readLabelSetting(
+    workspaceTable,
+    "auto_merge_review_label",
+    DEFAULT_AUTO_MERGE_REVIEW_LABEL,
+    label,
+    errors,
+  );
+}
+
+/** `auto_merge_merged_label`: default label when unset, `""` disables. */
+export function readMergedLabel(
+  workspaceTable: Record<string, unknown>,
+  label: string,
+  errors: string[],
+): string {
+  return readLabelSetting(
+    workspaceTable,
+    "auto_merge_merged_label",
+    DEFAULT_AUTO_MERGE_MERGED_LABEL,
+    label,
+    errors,
+  );
 }
 
 /** `auto_merge_policy`: `undefined` when unset; unknown values are an error. */

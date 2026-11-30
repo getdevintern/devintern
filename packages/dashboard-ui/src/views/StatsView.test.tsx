@@ -3,7 +3,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import type { RunOrigin, StatsResponse } from "@/lib/api";
-import { AutoMergeSummary, SummaryRow, rateCounts } from "@/views/StatsView";
+import { AutoMergeSummary, StatsContent, SummaryRow, rateCounts } from "@/views/StatsView";
 
 type Stats = NonNullable<StatsResponse["stats"]>;
 
@@ -61,6 +61,55 @@ test("summary details use the non-auto-merge counts behind the rates", () => {
   const html = renderToStaticMarkup(createElement(SummaryRow, { stats: stats() }));
   expect(html).toContain("8 of 9 finished");
   expect(html).toContain("0 handed to a human");
+});
+
+test("summary shows the merged-PR count, or a dash when the worker omits it", () => {
+  const reported = renderToStaticMarkup(
+    createElement(SummaryRow, { stats: stats({ mergedPrs: 12 }) }),
+  );
+  expect(reported).toContain("PRs merged");
+  expect(reported).toContain(">12</div>");
+  const older = renderToStaticMarkup(createElement(SummaryRow, { stats: stats() }));
+  expect(older).toContain("PRs merged");
+  expect(older).toContain("–");
+});
+
+test("a window with merges but no run starts still shows the PRs merged metric", () => {
+  const mergedOnly = stats({
+    totals: {
+      runs: 0,
+      byStatus: {
+        in_progress: 0,
+        succeeded: 0,
+        failed: 0,
+        deferred: 0,
+        escalated: 0,
+        abandoned: 0,
+      },
+    },
+    successRate: null,
+    escalationRate: null,
+    rateBasis: { terminal: 0, succeeded: 0, escalated: 0 },
+    runsPerWeek: [],
+    mergedPrs: 1,
+    mergedPrsPerWeek: [{ weekStart: "2026-11-23", count: 1 }],
+  });
+  const html = renderToStaticMarkup(
+    createElement(StatsContent, {
+      data: { window: "7d", hostTimeZone: "UTC", stats: mergedOnly },
+      error: null,
+      stats: mergedOnly,
+      hostZone: "UTC",
+      viewerZone: "UTC",
+      zone: "worker",
+      onZoneChange: () => {},
+      window: "7d",
+      onWindowChange: () => {},
+    }),
+  );
+  expect(html).not.toContain("No runs in this window");
+  expect(html).toContain("PRs merged");
+  expect(html).toContain(">1</div>");
 });
 
 test("auto-merge summary shows merged and left-for-review counts", () => {

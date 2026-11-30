@@ -81,6 +81,11 @@ export function autoMergeCliArgs(
       : policy.reviewLabel
         ? ["--review-label", policy.reviewLabel]
         : ["--no-review-label"]),
+    ...(policy.mergedLabel === undefined
+      ? []
+      : policy.mergedLabel
+        ? ["--merged-label", policy.mergedLabel]
+        : ["--no-merged-label"]),
   ];
 }
 

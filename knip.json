@@ -5,6 +5,7 @@
   "ignoreDependencies": ["bun-types"],
   "workspaces": {
     ".": {
+      "mcp": false,
       "entry": [
         "scripts/*.ts",
         "examples/pipeline-plugins/run-tests.ts",

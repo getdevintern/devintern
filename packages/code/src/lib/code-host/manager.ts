@@ -7,7 +7,12 @@ import { GitLabMRClient } from "./gitlab/mr-client";
 import { buildPrBody, stackedOnFromDescription } from "./pr-body";
 import { parseGitLabHostAliases, parseGitRemoteUrl } from "./provider";
 import type { ChangeRequestIdentity, CodeHostRepository } from "./provider";
-import { isTransientPrFailure, parsePrLabels, resolveGitLabCodeHostConfig } from "./shared";
+import {
+  isTransientPrFailure,
+  parsePrAttribution,
+  parsePrLabels,
+  resolveGitLabCodeHostConfig,
+} from "./shared";
 import type { PRInfo, PRResult } from "./shared";
 import type { StackPrSnapshot } from "../dependencies/stack-maintainer";
 
@@ -380,6 +385,7 @@ export class PRManager {
       implementationSummary,
       stackedOn: stackedOnFromDescription((task as Task).description),
       openReviewFindings,
+      attribution: parsePrAttribution(process.env.PR_ATTRIBUTION),
     });
   }
 }

@@ -17,6 +17,7 @@ import {
   untrustedContentBlock,
 } from "../src/lib/prompts/untrusted-content";
 import type { DeliveryState } from "../src/lib/agent/run-harness-finalize";
+import { DeliveryBriefing } from "../src/lib/agent/delivery-summary";
 import type { FinalizeContext } from "../src/lib/agent/run-harness-git";
 import type { ReviewFeedback } from "../src/types/auto-review";
 
@@ -66,6 +67,8 @@ function state(verify: FinalizeContext["verify"]): DeliveryState {
     hookValidated: false,
     implementationStepSeen: false,
     noChanges: false,
+    briefing: new DeliveryBriefing("implementation output"),
+    agentRounds: new Map(),
   };
 }
 
@@ -249,6 +252,22 @@ describe("verifyImplementation", () => {
       kind: "warn",
       reason: "verify skipped: git workflow disabled",
     });
+  });
+
+  test("labels each verify round's transcript, reusing the label on a retry", async () => {
+    const current = state({ onFail: "warn" });
+    const labels: Array<string | undefined> = [];
+    const injected = deps();
+    let calls = 0;
+    injected.runAgent = async (_prompt, _cwd, _harness, _path, options) => {
+      labels.push(options?.label);
+      calls += 1;
+      if (calls === 1) throw new Error("transient");
+      return "agent verdict";
+    };
+    await verifyImplementation(current, injected);
+    await verifyImplementation(current, injected);
+    expect(labels).toEqual(["verify #1", "verify #1", "verify #2"]);
   });
 
   test("retries a transient verifier error once", async () => {
