@@ -148,7 +148,11 @@ test.skipIf(!existsSync(cliPath))(
           "\n",
         ),
         repoTomlExtra: {
-          fixture: `pr_labels = ${JSON.stringify([SERVED_LABEL, MISSING_LABEL])}`,
+          fixture: [
+            `pr_labels = ${JSON.stringify([SERVED_LABEL, MISSING_LABEL])}`,
+            // Attribution is opted out for this repo; the MR body must omit it.
+            "pr_attribution = false",
+          ].join("\n"),
         },
         env: {
           ...tracker.environment(),
@@ -239,8 +243,11 @@ test.skipIf(!existsSync(cliPath))(
       expect(mr.sourceBranch, detail()).toBe(branch);
       expect(mr.targetBranch, detail()).toBe(w.baseBranch);
       expect(mr.title, detail()).toContain(issue.key);
+      expect(mr.description, detail()).toContain("## Why");
       // Only the label the project has is applied; the missing one is skipped.
       expect(mr.labels, detail()).toEqual([SERVED_LABEL]);
+      // `pr_attribution = false` reaches the MR body through the repo env.
+      expect(mr.description, detail()).not.toContain("Opened by");
       expect(mergeRequestPosts(f), detail()).toBe(1);
       expect(w.logs, detail()).toContain(`Merge request created: ${mr.webUrl}`);
       expect(w.logs, detail()).toContain(

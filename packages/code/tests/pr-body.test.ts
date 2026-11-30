@@ -213,6 +213,43 @@ second pass`;
     expect(second).not.toContain("*This PR was automatically created by @devintern/code*");
   });
 
+  test("keeps open review findings once and out of Verification when rebuilding", () => {
+    const first = buildPrBody({
+      taskKey: "DEV-1",
+      taskSummary: "Add a widget",
+      implementationSummary: "## Verification\n- tests pass",
+      openReviewFindings: "Auto-review stopped early.\n\n- **high** `src/a.ts:3`: Leaks a handle.",
+    });
+    const second = buildPrBody({
+      taskKey: "DEV-1",
+      taskSummary: "Add a widget",
+      implementationSummary: first,
+    });
+
+    expect(second.match(/## Open review findings/g)).toHaveLength(1);
+    expect(second.match(/Leaks a handle\./g)).toHaveLength(1);
+    expect(second).toContain("## Verification\n\n- tests pass");
+    expect(second).not.toContain("**Open review findings**");
+  });
+
+  test("replaces open review findings when rebuilding with new ones", () => {
+    const first = buildPrBody({
+      taskKey: "DEV-1",
+      taskSummary: "Add a widget",
+      openReviewFindings: "- **high** `src/a.ts:3`: Leaks a handle.",
+    });
+    const second = buildPrBody({
+      taskKey: "DEV-1",
+      taskSummary: "Add a widget",
+      implementationSummary: first,
+      openReviewFindings: "- **medium** `src/b.ts:9`: Missing a test.",
+    });
+
+    expect(second.match(/## Open review findings/g)).toHaveLength(1);
+    expect(second).not.toContain("Leaks a handle");
+    expect(second).toContain("- **medium** `src/b.ts:9`: Missing a test.");
+  });
+
   test("strips a legacy automatic-creation footer before rebuilding", () => {
     const legacy = `## Why
 Old reason
@@ -385,5 +422,19 @@ describe("parsePrBodySections", () => {
 
     expect(sections.verification).toBe("- tests pass");
     expect(JSON.stringify(sections)).not.toContain("Opened by");
+  });
+
+  test("does not fold open review findings into Verification", () => {
+    const body = buildPrBody({
+      taskKey: "DEV-1",
+      taskSummary: "Add a widget",
+      implementationSummary: "## Verification\n- tests pass",
+      openReviewFindings: "- **high** `src/a.ts:3`: Leaks a handle.",
+    });
+    const sections = parsePrBodySections(body);
+
+    expect(sections.verification).toBe("- tests pass");
+    expect(JSON.stringify(sections)).not.toContain("Leaks a handle");
+    expect(JSON.stringify(sections)).not.toContain("Open review findings");
   });
 });
