@@ -817,7 +817,7 @@ describe("ad-hoc task dependencies", () => {
       expect(store.getById(c.id)?.dependencyReason).toContain(
         "local-b blocked: local-a PR #1 closed without merging",
       );
-      expect(runs.latestRunByTaskKey(["local-b"]).get("local-b")?.status).toBe("succeeded");
+      expect(runs.latestRunBy("task_key", ["local-b"]).get("local-b")?.status).toBe("succeeded");
 
       // The base is reopened: the maintainer clears the notice and C proceeds.
       store.setStackNotice(b.id, null);

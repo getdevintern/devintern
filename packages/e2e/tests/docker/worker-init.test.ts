@@ -260,14 +260,25 @@ describe.skipIf(!image)("worker init on a blank machine (Docker)", () => {
 
   test("input errors write nothing and exit 1 with one line", async () => {
     await onBlankMachine(async (machine) => {
+      // Jira has a default query (open tickets labeled `devintern`), so
+      // `--task-query` is not among the missing inputs once a tracker is given.
       await expectInputError(
         machine,
         await machine.sh("devintern worker init --non-interactive --tracker jira"),
-        "missing: --task-query, JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN.",
+        "missing: JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN.",
       );
+      // Without a tracker there is no default query to fall back to.
       const json = await machine.sh("devintern worker init --non-interactive --json");
       expect(json.exitCode).toBe(1);
+      expect(json.stderr).toBe("");
+      expect(parseReport(json.stdout)).toMatchObject({
+        result: "failure",
+        tracker: null,
+        filesWritten: [],
+        checks: [],
+      });
       expect(parseReport(json.stdout).error).toStartWith("missing: --tracker, --task-query.");
+      expect(await machine.workspaceFiles()).toEqual([]);
       await expectInputError(
         machine,
         await machine.sh(
@@ -327,17 +338,42 @@ describe.skipIf(!image)("worker init on a blank machine (Docker)", () => {
     await onBlankMachine(
       async (machine) => {
         const result = await machine.sh(`
-          for i in 1 2 3; do ${INIT_MARKDOWN} --json > /tmp/p$i.json 2>/dev/null & done
+          for i in 1 2 3; do (${INIT_MARKDOWN} --json > /tmp/p$i.json 2>/dev/null; echo $? > /tmp/e$i) & done
           wait
-          for i in 1 2 3; do cat /tmp/p$i.json; echo '@@END@@'; done`);
-        const reports = result.stdout
+          for i in 1 2 3; do cat /tmp/e$i; echo '@@EXIT@@'; cat /tmp/p$i.json; echo '@@END@@'; done`);
+        const runs = result.stdout
           .split("@@END@@")
           .map((part) => part.trim())
           .filter((part) => part !== "")
-          .map(parseReport);
-        expect(reports).toHaveLength(3);
-        expect(reports.filter((report) => report.filesWritten.length > 0)).toHaveLength(1);
-        expect(reports.filter((report) => report.error !== undefined)).toHaveLength(2);
+          .map((part) => {
+            const [exitCode, json] = part.split("@@EXIT@@");
+            return { exitCode: Number(exitCode!.trim()), report: parseReport(json!) };
+          });
+        expect(runs).toHaveLength(3);
+        // No license on a blank machine, so a run that saves the setup reports
+        // sign-in as the step left: action_required, exit 2.
+        const writers = runs.filter(({ report }) => report.filesWritten.length > 0);
+        expect(writers).toHaveLength(1);
+        expect(writers[0]!.report.error).toBeUndefined();
+        expect(writers[0]!.report.result).toBe("action_required");
+        expect(writers[0]!.exitCode).toBe(2);
+        const others = runs.filter(({ report }) => report.filesWritten.length === 0);
+        expect(others).toHaveLength(2);
+        for (const { exitCode, report } of others) {
+          if (report.error === undefined) {
+            // Planned after the winner saved the same setup: nothing to write,
+            // and only sign-in is left (the license-skipped local test sees
+            // `unchanged` here).
+            expect(report.result).toBe("action_required");
+            expect(exitCode).toBe(2);
+            continue;
+          }
+          // Otherwise the write lock was held, or the config changed under it.
+          expect(report.result).toBe("failure");
+          expect(report.checks).toEqual([]);
+          expect(report.error).toMatch(/already exists|being modified|another|in progress|lock/i);
+          expect(exitCode).toBe(1);
+        }
         const toml = await machine.checked(`cat ${WS}/workspace.toml`);
         expect(toml.match(/^\[\[repos\]\]$/gm)).toHaveLength(1);
       },

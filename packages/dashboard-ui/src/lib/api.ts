@@ -141,6 +141,8 @@ export interface RunDetailResponse {
   artifacts: TaskArtifactFile[];
   /** Where this run came from and what it spawned (absent from older servers). */
   lineage?: RunLineage;
+  /** Queued tasks waiting on this run's task (absent from older servers). */
+  blocks?: TaskDependent[];
 }
 
 /** How a run relates to the run it was sourced from. */
@@ -762,6 +764,29 @@ export interface SourcesResponse {
 /** Where a queued item came from. */
 export type QueuedWorkKind = "ad-hoc" | "retry" | "webhook" | "automation" | "pr-job" | "tracker";
 
+/** Where a dependency stands; `unknown` when nothing is recorded for its key (e.g. pruned). */
+export type TaskLinkStatus = "pending" | "running" | "done" | "failed" | "cancelled" | "unknown";
+
+/** A dependency key resolved to where it can be opened and retried. */
+export interface TaskLink {
+  key: string;
+  status: TaskLinkStatus;
+  latestRunId?: number;
+  latestRunStatus?: RunStatus;
+  /** Queued-work item id while the dependency itself waits in the queue. */
+  queuedItemId?: string;
+  /** Set when `POST /api/runs/<latestRunId>/retry` would re-run it: how it dispatches. */
+  retryKind?: NonNullable<RetryInfo["kind"]>;
+}
+
+/** A queued task waiting on a run's task (`blocks` of `GET /api/runs/:id`). */
+export type TaskDependent = {
+  key: string;
+  title: string;
+  queuedItemId: string;
+  latestRunId?: number;
+} & Pick<QueuedWorkItem, "dependencyState" | "dependencyReason">;
+
 /** One pending item from `GET /api/queue`; running rows are active work instead. */
 export interface QueuedWorkItem {
   /** Stable across polls: `<kind>:<row id>`. */
@@ -790,8 +815,10 @@ export interface QueuedWorkItem {
   automationId?: string;
   /** PR job: worker job kind (`conflict`, `auto_merge`, `review`, `ci_fix`). */
   jobKind?: string;
-  /** PR job: blocked by another job on the same PR, the per-repo limit, or the global limit. */
-  waitingOn?: "exclusive" | "repo" | "global";
+  /** PR job: blocked by another job on the same PR, the per-repo limit, the global limit, or host memory. */
+  waitingOn?: "exclusive" | "repo" | "global" | "memory";
+  /** PR job: when waiting on `memory`, the worker's detailed host-memory reason. */
+  blockReason?: string;
   /** Ad-hoc / tracker: task keys this task depends on (tracker: its native blockers). */
   dependsOn?: string[];
   /** Ad-hoc / tracker: `merged` (wait for merges) or `stacked` (branch from one unmerged dependency). */
@@ -800,6 +827,10 @@ export interface QueuedWorkItem {
   dependencyState?: "waiting" | "blocked";
   /** Ad-hoc / tracker: why, naming the dependency. */
   dependencyReason?: string;
+  /** Ad-hoc / tracker: the dependency a stacked claim branched from. */
+  stackedOn?: string;
+  /** `dependsOn` (then `stackedOn`) resolved server-side; absent on older servers. */
+  dependencyLinks?: TaskLink[];
   /** Tracker: the tracker the ticket was polled from. */
   tracker?: string;
   /** Tracker: the team that polled it. */
@@ -829,24 +860,6 @@ export interface QueuedWorkResponse {
 }
 
 /** One agent-created PR (registry rows reconciled with GitHub by the worker). */
-export interface AgentPrRecord {
-  provider?: string;
-  repo: string;
-  prNumber: number;
-  prUrl: string;
-  branch?: string;
-  taskKey?: string;
-  ticketUrl?: string;
-  /** When the worker saw the PR merged (epoch ms); only in the merged list. */
-  mergedAt?: number;
-  createdAt: number;
-  updatedAt: number;
-}
-
-export interface AgentPrsResponse {
-  prs: AgentPrRecord[];
-}
-
 export type WorkerLogLevel = "info" | "warn" | "error";
 
 export type LogStream = "out" | "err";

@@ -4,7 +4,7 @@ sidebarLabel: "PR Follow-up"
 description: "Use when the worker should keep its pull requests moving: addressing review feedback, resolving merge conflicts, fixing CI, auto-merging safe PRs, and answering @mentions."
 section: "Automation"
 order: 2.2
-dateModified: 2026-11-25
+dateModified: 2026-11-27
 ---
 
 # PR Follow-up: Reviews, Conflicts, CI, and Auto-merge
@@ -17,10 +17,11 @@ After the [worker](./worker.md) opens a pull request, it keeps watching it. This
 | [Resolve merge conflicts](#merge-conflicts-on-the-agents-prs) | on      | `[workspace].conflict_resolution`       |
 | [Sync teammates' PRs](#syncing-teammates-open-prs)            | off     | `[[repos]].sync_team_prs`               |
 | [Auto-merge safe PRs](#auto-merging-safe-prs)                 | off     | `[workspace].auto_merge`                |
+| [Auto-merge teammates' PRs](#auto-merging-teammates-prs)      | off     | `[[repos]].auto_merge_team_prs`         |
 | [Fix failing CI](#ci-failures-on-the-agents-prs)              | off     | `[workspace].ci_failure_fix`            |
 | [Respond to `@mentions`](#mention-the-bot-on-any-pr)          | on      | needs the relay or a customer-owned App |
 
-All of these settings apply without a restart. The worker never force-pushes: if someone pushed to the branch meanwhile, its push is rejected instead of overwriting their work.
+All of these settings apply without a restart. The PR follow-up paths below push fast-forward only, except the auto-review loop, which force-pushes with a lease after it amends. A resumed task run that rewrites its own published branch (for example after an amend or rebase) also replaces that branch, but only while the branch still points at the commit the run started from, so a concurrent push still blocks it. See [Resuming and interrupted tasks](./delegation-runs.md#resuming-and-interrupted-tasks---resume).
 
 ## Review feedback on the agent's PRs
 
@@ -77,6 +78,8 @@ These keys behave like an automation's [`harness`, `model`, and `effort`](./auto
 
 After `WEBHOOK_MAX_RETRIES` failed attempts, the worker stops trying on that PR. It tries again in full once the PR's head changes. If the base branch moves on in the meantime, the worker makes one more attempt. It waits at least 3 hours after the last failure, then 6, then 12, and at most a day. A temporary failure therefore clears up within hours, while a conflict the agent cannot resolve costs about one run a day instead of one per merge. To retry right away, run `devintern resolve-conflicts <pr-url>`.
 
+A worker crash or restart during a resolution counts as one failed attempt. After the worker comes back, the next attempt waits out the same backoff instead of starting immediately. If `WEBHOOK_MAX_RETRIES` attempts in a row end because the worker exited, the PR's automatic retries stop, the run records `conflict resolution keeps getting cut off by worker restarts`, and the dashboard raises a notification. Retries resume when the base branch moves (after the revival cooldown) or when you run `resolve-conflicts` by hand.
+
 ### Tuning
 
 | Variable                         | Default | Description                                                      |
@@ -102,7 +105,7 @@ Because this hands teammates' code to the agent, each opted-in repo must set an 
 
 ## Auto-merging safe PRs
 
-Set `auto_merge = true` to have the worker merge its own PRs once they are green and safe, so small docs fixes do not wait in a review queue. It is off by default and GitHub-only.
+Set `auto_merge = true` to have the worker merge its own PRs once they are green and safe, so small docs fixes do not wait in a review queue; [teammates' PRs](#auto-merging-teammates-prs) can opt in too. It is off by default and GitHub-only.
 
 ```toml
 [workspace]
@@ -203,27 +206,45 @@ Changing the policy, the rules, the instructions, or the review paths re-checks 
 
 The worker explains each decision in one status comment on the PR, edited in place (an agent hold names the policy it ran under, such as `standard` or `custom: merge-rules.md`), and labels PRs left open with `auto_merge_review_label`. If the agent is usage-limited, the check waits for the quota to reset, and that wait does not count as a failed attempt. A check that fails (for example, the agent returns no verdict) is retried after 5 and then 10 minutes. After the third failure on the same commit, the status comment says the check kept failing, and the PR waits for new commits or a policy change. A failed check does not count as the PR's one agent review. The dashboard's **Automations** page lists an **Auto-merge** entry; its **Run now** checks every open PR immediately, except commits and PRs that already have a decision under the current policy.
 
+### Auto-merging teammates' PRs
+
+Auto-merge can also cover teammates' open PRs in a repository. With `[workspace].auto_merge = true`, opt in per repo:
+
+```toml
+[[repos]]
+name = "backend"
+remote = "git@github.com:acme/backend.git"
+auto_merge_team_prs = true
+```
+
+Eligible PRs are the same as for [syncing teammates' PRs](#syncing-teammates-open-prs): open, not drafts, from a branch in the same repository, and by an owner, member, collaborator, or maintainer. Only PRs into the repository's default branch are merged; PRs into release or feature branches are skipped. They pass the same gates, policy, status comment, and label as the agent's own PRs, so only PRs your policy calls safe merge. To make teammates' PRs still get a human review, require approving reviews in the default branch's protection rules: the worker then waits until GitHub reports the required approvals, even if its credential is an admin that could bypass them. With no review rule on the branch, an approval is not required. Only the first 100 open PRs per repo are considered. While `auto_merge_review` is on, the agent reviews teammates' code, so each opted-in repo must set an explicit sandbox, as for [syncing teammates' PRs](#syncing-teammates-open-prs): `AGENT_SANDBOX=native`, `nono`, or `docker`. Unset, `none`, and `auto` are refused at startup and on reload. `auto_merge_team_prs` is GitHub-only and applies on reload.
+
 The GitHub credential needs the auto-merge permissions listed under [GitHub authentication](./configuration.md#github-authentication), including read access to `Commit statuses` (and `Checks` for a GitHub App). To test the gates on one PR without merging:
 
 ```bash
 devintern auto-merge <pr-url> --safe-path '**/*.md' --dry-run
 ```
 
-Other flags: `--deny-path` and `--review-path` (repeatable), `--no-review`, `--require-checks`, `--method`, `--policy <strict|standard|relaxed|custom>`, `--rules=<text>`, `--rules-file <path>`, `--review-instructions=<text>`, `--review-label <name>`, `--no-review-label`.
+Other flags: `--deny-path` and `--review-path` (repeatable), `--no-review`, `--require-checks`, `--require-approval`, `--method`, `--policy <strict|standard|relaxed|custom>`, `--rules=<text>`, `--rules-file <path>`, `--review-instructions=<text>`, `--review-label <name>`, `--no-review-label`.
 
 ## CI failures on the agent's PRs
 
 Set `[workspace].ci_failure_fix = true` to have the agent repair failing CI on the PRs the worker created. It is off by default because each repair spends tokens and may push a commit.
 
-The worker watches GitHub Actions workflow runs and commit statuses while each PR is open. Failed and timed-out runs trigger a repair; the worker waits for pending workflows first. Each failure gets up to `CI_FIX_MAX_ATTEMPTS` repair attempts (default 3), then the worker comments on the PR and waits for a human push or a green run. For GitLab code hosts, the same setting watches pipelines and required jobs on the worker's MRs; `allow_failure`, manual, skipped, and canceled jobs are ignored.
+The worker watches GitHub Actions workflow runs and commit statuses while each PR is open. Failed and timed-out runs trigger a repair; the worker waits for pending workflows first. Each failure gets up to `CI_FIX_MAX_ATTEMPTS` repair attempts (default 3), then the worker comments on the PR and waits for a human push or a green run. A worker crash or restart during a repair counts as one failed attempt, so a restart loop reaches that comment instead of retrying at every restart. For GitLab code hosts, the same setting watches pipelines and required jobs on the worker's MRs; `allow_failure`, manual, skipped, and canceled jobs are ignored.
 
 A fine-grained token (or a customer-owned App) needs **Actions: Read** and **Commit statuses: Read** in addition to the normal PR and contents permissions. If you add these permissions to an existing GitHub App installation, re-approve the installation. CI providers that only publish check runs are not watched unless they also publish a commit status. A missing or rejected credential is logged once per hour per repository, and repair resumes once access works again.
 
 ## Mention the bot on any PR
 
-Teammates can direct the agent on any PR, not only the agent's own, with a comment such as `@devintern address the review feedback`. In the standard setup the worker recognizes `@devintern-ai` through the relay and the central App; without the relay, configure a [customer-owned App](./configuration.md#advanced-customer-owned-github-app).
+Teammates can direct the agent on any PR, including PRs a person opened, by mentioning the bot, for example `@devintern-ai add a test for the empty case`. In the standard setup the worker recognizes `@devintern-ai` through the relay and the central App; without the relay, configure a [customer-owned App](./configuration.md#advanced-customer-owned-github-app).
+
+The mention itself is the instruction: the agent works on what the comment asks, together with any open `changes_requested` review on the PR, then pushes to the PR branch and adds a 🎉 reaction to the comments it handled. A mention works in a PR conversation comment, an inline review comment, or the body of a submitted review (for example `gh pr review --comment`). A review that does not mention the bot is not acted on unless the PR is the agent's own.
 
 - Only users with write, maintain, or admin access can direct the agent.
+- Comments posted by the bot or by the worker itself are never acted on.
+- Each mention is handled once, even when both the relay and polling see it.
 - Fork PRs are skipped unless they allow maintainer edits.
+- A mention on a merged or closed PR starts no run; the bot replies once on the PR and asks you to open a new PR or file a ticket instead.
 - Mentions posted before the worker first started are ignored.
 - A mention that fails is retried up to `WORKER_FEEDBACK_MAX_ATTEMPTS` times (default 3). Mentions interrupted by shutdown or usage limits are retried without counting as an attempt.

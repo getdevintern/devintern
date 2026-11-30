@@ -9,14 +9,35 @@ function isInt(field: string): boolean {
   return /^\d+$/.test(field);
 }
 
+const ORDINALS = ["First", "Second", "Third", "Fourth", "Fifth"];
+
 function weekdayLabel(field: string): string | undefined {
   if (field === "1-5") return "Weekdays";
   if (field === "0,6" || field === "6,0") return "Weekends";
+  const range = /^(\d)-(\d)$/.exec(field);
+  if (range) {
+    const start = Number(range[1]);
+    const end = Number(range[2]);
+    if (end > 7 || start >= end) return undefined;
+    if (end - start >= 6) return "Daily";
+    return `${DAY_SHORT[start % 7]}–${DAY_SHORT[end % 7]}`;
+  }
   const days = field.split(",");
   if (!days.every((day) => isInt(day) && Number(day) <= 7)) return undefined;
   const names = days.map((day) => DAY_NAMES[Number(day) % 7]);
   if (names.length === 1) return `${names[0]}s`;
   return days.map((day) => DAY_SHORT[Number(day) % 7]).join(", ");
+}
+
+/**
+ * Kth (`D#K`, K 1-5) or last (`DL`) weekday of the month, matching what the
+ * worker's cron-parser accepts: "First Monday", "Last Friday".
+ */
+function monthlyWeekdayLabel(field: string): string | undefined {
+  const match = /^([0-7])(?:#([1-5])|L)$/.exec(field);
+  if (!match) return undefined;
+  const ordinal = match[2] ? ORDINALS[Number(match[2]) - 1] : "Last";
+  return `${ordinal} ${DAY_NAMES[Number(match[1]) % 7]}`;
 }
 
 function humanizeCron(fields: string[]): string | undefined {
@@ -45,6 +66,8 @@ function humanizeAtTime(hourMinute: string, dom: string, dow: string): string | 
   const time = `${pad(Number(hour))}:${pad(Number(minute))}`;
   if (dom === "*" && dow === "*") return `Daily ${time}`;
   if (dom === "*") {
+    const monthly = monthlyWeekdayLabel(dow);
+    if (monthly) return `${monthly} monthly, ${time}`;
     const label = weekdayLabel(dow);
     return label ? `${label} ${time}` : undefined;
   }

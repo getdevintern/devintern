@@ -7,6 +7,7 @@ import { autoMergeCliArgs } from "../src/lib/acquirers/auto-merge-cli";
 import type { AutoMergePolicy } from "../src/lib/review/auto-merge";
 import { parseWorkspaceConfig } from "../src/lib/workspace/config";
 import type { RepoConfig } from "../src/lib/workspace/config";
+import type { MentionTrigger } from "../src/lib/review/mention-trigger";
 import {
   coalescePrFeedbackRuns,
   createFleetAddressPr,
@@ -115,6 +116,7 @@ describe("fleet event handlers", () => {
     prNumber: number;
     cwd: string;
     env: Record<string, string | undefined>;
+    mention?: MentionTrigger;
   }>;
   let pushAccess: boolean | Error;
   const ciFixes: Array<{ slug: string; prNumber: number; feedbackPath: string; cwd: string }> = [];
@@ -140,9 +142,15 @@ describe("fleet event handlers", () => {
     runReview: async (
       slug: string,
       prNumber: number,
-      opts: { cwd: string; env: Record<string, string | undefined> },
+      opts: { cwd: string; env: Record<string, string | undefined>; mention?: MentionTrigger },
     ) => {
-      reviews.push({ slug, prNumber, cwd: opts.cwd, env: opts.env });
+      reviews.push({
+        slug,
+        prNumber,
+        cwd: opts.cwd,
+        env: opts.env,
+        ...(opts.mention ? { mention: opts.mention } : {}),
+      });
       return true;
     },
     runCiFix: async (
@@ -403,6 +411,137 @@ describe("fleet event handlers", () => {
     expect(reviews[0].prNumber).toBe(5);
   });
 
+  test("mention handler hands the triggering comment to the review run", async () => {
+    const handle = createFleetMentionHandler(deps());
+
+    expect(
+      await handle(
+        "acme/backend",
+        { id: 501, body: "@devintern-ai add a line", user: { login: "maintainer" } },
+        47,
+      ),
+    ).toBe(true);
+    expect(
+      await handle(
+        "acme/backend",
+        { id: 77, body: "@devintern-ai fix", user: { login: "maintainer" } },
+        47,
+        "review",
+      ),
+    ).toBe(true);
+    expect(reviews.map((review) => review.mention)).toEqual([
+      { kind: "issue_comment", id: 501 },
+      { kind: "review", id: 77 },
+    ]);
+  });
+
+  test("mention handler never acts on the bot's own comments", async () => {
+    const handle = createFleetMentionHandler(deps());
+    let checked = false;
+    const gated = createFleetMentionHandler({
+      ...deps(),
+      userHasPushAccess: async () => {
+        checked = true;
+        return true;
+      },
+    });
+
+    expect(
+      await handle("acme/backend", { id: 1, user: { login: "devintern-ai[bot]", type: "Bot" } }, 5),
+    ).toBe("skipped");
+    expect(
+      await gated(
+        "acme/backend",
+        {
+          id: 2,
+          body: "<!-- devintern:auto-merge-status --> @devintern-ai",
+          user: { login: "me" },
+        },
+        5,
+      ),
+    ).toBe("skipped");
+    expect(checked).toBe(false);
+    expect(reviews).toHaveLength(0);
+  });
+
+  test("each mention arriving during an active run gets its own follow-up run", async () => {
+    let releaseFirst!: () => void;
+    const firstRun = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const runs: Array<MentionTrigger | undefined> = [];
+    const addressPr = coalescePrFeedbackRuns(async (_slug, _pr, mention) => {
+      runs.push(mention);
+      if (runs.length === 1) await firstRun;
+      return true;
+    });
+
+    const first = addressPr("acme/backend", 42);
+    const a = addressPr("acme/backend", 42, { kind: "issue_comment", id: 1 });
+    const aAgain = addressPr("acme/backend", 42, { kind: "issue_comment", id: 1 });
+    const b = addressPr("acme/backend", 42, { kind: "review", id: 2 });
+    const plain = addressPr("acme/backend", 42);
+    releaseFirst();
+    await Promise.all([first, a, aAgain, b, plain]);
+
+    // The duplicate mention is collapsed; the plain rerun is satisfied by the
+    // mention runs, which collect regular feedback too.
+    expect(runs).toEqual([undefined, { kind: "issue_comment", id: 1 }, { kind: "review", id: 2 }]);
+  });
+
+  test("mention on a merged or closed PR replies once and starts no run", async () => {
+    const posted: Array<{ slug: string; prNumber: number; body: string }> = [];
+    let prState: { state: string; merged?: boolean } = { state: "closed", merged: true };
+    const handle = createFleetMentionHandler({
+      ...deps(),
+      closedPrMentions: {
+        getPrState: async () => prState,
+        postPrComment: async (slug, prNumber, body) => {
+          posted.push({ slug, prNumber, body });
+        },
+      },
+    });
+    const mention = { id: 9, body: "@devintern-ai fix", user: { login: "maintainer" } };
+
+    expect(await handle("acme/backend", mention, 599)).toBe("skipped");
+    expect(reviews).toHaveLength(0);
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toMatchObject({ slug: "acme/backend", prNumber: 599 });
+    expect(posted[0].body).toContain("already merged");
+    expect(posted[0].body).toContain("<!-- devintern");
+
+    prState = { state: "closed", merged: false };
+    expect(await handle("acme/backend", { ...mention, id: 10 }, 600)).toBe("skipped");
+    expect(posted[1].body).toContain("already closed");
+
+    // A user without push access would not trigger a run, so no reply either.
+    pushAccess = false;
+    expect(await handle("acme/backend", { ...mention, id: 11 }, 600)).toBe("skipped");
+    expect(posted).toHaveLength(2);
+
+    pushAccess = true;
+    prState = { state: "open" };
+    expect(await handle("acme/backend", { ...mention, id: 12 }, 601)).toBe(true);
+    expect(reviews).toHaveLength(1);
+    expect(posted).toHaveLength(2);
+  });
+
+  test("a failed closed-PR reply still settles the mention without a run", async () => {
+    const handle = createFleetMentionHandler({
+      ...deps(),
+      closedPrMentions: {
+        getPrState: async () => ({ state: "closed", merged_at: "2026-11-27T07:00:00Z" }),
+        postPrComment: async () => {
+          throw new Error("GitHub API 502");
+        },
+      },
+    });
+    expect(
+      await handle("acme/backend", { id: 9, body: "@devintern-ai", user: { login: "m" } }, 5),
+    ).toBe("skipped");
+    expect(reviews).toHaveLength(0);
+  });
+
   test("mention handler propagates permission API errors instead of denying", async () => {
     const handle = createFleetMentionHandler(deps());
 
@@ -465,6 +604,10 @@ ${repoExtra}
       },
     });
     await run("acme/backend", 1, "a".repeat(40));
+    // A teammate's PR asks the CLI to enforce required reviews; the agent's own does not.
+    await run("acme/backend", 2, "a".repeat(40), { lastAttempt: false, team: true });
+    expect((policies[0] as { requireApproval?: boolean }).requireApproval).toBeUndefined();
+    expect(policies.pop()).toMatchObject({ requireApproval: true });
     // Hot reload picks up the workspace list once the repo override is gone.
     config.repos = workspace("").repos;
     await run("acme/backend", 1, "a".repeat(40));

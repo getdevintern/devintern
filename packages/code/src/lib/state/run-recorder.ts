@@ -18,6 +18,7 @@ import { mkdirSync, readdirSync } from "fs";
 import { dirname, join } from "path";
 import { computeRunActivity, hostTimeZone } from "./run-activity";
 import type { RunActivity } from "./run-activity";
+import { median, weekStartIso } from "./run-stats-math";
 import { configureSqliteConnection } from "./sqlite";
 import { initRunsSchema } from "./run-schema";
 import { prepareQueueDbDirectory, resolveQueueDbPath } from "./webhook-queue";
@@ -31,6 +32,11 @@ import {
 } from "./run-outputs";
 import type { RunOutputRecord, StoredRunOutput } from "./run-outputs";
 import { notifyRunFinished } from "../notifications/run-rules";
+import {
+  notifyOrphanedBaseSyncExhausted,
+  ORPHANED_FOLLOW_UP_REASON,
+  settleOrphanedFollowUps,
+} from "./orphaned-follow-ups";
 import { isRunOutcomeClass, isRunWorkStatus } from "./run-outcome";
 import type { RunFailure, RunOutcomeClass, RunWork, RunWorkStatus } from "./run-outcome";
 import type { RunFinishRuleOptions } from "../notifications/run-rules";
@@ -44,6 +50,10 @@ export interface ReapOrphanedRunsOptions {
    * raise a false "will not be retried automatically" alarm.
    */
   notify?: boolean;
+  /** Retry ceiling for follow-up events; defaults to `WEBHOOK_MAX_RETRIES`. */
+  maxRetries?: number;
+  /** Clock override for the sweep and follow-up settlement (tests). */
+  now?: number;
 }
 
 export type RunOrigin =
@@ -240,27 +250,6 @@ type TerminalRunStatus = (typeof TERMINAL_STATUSES)[number];
 
 function isTerminalStatus(status: RunStatus): status is TerminalRunStatus {
   return (TERMINAL_STATUSES as readonly RunStatus[]).includes(status);
-}
-
-/** ISO date (UTC) of the Monday starting the week that contains `epochMs`. */
-function weekStartIso(epochMs: number): string {
-  const date = new Date(epochMs);
-  // getUTCDay(): 0 = Sunday; shift so Monday starts the week.
-  const daysSinceMonday = (date.getUTCDay() + 6) % 7;
-  const monday = new Date(
-    Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() - daysSinceMonday),
-  );
-  return monday.toISOString().slice(0, 10);
-}
-
-/** Median of a numeric list, or null when empty. */
-function median(values: number[]): number | null {
-  if (values.length === 0) {
-    return null;
-  }
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
 /**
@@ -689,9 +678,9 @@ export class RunStore {
    * @returns Ids of the runs reaped by this call
    */
   reapOrphanedRunIds(options: ReapOrphanedRunsOptions = {}): number[] {
-    const reason = "orphaned: worker exited before the run finished";
-    const now = Date.now();
-    const reapedIds = this.db
+    const reason = ORPHANED_FOLLOW_UP_REASON;
+    const now = options.now ?? Date.now();
+    const { reapedIds, exhausted } = this.db
       .transaction(() => {
         // Select inside the immediate transaction and update per id so a
         // concurrent writer (an outlived subprocess committing `finishRun`)
@@ -720,9 +709,18 @@ export class RunStore {
             ids.push(orphan.id);
           }
         }
-        return ids;
+        // Settle the consumed attempt here so a crash cannot split the two.
+        const reapedRuns = ids.flatMap((id) => this.getRun(id) ?? []);
+        const settled = settleOrphanedFollowUps(this.db, reapedRuns, {
+          now,
+          notify: false,
+          ...(options.maxRetries === undefined ? {} : { maxRetries: options.maxRetries }),
+        });
+        return { reapedIds: ids, exhausted: settled };
       })
       .immediate();
+    // Notifications after the commit, so listeners never see uncommitted work.
+    notifyOrphanedBaseSyncExhausted(this.db, exhausted, now);
     // Reaped runs never reached `endRun`, so their outputs files are still on disk.
     this.ingestSettledRunOutputs();
     // A reaped run is a failed run nothing retried: evaluate the finish rules
@@ -850,14 +848,16 @@ export class RunStore {
   }
 
   /**
-   * Latest run per task key, using the same ordering as {@link listRuns}
-   * (started_at DESC, id DESC). One query for all keys instead of one per key.
+   * Latest run per task key or PR web URL, ordered like {@link listRuns}
+   * (started_at DESC, id DESC). One query for all values; `pr_url` has no
+   * index, which is fine at the run counts a worker keeps.
    *
-   * @param taskKeys - Task keys to look up; duplicates are ignored
+   * @param column - Run column to group by
+   * @param values - Values to look up; duplicates are ignored
    */
-  latestRunByTaskKey(taskKeys: string[]): Map<string, RunRecord> {
+  latestRunBy(column: "task_key" | "pr_url", values: string[]): Map<string, RunRecord> {
     const map = new Map<string, RunRecord>();
-    const keys = [...new Set(taskKeys)];
+    const keys = [...new Set(values)];
     if (keys.length === 0) {
       return map;
     }
@@ -866,17 +866,14 @@ export class RunStore {
       .query(
         `SELECT * FROM (
            SELECT *, ROW_NUMBER() OVER (
-             PARTITION BY task_key ORDER BY started_at DESC, id DESC
+             PARTITION BY ${column} ORDER BY started_at DESC, id DESC
            ) AS rn
-           FROM runs WHERE task_key IN (${placeholders})
+           FROM runs WHERE ${column} IN (${placeholders})
          ) WHERE rn = 1`,
       )
       .all(...keys) as Record<string, unknown>[];
     for (const row of rows) {
-      const run = this.rowToRun(row);
-      if (run.taskKey) {
-        map.set(run.taskKey, run);
-      }
+      map.set(row[column] as string, this.rowToRun(row));
     }
     return map;
   }

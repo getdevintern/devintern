@@ -1,7 +1,7 @@
 /**
  * Interactive onboarding polish for `devintern worker init`: reusing the
- * tracker settings `devintern init` saved, the one-question recommended
- * settings, sign-in skip/stop handling, and readable query errors.
+ * tracker settings `devintern init` saved, the recommended settings written
+ * without a question (and `--customize`), sign-in skip/stop handling, and readable query errors.
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
@@ -12,13 +12,19 @@ import path from "path";
 
 import { LoginSkippedError } from "@devintern/auth";
 
-import { isPromptAbort, promptInterruptedError } from "../src/lib/cli/prompt-abort";
+import {
+  isPromptAbort,
+  isPromptAbortReported,
+  promptInterruptedError,
+} from "../src/lib/cli/prompt-abort";
 import {
   defaultEnsureTracker,
   describeCustomWorkerSettings,
   describeQueryFailure,
+  reportWorkerInitAbort,
   runWorkerInit,
 } from "../src/lib/init/worker-init";
+import { GITHUB_PR_TOKEN_STEP, TRACKER_SETUP } from "../src/lib/init/scaffold";
 import { loadWorkspaceConfig } from "../src/lib/workspace/config";
 
 const RECOMMENDED = "Use the recommended worker settings";
@@ -76,6 +82,7 @@ describe("worker init onboarding", () => {
         },
         ensureTracker: async () => "markdown",
         bootstrapWorkspace: async () => ({ workspaceDir, repoName: "app" }),
+        githubCliToken: () => null,
         detectGithubRepo: async () => null,
         noService: true,
         getUser: async () => null,
@@ -87,12 +94,13 @@ describe("worker init onboarding", () => {
   }
 
   describe("recommended worker settings", () => {
-    test("one Enter writes the recommended settings and skips the four questions", async () => {
+    test("a new workspace gets the recommended settings without a question", async () => {
       const { questions, deps: d } = deps(() => "");
       const result = await runWorkerInit(d);
       expect(result.ok).toBe(true);
-      expect(questions.some((question) => question.startsWith(RECOMMENDED))).toBe(true);
+      expect(questions.some((question) => question.startsWith(RECOMMENDED))).toBe(false);
       for (const skipped of [
+        "worker settings",
         "repair failing CI",
         "Conflict handling",
         "active hours",
@@ -100,6 +108,10 @@ describe("worker init onboarding", () => {
       ]) {
         expect(questions.some((question) => question.includes(skipped))).toBe(false);
       }
+      expect(logs.join("\n")).toContain(
+        "💾 Wrote the recommended worker settings to workspace.toml (",
+      );
+      expect(logs.join("\n")).toContain("`devintern worker init --customize`");
       const config = loadWorkspaceConfig(path.join(workspaceDir, "workspace.toml"));
       expect(config.workspace.ciFailureFix).toBe(false);
       expect(config.workspace.conflictResolution).toBe("auto");
@@ -109,32 +121,28 @@ describe("worker init onboarding", () => {
       expect(toml).toContain("ci_failure_fix = false");
     });
 
-    test('"n" walks through the expanded questions', async () => {
-      const { questions, deps: d } = deps((question) =>
-        question.startsWith(RECOMMENDED) ? "n" : "",
-      );
+    test("--customize walks through the expanded questions", async () => {
+      const { questions, deps: d } = deps(() => "", { customize: true });
       const result = await runWorkerInit(d);
       expect(result.ok).toBe(true);
+      expect(questions.some((question) => question.startsWith(RECOMMENDED))).toBe(false);
       expect(questions.some((question) => question.includes("repair failing CI"))).toBe(true);
       expect(questions.some((question) => question.includes("Conflict handling"))).toBe(true);
       expect(questions.some((question) => question.includes("active hours"))).toBe(true);
       expect(questions.some((question) => question.includes("Sentry project"))).toBe(true);
     });
 
-    test("customized settings are offered as-is and Enter keeps them", async () => {
+    test("customized settings are kept without a question", async () => {
       writeFileSync(
         path.join(workspaceDir, "workspace.toml"),
         '[workspace]\nci_failure_fix = true\n\n[defaults]\ntracker = "markdown"\n\n[[repos]]\nname = "app"\nremote = "git@github.com:acme/app.git"\n\n[worker.schedule]\nactive = ["22:00-06:00"]\n',
       );
       const { questions, deps: d } = deps(() => "");
       await runWorkerInit(d);
-      expect(
-        questions.some((question) =>
-          question.startsWith(
-            "Keep the current worker settings (CI repair on, active hours 22:00-06:00)?",
-          ),
-        ),
-      ).toBe(true);
+      expect(questions.some((question) => question.includes("worker settings"))).toBe(false);
+      expect(logs.join("\n")).toContain(
+        "Kept the current worker settings (CI repair on, active hours 22:00-06:00)",
+      );
       const config = loadWorkspaceConfig(path.join(workspaceDir, "workspace.toml"));
       expect(config.workspace.ciFailureFix).toBe(true);
       expect(config.worker.schedule?.active.map((window) => window.spec)).toEqual(["22:00-06:00"]);
@@ -184,10 +192,95 @@ describe("worker init onboarding", () => {
         (caught: unknown) => caught,
       );
       expect(isPromptAbort(error)).toBe(true);
-      const all = logs.join("\n");
+      // The wizard marked it, so the CLI does not add a second "setup stopped" line.
+      expect(isPromptAbortReported(error)).toBe(true);
+      const cliLines: string[] = [];
+      expect(reportWorkerInitAbort(error, (line) => cliLines.push(line))).toBe(1);
+      const all = [...logs, ...cliLines].join("\n");
       expect(all).toContain("Setup paused. Your answers so far are saved in");
       expect(all).toContain(path.join(workspaceDir, "workspace.toml"));
       expect(all).toContain("run `devintern worker init` to continue");
+      expect(all).not.toContain("setup stopped");
+    });
+
+    test("an abort the wizard could not explain gets the generic closing line", () => {
+      const cliLines: string[] = [];
+      expect(reportWorkerInitAbort(promptInterruptedError(), (line) => cliLines.push(line))).toBe(
+        1,
+      );
+      const all = cliLines.join("\n");
+      expect(all).toContain("Interrupted (Ctrl+C); setup stopped. Re-run `devintern worker init`.");
+      expect(all).not.toContain("Setup paused");
+    });
+  });
+
+  describe("GitHub CLI token", () => {
+    test("offers a signed-in token for PRs on a GitHub remote and saves it", async () => {
+      delete process.env.GITHUB_TOKEN;
+      const { questions, deps: d } = deps(() => "", {
+        githubCliToken: () => ({
+          token: "gho_fake",
+          account: "octocat",
+          scopes: "repo",
+        }),
+        githubTokenProbe: async () => {},
+      });
+      const result = await runWorkerInit(d);
+      expect(result.ok).toBe(true);
+      expect(
+        questions.some((question) =>
+          question.startsWith("Use your GitHub CLI token (account octocat, scopes repo)? [Y/n]"),
+        ),
+      ).toBe(true);
+      const env = readFileSync(path.join(workspaceDir, ".env"), "utf8");
+      expect(env).toContain("GITHUB_TOKEN=gho_fake");
+      expect(logs.join("\n")).not.toContain("gho_fake");
+    });
+
+    test("a rejected token is not saved and falls back to the token prompt", async () => {
+      delete process.env.GITHUB_TOKEN;
+      const { questions, deps: d } = deps(
+        (question) =>
+          question.startsWith("GitHub token for creating pull requests")
+            ? "ghp_pasted_after_reject"
+            : "",
+        {
+          githubCliToken: () => ({ token: "gho_rejected", account: "octocat" }),
+          githubTokenProbe: async () => {
+            throw new Error("GitHub API error (401): Bad credentials");
+          },
+        },
+      );
+      const result = await runWorkerInit(d);
+      expect(result.ok).toBe(true);
+      expect(
+        questions.some((question) =>
+          question.startsWith("GitHub token for creating pull requests"),
+        ),
+      ).toBe(true);
+      const env = readFileSync(path.join(workspaceDir, ".env"), "utf8");
+      expect(env).not.toContain("gho_rejected");
+      expect(env).toContain("GITHUB_TOKEN=ghp_pasted_after_reject");
+      expect(logs.join("\n")).toContain("Not using the GitHub CLI token");
+    });
+    test("a fresh non-GitHub tracker offers the CLI token only once", async () => {
+      delete process.env.GITHUB_TOKEN;
+      const { questions, deps: d } = deps(
+        (question) => (question.startsWith("Enter a number") ? "markdown" : ""),
+        {
+          ensureTracker: undefined,
+          githubCliToken: () => ({ token: "gho_once", account: "octocat", scopes: "repo" }),
+          githubTokenProbe: async () => {},
+        },
+      );
+      const result = await runWorkerInit(d);
+      expect(result.ok).toBe(true);
+      expect(
+        questions.filter((question) => question.startsWith("Use your GitHub CLI token")),
+      ).toHaveLength(1);
+      expect(readFileSync(path.join(workspaceDir, ".env"), "utf8")).toContain(
+        "GITHUB_TOKEN=gho_once",
+      );
     });
   });
 
@@ -224,7 +317,13 @@ describe("worker init onboarding", () => {
       const stop = async (): Promise<string> => {
         throw new Error("tracker prompt reached");
       };
-      const tracker = await defaultEnsureTracker(checkout, stop, stop, (m) => logs.push(m));
+      const tracker = await defaultEnsureTracker(
+        checkout,
+        stop,
+        stop,
+        (m) => logs.push(m),
+        () => null,
+      );
       expect(tracker).toBe("github");
       const all = logs.join("\n");
       expect(all).toContain(`from ${path.join(workspaceDir, "env", "app.env")}`);
@@ -241,9 +340,15 @@ describe("worker init onboarding", () => {
       const stop = async (): Promise<string> => {
         throw new Error("tracker prompt reached");
       };
-      await expect(defaultEnsureTracker(checkout, stop, stop, (m) => logs.push(m))).rejects.toThrow(
-        "tracker prompt reached",
-      );
+      await expect(
+        defaultEnsureTracker(
+          checkout,
+          stop,
+          stop,
+          (m) => logs.push(m),
+          () => null,
+        ),
+      ).rejects.toThrow("tracker prompt reached");
       expect(logs.join("\n")).toContain("No tracker config yet");
     });
   });
@@ -264,6 +369,13 @@ describe("describeQueryFailure", () => {
     expect(describeQueryFailure("GitHub API error (401): Bad credentials").access).toBe(true);
   });
 
+  test("a rejected token says it is invalid and how to create a new one", () => {
+    const { text } = describeQueryFailure("GitHub API error (401): Bad credentials", "acme/app");
+    expect(text).toContain("the token is invalid, expired, or revoked");
+    expect(text).toContain("https://github.com/settings/personal-access-tokens/new");
+    expect(text).toContain("https://github.com/settings/tokens/new?scopes=repo");
+  });
+
   test("other JSON errors keep only their messages", () => {
     const failure = describeQueryFailure(
       'GitHub API error (422): {"message":"Validation Failed","errors":[{"message":"Invalid search query"}]}',
@@ -274,5 +386,21 @@ describe("describeQueryFailure", () => {
 
   test("a plain message passes through", () => {
     expect(describeQueryFailure("syntax error")).toEqual({ text: "syntax error", access: false });
+  });
+});
+
+describe("GitHub token prompt", () => {
+  test("offers the fine-grained link with its permissions and the classic link", () => {
+    for (const step of [
+      TRACKER_SETUP.github?.find((entry) => entry.key === "GITHUB_TOKEN"),
+      GITHUB_PR_TOKEN_STEP,
+    ]) {
+      expect(step?.link).toBe("https://github.com/settings/personal-access-tokens/new");
+      const details =
+        typeof step?.linkDetails === "function" ? step.linkDetails({}) : (step?.linkDetails ?? []);
+      const text = details.join("\n");
+      expect(text).toContain("Contents, Pull requests, and Issues set to Read and write");
+      expect(text).toContain("https://github.com/settings/tokens/new?scopes=repo");
+    }
   });
 });

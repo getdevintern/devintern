@@ -39,6 +39,46 @@ const sanitizeSchema = {
   },
 };
 
+type HastNode = {
+  type: string;
+  tagName?: string;
+  properties?: Record<string, unknown>;
+  children?: HastNode[];
+  value?: string;
+};
+
+function hastText(node: HastNode): string {
+  if (node.type === "text") return node.value ?? "";
+  return (node.children ?? []).map(hastText).join("");
+}
+
+/** Copy each column header onto its cells as `data-label` so phones can stack rows as cards. */
+function rehypeTableLabels() {
+  const visit = (node: HastNode): void => {
+    if (node.type === "element" && node.tagName === "table") {
+      const rows = (node.children ?? []).flatMap((child) =>
+        child.type === "element" && (child.tagName === "thead" || child.tagName === "tbody")
+          ? (child.children ?? [])
+          : [child],
+      );
+      const isRow = (n: HastNode) => n.type === "element" && n.tagName === "tr";
+      const cells = (row: HastNode) =>
+        (row.children ?? []).filter((c) => c.type === "element" && /^t[hd]$/.test(c.tagName ?? ""));
+      const header = rows.find(isRow);
+      const labels = header ? cells(header).map((c) => hastText(c).trim()) : [];
+      for (const row of rows.filter(isRow)) {
+        cells(row).forEach((cell, index) => {
+          if (cell.tagName === "td" && labels[index]) {
+            cell.properties = { ...cell.properties, dataLabel: labels[index] };
+          }
+        });
+      }
+    }
+    for (const child of node.children ?? []) visit(child);
+  };
+  return visit;
+}
+
 const headingSizes: Record<number, string> = {
   1: "mt-6 mb-2 text-base font-semibold tracking-tight text-foreground",
   2: "mt-5 mb-1.5 text-[0.9375rem] font-semibold tracking-tight text-foreground",
@@ -135,16 +175,43 @@ const components: Components = {
   // Defense in depth: never render media even if sanitize tags slip through.
   img: ({ alt }) => (alt ? <span>{alt}</span> : null),
   table: ({ children }) => (
-    <div className="my-2 overflow-x-auto">
-      <table className="w-full border-collapse text-left text-xs">{children}</table>
+    <div className="md-table-wrap my-3 overflow-x-auto rounded-md border border-border">
+      <table
+        role="table"
+        className="md-table w-full min-w-[30rem] border-collapse text-left text-xs"
+      >
+        {children}
+      </table>
     </div>
   ),
+  thead: ({ children }) => (
+    <thead role="rowgroup" className="md-thead">
+      {children}
+    </thead>
+  ),
+  tbody: ({ children }) => <tbody role="rowgroup">{children}</tbody>,
+  tr: ({ children }) => (
+    <tr role="row" className="md-tr">
+      {children}
+    </tr>
+  ),
   th: ({ children }) => (
-    <th className="border border-border bg-muted px-2 py-1 font-medium text-foreground">
+    <th
+      role="columnheader"
+      className="border-b border-border bg-muted px-3 py-2 align-top font-medium whitespace-nowrap text-foreground"
+    >
       {children}
     </th>
   ),
-  td: ({ children }) => <td className="border border-border px-2 py-1">{children}</td>,
+  td: (props) => (
+    <td
+      role="cell"
+      data-label={(props as { "data-label"?: string })["data-label"]}
+      className="min-w-[11rem] border-t border-border px-3 py-2 align-top leading-snug [overflow-wrap:normal] first:min-w-[8rem]"
+    >
+      {props.children}
+    </td>
+  ),
   del: ({ children }) => <del className="text-muted-foreground line-through">{children}</del>,
 };
 
@@ -153,7 +220,7 @@ export function Markdown({ children }: { children: string }) {
     <div className="max-w-[72ch] text-[0.875rem] leading-[1.6] text-foreground/90 [&>:first-child]:mt-0 [&>:last-child]:mb-0">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
-        rehypePlugins={[[rehypeSanitize, sanitizeSchema]]}
+        rehypePlugins={[[rehypeSanitize, sanitizeSchema], rehypeTableLabels]}
         urlTransform={urlTransform}
         components={components}
       >

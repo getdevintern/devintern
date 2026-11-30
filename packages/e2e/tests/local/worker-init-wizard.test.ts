@@ -38,14 +38,23 @@ const TRACKER_PROMPT = /Enter a number \(1-\d+\) or tracker id: $/;
 const QUERY_PROMPT = /Ready-tasks query: $/;
 
 const TOKEN_PROMPT = /GitHub token for creating pull requests[^\n]*: $/;
-const SIGN_IN_PROMPT = /Sign in now to start your 14-day free Worker Pilot[^\n]*\[Y\/n\]: $/;
+const SIGN_IN_PROMPT = /Sign in with GitHub now to start the Worker Pilot\? \[Y\/n\]: $/;
+const CONTINUE_PROMPT = /Continue setup without the agent CLI\?[^\n]*\[Y\/n\]: $/;
 
 interface AnswerOptions {
   /** Typed at the tasks-directory prompt (default: the fixture's absolute path). */
   tasksDir?: string;
   /** Typed at the hidden GitHub token prompt (default: Enter to skip). */
   token?: string;
-  /** False when the license check is skipped, so there is no sign-in prompt. */
+  /**
+   * Run with `--customize` and walk the CI, conflict, active-hours, and
+   * Sentry questions (default: the recommended settings, no question).
+   */
+  expandedSettings?: boolean;
+  /**
+   * False when the run skips the license check (`licensing: false`): the check
+   * passes, so the wizard does not ask for a Pilot sign-in.
+   */
   licensing?: boolean;
 }
 
@@ -59,12 +68,18 @@ function markdownAnswers(fixture: WorkerInitFixture, options: AnswerOptions = {}
     ],
     [TOKEN_PROMPT, `${options.token ?? ""}\r`],
     [QUERY_PROMPT, "status=todo\r"],
-    [/Automatically repair failing CI[^\n]*\[y\/N\]: $/, "n\r"],
-    [/Conflict handling[^\n]*\[auto\]: $/, "\r"],
-    [/Limit new-task pickup to active hours\? \[y\/N\]: $/, "n\r"],
-    [/Watch a Sentry project[^\n]*\[y\/N\]: $/, "n\r"],
+    ...(options.expandedSettings
+      ? ([
+          [/Automatically repair failing CI[^\n]*\[y\/N\]: $/, "n\r"],
+          [/Conflict handling[^\n]*\[auto\]: $/, "\r"],
+          [/Limit new-task pickup to active hours\? \[y\/N\]: $/, "n\r"],
+          [/Watch a Sentry project[^\n]*\[y\/N\]: $/, "n\r"],
+        ] as Answer[])
+      : []),
+    // One sign-in step: declining it also leaves relay pairing out, with no
+    // second sign-in question. It is asked only when the license check needs a
+    // sign-in; a skipped check passes, so there is nothing to start.
     ...(options.licensing === false ? [] : ([[SIGN_IN_PROMPT, "n\r"]] as Answer[])),
-    [/React in seconds through the DevIntern relay[^\n]*\[Y\/n\]: $/, "n\r"],
   ];
 }
 
@@ -86,11 +101,11 @@ async function runWizard(
   fixture: WorkerInitFixture,
   proxy: RecordingProxy,
   answers: Answer[],
-  options: { licensing?: boolean } = {},
+  options: { licensing?: boolean; args?: string[] } = {},
 ): Promise<WizardRun> {
   let raw = "";
   const decoder = new TextDecoder();
-  const child = Bun.spawn([process.execPath, cliPath, "worker", "init"], {
+  const child = Bun.spawn([process.execPath, cliPath, "worker", "init", ...(options.args ?? [])], {
     cwd: fixture.repoDir,
     env: {
       ...fixture.env,
@@ -167,8 +182,18 @@ function tailAfter(output: string, prompt: RegExp): string {
   return match ? output.slice(match.index! + match[0].length) : output;
 }
 
-/** Aborted prompts end with one clean `❌` line naming how the input stopped. */
-function expectCleanAbort(run: WizardRun, prompt: RegExp, reason: string): void {
+/**
+ * Aborted prompts end with one clean closing line. Before the workspace is
+ * written it is a `❌` line naming how the input stopped. Once it is written
+ * (`paused`), the closing line is `⏸️  Setup paused`, saying where the answers
+ * so far are saved, and the generic `❌ … setup stopped` line is not repeated.
+ */
+function expectCleanAbort(
+  run: WizardRun,
+  prompt: RegExp,
+  reason: string,
+  options: { paused?: boolean } = {},
+): void {
   expect(run.exitCode, run.output).not.toBe(0);
   for (const pattern of STACK_TRACE_PATTERNS) expect(run.output).not.toMatch(pattern);
   const tail = tailAfter(run.output, prompt)
@@ -176,6 +201,13 @@ function expectCleanAbort(run: WizardRun, prompt: RegExp, reason: string): void 
     .map((line) => line.trim())
     .filter((line) => line !== "");
   expect(tail).toHaveLength(1);
+  if (options.paused) {
+    expect(tail[0]).toStartWith("⏸️  Setup paused. Your answers so far are saved in");
+    expect(tail[0]).toContain("workspace.toml");
+    expect(tail[0]).toContain("run `devintern worker init` to continue");
+    expect(run.output).not.toContain("setup stopped");
+    return;
+  }
   expect(tail[0]).toStartWith("❌");
   expect(tail[0]).toContain(reason);
 }
@@ -184,15 +216,24 @@ ptyTest(
   "worker init wizard: markdown happy path (license check skipped) reports ready with every readiness check passing",
   async () => {
     await withWizardFixture(async (fixture, proxy) => {
-      const answers = markdownAnswers(fixture, { licensing: false });
-      const run = await runWizard(fixture, proxy, answers, { licensing: false });
+      const answers = markdownAnswers(fixture, { expandedSettings: true, licensing: false });
+      const run = await runWizard(fixture, proxy, answers, {
+        licensing: false,
+        args: ["--customize"],
+      });
       expect(run.exitCode, run.output).toBe(0);
       expect(run.answered).toHaveLength(answers.length);
       for (const pattern of STACK_TRACE_PATTERNS) expect(run.output).not.toMatch(pattern);
-      expect(run.output).not.toMatch(SIGN_IN_PROMPT);
       expect(run.output).toContain("✅ Query works: 1 task(s) match right now.");
+      expect(run.output).toContain("📦 DevIntern opens pull requests on GitHub.");
+      expect(run.output).toContain(
+        "Token permissions and GitHub App setup: https://devintern.com/docs/code/github-integration",
+      );
       expect(run.output).toContain("Sentry auto-fixes skipped");
-      expect(run.output).toContain("Relay skipped.");
+      expect(run.output).toContain(
+        "5️⃣  Sign in with GitHub to start your 14-day Worker Pilot (also connects instant events)",
+      );
+      expect(run.output).toContain("Relay needs sign-in; skipped.");
       expect(run.output).toContain("📋 Readiness (the same checks as `devintern worker doctor`):");
       expect(run.output).not.toContain("❌");
       expect(run.output).toContain("🎉 Worker setup complete — the worker is ready.");
@@ -214,13 +255,58 @@ ptyTest(
 );
 
 ptyTest(
+  "worker init wizard: without an agent CLI the first thing reported is the missing agent",
+  async () => {
+    const fixture = new WorkerInitFixture({ agent: false });
+    const proxy = await startRecordingProxy();
+    try {
+      await fixture.seedRepository();
+      const answers: Answer[] = [
+        [CONTINUE_PROMPT, "\r"],
+        ...markdownAnswers(fixture, { licensing: false }),
+      ];
+      const run = await runWizard(fixture, proxy, answers, { licensing: false });
+      expect(run.answered).toHaveLength(answers.length);
+      for (const pattern of STACK_TRACE_PATTERNS) expect(run.output).not.toMatch(pattern);
+      // Before the first question, the first problem named is the agent CLI.
+      const beforeTracker = run.output.slice(0, run.output.search(TRACKER_PROMPT));
+      const firstProblem = beforeTracker.split("\n").find((line) => line.includes("❌"));
+      expect(firstProblem).toContain("❌ Agent CLI:");
+      expect(beforeTracker).toMatch(/Install it with: \S+|Instructions: \S+/);
+      // The readiness block refers back to it instead of repeating it.
+      expect(run.output).toContain(
+        "Agent harness — still missing (see the host check at the start)",
+      );
+      expect(run.output).toContain("Agent harness: install the agent CLI");
+      expect(run.exitCode, run.output).toBe(1);
+      expect(proxy.requests()).toEqual([]);
+    } finally {
+      await proxy.close();
+      fixture.release();
+    }
+  },
+  180_000,
+);
+
+ptyTest(
   "worker init wizard: declining the sign-in saves the setup and says signing in is the one step left",
   async () => {
     await withWizardFixture(async (fixture, proxy) => {
+      // The relay follows the sign-in step: declining it also skips pairing,
+      // with no second sign-in question.
       const answers = markdownAnswers(fixture);
       const run = await runWizard(fixture, proxy, answers);
       expect(run.answered).toHaveLength(answers.length);
       for (const pattern of STACK_TRACE_PATTERNS) expect(run.output).not.toMatch(pattern);
+      // The recommended settings are written without a question.
+      expect(run.output).toContain("💾 Wrote the recommended worker settings to workspace.toml (");
+      expect(run.output).toContain("`devintern worker init --customize`");
+      expect(run.output).not.toContain("Use the recommended worker settings?");
+      expect(run.output).not.toContain("Automatically repair failing CI");
+      expect(run.output).not.toContain("Watch a Sentry project");
+      // Declining the Pilot sign-in is not followed by a second sign-in question.
+      expect(run.output).not.toContain("Sign in now to connect the relay");
+      expect(run.output).toContain("Relay needs sign-in; skipped.");
       expect(run.output).toContain("📋 Readiness (the same checks as `devintern worker doctor`):");
       // No session yet is a step, not a broken setup.
       expect(run.output).toContain(
@@ -232,8 +318,11 @@ ptyTest(
       );
       expect(run.output).not.toContain("not ready yet");
       expect(run.output).toMatch(
-        /1\. Automation entitlement: Run `devintern worker login( --workspace \S+)? github`/,
+        /1\. Automation entitlement: Sign in to start your free 14-day Worker Pilot: `devintern worker login( --workspace \S+)?` \(no card required\)\./,
       );
+      // Text output is for a person: the interactive sign-in, without agent flags.
+      expect(run.output).not.toContain("worker login github");
+      expect(run.output).not.toContain("--no-wait");
       expect(run.output).not.toContain("🎉 Worker setup complete");
       // Setup is saved and only signing in is left: exit 2, like non-interactive init.
       expect(run.exitCode, run.output).toBe(2);
@@ -254,11 +343,14 @@ ptyTest(
       const init = await fixture.init(["--json"]);
       expect(init.exitCode, init.stderr).toBe(0);
 
-      // Drop the tracker, tasks-directory and PR-token prompts (already configured).
-      // The query prompt shows the saved query as its default: keep it.
+      // Drop the tracker and tasks-directory prompts (already configured); the
+      // PR token is still optional and unset, so skip it. The query prompt
+      // shows the saved query as its default: keep it.
+      const allAnswers = markdownAnswers(fixture, { licensing: false });
       const answers: Answer[] = [
+        [TOKEN_PROMPT, "\r"],
         [/Ready-tasks query[^\n]*: $/, "\r"],
-        ...markdownAnswers(fixture, { licensing: false }).slice(4),
+        ...allAnswers.slice(allAnswers.findIndex(([prompt]) => prompt === QUERY_PROMPT) + 1),
       ];
       const run = await runWizard(fixture, proxy, answers, { licensing: false });
       expect(run.exitCode, run.output).toBe(0);
@@ -311,17 +403,18 @@ for (const [name, key, reason] of [
           [...answers.slice(0, queryIndex), [QUERY_PROMPT, key]],
           { licensing: false },
         );
-        expectCleanAbort(aborted, QUERY_PROMPT, reason);
+        expectCleanAbort(aborted, QUERY_PROMPT, reason, { paused: true });
 
         // The tracker was written when the workspace was created, so the
         // half-initialised workspace is not left on the "jira" default.
         expect(fixture.config().defaults).toMatchObject({ tracker: "markdown" });
 
-        // The re-run recovers instead of refusing the half-initialised workspace.
+        // The re-run recovers instead of refusing the half-initialised
+        // workspace. The PR token was skipped earlier, so it asks again first.
         const rerun = await runWizard(
           fixture,
           proxy,
-          [[QUERY_PROMPT, "status=todo\r"], ...answers.slice(queryIndex + 1)],
+          [[TOKEN_PROMPT, "\r"], [QUERY_PROMPT, "status=todo\r"], ...answers.slice(queryIndex + 1)],
           { licensing: false },
         );
         expect(rerun.exitCode, rerun.output).toBe(0);

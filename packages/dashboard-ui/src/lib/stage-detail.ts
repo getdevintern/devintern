@@ -218,13 +218,33 @@ function parseImplementation(obj: Record<string, unknown>): KnownShape | null {
   return knownShapeResult(markdown, fields);
 }
 
+const AUTO_REVIEW_STOP_REASONS: Record<string, string> = {
+  approved: "approved",
+  no_blocking: "nothing blocking",
+  cap: "review limit reached",
+  non_convergent: "stopped early, not converging",
+  branch_mismatch: "left the PR branch",
+  error: "loop errored",
+};
+
+const NON_CONVERGENCE_SIGNALS: Record<string, string> = {
+  flat_blocking_count: "blocking count stopped decreasing",
+  repeated_findings: "mostly repeated findings",
+};
+
 /**
  * Auto-review detail from `@getdevintern/code` (`AutoReviewLoopResult` subset):
- * `{ iterations, success, finalFeedback: ReviewFeedback }`.
+ * `{ iterations, success, stopReason, nonConvergence?, finalFeedback: ReviewFeedback }`.
+ * A loop that errored records only `{ stopReason: "error" }`.
  * `finalFeedback` may historically be a markdown string; prefer the object shape.
  */
 function parseAutoReview(obj: Record<string, unknown>): KnownShape | null {
-  if (!("iterations" in obj) && !("success" in obj) && !("finalFeedback" in obj)) {
+  if (
+    !("iterations" in obj) &&
+    !("success" in obj) &&
+    !("finalFeedback" in obj) &&
+    !("stopReason" in obj)
+  ) {
     return null;
   }
   const fields: DetailField[] = [];
@@ -238,6 +258,17 @@ function parseAutoReview(obj: Record<string, unknown>): KnownShape | null {
     fields.push({
       label: "Outcome",
       value: { kind: "bool", value: obj.success, yes: "approved", no: "incomplete" },
+    });
+  }
+  if (typeof obj.stopReason === "string") {
+    const label = AUTO_REVIEW_STOP_REASONS[obj.stopReason] ?? obj.stopReason;
+    const signal =
+      typeof obj.nonConvergence === "string"
+        ? (NON_CONVERGENCE_SIGNALS[obj.nonConvergence] ?? obj.nonConvergence)
+        : undefined;
+    fields.push({
+      label: "Stop reason",
+      value: { kind: "text", text: signal ? `${label} (${signal})` : label },
     });
   }
 

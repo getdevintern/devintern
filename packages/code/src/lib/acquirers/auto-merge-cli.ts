@@ -9,9 +9,8 @@ import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
-import { resetHintToMs } from "@devintern/agent-harness";
-
 import { pinnedHarnessChildEnv } from "../agent/selection";
+import { childOutputMode, forwardChildOutput } from "../observability/child-output";
 import { harnessLogRunEnv } from "../observability/harness-logs";
 import { AUTO_MERGE_OUTCOMES } from "../review/auto-merge";
 import type { AutoMergeOutcome, AutoMergePolicy, AutoMergeResult } from "../review/auto-merge";
@@ -20,13 +19,11 @@ import { getWorkerFailover, runWithFailover } from "../worker/failover";
 import {
   AUTOMATION_ACCESS_EXIT_CODE,
   HARNESS_UNAVAILABLE_EXIT_CODE,
-  RATE_LIMIT_FALLBACK_MS,
-  RATE_LIMIT_PERIOD_FLOOR_MS,
   readUsageLimitHint,
+  usageLimitRetryAt,
   USAGE_LIMIT_EXIT_CODE,
   USAGE_LIMIT_FILE_ENV,
 } from "../worker/usage-limit-protocol";
-import type { UsageLimitHint } from "../worker/usage-limit-protocol";
 import { serializePrRun } from "./review-polling";
 
 /** Default wall-clock budget for one auto-merge subprocess (review included). */
@@ -68,6 +65,7 @@ export function autoMergeCliArgs(
     ...(policy.review ? [] : ["--no-review"]),
     ...(policy.recheckOnPush === false ? ["--no-recheck-on-push"] : []),
     ...(policy.requireChecks ? ["--require-checks"] : []),
+    ...(policy.requireApproval ? ["--require-approval"] : []),
     ...(policy.reviewPolicy ? ["--policy", policy.reviewPolicy] : []),
     // `=` form: the text may start with "-" (a bullet list).
     ...(policy.reviewInstructions ? [`--review-instructions=${policy.reviewInstructions}`] : []),
@@ -120,6 +118,7 @@ export function parseAutoMergeResultLine(output: string): AutoMergeResult | null
         ...(record.ciWait === true ? { ciWait: true } : {}),
         ...(isCiChecksProblem(record.ciWaitProblem) ? { ciWaitProblem: record.ciWaitProblem } : {}),
         ...(record.ciChecksUnread === true ? { ciChecksUnread: true } : {}),
+        ...(record.approvalWait === true ? { approvalWait: true } : {}),
       };
     }
   }
@@ -154,12 +153,13 @@ function spawnOnce(
     }
     let output = "";
     let settled = false;
+    const stdout = childOutputMode();
     const child = spawn(
       process.execPath,
       [opts.entrypoint ?? (process.argv[1] as string), "auto-merge", prUrl, ...args],
       {
         detached: true,
-        stdio: ["inherit", "inherit", "inherit", "pipe"],
+        stdio: ["inherit", stdout, stdout, "pipe"],
         cwd: opts.cwd,
         env: {
           ...opts.env,
@@ -168,6 +168,7 @@ function spawnOnce(
         },
       },
     );
+    forwardChildOutput(child, `auto-merge ${prUrl}`);
     const abort = () => killTree(child.pid);
     opts.signal?.addEventListener("abort", abort, { once: true });
     const timeoutMs = opts.timeoutMs ?? DEFAULT_AUTO_MERGE_TIMEOUT_MS;
@@ -197,18 +198,9 @@ function spawnOnce(
   });
 }
 
-/** When a limited harness's quota returns, from the child's hint file. */
-export function usageLimitRetryAt(hint: UsageLimitHint, now: number): number {
-  if (hint.untilMs && hint.untilMs > now) return hint.untilMs;
-  const parsed = resetHintToMs(hint.resetsAt, now);
-  if (parsed !== null && parsed > now) return parsed;
-  return now + (hint.period ? RATE_LIMIT_PERIOD_FLOOR_MS[hint.period] : RATE_LIMIT_FALLBACK_MS);
-}
-
 /** Earliest instant a usage-limited harness in the failover chain returns. */
 function failoverRetryAt(now: number): number | undefined {
-  const windows = Object.values(getWorkerFailover()?.windows() ?? {}).filter((at) => at > now);
-  return windows.length > 0 ? Math.min(...windows) : undefined;
+  return getWorkerFailover()?.earliestChainResetMs(now);
 }
 
 function quotaDeferral(retryAt: number | undefined): AutoMergeResult {

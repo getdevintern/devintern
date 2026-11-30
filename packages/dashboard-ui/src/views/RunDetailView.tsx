@@ -31,6 +31,7 @@ import { isUnsuccessfulRun, runCause } from "@/lib/run-outcome";
 import { runPrHref, runWorkLink } from "@/lib/run-work";
 import { cn, formatDuration, formatTime } from "@/lib/utils";
 import { attemptInfo, runTitle, statusTone } from "./run-detail/helpers";
+import { BlocksSection } from "./run-detail/Blocks";
 import { FailureBanner } from "./run-detail/FailureBanner";
 import { SourcedFrom, SpawnedWorkSection } from "./run-detail/Lineage";
 import { Reference } from "./run-detail/Reference";
@@ -147,7 +148,36 @@ function OutcomePanel({
 }
 
 /** Collapsed report height; longer reports get a fade and a "Show full report" toggle. */
-const RESULT_COLLAPSED_PX = 360;
+const RESULT_COLLAPSED_PX = 440;
+
+/**
+ * Collapsed height snapped to the end of the last whole block (paragraph, list,
+ * table row or card) that fits, so the fade never slices through content.
+ * Falls back to the plain limit when nothing sensible fits.
+ */
+function snapCollapsedHeight(el: HTMLElement): number {
+  const root = el.firstElementChild;
+  if (!root) return RESULT_COLLAPSED_PX;
+  const top = el.getBoundingClientRect().top;
+  const points: { bottom: number; heading: boolean }[] = [];
+  for (const child of Array.from(root.children)) {
+    const heading =
+      /^H[1-6]$/.test(child.tagName) || (child.textContent ?? "").trim().endsWith(":");
+    if (child.classList.contains("md-table-wrap")) {
+      for (const row of Array.from(child.querySelectorAll("tbody > tr"))) {
+        points.push({ bottom: row.getBoundingClientRect().bottom - top, heading: false });
+      }
+    } else {
+      points.push({ bottom: child.getBoundingClientRect().bottom - top, heading });
+    }
+  }
+  const fitting = points.filter((point) => point.bottom <= RESULT_COLLAPSED_PX);
+  while (fitting.at(-1)?.heading) fitting.pop();
+  const best = fitting.at(-1);
+  return best && best.bottom >= RESULT_COLLAPSED_PX * 0.4
+    ? Math.ceil(best.bottom) + 28
+    : RESULT_COLLAPSED_PX;
+}
 
 /**
  * What a prompt automation delivered: its final report in a card, led by the
@@ -167,13 +197,19 @@ function ResultSection({
   const [briefingOpen, setBriefingOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [overflowing, setOverflowing] = useState(false);
+  const [collapsedPx, setCollapsedPx] = useState(RESULT_COLLAPSED_PX);
   const bodyRef = useRef<HTMLDivElement>(null);
   const body = showsHeadline ? dropHeadline(report.body) : report.body;
 
   useEffect(() => {
     const el = bodyRef.current;
     if (!el) return;
-    const measure = () => setOverflowing(el.scrollHeight > RESULT_COLLAPSED_PX + 80);
+    const measure = () => {
+      setOverflowing(el.scrollHeight > RESULT_COLLAPSED_PX + 80);
+      // Measure only while unclamped (scrollHeight is the full height either way,
+      // but child rects are only all laid out relative to the top when not clipped).
+      setCollapsedPx(snapCollapsedHeight(el));
+    };
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
@@ -212,7 +248,7 @@ function ResultSection({
               "[overflow-wrap:anywhere] [&_pre]:[overflow-wrap:normal]",
               leadsHeadline && "sm:pl-[26px]",
             )}
-            style={clamped ? { maxHeight: RESULT_COLLAPSED_PX } : undefined}
+            style={clamped ? { maxHeight: collapsedPx } : undefined}
           >
             <Markdown>{body}</Markdown>
           </div>
@@ -276,6 +312,7 @@ function CopyButton({ text, label }: { text: string; label: string }) {
     <Button
       variant="ghost"
       size="icon-xs"
+      className="max-sm:-my-2 max-sm:size-10"
       aria-label={copied ? `${label} copied` : label}
       title={label}
       onClick={() => void copy()}
@@ -463,7 +500,7 @@ function RunHeader({
             <p className="mt-1.5 max-w-[72ch] text-[0.9375rem] text-muted-foreground">{title}</p>
           ) : null}
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 max-sm:[&_a]:min-h-10 max-sm:[&_button]:min-h-10">
           {data.retry.eligible && !confirming && !isDemoMode() ? (
             <Button
               onClick={() => {
@@ -563,6 +600,7 @@ export function RunDetailView({ runId }: { runId: number; onBack?: () => void })
             </div>
             <aside aria-label="Run facts" className="rd-rail space-y-6">
               <Facts run={run} attempt={attempt} total={total} parent={data.lineage?.parent} />
+              <BlocksSection blocks={data.blocks} />
               <RetryAuditList entries={data.retry.audit} />
             </aside>
             <div className="rd-reference-area min-w-0">

@@ -121,3 +121,41 @@
     display: none;
   }
 }
+
+/* Touch-friendly action buttons on phones and tablets. */
+@media (max-width: 900px) {
+  .auto-touch {
+    height: 40px;
+    min-width: 40px;
+    padding-inline: 14px;
+    font-size: 0.8125rem;
+  }
+  .ad-run-toggle {
+    min-height: 40px;
+    display: inline-flex;
+    align-items: center;
+  }
+}
+
+@media (max-width: 560px) {
+  .ad-run-now {
+    flex: 1 0 100%;
+    justify-content: center;
+  }
+}
+
+/* Phones: the per-row "Run now" collapses to a 40x40 icon button. */
+@media (max-width: 560px) {
+  .auto-table .auto-touch {
+    width: 40px;
+    padding-inline: 0;
+  }
+  .auto-table .auto-run-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}

@@ -1,5 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -12,10 +13,14 @@ import { tmpdir, userInfo } from "os";
 import path from "path";
 
 import { stdinClosedError } from "@devintern/auth";
+import { PromptAttemptsExceededError } from "@devintern/task-trackers";
 
 import { isPromptAbort } from "../src/lib/cli/prompt-abort";
 import { loadWorkspaceConfig, parseWorkspaceConfig } from "../src/lib/workspace/config";
+import { loadWorkerStartIntent, saveWorkerStartIntent } from "../src/lib/worker/start-intent";
+import { parseEnvFileContent } from "../src/lib/workspace/env";
 import { loadGitHubAppRecord, saveGitHubAppRecord } from "../src/lib/code-host/github/app-setup";
+import { readGitHubCliToken } from "../src/lib/init/github-cli-token";
 import {
   ANALYTICS_CONFIG_DIR_ENV,
   setAnalyticsCaptureForTests,
@@ -32,6 +37,7 @@ import {
   workerAuthSessionPath,
   workspaceGitHubRepos,
 } from "../src/lib/init/worker-init";
+import { runNonInteractiveWorkerInit } from "../src/lib/init/worker-init-noninteractive";
 
 /** Start of the one-question worker-settings prompt. */
 const RECOMMENDED_QUESTION = "Use the recommended worker settings";
@@ -144,6 +150,9 @@ describe("runWorkerInit", () => {
   const savedTracker = process.env.TASK_TRACKER;
   const savedWorkspace = process.env.DEVINTERN_WORKSPACE_DIR;
   const savedSentryToken = process.env.SENTRY_AUTH_TOKEN;
+  // Worker task subprocesses carry a real LICENSE_KEY; the license step
+  // branches on it, so the suite starts from the no-key default.
+  const savedLicenseKey = process.env.LICENSE_KEY;
   const savedConfigDir = process.env[ANALYTICS_CONFIG_DIR_ENV];
 
   beforeEach(() => {
@@ -159,6 +168,7 @@ describe("runWorkerInit", () => {
     process.env.TASK_TRACKER = "markdown";
     process.env.DEVINTERN_WORKSPACE_DIR = workspaceDir;
     delete process.env.SENTRY_AUTH_TOKEN;
+    delete process.env.LICENSE_KEY;
     logs = [];
   });
 
@@ -174,6 +184,8 @@ describe("runWorkerInit", () => {
     else process.env.DEVINTERN_WORKSPACE_DIR = savedWorkspace;
     if (savedSentryToken === undefined) delete process.env.SENTRY_AUTH_TOKEN;
     else process.env.SENTRY_AUTH_TOKEN = savedSentryToken;
+    if (savedLicenseKey === undefined) delete process.env.LICENSE_KEY;
+    else process.env.LICENSE_KEY = savedLicenseKey;
     rmSync(tempDir, { recursive: true, force: true });
   });
 
@@ -182,13 +194,17 @@ describe("runWorkerInit", () => {
     return {
       cwd: tempDir,
       log: (m: string) => logs.push(m),
-      // "n" takes the expanded settings path (CI, conflicts, hours, Sentry),
-      // which these scripted answers walk through.
-      prompt: async (question: string) =>
-        question.startsWith(RECOMMENDED_QUESTION) ? "n" : (queued.shift() ?? "n"),
+      // `--customize` takes the expanded settings path (CI, conflicts, hours,
+      // Sentry), which these scripted answers walk through.
+      customize: true,
+      prompt: async (question: string) => {
+        if (question.startsWith(RECOMMENDED_QUESTION)) throw new Error(`asked: ${question}`);
+        return queued.shift() ?? "n";
+      },
       ensureTracker: async () => "markdown",
       bootstrapWorkspace: async () => ({ workspaceDir }),
       configureOperatingPolicy: async () => {},
+      githubCliToken: () => null,
       // Detection is real otherwise: PRManager inspects the *runner's* cwd.
       detectGithubRepo: async () => null,
       // Hermetic service step: detection stays in the temp home and never
@@ -196,6 +212,9 @@ describe("runWorkerInit", () => {
       platform: "linux" as NodeJS.Platform,
       homedir: tempDir,
       checkServiceManager: async () => ({ available: true as const }),
+      // Never run the real systemctl/launchctl/loginctl: the unit name is fixed,
+      // so a real call would restart the developer's live worker.
+      run: async () => ({ status: 0, stdout: "", stderr: "" }),
       // The honest start check would wait for a real worker lock.
       verifyServiceStart: async () => ({ state: "running" as const, pid: 4242 }),
       ...overrides,
@@ -219,7 +238,7 @@ describe("runWorkerInit", () => {
   });
 
   test("writes task_query to workspace.toml, not WORKER_TASK_QUERY", async () => {
-    const result = await runWorkerInit(deps(["status=todo"], { dryRunQuery: async () => 3 }));
+    const result = await runWorkerInit(deps(["", "status=todo"], { dryRunQuery: async () => 3 }));
     expect(result.ok).toBe(true);
     const config = loadWorkspaceConfig(path.join(workspaceDir, "workspace.toml"));
     expect(config.defaults.taskQuery).toBe("status=todo");
@@ -228,6 +247,570 @@ describe("runWorkerInit", () => {
     expect(env).not.toContain("WORKER_TASK_QUERY");
     expect(logs.join("\n")).toContain("3 task(s) match");
     expect(logs.join("\n")).not.toContain("webhook listener");
+  });
+
+  describe("GitHub PR token fallback for a GitHub remote", () => {
+    const savedGithubToken = process.env.GITHUB_TOKEN;
+    const savedGithubRepo = process.env.GITHUB_REPO;
+
+    beforeEach(() => {
+      delete process.env.GITHUB_TOKEN;
+      delete process.env.GITHUB_REPO;
+    });
+
+    afterEach(() => {
+      if (savedGithubToken === undefined) delete process.env.GITHUB_TOKEN;
+      else process.env.GITHUB_TOKEN = savedGithubToken;
+      if (savedGithubRepo === undefined) delete process.env.GITHUB_REPO;
+      else process.env.GITHUB_REPO = savedGithubRepo;
+    });
+
+    /** Answer the token question and the rest of the wizard. */
+    function scriptedPrompt(questions: string[], token: string) {
+      return async (question: string): Promise<string> => {
+        questions.push(question);
+        if (question.startsWith("GitHub token for creating")) return token;
+        if (question.startsWith("Ready-tasks")) return "status=todo";
+        return "n";
+      };
+    }
+
+    test("asks for the token when gh is absent", async () => {
+      const questions: string[] = [];
+      const result = await runWorkerInit(
+        deps([], {
+          githubCliToken: () => null,
+          prompt: scriptedPrompt(questions, "ghp_from_prompt"),
+        }),
+      );
+      expect(result.ok).toBe(true);
+      expect(questions.some((question) => question.startsWith("GitHub token for creating"))).toBe(
+        true,
+      );
+      expect(logs.join("\n")).toContain("DevIntern opens pull requests on GitHub");
+      expect(readFileSync(path.join(workspaceDir, ".env"), "utf8")).toContain(
+        "GITHUB_TOKEN=ghp_from_prompt",
+      );
+    });
+
+    test("asks for the token when the remote is not GitHub", async () => {
+      writeFileSync(
+        path.join(workspaceDir, "workspace.toml"),
+        '[defaults]\ntracker = "markdown"\n\n[[repos]]\nname = "mirror"\nremote = "https://git.example.com/acme/api.git"\n',
+      );
+      const questions: string[] = [];
+      const result = await runWorkerInit(
+        deps([], {
+          githubCliToken: () => null,
+          prompt: scriptedPrompt(questions, "ghp_from_mirror"),
+        }),
+      );
+      expect(result.ok).toBe(true);
+      expect(questions.some((question) => question.startsWith("GitHub token for creating"))).toBe(
+        true,
+      );
+      expect(readFileSync(path.join(workspaceDir, ".env"), "utf8")).toContain(
+        "GITHUB_TOKEN=ghp_from_mirror",
+      );
+    });
+
+    test("persists a shell GITHUB_TOKEN to the workspace .env without prompting", async () => {
+      process.env.GITHUB_TOKEN = "ghp_from_shell";
+      const questions: string[] = [];
+      const result = await runWorkerInit(
+        deps([], {
+          githubCliToken: () => ({ token: "gho_should_not_be_read" }),
+          prompt: scriptedPrompt(questions, "ghp_from_prompt"),
+        }),
+      );
+      expect(result.ok).toBe(true);
+      expect(questions.some((question) => question.startsWith("GitHub token for creating"))).toBe(
+        false,
+      );
+      const env = readFileSync(path.join(workspaceDir, ".env"), "utf8");
+      expect(env).toContain("GITHUB_TOKEN=ghp_from_shell");
+      expect(env).not.toContain("gho_should_not_be_read");
+    });
+
+    test("asks for the token when gh is signed out", async () => {
+      const ghDir = mkdtempSync(path.join(tempDir, "gh-signed-out-"));
+      writeFileSync(
+        path.join(ghDir, "gh"),
+        "#!/bin/sh\necho 'You are not logged into any GitHub hosts.' >&2\nexit 1\n",
+      );
+      chmodSync(path.join(ghDir, "gh"), 0o755);
+      const questions: string[] = [];
+      const result = await runWorkerInit(
+        deps([], {
+          githubCliToken: () =>
+            readGitHubCliToken({ env: { ...process.env, PATH: `${ghDir}:/usr/bin:/bin` } }),
+          prompt: scriptedPrompt(questions, "ghp_signed_out"),
+        }),
+      );
+      expect(result.ok).toBe(true);
+      expect(questions.some((question) => question.startsWith("GitHub token for creating"))).toBe(
+        true,
+      );
+      expect(readFileSync(path.join(workspaceDir, ".env"), "utf8")).toContain(
+        "GITHUB_TOKEN=ghp_signed_out",
+      );
+    });
+
+    test("asks for another token when gh's token is rejected", async () => {
+      const questions: string[] = [];
+      const result = await runWorkerInit(
+        deps([], {
+          githubCliToken: () => ({ token: "gho_rejected", account: "octocat" }),
+          githubTokenProbe: async () => {
+            throw new Error("GitHub API error (401): Bad credentials");
+          },
+          prompt: scriptedPrompt(questions, "ghp_replacement"),
+        }),
+      );
+      expect(result.ok).toBe(true);
+      expect(questions.some((question) => question.startsWith("GitHub token for creating"))).toBe(
+        true,
+      );
+      const env = readFileSync(path.join(workspaceDir, ".env"), "utf8");
+      expect(env).toContain("GITHUB_TOKEN=ghp_replacement");
+      expect(env).not.toContain("gho_rejected");
+    });
+
+    test("a wizard-saved token can be rotated with --env-file", async () => {
+      // The legacy `.env` template carries a commented token placeholder, which
+      // the parser ignores. Saving must leave exactly one assignment, or the
+      // rotation rewrites that line while an older appended value still wins.
+      writeFileSync(
+        path.join(workspaceDir, ".env"),
+        "# GITHUB_TOKEN=your-github-token-here\nMARKDOWN_TASKS_DIR=tasks\n",
+        { mode: 0o600 },
+      );
+      const result = await runWorkerInit(
+        deps([], {
+          githubCliToken: () => ({ token: "gho_old", account: "octocat" }),
+          githubTokenProbe: async () => {},
+          prompt: async (question: string) => {
+            if (question.startsWith("Ready-tasks")) return "status=todo";
+            if (question.startsWith("Use your GitHub CLI")) return "";
+            return "n";
+          },
+        }),
+      );
+      expect(result.ok).toBe(true);
+      const saved = readFileSync(path.join(workspaceDir, ".env"), "utf8");
+      expect(saved.match(/^GITHUB_TOKEN=/gm)).toHaveLength(1);
+      expect(parseEnvFileContent(saved).GITHUB_TOKEN).toBe("gho_old");
+
+      const envFile = path.join(tempDir, "rotate.env");
+      writeFileSync(envFile, "GITHUB_TOKEN=ghp_rotated\nMARKDOWN_TASKS_DIR=tasks\n", {
+        mode: 0o600,
+      });
+      const rotated = await runNonInteractiveWorkerInit(
+        {
+          tracker: "markdown",
+          taskQuery: "status=todo",
+          envFile,
+          json: true,
+          yes: true,
+          repoFromCwd: false,
+        },
+        {
+          cwd: tempDir,
+          workspaceDir,
+          processEnv: {},
+          probe: async () => {},
+          probeTimeoutMs: 2_000,
+          githubCliToken: () => null,
+          doctor: {
+            dryRunQuery: async () => 1,
+            checkRepoAccess: async () => ({ ok: true, detail: "readable" }),
+            checkEntitlement: async () => ({ valid: true, source: "license-key", message: "ok" }),
+            checkHarness: async () => ({ id: "harness", label: "Agent harness", status: "ok" }),
+            checkSandbox: async () => ({ id: "sandbox", label: "Agent sandbox", status: "ok" }),
+            checkGitIdentity: async () => ({ id: "git-identity", label: "Git", status: "ok" }),
+            isPortInUse: async () => false,
+            workerStatus: () => ({ status: "stopped" }),
+          },
+        },
+      );
+      expect(rotated.result).toBe("success");
+      const finalEnv = readFileSync(path.join(workspaceDir, ".env"), "utf8");
+      expect(finalEnv.match(/^GITHUB_TOKEN=/gm)).toHaveLength(1);
+      expect(parseEnvFileContent(finalEnv).GITHUB_TOKEN).toBe("ghp_rotated");
+    });
+  });
+
+  describe("default devintern-label query", () => {
+    const DEFAULT_GITHUB_QUERY = "is:open label:devintern";
+
+    function labelStub(exists: boolean) {
+      const calls = { exists: 0, create: 0 };
+      return {
+        calls,
+        factory: () => ({
+          exists: async () => {
+            calls.exists++;
+            return exists;
+          },
+          create: async () => {
+            calls.create++;
+          },
+        }),
+      };
+    }
+
+    test("Enter picks the tracker's default query, dry-run validated", async () => {
+      const queries: string[] = [];
+      const result = await runWorkerInit(
+        // The GitHub tracker asks for its token before the query.
+        deps(["ghp_test", ""], {
+          ensureTracker: async () => "github",
+          githubTokenProbe: async () => {},
+          dryRunQuery: async (q) => {
+            queries.push(q);
+            return 0;
+          },
+        }),
+      );
+      expect(result.ok).toBe(true);
+      expect(queries).toEqual([DEFAULT_GITHUB_QUERY]);
+      const config = loadWorkspaceConfig(path.join(workspaceDir, "workspace.toml"));
+      expect(config.defaults.taskQuery).toBe(DEFAULT_GITHUB_QUERY);
+      const output = logs.join("\n");
+      expect(output).toContain("Press Enter to pick up open tickets labeled devintern");
+      // 0 matches with the default query: say how to label a ticket.
+      expect(output).toContain("No open ticket is labeled devintern yet");
+    });
+
+    test("a typed query overrides the default and skips the label offer", async () => {
+      const label = labelStub(false);
+      const result = await runWorkerInit(
+        deps(["is:open assignee:@me"], {
+          ensureTracker: async () => "github",
+          dryRunQuery: async () => 0,
+          devinternLabelOps: label.factory,
+        }),
+      );
+      expect(result.ok).toBe(true);
+      const config = loadWorkspaceConfig(path.join(workspaceDir, "workspace.toml"));
+      expect(config.defaults.taskQuery).toBe("is:open assignee:@me");
+      expect(label.calls).toEqual({ exists: 0, create: 0 });
+      expect(logs.join("\n")).not.toContain("No open ticket is labeled devintern");
+    });
+
+    test("a re-run keeps the saved query as the Enter default", async () => {
+      writeFileSync(
+        path.join(workspaceDir, "workspace.toml"),
+        '[defaults]\ntracker = "github"\ntask_query = "is:open label:ready"\n',
+      );
+      const result = await runWorkerInit(deps([""], { ensureTracker: async () => "github" }));
+      expect(result.ok).toBe(true);
+      const config = loadWorkspaceConfig(path.join(workspaceDir, "workspace.toml"));
+      expect(config.defaults.taskQuery).toBe("is:open label:ready");
+    });
+
+    test("does not offer the label until the query passes its dry run", async () => {
+      const label = labelStub(false);
+      const result = await runWorkerInit(
+        deps(["", "n"], {
+          ensureTracker: async () => "github",
+          dryRunQuery: async () => {
+            throw new Error("syntax error");
+          },
+          devinternLabelOps: label.factory,
+        }),
+      );
+      expect(result.ok).toBe(true);
+      expect(logs.join("\n")).toContain("Query failed");
+      expect(label.calls).toEqual({ exists: 0, create: 0 });
+    });
+
+    test("asks before creating a missing label, and creates it on yes", async () => {
+      const label = labelStub(false);
+      const questions: string[] = [];
+      const answers = ["", "y"];
+      const result = await runWorkerInit(
+        deps([], {
+          ensureTracker: async () => "github",
+          devinternLabelOps: label.factory,
+          prompt: async (question: string) => {
+            questions.push(question);
+            return question.startsWith(RECOMMENDED_QUESTION) ? "y" : (answers.shift() ?? "n");
+          },
+        }),
+      );
+      expect(result.ok).toBe(true);
+      expect(questions).toContain("Create the devintern label in GitHub? [Y/n]: ");
+      expect(label.calls).toEqual({ exists: 1, create: 1 });
+      expect(logs.join("\n")).toContain("Created the devintern label in GitHub");
+    });
+
+    test("never creates the label when the user declines or it already exists", async () => {
+      const declined = labelStub(false);
+      const answers = ["", "n"];
+      await runWorkerInit(
+        deps([], {
+          ensureTracker: async () => "github",
+          devinternLabelOps: declined.factory,
+          prompt: async (question: string) =>
+            question.startsWith(RECOMMENDED_QUESTION) ? "y" : (answers.shift() ?? "n"),
+        }),
+      );
+      expect(declined.calls).toEqual({ exists: 1, create: 0 });
+
+      const present = labelStub(true);
+      const questions: string[] = [];
+      const presentAnswers = [""];
+      await runWorkerInit(
+        deps([], {
+          ensureTracker: async () => "github",
+          devinternLabelOps: present.factory,
+          prompt: async (question: string) => {
+            questions.push(question);
+            return question.startsWith(RECOMMENDED_QUESTION)
+              ? "y"
+              : (presentAnswers.shift() ?? "n");
+          },
+        }),
+      );
+      expect(present.calls).toEqual({ exists: 1, create: 0 });
+      expect(questions.some((q) => q.startsWith("Create the devintern label"))).toBe(false);
+    });
+
+    test("markdown keeps its example and has no default", async () => {
+      const result = await runWorkerInit(deps(["status=todo"]));
+      expect(result.ok).toBe(true);
+      const output = logs.join("\n");
+      expect(output).toContain("Example: status=todo");
+      expect(output).not.toContain("labeled devintern");
+    });
+  });
+
+  describe("labels a custom query names", () => {
+    const LABEL_QUESTION = '⚠️  Label "redy" does not exist in acme/app.';
+
+    /** Label ops where only `existing` labels exist; records lookups and creations. */
+    function repoLabels(existing: string[]) {
+      const calls = { exists: [] as string[], create: [] as string[] };
+      return {
+        calls,
+        factory: () => ({
+          location: "acme/app",
+          exists: async (name = "devintern") => {
+            calls.exists.push(name);
+            return existing.includes(name);
+          },
+          create: async (name = "devintern") => {
+            calls.create.push(name);
+          },
+        }),
+      };
+    }
+
+    function scripted(answers: string[], questions: string[]) {
+      return async (question: string) => {
+        questions.push(question);
+        return question.startsWith(RECOMMENDED_QUESTION) ? "y" : (answers.shift() ?? "n");
+      };
+    }
+
+    test("f re-prompts for the query, and the corrected one is saved", async () => {
+      const labels = repoLabels(["ready"]);
+      const questions: string[] = [];
+      const queries: string[] = [];
+      const result = await runWorkerInit(
+        deps([], {
+          ensureTracker: async () => "github",
+          dryRunQuery: async (q) => {
+            queries.push(q);
+            return 0;
+          },
+          devinternLabelOps: labels.factory,
+          prompt: scripted(["is:open label:redy", "f", "is:open label:ready"], questions),
+        }),
+      );
+      expect(result.ok).toBe(true);
+      expect(queries).toEqual(["is:open label:redy", "is:open label:ready"]);
+      expect(questions.filter((q) => q.startsWith(LABEL_QUESTION))).toEqual([
+        `${LABEL_QUESTION} Fix the query, create the label, or continue? [f/c/k]: `,
+      ]);
+      expect(labels.calls.create).toEqual([]);
+      const config = loadWorkspaceConfig(path.join(workspaceDir, "workspace.toml"));
+      expect(config.defaults.taskQuery).toBe("is:open label:ready");
+      // The generic 0-match hint still shows after the dry run.
+      expect(logs.join("\n")).toContain("0 matches is fine");
+    });
+
+    test("three deliberate fixes do not exhaust the query budget", async () => {
+      const labels = repoLabels(["ready"]);
+      const questions: string[] = [];
+      const queries: string[] = [];
+      const result = await runWorkerInit(
+        deps([], {
+          ensureTracker: async () => "github",
+          dryRunQuery: async (q) => {
+            queries.push(q);
+            return 0;
+          },
+          devinternLabelOps: labels.factory,
+          prompt: scripted(
+            [
+              "is:open label:redy",
+              "f",
+              "is:open label:redy",
+              "f",
+              "is:open label:redy",
+              "f",
+              "is:open label:ready",
+            ],
+            questions,
+          ),
+        }),
+      );
+      expect(result.ok).toBe(true);
+      expect(queries).toHaveLength(4);
+      expect(queries.at(-1)).toBe("is:open label:ready");
+      expect(labels.calls.create).toEqual([]);
+      const config = loadWorkspaceConfig(path.join(workspaceDir, "workspace.toml"));
+      expect(config.defaults.taskQuery).toBe("is:open label:ready");
+    });
+
+    test("the fifth fix exhausts the query budget and stops setup", async () => {
+      const labels = repoLabels(["ready"]);
+      const questions: string[] = [];
+      const run = runWorkerInit(
+        deps([], {
+          ensureTracker: async () => "github",
+          dryRunQuery: async () => 0,
+          devinternLabelOps: labels.factory,
+          prompt: scripted(
+            [
+              "is:open label:redy",
+              "f",
+              "is:open label:redy",
+              "f",
+              "is:open label:redy",
+              "f",
+              "is:open label:redy",
+              "f",
+              "is:open label:redy",
+              "f",
+              // Would answer the extra "Edit the query?" prompt if the budget
+              // error were misread as a failed dry run.
+              "n",
+            ],
+            questions,
+          ),
+        }),
+      );
+      const error = await run.then(
+        () => null,
+        (caught: unknown) => caught,
+      );
+      expect(error).toBeInstanceOf(PromptAttemptsExceededError);
+      expect((error as Error).message).toContain("after 5 corrections");
+      // The budget error stops setup instead of being read as a failed query.
+      expect(questions.filter((q) => q.startsWith("Edit the query and try again?"))).toEqual([]);
+      const config = loadWorkspaceConfig(path.join(workspaceDir, "workspace.toml"));
+      expect(config.defaults.taskQuery).not.toBe("is:open label:redy");
+    });
+
+    test("c creates the missing labels and keeps the query", async () => {
+      const labels = repoLabels([]);
+      const result = await runWorkerInit(
+        deps([], {
+          ensureTracker: async () => "github",
+          dryRunQuery: async () => 0,
+          devinternLabelOps: labels.factory,
+          prompt: scripted(['is:open label:"good first",docs', "c"], []),
+        }),
+      );
+      expect(result.ok).toBe(true);
+      expect(labels.calls.create).toEqual(["good first", "docs"]);
+      expect(logs.join("\n")).toContain('Created the label "good first" in acme/app');
+      const config = loadWorkspaceConfig(path.join(workspaceDir, "workspace.toml"));
+      expect(config.defaults.taskQuery).toBe('is:open label:"good first",docs');
+    });
+
+    test("k keeps the query without creating anything", async () => {
+      const labels = repoLabels([]);
+      const result = await runWorkerInit(
+        deps([], {
+          ensureTracker: async () => "github",
+          dryRunQuery: async () => 0,
+          devinternLabelOps: labels.factory,
+          prompt: scripted(["is:open label:redy", "k"], []),
+        }),
+      );
+      expect(result.ok).toBe(true);
+      expect(labels.calls.create).toEqual([]);
+      expect(logs.join("\n")).toContain("Keeping the query");
+      const config = loadWorkspaceConfig(path.join(workspaceDir, "workspace.toml"));
+      expect(config.defaults.taskQuery).toBe("is:open label:redy");
+    });
+
+    test("three invalid label choices stop setup without writing the query", async () => {
+      const labels = repoLabels([]);
+      const questions: string[] = [];
+      const run = runWorkerInit(
+        deps([], {
+          ensureTracker: async () => "github",
+          dryRunQuery: async () => 0,
+          devinternLabelOps: labels.factory,
+          prompt: scripted(["is:open label:redy", "z", "z", "z"], questions),
+        }),
+      );
+      const error = await run.then(
+        () => null,
+        (caught: unknown) => caught,
+      );
+      expect(error).toBeInstanceOf(PromptAttemptsExceededError);
+      expect((error as Error).message).toContain("No valid label choice after 3 attempts");
+      expect(questions.filter((q) => q.includes("[f/c/k]"))).toHaveLength(3);
+      expect(labels.calls.create).toEqual([]);
+      const config = loadWorkspaceConfig(path.join(workspaceDir, "workspace.toml"));
+      expect(config.defaults.taskQuery).not.toBe("is:open label:redy");
+    });
+
+    test("no lookup without a label term, and none for existing labels or -label:", async () => {
+      const labels = repoLabels(["bug"]);
+      const questions: string[] = [];
+      await runWorkerInit(
+        deps([], {
+          ensureTracker: async () => "github",
+          dryRunQuery: async () => 1,
+          devinternLabelOps: labels.factory,
+          prompt: scripted(["is:open assignee:@me"], questions),
+        }),
+      );
+      expect(labels.calls.exists).toEqual([]);
+
+      await runWorkerInit(
+        deps([], {
+          ensureTracker: async () => "github",
+          dryRunQuery: async () => 1,
+          devinternLabelOps: labels.factory,
+          prompt: scripted(["is:open label:bug -label:wontfix"], questions),
+        }),
+      );
+      expect(labels.calls.exists).toEqual(["bug"]);
+      expect(questions.some((q) => q.includes("[f/c/k]"))).toBe(false);
+    });
+
+    test("the default query's devintern label is only offered once", async () => {
+      const labels = repoLabels([]);
+      const questions: string[] = [];
+      await runWorkerInit(
+        deps([], {
+          ensureTracker: async () => "github",
+          dryRunQuery: async () => 0,
+          devinternLabelOps: labels.factory,
+          prompt: scripted(["", "n"], questions),
+        }),
+      );
+      expect(labels.calls.exists).toEqual(["devintern"]);
+      expect(questions.some((q) => q.includes("[f/c/k]"))).toBe(false);
+    });
   });
 
   test("configures task hours and pull-request maintenance policy", async () => {
@@ -246,10 +829,102 @@ describe("runWorkerInit", () => {
     expect(config.worker.schedule?.timezone).toBe("Asia/Ho_Chi_Minh");
   });
 
+  test("three invalid conflict-handling answers stop before writing the policy", async () => {
+    const configPath = path.join(workspaceDir, "workspace.toml");
+    const before = readFileSync(configPath, "utf8");
+    const answers = ["n", "bogus", "bogus", "bogus"];
+    const questions: string[] = [];
+    const run = configureWorkerOperatingPolicy({
+      workspaceDir,
+      prompt: async (question) => {
+        questions.push(question);
+        return answers.shift() ?? "";
+      },
+      log: (message) => logs.push(message),
+    });
+    const error = await run.then(
+      () => null,
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(PromptAttemptsExceededError);
+    expect((error as Error).message).toContain("No valid conflict handling after 3 attempts");
+    expect(questions.filter((q) => q.startsWith("Conflict handling"))).toHaveLength(3);
+    expect(readFileSync(configPath, "utf8")).toBe(before);
+  });
+
+  test("three invalid conflict schedules stop before writing the policy", async () => {
+    const configPath = path.join(workspaceDir, "workspace.toml");
+    const before = readFileSync(configPath, "utf8");
+    const answers = ["n", "scheduled", "bogus", "bogus", "bogus"];
+    const questions: string[] = [];
+    const run = configureWorkerOperatingPolicy({
+      workspaceDir,
+      prompt: async (question) => {
+        questions.push(question);
+        return answers.shift() ?? "";
+      },
+      log: (message) => logs.push(message),
+    });
+    const error = await run.then(
+      () => null,
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(PromptAttemptsExceededError);
+    expect((error as Error).message).toContain("No valid conflict schedule after 3 attempts");
+    expect(questions.filter((q) => q.startsWith("Conflict-resolution schedule"))).toHaveLength(3);
+    expect(readFileSync(configPath, "utf8")).toBe(before);
+  });
+
+  test("three invalid active-window answers stop before writing the policy", async () => {
+    const configPath = path.join(workspaceDir, "workspace.toml");
+    const before = readFileSync(configPath, "utf8");
+    const answers = ["n", "auto", "y", "bogus", "bogus", "bogus"];
+    const questions: string[] = [];
+    const run = configureWorkerOperatingPolicy({
+      workspaceDir,
+      prompt: async (question) => {
+        questions.push(question);
+        return answers.shift() ?? "";
+      },
+      log: (message) => logs.push(message),
+    });
+    const error = await run.then(
+      () => null,
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(PromptAttemptsExceededError);
+    expect((error as Error).message).toContain("No valid active windows after 3 attempts");
+    expect(questions.filter((q) => q.startsWith("Active windows"))).toHaveLength(3);
+    expect(readFileSync(configPath, "utf8")).toBe(before);
+  });
+
+  test("three invalid timezones stop before writing the policy", async () => {
+    const configPath = path.join(workspaceDir, "workspace.toml");
+    const before = readFileSync(configPath, "utf8");
+    const answers = ["n", "auto", "y", "09:00-17:00", "Not/AZone", "Not/AZone", "Not/AZone"];
+    const questions: string[] = [];
+    const run = configureWorkerOperatingPolicy({
+      workspaceDir,
+      prompt: async (question) => {
+        questions.push(question);
+        return answers.shift() ?? "";
+      },
+      log: (message) => logs.push(message),
+    });
+    const error = await run.then(
+      () => null,
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(PromptAttemptsExceededError);
+    expect((error as Error).message).toContain("No valid timezone after 3 attempts");
+    expect(questions.filter((q) => q.startsWith("Timezone"))).toHaveLength(3);
+    expect(readFileSync(configPath, "utf8")).toBe(before);
+  });
+
   test("failing dry run offers a retry then accepts the corrected query", async () => {
     let calls = 0;
     const result = await runWorkerInit(
-      deps(["bad query", "y", "status=todo"], {
+      deps(["", "bad query", "y", "status=todo"], {
         dryRunQuery: async (q) => {
           calls++;
           if (q === "bad query") throw new Error("syntax error");
@@ -261,6 +936,36 @@ describe("runWorkerInit", () => {
     expect(calls).toBe(2);
     const config = loadWorkspaceConfig(path.join(workspaceDir, "workspace.toml"));
     expect(config.defaults.taskQuery).toBe("status=todo");
+  });
+
+  test("the fifth failing dry-run correction stops setup instead of keeping the query", async () => {
+    const questions: string[] = [];
+    let dryRuns = 0;
+    const run = runWorkerInit(
+      deps([], {
+        dryRunQuery: async () => {
+          dryRuns += 1;
+          throw new Error("syntax error");
+        },
+        prompt: async (question: string) => {
+          questions.push(question);
+          if (question.startsWith(RECOMMENDED_QUESTION)) throw new Error(`asked: ${question}`);
+          if (question.startsWith("Ready-tasks")) return `bad-${dryRuns + 1}`;
+          // "Edit the query and try again?" — keep correcting until the bound.
+          return "y";
+        },
+      }),
+    );
+    const error = await run.then(
+      () => null,
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(PromptAttemptsExceededError);
+    expect((error as Error).message).toContain("after 5 corrections");
+    expect(dryRuns).toBe(5);
+    expect(questions.filter((q) => q.startsWith("Edit the query and try again?"))).toHaveLength(5);
+    const config = loadWorkspaceConfig(path.join(workspaceDir, "workspace.toml"));
+    expect(config.defaults.taskQuery ?? "").not.toContain("bad-");
   });
 
   test("license failure is reported but does not abort setup", async () => {
@@ -369,6 +1074,32 @@ describe("runWorkerInit", () => {
     expect(logs.join("\n")).not.toContain("License check errored");
   });
 
+  test("three invalid license sign-in answers stop setup", async () => {
+    const questions: string[] = [];
+    const run = runWorkerInit(
+      deps([], {
+        customize: false,
+        checkAutomationLicense: async () => "No automation license found.",
+        getUser: async () => null,
+        prompt: async (question: string) => {
+          questions.push(question);
+          if (question.startsWith("Ready-tasks")) return "status=todo";
+          if (question.includes("Worker Pilot")) return "maybe";
+          throw new Error(`unexpected prompt: ${question}`);
+        },
+      }),
+    );
+    const error = await run.then(
+      () => null,
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(PromptAttemptsExceededError);
+    expect((error as Error).message).toContain("No valid yes/no answer after 3 attempts");
+    expect(questions.filter((q) => q.includes("Worker Pilot"))).toHaveLength(3);
+    // The license step must not swallow the bound and report success.
+    expect(logs.join("\n")).not.toContain("License check errored");
+  });
+
   test("Ctrl+D during relay sign-in stops setup instead of continuing", async () => {
     const run = runWorkerInit(
       deps(["status=todo", "n", "", ""], {
@@ -387,6 +1118,324 @@ describe("runWorkerInit", () => {
     );
     expect(isPromptAbort(error)).toBe(true);
     expect(logs.join("\n")).not.toContain("Sign-in failed");
+  });
+
+  describe("one sign-in step (Worker Pilot, relay, GitHub App)", () => {
+    const pairing = {
+      id: "pair-1",
+      installUrl: "https://github.com/apps/devintern-ai/installations/new?state=pair-1",
+      pairingStatusUrl: "https://relay.devintern.test/v1/github/pairings/pair-1",
+      expiresAt: Date.now() + 10 * 60_000,
+      repos: ["acme/app"],
+      relayUrl: "https://relay.devintern.test",
+    };
+    /** Relay connect stub: GitHub starts a pairing that waits for the App install. */
+    const pendingGitHub = async (
+      target: string,
+      connectDeps: { noWait?: boolean; onOutcome?: (outcome: never) => void },
+    ) => {
+      if (target === "github") {
+        expect(connectDeps.noWait).toBe(true);
+        connectDeps.onOutcome?.({ kind: "pending", target: "github", pairing } as never);
+      }
+      return 0;
+    };
+    /** A complete-poll state whose verified GitHub repositories are `repos`. */
+    const verifiedState = (repos: string[]) => ({
+      relayUrl: pairing.relayUrl,
+      customerId: "cust-1",
+      connectedAt: new Date().toISOString(),
+      registrations: [],
+      githubRepositories: repos.map((repo, index) => ({
+        repo,
+        installationId: 1,
+        repositoryId: index + 1,
+      })),
+    });
+    const signInQuestions = (questions: string[]) =>
+      questions.filter((question) => /sign in|relay/i.test(question));
+
+    test("asks one sign-in question, then pairs the relay without asking", async () => {
+      const questions: string[] = [];
+      const paired: string[] = [];
+      const result = await runWorkerInit(
+        deps([], {
+          checkAutomationLicense: async () => (paired.length > 0 ? null : "No license."),
+          getUser: async () => null,
+          signIn: async () => ({ id: "u1", email: "pilot@example.com" }),
+          connectRelay: async ({ workspaceDir: dir }) => {
+            paired.push(dir);
+            return true;
+          },
+          prompt: async (question) => {
+            questions.push(question);
+            if (question.startsWith("Ready-tasks")) return "status=todo";
+            if (question.startsWith("Sign in with GitHub")) return "";
+            return question.startsWith(RECOMMENDED_QUESTION) ? "" : "n";
+          },
+        }),
+      );
+      expect(result.ok).toBe(true);
+      expect(signInQuestions(questions)).toEqual([
+        "Sign in with GitHub now to start the Worker Pilot? [Y/n]: ",
+      ]);
+      expect(paired).toEqual([workspaceDir]);
+      const all = logs.join("\n");
+      expect(all).toContain(
+        "5️⃣  Sign in with GitHub to start your 14-day Worker Pilot (also connects instant events)",
+      );
+      expect(all).toContain("Relay pairing stored");
+      expect(all).not.toContain("7️⃣");
+    });
+
+    test("signed-in and LICENSE_KEY users are not asked to sign in", async () => {
+      for (const setup of ["signed-in", "license-key"] as const) {
+        logs = [];
+        const questions: string[] = [];
+        if (setup === "license-key") process.env.LICENSE_KEY = "lic_test";
+        else delete process.env.LICENSE_KEY;
+        const result = await runWorkerInit(
+          deps([], {
+            checkAutomationLicense: async () => null,
+            getUser: async () => (setup === "signed-in" ? { id: "u1", email: "me@x.test" } : null),
+            connectRelay: async () => true,
+            prompt: async (question) => {
+              questions.push(question);
+              if (question.startsWith("Ready-tasks")) return "status=todo";
+              return question.startsWith(RECOMMENDED_QUESTION) ? "" : "n";
+            },
+          }),
+        );
+        expect(result.ok).toBe(true);
+        expect(signInQuestions(questions)).toEqual([]);
+        expect(logs.join("\n")).toContain(
+          setup === "signed-in" ? "Relay pairing stored" : "Relay needs sign-in; skipped",
+        );
+      }
+    });
+
+    test("a license that is already OK is not followed by a Pilot sign-in question", async () => {
+      const questions: string[] = [];
+      let signIns = 0;
+      const result = await runWorkerInit(
+        deps([], {
+          checkAutomationLicense: async () => null,
+          getUser: async () => null,
+          signIn: async () => {
+            signIns += 1;
+            return { id: "u1", email: "me@x.test" };
+          },
+          connectRelay: async () => true,
+          prompt: async (question) => {
+            questions.push(question);
+            if (question.startsWith("Ready-tasks")) return "status=todo";
+            return question.startsWith(RECOMMENDED_QUESTION) ? "" : "n";
+          },
+        }),
+      );
+      expect(result.ok).toBe(true);
+      expect(signInQuestions(questions)).toEqual([]);
+      expect(signIns).toBe(0);
+      expect(logs.join("\n")).toContain("✅ Automation license OK.");
+    });
+
+    test("the wizard forgets an earlier `worker init --start` request", async () => {
+      saveWorkerStartIntent(workspaceDir, { requestedAt: new Date().toISOString(), relay: true });
+      const result = await runWorkerInit(
+        deps([], {
+          checkAutomationLicense: async () => null,
+          getUser: async () => null,
+          connectRelay: async () => true,
+          prompt: async (question) => {
+            if (question.startsWith("Ready-tasks")) return "status=todo";
+            return question.startsWith(RECOMMENDED_QUESTION) ? "" : "n";
+          },
+        }),
+      );
+      expect(result.ok).toBe(true);
+      expect(loadWorkerStartIntent(workspaceDir)).toBeNull();
+    });
+
+    test("--no-relay keeps the sign-in but does not pair", async () => {
+      const result = await runWorkerInit(
+        deps(["status=todo"], {
+          noRelay: true,
+          getUser: async () => ({ id: "u1", email: "me@x.test" }),
+          connectRelay: async () => {
+            throw new Error("connectRelay must not run with --no-relay");
+          },
+        }),
+      );
+      expect(result.ok).toBe(true);
+      expect(logs.join("\n")).toContain("Instant events skipped (--no-relay)");
+    });
+
+    test("waits for the GitHub App installation and continues once it is verified", async () => {
+      const opened: string[] = [];
+      let polls = 0;
+      const result = await runWorkerInit(
+        deps(["status=todo"], {
+          getUser: async () => ({ id: "u1", email: "me@x.test" }),
+          runRelayConnect: pendingGitHub as never,
+          githubAppWait: {
+            openUrl: async (url) => {
+              opened.push(url);
+            },
+            watchSkip: () => ({ skipped: new Promise(() => {}), stop: () => {} }),
+            sleep: async () => {},
+            poll: async () => {
+              polls += 1;
+              return polls < 2
+                ? { kind: "pending" }
+                : { kind: "complete", state: verifiedState(["acme/app"]) as never };
+            },
+          },
+        }),
+      );
+      expect(result.ok).toBe(true);
+      expect(opened).toEqual([pairing.installUrl]);
+      expect(polls).toBe(2);
+      const all = logs.join("\n");
+      expect(all).toContain("Press Enter to skip");
+      expect(all).toContain("DevIntern GitHub App installed and verified");
+      expect(all).toContain("Relay pairing stored");
+    });
+
+    test("a poll that throws is retried until the App is installed", async () => {
+      let polls = 0;
+      const result = await runWorkerInit(
+        deps(["status=todo"], {
+          getUser: async () => ({ id: "u1", email: "me@x.test" }),
+          runRelayConnect: pendingGitHub as never,
+          githubAppWait: {
+            openUrl: async () => {},
+            watchSkip: () => ({ skipped: new Promise(() => {}), stop: () => {} }),
+            sleep: async () => {},
+            poll: async () => {
+              polls += 1;
+              if (polls === 1) throw new Error("fetch failed");
+              return { kind: "complete", state: verifiedState(["acme/app"]) as never };
+            },
+          },
+        }),
+      );
+      expect(result.ok).toBe(true);
+      expect(polls).toBe(2);
+      const all = logs.join("\n");
+      expect(all).toContain("Could not check the pairing (fetch failed); retrying");
+      expect(all).toContain("DevIntern GitHub App installed and verified");
+      expect(all).not.toContain("Relay setup failed");
+    });
+
+    test("a complete pairing that granted another repository is not reported as installed", async () => {
+      const result = await runWorkerInit(
+        deps(["status=todo"], {
+          getUser: async () => ({ id: "u1", email: "me@x.test" }),
+          runRelayConnect: pendingGitHub as never,
+          detectGithubRepo: async () => "acme/app",
+          githubAppWait: {
+            openUrl: async () => {},
+            watchSkip: () => ({ skipped: new Promise(() => {}), stop: () => {} }),
+            sleep: async () => {},
+            poll: async () => ({ kind: "complete", state: verifiedState(["acme/other"]) as never }),
+          },
+        }),
+      );
+      expect(result.ok).toBe(true);
+      const all = logs.join("\n");
+      expect(all).not.toContain("installed and verified");
+      expect(all).not.toContain("Relay pairing stored");
+      expect(all).toContain("The App installation did not grant: acme/app");
+      expect(all).toContain(
+        "Add them to the App installation, then run `devintern worker connect github` again.",
+      );
+    });
+
+    test("after a skipped App wait the other GitHub repositories are not paired", async () => {
+      writeFileSync(
+        path.join(workspaceDir, "workspace.toml"),
+        '[defaults]\ntracker = "markdown"\n\n[[repos]]\nname = "other"\nremote = "git@github.com:acme/other.git"\n\n[[repos]]\nname = "app"\nremote = "git@github.com:acme/app.git"\n',
+      );
+      const githubConnects: string[] = [];
+      const result = await runWorkerInit(
+        deps(["status=todo"], {
+          bootstrapWorkspace: async () => ({ workspaceDir, repoName: "app" }),
+          getUser: async () => ({ id: "u1", email: "me@x.test" }),
+          runRelayConnect: (async (
+            target: string,
+            connectDeps: { repo?: string; onOutcome?: (outcome: never) => void },
+          ) => {
+            if (target === "github") {
+              githubConnects.push(connectDeps.repo ?? "");
+              connectDeps.onOutcome?.({ kind: "pending", target: "github", pairing } as never);
+            }
+            return 0;
+          }) as never,
+          detectGithubRepo: async () => "acme/app",
+          githubAppWait: {
+            openUrl: async () => {},
+            watchSkip: () => ({ skipped: Promise.resolve(), stop: () => {} }),
+            sleep: () => new Promise(() => {}),
+            poll: async () => ({ kind: "pending" }),
+          },
+        }),
+      );
+      expect(result.ok).toBe(true);
+      expect(githubConnects).toEqual(["acme/other"]);
+      expect(logs.join("\n")).toContain("Not pairing acme/app yet: finish acme/other first");
+    });
+
+    test("an expired GitHub App pairing points at a fresh connect, not --status", async () => {
+      const result = await runWorkerInit(
+        deps(["status=todo"], {
+          getUser: async () => ({ id: "u1", email: "me@x.test" }),
+          runRelayConnect: pendingGitHub as never,
+          detectGithubRepo: async () => "acme/app",
+          githubAppWait: {
+            openUrl: async () => {},
+            watchSkip: () => ({ skipped: new Promise(() => {}), stop: () => {} }),
+            sleep: async () => {},
+            poll: async () => ({ kind: "expired" }),
+          },
+        }),
+      );
+      expect(result.ok).toBe(true);
+      const all = logs.join("\n");
+      expect(all).toContain("The GitHub App pairing expired");
+      // The recorded pairing is gone, so the App step sends a fresh connect.
+      expect(all).toMatch(
+        /No verified GitHub App pairing was recorded\.\n\s+Run `devintern worker connect github`:/,
+      );
+      expect(all).not.toContain(`Approve the App at ${pairing.installUrl}`);
+    });
+
+    test("Enter skips the GitHub App wait and the App step says how to finish", async () => {
+      const result = await runWorkerInit(
+        deps(["status=todo"], {
+          getUser: async () => ({ id: "u1", email: "me@x.test" }),
+          runRelayConnect: pendingGitHub as never,
+          detectGithubRepo: async () => "acme/app",
+          githubAppWait: {
+            openUrl: async () => {},
+            watchSkip: () => ({ skipped: Promise.resolve(), stop: () => {} }),
+            sleep: () => new Promise(() => {}),
+            poll: async () => ({ kind: "pending" }),
+          },
+        }),
+      );
+      expect(result.ok).toBe(true);
+      const all = logs.join("\n");
+      expect(all).toContain("Skipped. Finish later");
+      expect(all).toContain("devintern worker connect github --status");
+      expect(all).toContain("Relay pairing is not finished yet");
+      expect(all).not.toContain("Run: devintern worker connect github");
+      // The App step follows the relay path with the printed install address.
+      expect(all).toContain("Approve the App at");
+      expect(all).not.toContain("advanced no-relay mode");
+      // The closing summary routes back to the same pairing, not a re-run.
+      expect(all).toContain(`Approve the App at ${pairing.installUrl}`);
+      expect(all).not.toContain("then re-run `devintern worker init`");
+    });
   });
 
   test("passes the workspace to the license check (DEV-126)", async () => {
@@ -871,6 +1920,90 @@ GITLAB_WEBHOOK_ADMIN_TOKEN = "admin"
     expect(logs.join("\n")).toContain("systemctl --user enable --now devintern-worker");
   });
 
+  describe("sample first task once the worker runs", () => {
+    /** A custom unit the wizard keeps and reports running (no install commands). */
+    function runningServiceDeps(
+      answerSample: string,
+      firstTask: NonNullable<Parameters<typeof runWorkerInit>[0]>["firstTask"],
+    ) {
+      const unitDir = path.join(tempDir, ".config", "systemd", "user");
+      mkdirSync(unitDir, { recursive: true });
+      writeFileSync(path.join(unitDir, "devintern-worker.service"), "[Service]\n", "utf8");
+      const base = deps(["status=todo", "n", "n"], {
+        platform: "linux",
+        homedir: tempDir,
+        run: async () => ({ status: 0, stdout: "active", stderr: "" }),
+        firstTask,
+      });
+      const questions: string[] = [];
+      return {
+        questions,
+        deps: {
+          ...base,
+          prompt: async (question: string) => {
+            questions.push(question);
+            return question.includes("so you can watch the first run")
+              ? answerSample
+              : base.prompt(question);
+          },
+        },
+      };
+    }
+
+    test("declining creates nothing", async () => {
+      let created = 0;
+      const { deps: wizardDeps, questions } = runningServiceDeps("n", {
+        sampleTicketOps: () => ({
+          location: "tasks",
+          noun: "task file",
+          create: async () => {
+            created++;
+            return { key: "x" };
+          },
+        }),
+        findRun: () => {
+          throw new Error("must not wait after declining");
+        },
+      });
+      const result = await runWorkerInit(wizardDeps);
+      expect(result.ok).toBe(true);
+      expect(questions.some((q) => q.includes("Write a sample task file to tasks"))).toBe(true);
+      expect(created).toBe(0);
+      expect(logs.join("\n")).toContain("No sample created.");
+    });
+
+    test("accepting creates the sample and shows its run starting", async () => {
+      const { deps: wizardDeps } = runningServiceDeps("y", {
+        sampleTicketOps: () => ({
+          location: "tasks",
+          noun: "task file",
+          create: async (match) => {
+            expect(match.fields).toEqual({ status: "todo" });
+            return { key: "devintern-sample-first-task" };
+          },
+        }),
+        findRun: () => ({ id: 9, status: "in_progress" }),
+      });
+      await runWorkerInit(wizardDeps);
+      expect(logs.join("\n")).toContain("The worker started devintern-sample-first-task (run #9).");
+    });
+
+    test("not offered when the worker is not running", async () => {
+      const result = await runWorkerInit(
+        deps(["status=todo", "n", "n", "n"], {
+          noService: true,
+          firstTask: {
+            sampleTicketOps: () => {
+              throw new Error("must not offer a sample");
+            },
+          },
+        }),
+      );
+      expect(result.ok).toBe(true);
+      expect(logs.join("\n")).not.toContain("so you can watch the first run");
+    });
+  });
+
   test("accepting installs and bootstraps the launchd agent on macOS", async () => {
     const commands: string[][] = [];
     const plistPath = path.join(tempDir, "Library", "LaunchAgents", "com.devintern.worker.plist");
@@ -1258,6 +2391,7 @@ GITLAB_WEBHOOK_ADMIN_TOKEN = "admin"
         async () => "n",
         async () => "",
         log,
+        () => null,
       );
       expect(tracker).toBe("github");
       const all = logs.join("\n");
@@ -1270,12 +2404,61 @@ GITLAB_WEBHOOK_ADMIN_TOKEN = "admin"
       const stop = async (): Promise<string> => {
         throw new Error("tracker prompt reached");
       };
-      await expect(defaultEnsureTracker(tempDir, stop, stop, log)).rejects.toThrow(
+      await expect(defaultEnsureTracker(tempDir, stop, stop, log, () => null)).rejects.toThrow(
         "tracker prompt reached",
       );
       const all = logs.join("\n");
       expect(all).toContain("No tracker config yet");
       expect(all).not.toContain("Using github from");
+    });
+
+    test("persists a shell-only GITHUB_TOKEN to the workspace .env", async () => {
+      process.env.GITHUB_TOKEN = "ghp_shell_only";
+      process.env.GITHUB_REPO = "acme/app";
+      const result = await runWorkerInit(
+        deps([], {
+          ensureTracker: undefined,
+          githubCliToken: () => null,
+          prompt: async (question: string) => (question.startsWith("Ready-tasks") ? "" : "n"),
+        }),
+      );
+      expect(result.ok).toBe(true);
+      expect(readFileSync(path.join(workspaceDir, ".env"), "utf8")).toContain(
+        "GITHUB_TOKEN=ghp_shell_only",
+      );
+    });
+
+    test("offers the signed-in gh token when an existing workspace lost its GITHUB_TOKEN", async () => {
+      // TASK_TRACKER in the shared .env makes the tracker step return early,
+      // so it never sees the missing token.
+      writeFileSync(path.join(workspaceDir, ".env"), "TASK_TRACKER=github\n", { mode: 0o600 });
+      const questions: string[] = [];
+      const result = await runWorkerInit(
+        deps([], {
+          ensureTracker: undefined,
+          githubCliToken: () => ({ token: "gho_available", account: "octocat" }),
+          githubTokenProbe: async () => {},
+          prompt: async (question: string) => {
+            questions.push(question);
+            if (question.startsWith("Ready-tasks") || question.startsWith("Use your GitHub CLI")) {
+              return "";
+            }
+            return "n";
+          },
+        }),
+      );
+      expect(result.ok).toBe(true);
+      expect(
+        questions.some((question) =>
+          question.startsWith("Use your GitHub CLI token (account octocat"),
+        ),
+      ).toBe(true);
+      expect(
+        questions.some((question) => question.startsWith("GitHub personal access token")),
+      ).toBe(false);
+      expect(readFileSync(path.join(workspaceDir, ".env"), "utf8")).toContain(
+        "GITHUB_TOKEN=gho_available",
+      );
     });
   });
 });

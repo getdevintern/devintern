@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { BellOff, CheckCheck, Inbox } from "lucide-react";
 
 import { NOTIFICATION_POLL_MS } from "@/components/notifications/NotificationBell";
@@ -70,6 +70,51 @@ const EMPTY_COPY: Record<InboxTab, { title: string; body: string; resolvedBody: 
     resolvedBody: "DevIntern has not recorded any notifications yet.",
   },
 };
+
+/**
+ * Tab strip that scrolls sideways on phones: edge fades appear on the side that
+ * has more tabs, and the active tab is kept in view.
+ */
+function InboxTabList({ tab }: { tab: InboxTab }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [edges, setEdges] = useState({ start: false, end: false });
+  const measure = () => {
+    const el = ref.current;
+    if (!el) return;
+    const start = el.scrollLeft > 2;
+    const end = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+    setEdges((prev) => (prev.start === start && prev.end === end ? prev : { start, end }));
+  };
+  useEffect(() => {
+    const el = ref.current;
+    el?.querySelector<HTMLElement>('[data-state="active"]')?.scrollIntoView({
+      block: "nearest",
+      inline: "center",
+    });
+    measure();
+  }, [tab]);
+  useEffect(() => {
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, []);
+  return (
+    <TabsList
+      ref={ref}
+      aria-label="Notification filter"
+      className="inbox-tab-list"
+      data-fade-start={edges.start || undefined}
+      data-fade-end={edges.end || undefined}
+      onScroll={measure}
+    >
+      {INBOX_TABS.map((option) => (
+        <TabsTrigger key={option} value={option} data-tab={option}>
+          {INBOX_TAB_LABELS[option]}
+        </TabsTrigger>
+      ))}
+    </TabsList>
+  );
+}
 
 /** Confirm before muting: say what will be hidden from now on. */
 function MuteDialog({
@@ -204,25 +249,20 @@ export function InboxView() {
   const rows = data?.notifications ?? [];
   const empty = EMPTY_COPY[tab];
   return (
-    <div className="grid min-w-0 gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="inbox-view grid min-w-0 gap-4">
+      <div className="inbox-controls flex flex-wrap items-center justify-between gap-3">
         <Tabs
+          className="inbox-tabs"
           value={tab}
           onValueChange={(next) => {
             setTab(next as InboxTab);
             setLimit(PAGE_SIZE);
           }}
         >
-          <TabsList aria-label="Notification filter">
-            {INBOX_TABS.map((option) => (
-              <TabsTrigger key={option} value={option} data-tab={option}>
-                {INBOX_TAB_LABELS[option]}
-              </TabsTrigger>
-            ))}
-          </TabsList>
+          <InboxTabList tab={tab} />
         </Tabs>
-        <div className="flex flex-wrap items-center gap-4">
-          <div className="flex items-center gap-2">
+        <div className="inbox-filters flex flex-wrap items-center gap-4">
+          <div className="inbox-resolved flex items-center gap-2">
             <Checkbox
               id="inbox-show-resolved"
               checked={showResolved}

@@ -978,3 +978,147 @@ button.ws-key-more:hover {
     transition: none;
   }
 }
+
+/* ---------- Phone: tables become stacked cards (no sideways scrolling) ---------- */
+@media (max-width: 640px) {
+  .ws-stack thead {
+    display: none;
+  }
+  .ws-stack,
+  .ws-stack tbody {
+    display: block;
+    width: 100%;
+  }
+  .ws-stack tr {
+    display: block;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .ws-stack tbody:last-child tr:last-child,
+  .ws-stack tr:last-child {
+    border-bottom: 0;
+  }
+  .ws-stack td:not(.hidden) {
+    display: block;
+    padding: 2px 16px !important;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .ws-stack td[data-label]:not(.hidden) {
+    display: grid;
+    grid-template-columns: 5.5rem minmax(0, 1fr);
+    column-gap: 12px;
+    align-items: baseline;
+    padding-top: 6px !important;
+    padding-bottom: 6px !important;
+  }
+  .ws-stack td[data-label]::before {
+    content: attr(data-label);
+    color: var(--subtle-foreground);
+    font-size: 0.75rem;
+  }
+  .ws-stack td > div {
+    min-width: 0;
+  }
+  .ws-stack .ws-cell-schedule > span > span:first-child {
+    white-space: nowrap;
+  }
+  /* Automation rows: toggle + name + status; human schedule + output; cron. */
+  .ws-stack tr.ws-auto-row {
+    display: grid;
+    grid-template-columns: 2.75rem auto minmax(0, 1fr) auto;
+    align-items: center;
+    padding: 8px 16px 10px 0;
+  }
+  .ws-stack td.ws-cell-toggle:not(.hidden) {
+    grid-column: 1;
+    grid-row: 1;
+    padding: 0 0 0 8px !important;
+  }
+  .ws-stack .ws-cell-toggle button {
+    width: 2.5rem;
+    height: 2.5rem;
+  }
+  .ws-stack td.ws-cell-name:not(.hidden) {
+    grid-column: 2 / span 2;
+    grid-row: 1;
+    width: auto;
+    max-width: none;
+    min-width: 0;
+    padding: 4px 8px 4px 0 !important;
+  }
+  .ws-stack td.ws-cell-status:not(.hidden) {
+    grid-column: 4;
+    grid-row: 1;
+    padding: 0 !important;
+    white-space: nowrap;
+  }
+  .ws-stack td.ws-cell-schedule:not(.hidden) {
+    display: contents;
+  }
+  .ws-stack .ws-cell-schedule::before {
+    display: none;
+  }
+  .ws-stack .ws-cell-schedule > span {
+    display: contents;
+  }
+  .ws-stack .ws-sched-label {
+    grid-column: 2;
+    grid-row: 2;
+    white-space: nowrap;
+    color: var(--foreground);
+  }
+  .ws-stack .ws-sched-raw {
+    grid-column: 2 / span 3;
+    grid-row: 3;
+    display: block;
+    min-width: 0;
+    margin-top: 2px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ws-stack td.ws-cell-output:not(.hidden) {
+    grid-column: 3 / span 2;
+    grid-row: 2;
+    padding: 0 !important;
+    color: var(--subtle-foreground);
+    white-space: nowrap;
+  }
+  .ws-stack .ws-cell-output::before {
+    content: "\00b7";
+    margin: 0 6px;
+  }
+  .ws-stack .ws-auto-row .ws-cell-output svg {
+    display: none;
+  }
+  .ws-stack .auto-group-row {
+    padding: 0;
+  }
+  .ws-stack .auto-group-cell {
+    padding: 8px 16px !important;
+  }
+  .ws-stack .ws-prompt-row {
+    padding: 0 0 12px;
+  }
+  .ws-stack .ws-prompt-row td {
+    padding: 0 12px !important;
+  }
+  .ws-prompt {
+    margin-left: 0;
+  }
+}
+
+@media (max-width: 640px) {
+  .ws-meta > span:first-child {
+    flex-basis: 100%;
+    align-items: flex-start;
+  }
+  .ws-meta > span:first-child code {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .ws-meta > span:first-child svg {
+    margin-top: 2px;
+  }
+}

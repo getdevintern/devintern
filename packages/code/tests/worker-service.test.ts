@@ -189,6 +189,7 @@ describe("installWorkerService on Linux", () => {
       ["systemctl", "--user", "is-active", "devintern-worker"],
       ["systemctl", "--user", "is-enabled", "devintern-worker"],
       ["systemctl", "--user", "daemon-reload"],
+      ["systemctl", "--user", "reset-failed", "devintern-worker"],
       ["systemctl", "--user", "enable", "--now", "devintern-worker"],
       // No `is-active` here: it says "active" even for a worker that exits a
       // second later; callers run the honest start check instead.
@@ -220,6 +221,40 @@ describe("installWorkerService on Linux", () => {
       "--now",
       "devintern-worker",
     ]);
+  });
+
+  test("clears a start-limit counter before restarting a running service", async () => {
+    const unitPath = systemdUnitPath("/home/tester");
+    const commands: string[][] = [];
+    let startLimitCleared = false;
+    const { deps } = fakeServiceDeps({
+      platform: "linux",
+      files: { [unitPath]: managedUnit },
+      run: async (command, args) => {
+        commands.push([command, ...args]);
+        if (args.includes("reset-failed")) startLimitCleared = true;
+        if (args.includes("is-active") || args.includes("is-enabled")) return ok;
+        // systemd refuses a restart while the unit is in `start-limit-hit`.
+        if (args.includes("restart") && !startLimitCleared) {
+          return {
+            status: 1,
+            stdout: "",
+            stderr:
+              "Job for devintern-worker.service failed because start of the service was attempted too often.",
+          };
+        }
+        return ok;
+      },
+    });
+    const result = await installWorkerService(
+      { workspaceDir: "/srv/workspace", execPath: "devintern" },
+      deps,
+    );
+    expect(result).toEqual({ ok: true, updated: true });
+    const reset = commands.findIndex(([, , verb]) => verb === "reset-failed");
+    const restart = commands.findIndex(([, , verb]) => verb === "restart");
+    expect(reset).toBeGreaterThanOrEqual(0);
+    expect(reset).toBeLessThan(restart);
   });
 
   test("refuses to overwrite a custom systemd unit", async () => {
@@ -681,7 +716,7 @@ describe("renderers keep self-capture semantics", () => {
   test("systemd unit stops retrying permanent config errors and allows a graceful stop", () => {
     const unit = renderSystemdUnit({ execPath: "devintern", projectDir: "/srv/app" });
     expect(unit).toContain("Restart=on-failure\nRestartSec=30\nRestartPreventExitStatus=78\n");
-    expect(unit).toContain("TimeoutStopSec=120\n");
+    expect(unit).toContain("KillMode=mixed\nTimeoutStopSec=120\n");
   });
 
   test("launchd agent keeps RunAtLoad and KeepAlive and logs to its own file", () => {

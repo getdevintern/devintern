@@ -191,7 +191,7 @@ function StageRow({
           </p>
         ) : null}
         {expandable && open ? (
-          <div className="mt-3 border-l border-border pl-4">
+          <div className="mt-3 border-l border-border pl-4 max-sm:-ml-9 max-sm:border-l-0 max-sm:pl-0">
             <StageBody stage={stage} />
           </div>
         ) : null}

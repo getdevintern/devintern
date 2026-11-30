@@ -1,8 +1,17 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 
 import { GUARD_FILES } from "./setup/guard-files";
+import { mutatingServiceCalls, SERVICE_MANAGER_COMMANDS } from "./setup/service-stubs";
 import { normalizeTestArgs } from "./setup/test-args";
 import { stripWorkerInjectedEnv } from "./setup/worker-env";
 
@@ -36,6 +45,25 @@ process.on("exit", () => {
   }
 });
 
+// Service-manager commands resolve through PATH, so shadow them with stubs
+// that never reach the real systemd/launchd. The service unit name is fixed
+// (`devintern-worker`), so a test that fakes `homedir` but forgets to inject
+// `run` would otherwise `systemctl --user restart` the developer's live worker
+// — and, when the suite runs inside a worker task, kill every running task.
+// Each stub logs its call and fails; a state-changing call fails the suite.
+const serviceStubDir = join(queueDbTempDir, "service-stubs");
+const serviceStubLog = join(queueDbTempDir, "service-stub-calls.log");
+mkdirSync(serviceStubDir, { recursive: true });
+for (const command of SERVICE_MANAGER_COMMANDS) {
+  const stub = join(serviceStubDir, command);
+  writeFileSync(
+    stub,
+    `#!/bin/sh\nprintf '%s\\n' "${command} $*" >> ${JSON.stringify(serviceStubLog)}\n` +
+      `echo "${command} is stubbed in tests; inject a run function instead" >&2\nexit 1\n`,
+  );
+  chmodSync(stub, 0o755);
+}
+
 // Ambient prompt overrides make prompt-rendering tests non-hermetic: a
 // developer's DEVINTERN_PROMPTS_DIR would silently change their results. The same applies to the rest of the
 // worker-injected environment when an agent runs the suite from inside a
@@ -43,6 +71,59 @@ process.on("exit", () => {
 // and let the per-file guard handle in-process code.
 const childEnv = { ...process.env };
 stripWorkerInjectedEnv(childEnv);
+
+// A developer's agent configuration must not leak into the suite either:
+// DEVINTERN_HARNESS_CHAIN changes which harness counts as primary (suppressing
+// AGENT_MODEL), and *_CLI_PATH / DSH_HOME / the custom-DSH_HOME opt-in can
+// point tests at tools and state outside the isolated temp directories. Tests
+// that need a harness configure it explicitly.
+//
+// The two DeepSeek live smokes are explicitly opt-in (DSH_LIVE_TEST=1) and
+// document DSH_CLI_PATH/DSH_HOME for a non-PATH dsh install or profile dir, so
+// keep exactly those two overrides in that mode.
+const liveDsh = childEnv.DSH_LIVE_TEST === "1";
+const keepForLiveDsh = new Set(["DSH_CLI_PATH", "DSH_HOME"]);
+for (const key of Object.keys(childEnv)) {
+  if (keepForLiveDsh.has(key) && liveDsh) {
+    continue;
+  }
+  if (key.endsWith("_CLI_PATH") || key.endsWith("_MODEL")) {
+    delete childEnv[key];
+  }
+}
+for (const key of [
+  "AGENT_HARNESS",
+  "DEVINTERN_HARNESS_CHAIN",
+  "AGENT_MODEL",
+  "AGENT_EFFORT",
+  "DSH_HOME",
+  "DEVINTERN_SANDBOX_ALLOW_CUSTOM_DSH_HOME",
+]) {
+  if (keepForLiveDsh.has(key) && liveDsh) {
+    continue;
+  }
+  delete childEnv[key];
+}
+
+// DevIntern's own worker runtime must not leak into the suite. The worker
+// marker makes the CLI skip project `.env` loading and makes workspace
+// credential lookup return null, while the webhook auto-review variables
+// override the startup iteration cap. Both hide real regressions when the
+// suite is run from a worker checkout.
+for (const key of [
+  "DEVINTERN_WORKER_SUBPROCESS",
+  "DEVINTERN_WORKER_CHILD",
+  "DEVINTERN_WORKSPACE_REPO",
+  "DEVINTERN_WORKSPACE_TEAM",
+  "DEVINTERN_WORKSPACE_PIPELINE_REPO",
+  "DEVINTERN_RUN_ORIGIN",
+  "DEVINTERN_ACTIONED_SOURCE",
+  "DEVINTERN_USAGE_LIMIT_FILE",
+  "WEBHOOK_AUTO_REVIEW",
+  "WEBHOOK_AUTO_REVIEW_MAX_ITERATIONS",
+]) {
+  delete childEnv[key];
+}
 
 // Bun only reads bunfig.toml from the process cwd, and the inner Bun runs with
 // cwd=tests/, so packages/code/bunfig.toml (the file that lists the guards) is
@@ -65,6 +146,7 @@ const child = Bun.spawn(["bun", "test", "--timeout=30000", ...GUARD_PRELOADS, ..
   cwd: import.meta.dir,
   env: {
     ...childEnv,
+    PATH: [serviceStubDir, childEnv.PATH].filter(Boolean).join(delimiter),
     GIT_CEILING_DIRECTORIES: gitCeilingDirectories,
     WEBHOOK_QUEUE_DB: join(queueDbTempDir, "queue.db"),
     DEVINTERN_WORKSPACE_DIR: join(queueDbTempDir, "workspace"),
@@ -77,4 +159,15 @@ const child = Bun.spawn(["bun", "test", "--timeout=30000", ...GUARD_PRELOADS, ..
   stderr: "inherit",
 });
 
-process.exit(await child.exited);
+const exitCode = await child.exited;
+const calls = existsSync(serviceStubLog) ? readFileSync(serviceStubLog, "utf8") : "";
+const mutating = mutatingServiceCalls(calls);
+if (mutating.length > 0) {
+  console.error(
+    "\n❌ Tests ran state-changing service-manager commands (stubbed, so nothing reached the real " +
+      "service). Inject `run` into the service code instead:\n" +
+      mutating.map((call) => `   ${call}`).join("\n"),
+  );
+  process.exit(exitCode === 0 ? 1 : exitCode);
+}
+process.exit(exitCode);

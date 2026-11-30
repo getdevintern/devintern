@@ -73,7 +73,7 @@ Set `open_pr = true` for code changes that should be reviewed. Those runs use `[
 
 ## Allowing a no-op run
 
-Some jobs should do nothing when there is nothing to do: "keep main green", "release only when warranted". Without `allow_no_changes = true`, a PR-opening run that makes no commit fails with `Implementation was not committed`. With it, the run is recorded as a successful no-op and no branch or PR is created.
+Some jobs should do nothing when there is nothing to do: "keep main green", "release only when warranted". A PR-opening run that makes no commit succeeds as a no-op when its agent reports `status=noop` (see [Reporting a blocked run](#reporting-a-blocked-run)): no branch or PR is created, and the run's reason starts with `noop:`. A run that makes no commit and reports no `noop` fails with `Implementation was not committed`, unless you set `allow_no_changes = true`, which also accepts no-change runs without the marker.
 
 ```toml
 [[automations]]
@@ -142,6 +142,7 @@ Changes apply to the next occurrence; a run in progress keeps its agent.
 - Missed occurrences (for example while the worker was down) collapse into at most one run after startup.
 - If the previous occurrence of the same automation is still running, or another task holds the repository, the occurrence is skipped, not queued.
 - When every agent harness is usage-limited, the occurrence is skipped and the schedule moves on.
+- An entry with `harness` set is skipped while that agent is usage-limited. A pinned run that hits a limit records the agent's reset time, so later occurrences and dashboard **Run now** wait for it instead of starting into the same limit. The pinned run is not retried on another agent.
 - Changing an entry's schedule resets it: the next run is the next scheduled time.
 - Occurrences skip the clarity (feasibility) check.
 
@@ -164,6 +165,6 @@ These files are only run inputs and are safe to delete.
 | `occurrence skipped: repository is busy`     | Another task holds the repo lock. The next occurrence runs normally.                                   |
 | `occurrence skipped: no agent harness is available until …` | Every harness is usage-limited. Add a fallback to `AGENT_HARNESS`.                     |
 | Scheduled runs missing from the dashboard    | Filter runs by origin `scheduled`. Check the startup log for a license problem.                        |
-| A PR-opening run fails with `Implementation was not committed` | Set `allow_no_changes = true` if doing nothing is a valid result.                  |
+| A PR-opening run fails with `Implementation was not committed` | Have the prompt report `status=noop` when there is nothing to do, or set `allow_no_changes = true` to accept any run that changes nothing. |
 
 For reading worker logs and run data, see [Worker Troubleshooting](./worker-troubleshooting.md#reading-logs-and-run-data).

@@ -325,8 +325,9 @@ export class GitHubClient {
   /**
    * Verify the token can see the configured repository (`GET /repos/{owner}/{repo}`).
    *
-   * GitHub answers 404 for a private repo the token cannot access, so 404 and
-   * 403 both read as "no access".
+   * GitHub answers 404 for a private repo the token cannot access, so 404 and a
+   * permission-denied 403 both read as "no access". A rate-limited 403 keeps
+   * the API-error shape (with the limit signal) because it is transient.
    *
    * @throws When the repo is not visible to the token or the request fails.
    */
@@ -338,6 +339,19 @@ export class GitHubClient {
     );
     if (response.ok) return;
     if (response.status === 404 || response.status === 403) {
+      const body = await response.text();
+      // GitHub reuses 403 for primary/secondary rate limits and abuse
+      // detection. Carry that signal (body or headers) in the API-error shape
+      // so callers do not read a transient limit as a rejected credential.
+      if (response.status === 403 && isRateLimited(response, body)) {
+        const header =
+          response.headers.get("x-ratelimit-remaining") === "0"
+            ? "x-ratelimit-remaining: 0"
+            : response.headers.get("retry-after") !== null
+              ? `retry-after: ${response.headers.get("retry-after")}`
+              : "rate limit";
+        throw new Error(`GitHub API error (403): ${body.trim() || "Forbidden"} (${header})`);
+      }
       throw new Error(
         `GitHub token cannot access ${slug} (HTTP ${response.status}): check GITHUB_REPO and that the token is granted this repository`,
       );
@@ -400,6 +414,42 @@ export class GitHubClient {
       labels: labels.slice(0, maxLabels),
       truncated: truncated || labels.length > maxLabels,
     };
+  }
+
+  /**
+   * Whether the repository has a label with this name (GitHub matches label
+   * names case-insensitively).
+   *
+   * @param name - Label name.
+   * @returns True when the label exists.
+   * @throws When the GitHub API request fails for another reason than 404.
+   */
+  async hasLabel(name: string): Promise<boolean> {
+    const response = await this.send(
+      `/repos/${this.owner}/${this.repo}/labels/${encodeURIComponent(name)}`,
+      "GET",
+    );
+    if (response.status === 404) return false;
+    if (!response.ok) {
+      const errorText = await response.text();
+      throw new Error(`GitHub API error (${response.status}): ${errorText}`);
+    }
+    return true;
+  }
+
+  /**
+   * Create a repository label.
+   *
+   * @param name - Label name.
+   * @param options - Hex color without `#`, and an optional description.
+   * @throws When the GitHub API request fails.
+   */
+  async createLabel(name: string, options: { color: string; description?: string }): Promise<void> {
+    await this.request(`/repos/${this.owner}/${this.repo}/labels`, "POST", {
+      name,
+      color: options.color,
+      ...(options.description ? { description: options.description } : {}),
+    });
   }
 
   /**

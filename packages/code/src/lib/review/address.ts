@@ -31,6 +31,7 @@ import type { RunOrigin } from "../state/run-recorder";
 import { failureFromError, tagOutcomeClass } from "../state/run-outcome";
 import { formatCiFixPrompt, formatReviewPrompt } from "./formatter";
 import type { CiFailureFeedback } from "./formatter";
+import type { MentionTrigger } from "./mention-trigger";
 import { GIT_CLEAN_ARGS, Utils } from "../utils";
 import { hasUncommittedWork } from "../utils/git-stage";
 import { WorktreeBusyError } from "../worker/usage-limit-protocol";
@@ -46,6 +47,8 @@ export interface AddressReviewOptions {
   ciFeedbackPath?: string;
   /** Internal worker guard: refuse stale feedback after the MR head moves. */
   expectedHeadSha?: string;
+  /** Internal worker mode: the @mention that triggered this run (GitHub only). */
+  mention?: MentionTrigger;
 }
 
 function readCiFeedbackFile(filePath: string): CiFailureFeedback {
@@ -434,8 +437,7 @@ async function commitWithHookRetry(params: {
         params.harness,
         params.executablePath,
         params.maxTurns,
-        params.workDir,
-        params.prBranch,
+        { cwd: params.workDir, expectedBranch: params.prBranch },
       );
       if (fixed) {
         if (await isCommitAlreadyComplete(params.workDir)) {
@@ -467,7 +469,8 @@ async function commitWithHookRetry(params: {
 }
 
 /** Push the branch, retrying through fixable pre-push hook failures. */
-async function pushWithHookRetry(params: {
+/** Push the review fix, letting the agent repair a failing pre-push hook. Exported for tests. */
+export async function pushWithHookRetry(params: {
   workDir: string;
   verbose: boolean;
   hookRetries: number;
@@ -502,8 +505,7 @@ async function pushWithHookRetry(params: {
         params.harness,
         params.executablePath,
         params.maxTurns,
-        params.workDir,
-        params.prBranch,
+        { cwd: params.workDir, expectedBranch: params.prBranch },
       );
       if (fixed) {
         console.log(
@@ -520,6 +522,10 @@ async function pushWithHookRetry(params: {
     }
     console.error(`\n❌ Failed to push changes: ${pushResult.message}`);
     const error = new Error(`Push failed: ${pushResult.message}`);
+    // A server-side refusal (token scope, branch protection) is the setup.
+    if (pushResult.remoteRejection) {
+      throw tagOutcomeClass(error, "environment", { definite: true });
+    }
     // `hookError` is set for every push failure but divergence; only a repo
     // with a pre-push hook can have had the hook (the agent's work) reject it.
     if (pushResult.hookError && (await Utils.hasPrePushHook(params.workDir))) {
@@ -748,7 +754,10 @@ export async function addressReview(
   console.log(`   Repository: ${repoSlug}`);
   console.log(`   ${changeKind} #${prNumber}`);
 
-  const adapter = await createReviewAdapter(identity, verbose);
+  if (options.mention && identity.provider !== "github") {
+    console.warn("⚠️  --mention applies to GitHub PRs only; ignoring it.");
+  }
+  const adapter = await createReviewAdapter(identity, verbose, { mention: options.mention });
   const { change: pr, gitAuthor } = adapter;
   console.log(`   Title: ${pr.title}`);
   console.log(`   Branch: ${pr.head.ref}`);

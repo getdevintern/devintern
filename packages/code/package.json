@@ -1,6 +1,6 @@
 {
   "name": "@getdevintern/code",
-  "version": "2.29.0",
+  "version": "2.33.0",
   "description": "Self-hosted worker that turns tracker tickets and Sentry errors into pull requests with any coding agent. BYOK. Free interactive use.",
   "type": "module",
   "main": "dist/index.js",
@@ -81,6 +81,7 @@
     "@devintern/license-check": "workspace:*",
     "@devintern/task-trackers": "workspace:*",
     "@devintern/utils": "workspace:*",
+    "@devintern/workspace": "workspace:*",
     "@devintern/text-formatter": "workspace:*",
     "@types/bun": "^1.4.0",
     "@types/node": "^20.10.0",

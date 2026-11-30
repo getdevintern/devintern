@@ -332,3 +332,29 @@ test("defect_report stage shows why nothing was reported and ignores non-https l
     text: "r-2",
   });
 });
+
+test("auto_review stage shows why the loop stopped", () => {
+  const detail = JSON.stringify({
+    iterations: 3,
+    success: false,
+    stopReason: "non_convergent",
+    nonConvergence: "repeated_findings",
+    finalFeedback: { summary: "Same issues again.", approved: false, items: [] },
+  });
+  const result = parseStageDetail("auto_review", detail);
+  expect(result.fields).toEqual([
+    { label: "Iterations", value: { kind: "count", n: 3, noun: "iteration" } },
+    { label: "Outcome", value: { kind: "bool", value: false, yes: "approved", no: "incomplete" } },
+    {
+      label: "Stop reason",
+      value: { kind: "text", text: "stopped early, not converging (mostly repeated findings)" },
+    },
+  ]);
+});
+
+test("auto_review stage recognizes an errored loop's stop reason", () => {
+  const result = parseStageDetail("auto_review", JSON.stringify({ stopReason: "error" }));
+  expect(result.fields).toEqual([
+    { label: "Stop reason", value: { kind: "text", text: "loop errored" } },
+  ]);
+});

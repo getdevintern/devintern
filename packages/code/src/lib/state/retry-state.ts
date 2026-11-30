@@ -29,6 +29,23 @@ export interface RetryState {
   attemptCount: number;
 }
 
+/**
+ * Retry-state row key for a ticket. Workspace teams can share a task key
+ * (GitHub issue `20` in two repos), so a team-scoped run keys its row on the
+ * team too; runs outside a team keep the bare task key.
+ *
+ * @param taskKey - Task key
+ * @param team - Workspace team name (`DEVINTERN_WORKSPACE_TEAM`), if any
+ */
+export function retryStateKey(taskKey: string, team?: string): string {
+  return team ? `${team}\u001f${taskKey}` : taskKey;
+}
+
+/** Team of the current task subprocess, as the worker pins it. */
+function currentTeam(): string | undefined {
+  return process.env.DEVINTERN_WORKSPACE_TEAM || undefined;
+}
+
 /** Stable hash of a task description for change detection. */
 export function hashDescription(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");
@@ -132,7 +149,9 @@ export class RetryStateStore {
 
 // ---------------------------------------------------------------------------
 // Module-level best-effort helpers (mirror run-recorder.ts): storage problems
-// log at most a warning and never propagate.
+// log at most a warning and never propagate. They key rows with
+// {@link retryStateKey} for the subprocess's team, so the writer (run harness,
+// orphan recovery) and the reader (retry gate) agree on the row.
 // ---------------------------------------------------------------------------
 
 let store: RetryStateStore | null = null;
@@ -144,14 +163,28 @@ function getStore(): RetryStateStore {
   return store;
 }
 
-/** Best-effort {@link RetryStateStore.recordIncompleteAttempt}. */
+/** Best-effort {@link RetryStateStore.recordIncompleteAttempt} for this subprocess's team. */
 export function recordIncompleteAttempt(
   taskKey: string,
   tracker: string,
   description: string,
 ): void {
+  recordIncompleteAttemptForTeam(taskKey, currentTeam(), tracker, description);
+}
+
+/**
+ * Best-effort {@link RetryStateStore.recordIncompleteAttempt} for an explicit
+ * team, for callers (the worker's orphan recovery) that act on another
+ * process's run and so cannot use their own `DEVINTERN_WORKSPACE_TEAM`.
+ */
+export function recordIncompleteAttemptForTeam(
+  taskKey: string,
+  team: string | undefined,
+  tracker: string,
+  description: string,
+): void {
   try {
-    getStore().recordIncompleteAttempt(taskKey, tracker, description);
+    getStore().recordIncompleteAttempt(retryStateKey(taskKey, team), tracker, description);
   } catch (error) {
     console.warn(`⚠️  Failed to record retry state: ${(error as Error).message}`);
   }
@@ -160,7 +193,7 @@ export function recordIncompleteAttempt(
 /** Best-effort {@link RetryStateStore.getRetryState}; errors read as "no state". */
 export function getRetryState(taskKey: string): RetryState | null {
   try {
-    return getStore().getRetryState(taskKey);
+    return getStore().getRetryState(retryStateKey(taskKey, currentTeam()));
   } catch {
     return null;
   }
@@ -169,7 +202,7 @@ export function getRetryState(taskKey: string): RetryState | null {
 /** Best-effort {@link RetryStateStore.clearRetryState}. */
 export function clearRetryState(taskKey: string): void {
   try {
-    getStore().clearRetryState(taskKey);
+    getStore().clearRetryState(retryStateKey(taskKey, currentTeam()));
   } catch {
     // Fail open: stale retry state costs at most one skipped run, and the
     // description-hash comparison still unlocks on any edit.

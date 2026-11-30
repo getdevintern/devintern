@@ -117,11 +117,11 @@ export async function runTriggeredAutoReview(params: {
 
     if (autoReviewResult.success) {
       console.log(
-        `✅ Auto-review completed successfully after ${autoReviewResult.iterations} iteration(s)`,
+        `✅ Auto-review completed successfully after ${autoReviewResult.iterations} fix cycle(s)`,
       );
     } else {
       console.warn(
-        `⚠️  Auto-review completed but some issues remain after ${autoReviewResult.iterations} iteration(s)`,
+        `⚠️  Auto-review completed but some issues remain after ${autoReviewResult.iterations} fix cycle(s) (stop reason: ${autoReviewResult.stopReason}${autoReviewResult.nonConvergence ? `, ${autoReviewResult.nonConvergence}` : ""})`,
       );
     }
 
@@ -203,8 +203,7 @@ export async function commitUncommittedReviewChanges(ctx: ReviewGitContext): Pro
         ctx.harness,
         ctx.executablePath,
         ctx.maxTurns,
-        ctx.worktreePath,
-        ctx.branch,
+        { cwd: ctx.worktreePath, expectedBranch: ctx.branch },
       );
 
       if (fixed) {
@@ -272,8 +271,7 @@ export async function validateLocalPrePushHook(
         ctx.harness,
         ctx.executablePath,
         ctx.maxTurns,
-        ctx.worktreePath,
-        ctx.branch,
+        { cwd: ctx.worktreePath, expectedBranch: ctx.branch },
       );
 
       if (fixed) {
@@ -326,11 +324,11 @@ export async function runAutoReviewBeforePush(
 
     if (autoReviewResult.success) {
       console.log(
-        `✅ Auto-review completed successfully after ${autoReviewResult.iterations} iteration(s)`,
+        `✅ Auto-review completed successfully after ${autoReviewResult.iterations} fix cycle(s)`,
       );
     } else {
       console.warn(
-        `⚠️  Auto-review completed but some issues remain after ${autoReviewResult.iterations} iteration(s)`,
+        `⚠️  Auto-review completed but some issues remain after ${autoReviewResult.iterations} fix cycle(s) (stop reason: ${autoReviewResult.stopReason}${autoReviewResult.nonConvergence ? `, ${autoReviewResult.nonConvergence}` : ""})`,
       );
     }
 
@@ -387,8 +385,7 @@ export async function pushReviewedChanges(
         ctx.harness,
         ctx.executablePath,
         ctx.maxTurns,
-        ctx.worktreePath,
-        ctx.branch,
+        { cwd: ctx.worktreePath, expectedBranch: ctx.branch },
       );
 
       if (fixed) {

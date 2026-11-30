@@ -50,7 +50,13 @@ function CopyPromptButton({ text }: { text: string }) {
     }
   }
   return (
-    <Button variant="ghost" size="xs" onClick={() => void copy()} aria-label="Copy prompt">
+    <Button
+      variant="ghost"
+      size="xs"
+      className="auto-touch"
+      onClick={() => void copy()}
+      aria-label="Copy prompt"
+    >
       {copied ? <Check className="text-success" /> : <Copy />} {copied ? "Copied" : "Copy"}
     </Button>
   );
@@ -345,6 +351,7 @@ export function AutomationDetailView({ automationId }: { automationId: string })
         {isDemoMode() ? null : automation.enabled ? (
           <Button
             size="sm"
+            className="auto-touch ad-run-now"
             disabled={busy || automation.activity !== undefined}
             aria-busy={busy || undefined}
             onClick={() => void runNow(automation)}

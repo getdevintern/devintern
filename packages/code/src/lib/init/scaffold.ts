@@ -3,7 +3,12 @@
  * file rendering, shared by the interactive wizard and `init --yes`.
  */
 
-import { BUNDLED_TRELLO_API_KEY, stepLink } from "@devintern/task-trackers";
+import {
+  BUNDLED_TRELLO_API_KEY,
+  GITHUB_FINE_GRAINED_TOKEN_URL,
+  githubTokenLinkDetails,
+  stepLink,
+} from "@devintern/task-trackers";
 import type { EnvPromptStep } from "@devintern/task-trackers";
 import { TRACKER_CAPABILITIES } from "../trackers/capabilities";
 
@@ -24,8 +29,8 @@ export const TRACKER_DOCS: Record<string, string> = {
 /** Guide for the optional PR-integration GitHub token. */
 export const GITHUB_PR_DOCS = "https://devintern.com/docs/code/github-integration";
 
-export const GITHUB_TOKEN_LINK =
-  "https://github.com/settings/tokens/new?scopes=repo&description=devintern";
+/** Fine-grained token link; {@link githubTokenLinkDetails} adds permissions and the classic link. */
+export const GITHUB_TOKEN_LINK = GITHUB_FINE_GRAINED_TOKEN_URL;
 
 export const TRACKER_SETUP: Record<string, EnvPromptStep[]> = {
   jira: [
@@ -66,10 +71,16 @@ export const TRACKER_SETUP: Record<string, EnvPromptStep[]> = {
     {
       key: "GITHUB_TOKEN",
       secret: true,
-      label: "GitHub personal access token ('repo' scope)",
+      label: "GitHub personal access token",
       link: GITHUB_TOKEN_LINK,
+      linkDetails: (values) => githubTokenLinkDetails(values.GITHUB_REPO),
     },
-    { key: "GITHUB_REPO", label: "Target repository", example: "owner/repo" },
+    {
+      key: "GITHUB_REPO",
+      label: "Repository",
+      example: "owner/repo",
+      defaultInBrackets: true,
+    },
     {
       key: "GITHUB_STATUS_LABELS",
       label: "Comma-separated status label names",
@@ -166,26 +177,46 @@ export const GITHUB_PR_TOKEN_STEP: EnvPromptStep = {
   label: "GitHub token for creating pull requests",
   secret: true,
   link: GITHUB_TOKEN_LINK,
+  linkDetails: () => githubTokenLinkDetails(),
   optional: true,
 };
 
-/** Shared documentation tail appended to both `.env` and `.env.example`. */
-const ENV_COMMON_TAIL = `# Agent Harness Configuration
-# Which AI agent to use: claude-code | opencode | codex | cursor | grok | deepseek
+/**
+ * Harness selection, CLI path, and authentication documentation shared by the
+ * generated `.env`, `.env.example`, and tracked package examples.
+ */
+export const ENV_HARNESS_DOCS = `# Agent Harness Configuration
+# Which AI agent to use: claude-code | opencode | codex | cursor | grok | deepseek | reasonix
 # (also: antigravity | kimi | muse | qwen | goose | kilo-code | cline | pi)
+# deepseek selects DeepSeek's official harness (experimental; CLI 'dsh');
+# reasonix selects the community Reasonix CLI (CLI 'reasonix')
 # Legacy: gemini still resolves to antigravity with a deprecation warning
 # Defaults to 'claude-code' if not specified
+#
+# Accepts a comma-separated, priority-ordered list for automatic failover in
+# worker mode: when the first harness hits its usage limit, the worker
+# switches to the next entry and fails back to the first once its window
+# resets. Unknown or not-installed entries are warned about and skipped.
+# AGENT_HARNESS=claude-code,codex
 AGENT_HARNESS=claude-code
 
 # Optional: Path to the agent CLI executable.
 # Leave unset — by default devintern uses the harness's standard command
-# (e.g. 'claude' for claude-code) and locates it on your PATH automatically.
+# (e.g. 'claude' for claude-code, 'grok' for grok, 'dsh' for deepseek,
+# 'reasonix' for reasonix) and locates it on your PATH automatically.
 # Only set this if the CLI is NOT on your PATH or uses a non-standard name,
 # in which case provide the command name or a full path.
 # AGENT_CLI_PATH=/custom/path/to/claude
 
 # Backward compatibility: CLAUDE_CLI_PATH is still supported as a fallback
 # CLAUDE_CLI_PATH=claude
+
+# Official DeepSeek Harness (AGENT_HARNESS=deepseek) authenticates headless runs
+# through the launch environment. Set DEEPSEEK_API_KEY here (or in $DSH_HOME/.env).
+# DEEPSEEK_API_KEY=sk-your-deepseek-api-key`;
+
+/** Shared documentation tail appended to both `.env` and `.env.example`. */
+const ENV_COMMON_TAIL = `${ENV_HARNESS_DOCS}
 
 # Note: Agents will be run with --dangerously-skip-permissions and --max-turns (agent-specific)
 # This allows for elevated permissions and extended conversations for complex tasks

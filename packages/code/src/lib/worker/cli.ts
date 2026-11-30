@@ -1,13 +1,14 @@
 import { existsSync } from "fs";
 import { dirname, resolve } from "path";
 import { activateWorkerTrial, checkLicense, requireLicense } from "@devintern/license-check";
+import { PromptAttemptsExceededError } from "@devintern/task-trackers";
 import {
   VERSION,
   enforceLicenseOrExit,
   loadEnvironment,
   loadSupabaseConfig,
 } from "../cli/bootstrap";
-import { isPromptAbort, promptAbortReason } from "../cli/prompt-abort";
+import { isPromptAbort } from "../cli/prompt-abort";
 import { flushAnalytics, trackWorkerConnect } from "../observability/analytics";
 import { initSentryOnce } from "../observability/sentry-init";
 import { TaskTrackerManager } from "../trackers/manager";
@@ -71,10 +72,25 @@ async function runWorkerLoginSubcommand(args: string[]): Promise<never> {
     process.exit(1);
   }
   ensureWorkspaceCodeState(workspaceDir);
+  const stateDir = workspaceCodeStateDir(workspaceDir);
   return runLoginCommand(
     ["devintern", "login", ...loginArgs],
-    workspaceCodeStateDir(workspaceDir),
+    stateDir,
     workerLoginCommandFor(configPath),
+    {
+      // Signed in: pair the relay, and start a service `worker init --start` deferred.
+      afterSignIn: async (ctx) => {
+        const { runWorkerSignInFollowUp } = await import("../init/worker-sign-in-followup");
+        return { ...(await runWorkerSignInFollowUp({ ...ctx, workspaceDir, configPath })) };
+      },
+      currentUser: async () => {
+        const [{ getAuthenticatedUser }, { loadSupabaseConfig }] = await Promise.all([
+          import("@devintern/auth"),
+          import("../cli/bootstrap"),
+        ]);
+        return getAuthenticatedUser(loadSupabaseConfig(stateDir));
+      },
+    },
   );
 }
 
@@ -215,23 +231,21 @@ async function runWorkerDoctorSubcommand(args: string[]): Promise<never> {
     }
   }
 
-  const { collectWorkerDoctorChecks, workerDoctorClosingLine } =
-    await import("../observability/worker-readiness");
-  const { renderReadinessReport } = await import("../observability/readiness");
   const workspaceDir = workspacePath ? dirname(resolve(workspacePath)) : resolveWorkspaceDir();
-  // Mirror the daemon: shared workspace values (AGENT_HARNESS, AGENT_CLI_PATH,
-  // LICENSE_KEY, ...) apply to this process. Only process.env changes.
-  const processEnv = { ...process.env };
-  try {
-    applyWorkspaceProcessEnv(workspaceDir);
-  } catch {
-    // Unreadable workspace .env: the config check reports the workspace state.
-  }
-  const checks = await collectWorkerDoctorChecks(
-    { workspacePath, offline, testNotifications },
-    { processEnv },
-  );
   if (json) {
+    const { collectWorkerDoctorChecks } = await import("../observability/worker-readiness");
+    // Mirror the daemon: shared workspace values (AGENT_HARNESS, AGENT_CLI_PATH,
+    // LICENSE_KEY, ...) apply to this process. Only process.env changes.
+    const processEnv = { ...process.env };
+    try {
+      applyWorkspaceProcessEnv(workspaceDir);
+    } catch {
+      // Unreadable workspace .env: the config check reports the workspace state.
+    }
+    const checks = await collectWorkerDoctorChecks(
+      { workspacePath, offline, testNotifications },
+      { processEnv },
+    );
     const { buildWorkerDoctorReport, readinessExitCode } =
       await import("../observability/readiness-json");
     const document = buildWorkerDoctorReport(checks, {
@@ -242,33 +256,42 @@ async function runWorkerDoctorSubcommand(args: string[]): Promise<never> {
     console.log(JSON.stringify(document, null, 2));
     process.exit(readinessExitCode(document.result));
   }
-  const report = renderReadinessReport(checks);
-  console.log(`🩺 devintern worker readiness${offline ? " (offline)" : ""}:\n`);
-  console.log(report.lines.join("\n"));
-  console.log(`\n${workerDoctorClosingLine(checks, report)}`);
-  const { setupStateFor } = await import("../observability/readiness-json");
-  const { setup, summary } = setupStateFor(checks);
-  // The done signal for scripts and agents reading the text output.
-  console.log(`Setup: ${setup} — ${summary}`);
+  const { runWorkerDoctorText } = await import("../observability/worker-doctor-text");
+  const result = await runWorkerDoctorText(workspaceDir, {
+    workspacePath,
+    offline,
+    testNotifications,
+  });
   // 2: nothing is broken, but a step is left (sign in to start the Worker Pilot).
-  process.exit(report.hasFailures ? 1 : report.hasActions ? 2 : 0);
+  process.exit(result.exitCode);
 }
 
 const WORKER_INIT_USAGE = [
-  "Usage: devintern worker init [--no-service]",
-  "       devintern worker init --non-interactive --tracker <id> --task-query <query>",
+  "Usage: devintern worker init [--customize] [--no-service] [--no-relay]",
+  "       devintern worker init --non-interactive --tracker <id> [--task-query <query>]",
   "                             [--repo-from-cwd] [--env-file <path>] [--yes]",
-  "                             [--sign-in <method>] [--remove-env-file] [--json]",
+  "                             [--sign-in <method>] [--start] [--no-relay]",
+  "                             [--remove-env-file] [--create-label] [--json]",
   "",
   "Interactively configure unattended automation and a native user service.",
   "",
+  "Checks this host (agent CLI, git, service manager) first, then writes the",
+  "recommended worker settings to a new workspace without asking.",
+  "",
   "Options:",
+  "  --customize         Ask each worker setting (CI repair, conflicts, active hours)",
+  "                      and offer Sentry auto-fixes instead of the recommended settings",
   "  --no-service        Skip the install-and-launch offer for the systemd/launchd service",
+  "  --no-relay          Do not pair the DevIntern relay after signing in (polling only)",
   "",
   "Non-interactive mode (coding agents, scripts, SSH without a TTY):",
-  "  --non-interactive   Set up from flags; never prompts, pairs, or installs (signs in only with --sign-in)",
+  "  --non-interactive   Set up from flags; never prompts (signs in only with --sign-in,",
+  "                      installs the service only with --start)",
   "  --tracker <id>      Tracker the worker polls (jira, linear, github, ...)",
-  "  --task-query <q>    Ready-tasks query, written to [defaults].task_query",
+  "  --task-query <q>    Ready-tasks query, written to [defaults].task_query; a new",
+  "                      workspace defaults to open tickets labeled devintern (every",
+  "                      tracker except asana and markdown)",
+  "  --create-label      Create the devintern label if the tracker lacks it (github, gitlab)",
   "  --repo-from-cwd     Register the current Git repository (uses its origin remote)",
   "  --env-file <path>   Read credentials from this file (mode 0600) and save them",
   "                      to the workspace .env; otherwise they come from the environment",
@@ -276,6 +299,9 @@ const WORKER_INIT_USAGE = [
   "                      not needed to re-run with the same flags (reports unchanged)",
   "  --sign-in <method>  If sign-in is needed, start it without waiting (github, google,",
   "                      x, or your email address) and print the address to open",
+  "  --start             When the checks pass, install and start the background service;",
+  "                      when only signing in is left, `worker login` does it after signing in",
+  "  --no-relay          Leave relay pairing out (the completing `worker login` skips it too)",
   "  --remove-env-file   Delete the --env-file once its values are saved (otherwise",
   "                      it is left in place and the output says it can be deleted)",
   "  --json              Print one JSON document with checks, files, and next steps",
@@ -294,29 +320,20 @@ async function runWorkerInitNonInteractive(args: string[]): Promise<never> {
     parseNonInteractiveInitArgs,
     runNonInteractiveWorkerInit,
     unexpectedFailureReport,
-    WORKER_INIT_JSON_SCHEMA,
-    WORKER_INIT_JSON_VERSION,
+    emptyInitReport,
   } = await import("../init/worker-init-noninteractive");
   const { renderNonInteractiveReport } = await import("../init/worker-init-noninteractive-text");
   const parsed = parseNonInteractiveInitArgs(args);
   if (!parsed.ok) {
     if (parsed.json) {
+      const { schema, version, result, ...rest } = emptyInitReport(resolveWorkspaceDir());
       const doc = {
-        schema: WORKER_INIT_JSON_SCHEMA,
-        version: WORKER_INIT_JSON_VERSION,
-        result: "failure",
+        schema,
+        version,
+        result,
         error: parsed.error,
         code: "invalid_arguments",
-        workspaceDir: resolveWorkspaceDir(),
-        tracker: null,
-        taskQuery: null,
-        repo: null,
-        filesWritten: [],
-        changed: false,
-        persisted: false,
-        warnings: [],
-        checks: [],
-        nextSteps: [],
+        ...rest,
       };
       process.stdout.write(`${JSON.stringify(doc, null, 2)}\n`);
     } else {
@@ -353,7 +370,12 @@ async function runWorkerInitNonInteractive(args: string[]): Promise<never> {
     trackWorkerInitCompleted({
       tracker: report.tracker ?? "unknown",
       relayConnect: "skipped",
-      serviceInstall: "skipped",
+      serviceInstall:
+        report.start?.result === "installed"
+          ? "installed"
+          : report.start?.result === "failed"
+            ? "failed"
+            : "skipped",
       githubApp: "skipped",
       source: "non_interactive",
       outcome:
@@ -390,6 +412,8 @@ async function runWorkerInitSubcommand(args: string[]): Promise<never> {
       "--yes",
       "--sign-in",
       "--remove-env-file",
+      "--create-label",
+      "--start",
     ].includes(arg.split("=")[0]),
   );
   if (nonInteractiveOnly) {
@@ -397,8 +421,25 @@ async function runWorkerInitSubcommand(args: string[]): Promise<never> {
     console.error("   Run `devintern worker init --help` for options.");
     process.exit(1);
   }
+  const exitCode = await runInteractiveWorkerInit(args);
+  await flushAnalytics();
+  process.exit(exitCode);
+}
+
+/**
+ * The interactive `worker init` wizard with its production dependencies,
+ * without the process exit (`devintern init` runs it too when the user
+ * chooses a worker).
+ *
+ * @param args - `worker init` arguments (`--customize`, `--no-service`)
+ * @returns 0 ready, 2 only sign-in is left, 1 a check failed or setup stopped
+ */
+export async function runInteractiveWorkerInit(args: string[]): Promise<number> {
   loadEnvironment();
-  const { runWorkerInit } = await import("../init/worker-init");
+  const { checkWorkerEntitlement, reportWorkerInitAbort, runWorkerInit } =
+    await import("../init/worker-init");
+  const { defaultDevinternLabelOps } = await import("../init/worker-init-label");
+  const { defaultSampleTicketOps } = await import("../init/worker-init-first-task");
   const { isInteractive } = await import("../init/wizard");
   if (!isInteractive(args, process.stdin)) {
     console.log("❌ 'devintern worker init' needs a terminal for its prompts.");
@@ -407,30 +448,28 @@ async function runWorkerInitSubcommand(args: string[]): Promise<never> {
       '   devintern worker init --non-interactive --tracker jira --task-query "<query>" --repo-from-cwd',
     );
     console.log("   Run `devintern worker init --help` for every option.");
-    process.exit(1);
+    return 1;
   }
   const trackerManager = new TaskTrackerManager();
-  // Worded for someone setting up the worker in a terminal, and naming the
-  // workspace sign-in command (the worker reads the workspace session).
-  const checkEntitlement = (workspaceDir: string) =>
-    checkLicense({
-      productKey: "devintern/code",
-      supabaseConfig: loadSupabaseConfig(workspaceCodeStateDir(workspaceDir)),
-      requireAutomation: true,
-      allowTrial: true,
-      setup: true,
-      loginCommand: "devintern worker login",
-    });
   let exitCode = 1;
   try {
+    const noService = args.some((arg) => arg === "--no-service");
     const result = await runWorkerInit({
-      noService: args.some((arg) => arg === "--no-service"),
+      noService,
+      noRelay: args.some((arg) => arg === "--no-relay"),
+      customize: args.includes("--customize"),
+      checkHost: async () => {
+        const { defaultCheckHost } = await import("../init/worker-init-host");
+        return defaultCheckHost({ noService });
+      },
+      devinternLabelOps: defaultDevinternLabelOps,
+      firstTask: { sampleTicketOps: defaultSampleTicketOps },
       dryRunQuery: async (query) => {
         const result = await trackerManager.getClient().searchTasks(query);
         return result.tasks.length;
       },
       checkAutomationLicense: async (workspaceDir) => {
-        const license = await checkEntitlement(workspaceDir);
+        const license = await checkWorkerEntitlement(workspaceDir);
         return license.valid ? null : license.message;
       },
       collectReadiness: async (workspaceDir) => {
@@ -444,7 +483,7 @@ async function runWorkerInitSubcommand(args: string[]): Promise<never> {
         }
         return collectWorkerDoctorChecks(
           { workspacePath: workspaceConfigPath(workspaceDir) },
-          { processEnv, checkEntitlement },
+          { processEnv, checkEntitlement: checkWorkerEntitlement },
         );
       },
     });
@@ -452,13 +491,17 @@ async function runWorkerInitSubcommand(args: string[]): Promise<never> {
     // is left, 1 a blocking check failed (or setup did not finish).
     exitCode = !result.ok ? 1 : result.ready ? 0 : result.signInOnly ? 2 : 1;
   } catch (error) {
-    if (!isPromptAbort(error)) throw error;
-    console.log(
-      `\n❌ ${promptAbortReason(error)}; setup stopped. Re-run \`devintern worker init\`.`,
-    );
+    if (isPromptAbort(error)) {
+      // The wizard already said setup paused and where the answers were saved.
+      exitCode = reportWorkerInitAbort(error, console.log);
+    } else if (error instanceof PromptAttemptsExceededError) {
+      console.error(`\n❌ ${error.message}; setup stopped. Re-run \`devintern worker init\`.`);
+      exitCode = 1;
+    } else {
+      throw error;
+    }
   }
-  await flushAnalytics();
-  process.exit(exitCode);
+  return exitCode;
 }
 
 /** Parse daemon flags, load the workspace, gate on license, and run the worker. */
@@ -636,8 +679,9 @@ async function exitOnLicenseDenial(
 
 /** What to run after a permanent license failure, worded for a service. */
 function licenseFixHint(result: { signInRequired?: boolean }, loginCommand: string): string {
+  // The license message above already names the sign-in; repeat only the command.
   const fix = result.signInRequired
-    ? `Sign in with \`${loginCommand} github\` (or google, x, email you@company.com), or set LICENSE_KEY in the workspace .env`
+    ? `Sign in with \`${loginCommand}\`, or set LICENSE_KEY in the workspace .env`
     : "Set LICENSE_KEY in the workspace .env (https://devintern.com/pricing)";
   return [
     `   The worker will not retry until this is fixed. ${fix},`,
@@ -653,7 +697,7 @@ async function exitOnStartupError(error: unknown, loginCommand: string): Promise
   await flushAnalytics();
   if (error instanceof LicenseCheckError) {
     // requireLicense already printed the reason.
-    if (isPermanentLicenseDenial({ valid: false, message })) {
+    if (isPermanentLicenseDenial({ valid: false, message, retryable: error.retryable })) {
       exitWorkerStartupPermanently(licenseFixHint({}, loginCommand));
     }
     process.exit(1);

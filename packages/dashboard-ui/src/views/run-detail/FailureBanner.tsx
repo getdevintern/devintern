@@ -98,7 +98,12 @@ export function FailureBanner({ run, canReport = true }: { run: RunRecord; canRe
         <span className="flex-1" />
         {run.outcomeClass === "internal" && canReport ? (
           <>
-            <Button variant="outline" size="sm" onClick={() => setReporting(true)}>
+            <Button
+              variant="outline"
+              size="sm"
+              className="max-sm:min-h-10"
+              onClick={() => setReporting(true)}
+            >
               <Bug />
               Report problem
             </Button>
@@ -112,7 +117,7 @@ export function FailureBanner({ run, canReport = true }: { run: RunRecord; canRe
         ) : null}
       </div>
       {cause ? (
-        <p className="max-w-[80ch] text-[0.9375rem] leading-[1.5] [overflow-wrap:anywhere]">
+        <p className="max-w-[80ch] text-sm leading-[1.5] sm:text-[0.9375rem] [overflow-wrap:anywhere]">
           <span className="sr-only">Cause: </span>
           {cause}
         </p>

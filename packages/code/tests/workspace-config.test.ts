@@ -17,6 +17,11 @@ import {
   parseWorkspaceConfig,
 } from "../src/lib/workspace/config";
 import {
+  DEFAULT_MEMORY_HIGH_PERCENT,
+  DEFAULT_MEMORY_MAX_PERCENT,
+  DEFAULT_MEMORY_SWAP_MAX_PERCENT,
+} from "../src/lib/worker/memory-budget";
+import {
   hasWorkspace,
   locksDir,
   reposDir,
@@ -26,6 +31,7 @@ import {
   workspaceEnvPath,
   worktreesDir,
 } from "../src/lib/workspace/paths";
+import { teamAutoMergeSlugs } from "../src/lib/workspace/team-pr-sync";
 
 const VALID_CONFIG = `
 [workspace]
@@ -72,6 +78,11 @@ describe("parseWorkspaceConfig", () => {
       isolation: undefined,
       maxConcurrency: DEFAULT_MAX_CONCURRENCY,
       maxConcurrencyPerRepo: DEFAULT_MAX_CONCURRENCY_PER_REPO,
+      memory: {
+        highPercent: DEFAULT_MEMORY_HIGH_PERCENT,
+        maxPercent: DEFAULT_MEMORY_MAX_PERCENT,
+        swapMaxPercent: DEFAULT_MEMORY_SWAP_MAX_PERCENT,
+      },
     });
     expect(config.defaults.tracker).toBe("jira");
     expect(config.defaults.taskQuery).toBe("labels = devintern");
@@ -178,6 +189,50 @@ sync_team_prs = false
     expect(findRepo(config, "widgets")?.syncTeamPrs).toBe(false);
   });
 
+  test("auto_merge_team_prs is off by default and parses as a per-repo boolean", () => {
+    const config = parseWorkspaceConfig(`
+[defaults]
+tracker = "jira"
+
+[[repos]]
+name = "backend"
+remote = "git@github.com:acme/backend.git"
+auto_merge_team_prs = true
+
+[[repos]]
+name = "frontend"
+remote = "git@github.com:acme/frontend.git"
+`);
+    expect(findRepo(config, "backend")?.autoMergeTeamPrs).toBe(true);
+    expect(findRepo(config, "frontend")?.autoMergeTeamPrs).toBeUndefined();
+    expect(teamAutoMergeSlugs(config)).toEqual(["acme/backend"]);
+  });
+
+  test("rejects a non-boolean or non-GitHub auto_merge_team_prs", () => {
+    expect(() =>
+      parseWorkspaceConfig(`
+[defaults]
+tracker = "jira"
+
+[[repos]]
+name = "backend"
+remote = "git@github.com:acme/backend.git"
+auto_merge_team_prs = "yes"
+`),
+    ).toThrow(/\[\[repos\]\]\[0\]\.auto_merge_team_prs must be a boolean/);
+    expect(() =>
+      parseWorkspaceConfig(`
+[defaults]
+tracker = "jira"
+
+[[repos]]
+name = "widgets"
+remote = "https://gitlab.com/acme/widgets.git"
+auto_merge_team_prs = true
+`),
+    ).toThrow(/auto_merge_team_prs is GitHub-only; "widgets"/);
+  });
+
   test("rejects an empty pipeline_file value", () => {
     expect(() =>
       parseWorkspaceConfig(`
@@ -233,6 +288,11 @@ tracker = "markdown"
       isolation: "best_effort_host",
       maxConcurrency: 4,
       maxConcurrencyPerRepo: 2,
+      memory: {
+        highPercent: DEFAULT_MEMORY_HIGH_PERCENT,
+        maxPercent: DEFAULT_MEMORY_MAX_PERCENT,
+        swapMaxPercent: DEFAULT_MEMORY_SWAP_MAX_PERCENT,
+      },
     });
   });
 

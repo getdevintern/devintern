@@ -1,6 +1,7 @@
 import { createGitHubCiProvider } from "../code-host/github/ci-provider";
 import { parseEnvInteger } from "../config/env-integer";
 import { RunStore } from "../state/run-recorder";
+import { settleInProgressCiFixRun } from "../state/orphaned-follow-ups";
 import type { MergeStateAnswer } from "../dependencies/gate";
 import type { TaskExecutionResult } from "../acquirers/task-polling";
 import type {
@@ -11,11 +12,13 @@ import type { ChangeDetector } from "../acquirers/change-detector";
 import type { TeamConfig, WorkspaceConfig } from "./config";
 import { buildFleetEventEnv, gitHubSlugFromRemote } from "./env";
 import { createGatedFleetTaskExecutor, resolveActionedSource } from "./fleet-executor";
+import { relayMentionGitHub, reviewFeedGitHub } from "./fleet-mention-github";
 import type { TrackerDependencyGate } from "./tracker-dependency-gate";
-import { assertTeamPrSyncSandbox, teamPrSyncSlugs } from "./team-pr-sync";
+import { assertTeamPrSyncSandbox, teamAutoMergeSlugs, teamPrSyncSlugs } from "./team-pr-sync";
 import type { FleetTask, RepoManagerLike } from "./fleet-executor";
 import type { openWorkspaceState } from "./state";
 import type { TaskSupervisor } from "../worker/supervisor";
+import { runHarnessForRecording } from "../worker/failover";
 import type { TaskTrackerClient } from "../trackers/client";
 
 type FleetGitHubClient = import("../code-host/github/reviews").GitHubReviewsClient;
@@ -242,9 +245,9 @@ async function buildAutoMergeWatcher(params: {
   const { config, gh, workspaceDir } = params;
   const { AutoMergeWatcherAcquirer: Watcher, DEFAULT_AUTO_MERGE_QUIET_SECONDS } =
     await import("../acquirers/auto-merge-watcher");
-  const { parseHarnessList } = await import("@devintern/agent-harness");
   const { isGitHubNotFound } = await import("../code-host/github/github-errors");
   const { fleetAutoMergePolicyFingerprint } = await import("./fleet-events");
+  const { OPEN_PR_LIST_PAGE_SIZE } = await import("../acquirers/team-pr-sweep");
   const settings = config.workspace.autoMerge;
   if (
     settings.enabled &&
@@ -273,15 +276,31 @@ async function buildAutoMergeWatcher(params: {
     },
     mergePr: params.mergePr,
     runStore: params.runStore,
-    // Only a run that can reach the agent review names a harness.
+    // Only a run that can reach the agent review names a harness: the pinned
+    // review agent, otherwise the failover entry that is active right now.
     harness: () =>
       config.workspace.autoMerge.review
-        ? (config.workspace.autoMerge.agent?.harness ??
-          parseHarnessList(process.env.AGENT_HARNESS)[0])
+        ? runHarnessForRecording(config.workspace.autoMerge.agent?.harness)
         : undefined,
     policyFingerprint: (slug) => fleetAutoMergePolicyFingerprint(config, slug, workspaceDir),
     recheckOnPush: () => config.workspace.autoMerge.recheckOnPush,
     isStackedBase: params.isStackedBase,
+    // Factory form: reloads toggling `auto_merge_team_prs` apply next tick.
+    teamPrRepos: () => teamAutoMergeSlugs(config),
+    listOpenPullRequests: async (repo, etag) => {
+      const [owner = "", name = ""] = repo.split("/");
+      try {
+        return await gh(repo).conditionalGet(
+          `/repos/${repo}/pulls?state=open&per_page=${OPEN_PR_LIST_PAGE_SIZE}`,
+          owner,
+          name,
+          etag,
+        );
+      } catch (error) {
+        if (isGitHubNotFound(error)) return { data: null, notModified: false, gone: true };
+        throw error;
+      }
+    },
     quietSeconds: parseEnvInteger(
       "WORKER_AUTO_MERGE_QUIET_SECONDS",
       DEFAULT_AUTO_MERGE_QUIET_SECONDS,
@@ -498,13 +517,7 @@ export async function buildFleetEventAcquirers(
   const hasGitHubCreds = hasFleetGitHubCredentials(config, workspaceDir, slugs, usesHostedApp);
   let githubFor: ((slug: string) => FleetGitHubClient) | undefined;
   let addressPr: ((repo: string, prNumber: number) => Promise<TaskExecutionResult>) | undefined;
-  let handleMention:
-    | ((
-        repo: string,
-        comment: { user: { login: string } },
-        prNumber: number,
-      ) => Promise<TaskExecutionResult>)
-    | undefined;
+  let handleMention: import("./fleet-events").FleetMentionHandler | undefined;
 
   // Built whenever credentials exist — even with zero GitHub repos today —
   // so a repo added to the config at runtime gets full event coverage.
@@ -527,6 +540,12 @@ export async function buildFleetEventAcquirers(
         // Throwing variant: a transient permission-API error must be retried by
         // the relay / mention sweep, not treated as a denial.
         gh(`${owner}/${repo}`).userHasPushAccessOrThrow(owner, repo, user),
+      closedPrMentions: {
+        getPrState: (slug: string, prNumber: number) =>
+          gh(slug).getPullRequest(ownerOf(slug), nameOf(slug), prNumber),
+        postPrComment: (slug: string, prNumber: number, body: string) =>
+          gh(slug).postPullRequestComment(ownerOf(slug), nameOf(slug), prNumber, body),
+      },
       verbose,
       supervisor: options.supervisor,
     };
@@ -547,6 +566,8 @@ export async function buildFleetEventAcquirers(
       shouldPollFeedback,
       workerState: state.workerState,
       queue: state.queue,
+      // Read at run time so a live reload of the conflict agent applies.
+      harness: () => config.workspace.conflictAgent?.harness,
       github: {
         fetchPr: async (repo, n, etag) => {
           try {
@@ -620,7 +641,8 @@ export async function buildFleetEventAcquirers(
 
     // CI failure repair uses the same durable agent-PR registry, repo
     // worktree, per-PR lock, and workspace supervisor as reviews.
-    const { CiFailureWatcherAcquirer } = await import("../acquirers/ci-failure-watcher");
+    const { CiFailureWatcherAcquirer, CI_FIX_INCOMPLETE_REASON } =
+      await import("../acquirers/ci-failure-watcher");
     const fixPr = createFleetCiFix(eventDeps);
     const ciWatcher = new CiFailureWatcherAcquirer({
       intervalSeconds,
@@ -629,6 +651,9 @@ export async function buildFleetEventAcquirers(
       queue: state.queue,
       provider: buildFleetCiProvider(gh, ownerOf, nameOf, isGitHubNotFound),
       fixPr,
+      settleCiFixRun: (repo, prNumber) => {
+        settleInProgressCiFixRun(runStore, repo, prNumber, CI_FIX_INCOMPLETE_REASON);
+      },
       verbose,
     });
     acquirers.push(ciWatcher);
@@ -653,7 +678,8 @@ export async function buildFleetEventAcquirers(
     // namespaced by slug). The permission gate runs in the fleet handler.
     // Sweeps are map-managed so live config reloads can attach sweeps for
     // newly added repos and stop them for removed ones.
-    const { MentionSweepAcquirer } = await import("../acquirers/mention-sweep");
+    const { MentionSweepAcquirer, collectReviewsSince } =
+      await import("../acquirers/mention-sweep");
     type MentionSweep = import("../acquirers/mention-sweep").MentionSweepAcquirer;
     const mentionSweeps = new Map<string, MentionSweep>();
     const createMentionSweep = (slug: string): MentionSweep => {
@@ -712,8 +738,11 @@ export async function buildFleetEventAcquirers(
           postComment: async (prNumber, body) => {
             await gh(slug).postPullRequestComment(repoOwner, repoName, prNumber, body);
           },
+          fetchReviewsSince: (sinceIso) =>
+            collectReviewsSince(reviewFeedGitHub(gh(slug), slug), sinceIso),
         },
-        handleMention: (comment, prNumber) => fleetHandleMention(slug, comment, prNumber),
+        handleMention: (comment, prNumber, kind) =>
+          fleetHandleMention(slug, comment, prNumber, kind),
         verbose,
       });
     };
@@ -795,7 +824,18 @@ export async function buildFleetEventAcquirers(
       const relayWorker = await startRelayWorkerIdentity(options, relayUrl, relayToken);
       await startRelayAutoVerify(options, relayUrl, relayToken);
       const { RelayAcquirer } = await import("../relay/acquirer");
-      const { botMentionCandidates, mentionsAnyBot } = await import("../acquirers/mention-sweep");
+      const { createRelayMentionHandlers } = await import("../relay/mention-handlers");
+      const relayGitHub = githubFor;
+      const relayHandleMention = handleMention;
+      const relayMentions =
+        relayGitHub && relayHandleMention
+          ? createRelayMentionHandlers({
+              queue: state.queue,
+              handleMention: relayHandleMention,
+              verbose,
+              github: (repo) => relayMentionGitHub(relayGitHub(repo), repo),
+            })
+          : undefined;
       const relayTaskSources = taskSources.map((source) => {
         const execute = createGatedFleetTaskExecutor(
           {
@@ -852,7 +892,7 @@ export async function buildFleetEventAcquirers(
               return false;
             },
             handlePrComment: async (repo, prNumber, commentId) => {
-              if (!githubFor || !handleMention) {
+              if (!relayMentions) {
                 if (verbose) {
                   console.log(
                     `   [relay] ignoring comment on ${repo}#${prNumber}: no GitHub credentials ` +
@@ -861,21 +901,18 @@ export async function buildFleetEventAcquirers(
                 }
                 return "skipped";
               }
-              const [repoOwner, repoName] = repo.split("/") as [string, string];
-              const { data: comment } = await githubFor(repo).conditionalGet<{
-                id: number;
-                body: string | null;
-                user: { login: string; type: string };
-                created_at: string;
-                html_url: string;
-              }>(`/repos/${repo}/issues/comments/${commentId}`, repoOwner, repoName);
-              if (!comment) return "skipped";
-              const botName = await githubFor(repo).getBotUsername(repoOwner, repoName);
-              const botNames = botMentionCandidates(botName);
-              if (botNames.length === 0 || !mentionsAnyBot(comment.body, botNames)) {
+              return relayMentions.handlePrComment(repo, prNumber, commentId);
+            },
+            handlePrReview: async (repo, prNumber, submittedAt) => {
+              if (!relayMentions) {
+                if (verbose) {
+                  console.log(
+                    `   [relay] ignoring review on non-agent PR ${repo}#${prNumber}: no GitHub credentials.`,
+                  );
+                }
                 return "skipped";
               }
-              return handleMention(repo, comment, prNumber);
+              return relayMentions.handlePrReview(repo, prNumber, submittedAt);
             },
             evaluateTask,
             reconcileCodeHost: async (envelope) => {

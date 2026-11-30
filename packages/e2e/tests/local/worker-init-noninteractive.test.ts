@@ -181,10 +181,12 @@ cliTest(
   async () => {
     await withFixture(async (fixture) => {
       // Missing flags, text mode: every missing flag and variable in one line.
+      // Jira has a default query (open tickets labeled `devintern`), so
+      // `--task-query` is not among them.
       expectInputError(
         fixture,
         await fixture.run(["worker", "init", "--non-interactive", "--tracker", "jira"]),
-        "missing: --task-query, JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN.",
+        "missing: JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN.",
       );
 
       // Missing flags, JSON mode: the error is in the document, stderr stays empty.
@@ -327,8 +329,10 @@ cliTest(
       expect(refused.stdout).toBe("");
       expect(outputLines(refused.stderr)).toEqual([
         `❌ ${fixture.configPath} already exists with other settings; nothing was changed. Pass --yes to update its tracker, task_query, and repository entries (all other settings are kept).`,
-        expect.stringContaining("--task-query 'status=ready' --repo-from-cwd --yes --json"),
+        expect.stringContaining("--task-query 'status=ready' --repo-from-cwd --yes"),
       ]);
+      // Text output is for a person: the rerun hint leaves out the agent's --json.
+      expect(refused.stderr).not.toContain("--json");
       expect(readFileSync(fixture.configPath, "utf8")).toBe(configBefore);
       expect(fixture.hash(fixture.envPath)).toBe(envBefore);
 
@@ -365,15 +369,23 @@ cliTest(
       expect(writers).toHaveLength(1);
       expect(writers[0]!.error).toBeUndefined();
       expect(writers[0]!.result).toBe("success");
-      const refused = reports.filter((report) => report.filesWritten.length === 0);
-      expect(refused).toHaveLength(2);
-      for (const report of refused) {
+      const others = runs
+        .map((run, index) => ({ run, report: reports[index]! }))
+        .filter(({ report }) => report.filesWritten.length === 0);
+      expect(others).toHaveLength(2);
+      for (const { run, report } of others) {
+        if (report.result === "unchanged") {
+          // Started after the winner saved the same config: a no-op (exit 0).
+          expect(report.error).toBeUndefined();
+          expect(run.exitCode).toBe(0);
+          continue;
+        }
+        // Otherwise the write lock was held while the winner was writing.
         expect(report.result).toBe("failure");
         expect(report.checks).toEqual([]);
-        // Either the plan saw the finished workspace, or the write lock was held.
         expect(report.error).toMatch(/already exists|being modified|another|in progress|lock/i);
+        expect(run.exitCode).toBe(1);
       }
-      expect(runs.map((run) => run.exitCode).sort()).toEqual([0, 1, 1]);
       const config = readFileSync(fixture.configPath, "utf8");
       expect(config.match(/^\[\[repos\]\]$/gm)).toHaveLength(1);
       expect(fixture.config().repos).toHaveLength(1);
@@ -456,6 +468,30 @@ cliTest(
     });
   },
   240_000,
+);
+
+cliTest(
+  "worker init --non-interactive --start: with only sign-in left it records the intent and shrinks the next steps",
+  async () => {
+    await withFixture(async (fixture) => {
+      const result = await fixture.init(["--start", "--json"], {
+        env: { DEVINTERN_SKIP_LICENSE_CHECK: "0" },
+      });
+      expect(result.exitCode, result.stdout + result.stderr).toBe(2);
+      expectNoStackTrace(result);
+      const report = parseReport(result.stdout);
+      expect(report.result).toBe("action_required");
+      expect(report.start).toEqual({ result: "after_sign_in" });
+      // The completing `worker login` pairs the relay and starts the service,
+      // so neither is a separate step.
+      expect(report.nextSteps.map((step) => step.id)).toEqual(["sign-in"]);
+      const intentPath = join(fixture.workspaceDir, "state", "code", "start-after-sign-in.json");
+      expect(existsSync(intentPath)).toBe(true);
+      expect(JSON.parse(readFileSync(intentPath, "utf8"))).toMatchObject({ relay: true });
+      expect(fixture.workspaceFiles()).not.toContain("devintern-worker.service");
+    });
+  },
+  120_000,
 );
 
 cliTest(

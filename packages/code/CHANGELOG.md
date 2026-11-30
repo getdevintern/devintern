@@ -1,6 +1,99 @@
 # @devintern/code Changelog
 
-## [Unreleased]
+## [2.33.0] - 2026-11-30
+
+Dashboard and review release: the Pull requests page shows the worker's latest run on each PR, every dashboard page works at phone widths, and the Logs page names the folders it searched. The merge-safety reviewer no longer hears that CI passed when the PR head has no passing check, and browsers start inside the Claude Code native sandbox on Linux.
+
+### Added
+
+- **Latest worker run on each PR**: the dashboard's Pull requests page has a **Last activity** column showing the worker's latest run on each PR (such as an auto-merge escalation or a CI fix), with its status and reason, and links to that run. `GET /api/agent-prs` and `devintern worker prs --json` include an optional `latestRun` object for each PR
+- **Dashboard on phones**: every page has a layout for 360–390px viewports: a one-row status strip, tables shown as cards, wrapping paths and branches, 40px touch targets, a heatmap that fits its card, and a New task dialog with a sticky footer. Desktop layouts are unchanged
+- **Readable nth-weekday schedules**: Automations and Workspace show cron schedules like `0 4 * * 1#1` as "First Monday monthly, 04:00", `5L` as "Last Friday monthly", and weekday ranges like `1-3` as "Mon–Wed"
+
+### Fixed
+
+- **Browsers start inside the Claude Code native sandbox on Linux**: Chromium can't build its own sandbox under Claude Code's Bash sandbox, so agent-browser, Puppeteer, and the system Chromium aborted at launch with a core dump ("The SUID sandbox helper binary was found, but is not configured correctly"). Native-sandbox runs now start Chromium with `--no-sandbox` inside the agent sandbox, through `AGENT_BROWSER_ARGS`, `PUPPETEER_EXECUTABLE_PATH`, `CHROME_PATH`, and a new `DEVINTERN_CHROMIUM` launcher; values you set are kept. See `docs/code/sandboxing.md#claude-code-native-sandbox-details`
+- **Merge-safety reviewer told the truth about CI**: the reviewer prompt no longer says CI passed when the PR head has no checks or only skipped or neutral ones. It also says the review checkout has no installed dependencies. The relaxed rubric treats dependency upgrades as typically safe only when a CI check passed on the head
+- **Dashboard Logs empty state**: when no worker logs are found, the page says the worker writes `worker.stdout.log` and `worker.stderr.log` into its workspace home however it was started, lists the folders it looked in, and points to `devintern worker service logs`
+- **Overview Active work rows at 1180–1400px**: rows in a narrow Active work panel now stack instead of cutting off titles, repo names, and harness names
+
+### Technical
+
+- Knip dead-code ratchet added to `bun run lint`
+- Small simplifications in the dashboard server and notification message formatting
+- Docker `worker init` e2e test updated for the current setup flow
+
+## [2.32.0] - 2026-11-29
+
+Multi-team reliability release: after a worker crash, orphaned tracker tickets in workspaces with `[[teams]]` are recovered through the tracker of the team that picked them up.
+
+### Fixed
+
+- **Orphaned tickets recovered in multi-team workspaces**: after a hard crash, each in-flight ticket in a workspace with `[[teams]]` is commented on and moved back to To Do (or resumed when its branch has commits) through its own team's tracker. Tickets of a team that was removed or can no longer connect are only marked failed, and retry state is kept per team, so two teams sharing a ticket key (for example GitHub issue `20` in two repositories) no longer share an attempt count
+
+### Technical
+
+- Removed the unused `lib/prompt/untrusted-content` and `types/index` re-export shims
+- Offline e2e coverage for post-PR tracker transitions and PR-actioned dedupe on Linear, Asana, Azure DevOps, and Trello via an offline GitLab forge, and faster notification-delivery e2e tests
+- `utils` auto-update tests no longer depend on an ambient `DEVINTERN_NO_UPDATE`
+- Agent instructions require updating and running the offline e2e tests when CLI output changes
+
+## [2.31.0] - 2026-11-28
+
+Onboarding and reliability release: `worker init` checks the host first, has one sign-in step, defaults the ready-tasks query to a `devintern` label, and ends with a sample first task; `devintern init` and `devintern doctor` lead to the worker flow; headless setup reaches a running worker with `--start`. The worker service gets memory limits, ad-hoc tasks survive a service restart, usage limits are tracked for pinned and CI-repair runs, and auto-merge can act on teammates' PRs. `AGENT_HARNESS=deepseek` now runs DeepSeek's official `dsh` harness.
+
+### Upgrade notes
+
+- **`AGENT_HARNESS=deepseek` now runs DeepSeek's official `dsh` harness** (experimental, DEV-188). The community Reasonix adapter moved to its own id: existing Reasonix configurations must switch to `AGENT_HARNESS=reasonix` (CLI `reasonix`); the CLI warns when `dsh` is missing but the Reasonix CLI is installed
+- **The worker's systemd service gets memory limits.** `devintern worker service install` now writes `MemoryHigh`, `MemoryMax`, and `MemorySwapMax` (default 50%, 65%, and 15% of host RAM) and a restart burst limit, and existing units are reported as out of date until you reinstall them. Tune them with `[workspace.execution].memory_high_percent`, `memory_max_percent`, and `memory_swap_max_percent`. See `docs/code/worker.md#memory-limits`
+- **Interactive `worker init` no longer asks "Use the recommended worker settings?"**: a new workspace gets the recommended settings; run `devintern worker init --customize` to choose them one by one
+
+### Added
+
+- **Official DeepSeek Harness (experimental, DEV-188)**: `AGENT_HARNESS=deepseek` now selects DeepSeek's official `dsh` CLI through its documented `dsh headless` task mode, with `--json` for structured output. The adapter is verified against `@deepseek-ai/dsh` 0.2.1-rc.2, labeled experimental in harness selection and setup docs, and documents installation, `DEEPSEEK_API_KEY` headless authentication (the headless profile ignores GUI-saved credentials), profile-based model/effort configuration, and known limitations. Unattended spawns map `skipPermissions` to `DSH_PERMISSION_MODE=danger-full-access` (unless the user already set that variable), because headless has no approval answerer and the profile's default `workspace-write`/`ask` pair fails closed on escalation. Missing installs, credential failures, and unsupported settings produce actionable guidance, and the sandbox grants `~/.dsh` (or `DSH_HOME`) state access
+- **One-line install script**: `curl -fsSL https://raw.githubusercontent.com/getdevintern/devintern/main/scripts/install.sh | sh` installs DevIntern Code without sudo, is safe to re-run, and probes for every supported agent CLI. See `docs/code/quick-start.md`
+- **`devintern init` and `devintern doctor` route to the worker flow**: interactive `init` first asks how tickets should run (worker or manual runs) and starts the worker wizard by default; `doctor` runs the `worker doctor` checklist in a worker repository
+- **Default ready-tasks query**: each tracker that can filter by label defaults to open tickets labeled `devintern`. Enter accepts it in the wizard, `--task-query` is optional for a new headless workspace, and on GitHub and GitLab setup can create a missing label after a yes or with `--create-label`
+- **Missing query labels are flagged**: after the dry run, `worker init` checks each `label:` term against the repository's labels; the wizard asks whether to fix the query, create the label, or continue, and headless setup warns with a `fix-query` next step
+- **Host checks first**: `worker init` reports a missing agent CLI or git before the first question, with the install command
+- **One sign-in step**: interactive `worker init` asks a single "Sign in with GitHub to start your 14-day Worker Pilot (also connects instant events)" question only when the license needs it, then pairs the relay and waits for the GitHub App install (Enter skips; `--no-relay` leaves pairing out). `worker init --non-interactive --start` installs and starts the service when checks pass, or after the `worker login` that finishes sign-in
+- **Sample first task**: once the worker is running, the wizard offers to create a sample ticket matching the saved query (a task file for Markdown, or a `devintern worker add` ad-hoc task), waits for the run to start, and prints its dashboard link; headless setup adds a `try-first-task` next step and creates nothing
+- **The GitHub CLI token is reused** when `GITHUB_TOKEN` is unset; if `gh` is missing, signed out, or declined, the wizard asks for a pasted token instead of stopping
+- **Interactive `worker init` asks for the PR base branch** when the checkout is on a non-default branch and saves it as `[[repos]].default_branch`
+- **`[[repos]].auto_merge_team_prs`** (default `false`, GitHub only): teammates' non-draft, non-fork PRs go through the same auto-merge gates and policy as the agent's own
+- **Dashboard dependency links**: each dependency of a queued task links to its current status with a Re-queue / Retry button when its latest run can be retried, and a run's page lists the queued tasks it **Blocks**
+- **Memory-aware admission**: while the host or the worker's cgroup is under memory pressure, queued jobs wait (`waitingOn: "memory"`) instead of starting; running jobs are never interrupted
+
+### Fixed
+
+- **No-op runs the agent reports as `status=noop` succeed**: an ad-hoc task (`devintern worker add`) or a PR-opening automation whose agent made no changes and reported `status=noop` (for example, because the work had already merged) failed with `Implementation was not committed` unless `allow_no_changes` was set. It is now recorded as succeeded with a reason starting `noop:`, and no branch or PR is created. A `status=blocked` report with no changes now escalates instead of failing at commit. Runs with no marker, and tracker-ticket runs, behave as before
+- **Deferred PR runs no longer wait forever**: a CI fix, conflict resolution, or auto-merge run deferred by a usage limit stayed under "Waiting to retry" on the dashboard after its PR merged or closed, or after CI went green, because nothing would ever retry it. Those runs are now marked abandoned with the reason they were superseded, and the worker settles existing ones on startup
+- **Usage-limit reset times**: a clock-time reset such as `resets 2am (Asia/Ho_Chi_Minh)` resolves to its next occurrence in the labelled zone instead of being dropped when already past today, and automations pinned with `harness = "…"` record their limit, so later occurrences are skipped and "Run now" is refused until it resets
+- **CI repair runs through harness failover**: a usage limit retries the next harness instead of relaunching the limited one, conflict and auto-merge runs record the harness that actually ran, and a pinned `conflict_resolution_harness` waits for its limit to reset
+- **Ad-hoc tasks stay resumable when the service stops the worker**: task children that exit on SIGTERM during a drain are recorded as interrupted and resumed on startup instead of failed
+- **Base sync no longer retries forever** when runs are orphaned by worker exits; orphaned attempts count toward the retry cap and back off from the worker exit
+- **Stacked runs open their PR when their base merges**: the rebase is skipped when the base merged with a merge commit, and a conflicting rebase after a squash or rebase merge opens the PR and leaves the conflict to conflict resolution instead of escalating with no PR
+- **A resumed run's rewritten branch is published with a lease** instead of failing as diverged, so the recovery after a `stack_base` conflict can complete
+- **Server-side push rejections stop the hook-fix loop**: a push refused for a token scope (for example, missing `workflow`) fails once with the cause instead of starting 10 `hook-fix-push` agent runs
+- **@mentions on closed or merged PRs get a reply** explaining that the PR can't be changed and how to file the request instead, and no run starts
+- **Clearer GitHub token errors**: a 401 says the token is invalid, expired, or revoked and how to create one; the prompt links both token types with the required permissions; a rejected token must be re-entered; a token without access names the repository. `worker doctor` and headless `worker init` use the same text
+- **The licence error leads with the Worker Pilot**: the worker, `worker doctor`, and `worker service` say "Sign in to start your free 14-day Worker Pilot: `devintern worker login`", with `LICENSE_KEY` as the alternative for an existing licence; an invalid key reads "LICENSE_KEY is invalid or revoked."
+- **Human next steps in text output**: `worker service install` without `--json` shows the commands a person runs instead of the agent-oriented `--no-wait --json` forms
+- **Headless and interactive `worker init` write the same `workspace.toml`** for the recommended policy; headless setup can no longer report success on a rejected token, and the token source is reported correctly
+- **Wizard prompts are bounded**: required-field, menu, yes/no, and query re-prompts stop after repeated empty answers instead of hanging scripted or non-TTY callers
+- **Worker init wording**: no duplicate abort messages, a cleaner repository prompt, "GitHub" capitalized, no red error from `worker queue` before the first start, and a hint for `devintern: command not found` in non-interactive shells
+
+### Technical
+
+- One step engine runs both interactive and non-interactive `worker init`, so the two modes can no longer drift
+- Workspace paths and env loading use the shared `@devintern/workspace` package (DEV-200)
+- Agent outcome instructions confirm a pre-existing gate failure without `git stash` or `git worktree`, which the sandbox blocks
+- The tracker probe honors the Azure DevOps e2e fake base URL only under the e2e flag and for loopback URLs
+- Tests stub service-manager CLIs and clear an ambient `LICENSE_KEY`, so they can't restart the live worker or fail inside worker runs
+
+## [2.30.0] - 2026-11-27
+
+Onboarding release: set up a worker end to end from a terminal, a script, an SSH session, or a coding agent, with honest readiness at every step and the 14-day Worker Pilot reachable without a browser on the host. The relay routes events per worker, the background service is reliable, agent start failures stop looping silently, @mentions on human-authored PRs work, and a notification center (dashboard inbox, desktop, Slack, webhook) surfaces what needs you. Auto-merge waits on CI and reviews oversized diffs.
 
 ### Upgrade notes
 
@@ -8,14 +101,46 @@
 
 - **Auto-merge reads CI checks before merging a code PR.** A PR with a failing or pending check run or commit status on its head commit stays open, with a status comment naming the failing checks (and `auto_merge_review_label` for failing ones) instead of waiting silently. A repository without CI is the operator's choice, so a commit with no checks at all still merges on the remaining gates; set `auto_merge_require_checks = true` to require at least one passing check. **Who is affected:** workspaces with `auto_merge = true`. The GitHub credential now also needs read access to `Commit statuses` (and `Checks` for a GitHub App), for every auto-merged PR including those that only touch safe paths; if it cannot read them, the PR is not merged. Fine-grained personal access tokens cannot be granted `Checks`, so with one the worker reads the commit's combined CI state instead and names failing check runs only by count. See `docs/code/pr-follow-up.md#ci-checks` and `docs/code/configuration.md#github-authentication`
 
+- **Relay events are routed per worker.** Each worker now registers its own relay identity and owns the repos, GitLab projects, and tracker sources its workspace connected; a new worker starts at the current relay position instead of replaying buffered events. **Who is affected:** accounts with more than one worker on the relay. The first upgraded worker to start owns a shared repo; the other shows a doctor and log warning naming the owner and the `devintern worker connect … --takeover` command. Workers still on an older CLI receive only unowned events. See `docs/code/relay.md#multiple-workers-on-one-account`
+- **Release builds ignore `DEVINTERN_SKIP_LICENSE_CHECK` and `DEVINTERN_API_BASE`.** They only work in development builds now
+- **`auto_merge_review_large_diffs` is removed**: oversized diffs are always reviewed from the PR checkout. Remove the key from `workspace.toml`
+- **`--json` next steps have one shape**: every `nextSteps` entry from `worker init`, `worker doctor`, `worker service`, and `worker connect` is `{id, message, command, url?}`, and `worker status --json` / `worker overview --json` carry `schema`, `version`, and `result`. Scripts reading the old fields need updating
+- **An agent CLI that keeps failing to start is retried at most 5 times** (`DEVINTERN_AGENT_START_MAX_ATTEMPTS`), with backoff, then the run is marked failed with the agent's error
+
 ### Added
 
 - **`auto_merge_require_checks`** (default `false`, workspace-wide or per repo, repo wins) and `devintern auto-merge --require-checks`: code PRs merge only when at least one CI check passed on the head commit, so a commit with no checks waits; `skipped` and `neutral` checks do not count. A PR waiting on CI keeps being checked on the same commit and merges once CI passes; the reason shows in the status comment, on the dashboard's Auto-merge entry, and in `--dry-run` output, which also names failing or pending checks
 - **`worker doctor` reports GitHub credentials that can't read CI status**: with `[workspace].auto_merge` or `ci_failure_fix` on, a new **CI status access** row per GitHub repo fails when the token or GitHub App lacks `Commit statuses: Read` (or `Actions: Read` for CI fixes) and names the env file the token comes from. Before, the missing permission only showed up later, on a PR that would not merge. Missing `Checks` is only a note for tokens (fine-grained tokens can't get it) and a warning for an App; network errors warn. The worker runs the same probe at startup and prints one warning line per failing repo. See `docs/code/configuration.md#github-authentication`
+- **Headless worker setup**: `devintern worker init --non-interactive` (with `--tracker`, `--task-query`, `--repo-from-cwd`, `--env-file`, `--remove-env-file`, `--yes`, `--json`) sets up a worker from a coding agent, script, or SSH session; re-running with the same flags is a no-op (`unchanged`), and a failed credential, query, or repository check leaves no config behind. See `docs/code/worker.md`
+- **Worker Pilot from headless hosts**: `devintern worker login github --no-wait` / `--complete` and `worker init --sign-in <method>`; not being signed in yet is reported as `action_required` (exit 2), not a broken setup. Sign-in on a host without a browser can be finished by pasting the callback address, and a repeated `--no-wait` reuses the same link while it is valid
+- **`devintern worker service install|start|stop|restart|status|uninstall|logs`**: a non-interactive systemd/launchd service with honest status; installing an unchanged, running service does not restart it
+- **Relay pairing without a terminal**: `devintern worker connect github --no-wait --json` and non-interactive Sentry connect; an already-installed GitHub App pairs through the relay authorize URL; `worker doctor` gains a **Relay** row
+- **`worker doctor` reports a `setup` state** (`complete`, `ready`, `action_required`, `not_ready`) and a one-line summary, checks that the GitHub token can push (API permission plus a dry-run push), and gives specific fixes (`fix-credentials`, `fix-query`, `fix-repo-access`, `fix-sandbox`)
+- **Interactive `worker init` is shorter**: one "Use the recommended worker settings?" question replaces the CI, conflict, active-hours, and Sentry questions; Enter skips the sign-in wait; Ctrl+C says what was saved and how to resume; the licence step leads with the free Worker Pilot. It reuses the tracker settings `devintern init` saved and promotes a `manual_only` repo to a worker repo (also via `worker add-repo`)
+- **Notification center**: a dashboard bell, inbox (`#/inbox`), and Overview "Needs you" block, plus desktop, Slack, and signed-webhook delivery with a daily digest; DevIntern-side failures get their own outcome class, real cause, and `internal_error` notifications
+- **Run lineage**: run details show "Sourced from" and "Spawned work" for delegated tasks and `devpm` tickets
+- **Dashboard help section**: report a bug or request a feature from the sidebar, without a run
+- **Plugins get `context.pipelineDir`** to resolve paths relative to the pipeline file (DEV-202)
+- **Auto-merge waits on failing or pending CI** (DEV-198) and reviews oversized diffs from the PR checkout instead of leaving them open
+
+### Fixed
+
+- **@devintern-ai mentions on human-authored PRs now run**: a mention in a PR conversation comment reached a review handler that only read reviews, and relay reviews on non-agent PRs were dropped. Child job output under the service now reaches the worker logs instead of only journald
+- **Agent start failures are visible**: `worker status`, `worker queue`, and `worker service status` show an "Agent start" section with the error and a fix hint; debug worktrees for repeated failures are pruned
+- **Blank machines**: `GITHUB_TOKEN` is given to git for HTTPS remotes, so private repos clone; commits work on hosts without a git identity (the token user's noreply address is used); `service install` works from a bare shell without `XDG_RUNTIME_DIR`
+- **Tracker probes**: Jira credentials are checked with `/myself` (anonymous project search no longer passes), GitHub checks repository access, Trello resolves short board ids; a Jira-style query for the GitHub tracker is rejected with a hint
+- **Readiness finds an agent CLI configured only in the workspace `.env`** instead of reporting it not installed
+- **Relay pairing failures are reported** instead of waiting as pending
+- **Usage limits are charged to the harness the run used**, so failover no longer closes the whole chain
+- **Stacked runs survive their base PR merging mid-run** and keep the work on failure
+- **Doctor and sandbox load the registered checkout's workspace env**; `devintern init` writes the chosen tracker and exits cleanly on Ctrl+D; env files stay owner-only when the wizard rewrites them; `--repo-from-cwd` records the default branch
+- **Secrets**: tracker processing-failure comments are redacted, and all redactors share one credential pattern list
 
 ### Technical
 
 - Tests no longer append fixture tasks to the surrounding DevIntern run's outputs when run inside an agent run (phantom "delegated N tasks" notifications)
+- The legacy per-checkout worker lock is removed (DEV-204)
+- Onboarding golden-path e2e suite runs nightly and gates releases, with a smoke test of the published package
 
 ## [2.29.0] - 2026-11-25
 

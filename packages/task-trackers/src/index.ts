@@ -9,6 +9,7 @@ export {
   sanitizeDomain,
   sanitizeGitlabBaseUrl,
 } from "./config/load-tracker-config.ts";
+export { AZURE_DEVOPS_FAKE_OPT_IN, azureDevOpsFakeBaseUrl } from "./config/azure-devops-fake.ts";
 export type { ConfiguredTracker, TrackerId, TrackerMeta } from "./config/tracker-meta.ts";
 export {
   TRACKER_IDS,
@@ -24,6 +25,7 @@ export {
 export { fetchWithRetry } from "@devintern/utils";
 
 export * from "./clients/index.ts";
+export * from "./init/github-token-guidance.ts";
 export * from "./init/wizard-core.ts";
 export * from "./jira/index.ts";
 export * from "./markdown/index.ts";
