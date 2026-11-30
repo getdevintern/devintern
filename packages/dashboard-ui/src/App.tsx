@@ -80,13 +80,27 @@ export function App() {
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
 
-  // Keep the active tab visible when the tab row scrolls (narrow screens).
+  // Centre the active tab when the tab row scrolls (narrow screens) and show an
+  // edge fade only on the side that still has hidden tabs.
   useEffect(() => {
-    const reveal = () =>
+    const nav = document.querySelector<HTMLElement>(".dashboard-nav");
+    const fades = () => {
+      if (!nav) return;
+      const start = nav.scrollLeft > 2;
+      const end = nav.scrollLeft + nav.clientWidth < nav.scrollWidth - 2;
+      nav.style.setProperty("--nav-fade-start", start ? "36px" : "0px");
+      nav.style.setProperty("--nav-fade-end", end ? "36px" : "0px");
+    };
+    const reveal = () => {
       document
         .querySelector(".dashboard-nav-link-active")
-        ?.scrollIntoView({ inline: "nearest", block: "nearest" });
+        ?.scrollIntoView({ inline: "center", block: "nearest" });
+      fades();
+    };
     reveal();
+    // Web fonts change tab widths after first paint; centre again once loaded.
+    void document.fonts?.ready.then(reveal);
+    nav?.addEventListener("scroll", fades, { passive: true });
     // A resize can clip the active tab again; debounce so a drag costs one scroll.
     let timer: ReturnType<typeof setTimeout> | undefined;
     const onResize = () => {
@@ -96,6 +110,7 @@ export function App() {
     window.addEventListener("resize", onResize);
     return () => {
       clearTimeout(timer);
+      nav?.removeEventListener("scroll", fades);
       window.removeEventListener("resize", onResize);
     };
   }, [route.view]);
@@ -170,9 +185,14 @@ export function App() {
             </>
           ) : (
             <>
-              <Button size="sm" className="dashboard-new-task" onClick={() => setNewTaskOpen(true)}>
+              <Button
+                size="sm"
+                className="dashboard-new-task"
+                aria-label="New task"
+                onClick={() => setNewTaskOpen(true)}
+              >
                 <Plus aria-hidden="true" />
-                New task
+                <span className="new-task-label">New task</span>
               </Button>
               <NewTaskDialog open={newTaskOpen} onOpenChange={setNewTaskOpen} />
             </>

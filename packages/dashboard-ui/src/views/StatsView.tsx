@@ -338,7 +338,7 @@ export function SummaryRow({ stats }: { stats: Stats }) {
 function HarnessTable({ rows }: { rows: Stats["byHarness"] }) {
   const num = "px-2 text-right tabular-nums sm:px-4";
   return (
-    <div className="overflow-hidden rounded-lg border border-border bg-card">
+    <div className="overflow-x-auto rounded-lg border border-border bg-card">
       <Table>
         <TableHeader>
           <TableRow>
@@ -432,7 +432,7 @@ export function StatsView() {
 
   return (
     <div className="space-y-4">
-      <div>
+      <div className="stats-window">
         <FilterGroup
           options={WINDOWS}
           value={window}

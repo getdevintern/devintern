@@ -27,7 +27,7 @@ const mixedQueue: WorkerResponse["queue"] = {
 test("a live worker lock shows running with its pid", () => {
   const html = render({ status: "running", pid: 4242 });
 
-  expect(html).toContain("worker running");
+  expect(html.replace(/<[^>]+>/g, "")).toContain("worker running");
   expect(html).toContain(" (pid 4242)");
   // The running state drives the green chip styling.
   expect(html).toContain('data-state="running"');
@@ -36,7 +36,7 @@ test("a live worker lock shows running with its pid", () => {
 test("a stale worker lock (dead pid) shows stopped", () => {
   const html = render({ status: "stopped", pid: 999999999 });
 
-  expect(html).toContain("worker stopped");
+  expect(html.replace(/<[^>]+>/g, "")).toContain("worker stopped");
   expect(html).toContain('data-state="stopped"');
 });
 
@@ -45,8 +45,8 @@ test("an undeterminable worker says unknown instead of claiming stopped", () => 
 
   // No lock file in any known location (different directory than the worker)
   // must not be reported as a stopped worker.
-  expect(html).toContain("worker status unknown");
-  expect(html).not.toContain("worker stopped");
+  expect(html.replace(/<[^>]+>/g, "")).toContain("worker status unknown");
+  expect(html.replace(/<[^>]+>/g, "")).not.toContain("worker stopped");
   expect(html).toContain("title=");
 });
 
@@ -59,7 +59,7 @@ test("an unverifiable pid-namespace lock says the lock exists, not that none was
   });
 
   expect(html).toContain('data-state="unknown"');
-  expect(html).toContain("worker status unknown");
+  expect(html.replace(/<[^>]+>/g, "")).toContain("worker status unknown");
   expect(html).toContain("(pid 4242)");
   expect(html).toContain("another PID namespace");
   expect(html).toContain("/home/u/.devintern/.worker.lock");

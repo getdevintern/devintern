@@ -143,7 +143,7 @@ export function LogsView() {
 
   return (
     <div>
-      <div className="toolbar">
+      <div className="toolbar logs-toolbar">
         <FilterGroup
           options={LEVEL_FILTERS}
           value={level}

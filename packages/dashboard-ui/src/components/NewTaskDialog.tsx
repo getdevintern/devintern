@@ -185,7 +185,11 @@ export function NewTaskForm({
             onValueChange={(repo) => onDraftChange({ ...draft, repo, team: undefined })}
             disabled={submitting}
           >
-            <SelectTrigger id="new-task-repo" size="sm" className="w-full sm:max-w-xs">
+            <SelectTrigger
+              id="new-task-repo"
+              size="sm"
+              className="w-full data-[size=sm]:h-10 sm:max-w-xs sm:data-[size=sm]:h-8"
+            >
               <SelectValue placeholder="Choose a repository">{draft.repo || undefined}</SelectValue>
             </SelectTrigger>
             <SelectContent>
@@ -208,7 +212,11 @@ export function NewTaskForm({
               onValueChange={(team) => onDraftChange({ ...draft, team })}
               disabled={submitting}
             >
-              <SelectTrigger id="new-task-team" size="sm" className="w-full sm:max-w-xs">
+              <SelectTrigger
+                id="new-task-team"
+                size="sm"
+                className="w-full data-[size=sm]:h-10 sm:max-w-xs sm:data-[size=sm]:h-8"
+              >
                 <SelectValue placeholder="Choose a team">{draft.team || undefined}</SelectValue>
               </SelectTrigger>
               <SelectContent>
@@ -233,7 +241,7 @@ export function NewTaskForm({
           <Input
             id="new-task-title"
             ref={titleRef}
-            className="h-8"
+            className="h-10 sm:h-8"
             value={draft.title}
             onChange={(event) => onDraftChange({ ...draft, title: event.target.value })}
             onKeyDown={onTitleKeyDown}
@@ -264,7 +272,7 @@ export function NewTaskForm({
           </div>
           <Textarea
             id="new-task-body"
-            className="h-56 max-h-[40vh] resize-y overflow-y-auto font-mono [field-sizing:fixed]"
+            className="h-40 max-h-[40vh] sm:h-56 resize-y overflow-y-auto font-mono [field-sizing:fixed]"
             value={draft.body}
             onChange={(event) => onDraftChange({ ...draft, body: event.target.value })}
             onKeyDown={onBodyKeyDown}
@@ -288,14 +296,27 @@ export function NewTaskForm({
         </FieldError>
       ) : null}
 
-      <DialogFooter className="items-center">
+      <DialogFooter className="sticky bottom-0 z-10 -mx-5 -mb-5 flex-row flex-wrap items-center gap-2 border-t border-border bg-popover px-5 py-3 sm:static sm:z-auto sm:mx-0 sm:mb-0 sm:border-t-0 sm:bg-transparent sm:p-0">
         {invalid && isTaskDraftDirty(draft) ? (
-          <span className="mr-auto text-xs text-subtle-foreground">{invalid}</span>
+          <span className="w-full text-xs text-subtle-foreground sm:mr-auto sm:w-auto">
+            {invalid}
+          </span>
         ) : null}
-        <Button type="button" variant="ghost" onClick={onCancel} disabled={submitting}>
+        <Button
+          type="button"
+          variant="ghost"
+          className="h-10 flex-1 sm:h-8 sm:flex-none"
+          onClick={onCancel}
+          disabled={submitting}
+        >
           Cancel
         </Button>
-        <Button type="submit" disabled={invalid !== null} aria-busy={submitting || undefined}>
+        <Button
+          type="submit"
+          className="h-10 flex-[2] sm:h-8 sm:flex-none"
+          disabled={invalid !== null}
+          aria-busy={submitting || undefined}
+        >
           <Send aria-hidden="true" />
           {submitting ? "Enqueuing…" : "Enqueue task"}
         </Button>
@@ -469,7 +490,7 @@ function NewTaskSession({ onClose }: { onClose: () => void }) {
       <Button
         variant="ghost"
         size="icon-sm"
-        className="absolute top-3 right-3"
+        className="absolute top-2 right-2 size-10 sm:top-3 sm:right-3 sm:size-7"
         onClick={requestClose}
         disabled={submitting}
         aria-label="Close"
