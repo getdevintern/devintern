@@ -11,9 +11,10 @@
  * The original implementation summary stays the base (its Why, Scope,
  * Tradeoffs, and Blast Radius describe the task as a whole). Every later
  * pass's "What changed" is appended under "Changes after review", and its
- * "Verification" under "Verification after review", with checks a later pass
- * could not run (or a `--no-verify` commit) lifted to the top of Verification
- * so an earlier "passes" is never the last word.
+ * "Verification" under "Verification after review". A check a later pass
+ * reports it could not run (or a `--no-verify` commit) is lifted to the top of
+ * Verification, unless a pass after it reports that check again, so an earlier
+ * "passes" is never the last word and a later rerun is not hidden either.
  */
 import { writeFileSync } from "fs";
 import { join } from "path";
@@ -28,23 +29,28 @@ import { extractImplementationSummary } from "./implementation-summary";
 import type { AutoReviewLoopResult, ReviewFeedbackItem } from "../../types/auto-review";
 
 /** One code-changing pass after the original implementation session. */
-export interface DeliveryPass {
+interface DeliveryPass {
   /** Reader-facing name, such as "Verification fix 1" or "Auto-review fix 2". */
   label: string;
-  /** The pass's agent output (or an already-extracted summary). */
-  output: string;
+  /** The summary block the pass reported (without markers). */
+  summary?: string;
+  /**
+   * A bounded tail of the pass's output when it reported no summary block.
+   * It is only scanned for caveats, never shown as the pass's changes.
+   */
+  unparsedTail?: string;
   /** Findings the pass was asked to address, one line each. */
   addressed?: string[];
 }
 
 /**
- * Lines in a later pass that say a check did not run or was bypassed. Such a
- * line must stay visible even when an earlier pass reported the check passing.
+ * A line that says a check did not run or was bypassed. Such a line must stay
+ * visible even when an earlier pass reported the check passing.
  */
 const CAVEAT_PATTERN =
   /--no-verify|\b(?:could ?n[o']t|can ?n[o']t|cannot|unable to|did ?n[o']t|was ?n[o']t|were ?n[o']t|not) (?:be )?(?:run|ran|execute|executed)\b|\bskipped\b|\bunproven\b/i;
 
-/** Bound on one fallback pass report when the agent wrote no summary block. */
+/** Bound on one fallback pass output when the agent wrote no summary block. */
 const FALLBACK_PASS_REPORT_LENGTH = 2_000;
 
 /** Instructions appended to fix-pass prompts so their output can be merged. */
@@ -62,21 +68,26 @@ ${SUMMARY_END}
 Do not repeat the instructional placeholder text above in your summary.`;
 
 /**
- * The summary a pass reported, or a bounded tail of its output when it wrote none.
+ * Split a pass's output into the summary it reported, or, when it wrote no
+ * complete summary block, a bounded tail of the raw output.
  *
  * @param output - The pass's agent output
  */
-export function summarizePassOutput(output: string): string {
+export function splitPassOutput(output: string): { summary?: string; unparsedTail?: string } {
+  const trimmed = output.trim();
+  if (!trimmed) return {};
   const summary = extractImplementationSummary(output).trim();
-  if (summary !== output.trim()) return summary;
-  // No complete summary block: the whole transcript came back. Keep only its
-  // tail so a long progress log cannot swamp the briefing.
-  return summary.length > FALLBACK_PASS_REPORT_LENGTH
-    ? `…${summary.slice(-FALLBACK_PASS_REPORT_LENGTH)}`
-    : summary;
+  // extractImplementationSummary returns the whole output when no block exists.
+  if (summary !== trimmed) return { summary };
+  return {
+    unparsedTail:
+      trimmed.length > FALLBACK_PASS_REPORT_LENGTH
+        ? `…${trimmed.slice(-FALLBACK_PASS_REPORT_LENGTH)}`
+        : trimmed,
+  };
 }
 
-/** Lines from a pass report that say a check did not run or was bypassed. */
+/** Lines from a report that say a check did not run or was bypassed. */
 function caveatLines(report: string): string[] {
   const lines: string[] = [];
   for (const raw of report.split("\n")) {
@@ -89,30 +100,100 @@ function caveatLines(report: string): string[] {
   return lines;
 }
 
+/** Words that do not identify which check a caveat is about. */
+const CHECK_STOPWORDS = new Set([
+  "a",
+  "an",
+  "and",
+  "the",
+  "of",
+  "to",
+  "for",
+  "with",
+  "was",
+  "were",
+  "be",
+  "been",
+  "it",
+  "they",
+  "them",
+  "this",
+  "these",
+  "test",
+  "tests",
+  "check",
+  "checks",
+  "suite",
+  "suites",
+  "also",
+  "still",
+  "yet",
+  "run",
+  "bun",
+]);
+
+/**
+ * The words naming the check a caveat is about: the text before its reason
+ * ("knip could not run in the sandbox" → `knip`, "Not run: offline e2e" →
+ * `offline`, `e2e`). Empty for a `--no-verify` commit, which a later pass
+ * cannot undo, and when no check name is recognizable.
+ */
+function caveatCheckTerms(caveat: string): string[] {
+  if (/--no-verify/i.test(caveat)) return [];
+  const subject = caveat
+    .replace(new RegExp(CAVEAT_PATTERN.source, "gi"), " ")
+    .split(/\b(?:in|on|inside|under|because|due|since|as|here|locally)\b|[—(;]/i)[0]
+    .toLowerCase();
+  return (subject.match(/[a-z0-9][a-z0-9._/-]*/g) ?? []).filter(
+    (term) => !CHECK_STOPWORDS.has(term),
+  );
+}
+
+/** Whether a later report mentions every term naming the caveat's check. */
+function mentionedLater(caveat: string, laterReports: readonly string[]): boolean {
+  const terms = caveatCheckTerms(caveat);
+  if (terms.length === 0) return false;
+  return laterReports.some((report) =>
+    report
+      .toLowerCase()
+      .split("\n")
+      .some((line) => terms.every((term) => line.includes(term))),
+  );
+}
+
 interface ParsedPass {
   label: string;
   sections: Partial<Record<PrBodySectionKey, string>>;
   addressed: string[];
-  caveats: string[];
+  /** Caveat lines with the label they are shown under. */
+  caveats: Array<{ label: string; line: string }>;
+  /** The text later caveats are checked against (its verification notes). */
+  verificationText: string;
 }
 
 function parsePass(pass: DeliveryPass): ParsedPass {
-  const report = summarizePassOutput(pass.output);
+  const sections = pass.summary ? parseSummarySections(pass.summary) : {};
+  const verificationText = sections.verification ?? pass.unparsedTail ?? "";
+  const caveats = sections.verification
+    ? caveatLines(sections.verification).map((line) => ({ label: pass.label, line }))
+    : caveatLines(pass.unparsedTail ?? "").map((line) => ({
+        label: `${pass.label} (unparsed output)`,
+        line,
+      }));
   return {
     label: pass.label,
-    sections: parseSummarySections(report),
+    sections,
     addressed: pass.addressed ?? [],
-    caveats: caveatLines(report),
+    caveats,
+    verificationText,
   };
 }
 
 function renderPassChanges(pass: ParsedPass): string {
-  const parts = [`**${pass.label}:**`];
-  if (pass.sections["what-changed"]) parts.push(pass.sections["what-changed"]);
+  const parts = [`**${pass.label}:**`, pass.sections["what-changed"] ?? "No summary reported."];
   if (pass.addressed.length > 0) {
     parts.push(`Findings addressed:\n${pass.addressed.map((item) => `- ${item}`).join("\n")}`);
   }
-  if (parts.length === 1) parts.push("No summary reported.");
   return parts.join("\n");
 }
 
@@ -143,12 +224,17 @@ export function composeDeliverySummary(base: string, passes: readonly DeliveryPa
     .filter(Boolean)
     .join("\n\n");
 
-  const caveats = parsedPasses.flatMap((pass) =>
-    pass.caveats.map((line) => `- ${pass.label}: ${line}`),
-  );
+  // A caveat stays only while no later pass mentions the same check: "Not run:
+  // offline e2e" followed by a pass that ran them 3/3 is no longer true.
+  const caveats = parsedPasses.flatMap((pass, index) => {
+    const later = parsedPasses.slice(index + 1).map((next) => next.verificationText);
+    return pass.caveats
+      .filter((caveat) => !mentionedLater(caveat.line, later))
+      .map((caveat) => `- ${caveat.label}: ${caveat.line}`);
+  });
   const verification = [
     caveats.length > 0
-      ? `**Reported by passes after the initial implementation (supersedes earlier results):**\n${caveats.join("\n")}`
+      ? `**Checks a later pass could not run or bypassed (no later pass reports them):**\n${caveats.join("\n")}`
       : "",
     sections.verification ?? "",
     "### Verification after review",
@@ -234,13 +320,15 @@ export class DeliveryBriefing {
   }
 
   /**
-   * Replace the base with a re-implementation (the plan follow-up) while no
-   * later pass has run.
+   * Record a re-implementation (the plan follow-up): it replaces the base
+   * while no later pass has run, and is recorded as a pass otherwise (a
+   * repair whose output looked like a plan) so its changes are not lost.
    *
    * @returns The output, for assignment to the delivery state
    */
   rebase(output: string): string {
-    if (this.passes.length === 0) this.base = output;
+    if (this.passes.length > 0) return this.record("Plan implementation", output);
+    this.base = output;
     this.latestSessionOutput = output;
     return output;
   }
@@ -254,7 +342,7 @@ export class DeliveryBriefing {
    */
   record(prefix: string, output: string): string {
     this.latestSessionOutput = output;
-    this.add({ label: this.nextLabel(prefix), output });
+    this.add({ label: this.nextLabel(prefix), ...splitPassOutput(output) });
     return output;
   }
 
@@ -264,7 +352,8 @@ export class DeliveryBriefing {
       if (entry.addressed.length === 0) continue;
       this.add({
         label: this.nextLabel("Auto-review fix"),
-        output: entry.fixSummary ?? "",
+        summary: entry.fixSummary,
+        unparsedTail: entry.fixOutputTail,
         addressed: entry.addressed.map(describeAddressedFinding),
       });
     }

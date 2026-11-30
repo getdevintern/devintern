@@ -143,6 +143,17 @@ describe("runAutoReviewLoop", () => {
     expect(result.history[1].fixSummary).toBeUndefined();
   });
 
+  test("keeps only a bounded tail of a fix pass without a summary block", async () => {
+    const { deps } = fakeDeps([unapproved, approvedClean]);
+    const review = deps.runAgentPrompt;
+    deps.runAgentPrompt = async (prompt, ...rest) =>
+      prompt.includes("**Review Iteration**") ? review(prompt, ...rest) : "fixed it; e2e skipped";
+    const result = await run(deps, 2);
+
+    expect(result.history[0].fixSummary).toBeUndefined();
+    expect(result.history[0].fixOutputTail).toBe("fixed it; e2e skipped");
+  });
+
   test("a cap of one still runs the fixer, then reviews the fix", async () => {
     const { deps, actions } = fakeDeps([unapproved]);
     const result = await run(deps, 1);

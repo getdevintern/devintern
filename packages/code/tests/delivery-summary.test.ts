@@ -7,7 +7,7 @@ import {
   composeDeliverySummary,
   DeliveryBriefing,
   renderDeliveryOutput,
-  summarizePassOutput,
+  splitPassOutput,
 } from "../src/lib/agent/delivery-summary";
 import { parseImplementationOutcome } from "../src/lib/agent/implementation-outcome";
 import { readImplementationReport } from "../src/lib/agent/implementation-report";
@@ -57,19 +57,19 @@ The flat-count rule also requires an unchanged severity mix.
 - Offline e2e: 3/3 pass`;
 
 const autoReviewFix2 = `## What changed
-Identifier matching ignores stopwords.
+Identifier matching ignores stopwords. Draft PRs are now skipped by the hook.
 ## Verification
 - knip could not run in the sandbox
 - Committed with \`--no-verify\``;
 
 const passes = [
-  { label: "Verification fix 1", output: verifyFix },
+  { label: "Verification fix 1", ...splitPassOutput(verifyFix) },
   {
     label: "Auto-review fix 1",
-    output: autoReviewFix1,
+    summary: autoReviewFix1,
     addressed: ["[high] Severity mix ignored in `src/a.ts`:12"],
   },
-  { label: "Auto-review fix 2", output: autoReviewFix2 },
+  { label: "Auto-review fix 2", summary: autoReviewFix2 },
 ];
 
 describe("composeDeliverySummary", () => {
@@ -118,17 +118,53 @@ describe("composeDeliverySummary", () => {
     expect(verification).toContain("Later entries supersede earlier results");
   });
 
-  test("a pass without a summary reports its findings and a bounded tail", () => {
-    const summary = composeDeliverySummary(implementation, [
-      { label: "Auto-review fix 1", output: "", addressed: ["[medium] Missing test"] },
-      { label: "Auto-review fix 2", output: "x".repeat(5_000) },
-    ]);
+  test("a check a later pass reran is not reported as not run", () => {
+    const verification = parsePrBodySections(
+      composeDeliverySummary(implementation, [
+        {
+          label: "Verification fix 1",
+          summary:
+            "## What changed\nx\n## Verification\n- Not run: offline e2e\n- knip could not run in the sandbox",
+        },
+        {
+          label: "Auto-review fix 1",
+          summary: "## What changed\ny\n## Verification\n- offline e2e: 3/3 pass",
+        },
+      ]),
+    ).verification!;
+    const caveats = verification.slice(0, verification.indexOf("(including knip): passes"));
 
-    expect(summary).toContain(
-      "**Auto-review fix 1:**\nFindings addressed:\n- [medium] Missing test",
+    expect(caveats).not.toContain("offline e2e");
+    expect(caveats).toContain("Verification fix 1: knip could not run in the sandbox");
+    expect(verification).toContain("**Auto-review fix 1:**\n- offline e2e: 3/3 pass");
+  });
+
+  test("caveats come only from a pass's verification notes", () => {
+    const verification = parsePrBodySections(
+      composeDeliverySummary(implementation, passes),
+    ).verification!;
+    expect(verification).not.toContain("Draft PRs are now skipped");
+  });
+
+  test("a pass without a summary reports its findings, never its raw output", () => {
+    const tail = `${"progress noise ".repeat(400)}\nRan bun run test; e2e skipped.`;
+    const summary = composeDeliverySummary(implementation, [
+      { label: "Auto-review fix 1", addressed: ["[medium] Missing test"] },
+      { label: "Auto-review fix 2", ...splitPassOutput(tail) },
+    ]);
+    const sections = parsePrBodySections(summary);
+
+    expect(sections["what-changed"]).toContain(
+      "**Auto-review fix 1:**\nNo summary reported.\nFindings addressed:\n- [medium] Missing test",
     );
-    expect(summary).toContain("**Auto-review fix 1:**\nNot reported.");
-    expect(summarizePassOutput("x".repeat(5_000)).length).toBeLessThan(2_100);
+    expect(sections["what-changed"]).toContain("**Auto-review fix 2:**\nNo summary reported.");
+    expect(sections["what-changed"]).not.toContain("progress noise");
+    expect(sections.verification).toContain(
+      "Auto-review fix 2 (unparsed output): Ran bun run test; e2e skipped.",
+    );
+    expect(sections.verification).toContain("**Auto-review fix 1:**\nNot reported.");
+    expect(splitPassOutput(tail).unparsedTail!.length).toBeLessThan(2_100);
+    expect(splitPassOutput("   ")).toEqual({});
   });
 });
 
@@ -159,6 +195,17 @@ describe("DeliveryBriefing", () => {
     expect(briefing.render(implementation)).toBe(implementation);
     expect(briefing.rebase("plan output")).toBe("plan output");
     expect(briefing.render("plan output")).toBe("plan output");
+  });
+
+  test("a plan implementation after a repair is recorded as a later pass", () => {
+    const briefing = new DeliveryBriefing(implementation);
+    briefing.record("Verification fix", verifyFix);
+    const plan = report("## What changed\nImplemented the repair plan.\n## Verification\nok");
+    expect(briefing.rebase(plan)).toBe(plan);
+
+    const summary = extractImplementationSummary(briefing.render(plan));
+    expect(summary).toContain("finding count stayed flat");
+    expect(summary).toContain("**Plan implementation 1:**\nImplemented the repair plan.");
   });
 
   test("rewrites the implementation report the run stage is recorded from", () => {

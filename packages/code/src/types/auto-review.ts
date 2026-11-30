@@ -127,7 +127,9 @@ export interface AutoReviewLoopResult {
     iteration: number;
     feedback: ReviewFeedback;
     addressed: ReviewFeedbackItem[];
-    /** What the fix pass after this review reported (its summary block, or a bounded tail) */
+    /** The summary block the fix pass after this review reported */
     fixSummary?: string;
+    /** A bounded tail of the fix pass's output when it reported no summary block */
+    fixOutputTail?: string;
   }>;
 }

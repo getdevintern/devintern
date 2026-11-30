@@ -28,7 +28,7 @@ import {
   HEADLESS_AGENT_STDIO,
 } from "../agent/spawn";
 import { resolveAgentEffort, resolveAgentModel } from "../agent/model";
-import { FIX_PASS_SUMMARY_INSTRUCTIONS, summarizePassOutput } from "../agent/delivery-summary";
+import { FIX_PASS_SUMMARY_INSTRUCTIONS, splitPassOutput } from "../agent/delivery-summary";
 import { loadPrompt } from "../prompts/loader";
 import { untrustedContentBlock } from "../prompts/untrusted-content";
 import {
@@ -852,10 +852,10 @@ export async function runAutoReviewLoop(
     console.log("🤖 Running Agent to address feedback...");
     fixCycles++;
 
-    let fixSummary: string | undefined;
+    let fixReport: { summary?: string; unparsedTail?: string } = {};
     try {
       const fixOutput = await deps.runAgentPrompt(fixPrompt, workingDir, harness, executablePath);
-      fixSummary = fixOutput.trim() ? summarizePassOutput(fixOutput) : undefined;
+      fixReport = splitPassOutput(fixOutput);
     } catch (error) {
       if (error instanceof UsageLimitError) {
         throw error;
@@ -899,7 +899,8 @@ export async function runAutoReviewLoop(
       iteration,
       feedback: currentFeedback,
       addressed: toAddress,
-      ...(fixSummary === undefined ? {} : { fixSummary }),
+      ...(fixReport.summary === undefined ? {} : { fixSummary: fixReport.summary }),
+      ...(fixReport.unparsedTail === undefined ? {} : { fixOutputTail: fixReport.unparsedTail }),
     });
 
     // An approval that still lists blocking items does not end the loop here:

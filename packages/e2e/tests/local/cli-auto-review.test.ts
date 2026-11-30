@@ -92,6 +92,8 @@ test.skipIf(!existsSync(cliPath))(
       expect(report).toContain("**Auto-review fix 1:**");
       expect(report).toContain("now exports Hello, reviewer!");
       expect(report).toContain("Findings addressed:\n- [medium] The fixture test only checks");
+      // A check the fix pass could not run is lifted above the earlier results.
+      expect(report).toContain("- Auto-review fix 1: Not run: fixture tests");
 
       const firstFeedback = readJson(join(outputDir, "iteration-1", "feedback.json")) as {
         items: Array<Record<string, unknown>>;
