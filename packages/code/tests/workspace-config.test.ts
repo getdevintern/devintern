@@ -518,6 +518,51 @@ pr_labels = [""]
     ).toThrow(/\[\[repos\]\]\[0\]\.pr_labels must be an array of non-empty strings/);
   });
 
+  test("parses pr_attribution with per-repo inheritance and override", () => {
+    const config = parseWorkspaceConfig(`
+[defaults]
+tracker = "jira"
+pr_attribution = false
+
+[[repos]]
+name = "backend"
+remote = "git@github.com:acme/backend.git"
+pr_attribution = true
+
+[[repos]]
+name = "frontend"
+remote = "git@github.com:acme/frontend.git"
+`);
+
+    expect(config.defaults.prAttribution).toBe(false);
+    expect(findRepo(config, "backend")?.prAttribution).toBe(true);
+    expect(findRepo(config, "frontend")?.prAttribution).toBe(false);
+  });
+
+  test("leaves pr_attribution unset when the key is absent", () => {
+    const config = parseWorkspaceConfig(`
+[defaults]
+tracker = "jira"
+
+[[repos]]
+name = "backend"
+remote = "git@github.com:acme/backend.git"
+`);
+
+    expect(config.defaults.prAttribution).toBeUndefined();
+    expect(findRepo(config, "backend")?.prAttribution).toBeUndefined();
+  });
+
+  test("rejects non-boolean pr_attribution values", () => {
+    expect(() =>
+      parseWorkspaceConfig(`
+[defaults]
+tracker = "jira"
+pr_attribution = "no"
+`),
+    ).toThrow(/\[defaults\]\.pr_attribution must be a boolean/);
+  });
+
   test("rejects invalid TOML", () => {
     expect(() => parseWorkspaceConfig("[defaults\ntracker=")).toThrow(/Failed to parse/);
   });

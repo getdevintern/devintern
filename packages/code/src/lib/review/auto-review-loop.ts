@@ -42,13 +42,8 @@ import { fixerLedgerSection, reviewerLedgerSection } from "./review-ledger";
 import type { ReviewRound } from "./review-ledger";
 import { agentSandboxPolicy, getSandbox } from "../agent/sandbox";
 import { createHarnessLogSink, harnessRoundLabel } from "../observability/harness-logs";
-import {
-  amendCommit,
-  assertOnExpectedBranch,
-  commitChanges,
-  gitNetworkSync,
-  pushChanges,
-} from "./auto-review-git";
+import { gitCredentialEnv } from "../utils/git-credentials";
+import { amendCommit, assertOnExpectedBranch, commitChanges, pushChanges } from "./auto-review-git";
 import { reportIterationFeedback, saveIterationArtifacts } from "./iteration-report";
 import type {
   AutoReviewLoopOptions,
@@ -60,8 +55,8 @@ import type {
   ReviewPriority,
 } from "../../types/auto-review.js";
 
-// Re-exported for callers that commit and amend within the review flow.
-export { amendCommit, commitChanges };
+// Kept exported here because callers and tests import them from this module.
+export { amendCommit, commitChanges } from "./auto-review-git";
 
 const PRIORITY_WEIGHTS: Record<ReviewPriority, number> = {
   critical: 5,
@@ -479,6 +474,19 @@ export function filterByPriority(
 ): ReviewFeedbackItem[] {
   const minWeight = PRIORITY_WEIGHTS[minPriority];
   return items.filter((item) => PRIORITY_WEIGHTS[item.priority] >= minWeight);
+}
+
+/**
+ * Run a git network command synchronously with code-host HTTPS credentials
+ * (see {@link gitCredentialEnv}); returns stdout, throws on failure.
+ */
+function gitNetworkSync(args: string[], workingDir: string): string {
+  return execFileSync("git", args, {
+    cwd: workingDir,
+    encoding: "utf-8",
+    stdio: "pipe",
+    env: gitCredentialEnv(args, process.env, { cwd: workingDir }),
+  });
 }
 
 /**

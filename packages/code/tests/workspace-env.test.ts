@@ -458,6 +458,20 @@ describe("buildRepoEnv", () => {
     expect(unset.PR_LABELS).toBe("from-env");
   });
 
+  test("injects PR_ATTRIBUTION from repo pr_attribution", () => {
+    expect(buildRepoEnv(repo({ prAttribution: false }), workspaceDir).PR_ATTRIBUTION).toBe("0");
+    expect(buildRepoEnv(repo({ prAttribution: true }), workspaceDir).PR_ATTRIBUTION).toBe("1");
+  });
+
+  test("repo pr_attribution overrides a PR_ATTRIBUTION carried by env layers", () => {
+    writeFileSync(join(workspaceDir, ".env"), "PR_ATTRIBUTION=0\n");
+    const env = buildRepoEnv(repo({ prAttribution: true }), workspaceDir);
+    expect(env.PR_ATTRIBUTION).toBe("1");
+
+    const unset = buildRepoEnv(repo(), workspaceDir);
+    expect(unset.PR_ATTRIBUTION).toBe("0");
+  });
+
   test("pins workspace pipeline references for the routed repository", () => {
     const env = buildRepoEnv(repo({ pipelineFile: "pipelines/backend.json" }), workspaceDir, {
       pipelineDefaultFile: join(workspaceDir, "pipelines/default.json"),

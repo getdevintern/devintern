@@ -22,7 +22,7 @@ import {
   IMPLEMENTATION_SUMMARY_END as SUMMARY_END,
   IMPLEMENTATION_SUMMARY_START as SUMMARY_START,
 } from "@devintern/agent-harness";
-import { parseSummarySections } from "../code-host/pr-body";
+import { OPEN_REVIEW_FINDINGS_LABEL, parseSummary } from "../code-host/pr-body";
 import type { PrBodySectionKey } from "../code-host/pr-body";
 import { parseImplementationOutcome } from "./implementation-outcome";
 import { extractImplementationSummary } from "./implementation-summary";
@@ -269,6 +269,8 @@ function checkMentionedLater(terms: readonly string[], laterReports: readonly st
 interface ParsedPass {
   label: string;
   sections: Partial<Record<PrBodySectionKey, string>>;
+  /** The pass's own "Open review findings" section, when it reported one. */
+  openReviewFindings: string;
   addressed: string[];
   /** Caveat lines with the label they are shown under. */
   caveats: Array<{ label: string; line: string }>;
@@ -277,7 +279,9 @@ interface ParsedPass {
 }
 
 function parsePass(pass: DeliveryPass): ParsedPass {
-  const sections = pass.summary ? parseSummarySections(pass.summary) : {};
+  const { sections, openReviewFindings } = pass.summary
+    ? parseSummary(pass.summary)
+    : { sections: {}, openReviewFindings: "" };
   const verificationText = sections.verification ?? pass.unparsedTail ?? "";
   const caveats = sections.verification
     ? caveatLines(sections.verification).map((line) => ({ label: pass.label, line }))
@@ -288,6 +292,7 @@ function parsePass(pass: DeliveryPass): ParsedPass {
   return {
     label: pass.label,
     sections,
+    openReviewFindings,
     addressed: pass.addressed ?? [],
     caveats,
     verificationText,
@@ -306,19 +311,27 @@ function renderPassVerification(pass: ParsedPass): string {
   return `**${pass.label}:**\n${pass.sections.verification ?? "Not reported."}`;
 }
 
+/** A pass's own findings, labeled when a base's findings precede them. */
+function renderPassFindings(pass: ParsedPass): string {
+  if (!pass.openReviewFindings) return "";
+  return `**${pass.label}:**\n${pass.openReviewFindings}`;
+}
+
 /**
  * Merge the original implementation summary with every later pass.
  *
  * @param base - Output of the original implementation session
  * @param passes - Later code-changing passes, in order
- * @returns Summary markdown with the six briefing headings (no markers); the
- *   base summary unchanged when there were no later passes
+ * @returns Summary markdown with the six briefing headings plus the "Open
+ *   review findings" section when any pass reported one (no markers); the base
+ *   summary unchanged when there were no later passes
  */
 export function composeDeliverySummary(base: string, passes: readonly DeliveryPass[]): string {
   const baseSummary = extractImplementationSummary(base).trim();
   if (passes.length === 0) return baseSummary;
 
-  const sections = parseSummarySections(baseSummary);
+  const parsedBase = parseSummary(baseSummary);
+  const sections = parsedBase.sections;
   const parsedPasses = passes.map(parsePass);
 
   const whatChanged = [
@@ -366,10 +379,19 @@ export function composeDeliverySummary(base: string, passes: readonly DeliveryPa
     "blast-radius": "Blast Radius",
     verification: "Verification",
   };
-  return (Object.keys(headings) as PrBodySectionKey[])
-    .filter((key) => content[key])
-    .map((key) => `## ${headings[key]}\n${content[key]}`)
+  const openReviewFindings = [
+    parsedBase.openReviewFindings,
+    ...parsedPasses.map(renderPassFindings),
+  ]
+    .filter(Boolean)
     .join("\n\n");
+  const rendered = (Object.keys(headings) as PrBodySectionKey[])
+    .filter((key) => content[key])
+    .map((key) => `## ${headings[key]}\n${content[key]}`);
+  if (openReviewFindings) {
+    rendered.push(`## ${OPEN_REVIEW_FINDINGS_LABEL}\n${openReviewFindings}`);
+  }
+  return rendered.join("\n\n");
 }
 
 /**

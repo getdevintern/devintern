@@ -89,6 +89,9 @@ tracker = "jira"
 worker_task_args = "--create-pr"
 # Labels applied to created PRs (GitHub only). Override per repo.
 # pr_labels = ["devintern", "auto-pr"]
+# Append the DevIntern attribution footer to created PR/MR bodies (on by
+# default). Override per repo.
+# pr_attribution = false
 # Seconds between tracker polls.
 poll_interval = 60
 

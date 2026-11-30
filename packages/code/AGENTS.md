@@ -77,6 +77,7 @@ lib/
 - `GITHUB_APP_ID` + `GITHUB_APP_PRIVATE_KEY_PATH` or `GITHUB_APP_PRIVATE_KEY_BASE64` - Advanced no-relay/air-gapped customer-owned GitHub App (`@mention` identity, direct `webhook serve`, and `slug[bot]` commits). Relay-backed workspaces use `GITHUB_TOKEN` locally and the central DevIntern AI App for events. See https://devintern.com/pricing/
 - `BITBUCKET_TOKEN` - Bitbucket auth
 - `PR_LABELS` - Optional comma-separated labels applied to created PRs (GitHub only). Set per repo in workspace.toml (`pr_labels`) for fleet mode
+- `PR_ATTRIBUTION` - Optional toggle for the DevIntern footer on created PR/MR bodies (on by default). Set per repo in workspace.toml (`pr_attribution`) for fleet mode
 - `WEBHOOK_SECRET` - GitHub webhook verification
 - `DEVINTERN_OUTPUT_DIR` - Output directory (default: `/tmp/devintern-tasks`)
 - `DEVINTERN_HARNESS_LOGS` - Per-execution agent transcripts under `<workspace>/logs/harness/` (on by default; `0` disables). Set by `lib/observability/harness-logs.ts`; every `spawnAgent` call attaches a sink

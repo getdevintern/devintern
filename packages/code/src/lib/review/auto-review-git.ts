@@ -1,9 +1,9 @@
 /**
- * Git operations used by the automatic PR review loop: staging, committing,
- * amending, branch verification, and pushing.
+ * Git operations for the automatic PR review feedback loop.
  *
- * Kept separate from {@link ./auto-review-loop} so the loop module stays under
- * the file-length lint limit.
+ * Committing, amending, and pushing happen from the caller-provided worktree,
+ * so the loop verifies HEAD is still on the expected PR branch before either
+ * operation and stages changes through the shared worktree helpers.
  */
 
 import { execFileSync, execSync } from "child_process";
@@ -160,21 +160,4 @@ export function pushChanges(branch: string, workingDir: string, forceWithLease =
   } catch (error) {
     throw new Error(`Failed to push changes: ${redactGitCredentials(String(error), process.env)}`);
   }
-}
-
-/**
- * Run a git network command synchronously with code-host HTTPS credentials
- * (see {@link gitCredentialEnv}); returns stdout, throws on failure.
- *
- * @param args - Git arguments (without the leading `git`)
- * @param workingDir - Git working directory
- * @returns Command stdout
- */
-export function gitNetworkSync(args: string[], workingDir: string): string {
-  return execFileSync("git", args, {
-    cwd: workingDir,
-    encoding: "utf-8",
-    stdio: "pipe",
-    env: gitCredentialEnv(args, process.env, { cwd: workingDir }),
-  });
 }
