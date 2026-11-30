@@ -5,6 +5,11 @@ import { join } from "path";
 import type { AgentHarness } from "@devintern/agent-harness";
 
 import { runAutoReviewLoop } from "../src/lib/review/auto-review-loop";
+import {
+  detectNonConvergence,
+  extractIdentifiers,
+  isSameFinding,
+} from "../src/lib/review/convergence";
 import type { AutoReviewLoopDeps } from "../src/lib/review/auto-review-loop";
 import type { ReviewFeedback, ReviewFeedbackItem, ReviewPriority } from "../src/types/auto-review";
 
@@ -34,6 +39,19 @@ const approvedWithItems: ReviewFeedback = {
   approved: true,
   items: [lowItem],
 };
+
+/** A distinct blocking finding per call, so the repeat check never fires. */
+const distinct = (n: number): ReviewFeedbackItem => ({
+  ...blocking,
+  file: `src/file-${n}.ts`,
+  issue: `Handler number${n} drops its error.`,
+});
+/** A review with `count` distinct blocking findings, numbered from `start`. */
+const reviewWith = (count: number, start: number): ReviewFeedback => ({
+  summary: `${count} blocking finding(s).`,
+  approved: false,
+  items: Array.from({ length: count }, (_, i) => distinct(start + i)),
+});
 
 /** Stand-in for the side-effecting steps; records each action in order. */
 function fakeDeps(verdicts: ReviewFeedback[]): {
@@ -103,16 +121,18 @@ describe("runAutoReviewLoop", () => {
     );
 
   test("cap reached: the last action is a review, never an unreviewed fix", async () => {
-    const { deps, actions } = fakeDeps([unapproved]);
+    const last = reviewWith(1, 20);
+    const { deps, actions } = fakeDeps([reviewWith(3, 0), reviewWith(2, 10), last]);
     const result = await run(deps, 3);
 
     expect(actions).toEqual(["review", "fix", "commit", "review", "fix", "commit", "review"]);
     expect(result.iterations).toBe(3);
     expect(result.success).toBe(false);
-    expect(result.unresolved).toEqual([blocking]);
-    expect(result.finalFeedback).toEqual(unapproved);
+    expect(result.stopReason).toBe("cap");
+    expect(result.unresolved).toEqual(last.items);
+    expect(result.finalFeedback).toEqual(last);
     // The final review is recorded without claiming any fix for it.
-    expect(result.history.map((h) => h.addressed.length)).toEqual([1, 1, 0]);
+    expect(result.history.map((h) => h.addressed.length)).toEqual([3, 2, 0]);
   });
 
   test("a cap of one reviews once and does not run the fixer", async () => {
@@ -122,6 +142,7 @@ describe("runAutoReviewLoop", () => {
     expect(actions).toEqual(["review"]);
     expect(result.iterations).toBe(1);
     expect(result.success).toBe(false);
+    expect(result.stopReason).toBe("cap");
     expect(result.unresolved).toHaveLength(1);
   });
 
@@ -132,6 +153,7 @@ describe("runAutoReviewLoop", () => {
     expect(actions).toEqual(["review", "fix", "commit", "review"]);
     expect(result.iterations).toBe(2);
     expect(result.success).toBe(true);
+    expect(result.stopReason).toBe("approved");
     expect(result.unresolved).toEqual([]);
     expect(result.finalFeedback).toEqual(approvedClean);
   });
@@ -152,6 +174,7 @@ describe("runAutoReviewLoop", () => {
 
     expect(actions).toEqual(["review", "fix", "commit", "review"]);
     expect(result.success).toBe(false);
+    expect(result.stopReason).toBe("cap");
     expect(result.unresolved).toEqual([lowItem]);
   });
 
@@ -162,5 +185,143 @@ describe("runAutoReviewLoop", () => {
       readFileSync(join(outputDir, "iteration-2", "feedback.json"), "utf8"),
     ) as ReviewFeedback;
     expect(saved.items).toHaveLength(1);
+  });
+
+  test("flat blocking counts stop after the second non-decreasing review", async () => {
+    const { deps, actions } = fakeDeps([reviewWith(2, 0), reviewWith(2, 10), reviewWith(2, 20)]);
+    const result = await run(deps, 5);
+
+    // Review 2 matches review 1 once; review 3 makes it two in a row, so the
+    // loop stops without fixing review 3's findings.
+    expect(actions).toEqual(["review", "fix", "commit", "review", "fix", "commit", "review"]);
+    expect(result.iterations).toBe(3);
+    expect(result.success).toBe(false);
+    expect(result.stopReason).toBe("non_convergent");
+    expect(result.nonConvergence).toBe("flat_blocking_count");
+    expect(result.unresolved).toEqual(reviewWith(2, 20).items);
+    expect(result.history.map((h) => h.addressed.length)).toEqual([2, 2, 0]);
+  });
+
+  test("a decreasing count keeps going and reaches approval", async () => {
+    const { deps } = fakeDeps([
+      reviewWith(4, 0),
+      reviewWith(3, 10),
+      reviewWith(1, 20),
+      approvedClean,
+    ]);
+    const result = await run(deps, 5);
+
+    expect(result.iterations).toBe(4);
+    expect(result.success).toBe(true);
+    expect(result.stopReason).toBe("approved");
+    expect(result.nonConvergence).toBeUndefined();
+  });
+
+  test("a decreasing count runs to the cap", async () => {
+    const { deps } = fakeDeps([reviewWith(4, 0), reviewWith(3, 10), reviewWith(2, 20)]);
+    const result = await run(deps, 3);
+
+    expect(result.iterations).toBe(3);
+    expect(result.stopReason).toBe("cap");
+  });
+
+  test("a review that mostly repeats addressed findings stops early", async () => {
+    const reraised: ReviewFeedbackItem = {
+      ...blocking,
+      priority: "high",
+      line: "9",
+      issue: "Still: the exported value is never asserted.",
+    };
+    const second: ReviewFeedback = { summary: "Same again.", approved: false, items: [reraised] };
+    const { deps, actions } = fakeDeps([reviewWith(3, 0), unapproved, second]);
+    const result = await run(deps, 5);
+
+    // Review 2's finding is new; review 3 re-raises it after it was fixed.
+    expect(actions).toEqual(["review", "fix", "commit", "review", "fix", "commit", "review"]);
+    expect(result.stopReason).toBe("non_convergent");
+    expect(result.nonConvergence).toBe("repeated_findings");
+    expect(result.unresolved).toEqual([reraised]);
+  });
+
+  test("nothing blocking without approval is reported as no_blocking", async () => {
+    const lowOnly: ReviewFeedback = { summary: "Minor notes.", approved: false, items: [lowItem] };
+    const { deps } = fakeDeps([lowOnly]);
+    const result = await run(deps, 3);
+
+    expect(result.success).toBe(true);
+    expect(result.stopReason).toBe("no_blocking");
+  });
+});
+
+describe("convergence checks", () => {
+  const finding = (file: string | undefined, issue: string): ReviewFeedbackItem => ({
+    ...blocking,
+    file,
+    issue,
+  });
+
+  test("extractIdentifiers picks up code-like names", () => {
+    const ids = extractIdentifiers(
+      "`filterByPriority` ignores min_priority when runAgentPrompt.retry or --auto-review is set in AutoReviewLoop",
+    );
+    for (const id of [
+      "filterbypriority",
+      "min_priority",
+      "runagentprompt.retry",
+      "--auto-review",
+      "autoreviewloop",
+    ]) {
+      expect(ids.has(id)).toBe(true);
+    }
+  });
+
+  test("same file plus a shared identifier is a repeat, whatever the line or priority", () => {
+    const a = {
+      ...finding("docs/code/pr-follow-up.md", "The `--watch` flag is undocumented."),
+      line: "24",
+    };
+    const b = {
+      ...finding("./docs/code/pr-follow-up.md", "Describe what --watch does by default."),
+      priority: "low" as const,
+      line: "30",
+    };
+    expect(isSameFinding(a, b)).toBe(true);
+  });
+
+  test("same file with mostly the same wording is a repeat", () => {
+    expect(
+      isSameFinding(
+        finding("src/a.ts", "The exported value is never asserted."),
+        finding("src/a.ts", "Exported value never asserted in tests."),
+      ),
+    ).toBe(true);
+  });
+
+  test("different files, unrelated issues, or no file are not repeats", () => {
+    const a = finding("src/a.ts", "The `parseConfig` helper swallows errors.");
+    expect(isSameFinding(a, finding("src/b.ts", "The `parseConfig` helper swallows errors."))).toBe(
+      false,
+    );
+    expect(isSameFinding(a, finding("src/a.ts", "Missing test for the timeout branch."))).toBe(
+      false,
+    );
+    expect(isSameFinding(finding(undefined, "x"), finding(undefined, "x"))).toBe(false);
+  });
+
+  test("flat counts need two consecutive non-decreasing reviews", () => {
+    expect(detectNonConvergence([2, 2], [], [])).toBeNull();
+    expect(detectNonConvergence([3, 2, 2], [], [])).toBeNull();
+    expect(detectNonConvergence([2, 2, 2], [], [])).toBe("flat_blocking_count");
+    expect(detectNonConvergence([1, 2, 3], [], [])).toBe("flat_blocking_count");
+    expect(detectNonConvergence([3, 3, 2], [], [])).toBeNull();
+  });
+
+  test("repeats must be more than half of the current blocking findings", () => {
+    const old = finding("src/a.ts", "The `parseConfig` helper swallows errors.");
+    const again = finding("src/a.ts", "`parseConfig` still swallows errors.");
+    const fresh = finding("src/c.ts", "Missing test for the timeout branch.");
+    expect(detectNonConvergence([2, 2], [again, fresh], [old])).toBeNull();
+    expect(detectNonConvergence([3, 2], [again, again, fresh], [old])).toBe("repeated_findings");
+    expect(detectNonConvergence([1], [again], [])).toBeNull();
   });
 });

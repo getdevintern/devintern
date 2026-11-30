@@ -31,6 +31,7 @@ import { loadPrompt } from "../prompts/loader";
 import { untrustedContentBlock } from "../prompts/untrusted-content";
 import { validateReviewFeedback, validateReviewFeedbackStructure } from "./feedback";
 import { DEFAULT_AUTO_REVIEW_ITERATIONS } from "./auto-review-config";
+import { detectNonConvergence } from "./convergence";
 import { agentSandboxPolicy, getSandbox } from "../agent/sandbox";
 import { createHarnessLogSink } from "../observability/harness-logs";
 import { gitCredentialEnv, redactGitCredentials } from "../utils/git-credentials";
@@ -38,6 +39,8 @@ import { hasStagedChanges, stageWorkTreeChanges } from "../utils/git-stage";
 import type {
   AutoReviewLoopOptions,
   AutoReviewLoopResult,
+  AutoReviewStopReason,
+  NonConvergenceSignal,
   ReviewFeedback,
   ReviewFeedbackItem,
   ReviewPriority,
@@ -693,6 +696,10 @@ const defaultLoopDeps: AutoReviewLoopDeps = {
  * review still has blocking findings, the fixer is not run and the loop ends
  * incomplete with those findings in `unresolved`.
  *
+ * Before the cap, the loop also stops early (`stopReason: "non_convergent"`,
+ * fixer not run) when the blocking count has not dropped for two consecutive
+ * reviews or most blocking findings repeat ones already handed to the fixer.
+ *
  * @param options - Repository, branch, harness, iteration limits, and output paths
  * @param deps - Side-effecting steps; defaults to the real git and agent calls
  * @returns Summary of iterations, success flag, and final feedback history
@@ -726,6 +733,8 @@ export async function runAutoReviewLoop(
 
   const history: AutoReviewLoopResult["history"] = [];
   let currentFeedback: ReviewFeedback | null = null;
+  let stopReason: AutoReviewStopReason = "cap";
+  let nonConvergence: NonConvergenceSignal | undefined;
 
   for (let iteration = 1; iteration <= maxIterations; iteration++) {
     console.log(`\n--- Iteration ${iteration}/${maxIterations} ---\n`);
@@ -787,6 +796,7 @@ export async function runAutoReviewLoop(
     const toAddress = filterByPriority(currentFeedback.items, minPriority);
 
     if (toAddress.length === 0) {
+      stopReason = currentFeedback.approved ? "approved" : "no_blocking";
       console.log("\n✅ No important issues to address. Review loop complete!");
       history.push({
         iteration,
@@ -799,8 +809,35 @@ export async function runAutoReviewLoop(
     // The cap counts reviews. A fix made after the last allowed review would
     // ship unchecked, so stop here and report what is still open instead.
     if (iteration === maxIterations) {
+      stopReason = "cap";
       console.log(
         `\n⚠️  Reached the ${maxIterations}-review cap with ${toAddress.length} unresolved ${minPriority}+ priority finding(s); not running the fixer because its changes could not be reviewed.`,
+      );
+      history.push({
+        iteration,
+        feedback: currentFeedback,
+        addressed: [],
+      });
+      break;
+    }
+
+    // Before the cap, stop early when more rounds are unlikely to help: the
+    // open findings go to a human instead of another review-fix cycle.
+    const signal = detectNonConvergence(
+      [
+        ...history.map((h) => filterByPriority(h.feedback.items, minPriority).length),
+        toAddress.length,
+      ],
+      toAddress,
+      history.flatMap((h) => h.addressed),
+    );
+    if (signal) {
+      stopReason = "non_convergent";
+      nonConvergence = signal;
+      console.log(
+        signal === "flat_blocking_count"
+          ? `\n⚠️  Stopping early: the number of ${minPriority}+ priority findings has not dropped for two consecutive reviews (${toAddress.length} open); not running the fixer.`
+          : `\n⚠️  Stopping early: most of the ${toAddress.length} ${minPriority}+ priority finding(s) repeat ones already addressed in an earlier iteration; not running the fixer.`,
       );
       history.push({
         iteration,
@@ -833,6 +870,7 @@ export async function runAutoReviewLoop(
       deps.assertOnExpectedBranch(prBranch, workingDir);
     } catch (error) {
       console.error(`\n❌ ${error instanceof Error ? error.message : String(error)}`);
+      stopReason = "branch_mismatch";
       break;
     }
 
@@ -882,6 +920,7 @@ export async function runAutoReviewLoop(
   console.log(`\n${"=".repeat(60)}`);
   console.log(`🏁 Auto-review loop finished after ${history.length} iteration(s)`);
   console.log(`   Status: ${success ? "✅ Success" : "⚠️  Incomplete"}`);
+  console.log(`   Stop reason: ${stopReason}${nonConvergence ? ` (${nonConvergence})` : ""}`);
   if (unresolved.length > 0) {
     console.log(`   Unresolved ${minPriority}+ priority finding(s): ${unresolved.length}`);
   }
@@ -892,6 +931,37 @@ export async function runAutoReviewLoop(
     success,
     finalFeedback: currentFeedback!,
     unresolved,
+    stopReason,
+    ...(nonConvergence ? { nonConvergence } : {}),
     history,
+  };
+}
+
+/**
+ * Run-stage summary of a finished loop: iterations, outcome, and the open
+ * findings (priority, location, issue) so a reader sees them without the
+ * summary file.
+ */
+export function summarizeAutoReviewResult(result: AutoReviewLoopResult): string {
+  const head = `${result.iterations} iteration(s)`;
+  if (result.success) return `${head}, approved`;
+  const outcome =
+    result.stopReason === "non_convergent" ? "stopped early, not converging" : "incomplete";
+  const findings = result.unresolved.map((item) => {
+    const location = item.file ? ` ${item.file}${item.line ? `:${item.line}` : ""}` : "";
+    return `[${item.priority}]${location}: ${item.issue}`;
+  });
+  return [`${head}, ${outcome}, ${result.unresolved.length} unresolved`, ...findings].join("\n- ");
+}
+
+/** `auto_review` run-stage detail: the outcome, why the loop stopped, and the open findings. */
+export function autoReviewStageDetail(result: AutoReviewLoopResult) {
+  return {
+    iterations: result.iterations,
+    success: result.success,
+    stopReason: result.stopReason,
+    ...(result.nonConvergence ? { nonConvergence: result.nonConvergence } : {}),
+    finalFeedback: result.finalFeedback,
+    unresolved: result.unresolved,
   };
 }

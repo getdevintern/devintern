@@ -109,6 +109,25 @@ export interface AutoReviewLoopOptions {
   onArtifact?: (artifact: import("../lib/artifacts/types").ArtifactInput) => Promise<void>;
 }
 
+/**
+ * Why the auto-review loop ended.
+ *
+ * - `approved`: the last review approved with nothing blocking
+ * - `no_blocking`: the last review had nothing blocking but did not approve
+ * - `cap`: the last allowed review still had blocking findings
+ * - `non_convergent`: stopped early because reviews stopped making progress
+ * - `branch_mismatch`: the worktree left the PR branch, so the loop stopped before committing
+ */
+export type AutoReviewStopReason =
+  | "approved"
+  | "no_blocking"
+  | "cap"
+  | "non_convergent"
+  | "branch_mismatch";
+
+/** Which non-convergence check fired. */
+export type NonConvergenceSignal = "flat_blocking_count" | "repeated_findings";
+
 export interface AutoReviewLoopResult {
   /** Number of iterations performed */
   iterations: number;
@@ -121,6 +140,12 @@ export interface AutoReviewLoopResult {
 
   /** Blocking findings (at or above `minPriority`) from the final review; empty on success */
   unresolved: ReviewFeedbackItem[];
+
+  /** Why the loop ended */
+  stopReason: AutoReviewStopReason;
+
+  /** Set when `stopReason` is `non_convergent`: the check that fired */
+  nonConvergence?: NonConvergenceSignal;
 
   /** History of all review iterations */
   history: Array<{

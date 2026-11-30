@@ -16,11 +16,13 @@ import { buildArtifactComment } from "../artifacts/publication";
 import { resolveOutputDir } from "../config/output-dir";
 import { getTodoStatusForProject, resolveProjectKey } from "../config/project-settings";
 import {
+  autoReviewStageDetail,
   filterByPriority,
   getPRDiff,
   parseReviewFeedback,
   runAgentPrompt,
   runAutoReviewLoop,
+  summarizeAutoReviewResult,
 } from "../review/auto-review-loop";
 import { recordIncompleteAttempt } from "../state/retry-state";
 import { noteRunFailure, recordRunStage } from "../state/run-recorder";
@@ -438,13 +440,8 @@ export async function reviewImplementation(
     console.log(`\n📄 Auto-review summary saved to: ${summaryPath}`);
     recordRunStage("auto_review", {
       status: result.success ? "succeeded" : "failed",
-      summary: `${result.iterations} iteration(s), ${result.success ? "approved" : `incomplete, ${result.unresolved.length} unresolved`}`,
-      detail: {
-        iterations: result.iterations,
-        success: result.success,
-        finalFeedback: result.finalFeedback,
-        unresolved: result.unresolved,
-      },
+      summary: summarizeAutoReviewResult(result),
+      detail: autoReviewStageDetail(result),
     });
     state.autoReviewOutcome = { unresolvedFindings: result.unresolved.length };
     console.log("\n🔍 Re-validating pre-push hook after auto-review improvements...");
@@ -460,6 +457,7 @@ export async function reviewImplementation(
     recordRunStage("auto_review", {
       status: "failed",
       summary: `loop errored: ${(error as Error).message}`,
+      detail: { stopReason: "error" },
     });
     console.warn(`\n⚠️  Auto-review loop failed: ${(error as Error).message}`);
     console.log("   Continuing with push and PR creation...");
