@@ -17,12 +17,18 @@ import type { WorkerState } from "../state/worker-state";
 export interface StatsMergedPrs {
   /** Agent PRs merged inside the window (all-time includes rows with no recorded merge time). */
   mergedPrs: number;
-  /** Merged PRs per week, one entry per `runsPerWeek` bucket (same week starts, zero-filled). */
+  /**
+   * Merged PRs per week: every `runsPerWeek` bucket plus any week that only
+   * has merges, zero-filled and sorted by week start.
+   */
   mergedPrsPerWeek: RunStatsWeek[];
 }
 
 /** What `GET /api/stats` serves for `stats`. */
 export type DashboardStats = RunStats & StatsMergedPrs;
+
+/** Largest value `Date` accepts (`±8.64e15` ms); beyond it `toISOString` throws. */
+const MAX_EPOCH_MS = 8.64e15;
 
 /**
  * Read run statistics and add merged-PR counts for the same window.
@@ -31,8 +37,9 @@ export type DashboardStats = RunStats & StatsMergedPrs;
  * time when known, else the worker's first-seen time (the `mergedAt` the
  * merged list exposes). A PR merged before merge times were recorded has none,
  * so windowed counts leave it out and only `all` counts it — the same rule the
- * merged list follows. Weekly counts reuse `runsPerWeek`'s week starts exactly,
- * so the two series line up.
+ * merged list follows. Weekly counts cover the union of `runsPerWeek`'s week
+ * starts and the weeks merges landed in, so summing the series matches
+ * `mergedPrs` for dated merges.
  *
  * @param runs - Run store (for the existing stats)
  * @param state - Worker state (for the agent-PR registry)
@@ -62,8 +69,9 @@ export function readStats(
  * `mergeTimes` holds one entry per merged PR: the host merge time when known,
  * the worker's first-seen time otherwise, or `null` when the row was merged
  * before merge times were recorded. Null entries cannot be placed in a window,
- * so only `all` counts them. Weekly counts reuse the `runsPerWeek` buckets
- * exactly, so the two series line up for the charts.
+ * so only `all` counts them. Weekly counts use the union of the
+ * `runsPerWeek` buckets and the weeks merges landed in, so no merge is lost
+ * when its week had no run starts.
  *
  * @param stats - Run statistics for the window
  * @param mergeTimes - Merge times from the agent-PR registry
@@ -83,17 +91,25 @@ function withMergedPrStats(
       if (windowMs === null) mergedPrs += 1;
       continue;
     }
+    // A corrupted row can hold a non-numeric or out-of-range time (SQLite does
+    // not enforce the column type). `Date#toISOString` throws for such values,
+    // which would null the whole stats body; skip the row like the other
+    // per-row tolerant registry reads do instead.
+    if (!Number.isFinite(mergedAt) || mergedAt > MAX_EPOCH_MS) continue;
     if (mergedAt < since) continue;
     mergedPrs += 1;
     const week = weekStartIso(mergedAt);
     byWeek.set(week, (byWeek.get(week) ?? 0) + 1);
   }
+  // A merge can land in a week with no run starts. Emit those weeks too, or
+  // the weekly series would silently sum to less than `mergedPrs`.
+  const weeks = new Set(stats.runsPerWeek.map(({ weekStart }) => weekStart));
+  for (const weekStart of byWeek.keys()) weeks.add(weekStart);
   return {
     ...stats,
     mergedPrs,
-    mergedPrsPerWeek: stats.runsPerWeek.map(({ weekStart }) => ({
-      weekStart,
-      count: byWeek.get(weekStart) ?? 0,
-    })),
+    mergedPrsPerWeek: [...weeks]
+      .sort((a, b) => a.localeCompare(b))
+      .map((weekStart) => ({ weekStart, count: byWeek.get(weekStart) ?? 0 })),
   };
 }

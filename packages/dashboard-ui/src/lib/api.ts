@@ -659,7 +659,10 @@ export interface StatsResponse {
     runsPerWeek: { weekStart: string; count: number }[];
     /** Agent PRs merged in the window. Absent from older workers. */
     mergedPrs?: number;
-    /** Merged PRs per week, aligned with `runsPerWeek` buckets. Absent from older workers. */
+    /**
+     * Merged PRs per week: `runsPerWeek` buckets plus merge-only weeks.
+     * Absent from older workers.
+     */
     mergedPrsPerWeek?: { weekStart: string; count: number }[];
     medianDurationMs: number | null;
     byHarness: {

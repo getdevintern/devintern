@@ -189,8 +189,10 @@ function statsWeekStart(epochMs: number): string {
  * carries the fields is returned unchanged.
  *
  * Undated merges (closed before merge times were recorded) count only for the
- * `all` window, matching the server. Weekly counts reuse the recording's
- * `runsPerWeek` week starts so both series stay aligned.
+ * `all` window, matching the server. Weekly counts cover the union of the
+ * recording's `runsPerWeek` week starts and the weeks merges landed in, sorted
+ * by week start, so a merge in a week with no run starts still appears and the
+ * series sums to `mergedPrs` for dated merges.
  *
  * @param statsBody - Recorded `/api/stats` response
  * @param mergedPrs - `prs` from the recorded `/api/agent-prs?state=merged`
@@ -227,12 +229,18 @@ export function withDemoMergedPrs(
     counts.set(week, (counts.get(week) ?? 0) + 1);
   }
   const runsPerWeek = Array.isArray(record.runsPerWeek) ? record.runsPerWeek : [];
-  const mergedPrsPerWeek = runsPerWeek.flatMap((entry) => {
-    if (entry === null || typeof entry !== "object") return [];
+  const weeks = new Set<string>();
+  for (const entry of runsPerWeek) {
+    if (entry === null || typeof entry !== "object") continue;
     const { weekStart } = entry as { weekStart?: unknown };
-    if (typeof weekStart !== "string") return [];
-    return [{ weekStart, count: counts.get(weekStart) ?? 0 }];
-  });
+    if (typeof weekStart === "string") weeks.add(weekStart);
+  }
+  // A merge can land in a week with no run starts. Emit those weeks too, or
+  // the weekly series would silently sum to less than `mergedPrs`.
+  for (const weekStart of counts.keys()) weeks.add(weekStart);
+  const mergedPrsPerWeek = [...weeks]
+    .sort((a, b) => a.localeCompare(b))
+    .map((weekStart) => ({ weekStart, count: counts.get(weekStart) ?? 0 }));
   return { ...body, stats: { ...record, mergedPrs: merged, mergedPrsPerWeek } };
 }
 

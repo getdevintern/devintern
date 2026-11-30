@@ -134,11 +134,40 @@ test("fills merged-PR stats in recordings that predate the fields", () => {
   });
 });
 
+test("includes merge-only weeks so the weekly series sums to mergedPrs", () => {
+  const recordedAt = Date.parse("2026-11-25T12:00:00Z");
+  const body = {
+    window: "30d",
+    stats: { runsPerWeek: [{ weekStart: "2026-11-23", count: 3 }] },
+  };
+  // 2026-11-16 has no run starts but a merge landed in it.
+  const merged = [
+    { mergedAt: Date.parse("2026-11-24T10:00:00Z") },
+    { mergedAt: Date.parse("2026-11-17T09:00:00Z") },
+  ];
+  const result = withDemoMergedPrs(body, merged, recordedAt) as {
+    stats: { mergedPrs: number; mergedPrsPerWeek: { weekStart: string; count: number }[] };
+  };
+  expect(result.stats.mergedPrs).toBe(2);
+  expect(result.stats.mergedPrsPerWeek).toEqual([
+    { weekStart: "2026-11-16", count: 1 },
+    { weekStart: "2026-11-23", count: 1 },
+  ]);
+  expect(result.stats.mergedPrsPerWeek.reduce((sum, week) => sum + week.count, 0)).toBe(
+    result.stats.mergedPrs,
+  );
+});
+
 test("counts undated merges only for the all window", () => {
   const body = { window: "all", stats: { runsPerWeek: [] } };
-  expect(withDemoMergedPrs(body, [{}, { mergedAt: 5 }], 1000)).toEqual({
+  const mergedAt = Date.parse("2026-11-24T10:00:00Z");
+  expect(withDemoMergedPrs(body, [{}, { mergedAt }], 1000)).toEqual({
     window: "all",
-    stats: { runsPerWeek: [], mergedPrs: 2, mergedPrsPerWeek: [] },
+    stats: {
+      runsPerWeek: [],
+      mergedPrs: 2,
+      mergedPrsPerWeek: [{ weekStart: "2026-11-23", count: 1 }],
+    },
   });
 });
 

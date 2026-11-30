@@ -412,6 +412,119 @@ function StatsSkeleton() {
   );
 }
 
+interface StatsContentProps {
+  data: StatsResponse | null;
+  error: string | null;
+  stats: Stats | null;
+  hostZone: string | undefined;
+  viewerZone: string | null | undefined;
+  zone: "worker" | "browser";
+  onZoneChange: (zone: "worker" | "browser") => void;
+  window: (typeof WINDOWS)[number];
+  onWindowChange: (window: (typeof WINDOWS)[number]) => void;
+}
+
+/**
+ * Stats page body without polling, so tests can render a chosen response.
+ * A window with no run starts still shows the summary when it has merges.
+ */
+export function StatsContent({
+  data,
+  error,
+  stats,
+  hostZone,
+  viewerZone,
+  zone,
+  onZoneChange,
+  window,
+  onWindowChange,
+}: StatsContentProps) {
+  const hasRuns = (stats?.totals.runs ?? 0) > 0;
+  const hasMerges = (stats?.mergedPrs ?? 0) > 0;
+  const zoneControl =
+    hostZone && viewerZone && !sameClock(hostZone, viewerZone) ? (
+      <FilterGroup
+        options={["worker", "browser"] as const}
+        value={zone}
+        onChange={onZoneChange}
+        formatLabel={(option) =>
+          option === "worker" ? `Worker · ${hostZone}` : `Yours · ${viewerZone}`
+        }
+      />
+    ) : null;
+  return (
+    <div className="space-y-4">
+      <div className="stats-window">
+        <FilterGroup
+          options={WINDOWS}
+          value={window}
+          onChange={onWindowChange}
+          formatLabel={(option) => WINDOW_LABELS[option]}
+        />
+      </div>
+
+      {error ? <EmptyState title="Could not load stats" body={error} /> : null}
+
+      {!data && !error ? <StatsSkeleton /> : null}
+
+      {data && (!stats || (!hasRuns && !hasMerges)) ? (
+        <EmptyState
+          title="No runs in this window"
+          body="Stats appear after the worker records its first runs. Try a wider range."
+        />
+      ) : null}
+
+      {stats && (hasRuns || hasMerges) ? (
+        <>
+          <div>
+            <SummaryRow stats={stats} />
+            <AutoMergeSummary stats={stats} />
+          </div>
+
+          {hasRuns ? (
+            <>
+              <div className="grid gap-4 lg:grid-cols-3">
+                <section className="flex min-w-0 flex-col rounded-lg border border-border bg-card p-4 lg:col-span-2">
+                  <h2 className="section-title">Runs per week</h2>
+                  <WeeklyChart weeks={padWeeks(stats.runsPerWeek, window)} />
+                </section>
+                <section className="space-y-5 rounded-lg border border-border bg-card p-4">
+                  <div>
+                    <h2 className="section-title mb-3">Outcomes</h2>
+                    <OutcomeBreakdown byStatus={stats.totals.byStatus} total={stats.totals.runs} />
+                  </div>
+                  <div>
+                    <h2 className="section-title mb-3">Run origin</h2>
+                    <OriginList byOrigin={stats.byOrigin} />
+                  </div>
+                </section>
+              </div>
+
+              {stats.activity ? (
+                <section className="rounded-lg border border-border bg-card p-4">
+                  <h2 className="section-title">When runs happen</h2>
+                  <p className="subtle-text mt-1 mb-3 text-xs">
+                    Pickups and agent time by weekday and hour. Schedule new automations into quiet
+                    hours to spread load.
+                  </p>
+                  <ActivityHeatmap activity={stats.activity} timeZoneControl={zoneControl} />
+                </section>
+              ) : null}
+
+              {stats.byHarness.length > 0 ? (
+                <section>
+                  <h2 className="section-title mb-2">By harness</h2>
+                  <HarnessTable rows={stats.byHarness} />
+                </section>
+              ) : null}
+            </>
+          ) : null}
+        </>
+      ) : null}
+    </div>
+  );
+}
+
 /** Aggregate stats over a selectable window. */
 export function StatsView() {
   const [window, setWindow] = useState<(typeof WINDOWS)[number]>("30d");
@@ -421,85 +534,17 @@ export function StatsView() {
   const viewerZone = browserTimeZone();
   const tzParam = zone === "browser" && viewerZone ? `&tz=${encodeURIComponent(viewerZone)}` : "";
   const { data, error } = usePoll<StatsResponse>(`/api/stats?window=${window}${tzParam}`);
-  const stats = data?.stats ?? null;
-  const hostZone = data?.hostTimeZone;
-  const zoneControl =
-    hostZone && viewerZone && !sameClock(hostZone, viewerZone) ? (
-      <FilterGroup
-        options={["worker", "browser"] as const}
-        value={zone}
-        onChange={setZone}
-        formatLabel={(option) =>
-          option === "worker" ? `Worker · ${hostZone}` : `Yours · ${viewerZone}`
-        }
-      />
-    ) : null;
-
   return (
-    <div className="space-y-4">
-      <div className="stats-window">
-        <FilterGroup
-          options={WINDOWS}
-          value={window}
-          onChange={setWindow}
-          formatLabel={(option) => WINDOW_LABELS[option]}
-        />
-      </div>
-
-      {error ? <EmptyState title="Could not load stats" body={error} /> : null}
-
-      {!data && !error ? <StatsSkeleton /> : null}
-
-      {data && (!stats || stats.totals.runs === 0) ? (
-        <EmptyState
-          title="No runs in this window"
-          body="Stats appear after the worker records its first runs. Try a wider range."
-        />
-      ) : null}
-
-      {stats && stats.totals.runs > 0 ? (
-        <>
-          <div>
-            <SummaryRow stats={stats} />
-            <AutoMergeSummary stats={stats} />
-          </div>
-
-          <div className="grid gap-4 lg:grid-cols-3">
-            <section className="flex min-w-0 flex-col rounded-lg border border-border bg-card p-4 lg:col-span-2">
-              <h2 className="section-title">Runs per week</h2>
-              <WeeklyChart weeks={padWeeks(stats.runsPerWeek, window)} />
-            </section>
-            <section className="space-y-5 rounded-lg border border-border bg-card p-4">
-              <div>
-                <h2 className="section-title mb-3">Outcomes</h2>
-                <OutcomeBreakdown byStatus={stats.totals.byStatus} total={stats.totals.runs} />
-              </div>
-              <div>
-                <h2 className="section-title mb-3">Run origin</h2>
-                <OriginList byOrigin={stats.byOrigin} />
-              </div>
-            </section>
-          </div>
-
-          {stats.activity ? (
-            <section className="rounded-lg border border-border bg-card p-4">
-              <h2 className="section-title">When runs happen</h2>
-              <p className="subtle-text mt-1 mb-3 text-xs">
-                Pickups and agent time by weekday and hour. Schedule new automations into quiet
-                hours to spread load.
-              </p>
-              <ActivityHeatmap activity={stats.activity} timeZoneControl={zoneControl} />
-            </section>
-          ) : null}
-
-          {stats.byHarness.length > 0 ? (
-            <section>
-              <h2 className="section-title mb-2">By harness</h2>
-              <HarnessTable rows={stats.byHarness} />
-            </section>
-          ) : null}
-        </>
-      ) : null}
-    </div>
+    <StatsContent
+      data={data}
+      error={error}
+      stats={data?.stats ?? null}
+      hostZone={data?.hostTimeZone}
+      viewerZone={viewerZone}
+      zone={zone}
+      onZoneChange={setZone}
+      window={window}
+      onWindowChange={setWindow}
+    />
   );
 }
