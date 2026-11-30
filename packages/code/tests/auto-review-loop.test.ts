@@ -188,7 +188,13 @@ describe("runAutoReviewLoop", () => {
   });
 
   test("flat blocking counts stop after the second non-decreasing review", async () => {
-    const { deps, actions } = fakeDeps([reviewWith(2, 0), reviewWith(2, 10), reviewWith(2, 20)]);
+    // Review 3 re-raises one finding fixed after review 1, next to a new one.
+    const third: ReviewFeedback = {
+      summary: "2 blocking finding(s).",
+      approved: false,
+      items: [distinct(0), distinct(21)],
+    };
+    const { deps, actions } = fakeDeps([reviewWith(2, 0), reviewWith(2, 10), third]);
     const result = await run(deps, 5);
 
     // Review 2 matches review 1 once; review 3 makes it two in a row, so the
@@ -198,16 +204,33 @@ describe("runAutoReviewLoop", () => {
     expect(result.success).toBe(false);
     expect(result.stopReason).toBe("non_convergent");
     expect(result.nonConvergence).toBe("flat_blocking_count");
-    expect(result.unresolved).toEqual(reviewWith(2, 20).items);
+    expect(result.unresolved).toEqual(third.items);
     expect(result.history.map((h) => h.addressed.length)).toEqual([2, 2, 0]);
     expect(formatOpenReviewFindings(result)).toBe(
       [
         "Auto-review stopped early after 3 review(s) because the reviews were not converging (blocking count stopped decreasing).",
         "",
-        "- **medium** `src/file-20.ts:1`: Handler number20 drops its error.",
+        "- **medium** `src/file-0.ts:1`: Handler number0 drops its error.",
         "- **medium** `src/file-21.ts:1`: Handler number21 drops its error.",
       ].join("\n"),
     );
+  });
+
+  test("flat counts of new findings keep fixing until the cap", async () => {
+    // One new blocking finding per review, each fixed: the count is flat but
+    // the fixer resolves everything it is given.
+    const { deps, actions } = fakeDeps([
+      reviewWith(1, 0),
+      reviewWith(1, 10),
+      reviewWith(1, 20),
+      reviewWith(1, 30),
+    ]);
+    const result = await run(deps, 4);
+
+    expect(actions.filter((action) => action === "review")).toHaveLength(4);
+    expect(actions.filter((action) => action === "fix")).toHaveLength(3);
+    expect(result.stopReason).toBe("cap");
+    expect(result.nonConvergence).toBeUndefined();
   });
 
   test("a decreasing count keeps going and reaches approval", async () => {
@@ -294,17 +317,37 @@ describe("convergence checks", () => {
     }
   });
 
-  test("same file plus a shared identifier is a repeat, whatever the line or priority", () => {
+  test("same file plus a shared identifier and some shared wording is a repeat, whatever the line or priority", () => {
     const a = {
       ...finding("docs/code/pr-follow-up.md", "The `--watch` flag is undocumented."),
       line: "24",
     };
     const b = {
-      ...finding("./docs/code/pr-follow-up.md", "Describe what --watch does by default."),
+      ...finding("./docs/code/pr-follow-up.md", "Describe what the --watch flag does by default."),
       priority: "low" as const,
       line: "30",
     };
     expect(isSameFinding(a, b)).toBe(true);
+  });
+
+  test("two different bugs in the same function are not repeats", () => {
+    const old = finding(
+      "src/lib/review/auto-review-loop.ts",
+      "`runAutoReviewLoop` never sets stopReason when the reviewer returns invalid JSON.",
+    );
+    const fresh = finding(
+      "src/lib/review/auto-review-loop.ts",
+      "`runAutoReviewLoop` pushes before waitForPush so a force push can race the reviewer.",
+    );
+    expect(isSameFinding(old, fresh)).toBe(false);
+    expect(detectNonConvergence([3, 1], [fresh], [old])).toBeNull();
+    // Two shared identifiers are enough on their own.
+    expect(
+      isSameFinding(
+        finding("src/a.ts", "`runAutoReviewLoop` ignores `stopReason` on retry."),
+        finding("src/a.ts", "stopReason is dropped by runAutoReviewLoop."),
+      ),
+    ).toBe(true);
   });
 
   test("same file with mostly the same wording is a repeat", () => {
@@ -312,6 +355,35 @@ describe("convergence checks", () => {
       isSameFinding(
         finding("src/a.ts", "The exported value is never asserted."),
         finding("src/a.ts", "Exported value never asserted in tests."),
+      ),
+    ).toBe(true);
+  });
+
+  test("formulaic findings that ask for different things are not repeats", () => {
+    const timeout = finding("src/a.ts", "Missing test for the timeout branch.");
+    const retry = finding("src/a.ts", "Missing test for the retry branch.");
+    expect(isSameFinding(timeout, retry)).toBe(false);
+    // The fixer added the timeout test; the reviewer now asks for the retry test.
+    expect(detectNonConvergence([1, 1], [retry], [timeout])).toBeNull();
+    expect(
+      isSameFinding(
+        finding("src/a.ts", "Missing error handling for the timeout in the parser."),
+        finding("src/a.ts", "Missing error handling for the retry in the parser."),
+      ),
+    ).toBe(false);
+    // One shared substantive word ("timeout") is not enough on its own; the
+    // loop errs toward running to the cap rather than stopping on a guess.
+    expect(
+      isSameFinding(
+        timeout,
+        finding("src/a.ts", "Still no test covering the timeout branch of the request parser."),
+      ),
+    ).toBe(false);
+    // The same request raised again with two or more shared words still matches.
+    expect(
+      isSameFinding(
+        finding("src/a.ts", "Missing test for the request timeout fallback."),
+        finding("src/a.ts", "No test covers the request timeout fallback yet."),
       ),
     ).toBe(true);
   });
@@ -344,17 +416,25 @@ describe("convergence checks", () => {
     expect(
       isSameFinding(
         finding("src/a.ts", "In a.ts, `parseConfig` swallows errors."),
-        finding("src/a.ts", "a.ts: parseConfig drops the cause."),
+        finding("src/a.ts", "a.ts: parseConfig swallows the cause."),
       ),
     ).toBe(true);
   });
 
-  test("flat counts need two consecutive non-decreasing reviews", () => {
-    expect(detectNonConvergence([2, 2], [], [])).toBeNull();
-    expect(detectNonConvergence([3, 2, 2], [], [])).toBeNull();
-    expect(detectNonConvergence([2, 2, 2], [], [])).toBe("flat_blocking_count");
-    expect(detectNonConvergence([1, 2, 3], [], [])).toBe("flat_blocking_count");
-    expect(detectNonConvergence([3, 3, 2], [], [])).toBeNull();
+  test("flat counts need two consecutive non-decreasing reviews and a repeat", () => {
+    const old = finding("src/a.ts", "The `parseConfig` helper swallows errors.");
+    const again = finding("src/a.ts", "`parseConfig` still swallows errors.");
+    const fresh = finding("src/c.ts", "Missing test for the timeout branch.");
+    const other = finding("src/d.ts", "Retry count is off by one.");
+    const current = [again, fresh, other];
+    expect(detectNonConvergence([3, 3], current, [old])).toBeNull();
+    expect(detectNonConvergence([4, 3, 3], current, [old])).toBeNull();
+    expect(detectNonConvergence([3, 3, 3], current, [old])).toBe("flat_blocking_count");
+    expect(detectNonConvergence([1, 2, 3], current, [old])).toBe("flat_blocking_count");
+    expect(detectNonConvergence([3, 3, 2], current.slice(0, 2), [old])).toBeNull();
+    // A flat count of brand-new findings is not stuck.
+    expect(detectNonConvergence([1, 1, 1], [fresh], [old])).toBeNull();
+    expect(detectNonConvergence([2, 2, 2], [], [])).toBeNull();
   });
 
   test("repeats must be more than half of the current blocking findings", () => {
