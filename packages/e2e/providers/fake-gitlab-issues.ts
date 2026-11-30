@@ -226,6 +226,14 @@ export class FakeGitLabIssues {
     this.require(iid).updated_at = this.stamp();
   }
 
+  /** Change the title or description, as a human edit would (bumps `updated_at`). */
+  editIssue(iid: number, input: { title?: string; description?: string }): void {
+    const issue = this.require(iid);
+    if (input.title !== undefined) issue.title = input.title;
+    if (input.description !== undefined) issue.description = input.description;
+    issue.updated_at = this.stamp();
+  }
+
   issue(iid: number): Readonly<FakeGitLabIssueRecord> {
     return this.require(iid);
   }
