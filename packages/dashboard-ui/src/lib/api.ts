@@ -853,24 +853,6 @@ export interface QueuedWorkResponse {
 }
 
 /** One agent-created PR (registry rows reconciled with GitHub by the worker). */
-export interface AgentPrRecord {
-  provider?: string;
-  repo: string;
-  prNumber: number;
-  prUrl: string;
-  branch?: string;
-  taskKey?: string;
-  ticketUrl?: string;
-  /** When the worker saw the PR merged (epoch ms); only in the merged list. */
-  mergedAt?: number;
-  createdAt: number;
-  updatedAt: number;
-}
-
-export interface AgentPrsResponse {
-  prs: AgentPrRecord[];
-}
-
 export type WorkerLogLevel = "info" | "warn" | "error";
 
 export type LogStream = "out" | "err";

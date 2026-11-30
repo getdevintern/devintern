@@ -866,14 +866,16 @@ export class RunStore {
   }
 
   /**
-   * Latest run per task key, using the same ordering as {@link listRuns}
-   * (started_at DESC, id DESC). One query for all keys instead of one per key.
+   * Latest run per task key or PR web URL, ordered like {@link listRuns}
+   * (started_at DESC, id DESC). One query for all values; `pr_url` has no
+   * index, which is fine at the run counts a worker keeps.
    *
-   * @param taskKeys - Task keys to look up; duplicates are ignored
+   * @param column - Run column to group by
+   * @param values - Values to look up; duplicates are ignored
    */
-  latestRunByTaskKey(taskKeys: string[]): Map<string, RunRecord> {
+  latestRunBy(column: "task_key" | "pr_url", values: string[]): Map<string, RunRecord> {
     const map = new Map<string, RunRecord>();
-    const keys = [...new Set(taskKeys)];
+    const keys = [...new Set(values)];
     if (keys.length === 0) {
       return map;
     }
@@ -882,17 +884,14 @@ export class RunStore {
       .query(
         `SELECT * FROM (
            SELECT *, ROW_NUMBER() OVER (
-             PARTITION BY task_key ORDER BY started_at DESC, id DESC
+             PARTITION BY ${column} ORDER BY started_at DESC, id DESC
            ) AS rn
-           FROM runs WHERE task_key IN (${placeholders})
+           FROM runs WHERE ${column} IN (${placeholders})
          ) WHERE rn = 1`,
       )
       .all(...keys) as Record<string, unknown>[];
     for (const row of rows) {
-      const run = this.rowToRun(row);
-      if (run.taskKey) {
-        map.set(run.taskKey, run);
-      }
+      map.set(row[column] as string, this.rowToRun(row));
     }
     return map;
   }

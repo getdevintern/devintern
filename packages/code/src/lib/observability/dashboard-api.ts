@@ -73,7 +73,7 @@ import {
 } from "./dashboard-db";
 import { WorkerState } from "../state/worker-state";
 import type { Cursor } from "../state/worker-state";
-import { DEFAULT_MERGED_PR_LIMIT, parseAgentPrsQuery, toAgentPrView } from "./dashboard-agent-prs";
+import { DEFAULT_MERGED_PR_LIMIT, parseAgentPrsQuery, toAgentPrViews } from "./dashboard-agent-prs";
 import type { AgentPrView } from "./dashboard-agent-prs";
 import { deriveTaskTitle } from "./task-title";
 import {
@@ -619,7 +619,7 @@ export class DashboardData {
    */
   getOpenAgentPrs(): AgentPrView[] {
     return this.read([], (stores) =>
-      stores.state.listOpenAgentChangeRequests().map((pr) => toAgentPrView(pr)),
+      toAgentPrViews(stores.state.listOpenAgentChangeRequests(), stores.runs),
     );
   }
 
@@ -632,7 +632,7 @@ export class DashboardData {
    */
   getMergedAgentPrs(limit: number = DEFAULT_MERGED_PR_LIMIT): AgentPrView[] {
     return this.read([], (stores) =>
-      stores.state.listMergedAgentChangeRequests(limit).map((pr) => toAgentPrView(pr)),
+      toAgentPrViews(stores.state.listMergedAgentChangeRequests(limit), stores.runs),
     );
   }
 
@@ -668,12 +668,12 @@ export class DashboardData {
     const keys = [
       ...new Set(result.entries.flatMap((entry) => (entry.taskKey ? [entry.taskKey] : []))),
     ];
-    // One batched lookup for all keys (see RunStore.latestRunByTaskKey) —
+    // One batched lookup for all keys (see RunStore.latestRunBy) —
     // per-key queries here would mean up to MAX_LOG_LIMIT queries per poll.
     const runsByKey = this.read<Map<string, { id: number; status: RunStatus | undefined }>>(
       new Map(),
       (stores) => {
-        const latest = stores.runs.latestRunByTaskKey(keys);
+        const latest = stores.runs.latestRunBy("task_key", keys);
         const trimmed = new Map<string, { id: number; status: RunStatus | undefined }>();
         for (const [key, run] of latest) {
           trimmed.set(key, { id: run.id, status: run.status });

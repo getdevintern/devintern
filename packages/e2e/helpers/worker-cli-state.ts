@@ -194,7 +194,13 @@ export interface CliAutomation {
 
 /** `worker prs --json` (`GET /api/agent-prs`). */
 export interface CliPrs {
-  prs: Array<{ repo: string; prNumber: number; prUrl: string; taskKey?: string }>;
+  prs: Array<{
+    repo: string;
+    prNumber: number;
+    prUrl: string;
+    taskKey?: string;
+    latestRun?: { id: number; origin: string; status: string; outcomeReason?: string };
+  }>;
 }
 
 /** `worker logs --json` (`GET /api/logs`). */
