@@ -1,10 +1,35 @@
 # @devintern/code Changelog
 
-## [Unreleased]
+## [2.34.0] - 2026-11-30
+
+Review and delivery release: auto-review stops on non-converging loops, blocks only on issues the PR introduces, and lists open findings in the PR; PR bodies describe the final shipped state and end with an attribution footer you can turn off; auto-merged PRs get a label; and Stats counts merged agent PRs.
+
+### Added
+
+- **Label for auto-merged PRs**: PRs the worker merges are labeled with `auto_merge_merged_label` (default `auto-merged`), so you can filter for them, for example with `label:auto-merged` in GitHub search. Set it to `""` to turn the label off. See `docs/code/pr-follow-up.md`
+- **Attribution footer on DevIntern PRs**: PR and MR bodies end with a one-line footer, `🤖 Opened by DevIntern from TASK-123` (the `from` part only when the run has a task key). Turn it off for the whole workspace or one repository with `pr_attribution = false`; updating an existing body never duplicates the footer
+- **Merged agent PRs in Stats**: the dashboard Stats page and `devintern worker stats` show **PRs merged** (agent PRs whose merge time falls in the window) with a weekly series
+- **Auto-review stops when it isn't converging**: the loop ends before the cap when the number of important findings hasn't dropped for two reviews in a row while a finding repeats one it already tried to fix, or when most of a review's findings are repeats. A steady stream of new findings that each get fixed keeps it going. `stopReason` (`approved`, `no_blocking`, `cap`, `non_convergent`, `branch_mismatch`) is recorded in `auto-review-summary.json` and the run's `auto_review` stage, and a loop that ends with open findings adds an **Open review findings** section to the PR description
+- **Auto-review reviewer sees prior rounds**: each review gets the findings and fixes of earlier rounds, and only issues the PR's diff introduces or makes worse can block; pre-existing or adjacent problems are reported as `info`
+- **Run summary and PR body describe the final shipped state**: when verification repairs or `--auto-review` fix passes change the code, the PR body keeps the original summary and adds each later pass under "Changes after review" and "Verification after review". A check a later pass could not run, or a commit made with `--no-verify`, is listed at the top of Verification
+- **Verified commit recorded**: the run records the commit SHA that verification and each review checked, and the dashboard flags runs whose shipped head differs from the verified one (added commits, or history rewritten after verification)
+- **Clearer run outcome headline**: the dashboard shows a run that only hit a gate already failing on the base commit as complete, with the failing check on a separate "Known issue not caused by this change" line; a `partial` run that left part of the task undone is shown as "Partly done"
+- **Transcript labels**: harness transcripts are labelled by role and round (verify, verify fix, review, review fix, implementation retry), and the final report is captured from the agent's real final message. Pipeline plugins can pass `options.label` to `runAgentPrompt`
 
 ### Fixed
 
 - **CI repairs skipped because the PR head moved no longer use up the retry budget**: when a CI fix waited behind another job on the same PR (such as a conflict resolution) that pushed a new head, the stale repair was refused and still counted as one of the `CI_FIX_MAX_ATTEMPTS` attempts, which could escalate a PR to a human without any repair of its current head. The worker now logs the repair as skipped and evaluates the new head with the full remaining budget. The same applies to GitLab MRs that moved or closed. `devintern address-review` with a stale `--expected-head` now exits with code 5 instead of 1 (same message)
+- **Auto-review never ends on an unreviewed fix**: the iteration cap counts fix cycles, and every fix gets a confirming review, so a cap of N runs at most N fixes and N+1 reviews (a cap of 1 still runs the fixer). If the last review still has important findings, the loop is marked incomplete and lists them under `unresolved` instead of applying an unchecked fix
+- **Contradictory auto-review approval**: a review that approves while reporting blocking findings is treated as not approved instead of failing the loop
+- **Sandbox placeholders in worktrees**: empty files and devices the agent sandbox leaves at protected config paths in a worktree are hidden from `git status` and never staged, so they no longer break knip or force `--no-verify` commits. Real files under those paths (such as a new `.claude/skills/...`) are still detected, stashed, and committed, so freeing a held worktree no longer discards them
+- **Large piped `--json` output no longer truncated**: worker and account commands wait for stdout to drain before exiting, so a big `--json` document piped into `jq` arrives whole
+- **Dashboard mobile header**: on narrow screens the header shows the notification bell and New task button; the help links moved to a footer
+- **Concurrent queue database creation**: CLI processes opening a fresh queue database at the same time no longer fail with "table agent_prs already exists"
+
+### Technical
+
+- Auto-review loop helpers split into smaller modules
+- Offline e2e coverage for notification kinds and filters, non-interactive `worker init` against fake trackers, and GitLab Issues post-PR status labels, PR-actioned dedupe, and code-host token scope via an offline GitLab forge
 
 ## [2.33.0] - 2026-11-30
 
