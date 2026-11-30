@@ -117,11 +117,11 @@ export async function runTriggeredAutoReview(params: {
 
     if (autoReviewResult.success) {
       console.log(
-        `✅ Auto-review completed successfully after ${autoReviewResult.iterations} iteration(s)`,
+        `✅ Auto-review completed successfully after ${autoReviewResult.iterations} fix cycle(s)`,
       );
     } else {
       console.warn(
-        `⚠️  Auto-review completed but some issues remain after ${autoReviewResult.iterations} iteration(s)`,
+        `⚠️  Auto-review completed but some issues remain after ${autoReviewResult.iterations} fix cycle(s)`,
       );
     }
 
@@ -324,11 +324,11 @@ export async function runAutoReviewBeforePush(
 
     if (autoReviewResult.success) {
       console.log(
-        `✅ Auto-review completed successfully after ${autoReviewResult.iterations} iteration(s)`,
+        `✅ Auto-review completed successfully after ${autoReviewResult.iterations} fix cycle(s)`,
       );
     } else {
       console.warn(
-        `⚠️  Auto-review completed but some issues remain after ${autoReviewResult.iterations} iteration(s)`,
+        `⚠️  Auto-review completed but some issues remain after ${autoReviewResult.iterations} fix cycle(s)`,
       );
     }
 

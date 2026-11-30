@@ -261,7 +261,7 @@ mock.module("../src/lib/review/auto-review-loop", () => ({
     autoReviewCalls++;
     autoReviewOptions.push(options);
     if (autoReviewError) throw autoReviewError;
-    return { success: true, iterations: 1, finalFeedback: [] };
+    return { success: true, iterations: 1, finalFeedback: [], unresolved: [], history: [] };
   },
   getPRDiff: () => "diff --git a/file b/file",
   runAgentPrompt: async () => {
