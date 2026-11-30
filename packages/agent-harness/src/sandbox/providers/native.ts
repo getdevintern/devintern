@@ -43,6 +43,7 @@ import { join } from "path";
 import { applyCodexNetworkArgs } from "../../harnesses/codex.js";
 import { bunSandboxOverlay, isPathWithin, trySandboxBunEnv } from "../bun-env.js";
 import type { BunSandboxOverlay } from "../bun-env.js";
+import { chromiumSandboxEnv } from "../browser-env.js";
 import { unsupportedPlatform } from "../probe.js";
 import type { SandboxDetection, SandboxPolicy, SandboxProvider, WrappedCommand } from "../types.js";
 
@@ -137,7 +138,12 @@ export class NativeSandboxProvider implements SandboxProvider {
     const settingsFile = join(settingsDir, "sandbox-settings.json");
     writeFileSync(settingsFile, JSON.stringify(settings, null, 2));
 
-    return { path, args: [...args, "--settings", settingsFile], env: overlay?.env };
+    // Chromium cannot build its own sandbox inside this one on Linux and
+    // aborts at launch; point browser tools at a --no-sandbox launch.
+    const browserEnv = chromiumSandboxEnv(settingsDir, policy.env ?? process.env);
+    const env = overlay?.env || browserEnv ? { ...overlay?.env, ...browserEnv } : undefined;
+
+    return { path, args: [...args, "--settings", settingsFile], env };
   }
 
   /**
