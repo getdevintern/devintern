@@ -1,5 +1,5 @@
 import { executeGitCommandWithConfigLockRetry, hasConfigLockError } from "./git-exec";
-import { hasUncommittedWork, stageWorkTreeChanges } from "./git-stage";
+import { hasUncommittedWork, realWorkStashArgs, stageWorkTreeChanges } from "./git-stage";
 import { classifyCommitConfigError } from "./git-identity";
 import { describeRemotePushRejection, findRemotePushRejection } from "./git-push-rejection";
 import type { RemotePushRejection } from "./git-push-rejection";
@@ -30,19 +30,12 @@ export async function stashWorkingDirectory(
   }
 
   const message = `devintern-code: pre-branch backup for ${label}`;
-  const stashResult = await Utils.executeGitCommand(
-    [
-      "stash",
-      "push",
-      "--include-untracked",
-      "-m",
-      message,
-      // Repo-wide: the cleanup that follows resets the whole tree.
-      "--",
-      ":/",
-    ],
-    options,
-  );
+  // Repo-wide (the cleanup that follows resets the whole tree), and including
+  // real files at paths the sandbox excludes file hides.
+  const stash = realWorkStashArgs(cwd ?? process.cwd(), message);
+  const stashResult = stash.success
+    ? await Utils.executeGitCommand(stash.args, { ...options, cwd: stash.cwd })
+    : { success: false, output: "", error: stash.error };
 
   if (!stashResult.success) {
     console.warn(`⚠️  Could not back up uncommitted changes: ${stashResult.error}`);

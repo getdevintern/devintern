@@ -126,7 +126,9 @@ async function inheritedExcludesFile(worktreePath: string): Promise<string> {
  * The patterns hide whole paths regardless of content, so staging
  * (`git-stage.ts`) does not use this file: it lists untracked files with the
  * inherited excludes file and decides by content, so a real new `.mcp.json`
- * or `.claude/skills/...` file is still committed. Best-effort: on failure the
+ * or `.claude/skills/...` file is still committed. Checks for uncommitted
+ * work (`hasUncommittedWork`, `uncommittedWorkStatus`) and stashes that must
+ * not lose it (`realWorkStashArgs`) do the same. Best-effort: on failure the
  * placeholders are only untracked noise, and staging still skips them.
  */
 async function excludeSandboxPlaceholders(worktreePath: string, gitDir: string): Promise<void> {

@@ -57,8 +57,8 @@ describe("Commit scope and post-commit cleanliness guards", () => {
     mkdirSync(join(repoDir, ".claude"));
     writeFileSync(join(repoDir, ".claude", "settings.json"), "", "utf8");
 
-    // `git status --porcelain` (Utils.hasUncommittedChanges) still sees debris.
-    expect(await Utils.hasUncommittedChanges(repoDir)).toBe(true);
+    // Utils.hasUncommittedChanges ignores the debris too.
+    expect(await Utils.hasUncommittedChanges(repoDir)).toBe(false);
     expect(hasUncommittedWork(repoDir)).toEqual({ success: true, dirty: false });
     const noop = await Utils.commitChanges("TEST-123", "Test commit", { cwd: repoDir });
     expect(noop).toMatchObject({ success: false, message: "No changes to commit" });
