@@ -11,12 +11,13 @@ import {
 import type { ReviewFeedback, ReviewFeedbackItem, ReviewPriority } from "../../types/auto-review";
 import { isShuttingDown } from "../cli/shutdown-state";
 import { untrustedContentBlock } from "../prompts/untrusted-content";
-import { noteRunFailure, recordRunStage } from "../state/run-recorder";
+import { MAX_DETAIL_LENGTH, noteRunFailure, recordRunStage } from "../state/run-recorder";
 import { failureFromError } from "../state/run-outcome";
 import type { TaskStepResult } from "../task/step-runner";
 import type { DeliveryState } from "./run-harness-finalize";
 import { harnessRoundLabel } from "../observability/harness-logs";
 import { nextAgentRound } from "./agent-rounds";
+import { readHeadSha } from "../utils/git-head";
 
 export interface VerifyConfig {
   /** Inline instructions or a prompt file relative to the working directory. */
@@ -31,6 +32,8 @@ export interface VerifyDependencies {
   runAgent: typeof runAgentPrompt;
   parseFeedback: typeof parseReviewFeedback;
   filterItems: typeof filterByPriority;
+  /** Commit `HEAD` points at, i.e. the code this verification reviews. */
+  readHeadSha: (cwd: string) => string | undefined;
 }
 
 const defaultDeps: VerifyDependencies = {
@@ -38,6 +41,7 @@ const defaultDeps: VerifyDependencies = {
   runAgent: runAgentPrompt,
   parseFeedback: parseReviewFeedback,
   filterItems: filterByPriority,
+  readHeadSha,
 };
 
 const DEFAULT_INSTRUCTIONS = `Verify whether the implementation satisfies the task's functional requirements. Check completeness, correctness, acceptance criteria, and regressions. Then apply a blast-radius lens: trace the callers, callees, and sibling consumers of the changed code beyond the diff and name the one fact the change is safe because of. Back each finding with evidence on this ladder (weakest to strongest): asserted, pointed at a real file:line, shown can't-happen, ran a check. Mark each item with a confidence of high (ran it), medium (pointed or can't-happen), or low (asserted or unproven); findings without evidence are reported with low confidence rather than dropped. Return only JSON with this shape: {"summary":"...","items":[{"priority":"critical|high|medium|low|info","confidence":"high|medium|low","category":"bug|testing|documentation|code-quality|performance|security|style","file":"path","line":"42","issue":"...","evidence":"command run and result, file:line, or unproven","suggestion":"..."}],"approved":true}. Report each unmet requirement as a high or critical item. Set approved true only when every requirement is satisfied.`;
@@ -105,6 +109,48 @@ async function saveVerification(
   } catch (error) {
     console.warn(`⚠️  Failed to save verification artifacts: ${error}`);
   }
+}
+
+/** Longest summary the bounded verify detail keeps; the stage summary has it in full. */
+const MAX_DETAIL_SUMMARY_LENGTH = 4_000;
+
+/**
+ * Build the `verify` stage detail so its serialized form stays under
+ * {@link MAX_DETAIL_LENGTH}.
+ *
+ * `recordRunStage` truncates a longer detail mid-JSON, which no reader can
+ * parse. Both `run-delivery-head.ts` and the dashboard then lose the reviewed
+ * SHA, and the drift note disappears, on exactly the runs with the most
+ * findings. Keep `commitSha` before `items` and include only the findings that
+ * fit; `total` and `blocking` still report the full counts.
+ */
+function boundedVerifyDetail(
+  feedback: ReviewFeedback,
+  blocking: ReviewFeedbackItem[],
+  commitSha: string | undefined,
+) {
+  const findings = blocking.length > 0 ? blocking : feedback.items;
+  const summary =
+    feedback.summary.length > MAX_DETAIL_SUMMARY_LENGTH
+      ? `${feedback.summary.slice(0, MAX_DETAIL_SUMMARY_LENGTH)}…`
+      : feedback.summary;
+  const base = {
+    approved: feedback.approved,
+    summary,
+    blocking: blocking.length,
+    total: feedback.items.length,
+    ...(commitSha ? { commitSha } : {}),
+  };
+  // Leave room for `,"items":[`, the closing `]}` and the dropped closing brace.
+  let remaining = MAX_DETAIL_LENGTH - JSON.stringify(base).length - 64;
+  const items: ReviewFeedbackItem[] = [];
+  for (const item of findings) {
+    const size = JSON.stringify(item).length + 1;
+    if (size > remaining) break;
+    items.push(item);
+    remaining -= size;
+  }
+  return { ...base, items };
 }
 
 /**
@@ -187,6 +233,7 @@ export function verifyDependencies(state: DeliveryState): VerifyDependencies {
       state.runAgentPrompt(prompt, options),
     parseFeedback: (output) => state.parseReviewFeedback(output, { enforceApproval: false }),
     filterItems: (items, minPriority) => state.filterByPriority(items, minPriority),
+    readHeadSha,
   };
 }
 
@@ -214,6 +261,9 @@ export async function verifyImplementation(
     throw new Error(`Unknown verify.onFail: ${config.onFail}`);
   }
   const workingDir = process.cwd();
+  // The verdict describes HEAD as it is now. Record it so the dashboard can
+  // tell whether later commits (auto-review fixes) changed what was verified.
+  const commitSha = deps.readHeadSha(workingDir);
   let prompt = "";
   let output = "";
   let feedback: ReviewFeedback | undefined;
@@ -249,7 +299,11 @@ export async function verifyImplementation(
         recordRunStage("verify", {
           status: "skipped",
           summary: "Interrupted by shutdown",
-          detail: { error: (error as Error).message, interrupted: true },
+          detail: {
+            error: (error as Error).message,
+            interrupted: true,
+            ...(commitSha ? { commitSha } : {}),
+          },
         });
         return { kind: "halt", haltKind: "stop", reason: "Interrupted during verification" };
       }
@@ -265,7 +319,11 @@ export async function verifyImplementation(
         recordRunStage("verify", {
           status: "failed",
           summary: (error as Error).message,
-          detail: { error: (error as Error).message, attempts: 2 },
+          detail: {
+            error: (error as Error).message,
+            attempts: 2,
+            ...(commitSha ? { commitSha } : {}),
+          },
         });
         return { kind: "halt", reason: message };
       }
@@ -289,13 +347,7 @@ export async function verifyImplementation(
   recordRunStage("verify", {
     status: blocking.length === 0 ? "succeeded" : "failed",
     summary: feedback.summary,
-    detail: {
-      approved: feedback.approved,
-      summary: feedback.summary,
-      blocking: blocking.length,
-      total: feedback.items.length,
-      items: blocking.length > 0 ? blocking : feedback.items,
-    },
+    detail: boundedVerifyDetail(feedback, blocking, commitSha),
   });
   if (blocking.length === 0) return;
 

@@ -38,11 +38,13 @@ import {
 } from "./feedback";
 import { DEFAULT_AUTO_REVIEW_ITERATIONS } from "./auto-review-config";
 import { detectNonConvergence } from "./convergence";
+import { logIterationHeader, logNonConvergence } from "./auto-review-log";
 import { fixerLedgerSection, reviewerLedgerSection } from "./review-ledger";
 import type { ReviewRound } from "./review-ledger";
 import { agentSandboxPolicy, getSandbox } from "../agent/sandbox";
 import { createHarnessLogSink, harnessRoundLabel } from "../observability/harness-logs";
 import { gitCredentialEnv } from "../utils/git-credentials";
+import { readHeadSha } from "../utils/git-head";
 import { amendCommit, assertOnExpectedBranch, commitChanges, pushChanges } from "./auto-review-git";
 import { reportIterationFeedback, saveIterationArtifacts } from "./iteration-report";
 import type {
@@ -502,6 +504,11 @@ export interface AutoReviewLoopDeps {
   pushChanges: typeof pushChanges;
   /** Pause between a push and the next review so the code host sees the push. */
   waitForPush: () => Promise<void>;
+  /**
+   * Commit each review is about to examine. Tests pass a stub; the default
+   * reads `HEAD` from the working directory.
+   */
+  readHeadSha: (cwd: string) => string | undefined;
 }
 
 const defaultLoopDeps: AutoReviewLoopDeps = {
@@ -512,29 +519,8 @@ const defaultLoopDeps: AutoReviewLoopDeps = {
   amendCommit,
   pushChanges,
   waitForPush: () => new Promise((resolve) => setTimeout(resolve, 2000)),
+  readHeadSha,
 };
-
-/** Iteration banner: reviews 1..cap may be followed by a fix; review cap + 1 only confirms. */
-function logIterationHeader(iteration: number, maxIterations: number): void {
-  console.log(
-    iteration <= maxIterations
-      ? `\n--- Iteration ${iteration}/${maxIterations} ---\n`
-      : `\n--- Final review (after ${maxIterations} fix cycle(s)) ---\n`,
-  );
-}
-
-/** Explain which non-convergence check stopped the loop before the fixer ran. */
-function logNonConvergence(
-  signal: NonConvergenceSignal,
-  openCount: number,
-  minPriority: ReviewPriority,
-): void {
-  console.log(
-    signal === "flat_blocking_count"
-      ? `\n⚠️  Stopping early: the number of ${minPriority}+ priority findings has not dropped for two consecutive reviews (${openCount} open); not running the fixer.`
-      : `\n⚠️  Stopping early: most of the ${openCount} ${minPriority}+ priority finding(s) repeat ones already addressed in an earlier iteration; not running the fixer.`,
-  );
-}
 
 /**
  * Run the iterative PR self-review loop: review, fix, commit, and optionally push.
@@ -582,6 +568,9 @@ export async function runAutoReviewLoop(
 
   const history: AutoReviewLoopResult["history"] = [];
   let currentFeedback: ReviewFeedback | null = null;
+  // Declared outside the loop so the result still names the last review's commit
+  // when the loop breaks before recording that review (branch mismatch).
+  let reviewCommitSha: string | undefined;
   let stopReason: AutoReviewStopReason = "cap";
   let nonConvergence: NonConvergenceSignal | undefined;
   let fixCycles = 0;
@@ -598,6 +587,8 @@ export async function runAutoReviewLoop(
       console.log(`📥 Fetching updated PR diff (after iteration ${iteration - 1} fixes)...`);
     }
     const prDiff = deps.getPRDiff(baseBranch, workingDir);
+    // The review describes HEAD as it is now, before this round's fixes.
+    reviewCommitSha = deps.readHeadSha(workingDir);
 
     // Step 2: Generate review prompt and request feedback
     if (iteration === 1) {
@@ -658,6 +649,7 @@ export async function runAutoReviewLoop(
         iteration,
         feedback: currentFeedback,
         addressed: [],
+        commitSha: reviewCommitSha,
       });
       break;
     }
@@ -673,6 +665,7 @@ export async function runAutoReviewLoop(
         iteration,
         feedback: currentFeedback,
         addressed: [],
+        commitSha: reviewCommitSha,
       });
       break;
     }
@@ -695,6 +688,7 @@ export async function runAutoReviewLoop(
         iteration,
         feedback: currentFeedback,
         addressed: [],
+        commitSha: reviewCommitSha,
       });
       break;
     }
@@ -728,6 +722,15 @@ export async function runAutoReviewLoop(
     } catch (error) {
       console.error(`\n❌ ${error instanceof Error ? error.message : String(error)}`);
       stopReason = "branch_mismatch";
+      // This review ran, so it belongs in the history even though the fixes it
+      // asked for were never committed. Without the entry the recorded stage
+      // omits the review and its `commitSha` falls back to the previous round.
+      history.push({
+        iteration,
+        feedback: currentFeedback,
+        addressed: [],
+        commitSha: reviewCommitSha,
+      });
       break;
     }
 
@@ -757,6 +760,7 @@ export async function runAutoReviewLoop(
       feedback: currentFeedback,
       addressed: toAddress,
       ...fixReport,
+      commitSha: reviewCommitSha,
     });
 
     // An approval that still lists blocking items does not end the loop here:
@@ -793,6 +797,7 @@ export async function runAutoReviewLoop(
     unresolved,
     stopReason,
     ...(nonConvergence ? { nonConvergence } : {}),
+    commitSha: reviewCommitSha,
     history,
   };
 }

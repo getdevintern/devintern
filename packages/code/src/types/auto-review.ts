@@ -147,11 +147,16 @@ export interface AutoReviewLoopResult {
   /** Set when `stopReason` is `non_convergent`: the check that fired */
   nonConvergence?: NonConvergenceSignal;
 
+  /** Commit the final review examined, when the working directory could report it. */
+  commitSha?: string;
+
   /** One entry per review, in order */
   history: Array<{
     iteration: number;
     feedback: ReviewFeedback;
     addressed: ReviewFeedbackItem[];
+    /** Commit this review examined, when the working directory could report it. */
+    commitSha?: string;
     /** The summary block the fix pass after this review reported */
     fixSummary?: string;
     /** A bounded tail of the fix pass's output when it reported no summary block */

@@ -59,6 +59,7 @@ import { DeliveryBriefing } from "./delivery-summary";
 import { resolveRunIdentity } from "../task/run-identity";
 import { describeMissingStackBase, ensureStackBase } from "./stack-base-guard";
 import type { RunStackDeps } from "../dependencies/stack-run";
+import { recordDeliveredHead } from "./run-delivery-head";
 
 type GitHelpers = ReturnType<typeof createGitHelpers>;
 
@@ -552,6 +553,7 @@ export async function publishImplementation(state: DeliveryState): Promise<TaskS
       console.log("   Cannot create PR without pushing branch to remote");
       return { kind: "halt", haltKind: "stop", reason: "Push failed" };
     }
+    await recordDeliveredHead();
   }
 
   if (
@@ -600,7 +602,6 @@ export async function publishImplementation(state: DeliveryState): Promise<TaskS
     }
   }
 }
-
 async function repairImplementation(state: DeliveryState) {
   const feedback = state.pendingFeedback;
   if (!feedback) return;

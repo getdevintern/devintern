@@ -81,6 +81,7 @@ export type RunStage =
   | "verify"
   | "auto_review"
   | "change_request"
+  | "delivery"
   | "outcome";
 
 export type StageStatus =
@@ -177,8 +178,8 @@ export interface RunStageRecord {
   createdAt: number;
 }
 
-/** Cap persisted stage detail so a huge agent transcript cannot bloat the DB. */
-const MAX_DETAIL_LENGTH = 50_000;
+/** Cap persisted stage detail; truncation cuts mid-JSON, so keep JSON details below it. */
+export const MAX_DETAIL_LENGTH = 50_000;
 
 export interface RunFilter {
   taskKey?: string;
