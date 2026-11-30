@@ -459,10 +459,14 @@ export class WorkerState {
     }
   }
 
-  /** Create the provider-aware change-request registry. */
+  /**
+   * Create the provider-aware change-request registry. `IF NOT EXISTS` because
+   * concurrent processes opening a fresh DB can all pass the existence check
+   * in {@link initializeAgentPrSchema} before any of them creates the table.
+   */
   private createAgentPrTable(): void {
     this.db.run(`
-      CREATE TABLE agent_prs (
+      CREATE TABLE IF NOT EXISTS agent_prs (
         provider TEXT NOT NULL,
         instance_url TEXT NOT NULL,
         project_id TEXT,

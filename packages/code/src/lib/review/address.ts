@@ -38,7 +38,7 @@ import {
   realWorkHiddenFromGit,
   switchBackKeepingWork,
 } from "../utils/git-stage";
-import { WorktreeBusyError } from "../worker/usage-limit-protocol";
+import { PrHeadMovedError, WorktreeBusyError } from "../worker/usage-limit-protocol";
 import { restoreWorktreeGitIdentity, setWorktreeGitIdentity } from "../utils/worktree-setup";
 import type { GitIdentityRestore } from "../utils/worktree-setup";
 import { isCommitAlreadyComplete, runAgentHarnessToFixGitHook } from "../agent/git-hook-fixer";
@@ -605,10 +605,17 @@ function parseReviewIdentity(prUrl: string): ReviewIdentity {
   return identity;
 }
 
-/** Refuse stale CI feedback when the head moved since the job was queued. */
+/**
+ * Refuse stale CI feedback when the head moved since the job was queued.
+ *
+ * @throws {PrHeadMovedError} Before any run is opened, so the CLI exits
+ *   `PR_HEAD_MOVED_EXIT_CODE` and the worker treats the repair as superseded.
+ */
 function assertExpectedHead(actualSha: string, expected: string | undefined, label: string): void {
   if (expected && actualSha !== expected) {
-    throw new Error(`${label} head changed before CI repair started; refusing stale feedback.`);
+    throw new PrHeadMovedError(
+      `${label} head changed before CI repair started; refusing stale feedback.`,
+    );
   }
 }
 
