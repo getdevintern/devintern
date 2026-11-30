@@ -11,6 +11,7 @@
  */
 
 import { resolve } from "path";
+import { writeStdout } from "../cli/stdio";
 import {
   agentStartNextStep,
   readAgentStartFailures,
@@ -574,7 +575,7 @@ async function printServiceLogs(
 ): Promise<number> {
   const { resolveServiceDeps, launchdAgentPath, LAUNCHD_LOG_NAME } = await import("./service");
   const d = resolveServiceDeps(deps.service ?? {});
-  const write = deps.write ?? ((text: string) => process.stdout.write(text));
+  const write = deps.write ?? writeStdout;
   const error = deps.error ?? console.error;
   if (d.platform === "linux") {
     const result = await d.run("journalctl", [
@@ -662,7 +663,7 @@ export async function runWorkerServiceCommand(
 ): Promise<number> {
   const log = deps.log ?? console.log;
   const error = deps.error ?? console.error;
-  const write = deps.write ?? ((text: string) => process.stdout.write(text));
+  const write = deps.write ?? writeStdout;
   const parsed = parseServiceArgs(argv);
   if ("help" in parsed) {
     log(WORKER_SERVICE_USAGE);

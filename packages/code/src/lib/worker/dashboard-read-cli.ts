@@ -18,6 +18,7 @@
 
 import { dirname, resolve } from "path";
 import { parseArgs } from "util";
+import { writeStderr, writeStdout } from "../cli/stdio";
 
 import { loadWorkspaceAutomationActions } from "../automation/workspace-dashboard";
 import type { RelayWorkerView } from "../relay/worker-identity";
@@ -88,8 +89,8 @@ export interface WorkerReadIo {
 }
 
 const PROCESS_IO: WorkerReadIo = {
-  stdout: (text) => process.stdout.write(text),
-  stderr: (text) => process.stderr.write(text),
+  stdout: writeStdout,
+  stderr: writeStderr,
 };
 
 type OptionSpec = { type: "string" | "boolean"; short?: string };
