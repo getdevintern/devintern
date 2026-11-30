@@ -1,7 +1,7 @@
 import { spawnSync } from "child_process";
 import { lstatSync } from "fs";
 import { join } from "path";
-import { isSandboxPlaceholderPath } from "./sandbox-placeholders";
+import { inheritedExcludesFile, isSandboxPlaceholderPath } from "./sandbox-placeholders";
 
 /** Whether an untracked worktree entry is sandbox debris rather than real work. */
 function isSandboxPlaceholder(cwd: string, path: string): boolean {
@@ -32,11 +32,21 @@ function listRealUntracked(
   }
   const cwd = toplevel.stdout.trim();
 
-  const listed = spawnSync("git", ["ls-files", "-z", "--others", "--exclude-standard"], {
-    cwd,
-    encoding: "utf8",
-    maxBuffer: 64 * 1024 * 1024,
-  });
+  // Use the inherited excludes file, not the per-worktree one worktree setup
+  // points at: that one also hides every sandbox placeholder path whatever
+  // its content, and the content check below must decide those instead.
+  const listed = spawnSync(
+    "git",
+    [
+      "-c",
+      `core.excludesFile=${inheritedExcludesFile(cwd)}`,
+      "ls-files",
+      "-z",
+      "--others",
+      "--exclude-standard",
+    ],
+    { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+  );
   if (listed.status !== 0) {
     return { success: false, error: listed.stderr || listed.error?.message };
   }
@@ -78,9 +88,12 @@ export function stageWorkTreeChanges(dir: string): { success: boolean; error?: s
 
   // `--literal-pathspecs`: these are file names, not pathspecs. Without it an
   // untracked file named `:!src` would act as an exclude for the whole batch.
+  // `--force`: the list already honors the real ignore rules; the worktree's
+  // sandbox excludes file would otherwise reject a real `.mcp.json`. Every
+  // entry is a file, so it cannot pull in ignored directory contents.
   const added = spawnSync(
     "git",
-    ["--literal-pathspecs", "add", "--pathspec-from-file=-", "--pathspec-file-nul"],
+    ["--literal-pathspecs", "add", "--force", "--pathspec-from-file=-", "--pathspec-file-nul"],
     {
       cwd,
       encoding: "utf8",

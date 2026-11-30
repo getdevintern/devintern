@@ -74,6 +74,32 @@ describe("sandbox placeholders in a worker worktree", () => {
     expect(git(originDir, "status --porcelain --ignored")).toBe("");
   });
 
+  test("staging still commits real content at placeholder paths in a worker worktree", async () => {
+    const clonePath = await manager.ensureBareClone(repo);
+    const userExcludes = join(rootDir, "user-ignore");
+    writeFileSync(userExcludes, "*.secret\n");
+    git(clonePath, `config core.excludesFile ${userExcludes}`);
+    const worktree = await manager.createTaskWorktree(repo, "BACK-3");
+    placePlaceholders(worktree);
+    // The sandbox placeholders at these paths are replaced by real files.
+    for (const path of [".mcp.json", ".vscode", ".claude/skills"]) {
+      rmSync(join(worktree, path), { force: true });
+    }
+    writeFileSync(join(worktree, ".mcp.json"), '{"mcpServers":{}}\n');
+    mkdirSync(join(worktree, ".claude/skills/foo"), { recursive: true });
+    writeFileSync(join(worktree, ".claude/skills/foo/SKILL.md"), "# Foo\n");
+    mkdirSync(join(worktree, ".vscode"));
+    writeFileSync(join(worktree, ".vscode/extensions.json"), "{}\n");
+    writeFileSync(join(worktree, "token.secret"), "x\n");
+
+    expect(stageWorkTreeChanges(worktree)).toEqual({ success: true });
+    expect(git(worktree, "diff --cached --name-only").split("\n").sort()).toEqual([
+      ".claude/skills/foo/SKILL.md",
+      ".mcp.json",
+      ".vscode/extensions.json",
+    ]);
+  });
+
   test("staging skips every listed placeholder even without the excludes file", () => {
     const dir = mkdtempSync(join(rootDir, "plain-"));
     git(dir, "init -q");

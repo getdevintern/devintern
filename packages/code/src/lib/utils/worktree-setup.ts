@@ -8,11 +8,14 @@ import {
   statSync,
   writeFileSync,
 } from "fs";
-import { homedir } from "os";
 import { isAbsolute, join, resolve } from "path";
 import { executeGitCommandWithConfigLockRetry } from "./git-exec";
 import { Utils } from "./registry";
-import { SANDBOX_PLACEHOLDER_PATHS } from "./sandbox-placeholders";
+import {
+  EXCLUDES_FILE_CONFIG_ARGS,
+  inheritedExcludesFileFrom,
+  SANDBOX_PLACEHOLDER_PATHS,
+} from "./sandbox-placeholders";
 
 /**
  * Point a linked review worktree's `core.hooksPath` at a private directory
@@ -97,26 +100,14 @@ export async function isolateWorktreeHooks(
 
 const SANDBOX_EXCLUDE_FILE = "sandbox-exclude";
 
-/**
- * The excludes file git would use for this worktree without our per-worktree
- * override: `core.excludesFile` from the shared, global, or system config, or
- * git's XDG default.
- */
 async function inheritedExcludesFile(worktreePath: string): Promise<string> {
-  const configured = await Utils.executeGitCommand(
-    ["config", "--show-scope", "--get-all", "--path", "core.excludesFile"],
-    { cwd: worktreePath },
+  const configured = await Utils.executeGitCommand(EXCLUDES_FILE_CONFIG_ARGS, {
+    cwd: worktreePath,
+  });
+  return inheritedExcludesFileFrom(
+    configured.success ? configured.output : undefined,
+    worktreePath,
   );
-  if (configured.success) {
-    const values = configured.output
-      .split("\n")
-      .map((line) => line.split("\t"))
-      .filter(([scope, value]) => scope !== "worktree" && value);
-    const last = values.at(-1);
-    if (last) return resolve(worktreePath, last[1]);
-  }
-  const configHome = process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
-  return join(configHome, "git", "ignore");
 }
 
 /**
@@ -127,8 +118,15 @@ async function inheritedExcludesFile(worktreePath: string): Promise<string> {
  * which for review worktrees is the user's own checkout), so this writes an
  * excludes file into the worktree's admin dir and points the per-worktree
  * `core.excludesFile` at it. That setting replaces the user's global excludes
- * file, so the file starts with a copy of it. Patterns are anchored to the
- * worktree root; tracked files are unaffected. Best-effort: on failure the
+ * file, so the file starts with a copy of it; that copy is refreshed each
+ * time setup runs (before every agent run), so later edits to the user's
+ * global excludes reach `git status` here only then. Patterns are anchored to
+ * the worktree root; tracked files are unaffected.
+ *
+ * The patterns hide whole paths regardless of content, so staging
+ * (`git-stage.ts`) does not use this file: it lists untracked files with the
+ * inherited excludes file and decides by content, so a real new `.mcp.json`
+ * or `.claude/skills/...` file is still committed. Best-effort: on failure the
  * placeholders are only untracked noise, and staging still skips them.
  */
 async function excludeSandboxPlaceholders(worktreePath: string, gitDir: string): Promise<void> {
