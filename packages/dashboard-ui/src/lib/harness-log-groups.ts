@@ -75,3 +75,16 @@ function groupLabel(file: HarnessLogFile): string {
   }
   return file.attempt !== undefined ? `Attempt ${file.attempt}` : "Run";
 }
+
+/**
+ * Display label for a transcript. Filenames store round labels sanitized
+ * (`verify #2` becomes `verify-2`, `review fix #1` becomes `review-fix-1`);
+ * render those back as `verify #2`. Other labels, including the legacy
+ * `auto-review` shared by every review agent, are shown as written.
+ *
+ * @param label - Label parsed from the log filename
+ */
+export function formatHarnessLogLabel(label: string): string {
+  const round = /^([a-z][a-z-]*?)-(\d+)$/i.exec(label);
+  return round ? `${round[1]!.replace(/-/g, " ")} #${round[2]}` : label;
+}

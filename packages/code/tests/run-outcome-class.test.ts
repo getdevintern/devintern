@@ -325,6 +325,7 @@ describe("classifying the current run", () => {
         outputDir,
         enableGit: true,
         committed: true,
+        agentRounds: new Map(),
         context: {
           verify: { onFail: "loopback" },
           taskFile: join(outputDir, "task.md"),

@@ -115,6 +115,25 @@ describe("runAutoReviewLoop", () => {
     expect(result.history.map((h) => h.addressed.length)).toEqual([1, 1, 0]);
   });
 
+  test("labels each review and fix transcript with its round", async () => {
+    const { deps } = fakeDeps([unapproved, unapproved, approvedClean]);
+    const labels: Array<string | undefined> = [];
+    const runAgent = deps.runAgentPrompt;
+    deps.runAgentPrompt = async (prompt, cwd, harness, path, options) => {
+      labels.push(options?.label);
+      return runAgent(prompt, cwd, harness, path, options);
+    };
+    await run(deps, 3);
+
+    expect(labels).toEqual([
+      "review #1",
+      "review fix #1",
+      "review #2",
+      "review fix #2",
+      "review #3",
+    ]);
+  });
+
   test("a cap of one still runs the fixer, then reviews the fix", async () => {
     const { deps, actions } = fakeDeps([unapproved]);
     const result = await run(deps, 1);

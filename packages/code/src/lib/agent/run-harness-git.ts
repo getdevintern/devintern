@@ -85,8 +85,10 @@ export interface FinalizeContext {
   pipelineDir: string | null;
   artifactPolicy?: import("../artifacts/types").ArtifactPolicy;
   artifactUploader?: import("../artifacts/upload").LoadedArtifactUploader;
+  /** Re-run the implementation agent; `label` names its transcript. */
   runRepair?: (
     prompt: string,
+    label: string,
   ) => Promise<{ kind: "complete"; stdout: string } | { kind: "halted" }>;
   projectSettings: ReturnType<typeof loadProjectSettings>;
   resolve: () => void;

@@ -19,6 +19,7 @@ import {
   createHarnessLogSink,
   harnessLogFileName,
   harnessLogRunEnv,
+  harnessRoundLabel,
   inheritedLogRunId,
   harnessLogsDir,
   HARNESS_LOG_PRUNE_INTERVAL_MS,
@@ -240,6 +241,25 @@ describe("harness run logs", () => {
       expect(parsed!.taskKey).toBe(item.task);
       expect(parsed!.label).toBe(item.tag);
     }
+  });
+
+  test("keeps role and round in the filename and the header", () => {
+    expect(harnessRoundLabel("review fix", 2)).toBe("review fix #2");
+    for (const [label, tag] of [
+      [harnessRoundLabel("verify", 1), "verify-1"],
+      [harnessRoundLabel("verify fix", 1), "verify-fix-1"],
+      [harnessRoundLabel("review fix", 12), "review-fix-12"],
+      // Logs written before round labels still parse.
+      ["auto-review", "auto-review"],
+    ] as const) {
+      const name = harnessLogFileName({ startedAt: new Date(), origin: "local", label });
+      expect(parseHarnessLogName(name)?.label).toBe(tag);
+    }
+    const sink = createHarnessLogSink({ harness: HARNESS, label: "verify #2", taskKey: "DEV-9" });
+    sink!.close({ exitCode: 0, signal: null });
+    const [file] = listHarnessLogs({ taskKey: "DEV-9" });
+    expect(file?.label).toBe("verify-2");
+    expect(readHarnessLogContent(file!.name)?.content).toContain("label: verify #2");
   });
 
   test("discovers a log by a task key the namer sanitizes", () => {

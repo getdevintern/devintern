@@ -79,7 +79,7 @@ The same `context` object is passed to every step.
 | `warnings`                                             | Warning strings collected so far.                                          |
 | `results`                                              | Every step record so far as `{ step, result }`, including `data`.          |
 | `loopbackFeedback`, `loopbackReason`                   | Set by a `repeat` for the re-run.                                          |
-| `runAgentPrompt(prompt)`                               | Run the configured agent and return its stdout.                            |
+| `runAgentPrompt(prompt, options?)`                     | Run the configured agent and return its stdout. The transcript is labelled with the step name unless `options.label` is set. |
 | `getDiff()`                                            | Unified diff against `prTargetBranch`.                                     |
 | `parseReviewFeedback(output, options?)`                | Parse a JSON review verdict. `options.minPriority` defaults to `medium`.   |
 | `filterByPriority(items, min)`                         | Keep findings at or above a priority.                                      |

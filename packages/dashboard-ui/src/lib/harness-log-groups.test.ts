@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 import type { HarnessLogFile } from "@/lib/api";
-import { groupHarnessLogs } from "@/lib/harness-log-groups";
+import { formatHarnessLogLabel, groupHarnessLogs } from "@/lib/harness-log-groups";
 
 /** Minimal harness-log fixture; only the fields grouping reads are meaningful. */
 function log(
@@ -77,4 +77,18 @@ test("falls back to modifiedAt when startedAt is missing", () => {
 
 test("empty input yields no groups", () => {
   expect(groupHarnessLogs([])).toEqual({ grouped: false, groups: [] });
+});
+
+test("renders sanitized round labels as role and round", () => {
+  expect(formatHarnessLogLabel("verify-1")).toBe("verify #1");
+  expect(formatHarnessLogLabel("verify-fix-2")).toBe("verify fix #2");
+  expect(formatHarnessLogLabel("review-fix-10")).toBe("review fix #10");
+  expect(formatHarnessLogLabel("implementation-retry-1")).toBe("implementation retry #1");
+});
+
+test("leaves other labels, including legacy ones, as written", () => {
+  expect(formatHarnessLogLabel("auto-review")).toBe("auto-review");
+  expect(formatHarnessLogLabel("implementation")).toBe("implementation");
+  expect(formatHarnessLogLabel("hook-fix-commit")).toBe("hook-fix-commit");
+  expect(formatHarnessLogLabel("dashboard-screenshots")).toBe("dashboard-screenshots");
 });

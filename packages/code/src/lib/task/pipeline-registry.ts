@@ -41,8 +41,12 @@ export interface PipelineContext {
   results: TaskStepRecord[];
   loopbackFeedback?: ReviewFeedback;
   loopbackReason?: string;
-  /** Run the configured coding agent with a custom prompt. */
-  runAgentPrompt(prompt: string): Promise<string>;
+  /**
+   * Run the configured coding agent with a custom prompt. `options.label`
+   * names the run's transcript on the dashboard; it defaults to the name of
+   * the step making the call.
+   */
+  runAgentPrompt(prompt: string, options?: { label?: string }): Promise<string>;
   /** Read the current diff against the configured PR target branch. */
   getDiff(): string;
   /** Parse an agent review verdict and filter findings by priority. */

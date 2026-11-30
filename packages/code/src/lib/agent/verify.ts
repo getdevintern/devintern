@@ -15,6 +15,8 @@ import { noteRunFailure, recordRunStage } from "../state/run-recorder";
 import { failureFromError } from "../state/run-outcome";
 import type { TaskStepResult } from "../task/step-runner";
 import type { DeliveryState } from "./run-harness-finalize";
+import { harnessRoundLabel } from "../observability/harness-logs";
+import { nextAgentRound } from "./agent-rounds";
 
 export interface VerifyConfig {
   /** Inline instructions or a prompt file relative to the working directory. */
@@ -170,6 +172,24 @@ export function describeVerificationFailure(
   ].join("\n");
 }
 
+/**
+ * Resolve the verification dependencies from the delivery state.
+ *
+ * The state carries the functions the rest of the pipeline already uses
+ * ({@link PipelineContext}), so reading them here keeps verify aligned with the
+ * configured agent/diff seams instead of the module-level defaults captured
+ * when `verify.ts` was first evaluated.
+ */
+export function verifyDependencies(state: DeliveryState): VerifyDependencies {
+  return {
+    getDiff: () => state.getDiff(),
+    runAgent: (prompt, _workingDir, _harness, _executablePath, options) =>
+      state.runAgentPrompt(prompt, options),
+    parseFeedback: (output) => state.parseReviewFeedback(output, { enforceApproval: false }),
+    filterItems: (items, minPriority) => state.filterByPriority(items, minPriority),
+  };
+}
+
 /** Verify the committed diff before auto-review and publishing. */
 export async function verifyImplementation(
   state: DeliveryState,
@@ -197,6 +217,8 @@ export async function verifyImplementation(
   let prompt = "";
   let output = "";
   let feedback: ReviewFeedback | undefined;
+  // A transient-failure retry below reuses this round's label.
+  const label = harnessRoundLabel("verify", nextAgentRound(state, "verify"));
 
   // Transient diff, agent, and JSON failures get one retry. Usage limits are
   // account-wide and must propagate immediately to worker failover.
@@ -209,6 +231,7 @@ export async function verifyImplementation(
         workingDir,
         state.context.harness,
         state.context.executablePath,
+        { label },
       );
       // Parse the verdict without the auto-review approval rule: this step owns
       // the policy (`minSeverity`), and resolving a contradiction below keeps a

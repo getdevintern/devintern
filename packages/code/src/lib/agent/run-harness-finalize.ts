@@ -40,15 +40,20 @@ import { createGitHelpers, headAdvancedDuringRun, readHeadCommit } from "./run-h
 import type { AutoReviewOutcome, FinalizeContext } from "./run-harness-git";
 import { agentSandboxPolicy, getSandbox } from "./sandbox";
 import { harnessSpawnEnv } from "./spawn";
-import { createHarnessLogSink } from "../observability/harness-logs";
+import { createHarnessLogSink, harnessRoundLabel } from "../observability/harness-logs";
+import { currentAgentRound, nextAgentRound } from "./agent-rounds";
+import type { AgentRounds } from "./agent-rounds";
 import { runTaskSteps } from "../task/step-runner";
 import type { TaskStep, TaskStepResult } from "../task/step-runner";
 import type { ReviewFeedback, ReviewPriority } from "../../types/auto-review";
 import type { PipelineContext } from "../task/pipeline-registry";
-import { buildRepairPrompt, verifyImplementation } from "./verify";
-import type { VerifyDependencies } from "./verify";
+import { buildRepairPrompt, verifyDependencies, verifyImplementation } from "./verify";
 import { extractImplementationSummary, withImplementationSummary } from "./implementation-summary";
-import { noopOutcomeReason, parseImplementationOutcome } from "./implementation-outcome";
+import {
+  noopOutcomeReason,
+  parseImplementationOutcome,
+  trimAfterFinalReport,
+} from "./implementation-outcome";
 import { resolveRunIdentity } from "../task/run-identity";
 import { describeMissingStackBase, ensureStackBase } from "./stack-base-guard";
 import type { RunStackDeps } from "../dependencies/stack-run";
@@ -74,6 +79,10 @@ export interface DeliveryState extends PipelineContext {
   stackBlocked?: string;
   /** Host configuration that made the commit fail (no git identity, broken signing). */
   commitConfigError?: string;
+  /** Rounds run so far per repeated agent role (`verify`, `implementation retry`). */
+  agentRounds: AgentRounds;
+  /** Plugin step running now: the default label of its `runAgentPrompt` transcripts. */
+  activeStep?: string;
 }
 
 /** Commit once, allowing the agent to repair pre-commit hook failures. */
@@ -196,7 +205,8 @@ async function implementPlan(
   if (output.trim()) {
     try {
       const summaryFile = join(dirname(ctx.taskFile), "implementation-summary.md");
-      writeFileSync(summaryFile, `# Plan Implementation Output\n\n${output}`, "utf8");
+      const report = trimAfterFinalReport(output);
+      writeFileSync(summaryFile, `# Plan Implementation Output\n\n${report}`, "utf8");
       console.log(`\n💾 Updated implementation summary: ${summaryFile}`);
     } catch (error) {
       console.warn(`⚠️  Failed to save implementation summary: ${error}`);
@@ -600,6 +610,7 @@ async function repairImplementation(state: DeliveryState) {
   }
   const result = await state.context.runRepair(
     buildRepairPrompt(state.context.taskContent, feedback),
+    harnessRoundLabel("verify fix", currentAgentRound(state, "verify")),
   );
   if (result.kind === "halted") {
     return { kind: "halt" as const, reason: "Agent could not complete verification repairs" };
@@ -695,7 +706,10 @@ const implementStep: TaskStep<DeliveryState> = {
       : `Continue implementing this task and address the following finding: ${state.loopbackReason ?? "The previous check requested changes."}\n\nOriginal task:\n${state.taskContent}\n\nDo not commit or push; the task runner handles delivery.`;
     state.loopbackFeedback = undefined;
     state.loopbackReason = undefined;
-    const result = await state.context.runRepair(prompt);
+    const result = await state.context.runRepair(
+      prompt,
+      harnessRoundLabel("implementation retry", nextAgentRound(state, "implementation retry")),
+    );
     if (result.kind === "halted") {
       return { kind: "halt", reason: "Agent could not complete implementation retry" };
     }
@@ -715,23 +729,6 @@ const reviewStep: TaskStep<DeliveryState> = {
 };
 
 const publishStep: TaskStep<DeliveryState> = { name: "publish", run: publishImplementation };
-
-/**
- * Resolve the verification dependencies from the delivery state.
- *
- * The state carries the functions the rest of the pipeline already uses
- * ({@link PipelineContext}), so reading them here keeps verify aligned with the
- * configured agent/diff seams instead of the module-level defaults captured
- * when `verify.ts` was first evaluated.
- */
-function verifyDependencies(state: DeliveryState): VerifyDependencies {
-  return {
-    getDiff: () => state.getDiff(),
-    runAgent: (prompt) => state.runAgentPrompt(prompt),
-    parseFeedback: (output) => state.parseReviewFeedback(output, { enforceApproval: false }),
-    filterItems: (items, minPriority) => state.filterByPriority(items, minPriority),
-  };
-}
 
 /**
  * Re-resolve a stacked run's base before a step that reads it (a diff, the
@@ -848,6 +845,7 @@ function unguardedDeliverySteps(state: DeliveryState): readonly TaskStep<Deliver
               name: entry.step.name,
               run: async (current) => {
                 let result: TaskStepResult | void;
+                current.activeStep = entry.step.name;
                 try {
                   result = await entry.step.run(current);
                 } catch (error) {
@@ -855,6 +853,8 @@ function unguardedDeliverySteps(state: DeliveryState): readonly TaskStep<Deliver
                     current.failedPlugin = true;
                   }
                   throw error;
+                } finally {
+                  current.activeStep = undefined;
                 }
                 return result;
               },
@@ -921,8 +921,11 @@ export function finalizeAgentRun(ctx: FinalizeContext): void {
     maxTurns: ctx.maxTurns,
     warnings: [],
     results: [],
-    runAgentPrompt: (prompt) =>
-      runAgentPrompt(prompt, process.cwd(), ctx.harness, ctx.executablePath),
+    agentRounds: new Map(),
+    runAgentPrompt: (prompt, options) =>
+      runAgentPrompt(prompt, process.cwd(), ctx.harness, ctx.executablePath, {
+        label: options?.label ?? state.activeStep ?? "agent",
+      }),
     getDiff: () => {
       try {
         return getPRDiff(ctx.prTargetBranch, process.cwd());
