@@ -18,6 +18,21 @@ import { buildFleetEventEnv } from "./env";
 import { PR_JOB_FETCH_TIMEOUT_MS, prJobEnv } from "./fleet-events";
 
 /**
+ * Whether a queued GitLab CI repair is stale: the MR is no longer open or its
+ * head moved since the failure was seen. The watcher treats it as superseded,
+ * so it does not use up the MR's retry budget.
+ *
+ * @param current - The MR as GitLab reports it now
+ * @param expectedHeadSha - Head SHA the CI failure was seen on
+ */
+export function gitLabCiFixSuperseded(
+  current: { state: string; head: { sha: string } },
+  expectedHeadSha: string,
+): boolean {
+  return current.state !== "opened" || current.head.sha !== expectedHeadSha;
+}
+
+/**
  * Close the exact registered MR the GitLab CI watcher saw terminal, forwarding
  * the watcher's merge verdict so merged MRs land in the dashboard Merged tab.
  *
@@ -276,7 +291,7 @@ export async function buildGitLabFleetAcquirers(options: {
       fixPr: async (key, n, feedbackPath, expectedHeadSha) => {
         const { mr, client } = resolveCi(key, n);
         const current = await client.getChangeRequest(mr.projectPath, mr.changeNumber);
-        if (current.state !== "opened" || current.head.sha !== expectedHeadSha) return false;
+        if (gitLabCiFixSuperseded(current, expectedHeadSha)) return "superseded";
         const repo = resolveGitLabRepo(mr);
         if (!repo) return false;
         const invoke = async (base: string, signal?: AbortSignal) => {

@@ -34,6 +34,8 @@ const cliTest = test.skipIf(!existsSync(cliPath));
 const REVIEW_GREETING = 'export const greeting = "Hello, reviewer!";\n';
 const CI_GREETING = 'export const greeting = "Hello, CI!";\n';
 const STALE_SHA = "0".repeat(40);
+/** `PR_HEAD_MOVED_EXIT_CODE` in packages/code/src/lib/worker/usage-limit-protocol.ts. */
+const PR_HEAD_MOVED_EXIT_CODE = 5;
 const REPLY_PATH = /^\/api\/v4\/projects\/1\/merge_requests\/1\/discussions\/[^/]+\/notes$/;
 
 const owned: ScenarioOwner = {};
@@ -119,7 +121,7 @@ cliTest(
       "--expected-head",
       STALE_SHA,
     ]);
-    expect(stale.exitCode, output(scenario, stale)).toBe(1);
+    expect(stale.exitCode, output(scenario, stale)).toBe(PR_HEAD_MOVED_EXIT_CODE);
     expect(stale.stderr).toContain(
       "MR head changed before CI repair started; refusing stale feedback.",
     );
@@ -225,7 +227,7 @@ cliTest(
       "--expected-head",
       STALE_SHA,
     ]);
-    expect(stale.exitCode, output(scenario, stale)).toBe(1);
+    expect(stale.exitCode, output(scenario, stale)).toBe(PR_HEAD_MOVED_EXIT_CODE);
     expect(stale.stderr).toContain("refusing stale feedback");
     expect(agentInvocations(scenario.invocationsPath)).toEqual([]);
     expect(remoteHead(scenario)).toBe(headBefore);

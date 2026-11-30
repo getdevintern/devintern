@@ -1,5 +1,11 @@
 # @devintern/code Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- **CI repairs skipped because the PR head moved no longer use up the retry budget**: when a CI fix waited behind another job on the same PR (such as a conflict resolution) that pushed a new head, the stale repair was refused and still counted as one of the `CI_FIX_MAX_ATTEMPTS` attempts, which could escalate a PR to a human without any repair of its current head. The worker now logs the repair as skipped and evaluates the new head with the full remaining budget. The same applies to GitLab MRs that moved or closed. `devintern address-review` with a stale `--expected-head` now exits with code 5 instead of 1 (same message)
+
 ## [2.33.0] - 2026-11-30
 
 Dashboard and review release: the Pull requests page shows the worker's latest run on each PR, every dashboard page works at phone widths, and the Logs page names the folders it searched. The merge-safety reviewer no longer hears that CI passed when the PR head has no passing check, and browsers start inside the Claude Code native sandbox on Linux.
