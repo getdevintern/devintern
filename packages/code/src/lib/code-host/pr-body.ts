@@ -261,6 +261,28 @@ export function parsePrBodySections(
 }
 
 /**
+ * Split an implementation summary into canonical sections, folding any text
+ * before the first recognized heading into "What changed" (as the PR body
+ * does), so a summary without headings is not lost.
+ *
+ * @param markdown - A summary (already extracted from agent output)
+ */
+export function parseSummarySections(
+  markdown: string | undefined,
+): Partial<Record<PrBodySectionKey, string>> {
+  const { sections, preamble } = parsePrBody(markdown);
+  const result: Partial<Record<PrBodySectionKey, string>> = {};
+  for (const key of PR_BODY_SECTION_KEYS) {
+    const rendered =
+      key === "what-changed"
+        ? [preamble, renderSection(sections[key])].filter(Boolean).join("\n\n")
+        : renderSection(sections[key]);
+    if (rendered) result[key] = rendered;
+  }
+  return result;
+}
+
+/**
  * Build the PR body from task metadata and the agent's implementation summary.
  *
  * Every canonical section is emitted in order; missing content is marked
@@ -270,25 +292,22 @@ export function parsePrBodySections(
  */
 export function buildPrBody(input: PrBodyInput): string {
   const { taskKey, taskSummary, implementationSummary, stackedOn, openReviewFindings } = input;
-  const { sections: parsed, preamble } = parsePrBody(
+  const parsed = parseSummarySections(
     implementationSummary === undefined
       ? undefined
       : extractImplementationSummary(implementationSummary),
   );
-  const whatChanged = [preamble, renderSection(parsed["what-changed"])]
-    .filter(Boolean)
-    .join("\n\n");
 
   const taskReference = `Task ${taskKey}: ${taskSummary}`.trim();
   const content: Record<PrBodySectionKey, string> = {
-    why: [stackedOn ? renderStackedOnNote(stackedOn) : "", taskReference, renderSection(parsed.why)]
+    why: [stackedOn ? renderStackedOnNote(stackedOn) : "", taskReference, parsed.why ?? ""]
       .filter(Boolean)
       .join("\n\n"),
-    "what-changed": whatChanged,
-    scope: renderSection(parsed.scope),
-    tradeoffs: renderSection(parsed.tradeoffs),
-    "blast-radius": renderSection(parsed["blast-radius"]),
-    verification: renderSection(parsed.verification),
+    "what-changed": parsed["what-changed"] ?? "",
+    scope: parsed.scope ?? "",
+    tradeoffs: parsed.tradeoffs ?? "",
+    "blast-radius": parsed["blast-radius"] ?? "",
+    verification: parsed.verification ?? "",
   };
 
   const lines: string[] = [];

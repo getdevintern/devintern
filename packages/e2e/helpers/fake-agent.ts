@@ -427,7 +427,17 @@ if (mode === "auto-review-fix") {
     }
     writeFileSync(fixedPath, fixed);
   }
-  console.log("Applied the review suggestion: src/greeting.ts now exports Hello, reviewer!");
+  console.log("Applied the review suggestion.");
+  console.log(
+    [
+      "<!-- devintern:summary:start -->",
+      "## What changed",
+      "src/greeting.ts now exports Hello, reviewer!",
+      "## Verification",
+      "- Not run: fixture tests",
+      "<!-- devintern:summary:end -->",
+    ].join("\n"),
+  );
   process.exit(0);
 }
 // Git-hook repair turn. The implementation edit carried E2E_HOOK_MARKER, which

@@ -28,6 +28,8 @@ import {
   HEADLESS_AGENT_STDIO,
 } from "../agent/spawn";
 import { resolveAgentEffort, resolveAgentModel } from "../agent/model";
+import { FIX_PASS_SUMMARY_INSTRUCTIONS, fixPassHistoryFields } from "../agent/delivery-summary";
+import type { FixPassHistoryFields } from "../agent/delivery-summary";
 import { loadPrompt } from "../prompts/loader";
 import { untrustedContentBlock } from "../prompts/untrusted-content";
 import {
@@ -123,7 +125,7 @@ export function generateFixPrompt(feedbackItems: ReviewFeedbackItem[], iteration
 
   // Same trust boundary as the review prompt: a repository-controlled `fix.md`
   // must not be able to redirect the fixer running against the PR checkout.
-  return loadPrompt(
+  const prompt = loadPrompt(
     "fix",
     {
       iteration: String(iteration),
@@ -134,6 +136,9 @@ export function generateFixPrompt(feedbackItems: ReviewFeedbackItem[], iteration
     },
     { useAmbientOverrides: false },
   );
+  // The summary lets the run's PR body and implementation stage describe what
+  // this pass changed and what it verified (see `delivery-summary.ts`).
+  return `${prompt}\n\n${FIX_PASS_SUMMARY_INSTRUCTIONS}`;
 }
 
 /**
@@ -902,10 +907,12 @@ export async function runAutoReviewLoop(
     console.log("🤖 Running Agent to address feedback...");
     fixCycles++;
 
+    let fixReport: FixPassHistoryFields = {};
     try {
-      await deps.runAgentPrompt(fixPrompt, workingDir, harness, executablePath, {
+      const fixOutput = await deps.runAgentPrompt(fixPrompt, workingDir, harness, executablePath, {
         label: harnessRoundLabel("review fix", iteration),
       });
+      fixReport = fixPassHistoryFields(fixOutput);
     } catch (error) {
       if (error instanceof UsageLimitError) {
         throw error;
@@ -950,6 +957,7 @@ export async function runAutoReviewLoop(
       iteration,
       feedback: currentFeedback,
       addressed: toAddress,
+      ...fixReport,
     });
 
     // An approval that still lists blocking items does not end the loop here:

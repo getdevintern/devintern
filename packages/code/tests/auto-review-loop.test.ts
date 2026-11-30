@@ -155,6 +155,45 @@ describe("runAutoReviewLoop", () => {
     ]);
   });
 
+  test("records each fix pass's summary and asks the fixer for one", async () => {
+    const { deps } = fakeDeps([unapproved, approvedClean]);
+    const prompts: string[] = [];
+    const review = deps.runAgentPrompt;
+    deps.runAgentPrompt = async (prompt, ...rest) => {
+      prompts.push(prompt);
+      if (prompt.includes("**Review Iteration**")) return review(prompt, ...rest);
+      return [
+        "progress noise",
+        "<!-- devintern:summary:start -->",
+        "## What changed",
+        "Asserted the exact value.",
+        "## Verification",
+        "knip could not run; committed with --no-verify.",
+        "<!-- devintern:summary:end -->",
+      ].join("\n");
+    };
+    const result = await run(deps, 2);
+
+    const fixPrompt = prompts.find((prompt) => !prompt.includes("**Review Iteration**"))!;
+    expect(fixPrompt).toContain("<!-- devintern:summary:start -->");
+    expect(fixPrompt).toContain("--no-verify");
+    expect(result.history[0].fixSummary).toBe(
+      "## What changed\nAsserted the exact value.\n## Verification\nknip could not run; committed with --no-verify.",
+    );
+    expect(result.history[1].fixSummary).toBeUndefined();
+  });
+
+  test("keeps only a bounded tail of a fix pass without a summary block", async () => {
+    const { deps } = fakeDeps([unapproved, approvedClean]);
+    const review = deps.runAgentPrompt;
+    deps.runAgentPrompt = async (prompt, ...rest) =>
+      prompt.includes("**Review Iteration**") ? review(prompt, ...rest) : "fixed it; e2e skipped";
+    const result = await run(deps, 2);
+
+    expect(result.history[0].fixSummary).toBeUndefined();
+    expect(result.history[0].fixOutputTail).toBe("fixed it; e2e skipped");
+  });
+
   test("a cap of one still runs the fixer, then reviews the fix", async () => {
     const { deps, actions } = fakeDeps([unapproved]);
     const result = await run(deps, 1);
