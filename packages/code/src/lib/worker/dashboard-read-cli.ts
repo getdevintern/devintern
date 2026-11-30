@@ -45,6 +45,7 @@ import type {
   WorkerQueueStats,
   WorkerStatusView,
 } from "../observability/dashboard-api";
+import type { StatsMergedPrs } from "../observability/dashboard-stats";
 import { resolveWorkspaceArgPath } from "../observability/dashboard-db";
 import { handleOverview } from "../observability/dashboard-overview";
 import type { OverviewResponse } from "../observability/dashboard-overview";
@@ -701,7 +702,10 @@ function autoMergeLine(stats: RunStats): string | null {
   return `Auto-merge:       ${parts.join(", ")}`;
 }
 
-export function renderStats(body: { window: string; stats: RunStats | null }): string {
+export function renderStats(body: {
+  window: string;
+  stats: (RunStats & Partial<StatsMergedPrs>) | null;
+}): string {
   const { stats } = body;
   if (!stats) return `No run statistics (window ${body.window}).`;
   const byStatus = Object.entries(stats.totals.byStatus)
@@ -715,6 +719,7 @@ export function renderStats(body: { window: string; stats: RunStats | null }): s
   const lines = [
     `Window:           ${body.window}`,
     `Runs:             ${stats.totals.runs}${byStatus ? ` (${byStatus})` : ""}`,
+    `PRs merged:       ${stats.mergedPrs ?? 0}`,
     `Success rate:     ${formatPercent(stats.successRate)} (excludes auto-merge)`,
     `Escalation rate:  ${formatPercent(stats.escalationRate)} (excludes auto-merge)`,
   ];
