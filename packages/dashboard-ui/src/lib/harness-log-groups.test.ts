@@ -83,6 +83,7 @@ test("renders sanitized round labels as role and round", () => {
   expect(formatHarnessLogLabel("verify-1")).toBe("verify #1");
   expect(formatHarnessLogLabel("verify-fix-2")).toBe("verify fix #2");
   expect(formatHarnessLogLabel("review-fix-10")).toBe("review fix #10");
+  expect(formatHarnessLogLabel("review-3")).toBe("review #3");
   expect(formatHarnessLogLabel("implementation-retry-1")).toBe("implementation retry #1");
 });
 
@@ -91,4 +92,10 @@ test("leaves other labels, including legacy ones, as written", () => {
   expect(formatHarnessLogLabel("implementation")).toBe("implementation");
   expect(formatHarnessLogLabel("hook-fix-commit")).toBe("hook-fix-commit");
   expect(formatHarnessLogLabel("dashboard-screenshots")).toBe("dashboard-screenshots");
+});
+
+test("leaves plugin step names that end in a number as written", () => {
+  expect(formatHarnessLogLabel("step-2")).toBe("step-2");
+  expect(formatHarnessLogLabel("lighthouse-3")).toBe("lighthouse-3");
+  expect(formatHarnessLogLabel("pre-verify-2")).toBe("pre-verify-2");
 });
