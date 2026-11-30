@@ -108,6 +108,55 @@ describe("review feedback validation", () => {
       ),
     ).toThrow("Invalid feedback structure");
   });
+  describe("auto-review loop downgrade of contradictory approvals", () => {
+    const loopOptions = { minPriority: "medium", downgradeContradictoryApproval: true } as const;
+
+    test("treats an approval with a blocking finding as not approved, keeping findings", () => {
+      const json = JSON.stringify({ ...verdict, approved: true });
+      expect(parseReviewFeedback(json, loopOptions)).toEqual({ ...verdict, approved: false });
+    });
+
+    test("follows the loop's threshold rather than the medium default", () => {
+      const json = JSON.stringify({
+        ...verdict,
+        approved: true,
+        items: [{ ...finding, priority: "medium" }],
+      });
+      expect(parseReviewFeedback(json, { ...loopOptions, minPriority: "high" }).approved).toBe(
+        true,
+      );
+      expect(parseReviewFeedback(json, loopOptions).approved).toBe(false);
+    });
+
+    test("keeps an approval whose findings sit below the threshold", () => {
+      const low = { ...finding, priority: "low" as const };
+      const json = JSON.stringify({ ...verdict, approved: true, items: [low] });
+      expect(parseReviewFeedback(json, loopOptions)).toEqual({
+        ...verdict,
+        approved: true,
+        items: [low],
+      });
+    });
+
+    test("still rejects malformed structure", () => {
+      expect(() =>
+        parseReviewFeedback(
+          JSON.stringify({
+            ...verdict,
+            approved: true,
+            items: [{ ...finding, priority: "urgent" }],
+          }),
+          loopOptions,
+        ),
+      ).toThrow("Invalid feedback structure");
+      expect(() =>
+        parseReviewFeedback(JSON.stringify({ approved: true, items: [] }), loopOptions),
+      ).toThrow("Invalid feedback structure");
+      expect(() => parseReviewFeedback("no json here", loopOptions)).toThrow(
+        "Failed to parse review feedback JSON",
+      );
+    });
+  });
   test("accepts valid findings and a clean approval", () => {
     expect(parseReviewFeedback(JSON.stringify(verdict))).toEqual(verdict);
     expect(

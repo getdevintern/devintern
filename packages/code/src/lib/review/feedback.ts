@@ -107,6 +107,29 @@ export function validateReviewFeedbackStructure(value: unknown): asserts value i
   }
 }
 
+/** Whether `feedback` lists a finding at or above the `minPriority` blocking threshold. */
+function hasBlockingFinding(feedback: ReviewFeedback, minPriority: ReviewPriority): boolean {
+  const threshold = PRIORITY_WEIGHTS[minPriority];
+  return feedback.items.some((item) => PRIORITY_WEIGHTS[item.priority] >= threshold);
+}
+
+/**
+ * Resolve a contradictory verdict (`approved: true` next to a finding at or
+ * above `minPriority`) as a rejection, keeping every finding. The auto-review
+ * loop uses this so the findings go to the fix step instead of the
+ * contradiction aborting the loop.
+ *
+ * @returns `true` when the approval was downgraded
+ */
+export function downgradeContradictoryApproval(
+  feedback: ReviewFeedback,
+  minPriority: ReviewPriority = "medium",
+): boolean {
+  if (!feedback.approved || !hasBlockingFinding(feedback, minPriority)) return false;
+  feedback.approved = false;
+  return true;
+}
+
 /** Reject malformed agent verdicts before priority filtering can discard findings. */
 export function validateReviewFeedback(
   value: unknown,
@@ -117,8 +140,7 @@ export function validateReviewFeedback(
   // unresolved — not that the review found no notes at all. Verification
   // defaults to `high`, so its medium findings are advisory and must not
   // invalidate an approval; the auto-review loop keeps the `medium` default.
-  const threshold = PRIORITY_WEIGHTS[minPriority];
-  if (value.approved && value.items.some((item) => PRIORITY_WEIGHTS[item.priority] >= threshold)) {
+  if (value.approved && hasBlockingFinding(value, minPriority)) {
     throw new Error(`Review cannot approve unresolved ${minPriority}-or-higher findings`);
   }
 }

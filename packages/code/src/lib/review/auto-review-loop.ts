@@ -28,7 +28,11 @@ import {
 import { resolveAgentEffort, resolveAgentModel } from "../agent/model";
 import { loadPrompt } from "../prompts/loader";
 import { untrustedContentBlock } from "../prompts/untrusted-content";
-import { validateReviewFeedback, validateReviewFeedbackStructure } from "./feedback";
+import {
+  downgradeContradictoryApproval,
+  validateReviewFeedback,
+  validateReviewFeedbackStructure,
+} from "./feedback";
 import { DEFAULT_AUTO_REVIEW_ITERATIONS } from "./auto-review-config";
 import { agentSandboxPolicy, getSandbox } from "../agent/sandbox";
 import { createHarnessLogSink } from "../observability/harness-logs";
@@ -265,6 +269,13 @@ export interface ParseReviewFeedbackOptions {
    * downgrades the contradiction to a rejection so `onFail` governs.
    */
   enforceApproval?: boolean;
+  /**
+   * Resolve a contradictory approval as `approved: false` (findings kept)
+   * instead of rejecting it. Defaults to `false`. The auto-review loop sets
+   * this so the findings reach the fix step rather than erroring the loop.
+   * Ignored when `enforceApproval` is `false`.
+   */
+  downgradeContradictoryApproval?: boolean;
 }
 
 /**
@@ -285,6 +296,14 @@ export function parseReviewFeedback(
     if (options.enforceApproval === false) {
       // Schema only: the caller resolves contradictions against its own policy.
       validateReviewFeedbackStructure(feedback);
+    } else if (options.downgradeContradictoryApproval) {
+      validateReviewFeedbackStructure(feedback);
+      const minPriority = options.minPriority ?? "medium";
+      if (downgradeContradictoryApproval(feedback, minPriority)) {
+        console.log(
+          `⚠️  Review approved with unresolved ${minPriority}-or-higher findings; treating it as not approved.`,
+        );
+      }
     } else {
       validateReviewFeedback(feedback, options.minPriority);
     }
@@ -723,7 +742,10 @@ export async function runAutoReviewLoop(
 
     // Step 3: Parse feedback
     console.log("📋 Parsing review feedback...");
-    currentFeedback = parseReviewFeedback(agentReviewOutput);
+    currentFeedback = parseReviewFeedback(agentReviewOutput, {
+      minPriority,
+      downgradeContradictoryApproval: true,
+    });
 
     // Save iteration artifacts
     saveIterationArtifacts(outputDir, iteration, currentFeedback, reviewPrompt);
