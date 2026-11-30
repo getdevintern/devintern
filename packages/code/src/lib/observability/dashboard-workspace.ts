@@ -127,6 +127,7 @@ export interface WorkspaceRepoView {
   remote: string;
   defaultBranch?: string;
   prLabels?: string[];
+  prAttribution?: boolean;
   pipelineFile?: string;
   envFile?: WorkspaceEnvFileView;
   /** Inline `[repos.env]` key names only. */
@@ -199,6 +200,7 @@ export interface WorkspaceConfigView {
     taskQuery?: string;
     workerTaskArgs?: string;
     prLabels?: string[];
+    prAttribution?: boolean;
     pipelineFile?: string;
     pollIntervalSeconds: number;
   };
@@ -331,6 +333,7 @@ export function toWorkspaceConfigView(
       remote: redactUrlCredentials(repo.remote),
       defaultBranch: repo.defaultBranch,
       prLabels: repo.prLabels,
+      prAttribution: repo.prAttribution,
       pipelineFile: repo.pipelineFile,
       envFile: envFile(repo.envFile),
       envKeys: sortedKeys(repo.env),

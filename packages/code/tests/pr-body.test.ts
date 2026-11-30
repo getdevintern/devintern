@@ -170,9 +170,67 @@ second pass`;
     expect(headings(body)).toHaveLength(6);
   });
 
-  test("includes the automatic-creation footer", () => {
+  test("includes the attribution footer naming the source task", () => {
     const body = buildPrBody({ taskKey: "DEV-1", taskSummary: "Add a widget" });
-    expect(body).toContain("*This PR was automatically created by @devintern/code*");
+    expect(body).toContain(
+      "---\n\n🤖 Opened by [DevIntern](https://devintern.com/?ref=pr-footer) from DEV-1",
+    );
+    expect(body.trimEnd().endsWith("from DEV-1")).toBe(true);
+  });
+
+  test("omits the task key from the footer when none exists", () => {
+    const body = buildPrBody({ taskKey: "", taskSummary: "Ad-hoc change" });
+    expect(
+      body.trimEnd().endsWith("🤖 Opened by [DevIntern](https://devintern.com/?ref=pr-footer)"),
+    ).toBe(true);
+    expect(body).not.toContain(" from");
+  });
+
+  test("omits the attribution footer when opted out", () => {
+    const body = buildPrBody({
+      taskKey: "DEV-1",
+      taskSummary: "Add a widget",
+      attribution: false,
+    });
+    expect(body).not.toContain("Opened by");
+    expect(body.trimEnd().endsWith("## Verification\n\nN/A")).toBe(true);
+  });
+
+  test("does not duplicate a footer when rebuilding an already-footed body", () => {
+    const first = buildPrBody({
+      taskKey: "DEV-1",
+      taskSummary: "Add a widget",
+      implementationSummary: "## Verification\n- tests pass",
+    });
+    const second = buildPrBody({
+      taskKey: "DEV-1",
+      taskSummary: "Add a widget",
+      implementationSummary: first,
+    });
+
+    expect(second.match(/Opened by \[DevIntern\]/g)).toHaveLength(1);
+    expect(second.match(/^---$/gm)).toHaveLength(1);
+    expect(second).not.toContain("*This PR was automatically created by @devintern/code*");
+  });
+
+  test("strips a legacy automatic-creation footer before rebuilding", () => {
+    const legacy = `## Why
+Old reason
+
+## Verification
+- tests pass
+
+---
+
+*This PR was automatically created by @devintern/code*`;
+
+    const body = buildPrBody({
+      taskKey: "DEV-1",
+      taskSummary: "Add a widget",
+      implementationSummary: legacy,
+    });
+    expect(body).not.toContain("automatically created");
+    expect(body.match(/Opened by \[DevIntern\]/g)).toHaveLength(1);
   });
 
   test("keeps leading narrative before a recognized heading under What changed", () => {
@@ -315,5 +373,17 @@ describe("parsePrBodySections", () => {
     const sections = parsePrBodySections("## In scope\nA\n\n## Out of scope\nB");
 
     expect(sections).toEqual({ scope: "**In scope:**\nA\n\n**Out of scope:**\nB" });
+  });
+
+  test("does not parse the attribution footer as section content", () => {
+    const body = buildPrBody({
+      taskKey: "DEV-1",
+      taskSummary: "Add a widget",
+      implementationSummary: "## Verification\n- tests pass",
+    });
+    const sections = parsePrBodySections(body);
+
+    expect(sections.verification).toBe("- tests pass");
+    expect(JSON.stringify(sections)).not.toContain("Opened by");
   });
 });

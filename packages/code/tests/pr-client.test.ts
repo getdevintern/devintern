@@ -3,6 +3,7 @@ import {
   GitHubPRClient,
   PRManager,
   isTransientPrFailure,
+  parsePrAttribution,
   parsePrLabels,
 } from "../src/lib/code-host";
 import type { PRInfo } from "../src/lib/code-host";
@@ -66,6 +67,21 @@ describe("parsePrLabels", () => {
     expect(parsePrLabels(undefined)).toEqual([]);
     expect(parsePrLabels("")).toEqual([]);
     expect(parsePrLabels(" , ")).toEqual([]);
+  });
+});
+
+describe("parsePrAttribution", () => {
+  test("defaults to on", () => {
+    expect(parsePrAttribution(undefined)).toBe(true);
+    expect(parsePrAttribution("")).toBe(true);
+    expect(parsePrAttribution("true")).toBe(true);
+    expect(parsePrAttribution("1")).toBe(true);
+  });
+
+  test("accepts the common false spellings", () => {
+    for (const value of ["false", "FALSE", "0", "no", "off", " off "]) {
+      expect(parsePrAttribution(value)).toBe(false);
+    }
   });
 });
 

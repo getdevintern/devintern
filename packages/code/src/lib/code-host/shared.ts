@@ -26,6 +26,19 @@ export function parsePrLabels(value: string | undefined): string[] {
     .filter(Boolean);
 }
 
+/**
+ * Whether DevIntern PR/MR bodies carry the attribution footer.
+ *
+ * On by default; `0`, `false`, `no`, `off` (any case) turn it off.
+ *
+ * @param value - Raw `PR_ATTRIBUTION` value
+ */
+export function parsePrAttribution(value: string | undefined): boolean {
+  const normalized = value?.trim().toLowerCase();
+  if (!normalized) return true;
+  return !["0", "false", "no", "off"].includes(normalized);
+}
+
 /** Extract the PR number from a PR html_url (`…/pull/123`). */
 export function prNumberFromUrl(url: string | undefined): number | undefined {
   const parsed = Number(url?.match(/\/pull\/(\d+)/)?.[1]);

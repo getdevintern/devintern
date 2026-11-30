@@ -43,6 +43,7 @@ task_query = "sprint in openSprints() AND labels = devintern"
 worker_task_args = "--create-pr"  # flags for every task run
 poll_interval = 60                # seconds
 pr_labels = ["devintern"]         # GitHub only
+# pr_attribution = false          # omit the "Opened by DevIntern" PR/MR footer
 
 [[repos]]
 name = "backend"
@@ -88,6 +89,7 @@ Notes on the keys above:
 
 - `[defaults].tracker` can be any tracker with polling support.
 - A repo's `pr_labels` replaces `[defaults].pr_labels`. For a manual-only repo, set `PR_LABELS` (comma-separated) in its env file.
+- `pr_attribution` is on by default and adds the one-line DevIntern footer to PR and MR bodies; set it to `false` in `[defaults]` or a `[[repos]]` entry, or set `PR_ATTRIBUTION=false` in a repo's env file. A repo's value replaces the default.
 - Repo names must be unique and filesystem-safe; they become directory names.
 
 ## Routing tasks to repositories

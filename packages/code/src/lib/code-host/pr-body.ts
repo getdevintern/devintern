@@ -47,6 +47,45 @@ const PR_BODY_SECTION_LABELS: Record<PrBodySectionKey, string> = {
 /** Marker used when a section has no content to report. */
 const NOT_APPLICABLE = "N/A";
 
+/** Landing page (with attribution) linked from the footer of DevIntern PRs. */
+const PR_ATTRIBUTION_URL = "https://devintern.com/?ref=pr-footer";
+
+/** Footer emitted before attribution existed; stripped when a body is rebuilt. */
+const LEGACY_PR_FOOTER = "*This PR was automatically created by @devintern/code*";
+
+/** A footer line: the attribution marker, optionally naming the source task. */
+const PR_ATTRIBUTION_LINE =
+  /^🤖 Opened by \[DevIntern\]\(https:\/\/devintern\.com\/\?ref=pr-footer\)(?: from \S+)?$/;
+
+/**
+ * Render the one-line footer appended to PR/MR bodies DevIntern opens.
+ *
+ * @param taskKey - Source task key; omitted from the line when empty
+ */
+function renderPrAttribution(taskKey: string | undefined): string {
+  const from = taskKey?.trim() ? ` from ${taskKey.trim()}` : "";
+  return `🤖 Opened by [DevIntern](${PR_ATTRIBUTION_URL})${from}`;
+}
+
+/**
+ * Remove a trailing attribution footer (and its leading rule) from markdown, so
+ * rebuilding an existing PR body cannot duplicate it and section parsing cannot
+ * mistake it for section content. Bodies without a footer are returned as-is.
+ *
+ * @param markdown - A PR body, implementation summary, or any markdown
+ */
+function stripPrAttribution(markdown: string | undefined): string {
+  if (!markdown) return markdown ?? "";
+  const lines = markdown.replace(/\s+$/, "").split("\n");
+  const last = lines.at(-1)?.trim() ?? "";
+  if (!(last === LEGACY_PR_FOOTER || PR_ATTRIBUTION_LINE.test(last))) return markdown;
+  lines.pop();
+  while (lines.at(-1)?.trim() === "") lines.pop();
+  if (/^\s{0,3}(-{3,}|\*{3,}|_{3,})\s*$/.test(lines.at(-1) ?? "")) lines.pop();
+  while (lines.at(-1)?.trim() === "") lines.pop();
+  return lines.join("\n");
+}
+
 /**
  * Recognized heading names (normalized) mapped to canonical sections.
  *
@@ -99,6 +138,11 @@ export interface PrBodyInput {
    * "Open review findings" section after the template sections.
    */
   openReviewFindings?: string;
+  /**
+   * Append the DevIntern attribution footer (default true). Opt out with
+   * `[defaults].pr_attribution = false` or `PR_ATTRIBUTION=false`.
+   */
+  attribution?: boolean;
 }
 
 /**
@@ -168,6 +212,8 @@ const HEADING = /^\s{0,3}#{1,6}\s+(.*\S)\s*$/;
 
 function parsePrBody(markdown: string | undefined): ParsedPrBody {
   if (!markdown) return { sections: {}, preamble: "" };
+  const source = stripPrAttribution(markdown);
+  if (!source.trim()) return { sections: {}, preamble: "" };
 
   const sections: Partial<Record<PrBodySectionKey, SectionChunk[]>> = {};
   const preamble: string[] = [];
@@ -192,7 +238,7 @@ function parsePrBody(markdown: string | undefined): ParsedPrBody {
     else preamble.push(line);
   };
 
-  for (const line of markdown.split("\n")) {
+  for (const line of source.split("\n")) {
     const opening = line.match(FENCE_OPEN);
 
     if (fence) {
@@ -291,7 +337,14 @@ export function parseSummarySections(
  * @param input - Task identity plus the optional agent summary
  */
 export function buildPrBody(input: PrBodyInput): string {
-  const { taskKey, taskSummary, implementationSummary, stackedOn, openReviewFindings } = input;
+  const {
+    taskKey,
+    taskSummary,
+    implementationSummary,
+    stackedOn,
+    openReviewFindings,
+    attribution,
+  } = input;
   const parsed = parseSummarySections(
     implementationSummary === undefined
       ? undefined
@@ -323,9 +376,11 @@ export function buildPrBody(input: PrBodyInput): string {
     lines.push(openReviewFindings.trim());
     lines.push("");
   }
-  lines.push("---");
-  lines.push("");
-  lines.push("*This PR was automatically created by @devintern/code*");
+  if (attribution !== false) {
+    lines.push("---");
+    lines.push("");
+    lines.push(renderPrAttribution(taskKey));
+  }
 
-  return lines.join("\n");
+  return lines.join("\n").trimEnd();
 }
