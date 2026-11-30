@@ -29,6 +29,7 @@ import { registerStep } from "../src/lib/task/pipeline-registry";
 import { runContext } from "../src/lib/cli/context";
 import { HarnessUnavailableError } from "../src/lib/agent/harness-startup";
 import { RUN_ORIGIN_ENV } from "../src/lib/observability/analytics";
+import { listHarnessLogs } from "../src/lib/observability/harness-logs";
 
 // --- snapshot real modules before any mock.module override ---
 // A run spawned by a worker inherits its origin; each test opts into worker mode explicitly.
@@ -102,6 +103,7 @@ let verifyVerdicts: ReviewFeedback[];
 let verifyCalls: number;
 let deliveryEvents: string[];
 let agentPrompts: string[];
+let agentPromptLabels: Array<string | undefined>;
 let autoReviewOptions: Array<{ maxIterations?: number; minPriority?: string }>;
 let pipelineConfig: PipelineConfig | undefined;
 let prResult: {
@@ -274,7 +276,14 @@ mock.module("../src/lib/review/auto-review-loop", () => ({
     );
   },
   getPRDiff: () => "diff --git a/file b/file",
-  runAgentPrompt: async () => {
+  runAgentPrompt: async (
+    _prompt: string,
+    _cwd: string,
+    _harness: unknown,
+    _path: string,
+    options?: { label?: string },
+  ) => {
+    agentPromptLabels.push(options?.label);
     verifyCalls++;
     deliveryEvents.push("verify");
     return "verdict";
@@ -401,6 +410,7 @@ beforeEach(() => {
   autoReviewCalls = 0;
   verifyVerdicts = [];
   verifyCalls = 0;
+  agentPromptLabels = [];
   deliveryEvents = [];
   agentPrompts = [];
   autoReviewOptions = [];
@@ -542,6 +552,27 @@ describe("runAgentHarness non-commit outcomes", () => {
 
     expect(tracker.postComment).not.toHaveBeenCalled();
     expect(tracker.postIncompleteImplementationComment).not.toHaveBeenCalled();
+  });
+
+  test("records the report without a late reply to a background notification", async () => {
+    scenario.stdout = [
+      "Implemented the parser.",
+      "<!-- devintern:summary:start -->",
+      "## Why",
+      "Parsing failed.",
+      "<!-- devintern:summary:end -->",
+      "",
+      "This notice is from an old monitor. My earlier summary stands.",
+      "",
+    ].join("\n");
+
+    await runAgentHarness({ ...baseInput(), enableGit: false });
+
+    const implementation = recordedStages.find((entry) => entry.stage === "implementation");
+    const data = implementation?.data as { detail?: { report?: string } } | undefined;
+    const report = data?.detail?.report;
+    expect(report).toContain("Parsing failed.");
+    expect(report).not.toContain("old monitor");
   });
 
   test("ignores a stale incomplete summary from a prior attempt when recording the stage", async () => {
@@ -1408,11 +1439,29 @@ describe("runAgentHarness git delivery", () => {
       { summary: "Approved", approved: true, items: [] },
     ];
 
-    await runAgentHarness({ ...baseInput(), createPr: true, verify: { maxIterations: 2 } });
+    const savedWorkspace = process.env.DEVINTERN_WORKSPACE_DIR;
+    const savedLogs = process.env.DEVINTERN_HARNESS_LOGS;
+    process.env.DEVINTERN_WORKSPACE_DIR = mkdtempSync(join(tmpdir(), "run-harness-logs-"));
+    delete process.env.DEVINTERN_HARNESS_LOGS;
+    let labels: Array<string | undefined>;
+    try {
+      await runAgentHarness({ ...baseInput(), createPr: true, verify: { maxIterations: 2 } });
+      // Newest first on disk; the repair is labelled after the verify round it fixes.
+      labels = listHarnessLogs()
+        .map((log) => log.label)
+        .reverse();
+    } finally {
+      rmSync(process.env.DEVINTERN_WORKSPACE_DIR, { recursive: true, force: true });
+      if (savedWorkspace === undefined) delete process.env.DEVINTERN_WORKSPACE_DIR;
+      else process.env.DEVINTERN_WORKSPACE_DIR = savedWorkspace;
+      if (savedLogs !== undefined) process.env.DEVINTERN_HARNESS_LOGS = savedLogs;
+    }
 
     expect(verifyCalls).toBe(2);
     expect(deliveryEvents).toEqual(["commit", "verify", "commit", "verify", "push"]);
     expect(tracker.transitionStatus).toHaveBeenCalledWith("TASK-1", "In Review");
+    expect(labels).toEqual(["implementation", "verify-fix-1"]);
+    expect(agentPromptLabels).toEqual(["verify #1", "verify #2"]);
   });
 
   test("runs configured plugin and multiple verifiers before publishing", async () => {
@@ -1422,8 +1471,10 @@ describe("runAgentHarness git delivery", () => {
       name,
       create: () => ({
         name,
-        run: async () => {
+        run: async (context) => {
           deliveryEvents.push("plugin");
+          await context.runAgentPrompt("pick screenshots");
+          await context.runAgentPrompt("explain", { label: "explainer" });
         },
       }),
     });
@@ -1440,7 +1491,16 @@ describe("runAgentHarness git delivery", () => {
 
     await runAgentHarness({ ...baseInput(), createPr: true });
 
-    expect(deliveryEvents).toEqual(["commit", "verify", "plugin", "verify", "push"]);
+    expect(deliveryEvents).toEqual([
+      "commit",
+      "verify",
+      "plugin",
+      "verify",
+      "verify",
+      "verify",
+      "push",
+    ]);
+    expect(agentPromptLabels).toEqual(["verify #1", name, "explainer", "verify #2"]);
     expect(tracker.transitionStatus).toHaveBeenCalledWith("TASK-1", "In Review");
   });
 

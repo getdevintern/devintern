@@ -10,6 +10,7 @@ import {
   OUTCOME_REASON_MAX_LENGTH,
   outcomeRunDisposition,
   parseImplementationOutcome,
+  trimAfterFinalReport,
 } from "../src/lib/agent/implementation-outcome";
 import { readImplementationReport } from "../src/lib/agent/implementation-report";
 import { withImplementationSummary } from "../src/lib/agent/implementation-summary";
@@ -117,6 +118,49 @@ describe("parseImplementationOutcome", () => {
     expect(
       parseImplementationOutcome(`${summary()}\n${marker('status=blocked reason="  "')}`),
     ).toEqual({ status: "blocked" });
+  });
+});
+
+describe("trimAfterFinalReport", () => {
+  // Seen in a real run: a background monitor finished after the report and
+  // the agent's reply to its notification was appended to stdout.
+  const lateReply =
+    "This notice is from an old monitor that was watching the first check run. My earlier summary stands, and nothing more needs doing.";
+
+  test("drops a reply to a late background notification after the summary", () => {
+    const output = `The fix is in.\n\n${summary()}\n\n${lateReply}\n`;
+    const trimmed = trimAfterFinalReport(output);
+    expect(trimmed).toBe(`The fix is in.\n\n${summary()}\n`);
+    expect(trimmed).not.toContain("old monitor");
+  });
+
+  test("keeps the outcome marker that follows the summary", () => {
+    const outcome = marker('status=partial reason="pre-existing on base: lint"');
+    const output = `Done.\n${summary()}\n\n${outcome}\n\n${lateReply}\n`;
+    const trimmed = trimAfterFinalReport(output);
+    expect(trimmed).toBe(`Done.\n${summary()}\n\n${outcome}\n`);
+    expect(parseImplementationOutcome(trimmed)).toEqual({
+      status: "partial",
+      reason: "pre-existing on base: lint",
+    });
+  });
+
+  test("leaves a report that ends at its summary and marker untouched", () => {
+    const output = `Done.\n${summary()}\n\n${marker("status=done")}\n`;
+    expect(trimAfterFinalReport(output)).toBe(output);
+  });
+
+  test("cuts after the last complete summary, ignoring one quoted in a fence", () => {
+    const quoted = "```\n" + summary("## Why\nExample.") + "\n```";
+    const output = `${summary("## Why\nReal.")}\n${lateReply}\n${quoted}\nMore chatter.\n`;
+    expect(trimAfterFinalReport(output)).toBe(`${summary("## Why\nReal.")}\n`);
+  });
+
+  test("returns output without a complete summary unchanged", () => {
+    const output = `Progress.\n${lateReply}\n`;
+    expect(trimAfterFinalReport(output)).toBe(output);
+    const open = `<!-- devintern:summary:start -->\n## Why\ncut off\n${lateReply}`;
+    expect(trimAfterFinalReport(open)).toBe(open);
   });
 });
 

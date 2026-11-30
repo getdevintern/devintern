@@ -57,6 +57,7 @@ import { agentSandboxPolicy, getSandbox } from "./sandbox";
 import { harnessSpawnEnv } from "./spawn";
 import type { VerifyConfig } from "./verify";
 import { withImplementationSummary } from "./implementation-summary";
+import { trimAfterFinalReport } from "./implementation-outcome";
 import { readImplementationReport } from "./implementation-report";
 import { primeAgentCommitIdentity } from "../utils/git-identity";
 import { Utils } from "../utils";
@@ -102,6 +103,7 @@ export type AgentSessionResult =
 export async function runAgentSession(
   input: RunAgentHarnessOptions,
   promptOverride?: string,
+  label = "implementation",
 ): Promise<AgentSessionResult> {
   const {
     taskFile,
@@ -203,7 +205,7 @@ export async function runAgentSession(
         policy: agentSandboxPolicy(),
         sink: createHarnessLogSink({
           harness,
-          label: "implementation",
+          label,
           cwd: process.cwd(),
           command: [resolvedPath, ...spawnArgs],
         }),
@@ -425,7 +427,9 @@ export async function runAgentSession(
                   : "implementation-summary.md",
               );
 
-              writeFileSync(summaryFile, stdoutOutput, "utf8");
+              // A late background-task notification can append a reply after
+              // the report; the saved report ends at the summary block.
+              writeFileSync(summaryFile, trimAfterFinalReport(stdoutOutput), "utf8");
               console.log(`\n💾 Saved implementation summary to: ${summaryFile}`);
             } catch (saveError) {
               console.warn(`⚠️  Failed to save implementation summary: ${saveError}`);
@@ -702,8 +706,8 @@ export async function runAgentHarness(input: RunAgentHarnessOptions): Promise<vo
         pipelineDir: pipelineDirFor(selection),
         artifactPolicy: configuredPipeline?.artifacts,
         artifactUploader,
-        runRepair: async (prompt) => {
-          const repair = await runAgentSession(input, prompt);
+        runRepair: async (prompt, label) => {
+          const repair = await runAgentSession(input, prompt, label);
           return repair.kind === "complete"
             ? { kind: "complete", stdout: repair.context.stdoutOutput }
             : { kind: "halted" };

@@ -38,7 +38,7 @@ import {
 import { DEFAULT_AUTO_REVIEW_ITERATIONS } from "./auto-review-config";
 import { detectNonConvergence } from "./convergence";
 import { agentSandboxPolicy, getSandbox } from "../agent/sandbox";
-import { createHarnessLogSink } from "../observability/harness-logs";
+import { createHarnessLogSink, harnessRoundLabel } from "../observability/harness-logs";
 import { gitCredentialEnv, redactGitCredentials } from "../utils/git-credentials";
 import { hasStagedChanges, stageWorkTreeChanges } from "../utils/git-stage";
 import type {
@@ -325,6 +325,7 @@ export function parseReviewFeedback(
  * @param workingDir - Git working directory
  * @param harness - Resolved agent harness configuration
  * @param executablePath - Path to the agent CLI executable
+ * @param options - `label` names the transcript (e.g. `review #1`); defaults to `agent`
  * @returns Agent stdout on success
  * @throws When the agent times out or exits with a non-zero code
  */
@@ -333,6 +334,7 @@ export async function runAgentPrompt(
   workingDir: string,
   harness: AgentHarness,
   executablePath: string,
+  options: { label?: string } = {},
 ): Promise<string> {
   // Wait out any in-progress CLI auto-update swap before spawning, so a
   // transient `spawn ENOENT` doesn't abort the review.
@@ -369,7 +371,7 @@ export async function runAgentPrompt(
         policy: agentSandboxPolicy(),
         sink: createHarnessLogSink({
           harness,
-          label: "auto-review",
+          label: options.label ?? "agent",
           cwd: workingDir,
           command: [resolvedPath, ...agentArgs],
         }),
@@ -807,6 +809,7 @@ export async function runAutoReviewLoop(
       workingDir,
       harness,
       executablePath,
+      { label: harnessRoundLabel("review", iteration) },
     );
 
     // Step 3: Parse feedback
@@ -900,7 +903,9 @@ export async function runAutoReviewLoop(
     fixCycles++;
 
     try {
-      await deps.runAgentPrompt(fixPrompt, workingDir, harness, executablePath);
+      await deps.runAgentPrompt(fixPrompt, workingDir, harness, executablePath, {
+        label: harnessRoundLabel("review fix", iteration),
+      });
     } catch (error) {
       if (error instanceof UsageLimitError) {
         throw error;
