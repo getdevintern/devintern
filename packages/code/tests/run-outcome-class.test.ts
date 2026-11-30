@@ -344,6 +344,7 @@ describe("classifying the current run", () => {
           throw new Error("unreachable");
         },
         filterItems: (items) => items,
+        readHeadSha: () => undefined,
       });
       expect(result).toMatchObject({ kind: "halt" });
       // The pipeline then settles the halted run through its generic

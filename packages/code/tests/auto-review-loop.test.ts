@@ -5,7 +5,7 @@ import { join } from "path";
 import type { AgentHarness } from "@devintern/agent-harness";
 
 import { runAutoReviewLoop } from "../src/lib/review/auto-review-loop";
-import { formatOpenReviewFindings } from "../src/lib/review/auto-review-result";
+import { autoReviewStage, formatOpenReviewFindings } from "../src/lib/review/auto-review-result";
 import {
   detectNonConvergence,
   extractIdentifiers,
@@ -84,6 +84,7 @@ function fakeDeps(verdicts: ReviewFeedback[]): {
       actions.push("push");
     },
     waitForPush: async () => {},
+    readHeadSha: () => undefined,
   };
   return { deps, actions };
 }
@@ -361,6 +362,31 @@ describe("runAutoReviewLoop", () => {
 
     expect(result.success).toBe(true);
     expect(result.stopReason).toBe("no_blocking");
+  });
+
+  test("records the commit each review round examined", async () => {
+    const { deps } = fakeDeps([unapproved, approvedClean]);
+    const shas = ["a".repeat(40), "b".repeat(40)];
+    let round = 0;
+    deps.readHeadSha = () => shas[Math.min(round, shas.length - 1)];
+    const agent = deps.runAgentPrompt;
+    deps.runAgentPrompt = async (prompt, ...rest) => {
+      // A fix pass moves HEAD; the next review examines the new commit.
+      if (!prompt.includes("**Review Iteration**")) round++;
+      return agent(prompt, ...rest);
+    };
+
+    const result = await run(deps, 1);
+
+    expect(result.history.map((entry) => entry.commitSha)).toEqual(shas);
+    expect(result.commitSha).toBe(shas[1]);
+    expect(autoReviewStage(result).detail).toMatchObject({
+      commitSha: shas[1],
+      rounds: [
+        { iteration: 1, commitSha: shas[0] },
+        { iteration: 2, commitSha: shas[1] },
+      ],
+    });
   });
 });
 

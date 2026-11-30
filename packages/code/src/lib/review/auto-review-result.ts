@@ -42,11 +42,19 @@ export function formatOpenReviewFindings(result: AutoReviewLoopResult): string |
 
 /** `auto_review` run-stage detail: the outcome, why the loop stopped, and the open findings. */
 function autoReviewStageDetail(result: AutoReviewLoopResult) {
+  // Per-round SHAs let the dashboard tell which review saw the final head.
+  const rounds = result.history.flatMap((round) =>
+    round.commitSha === undefined
+      ? []
+      : [{ iteration: round.iteration, commitSha: round.commitSha }],
+  );
   return {
     iterations: result.iterations,
     success: result.success,
     stopReason: result.stopReason,
     ...(result.nonConvergence ? { nonConvergence: result.nonConvergence } : {}),
+    ...(result.commitSha ? { commitSha: result.commitSha } : {}),
+    ...(rounds.length > 0 ? { rounds } : {}),
     finalFeedback: result.finalFeedback,
     unresolved: result.unresolved,
   };

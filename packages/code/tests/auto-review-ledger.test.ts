@@ -140,6 +140,7 @@ describe("runAutoReviewLoop passes earlier rounds to the prompts", () => {
       amendCommit: () => {},
       pushChanges: () => {},
       waitForPush: async () => {},
+      readHeadSha: () => undefined,
     };
 
     const result = await runAutoReviewLoop(

@@ -19,6 +19,7 @@ import {
 import type { DeliveryState } from "../src/lib/agent/run-harness-finalize";
 import { DeliveryBriefing } from "../src/lib/agent/delivery-summary";
 import type { FinalizeContext } from "../src/lib/agent/run-harness-git";
+import { beginRun, endRun, latestRunStage } from "../src/lib/state/run-recorder";
 import type { ReviewFeedback } from "../src/types/auto-review";
 
 let outputDir: string;
@@ -81,6 +82,7 @@ function deps(verdict = feedback): VerifyDependencies {
       items.filter((item) =>
         severity === "high" ? item.priority === "high" || item.priority === "critical" : true,
       ),
+    readHeadSha: () => "393ffda60123456789abcdef0123456789abcdef",
   };
 }
 
@@ -100,6 +102,23 @@ describe("verifyImplementation", () => {
 
     expect(await verifyImplementation(run, deps(verdict))).toBeUndefined();
     expect(run.pendingFeedback).toBeUndefined();
+  });
+
+  test("records the commit SHA the verification reviewed", async () => {
+    const sha = "393ffda60123456789abcdef0123456789abcdef";
+    const run = state({});
+    beginRun({ origin: "task", taskKey: "PROJ-VERIFY-SHA" });
+    try {
+      await verifyImplementation(run, {
+        ...deps({ ...feedback, approved: true, items: [] }),
+        readHeadSha: () => sha,
+      });
+      const stage = latestRunStage("verify");
+      expect(stage?.detail).toBeDefined();
+      expect(JSON.parse(stage!.detail!)).toMatchObject({ approved: true, commitSha: sha });
+    } finally {
+      endRun("succeeded", "test cleanup");
+    }
   });
 
   test("accepts an approval whose findings sit below the configured threshold", async () => {

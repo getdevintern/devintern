@@ -17,6 +17,7 @@ import type { TaskStepResult } from "../task/step-runner";
 import type { DeliveryState } from "./run-harness-finalize";
 import { harnessRoundLabel } from "../observability/harness-logs";
 import { nextAgentRound } from "./agent-rounds";
+import { readHeadSha } from "../utils/git-head";
 
 export interface VerifyConfig {
   /** Inline instructions or a prompt file relative to the working directory. */
@@ -31,6 +32,8 @@ export interface VerifyDependencies {
   runAgent: typeof runAgentPrompt;
   parseFeedback: typeof parseReviewFeedback;
   filterItems: typeof filterByPriority;
+  /** Commit `HEAD` points at, i.e. the code this verification reviews. */
+  readHeadSha: (cwd: string) => string | undefined;
 }
 
 const defaultDeps: VerifyDependencies = {
@@ -38,6 +41,7 @@ const defaultDeps: VerifyDependencies = {
   runAgent: runAgentPrompt,
   parseFeedback: parseReviewFeedback,
   filterItems: filterByPriority,
+  readHeadSha,
 };
 
 const DEFAULT_INSTRUCTIONS = `Verify whether the implementation satisfies the task's functional requirements. Check completeness, correctness, acceptance criteria, and regressions. Then apply a blast-radius lens: trace the callers, callees, and sibling consumers of the changed code beyond the diff and name the one fact the change is safe because of. Back each finding with evidence on this ladder (weakest to strongest): asserted, pointed at a real file:line, shown can't-happen, ran a check. Mark each item with a confidence of high (ran it), medium (pointed or can't-happen), or low (asserted or unproven); findings without evidence are reported with low confidence rather than dropped. Return only JSON with this shape: {"summary":"...","items":[{"priority":"critical|high|medium|low|info","confidence":"high|medium|low","category":"bug|testing|documentation|code-quality|performance|security|style","file":"path","line":"42","issue":"...","evidence":"command run and result, file:line, or unproven","suggestion":"..."}],"approved":true}. Report each unmet requirement as a high or critical item. Set approved true only when every requirement is satisfied.`;
@@ -187,6 +191,7 @@ export function verifyDependencies(state: DeliveryState): VerifyDependencies {
       state.runAgentPrompt(prompt, options),
     parseFeedback: (output) => state.parseReviewFeedback(output, { enforceApproval: false }),
     filterItems: (items, minPriority) => state.filterByPriority(items, minPriority),
+    readHeadSha,
   };
 }
 
@@ -214,6 +219,9 @@ export async function verifyImplementation(
     throw new Error(`Unknown verify.onFail: ${config.onFail}`);
   }
   const workingDir = process.cwd();
+  // The verdict describes HEAD as it is now. Record it so the dashboard can
+  // tell whether later commits (auto-review fixes) changed what was verified.
+  const commitSha = deps.readHeadSha(workingDir);
   let prompt = "";
   let output = "";
   let feedback: ReviewFeedback | undefined;
@@ -249,7 +257,11 @@ export async function verifyImplementation(
         recordRunStage("verify", {
           status: "skipped",
           summary: "Interrupted by shutdown",
-          detail: { error: (error as Error).message, interrupted: true },
+          detail: {
+            error: (error as Error).message,
+            interrupted: true,
+            ...(commitSha ? { commitSha } : {}),
+          },
         });
         return { kind: "halt", haltKind: "stop", reason: "Interrupted during verification" };
       }
@@ -265,7 +277,11 @@ export async function verifyImplementation(
         recordRunStage("verify", {
           status: "failed",
           summary: (error as Error).message,
-          detail: { error: (error as Error).message, attempts: 2 },
+          detail: {
+            error: (error as Error).message,
+            attempts: 2,
+            ...(commitSha ? { commitSha } : {}),
+          },
         });
         return { kind: "halt", reason: message };
       }
@@ -295,6 +311,7 @@ export async function verifyImplementation(
       blocking: blocking.length,
       total: feedback.items.length,
       items: blocking.length > 0 ? blocking : feedback.items,
+      ...(commitSha ? { commitSha } : {}),
     },
   });
   if (blocking.length === 0) return;

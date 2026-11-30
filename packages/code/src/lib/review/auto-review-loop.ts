@@ -11,7 +11,6 @@
  */
 
 import { execFileSync, execSync } from "child_process";
-import { writeFileSync, existsSync, mkdirSync } from "fs";
 import { join } from "path";
 import {
   UsageLimitError,
@@ -39,11 +38,18 @@ import {
 } from "./feedback";
 import { DEFAULT_AUTO_REVIEW_ITERATIONS } from "./auto-review-config";
 import { detectNonConvergence } from "./convergence";
+import {
+  logIterationHeader,
+  logNonConvergence,
+  reportIterationFeedback,
+  saveIterationArtifacts,
+} from "./auto-review-log";
 import { fixerLedgerSection, reviewerLedgerSection } from "./review-ledger";
 import type { ReviewRound } from "./review-ledger";
 import { agentSandboxPolicy, getSandbox } from "../agent/sandbox";
 import { createHarnessLogSink, harnessRoundLabel } from "../observability/harness-logs";
 import { gitCredentialEnv, redactGitCredentials } from "../utils/git-credentials";
+import { readHeadSha } from "../utils/git-head";
 import { hasStagedChanges, stageWorkTreeChanges } from "../utils/git-stage";
 import type {
   AutoReviewLoopOptions,
@@ -639,69 +645,6 @@ function gitNetworkSync(args: string[], workingDir: string): string {
 }
 
 /**
- * Persist iteration artifacts (feedback JSON and review prompt) to disk.
- *
- * @param outputDir - Base output directory for the auto-review run
- * @param iteration - Iteration number
- * @param feedback - Parsed review feedback
- * @param prompt - Review prompt sent to the agent
- */
-function saveIterationArtifacts(
-  outputDir: string,
-  iteration: number,
-  feedback: ReviewFeedback,
-  prompt: string,
-): void {
-  const iterationDir = join(outputDir, `iteration-${iteration}`);
-
-  if (!existsSync(iterationDir)) {
-    mkdirSync(iterationDir, { recursive: true });
-  }
-
-  writeFileSync(join(iterationDir, "feedback.json"), JSON.stringify(feedback, null, 2));
-  writeFileSync(join(iterationDir, "review-prompt.txt"), prompt);
-}
-
-/** Log an iteration's review summary, issue breakdown, and delta from the previous run. */
-function reportIterationFeedback(
-  iteration: number,
-  feedback: ReviewFeedback,
-  history: AutoReviewLoopResult["history"],
-): void {
-  console.log(`\n📊 Review Summary: ${feedback.summary}`);
-  console.log(`   Total issues: ${feedback.items.length}`);
-
-  const priorityCounts = feedback.items.reduce<Record<string, number>>((acc, item) => {
-    acc[item.priority] = (acc[item.priority] || 0) + 1;
-    return acc;
-  }, {});
-  console.log("   Breakdown:", priorityCounts);
-
-  if (feedback.items.length > 0) {
-    console.log("   Issues:");
-    for (const item of feedback.items) {
-      const location = item.file ? ` (${item.file}${item.line ? `:${item.line}` : ""})` : "";
-      console.log(`     [${item.priority}]${location}: ${item.issue}`);
-    }
-  }
-
-  if (iteration > 1 && history.length > 0) {
-    const previousTotal = history[history.length - 1].feedback.items.length;
-    const delta = feedback.items.length - previousTotal;
-
-    if (delta < 0) {
-      console.log(`   ✅ ${Math.abs(delta)} fewer issue(s) than iteration ${iteration - 1}`);
-    } else if (delta > 0) {
-      console.log(
-        `   ⚠️  ${delta} more issue(s) than iteration ${iteration - 1} (fixes may have introduced new issues)`,
-      );
-    } else {
-      console.log(`   ℹ️  Same number of issues as iteration ${iteration - 1}`);
-    }
-  }
-}
-
-/**
  * Side-effecting steps of {@link runAutoReviewLoop}. Tests replace them to
  * drive the loop without spawning agents or touching git.
  */
@@ -714,6 +657,11 @@ export interface AutoReviewLoopDeps {
   pushChanges: typeof pushChanges;
   /** Pause between a push and the next review so the code host sees the push. */
   waitForPush: () => Promise<void>;
+  /**
+   * Commit each review is about to examine. Tests pass a stub; the default
+   * reads `HEAD` from the working directory.
+   */
+  readHeadSha: (cwd: string) => string | undefined;
 }
 
 const defaultLoopDeps: AutoReviewLoopDeps = {
@@ -724,29 +672,8 @@ const defaultLoopDeps: AutoReviewLoopDeps = {
   amendCommit,
   pushChanges,
   waitForPush: () => new Promise((resolve) => setTimeout(resolve, 2000)),
+  readHeadSha,
 };
-
-/** Iteration banner: reviews 1..cap may be followed by a fix; review cap + 1 only confirms. */
-function logIterationHeader(iteration: number, maxIterations: number): void {
-  console.log(
-    iteration <= maxIterations
-      ? `\n--- Iteration ${iteration}/${maxIterations} ---\n`
-      : `\n--- Final review (after ${maxIterations} fix cycle(s)) ---\n`,
-  );
-}
-
-/** Explain which non-convergence check stopped the loop before the fixer ran. */
-function logNonConvergence(
-  signal: NonConvergenceSignal,
-  openCount: number,
-  minPriority: ReviewPriority,
-): void {
-  console.log(
-    signal === "flat_blocking_count"
-      ? `\n⚠️  Stopping early: the number of ${minPriority}+ priority findings has not dropped for two consecutive reviews (${openCount} open); not running the fixer.`
-      : `\n⚠️  Stopping early: most of the ${openCount} ${minPriority}+ priority finding(s) repeat ones already addressed in an earlier iteration; not running the fixer.`,
-  );
-}
 
 /**
  * Run the iterative PR self-review loop: review, fix, commit, and optionally push.
@@ -810,6 +737,8 @@ export async function runAutoReviewLoop(
       console.log(`📥 Fetching updated PR diff (after iteration ${iteration - 1} fixes)...`);
     }
     const prDiff = deps.getPRDiff(baseBranch, workingDir);
+    // The review describes HEAD as it is now, before this round's fixes.
+    const reviewCommitSha = deps.readHeadSha(workingDir);
 
     // Step 2: Generate review prompt and request feedback
     if (iteration === 1) {
@@ -870,6 +799,7 @@ export async function runAutoReviewLoop(
         iteration,
         feedback: currentFeedback,
         addressed: [],
+        commitSha: reviewCommitSha,
       });
       break;
     }
@@ -885,6 +815,7 @@ export async function runAutoReviewLoop(
         iteration,
         feedback: currentFeedback,
         addressed: [],
+        commitSha: reviewCommitSha,
       });
       break;
     }
@@ -907,6 +838,7 @@ export async function runAutoReviewLoop(
         iteration,
         feedback: currentFeedback,
         addressed: [],
+        commitSha: reviewCommitSha,
       });
       break;
     }
@@ -969,6 +901,7 @@ export async function runAutoReviewLoop(
       feedback: currentFeedback,
       addressed: toAddress,
       ...fixReport,
+      commitSha: reviewCommitSha,
     });
 
     // An approval that still lists blocking items does not end the loop here:
@@ -1005,6 +938,7 @@ export async function runAutoReviewLoop(
     unresolved,
     stopReason,
     ...(nonConvergence ? { nonConvergence } : {}),
+    commitSha: history.at(-1)?.commitSha,
     history,
   };
 }

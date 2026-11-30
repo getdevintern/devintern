@@ -81,6 +81,7 @@ export type RunStage =
   | "verify"
   | "auto_review"
   | "change_request"
+  | "delivery"
   | "outcome";
 
 export type StageStatus =

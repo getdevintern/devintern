@@ -20,6 +20,13 @@ import { RunStore } from "../../../code/src/lib/state/run-recorder";
 import { WebhookQueue } from "../../../code/src/lib/state/webhook-queue";
 import { WorkerState } from "../../../code/src/lib/state/worker-state";
 import { DELEGATED_RUN, DELEGATING_AUTOMATION, seedLineage } from "./seed-lineage";
+import {
+  FEATURED,
+  FEATURED_DESCRIPTION,
+  FEATURED_VERIFIED_SHA,
+  featuredDelivery,
+  featuredReviewDetail,
+} from "./seed-featured";
 import { seedAutoMergeHold } from "./seed-pr-activity";
 
 const MIN = 60_000;
@@ -250,8 +257,6 @@ const CRONS: Record<string, string> = {
   "docs-drift": "0 10 * * 4",
   "security-audit": "0 8 * * 3",
 };
-
-const FEATURED = "PROJ-1842";
 
 const RUNS: DemoRun[] = [
   // Three tasks in flight at once (max_concurrency = 3), one per repository.
@@ -695,16 +700,7 @@ RUNS.push({
 });
 
 const DESCRIPTIONS: Record<string, string> = {
-  [FEATURED]: `# Rate limit the password reset endpoint
-
-\`POST /v1/auth/password-reset\` can be called without limits, so an attacker can flood a user's inbox or probe which addresses are registered.
-
-**Acceptance criteria**
-
-- Limit to 5 requests per hour per email address and 20 per hour per IP.
-- Return \`429\` with a \`Retry-After\` header once a limit is hit.
-- Respond identically whether or not the account exists.
-- Cover the limits with tests.`,
+  [FEATURED]: FEATURED_DESCRIPTION,
 };
 
 function descriptionFor(run: DemoRun): string | undefined {
@@ -916,6 +912,7 @@ function seedStages(runId: number, run: DemoRun, started: number): void {
       summary: featured
         ? "Unit and integration tests pass; limits verified at the boundary."
         : "Tests pass.",
+      ...(featured ? { commitSha: FEATURED_VERIFIED_SHA } : {}),
     },
   );
   stage(
@@ -930,8 +927,10 @@ function seedStages(runId: number, run: DemoRun, started: number): void {
         summary: featured ? "Approved after 1 iteration; no blocking findings." : "Approved.",
         items: [],
       },
+      ...(featured ? featuredReviewDetail() : {}),
     },
   );
+  if (featured) featuredDelivery(stage, at(0.98));
   stage("outcome", "succeeded", defaultReason(run), at(1));
 }
 
