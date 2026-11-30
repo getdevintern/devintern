@@ -4,7 +4,7 @@ import { X, Search, ArrowDown } from "lucide-react";
 
 import { EmptyState, FilterGroup } from "@/components/shared";
 import { usePoll } from "@/lib/api";
-import type { LogsResponse, WorkerLogLevel } from "@/lib/api";
+import type { LogSourceInfo, LogsResponse, WorkerLogLevel } from "@/lib/api";
 import { matchesQuery, severityCounts } from "@/lib/log-view";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -57,6 +57,55 @@ function dayKey(timestamp: number | null): string {
   }
   const date = new Date(timestamp);
   return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+}
+
+/** Directory part of a log file path (POSIX or Windows separators). */
+function parentDir(path: string): string {
+  const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  if (cut < 0) {
+    return path;
+  }
+  return cut === 0 ? path.slice(0, 1) : path.slice(0, cut);
+}
+
+/** Distinct directories the dashboard searched for capture files, in order. */
+function searchedDirs(sources: readonly LogSourceInfo[] | undefined): string[] {
+  return [...new Set((sources ?? []).map((source) => parentDir(source.path)))];
+}
+
+const UNAVAILABLE_BODY =
+  "A running worker writes worker.stdout.log and worker.stderr.log in its workspace " +
+  "home, however it was started. If none are found, this dashboard may be reading a " +
+  "different workspace from the worker's, or the worker has not started yet. Run " +
+  "devintern worker service logs to see the service manager's log for failures " +
+  "before the worker starts.";
+
+/** Empty state shown when no worker capture file exists in any searched directory. */
+export function LogsUnavailable({ sources }: { sources: readonly LogSourceInfo[] | undefined }) {
+  const dirs = searchedDirs(sources);
+  return (
+    <EmptyState
+      title="No worker logs found"
+      body={UNAVAILABLE_BODY}
+      action={
+        dirs.length > 0 ? (
+          <div className="max-w-md text-left text-xs text-muted-foreground">
+            <div className="mb-1 font-medium">Looked in</div>
+            <ul className="space-y-1">
+              {dirs.map((dir) => (
+                <li
+                  key={dir}
+                  className="rounded border border-border bg-raised px-2 py-1 font-mono break-all text-foreground"
+                >
+                  {dir}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : undefined
+      }
+    />
+  );
 }
 
 /** Global worker log stream, tailed from the machine running the worker. */
@@ -189,17 +238,7 @@ export function LogsView() {
 
       {error ? <EmptyState title="Could not load logs" body={error} /> : null}
 
-      {data && !data.available ? (
-        <EmptyState
-          title="No worker logs yet"
-          body={
-            "The worker writes no capture files here yet. When it runs as a background " +
-            "service (launchd), output is captured into worker.stdout.log and " +
-            "worker.stderr.log next to its working directory; a foreground worker logs " +
-            "straight to its terminal."
-          }
-        />
-      ) : null}
+      {data && !data.available ? <LogsUnavailable sources={data.sources} /> : null}
 
       {data && data.available && visible.length === 0 ? (
         <EmptyState
