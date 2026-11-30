@@ -19,8 +19,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern worker` surface
 - Status: `default`
 - Evidence: `tests/local/worker-init-noninteractive.test.ts`: `--non-interactive` Markdown happy path with a stub agent CLI (exit 0, one `devintern.worker-init` v1 JSON document, `result: "success"`, mode-0600 `.env`, `[defaults].tracker`/`task_query` and one `[[repos]]` entry for the local bare `origin`; a follow-up `worker doctor` reports the same tracker, query, repository, and harness checks), text mode, 0 matches as a `query` warning, no agent CLI on PATH as a `harness` failure with exit 1, input errors that write nothing and exit 1 with one `❌` line (missing flags in text and JSON, `--jira-token`, unsupported tracker, a 0644 `--env-file`, `--repo-from-cwd` outside Git and without `origin`, `--yes`/`--tracker` without `--non-interactive`), an existing workspace refused without `--yes` (bytes unchanged) and `--yes` changing only `task_query`, three concurrent runs with exactly one writer and one repo entry, plain `worker init` with no TTY pointing to `--non-interactive`, and `--env-file` secrets absent from stdout and stderr. `tests/local/worker-init-wizard.test.ts`: the interactive wizard on a Bun PTY. The Markdown path through every prompt (one sign-in step; declining it leaves relay pairing out) with the license check skipped ends exit 0 with every readiness check passing and "Worker setup complete — the worker is ready"; with licensing on, declining the sign-in saves the setup, shows the **Automation entitlement** readiness check as a 👉 action ("Not started: sign in to begin your 14-day free Worker Pilot, no card required"), and ends with "One step left" instead of "not ready yet". Ctrl+D and Ctrl+C at the first prompt (nothing written) and at the mid-flow query prompt each end with one clean line ("Input closed (Ctrl+D)" or "Interrupted (Ctrl+C)"), a non-zero exit, and no stack trace. The aborted workspace keeps `tracker = "markdown"` and a re-run completes. A relative `./tasks` is saved to `.env` as an absolute path and `worker doctor` run from another directory finds the task. A token typed at the hidden GitHub token prompt never appears in the terminal output and is saved to the 0600 `.env`. `tests/docker/worker-init.test.ts`: the same non-interactive scenarios on a blank Debian container with the packed CLI installed globally (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` and `test:docker`). `worker-init-noninteractive` also covers a missing sign-in: with licensing on and no session, `--non-interactive` exits 2 with `result: "action_required"`, an `action` entitlement check, and a `devintern worker login github` next step, and `worker doctor` exits 2 with the same 👉 row; with the check skipped doctor passes. `--start` in that state reports `start.result: "after_sign_in"`, writes the deferred-start intent, and leaves only the `sign-in` next step
-- Missing: Trackers other than Markdown (their credential probes need fake servers wired into init); the wizard's non-Markdown tracker prompts (so the hidden-input check uses the GitHub token prompt, not a tracker token), a GitHub remote's App step, and a "yes" to the service. The Jira `/myself` check with a wrong token, the GitHub `GITHUB_REPO` access check, and Trello short board id resolution are covered by unit tests in `packages/task-trackers/credential-probes.test.ts`, not here.
-- Last reviewed: 2026-11-26
+- Missing: Non-Markdown trackers in `--non-interactive` mode have their own rows below (Jira and Linear probes, `--remove-env-file`, GitLab `--create-label`); Trello, Azure DevOps, Asana, and GitHub Issues init probes are not run end to end. The wizard's non-Markdown tracker prompts (so the hidden-input check uses the GitHub token prompt, not a tracker token), a GitHub remote's App step, and a "yes" to the service. The Jira `/myself` check with a wrong token, the GitHub `GITHUB_REPO` access check, and Trello short board id resolution are covered by unit tests in `packages/task-trackers/credential-probes.test.ts`, not here.
+- Last reviewed: 2026-11-30
 
 ### `worker login`
 
@@ -189,6 +189,30 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Evidence: `tests/local/worker-doctor-trackers-asana-gitlab.test.ts` ("… GitLab Issues label [defaults].task_query …") against `providers/fake-gitlab-issues.ts` (a random per-run `PRIVATE-TOKEN`; any other token gets GitLab's HTTP 401 `{"message":"401 Unauthorized"}`). `[defaults]` with `tracker = "gitlab"`, `task_query = "is:open label:<marker>"`, and `GITLAB_TOKEN`/`GITLAB_PROJECT`/`GITLAB_BASE_URL` in the workspace `.env`. Pass, exit 0: `✅ Tracker credentials — gitlab ([defaults])` (one `GET /api/v4/user`), `✅ Task query — gitlab ([defaults]): 2 tasks match` (a closed labelled issue and an unlabelled decoy are not counted), `✅ Everything looks good — …`; one issue search. Wrong token, exit 1: `❌ Tracker credentials — gitlab ([defaults]): GitLab API error (401): ` with `401 Unauthorized`, `❌ Task query — gitlab ([defaults]): not run`, `❌ Not ready — …`; the `/user` probe is answered 401 and no search runs. Nonexistent `GITLAB_PROJECT`, exit 1: `✅ Tracker credentials — gitlab ([defaults])` (the probe checks only the token), `❌ Task query — gitlab ([defaults]): GitLab API error (404): ` with `404 Project Not Found`, `❌ Not ready — …`; the only unrouted request is that project's `GET …/issues` (404). Neither token appears raw or URL-encoded in stdout or stderr; no state database or lock is created; the refusing proxy sees zero requests (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
 - Missing: a missing `GITLAB_TOKEN`; `[[teams]]` sources; `--offline`; a dry-run timeout; live GitLab REST drift. Observed (unconfirmed intent): as for Linear, a 401 from the credential probe is followed by `not run (missing tracker credentials)` and the `Add the missing variables` hint; a nonexistent `GITLAB_PROJECT` (set in `.env`) gets the `Fix [defaults].task_query in workspace.toml (renamed status, project, or field?)` hint, and the credential row passes because the probe does not read the project (neither asserted).
 - Last reviewed: 2026-11-28
+
+### `worker init --non-interactive`: tracker credential probe and query dry run (Jira, Linear)
+
+- Surface: `devintern worker` surface (external dependency: the tracker's search API)
+- Status: `default`
+- Evidence: `tests/local/worker-init-trackers.test.ts` ("… fake Jira …", "… fake Linear …"). Jira: `providers/fake-jira.ts` started with a random `apiToken` (any other Basic credential gets HTTP 401), credentials only in a 0600 `--env-file`. A wrong token exits 1 with `result: "failure"`, `filesWritten: []`, a failed `tracker-auth` check ("JIRA rejected the credentials (HTTP 401)" and the `Check JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN` hint), the `query` check `skipped`, a `fix-credentials` next step, exactly one 401 on `/rest/api/3/myself`, no search, and no workspace file. A JQL the fake rejects with 400 exits 1 with a failed `query` check, a `fix-query` next step, and no workspace file. The happy path exits 0, `result: "success"`, `tracker-auth` pass, `query` "2 tasks match" (the fake recorded exactly that JQL), `[defaults].tracker = "jira"` and the JQL in `workspace.toml`, the Jira values in the 0600 `.env`; `worker doctor` then reports the same rows with exit 0. A wrong token with `--yes` on the saved workspace exits 1 and leaves `workspace.toml` and `.env` byte-identical. Linear (`providers/fake-linear.ts`, random `apiKey`, `LINEAR_API_URL` in the child environment): exit 0, `Linear accepted LINEAR_API_KEY`, "1 task matches", doctor agrees. Tokens never appear raw or URL-encoded in stdout or stderr; afterwards the rejected token exists only in the test's own `--env-file` and the accepted one only in the workspace `.env`; the refusing proxy sees zero requests (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
+- Missing: Trello, Azure DevOps, Asana, and GitHub Issues (blocked offline: its client hardcodes `https://api.github.com`); a probe timeout; text-mode output for a rejected credential. Observed (unconfirmed intent): `LINEAR_API_URL` placed in the `--env-file` is ignored by the init probe (the Linear client reads it from the process environment only), so the probe goes to `api.linear.app`; the test therefore sets it in the child environment. A failed run leaves an empty `state/code` directory in the workspace (no files).
+- Last reviewed: 2026-11-30
+
+### `worker init --non-interactive --remove-env-file`
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-init-trackers.test.ts`: after a successful Linear run with `--env-file <0600 file> --remove-env-file`, the report has `envFileRemoved: true`, the file is gone, and its `LINEAR_API_KEY` is in the workspace `.env`. A failed run (the rejected Jira token) with `--remove-env-file` leaves the file in place. `--remove-env-file` without `--env-file` exits 1 with the one line `❌ --remove-env-file needs --env-file <path>. …`, empty stdout, and no workspace file. Without the flag (the Jira happy path) the file stays and `warnings` says it `still holds the credentials` and can be deleted (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
+- Missing: a file that cannot be removed (the warning path); `--remove-env-file` pointing at the workspace `.env` itself (kept by design); a run whose result is `action_required`.
+- Last reviewed: 2026-11-30
+
+### `worker init --non-interactive --create-label` and the query-labels check (GitLab Issues)
+
+- Surface: `devintern worker` surface (external dependency: the tracker's label API)
+- Status: `default`
+- Evidence: `tests/local/worker-init-trackers.test.ts` ("… fake GitLab Issues …") against `providers/fake-gitlab-issues.ts` with no project labels, the default query `is:open label:devintern`, and its random `PRIVATE-TOKEN` in a 0600 `--env-file`. Without `--create-label`: exit 0, `result: "success"`, the `label` check is `warn` ("GitLab has no devintern label yet, so the default query matches nothing", hint "Re-run with --create-label to create it, …"), and no label is created. With `--create-label`: the `label` check passes ("Created the devintern label in GitLab"), `labelCreated: true`, exactly one `POST /projects/:id/labels` (201) with name `devintern`, color `#5319e7`, and a description. A re-run with `--create-label` reports `unchanged`, the `label` check "GitLab has the devintern label", and no second POST. A custom `--task-query 'is:open label:<missing>'` (with `--yes`) exits 0 with a `query-labels` warning (`Label "<missing>" does not exist in <project>, …`) and a `fix-query` next step, and the label is not created. The token never appears raw or URL-encoded; the refusing proxy sees zero requests (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
+- Missing: GitHub Issues labels (blocked offline, see above); a token without permission to create labels (the `could not create` warning); a label lookup failure. Observed (unconfirmed intent): the `--create-label` run on an already-saved workspace reports `result: "unchanged"` although it created the label (`labelCreated: true` carries that); the label `warn` without `--create-label` adds no dedicated next step, only the check hint.
+- Last reviewed: 2026-11-30
 
 ## Backlog
 
@@ -480,6 +504,39 @@ second sign-in question. The sign-in case turns licensing on with no key or
 session instead. The PATH has no `systemctl`, so no service step is offered. HTTP(S) goes through a
 refusing loopback proxy that must see zero requests. The PTY cases skip only
 where Bun has no PTY support (Windows).
+
+### Worker init against tracker fakes (`worker init --non-interactive`)
+
+`tests/local/worker-init-trackers.test.ts` runs the built CLI's `devintern
+worker init --non-interactive --json` with the `WorkerInitFixture` (temporary
+HOME, workspace, local bare `origin`, stub `claude` CLI) behind a refusing
+recording proxy that must see zero requests. Credentials go only through a
+0600 `--env-file`, each fake is started with a random per-run secret and
+answers any other with the provider's 401, so a passing probe proves init sent
+the configured value.
+
+- Jira (`FakeJiraTracker` with its opt-in `apiToken` option): a rejected token
+  and a rejected JQL each exit 1 and leave no workspace file; the happy path
+  saves the JQL and credentials and `worker doctor` agrees; a rejected token
+  with `--yes` leaves the saved files byte-identical. Leftover files are
+  scanned for both tokens.
+- Linear (`FakeLinearTracker`): the same probe and dry run through a GraphQL
+  API, with `--remove-env-file` deleting the `--env-file` after success, plus
+  the `--remove-env-file`-without-`--env-file` input error.
+- GitLab Issues (`FakeGitLabIssues`, which now also serves
+  `GET /projects/:id/labels/:name` and records `POST /projects/:id/labels`):
+  the missing `devintern` label warns without `--create-label`, is created
+  once with it, is not created again on a re-run, and a custom query naming a
+  missing label gets the `query-labels` warning without creating it.
+
+Prerequisites: the built CLI only (no real tracker, network, or credentials).
+Each test removes its temporary root, the fake, and the proxy in `finally`,
+attempting every step and reporting any that failed.
+
+```sh
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test
+```
 
 ### Worker init blank-machine smoke (Docker)
 
