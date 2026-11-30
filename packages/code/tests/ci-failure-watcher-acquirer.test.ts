@@ -184,6 +184,7 @@ describe("CiFailureWatcherAcquirer", () => {
   ) {
     const fixed: string[] = [];
     const comments: string[] = [];
+    const settled: string[] = [];
     const base = makeGithub(gh);
     const github: CiFailureWatcherGitHub = {
       ...base,
@@ -200,6 +201,9 @@ describe("CiFailureWatcherAcquirer", () => {
         fixed.push(`${repo}#${n}`);
         return overrides.fixResults?.shift() ?? true;
       },
+      settleCiFixRun: (repo, n) => {
+        settled.push(`${repo}#${n}`);
+      },
       enabled: overrides.enabled,
       now: overrides.now,
       verbose: false,
@@ -208,7 +212,7 @@ describe("CiFailureWatcherAcquirer", () => {
       options.maxAttempts = overrides.maxAttempts;
     }
     const acquirer = new CiFailureWatcherAcquirer(options);
-    return { acquirer, fixed, comments };
+    return { acquirer, fixed, comments, settled };
   }
 
   const sha1 = "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111";
@@ -1221,6 +1225,106 @@ describe("CiFailureWatcherAcquirer", () => {
     expect(fixed).toHaveLength(2);
     expect(queue.hasProcessed("github:ci", `action:acme/widgets#42:${sha1}:825`)).toBe(true);
     expect(comments).toHaveLength(0);
+  });
+
+  async function captureLogs(run: () => Promise<void>): Promise<string[]> {
+    const lines: string[] = [];
+    const originalLog = console.log;
+    const originalWarn = console.warn;
+    console.log = (...args: unknown[]) => {
+      lines.push(args.join(" "));
+    };
+    console.warn = (...args: unknown[]) => {
+      lines.push(args.join(" "));
+    };
+    try {
+      await run();
+    } finally {
+      console.log = originalLog;
+      console.warn = originalWarn;
+    }
+    return lines;
+  }
+
+  test("a superseded repair keeps the budget, settles nothing, and logs a skip", async () => {
+    workerState.recordAgentPr({ repo: "acme/widgets", prNumber: 42 });
+    const gh: FakeGitHubState = {
+      prState: "open",
+      headSha: sha1,
+      workflowRuns: [failingRun(826)],
+    };
+    const { acquirer, fixed, comments, settled } = makeAcquirer(gh, {
+      fixResults: ["superseded"],
+    });
+
+    const lines = await captureLogs(() => acquirer.tick());
+    expect(fixed).toHaveLength(1);
+    expect(workerState.getCiFixState("acme/widgets", 42).consecutiveFailures).toBe(0);
+    expect(comments).toHaveLength(0);
+    expect(settled).toEqual([]);
+    expect(lines.some((line) => line.includes("did not complete"))).toBe(false);
+    expect(
+      lines.some((line) =>
+        line.includes(
+          `head moved since the CI failure on ${sha1.slice(0, 7)}; skipping the stale repair`,
+        ),
+      ),
+    ).toBe(true);
+    // The stale head's failure is not marked processed.
+    expect(queue.hasProcessed("github:ci", `action:acme/widgets#42:${sha1}:826`)).toBe(false);
+
+    // The new head's failure gets a repair with the full budget.
+    gh.headSha = sha2;
+    gh.workflowRuns = [failingRun(827)];
+    await captureLogs(() => acquirer.tick());
+    expect(fixed).toHaveLength(2);
+    expect(workerState.getCiFixState("acme/widgets", 42).consecutiveFailures).toBe(1);
+    expect(queue.hasProcessed("github:ci", `action:acme/widgets#42:${sha2}:827`)).toBe(true);
+  });
+
+  test("a superseded repair at maxAttempts - 1 does not escalate", async () => {
+    workerState.recordAgentPr({ repo: "acme/widgets", prNumber: 42 });
+    workerState.setCiFixState("acme/widgets", 42, { consecutiveFailures: 2 });
+    const gh: FakeGitHubState = {
+      prState: "open",
+      headSha: sha1,
+      workflowRuns: [failingRun(828)],
+    };
+    const { acquirer, fixed, comments, settled } = makeAcquirer(gh, {
+      maxAttempts: 3,
+      fixResults: ["superseded"],
+    });
+
+    await captureLogs(() => acquirer.tick());
+    expect(fixed).toHaveLength(1);
+    const state = workerState.getCiFixState("acme/widgets", 42);
+    expect(state.consecutiveFailures).toBe(2);
+    expect(state.escalatedSha).toBeUndefined();
+    expect(comments).toHaveLength(0);
+    expect(settled).toEqual([]);
+  });
+
+  test("a failed repair at maxAttempts - 1 still counts, settles, and escalates", async () => {
+    workerState.recordAgentPr({ repo: "acme/widgets", prNumber: 42 });
+    workerState.setCiFixState("acme/widgets", 42, { consecutiveFailures: 2 });
+    const gh: FakeGitHubState = {
+      prState: "open",
+      headSha: sha1,
+      workflowRuns: [failingRun(829)],
+    };
+    const { acquirer, fixed, comments, settled } = makeAcquirer(gh, {
+      maxAttempts: 3,
+      fixResults: [false],
+    });
+
+    const lines = await captureLogs(() => acquirer.tick());
+    expect(fixed).toHaveLength(1);
+    const state = workerState.getCiFixState("acme/widgets", 42);
+    expect(state.consecutiveFailures).toBe(3);
+    expect(state.escalatedSha).toBe(sha1);
+    expect(comments).toHaveLength(1);
+    expect(settled).toEqual(["acme/widgets#42"]);
+    expect(lines.some((line) => line.includes("did not complete"))).toBe(true);
   });
 
   test("a disabled watcher makes no GitHub requests", async () => {

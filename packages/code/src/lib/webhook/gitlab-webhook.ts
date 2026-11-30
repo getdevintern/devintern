@@ -394,6 +394,12 @@ async function runGitLabCiRepair(
       expectedHeadSha: head.sha,
     });
     if (ok === "deferred") throw new UsageLimitError();
+    if (ok === "superseded") {
+      console.log(
+        `⏭️  GitLab CI repair for ${target.projectPath}!${target.changeNumber}: head moved; skipping the stale repair`,
+      );
+      return;
+    }
     if (!ok) throw new Error("GitLab CI repair did not complete");
   } finally {
     rmSync(feedbackDir, { recursive: true, force: true });
