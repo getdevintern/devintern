@@ -119,6 +119,14 @@ export interface FakeJiraOptions {
    * drifts ahead of real time would make an old comment look new.
    */
   wallClock?: boolean;
+  /**
+   * Require this API token: any request whose Basic credentials are not
+   * `e2e@example.invalid:<apiToken>` gets Jira's HTTP 401 and is counted in
+   * {@link FakeJiraTracker.unauthorizedRequests}. Unset (the default), the fake
+   * accepts any request and {@link FakeJiraTracker.environment} carries a fixed
+   * token.
+   */
+  apiToken?: string;
 }
 
 const FAKE_ACCOUNT = {
@@ -225,6 +233,10 @@ export class FakeJiraTracker implements TrackerFixture {
    */
   readonly blockerReads: string[] = [];
 
+  /** Paths of requests answered 401 because `apiToken` was set and not matched. */
+  readonly unauthorizedRequests: string[] = [];
+
+  private readonly apiToken: string | undefined;
   private readonly server: ReturnType<typeof Bun.serve>;
   private readonly baseUrl: string;
   private readonly issues = new Map<string, FakeJiraIssue>();
@@ -244,11 +256,12 @@ export class FakeJiraTracker implements TrackerFixture {
     this.wallClock = options.wallClock ?? false;
     if (this.wallClock) this.now = Date.now();
     this.openState = this.statuses.todo;
+    this.apiToken = options.apiToken;
 
     this.server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
-      fetch: (request) => this.handle(request),
+      fetch: (request) => this.rejectUnauthorized(request) ?? this.handle(request),
     });
     this.baseUrl = `http://127.0.0.1:${this.server.port}`;
   }
@@ -264,7 +277,7 @@ export class FakeJiraTracker implements TrackerFixture {
       TASK_TRACKER: this.type,
       JIRA_BASE_URL: this.baseUrl,
       JIRA_EMAIL: FAKE_EMAIL,
-      JIRA_API_TOKEN: FAKE_API_TOKEN,
+      JIRA_API_TOKEN: this.apiToken ?? FAKE_API_TOKEN,
       JIRA_DEFAULT_PROJECT_KEY: this.projectKeyValue,
     };
   }
@@ -460,6 +473,19 @@ export class FakeJiraTracker implements TrackerFixture {
     const diagnostic = `Unmatched fake Jira request: ${method} ${path}`;
     this.unexpectedRequests.push(diagnostic);
     return json({ errorMessages: [diagnostic] }, 404);
+  }
+
+  /** With `apiToken` set, Jira's 401 for any other Basic credential. */
+  private rejectUnauthorized(request: Request): Response | undefined {
+    if (this.apiToken === undefined) return undefined;
+    const expected = `Basic ${Buffer.from(`${FAKE_EMAIL}:${this.apiToken}`).toString("base64")}`;
+    if (request.headers.get("authorization") === expected) return undefined;
+    this.unauthorizedRequests.push(decodeURIComponent(new URL(request.url).pathname));
+    // Jira Cloud's body for a rejected API token.
+    return new Response("Client must be authenticated to access this resource.", {
+      status: 401,
+      headers: { "content-type": "text/plain; charset=utf-8" },
+    });
   }
 
   private search(url: URL): Response {

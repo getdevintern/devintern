@@ -41,6 +41,11 @@ export interface WorkerInitReport {
   taskQuery: string | null;
   repo: { name: string; remote: string; added: boolean } | null;
   filesWritten: string[];
+  warnings?: string[];
+  /** `--remove-env-file`: the `--env-file` was deleted after a successful run. */
+  envFileRemoved?: boolean;
+  /** `--create-label`: this run created the `devintern` label. */
+  labelCreated?: boolean;
   checks: Array<{
     name: string;
     label: string;

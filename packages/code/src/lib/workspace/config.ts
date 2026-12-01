@@ -13,7 +13,7 @@ import { parseWorkerScheduleSection } from "../worker/schedule";
 import { parseEstimationEntries } from "../automation/estimation-config";
 import type { EstimationConfig } from "../automation/estimation-config";
 import { parseToml } from "./toml";
-import { parseMemoryBudget } from "./config-memory";
+import { parseExecutionMemory } from "./config-memory";
 import { readTeamPrFlags } from "./config-team-prs";
 import { parseTrackerSettings } from "./tracker-settings";
 import { validateManualOnlyReferences, workerWorkspaceView } from "./manual-only";
@@ -51,6 +51,8 @@ import {
   repoAutoMergeReview,
   validateAutoMergeRules,
 } from "./config-auto-merge";
+import { readPrBodySettings } from "./config-pr";
+import type { PrBodySettings } from "./config-pr";
 
 export {
   autoMergeRequireChecksFor,
@@ -163,7 +165,11 @@ export function parseWorkspaceConfig(
 
   const { repos, repoNames } = parseReposSection(
     document,
-    { prLabels: defaults.prLabels, gitAuthor: workspace.gitAuthor },
+    {
+      prLabels: defaults.prLabels,
+      prAttribution: defaults.prAttribution,
+      gitAuthor: workspace.gitAuthor,
+    },
     errors,
   );
   validateAutoMergeRules(workspace.autoMerge, repos, errors);
@@ -304,7 +310,7 @@ function parseWorkspaceSettings(
         message: "[workspace.execution].max_concurrency_per_repo must be a positive integer.",
       },
     ) ?? DEFAULT_MAX_CONCURRENCY_PER_REPO;
-  const memory = parseMemoryBudget(executionTable, "[workspace.execution]", errors);
+  const { memory, jobMemoryMaxPercent } = parseExecutionMemory(executionTable, errors);
   if (maxConcurrencyPerRepo > maxConcurrency) {
     errors.push(
       "[workspace.execution].max_concurrency_per_repo cannot exceed [workspace.execution].max_concurrency.",
@@ -346,7 +352,7 @@ function parseWorkspaceSettings(
   const gitAuthor = readGitAuthor(workspaceTable, "[workspace]", errors);
 
   return {
-    execution: { isolation, maxConcurrency, maxConcurrencyPerRepo, memory },
+    execution: { isolation, maxConcurrency, maxConcurrencyPerRepo, memory, jobMemoryMaxPercent },
     worktreesTtlDays,
     dashboard,
     dashboardPort,
@@ -468,10 +474,7 @@ function parseDefaultsSection(
     tracker: readString(defaultsTable, "tracker", "[defaults]", errors) ?? "",
     taskQuery: readString(defaultsTable, "task_query", "[defaults]", errors),
     workerTaskArgs: readString(defaultsTable, "worker_task_args", "[defaults]", errors),
-    prLabels:
-      defaultsTable.pr_labels === undefined
-        ? undefined
-        : readStringList(defaultsTable, "pr_labels", "[defaults]", errors),
+    ...readPrBodySettings(defaultsTable, "[defaults]", {}, errors),
     pipelineFile: readString(defaultsTable, "pipeline_file", "[defaults]", errors),
     pollIntervalSeconds:
       readOptionalInteger(defaultsTable, "poll_interval", "[defaults]", errors, {
@@ -535,10 +538,9 @@ function applyTeamDefaults(
 /** Parse `[[repos]]` entries and collect their names. */
 function parseReposSection(
   document: Record<string, unknown>,
-  inherited: { prLabels: string[] | undefined; gitAuthor: GitAuthorSetting | undefined },
+  inherited: PrBodySettings & { gitAuthor: GitAuthorSetting | undefined },
   errors: string[],
 ): { repos: RepoConfig[]; repoNames: Set<string> } {
-  const defaultPrLabels = inherited.prLabels;
   const repos: RepoConfig[] = [];
   const repoNames = new Set<string>();
   for (const [index, table] of asTableArray(document.repos, "[[repos]]", errors).entries()) {
@@ -578,10 +580,7 @@ function parseReposSection(
       remote: remote ?? "",
       ...(path === undefined ? {} : { path }),
       defaultBranch: readString(table, "default_branch", label, errors),
-      prLabels:
-        table.pr_labels === undefined
-          ? defaultPrLabels
-          : readStringList(table, "pr_labels", label, errors),
+      ...readPrBodySettings(table, label, inherited, errors),
       ...(gitAuthor ? { gitAuthor } : {}),
       pipelineFile: readString(table, "pipeline_file", label, errors),
       ...(table.auto_merge_safe_paths === undefined

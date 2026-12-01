@@ -17,6 +17,14 @@ import type { VerifyConfig } from "./verify";
 import type { ResolvedPipelineStep } from "../task/pipeline-config";
 import type { StackBase } from "../dependencies/gate";
 
+/** What the local auto-review loop left behind, for the post-PR log line. */
+export interface AutoReviewOutcome {
+  /** Blocking findings the final review still reported. */
+  unresolvedFindings: number;
+  /** Markdown list of those findings and why the loop stopped, for the PR body. */
+  openFindings?: string;
+}
+
 export interface FinalizeContext {
   taskFile: string;
   taskContent: string;
@@ -79,8 +87,10 @@ export interface FinalizeContext {
   pipelineDir: string | null;
   artifactPolicy?: import("../artifacts/types").ArtifactPolicy;
   artifactUploader?: import("../artifacts/upload").LoadedArtifactUploader;
+  /** Re-run the implementation agent; `label` names its transcript. */
   runRepair?: (
     prompt: string,
+    label: string,
   ) => Promise<{ kind: "complete"; stdout: string } | { kind: "halted" }>;
   projectSettings: ReturnType<typeof loadProjectSettings>;
   resolve: () => void;
@@ -336,7 +346,7 @@ export function createGitHelpers(ctx: FinalizeContext) {
 
   const createPrAndTransition = async (
     implementationOutput: string,
-    autoReviewRan = false,
+    autoReviewOutcome: AutoReviewOutcome | null = null,
     artifactComment?: string,
   ) => {
     console.log("\n🔀 Creating pull request...");
@@ -387,6 +397,7 @@ export function createGitHelpers(ctx: FinalizeContext) {
           targetBranchExplicit: prTargetBranchExplicit,
           requestedTargetBranch: requestedPrTargetBranch,
           artifactComment,
+          openReviewFindings: autoReviewOutcome?.openFindings,
         },
       );
 
@@ -425,8 +436,13 @@ export function createGitHelpers(ctx: FinalizeContext) {
           console.log("\n⏭️  Skipping task tracker status transition (--skip-comments)");
         }
 
-        if (autoReviewRan) {
-          console.log("\n✅ Auto-review was completed before push (see summary file for details)");
+        if (autoReviewOutcome) {
+          const { unresolvedFindings } = autoReviewOutcome;
+          console.log(
+            unresolvedFindings > 0
+              ? `\n⚠️  Auto-review ended with ${unresolvedFindings} unresolved finding(s) before push (see summary file for details)`
+              : "\n✅ Auto-review was completed before push (see summary file for details)",
+          );
         }
         return prResult;
       } else {

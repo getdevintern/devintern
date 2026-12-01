@@ -88,7 +88,10 @@ const MAX_DETECT_BYTES = 256 * 1024;
 export interface HarnessLogContext {
   /** Harness identity persisted in the header. */
   harness: Pick<AgentHarness, "name" | "displayName" | "supportsMaxTurns">;
-  /** Which spawn path this is, e.g. `implementation`, `clarity`, `review`. */
+  /**
+   * Which spawn path this is, e.g. `implementation`, `clarity`, `verify #1`,
+   * `review fix #2` (see {@link harnessRoundLabel}).
+   */
   label?: string;
   /** Run origin override; defaults to the active run's origin, then `task`. */
   origin?: RunOrigin;
@@ -124,6 +127,16 @@ export interface HarnessLogContent {
 /** Absolute path of the harness log directory for a workspace. */
 export function harnessLogsDir(workspaceDir: string = resolveWorkspaceDir()): string {
   return join(workspaceDir, ...HARNESS_LOG_DIRNAME.split("/"));
+}
+
+/**
+ * Label for one round of a repeated harness role, e.g. `verify #2` or
+ * `review fix #1`. The header keeps it verbatim; the filename stores the
+ * sanitized form (`verify-2`, `review-fix-1`), which the dashboard renders
+ * back as `verify #2`.
+ */
+export function harnessRoundLabel(role: string, round: number): string {
+  return `${role} #${round}`;
 }
 
 /** Whether harness logging is enabled (on by default; `DEVINTERN_HARNESS_LOGS=0` opts out). */

@@ -52,6 +52,7 @@ Packages with more involved rules keep their own `AGENTS.md` (listed under [Refe
 - Entry: `src/index.ts`; run locally: `bun start TASK-123`
 - Build: `bun run build.ts`: bundles with `Bun.build`, then replaces shebang from `node` to `bun` in `dist/index.js`
 - Tests: always `bun run test` from `packages/code`; bare `bun test` is refused. Single-file and filter usage, and the state isolation rules, are in `packages/code/AGENTS.md`
+- Changing CLI output (next steps, hints, errors, `--json` fields, exit codes, dashboard API responses)? Update and run the offline e2e tests in `packages/e2e/tests/local` in the same change; they are not in PR CI. See "Offline e2e tests" in `packages/code/AGENTS.md`
 - Uses `bun:sqlite` for the webhook queue
 
 ### `@getdevintern/pm`
@@ -76,6 +77,7 @@ Packages with more involved rules keep their own `AGENTS.md` (listed under [Refe
 - Formatter: `oxfmt` (not Prettier)
 - Linter: `oxlint` (not ESLint)
 - Root `.oxlintrc.json` is the shared baseline; nested config discovery applies it to every package's `oxlint .`. Plugins: `typescript`, `unicorn`, `oxc`, `react`, `jsdoc`, `import`, `promise`. `categories.correctness` stays at `warn`; all configured `react/*` rules (including hooks) and enabled import hygiene rules (`import/no-cycle`, `no-duplicates`, `first`, etc.) are `error`. Export-layout rules (`import/group-exports`, `import/exports-last`) stay `off` — they ban the monorepo's inline `export function`/`export type` style. CommonJS is allowed only in `*.{cjs,cts}` via override. Noisy JSDoc `require-*` rules for typed codebases (`require-param-type`, `require-returns-type`, etc.) are off. Side-effect imports (CSS, `dotenv/config`) use `oxlint-disable-next-line import/no-unassigned-import` with a reason.
+- Dead code: `bun run lint` also runs knip (`knip.json`) through `scripts/check-knip.ts`. Findings that predate it live in `knip-baseline.json`; a new unused file, export, type, or dependency fails lint, and so does a baseline entry that is no longer reported. After removing dead code, run `bun run lint:knip --update` to shrink the baseline. When knip misses a real entry point (a script copied or spawned by path, a plugin loaded at runtime), add it to `knip.json` instead of the baseline
 - Strict TypeScript with `bun-types`, `moduleResolution: bundler`, `allowImportingTsExtensions: true`
 - `packages/code` has `noUncheckedIndexedAccess: false` (differs from `packages/pm` which enables it)
 - Coding standards: [CODING_STANDARDS.md](CODING_STANDARDS.md) — parse external data into a named domain type where it crosses the boundary. `.oxlintrc.json` enforces `typescript/no-explicit-any` and `typescript/ban-types`; tests are exempt, and a ratchet-baseline override lists files with pre-existing `any` to shrink over time

@@ -459,10 +459,14 @@ export class WorkerState {
     }
   }
 
-  /** Create the provider-aware change-request registry. */
+  /**
+   * Create the provider-aware change-request registry. `IF NOT EXISTS` because
+   * concurrent processes opening a fresh DB can all pass the existence check
+   * in {@link initializeAgentPrSchema} before any of them creates the table.
+   */
   private createAgentPrTable(): void {
     this.db.run(`
-      CREATE TABLE agent_prs (
+      CREATE TABLE IF NOT EXISTS agent_prs (
         provider TEXT NOT NULL,
         instance_url TEXT NOT NULL,
         project_id TEXT,
@@ -827,6 +831,37 @@ export class WorkerState {
       )
       .all(limit);
     return this.mapAgentPrRows(rows);
+  }
+
+  /**
+   * Merge times of agent-created change requests, for the stats window and
+   * weekly series. Uses the host-reported merge time when recorded and the
+   * worker's first-seen time otherwise (the same `mergedAt` the merged list
+   * exposes). A `null` marks a PR known merged before merge times were
+   * recorded, so callers can count it only in all-time results.
+   *
+   * A readonly database that predates the `merged_at` column has no recorded
+   * merge times and returns an empty list.
+   */
+  listMergedAgentChangeRequestTimes(): (number | null)[] {
+    const columns = readColumnNames(this.db, "agent_prs");
+    if (!columns.includes("merged_at")) return [];
+    // Host merge time is authoritative; the worker clock is the fallback.
+    const mergedAt = columns.includes("host_merged_at")
+      ? "COALESCE(host_merged_at, merged_at)"
+      : "merged_at";
+    // `close_reason` identifies legacy rows merged before their timestamp was
+    // written; without the column only timestamped merges are known.
+    const where = columns.includes("close_reason")
+      ? "(close_reason = 'merged' OR merged_at IS NOT NULL)"
+      : "merged_at IS NOT NULL";
+    const rows = this.db
+      .query(
+        `SELECT ${mergedAt} AS merged_at FROM agent_prs
+         WHERE state = 'closed' AND ${where}`,
+      )
+      .all() as { merged_at: number | null }[];
+    return rows.map((row) => row.merged_at);
   }
 
   /**

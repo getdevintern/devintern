@@ -41,3 +41,41 @@ export function markdownToHtml(markdown: string): string {
   flushParagraph();
   return blocks.join("\n") || "<p> </p>";
 }
+
+/**
+ * Convert stored comment/description HTML to readable plain text.
+ *
+ * Headings keep their markdown level (`<h2>` -> `## `) so lifecycle assertions
+ * can see the literal `## What changed` heading the product posts, while the
+ * product's own HTML-to-text conversion remains free to differ.
+ */
+export function htmlToPlainText(html: string): string {
+  return html
+    .replace(/<h([1-6])[^>]*>(.*?)<\/h\1>/gis, (_match, level: string, inner: string) => {
+      return `${"#".repeat(Number(level))} ${stripTags(inner).trim()}`;
+    })
+    .replace(/<li[^>]*>(.*?)<\/li>/gis, (_match, inner: string) => `- ${stripTags(inner).trim()}`)
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(p|div|li|ul|ol|pre)>/gi, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+/** Strip tags for the inner text of a block whose formatting is rendered separately. */
+function stripTags(value: string): string {
+  return value
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'");
+}

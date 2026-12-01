@@ -4,6 +4,7 @@ description: Instructs the agent to address structured PR review feedback and pr
 placeholders:
   - iteration
   - itemsList
+  - priorRounds
   - commitInstruction
 requiredSections:
   - "## Review Iteration"
@@ -18,6 +19,8 @@ You received the following feedback on your pull request implementation. Please 
 
 ## Feedback to Address
 {{itemsList}}
+
+{{priorRounds}}
 
 ## Instructions
 1. Address each feedback item in order of priority (critical → high → medium)

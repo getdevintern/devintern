@@ -2,10 +2,13 @@ import { Check, Copy, ExternalLink } from "lucide-react";
 import { useState } from "react";
 import type { ReactNode } from "react";
 
-import { EmptyState, FilterGroup } from "@/components/shared";
+import { EmptyState, FilterGroup, StatusBadge } from "@/components/shared";
 import { TicketKey } from "@/components/TicketKey";
 import { usePoll } from "@/lib/api";
-import type { AgentPrRecord, AgentPrsResponse } from "@/lib/api";
+import type { AgentPrLatestRun, AgentPrRecord, AgentPrsResponse } from "@/lib/agent-prs";
+import { runHash } from "@/lib/routes";
+import { formatRunOrigin } from "@/lib/run-origin";
+import { outcomeReasonText } from "@/lib/run-outcome";
 import { cn, formatAge, formatTime } from "@/lib/utils";
 
 // oxlint-disable-next-line import/no-unassigned-import -- view styles
@@ -63,6 +66,29 @@ function CopyBranch({ branch }: { branch: string }) {
   );
 }
 
+/**
+ * The worker's latest verdict on a PR: origin, status, and one-line reason,
+ * linked to the run. Gives automation PRs (no ticket) a way back to a source.
+ */
+function LatestRunLink({ run }: { run: AgentPrLatestRun }) {
+  const origin = formatRunOrigin(run.origin);
+  const reason = outcomeReasonText(run);
+  return (
+    <a
+      href={runHash(run.id)}
+      className="prs-run-link"
+      title={reason ?? `${origin} run #${run.id}`}
+      aria-label={`Latest run #${run.id}: ${origin}${reason ? `, ${reason}` : ""}`}
+    >
+      <span className="prs-run-meta">
+        <span className="prs-run-origin">{origin}</span>
+        <StatusBadge status={run.status} />
+      </span>
+      {reason ? <span className="prs-run-reason">{reason}</span> : null}
+    </a>
+  );
+}
+
 function PrCells({ pr }: { pr: AgentPrRecord }) {
   return (
     <>
@@ -86,6 +112,13 @@ function PrCells({ pr }: { pr: AgentPrRecord }) {
           <span className="subtle-text">–</span>
         )}
       </span>
+      <span role="cell" className={cn("prs-run", !pr.latestRun && "prs-run-empty")}>
+        {pr.latestRun ? (
+          <LatestRunLink run={pr.latestRun} />
+        ) : (
+          <span className="subtle-text">–</span>
+        )}
+      </span>
     </>
   );
 }
@@ -96,6 +129,7 @@ function PrHead({ ageLabel }: { ageLabel: string }) {
       <span role="columnheader">Pull request</span>
       <span role="columnheader">Ticket</span>
       <span role="columnheader">Branch</span>
+      <span role="columnheader">Last activity</span>
       <span role="columnheader" className="text-right">
         {ageLabel}
       </span>
@@ -259,7 +293,7 @@ export function AgentPrsView() {
   // Separate components (each with its own poll) so switching never shows the
   // other list's stale data while the new request is in flight.
   return (
-    <div className="space-y-4">
+    <div className="prs-view space-y-4">
       {filter === "open" ? (
         <OpenAgentPrs controls={controls} />
       ) : (

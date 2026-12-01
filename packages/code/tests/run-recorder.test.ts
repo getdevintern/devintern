@@ -627,12 +627,40 @@ describe("RunStore", () => {
     const otherRun = store.createRun({ origin: "task", taskKey: "OTHER-3" });
     store.createRun({ origin: "pr_mention", repo: "acme/widgets" });
 
-    const latest = store.latestRunByTaskKey(["PROJ-10", "OTHER-3", "PROJ-10", "UNKNOWN-1"]);
+    const latest = store.latestRunBy("task_key", ["PROJ-10", "OTHER-3", "PROJ-10", "UNKNOWN-1"]);
     expect(latest.size).toBe(2);
     expect(latest.get("PROJ-10")?.id).toBe(secondProj);
     expect(latest.get("PROJ-10")?.status).toBe("in_progress");
     expect(latest.get("OTHER-3")?.id).toBe(otherRun);
     expect(latest.has("UNKNOWN-1")).toBe(false);
+  });
+
+  test("latestRunByPrUrl returns the newest run per PR URL in one query", () => {
+    const prA = "https://github.com/acme/widgets/pull/1";
+    const prB = "https://github.com/acme/widgets/pull/2";
+    const task = store.createRun({ origin: "task", taskKey: "PROJ-20" });
+    store.setRunPr(task, { prNumber: 1, url: prA });
+    store.finishRun(task, "succeeded");
+    const ciFix = store.createRun({ origin: "ci_fix", prUrl: prA });
+    store.finishRun(ciFix, "succeeded");
+    const gate = store.createRun({ origin: "auto_merge", prUrl: prA });
+    store.finishRun(gate, "escalated", "src/auth.ts matches deny pattern src/auth*");
+    const other = store.createRun({ origin: "pr_mention", prUrl: prB });
+    store.createRun({ origin: "task", taskKey: "PROJ-21" });
+
+    const latest = store.latestRunBy("pr_url", [
+      prA,
+      "https://github.com/acme/widgets/pull/9",
+      prA,
+    ]);
+    expect(latest.size).toBe(1);
+    expect(latest.get(prA)?.id).toBe(gate);
+    expect(latest.get(prA)?.origin).toBe("auto_merge");
+    expect(latest.get(prA)?.status).toBe("escalated");
+    expect(latest.get(prA)?.outcomeReason).toBe("src/auth.ts matches deny pattern src/auth*");
+    expect(latest.has("https://github.com/acme/widgets/pull/9")).toBe(false);
+    expect(store.latestRunBy("pr_url", [prB]).get(prB)?.id).toBe(other);
+    expect(store.latestRunBy("pr_url", []).size).toBe(0);
   });
 
   test("run records survive a restart", () => {
@@ -767,6 +795,27 @@ describe("RunStore", () => {
     const stages = store.listStages(id).filter((stage) => stage.stage === "implementation");
     expect(stages).toHaveLength(1);
     expect(stages[0]).toMatchObject({ status: "failed", summary: "halt" });
+  });
+
+  test("stages record when their work began, and a replacement keeps it", () => {
+    const id = store.createRun({ origin: "task", taskKey: "PROJ-ST" });
+    store.addStage(id, "implementation", "succeeded", "early", undefined, 1_000);
+    store.addStage(id, "verify", "succeeded", "ok");
+    store.replaceStage(id, "implementation", "failed", "halt");
+
+    const stages = store.listStages(id);
+    const implementation = stages.find((stage) => stage.stage === "implementation");
+    expect(implementation?.startedAt).toBe(1_000);
+    expect(stages.find((stage) => stage.stage === "verify")?.startedAt).toBeUndefined();
+  });
+
+  test("replacing a stage without a start time keeps the old row's creation time", () => {
+    const id = store.createRun({ origin: "task", taskKey: "PROJ-ST2" });
+    store.addStage(id, "implementation", "succeeded", "early");
+    const early = store.listStages(id)[0]!;
+    store.replaceStage(id, "implementation", "failed", "halt");
+
+    expect(store.listStages(id)[0]?.startedAt).toBe(early.createdAt);
   });
 
   test("replaceRunStage corrects the active run's recorded stage", () => {

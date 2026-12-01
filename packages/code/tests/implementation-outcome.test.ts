@@ -10,6 +10,7 @@ import {
   OUTCOME_REASON_MAX_LENGTH,
   outcomeRunDisposition,
   parseImplementationOutcome,
+  trimAfterFinalReport,
 } from "../src/lib/agent/implementation-outcome";
 import { readImplementationReport } from "../src/lib/agent/implementation-report";
 import { withImplementationSummary } from "../src/lib/agent/implementation-summary";
@@ -117,6 +118,49 @@ describe("parseImplementationOutcome", () => {
     expect(
       parseImplementationOutcome(`${summary()}\n${marker('status=blocked reason="  "')}`),
     ).toEqual({ status: "blocked" });
+  });
+});
+
+describe("trimAfterFinalReport", () => {
+  // Seen in a real run: a background monitor finished after the report and
+  // the agent's reply to its notification was appended to stdout.
+  const lateReply =
+    "This notice is from an old monitor that was watching the first check run. My earlier summary stands, and nothing more needs doing.";
+
+  test("drops a reply to a late background notification after the summary", () => {
+    const output = `The fix is in.\n\n${summary()}\n\n${lateReply}\n`;
+    const trimmed = trimAfterFinalReport(output);
+    expect(trimmed).toBe(`The fix is in.\n\n${summary()}\n`);
+    expect(trimmed).not.toContain("old monitor");
+  });
+
+  test("keeps the outcome marker that follows the summary", () => {
+    const outcome = marker('status=partial reason="pre-existing on base: lint"');
+    const output = `Done.\n${summary()}\n\n${outcome}\n\n${lateReply}\n`;
+    const trimmed = trimAfterFinalReport(output);
+    expect(trimmed).toBe(`Done.\n${summary()}\n\n${outcome}\n`);
+    expect(parseImplementationOutcome(trimmed)).toEqual({
+      status: "partial",
+      reason: "pre-existing on base: lint",
+    });
+  });
+
+  test("leaves a report that ends at its summary and marker untouched", () => {
+    const output = `Done.\n${summary()}\n\n${marker("status=done")}\n`;
+    expect(trimAfterFinalReport(output)).toBe(output);
+  });
+
+  test("cuts after the last complete summary, ignoring one quoted in a fence", () => {
+    const quoted = "```\n" + summary("## Why\nExample.") + "\n```";
+    const output = `${summary("## Why\nReal.")}\n${lateReply}\n${quoted}\nMore chatter.\n`;
+    expect(trimAfterFinalReport(output)).toBe(`${summary("## Why\nReal.")}\n`);
+  });
+
+  test("returns output without a complete summary unchanged", () => {
+    const output = `Progress.\n${lateReply}\n`;
+    expect(trimAfterFinalReport(output)).toBe(output);
+    const open = `<!-- devintern:summary:start -->\n## Why\ncut off\n${lateReply}`;
+    expect(trimAfterFinalReport(open)).toBe(open);
   });
 });
 
@@ -272,9 +316,41 @@ describe("prompt instruction", () => {
     expect(prompt).toContain("enough only for a per-file rule such as a lint max-lines limit");
     expect(prompt).toContain("type errors, import cycles,\nbuild and test failures");
     expect(prompt).toContain("reason that starts with pre-existing on base:");
+    expect(prompt).toContain("Describe how you confirmed it in the Verification section");
+    expect(prompt).toContain(
+      "Use status=partial without that prefix only when part of the task's own work is left undone.",
+    );
+  });
+
+  test("outcome reasons are one plain sentence without process jargon", () => {
+    const prompt = withImplementationSummary("Do the task.");
+    expect(prompt).toContain("The reason is shown to people as is: write one plain sentence");
+    expect(prompt).toContain(
+      "without commands, file system paths,\ncommit hashes or process details",
+    );
     expect(prompt).toContain(
       "Use status=blocked if you cannot confirm this, or if the task's goal is to make that gate pass.",
     );
+  });
+
+  test("the base check uses an exported tree and never touches shared git state", () => {
+    const prompt = withImplementationSummary("Do the task.");
+    expect(prompt).toContain(
+      'd=$(mktemp -d "${TMPDIR:-/tmp}/base-check.XXXXXX") && git -C "$(git rev-parse --show-toplevel)" archive <base-sha> | tar -x -C "$d"',
+    );
+    // A bare `git archive` from a package subdirectory exports only that subtree.
+    expect(prompt).not.toMatch(/&& git archive /);
+    expect(prompt).toContain('same relative subdirectory inside "$d"');
+    expect(prompt).toContain("never reuse one");
+    expect(prompt).toContain('rm -rf "$d"');
+    expect(prompt).not.toContain('"$TMPDIR/base-check"');
+    expect(prompt).toContain("git merge-base HEAD");
+    expect(prompt).toContain(
+      "Never use git stash, git checkout, git reset or git worktree add for this",
+    );
+    expect(prompt).not.toContain("temporary git worktree");
+    // The only mention of stash is the prohibition.
+    expect(prompt.match(/git stash/g)).toHaveLength(1);
   });
 
   test("the example marker in the prompt parses as blocked", () => {

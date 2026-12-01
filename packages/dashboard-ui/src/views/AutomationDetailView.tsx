@@ -14,6 +14,7 @@ import type { AutomationSchedule, AutomationsResponse, RunRecord, RunsResponse }
 import { isDemoMode } from "@/lib/demo";
 import { Markdown } from "@/lib/markdown";
 import { formatRunOrigin } from "@/lib/run-origin";
+import { outcomeReasonText } from "@/lib/run-outcome";
 import {
   jobKind,
   jobKindLabel,
@@ -54,7 +55,13 @@ function CopyPromptButton({ text }: { text: string }) {
     }
   }
   return (
-    <Button variant="ghost" size="xs" onClick={() => void copy()} aria-label="Copy prompt">
+    <Button
+      variant="ghost"
+      size="xs"
+      className="auto-touch"
+      onClick={() => void copy()}
+      aria-label="Copy prompt"
+    >
       {copied ? <Check className="text-success" /> : <Copy />} {copied ? "Copied" : "Copy"}
     </Button>
   );
@@ -113,14 +120,14 @@ function RecentRuns({
                 {run.outcomeReason || run.prNumber !== undefined || run.prUrl ? (
                   <span
                     className="ad-run-detail min-w-0 truncate text-xs text-muted-foreground"
-                    title={run.outcomeReason}
+                    title={outcomeReasonText(run)}
                   >
                     {run.prNumber !== undefined || run.prUrl ? (
                       <span className="mr-2">
                         <RunResult run={run} />
                       </span>
                     ) : null}
-                    {run.outcomeReason}
+                    {outcomeReasonText(run)}
                   </span>
                 ) : null}
               </a>
@@ -353,6 +360,7 @@ export function AutomationDetailView({ automationId }: { automationId: string })
         {isDemoMode() ? null : automation.enabled ? (
           <Button
             size="sm"
+            className="auto-touch ad-run-now"
             disabled={busy || automation.activity !== undefined}
             aria-busy={busy || undefined}
             onClick={() => void runNow(automation)}

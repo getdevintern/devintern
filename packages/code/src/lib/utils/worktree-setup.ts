@@ -1,8 +1,21 @@
 import { spawn } from "child_process";
-import { chmodSync, copyFileSync, existsSync, readdirSync, statSync } from "fs";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "fs";
 import { isAbsolute, join, resolve } from "path";
 import { executeGitCommandWithConfigLockRetry } from "./git-exec";
 import { Utils } from "./registry";
+import {
+  EXCLUDES_FILE_CONFIG_ARGS,
+  inheritedExcludesFileFrom,
+  SANDBOX_PLACEHOLDER_PATHS,
+} from "./sandbox-placeholders";
 
 /**
  * Point a linked review worktree's `core.hooksPath` at a private directory
@@ -22,6 +35,9 @@ import { Utils } from "./registry";
  * `git worktree remove` clean it up automatically. The per-worktree config
  * lives in the same admin area; `extensions.worktreeConfig` stays enabled in
  * the shared config, which is harmless.
+ *
+ * The same per-worktree config also hides the agent sandbox's placeholder
+ * mount points from `git status` (see {@link excludeSandboxPlaceholders}).
  */
 export async function isolateWorktreeHooks(
   worktreePath: string,
@@ -68,6 +84,7 @@ export async function isolateWorktreeHooks(
     console.warn(`⚠️  Could not enable per-worktree git config: ${enable.error}`);
     return;
   }
+  await excludeSandboxPlaceholders(worktreePath, gitDir.output.trim());
   const setPath = await Utils.executeGitCommand(
     ["config", "--worktree", "core.hooksPath", hooksDir],
     { cwd: worktreePath },
@@ -78,6 +95,72 @@ export async function isolateWorktreeHooks(
   }
   if (verbose) {
     console.log(`   🔒 Git hooks isolated to ${hooksDir}`);
+  }
+}
+
+const SANDBOX_EXCLUDE_FILE = "sandbox-exclude";
+
+async function inheritedExcludesFile(worktreePath: string): Promise<string> {
+  const configured = await Utils.executeGitCommand(EXCLUDES_FILE_CONFIG_ARGS, {
+    cwd: worktreePath,
+  });
+  return inheritedExcludesFileFrom(
+    configured.success ? configured.output : undefined,
+    worktreePath,
+  );
+}
+
+/**
+ * Hide the agent sandbox's placeholder mount points (`.bashrc`, `.mcp.json`,
+ * `.claude/agents`, ...) from `git status` in this worktree only.
+ *
+ * Git has no per-worktree `info/exclude` (it always reads the shared one,
+ * which for review worktrees is the user's own checkout), so this writes an
+ * excludes file into the worktree's admin dir and points the per-worktree
+ * `core.excludesFile` at it. That setting replaces the user's global excludes
+ * file, so the file starts with a copy of it; that copy is refreshed each
+ * time setup runs (before every agent run), so later edits to the user's
+ * global excludes reach `git status` here only then. Patterns are anchored to
+ * the worktree root; tracked files are unaffected.
+ *
+ * The patterns hide whole paths regardless of content, so staging
+ * (`git-stage.ts`) does not use this file: it lists untracked files with the
+ * inherited excludes file and decides by content, so a real new `.mcp.json`
+ * or `.claude/skills/...` file is still committed. Checks for uncommitted
+ * work (`hasUncommittedWork`, `uncommittedWorkStatus`) and stashes that must
+ * not lose it (`realWorkStashArgs`) do the same. Best-effort: on failure the
+ * placeholders are only untracked noise, and staging still skips them.
+ */
+async function excludeSandboxPlaceholders(worktreePath: string, gitDir: string): Promise<void> {
+  const excludesPath = join(gitDir, SANDBOX_EXCLUDE_FILE);
+  try {
+    const inherited = await inheritedExcludesFile(worktreePath);
+    const userPatterns =
+      inherited !== excludesPath && existsSync(inherited) ? readFileSync(inherited, "utf8") : "";
+    const lines = [
+      "# Written by DevIntern: the user's global excludes, then the agent sandbox's",
+      "# placeholder mount points (not project content).",
+      userPatterns.trimEnd(),
+      ...SANDBOX_PLACEHOLDER_PATHS.map((path) => `/${path}`),
+    ].filter((line) => line !== "");
+    writeFileSync(excludesPath, `${lines.join("\n")}\n`);
+  } catch (error) {
+    console.warn(
+      `⚠️  Could not write the sandbox placeholder excludes file: ${(error as Error).message}`,
+    );
+    return;
+  }
+  const current = await Utils.executeGitCommand(
+    ["config", "--worktree", "--get", "core.excludesFile"],
+    { cwd: worktreePath },
+  );
+  if (current.success && current.output.trim() === excludesPath) return;
+  const set = await Utils.executeGitCommand(
+    ["config", "--worktree", "core.excludesFile", excludesPath],
+    { cwd: worktreePath },
+  );
+  if (!set.success) {
+    console.warn(`⚠️  Could not hide sandbox placeholders from git status: ${set.error}`);
   }
 }
 

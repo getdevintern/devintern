@@ -87,7 +87,7 @@ export interface AutoReviewLoopOptions {
   /** Path to the agent CLI executable */
   executablePath: string;
 
-  /** Maximum number of review iterations */
+  /** Maximum number of fix cycles; each fix is followed by a confirming review */
   maxIterations?: number;
 
   /** Minimum priority to address (default: medium) */
@@ -109,20 +109,57 @@ export interface AutoReviewLoopOptions {
   onArtifact?: (artifact: import("../lib/artifacts/types").ArtifactInput) => Promise<void>;
 }
 
+/**
+ * Why the auto-review loop ended.
+ *
+ * - `approved`: the last review approved with nothing blocking
+ * - `no_blocking`: the last review had nothing blocking but did not approve
+ * - `cap`: the review after the last allowed fix still had blocking findings
+ * - `non_convergent`: stopped early because reviews stopped making progress
+ * - `branch_mismatch`: the worktree left the PR branch, so the loop stopped before committing
+ */
+export type AutoReviewStopReason =
+  | "approved"
+  | "no_blocking"
+  | "cap"
+  | "non_convergent"
+  | "branch_mismatch";
+
+/** Which non-convergence check fired. */
+export type NonConvergenceSignal = "flat_blocking_count" | "repeated_findings";
+
 export interface AutoReviewLoopResult {
-  /** Number of iterations performed */
+  /** Number of fix cycles performed (reviews = `history.length`, at most one more) */
   iterations: number;
 
-  /** Whether all critical/high/medium issues were addressed */
+  /** Whether the final review, of the code the loop leaves behind, had no blocking findings */
   success: boolean;
 
   /** Final review feedback */
   finalFeedback: ReviewFeedback;
 
-  /** History of all review iterations */
+  /** Blocking findings (at or above `minPriority`) from the final review; empty on success */
+  unresolved: ReviewFeedbackItem[];
+
+  /** Why the loop ended */
+  stopReason: AutoReviewStopReason;
+
+  /** Set when `stopReason` is `non_convergent`: the check that fired */
+  nonConvergence?: NonConvergenceSignal;
+
+  /** Commit the final review examined, when the working directory could report it. */
+  commitSha?: string;
+
+  /** One entry per review, in order */
   history: Array<{
     iteration: number;
     feedback: ReviewFeedback;
     addressed: ReviewFeedbackItem[];
+    /** Commit this review examined, when the working directory could report it. */
+    commitSha?: string;
+    /** The summary block the fix pass after this review reported */
+    fixSummary?: string;
+    /** A bounded tail of the fix pass's output when it reported no summary block */
+    fixOutputTail?: string;
   }>;
 }

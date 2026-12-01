@@ -664,14 +664,12 @@ async function attemptMerge(params: {
 
   if (merge.success) {
     // Includes the already-up-to-date case: nothing to push, nothing to say.
-    const status = await Utils.executeGitCommand(["status", "--porcelain"], {
-      cwd: params.workDir,
-    });
+    const work = hasUncommittedWork(params.workDir);
     const ahead = await Utils.executeGitCommand(
       ["rev-list", "--count", `origin/${params.branch}..HEAD`],
       { cwd: params.workDir },
     );
-    if (status.success && status.output.trim() === "" && ahead.output.trim() === "0") {
+    if (work.success && !work.dirty && ahead.output.trim() === "0") {
       return { kind: "skipped", message: "already up to date with base" };
     }
     console.log(`✅ origin/${params.baseRef} merged cleanly`);

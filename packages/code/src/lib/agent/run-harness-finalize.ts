@@ -22,6 +22,7 @@ import {
   runAgentPrompt,
   runAutoReviewLoop,
 } from "../review/auto-review-loop";
+import { autoReviewStage, formatOpenReviewFindings } from "../review/auto-review-result";
 import { recordIncompleteAttempt } from "../state/retry-state";
 import { noteRunFailure, recordRunStage } from "../state/run-recorder";
 import {
@@ -37,21 +38,28 @@ import { isCommitAlreadyComplete, runAgentHarnessToFixGitHook } from "./git-hook
 import { resolveAgentEffort, resolveAgentModel } from "./model";
 import { createPlanImplementationPrompt, detectPlanOnlyBehavior, logHookErrorToFile } from "./plan";
 import { createGitHelpers, headAdvancedDuringRun, readHeadCommit } from "./run-harness-git";
-import type { FinalizeContext } from "./run-harness-git";
+import type { AutoReviewOutcome, FinalizeContext } from "./run-harness-git";
 import { agentSandboxPolicy, getSandbox } from "./sandbox";
 import { harnessSpawnEnv } from "./spawn";
-import { createHarnessLogSink } from "../observability/harness-logs";
+import { createHarnessLogSink, harnessRoundLabel } from "../observability/harness-logs";
+import { currentAgentRound, nextAgentRound } from "./agent-rounds";
+import type { AgentRounds } from "./agent-rounds";
 import { runTaskSteps } from "../task/step-runner";
 import type { TaskStep, TaskStepResult } from "../task/step-runner";
 import type { ReviewFeedback, ReviewPriority } from "../../types/auto-review";
 import type { PipelineContext } from "../task/pipeline-registry";
-import { buildRepairPrompt, verifyImplementation } from "./verify";
-import type { VerifyDependencies } from "./verify";
+import { buildRepairPrompt, verifyDependencies, verifyImplementation } from "./verify";
 import { extractImplementationSummary, withImplementationSummary } from "./implementation-summary";
-import { noopOutcomeReason, parseImplementationOutcome } from "./implementation-outcome";
+import {
+  noopOutcomeReason,
+  parseImplementationOutcome,
+  trimAfterFinalReport,
+} from "./implementation-outcome";
+import { DeliveryBriefing } from "./delivery-summary";
 import { resolveRunIdentity } from "../task/run-identity";
 import { describeMissingStackBase, ensureStackBase } from "./stack-base-guard";
 import type { RunStackDeps } from "../dependencies/stack-run";
+import { recordDeliveredHead } from "./run-delivery-head";
 
 type GitHelpers = ReturnType<typeof createGitHelpers>;
 
@@ -59,7 +67,7 @@ export interface DeliveryState extends PipelineContext {
   context: FinalizeContext;
   helpers: GitHelpers;
   planRetry: boolean;
-  autoReviewRan: boolean;
+  autoReviewOutcome: AutoReviewOutcome | null;
   hookValidated: boolean;
   pendingFeedback?: ReviewFeedback;
   failedPlugin?: boolean;
@@ -74,6 +82,12 @@ export interface DeliveryState extends PipelineContext {
   stackBlocked?: string;
   /** Host configuration that made the commit fail (no git identity, broken signing). */
   commitConfigError?: string;
+  /** Original implementation summary plus every later pass (PR body, stage report). */
+  briefing: DeliveryBriefing;
+  /** Rounds run so far per repeated agent role (`verify`, `implementation retry`). */
+  agentRounds: AgentRounds;
+  /** Plugin step running now: the default label of its `runAgentPrompt` transcripts. */
+  activeStep?: string;
 }
 
 /** Commit once, allowing the agent to repair pre-commit hook failures. */
@@ -196,7 +210,8 @@ async function implementPlan(
   if (output.trim()) {
     try {
       const summaryFile = join(dirname(ctx.taskFile), "implementation-summary.md");
-      writeFileSync(summaryFile, `# Plan Implementation Output\n\n${output}`, "utf8");
+      const report = trimAfterFinalReport(output);
+      writeFileSync(summaryFile, `# Plan Implementation Output\n\n${report}`, "utf8");
       console.log(`\n💾 Updated implementation summary: ${summaryFile}`);
     } catch (error) {
       console.warn(`⚠️  Failed to save implementation summary: ${error}`);
@@ -335,7 +350,7 @@ export async function commitImplementation(state: DeliveryState): Promise<boolea
   if (planPath && !ctx.isPlanRetry) {
     const output = await implementPlan(ctx, taskKey, taskSummary, planPath);
     if (output !== undefined) {
-      state.output = output;
+      state.output = state.briefing.rebase(output);
       state.planRetry = true;
       state.committed = true;
       return true;
@@ -404,6 +419,7 @@ export async function reviewImplementation(
 
   const branch = await Utils.getCurrentBranch();
   if (!(ctx.autoReview && branch)) return true;
+  const reviewStartedAt = Date.now();
   try {
     console.log("\n🔄 Running auto-review loop (without pushing)...");
     const baseOutputDir = resolveOutputDir();
@@ -436,16 +452,12 @@ export async function reviewImplementation(
       mediaType: "application/json",
     });
     console.log(`\n📄 Auto-review summary saved to: ${summaryPath}`);
-    recordRunStage("auto_review", {
-      status: result.success ? "succeeded" : "failed",
-      summary: `${result.iterations} iteration(s), ${result.success ? "approved" : "incomplete"}`,
-      detail: {
-        iterations: result.iterations,
-        success: result.success,
-        finalFeedback: result.finalFeedback,
-      },
-    });
-    state.autoReviewRan = true;
+    recordRunStage("auto_review", autoReviewStage(result, reviewStartedAt));
+    state.autoReviewOutcome = {
+      unresolvedFindings: result.unresolved.length,
+      openFindings: formatOpenReviewFindings(result),
+    };
+    state.briefing.recordAutoReview(result.history);
     console.log("\n🔍 Re-validating pre-push hook after auto-review improvements...");
     const postReview = await state.helpers.validatePrePushHook("post auto-review validation");
     if (!postReview.success) {
@@ -456,11 +468,10 @@ export async function reviewImplementation(
   } catch (error) {
     if (error instanceof UsageLimitError) throw error;
     state.hookValidated = false;
-    recordRunStage("auto_review", {
-      status: "failed",
-      summary: `loop errored: ${(error as Error).message}`,
-    });
-    console.warn(`\n⚠️  Auto-review loop failed: ${(error as Error).message}`);
+    recordRunStage("auto_review", autoReviewStage(error, reviewStartedAt));
+    console.warn(
+      `\n⚠️  Auto-review loop failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
     console.log("   Continuing with push and PR creation...");
   }
   return true;
@@ -541,6 +552,7 @@ export async function publishImplementation(state: DeliveryState): Promise<TaskS
       console.log("   Cannot create PR without pushing branch to remote");
       return { kind: "halt", haltKind: "stop", reason: "Push failed" };
     }
+    await recordDeliveredHead();
   }
 
   if (
@@ -555,7 +567,7 @@ export async function publishImplementation(state: DeliveryState): Promise<TaskS
       await postImplementationComment(
         tracker,
         taskKey,
-        extractImplementationSummary(state.output),
+        extractImplementationSummary(state.briefing.render(state.output)),
         taskSummary,
       );
     } catch (error) {
@@ -574,8 +586,8 @@ export async function publishImplementation(state: DeliveryState): Promise<TaskS
   if (ctx.createPr && ctx.task) {
     const comment = await prepareArtifactPublication(state);
     const result = await state.helpers.createPrAndTransition(
-      state.output,
-      state.autoReviewRan,
+      state.briefing.render(state.output),
+      state.autoReviewOutcome,
       comment?.body,
     );
     if (comment && state.artifacts instanceof RunArtifactRegistry) {
@@ -589,7 +601,6 @@ export async function publishImplementation(state: DeliveryState): Promise<TaskS
     }
   }
 }
-
 async function repairImplementation(state: DeliveryState) {
   const feedback = state.pendingFeedback;
   if (!feedback) return;
@@ -599,11 +610,12 @@ async function repairImplementation(state: DeliveryState) {
   }
   const result = await state.context.runRepair(
     buildRepairPrompt(state.context.taskContent, feedback),
+    harnessRoundLabel("verify fix", currentAgentRound(state, "verify")),
   );
   if (result.kind === "halted") {
     return { kind: "halt" as const, reason: "Agent could not complete verification repairs" };
   }
-  state.output = result.stdout;
+  state.output = state.briefing.record("Verification fix", result.stdout);
   if (!(await commitImplementation(state))) {
     return { kind: "halt" as const, reason: "Verification repairs were not committed" };
   }
@@ -694,11 +706,14 @@ const implementStep: TaskStep<DeliveryState> = {
       : `Continue implementing this task and address the following finding: ${state.loopbackReason ?? "The previous check requested changes."}\n\nOriginal task:\n${state.taskContent}\n\nDo not commit or push; the task runner handles delivery.`;
     state.loopbackFeedback = undefined;
     state.loopbackReason = undefined;
-    const result = await state.context.runRepair(prompt);
+    const result = await state.context.runRepair(
+      prompt,
+      harnessRoundLabel("implementation retry", nextAgentRound(state, "implementation retry")),
+    );
     if (result.kind === "halted") {
       return { kind: "halt", reason: "Agent could not complete implementation retry" };
     }
-    state.output = result.stdout;
+    state.output = state.briefing.record("Implementation retry", result.stdout);
     state.committed = false;
     state.hookValidated = false;
     return;
@@ -714,23 +729,6 @@ const reviewStep: TaskStep<DeliveryState> = {
 };
 
 const publishStep: TaskStep<DeliveryState> = { name: "publish", run: publishImplementation };
-
-/**
- * Resolve the verification dependencies from the delivery state.
- *
- * The state carries the functions the rest of the pipeline already uses
- * ({@link PipelineContext}), so reading them here keeps verify aligned with the
- * configured agent/diff seams instead of the module-level defaults captured
- * when `verify.ts` was first evaluated.
- */
-function verifyDependencies(state: DeliveryState): VerifyDependencies {
-  return {
-    getDiff: () => state.getDiff(),
-    runAgent: (prompt) => state.runAgentPrompt(prompt),
-    parseFeedback: (output) => state.parseReviewFeedback(output, { enforceApproval: false }),
-    filterItems: (items, minPriority) => state.filterByPriority(items, minPriority),
-  };
-}
 
 /**
  * Re-resolve a stacked run's base before a step that reads it (a diff, the
@@ -847,6 +845,7 @@ function unguardedDeliverySteps(state: DeliveryState): readonly TaskStep<Deliver
               name: entry.step.name,
               run: async (current) => {
                 let result: TaskStepResult | void;
+                current.activeStep = entry.step.name;
                 try {
                   result = await entry.step.run(current);
                 } catch (error) {
@@ -854,6 +853,8 @@ function unguardedDeliverySteps(state: DeliveryState): readonly TaskStep<Deliver
                     current.failedPlugin = true;
                   }
                   throw error;
+                } finally {
+                  current.activeStep = undefined;
                 }
                 return result;
               },
@@ -907,9 +908,7 @@ export function finalizeAgentRun(ctx: FinalizeContext): void {
     taskFile: ctx.taskFile,
     workingDir: process.cwd(),
     pipelineDir: ctx.pipelineDir,
-    outputDir: ctx.taskKey
-      ? join(resolveOutputDir(), ctx.taskKey.toLowerCase())
-      : dirname(ctx.taskFile),
+    outputDir,
     prTargetBranch: ctx.prTargetBranch,
     enableGit: ctx.enableGit,
     createPr: ctx.createPr,
@@ -920,8 +919,11 @@ export function finalizeAgentRun(ctx: FinalizeContext): void {
     maxTurns: ctx.maxTurns,
     warnings: [],
     results: [],
-    runAgentPrompt: (prompt) =>
-      runAgentPrompt(prompt, process.cwd(), ctx.harness, ctx.executablePath),
+    agentRounds: new Map(),
+    runAgentPrompt: (prompt, options) =>
+      runAgentPrompt(prompt, process.cwd(), ctx.harness, ctx.executablePath, {
+        label: options?.label ?? state.activeStep ?? "agent",
+      }),
     getDiff: () => {
       try {
         return getPRDiff(ctx.prTargetBranch, process.cwd());
@@ -938,10 +940,11 @@ export function finalizeAgentRun(ctx: FinalizeContext): void {
     output: ctx.stdoutOutput,
     committed: false,
     planRetry: false,
-    autoReviewRan: false,
+    autoReviewOutcome: null,
     hookValidated: false,
     implementationStepSeen: false,
     noChanges: false,
+    briefing: new DeliveryBriefing(ctx.stdoutOutput, ctx.taskKey ? outputDir : undefined),
   };
   runTaskSteps(deliverySteps(state), state)
     .then(async (result) => {

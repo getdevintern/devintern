@@ -9,6 +9,7 @@ import {
   loadSupabaseConfig,
 } from "../cli/bootstrap";
 import { isPromptAbort } from "../cli/prompt-abort";
+import { exitAfterFlush, writeStdout } from "../cli/stdio";
 import { flushAnalytics, trackWorkerConnect } from "../observability/analytics";
 import { initSentryOnce } from "../observability/sentry-init";
 import { TaskTrackerManager } from "../trackers/manager";
@@ -124,7 +125,7 @@ async function runWorkerConnectSubcommand(args: string[]): Promise<never> {
     });
   }
   await flushAnalytics();
-  process.exit(exitCode);
+  return exitAfterFlush(exitCode);
 }
 
 /** Create `~/.devintern/workspace.toml` and the shared `.env` without the wizard. */
@@ -335,14 +336,13 @@ async function runWorkerInitNonInteractive(args: string[]): Promise<never> {
         code: "invalid_arguments",
         ...rest,
       };
-      process.stdout.write(`${JSON.stringify(doc, null, 2)}\n`);
+      writeStdout(`${JSON.stringify(doc, null, 2)}\n`);
     } else {
       console.error(`❌ ${parsed.error}`);
     }
-    process.exit(1);
+    return exitAfterFlush(1);
   }
   const { json } = parsed.args;
-  const stdoutWrite = process.stdout.write.bind(process.stdout);
   if (json) {
     // stdout carries only the JSON document; route library chatter to stderr.
     const toStderr = (...parts: unknown[]) => console.error(...parts);
@@ -386,13 +386,13 @@ async function runWorkerInitNonInteractive(args: string[]): Promise<never> {
             : "failed",
     });
   if (json) {
-    stdoutWrite(`${JSON.stringify(report, null, 2)}\n`);
+    writeStdout(`${JSON.stringify(report, null, 2)}\n`);
   } else {
     const lines = renderNonInteractiveReport(report);
     (report.error ? console.error : console.log)(lines.join("\n"));
   }
   await flushAnalytics();
-  process.exit(initExitCode(report.result));
+  return exitAfterFlush(initExitCode(report.result));
 }
 
 /** Interactively configure unattended automation and a native user service. */
@@ -679,8 +679,9 @@ async function exitOnLicenseDenial(
 
 /** What to run after a permanent license failure, worded for a service. */
 function licenseFixHint(result: { signInRequired?: boolean }, loginCommand: string): string {
+  // The license message above already names the sign-in; repeat only the command.
   const fix = result.signInRequired
-    ? `Sign in with \`${loginCommand} github\` (or google, x, email you@company.com), or set LICENSE_KEY in the workspace .env`
+    ? `Sign in with \`${loginCommand}\`, or set LICENSE_KEY in the workspace .env`
     : "Set LICENSE_KEY in the workspace .env (https://devintern.com/pricing)";
   return [
     `   The worker will not retry until this is fixed. ${fix},`,
@@ -696,7 +697,7 @@ async function exitOnStartupError(error: unknown, loginCommand: string): Promise
   await flushAnalytics();
   if (error instanceof LicenseCheckError) {
     // requireLicense already printed the reason.
-    if (isPermanentLicenseDenial({ valid: false, message })) {
+    if (isPermanentLicenseDenial({ valid: false, message, retryable: error.retryable })) {
       exitWorkerStartupPermanently(licenseFixHint({}, loginCommand));
     }
     process.exit(1);
@@ -778,11 +779,13 @@ export async function runWorkerCli(args: string[]): Promise<void> {
   if (subcommand === "doctor") return runWorkerDoctorSubcommand(rest);
   if (subcommand === "service") {
     const { runWorkerServiceCommand } = await import("./service-command");
-    process.exit(await runWorkerServiceCommand(rest));
+    return exitAfterFlush(await runWorkerServiceCommand(rest));
   }
   if (subcommand && WORKER_READ_SUBCOMMANDS.has(subcommand)) {
     const { isWorkerReadCommand, runWorkerReadCommand } = await import("./dashboard-read-cli");
-    if (isWorkerReadCommand(subcommand)) process.exit(runWorkerReadCommand(subcommand, rest));
+    if (isWorkerReadCommand(subcommand)) {
+      return exitAfterFlush(runWorkerReadCommand(subcommand, rest));
+    }
   }
   return runWorkerDaemon(args);
 }

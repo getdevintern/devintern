@@ -5,6 +5,7 @@ import {
   ChevronRight,
   CircleAlert,
   CirclePause,
+  Info,
   Minus,
   OctagonAlert,
   X,
@@ -15,12 +16,23 @@ import { EmptyState, StageBadge } from "@/components/shared";
 import type { StatusTone } from "@/components/shared";
 import { FieldBlocks, FieldChips, splitFields } from "@/components/StageDetailFields";
 import { Button } from "@/components/ui/button";
-import type { RunRecord, RunStageRecord, StageStatus } from "@/lib/api";
+import type { RunRecord, RunStageRecord, StageStatus, TaskArtifactFile } from "@/lib/api";
 import { Markdown } from "@/lib/markdown";
-import { parseStageDetail } from "@/lib/stage-detail";
+import { verificationDrift, verificationDriftNote } from "@/lib/run-verification";
+import { shortSha } from "@/lib/sha";
+import { parseStageDetail, stageCommitSha } from "@/lib/stage-detail";
 import type { ParsedStageDetail } from "@/lib/stage-detail";
 import { cn, formatDuration, formatTime } from "@/lib/utils";
-import { STAGE_LABELS, isLongSummary, reportedDuration, statusTone } from "./helpers";
+import {
+  STAGE_LABELS,
+  isLongSummary,
+  orderStages,
+  reportedDuration,
+  stageRounds,
+  stageStartedAt,
+  statusTone,
+} from "./helpers";
+import { SelfReviewRounds } from "./SelfReviewRounds";
 
 const STAGE_ICONS: Record<StageStatus, LucideIcon> = {
   succeeded: Check,
@@ -65,7 +77,15 @@ function isExpandable(stage: RunStageRecord): boolean {
  * the same text as the report), then rich blocks. Raw payload stays reachable
  * behind a quiet toggle.
  */
-function StageBody({ stage }: { stage: RunStageRecord }) {
+function StageBody({
+  stage,
+  runId,
+  artifacts,
+}: {
+  stage: RunStageRecord;
+  runId: number;
+  artifacts: TaskArtifactFile[];
+}) {
   const [rawOpen, setRawOpen] = useState(false);
   const parsed = stage.detail ? parseStageDetail(stage.stage, stage.detail) : {};
   const summary = stage.summary?.trim();
@@ -91,6 +111,9 @@ function StageBody({ stage }: { stage: RunStageRecord }) {
       {isLongSummary(summary) && !summaryIsReport ? <SummaryText text={summary!} /> : null}
       {markdown ? <Markdown>{markdown}</Markdown> : null}
       <FieldBlocks fields={blocks} />
+      {stage.stage === "auto_review" ? (
+        <SelfReviewRounds stage={stage} runId={runId} artifacts={artifacts} />
+      ) : null}
       {parsed.raw ? (
         <div>
           <Button
@@ -124,13 +147,18 @@ function SummaryText({ text }: { text: string }) {
 
 function StageRow({
   stage,
+  round,
   run,
+  artifacts,
   last,
   open,
   onToggle,
 }: {
   stage: RunStageRecord;
+  /** Set when the run has more than one stage of this kind. */
+  round?: number;
   run: RunRecord;
+  artifacts: TaskArtifactFile[];
   last: boolean;
   open: boolean;
   onToggle: () => void;
@@ -138,6 +166,7 @@ function StageRow({
   const tone = statusTone(stage.status);
   const duration = reportedDuration(stage);
   const Icon = STAGE_ICONS[stage.status];
+  const commitSha = stageCommitSha(stage.stage, stage.detail);
   const expandable = isExpandable(stage);
   const long = isLongSummary(stage.summary);
   // The outcome stage repeats the run's outcome reason, which the header owns.
@@ -146,11 +175,24 @@ function StageRow({
 
   const heading = (
     <>
-      <span className="font-medium text-foreground">{STAGE_LABELS[stage.stage]}</span>
+      <span className="font-medium text-foreground">
+        {STAGE_LABELS[stage.stage]}
+        {round !== undefined ? (
+          <span className="font-normal text-muted-foreground"> · round {round}</span>
+        ) : null}
+      </span>
       {stage.status !== "succeeded" ? <StageBadge status={stage.status} /> : null}
+      {commitSha ? (
+        <code
+          title={commitSha}
+          className="rounded bg-muted px-1.5 py-0.5 font-mono text-[0.6875rem] font-normal text-muted-foreground"
+        >
+          {shortSha(commitSha)}
+        </code>
+      ) : null}
       <span className="tabular ml-auto flex items-center gap-2 text-xs text-muted-foreground">
         {duration !== undefined ? <span>{formatDuration(duration)}</span> : null}
-        <span className="text-subtle-foreground">{formatTime(stage.createdAt)}</span>
+        <span className="text-subtle-foreground">{formatTime(stageStartedAt(stage))}</span>
         {expandable ? (
           open ? (
             <ChevronDown className="size-3.5" aria-hidden="true" />
@@ -191,8 +233,8 @@ function StageRow({
           </p>
         ) : null}
         {expandable && open ? (
-          <div className="mt-3 border-l border-border pl-4">
-            <StageBody stage={stage} />
+          <div className="mt-3 border-l border-border pl-4 max-sm:-ml-9 max-sm:border-l-0 max-sm:pl-0">
+            <StageBody stage={stage} runId={run.id} artifacts={artifacts} />
           </div>
         ) : null}
       </div>
@@ -213,25 +255,30 @@ function isEmptyOutcome(stage: RunStageRecord): boolean {
   );
 }
 
-/** Stages worth a timeline row. */
+/** Stages worth a timeline row, in the order their work began. */
 export function visibleStages(stages: RunStageRecord[]): RunStageRecord[] {
   const visible = stages.filter((stage) => !isEmptyOutcome(stage));
-  return visible.length > 0 ? visible : stages;
+  return orderStages(visible.length > 0 ? visible : stages);
 }
 
 /** Vertical stage timeline: one line per stage, full detail on demand. */
 export function Timeline({
   run,
   stages: allStages,
+  artifacts = [],
   compact = false,
 }: {
   run: RunRecord;
   stages: RunStageRecord[];
+  /** The run's artifacts; older self-review records rebuild their rounds from them. */
+  artifacts?: TaskArtifactFile[];
   /** Quieter heading and spacing for pages where the timeline is secondary. */
   compact?: boolean;
 }) {
   const stages = visibleStages(allStages);
+  const rounds = stageRounds(stages);
   const tight = compact && stages.length <= 1;
+  const drift = verificationDrift(stages);
   const [overrides, setOverrides] = useState<Record<number, boolean>>({});
   const expandableIds = stages.filter(isExpandable).map((stage) => stage.id);
 
@@ -259,18 +306,31 @@ export function Timeline({
       {stages.length === 0 ? (
         <EmptyState title="No stages recorded" body="This run has no stage records yet." />
       ) : (
-        <ol className="rd-timeline">
-          {stages.map((stage, index) => (
-            <StageRow
-              key={stage.id}
-              stage={stage}
-              run={run}
-              last={index === stages.length - 1}
-              open={isOpen(stage)}
-              onToggle={() => setOverrides((prev) => ({ ...prev, [stage.id]: !isOpen(stage) }))}
-            />
-          ))}
-        </ol>
+        <>
+          {drift ? (
+            <p
+              role="note"
+              className="mb-3 flex max-w-[72ch] items-start gap-2 rounded-md border border-info-border bg-info-subtle px-3 py-2 text-[0.8125rem] leading-[1.5] text-foreground"
+            >
+              <Info className="mt-0.5 size-4 shrink-0 text-info" aria-hidden="true" />
+              <span>{verificationDriftNote(drift)}</span>
+            </p>
+          ) : null}
+          <ol className="rd-timeline">
+            {stages.map((stage, index) => (
+              <StageRow
+                key={stage.id}
+                stage={stage}
+                round={rounds.get(stage.id)}
+                run={run}
+                artifacts={artifacts}
+                last={index === stages.length - 1}
+                open={isOpen(stage)}
+                onToggle={() => setOverrides((prev) => ({ ...prev, [stage.id]: !isOpen(stage) }))}
+              />
+            ))}
+          </ol>
+        </>
       )}
     </section>
   );

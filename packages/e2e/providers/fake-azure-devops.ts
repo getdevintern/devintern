@@ -21,9 +21,10 @@ import {
   basicPatAuthorization,
   rejectWrongPat,
 } from "./fake-auth";
-import { markdownToHtml } from "./fake-azure-devops-html";
+import { htmlToPlainText, markdownToHtml } from "./fake-azure-devops-html";
 import type { TrackerComment, TrackerFixture, TrackerTicket, TrackerTicketState } from "./tracker";
 import {
+  checkStateWrite,
   RELATION_NAMES,
   workItemTypeStates,
   workItemTypeStatesProject,
@@ -31,9 +32,13 @@ import {
 import type {
   FakeAzureDevOpsBlockerRequest,
   FakeAzureDevOpsRelation,
+  FakeAzureDevOpsStateWrite,
 } from "./fake-azure-devops-links";
 
-export type { FakeAzureDevOpsBlockerRequest } from "./fake-azure-devops-links";
+export type {
+  FakeAzureDevOpsBlockerRequest,
+  FakeAzureDevOpsStateWrite,
+} from "./fake-azure-devops-links";
 
 interface FakeAzureDevOpsComment {
   id: number;
@@ -109,44 +114,6 @@ export const AZURE_DEVOPS_STORY_POINTS_FIELD = "Microsoft.VSTS.Scheduling.StoryP
  * rejects them too (e.g. `7.1-preview.3` passes, `7.0` does not).
  */
 const COMMENTS_API_VERSION_PATTERN = /^\d+\.\d+-preview(?:\.\d+)?$/;
-
-/**
- * Convert stored comment/description HTML to readable plain text.
- *
- * Headings keep their markdown level (`<h2>` -> `## `) so lifecycle assertions
- * can see the literal `## What changed` heading the product posts, while the
- * product's own HTML-to-text conversion remains free to differ.
- */
-function htmlToPlainText(html: string): string {
-  return html
-    .replace(/<h([1-6])[^>]*>(.*?)<\/h\1>/gis, (_match, level: string, inner: string) => {
-      return `${"#".repeat(Number(level))} ${stripTags(inner).trim()}`;
-    })
-    .replace(/<li[^>]*>(.*?)<\/li>/gis, (_match, inner: string) => `- ${stripTags(inner).trim()}`)
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/(p|div|li|ul|ol|pre)>/gi, "\n")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-}
-
-/** Strip tags for the inner text of a block whose formatting is rendered separately. */
-function stripTags(value: string): string {
-  return value
-    .replace(/<[^>]+>/g, "")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'");
-}
 
 /** Tags are stored as a single semicolon-separated `System.Tags` string. */
 function parseTags(value: unknown): string[] {
@@ -317,6 +284,9 @@ export class FakeAzureDevOpsTracker implements TrackerFixture {
   /** Every WIQL request received, in arrival order (CLI, worker, and fixture). */
   readonly wiqlRequests: FakeAzureDevOpsWiqlRequest[] = [];
 
+  /** Every `System.State` write through the PATCH route, applied or rejected. */
+  readonly stateWrites: FakeAzureDevOpsStateWrite[] = [];
+
   /** Number of `GET /_apis/projects` requests (the credential probe). */
   projectListRequests = 0;
 
@@ -430,6 +400,18 @@ export class FakeAzureDevOpsTracker implements TrackerFixture {
   async setState(ticketKey: string, state: string): Promise<void> {
     const workItem = this.requireWorkItem(ticketKey);
     workItem.fields["System.State"] = state;
+    workItem.fields["System.ChangedDate"] = this.timestamp();
+  }
+
+  /**
+   * Edit a work item's title or description, as a human would in the board.
+   * Bumps `System.ChangedDate`, which re-arms an actioned work item.
+   */
+  async editTicket(ticketKey: string, input: { title?: string; body?: string }): Promise<void> {
+    const workItem = this.requireWorkItem(ticketKey);
+    if (input.title !== undefined) workItem.fields["System.Title"] = input.title;
+    if (input.body !== undefined)
+      workItem.fields["System.Description"] = markdownToHtml(input.body);
     workItem.fields["System.ChangedDate"] = this.timestamp();
   }
 
@@ -819,6 +801,11 @@ export class FakeAzureDevOpsTracker implements TrackerFixture {
       const diagnostic = "Fake Azure DevOps work-item PATCH body must be a JSON patch array";
       this.unexpectedRequests.push(diagnostic);
       return json({ message: diagnostic }, 400);
+    }
+    const stateWrite = checkStateWrite(String(id), body.value, this.statuses);
+    if (stateWrite) {
+      this.stateWrites.push(stateWrite.write);
+      if (stateWrite.rejection) return json(stateWrite.rejection, 400);
     }
     for (const operation of body.value) {
       const record = asRecord(operation);

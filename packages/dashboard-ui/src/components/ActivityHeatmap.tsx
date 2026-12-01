@@ -32,7 +32,7 @@ const STEP_BACKGROUND = [
 
 const HOURS = Array.from({ length: 24 }, (_, hour) => hour);
 
-const GRID_COLUMNS = "2.25rem repeat(24, minmax(1.125rem, 1fr))";
+const GRID_COLUMNS = "var(--heatmap-label, 2.25rem) repeat(24, minmax(0, 1fr))";
 
 function formatMetric(metric: ActivityMetric, value: number): string {
   if (metric === "starts") {
@@ -93,7 +93,7 @@ export function ActivityHeatmap({
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="heatmap-controls flex flex-wrap items-center gap-2">
         <FilterGroup
           options={METRICS}
           value={metric}
@@ -134,8 +134,8 @@ export function ActivityHeatmap({
         </div>
       </dl>
 
-      <div className="overflow-x-auto">
-        <div className="min-w-[34rem]" onMouseLeave={() => setFocus(null)}>
+      <div className="heatmap-chart">
+        <div onMouseLeave={() => setFocus(null)}>
           <div
             role="grid"
             aria-label={`${METRIC_LABELS[metric]} by weekday and hour (${activity.timezone})`}
@@ -146,7 +146,7 @@ export function ActivityHeatmap({
               <div key={day} role="row" className="contents">
                 <div
                   role="rowheader"
-                  className="pr-2 text-right text-xs leading-5 text-subtle-foreground"
+                  className="pr-1.5 text-right text-xs leading-5 text-subtle-foreground"
                 >
                   {day}
                 </div>
@@ -165,6 +165,7 @@ export function ActivityHeatmap({
                         busy[weekday]?.[hour] ?? 0,
                       )}
                       onMouseEnter={() => setFocus({ weekday, hour })}
+                      onClick={() => setFocus({ weekday, hour })}
                       onFocus={() => setFocus({ weekday, hour })}
                       onBlur={() => setFocus(null)}
                       className={cn(
@@ -206,7 +207,13 @@ export function ActivityHeatmap({
                 key={hour}
                 className="text-center text-[0.6875rem] tabular-nums text-subtle-foreground"
               >
-                {hour % 3 === 0 ? String(hour).padStart(2, "0") : ""}
+                {hour % 6 === 0 ? (
+                  String(hour).padStart(2, "0")
+                ) : hour % 3 === 0 ? (
+                  <span className="max-sm:hidden">{String(hour).padStart(2, "0")}</span>
+                ) : (
+                  ""
+                )}
               </div>
             ))}
           </div>
@@ -215,7 +222,12 @@ export function ActivityHeatmap({
 
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-subtle-foreground">
         <span aria-live="polite" className="min-h-4 tabular-nums">
-          {readout ?? `Hours in ${activity.timezone}. Hover a cell for details.`}
+          {readout ?? (
+            <>
+              Hours in {activity.timezone}. <span className="max-sm:hidden">Hover</span>
+              <span className="sm:hidden">Tap</span> a cell for details.
+            </>
+          )}
         </span>
         <span className="flex items-center gap-1" aria-hidden="true">
           Less

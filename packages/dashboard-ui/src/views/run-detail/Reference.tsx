@@ -10,7 +10,7 @@ import type {
   TaskArtifactFile,
 } from "@/lib/api";
 import { apiResourceUrl, isDemoMode } from "@/lib/demo";
-import { groupHarnessLogs } from "@/lib/harness-log-groups";
+import { formatHarnessLogLabel, groupHarnessLogs } from "@/lib/harness-log-groups";
 import type { HarnessLogGroup } from "@/lib/harness-log-groups";
 import { Markdown } from "@/lib/markdown";
 import { formatRunOriginLabel } from "@/lib/run-origin";
@@ -101,7 +101,9 @@ function HarnessLogItem({
     <li>
       <button type="button" onClick={toggle} aria-expanded={open} className="rd-row">
         <Chevron open={open} />
-        <span className="font-medium">{file.label ?? formatRunOriginLabel(file.origin)}</span>
+        <span className="font-medium">
+          {file.label ? formatHarnessLogLabel(file.label) : formatRunOriginLabel(file.origin)}
+        </span>
         {file.taskKey && file.taskKey !== taskKey ? (
           <span className="font-mono text-xs text-muted-foreground">{file.taskKey}</span>
         ) : null}

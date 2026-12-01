@@ -19,6 +19,7 @@ import type {
   SupabaseAuthConfig,
 } from "@devintern/auth";
 import { loadSupabaseConfig } from "../cli/bootstrap";
+import { exitAfterFlush, writeStdout as writeTrackedStdout } from "../cli/stdio";
 import { hasHelpArg } from "../cli/help";
 import { flushAnalytics, trackLoginResult } from "../observability/analytics";
 import { parseLoginArgs } from "./login-args";
@@ -203,7 +204,7 @@ export async function executeLogin(
   commandName: string,
   deps: LoginCommandDeps = {},
 ): Promise<number> {
-  const writeStdout = deps.writeStdout ?? ((text: string) => process.stdout.write(text));
+  const writeStdout = deps.writeStdout ?? writeTrackedStdout;
   const worker = commandName.startsWith(WORKER_LOGIN_COMMAND);
   const startCommand = `${commandName} github --no-wait`;
   let method: string | undefined = args.method;
@@ -386,7 +387,7 @@ export async function runLoginCommand(
   const parsed = parseLoginArgs(rest, commandName);
   if (!parsed.ok) {
     if (rest.includes("--json")) {
-      process.stdout.write(
+      writeTrackedStdout(
         `${JSON.stringify(
           {
             schema: LOGIN_JSON_SCHEMA,
@@ -401,13 +402,12 @@ export async function runLoginCommand(
     } else {
       console.error(`❌ ${parsed.error}`);
     }
-    process.exit(1);
+    return exitAfterFlush(1);
   }
   if (parsed.args.help) {
     console.log(loginUsage(commandName));
     process.exit(0);
   }
-  const stdoutWrite = process.stdout.write.bind(process.stdout);
   if (parsed.args.json) {
     // stdout carries only the JSON document; progress messages go to stderr.
     const toStderr = (...parts: unknown[]) => console.error(...parts);
@@ -417,12 +417,10 @@ export async function runLoginCommand(
   }
   const code = await executeLogin(parsed.args, loadSupabaseConfig(configDir), commandName, {
     ...followUp,
-    writeStdout: (text) => {
-      stdoutWrite(text);
-    },
+    writeStdout: writeTrackedStdout,
   });
   await flushAnalytics();
-  process.exit(code);
+  return exitAfterFlush(code);
 }
 
 /** `devintern logout` — clear the local auth session. */

@@ -274,13 +274,13 @@ export function ReposTable({
   const showBranch = repos.some((repo) => Boolean(repo.defaultBranch));
   return (
     <div className="overflow-hidden rounded-lg border border-border bg-card">
-      <Table className="ws-table">
+      <Table className="ws-table ws-stack">
         <TableHeader>
           <TableRow>
             <TableHead className="px-4">Repository</TableHead>
-            <TableHead className="hidden px-4 xl:table-cell">Remote</TableHead>
+            <TableHead className="hidden px-4 2xl:table-cell">Remote</TableHead>
             {showBranch ? (
-              <TableHead className="hidden px-4 xl:table-cell">Base branch</TableHead>
+              <TableHead className="hidden px-4 2xl:table-cell">Base branch</TableHead>
             ) : null}
             <TableHead className="px-4">PR labels</TableHead>
             <TableHead className="px-4">Pipeline</TableHead>
@@ -299,7 +299,7 @@ export function ReposTable({
               >
                 <TableCell className="px-4">
                   <div className="font-medium">{repo.name}</div>
-                  <div className="flex flex-wrap items-center gap-x-2 xl:hidden">
+                  <div className="flex flex-wrap items-center gap-x-2 2xl:hidden">
                     <RemoteLink remote={repo.remote} />
                     {repo.defaultBranch ? (
                       <span className="font-mono text-xs text-subtle-foreground">
@@ -308,11 +308,11 @@ export function ReposTable({
                     ) : null}
                   </div>
                 </TableCell>
-                <TableCell className="hidden px-4 xl:table-cell">
+                <TableCell className="hidden px-4 2xl:table-cell">
                   <RemoteLink remote={repo.remote} />
                 </TableCell>
                 {showBranch ? (
-                  <TableCell className="hidden px-4 xl:table-cell">
+                  <TableCell className="hidden px-4 2xl:table-cell">
                     {repo.defaultBranch ? (
                       <span className="inline-flex items-center gap-1.5 font-mono text-xs">
                         <GitBranch className="size-3.5 text-subtle-foreground" aria-hidden="true" />
@@ -323,10 +323,10 @@ export function ReposTable({
                     )}
                   </TableCell>
                 ) : null}
-                <TableCell className="px-4">
+                <TableCell className="px-4" data-label="PR labels">
                   <Chips values={repo.prLabels} />
                 </TableCell>
-                <TableCell className="px-4">
+                <TableCell className="px-4" data-label="Pipeline">
                   {repo.pipelineFile ? (
                     <code className="font-mono text-xs">{repo.pipelineFile}</code>
                   ) : defaultPipeline ? (
@@ -337,7 +337,7 @@ export function ReposTable({
                     <span className="text-xs text-subtle-foreground">Built-in</span>
                   )}
                 </TableCell>
-                <TableCell className="px-4">
+                <TableCell className="px-4" data-label="Env">
                   {repo.envFile && !repo.envFile.exists ? (
                     <SectionLink
                       to="ws-credentials"
@@ -374,9 +374,14 @@ function ScheduleCell({ cron, interval }: { cron?: string; interval?: string }) 
       className="flex flex-col leading-tight"
       title={raw ? `${cron ? "Cron" : "Interval"}: ${raw}` : undefined}
     >
-      <span>{label}</span>
+      <span className="ws-sched-label">{label}</span>
       {raw ? (
-        <code className="mt-0.5 font-mono text-[0.6875rem] text-subtle-foreground">{raw}</code>
+        <code
+          className="ws-sched-raw mt-0.5 font-mono text-[0.6875rem] text-subtle-foreground"
+          title={raw}
+        >
+          {raw}
+        </code>
       ) : null}
     </span>
   );
@@ -399,7 +404,7 @@ function AutomationRows({
         className={cn("ws-auto-row", !automation.enabled && "ws-row-disabled")}
         data-state={expanded ? "selected" : undefined}
       >
-        <TableCell className="w-8 py-2 pr-0 pl-2">
+        <TableCell className="ws-cell-toggle w-8 py-2 pr-0 pl-2">
           <Button
             variant="ghost"
             size="icon-sm"
@@ -427,10 +432,10 @@ function AutomationRows({
             </button>
           )}
         </TableCell>
-        <TableCell className="px-4">
+        <TableCell className="ws-cell-schedule px-4" data-label="Schedule">
           <ScheduleCell cron={automation.cron} interval={automation.interval} />
         </TableCell>
-        <TableCell className="px-4">
+        <TableCell className="ws-cell-output px-4">
           {automation.openPr ? (
             <span className="inline-flex items-center gap-1.5 text-xs">
               <GitPullRequest className="size-3.5 text-subtle-foreground" aria-hidden="true" />
@@ -440,7 +445,7 @@ function AutomationRows({
             <span className="text-xs text-subtle-foreground">No PR</span>
           )}
         </TableCell>
-        <TableCell className="px-4">
+        <TableCell className="ws-cell-status px-4">
           <EnabledText enabled={automation.enabled} />
         </TableCell>
       </TableRow>
@@ -499,7 +504,7 @@ export function AutomationsTable({ automations }: { automations: WorkspaceAutoma
     });
   return (
     <div className="overflow-hidden rounded-lg border border-border bg-card">
-      <Table className="ws-table">
+      <Table className="ws-table ws-stack">
         <TableHeader>
           <TableRow>
             <TableHead className="w-8 pr-0 pl-2">
@@ -540,7 +545,7 @@ export function EstimationsTable({
 }) {
   return (
     <div className="overflow-hidden rounded-lg border border-border bg-card">
-      <Table className="ws-table">
+      <Table className="ws-table ws-stack">
         <TableHeader>
           <TableRow>
             <TableHead className="px-4">Estimation</TableHead>
@@ -560,13 +565,13 @@ export function EstimationsTable({
                   {estimation.id}
                 </a>
               </TableCell>
-              <TableCell className="px-4">
+              <TableCell className="px-4" data-label="Schedule">
                 <ScheduleCell cron={estimation.cron} interval={estimation.interval} />
               </TableCell>
-              <TableCell className="px-4 whitespace-normal">
+              <TableCell className="px-4 whitespace-normal" data-label="Query">
                 <code className="font-mono text-xs text-muted-foreground">{estimation.query}</code>
               </TableCell>
-              <TableCell className="px-4">
+              <TableCell className="px-4" data-label="Status">
                 <EnabledText enabled={estimation.enabled} />
               </TableCell>
             </TableRow>
@@ -582,7 +587,7 @@ export function EstimationsTable({
 export function MonitorsTable({ monitors }: { monitors: WorkspaceErrorMonitorView[] }) {
   return (
     <div className="overflow-hidden rounded-lg border border-border bg-card">
-      <Table className="ws-table">
+      <Table className="ws-table ws-stack">
         <TableHeader>
           <TableRow>
             <TableHead className="px-4">Monitor</TableHead>
@@ -601,32 +606,40 @@ export function MonitorsTable({ monitors }: { monitors: WorkspaceErrorMonitorVie
                   <code className="font-mono text-xs text-subtle-foreground">{monitor.query}</code>
                 ) : null}
               </TableCell>
-              <TableCell className="px-4">
+              <TableCell className="px-4" data-label="Project">
                 <div>
-                  {trackerLabel(monitor.provider)}{" "}
-                  <span className="font-mono text-xs text-muted-foreground">
-                    {monitor.organization}/{monitor.project}
-                  </span>
-                </div>
-                {monitor.baseUrl ? (
-                  <div className="font-mono text-xs text-subtle-foreground">{monitor.baseUrl}</div>
-                ) : null}
-              </TableCell>
-              <TableCell className="px-4">
-                <div>{monitor.repo}</div>
-                {monitor.team ? (
-                  <div className="text-xs text-subtle-foreground">team {monitor.team}</div>
-                ) : null}
-              </TableCell>
-              <TableCell className="px-4 whitespace-normal">
-                <div>Every {formatSeconds(monitor.intervalSeconds)}</div>
-                <div className="text-xs text-subtle-foreground">
-                  ≥ {monitor.minOccurrences} {monitor.minOccurrences === 1 ? "event" : "events"} ·
-                  up to {monitor.maxIssuesPerTick} per check
-                  {monitor.commentOnAction ? " · comments on the issue" : ""}
+                  <div>
+                    {trackerLabel(monitor.provider)}{" "}
+                    <span className="font-mono text-xs text-muted-foreground">
+                      {monitor.organization}/{monitor.project}
+                    </span>
+                  </div>
+                  {monitor.baseUrl ? (
+                    <div className="font-mono text-xs text-subtle-foreground">
+                      {monitor.baseUrl}
+                    </div>
+                  ) : null}
                 </div>
               </TableCell>
-              <TableCell className="px-4">
+              <TableCell className="px-4" data-label="Repository">
+                <div>
+                  <div>{monitor.repo}</div>
+                  {monitor.team ? (
+                    <div className="text-xs text-subtle-foreground">team {monitor.team}</div>
+                  ) : null}
+                </div>
+              </TableCell>
+              <TableCell className="px-4 whitespace-normal" data-label="Cadence">
+                <div>
+                  <div>Every {formatSeconds(monitor.intervalSeconds)}</div>
+                  <div className="text-xs text-subtle-foreground">
+                    ≥ {monitor.minOccurrences} {monitor.minOccurrences === 1 ? "event" : "events"} ·
+                    up to {monitor.maxIssuesPerTick} per check
+                    {monitor.commentOnAction ? " · comments on the issue" : ""}
+                  </div>
+                </div>
+              </TableCell>
+              <TableCell className="px-4" data-label="Status">
                 <EnabledText enabled={monitor.enabled} />
               </TableCell>
             </TableRow>

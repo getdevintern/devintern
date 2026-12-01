@@ -15,7 +15,7 @@ import {
 import type { LucideIcon } from "lucide-react";
 
 import { RunResult } from "@/components/RunResult";
-import { EmptyState, StatusBadge } from "@/components/shared";
+import { EmptyState, StatusBadge, StatusPill } from "@/components/shared";
 import type { StatusTone } from "@/components/shared";
 import { TicketKey } from "@/components/TicketKey";
 import { Button } from "@/components/ui/button";
@@ -27,10 +27,17 @@ import { dropHeadline, runReport } from "@/lib/run-report";
 import type { RunReport } from "@/lib/run-report";
 import type { RunDetailResponse, RunLineageParent, RunRecord } from "@/lib/api";
 import { formatRunOrigin } from "@/lib/run-origin";
-import { isUnsuccessfulRun, runCause } from "@/lib/run-outcome";
+import {
+  isUnsuccessfulRun,
+  KNOWN_ISSUE_LABEL,
+  outcomeReasonText,
+  runCause,
+  succeededOutcome,
+} from "@/lib/run-outcome";
 import { runPrHref, runWorkLink } from "@/lib/run-work";
 import { cn, formatDuration, formatTime } from "@/lib/utils";
 import { attemptInfo, runTitle, statusTone } from "./run-detail/helpers";
+import { BlocksSection } from "./run-detail/Blocks";
 import { FailureBanner } from "./run-detail/FailureBanner";
 import { SourcedFrom, SpawnedWorkSection } from "./run-detail/Lineage";
 import { Reference } from "./run-detail/Reference";
@@ -74,7 +81,29 @@ function bannerShows(run: RunRecord): boolean {
 
 /** Whether the Report card, not the outcome panel, carries this run's headline. */
 function reportLeadsHeadline(run: RunRecord, report?: RunReport): boolean {
-  return Boolean(report?.headline) && run.status === "succeeded" && !run.outcomeReason;
+  return Boolean(report?.headline) && run.status === "succeeded" && !headlineReason(run);
+}
+
+/**
+ * The outcome reason that the outcome panel states as its headline. A known
+ * issue on a completed task is not the headline: the task's result is, and
+ * the known issue gets its own secondary line.
+ */
+function headlineReason(run: RunRecord): string | undefined {
+  return succeededOutcome(run)?.kind === "known_issue" ? undefined : outcomeReasonText(run);
+}
+
+/** The outcome panel's headline, or undefined when another element states it. */
+function outcomeHeadline(run: RunRecord, report?: RunReport): string | undefined {
+  // A succeeded report run leads its Report card with the headline instead.
+  if (reportLeadsHeadline(run, report)) return undefined;
+  // The failure banner already states a classified run's cause.
+  const bannerCause = bannerShows(run) ? runCause(run) : undefined;
+  if (run.outcomeReason !== undefined && run.outcomeReason === bannerCause) return undefined;
+  const reason = headlineReason(run) ?? report?.headline;
+  if (reason || run.status !== "succeeded") return reason;
+  if (runPrHref(run) && run.prNumber !== undefined) return `Pull request #${run.prNumber} opened`;
+  return succeededOutcome(run)?.kind === "known_issue" ? "Task complete" : "Completed";
 }
 
 /** The one place every run answers "what happened": outcome, why, and retry state. */
@@ -89,28 +118,16 @@ function OutcomePanel({
 }) {
   const { confirming, setConfirming, posting, feedback, handleRetry } = retry;
   const run = data.run;
-  const tone = statusTone(run.status);
-  const Icon = PANEL_ICONS[tone];
-  const prHref = runPrHref(run);
-  // A succeeded report run leads its Report card with the headline instead.
-  const leads = reportLeadsHeadline(run, report);
-  // The failure banner already states a classified run's cause.
-  const bannerCause = bannerShows(run) ? runCause(run) : undefined;
-  const headline = leads
-    ? undefined
-    : run.outcomeReason !== undefined && run.outcomeReason === bannerCause
-      ? undefined
-      : (run.outcomeReason ??
-        report?.headline ??
-        (run.status === "succeeded"
-          ? prHref && run.prNumber !== undefined
-            ? `Pull request #${run.prNumber} opened`
-            : "Completed"
-          : undefined));
+  const outcome = succeededOutcome(run);
+  // A genuine partial is a success with work left undone: warn, don't celebrate.
+  const tone = outcome?.kind === "partial" ? "warning" : statusTone(run.status);
+  const Icon = outcome?.kind === "partial" ? OctagonAlert : PANEL_ICONS[tone];
+  const headline = outcomeHeadline(run, report);
+  const knownIssue = outcome?.kind === "known_issue" ? outcome.detail : undefined;
   const notRetriable =
     data.retry.eligible || run.status === "succeeded" ? undefined : data.retry.reason;
   const quiet = tone === "success";
-  if (!headline && !notRetriable && !confirming && !feedback) {
+  if (!headline && !knownIssue && !notRetriable && !confirming && !feedback) {
     return null;
   }
   return (
@@ -124,6 +141,17 @@ function OutcomePanel({
         >
           <Icon className={cn("mt-[3px] size-4 shrink-0", ICON_TONES[tone])} aria-hidden="true" />
           <span>{headline}</span>
+        </p>
+      ) : null}
+      {knownIssue ? (
+        <p
+          data-known-issue=""
+          className="flex max-w-[72ch] items-start gap-2.5 text-[0.8125rem] leading-[1.5] text-muted-foreground"
+        >
+          <Info className="mt-0.5 size-4 shrink-0 opacity-60" aria-hidden="true" />
+          <span>
+            {KNOWN_ISSUE_LABEL}: {knownIssue}
+          </span>
         </p>
       ) : null}
       {notRetriable ? (
@@ -147,7 +175,36 @@ function OutcomePanel({
 }
 
 /** Collapsed report height; longer reports get a fade and a "Show full report" toggle. */
-const RESULT_COLLAPSED_PX = 360;
+const RESULT_COLLAPSED_PX = 440;
+
+/**
+ * Collapsed height snapped to the end of the last whole block (paragraph, list,
+ * table row or card) that fits, so the fade never slices through content.
+ * Falls back to the plain limit when nothing sensible fits.
+ */
+function snapCollapsedHeight(el: HTMLElement): number {
+  const root = el.firstElementChild;
+  if (!root) return RESULT_COLLAPSED_PX;
+  const top = el.getBoundingClientRect().top;
+  const points: { bottom: number; heading: boolean }[] = [];
+  for (const child of Array.from(root.children)) {
+    const heading =
+      /^H[1-6]$/.test(child.tagName) || (child.textContent ?? "").trim().endsWith(":");
+    if (child.classList.contains("md-table-wrap")) {
+      for (const row of Array.from(child.querySelectorAll("tbody > tr"))) {
+        points.push({ bottom: row.getBoundingClientRect().bottom - top, heading: false });
+      }
+    } else {
+      points.push({ bottom: child.getBoundingClientRect().bottom - top, heading });
+    }
+  }
+  const fitting = points.filter((point) => point.bottom <= RESULT_COLLAPSED_PX);
+  while (fitting.at(-1)?.heading) fitting.pop();
+  const best = fitting.at(-1);
+  return best && best.bottom >= RESULT_COLLAPSED_PX * 0.4
+    ? Math.ceil(best.bottom) + 28
+    : RESULT_COLLAPSED_PX;
+}
 
 /**
  * What a prompt automation delivered: its final report in a card, led by the
@@ -167,13 +224,19 @@ function ResultSection({
   const [briefingOpen, setBriefingOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [overflowing, setOverflowing] = useState(false);
+  const [collapsedPx, setCollapsedPx] = useState(RESULT_COLLAPSED_PX);
   const bodyRef = useRef<HTMLDivElement>(null);
   const body = showsHeadline ? dropHeadline(report.body) : report.body;
 
   useEffect(() => {
     const el = bodyRef.current;
     if (!el) return;
-    const measure = () => setOverflowing(el.scrollHeight > RESULT_COLLAPSED_PX + 80);
+    const measure = () => {
+      setOverflowing(el.scrollHeight > RESULT_COLLAPSED_PX + 80);
+      // Measure only while unclamped (scrollHeight is the full height either way,
+      // but child rects are only all laid out relative to the top when not clipped).
+      setCollapsedPx(snapCollapsedHeight(el));
+    };
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
@@ -212,7 +275,7 @@ function ResultSection({
               "[overflow-wrap:anywhere] [&_pre]:[overflow-wrap:normal]",
               leadsHeadline && "sm:pl-[26px]",
             )}
-            style={clamped ? { maxHeight: RESULT_COLLAPSED_PX } : undefined}
+            style={clamped ? { maxHeight: collapsedPx } : undefined}
           >
             <Markdown>{body}</Markdown>
           </div>
@@ -276,6 +339,7 @@ function CopyButton({ text, label }: { text: string; label: string }) {
     <Button
       variant="ghost"
       size="icon-xs"
+      className="max-sm:-my-2 max-sm:size-10"
       aria-label={copied ? `${label} copied` : label}
       title={label}
       onClick={() => void copy()}
@@ -418,7 +482,7 @@ function useRetry(data: RunDetailResponse | null | undefined, refresh: () => voi
 type RetryState = ReturnType<typeof useRetry>;
 
 /** Answer-first header: identity, outcome and why, what to do next. */
-function RunHeader({
+export function RunHeader({
   data,
   retry,
   report,
@@ -457,13 +521,17 @@ function RunHeader({
                 <TicketKey {...work} />
               )}
             </h2>
-            <StatusBadge status={run.status} />
+            {succeededOutcome(run)?.kind === "partial" ? (
+              <StatusPill tone="warning">partly done</StatusPill>
+            ) : (
+              <StatusBadge status={run.status} />
+            )}
           </div>
           {title ? (
             <p className="mt-1.5 max-w-[72ch] text-[0.9375rem] text-muted-foreground">{title}</p>
           ) : null}
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 max-sm:[&_a]:min-h-10 max-sm:[&_button]:min-h-10">
           {data.retry.eligible && !confirming && !isDemoMode() ? (
             <Button
               onClick={() => {
@@ -555,14 +623,20 @@ export function RunDetailView({ runId }: { runId: number; onBack?: () => void })
                 <ResultSection
                   report={report}
                   leadsHeadline={reportLeadsHeadline(run, report)}
-                  showsHeadline={!run.outcomeReason}
+                  showsHeadline={!headlineReason(run)}
                 />
               ) : null}
               <SpawnedWorkSection spawned={data.lineage?.spawned} />
-              <Timeline run={run} stages={data.stages} compact={Boolean(report)} />
+              <Timeline
+                run={run}
+                stages={data.stages}
+                artifacts={data.artifacts}
+                compact={Boolean(report)}
+              />
             </div>
             <aside aria-label="Run facts" className="rd-rail space-y-6">
               <Facts run={run} attempt={attempt} total={total} parent={data.lineage?.parent} />
+              <BlocksSection blocks={data.blocks} />
               <RetryAuditList entries={data.retry.audit} />
             </aside>
             <div className="rd-reference-area min-w-0">

@@ -296,7 +296,7 @@ export function defaultFindSampleRun(
   let store: RunStore | undefined;
   try {
     store = new RunStore(dbPath, { readonly: true });
-    const run = store.latestRunByTaskKey([taskKey]).get(taskKey);
+    const run = store.latestRunBy("task_key", [taskKey]).get(taskKey);
     return run && run.startedAt >= since ? { id: run.id, status: run.status } : null;
   } catch {
     // The worker may be creating the tables; the next poll reads again.

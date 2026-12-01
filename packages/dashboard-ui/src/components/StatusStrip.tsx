@@ -141,6 +141,7 @@ function WorkerChip({
         aria-hidden="true"
       />
       <span>
+        <span className="worker-chip-prefix">worker </span>
         {label}
         {detail ? (
           <span className="worker-chip-detail font-normal text-subtle-foreground">{detail}</span>
@@ -161,20 +162,20 @@ export function WorkerStatusIndicator({ worker }: { worker: WorkerStatus }) {
     return (
       <WorkerChip
         state="running"
-        label="worker running"
+        label="running"
         detail={` (pid ${worker.pid ?? "?"})`}
         title={`Worker running as pid ${worker.pid ?? "?"}`}
       />
     );
   }
   if (worker.status === "stopped") {
-    return <WorkerChip state="stopped" label="worker stopped" />;
+    return <WorkerChip state="stopped" label="stopped" />;
   }
   if (worker.reason === "pid-namespace") {
     return (
       <WorkerChip
         state="unknown"
-        label="worker status unknown"
+        label="status unknown"
         detail={worker.pid !== undefined ? ` (pid ${worker.pid})` : undefined}
         title={`A worker lock exists${worker.lockFile ? ` at ${worker.lockFile}` : ""}${
           worker.pid !== undefined ? ` for pid ${worker.pid}` : ""
@@ -185,7 +186,7 @@ export function WorkerStatusIndicator({ worker }: { worker: WorkerStatus }) {
   return (
     <WorkerChip
       state="unknown"
-      label="worker status unknown"
+      label="status unknown"
       title="No worker lock file was found in this project or the workspace home, so liveness cannot be determined. The worker may be running from a different directory, or it has never run here."
     />
   );

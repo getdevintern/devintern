@@ -21,11 +21,7 @@ import { getWorkerFailover, harnessBlockedReason } from "../worker/failover";
 
 export { spawnAutomationProcess } from "./automation-process";
 export type { SpawnedAutomationRun } from "./automation-process";
-export {
-  automationDeferralMessage,
-  catchUpJitterMs,
-  usageLimitNextDue,
-} from "./usage-limit-catch-up";
+export { automationDeferralMessage, catchUpJitterMs } from "./usage-limit-catch-up";
 
 /** Environment markers the task pipeline reads to attribute scheduled runs. */
 export const AUTOMATION_ORIGIN_ENV = RUN_ORIGIN_ENV;

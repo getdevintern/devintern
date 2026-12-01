@@ -7,6 +7,7 @@ import { parseAgentSelection } from "../agent/selection";
 import {
   readAutoMergeRules,
   readGlobList,
+  readMergedLabel,
   readMergeSafetyPolicy,
   readOptionalBoolean,
   readReviewInstructions,
@@ -51,6 +52,7 @@ export function parseAutoMergeSettings(
     denyPaths: readGlobList(workspaceTable, "auto_merge_deny_paths", label, errors),
     reviewPaths: readGlobList(workspaceTable, "auto_merge_review_paths", label, errors),
     reviewLabel: readReviewLabel(workspaceTable, label, errors),
+    mergedLabel: readMergedLabel(workspaceTable, label, errors),
     policy: readMergeSafetyPolicy(workspaceTable, label, errors) ?? DEFAULT_MERGE_SAFETY_POLICY,
     ...(reviewInstructions ? { reviewInstructions } : {}),
     ...(requireChecks === undefined ? {} : { requireChecks }),

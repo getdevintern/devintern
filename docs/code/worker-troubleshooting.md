@@ -4,7 +4,7 @@ sidebarLabel: "Worker Troubleshooting"
 description: "Use when the worker service keeps failing or stops at logout, or a worker task did not run, ran again, or failed: retrying tickets, actioned tickets, interrupted runs, pickup log messages, and reading worker logs."
 section: "Automation"
 order: 2.3
-dateModified: 2026-11-27
+dateModified: 2026-11-28
 ---
 
 # Worker Troubleshooting
@@ -56,7 +56,7 @@ If `worker service install` says the worker would not start, it did not install 
 
 ## The worker uses too much memory
 
-The generated systemd unit caps the worker at a share of host RAM. The cap covers the worker, every run child, and everything an agent starts in the worker's own cgroup (test runners, browsers, dev servers). Runs with `AGENT_SANDBOX=docker` are outside it: the agent runs in a guest microVM that outlives the `sbx` client, so the host-memory admission check below still reacts but a single heavy sandboxed run can exceed the cap. At `MemoryHigh` the kernel throttles the cgroup; at `MemoryMax` the kernel kills the largest process inside the worker's own cgroup, usually a test runner or browser, so the desktop and other apps keep their memory. The run that owned it fails; the worker and other running jobs continue. If the worker itself is killed, the service restarts it. When that keeps happening, `worker service status` shows `failed`, and `devintern worker logs` shows the runs that were interrupted.
+The generated systemd unit caps the worker at a share of host RAM. The cap covers the worker, every run child, and everything an agent starts in the worker's own cgroup (test runners, browsers, dev servers). Runs with `AGENT_SANDBOX=docker` are outside it: the agent runs in a guest microVM that outlives the `sbx` client, so the host-memory admission check below still reacts but a single heavy sandboxed run can exceed the cap. Each job also has its own cap (`job_memory_max_percent`): a job that reaches it is stopped on its own and its run shows `agent exceeded the job memory limit`; raise the cap if a legitimate build or test suite needs more. At `MemoryHigh` the kernel throttles the cgroup; at `MemoryMax` the kernel kills the largest process inside the worker's own cgroup, usually a test runner or browser, so the desktop and other apps keep their memory. The run that owned it fails; the worker and other running jobs continue. If the worker itself is killed, the service restarts it. When that keeps happening, `worker service status` shows `failed`, and `devintern worker logs` shows the runs that were interrupted.
 
 The defaults are 50% of RAM for `MemoryHigh`, 65% for `MemoryMax`, and 15% for swap. Override them in `workspace.toml`, then reinstall the service so the unit is rewritten:
 
@@ -132,7 +132,7 @@ Either way, the run is recorded as `failed` with the reason `pushed but PR creat
 
 ## Interrupted runs
 
-A graceful stop (Ctrl-C, `SIGTERM`) comments on in-flight tickets and moves them back to To Do. After a hard crash (power loss, `kill -9`), the worker does the same at its next startup, before picking up new work. If the interrupted run already had commits on its branch, the worker continues it instead. Ad-hoc tasks (`devintern worker add`) interrupted by a stop or restart resume at the next start; one that still ended `failed` can be re-queued with `devintern worker add --resume <task>`.
+A graceful stop (Ctrl-C, `SIGTERM`) comments on in-flight tickets and moves them back to To Do. After a hard crash (power loss, `kill -9`), the worker does the same at its next startup, before picking up new work. If the interrupted run already had commits on its branch, the worker continues it instead. In a workspace with `[[teams]]`, each ticket is recovered through the tracker of the team that picked it up; tickets of a team that was removed or can no longer connect are only marked failed. Ad-hoc tasks (`devintern worker add`) interrupted by a stop or restart resume at the next start; one that still ended `failed` can be re-queued with `devintern worker add --resume <task>`.
 
 Tickets that someone moved out of In Progress after the crash are left alone. Runs older than 7 days are marked failed without a comment; change the cutoff with `WORKER_ORPHAN_MAX_AGE_HOURS` in the workspace `.env` (`0` disables the comments). Recovered tickets are not re-run automatically; they follow the [retry rules](#re-running-a-task).
 

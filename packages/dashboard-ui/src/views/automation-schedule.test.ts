@@ -13,6 +13,38 @@ test("humanizes common cron patterns", () => {
   expect(humanizeSchedule("0 9 * * 1,3,5")).toBe("Mon, Wed, Fri 09:00");
 });
 
+test.each([
+  ["0 4 * * 1#1", "First Monday monthly, 04:00"],
+  ["0 21 * * 5#1", "First Friday monthly, 21:00"],
+  ["0 9 * * 2#2", "Second Tuesday monthly, 09:00"],
+  ["30 6 * * 3#3", "Third Wednesday monthly, 06:30"],
+  ["0 8 * * 4#4", "Fourth Thursday monthly, 08:00"],
+  ["0 8 * * 6#5", "Fifth Saturday monthly, 08:00"],
+  ["0 8 * * 0#1", "First Sunday monthly, 08:00"],
+  ["0 8 * * 7#2", "Second Sunday monthly, 08:00"],
+  ["0 21 * * 5L", "Last Friday monthly, 21:00"],
+  ["0 21 * * 7L", "Last Sunday monthly, 21:00"],
+  ["0 4 * * 1-3", "Mon–Wed 04:00"],
+  ["0 4 * * 4-7", "Thu–Sun 04:00"],
+  ["0 4 * * 0-6", "Daily 04:00"],
+])("humanizes day-of-week form %p", (cron, label) => {
+  expect(humanizeSchedule(cron)).toBe(label);
+});
+
+test.each([
+  "0 4 * * 1#6",
+  "0 4 * * 1#0",
+  "0 4 * * 8#1",
+  "0 4 * * 8L",
+  "0 4 * * L",
+  "0 4 * * 1#1,3#3",
+  "0 4 * * 3-1",
+  "0 4 * * 1-8",
+  "0 4 1 * 1#1",
+])("leaves day-of-week form the scheduler rejects or that is ambiguous unhumanized: %p", (cron) => {
+  expect(humanizeSchedule(cron)).toBeUndefined();
+});
+
 test("humanizes interval shorthand", () => {
   expect(humanizeSchedule("6h")).toBe("Every 6h");
   expect(humanizeSchedule("30m")).toBe("Every 30m");

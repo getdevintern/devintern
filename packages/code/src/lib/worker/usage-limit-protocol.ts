@@ -64,6 +64,30 @@ export class WorktreeBusyError extends Error {
   }
 }
 
+/**
+ * App-specific exit code (not sysexits): `address-review --expected-head`
+ * refused because the PR/MR head moved (or the change is no longer open)
+ * since the caller saw it. No agent ran and nothing was pushed. The CI-failure
+ * watcher maps it to `"superseded"`, so the stale repair does not use up the
+ * PR's retry budget; the next poll evaluates the new head.
+ *
+ * Distinct from 0 (success), 1 (failure), 2 (deferred), 3 (task skip),
+ * 4 (worktree busy), 75 (usage limit), 77 (automation access), and 78
+ * (harness unavailable).
+ */
+export const PR_HEAD_MOVED_EXIT_CODE = 5;
+
+/**
+ * Raised when a PR job's `--expected-head` no longer matches the PR head.
+ * The CLI entrypoint exits with {@link PR_HEAD_MOVED_EXIT_CODE}.
+ */
+export class PrHeadMovedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PrHeadMovedError";
+  }
+}
+
 /** Set to `"1"` on CLI subprocesses the worker will fail over for. */
 export const WORKER_CHILD_ENV = "DEVINTERN_WORKER_CHILD";
 

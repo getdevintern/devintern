@@ -5,6 +5,8 @@ import { endRun } from "../state/run-recorder";
 import { failureFromError } from "../state/run-outcome";
 import {
   exitIfWorkerUsageLimit,
+  PR_HEAD_MOVED_EXIT_CODE,
+  PrHeadMovedError,
   WORKTREE_BUSY_EXIT_CODE,
   WorktreeBusyError,
 } from "../worker/usage-limit-protocol";
@@ -175,6 +177,13 @@ export async function runAddressReviewCommand(args: string[]): Promise<void> {
       console.warn(`⏳ ${message}`);
       process.exit(WORKTREE_BUSY_EXIT_CODE);
     }
+    if (error instanceof PrHeadMovedError) {
+      // `--expected-head` is stale: refused before any run opened, the agent
+      // ran, or anything was pushed. Not a failure, so no error report; the
+      // worker maps this exit code to "superseded" and keeps its retry budget.
+      console.error(`❌ Error: ${message}`);
+      process.exit(PR_HEAD_MOVED_EXIT_CODE);
+    }
     // Close any run record addressReview opened before it failed (no-op
     // when none is active — addressReview also ends runs it completes).
     endRun("failed", message, { failure: failureFromError(error, "address_review") });
@@ -294,7 +303,7 @@ interface AutoMergeCommandArgs {
   policy: import("./auto-merge").AutoMergePolicy;
 }
 
-function printAutoMergeHelp(defaultLabel: string): void {
+function printAutoMergeHelp(defaultLabel: string, defaultMergedLabel: string): void {
   console.log("Usage: devintern auto-merge <pr-url> [options]");
   console.log("");
   console.log("Merge a GitHub pull request when it is green, conflict-free, and safe:");
@@ -328,6 +337,10 @@ function printAutoMergeHelp(defaultLabel: string): void {
     `  --review-label <name>  Label for PRs left open for a human (default: ${defaultLabel})`,
   );
   console.log("  --no-review-label      Don't label PRs left open");
+  console.log(
+    `  --merged-label <name>  Label for PRs auto-merge merged (default: ${defaultMergedLabel})`,
+  );
+  console.log("  --no-merged-label      Don't label merged PRs");
   console.log(
     "  --dry-run              Evaluate every gate, including the review, but don't merge",
   );
@@ -401,6 +414,17 @@ function requirementFlag(arg: string): "requireChecks" | "requireApproval" | und
   return undefined;
 }
 
+/** The policy label a `--review-label` / `--merged-label` flag (or its `--no-` form) sets. */
+function labelFlag(
+  arg: string,
+): { key: "reviewLabel" | "mergedLabel"; disable: boolean } | undefined {
+  const disable = arg.startsWith("--no-");
+  const name = disable ? arg.slice("--no-".length) : arg.slice("--".length);
+  if (name === "review-label") return { key: "reviewLabel", disable };
+  if (name === "merged-label") return { key: "mergedLabel", disable };
+  return undefined;
+}
+
 function parseAutoMergeFlags(
   args: string[],
   gate: MergeGateModule,
@@ -417,6 +441,7 @@ function parseAutoMergeFlags(
       review: true,
       method: "squash",
       reviewLabel: gate.DEFAULT_AUTO_MERGE_REVIEW_LABEL,
+      mergedLabel: gate.DEFAULT_AUTO_MERGE_MERGED_LABEL,
       reviewPolicy: gate.DEFAULT_MERGE_SAFETY_POLICY,
     },
   };
@@ -425,15 +450,19 @@ function parseAutoMergeFlags(
     const arg = args[i] as string;
     const pathList = pathListFlag(arg, policy);
     const requirement = requirementFlag(arg);
+    const labelOption = labelFlag(arg);
     if (pathList) {
       const value = takeFlagValue(arg, args[++i]);
       if (value === undefined) return undefined;
       pathList.push(value);
-    } else if (arg === "--expected-head" || arg === "--review-label") {
+    } else if (labelOption) {
+      const value = labelOption.disable ? "" : takeFlagValue(arg, args[++i]);
+      if (value === undefined) return undefined;
+      policy[labelOption.key] = value;
+    } else if (arg === "--expected-head") {
       const value = takeFlagValue(arg, args[++i]);
       if (value === undefined) return undefined;
-      if (arg === "--review-label") policy.reviewLabel = value;
-      else parsed.expectedHeadSha = value;
+      parsed.expectedHeadSha = value;
     } else if (arg === "--method") {
       const value = takeFlagValue(arg, args[++i], gate.AUTO_MERGE_METHODS);
       if (value === undefined) return undefined;
@@ -468,8 +497,6 @@ function parseAutoMergeFlags(
       policy.recheckOnPush = false;
     } else if (requirement) {
       policy[requirement] = true;
-    } else if (arg === "--no-review-label") {
-      policy.reviewLabel = "";
     } else if (arg === "--dry-run") {
       parsed.dryRun = true;
     } else if (arg.startsWith("--ci-wait-posted=")) {
@@ -481,7 +508,10 @@ function parseAutoMergeFlags(
     } else if (arg === "-v" || arg === "--verbose") {
       parsed.verbose = true;
     } else if (arg === "--help" || arg === "-h") {
-      printAutoMergeHelp(gate.DEFAULT_AUTO_MERGE_REVIEW_LABEL);
+      printAutoMergeHelp(
+        gate.DEFAULT_AUTO_MERGE_REVIEW_LABEL,
+        gate.DEFAULT_AUTO_MERGE_MERGED_LABEL,
+      );
       process.exit(0);
     } else if (!arg.startsWith("-")) {
       parsed.prUrl = arg;

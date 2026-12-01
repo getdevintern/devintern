@@ -19,7 +19,7 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern worker` surface
 - Status: `default`
 - Evidence: `tests/local/worker-azure-devops-polling.test.ts` (`bun run --filter @devintern/e2e test`)
-- Missing: Live project; actioned-with-PR gate (no PR on a bare remote); WIQL time zone.
+- Missing: Live project; WIQL time zone. The actioned-with-PR gate is covered by the PR-path rows below.
 - Last reviewed: 2026-11-17
 
 ### Azure DevOps: `--estimate` story points field, estimation comment, re-estimation
@@ -62,14 +62,32 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Live project; a failure of the batch request itself (only the relations read is injected); a predecessor id that does not exist at all.
 - Last reviewed: 2026-11-21
 
+### Azure DevOps worker: polled work item opens an MR, moves to the review state, and is skipped as PR-actioned
+
+- Gap id: `e2e-tracker-azure-devops-post-pr-actioned`
+- Surface: `devintern worker` surface; External dependency: Azure DevOps work-item state; GitLab merge requests
+- Status: `default`
+- Evidence: `tests/local/worker-azure-devops-gitlab-pr.test.ts` ("worker opens one GitLab MR for a polled Azure DevOps work item, moves it to Resolved, and skips it as PR-actioned"; `bun run --filter @devintern/e2e test`). One MR from `feature/<key>` to the default branch with the fake agent's change; `System.State` writes `Active` then `Resolved`; one implementation comment; run `pr_url` and the `agent_prs` row are the MR URL; the actioned marker has `transitioned = 1`, `transition_status = Resolved`. Later ticks log `skipping <key> (already actioned; no change since the PR)` with no run, MR POST, or comment. An edit that bumps `System.ChangedDate` runs it exactly once more and it ends PR-actioned in `Resolved` again. No unexpected forge or Azure DevOps request, no auth failure, nothing reached the proxy, no token residue.
+- Missing: Live project; `System.Rev` is not modelled by the fake (re-arm is driven by `System.ChangedDate`). Observed (unconfirmed intent): after an edit re-arms the work item, the re-run opens a second MR from `feature/<key>-attempt-2` instead of continuing on the first MR (same as the Jira and Linear PR paths). The test asserts only that no two MRs share a source branch and the first MR is unchanged.
+- Last reviewed: 2026-11-29
+
+### Azure DevOps worker: a `pr_status` the work-item type lacks degrades to the local actioned marker
+
+- Gap id: `e2e-tracker-azure-devops-post-pr-transition-failure`
+- Surface: `devintern worker` surface; External dependency: Azure DevOps work-item state
+- Status: `default`
+- Evidence: `tests/local/worker-azure-devops-gitlab-pr.test.ts` ("worker keeps the MR and records a local actioned marker when Azure DevOps rejects the pr_status state"; `bun run --filter @devintern/e2e test`). With `prStatus = "E2E Missing Review"` the product PATCHes exactly that `System.State`; the fake answers HTTP 400 `RuleValidationException` (TF401320) as the service does. The run succeeds, the MR stands, the output has `Failed to transition <key> to 'E2E Missing Review'` and `PR was created; recording the ticket as actioned locally instead.`, the work item stays `Active`, the marker has `transitioned = 0`, and later ticks skip it with no second MR or state write.
+- Missing: Live project; other rejection causes (permissions 403, transient 5xx).
+- Last reviewed: 2026-11-29
+
 ## Tracker plan status
 
 ### Azure DevOps
 
 - Default `test`: yes (offline fake)
 - Opt-in suite: none
-- Notes: Fake lifecycle: key/`--query`, state transition, comment, decoy isolation. Worker polling (WIQL `ChangedDate` delta, dedupe, re-arm, cursor restart) is offline. CLI `--estimate` (story points field, HTML estimation comment, in-place re-estimation, <24h skip, `--skip-comments`) is offline. Worker `[[estimations]]` sweep over a WIQL query is offline. The `storyPointsField` project override is offline. The worker dependency gate on Predecessor links (including fail-closed reads) is offline.
-- Last reviewed: 2026-11-21
+- Notes: Fake lifecycle: key/`--query`, state transition, comment, decoy isolation. Worker polling (WIQL `ChangedDate` delta, dedupe, re-arm, cursor restart) is offline. CLI `--estimate` (story points field, HTML estimation comment, in-place re-estimation, <24h skip, `--skip-comments`) is offline. Worker `[[estimations]]` sweep over a WIQL query is offline. The `storyPointsField` project override is offline. The worker dependency gate on Predecessor links (including fail-closed reads) is offline. The worker PR path through an offline GitLab forge (post-PR `Resolved` transition, PR-actioned skip, re-arm, rejected `pr_status`) is offline.
+- Last reviewed: 2026-11-29
 
 ## Layer 3 fake (implemented)
 
@@ -102,7 +120,9 @@ updates (including `System.State` and
   the single read includes `relations` only under `$expand=relations` or `all`
 - `PATCH /{org}/_apis/wit/workitems/{id}`: requires
   `Content-Type: application/json-patch+json` (415 otherwise) and an array of
-  `add`/`replace` operations on `/fields/<reference name>`
+  `add`/`replace` operations on `/fields/<reference name>`; a `System.State`
+  the work-item type lacks is answered with HTTP 400 `RuleValidationException`
+  and no field is applied
 - `GET /{org}/{project}/_apis/wit/workitemtypes/{type}/states`: the fake's
   configured states with their process category (`Proposed`, `InProgress`,
   `Resolved`, `Completed`, plus `Removed`)
@@ -241,4 +261,31 @@ CLI (`bun run --filter @getdevintern/code build`); no credentials are needed.
 ```sh
 # from packages/e2e
 bun test tests/local/worker-azure-devops-dependencies.test.ts
+```
+
+### Worker Azure DevOps polling through a GitLab forge (PR path)
+
+`tests/local/worker-azure-devops-gitlab-pr.test.ts` starts the built worker
+with `tracker = "azure-devops"`, a tag WIQL `task_query`
+(`[System.Tags] CONTAINS '<marker>'`, matching the work item in every state so
+only the actioned gate can stop a re-run), `poll_interval = 1`,
+`--create-pr --skip-clarity-check`, the deterministic agent, and project states
+in a force-added `.devintern-code/settings.json`. The repo remote is a loopback
+GitLab project (`helpers/fake-gitlab-forge.ts` with MR creation, wired by
+`helpers/tracker-forge-pr.ts`), and a refusing recording proxy is the only
+`HTTP(S)_PROXY`. The Azure DevOps fake records every `System.State` write
+(`stateWrites`), rejects a state outside the work-item type's workflow with
+HTTP 400 `RuleValidationException`, and `editTicket` bumps
+`System.ChangedDate` like a board edit. The first test proves the MR, the
+`Active` → `Resolved` transition, the PR-created actioned marker, the
+PR-actioned skip, and the re-arm on edit; the second proves that a rejected
+`pr_status` keeps the MR and records the local marker with `transitioned = 0`.
+Both check that no token (raw, URL-encoded, or as the Basic credential)
+appears in worker output, posted bodies, or fixture files. The prerequisite is
+the built CLI (`bun run --filter @getdevintern/code build`); no credentials are
+needed.
+
+```sh
+# from packages/e2e
+bun test tests/local/worker-azure-devops-gitlab-pr.test.ts
 ```

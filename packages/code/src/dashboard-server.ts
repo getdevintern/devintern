@@ -53,11 +53,10 @@ import {
   parseDashboardAllowedOriginsEnv,
 } from "./lib/observability/dashboard-origins";
 import type { DashboardAllowedOrigin } from "./lib/observability/dashboard-origins";
-import { DEFAULT_DASHBOARD_PORT } from "./lib/observability/dashboard-port";
+import { resolveDashboardPort } from "./lib/observability/dashboard-port";
 import { TailscaleOriginDetector } from "./lib/observability/dashboard-tailscale";
 import type { TailscaleStatusProbe } from "./lib/observability/dashboard-tailscale";
 
-export { DEFAULT_DASHBOARD_PORT };
 export { isLoopbackDashboardHost };
 
 /** Why {@link checkDashboardRequest} refused a request. */
@@ -309,8 +308,7 @@ const MISSING_UI_PAGE =
 export function startDashboardServer(
   options: DashboardServerOptions = {},
 ): ReturnType<typeof Bun.serve> {
-  const port =
-    options.port ?? parseInt(process.env.DASHBOARD_PORT || String(DEFAULT_DASHBOARD_PORT), 10);
+  const port = resolveDashboardPort(options.port);
   const host = options.host ?? "127.0.0.1";
   if (!isLoopbackDashboardHost(host)) {
     throw new Error(

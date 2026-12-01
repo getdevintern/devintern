@@ -15,7 +15,7 @@ const realReviews = { ...(await import("../src/lib/code-host/gitlab/reviews")) }
 
 const HEAD = "a".repeat(40);
 let failures = [{ externalId: "job:42:sha:1", name: "unit", conclusion: "failed", jobId: 1 }];
-let fixResult: boolean | "deferred" = true;
+let fixResult: boolean | "deferred" | "superseded" = true;
 const fixRuns: string[] = [];
 
 mock.module("../src/lib/acquirers/ci-failure-watcher", () => ({
@@ -165,6 +165,22 @@ describe("GitLab webhook CI repair dedupe", () => {
     await processGitLabWithPersistence(undefined, failedPipeline(102, 7));
 
     expect(fixRuns).toEqual([HEAD, HEAD]);
+  });
+
+  test("a superseded repair settles the delivery without recording its jobs as repaired", async () => {
+    const { CI_REPAIR_SOURCE, ciRepairKey } = await import("../src/lib/webhook/gitlab-webhook");
+    const key = ciRepairKey("https://gitlab.com:acme/widgets!7", HEAD, failures);
+    fixResult = "superseded";
+    let settled: string | undefined;
+    await processGitLabWithPersistence(undefined, failedPipeline(101), (outcome) => {
+      settled = outcome;
+    });
+
+    expect(fixRuns).toEqual([HEAD]);
+    expect(settled).toBe("handled");
+    expect(runtime.queue!.isInFlight(CI_REPAIR_SOURCE, key)).toBe(false);
+    expect(runtime.queue!.hasProcessed(CI_REPAIR_SOURCE, key)).toBe(true);
+    expect(runtime.queue!.hasProcessed(CI_REPAIR_SOURCE, `${key}#job:1`)).toBe(false);
   });
 
   test("a retried job that fails again at the same SHA reruns repair once", async () => {

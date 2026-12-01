@@ -237,7 +237,8 @@ export function repoGitHubSlug(repo: Pick<RepoConfig, "env" | "remote">): string
  * (`WEBHOOK_QUEUE_DB`, workspace context, stable analytics config
  * directory, `GITHUB_REPO` for GitHub remotes and `GITLAB_PROJECT` for GitLab
  * remotes when no explicit workspace or repo value selects a project, and
- * `PR_LABELS` from the repo's `pr_labels` config).
+ * `PR_LABELS` / `PR_ATTRIBUTION` from the repo's `pr_labels` /
+ * `pr_attribution` config).
  *
  * An explicit `GITLAB_PROJECT` from the workspace or repo layers is never
  * replaced: it may intentionally point the tracker at a different project
@@ -314,6 +315,12 @@ function composeRepoEnv(
   // when the config sets none, an env-provided value survives untouched.
   if (repo.prLabels && repo.prLabels.length > 0) {
     env.PR_LABELS = repo.prLabels.join(",");
+  }
+
+  // Attribution footer: explicit config wins; unset keeps an env-provided
+  // PR_ATTRIBUTION and otherwise stays on (the default).
+  if (repo.prAttribution !== undefined) {
+    env.PR_ATTRIBUTION = repo.prAttribution ? "1" : "0";
   }
 
   // Commit identity for hosts without one (`utils/git-identity.ts`); a git

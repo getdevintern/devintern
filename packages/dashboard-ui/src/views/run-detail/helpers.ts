@@ -8,6 +8,7 @@ export const STAGE_LABELS: Record<RunStageRecord["stage"], string> = {
   verify: "Verification",
   auto_review: "Self-review",
   change_request: "Change request",
+  delivery: "Delivery",
   outcome: "Outcome",
 };
 
@@ -92,4 +93,45 @@ export function reportedDuration(
 /** Reference tab label for the run's task text: a prompt for prompt automations. */
 export function taskTabLabel(origin: RunRecord["origin"]): string {
   return origin === "scheduled" || origin === "manual" ? "Prompt" : "Task description";
+}
+
+/**
+ * When a stage's work began: the recorded start, or for records written before
+ * starts were captured, the creation time less any duration the stage reports
+ * (an old implementation record replaced at the end of a run still sorts near
+ * the start), else the creation time.
+ */
+export function stageStartedAt(
+  stage: Pick<RunStageRecord, "stage" | "detail" | "createdAt" | "startedAt">,
+): number {
+  if (stage.startedAt !== undefined) return stage.startedAt;
+  const duration = reportedDuration(stage);
+  return duration !== undefined && duration >= 0 ? stage.createdAt - duration : stage.createdAt;
+}
+
+/** Stages in the order their work began; ties keep record order. */
+export function orderStages<T extends RunStageRecord>(stages: T[]): T[] {
+  return stages
+    .map((stage, index) => ({ stage, index, start: stageStartedAt(stage) }))
+    .sort((a, b) => a.start - b.start || a.index - b.index)
+    .map((entry) => entry.stage);
+}
+
+/**
+ * Round number for each stage whose kind occurs more than once (two
+ * verification passes become rounds 1 and 2), keyed by stage id. Pass stages
+ * already in timeline order.
+ */
+export function stageRounds(stages: RunStageRecord[]): Map<number, number> {
+  const totals = new Map<RunStageRecord["stage"], number>();
+  for (const stage of stages) totals.set(stage.stage, (totals.get(stage.stage) ?? 0) + 1);
+  const seen = new Map<RunStageRecord["stage"], number>();
+  const rounds = new Map<number, number>();
+  for (const stage of stages) {
+    if ((totals.get(stage.stage) ?? 0) < 2) continue;
+    const round = (seen.get(stage.stage) ?? 0) + 1;
+    seen.set(stage.stage, round);
+    rounds.set(stage.id, round);
+  }
+  return rounds;
 }

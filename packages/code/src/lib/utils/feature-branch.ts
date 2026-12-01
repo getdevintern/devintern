@@ -3,6 +3,7 @@ import { basename, dirname, join } from "path";
 import type { GitCommandResult, GitOptions } from "./types";
 import { GIT_CLEAN_ARGS } from "./constants";
 import { executeGitCommandWithConfigLockRetry } from "./git-exec";
+import { hasUncommittedWork, realWorkStashArgs, uncommittedWorkStatus } from "./git-stage";
 import { Utils } from "./registry";
 
 /**
@@ -262,7 +263,7 @@ export async function collectLandedWork(
     // does not present the branch as covering only its committed state.
     const held = await findWorktreeHoldingPath(branch, gitOpts);
     if (held) {
-      const status = await Utils.executeGitCommand(["status", "--porcelain"], { cwd: held });
+      const status = uncommittedWorkStatus(held);
       if (status.success && status.output.trim()) {
         sections.push(
           `Uncommitted changes left in the interrupted worktree ` +
@@ -478,19 +479,22 @@ async function preserveUncommittedWork(
   worktreePath: string,
   branchName: string,
 ): Promise<PreserveResult> {
-  const status = await Utils.executeGitCommand(["status", "--porcelain"], { cwd: worktreePath });
-  if (!status.success) {
+  // Not `git status --porcelain` / a plain `stash -u`: the worktree's sandbox
+  // excludes file hides real new files at placeholder paths (a new
+  // `.claude/skills/...`) from both, and the removal below would delete them.
+  const work = hasUncommittedWork(worktreePath);
+  if (!work.success) {
     return { kind: "unpreservable" };
   }
-  if (!status.output.trim()) {
+  if (!work.dirty) {
     return { kind: "clean" };
   }
 
   const message = `devintern: recovered uncommitted work from worktree holding ${branchName}`;
-  const stash = await Utils.executeGitCommand(
-    ["stash", "push", "--include-untracked", "-m", message],
-    { cwd: worktreePath },
-  );
+  const stashArgs = realWorkStashArgs(worktreePath, message);
+  const stash = stashArgs.success
+    ? await Utils.executeGitCommand(stashArgs.args, { cwd: stashArgs.cwd })
+    : { success: false, error: stashArgs.error };
   if (!stash.success) {
     console.warn(
       `⚠️  Could not preserve uncommitted changes in ${worktreePath}: ${
