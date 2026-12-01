@@ -143,11 +143,18 @@ test("outside-the-boundary fixture rejects temp bases and falls back to a non-te
   }
 });
 
+/**
+ * A `bwrap` whose probe succeeds. On Linux native detection runs bwrap, so
+ * cases that expect native to be usable stub it instead of depending on the host.
+ */
+const BWRAP_READY_STUB = "#!/bin/sh\nexit 0\n";
+
 /** PATH with stub harness CLIs so provider preflight does not need real agents. */
 function stubHarnessEnv(run: SandboxWorkspace, names: readonly string[]): Record<string, string> {
   const bin = join(run.root, "harness-bin");
   mkdirSync(bin, { recursive: true });
   for (const name of names) stubHarness(bin, name);
+  stubExecutable(bin, "bwrap", BWRAP_READY_STUB);
   return { PATH: [bin, runtimeBinDir(), process.env.PATH ?? ""].join(delimiter) };
 }
 
@@ -401,9 +408,7 @@ test.skipIf(!existsSync(cliPath))(
     mkdirSync(bin, { recursive: true });
     stubHarness(bin, "claude");
     stubHarness(bin, "codex");
-    // On Linux detection runs a bwrap probe; a passing stub keeps this
-    // independent of whether the host's bubblewrap can create namespaces.
-    stubExecutable(bin, "bwrap", "#!/bin/sh\nexit 0\n");
+    stubExecutable(bin, "bwrap", BWRAP_READY_STUB);
     const baseEnv = sandboxEnvironment(root, home, "native");
     const env = {
       ...baseEnv,
@@ -540,6 +545,7 @@ test.skipIf(!existsSync(cliPath))(
     mkdirSync(bin, { recursive: true });
     stubHarness(bin, "claude");
     stubHarness(bin, "codex");
+    stubExecutable(bin, "bwrap", BWRAP_READY_STUB);
     const baseEnv = sandboxEnvironment(root, home, "auto");
     const env = {
       ...baseEnv,
@@ -566,9 +572,13 @@ test.skipIf(!existsSync(cliPath))(
   async () => {
     const root = mkdtempSync(join(tmpdir(), "devintern-e2e-sandbox-doctor-missing-"));
     const home = createProviderHome(root);
+    const bin = join(home, "bin");
+    mkdirSync(bin, { recursive: true });
+    stubExecutable(bin, "bwrap", BWRAP_READY_STUB);
     const baseEnv = sandboxEnvironment(root, home, "native");
     const env = {
       ...baseEnv,
+      PATH: [bin, runtimeBinDir(), baseEnv.PATH].join(delimiter),
       // An explicit but nonexistent path exercises the missing-harness preflight
       // without deleting a whole system PATH directory that may hold other tools.
       CLAUDE_CLI_PATH: join(root, "missing-harness", "claude"),
@@ -610,7 +620,7 @@ const DOCKER_READY_STUB = '#!/bin/sh\necho "stub"\nexit 0\n';
 
 /**
  * Run `devintern sandbox` with `AGENT_SANDBOX=auto` over a
- * `claude-code,opencode` chain whose CLIs (and a ready `sbx`) are stubs.
+ * `claude-code,opencode` chain whose CLIs (plus `bwrap` and a ready `sbx`) are stubs.
  *
  * @param home - Isolated home; nono needs one outside the OS temp dir.
  * @param basePath - PATH the stub directory is prepended to.
@@ -626,6 +636,7 @@ async function autoChainDoctor(
   stubHarness(bin, "claude");
   stubHarness(bin, "opencode");
   stubExecutable(bin, providerBinary("docker") ?? "sbx", DOCKER_READY_STUB);
+  stubExecutable(bin, "bwrap", BWRAP_READY_STUB);
   const env = {
     ...sandboxEnvironment(root, home, "auto"),
     PATH: [bin, basePath].join(delimiter),
@@ -724,6 +735,7 @@ test.skipIf(!existsSync(cliPath))(
         `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\necho "1.0.0"\n`;
       const opencode = stubExecutable(bin, "opencode", recorder(opencodeLog));
       const claude = stubExecutable(bin, "claude", recorder(claudeLog));
+      stubExecutable(bin, "bwrap", BWRAP_READY_STUB);
       const headBefore = await run.git("rev-parse", "HEAD");
 
       const result = await run.run(
