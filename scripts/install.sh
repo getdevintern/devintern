@@ -15,6 +15,8 @@
 #
 # It never runs sudo. As root it installs missing system packages (unzip,
 # curl, bash) itself; otherwise it prints the sudo command and exits.
+# On Linux it also notes when Ubuntu's AppArmor user-namespace restriction
+# will block bubblewrap agent sandboxes (non-fatal; it only reads files).
 #
 # Testing (from the repo root; use ubuntu:latest the same way):
 #   docker run --rm -v "$PWD/scripts:/s:ro" debian:stable-slim \
@@ -164,6 +166,35 @@ have_agent_cli() {
   return 1
 }
 
+# Ubuntu 23.10+ lets only an AppArmor-profiled bwrap create user namespaces,
+# so bubblewrap-based agent sandboxes (Codex, Claude Code's native sandbox)
+# fail until the bwrap profile is loaded. Print a note when that is the case.
+# Only reads files; never fails. The arguments exist for tests:
+#   $1 the restriction sysctl, $2 the AppArmor profile directory,
+#   $3 the kernel's loaded-profile list (root-only on most hosts).
+apparmor_userns_note() {
+  restrict_file=${1:-/proc/sys/kernel/apparmor_restrict_unprivileged_userns}
+  profile_dir=${2:-/etc/apparmor.d}
+  loaded_profiles=${3:-/sys/kernel/security/apparmor/profiles}
+
+  if [ ! -r "$restrict_file" ] || [ "$(cat "$restrict_file" 2>/dev/null)" != 1 ]; then
+    return 0
+  fi
+  if [ -f "$profile_dir/bwrap-userns-restrict" ] || [ -f "$profile_dir/bwrap" ]; then
+    return 0
+  fi
+  if [ -r "$loaded_profiles" ] && grep -Eq '^(bwrap|unpriv_bwrap|bwrap-userns-restrict)[ /(]' "$loaded_profiles" 2>/dev/null; then
+    return 0
+  fi
+  say "Note: this host restricts unprivileged user namespaces (Ubuntu 23.10+), so"
+  say "agent sandboxes that use bubblewrap won't work until you load the bwrap"
+  say "AppArmor profile, or set AGENT_SANDBOX=nono. See:"
+  say ""
+  say "  https://devintern.com/docs/code/sandboxing#native-sandbox-on-ubuntu-2310-and-later"
+  say ""
+  return 0
+}
+
 path_contains() {
   case ":$2:" in
     *":$1:"*) return 0 ;;
@@ -230,6 +261,9 @@ main() {
     say ""
     say "  export PATH=\"$global_bin:\$PATH\""
     say ""
+  fi
+  if [ "$os" = Linux ]; then
+    apparmor_userns_note || true
   fi
   if ! have_agent_cli; then
     say "Install and sign in to a coding agent, for example Claude Code:"

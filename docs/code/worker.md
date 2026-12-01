@@ -4,12 +4,14 @@ sidebarLabel: "Worker"
 description: "Use when running DevIntern as a long-running worker that picks up tracker tasks, handles PR reviews and CI failures, and runs as a service."
 section: "Automation"
 order: 2
-dateModified: 2026-11-28
+dateModified: 2026-12-01
 ---
 
 # Worker Daemon
 
 `devintern worker` runs DevIntern as a long-running daemon on your own machine. It picks up work for every repository in your [workspace](./workspaces.md) and runs it locally. Your code, credentials, and agent runs stay on your machine.
+
+To run it on a VPS or cloud VM, see [Run DevIntern on a Cloud VM](./cloud-vm.md).
 
 ## What the worker handles
 
