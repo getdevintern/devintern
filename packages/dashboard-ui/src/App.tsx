@@ -30,6 +30,7 @@ import { WorkspaceView } from "@/views/WorkspaceView";
 import { InboxView } from "@/views/InboxView";
 import { demoCtaUrl, isDemoMode } from "@/lib/demo";
 import { INBOX_HASH, parseHash, redirectHash, RUNS_HASH, runHash } from "@/lib/routes";
+import { centerHorizontally } from "@/lib/scroll";
 import type { Route } from "@/lib/routes";
 import { cn } from "@/lib/utils";
 
@@ -92,9 +93,10 @@ export function App() {
       nav.style.setProperty("--nav-fade-end", end ? "36px" : "0px");
     };
     const reveal = () => {
-      document
-        .querySelector(".dashboard-nav-link-active")
-        ?.scrollIntoView({ inline: "center", block: "nearest" });
+      const active = nav?.querySelector(".dashboard-nav-link-active");
+      // Scroll only the tab row: resize fires as a phone's URL bar hides on
+      // scroll, and scrollIntoView would also scroll the page back to the top.
+      if (nav && active) centerHorizontally(nav, active);
       fades();
     };
     reveal();
@@ -102,8 +104,12 @@ export function App() {
     void document.fonts?.ready.then(reveal);
     nav?.addEventListener("scroll", fades, { passive: true });
     // A resize can clip the active tab again; debounce so a drag costs one scroll.
+    // Height-only resizes (a phone's URL bar hiding mid-scroll) cannot clip it.
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let width = window.innerWidth;
     const onResize = () => {
+      if (window.innerWidth === width) return;
+      width = window.innerWidth;
       clearTimeout(timer);
       timer = setTimeout(reveal, 100);
     };
