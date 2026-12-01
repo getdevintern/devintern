@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -10,7 +10,13 @@ import {
   readWorkerRestartStatus,
 } from "../src/lib/worker/restart-request";
 import type { WorkerRestartStatus } from "../src/lib/worker/restart-request";
-import { parseWorkerRestartArgs, runWorkerRestartCommand } from "../src/lib/worker/restart-command";
+import {
+  parseWorkerRestartArgs,
+  runWorkerRestartCommand,
+  WORKER_RESTART_JSON_SCHEMA,
+  WORKER_RESTART_JSON_VERSION,
+  workerRestartExitCode,
+} from "../src/lib/worker/restart-command";
 import { startWorkerRestartWatcher } from "../src/lib/worker/restart-watcher";
 import { createTaskSupervisor, JobNotStartedError } from "../src/lib/worker/supervisor";
 import type { TaskSupervisor } from "../src/lib/worker/supervisor";
@@ -504,21 +510,156 @@ describe("worker restart command", () => {
     expect(statusReads).toBeLessThanOrEqual(10);
   });
 
+  test("stops waiting when the worker's lock disappears after acknowledging", async () => {
+    const dir = workspace();
+    let writtenId: string | undefined;
+    let statusReads = 0;
+    const locks: Array<LockStatus | null> = [lock(42), lock(42), null];
+    let lockReads = 0;
+    let clock = 1_000_000;
+    let out = "";
+    const exitCode = await runWorkerRestartCommand(["--when-idle", "--json"], {
+      workspaceDir: dir,
+      readLock: () => locks[Math.min(lockReads++, locks.length - 1)] ?? null,
+      readStatus: () => {
+        statusReads++;
+        return writtenId === undefined
+          ? null
+          : {
+              id: writtenId,
+              pid: 42,
+              state: "waiting",
+              requestedAt: 1_000,
+              updatedAt: 2_000,
+              running: 1,
+              queued: 0,
+              timeoutAt: 3_000,
+            };
+      },
+      writeRequest: (_dir, request) => {
+        writtenId = request.id;
+        return true;
+      },
+      clearRequest: () => undefined,
+      now: () => clock,
+      sleep: async () => {
+        clock += 1_000;
+      },
+      // Only the vanished lock may end the wait: the acknowledgement deadline
+      // is an hour away, as is the job-idle timeout.
+      ackTimeoutMs: 3_600_000,
+      write: (text) => {
+        out += text;
+      },
+    });
+    expect(exitCode).toBe(1);
+    expect(statusReads).toBeLessThan(5);
+    const report = JSON.parse(out) as { result: string; code?: string; error?: string };
+    expect(report.result).toBe("error");
+    expect(report.code).toBe("worker_gone");
+    expect(report.error).toContain("stopped before it restarted");
+  });
+
+  test("treats a replacement already holding the lock as restarted", async () => {
+    const dir = workspace();
+    let writtenId: string | undefined;
+    const locks: Array<LockStatus | null> = [lock(42), lock(42), lock(43)];
+    let lockReads = 0;
+    let clock = 1_000_000;
+    let out = "";
+    const exitCode = await runWorkerRestartCommand(["--when-idle", "--json"], {
+      workspaceDir: dir,
+      readLock: () => locks[Math.min(lockReads++, locks.length - 1)] ?? lock(42),
+      readStatus: () =>
+        writtenId === undefined
+          ? null
+          : {
+              id: writtenId,
+              pid: 42,
+              state: "waiting",
+              requestedAt: 1_000,
+              updatedAt: 2_000,
+              running: 1,
+              queued: 0,
+              timeoutAt: 3_000,
+            },
+      writeRequest: (_dir, request) => {
+        writtenId = request.id;
+        return true;
+      },
+      clearRequest: () => undefined,
+      clearStatus: () => undefined,
+      now: () => clock,
+      sleep: async () => {
+        clock += 1_000;
+      },
+      ackTimeoutMs: 3_600_000,
+      successorTimeoutMs: 3_600_000,
+      write: (text) => {
+        out += text;
+      },
+    });
+    expect(exitCode).toBe(0);
+    const report = JSON.parse(out) as { result: string; previousPid: number; pid: number };
+    expect(report.result).toBe("restarted");
+    expect(report.previousPid).toBe(42);
+    expect(report.pid).toBe(43);
+  });
+
+  test("replaces an abandoned request instead of reporting it as pending", async () => {
+    const dir = workspace();
+    writeFileSync(
+      join(dir, ".worker.restart-request.json"),
+      JSON.stringify({
+        id: "abandoned",
+        pid: 42,
+        requestedAt: Date.now() - 60_000,
+        timeoutMs: 3_600_000,
+      }),
+    );
+    let wrote = false;
+    let clock = Date.now();
+    let out = "";
+    const exitCode = await runWorkerRestartCommand(["--when-idle", "--timeout", "3600", "--json"], {
+      workspaceDir: dir,
+      readLock: () => lock(42),
+      readStatus: () => null,
+      writeRequest: () => {
+        wrote = true;
+        return true;
+      },
+      clearRequest: () => undefined,
+      now: () => clock,
+      sleep: async () => {
+        clock += 10_000;
+      },
+      write: (text) => {
+        out += text;
+      },
+    });
+    expect(wrote).toBe(true);
+    expect(exitCode).toBe(1);
+    const report = JSON.parse(out) as { result: string; code?: string };
+    expect(report.result).not.toBe("already_pending");
+    // The command ran the request instead: the worker simply never answered.
+    expect(report.code).toBe("no_response");
+  });
+
   test("waits for the worker status and reports the replacement pid", async () => {
     const dir = workspace();
     const written: { id?: string; timeoutMs?: number } = {};
     let statusReads = 0;
-    const locks: LockStatus[] = [lock(42), lock(42), lock(43)];
-    let lockReads = 0;
+    let restarting = false;
     let out = "";
     const exitCode = await runWorkerRestartCommand(["--when-idle", "--timeout", "5", "--json"], {
       workspaceDir: dir,
-      readLock: () => locks[Math.min(lockReads++, locks.length - 1)] ?? lock(42),
+      readLock: () => lock(restarting ? 43 : 42),
       readStatus: () => {
         statusReads++;
         const id = written.id;
         if (id === undefined) return null;
         const state = statusReads < 3 ? "waiting" : "restarting";
+        if (state === "restarting") restarting = true;
         return {
           id,
           pid: 42,
@@ -549,6 +690,190 @@ describe("worker restart command", () => {
     expect(report.result).toBe("restarted");
     expect(report.previousPid).toBe(42);
     expect(report.pid).toBe(43);
+  });
+
+  test("reports a replacement that has not come back as starting and exits 3", async () => {
+    const dir = workspace();
+    let writtenId: string | undefined;
+    let clearedStatus = false;
+    let out = "";
+    const exitCode = await runWorkerRestartCommand(["--when-idle", "--timeout", "5", "--json"], {
+      workspaceDir: dir,
+      readLock: () => lock(42),
+      readStatus: () =>
+        writtenId === undefined
+          ? null
+          : {
+              id: writtenId,
+              pid: 42,
+              state: "restarting",
+              requestedAt: 1_000,
+              updatedAt: 2_000,
+              running: 0,
+              queued: 0,
+              timeoutAt: 3_000,
+            },
+      writeRequest: (_dir, request) => {
+        writtenId = request.id;
+        return true;
+      },
+      clearRequest: () => undefined,
+      clearStatus: () => {
+        clearedStatus = true;
+      },
+      sleep: async () => undefined,
+      successorTimeoutMs: 0,
+      write: (text) => {
+        out += text;
+      },
+    });
+    expect(exitCode).toBe(3);
+    // The status stays on disk so `worker status` can report the handover.
+    expect(clearedStatus).toBe(false);
+    const report = JSON.parse(out) as {
+      result: string;
+      previousPid: number;
+      requestedAt?: number;
+      timeoutSeconds: number;
+    };
+    expect(report.result).toBe("starting");
+    expect(report.previousPid).toBe(42);
+    expect(typeof report.requestedAt).toBe("number");
+    // The successor wait, not the job-idle timeout, is what timed out.
+    expect(report.timeoutSeconds).toBe(0);
+  });
+
+  test("prints the still-starting hint in text mode", async () => {
+    const dir = workspace();
+    let writtenId: string | undefined;
+    let out = "";
+    const exitCode = await runWorkerRestartCommand(["--when-idle", "--timeout", "5"], {
+      workspaceDir: dir,
+      readLock: () => lock(42),
+      readStatus: () =>
+        writtenId === undefined
+          ? null
+          : {
+              id: writtenId,
+              pid: 42,
+              state: "restarting",
+              requestedAt: 1_000,
+              updatedAt: 2_000,
+              running: 0,
+              queued: 0,
+              timeoutAt: 3_000,
+            },
+      writeRequest: (_dir, request) => {
+        writtenId = request.id;
+        return true;
+      },
+      clearRequest: () => undefined,
+      clearStatus: () => undefined,
+      sleep: async () => undefined,
+      successorTimeoutMs: 0,
+      log: (line) => {
+        out += `${line}\n`;
+      },
+      error: (line) => {
+        out += `${line}\n`;
+      },
+    });
+    expect(exitCode).toBe(3);
+    expect(out).toContain("a worker had not come back within 0s");
+    expect(out).toContain("devintern worker status");
+  });
+
+  test("reports not_writable when the workspace rejects the request", async () => {
+    const dir = workspace();
+    let out = "";
+    const exitCode = await runWorkerRestartCommand(["--when-idle", "--json"], {
+      workspaceDir: dir,
+      readLock: () => lock(42),
+      readStatus: () => null,
+      writeRequest: () => false,
+      clearRequest: () => undefined,
+      write: (text) => {
+        out += text;
+      },
+    });
+    expect(exitCode).toBe(1);
+    const report = JSON.parse(out) as { result: string; code?: string; error?: string };
+    expect(report.result).toBe("error");
+    expect(report.code).toBe("not_writable");
+    expect(report.error).toContain(".worker.restart-request.json");
+  });
+
+  test("refuses a workspace config path that is a directory", async () => {
+    const dir = tempDir();
+    mkdirSync(join(dir, "workspace.toml"));
+    let out = "";
+    const exitCode = await runWorkerRestartCommand(["--when-idle", "--json"], {
+      workspaceDir: dir,
+      write: (text) => {
+        out += text;
+      },
+    });
+    expect(exitCode).toBe(1);
+    const report = JSON.parse(out) as { result: string; code?: string; error?: string };
+    expect(report.result).toBe("error");
+    expect(report.code).toBe("no_workspace");
+    expect(report.error).toContain("is a directory");
+  });
+
+  test("refuses when the workspace config is missing", async () => {
+    const dir = tempDir();
+    let out = "";
+    const exitCode = await runWorkerRestartCommand(["--when-idle", "--json"], {
+      workspaceDir: dir,
+      write: (text) => {
+        out += text;
+      },
+    });
+    expect(exitCode).toBe(1);
+    const report = JSON.parse(out) as { result: string; code?: string; error?: string };
+    expect(report.result).toBe("error");
+    expect(report.code).toBe("no_workspace");
+    expect(report.error).toContain("No workspace.toml");
+  });
+
+  test("prints invalid arguments as a JSON document", async () => {
+    let out = "";
+    const exitCode = await runWorkerRestartCommand(["--json"], {
+      write: (text) => {
+        out += text;
+      },
+    });
+    expect(exitCode).toBe(1);
+    const report = JSON.parse(out) as {
+      schema: string;
+      version: number;
+      result: string;
+      code?: string;
+      error?: string;
+    };
+    expect(report.schema).toBe(WORKER_RESTART_JSON_SCHEMA);
+    expect(report.version).toBe(WORKER_RESTART_JSON_VERSION);
+    expect(report.result).toBe("error");
+    expect(report.code).toBe("invalid_arguments");
+    expect(report.error).toContain("--when-idle");
+  });
+
+  test("maps each result to its documented exit code", () => {
+    const base = {
+      schema: WORKER_RESTART_JSON_SCHEMA,
+      version: WORKER_RESTART_JSON_VERSION,
+      workspaceDir: "/tmp/ws",
+    } as const;
+    const cases = [
+      ["restarted", 0],
+      ["already_pending", 0],
+      ["starting", 3],
+      ["released", 1],
+      ["error", 1],
+    ] as const;
+    for (const [result, expected] of cases) {
+      expect(workerRestartExitCode({ ...base, result }), result).toBe(expected);
+    }
   });
 
   test("reports a released hold as a non-zero result", async () => {

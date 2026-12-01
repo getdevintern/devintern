@@ -222,18 +222,23 @@ function pendingStatus(status: WorkerRestartStatus | null, pid: number): boolean
 }
 
 /**
- * Whether an unexpired request for the live worker is still pending.
+ * Whether a request for the live worker is still pending.
  *
  * The request stays on disk until the worker accepts it, and the worker writes
  * its first status before clearing it. A second command in either window must
  * not replace the first one's id, so the request itself counts as pending too.
+ * The window is the CLI's acknowledgement deadline, not the job-idle timeout:
+ * a request is only pending until the first CLI would have given up on it, so
+ * a file left behind by an interrupted command cannot block later restarts for
+ * up to a day.
  */
-function pendingRequest(request: WorkerRestartRequest | null, pid: number, now: number): boolean {
-  return (
-    request !== null &&
-    request.pid === pid &&
-    now < request.requestedAt + request.timeoutMs + REQUEST_GRACE_MS
-  );
+function pendingRequest(
+  request: WorkerRestartRequest | null,
+  pid: number,
+  now: number,
+  pendingWindowMs: number,
+): boolean {
+  return request !== null && request.pid === pid && now < request.requestedAt + pendingWindowMs;
 }
 
 /** Print the report in the requested format and return its exit code. */
@@ -321,6 +326,8 @@ function resolveRunningWorker(
 type AcceptedResult =
   | { kind: "restarting" }
   | { kind: "released"; status: WorkerRestartStatus }
+  | { kind: "replaced"; pid: number }
+  | { kind: "gone" }
   | { kind: "no_response" };
 
 /** Wait until the worker reports that it is restarting or released the hold. */
@@ -332,11 +339,21 @@ async function waitForRestartAccepted(options: {
   pollIntervalMs: number;
   ackTimeoutMs: number;
   readStatus: (workspaceDir: string) => WorkerRestartStatus | null;
+  readLock: (workspaceDir: string) => LockStatus | null;
   clearRequest: (workspaceDir: string) => void;
   progress: (line: string) => void;
 }): Promise<AcceptedResult> {
-  const { workspaceDir, request, now, sleep, pollIntervalMs, readStatus, clearRequest, progress } =
-    options;
+  const {
+    workspaceDir,
+    request,
+    now,
+    sleep,
+    pollIntervalMs,
+    readStatus,
+    readLock,
+    clearRequest,
+    progress,
+  } = options;
   const ackDeadline = request.requestedAt + options.ackTimeoutMs;
   let acknowledgedAt: number | undefined;
   let lastRunning: number | undefined;
@@ -352,6 +369,16 @@ async function waitForRestartAccepted(options: {
           progress(`   Waiting for ${status.running} running job(s) to finish...`);
         }
       }
+    }
+    // The status file only changes while its writer lives. If the worker dies,
+    // is killed, or another worker replaces it, the status can keep saying
+    // `waiting` forever, so the lock is the liveness authority here too.
+    const current = readLock(workspaceDir);
+    if (!current || current.running === false || current.pid === undefined) {
+      return { kind: "gone" };
+    }
+    if (current.running === true && current.pid !== request.pid) {
+      return { kind: "replaced", pid: current.pid };
     }
     // Before the first acknowledgement, only the short ack deadline applies:
     // an older worker without the watcher must fail promptly. Once the worker
@@ -397,6 +424,8 @@ interface PrepareRestartOptions {
   args: RestartCommandArgs;
   base: WorkerRestartReport;
   now: () => number;
+  /** How long the CLI waits for the worker to acknowledge a request. */
+  ackTimeoutMs: number;
   readLock: (workspaceDir: string) => LockStatus | null;
   readStatus: (workspaceDir: string) => WorkerRestartStatus | null;
   readRequest: (workspaceDir: string) => WorkerRestartRequest | null;
@@ -451,10 +480,19 @@ function prepareRestart(options: PrepareRestartOptions): PrepareRestartResult {
 
   // The request file is still present until the worker accepts it (and the
   // worker writes its first status before clearing it), so cover both windows
-  // by treating the unexpired request file as pending too.
+  // by treating a request inside the acknowledgement window as pending. An
+  // older file was abandoned (the CLI was interrupted before the worker read
+  // it) and is replaced below instead of blocking this command.
   const nowAt = now();
   const existingRequest = options.readRequest(workspaceDir);
-  if (pendingRequest(existingRequest, target.target.pid, nowAt)) {
+  if (
+    pendingRequest(
+      existingRequest,
+      target.target.pid,
+      nowAt,
+      options.ackTimeoutMs + REQUEST_GRACE_MS,
+    )
+  ) {
     return {
       kind: "pending",
       status: null,
@@ -488,6 +526,105 @@ function prepareRestart(options: PrepareRestartOptions): PrepareRestartResult {
     };
   }
   return { kind: "ready", request, requestedAt };
+}
+
+/**
+ * Delete the request only while it is still this command's.
+ *
+ * Once a worker accepted the request it already cleared the file, and another
+ * command may have written its own request for the replacement in the
+ * meantime; removing that one would make the other command time out.
+ */
+function clearOwnRequest(
+  workspaceDir: string,
+  request: WorkerRestartRequest,
+  readRequest: (workspaceDir: string) => WorkerRestartRequest | null,
+  clearRequest: (workspaceDir: string) => void,
+): void {
+  const current = readRequest(workspaceDir);
+  if (current === null || current.id === request.id) clearRequest(workspaceDir);
+}
+
+/**
+ * The report for an acknowledgement cut short by the worker going away.
+ *
+ * `gone` means no one holds the lock any more; `replaced` means a different
+ * worker does, so the restart this command asked for has already happened.
+ */
+function interruptedAcceptReport(options: {
+  workspaceDir: string;
+  accepted: Extract<AcceptedResult, { kind: "gone" } | { kind: "replaced" }>;
+  base: WorkerRestartReport;
+  request: WorkerRestartRequest;
+  requestedAt: number;
+  readStatus: (workspaceDir: string) => WorkerRestartStatus | null;
+  readRequest: (workspaceDir: string) => WorkerRestartRequest | null;
+  clearRequest: (workspaceDir: string) => void;
+  clearStatus: (workspaceDir: string) => void;
+}): WorkerRestartReport {
+  const { workspaceDir, accepted, base, request, requestedAt } = options;
+  clearOwnRequest(workspaceDir, request, options.readRequest, options.clearRequest);
+  if (accepted.kind === "gone") {
+    return {
+      ...base,
+      code: "worker_gone",
+      error: `The worker (pid ${request.pid}) stopped before it restarted. Start it with \`devintern worker\` or \`devintern worker service start\`.`,
+    };
+  }
+  if (options.readStatus(workspaceDir)?.id === request.id) {
+    options.clearStatus(workspaceDir);
+  }
+  return {
+    ...base,
+    result: "restarted",
+    previousPid: request.pid,
+    pid: accepted.pid,
+    requestedAt,
+  };
+}
+
+/**
+ * The report for a finished acknowledgement, or null when the worker is
+ * restarting and only the successor wait remains.
+ */
+function acceptedReport(options: {
+  accepted: AcceptedResult;
+  workspaceDir: string;
+  base: WorkerRestartReport;
+  request: WorkerRestartRequest;
+  requestedAt: number;
+  timeoutSeconds: number;
+  readStatus: (workspaceDir: string) => WorkerRestartStatus | null;
+  readRequest: (workspaceDir: string) => WorkerRestartRequest | null;
+  clearRequest: (workspaceDir: string) => void;
+  clearStatus: (workspaceDir: string) => void;
+}): WorkerRestartReport | null {
+  const { accepted, workspaceDir, base, request, requestedAt } = options;
+  if (accepted.kind === "released") {
+    return releasedReport(base, request.pid, requestedAt, accepted.status, options.timeoutSeconds);
+  }
+  if (accepted.kind === "gone" || accepted.kind === "replaced") {
+    return interruptedAcceptReport({
+      workspaceDir,
+      accepted,
+      base,
+      request,
+      requestedAt,
+      readStatus: options.readStatus,
+      readRequest: options.readRequest,
+      clearRequest: options.clearRequest,
+      clearStatus: options.clearStatus,
+    });
+  }
+  if (accepted.kind === "no_response") {
+    return {
+      ...base,
+      code: "no_response",
+      error:
+        "The running worker did not acknowledge the restart request. It may be an older DevIntern version; restart it with `devintern worker service restart`.",
+    };
+  }
+  return null;
 }
 
 /** The report for a worker that kept running after its idle timeout. */
@@ -587,6 +724,7 @@ export async function runWorkerRestartCommand(
   const now = deps.now ?? Date.now;
   const sleep = deps.sleep ?? ((ms: number) => Bun.sleep(ms));
   const pollIntervalMs = deps.pollIntervalMs ?? RESTART_POLL_INTERVAL_MS;
+  const ackTimeoutMs = deps.ackTimeoutMs ?? DEFAULT_ACKNOWLEDGEMENT_TIMEOUT_MS;
   const readLock =
     deps.readLock ?? ((dir: string) => LockManager.readLockStatus(dir, ".worker.lock"));
   const readStatus = deps.readStatus ?? readWorkerRestartStatus;
@@ -599,14 +737,14 @@ export async function runWorkerRestartCommand(
     args,
     base,
     now,
+    ackTimeoutMs,
     readLock,
     readStatus,
     readRequest,
     writeRequest: deps.writeRequest ?? writeWorkerRestartRequest,
     clearRequest,
   });
-  if (prepared.kind === "error") return done(prepared.report);
-  if (prepared.kind === "pending") return done(prepared.report);
+  if (prepared.kind !== "ready") return done(prepared.report);
 
   progress(
     `⏳ Asked the worker (pid ${prepared.request.pid}) to restart when idle; new work is held until running jobs finish.`,
@@ -617,30 +755,25 @@ export async function runWorkerRestartCommand(
     now,
     sleep,
     pollIntervalMs,
-    ackTimeoutMs: deps.ackTimeoutMs ?? DEFAULT_ACKNOWLEDGEMENT_TIMEOUT_MS,
+    ackTimeoutMs,
     readStatus,
+    readLock,
     clearRequest,
     progress,
   });
-  if (accepted.kind === "released") {
-    return done(
-      releasedReport(
-        base,
-        prepared.request.pid,
-        prepared.requestedAt,
-        accepted.status,
-        args.timeoutSeconds,
-      ),
-    );
-  }
-  if (accepted.kind === "no_response") {
-    return done({
-      ...base,
-      code: "no_response",
-      error:
-        "The running worker did not acknowledge the restart request. It may be an older DevIntern version; restart it with `devintern worker service restart`.",
-    });
-  }
+  const settled = acceptedReport({
+    accepted,
+    workspaceDir,
+    base,
+    request: prepared.request,
+    requestedAt: prepared.requestedAt,
+    timeoutSeconds: args.timeoutSeconds,
+    readStatus,
+    readRequest,
+    clearRequest,
+    clearStatus: deps.clearStatus ?? clearWorkerRestartStatus,
+  });
+  if (settled) return done(settled);
 
   progress("🔁 Running jobs finished; the worker is restarting on the current binary...");
   clearRequest(workspaceDir);
