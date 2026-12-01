@@ -73,12 +73,16 @@ export interface QueuedWorkItem {
   /** PR job: the worker job kind (`conflict`, `auto_merge`, `review`, `ci_fix`). */
   jobKind?: JobKind;
   /**
-   * PR job: what it waits on — `exclusive` (another job on the same PR is
+   * PR job (and an automation held by the daily cap): what it waits on — `exclusive` (another job on the same PR is
    * running), `repo` (the repository's per-repo limit), `global` (the worker's
-   * concurrency limit), or `memory` (host memory pressure).
+   * concurrency limit), `memory` (host memory pressure), or `daily-cap` (a
+   * per-day cap is reached).
    */
   waitingOn?: QueuedJobWaitReason;
-  /** PR job: when {@link waitingOn} is `memory`, the host probe's detailed reason. */
+  /**
+   * PR job: when {@link waitingOn} is `memory`, the host probe's detailed
+   * reason; when `daily-cap`, which cap is reached and when it resets.
+   */
   blockReason?: string;
   /** Ad-hoc / tracker: task keys this task depends on (tracker: its native blockers). */
   dependsOn?: string[];
@@ -467,6 +471,8 @@ export function prJobWaitMessage(waitingOn: QueuedJobWaitReason): string {
       return "Waiting for a free worker slot (max_concurrency)";
     case "memory":
       return "Waiting for the host to have enough free memory";
+    case "daily-cap":
+      return "Waiting for the daily cap to reset at local midnight (max_runs_per_day / max_agent_minutes_per_day)";
   }
 }
 
@@ -518,6 +524,24 @@ export function waitingAutomationToQueuedItem(
   };
 }
 
+/**
+ * A waiting automation whose supervisor job is held by the daily cap says so,
+ * instead of the scheduler's generic "waiting for a free worker slot".
+ */
+function withSupervisorDailyCap(
+  item: QueuedWorkItem,
+  jobs: readonly QueuedJobSnapshot[],
+): QueuedWorkItem {
+  const job = jobs.find((queued) => queued.source === `automation:${item.automationId}`);
+  if (job?.waitingOn !== "daily-cap") return item;
+  return {
+    ...item,
+    message: prJobWaitMessage(job.waitingOn),
+    waitingOn: job.waitingOn,
+    ...(job.blockReason !== undefined ? { blockReason: job.blockReason } : {}),
+  };
+}
+
 function retryToQueuedItem(
   retry: PendingRetry,
   lookupRun: QueuedWorkSources["lookupRun"],
@@ -561,22 +585,24 @@ export function collectQueuedWork(sources: QueuedWorkSources): QueuedWorkRespons
     .flatMap((path) => readPendingWebhookEvents(path))
     .slice(0, QUEUED_SOURCE_LIMIT)
     .map(webhookEventToQueuedItem);
+  let supervisorJobs: QueuedJobSnapshot[] = [];
+  try {
+    supervisorJobs = sources.listSupervisorJobs?.() ?? [];
+  } catch {
+    // Best-effort like the automation catalog.
+  }
   let automations: QueuedWorkItem[] = [];
   try {
     automations = (sources.listAutomations?.() ?? [])
       .map(waitingAutomationToQueuedItem)
-      .filter((item): item is QueuedWorkItem => item !== null);
+      .filter((item): item is QueuedWorkItem => item !== null)
+      .map((item) => withSupervisorDailyCap(item, supervisorJobs));
   } catch {
     // The scheduler catalog is best-effort here: the queue still lists the rest.
   }
-  let prJobs: QueuedWorkItem[] = [];
-  try {
-    prJobs = (sources.listSupervisorJobs?.() ?? [])
-      .map(supervisorJobToQueuedItem)
-      .filter((item): item is QueuedWorkItem => item !== null);
-  } catch {
-    // Best-effort like the automation catalog.
-  }
+  const prJobs = supervisorJobs
+    .map(supervisorJobToQueuedItem)
+    .filter((item): item is QueuedWorkItem => item !== null);
   const tracker = readTrackerDependencyWaits(sources.queueDbPath, QUEUED_SOURCE_LIMIT).map(
     trackerWaitToQueuedItem,
   );

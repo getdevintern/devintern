@@ -62,6 +62,7 @@ describe("deriveWorkerPlan", () => {
       agentStartMaxAttempts: 5,
       agentTimeoutMinutes: 60,
       quietHours: null,
+      dailyCaps: { maxRunsPerDay: null, maxAgentMinutesPerDay: null },
       usageLimits: "detected-and-waited-out",
     });
     expect(plan.limits.memory.enforced).toBe(true);
@@ -261,6 +262,8 @@ remote = "https://gitlab.com/acme/web.git"
 isolation = "best_effort_host"
 max_concurrency = 3
 max_concurrency_per_repo = 2
+max_runs_per_day = 20
+max_agent_minutes_per_day = 480
 
 [worker.schedule]
 active = ["09:00-18:00"]
@@ -282,11 +285,15 @@ timezone = "Europe/Berlin"
       agentStartMaxAttempts: 2,
       agentTimeoutMinutes: 90,
       quietHours: { active: ["09:00-18:00"], blocked: [], timezone: "Europe/Berlin" },
+      dailyCaps: { maxRunsPerDay: 20, maxAgentMinutesPerDay: 480 },
     });
     expect(plan.limits.memory.enforced).toBe(false);
     const text = renderWorkerPlan(plan).join("\n");
     expect(text).toContain("3 concurrent jobs, 2 per repo");
     expect(text).toContain("quiet hours: picks up work only 09:00-18:00 (Europe/Berlin)");
+    expect(text).toContain(
+      "at most 20 runs and 480 agent minutes per day (then new jobs wait until midnight)",
+    );
   });
 
   test("text output stays compact and never prints secret values", () => {
