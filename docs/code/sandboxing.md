@@ -99,9 +99,7 @@ DevIntern's write permissions (working directory, output directory, state direct
 
 ## Provider notes
 
-**native.** For Claude Code, this is the sandboxed Bash tool: it confines shell commands and their child processes, but not the agent's built-in file tools. For Codex, it is `--sandbox workspace-write`. The agent understands its own sandbox errors and adapts. If you want a boundary around the whole process, use `nono`. Antigravity isn't supported in native mode; use `nono` with it.
-
-**native on Ubuntu 23.10 and later.** On Linux, both harnesses sandbox commands with bubblewrap (`bwrap`). Ubuntu 23.10 and 24.04 block the unprivileged user namespaces it needs by default, so every sandboxed command fails with `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted`. Use `AGENT_SANDBOX=nono` (or `docker`) instead: nono uses Landlock and needs no user namespaces. Install it and pull the agent's pack as shown in [Setup at a glance](#setup-at-a-glance). `devintern sandbox` detects this case: it reports `native` as unavailable with this fix, and `auto` picks `nono`.
+**native.** On Ubuntu 23.10 and later, see [below](#native-sandbox-on-ubuntu-2310-and-later). For Claude Code, this is the sandboxed Bash tool: it confines shell commands and their child processes, but not the agent's built-in file tools. For Codex, it is `--sandbox workspace-write`. The agent understands its own sandbox errors and adapts. If you want a boundary around the whole process, use `nono`. Antigravity isn't supported in native mode; use `nono` with it.
 
 **nono.** Wraps the whole agent process, so it works with every harness and with worktree-based flows such as `address-review`. On Linux it works without extra profile setup, and PTY tools such as lefthook work. On macOS, DevIntern turns off Codex's and Muse's inner sandbox to avoid nesting; nono is the boundary there.
 
@@ -136,6 +134,23 @@ DevIntern's write permissions (working directory, output directory, state direct
   ]
 }
 ```
+
+### Native sandbox on Ubuntu 23.10 and later
+
+On Linux, both harnesses sandbox commands with bubblewrap (`bwrap`). Ubuntu 23.10 and later restrict unprivileged user namespaces through AppArmor, so a `bwrap` without an AppArmor profile fails every sandboxed command with `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted`. `devintern sandbox` detects this: it reports `native` as unavailable, and `auto` picks `nono`.
+
+The fix Codex recommends grants user namespaces to the system `bwrap` only:
+
+```bash
+sudo apt install bubblewrap apparmor-profiles
+sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
+sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+devintern sandbox   # native should now pass
+```
+
+The profile applies to `/usr/bin/bwrap`, which both harnesses prefer over a bundled copy. A `bwrap` copied to another path stays blocked. Avoid turning the restriction off for the whole host with `sysctl`.
+
+Without `sudo`, use `AGENT_SANDBOX=nono` instead: nono uses Landlock and needs no user namespaces. Install it and pull the agent's pack as shown in [Setup at a glance](#setup-at-a-glance).
 
 ## Claude Code native sandbox details
 

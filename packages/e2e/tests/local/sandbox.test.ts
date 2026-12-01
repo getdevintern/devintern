@@ -455,8 +455,9 @@ test.skipIf(!existsSync(cliPath) || process.platform !== "linux")(
       expect(text).toContain("Failed RTM_NEWADDR: Operation not permitted");
       expect(text).toContain(
         "Ubuntu's AppArmor blocks unprivileged user namespaces for bwrap; " +
-          "use AGENT_SANDBOX=nono (Landlock, no user namespaces) or docker",
+          "install the system bubblewrap package and load its AppArmor profile",
       );
+      expect(text).toContain("or use AGENT_SANDBOX=nono (Landlock, no user namespaces) or docker");
       expect(text).not.toContain("AGENT_SANDBOX=auto would pick: native");
     } finally {
       rmSync(root, { recursive: true, force: true });

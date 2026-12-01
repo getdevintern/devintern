@@ -47,7 +47,9 @@ const PROBE_TIMEOUT_MS = 5_000;
 /** Fix shown when bwrap fails the way Ubuntu's AppArmor userns restriction makes it. */
 export const APPARMOR_USERNS_HINT =
   "Ubuntu's AppArmor blocks unprivileged user namespaces for bwrap; " +
-  "use AGENT_SANDBOX=nono (Landlock, no user namespaces) or docker";
+  "install the system bubblewrap package and load its AppArmor profile " +
+  "(https://devintern.com/docs/code/sandboxing#native-sandbox-on-ubuntu-2310-and-later), " +
+  "or use AGENT_SANDBOX=nono (Landlock, no user namespaces) or docker";
 
 /** Outcome of running the probe command. */
 export interface BwrapProbeRun {
