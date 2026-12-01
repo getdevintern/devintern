@@ -48,6 +48,9 @@ if [ -f /usr/share/apparmor/extra-profiles/bwrap-userns-restrict ]; then
   try "C load profile" sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
 fi
 scenario "C restricted, bubblewrap + bwrap-userns-restrict"
+try "C nono install" sh -c 'curl -fsSL https://nono.sh/install.sh | sh'
+export PATH="$HOME/.local/bin:$HOME/.nono/bin:$PATH"
+try "C nono run codex sandbox workspace-write (nested, profile loaded)" nono run --allow "$WORK" --allow "$HOME/.codex" -- codex sandbox "${WW[@]}" -- sh -c 'echo hi > written3'
 
 # D: the community minimal profile (userns for /usr/bin/bwrap, unconfined)
 if [ -f /etc/apparmor.d/bwrap-userns-restrict ]; then sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict || true; sudo rm -f /etc/apparmor.d/bwrap-userns-restrict; fi
@@ -65,8 +68,6 @@ sudo apparmor_parser -R /etc/apparmor.d/bwrap || true; sudo rm -f /etc/apparmor.
 
 # E: nono, no profile, system bwrap removed (the customer's no-sudo path)
 sudo apt-get remove -y bubblewrap >/dev/null 2>&1 || true
-try "E install nono" sh -c 'curl -fsSL https://nono.sh/install.sh | sh'
-export PATH="$HOME/.local/bin:$HOME/.nono/bin:$PATH"
 try "E nono version" nono --version
 try "E nono pull codex" nono pull nolabs-ai/codex
 try "E nono run plain" nono run --allow "$WORK" -- sh -c 'echo ok > nono-written && cat nono-written'
