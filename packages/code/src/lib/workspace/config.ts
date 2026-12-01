@@ -14,6 +14,7 @@ import { parseEstimationEntries } from "../automation/estimation-config";
 import type { EstimationConfig } from "../automation/estimation-config";
 import { parseToml } from "./toml";
 import { parseExecutionMemory } from "./config-memory";
+import { parseDailyCaps } from "./config-daily-caps";
 import { readTeamPrFlags } from "./config-team-prs";
 import { parseTrackerSettings } from "./tracker-settings";
 import { validateManualOnlyReferences, workerWorkspaceView } from "./manual-only";
@@ -310,7 +311,8 @@ function parseWorkspaceSettings(
         message: "[workspace.execution].max_concurrency_per_repo must be a positive integer.",
       },
     ) ?? DEFAULT_MAX_CONCURRENCY_PER_REPO;
-  const { memory, jobMemoryMaxPercent } = parseExecutionMemory(executionTable, errors);
+  const memory = parseExecutionMemory(executionTable, errors);
+  const dailyCaps = parseDailyCaps(executionTable, errors);
   if (maxConcurrencyPerRepo > maxConcurrency) {
     errors.push(
       "[workspace.execution].max_concurrency_per_repo cannot exceed [workspace.execution].max_concurrency.",
@@ -352,7 +354,7 @@ function parseWorkspaceSettings(
   const gitAuthor = readGitAuthor(workspaceTable, "[workspace]", errors);
 
   return {
-    execution: { isolation, maxConcurrency, maxConcurrencyPerRepo, memory, jobMemoryMaxPercent },
+    execution: { isolation, maxConcurrency, maxConcurrencyPerRepo, ...memory, ...dailyCaps },
     worktreesTtlDays,
     dashboard,
     dashboardPort,

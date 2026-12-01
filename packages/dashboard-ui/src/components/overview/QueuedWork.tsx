@@ -50,6 +50,7 @@ function statusDetail(item: QueuedWorkItem, now: number): string | undefined {
   }
   if (item.attempts)
     return `${item.attempts} failed ${item.attempts === 1 ? "attempt" : "attempts"}`;
+  if (item.waitingOn === "daily-cap") return "Daily cap reached";
   if (item.kind === "automation") return "Waiting for a slot";
   if (item.kind === "pr-job") {
     if (item.waitingOn === "exclusive") return "Waiting for this PR";
@@ -207,7 +208,11 @@ function QueuedDetails({
             {item.message}
           </Fact>
         ) : null}
-        {item.blockReason ? <Fact label="Memory">{item.blockReason}</Fact> : null}
+        {item.blockReason ? (
+          <Fact label={item.waitingOn === "daily-cap" ? "Daily cap" : "Memory"}>
+            {item.blockReason}
+          </Fact>
+        ) : null}
         {item.lastError ? (
           <Fact label="Last error">
             <span className="text-danger">{item.lastError}</span>

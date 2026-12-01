@@ -71,6 +71,7 @@ import { EstimationAcquirer } from "../automation/estimation-acquirer";
 import { composeScheduledJobActions } from "../automation/scheduled-jobs";
 import { warnUninstalledHarnessPins } from "../agent/selection";
 import { createTaskSupervisor, JobNotStartedError } from "../worker/supervisor";
+import { dailyCapSupervisorOptions } from "../worker/daily-cap";
 import { hostMemorySupervisorOptions } from "../worker/host-memory";
 import { startJobCgroups } from "../worker/job-cgroup";
 import type { TaskSupervisor } from "../worker/supervisor";
@@ -951,10 +952,10 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
   const notificationDelivery = startNotificationMaintenance(state.dbPath, () => config);
   await startLoggedWorkerFailover(state.queue);
   const repoManager = new RepoManager(workspaceDir);
-  const supervisor = createTaskSupervisor(
-    config.workspace.execution,
-    hostMemorySupervisorOptions(),
-  );
+  const supervisor = createTaskSupervisor(config.workspace.execution, {
+    ...hostMemorySupervisorOptions(),
+    ...dailyCapSupervisorOptions(state.dbPath, () => config.workspace.execution),
+  });
   const orphanRecovery = await recoverOrphanedWorkspaceRuns({
     config,
     workspaceDir,
