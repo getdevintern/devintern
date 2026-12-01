@@ -267,7 +267,7 @@ function drawSplitBar(ctx: CanvasRenderingContext2D, split: AgentTimeSplit, top:
     part(
       split.offlineMs > 0 ? PAD_LEFT + offlineW : PAD_LEFT,
       formatCardHours(split.workingMs),
-      "alongside me",
+      "during work hours",
       C.primary,
     );
   }
@@ -337,7 +337,7 @@ export function chartWeeks(weeks: ShippedWeek[]): ShippedWeek[] {
 
 const SERIES = [
   { key: "mergedPrs", label: "PRs merged", color: C.primary },
-  { key: "teamPrsAutoMerged", label: "Team PRs auto-merged", color: C.teal },
+  { key: "teamPrsAutoMerged", label: "Teammate PRs auto-merged", color: C.teal },
   { key: "automationRuns", label: "Automations", color: C.amber },
 ] as const;
 
@@ -484,7 +484,7 @@ function drawAgentTimePanel(ctx: CanvasRenderingContext2D, scene: ShareCardScene
     ctx,
     [
       { label: "While I was offline", color: C.teal },
-      { label: "Working hours", color: C.primary },
+      { label: "During work hours", color: C.primary },
     ],
     PANEL_X + 26,
     top + h - 34,

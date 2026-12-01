@@ -67,7 +67,7 @@ const options = { window: "30d" as const, showBreakdown: true, showAgentTime: tr
 describe("shippedSummary", () => {
   test("uses the deduplicated shipped metric when the worker sends it", () => {
     const summary = shippedSummary(stats({ shipped, mergedPrs: 23 }));
-    expect(summary).toMatchObject({ total: 30, autoMerged: 7, complete: true });
+    expect(summary).toMatchObject({ total: 30, autoMerged: 7 });
     expect(summary.weeks).toHaveLength(1);
   });
 
@@ -75,7 +75,7 @@ describe("shippedSummary", () => {
     const summary = shippedSummary(
       stats({ mergedPrs: 5, mergedPrsPerWeek: [{ weekStart: "2026-11-23", count: 5 }] }),
     );
-    expect(summary).toMatchObject({ total: 5, mergedPrs: 5, automationRuns: 0, complete: false });
+    expect(summary).toMatchObject({ total: 5, mergedPrs: 5, automationRuns: 0 });
     expect(summary.weeks[0]).toEqual({
       weekStart: "2026-11-23",
       mergedPrs: 5,
@@ -121,17 +121,21 @@ describe("card content", () => {
       agentTimeSplit(activity, DEFAULT_WORKING_HOURS),
       options,
     );
-    expect(content.headline.emphasis).toBe(`30${NBSP}things`);
+    expect(content.headline).toEqual({
+      before: "My AI intern got ",
+      emphasis: `23${NBSP}PRs`,
+      after: " merged.",
+    });
     expect(content.body).toBe(
-      `23${NBSP}PRs merged (7 on its own), 4${NBSP}teammate PRs auto-merged, 3${NBSP}automation runs.`,
+      `It merged 7 of them itself once checks passed. It also auto-merged 4${NBSP}teammate PRs and ran 3${NBSP}automations.`,
     );
     expect(content.pill).toBe("12h agent time");
   });
 
-  test("older workers say merged PRs, never 'things'", () => {
+  test("older workers say merged PRs with no breakdown", () => {
     const summary = shippedSummary(stats({ mergedPrs: 1 }));
     const content = shippedCardContent(summary, null, options);
-    expect(content.headline.before).toBe("My AI intern merged ");
+    expect(content.headline.before).toBe("My AI intern got ");
     expect(content.headline.emphasis).toBe(`1${NBSP}PR`);
     expect(content.body).toBe("");
     expect(content.pill).toBeNull();
@@ -152,7 +156,7 @@ describe("card content", () => {
     const summary = shippedSummary(stats({ shipped }));
     const mostlyOffline = agentTimeSplit(activity, DEFAULT_WORKING_HOURS);
     expect(agentTimeCardContent(mostlyOffline, summary, options).pill).toBe(
-      "☾ 67% while I was offline",
+      "☾ 67% of it while I was offline",
     );
     const mostlyWorking = agentTimeSplit(activity, { startHour: 0, endHour: 24, days: [0, 1, 5] });
     expect(agentTimeCardContent(mostlyWorking, summary, options).pill).toBe("12h agent time");
@@ -166,7 +170,28 @@ describe("card content", () => {
       options,
     );
     expect(content.headline.emphasis).toBe("12h");
-    expect(content.body.startsWith(`And it shipped 30${NBSP}things: `)).toBe(true);
+    expect(content.body).toBe(
+      `It also got 23${NBSP}PRs merged, auto-merged 4${NBSP}teammate PRs and ran 3${NBSP}automations.`,
+    );
+  });
+
+  test("leads with automations when nothing merged", () => {
+    const summary = shippedSummary(
+      stats({
+        shipped: {
+          ...shipped,
+          total: 2,
+          mergedPrs: 0,
+          autoMerged: 0,
+          teamPrsAutoMerged: 0,
+          automationRuns: 2,
+        },
+      }),
+    );
+    const content = shippedCardContent(summary, null, options);
+    expect(content.headline.before).toBe("My AI intern ran ");
+    expect(content.headline.emphasis).toBe(`2${NBSP}automations`);
+    expect(content.body).toBe("");
   });
 });
 
@@ -195,7 +220,7 @@ describe("formatting and links", () => {
   test("post text uses plain spaces and the window", () => {
     const content = shippedCardContent(shippedSummary(stats({ shipped })), null, options);
     expect(sharePostText(content)).toBe(
-      "My AI intern shipped 30 things in the last 30 days. It runs on DevIntern:",
+      "My AI intern got 23 PRs merged in the last 30 days. It runs on DevIntern:",
     );
     const url = new URL(xIntentUrl("hi"));
     expect(url.searchParams.get("url")).toBe("https://devintern.com/?ref=share-card");

@@ -46,16 +46,11 @@ export interface ShippedSummary {
   teamPrsAutoMerged: number;
   automationRuns: number;
   weeks: ShippedWeek[];
-  /**
-   * False when the worker predates the deduplicated `shipped` metric and the
-   * total is merged PRs alone.
-   */
-  complete: boolean;
 }
 
 /**
  * Shipped work from `stats.shipped`, or merged PRs alone from workers that
- * predate it (`complete: false`, so copy never claims a breakdown it lacks).
+ * predate it (the other parts are zero, so copy never claims them).
  */
 export function shippedSummary(stats: Stats): ShippedSummary {
   const shipped = stats.shipped;
@@ -72,7 +67,6 @@ export function shippedSummary(stats: Stats): ShippedSummary {
         teamPrsAutoMerged: week.teamPrsAutoMerged,
         automationRuns: week.automationRuns,
       })),
-      complete: true,
     };
   }
   const mergedPrs = stats.mergedPrs ?? 0;
@@ -88,7 +82,6 @@ export function shippedSummary(stats: Stats): ShippedSummary {
       teamPrsAutoMerged: 0,
       automationRuns: 0,
     })),
-    complete: false,
   };
 }
 
@@ -165,29 +158,41 @@ export function plural(count: number, one: string, many = `${one}s`): string {
   return `${count.toLocaleString("en-US")}\u00a0${count === 1 ? one : many}`;
 }
 
+/** One kind of delivered work as a phrase: "got" + "23 PRs" + " merged". */
+interface WorkPhrase {
+  verb: string;
+  count: string;
+  after: string;
+}
+
 /**
- * The shipped breakdown as short phrases, zero parts left out. `noteAutoMerged`
- * adds how many merged PRs DevIntern merged itself.
+ * Delivered work as verb phrases, largest unit first and zero parts left out:
+ * merged PRs, teammates' PRs auto-merged, then automation runs.
  */
-export function shippedParts(summary: ShippedSummary, noteAutoMerged = false): string[] {
-  const parts: string[] = [];
+function workPhrases(summary: ShippedSummary): WorkPhrase[] {
+  const phrases: WorkPhrase[] = [];
   if (summary.mergedPrs > 0) {
-    const merged = plural(summary.mergedPrs, "PR merged", "PRs merged");
-    parts.push(
-      noteAutoMerged && summary.autoMerged > 0
-        ? `${merged} (${summary.autoMerged} on its own)`
-        : merged,
-    );
+    // The agent opens PRs; people or auto-merge merge them.
+    phrases.push({ verb: "got", count: plural(summary.mergedPrs, "PR"), after: " merged" });
   }
   if (summary.teamPrsAutoMerged > 0) {
-    parts.push(
-      plural(summary.teamPrsAutoMerged, "teammate PR auto-merged", "teammate PRs auto-merged"),
-    );
+    phrases.push({
+      verb: "auto-merged",
+      count: plural(summary.teamPrsAutoMerged, "teammate PR"),
+      after: "",
+    });
   }
   if (summary.automationRuns > 0) {
-    parts.push(plural(summary.automationRuns, "automation run"));
+    phrases.push({ verb: "ran", count: plural(summary.automationRuns, "automation"), after: "" });
   }
-  return parts;
+  return phrases;
+}
+
+/** "a", "a and b", "a, b and c". */
+function joinPhrases(phrases: WorkPhrase[]): string {
+  const parts = phrases.map((phrase) => `${phrase.verb} ${phrase.count}${phrase.after}`);
+  if (parts.length <= 1) return parts.join("");
+  return `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
 }
 
 /** What a card says; the renderer only lays it out. */
@@ -215,21 +220,29 @@ export function shippedCardContent(
   split: AgentTimeSplit | null,
   options: ShareCardOptions,
 ): ShareCardContent {
-  const parts = shippedParts(summary, true);
-  let body = "";
-  if (options.showBreakdown && parts.length > 1) {
-    body = `${parts.join(", ")}.`;
-  } else if (options.showBreakdown && summary.autoMerged > 0) {
-    body = `${summary.autoMerged} of them merged on its own once checks passed.`;
+  // Lead with one concrete unit (PRs when there are any) rather than a total
+  // of unlike things; the rest goes in the body.
+  const [lead, ...rest] = workPhrases(summary);
+  const sentences: string[] = [];
+  if (options.showBreakdown && summary.mergedPrs > 0 && summary.autoMerged > 0) {
+    const which =
+      summary.autoMerged === summary.mergedPrs
+        ? "all of them"
+        : `${summary.autoMerged.toLocaleString("en-US")} of them`;
+    sentences.push(`It merged ${which} itself once checks passed.`);
+  }
+  if (options.showBreakdown && rest.length > 0) {
+    sentences.push(`It also ${joinPhrases(rest)}.`);
   }
   return {
     kind: "shipped",
     kicker: WINDOW_KICKER[options.window],
-    // Without the deduplicated breakdown the total is merged PRs alone, so say so.
-    headline: summary.complete
-      ? { before: "My AI intern shipped ", emphasis: plural(summary.total, "thing"), after: "." }
-      : { before: "My AI intern merged ", emphasis: plural(summary.total, "PR"), after: "." },
-    body,
+    headline: {
+      before: `My AI intern ${lead?.verb ?? "got"} `,
+      emphasis: lead?.count ?? plural(0, "PR"),
+      after: `${lead ? lead.after : " merged"}.`,
+    },
+    body: sentences.join(" "),
     period: WINDOW_PHRASE[options.window],
     pill:
       options.showAgentTime && split && split.totalMs > 0
@@ -243,13 +256,9 @@ export function agentTimeCardContent(
   summary: ShippedSummary,
   options: ShareCardOptions,
 ): ShareCardContent {
-  let body = "";
-  if (options.showBreakdown && summary.total > 0) {
-    const parts = shippedParts(summary);
-    body = summary.complete
-      ? `And it shipped ${plural(summary.total, "thing")}${parts.length > 1 ? `: ${parts.join(", ")}` : ""}.`
-      : `And it merged ${plural(summary.total, "PR")}.`;
-  }
+  const phrases = workPhrases(summary);
+  const body =
+    options.showBreakdown && phrases.length > 0 ? `It also ${joinPhrases(phrases)}.` : "";
   const highlight = split.offlineShare > OFFLINE_HIGHLIGHT_SHARE;
   return {
     kind: "agent-time",
@@ -261,7 +270,7 @@ export function agentTimeCardContent(
     },
     body,
     pill: highlight
-      ? `☾ ${Math.round(split.offlineShare * 100)}% while I was offline`
+      ? `☾ ${Math.round(split.offlineShare * 100)}% of it while I was offline`
       : `${formatCardHours(split.totalMs)} agent time`,
     period: WINDOW_PHRASE[options.window],
   };

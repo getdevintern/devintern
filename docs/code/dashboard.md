@@ -127,7 +127,7 @@ The response matches `devintern worker add --json`: `{ id, taskKey, repo, status
 
 **Stats → Share** turns the selected window into an image for X, LinkedIn, or anywhere else. There are two cards:
 
-- **Shipped**: merged agent PRs, teammates' PRs DevIntern auto-merged, and automation runs, with each piece of work counted once.
+- **Shipped**: how many agent PRs merged, and how many merged on their own once checks passed, plus teammates' PRs DevIntern auto-merged and automations it ran.
 - **Agent time**: total agent hours, split into time while you were offline and time during your working hours. Set your working hours in the dialog; the browser remembers them.
 
 The dialog opens on whichever card tells the stronger story. Untick **Breakdown** or **Agent time** to leave those details off. The card shows totals only, never repository, ticket, or team names, and the image is made in your browser without uploading anything. **Post on X** and **LinkedIn** copy the image first, so you can paste it into the post.
