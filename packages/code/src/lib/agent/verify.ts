@@ -264,6 +264,7 @@ export async function verifyImplementation(
   // The verdict describes HEAD as it is now. Record it so the dashboard can
   // tell whether later commits (auto-review fixes) changed what was verified.
   const commitSha = deps.readHeadSha(workingDir);
+  const startedAt = Date.now();
   let prompt = "";
   let output = "";
   let feedback: ReviewFeedback | undefined;
@@ -297,6 +298,7 @@ export async function verifyImplementation(
       // path owns the report.
       if (isShuttingDown()) {
         recordRunStage("verify", {
+          startedAt,
           status: "skipped",
           summary: "Interrupted by shutdown",
           detail: {
@@ -317,6 +319,7 @@ export async function verifyImplementation(
         // its verdict), not the implementation: DevIntern's problem.
         noteRunFailure(failureFromError(error, "verify"));
         recordRunStage("verify", {
+          startedAt,
           status: "failed",
           summary: (error as Error).message,
           detail: {
@@ -345,6 +348,7 @@ export async function verifyImplementation(
   await saveVerification(state, prompt, feedback);
   console.log(`\n🔎 Verification: ${feedback.summary}`);
   recordRunStage("verify", {
+    startedAt,
     status: blocking.length === 0 ? "succeeded" : "failed",
     summary: feedback.summary,
     detail: boundedVerifyDetail(feedback, blocking, commitSha),

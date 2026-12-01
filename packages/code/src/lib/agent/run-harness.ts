@@ -585,6 +585,7 @@ function recordCompletedImplementation(input: RunAgentHarnessOptions, startedAt:
   const model = resolveAgentModel(input.harness.name);
   const effort = resolveAgentEffort();
   recordRunStage("implementation", {
+    startedAt,
     status: incomplete ? "failed" : "succeeded",
     summary: incomplete
       ? `incomplete implementation with ${input.harness.displayName}`
@@ -599,15 +600,20 @@ function recordCompletedImplementation(input: RunAgentHarnessOptions, startedAt:
   });
 }
 
-/** Read the report string from an already-recorded implementation stage. */
-function recordedImplementationReport(): string | undefined {
+/** Report and agent duration from an already-recorded implementation stage. */
+function recordedImplementation(): { report?: string; durationMs?: number } {
   const detail = latestRunStage("implementation")?.detail;
-  if (!detail) return undefined;
+  if (!detail) return {};
   try {
-    const parsed = JSON.parse(detail) as { report?: unknown };
-    return typeof parsed.report === "string" && parsed.report.trim() ? parsed.report : undefined;
+    const parsed = JSON.parse(detail) as { report?: unknown; durationMs?: unknown };
+    return {
+      ...(typeof parsed.report === "string" && parsed.report.trim()
+        ? { report: parsed.report }
+        : {}),
+      ...(typeof parsed.durationMs === "number" ? { durationMs: parsed.durationMs } : {}),
+    };
   } catch {
-    return undefined;
+    return {};
   }
 }
 
@@ -637,18 +643,22 @@ function recordHaltedImplementation(
   const taskDir = input.taskKey ? join(resolveOutputDir(), input.taskKey.toLowerCase()) : undefined;
   if (!taskDir || !hasRunStage("implementation")) return;
   const { report } = readImplementationReport(taskDir, startedAt);
-  const preservedReport = report ?? recordedImplementationReport();
+  const recorded = recordedImplementation();
+  const preservedReport = report ?? recorded.report;
   const reason = error instanceof Error ? error.message : String(error);
   const model = resolveAgentModel(input.harness.name);
   const effort = resolveAgentEffort();
   replaceRunStage("implementation", {
+    startedAt,
     status: "failed",
     summary: `implementation not delivered with ${input.harness.displayName}`,
     detail: {
       harness: input.harness.displayName,
       ...(model === undefined ? {} : { model }),
       ...(effort === undefined ? {} : { effort }),
-      durationMs: Date.now() - startedAt,
+      // The agent's own time, recorded when its session ended, not the whole
+      // run up to the delivery halt.
+      durationMs: recorded.durationMs ?? Date.now() - startedAt,
       ...(preservedReport === undefined ? {} : { report: preservedReport }),
       deliveryError: reason,
     },

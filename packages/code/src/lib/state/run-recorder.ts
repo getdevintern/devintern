@@ -20,6 +20,7 @@ import { computeRunActivity, hostTimeZone } from "./run-activity";
 import type { RunActivity } from "./run-activity";
 import { configureSqliteConnection } from "./sqlite";
 import { initRunsSchema } from "./run-schema";
+import { appendStageRow, replaceStageRows } from "./run-stage-rows";
 import { prepareQueueDbDirectory, resolveQueueDbPath } from "./webhook-queue";
 import { runOutputsDir, runOutputsPath } from "../workspace/paths";
 import {
@@ -176,10 +177,11 @@ export interface RunStageRecord {
   summary?: string;
   detail?: string; // JSON blob
   createdAt: number;
+  /** When the stage's work began; absent on records written before it was captured. */
+  startedAt?: number;
 }
 
-/** Cap persisted stage detail; truncation cuts mid-JSON, so keep JSON details below it. */
-export const MAX_DETAIL_LENGTH = 50_000;
+export { MAX_DETAIL_LENGTH } from "./run-stage-rows";
 
 export interface RunFilter {
   taskKey?: string;
@@ -381,6 +383,7 @@ export class RunStore {
    * @param status - Stage outcome
    * @param summary - One-line human-readable summary
    * @param detail - Structured detail (JSON-stringified), truncated if huge
+   * @param startedAt - Epoch ms when the stage's work began, when known
    */
   addStage(
     runId: number,
@@ -388,19 +391,9 @@ export class RunStore {
     status: StageStatus,
     summary?: string,
     detail?: string,
+    startedAt?: number,
   ): void {
-    this.db.run(
-      `INSERT INTO run_stages (run_id, stage, status, summary, detail, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      [
-        runId,
-        stage,
-        status,
-        summary ?? null,
-        detail ? detail.slice(0, MAX_DETAIL_LENGTH) : null,
-        Date.now(),
-      ],
-    );
+    appendStageRow(this.db, runId, { stage, status, summary, detail, startedAt });
   }
 
   /**
@@ -410,13 +403,15 @@ export class RunStore {
    * fact that contradicts it (for example, finalize writes the incomplete
    * summary after the implementation stage already recorded success). Replacing
    * instead of appending keeps the stage timeline and the latest-stage lookup
-   * consistent: the corrected status is the only one a reader sees.
+   * consistent: the corrected status is the only one a reader sees. The row
+   * keeps the replaced row's start unless `startedAt` is given.
    *
    * @param runId - Run id
    * @param stage - Pipeline stage name
    * @param status - Corrected stage outcome
    * @param summary - One-line human-readable summary
    * @param detail - Structured detail (JSON-stringified), truncated if huge
+   * @param startedAt - Epoch ms when the stage's work began, when known
    */
   replaceStage(
     runId: number,
@@ -424,22 +419,9 @@ export class RunStore {
     status: StageStatus,
     summary?: string,
     detail?: string,
+    startedAt?: number,
   ): void {
-    this.db.transaction(() => {
-      this.db.run(`DELETE FROM run_stages WHERE run_id = ? AND stage = ?`, [runId, stage]);
-      this.db.run(
-        `INSERT INTO run_stages (run_id, stage, status, summary, detail, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-        [
-          runId,
-          stage,
-          status,
-          summary ?? null,
-          detail ? detail.slice(0, MAX_DETAIL_LENGTH) : null,
-          Date.now(),
-        ],
-      );
-    })();
+    replaceStageRows(this.db, runId, { stage, status, summary, detail, startedAt });
   }
 
   /**
@@ -1057,6 +1039,7 @@ export class RunStore {
       summary: (row.summary as string | null) ?? undefined,
       detail: (row.detail as string | null) ?? undefined,
       createdAt: row.created_at as number,
+      ...(typeof row.started_at === "number" ? { startedAt: row.started_at } : {}),
     }));
   }
 
@@ -1227,22 +1210,28 @@ export function beginRunStep(step: string): () => void {
   }
 }
 
+/** Stage outcome, summary, detail, and when its work began (the dashboard orders by it). */
+interface RunStageInput {
+  status: StageStatus;
+  summary?: string;
+  detail?: unknown;
+  startedAt?: number;
+}
+
 /**
  * Record a pipeline stage for the current run (no-op when no run is active).
  *
  * @param stage - Pipeline stage name
  * @param data - Stage outcome, summary, and optional structured detail
  */
-export function recordRunStage(
-  stage: RunStage,
-  data: { status: StageStatus; summary?: string; detail?: unknown },
-): void {
+export function recordRunStage(stage: RunStage, data: RunStageInput): void {
   if (currentStore === null || currentRunId === null) {
     return;
   }
   try {
     const detail = data.detail === undefined ? undefined : JSON.stringify(data.detail);
-    currentStore.addStage(currentRunId, stage, data.status, data.summary, detail);
+    const { status, summary, startedAt } = data;
+    currentStore.addStage(currentRunId, stage, status, summary, detail, startedAt);
   } catch (error) {
     warnOnce(`stage:${stage}`, error);
   }
@@ -1260,16 +1249,14 @@ export function recordRunStage(
  * @param stage - Pipeline stage name
  * @param data - Corrected stage outcome, summary, and optional structured detail
  */
-export function replaceRunStage(
-  stage: RunStage,
-  data: { status: StageStatus; summary?: string; detail?: unknown },
-): void {
+export function replaceRunStage(stage: RunStage, data: RunStageInput): void {
   if (currentStore === null || currentRunId === null) {
     return;
   }
   try {
     const detail = data.detail === undefined ? undefined : JSON.stringify(data.detail);
-    currentStore.replaceStage(currentRunId, stage, data.status, data.summary, detail);
+    const { status, summary, startedAt } = data;
+    currentStore.replaceStage(currentRunId, stage, status, summary, detail, startedAt);
   } catch (error) {
     warnOnce(`stage:${stage}`, error);
   }

@@ -23,6 +23,7 @@ import { DELEGATED_RUN, DELEGATING_AUTOMATION, seedLineage } from "./seed-lineag
 import {
   FEATURED,
   FEATURED_DESCRIPTION,
+  FEATURED_REVIEW_SUMMARY,
   FEATURED_VERIFIED_SHA,
   featuredDelivery,
   featuredReviewDetail,
@@ -923,17 +924,11 @@ function seedStages(runId: number, run: DemoRun, started: number): void {
   stage(
     "auto_review",
     "succeeded",
-    featured ? "Approved after 1 iteration; no blocking findings." : "Approved after 1 iteration.",
+    featured ? FEATURED_REVIEW_SUMMARY : "Approved after 1 iteration.",
     at(0.94),
-    {
-      iterations: 1,
-      success: true,
-      finalFeedback: {
-        summary: featured ? "Approved after 1 iteration; no blocking findings." : "Approved.",
-        items: [],
-      },
-      ...(featured ? featuredReviewDetail() : {}),
-    },
+    featured
+      ? featuredReviewDetail()
+      : { iterations: 1, success: true, finalFeedback: { summary: "Approved.", items: [] } },
   );
   if (featured) featuredDelivery(stage, at(0.98));
   stage("outcome", "succeeded", defaultReason(run), at(1));

@@ -25,17 +25,67 @@ export const FEATURED_HEAD_SHA = "06f893b611111111111111111111111111111111";
 /** Commits added between verification and the pushed head. */
 export const FEATURED_COMMITS_AFTER = 1;
 
-/** Self-review detail fields: the final reviewed commit and every round's SHA. */
-export function featuredReviewDetail(): {
-  commitSha: string;
-  rounds: Array<{ iteration: number; commitSha: string }>;
-} {
+/** Summary line of the featured run's self-review stage. */
+export const FEATURED_REVIEW_SUMMARY = "1 fix cycle(s), approved";
+
+/**
+ * Self-review detail for the featured run: two review rounds. Round 1 asked for
+ * a fix and the fix pass reported what it changed; round 2 reviewed the pushed
+ * head, approved, and left a low-priority note open.
+ */
+export function featuredReviewDetail(): Record<string, unknown> {
+  const leftOpen = {
+    priority: "low",
+    category: "documentation",
+    file: "src/auth/rate-limit.ts",
+    line: "12",
+    issue: "The window size constants have no comment explaining the chosen limits.",
+  };
   return {
+    iterations: 1,
+    success: true,
+    stopReason: "approved",
     commitSha: FEATURED_HEAD_SHA,
     rounds: [
-      { iteration: 1, commitSha: FEATURED_VERIFIED_SHA },
-      { iteration: 2, commitSha: FEATURED_HEAD_SHA },
+      {
+        iteration: 1,
+        commitSha: FEATURED_VERIFIED_SHA,
+        approved: false,
+        summary: "The limiter works, but unknown accounts take a different code path.",
+        blocking: 1,
+        total: 2,
+        items: [
+          {
+            priority: "high",
+            category: "security",
+            file: "src/routes/password-reset.ts",
+            line: "41-48",
+            issue:
+              "Unknown emails return before the limiter runs, so response timing reveals which addresses are registered.",
+          },
+          {
+            priority: "low",
+            category: "testing",
+            file: "tests/password-reset.test.ts",
+            issue: "The 429 test does not assert the Retry-After value.",
+          },
+        ],
+        fixed: 1,
+        fixSummary:
+          "Moved the limiter ahead of the account lookup so known and unknown emails share one code path, and added a test that both get identical responses.",
+      },
+      {
+        iteration: 2,
+        commitSha: FEATURED_HEAD_SHA,
+        approved: true,
+        summary: "Approved; one documentation note.",
+        blocking: 0,
+        total: 1,
+        items: [leftOpen],
+      },
     ],
+    finalFeedback: { summary: "Approved; one documentation note.", items: [leftOpen] },
+    unresolved: [],
   };
 }
 
