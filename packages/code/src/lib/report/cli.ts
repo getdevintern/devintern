@@ -18,6 +18,7 @@ import { DEFAULT_REPORT_ENDPOINT } from "./client";
 import { resolveIdentity } from "./identity";
 import { readStoredIdentity } from "./session";
 import { REPORT_IDENTIFIERS, summarizeReportPayload } from "./preview";
+import type { ReportPreviewSummary } from "./preview";
 import {
   findSpoolEntry,
   isBugReportPayload,
@@ -69,7 +70,7 @@ Options:
   --task <KEY>          Attach the latest run for a task key
   --log <path>          Attach a log tail (repeatable)
   --no-logs             Do not attach log text
-  --no-diagnostics      Skip run metadata and logs
+  --no-diagnostics      Skip run metadata, logs, and worker readiness
   --email <address>     Contact address for an anonymous report
   --share-identifiers   Include the task key and repository slug
   --print               Print the redacted payload and exit (no network)
@@ -291,6 +292,20 @@ async function promptMultiline(): Promise<string | null> {
   }
 }
 
+/** One preview line for the worker readiness section. */
+function renderReadinessLine(readiness: NonNullable<ReportPreviewSummary["readiness"]>): string {
+  if (readiness.error) {
+    return `  • readiness: not attached (${readiness.error})`;
+  }
+  const parts = [`${readiness.checks} doctor check(s)`];
+  if (readiness.failing.length > 0) parts.push(`failing: ${readiness.failing.join(", ")}`);
+  if (readiness.warnings > 0) parts.push(`${readiness.warnings} warning(s)`);
+  if (readiness.sandbox) {
+    parts.push(`sandbox: ${readiness.sandbox}${readiness.sandboxFails ? " (next run fails)" : ""}`);
+  }
+  return `  ✓ readiness: ${parts.join(", ")}`;
+}
+
 /** Human-readable preview of what the payload contains. */
 function renderPreview(payload: BugReportPayload, bytes: number): string {
   const summary = summarizeReportPayload(payload, {
@@ -313,6 +328,9 @@ function renderPreview(payload: BugReportPayload, bytes: number): string {
   if (logs.length > 0) {
     const logBytes = Buffer.byteLength(JSON.stringify(payload.context?.logs ?? []), "utf8");
     lines.push(`  ✓ logs: ${logs.length} attachment(s), ${formatBytes(logBytes)}`);
+  }
+  if (summary.readiness) {
+    lines.push(renderReadinessLine(summary.readiness));
   }
   if (summary.evidenceCount > 0) {
     lines.push(`  ✓ evidence: ${summary.evidenceCount} item(s)`);
@@ -573,6 +591,9 @@ export async function runReportCommand(argv: string[]): Promise<never> {
     configDir,
     ...(email ? { contactEmail: email } : {}),
     ...(options.endpoint ? { endpoint: options.endpoint } : {}),
+    // Worker readiness, only when a workspace.toml exists on this host.
+    readiness: async () =>
+      (await import("./readiness-source")).collectWorkspaceReadiness(process.env),
   });
 
   let prepared: PreparedReport;
