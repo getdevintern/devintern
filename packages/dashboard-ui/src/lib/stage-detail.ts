@@ -333,7 +333,8 @@ function parseAutoReview(obj: Record<string, unknown>): KnownShape | null {
       markdown = summary;
     }
     const items = (ff as { items?: unknown }).items;
-    if (Array.isArray(items)) {
+    // Records with per-round detail show the final findings on the last round.
+    if (Array.isArray(items) && !hasRoundDetail(obj)) {
       const reviewItems = toReviewItems(items);
       if (reviewItems.length > 0) {
         fields.push({ label: "Feedback", value: { kind: "reviewItems", items: reviewItems } });
@@ -342,6 +343,14 @@ function parseAutoReview(obj: Record<string, unknown>): KnownShape | null {
   }
 
   return knownShapeResult(markdown, fields);
+}
+
+/** Whether an auto-review detail records each round's findings (newer records). */
+export function hasRoundDetail(obj: Record<string, unknown>): boolean {
+  return (
+    Array.isArray(obj.rounds) &&
+    obj.rounds.some((round) => isObject(round) && typeof round.total === "number")
+  );
 }
 
 /**
@@ -392,7 +401,7 @@ function parseVerify(obj: Record<string, unknown>): KnownShape | null {
 }
 
 /** Map raw review/verification findings to the shared render model. */
-function toReviewItems(items: unknown[]): ReviewItem[] {
+export function toReviewItems(items: unknown[]): ReviewItem[] {
   return items.filter(isObject).map((item) => ({
     priority: String((item as { priority?: unknown }).priority ?? "info"),
     category: String((item as { category?: unknown }).category ?? "—"),

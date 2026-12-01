@@ -46,6 +46,17 @@ export interface ForgeRemoteOptions {
   token: string;
   /** Project labels the forge serves; defaults to none. */
   labels?: string[];
+  /**
+   * Instance URL the worker sees for the forge (remote URL and
+   * `GITLAB_CODE_HOST_URL`), for example a front composing it with a tracker
+   * fake. Defaults to the forge's own base URL.
+   */
+  instanceUrl?: (forge: FakeGitlabForge) => string;
+  /**
+   * Set `GITLAB_CODE_HOST_TOKEN` to `token` (default true). False leaves it
+   * unset, so the code host must reuse (or refuse) the tracker token.
+   */
+  codeHostToken?: boolean;
 }
 
 /**
@@ -71,12 +82,14 @@ export async function startForgeRemote(
     mergeRequestCreation: { labels: options.labels ?? [] },
   });
   try {
-    const remoteUrl = `${forge.baseUrl}/${FAKE_GITLAB_PROJECT_PATH}.git`;
+    const instanceUrl = options.instanceUrl?.(forge) ?? forge.baseUrl;
+    const remoteUrl = `${instanceUrl}/${FAKE_GITLAB_PROJECT_PATH}.git`;
     Object.assign(worker.env, {
       DEVINTERN_EXPERIMENTAL_GITLAB_CODE_HOST: "true",
-      GITLAB_CODE_HOST_URL: forge.baseUrl,
-      GITLAB_CODE_HOST_TOKEN: options.token,
+      GITLAB_CODE_HOST_URL: instanceUrl,
     });
+    if (options.codeHostToken === false) delete worker.env.GITLAB_CODE_HOST_TOKEN;
+    else worker.env.GITLAB_CODE_HOST_TOKEN = options.token;
     installForgeGitRewrite(worker, options.gitBin, remoteUrl);
     const tomlPath = join(worker.workspaceDir, "workspace.toml");
     const remoteLine = `remote = "${worker.remote}"`;

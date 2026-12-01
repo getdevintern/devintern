@@ -9,7 +9,8 @@
  *   `assignee_username`, `per_page`; answers with an `X-Total` header)
  * - `GET  /projects/:id/issues/:iid`, `PUT /projects/:id/issues/:iid`
  *   (`title`, `description`, `labels`, `add_labels`, `remove_labels`, `state_event`)
- * - `GET  /projects/:id/labels`
+ * - `GET  /projects/:id/labels`, `GET /projects/:id/labels/:name`,
+ *   `POST /projects/:id/labels` (recorded in {@link FakeGitLabIssues.labelCreations})
  * - `GET|POST /projects/:id/issues/:iid/notes`, `PUT …/notes/:note_id`
  * - `GET  /projects/:id/issues/:iid/links` (`link_type` relative to `:iid`)
  *
@@ -78,6 +79,13 @@ export interface FakeGitLabRequest {
   at: number;
 }
 
+/** A `POST /projects/:id/labels` body the fake accepted. */
+export interface FakeGitLabLabelCreation {
+  name: string;
+  color: string;
+  description?: string;
+}
+
 /** Issue-list filters the fake received (never headers or tokens). */
 export interface FakeGitLabSearch {
   params: Record<string, string>;
@@ -120,6 +128,7 @@ export class FakeGitLabIssues {
   private readonly log: FakeGitLabRequest[] = [];
   private readonly searches: FakeGitLabSearch[] = [];
   private readonly unexpected: FakeGitLabRequest[] = [];
+  private readonly createdLabels: FakeGitLabLabelCreation[] = [];
   /** Per-issue HTTP status the links endpoint answers instead of the links. */
   private readonly linkFaults = new Map<number, number>();
   private nextIid = 1;
@@ -226,6 +235,14 @@ export class FakeGitLabIssues {
     this.require(iid).updated_at = this.stamp();
   }
 
+  /** Change the title or description, as a human edit would (bumps `updated_at`). */
+  editIssue(iid: number, input: { title?: string; description?: string }): void {
+    const issue = this.require(iid);
+    if (input.title !== undefined) issue.title = input.title;
+    if (input.description !== undefined) issue.description = input.description;
+    issue.updated_at = this.stamp();
+  }
+
   issue(iid: number): Readonly<FakeGitLabIssueRecord> {
     return this.require(iid);
   }
@@ -246,6 +263,11 @@ export class FakeGitLabIssues {
   /** Issue-list requests with their filters and returned iids. */
   searchRequests(): FakeGitLabSearch[] {
     return [...this.searches];
+  }
+
+  /** Labels created through `POST /projects/:id/labels`, in order. */
+  get labelCreations(): FakeGitLabLabelCreation[] {
+    return [...this.createdLabels];
   }
 
   /** Requests to routes or projects the fake does not implement. */
@@ -321,6 +343,9 @@ export class FakeGitLabIssues {
     const rest = path.slice(prefix.length);
 
     if (method === "GET" && rest === "/labels") return this.listLabels();
+    if (method === "POST" && rest === "/labels") return this.createLabel(await readBody(request));
+    const labelMatch = rest.match(/^\/labels\/([^/]+)$/);
+    if (method === "GET" && labelMatch) return this.getLabel(decodeURIComponent(labelMatch[1]!));
     if (method === "GET" && rest === "/issues") return this.searchIssues(url);
 
     const issueMatch = rest.match(/^\/issues\/(\d+)(\/.*)?$/);
@@ -376,6 +401,39 @@ export class FakeGitLabIssues {
     return json(
       this.projectLabels.map((name, index) => ({ id: 500 + index, name, description: null })),
     );
+  }
+
+  private renderLabel(name: string) {
+    const index = this.projectLabels.indexOf(name);
+    const created = this.createdLabels.find((label) => label.name === name);
+    return {
+      id: 500 + index,
+      name,
+      color: created?.color ?? "#6699cc",
+      description: created?.description ?? null,
+    };
+  }
+
+  private getLabel(name: string): Response {
+    if (!this.projectLabels.includes(name)) return json({ message: "404 Label Not Found" }, 404);
+    return json(this.renderLabel(name));
+  }
+
+  private createLabel(body: Record<string, unknown>): Response {
+    const { name, color, description } = body;
+    if (typeof name !== "string" || !name || typeof color !== "string" || !color) {
+      return json({ message: "name is missing, color is missing" }, 400);
+    }
+    if (this.projectLabels.includes(name)) {
+      return json({ message: "Label already exists" }, 409);
+    }
+    this.projectLabels.push(name);
+    this.createdLabels.push({
+      name,
+      color,
+      ...(typeof description === "string" ? { description } : {}),
+    });
+    return json(this.renderLabel(name), 201);
   }
 
   private searchIssues(url: URL): Response {

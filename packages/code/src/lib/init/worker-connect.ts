@@ -2,6 +2,7 @@
 
 import { existsSync } from "fs";
 import { dirname, resolve } from "path";
+import { writeStderr, writeStdout } from "../cli/stdio";
 
 import { workerLoginCommandFor } from "../account/worker-pilot";
 import { Utils } from "../utils";
@@ -795,11 +796,11 @@ export async function runWorkerConnectCommand(
   if (!parsed.json || deps.sink) return runParsedConnect(parsed, deps);
 
   const sink: JsonSink = { docs: [], errors: [] };
-  const writeStdout = deps.writeStdout ?? ((text: string) => process.stdout.write(text));
-  const writeStderr = deps.writeStderr ?? ((text: string) => process.stderr.write(text));
-  await withLogsOnStderr(sink, writeStderr, () => runParsedConnect(parsed, { ...deps, sink }));
+  const stdout = deps.writeStdout ?? writeStdout;
+  const stderr = deps.writeStderr ?? writeStderr;
+  await withLogsOnStderr(sink, stderr, () => runParsedConnect(parsed, { ...deps, sink }));
   const doc: ConnectJsonDocument = buildConnectDocument(parsed.target, sink.docs);
-  writeStdout(`${JSON.stringify(doc, null, 2)}\n`);
+  stdout(`${JSON.stringify(doc, null, 2)}\n`);
   return exitCodeForResult(doc.result);
 }
 

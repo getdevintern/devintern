@@ -627,7 +627,12 @@ export function RunDetailView({ runId }: { runId: number; onBack?: () => void })
                 />
               ) : null}
               <SpawnedWorkSection spawned={data.lineage?.spawned} />
-              <Timeline run={run} stages={data.stages} compact={Boolean(report)} />
+              <Timeline
+                run={run}
+                stages={data.stages}
+                artifacts={data.artifacts}
+                compact={Boolean(report)}
+              />
             </div>
             <aside aria-label="Run facts" className="rd-rail space-y-6">
               <Facts run={run} attempt={attempt} total={total} parent={data.lineage?.parent} />

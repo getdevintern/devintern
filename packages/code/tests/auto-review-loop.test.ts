@@ -6,6 +6,7 @@ import type { AgentHarness } from "@devintern/agent-harness";
 
 import { runAutoReviewLoop } from "../src/lib/review/auto-review-loop";
 import { autoReviewStage, formatOpenReviewFindings } from "../src/lib/review/auto-review-result";
+import { MAX_DETAIL_LENGTH } from "../src/lib/state/run-recorder";
 import {
   detectNonConvergence,
   extractIdentifiers,
@@ -426,6 +427,69 @@ describe("runAutoReviewLoop", () => {
       ],
     });
   });
+
+  test("records each review round's verdict, findings, and fix report", async () => {
+    const { deps } = fakeDeps([unapproved, approvedWithItems]);
+    const result = await run(deps, 2, "medium");
+    const detail = autoReviewStage(result).detail;
+
+    expect(detail.rounds).toEqual([
+      {
+        iteration: 1,
+        approved: false,
+        summary: "One blocking finding remains.",
+        blocking: 1,
+        total: 1,
+        items: [
+          {
+            priority: "medium",
+            category: "code-quality",
+            file: "src/a.ts",
+            line: "1",
+            issue: "The exported value is never asserted.",
+          },
+        ],
+        fixed: 1,
+        fixSummary: "applied",
+      },
+      {
+        iteration: 2,
+        approved: true,
+        summary: "Approve; one small note.",
+        blocking: 0,
+        total: 1,
+        items: [
+          {
+            priority: "low",
+            category: "code-quality",
+            file: "src/a.ts",
+            line: "1",
+            issue: "Rename the helper.",
+          },
+        ],
+      },
+    ]);
+  });
+
+  test("drops round findings oldest first to keep the stage detail parseable", async () => {
+    const huge = (n: number): ReviewFeedback => ({
+      summary: `Round ${n}.`,
+      approved: false,
+      items: Array.from({ length: 25 }, (_, i) => ({
+        ...distinct(n * 100 + i),
+        issue: `${"x".repeat(300)} ${n}-${i}`,
+      })),
+    });
+    const { deps } = fakeDeps([huge(1), huge(2), huge(3), huge(4)]);
+    // Repeated-finding detection must not stop the loop early here.
+    const result = await run(deps, 3, "medium");
+    const detail = autoReviewStage(result).detail;
+
+    expect(JSON.stringify(detail).length).toBeLessThan(MAX_DETAIL_LENGTH);
+    expect(detail.rounds?.[0]?.items).toBeUndefined();
+    expect(detail.rounds?.at(-1)?.items?.length).toBe(25);
+    expect(detail.rounds?.map((round) => round.total)).toEqual(detail.rounds?.map(() => 25));
+  });
 });
 
 describe("convergence checks", () => {
@@ -577,5 +641,22 @@ describe("convergence checks", () => {
     expect(detectNonConvergence([2, 2], [again, fresh], [old])).toBeNull();
     expect(detectNonConvergence([3, 2], [again, again, fresh], [old])).toBe("repeated_findings");
     expect(detectNonConvergence([1], [again], [])).toBeNull();
+  });
+});
+
+describe("autoReviewStage with a thrown value", () => {
+  test("a non-Error throw is recorded as a failed stage instead of throwing", () => {
+    expect(autoReviewStage("boom", 1)).toEqual({
+      status: "failed",
+      summary: "loop errored: boom",
+      detail: { stopReason: "error" },
+      startedAt: 1,
+    });
+    expect(autoReviewStage({ code: 1 }).summary).toBe("loop errored: [object Object]");
+    expect(autoReviewStage(undefined).status).toBe("failed");
+  });
+
+  test("an Error keeps its message", () => {
+    expect(autoReviewStage(new Error("spawn failed")).summary).toBe("loop errored: spawn failed");
   });
 });
