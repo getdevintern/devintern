@@ -62,6 +62,7 @@ import type { WorkerLogsResult } from "../observability/worker-logs";
 import { resolveWorkspaceDir, workspaceDbPath } from "../workspace/paths";
 import { probeDatabase } from "./database-probe";
 import { summarizeStartupFailure } from "./lifecycle";
+import type { DailyCapStatus } from "./daily-cap";
 
 /** Top-level `devintern worker` subcommands handled here. */
 export const WORKER_READ_COMMANDS = [
@@ -915,6 +916,7 @@ function renderStatus(body: {
   dbMissing: boolean;
   relay?: RelayWorkerView | null;
   agentStartFailures?: AgentStartFailureView[];
+  dailyCap?: DailyCapStatus;
 }): string {
   const { queue } = body;
   const lines = [
@@ -925,6 +927,7 @@ function renderStatus(body: {
     `Ad-hoc:     ${queue.injected.pending} pending, ${queue.injected.running} running`,
     `Retries:    ${queue.retries.pending} pending, ${queue.retries.running} running`,
     `Agent PRs:  ${body.agentPrs.open} open, ${body.agentPrs.closed} closed`,
+    ...dailyCapLines(body.dailyCap),
     ...agentStartSection(body.agentStartFailures),
   ];
   if (body.cursors.length > 0) {
@@ -934,6 +937,18 @@ function renderStatus(body: {
     }
   }
   return lines.join("\n");
+}
+
+/** `Daily cap:` line for `worker status`, when a per-day cap is configured. */
+function dailyCapLines(cap: DailyCapStatus | undefined): string[] {
+  if (!cap) return [];
+  const parts: string[] = [];
+  if (cap.maxRunsPerDay !== undefined) parts.push(`${cap.runs}/${cap.maxRunsPerDay} runs`);
+  if (cap.maxAgentMinutesPerDay !== undefined) {
+    parts.push(`${cap.agentMinutes}/${cap.maxAgentMinutesPerDay} agent minutes`);
+  }
+  const line = `Daily cap:  ${parts.join(", ")} today`;
+  return cap.reached ? [line, `            ⏸️  ${cap.reached}`] : [line];
 }
 
 /** `Relay:` line (and conflict lines) for `worker status`. */

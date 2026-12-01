@@ -148,6 +148,8 @@ export interface WorkerPlan {
     agentTimeoutMinutes: number | null;
     /** `null` when `[worker.schedule]` is unset: pickup any time. */
     quietHours: { active: string[]; blocked: string[]; timezone?: string } | null;
+    /** Per-day caps (`max_runs_per_day`, `max_agent_minutes_per_day`); `null` when unset. */
+    dailyCaps: { maxRunsPerDay: number | null; maxAgentMinutesPerDay: number | null };
     /** Usage limits are detected; the harness waits until reset or fails over. */
     usageLimits: "detected-and-waited-out";
   };
@@ -476,6 +478,10 @@ export function deriveWorkerPlan(input: WorkerPlanInput): WorkerPlan {
             ...(schedule.timezone ? { timezone: schedule.timezone } : {}),
           }
         : null,
+      dailyCaps: {
+        maxRunsPerDay: execution.maxRunsPerDay ?? null,
+        maxAgentMinutesPerDay: execution.maxAgentMinutesPerDay ?? null,
+      },
       usageLimits: "detected-and-waited-out",
     },
   };
@@ -583,6 +589,17 @@ function describeQuietHours(quiet: WorkerPlan["limits"]["quietHours"]): string {
   return parts.length > 0 ? `quiet hours: ${parts.join(", ")} (${zone})` : "no quiet hours";
 }
 
+function describeDailyCaps(caps: WorkerPlan["limits"]["dailyCaps"]): string {
+  const parts: string[] = [];
+  if (caps.maxRunsPerDay !== null) parts.push(count(caps.maxRunsPerDay, "run"));
+  if (caps.maxAgentMinutesPerDay !== null) {
+    parts.push(`${caps.maxAgentMinutesPerDay} agent minutes`);
+  }
+  return parts.length > 0
+    ? `at most ${parts.join(" and ")} per day (then new jobs wait until midnight)`
+    : "no daily cap";
+}
+
 /** Text lines of the "What this worker will do" section. Pure. */
 export function renderWorkerPlan(plan: WorkerPlan): string[] {
   const { work, limits, agent } = plan;
@@ -634,7 +651,8 @@ export function renderWorkerPlan(plan: WorkerPlan): string[] {
       `${limits.agentStartMaxAttempts} agent start attempts per task`,
   );
   lines.push(
-    `     ${describeQuietHours(limits.quietHours)}; usage limits are detected and waited out ` +
+    `     ${describeQuietHours(limits.quietHours)}; ${describeDailyCaps(limits.dailyCaps)}; ` +
+      "usage limits are detected and waited out " +
       "(the next harness in the chain takes over, if any)",
   );
   return lines;

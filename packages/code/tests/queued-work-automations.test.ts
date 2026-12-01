@@ -79,6 +79,52 @@ describe("waiting automations in the queued work list", () => {
     }
   });
 
+  test("an automation held by the daily cap shows the cap instead of the slot wording", () => {
+    const dir = mkdtempSync(join(tmpdir(), "queued-automations-"));
+    try {
+      const dbPath = join(dir, "missing.db");
+      const body = collectQueuedWork({
+        dbPath,
+        queueDbPath: dbPath,
+        listInjected: () => [],
+        lookupRun: () => null,
+        pendingTotal: 0,
+        listAutomations: () => [
+          view({
+            activity: {
+              state: "waiting",
+              since: 5,
+              trigger: "scheduled",
+              reason: "waiting for a free worker slot",
+            },
+          }),
+        ],
+        listSupervisorJobs: () => [
+          {
+            id: "job-1",
+            source: "automation:execution-retro",
+            repo: "devintern",
+            kind: "automation",
+            checkoutClass: "shared_base",
+            enqueuedAt: 5,
+            waitingOn: "daily-cap",
+            blockReason: "daily cap reached: 5/5 runs (max_runs_per_day)",
+          },
+        ],
+      });
+      expect(body.items).toMatchObject([
+        {
+          id: "automation:execution-retro",
+          waitingOn: "daily-cap",
+          blockReason: "daily cap reached: 5/5 runs (max_runs_per_day)",
+          message: expect.stringContaining("daily cap"),
+        },
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("a failing scheduler catalog does not empty the queue", () => {
     const dir = mkdtempSync(join(tmpdir(), "queued-automations-"));
     try {

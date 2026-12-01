@@ -87,7 +87,7 @@ test.skipIf(!builtCli)(
         '   Repo "fixture" (unrecognized host):',
         "     – no PRs: unrecognized code host",
         "   Agent: claude-code",
-        "     no quiet hours; usage limits are detected and waited out",
+        "     no quiet hours; no daily cap; usage limits are detected and waited out",
       ]) {
         expect(ready.stdout).toContain(line);
       }

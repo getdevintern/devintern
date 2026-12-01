@@ -42,6 +42,13 @@ export interface WorkspaceExecutionSettings {
    * below `memory.highPercent` (see `worker/job-cgroup.ts`).
    */
   jobMemoryMaxPercent?: number;
+  /**
+   * Agent jobs started per local calendar day (`max_runs_per_day`); unset
+   * means no cap. Counted from the run records (see `worker/daily-cap.ts`).
+   */
+  maxRunsPerDay?: number;
+  /** Agent wall-clock minutes per local calendar day (`max_agent_minutes_per_day`); unset means no cap. */
+  maxAgentMinutesPerDay?: number;
 }
 
 /** Workspace-wide settings from the `[workspace]` table. */

@@ -201,6 +201,23 @@ memory_swap_max_percent = 15
 
 The values are percentages of host RAM, resolved when the systemd unit is written. They cover the worker and every process its runs start in the worker's own cgroup. A run with `AGENT_SANDBOX=docker` is the exception: the agent runs in a guest microVM outside that cgroup, so the hard cap does not bound it, and only the host-level admission check reacts when the host runs low. Changing the percentages takes effect after `devintern worker service install` rewrites and restarts the service. `job_memory_max_percent` caps each job inside that budget (default: half of `memory_max_percent`, below `memory_high_percent`; `0` turns it off). See [Running as a service](./worker.md#memory-limits) for the behavior at the cap. macOS launchd agents have no equivalent limit.
 
+### Daily caps
+
+Caps how much agent work the worker starts per day, for example to keep an unattended subscription login (Codex with a ChatGPT account, Claude with a Pro or Max plan) inside a daily budget. Both are unset by default, meaning no cap:
+
+```toml
+[workspace.execution]
+max_runs_per_day = 20             # agent jobs started per day
+max_agent_minutes_per_day = 480   # total run time per day, in minutes
+```
+
+| Setting                     | What counts                                                                                                                                                                                                                                                   |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `max_runs_per_day`          | Every run the worker starts: task runs, ad-hoc tasks, PR jobs (review replies, mentions, conflict resolution, CI fixes, auto-merge checks), automations, and estimations. A task's verification and auto-review rounds are part of its run and count once. A run deferred by an agent usage limit counts once, when it runs again. |
+| `max_agent_minutes_per_day` | The wall-clock time of those runs, from start to finish, including running ones.                                                                                                                                                                              |
+
+The day is the worker host's local calendar day, and the counts come from the run history, so a restart keeps them. Runs you start by hand with `devintern <TASK>` on this machine count too. When a cap is reached, new jobs wait until local midnight; running jobs are never stopped, so the minutes cap can be exceeded by the jobs already running when it is reached. Raising or removing a cap applies as soon as the worker reloads `workspace.toml`. `devintern worker status` shows today's usage, and waiting PR jobs show "Daily cap reached" in the dashboard.
+
 ## Environment
 
 Secrets live in one owner-only `~/.devintern/.env`: tracker credentials, `GITHUB_TOKEN`, and agent settings. Each repository can layer more on top, highest last:
@@ -222,7 +239,7 @@ Other trackers have no repo-to-project mapping, so set per-repo keys such as `JI
 
 The worker reloads `workspace.toml` a moment after you save it. Work already running finishes with the old config. Send `SIGHUP` to force a reload. A broken edit is logged and the last valid config keeps running.
 
-Most settings apply on reload, including repos, routing rules, queries, team `repo`, automations, estimations, pipelines, concurrency, PR follow-up settings, and [`[notifications]`](notifications.md). These need a restart:
+Most settings apply on reload, including repos, routing rules, queries, team `repo`, automations, estimations, pipelines, concurrency, daily caps, PR follow-up settings, and [`[notifications]`](notifications.md). These need a restart:
 
 - team `name`, `tracker`, `env_file`, and `[teams.env]`
 - `[[error_monitors]]`
