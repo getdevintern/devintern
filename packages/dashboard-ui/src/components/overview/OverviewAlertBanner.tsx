@@ -241,6 +241,37 @@ export function OverviewAlertBanner({
         </AlertBanner>
       );
     }
+    case "daily-cap-reached": {
+      // The server reason repeats the title's "daily cap reached:" prefix.
+      const detail = alert.reason.replace(/^daily cap reached:\s*/i, "");
+      return (
+        <AlertBanner
+          tone="warning"
+          icon={CirclePause}
+          prominent
+          title="New work is paused: daily cap reached"
+          aside={
+            <div className="col-start-2 flex flex-col sm:col-start-auto sm:items-end sm:border-l sm:border-warning-border sm:pl-5 sm:text-right">
+              <span className="text-2xl leading-tight font-semibold tracking-[-0.02em] whitespace-nowrap text-warning tabular-nums">
+                resumes at {formatClock(alert.resetsAt, now)}
+              </span>
+              <span className="text-xs whitespace-nowrap text-[color-mix(in_srgb,var(--foreground)_70%,var(--warning))]">
+                {formatIn(alert.resetsAt, now)}
+              </span>
+            </div>
+          }
+        >
+          <p>
+            Limit hit: {detail}. Running jobs continue; no new job starts until the counts reset.
+          </p>
+          <p className="mt-1">
+            To resume sooner, raise or remove <Code>max_runs_per_day</Code> or{" "}
+            <Code>max_agent_minutes_per_day</Code> in <Code>workspace.toml</Code>; the worker
+            applies it on reload.
+          </p>
+        </AlertBanner>
+      );
+    }
     case "stale-polls": {
       const interval = formatInterval(pollIntervalSeconds ?? 60);
       const [first] = alert.sources;

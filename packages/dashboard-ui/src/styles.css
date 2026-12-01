@@ -387,9 +387,10 @@
 
 /*
  * When the strip runs out of room, StatusStrip raises data-compact one step
- * at a time instead of truncating: 1 collapses the window (and database)
- * items to their icon, 2 drops the pid, 3 drops the long PR/Live wording,
- * 4 collapses the harness pill to its icon. Collapsed text stays readable to
+ * at a time instead of truncating: 1 collapses the window, daily-cap usage
+ * (and database) items to their icon, 2 drops the pid, 3 drops the long
+ * PR/Live wording, 4 collapses the harness and daily-cap-reached pills to
+ * their icon. Collapsed text stays readable to
  * screen readers and in each item's tooltip.
  */
 .dashboard-status-strip:not([data-compact="0"]) .strip-item-shrink .strip-label,

@@ -57,7 +57,7 @@ export function OverviewScreen({
   sharePanel?: ReactNode;
   now: number;
 }) {
-  const alerts = overviewAlerts(overview, now);
+  const alerts = overviewAlerts(overview, now, workerInfo?.dailyCap);
   const workerRunning = overview.worker.status === "running";
   const configOk = overview.config.status === "ok";
   const queued = workerInfo ? queueTotal(workerInfo.queue) : undefined;
