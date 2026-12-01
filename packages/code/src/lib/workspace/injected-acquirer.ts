@@ -110,6 +110,14 @@ export interface InjectedTaskAcquirerOptions {
    * Defaults to the process-wide worker failover state.
    */
   isPaused?: () => boolean;
+  /**
+   * Epoch ms until which `harness` is usage-limited, or `null` when it can
+   * run. A row pinned to a harness never fails over, so it is gated on this
+   * window instead of {@link isPaused}: it waits for the reset (without using
+   * its deferral budget) while limited, and still runs while the chain is
+   * exhausted but its harness is free. Defaults to the worker failover state.
+   */
+  harnessLimitedUntil?: (harness: string) => number | null;
   /** Consecutive-deferral budget (defaults to {@link MAX_INJECTED_DEFERRALS}). */
   maxDeferrals?: number;
   /** Backoff after a deferral (defaults to {@link injectedDeferBackoffMs}). */
@@ -213,10 +221,12 @@ export class InjectedTaskAcquirer implements Acquirer {
     if (this.stopped || this.claiming || this.options.store.isClosed()) {
       return;
     }
-    // Exhausted harness chain: claim nothing and log nothing until the pause
-    // ends. The executor keeps its own pre-git guard for work that starts
+    // Exhausted harness chain: claim no unpinned row and log nothing until the
+    // pause ends. Rows pinned to a harness follow that harness's own window
+    // (below). The executor keeps its own pre-git guard for work that starts
     // between this check and the run.
-    if (this.isPaused()) {
+    const paused = this.isPaused();
+    if (paused && !this.options.store.hasPending({ pinnedOnly: true })) {
       return;
     }
     this.claiming = true;
@@ -229,7 +239,11 @@ export class InjectedTaskAcquirer implements Acquirer {
       // and never touch the deferral budget. The gate is synchronous: code-host
       // lookups it needs start in the background (collected in `lookups`) so
       // a slow or hung host never holds the claim section.
-      const ready = this.gatePendingDependencies(excluded, lookups);
+      // While paused only pinned rows are claimed; they are gated inline below
+      // so a paused drain makes no code-host lookups for rows it cannot run.
+      const ready = paused
+        ? new Map<number, DependencyGateDecision>()
+        : this.gatePendingDependencies(excluded, lookups);
       while (this.hasCapacity()) {
         // `stop()` closes the store immediately after returning, but in-flight
         // `execute` calls may resolve later; writing then would reopen the
@@ -238,12 +252,22 @@ export class InjectedTaskAcquirer implements Acquirer {
         if (this.options.store.isClosed()) {
           break;
         }
-        const task = this.options.store.claimNext(excluded, this.now());
+        const task = this.options.store.claimNext(excluded, this.now(), paused);
         if (!task) {
           break;
         }
         // Avoid re-claiming a row we requeue in this same drain.
         excluded.push(task.id);
+        const pinned = task.agent?.harness;
+        const limitedUntil = pinned ? this.harnessLimitedUntil(pinned) : null;
+        if (limitedUntil !== null) {
+          this.options.store.requeue(task.id, limitedUntil);
+          console.log(
+            `⏳ [${this.name}] ${task.taskKey} waits for ${pinned}'s usage limit to reset ` +
+              `(${new Date(limitedUntil).toISOString()})`,
+          );
+          continue;
+        }
         let decision = ready.get(task.id);
         if (task.dependsOn.length > 0 && !decision) {
           // Enqueued after the gate pass above: gate it now.
@@ -512,6 +536,12 @@ export class InjectedTaskAcquirer implements Acquirer {
   /** Whether the harness chain is exhausted and the drain must stay idle. */
   private isPaused(): boolean {
     return this.options.isPaused?.() ?? getWorkerFailover()?.allExhausted() ?? false;
+  }
+
+  /** Window end for a pinned harness's usage limit, or `null` when it can run. */
+  private harnessLimitedUntil(harness: string): number | null {
+    const gate = this.options.harnessLimitedUntil;
+    return gate ? gate(harness) : (getWorkerFailover()?.limitedUntil(harness) ?? null);
   }
 
   /** Whether another injected task may start globally right now. */

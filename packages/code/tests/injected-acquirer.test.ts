@@ -218,6 +218,87 @@ describe("InjectedTaskAcquirer", () => {
     }
   });
 
+  test("a task pinned to a limited harness waits for its reset without using deferrals", async () => {
+    let now = 1_000_000;
+    const resetAt = now + 3 * 24 * 3_600_000; // multi-day limit
+    store.enqueue({
+      taskKey: "local-pinned",
+      repo: "backend",
+      title: "pinned",
+      body: "",
+      taskFile: join(dir, "local-pinned.md"),
+      agent: { harness: "codex" },
+    });
+    enqueue("local-plain");
+
+    const calls: string[] = [];
+    let chainPaused = false;
+    const logs = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const acquirer = new InjectedTaskAcquirer({
+        store,
+        execute: async (task) => {
+          calls.push(task.taskKey);
+          return true;
+        },
+        isPaused: () => chainPaused,
+        harnessLimitedUntil: (harness) => (harness === "codex" && now < resetAt ? resetAt : null),
+        now: () => now,
+        intervalSeconds: 3600,
+      });
+
+      // Pinned harness limited, chain free: only the unpinned row runs.
+      for (let i = 0; i < 50; i++) await acquirer.tick();
+      expect(calls).toEqual(["local-plain"]);
+      const waiting = store.getByTaskKey("local-pinned");
+      expect(waiting?.status).toBe("pending");
+      expect(waiting?.notBefore).toBe(resetAt);
+      expect(waiting?.deferCount ?? 0).toBe(0);
+
+      // After the reset the pinned row runs, even though the chain is now
+      // exhausted: the pin never fails over, so the chain does not gate it.
+      now = resetAt + 1;
+      chainPaused = true;
+      await acquirer.tick();
+      expect(calls).toEqual(["local-plain", "local-pinned"]);
+      expect(store.getByTaskKey("local-pinned")?.status).toBe("done");
+    } finally {
+      logs.mockRestore();
+    }
+  });
+
+  test("a paused chain still leaves unpinned rows unclaimed", async () => {
+    enqueue("local-plain");
+    store.enqueue({
+      taskKey: "local-pinned",
+      repo: "backend",
+      title: "pinned",
+      body: "",
+      taskFile: join(dir, "local-pinned.md"),
+      agent: { harness: "claude" },
+    });
+    const calls: string[] = [];
+    const logs = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const acquirer = new InjectedTaskAcquirer({
+        store,
+        execute: async (task) => {
+          calls.push(task.taskKey);
+          return true;
+        },
+        isPaused: () => true,
+        harnessLimitedUntil: () => null,
+        intervalSeconds: 3600,
+      });
+      await acquirer.tick();
+      await acquirer.tick();
+      expect(calls).toEqual(["local-pinned"]);
+      expect(store.getByTaskKey("local-plain")?.status).toBe("pending");
+    } finally {
+      logs.mockRestore();
+    }
+  });
+
   test("settles a skipped task as done rather than failed", async () => {
     enqueue("local-a");
 

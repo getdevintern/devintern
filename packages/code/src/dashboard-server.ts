@@ -34,7 +34,11 @@ import { handleOverview } from "./lib/observability/dashboard-overview";
 import { DashboardNotifications } from "./lib/observability/dashboard-notifications";
 import { handleSources } from "./lib/observability/dashboard-sources";
 import { handleQueuedWork } from "./lib/observability/queued-work";
-import { handleCancelTask, handleCreateTask } from "./lib/observability/dashboard-tasks";
+import {
+  handleCancelTask,
+  handleCreateTask,
+  handleTaskOptions,
+} from "./lib/observability/dashboard-tasks";
 import { VERSION } from "./lib/cli/bootstrap";
 import { DashboardReports } from "./lib/observability/dashboard-report";
 import type { DashboardReportDeps } from "./lib/observability/dashboard-report";
@@ -497,6 +501,9 @@ export function startDashboardServer(
         }
         if (pathname === "/api/workspace") {
           return json(handleWorkspace(data));
+        }
+        if (pathname === "/api/tasks/options") {
+          return json(handleTaskOptions());
         }
         if (pathname === "/api/agent-prs") {
           return json(handleAgentPrs(data, url.searchParams));

@@ -680,6 +680,24 @@ export class WorkerFixture {
     );
   }
 
+  /** Stored per-task harness/model/effort (dashboard "New task" options), by task key. */
+  injectedAgentSelection(
+    taskKey: string,
+    dbPath: string = this.dbPath,
+  ):
+    | { agent_harness: string | null; agent_model: string | null; agent_effort: string | null }
+    | undefined {
+    return this.query<{
+      agent_harness: string | null;
+      agent_model: string | null;
+      agent_effort: string | null;
+    }>(
+      "SELECT agent_harness, agent_model, agent_effort FROM injected_tasks WHERE task_key = ?",
+      [taskKey],
+      dbPath,
+    )[0];
+  }
+
   /** Find one injected-task row by task key and/or idempotency key. */
   findInjectedTask(
     input: { taskKey?: string; idempotencyKey?: string },
