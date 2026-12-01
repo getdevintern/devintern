@@ -290,6 +290,16 @@ devintern worker service status       # service and worker state, and why the la
 
 `install` refuses when the worker could not start yet: it lists the failing checks (with the same `name`/`label`/`status`/`message`/`hint` shape as `worker init --json`, and a runnable `command` per next step), or says signing in is the one step left. After you fix them, run it again. Running `install` again while the same service definition is installed and the worker is running changes nothing and does not restart the worker (`"unchanged": true`); use `restart` for that. `status` of a service that is not installed offers the `install` command as a next step. Failures carry a `code`. Once the service is started, the command waits for the worker itself and reports one of three outcomes: running (with the dashboard address), failed (with the worker's last log lines and the fix), or still starting after `--wait`. Exit codes: `0` done, `1` failed, `2` install refused because only signing in is left, `3` still starting.
 
+### Restart without interrupting jobs
+
+After rebuilding or upgrading DevIntern, pick up the new binary without killing running agent work:
+
+```bash
+devintern worker restart --when-idle [--timeout <seconds>] [--json]
+```
+
+The running worker holds new work (queued work waits), lets running jobs finish, then restarts on the binary currently on disk. Running jobs are never aborted, and queued work resumes after the restart. The default `--timeout` is 3600 seconds; if jobs are still running then, the worker releases the hold and keeps running, and the command exits `1`. The command also exits `1` when no worker is running (it never starts one), and `3` when the restart was requested but the replacement had not come back within 90 seconds. Under systemd/launchd the service manager brings the worker back; a foreground `devintern worker` spawns its own replacement. Use `devintern worker service restart` for an immediate restart that does not wait for jobs.
+
 Every action is safe to repeat. `install` updates a DevIntern-managed service in place and never overwrites a hand-written one. Both definitions record your current `PATH` (and `DEVINTERN_WORKSPACE_DIR`, for a workspace outside `~/.devintern`). If a step fails, nothing is left half-installed. Where there is no systemd user session (most containers, WSL without systemd), there is no service; run `devintern worker` in the foreground, for example inside `tmux`.
 
 On Linux, `install` enables lingering for your user so the worker starts at boot and keeps running after you log out. Where that needs root, it prints the command to run (`sudo loginctl enable-linger <user>`).

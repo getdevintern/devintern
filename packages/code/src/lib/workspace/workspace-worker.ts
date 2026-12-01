@@ -95,6 +95,9 @@ import {
 import { createInjectedStartupRecovery } from "./injected-recovery";
 import { toRoutableTask } from "./router";
 import { createIdleWorkerAutoUpdater } from "./worker-auto-update";
+import { createWorkerRestartHandoff } from "../worker/restart-handoff";
+import { startWorkerRestartWatcher } from "../worker/restart-watcher";
+import type { WorkerRestartWatcher } from "../worker/restart-watcher";
 import { trackerDependencyDeps } from "./tracker-dependency-gate";
 import type { TrackerDependencyGate } from "./tracker-dependency-gate";
 import {
@@ -1334,18 +1337,20 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
   // npm/bun install current — checked at most daily, applied only when the
   // supervisor is idle, never touching source/local installs. Opt out with
   // [worker] auto_update = false (live-reloaded) or DEVINTERN_NO_UPDATE=1.
-  let restartRequested = false;
+  const restartHandoff = createWorkerRestartHandoff({
+    supervisor,
+    requestShutdown: () => process.kill(process.pid, "SIGTERM"),
+  });
   const autoUpdater = createIdleWorkerAutoUpdater({
     config,
     supervisor,
     cliVersion: options.cliVersion ?? "0.0.0",
-    requestShutdown: () => {
-      if (restartRequested) return;
-      restartRequested = true;
-      process.kill(process.pid, "SIGTERM");
-    },
+    handoff: restartHandoff,
   });
   autoUpdater.start();
+  // `worker restart --when-idle` asks this same handoff to hold admissions and
+  // hand over to the current binary without touching running jobs.
+  let restartWatcher: WorkerRestartWatcher | null = null;
 
   const { startWorker } = await import("../../worker");
   await startWorker(
@@ -1361,6 +1366,8 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
       onShutdown: () => {
         reloader.stop();
         autoUpdater.stop();
+        restartWatcher?.stop();
+        restartWatcher = null;
         notificationDelivery.stop();
         errorMonitorStatusStore?.close();
         errorMonitorStatusStore = null;
@@ -1373,9 +1380,15 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
         stopDashboardServer(dashboardServer);
         dashboardServer = null;
       },
-      finalExitCode: () => autoUpdater.finalExitCode(),
+      finalExitCode: () => restartHandoff.finalExitCode(),
       onStarted: async (acquirerNames) => {
         holdsWorkerLock = true;
+        restartWatcher = startWorkerRestartWatcher({
+          workspaceDir,
+          handoff: restartHandoff,
+          isShuttingDown: () => supervisor.isDraining(),
+        });
+        restartWatcher.start();
         notificationDelivery.start();
         // Re-read the file now that the lock is held: records which version
         // is live (or why the on-disk version was rejected) for the dashboard.

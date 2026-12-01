@@ -170,6 +170,10 @@ If the remote refuses the push itself (the failure reads `Push of '<branch>' rej
 - The worker also writes `worker.stdout.log` and `worker.stderr.log` in the workspace home, including startup failures such as a failed license check and the output of its PR jobs (review feedback, `@mentions`, conflict resolution, CI fixes, auto-merge), each line prefixed with the job and PR. `devintern worker service logs` prints the service manager's log: the journal under systemd, `worker.launchd.log` under launchd.
 - For scripts and sandboxed agents, `devintern worker runs`, `stats`, `automations`, `queue`, `status`, and `logs` print the same data; add `--json` for machine-readable output ([details](./dashboard.md#read-dashboard-data-from-the-command-line)).
 
+## Restart the worker without interrupting a long run
+
+After upgrading or rebuilding DevIntern, run `devintern worker restart --when-idle`. It holds new work, lets running jobs finish, then restarts on the binary currently on disk; queued work resumes afterwards. Add `--timeout <seconds>` (default 3600) to cap how long it waits: past the timeout the worker releases the hold and keeps running, and the command exits `1`. When no worker is running the command exits `1` and does not start one. For an immediate restart, use `devintern worker service restart`. See [Restart without interrupting jobs](./worker.md#restart-without-interrupting-jobs).
+
 ## `worker status` says `unknown` inside a sandbox
 
-This is expected. A command inside a PID-isolated sandbox cannot see a worker running outside it (and the reverse), so it reports `unknown` instead of `stopped`. `worker add` still works. Run `devintern worker status` from the worker's own environment to confirm it is running. If a sandbox reports `stopped` while the worker runs, restart the worker once after upgrading.
+This is expected. A command inside a PID-isolated sandbox cannot see a worker running outside it (and the reverse), so it reports `unknown` instead of `stopped`. `worker add` still works. `worker restart --when-idle` refuses with a clear error instead of writing a request it cannot verify; run it from the worker's own environment. Run `devintern worker status` from the worker's own environment to confirm it is running. If a sandbox reports `stopped` while the worker runs, restart the worker once after upgrading.

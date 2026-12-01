@@ -233,6 +233,27 @@ test("a daily cap with room, or no cap at all, adds no banner", () => {
   expect(render(overview())).not.toContain('data-slot="overview-alert"');
 });
 
+test("a pending idle restart raises a banner with the running count", () => {
+  const html = render(
+    overview({
+      worker: {
+        status: "running",
+        pid: 4242,
+        restartPending: {
+          state: "waiting",
+          requestedAt: NOW - 5_000,
+          running: 2,
+          updatedAt: NOW - 1_000,
+        },
+      },
+    }),
+  );
+
+  expect(html).toContain('data-slot="overview-alert"');
+  expect(html).toContain("Restart pending");
+  expect(html).toContain("New work is held until 2 running jobs finish");
+});
+
 test("unknown harness state is reported honestly", () => {
   const html = render(
     overview({

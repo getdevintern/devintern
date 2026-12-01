@@ -14,7 +14,6 @@
 import { existsSync } from "fs";
 import { resolve } from "path";
 
-import { LockManager } from "../lock-manager";
 import type {
   AutomationScheduleStatus,
   DashboardAutomationActions,
@@ -57,8 +56,6 @@ import {
 } from "../workspace/injected-recovery";
 import { resolveWorkspaceDir } from "../workspace/paths";
 import { relayWorkerView } from "../relay/worker-identity";
-import { lastExitView, readWorkerLifecycle, stoppedWorkerExit } from "../worker/lifecycle";
-import type { WorkerLastExitView } from "../worker/lifecycle";
 import {
   readDashboardQueueStatuses,
   readDashboardRelayStats,
@@ -82,6 +79,9 @@ import type { DashboardAutomationView } from "./dashboard-automation-view";
 import { RUN_ORIGINS, RUN_STATUSES } from "./dashboard-run-filters";
 import { withAgentStartFailures } from "./agent-start-health";
 import { withDailyCap } from "../worker/daily-cap";
+import { resolveWorkerStatus } from "./dashboard-worker-status";
+export { resolveWorkerStatus };
+export type { WorkerStatusView } from "./dashboard-worker-status";
 
 const STATS_WINDOWS: Record<string, number | null> = {
   "7d": 7 * 24 * 60 * 60 * 1000,
@@ -96,9 +96,6 @@ const MAX_LIMIT = 200;
 const LOG_LEVELS: (WorkerLogLevel | "all")[] = ["all", "info", "warn", "error"];
 const DEFAULT_LOG_LIMIT = 500;
 const MAX_LOG_LIMIT = 1000;
-
-/** Name of the worker daemon's lock file (see `startWorker`). */
-const WORKER_LOCK_FILE = ".worker.lock";
 
 export interface ApiResponse {
   status: number;
@@ -199,20 +196,6 @@ export interface WorkerQueueStats {
   injected: QueueStatusCounts;
   /** Retries scheduled by the dashboard's Retry action. */
   retries: QueueStatusCounts;
-}
-
-/** Worker liveness as reported by `GET /api/worker`. */
-export type WorkerLiveness = "running" | "stopped" | "unknown";
-
-export interface WorkerStatusView {
-  status: WorkerLiveness;
-  pid?: number;
-  startedAt?: string;
-  /** Lock file the status was read from; absent when undeterminable. */
-  lockFile?: string;
-  reason?: "pid-namespace"; // `unknown` because the lock owner is in another PID namespace
-  /** Additive: how the last worker ended (clean stop or failed start), when stopped. */
-  lastExit?: WorkerLastExitView;
 }
 
 export type { AgentPrView, OpenAgentPrView } from "./dashboard-agent-prs";
@@ -1373,38 +1356,6 @@ export function handleStats(data: DashboardData, params: URLSearchParams): ApiRe
   }
   const stats = data.getStats(STATS_WINDOWS[window] ?? null, timeZone);
   return { status: 200, body: { window, hostTimeZone: hostTimeZone(), stats } };
-}
-
-/**
- * Resolve worker liveness from the workspace lock (`<workspace>/.worker.lock`).
- *
- * `stopped` when the lock's pid is dead. No readable lock means `unknown`, as
- * does a lock from another PID namespace with a fresh heartbeat (read inside a
- * sandbox), which also reports `reason: "pid-namespace"`. Without a lock, a
- * lifecycle record (clean stop, failed start) makes it `stopped` + `lastExit`.
- *
- * @param workspaceDir - Workspace home holding the worker lock
- */
-export function resolveWorkerStatus(
-  workspaceDir: string = resolveWorkspaceDir(),
-): WorkerStatusView {
-  const lock = LockManager.readLockStatus(workspaceDir, WORKER_LOCK_FILE);
-  const record = readWorkerLifecycle(workspaceDir);
-  if (!lock) {
-    if (!record) return { status: "unknown" };
-    const lastExit = lastExitView(record);
-    return { status: "stopped", ...(lastExit ? { lastExit } : {}) };
-  }
-  const unknown = lock.running === "unknown";
-  const lastExit = lock.running === false ? stoppedWorkerExit(record, lock.startedAt) : undefined;
-  return {
-    status: unknown ? "unknown" : lock.running ? "running" : "stopped",
-    pid: lock.pid,
-    startedAt: lock.startedAt,
-    lockFile: lock.path,
-    ...(unknown ? { reason: "pid-namespace" as const } : {}),
-    ...(lastExit ? { lastExit } : {}),
-  };
 }
 
 /**

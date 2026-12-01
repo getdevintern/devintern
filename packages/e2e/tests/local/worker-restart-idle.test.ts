@@ -1,0 +1,127 @@
+import { expect, test } from "bun:test";
+import { existsSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
+
+import { cliPath, WorkerFixture } from "../../helpers/worker";
+
+interface RestartDoc {
+  schema: string;
+  result: string;
+  code?: string;
+  previousPid?: number;
+  pid?: number;
+}
+
+test.skipIf(!existsSync(cliPath))(
+  "worker restart --when-idle releases the hold when running jobs outlast --timeout",
+  async () => {
+    const worker = new WorkerFixture({
+      env: { E2E_AGENT_DELAY_MS: "8000" },
+      workspaceTomlExtra: 'task_query = "status=todo"',
+    });
+    try {
+      await worker.prepare();
+      const tasksDir = join(worker.root, "markdown-tasks");
+      mkdirSync(tasksDir, { recursive: true });
+      worker.env.MARKDOWN_TASKS_DIR = tasksDir;
+      await worker.addTask({
+        title: "Keep the worker busy",
+        body: "Change the greeting to Hello, world! and run bun test.",
+      });
+
+      worker.start();
+      await worker.waitForReady();
+      const previousPid = worker.daemonPid();
+      await worker.waitFor(
+        "the agent run to start",
+        () => (worker.agentInvocations().length > 0 ? true : undefined),
+        30_000,
+      );
+
+      const result = await worker.runCli([
+        "worker",
+        "restart",
+        "--when-idle",
+        "--timeout",
+        "1",
+        "--json",
+      ]);
+      const doc = JSON.parse(result.stdout.trim()) as RestartDoc;
+      expect(result.exitCode, `${result.stderr}\n${worker.tail()}`).toBe(1);
+      expect(doc.result).toBe("released");
+      // The timeout releases admissions instead of leaving the worker paused.
+      expect(worker.running, worker.tail()).toBe(true);
+      expect(worker.daemonPid()).toBe(previousPid);
+    } finally {
+      await worker.dispose();
+    }
+  },
+  90_000,
+);
+
+test.skipIf(!existsSync(cliPath))(
+  "worker restart --when-idle refuses to start a worker and restarts a running one",
+  async () => {
+    const worker = new WorkerFixture({
+      workspaceTomlExtra: 'task_query = "status=todo"',
+    });
+    try {
+      await worker.prepare();
+      // The markdown tracker needs a directory even when the test never seeds a
+      // ready task; the query keeps the worker alive across the restart.
+      const tasksDir = join(worker.root, "markdown-tasks");
+      mkdirSync(tasksDir, { recursive: true });
+      worker.env.MARKDOWN_TASKS_DIR = tasksDir;
+
+      const absent = await worker.runCli(["worker", "restart", "--when-idle", "--json"]);
+      const absentDoc = JSON.parse(absent.stdout.trim()) as RestartDoc;
+      expect(absent.exitCode, absent.stderr).toBe(1);
+      expect(absentDoc.result).toBe("error");
+      expect(absentDoc.code).toBe("no_worker");
+      expect(worker.daemonPid()).toBeUndefined();
+
+      // The fixture only stays up with work configured; an injected task is
+      // the documented way to give it one without tracker credentials.
+      await worker.addTask({
+        title: "Seed the worker",
+        body: "Change the greeting to Hello, world! and run bun test.",
+      });
+
+      worker.start();
+      await worker.waitForReady();
+      const previousPid = worker.daemonPid();
+      expect(previousPid).toBeDefined();
+
+      const restarted = await worker.runCli([
+        "worker",
+        "restart",
+        "--when-idle",
+        "--timeout",
+        "30",
+        "--json",
+      ]);
+      const doc = JSON.parse(restarted.stdout.trim()) as RestartDoc;
+      expect(
+        restarted.exitCode,
+        `${restarted.stdout}\n${restarted.stderr}\n--- worker log ---\n${worker.tail()}`,
+      ).toBe(0);
+      expect(doc.schema).toBe("devintern.worker-restart");
+      expect(doc.result).toBe("restarted");
+      expect(doc.previousPid).toBe(previousPid);
+      expect(doc.pid).toBeDefined();
+      expect(doc.pid).not.toBe(previousPid);
+
+      // The replacement holds the workspace lock and answers status.
+      const status = await worker.runCli(["worker", "status", "--json"]);
+      const statusDoc = JSON.parse(status.stdout.trim()) as {
+        worker?: { status?: string; pid?: number };
+      };
+      expect(statusDoc.worker?.status, status.stderr).toBe("running");
+      expect(statusDoc.worker?.pid).toBe(doc.pid);
+    } finally {
+      await worker.dispose();
+    }
+  },
+  // Readiness + one restart handover (successor startup included).
+  90_000,
+);
