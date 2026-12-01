@@ -31,6 +31,8 @@ const skip = !existsSync(cliPath);
 const AUTOMATION_ACCESS_EXIT_CODE = 77;
 /** `POLAR_API_BASE` host (packages/license-policy/src/index.ts). */
 const POLAR_HOST = "api.polar.sh";
+/** License server; also validates a LICENSE_KEY when Polar refuses the direct check. */
+const DEVINTERN_HOST = "devintern.com";
 /** `DEFAULT_SUPABASE_URL` host (packages/auth/src/index.ts). */
 const SUPABASE_HOST = "robbzuhuqcgpfevaorux.supabase.co";
 
@@ -200,10 +202,11 @@ test.skipIf(skip)(
       expect(result.stderr).toContain("❌ License check failed");
       expect(result.stderr).toContain("License validation failed:");
       expectNoSecrets(result);
-      // The explicit key is validated against Polar only; no cached entitlement
-      // exists, so the 72-hour grace path cannot open the gate.
+      // The explicit key is validated against Polar, then through devintern.com
+      // when Polar gives no verdict; both are unreachable and no cached
+      // entitlement exists, so the 72-hour grace path cannot open the gate.
       expect(proxy.requestsTo(POLAR_HOST).length).toBeGreaterThan(0);
-      expectOnlyHosts(proxy, [POLAR_HOST]);
+      expectOnlyHosts(proxy, [POLAR_HOST, DEVINTERN_HOST]);
       await expectNoWork(run);
     });
   },
