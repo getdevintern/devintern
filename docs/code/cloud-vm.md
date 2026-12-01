@@ -10,13 +10,13 @@ tags: ["devintern/code", "worker", "cloud", "vps", "ubuntu", "cloud-init"]
 
 # Run DevIntern on a Cloud VM
 
-A small cloud VM makes a good always-on worker: it keeps running when your laptop sleeps, and its credentials stay on a machine that only runs DevIntern. This guide covers Ubuntu 22.04 and 24.04 and Debian 12 on any provider (DigitalOcean, Hetzner, AWS, and others). Everything runs as a regular user without `sudo`, except the one-time system packages.
+A small cloud VM makes a good always-on worker: it keeps running when your laptop sleeps, and its credentials stay on a machine that only runs DevIntern. This guide covers Ubuntu 22.04 and 24.04 and Debian 12 on any provider (DigitalOcean, Hetzner, AWS, and others). Everything runs as a regular user without `sudo`, except one-time system setup (packages, the AppArmor profile, lingering).
 
 For the steps the worker setup shares with a laptop, see the [Quick Start](./quick-start.md).
 
 ## 1. Install
 
-Create a regular user for the worker (not `root`), install `git` and `unzip`, then run the installer as that user:
+Create a regular user for the worker (not `root`), install `git`, `unzip`, and `curl`, then run the installer as that user:
 
 ```bash
 sudo apt-get update && sudo apt-get install -y git unzip curl
@@ -86,7 +86,7 @@ Don't forward the port with a firewall rule or a proxy without a login: the dash
 
 ## Provision with cloud-init
 
-Most providers accept cloud-init user data when you create the VM. This example for Ubuntu 24.04 creates a `devintern` user, installs the packages, loads the bubblewrap AppArmor profile, enables lingering, and runs the installer as that user. Replace the SSH key with yours:
+Most providers accept cloud-init user data when you create the VM. This example for Ubuntu 24.04 creates a `devintern` user, installs the packages, loads the bubblewrap AppArmor profile, enables lingering, and runs the installer as that user. Replace the SSH key with yours. This example has not been tested end to end on a provider, so check the first boot with `cloud-init status --long` and `/var/log/cloud-init-output.log`:
 
 ```yaml
 #cloud-config

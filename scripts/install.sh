@@ -183,7 +183,7 @@ apparmor_userns_note() {
   if [ -f "$profile_dir/bwrap-userns-restrict" ] || [ -f "$profile_dir/bwrap" ]; then
     return 0
   fi
-  if [ -r "$loaded_profiles" ] && grep -q bwrap "$loaded_profiles" 2>/dev/null; then
+  if [ -r "$loaded_profiles" ] && grep -Eq '^(bwrap|unpriv_bwrap|bwrap-userns-restrict)[ /(]' "$loaded_profiles" 2>/dev/null; then
     return 0
   fi
   say "Note: this host restricts unprivileged user namespaces (Ubuntu 23.10+), so"

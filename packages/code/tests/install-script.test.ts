@@ -88,6 +88,12 @@ describe("scripts/install.sh", () => {
       expect(result.stdout).toContain(SANDBOX_DOCS);
     });
 
+    test("a loaded profile that only mentions bwrap in its name still gets the note", () => {
+      const result = runAppArmorNote({ restrict: "1", loaded: "my-bwrap-wrapper (enforce)\n" });
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout).toContain(SANDBOX_DOCS);
+    });
+
     test.each([
       ["no restriction sysctl (not Ubuntu 23.10+)", {}],
       ["restriction off", { restrict: "0" }],
