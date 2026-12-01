@@ -44,7 +44,7 @@ import {
   drawShareCard,
   loadCardFonts,
 } from "@/lib/share-card-render";
-import { shareLinkUrl } from "@/lib/share-link";
+import { shareLinkUrl, shortenShareLink } from "@/lib/share-link";
 
 const KIND_LABELS: Record<ShareCardKind, string> = {
   shipped: "Shipped",
@@ -275,17 +275,24 @@ function ShareCardBody({
 
   // Intent links cannot carry an image, so they link to a devintern.com page
   // whose preview image is this card, drawn from the totals in the link.
-  const onPost = (target: "x" | "linkedin") => {
+  const onPost = async (target: "x" | "linkedin") => {
     if (!content || !summary || !activeKind) return;
-    const link = shareLinkUrl({
-      kind: activeKind,
-      options: { window: statsWindow, showBreakdown, showAgentTime },
-      summary,
-      split,
-      workingHours: hours,
-    });
+    // Open the tab inside the click so popup blockers allow it, then point it
+    // at the post once the short link is back. `noopener` would return null.
+    const popup = window.open("about:blank", "_blank");
+    if (popup) popup.opener = null;
+    const link = await shortenShareLink(
+      shareLinkUrl({
+        kind: activeKind,
+        options: { window: statsWindow, showBreakdown, showAgentTime },
+        summary,
+        split,
+        workingHours: hours,
+      }),
+    );
     const url = target === "x" ? xIntentUrl(sharePostText(content), link) : linkedInShareUrl(link);
-    window.open(url, "_blank", "noopener");
+    if (popup) popup.location.href = url;
+    else window.open(url, "_blank", "noopener");
     setNotice({ tone: "ok", text: "The card shows as the link preview." });
   };
 
@@ -385,10 +392,14 @@ function ShareCardBody({
             <Download data-icon="inline-start" />
             Download
           </Button>
-          <Button variant="outline" size="sm" onClick={() => onPost("linkedin")}>
+          <Button variant="outline" size="sm" onClick={() => void onPost("linkedin")}>
             LinkedIn
           </Button>
-          <Button variant={shareable ? "outline" : "default"} size="sm" onClick={() => onPost("x")}>
+          <Button
+            variant={shareable ? "outline" : "default"}
+            size="sm"
+            onClick={() => void onPost("x")}
+          >
             Post on X
           </Button>
           {shareable ? (
