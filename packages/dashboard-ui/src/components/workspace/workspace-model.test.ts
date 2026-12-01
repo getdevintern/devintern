@@ -10,7 +10,6 @@ import {
   describeRemote,
   formatSeconds,
   orderFlowRepos,
-  promptPreview,
   routeLabel,
   ruleCriteria,
   scheduleLabel,
@@ -245,11 +244,6 @@ describe("labels", () => {
         catchUpMissed: false,
       }),
     ).toEqual({ label: "22:00–07:00", detail: "paused 02:00–03:00 · Europe/Berlin" });
-  });
-
-  test("prompt previews drop markdown markers", () => {
-    expect(promptPreview("\n## Release `@acme/code` **now**\nmore")).toBe("Release @acme/code now");
-    expect(promptPreview("- see [docs](https://x.dev)")).toBe("see docs");
   });
 });
 

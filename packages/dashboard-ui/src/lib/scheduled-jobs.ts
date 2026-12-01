@@ -17,6 +17,25 @@ export function jobTitle(job: Pick<AutomationSchedule, "id" | "title">): string 
   return job.title ?? job.id;
 }
 
+/** First non-empty prompt line as plain text (markdown markers stripped) for a one-line preview. */
+export function promptPreview(prompt: string): string {
+  const line = prompt.split("\n").find((candidate) => candidate.trim()) ?? "";
+  return line
+    .trim()
+    .replace(/^(#{1,6}\s+|[-*+]\s+|\d+\.\s+|>\s*)/, "")
+    .replace(/[`*_]+/g, "")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1");
+}
+
+/**
+ * One-line description for a job's list row: the estimation query, or the
+ * first line of the prompt (the description for conflict and auto-merge jobs).
+ */
+export function jobSummary(job: Pick<AutomationSchedule, "kind" | "prompt" | "query">): string {
+  if (jobKind(job) === "estimation") return job.query?.trim() ?? "";
+  return promptPreview(job.prompt ?? "");
+}
+
 /** Short kind label for badges; undefined for plain automations. */
 export function jobKindLabel(kind: ScheduledJobKind): string | undefined {
   if (kind === "estimation") return "Estimation";
