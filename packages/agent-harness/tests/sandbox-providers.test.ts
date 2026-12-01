@@ -125,6 +125,33 @@ describe("NonoSandboxProvider.wrapCommand", () => {
     }
   });
 
+  test("read-only run: working directory readable, not writable; only temp stays writable", () => {
+    // A real directory outside the temp dir (the package itself).
+    const workDir = join(import.meta.dir, "..");
+    const extra = mkdtempSync(join(tmpdir(), "nono-ro-extra-"));
+    try {
+      const wrapped = new NonoSandboxProvider(process.env).wrapCommand(
+        "/usr/bin/codex",
+        [],
+        policy({
+          workingDir: workDir,
+          writablePaths: [workDir, extra],
+          harnessName: "codex",
+          readOnlyWorkingDir: true,
+        }),
+      );
+      const sep = wrapped.args.indexOf("--");
+      const pairs = new Set<string>();
+      for (let i = 0; i < sep; i++) pairs.add(`${wrapped.args[i]} ${wrapped.args[i + 1]}`);
+      expect(pairs.has(`--read ${workDir}`)).toBe(true);
+      expect(pairs.has(`--allow ${workDir}`)).toBe(false);
+      expect(pairs.has(`--allow ${extra}`)).toBe(false);
+      expect(pairs.has(`--allow ${tmpdir()}`)).toBe(true);
+    } finally {
+      rmSync(extra, { recursive: true, force: true });
+    }
+  });
+
   test("gives Bun a writable install/temp root instead of ~/.bun", () => {
     const wrapped = new NonoSandboxProvider().wrapCommand("/usr/bin/claude", [], policy());
     const env = wrapped.env;

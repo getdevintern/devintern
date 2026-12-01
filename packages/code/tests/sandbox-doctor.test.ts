@@ -1,7 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import type { DetectedSandboxProvider } from "@devintern/agent-harness";
 import { resolveSandbox } from "@devintern/agent-harness";
-import { buildSandboxDoctorReport, collectHarnessPreflight } from "../src/lib/agent/sandbox";
+import {
+  buildSandboxDoctorReport,
+  codexOwnSandboxNote,
+  collectHarnessPreflight,
+} from "../src/lib/agent/sandbox";
 
 function detected(
   name: string,
@@ -759,4 +763,69 @@ test("only a fallback entry fails its preflight: warning, the next run does not 
   );
   expect(report.nextRunFails).toBe(false);
   expect(report.lines.join("\n")).toContain("⚠ failing fallback entries are skipped by the worker");
+});
+
+describe("codex's own sandbox on a host where bwrap cannot start", () => {
+  const reason =
+    "/usr/bin/bwrap cannot create a sandbox (bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted)";
+  function hostDetections(): DetectedSandboxProvider[] {
+    const native = detected("native", {
+      priority: 40,
+      available: false,
+      reason,
+      harnesses: ["claude-code", "codex"],
+    });
+    native.detection.harnesses = { codex: { available: false, reason } };
+    return [native, detected("nono", { priority: 30 })];
+  }
+
+  test("AGENT_SANDBOX=none fails the next run: every codex command would fail", () => {
+    const report = buildSandboxDoctorReport(
+      hostDetections(),
+      "none",
+      "environment",
+      "codex",
+      "linux",
+    );
+    const text = report.lines.join("\n");
+    expect(report.nextRunFails).toBe(true);
+    expect(text).toContain(
+      `❌ codex runs every command in its own sandbox, which cannot start on this host: ${reason}`,
+    );
+  });
+
+  test("nono notes that DevIntern turns codex's own sandbox off", () => {
+    const report = buildSandboxDoctorReport(
+      hostDetections(),
+      "nono",
+      "environment",
+      "codex",
+      "linux",
+    );
+    expect(report.nextRunFails).toBe(false);
+    expect(report.lines.join("\n")).toContain(
+      "ℹ codex's own sandbox cannot start on this host, so DevIntern turns it off inside nono; nono is the boundary",
+    );
+  });
+
+  test("no note off Linux, for other harnesses, or when bwrap works", () => {
+    expect(codexOwnSandboxNote(hostDetections(), "none", "codex", "darwin")).toBeUndefined();
+    expect(codexOwnSandboxNote(hostDetections(), "none", "claude-code", "linux")).toBeUndefined();
+    const working = hostDetections();
+    working[0]!.detection.harnesses = { codex: { available: true } };
+    expect(codexOwnSandboxNote(working, "none", "codex", "linux")).toBeUndefined();
+  });
+
+  test("a codex fallback behind another primary is reported but does not fail the next run", () => {
+    const report = buildSandboxDoctorReport(
+      hostDetections(),
+      "none",
+      "environment",
+      "claude-code",
+      "linux",
+      { harnessChain: ["claude-code", "codex"] },
+    );
+    expect(report.nextRunFails).toBe(false);
+    expect(report.lines.join("\n")).toContain("❌ codex runs every command in its own sandbox");
+  });
 });

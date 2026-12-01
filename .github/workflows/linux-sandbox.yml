@@ -1,0 +1,55 @@
+name: linux-sandbox
+
+# Agent sandboxes on a real Ubuntu 24.04 VM, with the AppArmor user-namespace
+# restriction on (the Ubuntu 23.10+ default that breaks bubblewrap). Not
+# Docker: the restriction is a host-kernel setting containers can't reproduce.
+#
+# Checks Codex's own bwrap sandbox, DevIntern's detection (`devintern
+# sandbox`), the AppArmor fix in docs/code/sandboxing.md, and Codex under
+# nono. Runs on sandbox changes, nightly (new Codex, nono, or runner image
+# releases change the answer without a commit here), and on demand.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * *"
+  pull_request:
+    paths:
+      - ".github/workflows/linux-sandbox.yml"
+      - "packages/e2e/scripts/linux-sandbox-smoke.sh"
+      - "packages/e2e/scripts/nono-codex-nested.ts"
+      - "packages/agent-harness/src/sandbox/**"
+      - "packages/agent-harness/src/spawn-agent.ts"
+      - "packages/agent-harness/src/harnesses/codex.ts"
+      - "packages/code/src/lib/agent/sandbox.ts"
+
+permissions:
+  contents: read
+
+jobs:
+  ubuntu-24-04:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      TURBO_TELEMETRY_DISABLED: 1
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build the CLI
+        run: bun run --filter @getdevintern/code build
+
+      # Latest on purpose: the nightly run should catch Codex sandbox changes.
+      - name: Install Codex CLI
+        run: npm install -g @openai/codex
+
+      - name: Sandbox checks
+        run: packages/e2e/scripts/linux-sandbox-smoke.sh
