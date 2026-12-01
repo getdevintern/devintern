@@ -237,6 +237,40 @@ describe("report readiness section", () => {
     ]);
   });
 
+  test("names that collide with check ids and harness names keep the code-defined fields", async () => {
+    const masked = await buildReportReadiness(
+      async () => ({
+        checks: [
+          { id: "worker", status: "ok", detail: "worker service running" },
+          { id: "agent-start", status: "fail", detail: "agent: token missing" },
+        ],
+        sandbox: {
+          configured: "claude",
+          harness: "agent",
+          nextRun: { kind: "error", provider: "worker", reason: "agent", message: "claude off" },
+          nextRunFails: true,
+        },
+        identifiers: [
+          { text: "worker", replacement: "<repo>" },
+          { text: "claude", replacement: "<repo>" },
+          { text: "agent", replacement: "<team>" },
+        ],
+      }),
+      { cwd: workdir },
+    );
+    if (!masked || "error" in masked) throw new Error("expected checks");
+    expect(masked.checks).toEqual([
+      { id: "worker", status: "ok", detail: "<repo> service running" },
+      { id: "agent-start", status: "fail", detail: "<team>: token missing" },
+    ]);
+    expect(masked.sandbox).toEqual({
+      configured: "claude",
+      harness: "agent",
+      nextRun: { kind: "error", provider: "worker", reason: "agent", message: "<repo> off" },
+      nextRunFails: true,
+    });
+  });
+
   test("a short bare name is not masked inside an unrelated word", async () => {
     const masked = await buildReportReadiness(
       async () => ({
