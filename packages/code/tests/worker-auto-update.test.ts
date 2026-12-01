@@ -524,16 +524,23 @@ describe("createIdleWorkerAutoUpdater", () => {
   });
 
   test("finalExitCode asks the service manager to restart with a non-zero status", async () => {
+    const logs: string[] = [];
     const updater = createIdleWorkerAutoUpdater(
       optionsWith({
         config: configWith(),
         runCheck: async () => "updated",
         underServiceManager: () => true,
+        log: (line) => logs.push(line),
       }),
     );
     expect(await updater.finalExitCode()).toBeUndefined();
     await updater.tick();
     expect(await updater.finalExitCode()).toBe(1);
+    // The shared handoff keeps the auto-update path's [update] log prefix.
+    expect(
+      logs.some((line) => line.includes("[update] exiting with a restart-requested status")),
+    ).toBe(true);
+    expect(logs.some((line) => line.includes("[restart]"))).toBe(false);
   });
 
   test("finalExitCode spawns a successor when no service manager is involved", async () => {

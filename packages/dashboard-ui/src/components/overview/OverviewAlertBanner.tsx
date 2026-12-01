@@ -9,6 +9,7 @@ import {
   FileX,
   PowerOff,
   RadioTower,
+  RefreshCw,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -272,6 +273,20 @@ export function OverviewAlertBanner({
         </AlertBanner>
       );
     }
+    case "restart-pending":
+      return (
+        <AlertBanner
+          tone="warning"
+          icon={RefreshCw}
+          title={alert.state === "restarting" ? "Restarting the worker" : "Restart pending"}
+        >
+          {alert.state === "restarting"
+            ? "Running jobs finished; the worker is restarting on the current binary. Queued work resumes when it comes back."
+            : `New work is held until ${alert.running} running ${
+                alert.running === 1 ? "job finishes" : "jobs finish"
+              }. Running jobs are not interrupted; queued work resumes after the restart.`}
+        </AlertBanner>
+      );
     case "stale-polls": {
       const interval = formatInterval(pollIntervalSeconds ?? 60);
       const [first] = alert.sources;

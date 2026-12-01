@@ -185,6 +185,7 @@ export type OverviewAlert =
   | { kind: "worker-stopped"; pid?: number }
   | { kind: "harnesses-exhausted"; resumesAt?: number; resumesWith?: string }
   | { kind: "daily-cap-reached"; reason: string; resetsAt: number }
+  | { kind: "restart-pending"; state: "waiting" | "restarting"; running: number }
   | { kind: "stale-polls"; sources: OverviewTrackerSource[] };
 
 /**
@@ -224,6 +225,13 @@ export function overviewAlerts(
       kind: "daily-cap-reached",
       reason: dailyCap.reached,
       resetsAt: dailyCap.resetsAt,
+    });
+  }
+  if (overview.worker.status === "running" && overview.worker.restartPending) {
+    alerts.push({
+      kind: "restart-pending",
+      state: overview.worker.restartPending.state,
+      running: overview.worker.restartPending.running,
     });
   }
   if (overview.worker.status === "running") {

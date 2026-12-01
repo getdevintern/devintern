@@ -623,6 +623,13 @@ export interface WorkerStatus {
    * pid cannot be verified from here.
    */
   reason?: "pid-namespace";
+  /** A `worker restart --when-idle` is holding new work until jobs finish. */
+  restartPending?: {
+    state: "waiting" | "restarting";
+    requestedAt: number;
+    running: number;
+    updatedAt: number;
+  };
 }
 
 export interface WorkerResponse {
