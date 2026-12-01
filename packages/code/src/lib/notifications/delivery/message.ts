@@ -1,5 +1,6 @@
 /**
- * Channel-neutral delivery messages: a single notification, or a daily digest.
+ * Channel-neutral delivery messages: a single notification, a daily digest,
+ * or the weekly recap (built in `recap.ts`; totals only, nothing to redact).
  *
  * Everything that leaves the machine passes through the shared
  * `redactText` helper (title, body, link labels and URLs), so a token that
@@ -12,6 +13,7 @@ import { resolveDashboardPort } from "../../observability/dashboard-port";
 import type { WorkspaceConfig } from "../../workspace/config-types";
 import type { Notification, NotificationKind } from "../types";
 import type { DeliveryCandidate } from "./policy";
+import type { WeeklyRecapMessage } from "./recap";
 
 const MAX_CAUSE_CHARS = 300;
 /** Items listed by name in a digest (the rest are only counted). */
@@ -58,7 +60,7 @@ export interface DigestMessage {
   dashboardUrl: string;
 }
 
-export type DeliveryMessage = NotificationMessage | DigestMessage;
+export type DeliveryMessage = NotificationMessage | DigestMessage | WeeklyRecapMessage;
 
 /**
  * Base URL of the dashboard for links: `[notifications].dashboard_url`, else

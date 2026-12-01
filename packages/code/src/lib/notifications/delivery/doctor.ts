@@ -25,6 +25,7 @@ function describeChannel(channel: NotificationChannelConfig): string {
   if (channel.excludeKinds.length > 0) parts.push(`except ${channel.excludeKinds.join(", ")}`);
   if (channel.digestTime) parts.push(`digest ${channel.digestTime.spec}`);
   if (channel.notifyResolved) parts.push("resolve messages");
+  if (channel.weeklyRecap) parts.push("weekly recap");
   parts.push(
     channel.rateLimitMinutes > 0
       ? `max 1 per ${channel.rateLimitMinutes} min per cause`
