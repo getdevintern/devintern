@@ -75,6 +75,62 @@ export interface ReportContext {
   evidence?: ReportEvidence[];
 }
 
+/** Status of one readiness check, as `devintern worker doctor` reports it. */
+export type ReportReadinessStatus = "ok" | "warn" | "action" | "fail";
+
+/** One redacted `devintern worker doctor` check. */
+export interface ReportReadinessCheck {
+  id: string;
+  status: ReportReadinessStatus;
+  detail?: string;
+}
+
+/** The `devintern sandbox` verdict for the configured primary harness. */
+export interface ReportSandboxVerdict {
+  /** Effective `AGENT_SANDBOX` value ("none" when unset). */
+  configured: string;
+  /** Primary harness of `AGENT_HARNESS`. */
+  harness: string;
+  /** What the next run does for that harness. */
+  nextRun: {
+    /** Shared picker decision: none, unsandboxed, provider, inherited, or error. */
+    kind: string;
+    provider?: string;
+    /** Error reason when `kind` is "error" (removed, unknown, unavailable, incompatible). */
+    reason?: string;
+    message?: string;
+  };
+  /** True when the configured sandbox guarantees a failed next run. */
+  nextRunFails: boolean;
+  /** Native sandbox availability for this harness on this host. */
+  native?: { available: boolean; reason?: string };
+}
+
+/**
+ * Worker readiness at report time: the doctor's offline checks plus the
+ * sandbox verdict, or the reason they could not be computed.
+ */
+export type ReportReadiness =
+  | { checks: ReportReadinessCheck[]; sandbox?: ReportSandboxVerdict }
+  | { error: string };
+
+/** Unredacted readiness from a caller-supplied source; the reporter redacts it. */
+export interface ReportReadinessInput {
+  checks: Array<{ id: string; status: string; detail?: string }>;
+  sandbox?: ReportSandboxVerdict;
+  /**
+   * Workspace identifiers (other repositories' slugs, quoted repo and team
+   * names) masked as literals unless the user shares identifiers.
+   */
+  identifiers?: Array<{ text: string; replacement: string }>;
+}
+
+/**
+ * Computes readiness for the current worker workspace. Resolves null when
+ * there is no workspace to check (the payload then has no `readiness`).
+ */
+export type ReportReadinessSource = () => Promise<ReportReadinessInput | null>;
+
 export interface BugReportPayload {
   schema: 1;
   reportId: string;
@@ -85,6 +141,8 @@ export interface BugReportPayload {
   contact?: { email?: string; signedIn: boolean };
   environment: ReportEnvironment;
   context?: ReportContext;
+  /** Optional; added after schema 1 shipped, so older payloads omit it. */
+  readiness?: ReportReadiness;
   fingerprint: string;
   userAgent: string;
 }
@@ -157,6 +215,10 @@ export interface BugReporterOptions {
   runDbPath?: string;
   /** Directories holding worker capture files; defaults to the workspace home. */
   workerLogDirs?: string[];
+  /** Worker readiness source; omitted → no `readiness` section. Skipped with `diagnostics: false`. */
+  readiness?: ReportReadinessSource;
+  /** Budget for {@link readiness}. Default 5 seconds; past it the payload records an error. */
+  readinessTimeoutMs?: number;
 }
 
 export interface BugReporter {
