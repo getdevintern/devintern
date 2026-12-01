@@ -4,6 +4,7 @@
  */
 
 import type { SandboxProvider } from "./types.js";
+import { ContainerSandboxProvider } from "./providers/container.js";
 import { DockerSandboxProvider } from "./providers/docker.js";
 import { NativeSandboxProvider } from "./providers/native.js";
 import { NonoSandboxProvider } from "./providers/nono.js";
@@ -42,3 +43,4 @@ export function listSandboxProviders(): SandboxProvider[] {
 registerSandboxProvider(new NativeSandboxProvider());
 registerSandboxProvider(new NonoSandboxProvider());
 registerSandboxProvider(new DockerSandboxProvider());
+registerSandboxProvider(new ContainerSandboxProvider());

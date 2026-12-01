@@ -98,7 +98,7 @@ export function assertTeamPrSyncSandbox(config: WorkspaceConfig, workspaceDir?: 
   if (problems.length === 0) return;
   throw new Error(
     "sync_team_prs and auto_merge_team_prs (with auto_merge_review on) require an explicit " +
-      "agent sandbox provider (AGENT_SANDBOX=native, nono, or docker; `auto` and `none` are " +
+      "agent sandbox provider (AGENT_SANDBOX=native, nono, docker, or container; `auto` and `none` are " +
       "refused) because base-syncing or reviewing teammates' PRs hands their code to the " +
       "coding agent. Set AGENT_SANDBOX in the workspace .env, the repo's env_file, or " +
       "[repos.env] (see `devintern sandbox`), or remove sync_team_prs / auto_merge_team_prs " +

@@ -209,8 +209,13 @@ function codexNestedSandboxMode(
   args: readonly string[],
   platform: NodeJS.Platform = process.platform,
 ): "workspace-write" | "read-only" | undefined {
-  if (harnessName !== "codex" || !SEATBELT_WRAPPERS.has(providerName)) return undefined;
-  if (platform !== "darwin" && platform !== "linux") return undefined;
+  if (harnessName !== "codex") return undefined;
+  // In container mode the container is the boundary on every platform; Codex's
+  // bwrap cannot create user namespaces under Docker's default seccomp profile.
+  const replaced =
+    providerName === "container" ||
+    (SEATBELT_WRAPPERS.has(providerName) && (platform === "darwin" || platform === "linux"));
+  if (!replaced) return undefined;
   const index = args.indexOf("--sandbox");
   const mode = index === -1 ? undefined : args[index + 1];
   return mode === "workspace-write" || mode === "read-only" ? mode : undefined;
@@ -241,19 +246,22 @@ export function applyNestingGuard(
   args: readonly string[],
   platform: NodeJS.Platform = process.platform,
 ): readonly string[] {
-  if (!SEATBELT_WRAPPERS.has(providerName)) return args;
   const codexMode = codexNestedSandboxMode(providerName, harnessName, args, platform);
   if (codexMode) {
     const adjusted = [...args];
     adjusted[args.indexOf("--sandbox") + 1] = "danger-full-access";
     console.log(
-      `🔒 Disabled codex's own ${codexMode} sandbox inside ${providerName} (it cannot start nested; ` +
-        `the outer sandbox is the enforcement boundary${codexMode === "read-only" ? " and keeps the working directory read-only" : ""}).`,
+      providerName === "container"
+        ? `🔒 Disabled codex's own ${codexMode} sandbox: AGENT_SANDBOX=container makes the container the boundary` +
+            (codexMode === "read-only" ? " (read-only is not enforced)." : ".")
+        : `🔒 Disabled codex's own ${codexMode} sandbox inside ${providerName} (it cannot start nested; ` +
+            `the outer sandbox is the enforcement boundary${codexMode === "read-only" ? " and keeps the working directory read-only" : ""}).`,
     );
     return adjusted;
   }
   if (
     harnessName === "muse" &&
+    SEATBELT_WRAPPERS.has(providerName) &&
     platform === "darwin" &&
     !args.includes("--disable-sandbox") &&
     !args.includes("--yolo")

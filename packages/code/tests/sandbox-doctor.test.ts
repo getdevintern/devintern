@@ -808,6 +808,21 @@ describe("codex's own sandbox on a host where bwrap cannot start", () => {
     );
   });
 
+  test("container mode notes that the container is the boundary", () => {
+    const detections = [...hostDetections(), detected("container", { priority: 0 })];
+    const report = buildSandboxDoctorReport(
+      detections,
+      "container",
+      "environment",
+      "codex",
+      "linux",
+    );
+    expect(report.nextRunFails).toBe(false);
+    expect(report.lines.join("\n")).toContain(
+      "ℹ codex's own sandbox cannot start on this host, so DevIntern turns it off; the container is the boundary",
+    );
+  });
+
   test("no note off Linux, for other harnesses, or when bwrap works", () => {
     expect(codexOwnSandboxNote(hostDetections(), "none", "codex", "darwin")).toBeUndefined();
     expect(codexOwnSandboxNote(hostDetections(), "none", "claude-code", "linux")).toBeUndefined();

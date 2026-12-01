@@ -27,10 +27,11 @@ A one-shot run picks up a changed `AGENT_SANDBOX` immediately. A running `devint
 | `AGENT_SANDBOX` | What it is                                                                                                                          | Works with                                   |
 | --------------- | ----------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
 | `none`          | No sandbox (default)                                                                                                                | all harnesses                                |
-| `auto`          | Best option per harness: `native` first, then `nono`. Runs unsandboxed with a warning if neither is available. Never picks `docker` | depends on pick                              |
+| `auto`          | Best option per harness: `native` first, then `nono`. Runs unsandboxed with a warning if neither is available. Never picks `docker` or `container` | depends on pick                              |
 | `native`        | The harness's built-in sandbox, configured by DevIntern. Nothing to install                                                         | `claude-code`, `codex`                       |
 | `nono`          | Kernel-enforced isolation of the whole agent process (Landlock on Linux, Seatbelt on macOS). See [nono.sh](https://nono.sh)         | all harnesses                                |
 | `docker`        | A [Docker Sandboxes](https://www.docker.com/products/docker-sandboxes) microVM, run through the `sbx` CLI                           | `claude-code`, `codex`, `cursor`, `opencode` |
+| `container`     | No per-run sandbox: the container or dedicated VM DevIntern runs in is the boundary. See [Container](#container)                 | all harnesses                                |
 
 If you name a provider that isn't installed or doesn't support your harness, the run fails with an error instead of running unsandboxed. In a failover chain, worker runs skip any fallback entry the provider can't wrap. Interactive and PR-review runs use only the first entry, so that one must work.
 
@@ -151,6 +152,14 @@ devintern sandbox   # native should now pass
 The profile applies to `/usr/bin/bwrap`, which both harnesses prefer over a bundled copy. A `bwrap` copied to another path stays blocked. Avoid turning the restriction off for the whole host with `sysctl`.
 
 Without `sudo`, use `AGENT_SANDBOX=nono` instead: nono uses Landlock and needs no user namespaces. Install it and pull the agent's pack as shown in [Setup at a glance](#setup-at-a-glance).
+
+### Container
+
+Use `AGENT_SANDBOX=container` when DevIntern itself runs inside a container, or on a dedicated VM that holds nothing else, and that environment is your boundary. Per-run sandboxes often can't start there: Docker's default seccomp profile blocks the user namespaces bubblewrap needs, so `native` fails inside most containers.
+
+In this mode DevIntern wraps nothing and turns Codex's own sandbox off. The agent can then write anywhere the container user can, so read-only runs (plans, clarity checks, estimates) and `AGENT_SANDBOX_ALLOWED_DOMAINS` are not enforced. Limit the container instead: mount only the workspace, run as a non-root user, and restrict egress with the container's network settings.
+
+DevIntern detects Docker, Podman, Kubernetes, and other container runtimes. On a dedicated VM, or a runtime it can't detect, set `DEVINTERN_IN_CONTAINER=1` to confirm the choice. Outside a container and without that setting, `AGENT_SANDBOX=container` fails instead of running unsandboxed. `auto` never picks it.
 
 ## Claude Code native sandbox details
 

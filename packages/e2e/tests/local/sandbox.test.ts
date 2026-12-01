@@ -505,6 +505,47 @@ test.skipIf(!existsSync(cliPath) || process.platform !== "linux")(
   60_000,
 );
 
+test.skipIf(!existsSync(cliPath))(
+  "sandbox doctor: AGENT_SANDBOX=container uses the container as the boundary when asserted",
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "devintern-e2e-sandbox-doctor-container-"));
+    const home = createProviderHome(root);
+    const bin = join(home, "bin");
+    mkdirSync(bin, { recursive: true });
+    stubHarness(bin, "codex");
+    const baseEnv = sandboxEnvironment(root, home, "container");
+    const env = {
+      ...baseEnv,
+      PATH: [bin, runtimeBinDir(), baseEnv.PATH].join(delimiter),
+      AGENT_HARNESS: "codex",
+    };
+    try {
+      const asserted = await command([process.execPath, cliPath, "sandbox"], root, {
+        ...env,
+        DEVINTERN_IN_CONTAINER: "1",
+      });
+      const text = `${asserted.stdout}\n${asserted.stderr}`;
+      expect(asserted.exitCode).toBe(0);
+      expect(text).toContain(
+        "Next run:   agent wrapped with Container boundary (no per-run sandbox)",
+      );
+      expect(text).toContain("detected: DEVINTERN_IN_CONTAINER=1");
+      expect(text).not.toContain("AGENT_SANDBOX=auto would pick: container");
+
+      // On a plain host (this suite is not normally run inside a container),
+      // an explicit container request fails instead of running unsandboxed.
+      if (!existsSync("/.dockerenv") && !existsSync("/run/.containerenv")) {
+        const plain = await command([process.execPath, cliPath, "sandbox"], root, env);
+        expect(plain.exitCode).toBe(1);
+        expect(`${plain.stdout}\n${plain.stderr}`).toContain("not running inside a container");
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+  60_000,
+);
+
 for (const provider of ["srt", "smolvm"] as const) {
   test.skipIf(!existsSync(cliPath))(
     `sandbox doctor reports the removed ${provider} provider as a migration error`,
