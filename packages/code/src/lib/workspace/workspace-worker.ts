@@ -18,12 +18,14 @@ import { exitWorkerStartupPermanently } from "../worker/startup";
 import type { PickupGate, ScheduleSnapshot } from "../worker/schedule";
 import { recoverOrphanedTaskRuns, resolveStatusName } from "../worker/orphan-recovery";
 import type { OrphanRecoveryResult } from "../worker/orphan-recovery";
+import { buildTeamOrphanTrackers } from "./orphan-team-trackers";
 import { RunStore } from "../state/run-recorder";
 import type { RunRecord } from "../state/run-recorder";
 import { startNotificationMaintenance } from "../notifications/maintenance";
 import { readImplementationReport } from "../state/session-pickup";
 import { RetryStateStore } from "../state/retry-state";
 import { ScheduledRetryStore } from "../state/run-retry";
+import { cleanUpClosedPrs } from "./closed-pr-cleanup";
 import { InjectedTaskStore } from "../state/injected-tasks";
 import type { WorkerState } from "../state/worker-state";
 import { createTaskActionedGate } from "../task/actioned-state";
@@ -129,24 +131,6 @@ function pruneInjectedTasks(
 }
 
 /**
- * Drop per-PR poll cursors of change requests already closed in the registry
- * (databases from before cursors were pruned on close). Housekeeping only: a
- * failure is logged and never blocks worker startup.
- */
-function pruneClosedChangeRequestCursors(
-  workerState: Pick<WorkerState, "pruneClosedChangeRequestCursors">,
-): void {
-  try {
-    const pruned = workerState.pruneClosedChangeRequestCursors();
-    if (pruned > 0) {
-      console.log(`🧹 [fleet] pruned ${pruned} poll cursor(s) of closed agent PR(s)`);
-    }
-  } catch (error) {
-    console.warn(`⚠️  [fleet] could not prune closed PR cursors: ${(error as Error).message}`);
-  }
-}
-
-/**
  * Working windows (quiet hours): gate only the ready-task drain; reviews,
  * mentions, automations, and relay events stay on their normal paths.
  */
@@ -234,8 +218,9 @@ export async function recoverOrphanedWorkspaceRuns(options: {
     const hasTaskOrphans =
       runStore.listRuns({ status: "in_progress", origin: "task", limit: 1 }).length > 0;
 
+    const multiTeam = (config.teams?.length ?? 0) > 0;
     let tracker: TaskTrackerClient | undefined;
-    if (hasTaskOrphans && (config.teams?.length ?? 0) === 0) {
+    if (hasTaskOrphans && !multiTeam) {
       try {
         const { TaskTrackerManager } = await import("../trackers/manager");
         tracker = new TaskTrackerManager().getClient();
@@ -246,11 +231,6 @@ export async function recoverOrphanedWorkspaceRuns(options: {
           }`,
         );
       }
-    } else if (hasTaskOrphans) {
-      console.warn(
-        "⚠️  [fleet] orphaned multi-team task runs cannot be mapped safely from task key alone; " +
-          "runs will be reaped without tracker status recovery.",
-      );
     }
 
     // Status names come from workspace.toml [trackers]. Repos that still check
@@ -270,6 +250,25 @@ export async function recoverOrphanedWorkspaceRuns(options: {
     const settings = loadWorkspaceTrackerSettings(workspaceDir) ?? config.trackerSettings ?? null;
     const trackerType = config.defaults.tracker || "multi-team";
     retryStore = new RetryStateStore(dbPath);
+    // Multi-team: map each orphan to the team that acquired it. A failure here
+    // must not skip the reap below, so it degrades to reap-only.
+    let trackerFor: Awaited<ReturnType<typeof buildTeamOrphanTrackers>> | undefined;
+    if (hasTaskOrphans && multiTeam) {
+      try {
+        trackerFor = await buildTeamOrphanTrackers(
+          config,
+          workspaceDir,
+          runStore.listRuns({ status: "in_progress", origin: "task" }),
+          (teamTracker, projectKey, field) =>
+            resolveStatusName(settings, teamTracker, projectKey, field),
+        );
+      } catch (error) {
+        console.warn(
+          `⚠️  [fleet] could not map orphaned task runs to their teams: ${(error as Error).message}`,
+        );
+        trackerFor = () => undefined;
+      }
+    }
 
     // Cheap local base: config wins, else the clone's cached origin/HEAD, so a
     // repo with no resumable work costs no network on startup. The cached value
@@ -363,13 +362,14 @@ export async function recoverOrphanedWorkspaceRuns(options: {
     recovery = await recoverOrphanedTaskRuns({
       runStore,
       tracker,
+      ...(trackerFor ? { trackerFor } : {}),
       trackerType,
       getInProgressStatus: (projectKey) =>
         resolveStatusName(settings, trackerType, projectKey, "inProgressStatus"),
       getTodoStatus: (projectKey) =>
         resolveStatusName(settings, trackerType, projectKey, "todoStatus"),
-      recordAttempt: (taskKey, type, description) =>
-        retryStore?.recordIncompleteAttempt(taskKey, type, description),
+      recordAttempt: (rowKey, type, description) =>
+        retryStore?.recordIncompleteAttempt(rowKey, type, description),
       maxAgeMs: orphanMaxAgeMs(),
       // Probe the run's repo base worktree so orphan recovery decides
       // resume/fresh with the same ref check the pipeline uses. A missing
@@ -960,7 +960,7 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
     workspaceDir,
     dbPath: state.dbPath,
   });
-  pruneClosedChangeRequestCursors(state.workerState);
+  cleanUpClosedPrs(state.workerState);
   const injectedStartup = createInjectedStartupRecovery(
     injectedTasks,
     workspaceDir,

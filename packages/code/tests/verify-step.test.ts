@@ -17,8 +17,10 @@ import {
   untrustedContentBlock,
 } from "../src/lib/prompts/untrusted-content";
 import type { DeliveryState } from "../src/lib/agent/run-harness-finalize";
+import { DeliveryBriefing } from "../src/lib/agent/delivery-summary";
 import type { FinalizeContext } from "../src/lib/agent/run-harness-git";
-import type { ReviewFeedback } from "../src/types/auto-review";
+import { MAX_DETAIL_LENGTH, beginRun, endRun, latestRunStage } from "../src/lib/state/run-recorder";
+import type { ReviewFeedback, ReviewFeedbackItem } from "../src/types/auto-review";
 
 let outputDir: string;
 const feedback: ReviewFeedback = {
@@ -62,10 +64,12 @@ function state(verify: FinalizeContext["verify"]): DeliveryState {
     output: "implementation output",
     committed: true,
     planRetry: false,
-    autoReviewRan: false,
+    autoReviewOutcome: null,
     hookValidated: false,
     implementationStepSeen: false,
     noChanges: false,
+    briefing: new DeliveryBriefing("implementation output"),
+    agentRounds: new Map(),
   };
 }
 
@@ -78,6 +82,7 @@ function deps(verdict = feedback): VerifyDependencies {
       items.filter((item) =>
         severity === "high" ? item.priority === "high" || item.priority === "critical" : true,
       ),
+    readHeadSha: () => "393ffda60123456789abcdef0123456789abcdef",
   };
 }
 
@@ -97,6 +102,66 @@ describe("verifyImplementation", () => {
 
     expect(await verifyImplementation(run, deps(verdict))).toBeUndefined();
     expect(run.pendingFeedback).toBeUndefined();
+  });
+
+  test("records the commit SHA the verification reviewed", async () => {
+    const sha = "393ffda60123456789abcdef0123456789abcdef";
+    const run = state({});
+    beginRun({ origin: "task", taskKey: "PROJ-VERIFY-SHA" });
+    try {
+      await verifyImplementation(run, {
+        ...deps({ ...feedback, approved: true, items: [] }),
+        readHeadSha: () => sha,
+      });
+      const stage = latestRunStage("verify");
+      expect(stage?.detail).toBeDefined();
+      expect(JSON.parse(stage!.detail!)).toMatchObject({ approved: true, commitSha: sha });
+    } finally {
+      endRun("succeeded", "test cleanup");
+    }
+  });
+
+  test("keeps a verbose verdict's detail parseable and records the reviewed commit", async () => {
+    // The recorder cuts detail past MAX_DETAIL_LENGTH mid-JSON. A verdict with
+    // hundreds of findings used to lose the reviewed SHA and every finding:
+    // JSON.parse failed, so the delivery drift note and the dashboard showed
+    // nothing for exactly the runs with the most findings.
+    const sha = "393ffda60123456789abcdef0123456789abcdef";
+    const many: ReviewFeedbackItem[] = Array.from({ length: 250 }, (_, i) => ({
+      priority: "high",
+      category: "bug",
+      file: `src/file-${i}.ts`,
+      issue: `Finding ${i}: ${"an overlong explanation ".repeat(8)}`,
+      suggestion: "Fix it.",
+    }));
+    const run = state({ onFail: "warn" });
+    beginRun({ origin: "task", taskKey: "PROJ-VERIFY-VERBOSE" });
+    try {
+      const result = await verifyImplementation(run, {
+        ...deps({ summary: "Many findings", approved: false, items: many }),
+        readHeadSha: () => sha,
+      });
+      expect(result).toMatchObject({ kind: "warn" });
+
+      const stage = latestRunStage("verify");
+      expect(stage?.detail).toBeDefined();
+      expect(stage!.detail!.length).toBeLessThanOrEqual(MAX_DETAIL_LENGTH);
+      const detail = JSON.parse(stage!.detail!) as {
+        approved: boolean;
+        commitSha?: string;
+        blocking: number;
+        total: number;
+        items: unknown[];
+      };
+      expect(detail.approved).toBe(false);
+      expect(detail.commitSha).toBe(sha);
+      expect(detail.blocking).toBe(250);
+      expect(detail.total).toBe(250);
+      expect(detail.items.length).toBeGreaterThan(0);
+      expect(detail.items.length).toBeLessThan(250);
+    } finally {
+      endRun("succeeded", "test cleanup");
+    }
   });
 
   test("accepts an approval whose findings sit below the configured threshold", async () => {
@@ -249,6 +314,22 @@ describe("verifyImplementation", () => {
       kind: "warn",
       reason: "verify skipped: git workflow disabled",
     });
+  });
+
+  test("labels each verify round's transcript, reusing the label on a retry", async () => {
+    const current = state({ onFail: "warn" });
+    const labels: Array<string | undefined> = [];
+    const injected = deps();
+    let calls = 0;
+    injected.runAgent = async (_prompt, _cwd, _harness, _path, options) => {
+      labels.push(options?.label);
+      calls += 1;
+      if (calls === 1) throw new Error("transient");
+      return "agent verdict";
+    };
+    await verifyImplementation(current, injected);
+    await verifyImplementation(current, injected);
+    expect(labels).toEqual(["verify #1", "verify #1", "verify #2"]);
   });
 
   test("retries a transient verifier error once", async () => {

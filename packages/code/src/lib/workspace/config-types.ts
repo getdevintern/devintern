@@ -114,6 +114,11 @@ export interface AutoMergeSettings {
    */
   reviewLabel: string;
   /**
+   * Label added to PRs auto-merge merged, so they are easy to find
+   * (`auto_merge_merged_label`, default `auto-merged`; `""` disables).
+   */
+  mergedLabel: string;
+  /**
    * Review a PR again after new commits (`auto_merge_recheck_on_push`,
    * default false). When false, a PR the agent review decided is not
    * reviewed again on later commits (updates, conflict resolutions), which
@@ -154,6 +159,11 @@ export interface WorkspaceDefaults {
   workerTaskArgs?: string;
   /** Labels applied to PRs created for repos that do not override them. */
   prLabels?: string[];
+  /**
+   * Append the DevIntern attribution footer to created PR/MR bodies (default
+   * true). Repos may override with their own `pr_attribution`.
+   */
+  prAttribution?: boolean;
   /**
    * Workspace-relative JSON file holding the fleet-wide default pipeline
    * definition. Falls back to the built-in default when unset.
@@ -216,6 +226,11 @@ export interface RepoConfig {
   defaultBranch?: string;
   /** Labels applied to PRs created for this repo; falls back to `defaults.pr_labels`. */
   prLabels?: string[];
+  /**
+   * Attribution footer on created PR/MR bodies; falls back to
+   * `defaults.pr_attribution` (which defaults to on when unset).
+   */
+  prAttribution?: boolean;
   /**
    * Commit identity when git has none: the repo's `git_author_name` /
    * `git_author_email`, falling back to `[workspace]`.

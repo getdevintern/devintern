@@ -10,6 +10,7 @@
  * state database, and that the commands keep working once the worker stops.
  */
 
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -247,6 +248,7 @@ test.skipIf(!builtCli)(
       const stats = await cliStats(worker, "all");
       expect(stats.stats?.totals.byStatus.succeeded).toBe(1);
       expect(stats.stats?.byOrigin.local).toBe(1);
+      expect(stats.stats?.mergedPrs).toBe(0);
       expect((await cliAutomations(worker)).map((automation) => automation.id)).toEqual([
         AUTOMATION_ID,
       ]);
@@ -293,6 +295,28 @@ test.skipIf(!builtCli)(
       ]);
       expect((await cliPrs(worker)).prs).toEqual([]);
       expect((await cliPrs(worker, "merged")).prs).toEqual([]);
+      // The local bare remote opens no PR, so register one and point the run
+      // at it: `prs` then reports that run as the PR's latest activity.
+      const prUrl = "https://github.com/e2e/fixture/pull/1";
+      const db = new Database(worker.dbPath);
+      try {
+        db.run(
+          `INSERT INTO agent_prs (provider, instance_url, project_path, change_number, web_url,
+             repo, pr_number, state, created_at, updated_at)
+           VALUES ('github', 'https://github.com', 'e2e/fixture', 1, ?, 'e2e/fixture', 1,
+             'open', ?, ?)`,
+          [prUrl, Date.now(), Date.now()],
+        );
+        db.run("UPDATE runs SET pr_url = ? WHERE id = ?", [prUrl, runId]);
+      } finally {
+        db.close();
+      }
+      expect((await cliPrs(worker)).prs).toEqual([
+        expect.objectContaining({
+          prUrl,
+          latestRun: expect.objectContaining({ id: runId, status: "succeeded" }),
+        }),
+      ]);
       const queue = await cliQueue(worker);
       expect(queue.items.map((item) => [item.taskKey, item.dependencyState])).toEqual([
         [blockedKey, "blocked"],
@@ -333,6 +357,8 @@ test.skipIf(!builtCli)(
         });
         expect(result.stdout.trim().length).toBeGreaterThan(0);
       }
+      const statsText = await worker.runCli(["worker", "stats", "--window", "all"]);
+      expect(statsText.stdout).toContain("PRs merged:");
       const statusText = await worker.runCli(["worker", "status"]);
       expect(statusText.stdout).toContain("Worker:     stopped");
       const queueText = await worker.runCli(["worker", "queue"]);

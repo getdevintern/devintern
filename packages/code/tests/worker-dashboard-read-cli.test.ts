@@ -370,6 +370,7 @@ describe("devintern worker read-only dashboard commands", () => {
     expect(run("stats", ["--window", "all"]).stdout).toContain(
       "Success rate:     50% (excludes auto-merge)",
     );
+    expect(run("stats", ["--window", "all"]).stdout).toContain("PRs merged:       1");
     expect(run("status", []).stdout).toContain("Ad-hoc:     1 pending, 0 running");
     expect(run("logs", []).stdout).toContain("Processing PROJ-1");
     const merged = run("prs", ["--state", "merged"]);
@@ -663,6 +664,56 @@ describe("devintern worker runs on a read-only state directory", () => {
       for (const name of readdirSync(stateDir)) chmodSync(join(stateDir, name), 0o644);
       writer.close();
     }
+  });
+
+  test("pipes a large `runs show --json` document in full before exiting", async () => {
+    const store = new RunStore(workspaceDbPath(workspaceDir));
+    const id = store.createRun({ origin: "task", taskKey: "PROJ-BIG", repo: "web" });
+    for (let i = 0; i < 8; i++) {
+      store.addStage(id, "implementation", "succeeded", `stage ${i}`, "x".repeat(49_000));
+    }
+    store.finishRun(id, "succeeded");
+    store.close();
+
+    // A slow consumer on a real OS pipe (Bun.spawn's own pipe is read eagerly):
+    // the reader waits before draining, so the CLI's write is still queued when
+    // it finishes. Exiting without flushing loses everything past the first
+    // pipe buffer. Exit with the CLI's status, not the reader's.
+    const proc = Bun.spawn({
+      cmd: [
+        "bash",
+        "-c",
+        '"$@" | { sleep 1; cat; }; exit "${PIPESTATUS[0]}"',
+        "bash",
+        "bun",
+        CLI_PATH,
+        "worker",
+        "runs",
+        "show",
+        String(id),
+        "--json",
+      ],
+      cwd: workspaceDir,
+      env: {
+        ...process.env,
+        DEVINTERN_WORKSPACE_DIR: workspaceDir,
+        DEVINTERN_NO_UPDATE: "1",
+        SENTRY_DISABLED: "1",
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    expect(stderr).toBe("");
+    expect(code).toBe(0);
+    expect(stdout.length).toBeGreaterThan(256 * 1024);
+    const body = JSON.parse(stdout);
+    expect(body.run.id).toBe(id);
+    expect(stdout).toBe(`${JSON.stringify(body)}\n`);
   });
 });
 

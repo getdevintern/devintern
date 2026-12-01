@@ -1,48 +1,48 @@
 import { spawnSync } from "child_process";
+import type { Stats } from "fs";
 import { lstatSync } from "fs";
 import { join } from "path";
+import { inheritedExcludesFile, isSandboxPlaceholderPath } from "./sandbox-placeholders";
 
 /**
- * Worktree-root paths the agent sandbox mounts over (bwrap / nono bind
- * `/dev/null` onto them to keep the agent from reading or writing the user's
- * shell, editor, and git config). Inside the sandbox they are character
- * devices; once the sandbox exits, a mount point it had to create can remain
- * as an empty regular file. Neither is project content.
+ * Whether an untracked worktree entry is sandbox debris rather than real work.
+ *
+ * @param stats - `lstat` of the entry, or `undefined` when it vanished
+ * @param path - Worktree-root-relative path
  */
-const SANDBOX_PLACEHOLDER_PATHS = new Set([
-  ".bash_profile",
-  ".bashrc",
-  ".profile",
-  ".zprofile",
-  ".zshrc",
-  ".gitconfig",
-  ".gitmodules",
-  ".mcp.json",
-  ".ripgreprc",
-  ".idea",
-  ".vscode",
-]);
-
-/** Whether an untracked worktree entry is sandbox debris rather than real work. */
-function isSandboxPlaceholder(cwd: string, path: string): boolean {
-  let stats;
-  try {
-    stats = lstatSync(join(cwd, path));
-  } catch {
-    return true; // Vanished between listing and staging: nothing to stage.
-  }
+export function isSandboxPlaceholderEntry(stats: Stats | undefined, path: string): boolean {
+  if (!stats) return true; // Vanished between listing and staging: nothing to stage.
   // Devices, FIFOs, and sockets are never project content (git cannot stage them).
   if (!stats.isFile() && !stats.isSymbolicLink()) return true;
   if (!stats.isFile() || stats.size !== 0) return false;
-  return SANDBOX_PLACEHOLDER_PATHS.has(path) || path.startsWith(".claude/");
+  return isSandboxPlaceholderPath(path);
+}
+
+function isSandboxPlaceholder(cwd: string, path: string): boolean {
+  let stats: Stats | undefined;
+  try {
+    stats = lstatSync(join(cwd, path));
+  } catch {
+    stats = undefined;
+  }
+  return isSandboxPlaceholderEntry(stats, path);
 }
 
 type GitFailure = { success: false; error?: string };
 
-/** Worktree top level plus its untracked, non-ignored, non-placeholder files. */
-function listRealUntracked(
-  dir: string,
-): GitFailure | { success: true; cwd: string; untracked: string[] } {
+type UntrackedListing = {
+  success: true;
+  cwd: string;
+  /** `-c core.excludesFile=<inherited>`: git args that see past the sandbox excludes file. */
+  configArgs: string[];
+  /** Real new files (not ignored, not placeholders). */
+  untracked: string[];
+  /** Untracked sandbox placeholders. */
+  debris: string[];
+};
+
+/** Worktree top level plus its untracked, non-ignored files, split into real work and placeholders. */
+function listRealUntracked(dir: string): GitFailure | UntrackedListing {
   const toplevel = spawnSync("git", ["rev-parse", "--show-toplevel"], {
     cwd: dir,
     encoding: "utf8",
@@ -52,18 +52,25 @@ function listRealUntracked(
   }
   const cwd = toplevel.stdout.trim();
 
-  const listed = spawnSync("git", ["ls-files", "-z", "--others", "--exclude-standard"], {
-    cwd,
-    encoding: "utf8",
-    maxBuffer: 64 * 1024 * 1024,
-  });
+  // Use the inherited excludes file, not the per-worktree one worktree setup
+  // points at: that one also hides every sandbox placeholder path whatever
+  // its content, and the content check below must decide those instead.
+  const configArgs = ["-c", `core.excludesFile=${inheritedExcludesFile(cwd)}`];
+  const listed = spawnSync(
+    "git",
+    [...configArgs, "ls-files", "-z", "--others", "--exclude-standard"],
+    { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+  );
   if (listed.status !== 0) {
     return { success: false, error: listed.stderr || listed.error?.message };
   }
-  const untracked = listed.stdout
-    .split("\0")
-    .filter((path) => path !== "" && !isSandboxPlaceholder(cwd, path));
-  return { success: true, cwd, untracked };
+  const untracked: string[] = [];
+  const debris: string[] = [];
+  for (const path of listed.stdout.split("\0")) {
+    if (path === "") continue;
+    (isSandboxPlaceholder(cwd, path) ? debris : untracked).push(path);
+  }
+  return { success: true, cwd, configArgs, untracked, debris };
 }
 
 /**
@@ -98,9 +105,12 @@ export function stageWorkTreeChanges(dir: string): { success: boolean; error?: s
 
   // `--literal-pathspecs`: these are file names, not pathspecs. Without it an
   // untracked file named `:!src` would act as an exclude for the whole batch.
+  // `--force`: the list already honors the real ignore rules; the worktree's
+  // sandbox excludes file would otherwise reject a real `.mcp.json`. Every
+  // entry is a file, so it cannot pull in ignored directory contents.
   const added = spawnSync(
     "git",
-    ["--literal-pathspecs", "add", "--pathspec-from-file=-", "--pathspec-file-nul"],
+    ["--literal-pathspecs", "add", "--force", "--pathspec-from-file=-", "--pathspec-file-nul"],
     {
       cwd,
       encoding: "utf8",
@@ -159,4 +169,162 @@ export function hasUncommittedWork(dir: string): {
     return { success: false, dirty: false, error: status.stderr || status.error?.message };
   }
   return { success: true, dirty: status.stdout.trim() !== "" };
+}
+
+/**
+ * `git status --porcelain` for real uncommitted work: like
+ * {@link hasUncommittedWork}, it sees new files at paths the worktree's
+ * sandbox excludes file hides (a real `.claude/skills/...`) and leaves out the
+ * sandbox placeholders. Untracked files are listed individually.
+ *
+ * @param dir - Any directory inside the worktree
+ */
+export function uncommittedWorkStatus(dir: string): {
+  success: boolean;
+  output: string;
+  error?: string;
+} {
+  const listing = listRealUntracked(dir);
+  if (!listing.success) return { success: false, output: "", error: listing.error };
+  const status = spawnSync(
+    "git",
+    [...listing.configArgs, "status", "--porcelain", "--untracked-files=all"],
+    { cwd: listing.cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+  );
+  if (status.status !== 0) {
+    return { success: false, output: "", error: status.stderr || status.error?.message };
+  }
+  const debris = new Set(listing.debris.map((path) => `?? ${path}`));
+  const output = status.stdout
+    .split("\n")
+    .filter((line) => line !== "" && !debris.has(line))
+    .join("\n");
+  return { success: true, output };
+}
+
+/**
+ * Real new files that the worktree's own git config hides: the sandbox
+ * excludes file covers `.claude/skills`, `.vscode`, `.mcp.json`, ... whatever
+ * their content, so an agent's own `git add -A` / `git status` never sees a
+ * real file there. Callers that let the agent commit use this to pick those
+ * files up afterwards.
+ *
+ * @param dir - Any directory inside the worktree
+ * @returns root-relative paths; `success: false` with the git error when a check fails
+ */
+export function realWorkHiddenFromGit(
+  dir: string,
+): GitFailure | { success: true; paths: string[] } {
+  const listing = listRealUntracked(dir);
+  if (!listing.success) return listing;
+  if (listing.untracked.length === 0) return { success: true, paths: [] };
+  const visible = spawnSync("git", ["ls-files", "-z", "--others", "--exclude-standard"], {
+    cwd: listing.cwd,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  if (visible.status !== 0) {
+    return { success: false, error: visible.stderr || visible.error?.message };
+  }
+  const seen = new Set(visible.stdout.split("\0"));
+  return { success: true, paths: listing.untracked.filter((path) => !seen.has(path)) };
+}
+
+/**
+ * Arguments for `git` that stash every piece of real uncommitted work in the
+ * worktree, tracked and untracked, repo-wide. Unlike a plain
+ * `stash push --include-untracked`, the stash also holds new files at paths
+ * the worktree's sandbox excludes file hides (that flag skips ignored files),
+ * and it leaves the sandbox placeholders out.
+ *
+ * @param dir - Any directory inside the worktree
+ * @param message - Stash message
+ * @returns the arguments plus the worktree top level to run them in
+ */
+export function realWorkStashArgs(
+  dir: string,
+  message: string,
+): GitFailure | { success: true; cwd: string; args: string[] } {
+  const listing = listRealUntracked(dir);
+  if (!listing.success) return listing;
+  return {
+    success: true,
+    cwd: listing.cwd,
+    args: [
+      ...listing.configArgs,
+      "stash",
+      "push",
+      "--include-untracked",
+      "-m",
+      message,
+      "--",
+      ":/",
+      ...listing.debris.map((path) => `:(top,exclude,literal)${path}`),
+    ],
+  };
+}
+
+/**
+ * Check out `branch` in a worktree the agent drifted off it, keeping real
+ * uncommitted work. Git treats ignored files as expendable, so a plain checkout would
+ * silently overwrite a real new `.claude/skills/...` file that `branch`
+ * tracks. The first checkout therefore uses the inherited excludes file.
+ * When it is refused, real work is stashed ({@link realWorkStashArgs}, which
+ * a plain `stash -u` would miss), the checkout is retried, and that stash
+ * (only that one, never an older entry) is popped.
+ *
+ * @param dir - Any directory inside the worktree
+ * @param branch - Branch to switch back to
+ * @returns `success: false` with the git error when the switch failed
+ */
+export function switchBackKeepingWork(
+  dir: string,
+  branch: string,
+): { success: boolean; stashed: boolean; restored: boolean; error?: string } {
+  const run = (cwd: string, args: string[]) =>
+    spawnSync("git", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  const listing = listRealUntracked(dir);
+  if (!listing.success) {
+    return { success: false, stashed: false, restored: false, error: listing.error };
+  }
+  const { cwd, configArgs } = listing;
+  if (run(cwd, [...configArgs, "checkout", branch]).status === 0) {
+    return { success: true, stashed: false, restored: false };
+  }
+
+  const stashTop = () => run(cwd, ["rev-parse", "-q", "--verify", "refs/stash"]).stdout.trim();
+  const before = stashTop();
+  const stash = realWorkStashArgs(cwd, `devintern: switch back to ${branch}`);
+  if (!stash.success) {
+    return { success: false, stashed: false, restored: false, error: stash.error };
+  }
+  const pushed = run(stash.cwd, stash.args);
+  if (pushed.status !== 0) {
+    return { success: false, stashed: false, restored: false, error: pushed.stderr };
+  }
+  const stashed = stashTop() !== before;
+
+  // Real work is in the stash now; what the sandbox excludes file still
+  // hides is placeholder debris, which the checkout may replace.
+  const retry = run(cwd, ["checkout", branch]);
+  if (retry.status !== 0) {
+    // Stay where we are and put the work back.
+    if (!stashed) return { success: false, stashed, restored: false, error: retry.stderr };
+    const popBack = run(cwd, [...configArgs, "stash", "pop"]);
+    const restored = popBack.status === 0;
+    return {
+      success: false,
+      stashed,
+      restored,
+      error: restored ? retry.stderr : `${retry.stderr}\n${popBack.stderr}`.trim(),
+    };
+  }
+  if (!stashed) return { success: true, stashed, restored: false };
+  const pop = run(cwd, [...configArgs, "stash", "pop"]);
+  return {
+    success: true,
+    stashed,
+    restored: pop.status === 0,
+    error: pop.status === 0 ? undefined : pop.stderr,
+  };
 }

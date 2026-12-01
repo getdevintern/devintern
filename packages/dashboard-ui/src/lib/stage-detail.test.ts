@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test";
 
-import { parseStageDetail } from "@/lib/stage-detail";
+import { parseStageDetail, stageCommitSha } from "@/lib/stage-detail";
 
 test("empty detail returns an empty parsed result", () => {
   expect(parseStageDetail("feasibility", "")).toEqual({});
@@ -126,6 +126,72 @@ test("verify stage reports a missing verdict without findings", () => {
   expect(result.fields).toEqual([
     { label: "Error", value: { kind: "text", text: "No valid JSON object containing approved" } },
   ]);
+});
+
+test("verify stage shows the short SHA it reviewed", () => {
+  const sha = "393ffda60123456789abcdef0123456789abcdef";
+  const result = parseStageDetail(
+    "verify",
+    JSON.stringify({ approved: true, summary: "Tests pass.", commitSha: sha }),
+  );
+  expect(result.fields).toEqual([
+    { label: "Approved", value: { kind: "bool", value: true, yes: "yes", no: "no" } },
+    { label: "Reviewed commit", value: { kind: "text", text: "393ffda6" } },
+  ]);
+});
+
+test("auto_review stage shows the final reviewed commit", () => {
+  const result = parseStageDetail(
+    "auto_review",
+    JSON.stringify({
+      iterations: 1,
+      success: true,
+      commitSha: "06f893b611111111111111111111111111111111",
+      rounds: [
+        { iteration: 1, commitSha: "393ffda60123456789abcdef0123456789abcdef" },
+        { iteration: 2, commitSha: "06f893b611111111111111111111111111111111" },
+      ],
+      finalFeedback: { summary: "Approved.", items: [] },
+    }),
+  );
+  expect(result.fields).toContainEqual({
+    label: "Reviewed commit",
+    value: { kind: "text", text: "06f893b6" },
+  });
+});
+
+test("delivery stage shows the pushed commit and commits added after verification", () => {
+  const result = parseStageDetail(
+    "delivery",
+    JSON.stringify({
+      commitSha: "06f893b611111111111111111111111111111111",
+      commitsAfterVerify: 2,
+    }),
+  );
+  expect(result.fields).toEqual([
+    { label: "Delivered commit", value: { kind: "text", text: "06f893b6" } },
+    { label: "Commits after verification", value: { kind: "count", n: 2, noun: "commit" } },
+  ]);
+});
+
+test("stageCommitSha returns only SHAs recorded by verification/review/delivery stages", () => {
+  const verify = JSON.stringify({ approved: true, commitSha: "393ffda6" });
+  expect(stageCommitSha("verify", verify)).toBe("393ffda6");
+  expect(
+    stageCommitSha(
+      "auto_review",
+      JSON.stringify({
+        rounds: [
+          { iteration: 1, commitSha: "11111111" },
+          { iteration: 2, commitSha: "22222222" },
+        ],
+      }),
+    ),
+  ).toBe("22222222");
+  expect(stageCommitSha("delivery", JSON.stringify({ commitSha: "33333333" }))).toBe("33333333");
+  expect(stageCommitSha("verify", JSON.stringify({ approved: true }))).toBeUndefined();
+  expect(stageCommitSha("implementation", verify)).toBeUndefined();
+  expect(stageCommitSha("verify", undefined)).toBeUndefined();
 });
 
 test("auto_review stage surfaces ReviewFeedback summary and items", () => {
@@ -298,4 +364,30 @@ test("null and primitive JSON values are handled safely", () => {
   expect(parseStageDetail("outcome", "null")).toEqual({ fallback: "null", raw: "null" });
   expect(parseStageDetail("outcome", "42")).toEqual({ fallback: "42", raw: "42" });
   expect(parseStageDetail("outcome", "true")).toEqual({ fallback: "true", raw: "true" });
+});
+
+test("auto_review stage shows why the loop stopped", () => {
+  const detail = JSON.stringify({
+    iterations: 3,
+    success: false,
+    stopReason: "non_convergent",
+    nonConvergence: "repeated_findings",
+    finalFeedback: { summary: "Same issues again.", approved: false, items: [] },
+  });
+  const result = parseStageDetail("auto_review", detail);
+  expect(result.fields).toEqual([
+    { label: "Iterations", value: { kind: "count", n: 3, noun: "iteration" } },
+    { label: "Outcome", value: { kind: "bool", value: false, yes: "approved", no: "incomplete" } },
+    {
+      label: "Stop reason",
+      value: { kind: "text", text: "stopped early, not converging (mostly repeated findings)" },
+    },
+  ]);
+});
+
+test("auto_review stage recognizes an errored loop's stop reason", () => {
+  const result = parseStageDetail("auto_review", JSON.stringify({ stopReason: "error" }));
+  expect(result.fields).toEqual([
+    { label: "Stop reason", value: { kind: "text", text: "loop errored" } },
+  ]);
 });

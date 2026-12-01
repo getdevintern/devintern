@@ -203,6 +203,17 @@ export function outcomeRunDisposition(
   return { status: "succeeded" };
 }
 
+/** Prefix of the `outcome_reason` recorded for a no-change run the agent reported as `noop`. */
+export const NOOP_OUTCOME_REASON_PREFIX = "noop: ";
+
+/**
+ * Outcome reason for a run accepted as a no-op on the agent's `noop` marker,
+ * so those runs stay visible (`outcome_reason LIKE 'noop: %'`).
+ */
+export function noopOutcomeReason(outcome: ImplementationOutcome): string {
+  return `${NOOP_OUTCOME_REASON_PREFIX}${outcome.reason ?? "the agent reported nothing to change"}`;
+}
+
 /** Prefix of the `outcome_reason` recorded for a run whose PR could not be created. */
 export const PR_DELIVERY_FAILED_REASON_PREFIX = "pushed but PR creation failed: ";
 
@@ -273,15 +284,65 @@ a required step was refused (a push, a merge, a permission), or a dependency or 
 source you needed was unavailable, so the goal was not met.
 Use status=partial when you met only part of the goal, and say what is missing.
 A gate failure that is pre-existing on the base commit is not blocked. Confirm it by re-running
-the failing gate on the base revision (for example in a temporary git worktree) and checking
-that it fails with the same errors. Seeing the same error in a file you did not modify is
+the failing gate on the base revision and checking that it fails with the same errors.
+Export the base into a new, empty scratch directory, install dependencies there, and run the gate in it:
+d=$(mktemp -d "\${TMPDIR:-/tmp}/base-check.XXXXXX") && git -C "$(git rev-parse --show-toplevel)" archive <base-sha> | tar -x -C "$d"
+(use git merge-base HEAD with the base branch for the SHA; install with scripts disabled, such as bun install --ignore-scripts).
+The -C form exports the whole repository even when you run it from a subdirectory. Install from the root of "$d",
+then run the gate from the same relative subdirectory inside "$d" that you ran it from in your checkout.
+Create a fresh directory for every check and never reuse one: other tasks share $TMPDIR. Delete it with rm -rf "$d" when done.
+Never use git stash, git checkout, git reset or git worktree add for this: the stash is shared
+with the user and other tasks, and the sandbox blocks new worktrees. Seeing the same error in a file you did not modify is
 enough only for a per-file rule such as a lint max-lines limit; type errors, import cycles,
 build and test failures can come from your change in files you never touched, so re-run those.
 If every failure reproduces unchanged on the base and making that gate pass is not the task's
-goal, use status=partial with a reason that starts with pre-existing on base: and says how you
-confirmed it, like
-pre-existing on base: bun run lint max-lines in foo.ts, same error on base; task work complete.
+goal, the task counts as complete: use status=partial with a reason that starts with pre-existing on base:
+followed by one short sentence naming the failing check, like
+pre-existing on base: the line limit check fails on foo.ts the same way on the base commit.
+Describe how you confirmed it in the Verification section, not in the reason.
+Use status=partial without that prefix only when part of the task's own work is left undone.
 Use status=blocked if you cannot confirm this, or if the task's goal is to make that gate pass.
 Finding nothing to do is not blocked: if the work was already done or there was nothing
 to change, either omit the line or use status=noop. Omit the line when you met the goal.
-Keep the reason on one line, under ${OUTCOME_REASON_MAX_LENGTH} characters, without double quotes.`;
+The reason is shown to people as is: write one plain sentence, without commands, file system paths,
+commit hashes or process details. Keep it on one line, under ${OUTCOME_REASON_MAX_LENGTH} characters, without double quotes.`;
+
+/**
+ * Cut what the agent wrote after its final report.
+ *
+ * Headless Claude Code keeps a session alive while background tasks it
+ * started are still running: when one finishes after the agent's report, the
+ * agent is woken by the notification and its reply ("this notice is from an
+ * old monitor; my earlier summary stands") is appended to stdout. That reply
+ * is not the report. Everything after the last complete summary block is
+ * dropped except outcome marker lines, which belong to the report. Output
+ * without a complete summary block is returned unchanged: there is no
+ * reliable boundary to cut at.
+ *
+ * @param output - Agent stdout
+ * @returns The output ending at the last summary block and its outcome marker
+ */
+export function trimAfterFinalReport(output: string): string {
+  const lines = output.split(/\r?\n/);
+  const fenced = classifyLines(lines);
+  let open = false;
+  let lastEnd: number | undefined;
+  lines.forEach((line, index) => {
+    if (fenced[index]) return;
+    const trimmed = line.trim();
+    if (trimmed === SUMMARY_START) open = true;
+    else if (trimmed === SUMMARY_END && open) {
+      lastEnd = index;
+      open = false;
+    }
+  });
+  if (lastEnd === undefined) return output;
+  const markers = lines
+    .slice(lastEnd + 1)
+    .filter((line, offset) => !fenced[lastEnd! + 1 + offset] && parseMarkerLine(line.trim()));
+  if (lines.slice(lastEnd + 1).every((line) => !line.trim() || markers.includes(line))) {
+    return output;
+  }
+  const kept = [...lines.slice(0, lastEnd + 1), ...(markers.length > 0 ? ["", ...markers] : [])];
+  return `${kept.join("\n")}\n`;
+}

@@ -117,9 +117,16 @@ export function initRunsSchema(db: Database): void {
       status TEXT NOT NULL,
       summary TEXT,
       detail TEXT,
-      created_at INTEGER NOT NULL
+      created_at INTEGER NOT NULL,
+      started_at INTEGER
     )
   `);
+  // When the stage's work began; null on rows written before it was recorded
+  // (readers fall back to created_at).
+  const stageColumns = db.query("PRAGMA table_info(run_stages)").all() as Array<{ name: string }>;
+  if (!stageColumns.some((c) => c.name === "started_at")) {
+    db.run("ALTER TABLE run_stages ADD COLUMN started_at INTEGER");
+  }
 
   db.run(`
     CREATE INDEX IF NOT EXISTS idx_run_stages_run_id ON run_stages(run_id)

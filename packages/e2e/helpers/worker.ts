@@ -144,6 +144,19 @@ export interface WorkerRunRecord {
   finished_at: number | null;
 }
 
+/**
+ * One row from `actioned_tasks`. The PR path (`applyActionedTransition`) sets
+ * `transitioned` and `transition_status` when it moved the ticket to its
+ * post-PR status; the no-PR marker leaves them at `0` and `null`.
+ */
+export interface WorkerActionedTask {
+  verified: number;
+  pending: number;
+  updated_stamp: string | null;
+  transitioned: number;
+  transition_status: string | null;
+}
+
 /** One `[[automations]]` entry written into the generated workspace.toml. */
 export interface WorkerAutomation {
   id: string;
@@ -252,6 +265,8 @@ export interface WorkerFixtureOptions {
   repoTomlExtra?: Record<string, string>;
   /** Extra environment variables for the daemon and built CLI. */
   env?: Record<string, string>;
+  /** Bun runtime flags for the daemon only, placed before the CLI path (e.g. `--preload`). */
+  daemonBunArgs?: string[];
   /** Repo names to seed; defaults to one fixture repo. */
   repos?: string[];
   /** Prefix for the isolated temporary directory. */
@@ -519,7 +534,8 @@ export class WorkerFixture {
   /** Start the real worker daemon in its own process group. */
   start(): void {
     if (this.child) throw new Error("Worker fixture is already started");
-    const child = Bun.spawn([process.execPath, cliPath, "worker"], {
+    const bunArgs = this.options.daemonBunArgs ?? [];
+    const child = Bun.spawn([process.execPath, ...bunArgs, cliPath, "worker"], {
       cwd: this.workspaceDir,
       env: this.env,
       stdout: "pipe",
@@ -751,12 +767,10 @@ export class WorkerFixture {
   }
 
   /** Local actioned marker for one ticket (`actioned_tasks` table), if any. */
-  actionedTask(
-    source: string,
-    taskKey: string,
-  ): { verified: number; pending: number; updated_stamp: string | null } | undefined {
-    return this.query<{ verified: number; pending: number; updated_stamp: string | null }>(
-      "SELECT verified, pending, updated_stamp FROM actioned_tasks WHERE source = ? AND task_key = ?",
+  actionedTask(source: string, taskKey: string): WorkerActionedTask | undefined {
+    return this.query<WorkerActionedTask>(
+      `SELECT verified, pending, updated_stamp, transitioned, transition_status
+         FROM actioned_tasks WHERE source = ? AND task_key = ?`,
       [source, taskKey],
     )[0];
   }

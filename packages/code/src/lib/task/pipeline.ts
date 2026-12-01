@@ -130,6 +130,7 @@ async function runFeasibilityCheck(input: FeasibilityCheckInput): Promise<void> 
     attachmentMap,
   );
 
+  const feasibilityStartedAt = Date.now();
   try {
     const assessment = await runAnalysisWithFallback(resolvedAgent.harness, 10, (runOptions) =>
       runClarityCheck(
@@ -142,6 +143,7 @@ async function runFeasibilityCheck(input: FeasibilityCheckInput): Promise<void> 
     );
 
     recordRunStage("feasibility", {
+      startedAt: feasibilityStartedAt,
       status: assessment ? (assessment.isImplementable ? "succeeded" : "failed") : "skipped",
       summary: assessment?.summary,
       detail: assessment ?? undefined,
@@ -181,6 +183,7 @@ async function runFeasibilityCheck(input: FeasibilityCheckInput): Promise<void> 
       throw clarityError;
     }
     recordRunStage("feasibility", {
+      startedAt: feasibilityStartedAt,
       status: "failed",
       summary: `assessment errored: ${(clarityError as Error).message}`,
     });
@@ -325,8 +328,13 @@ export async function settleImplementationRun(input: {
   // for a clean run, and a requested PR that failed after the push turns it
   // into a failure. Resolve it before any tracker transition so a blocked or
   // undelivered markdown task is not written as Done.
+  // A no-change delivery accepted on the agent's `noop` marker keeps its
+  // `noop: …` reason so those runs stay queryable.
+  const noopDeliveryReason = runContext.activeTaskContext?.noopDeliveryReason;
   const disposition = deliveryRunDisposition(
-    outcomeRunDisposition(outcome),
+    noopDeliveryReason === undefined
+      ? outcomeRunDisposition(outcome)
+      : { status: "succeeded", reason: noopDeliveryReason },
     runContext.activeTaskContext?.prDeliveryFailure?.message,
   );
   if (isMarkdownTaskTracker(tracker) && disposition.status === "succeeded") {

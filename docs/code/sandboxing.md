@@ -151,6 +151,16 @@ With `AGENT_SANDBOX=native` and `AGENT_HARNESS=claude-code`, DevIntern generates
 | `sandbox.network.allowUnixSockets`  | Your `SSH_AUTH_SOCK`, if set                          | `git push` over SSH                                                                                                           |
 | `sandbox.excludedCommands`          | `["docker *", "gh *"]`                                | `docker` doesn't work in the sandbox, and `gh` fails TLS checks on macOS; both run outside it as they would without a sandbox |
 
+**Browsers on Linux.** Chromium can't set up its own sandbox inside this one, and aborts at launch with "The SUID sandbox helper binary was found, but is not configured correctly". DevIntern therefore starts browsers with `--no-sandbox` inside the agent sandbox, which stays the boundary. It sets these variables only when you haven't:
+
+| Variable                                   | Value                                                         | Used by                     |
+| ------------------------------------------ | ------------------------------------------------------------- | --------------------------- |
+| `AGENT_BROWSER_ARGS`                       | `--no-sandbox`, added to any args you set                     | agent-browser               |
+| `PUPPETEER_EXECUTABLE_PATH`, `CHROME_PATH` | A launcher that runs your system Chromium with `--no-sandbox` | Puppeteer, Lighthouse       |
+| `DEVINTERN_CHROMIUM`                       | The same launcher                                             | Scripts that start Chromium |
+
+Playwright already launches Chromium with `--no-sandbox` and needs nothing.
+
 If you don't want the `docker` and `gh` exceptions, use `nono`. Claude Code merges array settings from all scopes, so your project or user `.claude/settings.json` can add to the generated policy. Settings worth considering:
 
 - `sandbox.credentials` (`deny` or `mask`): stops sandboxed commands from reading files like `~/.aws/credentials`. Denying `~/.ssh` breaks SSH pushes.

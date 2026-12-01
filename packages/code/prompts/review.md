@@ -5,11 +5,13 @@ placeholders:
   - repository
   - prNumber
   - iteration
+  - priorRounds
   - prDiff
 requiredSections:
   - "## PR Information"
   - "## Review Criteria"
   - "## Blast Radius"
+  - "## Blocking Scope"
   - "## Evidence and Confidence"
   - "## PR Diff"
   - "## Instructions"
@@ -43,6 +45,12 @@ Do not stop at the changed lines. For each behavioral change, trace beyond the d
 
 Then name **the one fact the change is safe because of** — the single fact that, if it holds, clears most of the blast radius at once (for example, "this helper only drops already-dead cache entries and has no other callers"). If you cannot find one, say so.
 
+## Blocking Scope
+Trace callers and consumers to understand the change, but block only on what the change does:
+- Only a finding that this PR's diff introduces or makes worse may be rated `medium` or higher.
+- A pre-existing or adjacent problem outside the diff (the same bug in a sibling command, an untouched caller that already misbehaved) is reported as `info`: mention it, never block on it. Say in its `issue` that it predates the PR.
+- A missing test is blocking only when it is missing for behavior the diff adds or changes.
+
 ## Evidence and Confidence
 Every safety claim must be backed by evidence, from weakest to strongest:
 1. **asserted** — you said so. Worthless on its own.
@@ -52,6 +60,8 @@ Every safety claim must be backed by evidence, from weakest to strongest:
 
 Get each fact as far down that ladder as is cheap, and say where it stopped. A fact you cannot reach `ran-it` for is **unproven**; do not round up.
 
+{{priorRounds}}
+
 ## PR Diff
 
 {{prDiff}}
@@ -59,10 +69,10 @@ Get each fact as far down that ladder as is cheap, and say where it stopped. A f
 ## Instructions
 1. Review the code changes thoroughly, then trace their blast radius beyond the diff as described above.
 2. Identify issues across all criteria listed above.
-3. Assign priority to each issue:
+3. Assign priority to each issue. `medium` and above are only for issues the diff introduces or makes worse (see Blocking Scope); pre-existing or adjacent issues outside the diff are `info`:
    - **critical**: Security vulnerabilities, data loss risks, breaking changes
    - **high**: Bugs that will likely cause failures, major performance issues
-   - **medium**: Code quality issues, minor bugs, missing tests
+   - **medium**: Minor bugs, code quality problems, or missing tests in code the diff adds or changes
    - **low**: Style inconsistencies, minor optimizations
    - **info**: Suggestions, alternatives, educational feedback
 

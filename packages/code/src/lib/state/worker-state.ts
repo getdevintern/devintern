@@ -26,6 +26,11 @@ import { prepareQueueDbDirectory, resolveQueueDbPath } from "./webhook-queue";
 import { notifyPrClosed, notifyPrOpened } from "../notifications/event-rules";
 import { parseRunId, RUN_ID_ENV } from "./run-outputs";
 import {
+  abandonDeferredPrRuns,
+  abandonDeferredRunsOnClosedPrs,
+  closedPrReason,
+} from "./deferred-pr-runs";
+import {
   optionalEnum,
   optionalNumber,
   optionalString,
@@ -454,10 +459,14 @@ export class WorkerState {
     }
   }
 
-  /** Create the provider-aware change-request registry. */
+  /**
+   * Create the provider-aware change-request registry. `IF NOT EXISTS` because
+   * concurrent processes opening a fresh DB can all pass the existence check
+   * in {@link initializeAgentPrSchema} before any of them creates the table.
+   */
   private createAgentPrTable(): void {
     this.db.run(`
-      CREATE TABLE agent_prs (
+      CREATE TABLE IF NOT EXISTS agent_prs (
         provider TEXT NOT NULL,
         instance_url TEXT NOT NULL,
         project_id TEXT,
@@ -825,6 +834,37 @@ export class WorkerState {
   }
 
   /**
+   * Merge times of agent-created change requests, for the stats window and
+   * weekly series. Uses the host-reported merge time when recorded and the
+   * worker's first-seen time otherwise (the same `mergedAt` the merged list
+   * exposes). A `null` marks a PR known merged before merge times were
+   * recorded, so callers can count it only in all-time results.
+   *
+   * A readonly database that predates the `merged_at` column has no recorded
+   * merge times and returns an empty list.
+   */
+  listMergedAgentChangeRequestTimes(): (number | null)[] {
+    const columns = readColumnNames(this.db, "agent_prs");
+    if (!columns.includes("merged_at")) return [];
+    // Host merge time is authoritative; the worker clock is the fallback.
+    const mergedAt = columns.includes("host_merged_at")
+      ? "COALESCE(host_merged_at, merged_at)"
+      : "merged_at";
+    // `close_reason` identifies legacy rows merged before their timestamp was
+    // written; without the column only timestamped merges are known.
+    const where = columns.includes("close_reason")
+      ? "(close_reason = 'merged' OR merged_at IS NOT NULL)"
+      : "merged_at IS NOT NULL";
+    const rows = this.db
+      .query(
+        `SELECT ${mergedAt} AS merged_at FROM agent_prs
+         WHERE state = 'closed' AND ${where}`,
+      )
+      .all() as { merged_at: number | null }[];
+    return rows.map((row) => row.merged_at);
+  }
+
+  /**
    * Map both legacy readonly schemas and the provider-aware schema.
    *
    * Deliberately per-row tolerant (mirrors `WebhookQueue.getAllRateLimits`): a
@@ -884,7 +924,7 @@ export class WorkerState {
     // A closed PR resolves the escalations about it, same as markAgentPrClosed.
     for (const pr of foreign) {
       this.notifyClosed(
-        "SELECT web_url FROM agent_prs WHERE provider = 'github' AND repo = ? AND pr_number = ?",
+        "SELECT web_url, close_reason FROM agent_prs WHERE provider = 'github' AND repo = ? AND pr_number = ?",
         [pr.repo, pr.prNumber],
         `https://github.com/${pr.repo}/pull/${pr.prNumber}`,
       );
@@ -927,22 +967,74 @@ export class WorkerState {
     })();
     if (closed) {
       this.notifyClosed(
-        "SELECT web_url FROM agent_prs WHERE provider = 'github' AND repo = ? AND pr_number = ?",
+        "SELECT web_url, close_reason FROM agent_prs WHERE provider = 'github' AND repo = ? AND pr_number = ?",
         [repo, prNumber],
         `https://github.com/${repo}/pull/${prNumber}`,
       );
     }
   }
 
-  /** Resolve escalations about a PR that just closed (best-effort, never throws). */
+  /**
+   * Resolve escalations about a PR that just closed and settle its deferred
+   * PR-driven runs, whose retry can no longer come (best-effort, never throws).
+   */
   private notifyClosed(query: string, params: Array<string | number>, fallbackUrl?: string): void {
+    const row = this.readClosedPr(query, params);
+    const url = row?.web_url ?? fallbackUrl;
+    if (!url) return;
     try {
-      const row = this.db.query(query).get(...params) as { web_url: string | null } | null;
-      const url = row?.web_url ?? fallbackUrl;
-      if (url) notifyPrClosed(this.db, url);
+      notifyPrClosed(this.db, url);
     } catch (error) {
       console.warn(`⚠️  Notification (pr-closed) failed: ${(error as Error).message}`);
     }
+    try {
+      abandonDeferredPrRuns(this.db, { prUrl: url }, closedPrReason(row?.close_reason));
+    } catch (error) {
+      console.warn(`⚠️  Could not settle deferred runs for ${url}: ${(error as Error).message}`);
+    }
+  }
+
+  private readClosedPr(
+    query: string,
+    params: Array<string | number>,
+  ): { web_url: string | null; close_reason: string | null } | null {
+    try {
+      return this.db.query(query).get(...params) as {
+        web_url: string | null;
+        close_reason: string | null;
+      } | null;
+    } catch (error) {
+      console.warn(`⚠️  Could not read the closed PR's record: ${(error as Error).message}`);
+      return null;
+    }
+  }
+
+  /**
+   * Settle a PR's deferred CI-fix runs once its CI is green: there is nothing
+   * left for them to fix, and a new failure starts a fresh run.
+   *
+   * @param repo - Repo slug the runs were recorded with
+   * @param prNumber - PR number
+   * @returns Ids of the runs settled
+   */
+  settleDeferredCiFixRuns(repo: string, prNumber: number): number[] {
+    return abandonDeferredPrRuns(
+      this.db,
+      { repo, prNumber },
+      "superseded: CI passed before this deferred CI fix retried",
+      ["ci_fix"],
+    );
+  }
+
+  /**
+   * Settle deferred PR-driven runs (no task key) whose PR the registry already
+   * records as closed: no close event will settle them any more, so they would
+   * keep showing as "waiting to retry". Run once at worker startup.
+   *
+   * @returns Ids of the runs settled
+   */
+  settleDeferredRunsOnClosedPrs(): number[] {
+    return abandonDeferredRunsOnClosedPrs(this.db);
   }
 
   /**
@@ -966,7 +1058,7 @@ export class WorkerState {
     })();
     if (closed) {
       this.notifyClosed(
-        `SELECT web_url FROM agent_prs WHERE provider = ? AND instance_url = ?
+        `SELECT web_url, close_reason FROM agent_prs WHERE provider = ? AND instance_url = ?
          AND project_path = ? AND change_number = ?`,
         [identity.provider, identity.instanceUrl, identity.projectPath, identity.number],
         identity.webUrl,

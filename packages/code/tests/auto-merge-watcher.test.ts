@@ -1127,6 +1127,16 @@ process.exit(75);
     expect(autoMergeCliArgs(policy, HEAD)).not.toContain("--review-label");
   });
 
+  test("the merged label maps to --merged-label, empty to --no-merged-label", () => {
+    const policy = { safePaths: [], denyPaths: [], review: true, method: "squash" as const };
+    expect(autoMergeCliArgs({ ...policy, mergedLabel: "bot" }, HEAD).slice(-2)).toEqual([
+      "--merged-label",
+      "bot",
+    ]);
+    expect(autoMergeCliArgs({ ...policy, mergedLabel: "" }, HEAD).at(-1)).toBe("--no-merged-label");
+    expect(autoMergeCliArgs(policy, HEAD)).not.toContain("--merged-label");
+  });
+
   test("recheckOnPush false maps to --no-recheck-on-push", () => {
     const policy = { safePaths: [], denyPaths: [], review: true, method: "squash" as const };
     const flag = "--no-recheck-on-push";

@@ -46,7 +46,7 @@ import { Utils } from "../utils";
 import { AUTO_MERGE_COMMENT_MARKER, buildAutoMergeStatusComment } from "./auto-merge-comment";
 import type { AutoMergeCommentStatus, LeftOpenReason } from "./auto-merge-comment";
 import { ciChecksFromRollup, evaluateCiChecks, normalizeCiChecks } from "./ci-checks";
-import type { CiCheck, CiChecksProblem, CiChecksVerdict } from "./ci-checks";
+import type { CiCheck, CiChecksProblem, CiChecksVerdict, CiReady } from "./ci-checks";
 import {
   classifyChangedPaths,
   DEFAULT_MERGE_SAFETY_POLICY,
@@ -69,6 +69,8 @@ export interface AutoMergePolicy extends MergePathPolicy {
    * merges them. Unset or empty disables labeling.
    */
   reviewLabel?: string;
+  /** Label added to PRs auto-merge merges; unset or empty disables labeling. */
+  mergedLabel?: string;
   /**
    * `false` when the worker does not review a PR again after new commits
    * (`auto_merge_recheck_on_push = false`). Only changes the status
@@ -209,6 +211,7 @@ export interface AutoMergeOptions {
       branch: string,
     ): Promise<{ success: boolean; path?: string; error?: string; inUse?: boolean }>;
     remove(path: string): Promise<void>;
+    installsDependencies?: boolean; // `prepare` installs dependencies; only changes the prompt
   };
   /**
    * Make the PR's base commit available in the review checkout (tests);
@@ -435,12 +438,12 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, message: string):
 }
 
 /**
- * CI part of the Ready gate; `null` means CI lets the PR merge. Runs after
- * the path classification because a safe-path-only PR (`safeOnly`) needs no
+ * CI part of the Ready gate: a wait, or the ready verdict. Runs after the
+ * path classification because a safe-path-only PR (`safeOnly`) needs no
  * passing check. Failing or pending checks always wait; a read error fails
  * closed as a retryable failure.
  */
-async function ciChecksGate(ctx: GateContext, safeOnly: boolean): Promise<MergeDecision | null> {
+async function ciChecksGate(ctx: GateContext, safeOnly: boolean): Promise<MergeDecision | CiReady> {
   const read = await readCiChecks(ctx);
   if (!read.ok) {
     const detail = `The CI check status for this commit could not be read: ${read.error}.`;
@@ -455,7 +458,7 @@ async function ciChecksGate(ctx: GateContext, safeOnly: boolean): Promise<MergeD
   const verdict = evaluateCiChecks(read.checks, {
     requireSuccess: !safeOnly && ctx.options.policy.requireChecks === true,
   });
-  return verdict.ready ? null : ciWaitDecision(verdict);
+  return verdict.ready ? verdict : ciWaitDecision(verdict);
 }
 
 /** The head commit's checks, read under the time limit. */
@@ -573,15 +576,15 @@ async function decideMerge(ctx: GateContext): Promise<MergeDecision> {
   const paths = await pathGate(ctx);
   if (paths.kind === "stop") return paths;
   if (paths.kind === "safe") {
-    const ciWait = await ciChecksGate(ctx, true);
-    if (ciWait) return ciWait;
+    const ci = await ciChecksGate(ctx, true);
+    if (!("ready" in ci)) return ci;
     const reason = "every change is inside the configured safe paths";
     console.log(`✅ ${baseRepo}#${prNumber}: ${reason}; no agent review needed`);
     return { kind: "merge", reason, viaReview: false, reviewed: false };
   }
   const { files, outsideSafe, reviewMatches } = paths;
-  const ciWait = await ciChecksGate(ctx, false);
-  if (ciWait) return ciWait;
+  const ci = await ciChecksGate(ctx, false);
+  if (!("ready" in ci)) return ci;
 
   const reviewPolicy = policy.reviewPolicy ?? DEFAULT_MERGE_SAFETY_POLICY;
   const policyLabel = mergeSafetyPolicyLabel(reviewPolicy, policy);
@@ -647,6 +650,8 @@ async function decideMerge(ctx: GateContext): Promise<MergeDecision> {
       policy: reviewPolicy,
       instructions: policy.reviewInstructions,
       rules,
+      dependenciesInstalled: options.worktree?.installsDependencies ?? false,
+      ciPassed: ci.passed,
     }),
   });
   if (verdict.kind === "base-unavailable") {
@@ -711,6 +716,7 @@ async function mergeAtHead(
     headSha: pr.head.sha,
     ...(decision.viaReview ? { agentReason: decision.reason } : {}),
   });
+  await syncLabel(ctx, policy.mergedLabel, true);
   if (verbose) console.log(`   merge commit ${merge.sha ?? "(unknown)"}`);
   return { outcome: "merged", message };
 }
@@ -804,7 +810,7 @@ export async function autoMergePr(
   if (alreadyPosted) {
     // The status comment is already in place; re-add the label (idempotent)
     // in case it was removed while the PR still waits.
-    if (labelLeftOpen) await syncReviewLabel(ctx, true);
+    if (labelLeftOpen) await syncLabel(ctx, options.policy.reviewLabel, true);
   } else if (decision.kind === "stop" && decision.leftOpen && result.outcome !== "failed") {
     // Failures (an unreadable check status) are retried: only the final
     // attempt below posts, like any other failure.
@@ -979,19 +985,14 @@ async function postStatus(
     console.warn(`⚠️  Failed to update the auto-merge status comment: ${(error as Error).message}`);
   }
   if (options.syncLabel === false) return;
-  await syncReviewLabel(ctx, status.kind === "left-open");
+  await syncLabel(ctx, ctx.options.policy.reviewLabel, status.kind === "left-open");
 }
 
-/** Add (left open) or remove the review label; never in dry runs; failures only warn. */
-async function syncReviewLabel(ctx: GateContext, leftOpen: boolean): Promise<void> {
-  if (ctx.options.dryRun || ctx.options.noComment) return;
-  const label = ctx.options.policy.reviewLabel?.trim();
-  if (!label) return;
-  try {
-    await (leftOpen ? ctx.github.addLabel(label) : ctx.github.removeLabel(label));
-  } catch (error) {
-    console.warn(
-      `⚠️  Failed to ${leftOpen ? "add" : "remove"} the ${label} label: ${(error as Error).message}`,
-    );
-  }
+/** Add or remove a policy label; never in dry runs; failures only warn. */
+async function syncLabel(ctx: GateContext, rawLabel: string | undefined, add: boolean) {
+  const label = rawLabel?.trim();
+  if (ctx.options.dryRun || ctx.options.noComment || !label) return;
+  await (add ? ctx.github.addLabel(label) : ctx.github.removeLabel(label)).catch((error: Error) =>
+    console.warn(`⚠️  Failed to ${add ? "add" : "remove"} the ${label} label: ${error.message}`),
+  );
 }

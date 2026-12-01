@@ -57,6 +57,7 @@ import { agentSandboxPolicy, getSandbox } from "./sandbox";
 import { harnessSpawnEnv } from "./spawn";
 import type { VerifyConfig } from "./verify";
 import { withImplementationSummary } from "./implementation-summary";
+import { trimAfterFinalReport } from "./implementation-outcome";
 import { readImplementationReport } from "./implementation-report";
 import { primeAgentCommitIdentity } from "../utils/git-identity";
 import { Utils } from "../utils";
@@ -107,6 +108,7 @@ export type AgentSessionResult =
 export async function runAgentSession(
   input: RunAgentHarnessOptions,
   promptOverride?: string,
+  label = "implementation",
 ): Promise<AgentSessionResult> {
   const {
     taskFile,
@@ -210,7 +212,7 @@ export async function runAgentSession(
         policy: agentSandboxPolicy(),
         sink: createHarnessLogSink({
           harness,
-          label: "implementation",
+          label,
           cwd: process.cwd(),
           command: [resolvedPath, ...spawnArgs],
         }),
@@ -441,7 +443,9 @@ export async function runAgentSession(
                   : "implementation-summary.md",
               );
 
-              writeFileSync(summaryFile, stdoutOutput, "utf8");
+              // A late background-task notification can append a reply after
+              // the report; the saved report ends at the summary block.
+              writeFileSync(summaryFile, trimAfterFinalReport(stdoutOutput), "utf8");
               console.log(`\n💾 Saved implementation summary to: ${summaryFile}`);
             } catch (saveError) {
               console.warn(`⚠️  Failed to save implementation summary: ${saveError}`);
@@ -597,6 +601,7 @@ function recordCompletedImplementation(input: RunAgentHarnessOptions, startedAt:
   const model = resolveAgentModel(input.harness.name);
   const effort = resolveAgentEffort();
   recordRunStage("implementation", {
+    startedAt,
     status: incomplete ? "failed" : "succeeded",
     summary: incomplete
       ? `incomplete implementation with ${input.harness.displayName}`
@@ -611,15 +616,20 @@ function recordCompletedImplementation(input: RunAgentHarnessOptions, startedAt:
   });
 }
 
-/** Read the report string from an already-recorded implementation stage. */
-function recordedImplementationReport(): string | undefined {
+/** Report and agent duration from an already-recorded implementation stage. */
+function recordedImplementation(): { report?: string; durationMs?: number } {
   const detail = latestRunStage("implementation")?.detail;
-  if (!detail) return undefined;
+  if (!detail) return {};
   try {
-    const parsed = JSON.parse(detail) as { report?: unknown };
-    return typeof parsed.report === "string" && parsed.report.trim() ? parsed.report : undefined;
+    const parsed = JSON.parse(detail) as { report?: unknown; durationMs?: unknown };
+    return {
+      ...(typeof parsed.report === "string" && parsed.report.trim()
+        ? { report: parsed.report }
+        : {}),
+      ...(typeof parsed.durationMs === "number" ? { durationMs: parsed.durationMs } : {}),
+    };
   } catch {
-    return undefined;
+    return {};
   }
 }
 
@@ -649,18 +659,22 @@ function recordHaltedImplementation(
   const taskDir = input.taskKey ? join(resolveOutputDir(), input.taskKey.toLowerCase()) : undefined;
   if (!taskDir || !hasRunStage("implementation")) return;
   const { report } = readImplementationReport(taskDir, startedAt);
-  const preservedReport = report ?? recordedImplementationReport();
+  const recorded = recordedImplementation();
+  const preservedReport = report ?? recorded.report;
   const reason = error instanceof Error ? error.message : String(error);
   const model = resolveAgentModel(input.harness.name);
   const effort = resolveAgentEffort();
   replaceRunStage("implementation", {
+    startedAt,
     status: "failed",
     summary: `implementation not delivered with ${input.harness.displayName}`,
     detail: {
       harness: input.harness.displayName,
       ...(model === undefined ? {} : { model }),
       ...(effort === undefined ? {} : { effort }),
-      durationMs: Date.now() - startedAt,
+      // The agent's own time, recorded when its session ended, not the whole
+      // run up to the delivery halt.
+      durationMs: recorded.durationMs ?? Date.now() - startedAt,
       ...(preservedReport === undefined ? {} : { report: preservedReport }),
       deliveryError: reason,
     },
@@ -718,8 +732,8 @@ export async function runAgentHarness(input: RunAgentHarnessOptions): Promise<vo
         pipelineDir: pipelineDirFor(selection),
         artifactPolicy: configuredPipeline?.artifacts,
         artifactUploader,
-        runRepair: async (prompt) => {
-          const repair = await runAgentSession(input, prompt);
+        runRepair: async (prompt, label) => {
+          const repair = await runAgentSession(input, prompt, label);
           return repair.kind === "complete"
             ? { kind: "complete", stdout: repair.context.stdoutOutput }
             : { kind: "halted" };

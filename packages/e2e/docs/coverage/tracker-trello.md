@@ -27,7 +27,7 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern worker` surface
 - Status: `default`
 - Evidence: `tests/local/worker-trello-polling.test.ts` (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
-- Missing: The post-PR actioned gate on Trello (the bare remote creates no PR); live board and real action-feed pagination.
+- Missing: The post-PR actioned gate is covered by `tests/local/worker-trello-gitlab-pr.test.ts`, not here (the bare remote creates no PR); live board and real action-feed pagination.
 - Last reviewed: 2026-11-17
 
 ### Trello worker dependency gate: a `Depends on:` card-description line holds a polled card until the blocker is archived or in a Done list
@@ -45,6 +45,23 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Evidence: `tests/local/worker-trello-dependencies.test.ts` (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
 - Missing: A failure on the dependent's own card read (only the blocker status read is failed); Trello's real 400 `invalid id` answer for a malformed id; retries under the default `fetchWithRetry` budget (the test sets `DEVINTERN_FETCH_MAX_RETRIES=0`).
 - Last reviewed: 2026-11-21
+
+### Trello worker: polled card opens an MR, moves to the review list, and is skipped as PR-actioned (gap `e2e-tracker-trello-post-pr-actioned`)
+
+- Surface: `devintern worker` surface; External dependencies: Trello API (Review list move), GitLab merge-request API
+- Status: `default`
+- Evidence: `tests/local/worker-trello-gitlab-pr.test.ts` (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
+- Missing: Live Trello list lookup and card-move permissions; live GitLab MR creation; GitHub and Bitbucket forges; labels on the Trello MR path.
+- Observed (unconfirmed intent): after an edit re-arms the card, the re-run opens a second MR from `feature/<key>-attempt-2` instead of continuing on the first MR (same as the Jira and Linear PR paths). The test asserts only that no two MRs share a source branch and the first MR is unchanged.
+- Last reviewed: 2026-11-29
+
+### Trello worker: a `pr_status` the tracker cannot apply degrades to the local actioned marker (gap `e2e-tracker-trello-post-pr-transition-failure`)
+
+- Surface: `devintern worker` surface; External dependency: Trello API (board list lookup by name)
+- Status: `default`
+- Evidence: `tests/local/worker-trello-gitlab-pr.test.ts` (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
+- Missing: Other transition failures (permission errors, transient HTTP 5xx from the card move); an edit re-arming the card after a failed transition.
+- Last reviewed: 2026-11-29
 
 ## Tracker plan status
 
@@ -199,4 +216,43 @@ bun run --filter @getdevintern/code build
 bun run --filter @devintern/e2e test
 # or only this suite, from packages/e2e:
 bun test tests/local/worker-trello-dependencies.test.ts
+```
+
+### Worker Trello polling through a GitLab forge (PR path)
+
+`tests/local/worker-trello-gitlab-pr.test.ts` runs the real `devintern worker`
+with `--create-pr --skip-clarity-check` against the Trello fake, with a
+one-second `poll_interval` and a `task_query` of `is:open <marker>` that matches
+the card in every list. The repo remote is a loopback GitLab project
+(`helpers/fake-gitlab-forge.ts` with merge-request creation, wired through
+`helpers/tracker-forge-pr.ts`), so the run opens a real MR. The board lists come
+from `.devintern-code/settings.json` committed to the repo, and a refusing
+recording proxy proves nothing else is contacted. The fake records every list
+move the product makes (`listMoves`).
+
+The first test proves that the polled card gets exactly one MR from
+`feature/<key>` to the default branch, moves to `Doing` and then `Review`, gets
+one implementation comment, and is recorded with the forge MR URL in the run
+record and `agent_prs`, with a PR-created actioned marker (`transitioned = 1`,
+`transition_status = Review`). The worker's own move and comment are new board
+actions, yet later ticks log `skipping <key> (already actioned; no change since
+the PR)` and run nothing. A human edit runs the card exactly once more, leaves
+the first MR unchanged, and ends in `Review` again. It also checks that the
+forge and the fake saw no unexpected or unauthenticated requests and that no
+token leaked into output, posted bodies, or fixture files.
+
+The second test sets `pr_status` to `E2E Missing Review`, a list the board does
+not have. The run still succeeds and keeps its MR, the worker logs
+`Failed to transition <key> to 'E2E Missing Review'` and records the card as
+actioned locally (`transitioned = 0`), the card stays in `Doing` (no list is
+created or picked instead), and later ticks skip it without a second MR.
+
+Prerequisites: none beyond the built CLI. The tests skip only when
+`packages/code/dist` is absent.
+
+```bash
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test
+# or only this suite, from packages/e2e:
+bun test tests/local/worker-trello-gitlab-pr.test.ts
 ```

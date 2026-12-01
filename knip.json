@@ -1,0 +1,52 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "ignoreExportsUsedInFile": true,
+  "ignoreBinaries": ["chcp", "nono", "sbx", "systemd-run"],
+  "ignoreDependencies": ["bun-types"],
+  "workspaces": {
+    ".": {
+      "mcp": false,
+      "entry": [
+        "scripts/*.ts",
+        "examples/pipeline-plugins/run-tests.ts",
+        "examples/pipeline-plugins/*/plugin.ts",
+        "examples/pipeline-plugins/**/*.test.ts",
+        "examples/pipeline-plugins/*/fixtures/**/*.ts",
+        "examples/pipeline-plugins/pr-explainer-image/check-upload.ts",
+        "examples/pipeline-plugins/pr-explainer-image/artifact-storage.ts"
+      ],
+      "project": ["scripts/**/*.ts", "examples/pipeline-plugins/**/*.ts"]
+    },
+    "packages/code": {
+      "entry": [
+        "src/index.ts",
+        "build.ts",
+        "scripts/*.ts",
+        "tests/run-tests.ts",
+        "tests/**/*.test.ts",
+        "tests/setup/*.ts"
+      ],
+      "project": ["src/**/*.ts", "tests/**/*.ts", "scripts/**/*.ts", "build.ts"],
+      "ignoreDependencies": ["@devintern/dashboard-ui"]
+    },
+    "packages/pm": {
+      "entry": ["index.ts", "build.ts", "guard-run-env.ts", "*.test.ts", "lib/**/*.test.{ts,tsx}"],
+      "project": ["*.ts", "lib/**/*.{ts,tsx}"]
+    },
+    "packages/e2e": {
+      "entry": ["scripts/*.ts", "tests/**/*.test.ts", "tests/setup/*.ts", "helpers/fake-agent.ts"],
+      "project": ["**/*.ts"],
+      "ignore": ["fixtures/**"],
+      "ignoreDependencies": ["@getdevintern/code"]
+    },
+    "packages/dashboard-ui": {
+      "entry": ["scripts/demo/*.ts"],
+      "ignore": ["src/components/ui/**"]
+    },
+    "packages/pm-desktop": {
+      "ignore": ["src/renderer/src/components/ui/**"],
+      "ignoreDependencies": ["@sentry/node"]
+    },
+    "packages/*": {}
+  }
+}

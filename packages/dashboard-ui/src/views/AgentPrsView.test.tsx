@@ -9,7 +9,7 @@ import {
   sortOldestFirst,
   sortRecentlyMergedFirst,
 } from "@/views/AgentPrsView";
-import type { AgentPrRecord } from "@/lib/api";
+import type { AgentPrRecord } from "@/lib/agent-prs";
 
 const NOW = 1_800_000_000_000;
 const HOUR = 60 * 60 * 1000;
@@ -94,4 +94,58 @@ test("AgentPrsView renders the Open/Merged switch", () => {
   const html = renderToStaticMarkup(createElement(AgentPrsView));
   expect(html).toContain("Open");
   expect(html).toContain("Merged");
+});
+
+test("an open PR with a run shows its latest verdict linked to the run", () => {
+  const reason = "src/auth.ts matches deny pattern src/auth*";
+  const html = renderToStaticMarkup(
+    createElement(AgentPrsTable, {
+      prs: [
+        pr({
+          taskKey: undefined,
+          ticketUrl: undefined,
+          latestRun: {
+            id: 314,
+            origin: "auto_merge",
+            status: "escalated",
+            outcomeReason: reason,
+            startedAt: NOW - HOUR,
+            finishedAt: NOW - HOUR + 5_000,
+          },
+        }),
+      ],
+      now: NOW,
+    }),
+  );
+
+  expect(html).toContain("Last activity");
+  expect(html).toContain('href="#/runs/314"');
+  expect(html).toContain("Auto-merge");
+  expect(html).toContain(">escalated<");
+  expect(html).toContain(`title="${reason}"`);
+  expect(html).toContain(`<span class="prs-run-reason">${reason}</span>`);
+});
+
+test("a successful follow-up run renders a different badge and no reason line", () => {
+  const html = renderToStaticMarkup(
+    createElement(AgentPrsTable, {
+      prs: [
+        pr({ latestRun: { id: 9, origin: "ci_fix", status: "succeeded", startedAt: NOW - HOUR } }),
+      ],
+      now: NOW,
+    }),
+  );
+
+  expect(html).toContain('href="#/runs/9"');
+  expect(html).toContain("CI fix");
+  expect(html).toContain(">succeeded<");
+  expect(html).not.toContain(">escalated<");
+  expect(html).not.toContain("prs-run-reason");
+});
+
+test("a PR without a run has no run link", () => {
+  const html = renderToStaticMarkup(createElement(AgentPrsTable, { prs: [pr()], now: NOW }));
+
+  expect(html).not.toContain("#/runs/");
+  expect(html).toContain("prs-run-empty");
 });

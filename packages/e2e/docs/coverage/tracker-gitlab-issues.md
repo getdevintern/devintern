@@ -54,6 +54,30 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Network errors and timeouts on the links read (only HTTP 503 is injected); 404 from a GitLab Free instance on the links endpoint; a failing read on a live instance.
 - Last reviewed: 2026-11-23
 
+### GitLab Issues worker: post-PR status label and PR-actioned dedupe via offline GitLab forge (same instance, reused tracker token)
+
+- Surface: External dependency: task trackers
+- Status: `default`
+- Evidence: `tests/local/worker-gitlab-issues-gitlab-pr.test.ts` (first test), `helpers/gitlab-instance-front.ts`, `helpers/tracker-forge-pr.ts`, `providers/fake-gitlab-issues.ts`; run with `bun run --filter @devintern/e2e test`
+- Missing: A live GitLab instance; a tracker project that is also the code-host project (the fakes use two projects on one origin). Whether the re-run after an edit should open a second MR is unconfirmed intent, as for the sibling trackers: the test asserts only that no source branch gets two MRs and the first MR is unchanged.
+- Last reviewed: 2026-11-30
+
+### GitLab Issues worker: unappliable `prStatus` label degrades to the local actioned marker
+
+- Surface: External dependency: task trackers
+- Status: `default`
+- Evidence: `tests/local/worker-gitlab-issues-gitlab-pr.test.ts` (second test); run with `bun run --filter @devintern/e2e test`
+- Missing: A `prStatus` missing from `GITLAB_STATUS_LABELS` but defined on the project (only the project-label case is covered: it is what `transitionIssueStatus` rejects); a label catalog over one page.
+- Last reviewed: 2026-11-30
+
+### GitLab Issues worker: tracker token is not reused for a different code-host instance
+
+- Surface: External dependency: task trackers
+- Status: `default`
+- Evidence: `tests/local/worker-gitlab-issues-gitlab-pr.test.ts` (third test); run with `bun run --filter @devintern/e2e test`
+- Missing: Instance URLs that differ only in form (trailing slash, case, default port), which `normalizeCodeHostUrl` treats as equal; the token-reuse branch for the relay, review-conflict, and artifact-upload callers of `resolveGitLabCodeHostConfig`.
+- Last reviewed: 2026-11-30
+
 ## Tracker plan status
 
 ### Local GitLab Issues
@@ -97,3 +121,11 @@ Scenarios:
 `tests/local/tracker-gitlab-issues-url-forms.test.ts` passes three issue URLs to one batch run: `<base>/<project>/-/issues/<iid>`, the legacy `<base>/<project>/issues/<iid>/` with a trailing slash, and `…/-/issues/<iid>?scope=all#note_…`. Each resolves to its own issue, the same as the bare iid. Each gets a run record keyed by the iid, a `feature/<iid>` branch, its own prompt, a status-label swap, and one implementation note. A decoy carrying the ready label is never written to. A `/-/work_items/<iid>` URL fails with `Invalid GitLab issue reference` and makes no writes or agent call.
 
 All three files need only the built CLI. Each test owns a temporary root (HOME, workspace, state databases, output directory, and bare remote), a loopback fake on `127.0.0.1:0` with a random token, and the deterministic `helpers/fake-agent.ts`. All of it is removed in `finally`. The tests assert that the token never appears in CLI output or the worker log.
+
+`tests/local/worker-gitlab-issues-gitlab-pr.test.ts` covers the worker PR path for a polled GitLab issue. The repo remote is a loopback GitLab project (`helpers/fake-gitlab-forge.ts`), so the real MR client opens an MR. The poll query is `is:open <marker>`, so it matches the issue in every status label and only the actioned gate keeps it from running again. `GITLAB_STATUS_LABELS` lists the todo, in-progress, review, and missing-review labels.
+
+1. Same instance, reused token: `helpers/gitlab-instance-front.ts` serves the issues fake and the forge from one origin (the tracker project's `/issues…` and `/labels` go to the issues fake, everything else to the forge, and `web_url` values are rewritten to the front). `GITLAB_BASE_URL` and `GITLAB_CODE_HOST_URL` are both the front, the forge expects the tracker token, and `GITLAB_CODE_HOST_TOKEN` is unset. The issue opens exactly one MR, gets a succeeded run with that MR URL, one `agent_prs` row, and one summary note. Its labels move from `e2e-todo` to `e2e-review` (a non-status label survives), and the actioned marker is verified with `transition_status = e2e-review`. Later ticks skip it with no run, MR POST, note, or label write. An `updated_at` bump alone keeps it skipped; a description edit re-runs it exactly once without a second MR from the same branch.
+2. Unappliable `prStatus`: `e2e-missing-review` is not a project label, so the post-PR transition fails with `Failed to transition …`. The MR is still opened once, the run succeeds, the issue keeps `e2e-in-progress`, the marker has `transitioned = 0`, and later ticks do not re-run it.
+3. Token scope: the tracker is the issues fake and `GITLAB_CODE_HOST_URL` is the forge (two origins), with no `GITLAB_CODE_HOST_TOKEN`. The branch is pushed, but the run is `failed` with the outcome reason and log line `GitLab code-host client not configured. Set GITLAB_CODE_HOST_TOKEN; the tracker token is reused only when both instance URLs match.` The forge receives no request, no MR or `agent_prs` row exists, and the no-PR actioned marker stops re-runs. The worker is then restarted with `GITLAB_CODE_HOST_TOKEN` set to the forge token and the issue edited: one MR opens, the forge records no token mismatch (every forge route checks `PRIVATE-TOKEN`), and the issue moves to `e2e-review`.
+
+Prerequisites are the built CLI and `git`. Each test owns its temporary root, the loopback fakes, the front, and a refusing recording proxy that must see no request, and removes all of them in `finally`. Tokens are random per run; the tests assert that neither the raw nor the URL-encoded token appears in worker output, posted bodies, the state DB, or leftover files.

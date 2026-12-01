@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { ArtifactStore } from "../src/lib/artifacts/store";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "fs";
@@ -14,13 +15,14 @@ import {
   handleWorkerStatus,
   resolveWorkerStatus,
 } from "../src/lib/observability/dashboard-api";
+import type { DashboardStats } from "../src/lib/observability/dashboard-stats";
 import {
   resolveDashboardHistoryDbPath,
   resolveDashboardQueueDbPath,
   resolveWorkspaceArgPath,
 } from "../src/lib/observability/dashboard-db";
 import { handleQueuedWork } from "../src/lib/observability/queued-work";
-import { RunStore } from "../src/lib/state/run-recorder";
+import { RunStore, weekStartIso } from "../src/lib/state/run-recorder";
 import type { RunStats } from "../src/lib/state/run-recorder";
 import { WebhookQueue } from "../src/lib/state/webhook-queue";
 import { WorkerState } from "../src/lib/state/worker-state";
@@ -403,6 +405,99 @@ describe("dashboard API", () => {
     expect((all.body as { stats: RunStats }).stats.totals.runs).toBe(1);
 
     expect(handleStats(data, new URLSearchParams("window=1y")).status).toBe(400);
+  });
+
+  test("handleStats counts merged agent PRs by merge time and aligns weekly buckets", () => {
+    const DAY_MS = 86_400_000;
+    const now = Date.now();
+    const store = new RunStore(dbPath);
+    seedRun(store, { status: "succeeded" });
+    const olderRun = seedRun(store, { status: "succeeded" });
+    // One run in the current week, one in the week ten days ago.
+    // @ts-expect-error - accessing private db for test fixture aging
+    store.db.run(`UPDATE runs SET started_at = ? WHERE id = ?`, [now - 10 * DAY_MS, olderRun]);
+    store.close();
+
+    const state = new WorkerState(dbPath);
+    const merge = (prNumber: number, mergedAt?: number): void => {
+      state.recordAgentPr({ repo: "acme/web", prNumber });
+      state.markAgentPrClosed(
+        "acme/web",
+        prNumber,
+        "merged",
+        mergedAt === undefined ? {} : { mergedAt },
+      );
+    };
+    merge(1, now); // in every window
+    merge(2, now - 10 * DAY_MS); // in 30d/all only
+    merge(3, now - 40 * DAY_MS); // all only
+    merge(4); // no host time: the worker's first-seen time (now)
+    merge(5); // known merged, timestamp stripped below
+    // Merge in a week with no run starts: it must still appear in the series.
+    merge(6, now - 20 * DAY_MS);
+    state.close();
+
+    // A row merged before merge times were recorded: countable for all time,
+    // but it cannot be placed in a window or a week.
+    const raw = new Database(dbPath);
+    raw.run(`UPDATE agent_prs SET merged_at = NULL, host_merged_at = NULL WHERE pr_number = 5`);
+    raw.close();
+
+    const statsFor = (window: string): DashboardStats =>
+      (handleStats(data, new URLSearchParams({ window })).body as { stats: DashboardStats }).stats;
+
+    expect(statsFor("7d").mergedPrs).toBe(2);
+    expect(statsFor("30d").mergedPrs).toBe(4);
+    expect(statsFor("all").mergedPrs).toBe(6);
+
+    const month = statsFor("30d");
+    const mergeOnlyWeek = weekStartIso(now - 20 * DAY_MS);
+    expect(month.runsPerWeek.map(({ weekStart }) => weekStart)).not.toContain(mergeOnlyWeek);
+    const expectedWeekCounts = new Map([
+      [weekStartIso(now), 2],
+      [weekStartIso(now - 10 * DAY_MS), 1],
+      [mergeOnlyWeek, 1],
+    ]);
+    expect(month.mergedPrsPerWeek).toEqual(
+      [...expectedWeekCounts.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([weekStart, count]) => ({ weekStart, count })),
+    );
+    expect(month.mergedPrsPerWeek).toHaveLength(month.runsPerWeek.length + 1);
+    // Every dated merge in the window is represented in the weekly series.
+    expect(month.mergedPrsPerWeek.reduce((sum, week) => sum + week.count, 0)).toBe(month.mergedPrs);
+  });
+
+  test("handleStats skips a corrupted merge time instead of nulling the stats body", () => {
+    const store = new RunStore(dbPath);
+    seedRun(store, { status: "succeeded" });
+    store.close();
+
+    const state = new WorkerState(dbPath);
+    for (const prNumber of [1, 2, 3]) {
+      state.recordAgentPr({ repo: "acme/web", prNumber });
+      state.markAgentPrClosed("acme/web", prNumber, "merged");
+    }
+    state.close();
+
+    // SQLite does not enforce the column type: a corrupted row can hold text,
+    // and an out-of-range number would make `Date#toISOString` throw.
+    const raw = new Database(dbPath);
+    raw.run(
+      `UPDATE agent_prs SET merged_at = 'not-a-number', host_merged_at = 'not-a-number'
+       WHERE pr_number = 1`,
+    );
+    raw.run(`UPDATE agent_prs SET host_merged_at = 9e15 WHERE pr_number = 2`);
+    raw.close();
+
+    const { stats } = handleStats(data, new URLSearchParams("window=7d")).body as {
+      stats: DashboardStats;
+    };
+    // The valid row still counts and the run totals survive.
+    expect(stats).not.toBeNull();
+    expect(stats.totals.runs).toBe(1);
+    expect(stats.mergedPrs).toBe(1);
+    expect(stats.mergedPrsPerWeek.reduce((sum, week) => sum + week.count, 0)).toBe(1);
   });
 
   test("handleStats buckets activity in the requested timezone", () => {
@@ -1233,7 +1328,13 @@ describe("dashboard server", () => {
     store.finishRun(id, "succeeded");
     const state = new WorkerState(dbPath);
     state.recordAgentPr({ repo: "acme/webapp", prNumber: 7, taskKey: "DEV-1" });
+    state.recordAgentPr({ repo: "acme/webapp", prNumber: 8, taskKey: "DEV-2" });
     state.close();
+    const gate = store.createRun({
+      origin: "auto_merge",
+      prUrl: "https://github.com/acme/webapp/pull/7",
+    });
+    store.finishRun(gate, "escalated", "agent review: changes credential loading");
     store.close();
 
     const server = startDashboardServer({ port: 0, dbPath, workingDir: dir });
@@ -1245,11 +1346,14 @@ describe("dashboard server", () => {
       expect(await health.json()).toMatchObject({ status: "ok", version: expect.any(String) });
 
       const runs = (await (await fetch(`${base}/api/runs`)).json()) as { total: number };
-      expect(runs.total).toBe(1);
+      expect(runs.total).toBe(2);
       const activity = await fetch(`${base}/api/task-activity`);
       expect(activity.status).toBe(200);
       expect(await activity.json()).toMatchObject({
-        runs: [{ id, status: "succeeded", stepActive: false }],
+        runs: [
+          { id: gate, status: "escalated" },
+          { id, status: "succeeded", stepActive: false },
+        ],
         recentLimit: 100,
       });
 
@@ -1265,9 +1369,22 @@ describe("dashboard server", () => {
       expect(worker.worker.status).toBe("unknown");
 
       const agentPrs = (await (await fetch(`${base}/api/agent-prs`)).json()) as {
-        prs: { prUrl: string }[];
+        prs: { prUrl: string; latestRun?: Record<string, unknown> }[];
       };
-      expect(agentPrs.prs.map((pr) => pr.prUrl)).toEqual(["https://github.com/acme/webapp/pull/7"]);
+      expect(agentPrs.prs.map((pr) => pr.prUrl).sort()).toEqual([
+        "https://github.com/acme/webapp/pull/7",
+        "https://github.com/acme/webapp/pull/8",
+      ]);
+      const byUrl = new Map(agentPrs.prs.map((pr) => [pr.prUrl, pr]));
+      expect(byUrl.get("https://github.com/acme/webapp/pull/7")?.latestRun).toEqual({
+        id: gate,
+        origin: "auto_merge",
+        status: "escalated",
+        outcomeReason: "agent review: changes credential loading",
+        startedAt: expect.any(Number),
+        finishedAt: expect.any(Number),
+      });
+      expect(byUrl.get("https://github.com/acme/webapp/pull/8")).not.toHaveProperty("latestRun");
 
       const missing = await fetch(`${base}/api/nope`);
       expect(missing.status).toBe(404);

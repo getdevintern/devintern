@@ -80,9 +80,21 @@ test.skipIf(!existsSync(cliPath))(
 
       const outputDir = autoReviewDir(run);
       const summary = readJson(join(outputDir, "auto-review-summary.json"));
-      expect(summary.iterations).toBe(2);
+      expect(summary.iterations).toBe(1);
       expect(summary.success).toBe(true);
+      expect(summary.stopReason).toBe("approved");
       expect(summary.history).toHaveLength(2);
+
+      // The implementation report (PR body, tracker comment, and the run's
+      // implementation stage) keeps the original summary and appends the fix.
+      const report = readFileSync(join(outputDir, "implementation-summary.md"), "utf8");
+      expect(report).toContain("Updated src/greeting.ts to export Hello, world!.");
+      expect(report).toContain("### Changes after review");
+      expect(report).toContain("**Auto-review fix 1:**");
+      expect(report).toContain("now exports Hello, reviewer!");
+      expect(report).toContain("Findings addressed:\n- [medium] The fixture test only checks");
+      // A check the fix pass could not run is lifted above the earlier results.
+      expect(report).toContain("- Auto-review fix 1: Not run: fixture tests");
 
       const firstFeedback = readJson(join(outputDir, "iteration-1", "feedback.json")) as {
         items: Array<Record<string, unknown>>;
@@ -105,7 +117,9 @@ test.skipIf(!existsSync(cliPath))(
         "auto-review-feedback",
       ]);
 
-      expect(result.stdout).toContain("Auto-review loop finished after 2 iteration(s)");
+      expect(result.stdout).toContain(
+        "Auto-review loop finished after 1 fix cycle(s) and 2 review(s)",
+      );
       // The loop stops on "no important issues to address" before its
       // `approved` check, so the converged success is this line plus the
       // success status, not the unreachable `PR approved` branch.
@@ -121,7 +135,7 @@ test.skipIf(!existsSync(cliPath))(
 );
 
 test.skipIf(!existsSync(cliPath))(
-  "the --auto-review-iterations cap stops a non-converging review after one cycle",
+  "the --auto-review-iterations cap still runs the fixer and ends on a review of the fix",
   async () => {
     const run = new FixtureWorkspace();
     try {
@@ -132,12 +146,15 @@ test.skipIf(!existsSync(cliPath))(
       });
 
       // A non-approved review is reported, not fatal: the branch is still
-      // delivered with the fix commit.
+      // delivered with the fix commit. The cap counts fix cycles, so a cap of 1
+      // still runs the fixer, and a confirming review checks that fix. Its
+      // findings are reported instead of fixed without a review.
       expect(result.exitCode).toBe(0);
       expect(run.agentInvocations().map((invocation) => invocation.mode)).toEqual([
         "implement",
         "auto-review-feedback",
         "auto-review-fix",
+        "auto-review-feedback",
       ]);
       expect(await run.remoteSha(run.head)).toBe(await run.git("rev-parse", "HEAD"));
       expect(await run.git("rev-list", "--count", `${run.base}..HEAD`)).toBe("2");
@@ -148,12 +165,64 @@ test.skipIf(!existsSync(cliPath))(
       const summary = readJson(join(autoReviewDir(run), "auto-review-summary.json"));
       expect(summary.iterations).toBe(1);
       expect(summary.success).toBe(false);
-      expect(summary.history).toHaveLength(1);
+      expect(summary.stopReason).toBe("cap");
+      expect(summary.history).toHaveLength(2);
+      // The findings still open after the last review are in the summary file.
+      expect(summary.unresolved).toHaveLength(1);
+      expect((summary.unresolved as Array<Record<string, unknown>>)[0]).toMatchObject({
+        priority: "medium",
+        file: "src/greeting.ts",
+      });
 
-      expect(result.stdout).toContain("Auto-review loop finished after 1 iteration(s)");
+      expect(result.stdout).toContain(
+        "Auto-review loop finished after 1 fix cycle(s) and 2 review(s)",
+      );
+      expect(result.stdout).toContain("Reached the 1-fix-cycle cap with 1 unresolved");
       expect(result.stdout).toContain("Incomplete");
+      expect(result.stdout).toContain("Unresolved medium+ priority finding(s): 1");
       expect(run.runRecords().map((record) => record.status)).toEqual(["succeeded"]);
       expect(await run.git("status", "--porcelain")).toBe("");
+    } finally {
+      run.dispose();
+    }
+  },
+  60_000,
+);
+
+test.skipIf(!existsSync(cliPath))(
+  "a review that re-raises an addressed finding stops the loop early, before the cap",
+  async () => {
+    const run = new FixtureWorkspace();
+    try {
+      await prepareLocalRemote(run);
+      run.env.E2E_AUTO_REVIEW_STUCK = "1";
+      const result = await run.runTask({
+        extraArgs: ["--auto-review", "--auto-review-iterations", "4"],
+      });
+
+      // The second review repeats the finding the fixer already addressed, so
+      // the loop stops there instead of spending fix cycles 2 to 4, and the run
+      // still delivers the branch.
+      expect(result.exitCode).toBe(0);
+      expect(run.agentInvocations().map((invocation) => invocation.mode)).toEqual([
+        "implement",
+        "auto-review-feedback",
+        "auto-review-fix",
+        "auto-review-feedback",
+      ]);
+      expect(await run.remoteSha(run.head)).toBe(await run.git("rev-parse", "HEAD"));
+
+      const summary = readJson(join(autoReviewDir(run), "auto-review-summary.json"));
+      expect(summary.iterations).toBe(1);
+      expect(summary.history).toHaveLength(2);
+      expect(summary.success).toBe(false);
+      expect(summary.stopReason).toBe("non_convergent");
+      expect(summary.nonConvergence).toBe("repeated_findings");
+      expect(summary.unresolved).toHaveLength(1);
+
+      expect(result.stdout).toContain("Stopping early: most of the 1 medium+ priority finding(s)");
+      expect(result.stdout).toContain("Stop reason: non_convergent (repeated_findings)");
+      expect(run.runRecords().map((record) => record.status)).toEqual(["succeeded"]);
     } finally {
       run.dispose();
     }

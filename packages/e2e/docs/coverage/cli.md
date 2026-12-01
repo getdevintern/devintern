@@ -194,7 +194,11 @@ JSON verdict, and `auto-review-fix` (the bundled `fix.md` prompt) edits
 `src/greeting.ts` without committing or pushing. The reviewer reports one
 `medium` finding on iteration 1 and approves from iteration 2, so the loop
 converges; `E2E_AUTO_REVIEW_STUCK=1` keeps every iteration unapproved to prove
-`--auto-review-iterations` caps the review/fix cycles. Both modes are recorded
+`--auto-review-iterations` caps the fix cycles: a cap of 1 still runs the fixer,
+and a confirming review of that fix ends the loop (its findings land in
+`unresolved`) rather than an unreviewed fix. With a higher cap, the same stuck
+reviewer re-raises the addressed finding, so the loop stops early with
+`stopReason: "non_convergent"`. Both modes are recorded
 in `E2E_AGENT_INVOCATIONS` so the test asserts the exact
 implement → review → fix → review sequence.
 
@@ -202,7 +206,7 @@ The scenarios assert the pushed `feature/<task-key>` branch, the exact
 `src/greeting.ts` diff, the two commits ahead of base (the implementation plus
 `fix: address PR review feedback`), and the
 `DEVINTERN_OUTPUT_DIR/<task-key>/auto-review-summary.json` artifact
-(`iterations`, `success`, and `history`). Per-iteration verdicts are saved under
+(`iterations`, `success`, `unresolved`, and `history`). Per-iteration verdicts are saved under
 `iteration-<n>/feedback.json`. A non-approved loop still exits 0 and delivers
 the branch; the local remote has no supported PR host, so `--create-pr` pushes
 and exits without a PR URL.
@@ -278,7 +282,7 @@ bun run --filter @devintern/e2e test
 
 `tests/local/cli-address-review.test.ts` and `tests/local/cli-resolve-conflicts.test.ts` run the built CLI directly from the seeded checkout, with no worker or `webhook serve`. They use `openStandaloneScenario` in `helpers/gitlab-webhook-scenario.ts`: the same bare repo, loopback `FakeGitlabForge`, git `insteadOf` rewrite, and deterministic agent as the webhook tests. Credentials come from a plain project env (`GITLAB_CODE_HOST_URL`, `GITLAB_CODE_HOST_TOKEN`). No workspace is registered, so `workspaceCredentialsForChange` finds no `workspace.toml` and leaves the env alone.
 
-- `address-review`: a missing `--ci-feedback` / `--expected-head` value exits 1 with no forge request or agent run. `--no-push` commits locally (the checkout's branch moves, the bare remote does not) and posts no reply. A stale `--expected-head` exits 1 with no agent run. The current head pushes a fast-forward and posts one discussion reply. `--no-reply` pushes and posts nothing. `--ci-feedback` (the `CiFailureFeedback` JSON the worker writes) puts the check name and log excerpt in the prompt, pushes the CI fix, and posts no reply even though the MR has an open discussion.
+- `address-review`: a missing `--ci-feedback` / `--expected-head` value exits 1 with no forge request or agent run. `--no-push` commits locally (the checkout's branch moves, the bare remote does not) and posts no reply. A stale `--expected-head` exits 5 (head moved; the worker treats the CI repair as superseded) with no agent run. The current head pushes a fast-forward and posts one discussion reply. `--no-reply` pushes and posts nothing. `--ci-feedback` (the `CiFailureFeedback` JSON the worker writes) puts the check name and log excerpt in the prompt, pushes the CI fix, and posts no reply even though the MR has an open discussion.
 - `resolve-conflicts`: a stale `--expected-head` or `--expected-base` prints `Deferred: ...` and exits 2. `--no-push` runs the agent and leaves the remote and forge untouched. Current guards (`--expected-base` is GitLab's `diff_refs.base_sha`, the merge base) push a merge commit with parents `[old head, target tip]` and post one outcome note.
 
 Every run asserts the forge token is absent from stdout and stderr, raw and URL-encoded. Run with the commands in [Run locally](../../README.md#run-locally).
