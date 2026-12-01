@@ -7,6 +7,10 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import type { RunActivity, StatsShipped } from "@/lib/api-stats";
+
+export type { RunActivity } from "@/lib/api-stats";
+
 export type RunOrigin =
   | "task"
   | "error_monitor"
@@ -637,22 +641,6 @@ export async function cancelTask(taskKey: string): Promise<CancelTaskResult> {
 }
 
 /** One non-empty local weekday × hour bucket for one origin. */
-export interface RunActivityCell {
-  origin: RunOrigin;
-  /** 0 = Monday … 6 = Sunday. */
-  weekday: number;
-  hour: number;
-  starts: number;
-  /** Agent time in this hour; overlapping runs add up. */
-  busyMs: number;
-}
-
-export interface RunActivity {
-  /** IANA timezone the buckets are expressed in. */
-  timezone: string;
-  cells: RunActivityCell[];
-}
-
 export interface StatsResponse {
   window: string;
   /** Worker host timezone (cron automations fire in this zone). */
@@ -673,6 +661,8 @@ export interface StatsResponse {
      * Absent from older workers.
      */
     mergedPrsPerWeek?: { weekStart: string; count: number }[];
+    /** Everything delivered in the window, counted once. Absent from older workers. */
+    shipped?: StatsShipped;
     medianDurationMs: number | null;
     byHarness: {
       harness: string;

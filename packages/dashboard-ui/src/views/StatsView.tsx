@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { ActivityHeatmap } from "@/components/ActivityHeatmap";
+import { ShareCardButton } from "@/components/ShareCardDialog";
 import { EmptyState, FilterGroup } from "@/components/shared";
 import {
   Table,
@@ -454,13 +455,14 @@ export function StatsContent({
     ) : null;
   return (
     <div className="space-y-4">
-      <div className="stats-window">
+      <div className="stats-window flex flex-wrap items-center justify-between gap-2">
         <FilterGroup
           options={WINDOWS}
           value={window}
           onChange={onWindowChange}
           formatLabel={(option) => WINDOW_LABELS[option]}
         />
+        {stats && (hasRuns || hasMerges) ? <ShareCardButton window={window} /> : null}
       </div>
 
       {error ? <EmptyState title="Could not load stats" body={error} /> : null}
