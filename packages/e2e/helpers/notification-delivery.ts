@@ -97,12 +97,16 @@ export function notificationCredentials(): NotificationCredentials {
 /**
  * The `[notifications]` block with Slack and a signed webhook reading their
  * endpoints from the workspace `.env`. `slack` and `webhook` add extra lines
- * to each channel table (filters, `notify_resolved`, ...).
+ * to each channel table (filters, `notify_resolved`, ...); `top` adds lines to
+ * `[notifications]` itself (`timezone`).
  */
-export function notificationsToml(extra: { slack?: string[]; webhook?: string[] } = {}): string {
+export function notificationsToml(
+  extra: { top?: string[]; slack?: string[]; webhook?: string[] } = {},
+): string {
   return [
     "[notifications]",
     `dashboard_url = "${NOTIFY_DASHBOARD_URL}"`,
+    ...(extra.top ?? []),
     "",
     "[notifications.slack]",
     `url_env = "${SLACK_URL_ENV}"`,
