@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import type { ReportPreview } from "@/lib/api";
+import type { ReportPreview } from "@/lib/report-api";
 import { REPORT_DOCS_URL, ReportDialogBody, reportStepDescription } from "./ReportProblem";
 import {
   canPreview,
@@ -230,11 +230,41 @@ describe("report dialog", () => {
     expect(html).toContain("devintern 1.2.3");
     expect(html).toContain("Run #42: failed at implement");
     expect(html).toContain("worker.stderr.log");
+    expect(html).not.toContain("Worker readiness");
     expect(html).toContain("prompts, credentials, task key and repository slug");
     expect(html).toContain("Show full payload (2.0 KB)");
     expect(html).toContain("&quot;reportId&quot;: &quot;rid-1&quot;");
     expect(html).toContain("Contact email");
     expect(html).toContain("Send report");
+  });
+
+  test("preview step lists the worker readiness section when attached", () => {
+    const base = preview();
+    const withReadiness = (readiness: ReportPreview["attachments"]["readiness"]) =>
+      render(
+        run([
+          ...DRAFTED,
+          { type: "previewStart" },
+          {
+            type: "previewDone",
+            preview: { ...base, attachments: { ...base.attachments, readiness } },
+          },
+        ]),
+      );
+    expect(
+      withReadiness({
+        checks: 9,
+        failing: ["work-sources"],
+        warnings: 2,
+        sandbox: "native",
+        sandboxFails: true,
+      }),
+    ).toContain(
+      "Worker readiness: 9 doctor check(s), failing: work-sources, 2 warning(s), sandbox: native (next run fails)",
+    );
+    expect(
+      withReadiness({ checks: 0, failing: [], warnings: 0, error: "timed out after 5s" }),
+    ).toContain("Worker readiness: not attached (timed out after 5s)");
   });
 
   test("result steps show the report id or the saved path and retry command", () => {

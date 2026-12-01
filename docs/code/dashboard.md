@@ -88,7 +88,7 @@ When a run fails in a way the output does not explain, or completes with the wro
 
 Missing credentials, usage limits, and failed verification checks are configuration issues, not DevIntern bugs. Fix those and retry. A run classed as a **DevIntern problem** shows **Report problem** on its banner instead, with the failing step and error already filled in.
 
-For a problem that is not tied to one run, choose **Report a bug** at the bottom of the sidebar. It sends your environment and recent worker logs, with no run attached. **Request a feature** opens a public GitHub issue form with your version filled in.
+For a problem that is not tied to one run, choose **Report a bug** at the bottom of the sidebar. It sends your environment, worker readiness, and recent worker logs, with no run attached. **Request a feature** opens a public GitHub issue form with your version filled in.
 
 ## Run an automation now
 

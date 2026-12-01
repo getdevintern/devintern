@@ -19,7 +19,6 @@
   "exports packages/code/src/lib/init/worker-init.ts WORKER_INIT_STEPS",
   "exports packages/code/src/lib/init/worker-init.ts askYesNo",
   "exports packages/code/src/lib/observability/dashboard-workspace.ts runningWorkerStartedAt",
-  "exports packages/code/src/lib/observability/worker-readiness.ts defaultCheckHarness",
   "exports packages/code/src/lib/relay/connect.ts DEFAULT_RELAY_URL",
   "exports packages/code/src/lib/relay/connect.ts OWNERSHIP_CONFLICT_CODE",
   "exports packages/code/src/lib/relay/connect.ts RelayOwnershipConflictError",

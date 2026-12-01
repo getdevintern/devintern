@@ -592,8 +592,8 @@ export async function runReportCommand(argv: string[]): Promise<never> {
     ...(email ? { contactEmail: email } : {}),
     ...(options.endpoint ? { endpoint: options.endpoint } : {}),
     // Worker readiness, only when a workspace.toml exists on this host.
-    readiness: async () =>
-      (await import("./readiness-source")).collectWorkspaceReadiness(process.env),
+    readiness: async (signal) =>
+      (await import("./readiness-source")).collectWorkspaceReadiness(process.env, { signal }),
   });
 
   let prepared: PreparedReport;

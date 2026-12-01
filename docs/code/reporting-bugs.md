@@ -49,7 +49,7 @@ Log attachment is bounded (64 KB per source) and credentials are masked. Pass `-
 
 ## Report from the dashboard
 
-The [worker dashboard](dashboard.md) can file the same report without a terminal. Open the run and choose **Report a problem**. For a problem that is not tied to one run, choose **Report a bug** at the bottom of the sidebar instead: it attaches your environment and recent worker logs, but no run.
+The [worker dashboard](dashboard.md) can file the same report without a terminal. Open the run and choose **Report a problem**. For a problem that is not tied to one run, choose **Report a bug** at the bottom of the sidebar instead: it attaches your environment, worker readiness, and recent worker logs, but no run.
 
 1. Enter a title and describe what you expected and what happened. Do not paste secrets, credentials, or customer data. Leave **Share identifiers** off unless the task key and repository slug help triage (it matches `--share-identifiers`).
 2. Choose **Preview report** to see the full redacted payload, collected like `devintern report --run <id>`. Nothing is sent yet.

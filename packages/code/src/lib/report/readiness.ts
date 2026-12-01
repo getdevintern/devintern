@@ -75,16 +75,20 @@ export async function buildReportReadiness(
     return redactReportText(out, { ...redaction, maxChars });
   };
   let timer: ReturnType<typeof setTimeout> | undefined;
+  // Aborted when the budget runs out, so the source stops its remaining
+  // probes instead of running on unobserved in a long-lived process.
+  const controller = new AbortController();
   try {
     const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(
-        () => reject(new Error(`timed out after ${Math.round(timeoutMs / 1000)}s`)),
-        timeoutMs,
-      );
+      timer = setTimeout(() => {
+        const error = new Error(`timed out after ${Math.round(timeoutMs / 1000)}s`);
+        controller.abort(error);
+        reject(error);
+      }, timeoutMs);
       // A hung probe must not keep the CLI alive after the report is sent.
       timer.unref?.();
     });
-    const input = await Promise.race([source(), timeout]);
+    const input = await Promise.race([source(controller.signal), timeout]);
     if (!input) return undefined;
     if (!redaction.shareIdentifiers) {
       // Longest first so a slug is masked before a name it contains.

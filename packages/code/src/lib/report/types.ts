@@ -128,8 +128,12 @@ export interface ReportReadinessInput {
 /**
  * Computes readiness for the current worker workspace. Resolves null when
  * there is no workspace to check (the payload then has no `readiness`).
+ *
+ * `signal` aborts when the report stops waiting (the readiness budget ran
+ * out); a source should stop starting new work once it fires, so a
+ * long-lived caller such as the dashboard does not keep probing.
  */
-export type ReportReadinessSource = () => Promise<ReportReadinessInput | null>;
+export type ReportReadinessSource = (signal: AbortSignal) => Promise<ReportReadinessInput | null>;
 
 export interface BugReportPayload {
   schema: 1;
