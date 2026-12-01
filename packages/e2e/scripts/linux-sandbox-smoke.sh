@@ -11,7 +11,8 @@
 #   A. restricted, only Codex's bundled bwrap   -> Codex's sandbox fails, DevIntern says so
 #   B. restricted, distro bubblewrap only       -> still fails (the package alone is not enough)
 #   C. restricted, bwrap-userns-restrict loaded -> works (the documented fix)
-#   D. restricted, no fix, AGENT_SANDBOX=nono   -> codex runs inside nono with its own sandbox off
+#   D. restricted, no fix, AGENT_SANDBOX=nono   -> codex runs inside nono with its own sandbox off;
+#      read-only runs stay read-only (enforced by nono)
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
@@ -90,13 +91,23 @@ run "D nono pull codex" nono pull nolabs-ai/codex
 run "D devintern sandbox nono" devintern_sandbox nono
 expect_exit 0 "D: nono is usable for codex"
 expect_text "DevIntern turns it off inside nono" "D: says codex's own sandbox is turned off"
-# What DevIntern runs: codex inside DevIntern's nono wrapping, its own sandbox off.
-run "D codex in DevIntern's nono wrap" bun "$ROOT/packages/e2e/scripts/nono-codex-nested.ts" "$WORK" danger-full-access
-expect_exit 0 "D: codex runs commands inside nono"
-expect_text "nested-ok" "D: and the command wrote to the working directory"
-# Informational: nesting Codex's own sandbox in nono (why DevIntern turns it off).
-run "D codex own sandbox nested in nono (info)" bun "$ROOT/packages/e2e/scripts/nono-codex-nested.ts" "$WORK" workspace-write
-echo "nested workspace-write exit=$CODE (non-zero expected today)"
+# What DevIntern runs, through spawnAgent and the nono provider. The working
+# directory lives under $HOME like real worktrees (~/.devintern/worktrees);
+# nono's base profile keeps /tmp writable, so read-only can't hold there.
+NONO_WORK="$HOME/devintern-sandbox-smoke"
+rm -rf "$NONO_WORK" && mkdir -p "$NONO_WORK" && git -C "$NONO_WORK" init -q
+run "D codex write run under nono" bun "$ROOT/packages/e2e/scripts/nono-codex-nested.ts" "$NONO_WORK" write
+expect_exit 0 "D: a codex run under nono can run commands"
+expect_text "write-ok" "D: and write to the working directory"
+run "D codex read-only run under nono" bun "$ROOT/packages/e2e/scripts/nono-codex-nested.ts" "$NONO_WORK" read-only
+expect_exit 0 "D: a read-only codex run under nono can run commands"
+expect_text "read-ok" "D: and read the working directory"
+expect_text "write-blocked" "D: but not write to it"
+[ ! -e "$NONO_WORK/blocked.txt" ]
+check "D: nothing was written by the read-only run" $?
+# Informational: Codex's own sandbox nested in nono (why DevIntern turns it off).
+run "D codex own sandbox nested in nono (info)" bun "$ROOT/packages/e2e/scripts/nono-codex-nested.ts" "$NONO_WORK" raw-nested
+echo "raw nested exit=$CODE (non-zero expected today)"
 
 if [ "$FAILURES" -gt 0 ]; then
   echo "::error::$FAILURES check(s) failed"

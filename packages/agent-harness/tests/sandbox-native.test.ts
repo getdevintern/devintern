@@ -288,6 +288,20 @@ describe("applyNestingGuard", () => {
     ]);
   });
 
+  test("codex read-only runs are switched too (nono enforces read-only instead)", () => {
+    const readOnly = ["exec", "--sandbox", "read-only", "-c", 'approval_policy="never"'];
+    for (const platform of ["linux", "darwin"] as const) {
+      expect(applyNestingGuard("nono", "codex", readOnly, platform)).toEqual([
+        "exec",
+        "--sandbox",
+        "danger-full-access",
+        "-c",
+        'approval_policy="never"',
+      ]);
+    }
+    expect(applyNestingGuard("native", "codex", readOnly, "linux")).toBe(readOnly);
+  });
+
   test("Muse keeps its own sandbox under nono on Linux", () => {
     const museArgs = ["exec", "--disable-approval"];
     expect(applyNestingGuard("nono", "muse", museArgs, "linux")).toBe(museArgs);

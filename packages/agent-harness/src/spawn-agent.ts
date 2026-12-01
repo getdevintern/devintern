@@ -198,6 +198,25 @@ export function buildDefaultSandboxPolicy(workingDir: string): SandboxPolicy {
 const SEATBELT_WRAPPERS = new Set(["nono"]);
 
 /**
+ * Codex's own sandbox mode when it would have to start nested inside an
+ * external wrapper (nono) and so must be replaced by it.
+ *
+ * @returns `"workspace-write"` or `"read-only"`, or undefined when no swap applies.
+ */
+function codexNestedSandboxMode(
+  providerName: string,
+  harnessName: string | undefined,
+  args: readonly string[],
+  platform: NodeJS.Platform = process.platform,
+): "workspace-write" | "read-only" | undefined {
+  if (harnessName !== "codex" || !SEATBELT_WRAPPERS.has(providerName)) return undefined;
+  if (platform !== "darwin" && platform !== "linux") return undefined;
+  const index = args.indexOf("--sandbox");
+  const mode = index === -1 ? undefined : args[index + 1];
+  return mode === "workspace-write" || mode === "read-only" ? mode : undefined;
+}
+
+/**
  * Avoid a nested sandbox the harness cannot start inside an external wrapper.
  *
  * Codex always runs with `--sandbox workspace-write`: Seatbelt on macOS,
@@ -223,17 +242,15 @@ export function applyNestingGuard(
   platform: NodeJS.Platform = process.platform,
 ): readonly string[] {
   if (!SEATBELT_WRAPPERS.has(providerName)) return args;
-  if (harnessName === "codex" && (platform === "darwin" || platform === "linux")) {
-    const index = args.indexOf("--sandbox");
-    if (index !== -1 && args[index + 1] === "workspace-write") {
-      const adjusted = [...args];
-      adjusted[index + 1] = "danger-full-access";
-      console.log(
-        `🔒 Disabled codex's own sandbox inside ${providerName} (it cannot start nested; ` +
-          "the outer sandbox is the enforcement boundary).",
-      );
-      return adjusted;
-    }
+  const codexMode = codexNestedSandboxMode(providerName, harnessName, args, platform);
+  if (codexMode) {
+    const adjusted = [...args];
+    adjusted[args.indexOf("--sandbox") + 1] = "danger-full-access";
+    console.log(
+      `🔒 Disabled codex's own ${codexMode} sandbox inside ${providerName} (it cannot start nested; ` +
+        `the outer sandbox is the enforcement boundary${codexMode === "read-only" ? " and keeps the working directory read-only" : ""}).`,
+    );
+    return adjusted;
   }
   if (
     harnessName === "muse" &&
@@ -348,6 +365,10 @@ export async function spawnAgent(options: SpawnAgentOptions): Promise<SpawnedAge
       policy.denyReadPaths = [...(policy.denyReadPaths ?? []), ...credentialGuard.denyReadPaths];
     }
 
+    // Codex's read-only sandbox cannot start inside nono: nono enforces it instead.
+    if (codexNestedSandboxMode(sandbox.provider.name, policy.harnessName, args) === "read-only") {
+      policy.readOnlyWorkingDir = true;
+    }
     const guardedArgs = applyNestingGuard(sandbox.provider.name, policy.harnessName, args);
     const wrapped = await sandbox.provider.wrapCommand(resolvedPath, guardedArgs, policy);
     const env = wrapped.env
