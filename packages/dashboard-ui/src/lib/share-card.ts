@@ -5,11 +5,30 @@
  *
  * Only aggregate counts reach a card. Repo, ticket, and organization names
  * never do, so a shared image cannot leak what the worker was working on.
+ *
+ * Import-free on purpose: devintern.com renders the card's link preview from
+ * this module and `share-link.ts` (via its `vendor/devintern` submodule), so the
+ * copy rules and the link format have a single source.
  */
 
-import type { RunActivity, StatsResponse } from "@/lib/api";
+/** The parts of `StatsResponse["stats"]` a card reads; structurally compatible with it. */
+interface Stats {
+  mergedPrs?: number;
+  mergedPrsPerWeek?: { weekStart: string; count: number }[];
+  shipped?: {
+    total: number;
+    mergedPrs: number;
+    autoMerged: number;
+    teamPrsAutoMerged: number;
+    automationRuns: number;
+    perWeek: ShippedWeek[];
+  };
+}
 
-type Stats = NonNullable<StatsResponse["stats"]>;
+/** Agent time per weekday (0 = Monday) and hour; structurally a `RunActivity`. */
+interface RunActivity {
+  cells: { weekday: number; hour: number; busyMs: number }[];
+}
 
 export type ShareWindow = "7d" | "30d" | "90d" | "all";
 
@@ -85,6 +104,22 @@ export function shippedSummary(stats: Stats): ShippedSummary {
   };
 }
 
+/** Weeks the shipped chart shows at most; older weeks are left off. */
+const MAX_CHART_WEEKS = 12;
+
+export const weekTotal = (week: ShippedWeek) =>
+  week.mergedPrs + week.teamPrsAutoMerged + week.automationRuns;
+
+/**
+ * The recent weeks the chart shows: at most MAX_CHART_WEEKS, starting at the
+ * first week with any work so a young install does not open on empty columns.
+ */
+export function chartWeeks(weeks: ShippedWeek[]): ShippedWeek[] {
+  const recent = weeks.slice(-MAX_CHART_WEEKS);
+  const first = recent.findIndex((week) => weekTotal(week) > 0);
+  return first <= 0 ? recent : recent.slice(first);
+}
+
 /** Working hours the agent-time split is measured against, in the activity's timezone. */
 export interface WorkingHours {
   /** First working hour, 0–23. */
@@ -138,6 +173,27 @@ export function agentTimeSplit(activity: RunActivity, hours: WorkingHours): Agen
     offlineShare: totalMs > 0 ? offlineMs / totalMs : 0,
     grid,
   };
+}
+
+/**
+ * Intensity step 1–4 per non-zero value by rank (quartiles), 0 for empty. A
+ * worker busy around the clock would otherwise paint every cell the top step.
+ */
+export function rankSteps(values: number[]): number[] {
+  const sorted = values.filter((v) => v > 0).sort((a, b) => a - b);
+  if (sorted.length === 0) return values.map(() => 0);
+  return values.map((value) => {
+    if (value <= 0) return 0;
+    // Index of the first equal value, so ties share a step.
+    let lo = 0;
+    let hi = sorted.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if ((sorted[mid] ?? 0) < value) lo = mid + 1;
+      else hi = mid;
+    }
+    return Math.min(4, 1 + Math.floor((lo / sorted.length) * 4));
+  });
 }
 
 /**

@@ -8,10 +8,9 @@ import type {
   AgentTimeSplit,
   ShareCardContent,
   ShippedSummary,
-  ShippedWeek,
   WorkingHours,
 } from "@/lib/share-card";
-import { formatCardHours, isWorkingHour } from "@/lib/share-card";
+import { chartWeeks, formatCardHours, isWorkingHour, rankSteps, weekTotal } from "@/lib/share-card";
 
 export const CARD_WIDTH = 1200;
 export const CARD_HEIGHT = 630;
@@ -41,9 +40,6 @@ const PANEL_WIDTH = 500;
 const GAP = 48;
 const LEFT_WIDTH = CARD_WIDTH - PAD_LEFT - PAD_RIGHT - PANEL_WIDTH - GAP;
 const PANEL_X = CARD_WIDTH - PAD_RIGHT - PANEL_WIDTH;
-
-/** Weeks the shipped chart shows at most; older weeks are left off. */
-const MAX_CHART_WEEKS = 12;
 
 export interface ShareCardScene {
   content: ShareCardContent;
@@ -322,19 +318,6 @@ function weekLabel(weekStart: string): string {
   return date.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
 }
 
-const weekTotal = (week: ShippedWeek) =>
-  week.mergedPrs + week.teamPrsAutoMerged + week.automationRuns;
-
-/**
- * The recent weeks the chart shows: at most MAX_CHART_WEEKS, starting at the
- * first week with any work so a young install does not open on empty columns.
- */
-export function chartWeeks(weeks: ShippedWeek[]): ShippedWeek[] {
-  const recent = weeks.slice(-MAX_CHART_WEEKS);
-  const first = recent.findIndex((week) => weekTotal(week) > 0);
-  return first <= 0 ? recent : recent.slice(first);
-}
-
 const SERIES = [
   { key: "mergedPrs", label: "PRs merged", color: C.primary },
   { key: "teamPrsAutoMerged", label: "Teammate PRs auto-merged", color: C.teal },
@@ -410,27 +393,6 @@ function drawShippedPanel(ctx: CanvasRenderingContext2D, scene: ShareCardScene):
     top + h - 34,
   );
   return top;
-}
-
-/**
- * Intensity step 1–4 per non-zero value by rank (quartiles), 0 for empty. A
- * worker busy around the clock would otherwise paint every cell the top step.
- */
-export function rankSteps(values: number[]): number[] {
-  const sorted = values.filter((v) => v > 0).sort((a, b) => a - b);
-  if (sorted.length === 0) return values.map(() => 0);
-  return values.map((value) => {
-    if (value <= 0) return 0;
-    // Index of the first equal value, so ties share a step.
-    let lo = 0;
-    let hi = sorted.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if ((sorted[mid] ?? 0) < value) lo = mid + 1;
-      else hi = mid;
-    }
-    return Math.min(4, 1 + Math.floor((lo / sorted.length) * 4));
-  });
 }
 
 function drawAgentTimePanel(ctx: CanvasRenderingContext2D, scene: ShareCardScene): number {

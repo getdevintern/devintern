@@ -5,15 +5,16 @@ import {
   agentTimeCardContent,
   agentTimeSplit,
   availableKinds,
+  chartWeeks,
   DEFAULT_WORKING_HOURS,
   defaultKind,
   formatCardHours,
+  rankSteps,
   sharePostText,
   shippedCardContent,
   shippedSummary,
   xIntentUrl,
 } from "@/lib/share-card";
-import { chartWeeks, rankSteps } from "@/lib/share-card-render";
 
 type Stats = NonNullable<StatsResponse["stats"]>;
 
@@ -101,13 +102,11 @@ describe("agentTimeSplit", () => {
   });
 
   test("ignores out-of-range cells and reports no share without time", () => {
-    const split = agentTimeSplit(
-      {
-        timezone: "UTC",
-        cells: [{ origin: "task", weekday: 9, hour: 3, starts: 1, busyMs: HOUR }],
-      },
-      DEFAULT_WORKING_HOURS,
-    );
+    const outOfRange: RunActivity = {
+      timezone: "UTC",
+      cells: [{ origin: "task", weekday: 9, hour: 3, starts: 1, busyMs: HOUR }],
+    };
+    const split = agentTimeSplit(outOfRange, DEFAULT_WORKING_HOURS);
     expect(split.totalMs).toBe(0);
     expect(split.offlineShare).toBe(0);
   });
