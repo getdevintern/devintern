@@ -151,6 +151,74 @@ repo = "api"
     expect(noPr?.openPrs.reason).toContain("no --create-pr");
   });
 
+  test("one-repo workspace: an open_pr automation without repo counts for the only repo", () => {
+    const toml = `
+[defaults]
+tracker = "jira"
+worker_task_args = "--auto-review"
+
+[[repos]]
+name = "api"
+remote = "https://github.com/acme/api.git"
+
+[[automations]]
+id = "lint"
+enabled = true
+prompt = "fix lint"
+interval = "1d"
+open_pr = true
+`;
+    const plan = deriveWorkerPlan(input(toml));
+    expect(plan.work.automations.openPr).toBe(1);
+    expect(plan.repos[0]?.openPrs).toEqual({
+      enabled: true,
+      reason: "1 automation with open_pr = true",
+    });
+    const text = renderWorkerPlan(plan).join("\n");
+    expect(text).toContain("✓ opens PRs (1 automation with open_pr = true)");
+    expect(text).not.toContain("no PRs");
+  });
+
+  test("multi-repo workspace: an open_pr automation counts only for its own repo", () => {
+    const toml = `
+[defaults]
+tracker = "jira"
+worker_task_args = "--auto-review"
+
+[[repos]]
+name = "api"
+remote = "https://github.com/acme/api.git"
+
+[[repos]]
+name = "web"
+remote = "https://github.com/acme/web.git"
+
+[[automations]]
+id = "lint"
+enabled = true
+prompt = "fix lint"
+interval = "1d"
+repo = "web"
+open_pr = true
+`;
+    const plan = deriveWorkerPlan(input(toml));
+    expect(plan.repos.find((r) => r.name === "api")?.openPrs.enabled).toBe(false);
+    expect(plan.repos.find((r) => r.name === "web")?.openPrs.enabled).toBe(true);
+  });
+
+  test("--create-pr=<value> enables PRs unless the value is false", () => {
+    const withArgs = (args: string) =>
+      deriveWorkerPlan(
+        input(BASE.replace("[defaults]", `[defaults]\nworker_task_args = "${args}"`)),
+      ).repos[0]?.openPrs;
+    expect(withArgs("--create-pr=true")).toEqual({
+      enabled: true,
+      reason: "worker_task_args has --create-pr",
+    });
+    expect(withArgs("--create-pr")?.enabled).toBe(true);
+    expect(withArgs("--create-pr=false")?.enabled).toBe(false);
+  });
+
   test("relay-routed repos report relay delivery", () => {
     const plan = deriveWorkerPlan(
       input(BASE, { relay: { usesHostedApp: true, routedSlugs: ["acme/api"] } }),

@@ -182,6 +182,29 @@ test.skipIf(!builtCli)(
       );
       writeFileSync(configPath, original);
 
+      // A github.com repo with no GITHUB_TOKEN: the plan says PRs and every
+      // follow-up are off, and why. --offline keeps the repo probe local.
+      writeFileSync(
+        configPath,
+        original.replace(
+          `remote = "${worker.remote}"`,
+          'remote = "https://github.com/acme/fixture.git"',
+        ),
+      );
+      writeFileSync(join(worker.workspaceDir, ".env"), "", { mode: 0o600 });
+      const noToken = await doctor(["--offline"], { GITHUB_TOKEN: "" });
+      for (const line of [
+        '   Repo "fixture" (GitHub acme/fixture):',
+        "     – no PRs: no GITHUB_TOKEN or GitHub App credentials",
+        "     – no review, @mention, CI, conflict or auto-merge handling: no GITHUB_TOKEN",
+      ]) {
+        expect(noToken.stdout).toContain(line);
+      }
+      writeFileSync(configPath, original);
+      writeFileSync(join(worker.workspaceDir, ".env"), `GITHUB_TOKEN=${fakeToken}\n`, {
+        mode: 0o600,
+      });
+
       // (b) Missing workspace.toml, by --workspace path and by the default location.
       const missingPath = join(worker.root, "missing", "workspace.toml");
       expectFails(

@@ -32,6 +32,7 @@ import {
   resolveGitLabCodeHostConfig,
 } from "../code-host";
 import { agentStartMaxAttempts } from "../agent/agent-start-failure";
+import { CREATE_PR_PATTERN } from "../automation/config";
 import { hasGitHubRelayRouting, loadRelayState } from "../relay/state";
 import { gitHubSlugFromRemote, parseWorkspaceConfig } from "../workspace/config";
 import type { RepoConfig, WorkspaceConfig } from "../workspace/config";
@@ -195,9 +196,15 @@ function hasCustomGitHubApp(env: Env): boolean {
 
 /** Why PRs would (not) be opened, before the credential check. */
 function prSource(config: WorkspaceConfig, repo: RepoConfig, taskArgs: string[]): PlanCapability {
-  const createPr = taskArgs.includes("--create-pr");
+  const createPr = taskArgs.some((arg) => CREATE_PR_PATTERN.test(arg));
+  // An automation without `repo` runs against the only repo of a one-repo
+  // workspace (`workspace-worker.ts`), so it counts for that repo.
+  const soleRepo = config.repos.length === 1;
   const prAutomations = config.automations.filter(
-    (automation) => automation.enabled && automation.openPr && automation.repo === repo.name,
+    (automation) =>
+      automation.enabled &&
+      automation.openPr &&
+      (automation.repo === repo.name || (!automation.repo && soleRepo)),
   ).length;
   const reasons: string[] = [];
   if (createPr) reasons.push("worker_task_args has --create-pr");
@@ -221,6 +228,12 @@ function githubRepoPlan(
   taskArgs: string[],
 ): RepoPlan {
   const { config, relay } = input;
+  // Per-repo view of credentials. The worker enables the GitHub event
+  // acquirers fleet-wide when any repo (or the process env) has a token
+  // (`hasFleetGitHubCredentials`), but each repo's events are then read with
+  // that repo's own token (`fleetGitHubTokenForRepo`), so a repo without one
+  // gets no working review/mention/CI/auto-merge handling. Reporting it as off
+  // matches the effective behavior.
   const env = input.repoEnvs[repo.name] ?? input.env;
   const hasToken = Boolean(env.GITHUB_TOKEN);
   const appCreds = hasCustomGitHubApp(env);
