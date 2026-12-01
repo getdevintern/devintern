@@ -478,12 +478,13 @@ export class InjectedTaskStore {
    *   is requeued but must not be re-claimed immediately, or it would starve
    *   newer pending tasks for other repos; callers pass the ids already seen.
    * @param now Claim time; rows backing off until after it are skipped.
+   * @param pinnedOnly Claim only harness-pinned rows (the chain is paused).
    */
-  claimNext(excludeIds: readonly number[] = [], now: number = Date.now()): InjectedTask | null {
+  claimNext(excludeIds: readonly number[] = [], now = Date.now(), pinnedOnly = false) {
     const params: number[] = [now, now];
-    let exclusion = "";
+    let exclusion = pinnedOnly ? " AND agent_harness IS NOT NULL" : "";
     if (excludeIds.length > 0) {
-      exclusion = ` AND id NOT IN (${excludeIds.map(() => "?").join(", ")})`;
+      exclusion += ` AND id NOT IN (${excludeIds.map(() => "?").join(", ")})`;
       params.push(...excludeIds);
     }
     const row = this.ensureDb()
@@ -576,13 +577,17 @@ export class InjectedTaskStore {
     );
   }
 
-  /** Return a claimed task to the queue (the repo was busy; try next tick). */
-  requeue(id: number): void {
+  /**
+   * Return a claimed task to the queue (busy repo: next tick). `notBefore` (a pinned
+   * harness's limit reset) holds it until then without using its deferral budget.
+   */
+  requeue(id: number, notBefore?: number): void {
     this.ensureDb().run(
       `UPDATE injected_tasks
-       SET status = 'pending', started_at = NULL, child_pid = NULL, child_started_at = NULL
+       SET status = 'pending', started_at = NULL, child_pid = NULL, child_started_at = NULL,
+           not_before = COALESCE(?, not_before)
        WHERE id = ? AND status = 'running'`,
-      [id],
+      [notBefore ?? null, id],
     );
   }
 
@@ -906,10 +911,11 @@ export class InjectedTaskStore {
     return rows.map(rowToInjectedTask);
   }
 
-  /** Whether any pending task exists (worker startup diagnostics). */
-  hasPending(): boolean {
+  /** Whether any pending task (or, with `pinnedOnly`, any harness-pinned one) exists. */
+  hasPending(options: { pinnedOnly?: boolean } = {}): boolean {
+    const pinned = options.pinnedOnly ? " AND agent_harness IS NOT NULL" : "";
     const row = this.ensureDb()
-      .query("SELECT 1 AS one FROM injected_tasks WHERE status = 'pending' LIMIT 1")
+      .query(`SELECT 1 AS one FROM injected_tasks WHERE status = 'pending'${pinned} LIMIT 1`)
       .get() as { one: number } | null;
     return row !== null;
   }

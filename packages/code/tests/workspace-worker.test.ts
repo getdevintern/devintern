@@ -749,6 +749,30 @@ describe("createFleetTaskExecutor serialization", () => {
     expect(repoManager.calls.some((call) => call.startsWith("remove:"))).toBe(false);
   });
 
+  test("a pinned run gates on its own harness window, not the chain", async () => {
+    const limited = new Set(["codex"]);
+    const run = (harness: string, chainExhausted: boolean, key: string) =>
+      createFleetTaskExecutor(
+        {
+          config: CONFIG,
+          workspaceDir,
+          skips: state.skips,
+          repoManager,
+          runTask: async () => true,
+          isHarnessExhausted: () => chainExhausted,
+          harnessLimitedUntil: (name) => (limited.has(name) ? Date.now() + 3_600_000 : null),
+        },
+        { agentSelection: { harness } },
+      )(key, toRoutableTask({ key, labels: ["backend"], components: [] }));
+
+    // Limited pin, free chain: defers before touching git.
+    expect(await run("codex", false, "T-PIN-LIMITED")).toBe("deferred");
+    expect(repoManager.calls).not.toContain("worktree:backend:T-PIN-LIMITED");
+    // Free pin, exhausted chain: still runs.
+    expect(await run("claude", true, "T-PIN-FREE")).toBe(true);
+    expect(repoManager.calls).toContain("worktree:backend:T-PIN-FREE");
+  });
+
   test("a persisted retry repo bypasses lossy task-key-only rerouting", async () => {
     const executor = createFleetTaskExecutor(
       {

@@ -180,6 +180,13 @@ export interface WorkspaceTaskAcquirerDeps {
    */
   isHarnessExhausted?: () => boolean;
   /**
+   * Pinned-harness gate: epoch ms until which `harness` is usage-limited, or
+   * `null` when it can run. A run pinned to one harness never fails over, so
+   * it waits on that harness's own window rather than the chain's. Injected
+   * for tests; defaults to the worker's failover controller.
+   */
+  harnessLimitedUntil?: (harness: string) => number | null;
+  /**
    * Polling pause gate: resume time while every harness is usage-limited.
    * Injected for tests; defaults to the worker's failover controller.
    */
@@ -349,6 +356,7 @@ export type FleetExecutorDeps = Pick<
   | "supervisor"
   | "actionedSource"
   | "isHarnessExhausted"
+  | "harnessLimitedUntil"
 >;
 
 /** Options for {@link createFleetTaskExecutor} / {@link createGatedFleetTaskExecutor}. */
@@ -468,6 +476,9 @@ export function createGatedFleetTaskExecutor(
   const runTask = deps.runTask ?? runTaskViaCli;
   const isHarnessExhausted =
     deps.isHarnessExhausted ?? (() => getWorkerFailover()?.allExhausted() ?? false);
+  const harnessLimitedUntil =
+    deps.harnessLimitedUntil ??
+    ((harness: string) => getWorkerFailover()?.limitedUntil(harness) ?? null);
   const supervisor =
     deps.supervisor ??
     createTaskSupervisor(
@@ -526,7 +537,11 @@ export function createGatedFleetTaskExecutor(
     // or cooling down, the CLI child would exit without starting work, yet the
     // worktree created for it is kept "for debugging". Poll retries would then
     // leak one disposable worktree per tick until the limit window ends.
-    if (isHarnessExhausted()) {
+    // A pinned run never fails over, so only its own harness's window matters:
+    // a limited pin defers even when the chain is free, and a free pin runs
+    // even when the chain is exhausted.
+    const pinnedHarness = options.agentSelection?.harness;
+    if (pinnedHarness ? harnessLimitedUntil(pinnedHarness) !== null : isHarnessExhausted()) {
       return "deferred";
     }
 
