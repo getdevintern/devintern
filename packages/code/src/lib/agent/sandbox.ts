@@ -471,6 +471,13 @@ export function codexOwnSandboxNote(
     detections: [...detections],
     activeSandbox,
   });
+  if (decision.kind === "provider" && decision.provider.name === "container") {
+    return {
+      fails: false,
+      message:
+        "codex's own sandbox cannot start on this host, so DevIntern turns it off; the container is the boundary",
+    };
+  }
   if (decision.kind === "provider" && decision.provider.name === "nono") {
     return {
       fails: false,

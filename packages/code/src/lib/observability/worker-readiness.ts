@@ -399,7 +399,7 @@ export async function defaultCheckSandbox(env: Env): Promise<ReadinessCheck> {
   const label = "Agent sandbox";
   const configured = env.AGENT_SANDBOX || "none";
   const hint =
-    "Set AGENT_SANDBOX in the workspace .env to none, auto, native, nono, or docker; run `devintern sandbox` for setup steps";
+    "Set AGENT_SANDBOX in the workspace .env to none, auto, native, nono, docker, or container; run `devintern sandbox` for setup steps";
   const removed = removedSandboxProviderMessage(configured);
   if (removed) {
     return { id: "sandbox", label, status: "fail", detail: `${configured}: ${removed}`, hint };

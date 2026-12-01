@@ -208,6 +208,7 @@ export {
   resolveHomeDir,
 } from "./sandbox/harness-state.js";
 export { DockerSandboxProvider } from "./sandbox/providers/docker.js";
+export { ContainerSandboxProvider } from "./sandbox/providers/container.js";
 export {
   spawnAgent,
   applyNestingGuard,
