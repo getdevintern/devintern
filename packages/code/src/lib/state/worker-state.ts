@@ -24,6 +24,7 @@ import { configureSqliteConnection } from "./sqlite";
 import { buildTicketUrl } from "../task/ticket-url";
 import { prepareQueueDbDirectory, resolveQueueDbPath } from "./webhook-queue";
 import { notifyPrClosed, notifyPrOpened } from "../notifications/event-rules";
+import { isPrRef } from "./pr-ref";
 import { parseRunId, RUN_ID_ENV } from "./run-outputs";
 import {
   abandonDeferredPrRuns,
@@ -860,12 +861,12 @@ export class WorkerState {
         `SELECT repo, pr_number, ${mergedAt} AS merged_at FROM agent_prs
          WHERE state = 'closed' AND ${where}`,
       )
-      .all() as { repo: string; pr_number: number; merged_at: number | null }[];
-    return rows.map((row) => ({
-      repo: row.repo,
-      prNumber: row.pr_number,
-      mergedAt: row.merged_at,
-    }));
+      .all() as { repo: unknown; pr_number: unknown; merged_at: number | null }[];
+    // SQLite does not enforce column types: skip a corrupted row (like
+    // `mapAgentPrRows`) rather than let it throw in the stats computation.
+    return rows.flatMap((row) =>
+      isPrRef(row) ? [{ repo: row.repo, prNumber: row.pr_number, mergedAt: row.merged_at }] : [],
+    );
   }
 
   /**
@@ -874,10 +875,12 @@ export class WorkerState {
    */
   listAgentChangeRequestRefs(): { repo: string; prNumber: number }[] {
     const rows = this.db.query(`SELECT repo, pr_number FROM agent_prs`).all() as {
-      repo: string;
-      pr_number: number;
+      repo: unknown;
+      pr_number: unknown;
     }[];
-    return rows.map((row) => ({ repo: row.repo, prNumber: row.pr_number }));
+    return rows.flatMap((row) =>
+      isPrRef(row) ? [{ repo: row.repo, prNumber: row.pr_number }] : [],
+    );
   }
 
   /**

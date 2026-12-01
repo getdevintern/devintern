@@ -500,6 +500,38 @@ describe("dashboard API", () => {
     expect(stats.mergedPrsPerWeek.reduce((sum, week) => sum + week.count, 0)).toBe(1);
   });
 
+  test("handleStats skips a corrupted PR repo or number in the shipped metric", () => {
+    const store = new RunStore(dbPath);
+    for (const prNumber of [100, 101]) {
+      const id = store.createRun({ origin: "auto_merge", repo: "acme/web", prNumber });
+      store.finishRun(id, "succeeded");
+    }
+    store.close();
+
+    const state = new WorkerState(dbPath);
+    for (const prNumber of [1, 2]) {
+      state.recordAgentPr({ repo: "acme/web", prNumber });
+      state.markAgentPrClosed("acme/web", prNumber, "merged");
+    }
+    state.close();
+
+    // SQLite does not enforce column types: a blob repo or a text PR number
+    // must not throw from the shipped computation.
+    const raw = new Database(dbPath);
+    raw.run(`UPDATE agent_prs SET repo = x'00' WHERE pr_number = 1`);
+    raw.run(`UPDATE runs SET repo = x'00' WHERE pr_number = 100`);
+    raw.run(`UPDATE runs SET pr_number = 'abc' WHERE pr_number = 101`);
+    raw.close();
+
+    const { stats } = handleStats(data, new URLSearchParams("window=7d")).body as {
+      stats: DashboardStats;
+    };
+    expect(stats).not.toBeNull();
+    expect(stats.totals.runs).toBe(2);
+    expect(stats.mergedPrs).toBe(1);
+    expect(stats.shipped).toMatchObject({ mergedPrs: 1, teamPrsAutoMerged: 0, total: 1 });
+  });
+
   test("handleStats reports a deduplicated shipped metric", () => {
     const DAY_MS = 86_400_000;
     const now = Date.now();

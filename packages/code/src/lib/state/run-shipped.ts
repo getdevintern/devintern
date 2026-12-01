@@ -5,6 +5,8 @@
 
 import type { Database } from "bun:sqlite";
 
+import { isPrRef } from "./pr-ref";
+
 /** Raw rows behind the stats "shipped" metric; see {@linkcode listShippedRunCandidates}. */
 export interface ShippedRunCandidates {
   /** Succeeded `auto_merge` runs (each one merged its PR), all time. */
@@ -35,7 +37,7 @@ export function listShippedRunCandidates(db: Database, since: number): ShippedRu
        WHERE origin = 'auto_merge' AND status = 'succeeded'
          AND repo IS NOT NULL AND pr_number IS NOT NULL`,
     )
-    .all() as { repo: string; pr_number: number; started_at: number }[];
+    .all() as { repo: unknown; pr_number: unknown; started_at: number }[];
   const automationRuns = db
     .query(
       `SELECT started_at, pr_number, pr_url, outcome_reason FROM runs
@@ -49,11 +51,10 @@ export function listShippedRunCandidates(db: Database, since: number): ShippedRu
     outcome_reason: string | null;
   }[];
   return {
-    autoMerges: autoMerges.map((row) => ({
-      repo: row.repo,
-      prNumber: row.pr_number,
-      startedAt: row.started_at,
-    })),
+    // SQLite does not enforce column types: skip a corrupted repo or number.
+    autoMerges: autoMerges.flatMap((row) =>
+      isPrRef(row) ? [{ repo: row.repo, prNumber: row.pr_number, startedAt: row.started_at }] : [],
+    ),
     automationRuns: automationRuns.map((row) => ({
       startedAt: row.started_at,
       hasPr: row.pr_number !== null || (row.pr_url ?? "") !== "",

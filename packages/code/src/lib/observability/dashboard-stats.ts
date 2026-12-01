@@ -99,18 +99,17 @@ export function readStats(
     agentRefs = [];
   }
   const withMerged = withMergedPrStats(stats, merged, windowMs);
-  let candidates: ShippedRunCandidates;
+  let shipped: StatsShipped;
   try {
-    candidates = runs.listShippedRunCandidates(sinceFor(windowMs));
+    const candidates = runs.listShippedRunCandidates(sinceFor(windowMs));
+    shipped = shippedStats(withMerged, merged, agentRefs, candidates, windowMs);
   } catch {
-    // An older readonly runs table (no `automation_id`) cannot be classified;
-    // leave the optional metric out rather than fail the whole stats body.
+    // An older readonly runs table (no `automation_id`) cannot be classified,
+    // and an unexpected row must not cost the whole stats body: leave the
+    // optional metric out instead.
     return withMerged;
   }
-  return {
-    ...withMerged,
-    shipped: shippedStats(withMerged, merged, agentRefs, candidates, windowMs),
-  };
+  return { ...withMerged, shipped };
 }
 
 /** Same boundary as RunStore.getStats: runs starting at or after `since`. */
