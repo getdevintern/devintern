@@ -10,7 +10,7 @@ import {
   formatPastTime,
   formatSpan,
 } from "@/lib/utils";
-import type { WorkerStatus } from "@/lib/api";
+import type { DailyCapStatus, WorkerStatus } from "@/lib/api";
 import type {
   OverviewHarnesses,
   OverviewResponse,
@@ -184,13 +184,21 @@ export type OverviewAlert =
   | { kind: "config-invalid"; path: string; error?: string }
   | { kind: "worker-stopped"; pid?: number }
   | { kind: "harnesses-exhausted"; resumesAt?: number; resumesWith?: string }
+  | { kind: "daily-cap-reached"; reason: string; resetsAt: number }
   | { kind: "stale-polls"; sources: OverviewTrackerSource[] };
 
 /**
- * Derive the alert stack. Stale polls are only raised while the worker runs:
- * a stopped worker explains every stale cursor on its own.
+ * Derive the alert stack. Stale polls and the daily cap are only raised while
+ * the worker runs: a stopped worker explains every stale cursor and idle queue
+ * on its own.
+ *
+ * @param dailyCap - `/api/worker`'s `dailyCap`, absent when no cap is set
  */
-export function overviewAlerts(overview: OverviewResponse, now: number): OverviewAlert[] {
+export function overviewAlerts(
+  overview: OverviewResponse,
+  now: number,
+  dailyCap?: DailyCapStatus,
+): OverviewAlert[] {
   const alerts: OverviewAlert[] = [];
   if (overview.config.status === "missing") {
     alerts.push({ kind: "config-missing", path: overview.config.path });
@@ -209,6 +217,13 @@ export function overviewAlerts(overview: OverviewResponse, now: number): Overvie
       kind: "harnesses-exhausted",
       resumesAt: overview.harnesses.resumesAt,
       resumesWith: resumingHarness(overview.harnesses),
+    });
+  }
+  if (overview.worker.status === "running" && dailyCap?.reached) {
+    alerts.push({
+      kind: "daily-cap-reached",
+      reason: dailyCap.reached,
+      resetsAt: dailyCap.resetsAt,
     });
   }
   if (overview.worker.status === "running") {

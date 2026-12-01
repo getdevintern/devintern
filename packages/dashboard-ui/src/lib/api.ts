@@ -614,6 +614,27 @@ export interface WorkerResponse {
    */
   sources?: SourceHealth[];
   sourcesError?: string;
+  /** Today's usage against the per-day run caps; absent when no cap is configured. */
+  dailyCap?: DailyCapStatus;
+}
+
+/**
+ * Per-day run caps (`[workspace.execution] max_runs_per_day` /
+ * `max_agent_minutes_per_day`), mirroring the server's `DailyCapStatus`.
+ */
+export interface DailyCapStatus {
+  /** Jobs started today. */
+  runs: number;
+  /** Agent wall-clock minutes spent today, rounded down. */
+  agentMinutes: number;
+  /** Local midnight that started the day (epoch ms). */
+  dayStart: number;
+  /** Next local midnight, when the counts reset (epoch ms). */
+  resetsAt: number;
+  maxRunsPerDay?: number;
+  maxAgentMinutesPerDay?: number;
+  /** Why new jobs wait, when a cap is reached; absent otherwise. */
+  reached?: string;
 }
 
 /** Outcome of the most recent read of an automation source. */

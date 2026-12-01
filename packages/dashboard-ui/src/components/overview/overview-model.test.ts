@@ -156,6 +156,25 @@ test("an exhausted chain raises the pause banner with the first harness to resum
   ]);
 });
 
+test("a reached daily cap is raised only while the worker runs", () => {
+  const cap = {
+    runs: 20,
+    agentMinutes: 0,
+    dayStart: NOW - 12 * HOUR,
+    resetsAt: NOW + 11 * HOUR,
+    maxRunsPerDay: 20,
+    reached: "daily cap reached: 20/20 runs (max_runs_per_day)",
+  };
+  expect(overviewAlerts(overview(), NOW, cap)).toEqual([
+    { kind: "daily-cap-reached", reason: cap.reached, resetsAt: NOW + 11 * HOUR },
+  ]);
+  expect(overviewAlerts(overview(), NOW, { ...cap, reached: undefined })).toEqual([]);
+  expect(overviewAlerts(overview(), NOW)).toEqual([]);
+  expect(
+    overviewAlerts(overview({ worker: { status: "stopped" } }), NOW, cap).map((a) => a.kind),
+  ).toEqual(["worker-stopped"]);
+});
+
 test("config problems lead the alert stack", () => {
   const alerts = overviewAlerts(
     overview({
