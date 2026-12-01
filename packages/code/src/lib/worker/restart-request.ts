@@ -24,6 +24,13 @@ import {
   workspaceWorkerRestartStatusPath,
 } from "../workspace/paths";
 
+/**
+ * Upper bound for a request's idle timeout (one day). The CLI rejects larger
+ * values so an accidentally huge `--timeout` cannot create a request whose
+ * deadline never arrives, and the request parser rejects the same bound.
+ */
+export const MAX_WORKER_RESTART_TIMEOUT_MS = 24 * 60 * 60 * 1000;
+
 /** `waiting` for running jobs, `restarting` after the handover, or `released` on timeout. */
 export type WorkerRestartState = "waiting" | "restarting" | "released";
 
@@ -61,6 +68,10 @@ function nonNegativeInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0;
 }
 
+function nonNegativeSafeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
 /** Parse a request read from disk; null when it is not one. */
 function parseWorkerRestartRequest(raw: unknown): WorkerRestartRequest | null {
   if (typeof raw !== "object" || raw === null) return null;
@@ -68,7 +79,9 @@ function parseWorkerRestartRequest(raw: unknown): WorkerRestartRequest | null {
   if (typeof value.id !== "string" || !value.id.trim()) return null;
   if (typeof value.pid !== "number" || !Number.isInteger(value.pid) || value.pid <= 0) return null;
   if (typeof value.requestedAt !== "number" || !Number.isFinite(value.requestedAt)) return null;
-  if (!nonNegativeInteger(value.timeoutMs)) return null;
+  if (!nonNegativeSafeInteger(value.timeoutMs) || value.timeoutMs > MAX_WORKER_RESTART_TIMEOUT_MS) {
+    return null;
+  }
   return {
     id: value.id,
     pid: value.pid,

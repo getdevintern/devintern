@@ -1768,4 +1768,40 @@ describe("resolveWorkerStatus PID-namespace liveness", () => {
     expect(resolveWorkerStatus(missing)).toEqual({ status: "unknown" });
     expect(existsSync(missing)).toBe(false);
   });
+
+  function writeRestartStatus(fields: Record<string, unknown>): void {
+    writeFileSync(
+      join(workspaceDir, ".worker.restart-status.json"),
+      JSON.stringify({
+        id: "req-1",
+        pid: process.pid,
+        state: "waiting",
+        requestedAt: 1_000,
+        updatedAt: 2_000,
+        running: 2,
+        queued: 1,
+        timeoutAt: 61_000,
+        ...fields,
+      }),
+    );
+  }
+
+  test("reports a pending restart for the live worker's own pid", () => {
+    writeWorkspaceLock({ pid: process.pid });
+    writeRestartStatus({});
+
+    expect(resolveWorkerStatus(workspaceDir).restartPending).toEqual({
+      state: "waiting",
+      requestedAt: 1_000,
+      running: 2,
+      updatedAt: 2_000,
+    });
+  });
+
+  test("ignores a pending restart that names another pid", () => {
+    writeWorkspaceLock({ pid: process.pid });
+    writeRestartStatus({ pid: process.pid + 1 });
+
+    expect(resolveWorkerStatus(workspaceDir).restartPending).toBeUndefined();
+  });
 });

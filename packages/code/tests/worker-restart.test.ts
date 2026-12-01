@@ -341,6 +341,18 @@ describe("worker restart command", () => {
       ok: false,
       error: expect.stringContaining("whole number"),
     });
+    // A huge digit string becomes Infinity; it must not create an endless wait.
+    expect(parseWorkerRestartArgs(["--when-idle", "--timeout", "9".repeat(400)])).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("whole number"),
+    });
+    expect(parseWorkerRestartArgs(["--when-idle", "--timeout", "86401"])).toMatchObject({
+      ok: false,
+    });
+    expect(parseWorkerRestartArgs(["--when-idle", "--timeout", "86400"])).toMatchObject({
+      ok: true,
+      args: { timeoutSeconds: 86_400 },
+    });
     expect(parseWorkerRestartArgs(["--when-idle", "--nope"])).toMatchObject({
       ok: false,
       error: expect.stringContaining("Unknown option"),
@@ -423,6 +435,73 @@ describe("worker restart command", () => {
     const report = JSON.parse(out) as { result: string; running: number };
     expect(report.result).toBe("already_pending");
     expect(report.running).toBe(2);
+  });
+
+  test("treats an unexpired request as pending before the worker writes status", async () => {
+    const dir = workspace();
+    const requestedAt = Date.now();
+    writeFileSync(
+      join(dir, ".worker.restart-request.json"),
+      JSON.stringify({ id: "first", pid: 42, requestedAt, timeoutMs: 5_000 }),
+    );
+    let wrote = false;
+    let out = "";
+    const exitCode = await runWorkerRestartCommand(["--when-idle", "--json"], {
+      workspaceDir: dir,
+      readLock: () => lock(42),
+      readStatus: () => null,
+      writeRequest: () => {
+        wrote = true;
+        return true;
+      },
+      write: (text) => {
+        out += text;
+      },
+    });
+    expect(exitCode).toBe(0);
+    expect(wrote).toBe(false);
+    const report = JSON.parse(out) as {
+      result: string;
+      previousPid: number;
+      requestedAt: number;
+    };
+    expect(report.result).toBe("already_pending");
+    expect(report.previousPid).toBe(42);
+    expect(report.requestedAt).toBe(requestedAt);
+  });
+
+  test("fails promptly when the worker never acknowledges the request", async () => {
+    const dir = workspace();
+    let clock = 1_000_000;
+    const now = (): number => {
+      const value = clock;
+      clock += 1_000;
+      return value;
+    };
+    let statusReads = 0;
+    let out = "";
+    const exitCode = await runWorkerRestartCommand(["--when-idle", "--json"], {
+      workspaceDir: dir,
+      readLock: () => lock(42),
+      readStatus: () => {
+        statusReads++;
+        return null;
+      },
+      writeRequest: () => true,
+      clearRequest: () => undefined,
+      now,
+      sleep: async () => undefined,
+      ackTimeoutMs: 5_000,
+      write: (text) => {
+        out += text;
+      },
+    });
+    expect(exitCode).toBe(1);
+    const report = JSON.parse(out) as { result: string; code?: string };
+    expect(report.result).toBe("error");
+    expect(report.code).toBe("no_response");
+    // The short acknowledgement deadline applies, not the 1h job-idle timeout.
+    expect(statusReads).toBeLessThanOrEqual(10);
   });
 
   test("waits for the worker status and reports the replacement pid", async () => {

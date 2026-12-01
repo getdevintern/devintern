@@ -102,11 +102,14 @@ export function spawnWorkerSuccessor(options?: {
   verifyTimeoutMs?: number;
   /** Override the liveness probe used after readiness (tests). */
   signalFn?: typeof process.kill;
+  /** Log tag without brackets; `restart` by default, `update` for the updater. */
+  logLabel?: string;
   log?: (message: string) => void;
   warn?: (message: string) => void;
 }): Promise<boolean> {
   const log = options?.log ?? console.log;
   const warn = options?.warn ?? console.warn;
+  const tag = `[${options?.logLabel ?? "restart"}]`;
   const execPath = options?.execPath ?? process.execPath;
   const args = (options?.argv ?? process.argv).slice(1);
   const spawnFn = options?.spawnFn ?? spawn;
@@ -115,7 +118,7 @@ export function spawnWorkerSuccessor(options?: {
   try {
     readyDir = mkdtempSync(join(tmpdir(), "devintern-handover-"));
   } catch (error) {
-    warn(`⚠️  [restart] could not prepare worker handover: ${(error as Error).message}`);
+    warn(`⚠️  ${tag} could not prepare worker handover: ${(error as Error).message}`);
     return Promise.resolve(false);
   }
   const readyFile = join(readyDir, "ready");
@@ -131,7 +134,7 @@ export function spawnWorkerSuccessor(options?: {
       env,
     });
     child.unref();
-    log(`🔁 [restart] handing over to the restarted worker (pid ${child.pid ?? "?"})`);
+    log(`🔁 ${tag} handing over to the restarted worker (pid ${child.pid ?? "?"})`);
     // The successor writes the marker only after the lock, acquirers, and
     // shutdown handlers are ready. Keep the timer referenced while waiting:
     // the detached child itself does not keep the parent alive.
@@ -146,13 +149,13 @@ export function spawnWorkerSuccessor(options?: {
         }
         if (isProcessAlive(child.pid, signalFn)) settle(true);
         else {
-          warn("⚠️  [restart] replacement worker exited before it became ready.");
+          warn(`⚠️  ${tag} replacement worker exited before it became ready.`);
           settle(false);
         }
       }, 50);
       const timeout = setTimeout(() => {
         warn(
-          `⚠️  [restart] replacement worker did not become ready within ${options?.verifyTimeoutMs ?? SUCCESSOR_READY_TIMEOUT_MS}ms.`,
+          `⚠️  ${tag} replacement worker did not become ready within ${options?.verifyTimeoutMs ?? SUCCESSOR_READY_TIMEOUT_MS}ms.`,
         );
         try {
           child.kill?.("SIGTERM");
@@ -172,17 +175,17 @@ export function spawnWorkerSuccessor(options?: {
         resolve(ready);
       };
       child.once("error", (error) => {
-        warn(`⚠️  [restart] replacement worker failed to start: ${(error as Error).message}`);
+        warn(`⚠️  ${tag} replacement worker failed to start: ${(error as Error).message}`);
         settle(false);
       });
       child.once("exit", () => {
-        warn("⚠️  [restart] replacement worker exited before it became ready.");
+        warn(`⚠️  ${tag} replacement worker exited before it became ready.`);
         settle(false);
       });
     });
   } catch (error) {
     rmSync(readyDir, { recursive: true, force: true });
-    warn(`⚠️  [restart] could not start the restarted worker: ${(error as Error).message}`);
+    warn(`⚠️  ${tag} could not start the restarted worker: ${(error as Error).message}`);
     return Promise.resolve(false);
   }
 }
@@ -221,6 +224,8 @@ export interface WorkerRestartHandoffOptions {
   underServiceManager?: () => boolean;
   /** Override successor spawn (tests). */
   spawnSuccessor?: () => boolean | Promise<boolean>;
+  /** Log tag without brackets; `restart` by default, `update` for the updater. */
+  logLabel?: string;
   log?: (message: string) => void;
   warn?: (message: string) => void;
 }
@@ -240,8 +245,11 @@ export interface WorkerRestartHandoff {
    * again on timeout/abort, so the worker is never left paused.
    */
   holdAndWaitForIdle(options: IdleWaitOptions): Promise<IdleWaitResult>;
-  /** Keep admissions held, mark a restart pending, and start the shutdown. */
-  requestRestart(): boolean;
+  /**
+   * Keep admissions held, mark a restart pending, and start the shutdown.
+   * A `logLabel` tags this handover (`update` vs `restart`) for shared loggers.
+   */
+  requestRestart(logLabel?: string): boolean;
   isRestartPending(): boolean;
   /**
    * Exit code for the shutdown handler: non-zero asks a service manager to
@@ -261,6 +269,7 @@ export function createWorkerRestartHandoff(
   const warn = options.warn ?? ((message: string) => console.warn(message));
   const env = options.env ?? process.env;
   const supervisor = options.supervisor;
+  let logLabel = options.logLabel ?? "restart";
   let restartPending = false;
 
   const waitForIdle = async (wait: IdleWaitOptions): Promise<IdleWaitResult> => {
@@ -323,8 +332,9 @@ export function createWorkerRestartHandoff(
       return result;
     },
 
-    requestRestart(): boolean {
+    requestRestart(nextLogLabel?: string): boolean {
       if (restartPending) return false;
+      if (nextLogLabel) logLabel = nextLogLabel;
       restartPending = true;
       options.requestShutdown();
       return true;
@@ -338,12 +348,16 @@ export function createWorkerRestartHandoff(
       if (!restartPending) return undefined;
       if (options.underServiceManager?.() ?? runningUnderServiceManager(env)) {
         log(
-          "[restart] exiting with a restart-requested status so the service manager " +
+          `[${logLabel}] exiting with a restart-requested status so the service manager ` +
             "brings the worker back on the current binary.",
         );
         return 1;
       }
-      const spawned = await (options.spawnSuccessor ?? spawnWorkerSuccessor)({ log, warn });
+      const spawned = await (options.spawnSuccessor ?? spawnWorkerSuccessor)({
+        log,
+        warn,
+        logLabel,
+      });
       return spawned ? 0 : 1;
     },
   };

@@ -53,6 +53,7 @@ test.skipIf(!existsSync(cliPath))(
       expect(worker.running, worker.tail()).toBe(true);
       expect(worker.daemonPid()).toBe(previousPid);
     } finally {
+      await worker.stopLockHolder();
       await worker.dispose();
     }
   },
@@ -119,6 +120,7 @@ test.skipIf(!existsSync(cliPath))(
       expect(statusDoc.worker?.status, status.stderr).toBe("running");
       expect(statusDoc.worker?.pid).toBe(doc.pid);
     } finally {
+      await worker.stopLockHolder();
       await worker.dispose();
     }
   },

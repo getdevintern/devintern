@@ -83,10 +83,12 @@ export function startWorkerRestartWatcher(
   };
 
   const run = async (request: WorkerRestartRequest): Promise<void> => {
-    clearWorkerRestartRequest(workspaceDir);
+    // Write the first status before clearing the request: a second CLI command
+    // in this window sees either the request or the status, never neither.
     let lastRunning = -1;
     let lastQueued = 0;
     write(request, "waiting", { running: 0, queued: 0 });
+    clearWorkerRestartRequest(workspaceDir);
     log(
       `[restart] request received; holding new admissions until running jobs finish ` +
         `(timeout ${Math.round(request.timeoutMs / 1000)}s).`,

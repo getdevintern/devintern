@@ -25,6 +25,8 @@ import {
 import {
   clearWorkerRestartRequest,
   clearWorkerRestartStatus,
+  MAX_WORKER_RESTART_TIMEOUT_MS,
+  readWorkerRestartRequest,
   readWorkerRestartStatus,
   writeWorkerRestartRequest,
 } from "./restart-request";
@@ -36,6 +38,9 @@ export const WORKER_RESTART_JSON_VERSION = 1;
 /** How long the worker may wait for running jobs by default (1 hour). */
 const DEFAULT_RESTART_IDLE_TIMEOUT_SECONDS = 60 * 60;
 
+/** Largest accepted --timeout; mirrors the request parser's bound (one day). */
+const MAX_RESTART_IDLE_TIMEOUT_SECONDS = MAX_WORKER_RESTART_TIMEOUT_MS / 1000;
+
 /** How long the CLI waits for the replacement worker after the handover. */
 const DEFAULT_RESTART_SUCCESSOR_TIMEOUT_MS = 90_000;
 
@@ -44,6 +49,13 @@ const RESTART_POLL_INTERVAL_MS = 250;
 
 /** Extra time past the worker's own timeout before the CLI gives up waiting. */
 const REQUEST_GRACE_MS = 10_000;
+
+/**
+ * How long the CLI waits for the running worker to acknowledge the request.
+ * Independent of the job-idle timeout: a worker without the restart watcher
+ * (an older build) must fail promptly instead of looking like a long idle wait.
+ */
+const DEFAULT_ACKNOWLEDGEMENT_TIMEOUT_MS = 15_000;
 
 export const WORKER_RESTART_USAGE = [
   "Usage: devintern worker restart --when-idle [options]",
@@ -54,7 +66,7 @@ export const WORKER_RESTART_USAGE = [
   "",
   "Options:",
   `  --when-idle       Required: wait for running jobs instead of restarting now`,
-  `  --timeout <s>     How long to wait for running jobs (default ${DEFAULT_RESTART_IDLE_TIMEOUT_SECONDS}s; 0 restarts only when already idle)`,
+  `  --timeout <s>     How long to wait for running jobs (default ${DEFAULT_RESTART_IDLE_TIMEOUT_SECONDS}s, max ${MAX_RESTART_IDLE_TIMEOUT_SECONDS}s; 0 restarts only when already idle)`,
   "  --json            Print one JSON document on stdout",
   "  --workspace <p>   Use this workspace.toml (default: ~/.devintern/)",
   "  -h, --help        Display this help message",
@@ -101,10 +113,20 @@ export function parseWorkerRestartArgs(argv: string[]): ParsedRestartArgs {
       args.workspacePath = path;
     } else if (flag === "--timeout") {
       const raw = value();
-      if (raw === undefined || !/^\d+$/.test(raw)) {
-        return { ok: false, json, error: "--timeout needs a whole number of seconds." };
+      const seconds = raw === undefined ? Number.NaN : Number(raw);
+      if (
+        raw === undefined ||
+        !/^\d+$/.test(raw) ||
+        !Number.isSafeInteger(seconds) ||
+        seconds > MAX_RESTART_IDLE_TIMEOUT_SECONDS
+      ) {
+        return {
+          ok: false,
+          json,
+          error: `--timeout needs a whole number of seconds between 0 and ${MAX_RESTART_IDLE_TIMEOUT_SECONDS}.`,
+        };
       }
-      args.timeoutSeconds = Number(raw);
+      args.timeoutSeconds = seconds;
     } else {
       return { ok: false, json, error: `Unknown option for worker restart: ${arg}` };
     }
@@ -163,8 +185,11 @@ export interface RestartCommandDeps {
   sleep?: (ms: number) => Promise<void>;
   pollIntervalMs?: number;
   successorTimeoutMs?: number;
+  /** How long to wait for the worker to acknowledge the request (tests). */
+  ackTimeoutMs?: number;
   readLock?: (workspaceDir: string) => LockStatus | null;
   readStatus?: (workspaceDir: string) => WorkerRestartStatus | null;
+  readRequest?: (workspaceDir: string) => WorkerRestartRequest | null;
   writeRequest?: (workspaceDir: string, request: WorkerRestartRequest) => boolean;
   clearRequest?: (workspaceDir: string) => void;
   clearStatus?: (workspaceDir: string) => void;
@@ -193,6 +218,21 @@ function pendingStatus(status: WorkerRestartStatus | null, pid: number): boolean
     status !== null &&
     status.pid === pid &&
     (status.state === "waiting" || status.state === "restarting")
+  );
+}
+
+/**
+ * Whether an unexpired request for the live worker is still pending.
+ *
+ * The request stays on disk until the worker accepts it, and the worker writes
+ * its first status before clearing it. A second command in either window must
+ * not replace the first one's id, so the request itself counts as pending too.
+ */
+function pendingRequest(request: WorkerRestartRequest | null, pid: number, now: number): boolean {
+  return (
+    request !== null &&
+    request.pid === pid &&
+    now < request.requestedAt + request.timeoutMs + REQUEST_GRACE_MS
   );
 }
 
@@ -290,17 +330,20 @@ async function waitForRestartAccepted(options: {
   now: () => number;
   sleep: (ms: number) => Promise<void>;
   pollIntervalMs: number;
+  ackTimeoutMs: number;
   readStatus: (workspaceDir: string) => WorkerRestartStatus | null;
   clearRequest: (workspaceDir: string) => void;
   progress: (line: string) => void;
 }): Promise<AcceptedResult> {
   const { workspaceDir, request, now, sleep, pollIntervalMs, readStatus, clearRequest, progress } =
     options;
-  const deadline = request.requestedAt + request.timeoutMs + REQUEST_GRACE_MS;
+  const ackDeadline = request.requestedAt + options.ackTimeoutMs;
+  let acknowledgedAt: number | undefined;
   let lastRunning: number | undefined;
   for (;;) {
     const status = readStatus(workspaceDir);
     if (status?.id === request.id) {
+      acknowledgedAt ??= now();
       if (status.state === "released") return { kind: "released", status };
       if (status.state === "restarting") return { kind: "restarting" };
       if (status.state === "waiting" && status.running !== lastRunning) {
@@ -310,6 +353,14 @@ async function waitForRestartAccepted(options: {
         }
       }
     }
+    // Before the first acknowledgement, only the short ack deadline applies:
+    // an older worker without the watcher must fail promptly. Once the worker
+    // reports progress, its own idle timeout (measured from acceptance) plus
+    // grace governs the wait.
+    const deadline =
+      acknowledgedAt === undefined
+        ? ackDeadline
+        : acknowledgedAt + request.timeoutMs + REQUEST_GRACE_MS;
     if (now() >= deadline) {
       clearRequest(workspaceDir);
       return { kind: "no_response" };
@@ -348,6 +399,7 @@ interface PrepareRestartOptions {
   now: () => number;
   readLock: (workspaceDir: string) => LockStatus | null;
   readStatus: (workspaceDir: string) => WorkerRestartStatus | null;
+  readRequest: (workspaceDir: string) => WorkerRestartRequest | null;
   writeRequest: (workspaceDir: string, request: WorkerRestartRequest) => boolean;
   clearRequest: (workspaceDir: string) => void;
 }
@@ -397,7 +449,25 @@ function prepareRestart(options: PrepareRestartOptions): PrepareRestartResult {
     };
   }
 
-  const requestedAt = now();
+  // The request file is still present until the worker accepts it (and the
+  // worker writes its first status before clearing it), so cover both windows
+  // by treating the unexpired request file as pending too.
+  const nowAt = now();
+  const existingRequest = options.readRequest(workspaceDir);
+  if (pendingRequest(existingRequest, target.target.pid, nowAt)) {
+    return {
+      kind: "pending",
+      status: null,
+      report: {
+        ...base,
+        result: "already_pending",
+        previousPid: target.target.pid,
+        requestedAt: existingRequest?.requestedAt,
+      },
+    };
+  }
+
+  const requestedAt = nowAt;
   const request: WorkerRestartRequest = {
     id: randomUUID(),
     pid: target.target.pid,
@@ -520,6 +590,7 @@ export async function runWorkerRestartCommand(
   const readLock =
     deps.readLock ?? ((dir: string) => LockManager.readLockStatus(dir, ".worker.lock"));
   const readStatus = deps.readStatus ?? readWorkerRestartStatus;
+  const readRequest = deps.readRequest ?? readWorkerRestartRequest;
   const clearRequest = deps.clearRequest ?? clearWorkerRestartRequest;
 
   const prepared = prepareRestart({
@@ -530,19 +601,12 @@ export async function runWorkerRestartCommand(
     now,
     readLock,
     readStatus,
+    readRequest,
     writeRequest: deps.writeRequest ?? writeWorkerRestartRequest,
     clearRequest,
   });
   if (prepared.kind === "error") return done(prepared.report);
-  if (prepared.kind === "pending") {
-    progress(
-      `ℹ️  A restart is already pending for the worker (pid ${prepared.report.previousPid}).`,
-    );
-    if (prepared.status !== null && prepared.status.running > 0) {
-      progress(`   Waiting for ${prepared.status.running} running job(s) to finish.`);
-    }
-    return done(prepared.report);
-  }
+  if (prepared.kind === "pending") return done(prepared.report);
 
   progress(
     `⏳ Asked the worker (pid ${prepared.request.pid}) to restart when idle; new work is held until running jobs finish.`,
@@ -553,6 +617,7 @@ export async function runWorkerRestartCommand(
     now,
     sleep,
     pollIntervalMs,
+    ackTimeoutMs: deps.ackTimeoutMs ?? DEFAULT_ACKNOWLEDGEMENT_TIMEOUT_MS,
     readStatus,
     clearRequest,
     progress,

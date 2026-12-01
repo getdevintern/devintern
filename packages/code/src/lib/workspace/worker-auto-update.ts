@@ -159,6 +159,7 @@ export function createIdleWorkerAutoUpdater(
       env,
       ...(options.underServiceManager ? { underServiceManager: options.underServiceManager } : {}),
       ...(options.spawnSuccessor ? { spawnSuccessor: options.spawnSuccessor } : {}),
+      logLabel: "update",
       log,
       warn,
     });
@@ -277,7 +278,10 @@ export function createIdleWorkerAutoUpdater(
 
     if (activeJobCount() > 0) {
       // Busy: wait for idle instead of interrupting work. Re-evaluated on the
-      // next tick; a job running longer than a day just defers the update.
+      // next tick; a job running longer than a day just defers the update. The
+      // hold/wait/hand-over helper stays out of this phase on purpose: holding
+      // admissions for an update that may wait hours would pause the worker,
+      // so the per-tick check below re-evaluates instead.
       const at = now();
       if (at - lastBusyLogAt >= BUSY_LOG_INTERVAL_MS) {
         lastBusyLogAt = at;
@@ -286,13 +290,14 @@ export function createIdleWorkerAutoUpdater(
       return;
     }
 
-    // Idle and due: hold admissions so no new work starts during the check
-    // and install, run the attempt, then release (skip) or hand over (update).
-    supervisor.holdAdmissions();
+    // Idle and due: hold admissions through the shared controller so no new
+    // work starts during the check and install, run the attempt, then release
+    // (skip) or hand over (update).
+    handoff.holdAdmissions();
     if (activeJobCount() > 0) {
       // A job raced past the idle check (possible with a custom supervisor);
       // release and retry on the next tick rather than running over it.
-      supervisor.resume();
+      handoff.releaseAdmissions();
       return;
     }
 
@@ -311,10 +316,10 @@ export function createIdleWorkerAutoUpdater(
 
     if (outcome === "updated") {
       restartPending = true;
-      handoff.requestRestart();
+      handoff.requestRestart("update");
       return;
     }
-    supervisor.resume();
+    handoff.releaseAdmissions();
     log(`[update] check complete; continuing on ${BIN_NAME} ${options.cliVersion}`);
   };
 

@@ -1383,12 +1383,6 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
       finalExitCode: () => restartHandoff.finalExitCode(),
       onStarted: async (acquirerNames) => {
         holdsWorkerLock = true;
-        restartWatcher = startWorkerRestartWatcher({
-          workspaceDir,
-          handoff: restartHandoff,
-          isShuttingDown: () => supervisor.isDraining(),
-        });
-        restartWatcher.start();
         notificationDelivery.start();
         // Re-read the file now that the lock is held: records which version
         // is live (or why the on-disk version was rejected) for the dashboard.
@@ -1404,6 +1398,16 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
     },
     acquirers,
   );
+
+  // Start only after startWorker registered its SIGINT/SIGTERM handlers: a
+  // request already on disk would otherwise restart the process during
+  // onStarted's awaits, before the handover path owns those signals.
+  restartWatcher = startWorkerRestartWatcher({
+    workspaceDir,
+    handoff: restartHandoff,
+    isShuttingDown: () => supervisor.isDraining(),
+  });
+  restartWatcher.start();
 }
 
 /** Stop the dashboard server if it is running (already-stopped is fine). */
