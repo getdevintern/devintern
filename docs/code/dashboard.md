@@ -132,6 +132,19 @@ The response matches `devintern worker add --json`: `{ id, taskKey, repo, status
 
 The dialog opens on whichever card tells the stronger story. Untick **Breakdown** or **Agent time** to leave those details off. The card shows totals only, never repository, ticket, or team names, and the image is made in your browser without uploading anything. **Post on X** and **LinkedIn** copy the image first, so you can paste it into the post.
 
+The Overview also offers a card when there is something to share, with a preview of the image and a **Share** button:
+
+| Prompt     | Shows when                                                                                                                        | Opens            |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------- | ---------------- |
+| Milestone  | In the last 7 days, all-time merged agent PRs passed 10, 50, 100, 250, 500, or 1,000, or agent hours passed 100, 500, or 1,000 | Card for all time |
+| Best week  | Last week merged more agent PRs than any earlier week, with at least 4 earlier weeks of history                                   | Shipped, 7 days  |
+| Offline    | More than 60% of the last 7 days' agent time (at least 10 hours) fell outside your working hours                                  | Agent time, 7 days |
+| Your week  | The last 7 days merged at least 5 agent PRs or logged at least 10 agent hours                                                     | 7 days           |
+
+At most one prompt shows per week, in that order, and each milestone, best week, or offline week is offered once. Click **×** to hide the card until next week (weeks start on Monday). Working hours are the ones you set in the share dialog (default Monday to Friday, 09:00 to 18:00). The browser remembers what you dismissed.
+
+To link straight to a card, open `#/stats?share=<shipped|agent-time>&window=<7d|30d|90d|all>`, for example `http://localhost:4400/#/stats?share=shipped&window=7d`. Stats opens on that window with the share dialog showing that card. An invalid link opens Stats normally.
+
 ## View the dashboard without the worker
 
 ```bash

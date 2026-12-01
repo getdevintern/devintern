@@ -216,7 +216,7 @@ export function App() {
             <AutomationDetailView key={route.id} automationId={route.id} />
           ) : null}
           {route.view === "prs" ? <AgentPrsView /> : null}
-          {route.view === "stats" ? <StatsView /> : null}
+          {route.view === "stats" ? <StatsView share={route.share} /> : null}
           {route.view === "logs" ? <LogsView /> : null}
           {route.view === "workspace" ? <WorkspaceView /> : null}
           {route.view === "inbox" ? <InboxView /> : null}

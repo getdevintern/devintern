@@ -86,7 +86,7 @@ function saveWorkingHours(hours: WorkingHours): void {
   }
 }
 
-function localStorageOrUndefined(): Storage | undefined {
+export function localStorageOrUndefined(): Storage | undefined {
   try {
     return typeof window === "undefined" ? undefined : window.localStorage;
   } catch {
@@ -105,22 +105,49 @@ export function ShareCardButton({ window: statsWindow }: { window: ShareWindow }
         <Share2 data-icon="inline-start" />
         Share
       </Button>
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-3xl">
-          <DialogHeader>
-            <DialogTitle>Share your results</DialogTitle>
-            <DialogDescription>
-              Only totals go on the card. Repo, ticket, and team names never appear.
-            </DialogDescription>
-          </DialogHeader>
-          {open ? <ShareCardBody window={statsWindow} /> : null}
-        </DialogContent>
-      </Dialog>
+      <ShareCardDialog open={open} onOpenChange={setOpen} window={statsWindow} />
     </>
   );
 }
 
-function ShareCardBody({ window: statsWindow }: { window: ShareWindow }) {
+/**
+ * The share dialog, controlled. `initialKind` presets the card each time it
+ * opens (Overview prompts, the `#/stats?share=` deep link); without it the
+ * dialog picks the stronger card.
+ */
+export function ShareCardDialog({
+  open,
+  onOpenChange,
+  window: statsWindow,
+  initialKind,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  window: ShareWindow;
+  initialKind?: ShareCardKind;
+}) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-3xl">
+        <DialogHeader>
+          <DialogTitle>Share your results</DialogTitle>
+          <DialogDescription>
+            Only totals go on the card. Repo, ticket, and team names never appear.
+          </DialogDescription>
+        </DialogHeader>
+        {open ? <ShareCardBody window={statsWindow} initialKind={initialKind} /> : null}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ShareCardBody({
+  window: statsWindow,
+  initialKind,
+}: {
+  window: ShareWindow;
+  initialKind?: ShareCardKind;
+}) {
   // Working hours are the viewer's, so bucket activity in the viewer's timezone.
   const zone = browserTimeZone();
   const tz = zone ? `&tz=${encodeURIComponent(zone)}` : "";
@@ -132,7 +159,7 @@ function ShareCardBody({ window: statsWindow }: { window: ShareWindow }) {
   );
   const [showBreakdown, setShowBreakdown] = useState(true);
   const [showAgentTime, setShowAgentTime] = useState(true);
-  const [kind, setKind] = useState<ShareCardKind | null>(null);
+  const [kind, setKind] = useState<ShareCardKind | null>(initialKind ?? null);
   const [notice, setNotice] = useState<Notice>(null);
   const [fontsReady, setFontsReady] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -326,7 +353,7 @@ function ShareCardBody({ window: statsWindow }: { window: ShareWindow }) {
               {notice.text}
             </>
           ) : (
-            "The image is made in your browser. Nothing is uploaded."
+            "Totals only. The image is made in your browser and nothing is uploaded."
           )}
         </p>
         <div className="flex flex-wrap gap-2">

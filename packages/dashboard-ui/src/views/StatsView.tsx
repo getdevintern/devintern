@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { ActivityHeatmap } from "@/components/ActivityHeatmap";
-import { ShareCardButton } from "@/components/ShareCardDialog";
+import { ShareCardButton, ShareCardDialog } from "@/components/ShareCardDialog";
 import { EmptyState, FilterGroup } from "@/components/shared";
 import {
   Table,
@@ -15,6 +15,7 @@ import { usePoll } from "@/lib/api";
 import type { RunOrigin, RunStatus, StatsResponse } from "@/lib/api";
 import { browserTimeZone, sameClock } from "@/lib/run-activity";
 import { formatRunOrigin } from "@/lib/run-origin";
+import type { ShareLink } from "@/lib/routes";
 import { cn, formatDuration, formatRate } from "@/lib/utils";
 
 const WINDOWS = ["7d", "30d", "90d", "all"] as const;
@@ -527,9 +528,32 @@ export function StatsContent({
   );
 }
 
-/** Aggregate stats over a selectable window. */
-export function StatsView() {
-  const [window, setWindow] = useState<(typeof WINDOWS)[number]>("30d");
+/**
+ * Aggregate stats over a selectable window. `share` (from a
+ * `#/stats?share=…&window=…` link) opens the share dialog on that card.
+ */
+export function StatsView({ share }: { share?: ShareLink }) {
+  const [window, setWindow] = useState<(typeof WINDOWS)[number]>(share?.window ?? "30d");
+  const [shareLink, setShareLink] = useState<ShareLink | null>(share ?? null);
+  // A new link while Stats is open (the hash changed) opens the dialog again.
+  const [linkSeen, setLinkSeen] = useState(share);
+  if (share !== linkSeen) {
+    setLinkSeen(share);
+    if (share) {
+      setWindow(share.window);
+      setShareLink(share);
+    }
+  }
+  const closeShareLink = (open: boolean) => {
+    if (open) return;
+    setShareLink(null);
+    // Drop the query so a reload shows plain Stats; replaceState fires no hashchange.
+    try {
+      globalThis.history?.replaceState(null, "", "#/stats");
+    } catch {
+      // Cosmetic only.
+    }
+  };
   // Default to the worker host zone: cron automations fire there, so that is
   // the clock to rebalance them on.
   const [zone, setZone] = useState<"worker" | "browser">("worker");
@@ -537,16 +561,26 @@ export function StatsView() {
   const tzParam = zone === "browser" && viewerZone ? `&tz=${encodeURIComponent(viewerZone)}` : "";
   const { data, error } = usePoll<StatsResponse>(`/api/stats?window=${window}${tzParam}`);
   return (
-    <StatsContent
-      data={data}
-      error={error}
-      stats={data?.stats ?? null}
-      hostZone={data?.hostTimeZone}
-      viewerZone={viewerZone}
-      zone={zone}
-      onZoneChange={setZone}
-      window={window}
-      onWindowChange={setWindow}
-    />
+    <>
+      <StatsContent
+        data={data}
+        error={error}
+        stats={data?.stats ?? null}
+        hostZone={data?.hostTimeZone}
+        viewerZone={viewerZone}
+        zone={zone}
+        onZoneChange={setZone}
+        window={window}
+        onWindowChange={setWindow}
+      />
+      {shareLink ? (
+        <ShareCardDialog
+          open
+          onOpenChange={closeShareLink}
+          window={shareLink.window}
+          initialKind={shareLink.kind}
+        />
+      ) : null}
+    </>
   );
 }
