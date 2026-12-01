@@ -10,119 +10,23 @@
  * recording proxy catches any request that tries to leave the machine.
  */
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { cliPath } from "../../helpers/fixture-workspace";
-import type { CommandResult } from "../../helpers/process";
-import { proxyEnvironment, startRecordingProxy } from "../../helpers/recording-proxy";
-import type { RecordingProxy } from "../../helpers/recording-proxy";
-import { dotenv, randomToken } from "../../helpers/worker-doctor";
-import { STACK_TRACE_PATTERNS, WorkerInitFixture, parseReport } from "../../helpers/worker-init";
-import type { WorkerInitReport } from "../../helpers/worker-init";
+import { randomToken } from "../../helpers/worker-doctor";
+import { parseReport } from "../../helpers/worker-init";
+import {
+  check,
+  expectClean,
+  filesContaining,
+  initTracker,
+  withInitFixture,
+  writeEnvFile,
+} from "../../helpers/worker-init-trackers";
 import { FakeGitLabIssues } from "../../providers/fake-gitlab-issues";
 import { FakeJiraTracker } from "../../providers/fake-jira";
 import { FakeLinearTracker } from "../../providers/fake-linear";
 
 const cliTest = test.skipIf(!existsSync(cliPath));
-
-/**
- * Stack-trace markers, minus the bare `Error: ` one: a tracker's own error
- * text in a check message (`JIRA API Error: 401 …`) is expected output.
- */
-const TRACE_PATTERNS = STACK_TRACE_PATTERNS.filter((pattern) => pattern.source !== "\\bError: ");
-
-/**
- * One fixture (temp HOME, workspace, bare origin, stub agent) behind a
- * refusing proxy, plus the fakes the test started. Every resource is
- * released in `finally`, each step attempted even when an earlier one throws.
- */
-async function withInitFixture(
-  fakes: Array<{ cleanup(): Promise<void> }>,
-  body: (fixture: WorkerInitFixture) => Promise<void>,
-): Promise<void> {
-  const fixture = new WorkerInitFixture({ tasks: 0 });
-  let proxy: RecordingProxy | undefined;
-  const problems: unknown[] = [];
-  try {
-    proxy = await startRecordingProxy();
-    Object.assign(fixture.env, proxyEnvironment(proxy.url));
-    await fixture.seedRepository();
-    await body(fixture);
-    expect(proxy.requests()).toEqual([]);
-  } finally {
-    for (const step of [
-      () => fixture.release(),
-      ...fakes.map((fake) => () => fake.cleanup()),
-      () => proxy?.close(),
-    ]) {
-      try {
-        await step();
-      } catch (error) {
-        problems.push(error);
-      }
-    }
-  }
-  if (problems.length > 0) {
-    throw new Error(`worker-init-trackers cleanup failed: ${problems.map(String).join("; ")}`);
-  }
-}
-
-/** Write a 0600 `--env-file` under the fixture root. */
-function writeEnvFile(fixture: WorkerInitFixture, values: Record<string, string>): string {
-  const path = join(fixture.root, "tracker.env");
-  writeFileSync(path, dotenv(values), { mode: 0o600 });
-  chmodSync(path, 0o600);
-  return path;
-}
-
-/** `worker init --non-interactive --json` for one tracker, credentials from `envFile`. */
-function initTracker(
-  fixture: WorkerInitFixture,
-  tracker: string,
-  envFile: string,
-  extra: string[] = [],
-): Promise<CommandResult> {
-  return fixture.run([
-    "worker",
-    "init",
-    "--non-interactive",
-    "--tracker",
-    tracker,
-    "--repo-from-cwd",
-    "--env-file",
-    envFile,
-    "--json",
-    ...extra,
-  ]);
-}
-
-/** No secret, raw or URL-encoded, in stdout or stderr; no stack trace either. */
-function expectClean(result: CommandResult, secrets: readonly string[]): void {
-  for (const output of [result.stdout, result.stderr]) {
-    for (const secret of secrets) {
-      expect(output).not.toContain(secret);
-      expect(output).not.toContain(encodeURIComponent(secret));
-    }
-    for (const pattern of TRACE_PATTERNS) expect(output).not.toMatch(pattern);
-  }
-}
-
-/** Regular files under `dir` (symlinks skipped) whose bytes contain `secret`. */
-function filesContaining(dir: string, secret: string): string[] {
-  const encoded = encodeURIComponent(secret);
-  return readdirSync(dir, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile())
-    .map((entry) => join(entry.parentPath, entry.name))
-    .filter((path) => {
-      const text = readFileSync(path).toString("latin1");
-      return text.includes(secret) || text.includes(encoded);
-    })
-    .sort();
-}
-
-function check(report: WorkerInitReport, name: string) {
-  return report.checks.find((entry) => entry.name === name);
-}
 
 cliTest(
   "worker init --non-interactive on fake Jira: probe and dry run pass, a rejected token or JQL is never saved",
