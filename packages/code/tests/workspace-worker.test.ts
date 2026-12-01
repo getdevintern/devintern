@@ -990,7 +990,7 @@ remote = "git@github.com:acme/backend.git"
         title: "Base",
         body: "",
         taskFile: join(workspaceDir, "injected", "local-base.md"),
-      }).task;
+      });
       const { task } = store.enqueue({
         taskKey: "local-next",
         repo: "backend",
