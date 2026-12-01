@@ -100,8 +100,9 @@ export async function sandboxVerdict(env: Env): Promise<ReportSandboxVerdict> {
 }
 
 /**
- * Identifiers from `workspace.toml` that doctor details quote: repository
- * remotes and slugs, and quoted repo and team names. Empty when the config cannot be read.
+ * Identifiers from `workspace.toml` that doctor details can print: repository
+ * remotes and slugs, and repo and team names, quoted or bare (team names also
+ * cover the work-source labels built from them). Empty when the config cannot be read.
  */
 export function workspaceIdentifiers(
   configPath: string,
@@ -122,9 +123,13 @@ export function workspaceIdentifiers(
       const slug = repo.remote ? parseRepoSlug(repo.remote) : null;
       if (slug) identifiers.push({ text: slug, replacement: "<repo>" });
       identifiers.push({ text: `"${repo.name}"`, replacement: '"<repo>"' });
+      identifiers.push({ text: repo.name, replacement: "<repo>" });
     }
+    // Work-source labels (`jira (team "x")`) are built from these names, and a
+    // detail may print one bare (`x: skipped`), so mask the bare name as well.
     for (const team of config.teams) {
       identifiers.push({ text: `"${team.name}"`, replacement: '"<team>"' });
+      identifiers.push({ text: team.name, replacement: "<team>" });
     }
     return identifiers;
   } catch {

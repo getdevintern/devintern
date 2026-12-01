@@ -199,6 +199,105 @@ describe("report readiness section", () => {
     expect(shared.checks[0]!.detail).toContain("acme/billing");
   });
 
+  test("masks bare repo, team and work-source names in details", async () => {
+    const input = async (): Promise<ReportReadinessInput> => ({
+      checks: [
+        { id: "query", status: "warn", detail: "team-x-github: skipped (--offline)" },
+        { id: "credentials", status: "fail", detail: "team-x: missing GITHUB_TOKEN" },
+        { id: "repo", status: "warn", detail: "billing: skipped (--offline), see acme/billing" },
+        { id: "work-sources", status: "ok", detail: 'jira (team "team-x")' },
+      ],
+      identifiers: [
+        { text: "acme/billing", replacement: "<repo>" },
+        { text: '"billing"', replacement: '"<repo>"' },
+        { text: "billing", replacement: "<repo>" },
+        { text: '"team-x"', replacement: '"<team>"' },
+        { text: "team-x", replacement: "<team>" },
+      ],
+    });
+    const masked = await buildReportReadiness(input, { cwd: workdir });
+    if (!masked || "error" in masked) throw new Error("expected checks");
+    expect(masked.checks.map((c) => c.detail)).toEqual([
+      "<team>-github: skipped (--offline)",
+      "<team>: missing GITHUB_TOKEN",
+      "<repo>: skipped (--offline), see <repo>",
+      'jira (team "<team>")',
+    ]);
+    const text = JSON.stringify(masked);
+    expect(text).not.toContain("team-x");
+    expect(text).not.toContain("billing");
+
+    const shared = await buildReportReadiness(input, { cwd: workdir, shareIdentifiers: true });
+    if (!shared || "error" in shared) throw new Error("expected checks");
+    expect(shared.checks.map((c) => c.detail)).toEqual([
+      "team-x-github: skipped (--offline)",
+      "team-x: missing GITHUB_TOKEN",
+      "billing: skipped (--offline), see acme/billing",
+      'jira (team "team-x")',
+    ]);
+  });
+
+  test("names that collide with check ids and harness names keep the code-defined fields", async () => {
+    const masked = await buildReportReadiness(
+      async () => ({
+        checks: [
+          { id: "worker", status: "ok", detail: "worker service running" },
+          { id: "agent-start", status: "fail", detail: "agent: token missing" },
+        ],
+        sandbox: {
+          configured: "claude",
+          harness: "agent",
+          nextRun: { kind: "error", provider: "worker", reason: "agent", message: "claude off" },
+          nextRunFails: true,
+        },
+        identifiers: [
+          { text: "worker", replacement: "<repo>" },
+          { text: "claude", replacement: "<repo>" },
+          { text: "agent", replacement: "<team>" },
+        ],
+      }),
+      { cwd: workdir },
+    );
+    if (!masked || "error" in masked) throw new Error("expected checks");
+    expect(masked.checks).toEqual([
+      { id: "worker", status: "ok", detail: "<repo> service running" },
+      { id: "agent-start", status: "fail", detail: "<team>: token missing" },
+    ]);
+    expect(masked.sandbox).toEqual({
+      configured: "claude",
+      harness: "agent",
+      nextRun: { kind: "error", provider: "worker", reason: "agent", message: "<repo> off" },
+      nextRunFails: true,
+    });
+  });
+
+  test("a short bare name is not masked inside an unrelated word", async () => {
+    const masked = await buildReportReadiness(
+      async () => ({
+        checks: [{ id: "repo", status: "warn", detail: "api: rapid retries; apis; api-github" }],
+        identifiers: [{ text: "api", replacement: "<repo>" }],
+      }),
+      { cwd: workdir },
+    );
+    if (!masked || "error" in masked) throw new Error("expected checks");
+    expect(masked.checks[0]!.detail).toBe("<repo>: rapid retries; apis; <repo>-github");
+  });
+
+  test("a name that matches its own placeholder is masked once", async () => {
+    const masked = await buildReportReadiness(
+      async () => ({
+        checks: [{ id: "repo", status: "warn", detail: '[[repos]] "repo": repo skipped' }],
+        identifiers: [
+          { text: '"repo"', replacement: '"<repo>"' },
+          { text: "repo", replacement: "<repo>" },
+        ],
+      }),
+      { cwd: workdir },
+    );
+    if (!masked || "error" in masked) throw new Error("expected checks");
+    expect(masked.checks[0]!.detail).toBe('[[repos]] "<repo>": <repo> skipped');
+  });
+
   test("buildReportReadiness caps detail length", async () => {
     const result = await buildReportReadiness(
       async () => ({ checks: [{ id: "x", status: "ok", detail: "y".repeat(5_000) }] }),
@@ -247,7 +346,9 @@ describe("workspace readiness source", () => {
       { text: "git@github.com:acme/billing", replacement: "<remote>" },
       { text: "acme/billing", replacement: "<repo>" },
       { text: '"billing"', replacement: '"<repo>"' },
+      { text: "billing", replacement: "<repo>" },
       { text: '"payments"', replacement: '"<team>"' },
+      { text: "payments", replacement: "<team>" },
     ]);
     expect(workspaceIdentifiers(join(workdir, "missing.toml"))).toEqual([]);
   });

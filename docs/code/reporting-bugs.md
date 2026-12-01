@@ -86,7 +86,7 @@ The payload contains:
 - On a worker host: the `devintern worker doctor --offline` results (check, status, redacted detail) and the `devintern sandbox` verdict for the configured harness
 - A stable failure fingerprint used to group duplicates
 
-Task descriptions, prompts, agent transcripts, diffs, source files, and `.env` contents are not collected. Known credentials, checkout and home paths, task keys, and the repository slug are masked; `--share-identifiers` keeps task and repository identifiers. Redaction cannot recognize every secret, so review the preview of your description and attached logs before submitting.
+Task descriptions, prompts, agent transcripts, diffs, source files, and `.env` contents are not collected. Known credentials, checkout and home paths, task keys, the repository slug, and the repository and team names from `workspace.toml` in worker readiness are masked; `--share-identifiers` keeps task, repository, and team identifiers. Redaction cannot recognize every secret, so review the preview of your description and attached logs before submitting.
 
 Crashes are already captured through Sentry. A manual report adds what an exception cannot: what you expected, how to reproduce it, and wrong results from runs that succeeded. A report is sent only when you confirm (or pass `--yes`); task runs never send one.
 

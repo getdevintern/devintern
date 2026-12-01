@@ -11,6 +11,7 @@ import type { ReportRedactionOptions } from "./redact";
 import type {
   ReportReadiness,
   ReportReadinessCheck,
+  ReportReadinessInput,
   ReportReadinessSource,
   ReportReadinessStatus,
   ReportSandboxVerdict,
@@ -27,18 +28,24 @@ function isStatus(value: string): value is ReportReadinessStatus {
   return (STATUSES as readonly string[]).includes(value);
 }
 
+/** Redacts free text (`redact`) and code-defined names (`redactName`). */
+interface Redactors {
+  redact: (text: string, maxChars?: number) => string;
+  redactName: (text: string) => string;
+}
+
 function redactSandbox(
   sandbox: ReportSandboxVerdict,
-  redact: (text: string, maxChars?: number) => string,
+  { redact, redactName }: Redactors,
 ): ReportSandboxVerdict {
   const { nextRun, native } = sandbox;
   return {
-    configured: redact(sandbox.configured, MAX_ID_CHARS),
-    harness: redact(sandbox.harness, MAX_ID_CHARS),
+    configured: redactName(sandbox.configured),
+    harness: redactName(sandbox.harness),
     nextRun: {
-      kind: redact(nextRun.kind, MAX_ID_CHARS),
-      ...(nextRun.provider ? { provider: redact(nextRun.provider, MAX_ID_CHARS) } : {}),
-      ...(nextRun.reason ? { reason: redact(nextRun.reason, MAX_ID_CHARS) } : {}),
+      kind: redactName(nextRun.kind),
+      ...(nextRun.provider ? { provider: redactName(nextRun.provider) } : {}),
+      ...(nextRun.reason ? { reason: redactName(nextRun.reason) } : {}),
       ...(nextRun.message ? { message: redact(nextRun.message) } : {}),
     },
     nextRunFails: sandbox.nextRunFails === true,
@@ -51,6 +58,28 @@ function redactSandbox(
         }
       : {}),
   };
+}
+
+/**
+ * Replaces workspace identifiers in one pass. Each must stand on its own
+ * (no letter or digit on either side), so a repo named `api` leaves "rapid"
+ * alone while `api-github` or `"api"` is still masked. Alternatives are tried
+ * longest first, so a remote or slug wins over a name it contains; a single
+ * pass never re-masks a placeholder (a repo named `repo` stays `<repo>`).
+ */
+function identifierMasker(
+  entries: NonNullable<ReportReadinessInput["identifiers"]>,
+): (text: string) => string {
+  const replacements = new Map<string, string>();
+  for (const entry of [...entries].sort((a, b) => b.text.length - a.text.length)) {
+    if (entry.text.trim() && !replacements.has(entry.text)) {
+      replacements.set(entry.text, entry.replacement);
+    }
+  }
+  if (replacements.size === 0) return (text) => text;
+  const alternatives = [...replacements.keys()].map(escapeRegExp).join("|");
+  const pattern = new RegExp(`(?<![A-Za-z0-9])(?:${alternatives})(?![A-Za-z0-9])`, "g");
+  return (text) => text.replace(pattern, (match) => replacements.get(match) ?? match);
 }
 
 /**
@@ -68,12 +97,14 @@ export async function buildReportReadiness(
   redaction: ReportRedactionOptions,
   timeoutMs: number = DEFAULT_READINESS_TIMEOUT_MS,
 ): Promise<ReportReadiness | undefined> {
-  let identifiers: Array<{ pattern: RegExp; replacement: string }> = [];
-  const redact = (text: string, maxChars = MAX_DETAIL_CHARS): string => {
-    let out = text;
-    for (const { pattern, replacement } of identifiers) out = out.replace(pattern, replacement);
-    return redactReportText(out, { ...redaction, maxChars });
-  };
+  let maskIdentifiers = (text: string): string => text;
+  const redact = (text: string, maxChars = MAX_DETAIL_CHARS): string =>
+    redactReportText(maskIdentifiers(text), { ...redaction, maxChars });
+  // Check ids and sandbox/harness/provider names come from code, not the
+  // workspace: masking a repo or team that shares one (`worker`, `claude`)
+  // would erase the report's diagnostic structure, so skip identifier masking.
+  const redactName = (text: string): string =>
+    redactReportText(text, { ...redaction, maxChars: MAX_ID_CHARS });
   let timer: ReturnType<typeof setTimeout> | undefined;
   // Aborted when the budget runs out, so the source stops its remaining
   // probes instead of running on unobserved in a long-lived process.
@@ -91,23 +122,16 @@ export async function buildReportReadiness(
     const input = await Promise.race([source(controller.signal), timeout]);
     if (!input) return undefined;
     if (!redaction.shareIdentifiers) {
-      // Longest first so a slug is masked before a name it contains.
-      identifiers = (input.identifiers ?? [])
-        .filter((entry) => entry.text.trim().length > 0)
-        .sort((a, b) => b.text.length - a.text.length)
-        .map((entry) => ({
-          pattern: new RegExp(escapeRegExp(entry.text), "g"),
-          replacement: entry.replacement,
-        }));
+      maskIdentifiers = identifierMasker(input.identifiers ?? []);
     }
     const checks: ReportReadinessCheck[] = input.checks.slice(0, MAX_CHECKS).map((check) => ({
-      id: redact(check.id, MAX_ID_CHARS),
+      id: redactName(check.id),
       status: isStatus(check.status) ? check.status : "warn",
       ...(check.detail ? { detail: redact(check.detail) } : {}),
     }));
     return {
       checks,
-      ...(input.sandbox ? { sandbox: redactSandbox(input.sandbox, redact) } : {}),
+      ...(input.sandbox ? { sandbox: redactSandbox(input.sandbox, { redact, redactName }) } : {}),
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
