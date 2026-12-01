@@ -42,6 +42,7 @@ import {
   agentPrStateCursorSource,
   applyAgentPrFetch,
   classifyAgentPrState,
+  backfillAgentPrCloseReasons,
   reconcileOpenAgentPrs,
 } from "../review/agent-pr-reconciler";
 import type { ConditionalResult, PolledPr } from "../review/agent-pr-reconciler";
@@ -369,6 +370,8 @@ export class ReviewPollingAcquirer implements Acquirer {
   private inaccessibleWarnAt = new Map<string, number>();
   /** Team-PR base sync discovery state (`sync_team_prs`). */
   private teamPrs = new TeamPrSweeper(this.name);
+  /** Whether this process has backfilled legacy close reasons (once per start). */
+  private closeReasonsBackfilled = false;
 
   constructor(options: ReviewPollingAcquirerOptions) {
     this.options = options;
@@ -532,6 +535,12 @@ export class ReviewPollingAcquirer implements Acquirer {
         console.log(
           `🧹 [${this.name}] ${closure.repo}#${closure.prNumber} is ${closure.reason}; unwatching`,
         );
+      }
+      if (!this.closeReasonsBackfilled) {
+        this.closeReasonsBackfilled = true;
+        const github = this.options.github;
+        const n = await backfillAgentPrCloseReasons({ workerState, github, allowedRepos });
+        if (n > 0) console.log(`🧾 [${this.name}] recorded how ${n} closed agent PR(s) closed`);
       }
 
       const watchedPrs = workerState.listOpenAgentPrs();

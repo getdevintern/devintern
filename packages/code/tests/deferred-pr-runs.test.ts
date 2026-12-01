@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { rmSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
@@ -89,5 +90,53 @@ describe("deferred PR-driven runs", () => {
       reason: "superseded: the PR closed before this deferred run retried",
     });
     expect(outcome(open).status).toBe("deferred");
+  });
+
+  test("settling keeps the time the run deferred, not the time it was settled", () => {
+    state.recordAgentPr({ repo: REPO, prNumber: 7 });
+    const id = deferredRun("conflict_resolution", 7);
+    const deferredAt = Date.now() - 3 * 86_400_000;
+    const raw = new Database(dbPath);
+    raw.run(`UPDATE runs SET started_at = ?, finished_at = ? WHERE id = ?`, [
+      deferredAt - 60_000,
+      deferredAt,
+      id,
+    ]);
+    raw.close();
+
+    state.markAgentPrClosed(REPO, 7, "merged");
+
+    expect(runs.getRun(id)?.finishedAt).toBe(deferredAt);
+  });
+
+  test("opening the store repairs a superseded run an older worker ended at its settle time", () => {
+    const id = deferredRun("conflict_resolution", 7);
+    const started = runs.getRun(id)?.startedAt ?? 0;
+    const settledAt = started + 14 * 86_400_000;
+    // What older workers wrote: finish time and outcome stage both at the settle time.
+    const raw = new Database(dbPath);
+    raw.run(
+      `UPDATE runs SET status = 'abandoned', finished_at = ?,
+         outcome_reason = 'superseded: the PR merged before this deferred run retried'
+       WHERE id = ?`,
+      [settledAt, id],
+    );
+    raw.run(`UPDATE run_stages SET created_at = ? WHERE run_id = ? AND stage = 'outcome'`, [
+      settledAt,
+      id,
+    ]);
+    raw.run(
+      `INSERT INTO run_stages (run_id, stage, status, created_at) VALUES (?, 'change_request', 'succeeded', ?)`,
+      [id, started + 60_000],
+    );
+    raw.close();
+
+    const reopened = new RunStore(dbPath);
+    try {
+      expect(reopened.getRun(id)?.finishedAt).toBe(started + 60_000);
+      expect(reopened.getRun(id)?.status).toBe("abandoned");
+    } finally {
+      reopened.close();
+    }
   });
 });
