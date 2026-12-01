@@ -12,7 +12,9 @@ import {
   nextLocalMidnight,
   readDailyCapStatus,
   readDailyUsage,
+  staleRunAfterMs,
 } from "../src/lib/worker/daily-cap";
+import { AUTO_MERGE_WAITING_STEP } from "../src/lib/acquirers/auto-merge-watcher";
 import { createTaskSupervisor } from "../src/lib/worker/supervisor";
 import { parseWorkspaceConfig } from "../src/lib/workspace/config";
 
@@ -170,6 +172,54 @@ tracker = "markdown"
       agentMinutes: 15,
       reached: expect.stringContaining("2/2 runs"),
     });
+  });
+
+  test("skips in-progress records with no recent activity (crashed runs)", () => {
+    writeFileSync(
+      join(dir, "workspace.toml"),
+      `[workspace.execution]\nmax_agent_minutes_per_day = 60\n\n[defaults]\ntracker = "markdown"\n`,
+    );
+    // Left by a crash three days ago, and by a hand run that died this morning.
+    insertRun(NOW - 3 * 24 * 60 * MINUTE, null, "in_progress");
+    insertRun(NOW - staleRunAfterMs() - MINUTE, null, "in_progress");
+    const status = readDailyCapStatus(dir, dbPath, NOW);
+    expect(status).toMatchObject({ runs: 0, agentMinutes: 0 });
+    expect(status?.reached).toBeUndefined();
+  });
+
+  test("a long run with a recent step still counts as running", () => {
+    writeFileSync(
+      join(dir, "workspace.toml"),
+      `[workspace.execution]\nmax_runs_per_day = 5\n\n[defaults]\ntracker = "markdown"\n`,
+    );
+    const startedAt = NOW - staleRunAfterMs() - 10 * MINUTE;
+    const db = new Database(dbPath);
+    db.run(
+      `INSERT INTO runs (origin, status, started_at, step, step_started_at, step_active)
+       VALUES ('task', 'in_progress', ?, 'review', ?, 1)`,
+      [startedAt, NOW - 5 * MINUTE],
+    );
+    db.close();
+    expect(readDailyCapStatus(dir, dbPath, NOW)).toMatchObject({
+      runs: 1,
+      agentMinutes: Math.floor((NOW - startedAt) / MINUTE),
+    });
+  });
+
+  test("auto-merge checks still waiting for a slot are not running", () => {
+    writeFileSync(
+      join(dir, "workspace.toml"),
+      `[workspace.execution]\nmax_runs_per_day = 1\n\n[defaults]\ntracker = "markdown"\n`,
+    );
+    insertRun(NOW - 60 * MINUTE, NOW - 50 * MINUTE, "succeeded");
+    const db = new Database(dbPath);
+    db.run(
+      `INSERT INTO runs (origin, status, started_at, step, step_started_at, step_active)
+       VALUES ('auto_merge', 'in_progress', ?1, ?2, ?1, 1)`,
+      [NOW - 5 * MINUTE, AUTO_MERGE_WAITING_STEP],
+    );
+    db.close();
+    expect(readDailyCapStatus(dir, dbPath, NOW)).toMatchObject({ runs: 1, agentMinutes: 10 });
   });
 
   test("null when no cap is configured", () => {

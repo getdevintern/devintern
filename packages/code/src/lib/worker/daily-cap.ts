@@ -238,10 +238,52 @@ function readConfiguredCaps(workspaceDir: string): DailyCaps {
   }
 }
 
+/** Default `AGENT_HARNESS_TIMEOUT_MINUTES`. */
+const DEFAULT_AGENT_TIMEOUT_MINUTES = 60;
+
+/**
+ * How long an `in_progress` record may go without recorded activity (its
+ * start or its latest step) before {@link readDailyCapStatus} treats it as
+ * dead: twice the agent timeout, so a step bounded by one agent call is
+ * never cut short.
+ */
+export function staleRunAfterMs(env: Record<string, string | undefined> = process.env): number {
+  const parsed = parseInt(env.AGENT_HARNESS_TIMEOUT_MINUTES ?? "", 10);
+  const minutes = Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_AGENT_TIMEOUT_MINUTES;
+  return 2 * minutes * MINUTE_MS;
+}
+
+/**
+ * Auto-merge step of a check whose run record exists but that the supervisor
+ * has not admitted yet (`AUTO_MERGE_WAITING_STEP` in
+ * `acquirers/auto-merge-watcher.ts`; inlined to keep this module free of the
+ * acquirer's imports).
+ */
+const AUTO_MERGE_WAITING_STEP = "waiting-for-slot";
+
+/**
+ * Start times of the `in_progress` records that may belong to a live job.
+ * Skipped: records with no activity within {@link staleRunAfterMs} (left by a
+ * crashed or killed run until orphan recovery settles them on the next worker
+ * start) and auto-merge checks still waiting for the supervisor's slot. The
+ * live supervisor counts neither, so the status view matches its decision.
+ */
+function readLiveRunStarts(db: Database, now: number): number[] {
+  const rows = db
+    .query(
+      `SELECT started_at FROM runs
+       WHERE status = 'in_progress'
+         AND MAX(started_at, COALESCE(step_started_at, started_at)) >= ?1
+         AND NOT (origin = 'auto_merge' AND step = ?2 AND step_active = 1)`,
+    )
+    .all(now - staleRunAfterMs(), AUTO_MERGE_WAITING_STEP) as Array<{ started_at: number }>;
+  return rows.map((row) => row.started_at);
+}
+
 /**
  * Today's cap status for `worker status` and `GET /api/worker`, read from
  * `workspace.toml` and the queue DB without a live supervisor: running jobs
- * are the `in_progress` records. Null when no cap is set or nothing is
+ * are the live `in_progress` records (see {@link readLiveRunStarts}). Null when no cap is set or nothing is
  * readable.
  *
  * @param workspaceDir - Workspace home holding `workspace.toml`
@@ -260,11 +302,7 @@ export function readDailyCapStatus(
     if (!existsSync(dbPath)) return null;
     db = new Database(dbPath, { readonly: true });
     configureSqliteConnection(db, { readonly: true });
-    const running = (
-      db.query(`SELECT started_at FROM runs WHERE status = 'in_progress'`).all() as Array<{
-        started_at: number;
-      }>
-    ).map((row) => row.started_at);
+    const running = readLiveRunStarts(db, now);
     const usage = readDailyUsage(db, now, running);
     const reached = dailyCapReason(caps, usage);
     return { ...caps, ...usage, ...(reached ? { reached } : {}) };
