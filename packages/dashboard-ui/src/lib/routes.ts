@@ -1,3 +1,11 @@
+import type { ShareCardKind, ShareWindow } from "@/lib/share-card";
+
+/** Share dialog preset from a `#/stats?share=…&window=…` deep link. */
+export interface ShareLink {
+  kind: ShareCardKind;
+  window: ShareWindow;
+}
+
 /** Hash routes of the dashboard SPA. */
 export type Route =
   | { view: "overview" }
@@ -6,7 +14,7 @@ export type Route =
   | { view: "automations" }
   | { view: "automation"; id: string }
   | { view: "prs" }
-  | { view: "stats" }
+  | { view: "stats"; share?: ShareLink }
   | { view: "logs" }
   | { view: "workspace" }
   | { view: "inbox" };
@@ -25,6 +33,28 @@ export function runHash(id: number): string {
 /** Hash route of one automation's detail page. */
 export function automationHash(id: string): string {
   return `#/automations/${encodeURIComponent(id)}`;
+}
+
+const SHARE_KINDS: readonly ShareCardKind[] = ["shipped", "agent-time"];
+const SHARE_WINDOWS: readonly ShareWindow[] = ["7d", "30d", "90d", "all"];
+
+/**
+ * Deep link that opens Stats with the share dialog on one card, e.g.
+ * `#/stats?share=shipped&window=7d`. Linked from outside the dashboard, so
+ * keep the format stable.
+ */
+export function shareHash(link: ShareLink): string {
+  return `#/stats?share=${link.kind}&window=${link.window}`;
+}
+
+/** The share preset in a stats hash's query, or undefined when absent or invalid. */
+function parseShareQuery(query: string): ShareLink | undefined {
+  const params = new URLSearchParams(query);
+  const kind = params.get("share");
+  const window = params.get("window");
+  const validKind = SHARE_KINDS.find((option) => option === kind);
+  const validWindow = SHARE_WINDOWS.find((option) => option === window);
+  return validKind && validWindow ? { kind: validKind, window: validWindow } : undefined;
 }
 
 /** Retired hashes and where they now live, so old bookmarks keep working. */
@@ -58,6 +88,10 @@ export function parseHash(hash: string): Route {
   }
   if (hash === "#/automations") return { view: "automations" };
   if (hash === "#/stats") return { view: "stats" };
+  if (hash.startsWith("#/stats?")) {
+    const share = parseShareQuery(hash.slice("#/stats?".length));
+    return share ? { view: "stats", share } : { view: "stats" };
+  }
   if (hash === "#/prs") return { view: "prs" };
   if (hash === "#/logs") return { view: "logs" };
   if (hash === "#/workspace") return { view: "workspace" };
