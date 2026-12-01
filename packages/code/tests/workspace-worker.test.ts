@@ -969,6 +969,61 @@ describe("buildInjectedTaskAcquirer", () => {
     }
   });
 
+  test("pins the harness and applies the model/effort chosen for the task", async () => {
+    const repoManager = new FakeRepoManager(workspaceDir);
+    const store = new InjectedTaskStore(join(workspaceDir, "injected-tasks.db"));
+    try {
+      store.enqueue({
+        taskKey: "local-pinned",
+        repo: "backend",
+        title: "Pinned",
+        body: "",
+        taskFile: join(workspaceDir, "injected", "local-pinned.md"),
+        agent: { harness: "codex", model: "gpt-5.2", effort: "high" },
+      });
+      store.enqueue({
+        taskKey: "local-default",
+        repo: "backend",
+        title: "Default",
+        body: "",
+        taskFile: join(workspaceDir, "injected", "local-default.md"),
+      });
+
+      const observed = new Map<
+        string,
+        { env: Record<string, string | undefined>; harnessPin?: string }
+      >();
+      const acquirer = buildInjectedTaskAcquirer(
+        {
+          config: CONFIG,
+          workspaceDir,
+          skips: state.skips,
+          repoManager,
+          runTask: async (taskRef, _args, options) => {
+            observed.set(taskRef, { env: options.env, harnessPin: options.harnessPin });
+            return true;
+          },
+        },
+        store,
+      );
+
+      await acquirer.tick();
+      await acquirer.tick();
+
+      const pinned = observed.get(join(workspaceDir, "injected", "local-pinned.md"));
+      expect(pinned?.harnessPin).toBe("codex");
+      expect(pinned?.env.AGENT_HARNESS).toBe("codex");
+      expect(pinned?.env.CODEX_MODEL).toBe("gpt-5.2");
+      expect(pinned?.env.AGENT_EFFORT).toBe("high");
+
+      const plain = observed.get(join(workspaceDir, "injected", "local-default.md"));
+      expect(plain).toBeDefined();
+      expect(plain?.harnessPin).toBeUndefined();
+    } finally {
+      store.close();
+    }
+  });
+
   test("automations-only mode blocks a dependent row instead of gating it on PRs", async () => {
     const config = parseWorkspaceConfig(`
 [workspace]

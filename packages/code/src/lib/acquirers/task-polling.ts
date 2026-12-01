@@ -194,6 +194,8 @@ export async function runTaskViaCli(
     isDraining?: () => boolean;
     /** Called once with the spawned child pid, for durable interrupt recovery. */
     onChildSpawn?: (pid: number) => void;
+    /** Run on this one harness only, bypassing the failover chain. */
+    harnessPin?: string;
   } = {},
 ): Promise<TaskExecutionResult> {
   // Distinguishes "the drain killed this run" from "the run failed and the
@@ -274,6 +276,7 @@ export async function runTaskViaCli(
         });
       }),
     opts.env ?? process.env,
+    opts.harnessPin ? { harnessPin: opts.harnessPin } : {},
   );
   if (interrupted) return "interrupted";
   return cliResultToTaskResult(result);

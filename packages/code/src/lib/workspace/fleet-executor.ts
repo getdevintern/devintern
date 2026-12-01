@@ -32,6 +32,7 @@ import { encodeStackBaseEnv, STACKED_ON_ENV } from "../dependencies/stacked-base
 import { worktreeKeepReason } from "../utils/worktree-keep";
 import { failureFromError } from "../state/run-outcome";
 import type { TrackerDependencyGate } from "./tracker-dependency-gate";
+import type { AgentSelection } from "../agent/selection";
 
 /** Cap the description snapshot read from an ad-hoc task file. */
 const MAX_SETUP_FAILURE_DESCRIPTION = 20_000;
@@ -167,6 +168,7 @@ export interface WorkspaceTaskAcquirerDeps {
       signal?: AbortSignal;
       isDraining?: () => boolean;
       onChildSpawn?: (pid: number) => void;
+      harnessPin?: string;
     },
   ) => Promise<TaskExecutionResult>;
   /** Shared admission supervisor. A local instance is created only for focused tests. */
@@ -393,6 +395,12 @@ export type FleetExecutorOptions = {
    * verdict hands its base to the task subprocess via `STACKED_ON_ENV`.
    */
   dependencyGate?: TrackerDependencyGate;
+  /**
+   * Harness/model/effort chosen for this one task (an ad-hoc task's advanced
+   * options). A harness pins the child to that agent and opts it out of the
+   * failover chain, like a pinned automation.
+   */
+  agentSelection?: AgentSelection;
 };
 
 /**
@@ -548,10 +556,12 @@ export function createGatedFleetTaskExecutor(
             ? buildTeamTaskEnv(repo, team, workspaceDir, {
                 actionedSource: deps.actionedSource,
                 pipelineDefaultFile,
+                agentSelection: options.agentSelection,
               })
             : buildRepoRunEnv(repo, options.credentialTeam, workspaceDir, {
                 actionedSource: deps.actionedSource,
                 pipelineDefaultFile,
+                agentSelection: options.agentSelection,
               });
           if (options.runOrigin === "local") {
             // An injected task is never an automation run. A marker leaked from
@@ -608,6 +618,9 @@ export function createGatedFleetTaskExecutor(
               signal,
               isDraining: () => supervisor.isDraining(),
               ...(options.onChildSpawn ? { onChildSpawn: options.onChildSpawn } : {}),
+              ...(options.agentSelection?.harness
+                ? { harnessPin: options.agentSelection.harness }
+                : {}),
             });
           } finally {
             activeTaskWorktrees.delete(worktree);

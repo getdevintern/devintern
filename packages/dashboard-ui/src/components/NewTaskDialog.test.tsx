@@ -3,7 +3,11 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import {
+  attachmentsError,
+  buildCreateTaskInput,
   emptyTaskDraft,
+  MAX_TASK_ATTACHMENT_BYTES,
+  MAX_TASK_ATTACHMENTS,
   fixedTeamsByRepo,
   isSubmitShortcut,
   isTaskDraftDirty,
@@ -16,8 +20,9 @@ import {
   teamChoices,
 } from "@/components/NewTaskDialog";
 import type { NewTaskFormProps, TaskDraft } from "@/components/NewTaskDialog";
+import { AdvancedTaskOptions, parseAfterKeys } from "@/components/NewTaskAdvancedOptions";
 import { createTask, parseCreatedTask, TASKS_URL } from "@/lib/api";
-import type { CreatedTask } from "@/lib/api";
+import type { CreatedTask, TaskOptionsResponse } from "@/lib/api";
 import { parseHash, runHash } from "@/lib/routes";
 
 const REPOS = ["backend", "web"];
@@ -259,4 +264,131 @@ test("parseCreatedTask rejects malformed bodies", () => {
   expect(parseCreatedTask(TASK)).toEqual(TASK);
   expect(parseCreatedTask({ ...TASK, id: "7" })).toBeNull();
   expect(parseCreatedTask(null)).toBeNull();
+});
+
+const TASK_OPTIONS: TaskOptionsResponse = {
+  harnesses: [
+    { name: "claude-code", displayName: "Claude Code", installed: true, supportsEffort: true },
+    { name: "goose", displayName: "Goose", installed: false, supportsEffort: false },
+  ],
+  defaultHarness: "claude-code",
+  efforts: ["low", "medium", "high"],
+  limits: { maxAttachments: 10, maxAttachmentBytes: 1, maxAttachmentsTotalBytes: 1 },
+};
+
+function renderAdvanced(draft: TaskDraft): string {
+  return renderToStaticMarkup(
+    createElement(AdvancedTaskOptions<TaskDraft>, {
+      draft,
+      onDraftChange: () => {},
+      submitting: false,
+      taskOptions: TASK_OPTIONS,
+    }),
+  );
+}
+
+test("advanced options stay collapsed until one is set", () => {
+  const plain = renderAdvanced({ repo: "web", title: "x", body: "" });
+  expect(plain).toContain("Advanced options");
+  expect(plain).not.toContain("new-task-harness");
+
+  const pinned = renderAdvanced({
+    repo: "web",
+    title: "x",
+    body: "",
+    harness: "goose",
+    effort: "high",
+  });
+  expect(pinned).toContain('id="new-task-harness"');
+  expect(pinned).toContain("does not fail over");
+  expect(pinned).toContain("Goose does not support effort");
+  expect(pinned).toContain('id="new-task-model"');
+  // The dependency mode appears only once a dependency is named.
+  expect(pinned).not.toContain("new-task-dependency-mode");
+  expect(renderAdvanced({ repo: "web", title: "x", body: "", after: "local-a" })).toContain(
+    'id="new-task-dependency-mode"',
+  );
+});
+
+test("the form offers attachments and paste-to-attach", () => {
+  const html = renderForm({
+    draft: {
+      repo: "web",
+      title: "x",
+      body: "",
+      attachments: [{ name: "shot.png", size: 2048 }],
+    },
+  });
+  expect(html).toContain('id="new-task-files"');
+  expect(html).toContain("Attach files");
+  expect(html).toContain("shot.png");
+  expect(html).toContain("2.0 KB");
+  expect(html).toContain("Paste a screenshot");
+});
+
+test("Depends on accepts commas or spaces and drops duplicates", () => {
+  expect(parseAfterKeys(" local-a, local-b  local-a,")).toEqual(["local-a", "local-b"]);
+  expect(parseAfterKeys(undefined)).toEqual([]);
+});
+
+test("attachments and the model are validated before submit", () => {
+  const ok: TaskDraft = { repo: "web", title: "x", body: "" };
+  const file = { name: "a.txt", size: 10 };
+  expect(attachmentsError([file])).toBeNull();
+  expect(attachmentsError(Array.from({ length: MAX_TASK_ATTACHMENTS + 1 }, () => file))).toContain(
+    "at most",
+  );
+  expect(attachmentsError([{ name: "big.bin", size: MAX_TASK_ATTACHMENT_BYTES + 1 }])).toContain(
+    "big.bin",
+  );
+  expect(taskDraftError({ ...ok, model: "two words" }, REPOS)).toContain("model");
+  expect(taskDraftError({ ...ok, model: "claude-sonnet-4-6" }, REPOS)).toBeNull();
+});
+
+test("attachments or advanced options make a draft dirty", () => {
+  const empty: TaskDraft = { repo: "web", title: "", body: "" };
+  expect(isTaskDraftDirty(empty)).toBe(false);
+  expect(isTaskDraftDirty({ ...empty, attachments: [{ name: "a", size: 1 }] })).toBe(true);
+  expect(isTaskDraftDirty({ ...empty, harness: "codex" })).toBe(true);
+  expect(isTaskDraftDirty({ ...empty, model: "  " })).toBe(false);
+});
+
+test("buildCreateTaskInput sends only the options that are set, with base64 files", async () => {
+  const bytes = new TextEncoder().encode("hello");
+  const input = await buildCreateTaskInput(
+    {
+      repo: "web",
+      title: "x",
+      body: "b",
+      harness: "codex",
+      model: " gpt-5.2 ",
+      effort: "high",
+      after: "local-a, local-b",
+      dependencyMode: "stacked",
+      attachments: [
+        { name: "a.txt", size: bytes.length, arrayBuffer: async () => bytes.buffer as ArrayBuffer },
+      ],
+    },
+    "key-1",
+  );
+  expect(input).toEqual({
+    repo: "web",
+    title: "x",
+    body: "b",
+    idempotencyKey: "key-1",
+    harness: "codex",
+    model: "gpt-5.2",
+    effort: "high",
+    after: ["local-a", "local-b"],
+    dependencyMode: "stacked",
+    attachments: [{ name: "a.txt", contentBase64: btoa("hello") }],
+  });
+
+  // No dependencies: the mode is not sent; defaults send nothing extra.
+  expect(
+    await buildCreateTaskInput(
+      { repo: "web", title: "x", body: "", dependencyMode: "merged", model: "" },
+      "key-2",
+    ),
+  ).toEqual({ repo: "web", title: "x", body: "", idempotencyKey: "key-2" });
 });

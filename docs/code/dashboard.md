@@ -110,6 +110,18 @@ Choose **New task** in the header to hand the worker a one-off task, the dashboa
 
 The task is queued and the running worker picks it up on its next poll. Ad-hoc tasks ignore [working windows](worker.md#working-windows-quiet-hours) and use `[defaults].worker_task_args` (default `--create-pr`). The dialog shows the task key (`local-<slug>`) and links to the run once it starts. Submitting twice returns the task that is already queued instead of creating a duplicate.
 
+To give the agent screenshots, logs, or specs, choose **Attach files**, or paste a screenshot into the description. Up to 10 files, 10 MB each and 25 MB in total. The files are stored with the task in `~/.devintern/injected/` (not in the repository), and the agent gets their paths in an **Attachments** section of the task. They are deleted when the task is pruned.
+
+**Advanced options** sets per-task choices that otherwise come from the workspace:
+
+| Option           | Default                           | Effect                                                                                                                                                                  |
+| ---------------- | --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Agent harness    | The `AGENT_HARNESS` chain         | Runs the task on this harness only, with no failover. If that harness is usage-limited, the task waits for its reset. See [Agent harness](agent-harness.md)           |
+| Model            | The harness's default             | Passed to the harness as written. Without a harness, it applies to the primary harness only                                                                             |
+| Reasoning effort | The harness's default             | `low`, `medium`, or `high`; ignored by harnesses that do not support it                                                                                                |
+| Depends on       | None                              | Ad-hoc task keys in the same repository to wait for, like `--after`. See [Dependent tasks](delegation-dependencies.md)                                                  |
+| Dependency mode  | `[defaults].dependency_mode`      | **Stack on the unmerged branch** (`--stack`) or **Wait until merged** (`--wait-merge`); shown once a dependency is named                                                 |
+
 **New task** needs a workspace with at least one registered repository; add one with `devintern worker add-repo`.
 
 For scripts, use [`devintern worker add`](delegation.md). It needs no running dashboard and can wait for the result. To call the API directly, send an `Origin` header that matches the address you call (see [Local by design](#local-by-design)):

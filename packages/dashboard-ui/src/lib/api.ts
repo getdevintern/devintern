@@ -402,6 +402,43 @@ export interface CreateTaskInput {
   body: string;
   /** Dedupes a resubmission while the first task is pending/running. */
   idempotencyKey: string;
+  /** Pin the run to this harness (no failover); omitted keeps the workspace agent. */
+  harness?: string;
+  /** Model name or identifier, passed to the harness as written. */
+  model?: string;
+  /** Reasoning effort, applied when the harness supports it. */
+  effort?: string;
+  /** Ad-hoc task keys (same repo) this task waits on, like `worker add --after`. */
+  after?: string[];
+  /** `stacked` (`--stack`) or `merged` (`--wait-merge`); omitted uses `[defaults]`. */
+  dependencyMode?: "stacked" | "merged";
+  /** Files handed to the agent with the task. */
+  attachments?: TaskAttachmentInput[];
+}
+
+/** One attached file, base64-encoded for the JSON body. */
+export interface TaskAttachmentInput {
+  name: string;
+  contentBase64: string;
+}
+
+export const TASK_OPTIONS_URL = "/api/tasks/options";
+
+/** `GET /api/tasks/options`: choices for the "New task" advanced options. */
+export interface TaskOptionsResponse {
+  harnesses: Array<{
+    name: string;
+    displayName: string;
+    installed: boolean;
+    supportsEffort: boolean;
+  }>;
+  defaultHarness: string;
+  efforts: string[];
+  limits: {
+    maxAttachments: number;
+    maxAttachmentBytes: number;
+    maxAttachmentsTotalBytes: number;
+  };
 }
 
 /** `POST /api/tasks` success body (same shape as `worker add --json`). */

@@ -19,7 +19,7 @@
  */
 
 import { Database } from "bun:sqlite";
-import { existsSync, unlinkSync } from "fs";
+import { existsSync, rmSync, unlinkSync } from "fs";
 
 import { readLocalDependencyFacts } from "../dependencies/local-facts";
 import type { DependencyFacts, DependencyMode } from "../dependencies/gate";
@@ -27,10 +27,12 @@ import { isDependencyMode } from "../dependencies/gate";
 import { orderStackLinks } from "../dependencies/stack-maintainer";
 import type { StackLink } from "../dependencies/stack-maintainer";
 import { initInjectedTaskSchema } from "./injected-tasks-schema";
+import { decodeAgentSelection, injectedAttachmentsDir } from "./injected-task-files";
 import { prepareQueueDbDirectory } from "./webhook-queue";
 import { configureSqliteConnection } from "./sqlite";
 import { notifyDelegatedTaskAdded, notifyInjectedTaskExhausted } from "../notifications/run-rules";
 import type { RunRecord } from "./run-recorder";
+import type { AgentSelection } from "../agent/selection";
 export {
   addAutoResumeColumn,
   addChildPidColumn,
@@ -156,6 +158,11 @@ export interface InjectedTask {
   cancelReason?: string;
   /** Agent run that delegated this task (run lineage), when known. */
   parentRunId?: number;
+  /**
+   * Harness, model, and effort chosen for this task's runs. A harness pins the
+   * run to that agent (no failover); absent fields keep the workspace agent.
+   */
+  agent?: AgentSelection;
 }
 
 interface InjectedTaskRow {
@@ -183,6 +190,9 @@ interface InjectedTaskRow {
   cancelled_by?: string | null;
   cancel_reason?: string | null;
   parent_run_id?: number | null;
+  agent_harness?: string | null;
+  agent_model?: string | null;
+  agent_effort?: string | null;
   created_at: number;
   started_at: number | null;
   finished_at: number | null;
@@ -234,6 +244,7 @@ function rowToInjectedTask(row: InjectedTaskRow): InjectedTask {
       row.cancelled_by === "cli" || row.cancelled_by === "dashboard" ? row.cancelled_by : undefined,
     cancelReason: row.cancel_reason ?? undefined,
     parentRunId: typeof row.parent_run_id === "number" ? row.parent_run_id : undefined,
+    ...decodeAgentSelection(row.agent_harness, row.agent_model, row.agent_effort),
   };
 }
 
@@ -267,6 +278,8 @@ export interface EnqueueInjectedTaskInput {
   dependencyReason?: string;
   /** Agent run that delegated this task; stored only on a new row. */
   parentRunId?: number;
+  /** Validated harness/model/effort for this task's runs. */
+  agent?: AgentSelection;
 }
 
 export interface EnqueueInjectedTaskResult {
@@ -363,8 +376,9 @@ export class InjectedTaskStore {
       db.query(
         `INSERT INTO injected_tasks
            (task_key, repo, team, title, body, task_file, idempotency_key, actor, status, created_at,
-            depends_on, dependency_mode, dependency_state, dependency_reason, parent_run_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)`,
+            depends_on, dependency_mode, dependency_state, dependency_reason, parent_run_id,
+            agent_harness, agent_model, agent_effort)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         input.taskKey,
         input.repo,
@@ -380,6 +394,9 @@ export class InjectedTaskStore {
         dependsOn ? (input.dependencyState ?? null) : null,
         dependsOn ? (input.dependencyReason ?? null) : null,
         input.parentRunId ?? null,
+        input.agent?.harness ?? null,
+        input.agent?.model ?? null,
+        input.agent?.effort ?? null,
       );
     } catch (error) {
       // A concurrent caller claimed the same idempotency key between the read
@@ -955,6 +972,8 @@ export class InjectedTaskStore {
       } catch {
         // Best-effort: a missing or already-removed file is not an error.
       }
+      // Files attached from the dashboard live next to the prompt.
+      rmSync(injectedAttachmentsDir(task_file), { recursive: true, force: true });
     }
     return Number(result.changes ?? 0);
   }

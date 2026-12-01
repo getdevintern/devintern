@@ -616,6 +616,8 @@ export function buildInjectedTaskAcquirer(
         injectedCreatedAt: task.createdAt,
         // The CLI resolves the local markdown file; the key still names the worktree.
         taskRef: task.taskFile,
+        // Harness/model/effort picked for this task (dashboard advanced options).
+        ...(task.agent ? { agentSelection: task.agent } : {}),
         // Persist the detached child pid for hard-kill startup recovery.
         onChildSpawn: (pid) => {
           if (!store.isClosed()) store.setChildPid(task.id, pid);
