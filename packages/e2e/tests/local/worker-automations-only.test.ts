@@ -11,7 +11,8 @@
  * `worker-gitlab-follow-up-opt-outs.test.ts`).
  *
  * Expected: no forge request, no relay request, no PR job or run besides the
- * ad-hoc task, no push, and the ad-hoc task runs without `--create-pr`.
+ * ad-hoc task, no push, the ad-hoc task runs without `--create-pr`, and a
+ * `worker add --after` task is refused (it would wait on a PR that never opens).
  */
 
 import { expect, test } from "bun:test";
@@ -173,6 +174,21 @@ cliTest(
       ).toEqual(["succeeded"]);
       expect(worker.agentInvocations(), diagnostics).toEqual([{ mode: "implement" }]);
       expect(gitPushLines(gitLog), diagnostics).toEqual([]);
+
+      // A dependent task is refused: it would wait on a PR that never opens.
+      const dependent = await worker.runAdd([
+        "--repo",
+        worker.repoName,
+        "--title",
+        "Follow-up",
+        "--after",
+        settled.task_key,
+      ]);
+      expect(dependent.exitCode, dependent.stderr).toBe(1);
+      expect(dependent.stderr).toContain(
+        `cannot depend on ${settled.task_key}: task dependencies need PRs, and [workspace].mode = "automations_only" opens none.`,
+      );
+      expect(worker.findInjectedTask({ taskKey: "local-follow-up" }), diagnostics).toBeUndefined();
 
       // No PR follow-up: the registered MR was never read, nothing else ran.
       expect(forge.requests, diagnostics).toEqual([]);

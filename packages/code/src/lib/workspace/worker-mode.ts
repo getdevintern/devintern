@@ -91,3 +91,19 @@ export function polledErrorMonitors(config: {
 }): ErrorMonitorConfig[] {
   return isAutomationsOnly(config) ? [] : config.errorMonitors.filter((source) => source.enabled);
 }
+
+/**
+ * Why ad-hoc task dependencies (`--after`, `Depends on:`) are refused, or
+ * `undefined` when they are allowed. The gate waits for a dependency's PR to
+ * merge or stacks on its pushed branch; in automations-only mode no task
+ * opens a PR, so a dependent would wait forever or build on work it cannot see.
+ */
+export function injectedDependenciesUnsupported(config: {
+  workspace: Pick<WorkspaceSettings, "mode">;
+}): string | undefined {
+  if (!isAutomationsOnly(config)) return undefined;
+  return (
+    'task dependencies need PRs, and [workspace].mode = "automations_only" opens none. ' +
+    "Enqueue the task once its dependency has finished, or remove [workspace].mode."
+  );
+}

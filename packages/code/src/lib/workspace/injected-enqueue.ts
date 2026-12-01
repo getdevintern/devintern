@@ -122,6 +122,12 @@ export interface InjectedTaskRequest {
   dependencyMode?: DependencyMode;
   /** Agent run that delegated the task (run lineage); never applied to a deduplicated row. */
   parentRunId?: number;
+  /**
+   * Set when the worker cannot honor dependencies (automations-only mode: no
+   * task opens a PR, so none can merge or be stacked on). A request that
+   * resolves to any dependency is then rejected with this reason.
+   */
+  dependenciesUnsupported?: string;
 }
 
 /** A rejected dependency declaration (unknown, cross-repo, or cyclic). */
@@ -252,6 +258,11 @@ export function enqueueInjectedTask(
     request.after,
     request.body,
   );
+  if (dependsOn.length > 0 && request.dependenciesUnsupported) {
+    throw new InjectedTaskDependencyError(
+      `cannot depend on ${dependsOn.join(", ")}: ${request.dependenciesUnsupported}`,
+    );
+  }
   // Callers resolve the mode per repo (`resolveDependencyMode`); without one,
   // fall back to the mode that needs no stacked-PR maintenance.
   const dependencyMode = request.dependencyMode ?? "merged";

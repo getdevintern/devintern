@@ -106,7 +106,7 @@ In this mode, whatever credentials are set (including `GITHUB_TOKEN` and a relay
 - Off: tracker polling, Sentry monitors, `[[estimations]]`, and relay events. `[defaults].tracker` is not required, and `task_query` or `[[teams]]` are ignored.
 - Off: PR review feedback, @mentions, CI fixes, conflict resolution, base sync, auto-merge, and stacked-PR maintenance, on GitHub and GitLab.
 - No task opens a PR. Every `[[automations]]` entry must have `open_pr = false`; one with `open_pr = true` fails config validation. PR flags in `[defaults].worker_task_args` (`--create-pr`, `--auto-review`) are dropped.
-- `devintern worker add` tasks still run, because each one is an explicit operator action. They commit to a local branch in their worktree and do not push or open a PR.
+- `devintern worker add` tasks still run, because each one is an explicit operator action. They commit to a local branch in their worktree and do not push or open a PR. Because no task opens a PR, `worker add --after` and `Depends on:` dependencies are rejected; enqueue a follow-up once the task it builds on has finished.
 
 `devintern worker doctor` shows the mode, and its "What this worker will do" section lists each handler as `off (automations-only mode)`. `devintern worker init` does not write this setting; add it to `workspace.toml` yourself.
 

@@ -43,7 +43,12 @@ import {
 } from "./schedule-context";
 import type { RepoConfig, WorkspaceConfig } from "./config";
 import { assertWorkspaceHasWork } from "./startup-work";
-import { isAutomationsOnly, polledErrorMonitors, scheduledEstimations } from "./worker-mode";
+import {
+  injectedDependenciesUnsupported,
+  isAutomationsOnly,
+  polledErrorMonitors,
+  scheduledEstimations,
+} from "./worker-mode";
 import { buildTrackerSources } from "./tracker-sources";
 import { migrateCommittedTrackerSettings } from "./migrate-checkout";
 import { loadWorkspaceTrackerSettings } from "./tracker-settings";
@@ -577,17 +582,25 @@ export function buildInjectedTaskAcquirer(
   verbose?: boolean,
   workerState?: Pick<WorkerState, "markAgentPrClosed">,
 ): InjectedTaskAcquirer {
+  // Automations-only: no task opens a PR, so dependent rows are held blocked
+  // and nothing asks the code host about dependency PRs or stack bases.
+  const dependenciesUnsupported = injectedDependenciesUnsupported(deps.config);
   return new InjectedTaskAcquirer({
     store,
-    resolveMergeState: workerState
-      ? createDependencyMergeStateResolver({
-          config: deps.config,
-          workspaceDir: deps.workspaceDir,
-          workerState,
-        })
-      : undefined,
+    ...(dependenciesUnsupported
+      ? { dependenciesUnsupported }
+      : {
+          resolveMergeState: workerState
+            ? createDependencyMergeStateResolver({
+                config: deps.config,
+                workspaceDir: deps.workspaceDir,
+                workerState,
+              })
+            : undefined,
+          resolveBranchHead: (repo: string, branch: string) =>
+            remoteHead(deps.config, deps.repoManager, repo, branch),
+        }),
     runDbPath: workspaceDbPath(deps.workspaceDir),
-    resolveBranchHead: (repo, branch) => remoteHead(deps.config, deps.repoManager, repo, branch),
     execute: async (task, queueClaim) => {
       // Async so a team the live config no longer resolves rejects the run.
       const credentialTeam = requireInjectedTaskTeam(deps.config, task.repo, task.team);
