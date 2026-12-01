@@ -14,6 +14,7 @@ import { parseEstimationEntries } from "../automation/estimation-config";
 import type { EstimationConfig } from "../automation/estimation-config";
 import { parseToml } from "./toml";
 import { parseExecutionMemory } from "./config-memory";
+import { isAutomationsOnly, readWorkerMode, validateAutomationsOnly } from "./worker-mode";
 import { parseDailyCaps } from "./config-daily-caps";
 import { readTeamPrFlags } from "./config-team-prs";
 import { parseTrackerSettings } from "./tracker-settings";
@@ -175,13 +176,12 @@ export function parseWorkspaceConfig(
   );
   validateAutoMergeRules(workspace.autoMerge, repos, errors);
 
-  // Only the worker polls. A workspace whose repos are all manual-only (used
-  // for local CLI runs) needs no pollable fleet tracker. Single-defaults mode
-  // requires one; with [[teams]] every team brings its own (a
-  // [defaults].tracker alongside teams is still honored for any team that
-  // omits one).
+  // Only the worker polls. A workspace whose repos are all manual-only (used for local CLI
+  // runs) needs no pollable fleet tracker. Single-defaults mode requires one; with [[teams]]
+  // every team brings its own (a [defaults].tracker alongside teams is still honored for any
+  // team that omits one). An automations-only worker polls none.
   const hasWorkerRepos = repos.length === 0 || repos.some((repo) => !repo.manualOnly);
-  if (hasWorkerRepos) {
+  if (hasWorkerRepos && !isAutomationsOnly({ workspace })) {
     if (!tracker && teams.length === 0 && errorMonitorTables.length === 0) {
       errors.push('[defaults].tracker is required (e.g. tracker = "jira").');
     }
@@ -210,6 +210,7 @@ export function parseWorkspaceConfig(
     repoNames,
   });
   errors.push(...automationResult.errors);
+  validateAutomationsOnly(workspace, automationResult.automations, errors);
 
   const workerTable = asTable(document.worker, "[worker]", errors);
   const schedule = parseWorkerScheduleSection(workerTable.schedule, "[worker.schedule]");
@@ -354,6 +355,7 @@ function parseWorkspaceSettings(
   const gitAuthor = readGitAuthor(workspaceTable, "[workspace]", errors);
 
   return {
+    mode: readWorkerMode(workspaceTable, errors),
     execution: { isolation, maxConcurrency, maxConcurrencyPerRepo, ...memory, ...dailyCaps },
     worktreesTtlDays,
     dashboard,

@@ -405,3 +405,91 @@ describe("detectAgentAccount", () => {
     expect(detectAgentAccount("gemini", {}).type).toBe("unknown");
   });
 });
+
+describe("automations-only mode", () => {
+  const AUTOMATIONS_ONLY = `
+[workspace]
+mode = "automations_only"
+ci_failure_fix = true
+auto_merge = true
+
+[defaults]
+tracker = "jira"
+task_query = "project = ABC"
+worker_task_args = "--create-pr --auto-review"
+
+[[repos]]
+name = "api"
+remote = "https://github.com/acme/api.git"
+
+[[automations]]
+id = "nightly"
+enabled = true
+prompt = "Summarize"
+cron = "0 3 * * *"
+open_pr = false
+`;
+
+  test("turns off tracker polling and every PR capability despite GITHUB_TOKEN and a relay", () => {
+    const plan = deriveWorkerPlan(
+      input(AUTOMATIONS_ONLY, { relay: { usesHostedApp: true, routedSlugs: ["acme/api"] } }),
+    );
+    expect(plan.mode).toBe("automations_only");
+    expect(plan.work.trackerSources).toEqual([]);
+    expect(plan.work.taskArgs).toEqual([]);
+    expect(plan.work.automations).toEqual({ total: 1, enabled: 1, openPr: 0 });
+    const [repo] = plan.repos;
+    expect(repo?.credential).toBe("GITHUB_TOKEN");
+    expect(repo?.events).toBeUndefined();
+    expect(repo?.missingCredential).toBeUndefined();
+    for (const key of [
+      "openPrs",
+      "reviewFeedback",
+      "mentions",
+      "ciFixes",
+      "conflictResolution",
+      "autoMerge",
+    ] as const) {
+      expect(repo?.[key]).toEqual({ enabled: false, reason: "automations-only mode" });
+    }
+    expect(plan.disabledByMode).toContain("relay events");
+    expect(plan.disabledByMode).toContain("base sync");
+  });
+
+  test("renders the mode and lists each disabled handler", () => {
+    const lines = renderWorkerPlan(deriveWorkerPlan(input(AUTOMATIONS_ONLY)));
+    const text = lines.join("\n");
+    expect(text).toContain('Mode: automations-only ([workspace].mode = "automations_only")');
+    expect(text).toContain(
+      "Runs: 1 automation enabled (0 with open_pr = true), ad-hoc tasks from `devintern worker add`; tasks run with no extra flags",
+    );
+    for (const handler of [
+      "tracker polling",
+      "Sentry monitors",
+      "estimations",
+      "relay events",
+      "PR creation",
+      "PR review feedback",
+      "@mentions",
+      "CI fixes",
+      "conflict resolution",
+      "base sync",
+      "auto-merge",
+      "stacked PR maintenance",
+    ]) {
+      expect(lines).toContain(`     – ${handler}: off (automations-only mode)`);
+    }
+    expect(text).toContain(
+      'Repo "api" (GitHub acme/api; GITHUB_TOKEN set): no PRs (automations-only mode)',
+    );
+    expect(text).not.toContain("Tracker:");
+    expect(text).not.toContain("✓");
+  });
+
+  test("full mode lists no mode-disabled handlers", () => {
+    const plan = deriveWorkerPlan(input(BASE));
+    expect(plan.mode).toBe("full");
+    expect(plan.disabledByMode).toEqual([]);
+    expect(renderWorkerPlan(plan).join("\n")).not.toContain("Mode:");
+  });
+});

@@ -19,6 +19,8 @@ import { effectiveRoutingRules, routeTask, routeTaskWithRules, toRoutableTask } 
 import type { RoutableTask } from "./router";
 import { RUN_ORIGIN_ENV } from "../observability/analytics";
 import { AUTOMATION_ID_ENV } from "../automation/acquirer";
+import { withoutPrFlags } from "../automation/config";
+import { isAutomationsOnly } from "./worker-mode";
 import { INJECTED_CREATED_AT_ENV, PICKUP_RUN_ID_ENV } from "../state/session-pickup";
 import { actionedSourceKey } from "../task/actioned-state";
 import { QUEUE_CLAIM_ENV } from "./queue-failure-reason";
@@ -190,13 +192,15 @@ export interface WorkspaceTaskAcquirerDeps {
   onPolledTasks?: (keys: ReadonlySet<string>) => void;
 }
 
-/** Per-task CLI args from `[defaults].worker_task_args`, else `--create-pr`. */
+/**
+ * Per-task CLI args from `[defaults].worker_task_args`, else `--create-pr`.
+ * An automations-only worker opens no PRs, so PR/review flags are dropped
+ * (ad-hoc and retried tasks then commit locally without pushing).
+ */
 export function fleetTaskArgs(config: WorkspaceConfig): string[] {
   const raw = config.defaults.workerTaskArgs;
-  if (raw && raw.trim()) {
-    return raw.trim().split(/\s+/);
-  }
-  return workerTaskArgs();
+  const args = raw && raw.trim() ? raw.trim().split(/\s+/) : workerTaskArgs();
+  return isAutomationsOnly(config) ? withoutPrFlags(args) : args;
 }
 
 /**

@@ -133,6 +133,13 @@ export interface InjectedTaskAcquirerOptions {
    * recorded and the restack falls back to the merge base.
    */
   resolveBranchHead?: (repo: string, branch: string) => Promise<string | null>;
+  /**
+   * Set when the worker cannot honor dependencies (automations-only mode).
+   * A pending row with dependencies (e.g. enqueued before the mode changed)
+   * is then held `blocked` with this reason instead of gated, and no code-host
+   * lookup is made for it.
+   */
+  dependenciesUnsupported?: string;
   /** Per-lookup timeout (defaults to {@link MERGE_STATE_LOOKUP_TIMEOUT_MS}; tests). */
   mergeStateLookupTimeoutMs?: number;
   /** Clock for claims and backoff (tests). */
@@ -287,6 +294,14 @@ export class InjectedTaskAcquirer implements Acquirer {
 
   /** Evaluate one row's dependency gate from local facts. */
   private evaluateGate(task: InjectedTask): DependencyGateDecision {
+    const unsupported = this.options.dependenciesUnsupported;
+    if (unsupported && task.dependsOn.length > 0) {
+      return {
+        kind: "blocked",
+        reason: `depends on ${task.dependsOn.join(", ")}, but ${unsupported}`,
+        statuses: [],
+      };
+    }
     return evaluateDependencyGate(
       task.dependencyMode ?? "merged",
       this.options.store

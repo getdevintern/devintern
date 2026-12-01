@@ -205,6 +205,39 @@ test.skipIf(!builtCli)(
         mode: 0o600,
       });
 
+      // Automations-only mode with GITHUB_TOKEN set: the plan shows the mode
+      // and every handler it turns off, and the token turns nothing back on.
+      writeFileSync(
+        configPath,
+        original
+          .replace("[workspace]\n", '[workspace]\nmode = "automations_only"\n')
+          .replace(`remote = "${worker.remote}"`, 'remote = "https://github.com/acme/fixture.git"'),
+      );
+      const automationsOnly = await doctor(["--offline"]);
+      for (const line of [
+        '   Mode: automations-only ([workspace].mode = "automations_only")',
+        "   Runs: 1 automation enabled (0 with open_pr = true), ad-hoc tasks from `devintern worker add`",
+        "     – tracker polling: off (automations-only mode)",
+        "     – relay events: off (automations-only mode)",
+        "     – PR review feedback: off (automations-only mode)",
+        "     – @mentions: off (automations-only mode)",
+        "     – CI fixes: off (automations-only mode)",
+        "     – conflict resolution: off (automations-only mode)",
+        "     – base sync: off (automations-only mode)",
+        "     – auto-merge: off (automations-only mode)",
+        '   Repo "fixture" (GitHub acme/fixture; GITHUB_TOKEN set): no PRs (automations-only mode)',
+        "✅ Relay — off (automations-only mode)",
+      ]) {
+        expect(automationsOnly.stdout).toContain(line);
+      }
+      expect(automationsOnly.stdout).not.toContain("--create-pr");
+      const automationsOnlyJson = JSON.parse((await doctor(["--offline", "--json"])).stdout);
+      expect(automationsOnlyJson.plan).toMatchObject({
+        mode: "automations_only",
+        repos: [{ name: "fixture", openPrs: { enabled: false, reason: "automations-only mode" } }],
+      });
+      writeFileSync(configPath, original);
+
       // (b) Missing workspace.toml, by --workspace path and by the default location.
       const missingPath = join(worker.root, "missing", "workspace.toml");
       expectFails(

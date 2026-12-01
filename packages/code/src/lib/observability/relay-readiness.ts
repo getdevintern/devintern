@@ -22,6 +22,7 @@ import {
 import type { RelayWorkerIdentity } from "../relay/state";
 import { gitHubSlugFromRemote } from "../workspace/config";
 import type { WorkspaceConfig } from "../workspace/config";
+import { AUTOMATIONS_ONLY_REASON, isAutomationsOnly } from "../workspace/worker-mode";
 import type { ReadinessCheck } from "./readiness";
 
 const BASE = { id: "relay", label: "Relay" } as const;
@@ -50,6 +51,9 @@ export function relayReadinessCheck(
   workspaceDir: string,
   config: WorkspaceConfig | undefined,
 ): ReadinessCheck {
+  if (config && isAutomationsOnly(config)) {
+    return { ...BASE, status: "ok", detail: `off (${AUTOMATIONS_ONLY_REASON})` };
+  }
   try {
     return inspectRelay(workspaceDir, config);
   } catch (error) {

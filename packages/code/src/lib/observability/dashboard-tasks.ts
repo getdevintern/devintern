@@ -15,6 +15,7 @@
  */
 
 import { resolveCredentialTeam } from "../workspace/config";
+import { injectedDependenciesUnsupported } from "../workspace/worker-mode";
 import {
   enqueueInjectedTask,
   InjectedTaskDependencyError,
@@ -181,6 +182,7 @@ export function handleCreateTask(data: DashboardData, raw: unknown): ApiResponse
           configured: load.config.defaults.dependencyMode,
           stackMaintained: repoConfig !== undefined && repoGitHubSlug(repoConfig) !== undefined,
         }),
+        dependenciesUnsupported: injectedDependenciesUnsupported(load.config),
       },
     );
     const body: DashboardTaskResponse = {

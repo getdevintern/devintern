@@ -969,6 +969,67 @@ describe("buildInjectedTaskAcquirer", () => {
     }
   });
 
+  test("automations-only mode blocks a dependent row instead of gating it on PRs", async () => {
+    const config = parseWorkspaceConfig(`
+[workspace]
+mode = "automations_only"
+
+[defaults]
+tracker = "markdown"
+
+[[repos]]
+name = "backend"
+remote = "git@github.com:acme/backend.git"
+`);
+    const repoManager = new FakeRepoManager(workspaceDir);
+    const store = new InjectedTaskStore(join(workspaceDir, "injected-tasks.db"));
+    try {
+      store.enqueue({
+        taskKey: "local-base",
+        repo: "backend",
+        title: "Base",
+        body: "",
+        taskFile: join(workspaceDir, "injected", "local-base.md"),
+      });
+      const { task } = store.enqueue({
+        taskKey: "local-next",
+        repo: "backend",
+        title: "Next",
+        body: "",
+        taskFile: join(workspaceDir, "injected", "local-next.md"),
+        dependsOn: ["local-base"],
+        dependencyMode: "stacked",
+      });
+      const ran: string[] = [];
+      const acquirer = buildInjectedTaskAcquirer(
+        {
+          config,
+          workspaceDir,
+          skips: state.skips,
+          repoManager,
+          runTask: async (taskRef) => {
+            ran.push(taskRef);
+            return true;
+          },
+        },
+        store,
+        false,
+        state.workerState,
+      );
+
+      await acquirer.tick();
+
+      // The dependency-free row still runs; the dependent one never does.
+      expect(ran).toEqual([join(workspaceDir, "injected", "local-base.md")]);
+      const row = store.getById(task.id);
+      expect(row?.status).toBe("pending");
+      expect(row?.dependencyState).toBe("blocked");
+      expect(row?.dependencyReason).toContain('"automations_only" opens none');
+    } finally {
+      store.close();
+    }
+  });
+
   describe("team credentials", () => {
     const TEAM_CONFIG = parseWorkspaceConfig(`
 [defaults]

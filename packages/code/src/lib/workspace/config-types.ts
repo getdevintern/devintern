@@ -12,6 +12,13 @@ import type { MemoryBudgetPercentages } from "../worker/memory-budget";
 /** When automatic conflict resolution on the agent's PRs runs. */
 export type ConflictResolutionMode = "auto" | "scheduled" | "disabled";
 
+/**
+ * What the worker runs, from `[workspace].mode`. `full` (default) runs every
+ * configured source and PR follow-up; `automations_only` runs only
+ * `[[automations]]` and `devintern worker add` tasks (see `worker-mode.ts`).
+ */
+export type WorkerMode = "full" | "automations_only";
+
 /** Execution isolation available in the host-concurrency release. */
 export type WorkspaceExecutionIsolation = "best_effort_host";
 
@@ -46,6 +53,11 @@ export interface WorkspaceExecutionSettings {
 
 /** Workspace-wide settings from the `[workspace]` table. */
 export interface WorkspaceSettings {
+  /**
+   * `[workspace].mode`; unset means `full`. Read it through
+   * `isAutomationsOnly` (`worker-mode.ts`), never directly.
+   */
+  mode?: WorkerMode;
   /** Agent execution and concurrency settings from `[workspace.execution]`. */
   execution: WorkspaceExecutionSettings;
   /** Days before a leftover (failed-run) task worktree is swept. */

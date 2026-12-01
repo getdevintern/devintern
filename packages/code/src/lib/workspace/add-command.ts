@@ -26,6 +26,7 @@ import type { WorkerHarnessPause } from "../observability/harness-pause";
 import { loadSupabaseConfig } from "../cli/bootstrap";
 import type { RepoConfig, WorkspaceConfig } from "./config";
 import { loadWorkerWorkspaceConfig, resolveCredentialTeam } from "./config";
+import { injectedDependenciesUnsupported } from "./worker-mode";
 import { InjectedTaskStore } from "../state/injected-tasks";
 import { appendRunOutput, parseRunId, RUN_ID_ENV, RUN_OUTPUTS_ENV } from "../state/run-outputs";
 import type { InjectedTask } from "../state/injected-tasks";
@@ -356,6 +357,7 @@ export async function runWorkerAdd(
       restartGraceMs: options.restartGraceMs,
       waitPollIntervalMs: options.waitPollIntervalMs,
       dependencyModeDefault: config.defaults.dependencyMode,
+      dependenciesUnsupported: injectedDependenciesUnsupported(config),
     };
     if (add.resume) {
       return await resumeTask(add.resume, context);
@@ -423,6 +425,8 @@ interface TaskContext {
   selectedDir: string;
   /** `[defaults].dependency_mode` of the selected workspace. */
   dependencyModeDefault?: DependencyMode;
+  /** Set in automations-only mode: dependencies are rejected with this reason. */
+  dependenciesUnsupported?: string;
   /**
    * ISO-8601 end of the earliest usage-limit window when every harness in the
    * worker's chain is limited (set once the task row is known to be pending).
@@ -458,6 +462,9 @@ async function enqueueNewTask(
         configured: ctx.dependencyModeDefault,
         stackMaintained: repoGitHubSlug(repo) !== undefined,
       }),
+      ...(ctx.dependenciesUnsupported
+        ? { dependenciesUnsupported: ctx.dependenciesUnsupported }
+        : {}),
     });
   } catch (dependencyError) {
     if (!(dependencyError instanceof InjectedTaskDependencyError)) throw dependencyError;
