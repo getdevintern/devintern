@@ -131,6 +131,32 @@ describe("report readiness section", () => {
     expect(Date.now() - started).toBeLessThan(2_000);
   });
 
+  test("a timed-out source is aborted", async () => {
+    let received: AbortSignal | undefined;
+    const readiness = await buildReportReadiness(
+      (signal) => {
+        received = signal;
+        return new Promise(() => {});
+      },
+      { cwd: workdir },
+      20,
+    );
+    expect(readiness).toEqual({ error: "timed out after 0s" });
+    expect(received?.aborted).toBe(true);
+  });
+
+  test("a source that finishes in time is not aborted", async () => {
+    let received: AbortSignal | undefined;
+    await buildReportReadiness(
+      async (signal) => {
+        received = signal;
+        return fakeReadiness();
+      },
+      { cwd: workdir },
+    );
+    expect(received?.aborted).toBe(false);
+  });
+
   test("no workspace, no source, or --no-diagnostics omits the section", async () => {
     expect((await reporter(async () => null).prepare(draft)).payload).not.toHaveProperty(
       "readiness",
@@ -186,6 +212,17 @@ describe("report readiness section", () => {
 describe("workspace readiness source", () => {
   test("returns null without a workspace.toml", async () => {
     expect(await collectWorkspaceReadiness({ DEVINTERN_WORKSPACE_DIR: workdir })).toBeNull();
+  });
+
+  test("scopes to an explicit workspace and stops once aborted", async () => {
+    writeFileSync(join(workdir, "workspace.toml"), '[defaults]\ntracker = "github"\n');
+    const elsewhere = { DEVINTERN_WORKSPACE_DIR: join(workdir, "missing") };
+    expect(await collectWorkspaceReadiness(elsewhere)).toBeNull();
+    const controller = new AbortController();
+    controller.abort(new Error("budget spent"));
+    await expect(
+      collectWorkspaceReadiness(elsewhere, { workspaceDir: workdir, signal: controller.signal }),
+    ).rejects.toThrow("budget spent");
   });
 
   test("reads identifiers from workspace.toml", () => {

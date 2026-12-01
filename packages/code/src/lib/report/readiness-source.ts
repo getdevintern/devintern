@@ -19,7 +19,13 @@ import {
 import type { HarnessSandboxDecision } from "@devintern/agent-harness";
 import { buildSandboxDoctorReport } from "../agent/sandbox";
 import { primaryHarnessName } from "../agent/selection";
-import { collectWorkerDoctorChecks } from "../observability/worker-readiness";
+import { gitCommitIdentityCheck } from "../observability/git-identity-readiness";
+import {
+  collectWorkerDoctorChecks,
+  defaultCheckHarness,
+  defaultCheckSandbox,
+} from "../observability/worker-readiness";
+import type { WorkerDoctorDeps } from "../observability/worker-readiness";
 import { parseWorkspaceConfig } from "../workspace/config";
 import { parseEnvFile } from "../workspace/env";
 import { resolveWorkspaceDir, workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
@@ -132,15 +138,55 @@ function maskAuthorName(id: string, detail: string): string {
 }
 
 /**
+ * `fn`, refusing to start once `signal` is aborted. Guards the doctor checks
+ * that spawn processes (git, agent CLIs, sandbox probes), so an abandoned
+ * collection stops launching them. The doctor records a refused harness or
+ * sandbox check as failed and moves on; the caller discards that result.
+ */
+function unlessAborted<A extends unknown[], R>(
+  signal: AbortSignal,
+  fn: (...args: A) => Promise<R>,
+): (...args: A) => Promise<R> {
+  return async (...args) => {
+    signal.throwIfAborted();
+    return fn(...args);
+  };
+}
+
+/** Doctor deps that stop spawning probes once `signal` is aborted. */
+function abortableDoctorDeps(signal: AbortSignal): WorkerDoctorDeps {
+  return {
+    checkGitIdentity: unlessAborted(signal, gitCommitIdentityCheck),
+    checkHarness: unlessAborted(signal, defaultCheckHarness),
+    checkSandbox: unlessAborted(signal, defaultCheckSandbox),
+  };
+}
+
+/** Where and how long {@link collectWorkspaceReadiness} runs. */
+export interface WorkspaceReadinessOptions {
+  /**
+   * Workspace home to diagnose. Defaults to the one `processEnv` resolves to;
+   * the dashboard passes the workspace it serves.
+   */
+  workspaceDir?: string;
+  /** Stops the remaining checks once aborted (the report's budget ran out). */
+  signal?: AbortSignal;
+}
+
+/**
  * Readiness for the worker workspace on this host, or null when there is no
  * `workspace.toml` (a plain checkout has no worker to diagnose).
  *
  * @param processEnv - Environment of the report process.
+ * @param options - Workspace override and abort signal.
  */
 export async function collectWorkspaceReadiness(
   processEnv: Env = process.env,
+  options: WorkspaceReadinessOptions = {},
 ): Promise<ReportReadinessInput | null> {
-  const workspaceDir = resolveWorkspaceDir(processEnv);
+  const { signal } = options;
+  signal?.throwIfAborted();
+  const workspaceDir = options.workspaceDir ?? resolveWorkspaceDir(processEnv);
   const configPath = workspaceConfigPath(workspaceDir);
   if (!existsSync(configPath)) return null;
   const workspaceEnv: Env = { ...processEnv, ...parseEnvFile(workspaceEnvPath(workspaceDir)) };
@@ -148,10 +194,16 @@ export async function collectWorkspaceReadiness(
   const [checks, sandbox] = await Promise.all([
     collectWorkerDoctorChecks(
       { offline: true },
-      { processEnv, resolveWorkspaceDir: () => workspaceDir },
+      {
+        processEnv,
+        resolveWorkspaceDir: () => workspaceDir,
+        ...(signal ? abortableDoctorDeps(signal) : {}),
+      },
     ),
     sandboxVerdict(workspaceEnv),
   ]);
+  // Past the budget the report has already recorded a timeout; drop this result.
+  signal?.throwIfAborted();
   return {
     checks: checks.map((check) => ({
       id: check.id,
