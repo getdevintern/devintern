@@ -1,10 +1,10 @@
 ---
 title: "Notifications: Desktop, Slack, and Webhooks"
 sidebarLabel: "Notifications"
-description: "Use when you want to hear about failed or escalated worker runs without keeping the dashboard open: desktop notifications, Slack, a JSON webhook, and a daily digest."
+description: "Use when you want to hear about failed or escalated worker runs without keeping the dashboard open: desktop notifications, Slack, a JSON webhook, a daily digest, and a weekly recap."
 section: "Automation"
 order: 4.1
-dateModified: 2026-11-26
+dateModified: 2026-12-01
 ---
 
 # Notifications: Desktop, Slack, and Webhooks
@@ -21,6 +21,7 @@ Add one table per channel to `workspace.toml`. Keep secrets such as the Slack we
 [notifications.slack]
 url_env = "SLACK_WEBHOOK_URL"   # the default; set it in ~/.devintern/.env
 digest_time = "09:00"           # routine items once a day instead of right away
+weekly_recap = true             # last week's totals every Monday
 
 [notifications.desktop]         # notify-send on Linux, osascript on macOS
 ```
@@ -55,6 +56,15 @@ By default a channel sends only **high** severity items: failures, escalations, 
 
 With `digest_time` set, a channel sends one summary a day at that local time: the count of items per kind and the most frequent items, with links. The digest collects normal-severity items and escalations where a review or merge rule held a PR for you. On that channel those items are no longer sent one by one, so the urgent messages stand out. A day with nothing to report sends no digest. If the channel is unavailable or the send fails at digest time, the same digest goes out once the channel works again.
 
+### Weekly recap
+
+With `weekly_recap = true`, a channel also sends a short summary of the last 7 days every Monday, at the channel's `digest_time` or 09:00 when it has none, in the `[notifications] timezone`. It covers the same numbers as the dashboard's [share card](dashboard.md#share-your-results): agent PRs merged (and how many DevIntern merged itself), automations run, and total agent time with the share that fell outside Monday to Friday, 09:00 to 18:00. For example, in Slack:
+
+> **DevIntern weekly recap**<br>
+> Last week your AI intern got 31 PRs merged (18 it merged itself) and ran 12 automations. 40h of agent time, 63% of it while you were offline. <u>Share your week</u>
+
+Parts that are zero are left out, and a week with no merged PRs, no automation runs, and less than an hour of agent time sends nothing. The link opens the share dialog in the dashboard on the 7-day window, on the agent-time card when most of the time was offline, otherwise on the shipped card. The recap holds totals only, never repository, ticket, or team names, so it is safe to forward. It is sent at most once per week; if the worker is not running at any point on Monday after the send time, that week's recap is skipped.
+
 ## Settings
 
 All keys are optional. A channel table that is present is turned on.
@@ -62,14 +72,15 @@ All keys are optional. A channel table that is present is turned on.
 | Setting                       | Default                     | What it does                                                                              |
 | ----------------------------- | --------------------------- | ----------------------------------------------------------------------------------------- |
 | `[notifications] dashboard_url` | first `[dashboard].allowed_origins` entry, else `http://localhost:<dashboard_port>` | Address used for links in messages. Set it when you open the dashboard from another device. |
-| `[notifications] timezone`    | the machine's local time    | IANA timezone for `digest_time`, for example `"Europe/Berlin"`.                           |
+| `[notifications] timezone`    | the machine's local time    | IANA timezone for `digest_time` and the weekly recap, for example `"Europe/Berlin"`.      |
 | `enabled`                     | `true`                      | Set `false` to turn a channel off without removing it.                                    |
 | `min_severity`                | `"high"`                    | `"high"`, or `"normal"` to send every severity.                                           |
 | `kinds`                       | all kinds                   | Only send these kinds, for example `["internal_error", "escalated"]`.                     |
 | `exclude_kinds`               | none                        | Never send these kinds.                                                                    |
 | `rate_limit_minutes`          | `60`                        | At most one message per cause in this window. `0` turns the limit off.                    |
 | `notify_resolved`             | `false`                     | Also send a message when a notification this channel sent is resolved.                   |
-| `digest_time`                 | off                         | Local time `"HH:MM"` for the daily digest.                                                |
+| `digest_time`                 | off                         | Local time `"HH:MM"` for the daily digest. Also the weekly recap's send time.             |
+| `weekly_recap`                | `false`                     | Send the [weekly recap](#weekly-recap) on Mondays.                                         |
 | `url_env` (Slack)             | `"SLACK_WEBHOOK_URL"`       | Name of the `.env` variable that holds the incoming webhook URL.                          |
 | `url` / `url_env` (webhook)   | `url_env = "DEVINTERN_NOTIFICATION_WEBHOOK_URL"` | Endpoint, inline or from a `.env` variable. Use `url_env` when the URL contains a token. |
 | `secret_env` (webhook)        | none                        | `.env` variable with a signing secret. Each request then carries `X-DevIntern-Signature: sha256=<HMAC of the body>`. |
@@ -93,6 +104,30 @@ Kinds: `escalated`, `retries_exhausted`, `automation_broke`, `work_spawned`, `pr
 ```
 
 `event` is `created`, `resurfaced`, `resolved`, or `test`.
+
+A weekly recap has `"type": "weekly_recap"` and the numbers as fields next to the text. `offlineShare` is a fraction from 0 to 1; times are in milliseconds:
+
+```json
+{
+  "source": "devintern",
+  "version": 1,
+  "type": "weekly_recap",
+  "recap": {
+    "since": "2026-11-23T09:00:00.000Z",
+    "until": "2026-11-30T09:00:00.000Z",
+    "text": "Last week your AI intern got 31 PRs merged (18 it merged itself) and ran 12 automations. 40h of agent time, 63% of it while you were offline.",
+    "mergedPrs": 31,
+    "autoMerged": 18,
+    "teamPrsAutoMerged": 0,
+    "automationRuns": 12,
+    "agentTimeMs": 144000000,
+    "offlineTimeMs": 90720000,
+    "offlineShare": 0.63,
+    "shareCard": "agent-time",
+    "shareUrl": "http://localhost:4400/#/stats?share=agent-time&window=7d"
+  }
+}
+```
 
 ## Troubleshooting
 

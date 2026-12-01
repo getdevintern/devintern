@@ -1,5 +1,5 @@
 /**
- * Delivery channels: payload builders plus senders for the OS desktop
+ * Delivery channels: payload builders (notification, digest, weekly recap) plus senders for the OS desktop
  * notifier, Slack incoming webhooks, and generic JSON webhooks.
  *
  * Every sender goes through {@link sendToChannel}, which retries a failed
@@ -12,6 +12,8 @@ import { createHmac } from "crypto";
 import type { NotificationChannelConfig } from "./config";
 import { digestHeadline, kindLabel, messageHeadline } from "./message";
 import type { DeliveryMessage, DigestMessage, NotificationMessage } from "./message";
+import { recapHeadline } from "./recap";
+import type { WeeklyRecapMessage } from "./recap";
 
 type Env = Record<string, string | undefined>;
 
@@ -186,15 +188,48 @@ function slackDigestText(digest: DigestMessage): string {
   return lines.join("\n");
 }
 
+function slackRecapText(recap: WeeklyRecapMessage): string {
+  return [
+    `*${slackEscape(recapHeadline())}*`,
+    `${slackEscape(recap.text)} ${slackLink(recap.shareUrl, "Share your week")}`,
+  ].join("\n");
+}
+
 /** Slack incoming-webhook body. */
 export function slackPayload(message: DeliveryMessage): { text: string } {
-  return {
-    text: message.type === "digest" ? slackDigestText(message) : slackNotificationText(message),
-  };
+  switch (message.type) {
+    case "digest":
+      return { text: slackDigestText(message) };
+    case "weekly_recap":
+      return { text: slackRecapText(message) };
+    default:
+      return { text: slackNotificationText(message) };
+  }
 }
 
 /** Generic webhook body: the redacted notification domain type plus context. */
 export function webhookPayload(message: DeliveryMessage): Record<string, unknown> {
+  if (message.type === "weekly_recap") {
+    return {
+      source: "devintern",
+      version: WEBHOOK_SCHEMA_VERSION,
+      type: "weekly_recap",
+      recap: {
+        since: new Date(message.since).toISOString(),
+        until: new Date(message.until).toISOString(),
+        text: message.text,
+        mergedPrs: message.mergedPrs,
+        autoMerged: message.autoMerged,
+        teamPrsAutoMerged: message.teamPrsAutoMerged,
+        automationRuns: message.automationRuns,
+        agentTimeMs: message.agentTimeMs,
+        offlineTimeMs: message.offlineTimeMs,
+        offlineShare: Math.round(message.offlineShare * 100) / 100,
+        shareCard: message.shareCard,
+        shareUrl: message.shareUrl,
+      },
+    };
+  }
   if (message.type === "digest") {
     return {
       source: "devintern",
@@ -223,6 +258,9 @@ export function webhookPayload(message: DeliveryMessage): Record<string, unknown
 
 /** Title and body for an OS notification. */
 export function desktopContent(message: DeliveryMessage): { title: string; body: string } {
+  if (message.type === "weekly_recap") {
+    return { title: recapHeadline(), body: `${message.text}\n${message.shareUrl}` };
+  }
   if (message.type === "digest") {
     return {
       title: digestHeadline(message),
