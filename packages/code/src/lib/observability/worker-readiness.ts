@@ -47,7 +47,8 @@ import {
   hasConfiguredCredentialHelper,
   redactGitCredentials,
 } from "../utils/git-credentials";
-import { collectHarnessPreflight } from "../agent/sandbox";
+import { codexOwnSandboxNote, collectHarnessPreflight } from "../agent/sandbox";
+import { primaryHarnessName } from "../agent/selection";
 import { resolveWorkerStatus } from "./dashboard-api";
 import type { WorkerStatusView } from "./dashboard-api";
 import type { ReadinessCheck } from "./readiness";
@@ -403,12 +404,39 @@ export async function defaultCheckSandbox(env: Env): Promise<ReadinessCheck> {
   if (removed) {
     return { id: "sandbox", label, status: "fail", detail: `${configured}: ${removed}`, hint };
   }
+  const primaryHarness = primaryHarnessName(env.AGENT_HARNESS);
+  const codexHint =
+    "Load the bwrap AppArmor profile (https://devintern.com/docs/code/sandboxing#native-sandbox-on-ubuntu-2310-and-later) or set AGENT_SANDBOX=nono";
+  const codexCheck = async (
+    detections?: Awaited<ReturnType<typeof detectSandboxProviders>>,
+  ): Promise<ReadinessCheck | undefined> => {
+    if (process.platform !== "linux" || primaryHarness !== "codex") return undefined;
+    const note = codexOwnSandboxNote(
+      detections ?? (await detectSandboxProviders()),
+      configured,
+      primaryHarness,
+      process.platform,
+      activeSandboxName(),
+    );
+    if (!note?.fails) return undefined;
+    return {
+      id: "sandbox",
+      label,
+      status: "fail",
+      detail: `${configured}: ${note.message}`,
+      hint: codexHint,
+    };
+  };
   if (configured === "none") {
+    const codex = await codexCheck().catch(() => undefined);
+    if (codex) return codex;
     return { id: "sandbox", label, status: "ok", detail: "none (agents run unsandboxed)" };
   }
   try {
     const detections = await detectSandboxProviders();
     const activeSandbox = activeSandboxName();
+    const codex = await codexCheck(detections);
+    if (codex) return codex;
     if (configured !== "auto") {
       const chosen = detections.find((d) => d.provider.name === configured);
       if (!chosen) {

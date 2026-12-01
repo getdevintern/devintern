@@ -466,6 +466,40 @@ test.skipIf(!existsSync(cliPath) || process.platform !== "linux")(
   60_000,
 );
 
+test.skipIf(!existsSync(cliPath) || process.platform !== "linux")(
+  "sandbox doctor fails codex with AGENT_SANDBOX=none when its own bwrap sandbox cannot start",
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "devintern-e2e-sandbox-doctor-codex-none-"));
+    const home = createProviderHome(root);
+    const bin = join(home, "bin");
+    mkdirSync(bin, { recursive: true });
+    stubHarness(bin, "codex");
+    stubExecutable(
+      bin,
+      "bwrap",
+      '#!/bin/sh\necho "bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted" >&2\nexit 1\n',
+    );
+    const baseEnv = sandboxEnvironment(root, home, "none");
+    const env = {
+      ...baseEnv,
+      PATH: [bin, runtimeBinDir(), baseEnv.PATH].join(delimiter),
+      AGENT_HARNESS: "codex",
+    };
+    try {
+      const result = await command([process.execPath, cliPath, "sandbox"], root, env);
+      const text = `${result.stdout}\n${result.stderr}`;
+      expect(result.exitCode).toBe(1);
+      expect(text).toContain("Next run:   agents run unsandboxed (sandboxing is off)");
+      expect(text).toContain(
+        "❌ codex runs every command in its own sandbox, which cannot start on this host:",
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+  60_000,
+);
+
 for (const provider of ["srt", "smolvm"] as const) {
   test.skipIf(!existsSync(cliPath))(
     `sandbox doctor reports the removed ${provider} provider as a migration error`,

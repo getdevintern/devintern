@@ -1,78 +1,105 @@
 #!/usr/bin/env bash
-# Exploratory: record how Codex's sandbox, DevIntern's detection, and nono
-# behave on a real Ubuntu VM with the AppArmor userns restriction on.
+# Agent sandboxes on a real Ubuntu VM with the AppArmor user-namespace
+# restriction on (Ubuntu 23.10+ default). Run by .github/workflows/linux-sandbox.yml
+# on a GitHub-hosted ubuntu-24.04 runner; needs passwordless sudo, the built
+# CLI (packages/code/dist), and the Codex CLI on PATH.
+#
+# Not a Docker test on purpose: the restriction is a host-kernel setting, and
+# Docker's seccomp profile blocks user namespaces for a different reason.
+#
+# Scenarios:
+#   A. restricted, only Codex's bundled bwrap   -> Codex's sandbox fails, DevIntern says so
+#   B. restricted, distro bubblewrap only       -> still fails (the package alone is not enough)
+#   C. restricted, bwrap-userns-restrict loaded -> works (the documented fix)
+#   D. restricted, no fix, AGENT_SANDBOX=nono   -> codex runs inside nono with its own sandbox off
 set -uo pipefail
+
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 CLI=(bun "$ROOT/packages/code/dist/index.js")
 WORK=$(mktemp -d)
 cd "$WORK" && git init -q
+FAILURES=0
+OUT="$WORK/.last-output"
 
-try() { # label, command...
-  local label=$1; shift
-  echo "::group::$label"
+run() { # label, command... ; output in $OUT, exit code in $CODE
+  echo "::group::$1"
+  shift
   echo "+ $*"
-  "$@" 2>&1 | tail -40
-  local code=${PIPESTATUS[0]}
-  echo "exit=$code"
+  "$@" >"$OUT" 2>&1
+  CODE=$?
+  cat "$OUT"
+  echo "exit=$CODE"
   echo "::endgroup::"
-  echo "RESULT | $label | exit=$code" >> "$WORK/summary.txt"
 }
+check() { # description, condition (0 = pass)
+  if [ "$2" -eq 0 ]; then echo "✅ $1"; else echo "::error::❌ $1"; FAILURES=$((FAILURES + 1)); fi
+}
+expect_exit() { [ "$CODE" -eq "$1" ]; check "$2 (exit $CODE, want $1)" $?; }
+expect_fail() { [ "$CODE" -ne 0 ]; check "$1 (exit $CODE, want non-zero)" $?; }
+expect_text() { grep -qF -- "$1" "$OUT"; check "$2" $?; }
 
+WRITE='echo hi > written && cat written'
 WW=(-c 'sandbox_mode="workspace-write"' -c sandbox_workspace_write.network_access=true
-    -c features.network_proxy.enabled=true -c features.network_proxy.allow_local_binding=true
-    -c 'features.network_proxy.domains={ "*" = "allow" }')
+  -c features.network_proxy.enabled=true -c features.network_proxy.allow_local_binding=true
+  -c 'features.network_proxy.domains={ "*" = "allow" }')
+devintern_sandbox() { env AGENT_SANDBOX="$1" AGENT_HARNESS=codex "${CLI[@]}" sandbox; }
 
-scenario() { # name
-  local n=$1
-  try "$n: which bwrap" sh -c 'command -v bwrap; ls -l /usr/bin/bwrap 2>&1; true'
-  try "$n: codex sandbox read-only" codex sandbox -- true
-  try "$n: codex sandbox workspace-write" codex sandbox "${WW[@]}" -- sh -c 'echo hi > written && cat written'
-  try "$n: devintern sandbox native/codex" env AGENT_SANDBOX=native AGENT_HARNESS=codex "${CLI[@]}" sandbox
-  try "$n: devintern sandbox none/codex" env AGENT_SANDBOX=none AGENT_HARNESS=codex "${CLI[@]}" sandbox
-}
+run "environment" sh -c '. /etc/os-release; echo "$PRETTY_NAME, kernel $(uname -r)"; codex --version; sysctl kernel.apparmor_restrict_unprivileged_userns'
+sudo sysctl -qw kernel.apparmor_restrict_unprivileged_userns=1
+sudo apt-get remove -y -qq bubblewrap >/dev/null 2>&1 || true
 
-try "env" sh -c 'uname -r; . /etc/os-release; echo $PRETTY_NAME; codex --version; sysctl kernel.apparmor_restrict_unprivileged_userns kernel.unprivileged_userns_clone 2>&1; dpkg -l | grep -E "bubblewrap|apparmor" ; ls /etc/apparmor.d | head -50'
+echo "=== A: restriction on, Codex's bundled bwrap only ==="
+run "A codex sandbox" codex sandbox "${WW[@]}" -- sh -c "$WRITE"
+expect_fail "A: Codex's own sandbox fails"
+expect_text "RTM_NEWADDR" "A: with the AppArmor userns error"
+run "A devintern sandbox native" devintern_sandbox native
+expect_exit 1 "A: native is reported unusable"
+expect_text "Ubuntu's AppArmor blocks unprivileged user namespaces for bwrap" "A: with the AppArmor fix"
+run "A devintern sandbox none" devintern_sandbox none
+expect_exit 1 "A: none + codex fails the next run"
+expect_text "codex runs every command in its own sandbox, which cannot start on this host" "A: and says why"
 
-sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
-sudo apt-get remove -y bubblewrap >/dev/null 2>&1 || true
-scenario "A restricted, no system bwrap"
-
+echo "=== B: distro bubblewrap, no AppArmor profile ==="
 sudo apt-get update -qq >/dev/null
-sudo apt-get install -y -qq bubblewrap >/dev/null
-scenario "B restricted, distro bubblewrap only"
+sudo apt-get install -y -qq bubblewrap apparmor-profiles >/dev/null
+run "B codex sandbox" codex sandbox "${WW[@]}" -- sh -c "$WRITE"
+expect_fail "B: the bubblewrap package alone does not help"
 
-sudo apt-get install -y -qq apparmor-profiles >/dev/null
-try "C profile present?" sh -c 'ls -l /usr/share/apparmor/extra-profiles/ | grep -i bwrap; ls -l /etc/apparmor.d | grep -i bwrap; true'
-if [ -f /usr/share/apparmor/extra-profiles/bwrap-userns-restrict ]; then
-  sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
-  try "C load profile" sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
-fi
-scenario "C restricted, bubblewrap + bwrap-userns-restrict"
-try "C nono install" sh -c 'curl -fsSL https://nono.sh/install.sh | sh'
+echo "=== C: documented fix (bwrap-userns-restrict) ==="
+PROFILE=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+[ -f "$PROFILE" ]
+check "C: $PROFILE ships with apparmor-profiles" $?
+sudo install -m 0644 "$PROFILE" /etc/apparmor.d/
+run "C load profile" sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+expect_exit 0 "C: profile loads"
+run "C codex sandbox read-only" codex sandbox -- true
+expect_exit 0 "C: Codex read-only sandbox works"
+run "C codex sandbox workspace-write" codex sandbox "${WW[@]}" -- sh -c "$WRITE"
+expect_exit 0 "C: Codex workspace-write sandbox works"
+expect_text "hi" "C: the sandboxed command wrote to the working directory"
+run "C devintern sandbox native" devintern_sandbox native
+expect_exit 0 "C: native is reported usable"
+
+echo "=== D: no fix, AGENT_SANDBOX=nono ==="
+sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict >/dev/null 2>&1 || true
+sudo rm -f /etc/apparmor.d/bwrap-userns-restrict
+sudo apt-get remove -y -qq bubblewrap >/dev/null 2>&1 || true
+run "D install nono" sh -c 'curl -fsSL https://nono.sh/install.sh | sh'
 export PATH="$HOME/.local/bin:$HOME/.nono/bin:$PATH"
-try "C nono run codex sandbox workspace-write (nested, profile loaded)" nono run --allow "$WORK" --allow "$HOME/.codex" -- codex sandbox "${WW[@]}" -- sh -c 'echo hi > written3'
+run "D nono pull codex" nono pull nolabs-ai/codex
+run "D devintern sandbox nono" devintern_sandbox nono
+expect_exit 0 "D: nono is usable for codex"
+expect_text "DevIntern turns it off inside nono" "D: says codex's own sandbox is turned off"
+# What DevIntern runs: codex inside DevIntern's nono wrapping, its own sandbox off.
+run "D codex in DevIntern's nono wrap" bun "$ROOT/packages/e2e/scripts/nono-codex-nested.ts" "$WORK" danger-full-access
+expect_exit 0 "D: codex runs commands inside nono"
+expect_text "nested-ok" "D: and the command wrote to the working directory"
+# Informational: nesting Codex's own sandbox in nono (why DevIntern turns it off).
+run "D codex own sandbox nested in nono (info)" bun "$ROOT/packages/e2e/scripts/nono-codex-nested.ts" "$WORK" workspace-write
+echo "nested workspace-write exit=$CODE (non-zero expected today)"
 
-# D: the community minimal profile (userns for /usr/bin/bwrap, unconfined)
-if [ -f /etc/apparmor.d/bwrap-userns-restrict ]; then sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict || true; sudo rm -f /etc/apparmor.d/bwrap-userns-restrict; fi
-sudo tee /etc/apparmor.d/bwrap >/dev/null <<'PROFILE'
-abi <abi/4.0>,
-include <tunables/global>
-profile bwrap /usr/bin/bwrap flags=(unconfined) {
-  userns,
-  include if exists <local/bwrap>
-}
-PROFILE
-try "D load minimal profile" sudo apparmor_parser -r /etc/apparmor.d/bwrap
-scenario "D restricted, bubblewrap + minimal unconfined userns profile"
-sudo apparmor_parser -R /etc/apparmor.d/bwrap || true; sudo rm -f /etc/apparmor.d/bwrap
-
-# E: nono, no profile, system bwrap removed (the customer's no-sudo path)
-sudo apt-get remove -y bubblewrap >/dev/null 2>&1 || true
-try "E nono version" nono --version
-try "E nono pull codex" nono pull nolabs-ai/codex
-try "E nono run plain" nono run --allow "$WORK" -- sh -c 'echo ok > nono-written && cat nono-written'
-try "E nono run codex sandbox workspace-write (nested)" nono run --allow "$WORK" --allow "$HOME/.codex" -- codex sandbox "${WW[@]}" -- sh -c 'echo hi > written2'
-try "E devintern sandbox nono/codex" env AGENT_SANDBOX=nono AGENT_HARNESS=codex "${CLI[@]}" sandbox
-
-echo "===== SUMMARY ====="
-cat "$WORK/summary.txt"
+if [ "$FAILURES" -gt 0 ]; then
+  echo "::error::$FAILURES check(s) failed"
+  exit 1
+fi
+echo "All sandbox checks passed."

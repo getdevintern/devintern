@@ -278,8 +278,19 @@ describe("applyNestingGuard", () => {
     expect(codexArgs[2]).toBe("workspace-write"); // input not mutated
   });
 
-  test("on Linux the layers stack: args unchanged", () => {
-    expect(applyNestingGuard("nono", "codex", codexArgs, "linux")).toBe(codexArgs);
+  test("on Linux under nono, codex's own sandbox is switched off (bwrap cannot nest)", () => {
+    expect(applyNestingGuard("nono", "codex", codexArgs, "linux")).toEqual([
+      "exec",
+      "--sandbox",
+      "danger-full-access",
+      "-c",
+      'approval_policy="never"',
+    ]);
+  });
+
+  test("Muse keeps its own sandbox under nono on Linux", () => {
+    const museArgs = ["exec", "--disable-approval"];
+    expect(applyNestingGuard("nono", "muse", museArgs, "linux")).toBe(museArgs);
   });
 
   test("microVM providers and native mode are not affected", () => {
