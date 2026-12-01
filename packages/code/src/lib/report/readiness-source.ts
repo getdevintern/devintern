@@ -95,7 +95,7 @@ export async function sandboxVerdict(env: Env): Promise<ReportSandboxVerdict> {
 
 /**
  * Identifiers from `workspace.toml` that doctor details quote: repository
- * slugs and quoted repo and team names. Empty when the config cannot be read.
+ * remotes and slugs, and quoted repo and team names. Empty when the config cannot be read.
  */
 export function workspaceIdentifiers(
   configPath: string,
@@ -104,6 +104,15 @@ export function workspaceIdentifiers(
     const config = parseWorkspaceConfig(readFileSync(configPath, "utf8"), configPath);
     const identifiers: NonNullable<ReportReadinessInput["identifiers"]> = [];
     for (const repo of config.repos) {
+      // The doctor quotes each repo's full remote; a self-hosted host or
+      // nested-group path is private beyond the `owner/repo` slug. The longer
+      // remote is applied before the slug (buildReportReadiness sorts by length).
+      const remote = repo.remote?.trim();
+      if (remote) {
+        identifiers.push({ text: remote, replacement: "<remote>" });
+        const bare = remote.replace(/\.git\/?$/, "");
+        if (bare !== remote) identifiers.push({ text: bare, replacement: "<remote>" });
+      }
       const slug = repo.remote ? parseRepoSlug(repo.remote) : null;
       if (slug) identifiers.push({ text: slug, replacement: "<repo>" });
       identifiers.push({ text: `"${repo.name}"`, replacement: '"<repo>"' });

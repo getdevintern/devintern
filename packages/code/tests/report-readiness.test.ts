@@ -206,11 +206,43 @@ describe("workspace readiness source", () => {
       ].join("\n"),
     );
     expect(workspaceIdentifiers(path)).toEqual([
+      { text: "git@github.com:acme/billing.git", replacement: "<remote>" },
+      { text: "git@github.com:acme/billing", replacement: "<remote>" },
       { text: "acme/billing", replacement: "<repo>" },
       { text: '"billing"', replacement: '"<repo>"' },
       { text: '"payments"', replacement: '"<team>"' },
     ]);
     expect(workspaceIdentifiers(join(workdir, "missing.toml"))).toEqual([]);
+  });
+
+  test("masks a self-hosted, nested-group remote in doctor details", async () => {
+    const host = "gitlab.secretcorp.internal";
+    const remotes = [
+      `https://${host}/finance/payments/billing-service.git`,
+      `git@${host}:finance/payments/ledger.git`,
+    ];
+    writeFileSync(
+      join(workdir, "workspace.toml"),
+      ["[defaults]", 'tracker = "github"', ""]
+        .concat(
+          remotes.flatMap((remote, i) => [
+            "[[repos]]",
+            `name = "repo${i}"`,
+            `remote = "${remote}"`,
+            "",
+          ]),
+        )
+        .join("\n"),
+    );
+    const readiness = await buildReportReadiness(
+      () => collectWorkspaceReadiness({ DEVINTERN_WORKSPACE_DIR: workdir }),
+      { cwd: workdir },
+    );
+    const text = JSON.stringify(readiness);
+    expect(text).toContain("<remote>");
+    expect(text).not.toContain(host);
+    expect(text).not.toContain("finance");
+    expect(text).not.toContain("payments");
   });
 
   test("reports the sandbox decision when sandboxing is off", async () => {
