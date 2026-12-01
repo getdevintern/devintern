@@ -340,7 +340,7 @@ cliTest(
           ].join("\n");
 
         // The warm-up succeeds and opens MR #1 (pr_opened may predate the
-        // first tick; later MRs fold into the same row after it).
+        // digest window; later MRs fold into the same row after it).
         const firstTick = await startAndFirstTick(h, {
           title: "Change the greeting",
           body: GREETING,
@@ -356,9 +356,15 @@ cliTest(
               : undefined,
           15_000,
         );
-        for (const row of channelDigestState(w.dbPath)) {
+        const opening = channelDigestState(w.dbPath);
+        for (const row of opening) {
           expect(row.last_digest_day ?? "", detail()).toBe("");
         }
+        // The digest window opened at the first digest-enabled tick, which can
+        // precede `firstTick` (the tick row holds only the latest tick).
+        const windowOpenedAt = Math.min(...opening.map((row) => row.last_digest_at!));
+        const webhookWindowAt = opening.find((row) => row.channel === "webhook")?.last_digest_at;
+        expect(webhookWindowAt, detail()).toBeNumber();
 
         // High severity, retries_exhausted: sent immediately by the webhook.
         const failing = await w.addTask({
@@ -402,10 +408,10 @@ cliTest(
         expect(spawned, detail()).toMatchObject({ severity: "normal", run_id: parentRunId });
         expect(f.mergeRequests.length, detail()).toBeGreaterThanOrEqual(2);
         const opened = await w.waitFor(
-          "pr_opened updated after the first tick",
+          "pr_opened updated after the digest window opened",
           () =>
             notificationRows(w.dbPath).find(
-              (row) => row.kind === "pr_opened" && row.updated_at > firstTick,
+              (row) => row.kind === "pr_opened" && row.updated_at > windowOpenedAt,
             ),
           15_000,
         );
@@ -413,8 +419,8 @@ cliTest(
           severity: "normal",
           repo: FAKE_GITLAB_PROJECT_PATH,
         });
-        expect(exhausted.updated_at, detail()).toBeGreaterThan(firstTick);
-        expect(spawned.updated_at, detail()).toBeGreaterThan(firstTick);
+        expect(exhausted.updated_at, detail()).toBeGreaterThan(windowOpenedAt);
+        expect(spawned.updated_at, detail()).toBeGreaterThan(windowOpenedAt);
 
         // Every channel handled every row at its current count.
         await w.waitFor(
@@ -489,7 +495,7 @@ cliTest(
           kind: "work_spawned",
           dashboardUrl: `${NOTIFY_DASHBOARD_URL}/#/runs/${parentRunId}`,
         });
-        expect(Date.parse(digest.digest.since), detail()).toBeGreaterThanOrEqual(firstTick);
+        expect(Date.parse(digest.digest.since), detail()).toBe(webhookWindowAt!);
         expect(Date.parse(digest.digest.since), detail()).toBeLessThan(spawned.updated_at);
         expect(Date.parse(digest.digest.until), detail()).toBeGreaterThanOrEqual(schedule.dueAt);
         // Neither the excluded kind nor the immediately sent item is listed.
