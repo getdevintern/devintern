@@ -77,3 +77,36 @@ export function relayMentionGitHub(client: GitHubReviewsClient, slug: string): R
     getBotUsername: () => client.getBotUsername(owner, name),
   };
 }
+
+/**
+ * Read a branch's tip SHA through the repo's GitHub client; null when the
+ * branch (or repo access) is missing or the response has another shape.
+ */
+export function branchHeadShaFetcher(
+  gh: (slug: string) => GitHubReviewsClient,
+  isNotFound: (error: unknown) => boolean,
+): (repo: string, branch: string) => Promise<string | null> {
+  return async (repo, branch) => {
+    const [owner = "", name = ""] = repo.split("/");
+    const path = branch.split("/").map(encodeURIComponent).join("/");
+    try {
+      const result = await gh(repo).conditionalGet<unknown>(
+        `/repos/${repo}/git/ref/heads/${path}`,
+        owner,
+        name,
+      );
+      return parseRefSha(result.data);
+    } catch (error) {
+      if (isNotFound(error)) return null;
+      throw error;
+    }
+  };
+}
+
+/** Commit SHA from a GitHub `git/ref` response; null for any other shape. */
+function parseRefSha(data: unknown): string | null {
+  if (typeof data !== "object" || data === null || !("object" in data)) return null;
+  const target = data.object;
+  if (typeof target !== "object" || target === null || !("sha" in target)) return null;
+  return typeof target.sha === "string" && target.sha ? target.sha : null;
+}

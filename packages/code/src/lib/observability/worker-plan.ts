@@ -20,6 +20,9 @@
  * - PR creation comes from `--create-pr` in `[defaults].worker_task_args`
  *   (tracker, Sentry, and ad-hoc tasks) or `open_pr = true` on an automation,
  *   and the code-host client in `code-host/manager.ts`.
+ * - `[workspace].mode = "automations_only"` (`isAutomationsOnly`) turns all
+ *   of the above off, along with tracker polling, Sentry, estimations, and
+ *   the relay ({@link AUTOMATIONS_ONLY_DISABLED_HANDLERS}).
  */
 
 import { existsSync, readFileSync } from "fs";
@@ -38,6 +41,12 @@ import { gitHubSlugFromRemote, parseWorkspaceConfig } from "../workspace/config"
 import type { RepoConfig, WorkspaceConfig } from "../workspace/config";
 import { buildFleetEventEnv } from "../workspace/env";
 import { workerWorkspaceView } from "../workspace/manual-only";
+import {
+  AUTOMATIONS_ONLY_DISABLED_HANDLERS,
+  AUTOMATIONS_ONLY_REASON,
+  isAutomationsOnly,
+} from "../workspace/worker-mode";
+import type { WorkerMode } from "../workspace/worker-mode";
 import { workspaceConfigPath } from "../workspace/paths";
 import { fleetTaskArgs } from "../workspace/fleet-executor";
 import { formatTimeWindow } from "../worker/schedule";
@@ -109,6 +118,10 @@ export interface AgentAccount {
 
 /** Structured "What this worker will do" section (also in `--json` as `plan`). */
 export interface WorkerPlan {
+  /** `[workspace].mode`. */
+  mode: WorkerMode;
+  /** Handlers the mode turns off ("off (automations-only mode)"); empty in `full`. */
+  disabledByMode: string[];
   work: {
     trackerSources: PlanTrackerSource[];
     automations: { total: number; enabled: number; openPr: number };
@@ -371,7 +384,27 @@ function otherRepoPlan(
   };
 }
 
+/** Automations-only: every PR capability off, credentials notwithstanding. */
+function automationsOnlyRepoPlan(plan: RepoPlan): RepoPlan {
+  const gated = off(AUTOMATIONS_ONLY_REASON);
+  const { missingCredential: _missing, events: _events, ...rest } = plan;
+  return {
+    ...rest,
+    openPrs: gated,
+    reviewFeedback: gated,
+    mentions: gated,
+    ciFixes: gated,
+    conflictResolution: gated,
+    autoMerge: gated,
+  };
+}
+
 function repoPlan(input: WorkerPlanInput, repo: RepoConfig, taskArgs: string[]): RepoPlan {
+  const plan = hostRepoPlan(input, repo, taskArgs);
+  return isAutomationsOnly(input.config) ? automationsOnlyRepoPlan(plan) : plan;
+}
+
+function hostRepoPlan(input: WorkerPlanInput, repo: RepoConfig, taskArgs: string[]): RepoPlan {
   const env = input.repoEnvs[repo.name] ?? input.env;
   const slug = repo.env.GITHUB_REPO ?? gitHubSlugFromRemote(repo.remote);
   if (slug) return githubRepoPlan(input, repo, slug, taskArgs);
@@ -404,9 +437,12 @@ export function deriveWorkerPlan(input: WorkerPlanInput): WorkerPlan {
   const taskArgs = fleetTaskArgs(config);
   const execution = config.workspace.execution;
   const schedule = config.worker.schedule;
+  const automationsOnly = isAutomationsOnly(config);
   return {
+    mode: automationsOnly ? "automations_only" : "full",
+    disabledByMode: automationsOnly ? [...AUTOMATIONS_ONLY_DISABLED_HANDLERS] : [],
     work: {
-      trackerSources: trackerSources(config),
+      trackerSources: automationsOnly ? [] : trackerSources(config),
       automations: {
         total: config.automations.length,
         enabled: config.automations.filter((a) => a.enabled).length,
@@ -479,10 +515,13 @@ const HOST_LABELS: Record<RepoPlan["host"], string> = {
   other: "unrecognized host",
 };
 
-function repoLines(repo: RepoPlan, pollSeconds: number): string[] {
+function repoLines(repo: RepoPlan, pollSeconds: number, automationsOnly: boolean): string[] {
   const host = HOST_LABELS[repo.host];
   const where = repo.project ? `${host} ${repo.project}` : host;
   const credential = repo.credential ? `; ${repo.credential} set` : "";
+  if (automationsOnly) {
+    return [`   Repo "${repo.name}" (${where}${credential}): no PRs (${AUTOMATIONS_ONLY_REASON})`];
+  }
   const lines = [`   Repo "${repo.name}" (${where}${credential}):`];
   lines.push(
     repo.openPrs.enabled
@@ -547,22 +586,33 @@ function describeQuietHours(quiet: WorkerPlan["limits"]["quietHours"]): string {
 /** Text lines of the "What this worker will do" section. Pure. */
 export function renderWorkerPlan(plan: WorkerPlan): string[] {
   const { work, limits, agent } = plan;
+  const automationsOnly = plan.mode === "automations_only";
   const lines = ["📋 What this worker will do:"];
-  const sources = work.trackerSources.map(describeSource);
-  lines.push(`   Tracker: ${sources.length > 0 ? sources.join("; ") : "no tracker query"}`);
   const automations =
     work.automations.total === 0
       ? "no automations"
       : `${count(work.automations.enabled, "automation")} enabled (${work.automations.openPr} with open_pr = true)`;
-  const sentry =
-    work.sentryMonitors.total === 0
-      ? "no Sentry monitors"
-      : `${count(work.sentryMonitors.enabled, "Sentry monitor")} enabled`;
-  lines.push(
-    `   Also: ${automations}, ${sentry}, ad-hoc tasks from \`devintern worker add\`; ` +
-      `tasks run with ${work.taskArgs.length > 0 ? work.taskArgs.join(" ") : "no extra flags"}`,
-  );
-  for (const repo of plan.repos) lines.push(...repoLines(repo, work.pollIntervalSeconds));
+  const taskArgs = `tasks run with ${work.taskArgs.length > 0 ? work.taskArgs.join(" ") : "no extra flags"}`;
+  if (automationsOnly) {
+    lines.push(`   Mode: automations-only ([workspace].mode = "automations_only")`);
+    lines.push(`   Runs: ${automations}, ad-hoc tasks from \`devintern worker add\`; ${taskArgs}`);
+    for (const handler of plan.disabledByMode) {
+      lines.push(`     – ${handler}: off (${AUTOMATIONS_ONLY_REASON})`);
+    }
+  } else {
+    const sources = work.trackerSources.map(describeSource);
+    lines.push(`   Tracker: ${sources.length > 0 ? sources.join("; ") : "no tracker query"}`);
+    const sentry =
+      work.sentryMonitors.total === 0
+        ? "no Sentry monitors"
+        : `${count(work.sentryMonitors.enabled, "Sentry monitor")} enabled`;
+    lines.push(
+      `   Also: ${automations}, ${sentry}, ad-hoc tasks from \`devintern worker add\`; ${taskArgs}`,
+    );
+  }
+  for (const repo of plan.repos) {
+    lines.push(...repoLines(repo, work.pollIntervalSeconds, automationsOnly));
+  }
   lines.push(`   Agent: ${agent.harnessChain.join(" → ")}`);
   if (agent.accounts.length > 0) {
     lines.push(`     ${agent.accounts.map(describeAccount).join("; ")}`);

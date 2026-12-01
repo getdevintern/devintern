@@ -1,3 +1,4 @@
+import { AUTOMATIONS_ONLY_REASON, isAutomationsOnly } from "./worker-mode";
 import { createGitHubCiProvider } from "../code-host/github/ci-provider";
 import { parseEnvInteger } from "../config/env-integer";
 import { RunStore } from "../state/run-recorder";
@@ -12,7 +13,7 @@ import type { ChangeDetector } from "../acquirers/change-detector";
 import type { TeamConfig, WorkspaceConfig } from "./config";
 import { buildFleetEventEnv, gitHubSlugFromRemote } from "./env";
 import { createGatedFleetTaskExecutor, resolveActionedSource } from "./fleet-executor";
-import { relayMentionGitHub, reviewFeedGitHub } from "./fleet-mention-github";
+import { branchHeadShaFetcher, relayMentionGitHub, reviewFeedGitHub } from "./fleet-mention-github";
 import type { TrackerDependencyGate } from "./tracker-dependency-gate";
 import { assertTeamPrSyncSandbox, teamAutoMergeSlugs, teamPrSyncSlugs } from "./team-pr-sync";
 import type { FleetTask, RepoManagerLike } from "./fleet-executor";
@@ -311,39 +312,6 @@ async function buildAutoMergeWatcher(params: {
 }
 
 /**
- * Read a branch's tip SHA through the repo's GitHub client; null when the
- * branch (or repo access) is missing or the response has another shape.
- */
-function branchHeadShaFetcher(
-  gh: (slug: string) => FleetGitHubClient,
-  isNotFound: (error: unknown) => boolean,
-): (repo: string, branch: string) => Promise<string | null> {
-  return async (repo, branch) => {
-    const [owner = "", name = ""] = repo.split("/");
-    const path = branch.split("/").map(encodeURIComponent).join("/");
-    try {
-      const result = await gh(repo).conditionalGet<unknown>(
-        `/repos/${repo}/git/ref/heads/${path}`,
-        owner,
-        name,
-      );
-      return parseRefSha(result.data);
-    } catch (error) {
-      if (isNotFound(error)) return null;
-      throw error;
-    }
-  };
-}
-
-/** Commit SHA from a GitHub `git/ref` response; null for any other shape. */
-function parseRefSha(data: unknown): string | null {
-  if (typeof data !== "object" || data === null || !("object" in data)) return null;
-  const target = data.object;
-  if (typeof target !== "object" || target === null || !("sha" in target)) return null;
-  return typeof target.sha === "string" && target.sha ? target.sha : null;
-}
-
-/**
  * Verify GitHub repos added after the first pairing without a browser (they
  * verify when they fall under an installation this customer already paired),
  * and publish the verifier for config reloads. Fire-and-forget so a slow or
@@ -443,6 +411,16 @@ export interface FleetEventAcquirerOptions {
  * not enough for the fleet daemon.
  */
 export async function buildFleetEventAcquirers(
+  options: FleetEventAcquirerOptions,
+): Promise<import("../../worker").Acquirer[]> {
+  // Automations-only: no PR follow-ups (GitHub or GitLab) and no relay, whatever the credentials.
+  if (!isAutomationsOnly(options.config)) return buildPrAndRelayAcquirers(options);
+  if (options.verbose)
+    console.log(`   [fleet] PR follow-ups and relay off (${AUTOMATIONS_ONLY_REASON})`);
+  return [];
+}
+
+async function buildPrAndRelayAcquirers(
   options: FleetEventAcquirerOptions,
 ): Promise<import("../../worker").Acquirer[]> {
   const { config, workspaceDir, state, repoManager, intervalSeconds, verbose } = options;

@@ -92,6 +92,24 @@ Notes on the keys above:
 - `pr_attribution` is on by default and adds the one-line DevIntern footer to PR and MR bodies; set it to `false` in `[defaults]` or a `[[repos]]` entry, or set `PR_ATTRIBUTION=false` in a repo's env file. A repo's value replaces the default.
 - Repo names must be unique and filesystem-safe; they become directory names.
 
+## Automations-only mode
+
+Set `mode = "automations_only"` in `[workspace]` for a worker that only runs your [scheduled automations](./automations.md) and ad-hoc `devintern worker add` tasks. The default is `mode = "full"`.
+
+```toml
+[workspace]
+mode = "automations_only"
+```
+
+In this mode, whatever credentials are set (including `GITHUB_TOKEN` and a relay pairing):
+
+- Off: tracker polling, Sentry monitors, `[[estimations]]`, and relay events. `[defaults].tracker` is not required, and `task_query` or `[[teams]]` are ignored.
+- Off: PR review feedback, @mentions, CI fixes, conflict resolution, base sync, auto-merge, and stacked-PR maintenance, on GitHub and GitLab.
+- No task opens a PR. Every `[[automations]]` entry must have `open_pr = false`; one with `open_pr = true` fails config validation. PR flags in `[defaults].worker_task_args` (`--create-pr`, `--auto-review`) are dropped.
+- `devintern worker add` tasks still run, because each one is an explicit operator action. They commit to a local branch in their worktree and do not push or open a PR.
+
+`devintern worker doctor` shows the mode, and its "What this worker will do" section lists each handler as `off (automations-only mode)`. `devintern worker init` does not write this setting; add it to `workspace.toml` yourself.
+
 ## Routing tasks to repositories
 
 A one-repo workspace needs no routing rules. With several repositories, each task must match rules that agree on exactly one repo. Tasks that match none, or match rules naming different repos, are recorded as skipped and not run; fix the rules or the task's labels, then edit the task.
@@ -211,6 +229,7 @@ Most settings apply on reload, including repos, routing rules, queries, team `re
 - `[defaults].tracker` and tracker credentials in the workspace `.env`
 - `[worker.schedule]`
 - `[workspace].dashboard` and `dashboard_port`
+- `[workspace].mode`
 
 A reload that changes a restart-only setting is rejected as a whole.
 

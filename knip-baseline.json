@@ -44,7 +44,6 @@
   "exports packages/code/src/lib/worker/startup.ts resetWorkerStartupGuardForTests",
   "exports packages/code/src/lib/workspace/config.ts DEFAULT_AUTO_MERGE_METHOD",
   "exports packages/code/src/lib/workspace/state.ts workspaceLockPath",
-  "exports packages/code/src/lib/workspace/workspace-worker.ts workspaceHasConfiguredWork",
   "exports packages/code/src/types/task-tracker-errors.ts TransitionError",
   "exports packages/code/src/types/task-tracker.ts AuthenticationError",
   "exports packages/code/src/types/task-tracker.ts TransitionError",

@@ -42,10 +42,12 @@ import {
   resolveWorkspaceEstimationContext,
 } from "./schedule-context";
 import type { RepoConfig, WorkspaceConfig } from "./config";
-import { workspaceHasConfiguredWork, workspaceHasStartupWork } from "./startup-work";
+import { assertWorkspaceHasWork } from "./startup-work";
+import { isAutomationsOnly, polledErrorMonitors, scheduledEstimations } from "./worker-mode";
+import { buildTrackerSources } from "./tracker-sources";
 import { migrateCommittedTrackerSettings } from "./migrate-checkout";
 import { loadWorkspaceTrackerSettings } from "./tracker-settings";
-import { applyWorkspaceProcessEnv, buildErrorMonitorEnv, requireTeamTrackerEnv } from "./env";
+import { applyWorkspaceProcessEnv, buildErrorMonitorEnv } from "./env";
 import {
   automationsDir,
   injectedTasksDir,
@@ -835,6 +837,9 @@ export function validateReloadedWorkspaceConfig(
   const fleet = resolveFleetAutomations(next);
   if (fleet.problems.length > 0) throw new Error(fleet.problems.join("\n- "));
   warnUninstalledHarnessPins(harnessPinnedJobs(next));
+  if (isAutomationsOnly(next) !== isAutomationsOnly(current)) {
+    throw new Error("[workspace].mode is startup-only; restart the worker to change it.");
+  }
   if (next.defaults.tracker !== current.defaults.tracker) {
     throw new Error("[defaults].tracker is startup-only; restart the worker to change it.");
   }
@@ -846,7 +851,8 @@ export function validateReloadedWorkspaceConfig(
   if (JSON.stringify(next.errorMonitors) !== JSON.stringify(current.errorMonitors)) {
     throw new Error("[[error_monitors]] is startup-only; restart the worker to change it.");
   }
-  if (!context.multiTeam && next.defaults.taskQuery && context.sourceCount === 0) {
+  const pollsTracker = !context.multiTeam && !isAutomationsOnly(next);
+  if (pollsTracker && next.defaults.taskQuery && context.sourceCount === 0) {
     throw new Error(
       `task_query cannot be enabled live because the ${current.defaults.tracker} change detector ` +
         "could not be initialized; fix its required workspace .env settings and restart the worker.",
@@ -944,6 +950,11 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
   startInjectedTaskSweeper(injectedTasks);
 
   assertWorkspaceHasWork(config, retryQueue, injectedTasks, multiTeam, initialQuery);
+  // Startup-only (reloads refuse a change): every gate below reads it once.
+  const automationsOnly = isAutomationsOnly(config);
+  if (automationsOnly) {
+    console.log("🤖 [fleet] automations-only mode: no tracker, Sentry, relay, or PR work");
+  }
 
   const state = openWorkspaceState(workspaceDir);
   // Prune + sweeper now; delivery starts in onStarted (lock held), so a worker
@@ -980,9 +991,11 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
     () => config.workspace.worktreesTtlDays,
   );
 
-  await warnOnPushAuthIssues(config, repoManager);
-  // Runs in the background: CI-read permission problems are warnings only.
-  void warnOnCiPermissionIssues(config, workspaceDir);
+  if (!automationsOnly) {
+    await warnOnPushAuthIssues(config, repoManager);
+    // Runs in the background: CI-read permission problems are warnings only.
+    void warnOnCiPermissionIssues(config, workspaceDir);
+  }
 
   const acquirers: import("../../worker").Acquirer[] = [];
   // Native-blocker gate per polled source (keyed by team name; `undefined`
@@ -1008,7 +1021,7 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
       state.workerState,
     ),
     // Keep stacked PRs on their base: restack, retarget after a merge.
-    await buildStackedPrAcquirer({ config, workspaceDir, store: injectedTasks, repoManager }),
+    ...(await buildStackedPrAcquirer({ config, workspaceDir, store: injectedTasks, repoManager })),
   );
 
   // Always assembled (even with no automations yet): a live reload can add
@@ -1051,7 +1064,7 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
   // Always assemble the estimation scheduler so entries can be added to an
   // already-running schedules-only worker.
   const estimationAcquirer = new EstimationAcquirer({
-    estimations: config.estimations,
+    estimations: scheduledEstimations(config),
     dbPath: state.dbPath,
     resolveContext: (estimation) =>
       withSupervisorSlot(
@@ -1091,8 +1104,7 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
   // show a source as "unreadable" instead of silently empty. Closed on
   // shutdown after the acquirers stop.
   let errorMonitorStatusStore: AutomationStateStore | null = null;
-  for (const source of config.errorMonitors) {
-    if (!source.enabled) continue;
+  for (const source of polledErrorMonitors(config)) {
     const repo = findRepo(config, source.repo);
     if (!repo) throw new Error(`Error monitor "${source.id}" references unknown repo.`);
     const team = source.team ? findTeam(config, source.team) : undefined;
@@ -1138,60 +1150,14 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
     );
   }
 
-  // Tracker identities and credentials are startup-only. Queries and fixed
-  // team repo mappings stay live through lookups against the shared config.
-  const { TaskTrackerManager, createTrackerClient, trackerRequiredEnv } =
-    await import("../trackers/manager");
-  const { createChangeDetector } = await import("../acquirers/change-detector");
-  const sources: FleetSourceRuntime[] = [];
-
-  if (multiTeam) {
-    for (const team of config.teams) {
-      const env = requireTeamTrackerEnv(team, workspaceDir, trackerRequiredEnv(team.tracker));
-      const client = createTrackerClient(team.tracker, env);
-      const searchTasks = (query: string) => client.searchTasks(query);
-      const detector = createChangeDetector(team.tracker, searchTasks, {
-        env,
-        source: `${team.tracker}:${team.name}`,
-        pollIntervalMs: () => pollIntervalSeconds * 1000,
-      });
-      if (!detector) {
-        throw new Error(
-          `Could not initialize the ${team.tracker} detector for team "${team.name}".`,
-        );
-      }
-      sources.push({
-        tracker: team.tracker,
-        team,
-        query: () => findTeam(config, team.name)?.taskQuery,
-        searchTasks,
-        detector,
-        client,
-      });
-    }
-  } else {
-    // Keep the legacy client lazy so automations-only workspaces do not need
-    // tracker credentials until a task query is enabled.
-    const trackerManager = new TaskTrackerManager();
-    const searchTasks = (query: string) => trackerManager.getClient().searchTasks(query);
-    const detector = createChangeDetector(config.defaults.tracker, searchTasks, {
-      pollIntervalMs: () => pollIntervalSeconds * 1000,
-    });
-    if (initialQuery && !detector) {
-      throw new Error(
-        `Could not initialize the ${config.defaults.tracker} change detector. ` +
-          "Check the tracker's required variables in the workspace .env.",
-      );
-    }
-    if (detector) {
-      sources.push({
-        tracker: config.defaults.tracker,
-        query: () => config.defaults.taskQuery,
-        searchTasks,
-        detector,
-      });
-    }
-  }
+  // Tracker identities and credentials are startup-only; none in automations-only mode.
+  const sources = await buildTrackerSources({
+    config,
+    workspaceDir,
+    initialQuery,
+    pollIntervalMs: () => pollIntervalSeconds * 1000,
+  });
+  const { TaskTrackerManager } = await import("../trackers/manager");
 
   // Single-source workspaces keep the tracker client lazy (automations-only
   // workspaces need no tracker credentials at startup); multi-team sources
@@ -1277,7 +1243,7 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
     });
     const fleet = resolveFleetAutomations(updated);
     fleetAutomationAcquirer.applyAutomations(fleet.automations);
-    estimationAcquirer.applyEstimations(updated.estimations);
+    estimationAcquirer.applyEstimations(scheduledEstimations(updated));
 
     if (updated.defaults.pollIntervalSeconds !== pollIntervalSeconds) {
       pollIntervalSeconds = updated.defaults.pollIntervalSeconds;
@@ -1457,35 +1423,8 @@ function applyWorkspaceEnv(
   };
 }
 
-/**
- * Exit when workspace mode has no work configured.
- *
- * Scheduled dashboard retries and queued/in-flight injected tasks are the
- * exceptions: the worker can still run to drain them (and to recover an
- * interrupted injected row under the post-lock hook).
- */
-function assertWorkspaceHasWork(
-  config: WorkspaceConfig,
-  retryQueue: ScheduledRetryStore,
-  injectedTasks: InjectedTaskStore,
-  multiTeam: boolean,
-  initialQuery: string | undefined,
-): void {
-  if (!workspaceHasStartupWork(config, retryQueue, injectedTasks, multiTeam, initialQuery)) {
-    console.error(
-      "❌ Workspace mode needs a task query: set [defaults].task_query in workspace.toml.",
-    );
-    exitWorkerStartupPermanently();
-  }
-  if (workspaceHasConfiguredWork(config, multiTeam, initialQuery)) return;
-
-  console.warn(
-    "⚠️  No task query or automations configured; the worker will only drain scheduled retries and injected tasks.",
-  );
-}
-
 export { buildRetryQueueAcquirer };
-export { workspaceHasConfiguredWork, workspaceHasStartupWork } from "./startup-work";
+export { workspaceHasStartupWork } from "./startup-work";
 export {
   createFleetTaskExecutor,
   createWorkspaceTaskAcquirer,

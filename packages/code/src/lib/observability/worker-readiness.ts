@@ -56,6 +56,8 @@ import { defaultCheckHarness, harnessEnvScopes } from "./harness-readiness";
 import type { HarnessEnvScope } from "./harness-readiness";
 import { notificationDoctorCheck } from "../notifications/delivery/doctor";
 import { gitCommitIdentityCheck } from "./git-identity-readiness";
+import { isAutomationsOnly } from "../workspace/worker-mode";
+import { workSourcesCheck } from "./work-sources-readiness";
 import { relayReadinessCheck } from "./relay-readiness";
 import type { GitIdentityCheckInput } from "./git-identity-readiness";
 import { workerLivenessCheck } from "./worker-liveness-readiness";
@@ -594,6 +596,7 @@ function polledSources(
   workspaceDir: string,
   processEnv: Env,
 ): PolledSource[] {
+  if (isAutomationsOnly(config)) return [];
   if (config.teams.length > 0) {
     return config.teams.map((team) => {
       const location = team.envFile
@@ -623,38 +626,6 @@ function polledSources(
       credentialLocation: workspaceEnvPath(workspaceDir),
     },
   ];
-}
-
-/** Report the empty work-source state instead of letting the worker idle silently. */
-function workSourcesCheck(config: WorkspaceConfig, manualOnlyRepos: string[] = []): ReadinessCheck {
-  const queries = config.teams.length > 0 ? config.teams.length : config.defaults.taskQuery ? 1 : 0;
-  const detail =
-    `${plural(queries, "tracker query", "tracker queries")}, ${plural(config.automations.length, "automation")}, ` +
-    `${plural(config.errorMonitors.length, "error monitor")}, ${plural(config.repos.length, "repo")}`;
-  if (config.repos.length === 0) {
-    return {
-      id: "work-sources",
-      label: "Work sources",
-      status: "warn",
-      detail,
-      hint:
-        manualOnlyRepos.length > 0
-          ? `${manualOnlyRepos.map((name) => `"${name}"`).join(", ")} ${manualOnlyRepos.length === 1 ? "is" : "are"} ` +
-            "manual-only (registered by `devintern init`); run `devintern worker add-repo` in its checkout " +
-            "so the worker uses it"
-          : "Add a repository with `devintern worker add-repo` (run inside its checkout)",
-    };
-  }
-  if (queries === 0 && config.automations.length === 0 && config.errorMonitors.length === 0) {
-    return {
-      id: "work-sources",
-      label: "Work sources",
-      status: "warn",
-      detail,
-      hint: "Set [defaults].task_query, add a [[teams]] entry, or add [[automations]] so the worker has work to acquire",
-    };
-  }
-  return { id: "work-sources", label: "Work sources", status: "ok", detail };
 }
 
 /** Checks that need a parsed config: work sources, credentials, queries, repos. */
@@ -830,7 +801,9 @@ async function collectConfigScopedChecks(
   }
 
   // 4a. CI status access (auto-merge / CI fixes only)
-  checks.push(...(await ciPermissionChecks({ config, workspaceDir, offline, timeoutMs, deps })));
+  if (!isAutomationsOnly(config)) {
+    checks.push(...(await ciPermissionChecks({ config, workspaceDir, offline, timeoutMs, deps })));
+  }
 }
 
 /**
