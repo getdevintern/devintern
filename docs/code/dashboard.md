@@ -147,7 +147,7 @@ The dialog opens on whichever card tells the stronger story. Untick **Breakdown*
 | Button | What it does |
 | --- | --- |
 | **Share image** | Opens your system's share sheet with the image attached, so it goes into the post itself. Shown only where the browser can share files: phones and tablets, Safari on macOS, and Chrome or Edge on Windows and ChromeOS. |
-| **Post on X**, **LinkedIn** | Opens a post with a devintern.com link whose preview is the card. The link carries the card's totals, so devintern.com can draw the same image; nothing else is sent. |
+| **Post on X**, **LinkedIn** | Opens a post with a short devintern.com link whose preview is the card. To make the link, the dashboard sends the card's totals to devintern.com, which draws the same image from them; nothing else is sent. Offline, the post gets a longer link that carries the totals itself. |
 | **Copy image**, **Download** | The PNG, made in your browser, to attach anywhere. |
 
 The Overview also offers a card when there is something to share, with a preview of the image and a **Share** button:
