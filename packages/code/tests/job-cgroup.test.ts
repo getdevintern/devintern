@@ -23,9 +23,21 @@ const SRC = join(import.meta.dir, "../src/lib/worker");
 /** A systemd user manager that can run a transient service with a delegated cgroup. */
 function delegatedServiceAvailable(): boolean {
   if (process.platform !== "linux") return false;
+  // Probe the exact properties the test relies on: a delegated cgroup and
+  // OOMPolicy=continue (older systemd versions without it skip the test).
   const probe = spawnSync(
     "systemd-run",
-    ["--user", "--wait", "--quiet", "--collect", "-p", "Delegate=yes", "/bin/true"],
+    [
+      "--user",
+      "--wait",
+      "--quiet",
+      "--collect",
+      "-p",
+      "Delegate=yes",
+      "-p",
+      "OOMPolicy=continue",
+      "/bin/true",
+    ],
     { timeout: 10_000 },
   );
   return probe.status === 0;
@@ -244,6 +256,12 @@ child.on("close", (code) => console.log("code=" + code + " daemon=" + JSON.strin
           "MemoryMax=2G",
           "-p",
           "MemorySwapMax=0",
+          // Match the installed unit (see renderSystemdUnit): with
+          // OOMPolicy=stop, systemd tears the unit down as soon as the job
+          // cgroup records the OOM kill, killing the job before it can report
+          // and racing the daemon's "exceeded" line.
+          "-p",
+          "OOMPolicy=continue",
           `--setenv=${DELEGATED_CGROUP_ENV}=1`,
           process.execPath,
           daemon,
