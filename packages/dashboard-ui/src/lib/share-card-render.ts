@@ -228,7 +228,7 @@ function drawLeft(ctx: CanvasRenderingContext2D, scene: ShareCardScene): void {
 /** Offline vs alongside-me hours, widths to scale. Returns the bar's bottom y. */
 function drawSplitBar(ctx: CanvasRenderingContext2D, split: AgentTimeSplit, top: number): number {
   const h = 92;
-  const minPart = 150;
+  const minPart = 200;
   const share = split.offlineShare;
   let offlineW = Math.round(LEFT_WIDTH * share);
   if (split.offlineMs > 0 && split.workingMs > 0) {

@@ -4,7 +4,7 @@ sidebarLabel: "Dashboard"
 description: "Use when checking what the worker is doing, reading agent transcripts, diagnosing failed runs, retrying work, or delegating an ad-hoc task from the local dashboard."
 section: "Automation"
 order: 4
-dateModified: 2026-11-27
+dateModified: 2026-12-01
 ---
 
 # Worker Dashboard
@@ -142,7 +142,13 @@ The response matches `devintern worker add --json`: `{ id, taskKey, repo, status
 - **Shipped**: how many agent PRs merged, and how many merged on their own once checks passed, plus teammates' PRs DevIntern auto-merged and automations it ran.
 - **Agent time**: total agent hours, split into time while you were offline and time during your working hours. Set your working hours in the dialog; the browser remembers them.
 
-The dialog opens on whichever card tells the stronger story. Untick **Breakdown** or **Agent time** to leave those details off. The card shows totals only, never repository, ticket, or team names, and the image is made in your browser without uploading anything. **Post on X** and **LinkedIn** copy the image first, so you can paste it into the post.
+The dialog opens on whichever card tells the stronger story. Untick **Breakdown** or **Agent time** to leave those details off. The card shows totals only, never repository, ticket, or team names.
+
+| Button | What it does |
+| --- | --- |
+| **Share image** | Opens your system's share sheet with the image attached, so it goes into the post itself. Shown only where the browser can share files: phones and tablets, Safari on macOS, and Chrome or Edge on Windows and ChromeOS. |
+| **Post on X**, **LinkedIn** | Opens a post with a devintern.com link whose preview is the card. The link carries the card's totals, so devintern.com can draw the same image; nothing else is sent. |
+| **Copy image**, **Download** | The PNG, made in your browser, to attach anywhere. |
 
 The Overview also offers a card when there is something to share, with a preview of the image and a **Share** button:
 
