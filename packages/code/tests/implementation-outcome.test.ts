@@ -309,6 +309,17 @@ describe("prompt instruction", () => {
     );
   });
 
+  test("a run that changes no repository files must report status=noop", () => {
+    const prompt = withImplementationSummary("Do the task.");
+    expect(prompt).toContain("If you finish without changing any repository files");
+    expect(prompt).toContain('<!-- devintern:outcome status=noop reason="');
+    expect(prompt).toContain("met the goal without\ncode changes");
+    expect(prompt).toContain(
+      "Omit the line only when you met the goal and changed repository files.",
+    );
+    expect(prompt).not.toContain("either omit the line or use status=noop");
+  });
+
   test("a gate failure pre-existing on the base is partial unless fixing it is the goal", () => {
     const prompt = withImplementationSummary("Do the task.");
     expect(prompt).toContain("pre-existing on the base commit is not blocked");
