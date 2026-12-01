@@ -35,8 +35,11 @@ function settle(db: Database, ids: number[], reason: string): number[] {
   const now = Date.now();
   const settled: number[] = [];
   for (const id of ids) {
+    // Keep the time the run deferred: it stopped working then, and the wait
+    // for a retry that never came is not agent time.
     const { changes } = db.run(
-      `UPDATE runs SET status = 'abandoned', outcome_reason = ?, finished_at = ?, step_active = 0
+      `UPDATE runs SET status = 'abandoned', outcome_reason = ?,
+         finished_at = COALESCE(finished_at, ?), step_active = 0
        WHERE id = ? AND status = 'deferred'`,
       [reason, now, id],
     );

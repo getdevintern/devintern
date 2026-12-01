@@ -357,3 +357,44 @@ export async function reconcileOpenAgentPrs(options: {
   pruneUnusableStateWarnings(workerState.listOpenAgentPrs());
   return summary;
 }
+
+/**
+ * Record whether closed agent PRs with no close reason were merged, from
+ * GitHub. Rows closed before close reasons were recorded otherwise never count
+ * as merged in stats. Meant to run once per worker start: a row GitHub cannot
+ * answer for (network, 404) stays as it is until the next start.
+ *
+ * @param options.workerState - Registry store
+ * @param options.github - GitHub client (the review poller's)
+ * @param options.allowedRepos - Repos this worker manages; other rows are skipped
+ * @param options.limit - Most PRs to fetch in one pass
+ * @returns How many rows gained a close reason
+ */
+export async function backfillAgentPrCloseReasons(options: {
+  workerState: WorkerState;
+  github: AgentPrReconcileGitHub;
+  allowedRepos?: string[];
+  limit?: number;
+}): Promise<number> {
+  const { workerState, github, allowedRepos } = options;
+  const rows = workerState
+    .listAgentPrsMissingCloseReason()
+    .filter((pr) => !allowedRepos || allowedRepos.length === 0 || allowedRepos.includes(pr.repo))
+    .slice(0, options.limit ?? 200);
+  let recorded = 0;
+  for (const pr of rows) {
+    let data: PolledPr | null;
+    try {
+      data = (await github.fetchPr(pr.repo, pr.prNumber)).data;
+    } catch {
+      continue;
+    }
+    const state = data ? classifyAgentPrState(data.state) : null;
+    if (!data || state === null || state === "open") continue;
+    const reason = closeReasonFromPr(state, data);
+    if (!reason) continue;
+    const merge = reason === "merged" ? mergeDetailsFromPr(data) : undefined;
+    if (workerState.recordAgentPrCloseReason(pr.repo, pr.prNumber, reason, merge)) recorded += 1;
+  }
+  return recorded;
+}

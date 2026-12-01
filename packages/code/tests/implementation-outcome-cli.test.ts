@@ -186,11 +186,11 @@ describe("agent outcome marker → run status", () => {
     });
   }
 
-  test("status=noop keeps a succeeded run", async () => {
+  test("status=noop keeps a succeeded run and records the reason", async () => {
     const report = `${SUMMARY}\n<!-- devintern:outcome status=noop reason="main is green" -->\n`;
     const result = await runCli(report, ["--no-git", "--agent-path", writeStubAgent(report)]);
     expect(result.run.status).toBe("succeeded");
-    expect(result.run.outcomeReason).toBeUndefined();
+    expect(result.run.outcomeReason).toBe("noop: main is green");
   }, 40_000);
 
   test("a malformed marker keeps a succeeded run", async () => {

@@ -19,7 +19,7 @@ The dashboard shows what the worker has been doing: current and past runs, agent
 | **Automations** | Recurring automations, estimations, and scheduled jobs, with **Run now**.                                      |
 | **Pull requests** | The agent's PRs, switchable between **Open** (awaiting review, oldest first) and **Merged** (up to the 50 most recently merged, newest first), each linked to its ticket. Merges are recorded when the worker sees them, so PRs merged before this feature and PRs closed without merging are not listed. **Last activity** shows the worker's latest run on each PR (such as an auto-merge escalation or a CI fix), with its status and reason, and links to that run. |
 | **Workspace**   | A read-only view of `workspace.toml`: routing, repositories, automations, credentials (key names only), and policy. |
-| **Stats**       | Success rates, durations, **PRs merged** (agent PRs whose merge time falls in the window), and **When runs happen**, a weekday × hour heatmap. Use it to move automations into quiet hours. Success and escalation rates and the median duration exclude auto-merge decisions, which are shown on their own line. |
+| **Stats**       | Success rates, durations, **PRs merged** (agent PRs whose merge time falls in the window), and **When runs happen**, a weekday × hour heatmap. Use it to move automations into quiet hours, or [share your results](#share-your-results). Success and escalation rates and the median duration exclude auto-merge decisions, which are shown on their own line. |
 
 ## Check worker health
 
@@ -122,6 +122,15 @@ curl -s http://127.0.0.1:4400/api/tasks \
 ```
 
 The response matches `devintern worker add --json`: `{ id, taskKey, repo, status, deduplicated }`.
+
+## Share your results
+
+**Stats → Share** turns the selected window into an image for X, LinkedIn, or anywhere else. There are two cards:
+
+- **Shipped**: how many agent PRs merged, and how many merged on their own once checks passed, plus teammates' PRs DevIntern auto-merged and automations it ran.
+- **Agent time**: total agent hours, split into time while you were offline and time during your working hours. Set your working hours in the dialog; the browser remembers them.
+
+The dialog opens on whichever card tells the stronger story. Untick **Breakdown** or **Agent time** to leave those details off. The card shows totals only, never repository, ticket, or team names, and the image is made in your browser without uploading anything. **Post on X** and **LinkedIn** copy the image first, so you can paste it into the post.
 
 ## View the dashboard without the worker
 
