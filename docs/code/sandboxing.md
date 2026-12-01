@@ -153,6 +153,8 @@ The profile applies to `/usr/bin/bwrap`, which both harnesses prefer over a bund
 
 Without `sudo`, use `AGENT_SANDBOX=nono` instead: nono uses Landlock and needs no user namespaces. Install it and pull the agent's pack as shown in [Setup at a glance](#setup-at-a-glance).
 
+On a dedicated VM that holds nothing but DevIntern, you can also treat the VM itself as the boundary: set `AGENT_SANDBOX=container` and `DEVINTERN_IN_CONTAINER=1`. Nothing needs installing, but read-only runs and domain allowlists aren't enforced. See [Container](#container).
+
 ### Container
 
 Use `AGENT_SANDBOX=container` when DevIntern itself runs inside a container, or on a dedicated VM that holds nothing else, and that environment is your boundary. Per-run sandboxes often can't start there: Docker's default seccomp profile blocks the user namespaces bubblewrap needs, so `native` fails inside most containers.
