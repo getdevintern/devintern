@@ -38,13 +38,12 @@ import {
   conflictLabel,
   describeRemote,
   formatSeconds,
-  promptPreview,
   scheduleLabel,
   trackerLabel,
   workingHoursLabel,
 } from "@/components/workspace/workspace-model";
 import type { EnvSource } from "@/components/workspace/workspace-model";
-import { ESTIMATION_JOB_PREFIX } from "@/lib/scheduled-jobs";
+import { ESTIMATION_JOB_PREFIX, promptPreview } from "@/lib/scheduled-jobs";
 
 /** Hash route of one automation's detail page (mirrors `automationHash`). */
 function automationHref(id: string): string {

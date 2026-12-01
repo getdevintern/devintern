@@ -28,6 +28,7 @@ import { groupAutomationsByRepo, showsGroupHeaders } from "@/lib/automation-grou
 import {
   jobKind,
   jobKindLabel,
+  jobSummary,
   jobTitle,
   runNowHint,
   runStartedMessage,
@@ -133,6 +134,7 @@ function AutomationRow({
             <span className="shrink-0 text-xs font-normal text-subtle-foreground">disabled</span>
           ) : null}
         </span>
+        <JobSummaryLine automation={automation} />
       </TableCell>
       <TableCell
         className="auto-cell-schedule px-4 py-2.5 align-middle whitespace-normal"
@@ -232,6 +234,21 @@ function AutomationRow({
         </TableCell>
       )}
     </TableRow>
+  );
+}
+
+/** One-line description under the job name: first prompt line, or the estimation query. */
+function JobSummaryLine({ automation }: { automation: AutomationSchedule }) {
+  const summary = jobSummary(automation);
+  if (!summary) return null;
+  return (
+    <span
+      data-slot="automation-summary"
+      className="mt-0.5 block truncate text-xs font-normal text-muted-foreground"
+      title={summary}
+    >
+      {summary}
+    </span>
   );
 }
 

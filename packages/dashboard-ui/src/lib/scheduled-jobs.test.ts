@@ -6,6 +6,8 @@ import {
   AUTO_MERGE_JOB_ID,
   CONFLICT_RESOLUTION_JOB_ID,
   jobKindLabel,
+  jobSummary,
+  promptPreview,
   runFilterForJobId,
 } from "@/lib/scheduled-jobs";
 
@@ -33,4 +35,20 @@ test("run filter builds the runs URL and matches runs client-side", () => {
   };
   expect(runMatchesFilter(run, { automationId: "groom" })).toBe(true);
   expect(runMatchesFilter(run, { automationId: "groom", origin: "estimate" })).toBe(false);
+});
+
+test("prompt previews drop markdown markers", () => {
+  expect(promptPreview("\n## Release `@acme/code` **now**\nmore")).toBe("Release @acme/code now");
+  expect(promptPreview("- see [docs](https://x.dev)")).toBe("see docs");
+});
+
+test("job summaries: first prompt line, or the estimation query", () => {
+  expect(jobSummary({ prompt: "# Triage\nthen more" })).toBe("Triage");
+  expect(jobSummary({ kind: "conflict_resolution", prompt: "Rebases PRs.\nDetails" })).toBe(
+    "Rebases PRs.",
+  );
+  expect(jobSummary({ kind: "estimation", prompt: "", query: " project = DEV " })).toBe(
+    "project = DEV",
+  );
+  expect(jobSummary({ kind: "estimation", prompt: "" })).toBe("");
 });
