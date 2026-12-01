@@ -289,10 +289,9 @@ function acceptsReportedNoChangeOutcome(): boolean {
 /**
  * Accept a delivery with nothing to commit on the agent's outcome marker.
  *
- * `status=noop` is a successful no-op (recorded with a `noop: …` reason);
- * `status=blocked` stops delivery so the run settles as escalated instead of
- * failing at commit. No marker, `done`, and `partial` are not accepted, so an
- * agent that silently does nothing still fails without `--allow-no-changes`.
+ * `noop` is a no-op (`noop: …` reason); `done` (goal met outside the repo) is a
+ * plain success that stats count as shipped; `blocked` stops delivery so the run
+ * escalates. No marker and `partial` still fail without `--allow-no-changes`.
  *
  * @returns True when the no-change delivery was accepted
  */
@@ -308,12 +307,14 @@ function acceptReportedNoChangeOutcome(state: DeliveryState): boolean {
     );
     return true;
   }
-  if (reported?.status === "blocked") {
-    state.noChanges = true;
-    console.log("🛑 The agent reported the goal as blocked and made no changes");
-    return true;
-  }
-  return false;
+  if (reported?.status !== "done" && reported?.status !== "blocked") return false;
+  state.noChanges = true;
+  console.log(
+    reported.status === "done"
+      ? "✅ The agent reported the goal met without repository changes"
+      : "🛑 The agent reported the goal as blocked and made no changes",
+  );
+  return true;
 }
 
 /** Commit the implementation, including the existing plan-only retry. */

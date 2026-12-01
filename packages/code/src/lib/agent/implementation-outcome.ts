@@ -302,8 +302,12 @@ pre-existing on base: the line limit check fails on foo.ts the same way on the b
 Describe how you confirmed it in the Verification section, not in the reason.
 Use status=partial without that prefix only when part of the task's own work is left undone.
 Use status=blocked if you cannot confirm this, or if the task's goal is to make that gate pass.
-Finding nothing to do is not blocked: if the work was already done or there was nothing
-to change, either omit the line or use status=noop. Omit the line when you met the goal.
+Finding nothing to do is not blocked. If you finish without changing any repository files,
+always add an outcome line. When the work was already done or there was nothing to change, add
+<!-- devintern:outcome status=noop reason="one line saying why nothing changed" -->
+When you met the goal outside the repository (such as filing a ticket or writing a report), add
+<!-- devintern:outcome status=done -->
+Omit the line only when you met the goal and changed repository files.
 The reason is shown to people as is: write one plain sentence, without commands, file system paths,
 commit hashes or process details. Keep it on one line, under ${OUTCOME_REASON_MAX_LENGTH} characters, without double quotes.`;
 

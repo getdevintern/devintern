@@ -328,4 +328,27 @@ describe("settleImplementationRun for a no-change run accepted on a noop marker"
 
     expect(readRun(runId)?.outcomeReason).toBe("noop: nothing stuck");
   });
+
+  test("a done marker on a run with git off keeps a plain success, outside the noop: prefix", async () => {
+    beginRun({ origin: "scheduled", taskKey: "auto-report" });
+    const runId = getActiveRunContext()!.id;
+    const previous = runContext.options;
+    runContext.options = { ...previous, git: false, autoCommit: true };
+    try {
+      await settleImplementationRun({
+        tracker: trackerStub(),
+        task: task as never,
+        workflowKey: "auto-report",
+        taskDir: workDir,
+        incomplete: false,
+        outcome: { status: "done" },
+      });
+    } finally {
+      runContext.options = previous;
+    }
+
+    const run = readRun(runId);
+    expect(run?.status).toBe("succeeded");
+    expect(run?.outcomeReason).toBeUndefined();
+  });
 });
