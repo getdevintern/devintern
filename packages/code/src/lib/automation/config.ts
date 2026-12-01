@@ -224,7 +224,7 @@ const PR_FLAGS_WITH_VALUE = new Set(["--auto-review-iterations"]);
 /** PR/review flags in every form the CLI accepts, bare or `--flag=value`. */
 const PR_FLAG_PATTERN = /^(?:--create-pr|--auto-review(?:-iterations)?)(?:=.*)?$/;
 /** `--create-pr` forms that actually enable PR creation (`--create-pr=false` is not one). */
-const CREATE_PR_PATTERN = /^--create-pr(?:=(?!false$).*)?$/;
+export const CREATE_PR_PATTERN = /^--create-pr(?:=(?!false$).*)?$/;
 
 /**
  * CLI args for one automation occurrence, derived from the workspace/task
