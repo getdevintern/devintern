@@ -46,7 +46,7 @@ import type {
   WorkerQueueStats,
   WorkerStatusView,
 } from "../observability/dashboard-api";
-import type { StatsMergedPrs } from "../observability/dashboard-stats";
+import type { StatsMergedPrs, StatsShipped } from "../observability/dashboard-stats";
 import { resolveWorkspaceArgPath } from "../observability/dashboard-db";
 import { handleOverview } from "../observability/dashboard-overview";
 import type { OverviewResponse } from "../observability/dashboard-overview";
@@ -703,9 +703,25 @@ function autoMergeLine(stats: RunStats): string | null {
   return `Auto-merge:       ${parts.join(", ")}`;
 }
 
+/**
+ * One line for the deduplicated shipped metric, e.g.
+ * `Shipped: 30 (23 PRs merged, 4 teammate PRs auto-merged, 3 automation runs)`.
+ * `autoMerged` (a subset of the merged PRs) is left to `--json`.
+ */
+function shippedLine(shipped: StatsShipped): string {
+  const plural = (count: number, one: string, many: string) =>
+    `${count} ${count === 1 ? one : many}`;
+  const parts = [
+    `${plural(shipped.mergedPrs, "PR", "PRs")} merged`,
+    `${plural(shipped.teamPrsAutoMerged, "teammate PR", "teammate PRs")} auto-merged`,
+    plural(shipped.automationRuns, "automation run", "automation runs"),
+  ];
+  return `Shipped:          ${shipped.total} (${parts.join(", ")})`;
+}
+
 export function renderStats(body: {
   window: string;
-  stats: (RunStats & Partial<StatsMergedPrs>) | null;
+  stats: (RunStats & Partial<StatsMergedPrs> & { shipped?: StatsShipped }) | null;
 }): string {
   const { stats } = body;
   if (!stats) return `No run statistics (window ${body.window}).`;
@@ -721,9 +737,12 @@ export function renderStats(body: {
     `Window:           ${body.window}`,
     `Runs:             ${stats.totals.runs}${byStatus ? ` (${byStatus})` : ""}`,
     `PRs merged:       ${stats.mergedPrs ?? 0}`,
+  ];
+  if (stats.shipped) lines.push(shippedLine(stats.shipped));
+  lines.push(
     `Success rate:     ${formatPercent(stats.successRate)} (excludes auto-merge)`,
     `Escalation rate:  ${formatPercent(stats.escalationRate)} (excludes auto-merge)`,
-  ];
+  );
   const autoMerge = autoMergeLine(stats);
   if (autoMerge) lines.push(autoMerge);
   lines.push(

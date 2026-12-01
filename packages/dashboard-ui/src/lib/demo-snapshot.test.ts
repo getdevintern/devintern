@@ -13,6 +13,7 @@ import {
   rebaseTimestamps,
   snapshotFile,
   withDemoMergedPrs,
+  withDemoShipped,
 } from "@/lib/demo-snapshot";
 
 test("maps API URLs to stable, static-host-safe snapshot files", () => {
@@ -177,6 +178,71 @@ test("leaves a recording that already has merged-PR stats unchanged", () => {
     stats: { mergedPrs: 7, mergedPrsPerWeek: [{ weekStart: "2026-11-23", count: 7 }] },
   };
   expect(withDemoMergedPrs(body, [{ mergedAt: 1 }], 0)).toBe(body);
+});
+
+test("fills a deduplicated shipped metric in recordings that predate it", () => {
+  const recordedAt = Date.parse("2026-11-25T12:00:00Z");
+  const at = (iso: string) => Date.parse(iso);
+  const body = {
+    window: "30d",
+    stats: {
+      mergedPrs: 3,
+      mergedPrsPerWeek: [
+        { weekStart: "2026-11-16", count: 1 },
+        { weekStart: "2026-11-23", count: 2 },
+      ],
+    },
+  };
+  const run = (fields: Partial<RunRecord>): RunRecord =>
+    ({
+      id: 1,
+      origin: "task",
+      status: "succeeded",
+      startedAt: at("2026-11-24T10:00:00Z"),
+      ...fields,
+    }) as RunRecord;
+  const runs = [
+    // Agent PR opened by a task, then auto-merged twice: one autoMerged.
+    run({ repo: "acme/web", prNumber: 1 }),
+    run({ origin: "auto_merge", repo: "acme/web", prNumber: 1 }),
+    run({ origin: "auto_merge", repo: "acme/web", prNumber: 1 }),
+    // Teammate PR auto-merged twice: counts once.
+    run({ origin: "auto_merge", repo: "acme/web", prNumber: 50 }),
+    run({ origin: "auto_merge", repo: "Acme/Web", prNumber: 50 }),
+    // Held teammate PR: not a merge.
+    run({ origin: "auto_merge", status: "escalated", repo: "acme/web", prNumber: 51 }),
+    // Teammate PR auto-merged outside the window.
+    run({
+      origin: "auto_merge",
+      repo: "acme/web",
+      prNumber: 52,
+      startedAt: at("2026-10-01T10:00:00Z"),
+    }),
+    // Automation runs: one counted, one with a PR, one no-op, one estimate.
+    run({ origin: "scheduled", automationId: "audit", startedAt: at("2026-11-17T08:00:00Z") }),
+    run({ origin: "scheduled", automationId: "deps", prUrl: "https://github.com/acme/web/pull/9" }),
+    run({ origin: "manual", automationId: "audit", outcomeReason: "noop: nothing to update" }),
+    run({ origin: "estimate", automationId: "estimates" }),
+  ];
+  expect(withDemoShipped(body, runs, recordedAt)).toEqual({
+    ...body,
+    stats: {
+      ...body.stats,
+      shipped: {
+        total: 3 + 1 + 1,
+        mergedPrs: 3,
+        autoMerged: 1,
+        teamPrsAutoMerged: 1,
+        automationRuns: 1,
+        perWeek: [
+          { weekStart: "2026-11-16", mergedPrs: 1, teamPrsAutoMerged: 0, automationRuns: 1 },
+          { weekStart: "2026-11-23", mergedPrs: 2, teamPrsAutoMerged: 1, automationRuns: 0 },
+        ],
+      },
+    },
+  });
+  const recorded = { window: "all", stats: { shipped: { total: 9 } } };
+  expect(withDemoShipped(recorded, runs, recordedAt)).toBe(recorded);
 });
 
 test("parses snapshot metadata", () => {

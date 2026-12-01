@@ -398,7 +398,7 @@ describe("WorkerState", () => {
       }
     });
 
-    test("listMergedAgentChangeRequestTimes is empty on a registry without merged_at", () => {
+    test("listMergedAgentPrMerges is empty on a registry without merged_at", () => {
       const legacyPath = join(
         tmpdir(),
         `ws-premerge-times-${Date.now()}-${Math.random().toString(36).slice(2)}.db`,
@@ -434,19 +434,19 @@ describe("WorkerState", () => {
 
       // A readonly reader (the dashboard) sees no merge times on the old schema.
       const readonly = new WorkerState(legacyPath, { readonly: true });
-      expect(readonly.listMergedAgentChangeRequestTimes()).toEqual([]);
+      expect(readonly.listMergedAgentPrMerges().map((pr) => pr.mergedAt)).toEqual([]);
       readonly.close();
 
       // Opening it writable adds the columns without inventing merge times.
       const migrated = new WorkerState(legacyPath);
-      expect(migrated.listMergedAgentChangeRequestTimes()).toEqual([]);
+      expect(migrated.listMergedAgentPrMerges().map((pr) => pr.mergedAt)).toEqual([]);
       migrated.close();
       for (const suffix of ["", "-wal", "-shm"]) {
         rmSync(`${legacyPath}${suffix}`, { force: true });
       }
     });
 
-    test("listMergedAgentChangeRequestTimes falls back to merged_at without host_merged_at or close_reason", () => {
+    test("listMergedAgentPrMerges falls back to merged_at without host_merged_at or close_reason", () => {
       const legacyPath = join(
         tmpdir(),
         `ws-merged-times-${Date.now()}-${Math.random().toString(36).slice(2)}.db`,
@@ -486,7 +486,7 @@ describe("WorkerState", () => {
 
       const readonly = new WorkerState(legacyPath, { readonly: true });
       // Only closed rows with a recorded time: open and untimed rows are out.
-      const times = readonly.listMergedAgentChangeRequestTimes();
+      const times = readonly.listMergedAgentPrMerges().map((pr) => pr.mergedAt);
       expect(times).toHaveLength(2);
       expect(times.filter((time): time is number => time !== null).sort((a, b) => a - b)).toEqual([
         111, 222,
@@ -497,7 +497,7 @@ describe("WorkerState", () => {
       }
     });
 
-    test("listMergedAgentChangeRequestTimes prefers the host time and keeps legacy nulls", () => {
+    test("listMergedAgentPrMerges prefers the host time and keeps legacy nulls", () => {
       state.recordAgentPr({ repo: "acme/widgets", prNumber: 1 });
       state.markAgentPrClosed("acme/widgets", 1, "merged", { mergedAt: 1_000 });
       state.recordAgentPr({ repo: "acme/widgets", prNumber: 2 });
@@ -511,7 +511,7 @@ describe("WorkerState", () => {
       );
       state.recordAgentPr({ repo: "acme/widgets", prNumber: 4 });
 
-      const times = state.listMergedAgentChangeRequestTimes();
+      const times = state.listMergedAgentPrMerges().map((pr) => pr.mergedAt);
       // The host time wins over the worker's first-seen time for PR 1; PR 2
       // falls back to the worker clock. The open PR contributes nothing.
       const dated = times.filter((time): time is number => time !== null).sort((a, b) => a - b);
@@ -520,6 +520,20 @@ describe("WorkerState", () => {
       expect(dated[1]).toBeGreaterThan(1_000);
       expect(times).toContain(null);
       expect(times).toHaveLength(3);
+    });
+
+    test("listMergedAgentPrMerges names each PR and listAgentChangeRequestRefs lists open ones too", () => {
+      state.recordAgentPr({ repo: "acme/widgets", prNumber: 1 });
+      state.markAgentPrClosed("acme/widgets", 1, "merged", { mergedAt: 1_000 });
+      state.recordAgentPr({ repo: "acme/widgets", prNumber: 2 });
+
+      expect(state.listMergedAgentPrMerges()).toEqual([
+        { repo: "acme/widgets", prNumber: 1, mergedAt: 1_000 },
+      ]);
+      expect(state.listAgentChangeRequestRefs().sort((a, b) => a.prNumber - b.prNumber)).toEqual([
+        { repo: "acme/widgets", prNumber: 1 },
+        { repo: "acme/widgets", prNumber: 2 },
+      ]);
     });
 
     test("recordAgentPrFromUrl freezes the ticket URL from the tracker active at record time", () => {
