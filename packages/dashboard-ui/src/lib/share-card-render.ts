@@ -199,30 +199,71 @@ function drawLeft(ctx: CanvasRenderingContext2D, scene: ShareCardScene): void {
     { text: content.headline.emphasis, color: C.teal },
     { text: content.headline.after, color: C.fg },
   ];
-  // Shrink long headlines so they keep to three lines.
-  let size = 70;
-  let lines: Run[][] = [];
-  for (; size >= 48; size -= 4) {
-    ctx.font = font(800, size);
-    lines = wrapRuns(ctx, runs, LEFT_WIDTH);
-    if (lines.length <= 3) break;
-  }
+  const hasSplit = content.kind === "agent-time" && !!scene.split && scene.split.totalMs > 0;
+  const layout = fitLeft(ctx, runs, content.body, hasSplit);
+  const { size, lines, body } = layout;
   const lh = Math.round(size * 1.05);
   let y = 60 + 22 + 18 + size;
+  ctx.font = font(800, size);
   drawRuns(ctx, lines, PAD_LEFT, y, lh);
   y += (lines.length - 1) * lh + 30;
 
-  if (content.kind === "agent-time" && scene.split && scene.split.totalMs > 0) {
+  if (hasSplit && scene.split) {
     y = drawSplitBar(ctx, scene.split, y) + 22;
   }
 
-  if (content.body) {
-    ctx.font = font(500, 25);
-    const bodyLines = wrapRuns(ctx, [{ text: content.body, color: C.muted }], LEFT_WIDTH);
-    const brandTop = CARD_HEIGHT - 56 - 36 - 24;
-    const maxLines = Math.max(1, Math.floor((brandTop - y) / 36));
-    drawRuns(ctx, bodyLines.slice(0, maxLines), PAD_LEFT, y + 25, 36);
+  if (body.lines.length > 0) {
+    ctx.font = font(500, body.size);
+    drawRuns(ctx, body.lines, PAD_LEFT, y + body.size, body.lineHeight);
   }
+}
+
+/** Top of the brand row less its gap; the body must end above it. */
+const BODY_LIMIT = CARD_HEIGHT - 56 - 36 - 24;
+
+interface LeftLayout {
+  size: number;
+  lines: Run[][];
+  body: { size: number; lineHeight: number; lines: Run[][] };
+}
+
+/**
+ * The largest headline (then body) size at which the headline keeps to three
+ * lines and every body line fits above the brand row, so no text is cut.
+ */
+function fitLeft(
+  ctx: CanvasRenderingContext2D,
+  runs: Run[],
+  bodyText: string,
+  hasSplit: boolean,
+): LeftLayout {
+  let fallback: LeftLayout | null = null;
+  for (const bodySize of [25, 22, 20]) {
+    for (let size = 70; size >= 44; size -= 4) {
+      ctx.font = font(800, size);
+      const lines = wrapRuns(ctx, runs, LEFT_WIDTH);
+      if (lines.length > 3 && size > 44) continue;
+      ctx.font = font(500, bodySize);
+      const lineHeight = Math.round(bodySize * 1.44);
+      const bodyLines = bodyText
+        ? wrapRuns(ctx, [{ text: bodyText, color: C.muted }], LEFT_WIDTH)
+        : [];
+      const layout = { size, lines, body: { size: bodySize, lineHeight, lines: bodyLines } };
+      const headlineBottom = 60 + 22 + 18 + size + (lines.length - 1) * Math.round(size * 1.05);
+      const bodyTop = headlineBottom + 30 + (hasSplit ? 92 + 22 : 0);
+      const bodyBottom = bodyTop + bodyLines.length * lineHeight;
+      if (bodyLines.length === 0 || bodyBottom <= BODY_LIMIT) return layout;
+      fallback = layout;
+    }
+  }
+  // Nothing fits (an unusually long body): keep the smallest layout, dropping
+  // only the lines that would run into the brand row.
+  const last = fallback as LeftLayout;
+  const headlineBottom =
+    60 + 22 + 18 + last.size + (last.lines.length - 1) * Math.round(last.size * 1.05);
+  const bodyTop = headlineBottom + 30 + (hasSplit ? 92 + 22 : 0);
+  const maxLines = Math.max(1, Math.floor((BODY_LIMIT - bodyTop) / last.body.lineHeight));
+  return { ...last, body: { ...last.body, lines: last.body.lines.slice(0, maxLines) } };
 }
 
 /** Offline vs alongside-me hours, widths to scale. Returns the bar's bottom y. */
