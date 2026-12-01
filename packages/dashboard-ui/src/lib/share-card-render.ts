@@ -8,10 +8,9 @@ import type {
   AgentTimeSplit,
   ShareCardContent,
   ShippedSummary,
-  ShippedWeek,
   WorkingHours,
 } from "@/lib/share-card";
-import { formatCardHours, isWorkingHour } from "@/lib/share-card";
+import { chartWeeks, formatCardHours, isWorkingHour, rankSteps, weekTotal } from "@/lib/share-card";
 
 export const CARD_WIDTH = 1200;
 export const CARD_HEIGHT = 630;
@@ -41,9 +40,6 @@ const PANEL_WIDTH = 500;
 const GAP = 48;
 const LEFT_WIDTH = CARD_WIDTH - PAD_LEFT - PAD_RIGHT - PANEL_WIDTH - GAP;
 const PANEL_X = CARD_WIDTH - PAD_RIGHT - PANEL_WIDTH;
-
-/** Weeks the shipped chart shows at most; older weeks are left off. */
-const MAX_CHART_WEEKS = 12;
 
 export interface ShareCardScene {
   content: ShareCardContent;
@@ -203,36 +199,77 @@ function drawLeft(ctx: CanvasRenderingContext2D, scene: ShareCardScene): void {
     { text: content.headline.emphasis, color: C.teal },
     { text: content.headline.after, color: C.fg },
   ];
-  // Shrink long headlines so they keep to three lines.
-  let size = 70;
-  let lines: Run[][] = [];
-  for (; size >= 48; size -= 4) {
-    ctx.font = font(800, size);
-    lines = wrapRuns(ctx, runs, LEFT_WIDTH);
-    if (lines.length <= 3) break;
-  }
+  const hasSplit = content.kind === "agent-time" && !!scene.split && scene.split.totalMs > 0;
+  const layout = fitLeft(ctx, runs, content.body, hasSplit);
+  const { size, lines, body } = layout;
   const lh = Math.round(size * 1.05);
   let y = 60 + 22 + 18 + size;
+  ctx.font = font(800, size);
   drawRuns(ctx, lines, PAD_LEFT, y, lh);
   y += (lines.length - 1) * lh + 30;
 
-  if (content.kind === "agent-time" && scene.split && scene.split.totalMs > 0) {
+  if (hasSplit && scene.split) {
     y = drawSplitBar(ctx, scene.split, y) + 22;
   }
 
-  if (content.body) {
-    ctx.font = font(500, 25);
-    const bodyLines = wrapRuns(ctx, [{ text: content.body, color: C.muted }], LEFT_WIDTH);
-    const brandTop = CARD_HEIGHT - 56 - 36 - 24;
-    const maxLines = Math.max(1, Math.floor((brandTop - y) / 36));
-    drawRuns(ctx, bodyLines.slice(0, maxLines), PAD_LEFT, y + 25, 36);
+  if (body.lines.length > 0) {
+    ctx.font = font(500, body.size);
+    drawRuns(ctx, body.lines, PAD_LEFT, y + body.size, body.lineHeight);
   }
+}
+
+/** Top of the brand row less its gap; the body must end above it. */
+const BODY_LIMIT = CARD_HEIGHT - 56 - 36 - 24;
+
+interface LeftLayout {
+  size: number;
+  lines: Run[][];
+  body: { size: number; lineHeight: number; lines: Run[][] };
+}
+
+/**
+ * The largest headline (then body) size at which the headline keeps to three
+ * lines and every body line fits above the brand row, so no text is cut.
+ */
+function fitLeft(
+  ctx: CanvasRenderingContext2D,
+  runs: Run[],
+  bodyText: string,
+  hasSplit: boolean,
+): LeftLayout {
+  let fallback: LeftLayout | null = null;
+  for (const bodySize of [25, 22, 20]) {
+    for (let size = 70; size >= 44; size -= 4) {
+      ctx.font = font(800, size);
+      const lines = wrapRuns(ctx, runs, LEFT_WIDTH);
+      if (lines.length > 3 && size > 44) continue;
+      ctx.font = font(500, bodySize);
+      const lineHeight = Math.round(bodySize * 1.44);
+      const bodyLines = bodyText
+        ? wrapRuns(ctx, [{ text: bodyText, color: C.muted }], LEFT_WIDTH)
+        : [];
+      const layout = { size, lines, body: { size: bodySize, lineHeight, lines: bodyLines } };
+      const headlineBottom = 60 + 22 + 18 + size + (lines.length - 1) * Math.round(size * 1.05);
+      const bodyTop = headlineBottom + 30 + (hasSplit ? 92 + 22 : 0);
+      const bodyBottom = bodyTop + bodyLines.length * lineHeight;
+      if (bodyLines.length === 0 || bodyBottom <= BODY_LIMIT) return layout;
+      fallback = layout;
+    }
+  }
+  // Nothing fits (an unusually long body): keep the smallest layout, dropping
+  // only the lines that would run into the brand row.
+  const last = fallback as LeftLayout;
+  const headlineBottom =
+    60 + 22 + 18 + last.size + (last.lines.length - 1) * Math.round(last.size * 1.05);
+  const bodyTop = headlineBottom + 30 + (hasSplit ? 92 + 22 : 0);
+  const maxLines = Math.max(1, Math.floor((BODY_LIMIT - bodyTop) / last.body.lineHeight));
+  return { ...last, body: { ...last.body, lines: last.body.lines.slice(0, maxLines) } };
 }
 
 /** Offline vs alongside-me hours, widths to scale. Returns the bar's bottom y. */
 function drawSplitBar(ctx: CanvasRenderingContext2D, split: AgentTimeSplit, top: number): number {
   const h = 92;
-  const minPart = 150;
+  const minPart = 200;
   const share = split.offlineShare;
   let offlineW = Math.round(LEFT_WIDTH * share);
   if (split.offlineMs > 0 && split.workingMs > 0) {
@@ -322,19 +359,6 @@ function weekLabel(weekStart: string): string {
   return date.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
 }
 
-const weekTotal = (week: ShippedWeek) =>
-  week.mergedPrs + week.teamPrsAutoMerged + week.automationRuns;
-
-/**
- * The recent weeks the chart shows: at most MAX_CHART_WEEKS, starting at the
- * first week with any work so a young install does not open on empty columns.
- */
-export function chartWeeks(weeks: ShippedWeek[]): ShippedWeek[] {
-  const recent = weeks.slice(-MAX_CHART_WEEKS);
-  const first = recent.findIndex((week) => weekTotal(week) > 0);
-  return first <= 0 ? recent : recent.slice(first);
-}
-
 const SERIES = [
   { key: "mergedPrs", label: "PRs merged", color: C.primary },
   { key: "teamPrsAutoMerged", label: "Teammate PRs auto-merged", color: C.teal },
@@ -410,27 +434,6 @@ function drawShippedPanel(ctx: CanvasRenderingContext2D, scene: ShareCardScene):
     top + h - 34,
   );
   return top;
-}
-
-/**
- * Intensity step 1–4 per non-zero value by rank (quartiles), 0 for empty. A
- * worker busy around the clock would otherwise paint every cell the top step.
- */
-export function rankSteps(values: number[]): number[] {
-  const sorted = values.filter((v) => v > 0).sort((a, b) => a - b);
-  if (sorted.length === 0) return values.map(() => 0);
-  return values.map((value) => {
-    if (value <= 0) return 0;
-    // Index of the first equal value, so ties share a step.
-    let lo = 0;
-    let hi = sorted.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if ((sorted[mid] ?? 0) < value) lo = mid + 1;
-      else hi = mid;
-    }
-    return Math.min(4, 1 + Math.floor((lo / sorted.length) * 4));
-  });
 }
 
 function drawAgentTimePanel(ctx: CanvasRenderingContext2D, scene: ShareCardScene): number {

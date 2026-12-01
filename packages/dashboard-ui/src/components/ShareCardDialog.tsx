@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, Copy, Download, Share2 } from "lucide-react";
+import { Check, Copy, Download, Share, Share2 } from "lucide-react";
 
 import { FilterGroup } from "@/components/shared";
 import { Button } from "@/components/ui/button";
@@ -32,6 +32,7 @@ import {
   linkedInShareUrl,
   sharePostText,
   shippedCardContent,
+  SHARE_URL,
   shippedSummary,
   xIntentUrl,
 } from "@/lib/share-card";
@@ -43,6 +44,7 @@ import {
   drawShareCard,
   loadCardFonts,
 } from "@/lib/share-card-render";
+import { shareLinkUrl } from "@/lib/share-link";
 
 const KIND_LABELS: Record<ShareCardKind, string> = {
   shipped: "Shipped",
@@ -95,6 +97,20 @@ export function localStorageOrUndefined(): Storage | undefined {
 }
 
 type Notice = { tone: "ok" | "error"; text: string } | null;
+
+/**
+ * Whether the OS share sheet can take an image file (phones, Safari on macOS,
+ * Chrome on Windows and ChromeOS). There the image goes into the post itself;
+ * elsewhere X and LinkedIn get a link whose preview is the card.
+ */
+export function canShareImages(nav: Navigator | undefined): boolean {
+  try {
+    if (!nav?.canShare || typeof File === "undefined") return false;
+    return nav.canShare({ files: [new File([""], "card.png", { type: "image/png" })] });
+  } catch {
+    return false;
+  }
+}
 
 /** "Share" button for the Stats view; the dialog loads its own stats in the viewer's timezone. */
 export function ShareCardButton({ window: statsWindow }: { window: ShareWindow }) {
@@ -162,6 +178,13 @@ function ShareCardBody({
   const [kind, setKind] = useState<ShareCardKind | null>(initialKind ?? null);
   const [notice, setNotice] = useState<Notice>(null);
   const [fontsReady, setFontsReady] = useState(false);
+  const shareable = useMemo(
+    () => canShareImages(typeof navigator === "undefined" ? undefined : navigator),
+    [],
+  );
+  // Made after each draw, so the share sheet opens inside the click (Safari
+  // refuses navigator.share once the click's activation is spent).
+  const [pngFile, setPngFile] = useState<File | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   const summary = useMemo(() => (stats ? shippedSummary(stats) : null), [stats]);
@@ -196,7 +219,16 @@ function ShareCardBody({
     const ctx = canvasRef.current?.getContext("2d");
     if (!ctx || !content || !summary) return;
     drawShareCard(ctx, { content, summary, split, workingHours: hours });
-  }, [content, summary, split, hours, fontsReady]);
+    if (!shareable || !canvasRef.current) return;
+    let live = true;
+    const name = `devintern-${content.kind}-${statsWindow}.png`;
+    void canvasToPng(canvasRef.current).then((blob) => {
+      if (live) setPngFile(blob ? new File([blob], name, { type: "image/png" }) : null);
+    });
+    return () => {
+      live = false;
+    };
+  }, [content, summary, split, hours, fontsReady, shareable, statsWindow]);
 
   const updateHours = (next: WorkingHours) => {
     setHours(next);
@@ -241,25 +273,30 @@ function ShareCardBody({
     );
   };
 
-  // Intent links cannot carry an image, so copy it first for the viewer to paste.
-  const onPost = async (target: "x" | "linkedin") => {
-    if (!content) return;
-    // Open the tab inside the click so popup blockers allow it, then point it at
-    // the intent once the image is on the clipboard. `noopener` would return null.
-    const popup = window.open("about:blank", "_blank");
-    if (popup) popup.opener = null;
-    const copied = await copyImage();
-    const url = target === "x" ? xIntentUrl(sharePostText(content)) : linkedInShareUrl();
-    if (popup) {
-      popup.location.href = url;
-    } else {
-      window.open(url, "_blank", "noopener");
+  // Intent links cannot carry an image, so they link to a devintern.com page
+  // whose preview image is this card, drawn from the totals in the link.
+  const onPost = (target: "x" | "linkedin") => {
+    if (!content || !summary || !activeKind) return;
+    const link = shareLinkUrl({
+      kind: activeKind,
+      options: { window: statsWindow, showBreakdown, showAgentTime },
+      summary,
+      split,
+      workingHours: hours,
+    });
+    const url = target === "x" ? xIntentUrl(sharePostText(content), link) : linkedInShareUrl(link);
+    window.open(url, "_blank", "noopener");
+    setNotice({ tone: "ok", text: "The card shows as the link preview." });
+  };
+
+  const onShare = async () => {
+    if (!content || !pngFile) return;
+    try {
+      await navigator.share({ files: [pngFile], text: `${sharePostText(content)} ${SHARE_URL}` });
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") return;
+      setNotice({ tone: "error", text: "Sharing failed. Download the image instead." });
     }
-    setNotice(
-      copied
-        ? { tone: "ok", text: "Image copied. Paste it into the post before publishing." }
-        : { tone: "error", text: "Download the image and attach it to the post." },
-    );
   };
 
   if (error) {
@@ -338,25 +375,8 @@ function ShareCardBody({
         ) : null}
       </div>
 
-      <div className="flex flex-col gap-3 border-t border-border pt-4 sm:flex-row sm:items-center">
-        <p
-          role="status"
-          className={
-            notice?.tone === "error"
-              ? "text-xs text-danger sm:mr-auto"
-              : "text-xs text-subtle-foreground sm:mr-auto"
-          }
-        >
-          {notice ? (
-            <>
-              {notice.tone === "ok" ? <Check className="mr-1 inline size-3.5" /> : null}
-              {notice.text}
-            </>
-          ) : (
-            "Totals only. The image is made in your browser and nothing is uploaded."
-          )}
-        </p>
-        <div className="flex flex-wrap gap-2">
+      <div className="flex flex-col gap-3 border-t border-border pt-4">
+        <div className="flex flex-wrap gap-2 sm:justify-end">
           <Button variant="outline" size="sm" onClick={() => void onCopy()}>
             <Copy data-icon="inline-start" />
             Copy image
@@ -365,13 +385,36 @@ function ShareCardBody({
             <Download data-icon="inline-start" />
             Download
           </Button>
-          <Button variant="outline" size="sm" onClick={() => void onPost("linkedin")}>
+          <Button variant="outline" size="sm" onClick={() => onPost("linkedin")}>
             LinkedIn
           </Button>
-          <Button size="sm" onClick={() => void onPost("x")}>
+          <Button variant={shareable ? "outline" : "default"} size="sm" onClick={() => onPost("x")}>
             Post on X
           </Button>
+          {shareable ? (
+            <Button size="sm" disabled={!pngFile} onClick={() => void onShare()}>
+              <Share data-icon="inline-start" />
+              Share image
+            </Button>
+          ) : null}
         </div>
+        <p
+          role="status"
+          className={
+            notice?.tone === "error"
+              ? "text-xs text-danger sm:text-right"
+              : "text-xs text-subtle-foreground sm:text-right"
+          }
+        >
+          {notice ? (
+            <>
+              {notice.tone === "ok" ? <Check className="mr-1 inline size-3.5" /> : null}
+              {notice.text}
+            </>
+          ) : (
+            "Totals only. The image is made in your browser; X and LinkedIn links carry the totals for the preview."
+          )}
+        </p>
       </div>
     </div>
   );
