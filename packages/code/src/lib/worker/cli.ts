@@ -249,10 +249,12 @@ async function runWorkerDoctorSubcommand(args: string[]): Promise<never> {
     );
     const { buildWorkerDoctorReport, readinessExitCode } =
       await import("../observability/readiness-json");
+    const { loadWorkerPlan } = await import("../observability/worker-plan");
     const document = buildWorkerDoctorReport(checks, {
       workspaceDir,
       offline,
       env: { ...process.env },
+      plan: loadWorkerPlan(workspaceDir, workspacePath, { ...process.env }),
     });
     console.log(JSON.stringify(document, null, 2));
     process.exit(readinessExitCode(document.result));

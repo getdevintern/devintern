@@ -77,6 +77,20 @@ test.skipIf(!builtCli)(
         expect(ready.stdout).toContain(line);
       }
       expect(ready.stdout).not.toContain("❌");
+      // "What this worker will do" sits between the checks and the verdict.
+      const planAt = ready.stdout.indexOf("📋 What this worker will do:");
+      expect(planAt).toBeGreaterThan(ready.stdout.indexOf("✅ Dashboard port"));
+      expect(planAt).toBeLessThan(ready.stdout.indexOf("✅ Everything looks good"));
+      for (const line of [
+        "   Tracker: no tracker query",
+        "   Also: 1 automation enabled (0 with open_pr = true), no Sentry monitors, ad-hoc tasks from `devintern worker add`",
+        '   Repo "fixture" (unrecognized host):',
+        "     – no PRs: unrecognized code host",
+        "   Agent: claude-code",
+        "     no quiet hours; usage limits are detected and waited out",
+      ]) {
+        expect(ready.stdout).toContain(line);
+      }
       // Doctor changes nothing: no state database, no lock, no worker.
       expect(existsSync(worker.dbPath)).toBe(false);
       expect(existsSync(worker.lockFile)).toBe(false);
@@ -145,7 +159,14 @@ test.skipIf(!builtCli)(
       ]);
       const readyJson = await doctor(["--json"]);
       expect(readyJson.exitCode).toBe(0);
-      expect(JSON.parse(readyJson.stdout)).toMatchObject({ result: "success" });
+      const readyDocument = JSON.parse(readyJson.stdout);
+      expect(readyDocument).toMatchObject({ result: "success" });
+      expect(readyDocument.plan).toMatchObject({
+        work: { trackerSources: [], automations: { total: 1, enabled: 1, openPr: 0 } },
+        repos: [{ name: "fixture", host: "other", openPrs: { enabled: false } }],
+        agent: { harnessChain: ["claude-code"] },
+        limits: { maxConcurrency: 1, quietHours: null, usageLimits: "detected-and-waited-out" },
+      });
 
       // A busy dashboard port is a warning only.
       blocker = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("busy") });
