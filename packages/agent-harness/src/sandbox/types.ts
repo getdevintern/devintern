@@ -80,6 +80,13 @@ export interface SandboxDetection {
   /** Human-readable reason when unavailable (missing binary, platform, deps). */
   reason?: string;
   version?: string;
+  /**
+   * Per-harness availability that overrides the provider-level result for
+   * that harness. Set when usability depends on the harness (the native
+   * sandbox probes the bwrap each harness runs on Linux); read it through
+   * `detectionForHarness`.
+   */
+  harnesses?: Record<string, SandboxDetection>;
 }
 
 export interface SandboxProvider {

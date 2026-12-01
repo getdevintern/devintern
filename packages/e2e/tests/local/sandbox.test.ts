@@ -401,6 +401,9 @@ test.skipIf(!existsSync(cliPath))(
     mkdirSync(bin, { recursive: true });
     stubHarness(bin, "claude");
     stubHarness(bin, "codex");
+    // On Linux detection runs a bwrap probe; a passing stub keeps this
+    // independent of whether the host's bubblewrap can create namespaces.
+    stubExecutable(bin, "bwrap", "#!/bin/sh\nexit 0\n");
     const baseEnv = sandboxEnvironment(root, home, "native");
     const env = {
       ...baseEnv,
@@ -417,6 +420,44 @@ test.skipIf(!existsSync(cliPath))(
       expect(text).toContain("Harness CLI preflight (native)");
       expect(text).toContain("AGENT_SANDBOX=auto would pick: native");
       expect(text).not.toContain("❌ fails");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+  60_000,
+);
+
+test.skipIf(!existsSync(cliPath) || process.platform !== "linux")(
+  "sandbox doctor reports native unusable when bwrap cannot create namespaces (Ubuntu AppArmor)",
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "devintern-e2e-sandbox-doctor-bwrap-"));
+    const home = createProviderHome(root);
+    const bin = join(home, "bin");
+    mkdirSync(bin, { recursive: true });
+    stubHarness(bin, "codex");
+    // What bwrap prints under kernel.apparmor_restrict_unprivileged_userns=1.
+    stubExecutable(
+      bin,
+      "bwrap",
+      '#!/bin/sh\necho "bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted" >&2\nexit 1\n',
+    );
+    const baseEnv = sandboxEnvironment(root, home, "native");
+    const env = {
+      ...baseEnv,
+      PATH: [bin, runtimeBinDir(), baseEnv.PATH].join(delimiter),
+      AGENT_HARNESS: "codex",
+    };
+    try {
+      const result = await command([process.execPath, cliPath, "sandbox"], root, env);
+      const text = `${result.stdout}\n${result.stderr}`;
+      expect(result.exitCode).toBe(1);
+      expect(text).toContain("❌ fails — native is not usable on this machine");
+      expect(text).toContain("Failed RTM_NEWADDR: Operation not permitted");
+      expect(text).toContain(
+        "Ubuntu's AppArmor blocks unprivileged user namespaces for bwrap; " +
+          "use AGENT_SANDBOX=nono (Landlock, no user namespaces) or docker",
+      );
+      expect(text).not.toContain("AGENT_SANDBOX=auto would pick: native");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
