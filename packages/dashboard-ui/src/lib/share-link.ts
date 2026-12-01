@@ -214,3 +214,36 @@ export function decodeShareLink(params: URLSearchParams): ShareCardModel | null 
     workingHours: DEFAULT_WORKING_HOURS,
   };
 }
+
+/** devintern.com endpoint that turns a share link into a short `/s/<id>` one. */
+export const SHORTEN_URL = "https://devintern.com/api/share";
+
+/**
+ * A short devintern.com link for `longUrl`, or `longUrl` itself when the
+ * service is unreachable or slow: a long link still previews the card.
+ */
+export async function shortenShareLink(
+  longUrl: string,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs = 4000,
+): Promise<string> {
+  const query = longUrl.split("?")[1];
+  if (!query) return longUrl;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetchImpl(SHORTEN_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query }),
+      signal: controller.signal,
+    });
+    if (!response.ok) return longUrl;
+    const { url } = (await response.json()) as { url?: unknown };
+    return typeof url === "string" && url.startsWith("https://devintern.com/s/") ? url : longUrl;
+  } catch {
+    return longUrl;
+  } finally {
+    clearTimeout(timer);
+  }
+}

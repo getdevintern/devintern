@@ -8,7 +8,7 @@ import {
   shippedCardContent,
 } from "@/lib/share-card";
 import type { ShippedSummary } from "@/lib/share-card";
-import { decodeShareLink, shareLinkUrl } from "@/lib/share-link";
+import { decodeShareLink, shareLinkUrl, shortenShareLink } from "@/lib/share-link";
 import type { ShareLinkScene } from "@/lib/share-link";
 
 const HOUR = 3_600_000;
@@ -111,5 +111,35 @@ describe("share links", () => {
     expect(broken("t", null)).toBeNull();
     expect(decodeShareLink(new URLSearchParams("v=1&k=shipped&w=7d&n=0.0.0.0"))).toBeNull();
     expect(decodeShareLink(new URLSearchParams("v=1&k=shipped&w=7d&n=1.0.0.0&wk=bad"))).toBeNull();
+  });
+});
+
+describe("short share links", () => {
+  const long = "https://devintern.com/s?v=1&k=shipped&w=7d&n=1.0.0.0";
+  const respond = (status: number, body: unknown) =>
+    (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch;
+
+  test("sends only the query and returns the short link", async () => {
+    let sent: unknown;
+    const fetchImpl = (async (_url: string, init: RequestInit) => {
+      sent = JSON.parse(String(init.body));
+      return new Response(JSON.stringify({ url: "https://devintern.com/s/abcDEF1234" }));
+    }) as unknown as typeof fetch;
+    expect(await shortenShareLink(long, fetchImpl)).toBe("https://devintern.com/s/abcDEF1234");
+    expect(sent).toEqual({ query: "v=1&k=shipped&w=7d&n=1.0.0.0" });
+  });
+
+  test("falls back to the long link on errors, odd replies, or a timeout", async () => {
+    expect(await shortenShareLink(long, respond(503, { error: "x" }))).toBe(long);
+    expect(await shortenShareLink(long, respond(200, { url: "https://evil.test/x" }))).toBe(long);
+    const failing = (async () => {
+      throw new Error("offline");
+    }) as unknown as typeof fetch;
+    expect(await shortenShareLink(long, failing)).toBe(long);
+    const hanging = ((_url: string, init: RequestInit) =>
+      new Promise((_resolve, reject) => {
+        init.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+      })) as unknown as typeof fetch;
+    expect(await shortenShareLink(long, hanging, 10)).toBe(long);
   });
 });
