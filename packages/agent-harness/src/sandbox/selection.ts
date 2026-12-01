@@ -123,6 +123,20 @@ export function incompatibleSandboxMessage(sandboxName: string, harnessName: str
   );
 }
 
+/**
+ * A provider's detection as it applies to one harness.
+ *
+ * @param detection - Provider-level detection.
+ * @param harnessName - Harness to resolve; omitted → the provider-level result.
+ * @returns The per-harness entry when the provider reports one, else `detection`.
+ */
+export function detectionForHarness(
+  detection: SandboxDetection,
+  harnessName?: string,
+): SandboxDetection {
+  return (harnessName && detection.harnesses?.[harnessName]) || detection;
+}
+
 /** Whether a provider can wrap the harness (no harness → any provider). */
 function supports(provider: SandboxProvider, harnessName?: string): boolean {
   return !harnessName || !provider.supportsHarness || provider.supportsHarness(harnessName);
@@ -142,7 +156,9 @@ export function pickAutoSandboxProvider(
   return detections
     .filter(
       ({ provider, detection }) =>
-        detection.available && provider.priority > 0 && supports(provider, harnessName),
+        detectionForHarness(detection, harnessName).available &&
+        provider.priority > 0 &&
+        supports(provider, harnessName),
     )
     .sort((a, b) => b.provider.priority - a.provider.priority)[0];
 }
@@ -209,11 +225,14 @@ export function decideHarnessSandbox(input: HarnessSandboxDecisionInput): Harnes
 
   // Validate before the nesting decision: an unusable explicit request must
   // surface instead of silently inheriting the enclosing sandbox.
-  const detection = detections.find((d) => d.provider.name === requested)?.detection ?? {
+  const providerDetection = detections.find((d) => d.provider.name === requested)?.detection ?? {
     available: false,
     reason: "not detected",
   };
+  const detection = detectionForHarness(providerDetection, harnessName);
   if (!detection.available) {
+    const scope =
+      detection !== providerDetection && harnessName ? ` for the "${harnessName}" harness` : "";
     return {
       kind: "error",
       requested,
@@ -221,7 +240,7 @@ export function decideHarnessSandbox(input: HarnessSandboxDecisionInput): Harnes
       reason: "unavailable",
       provider,
       message:
-        `Sandbox provider "${requested}" is not usable on this machine: ` +
+        `Sandbox provider "${requested}" is not usable on this machine${scope}: ` +
         `${detection.reason ?? "unavailable"}. Install it, or use AGENT_SANDBOX=auto or none.`,
     };
   }

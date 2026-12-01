@@ -167,6 +167,7 @@ export { probeCommand, unsupportedPlatform } from "./sandbox/probe.js";
 export {
   decideHarnessSandbox,
   describeSandboxDecision,
+  detectionForHarness,
   incompatibleSandboxMessage,
   pickAutoSandboxProvider,
   resolveHarnessSandboxDecision,

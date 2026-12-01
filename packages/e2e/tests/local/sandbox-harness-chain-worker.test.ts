@@ -12,8 +12,10 @@
  */
 
 import { expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
+import { delimiter, join } from "node:path";
 import { configureFailover, invocationCount, stubDiagnostics } from "../../helpers/harness-stubs";
+import { stubExecutable } from "../../helpers/sandbox";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
 
 test.skipIf(!existsSync(cliPath))(
@@ -22,6 +24,12 @@ test.skipIf(!existsSync(cliPath))(
     const worker = new WorkerFixture({ env: { AGENT_SANDBOX: "native" } });
     try {
       await worker.prepare();
+      // Native detection probes bwrap on Linux; a passing stub keeps the test
+      // independent of whether the host's bubblewrap can create namespaces.
+      const stubBin = join(worker.root, "bwrap-stub");
+      mkdirSync(stubBin, { recursive: true });
+      stubExecutable(stubBin, "bwrap", "#!/bin/sh\nexit 0\n");
+      worker.env.PATH = [stubBin, worker.env.PATH].join(delimiter);
       const stubs = configureFailover(worker, { fallbackHarness: "opencode" });
       expect(worker.env.AGENT_HARNESS).toBe("claude-code,opencode");
       const task = await worker.addTask({

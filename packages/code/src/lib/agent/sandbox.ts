@@ -15,6 +15,7 @@ import { existsSync } from "fs";
 import {
   decideHarnessSandbox,
   detectSandboxProviders,
+  detectionForHarness,
   pickAutoSandboxProvider,
   resolveHarnessChain,
   resolveSandbox,
@@ -218,7 +219,9 @@ function describeProviders(
   linux: boolean,
 ): string[] {
   const lines: string[] = ["Providers on this machine:\n"];
-  for (const { provider, detection } of detections) {
+  for (const { provider, detection: providerDetection } of detections) {
+    // Availability for the configured harness (native probes per harness).
+    const detection = detectionForHarness(providerDetection, harnessName);
     const notes: string[] = [];
     if (provider.priority <= 0) notes.push("explicit-only, never picked by auto");
     if (provider.supportsHarness && !provider.supportsHarness(harnessName)) {
@@ -479,11 +482,14 @@ function describeNextRunDecision(
           };
         case "unavailable": {
           const detection = detections.find((d) => d.provider.name === decision.requested);
+          const reason = detection
+            ? detectionForHarness(detection.detection, decision.harnessName).reason
+            : undefined;
           return {
             text:
               `❌ fails — ${decision.requested} is not usable on this machine ` +
               "(an explicit provider is never silently skipped):",
-            more: [detection?.detection.reason ?? "unavailable"],
+            more: [reason ?? "unavailable"],
           };
         }
         case "incompatible":
