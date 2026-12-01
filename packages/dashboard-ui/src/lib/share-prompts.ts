@@ -198,12 +198,16 @@ export function sharePromptCandidates({
     }
   }
 
+  // The card opens on the rolling last 7 days, not the calendar week `bestWeek`
+  // scores, so offer it only while those 7 days still hold at least the best
+  // week's merges, and quote the count the card will show.
   const best = allTime ? bestWeek(allTime, now) : null;
-  if (best) {
+  const weekPrs = week ? mergedPrs(week) : 0;
+  if (best && weekPrs >= best.mergedPrs) {
     prompts.push({
       id: `best-week:${best.weekStart}`,
       kind: "best-week",
-      message: `Best week yet: ${best.mergedPrs.toLocaleString("en-US")} PRs merged.`,
+      message: `Best week yet: ${weekPrs.toLocaleString("en-US")} PRs merged.`,
       card: "shipped",
       window: "7d",
     });

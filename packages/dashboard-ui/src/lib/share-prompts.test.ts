@@ -189,12 +189,25 @@ describe("best week", () => {
       weekStart: "2026-11-23",
       mergedPrs: 9,
     });
-    const found = candidates({}, { mergedPrs: 31, perWeek: history });
+    const found = candidates({ mergedPrs: 9 }, { mergedPrs: 31, perWeek: history });
     expect(found[0]).toMatchObject({
       kind: "best-week",
       card: "shipped",
       window: "7d",
       message: "Best week yet: 9 PRs merged.",
+    });
+  });
+
+  test("quotes the rolling 7 days the card shows, and drops out once they fall below", () => {
+    // Midweek the rolling 7 days lost most of the best week: title and card would disagree.
+    const kinds = candidates({ mergedPrs: 3 }, { mergedPrs: 31, perWeek: history }).map(
+      (prompt) => prompt.kind,
+    );
+    expect(kinds).not.toContain("best-week");
+    const found = candidates({ mergedPrs: 11 }, { mergedPrs: 31, perWeek: history });
+    expect(found[0]).toMatchObject({
+      kind: "best-week",
+      message: "Best week yet: 11 PRs merged.",
     });
   });
 
