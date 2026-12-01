@@ -20,6 +20,8 @@ import { computeRunActivity, hostTimeZone } from "./run-activity";
 import type { RunActivity } from "./run-activity";
 import { configureSqliteConnection } from "./sqlite";
 import { initRunsSchema } from "./run-schema";
+import { listShippedRunCandidates } from "./run-shipped";
+import type { ShippedRunCandidates } from "./run-shipped";
 import { appendStageRow, replaceStageRows } from "./run-stage-rows";
 import { prepareQueueDbDirectory, resolveQueueDbPath } from "./webhook-queue";
 import { runOutputsDir, runOutputsPath } from "../workspace/paths";
@@ -1020,6 +1022,11 @@ export class RunStore {
       byOriginStatus,
       activity: computeRunActivity(rows, timeZone, since, now),
     };
+  }
+
+  /** Succeeded auto-merge and automation runs for the stats "shipped" metric. */
+  listShippedRunCandidates(since: number): ShippedRunCandidates {
+    return listShippedRunCandidates(this.db, since);
   }
 
   /**

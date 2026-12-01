@@ -26,6 +26,7 @@ import {
   SNAPSHOT_DATA_DIR,
   snapshotFile,
   withDemoMergedPrs,
+  withDemoShipped,
 } from "./demo-snapshot";
 
 /** Whether this build serves a recorded snapshot instead of a live server. */
@@ -172,6 +173,7 @@ export function createDemoFetch(options: DemoFetchOptions): typeof fetch {
     if (target.split("?")[0] === "/api/stats") {
       // Count merges at recording time, before the rebase shifts the weeks.
       body = withDemoMergedPrs(body, await recordedMergedPrs(), loadedAt - delta);
+      body = withDemoShipped(body, await recordedRuns(), loadedAt - delta);
     }
     return jsonResponse(200, rebaseTimestamps(body, delta));
   };
