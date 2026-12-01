@@ -1,7 +1,7 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "ignoreExportsUsedInFile": true,
-  "ignoreBinaries": ["chcp", "nono", "sbx"],
+  "ignoreBinaries": ["chcp", "nono", "sbx", "systemd-run"],
   "ignoreDependencies": ["bun-types"],
   "workspaces": {
     ".": {

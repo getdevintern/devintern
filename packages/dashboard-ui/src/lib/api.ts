@@ -6,6 +6,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { StatsShipped } from "@/lib/api-stats";
 
 export type RunOrigin =
   | "task"
@@ -669,11 +670,9 @@ export interface StatsResponse {
     runsPerWeek: { weekStart: string; count: number }[];
     /** Agent PRs merged in the window. Absent from older workers. */
     mergedPrs?: number;
-    /**
-     * Merged PRs per week: `runsPerWeek` buckets plus merge-only weeks.
-     * Absent from older workers.
-     */
+    /** Merged PRs per week: `runsPerWeek` buckets plus merge-only weeks. Absent from older workers. */
     mergedPrsPerWeek?: { weekStart: string; count: number }[];
+    shipped?: StatsShipped; // Absent from older workers.
     medianDurationMs: number | null;
     byHarness: {
       harness: string;

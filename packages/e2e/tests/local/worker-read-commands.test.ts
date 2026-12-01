@@ -249,6 +249,14 @@ test.skipIf(!builtCli)(
       expect(stats.stats?.totals.byStatus.succeeded).toBe(1);
       expect(stats.stats?.byOrigin.local).toBe(1);
       expect(stats.stats?.mergedPrs).toBe(0);
+      // One local run and no merges or automation runs: nothing shipped yet.
+      expect(stats.stats?.shipped).toMatchObject({
+        total: 0,
+        mergedPrs: 0,
+        autoMerged: 0,
+        teamPrsAutoMerged: 0,
+        automationRuns: 0,
+      });
       expect((await cliAutomations(worker)).map((automation) => automation.id)).toEqual([
         AUTOMATION_ID,
       ]);
@@ -359,6 +367,9 @@ test.skipIf(!builtCli)(
       }
       const statsText = await worker.runCli(["worker", "stats", "--window", "all"]);
       expect(statsText.stdout).toContain("PRs merged:");
+      expect(statsText.stdout).toContain(
+        "Shipped:          0 (0 PRs merged, 0 teammate PRs auto-merged, 0 automation runs)",
+      );
       const statusText = await worker.runCli(["worker", "status"]);
       expect(statusText.stdout).toContain("Worker:     stopped");
       const queueText = await worker.runCli(["worker", "queue"]);
