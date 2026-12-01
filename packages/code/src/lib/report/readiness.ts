@@ -11,6 +11,7 @@ import type { ReportRedactionOptions } from "./redact";
 import type {
   ReportReadiness,
   ReportReadinessCheck,
+  ReportReadinessInput,
   ReportReadinessSource,
   ReportReadinessStatus,
   ReportSandboxVerdict,
@@ -54,6 +55,28 @@ function redactSandbox(
 }
 
 /**
+ * Replaces workspace identifiers in one pass. Each must stand on its own
+ * (no letter or digit on either side), so a repo named `api` leaves "rapid"
+ * alone while `api-github` or `"api"` is still masked. Alternatives are tried
+ * longest first, so a remote or slug wins over a name it contains; a single
+ * pass never re-masks a placeholder (a repo named `repo` stays `<repo>`).
+ */
+function identifierMasker(
+  entries: NonNullable<ReportReadinessInput["identifiers"]>,
+): (text: string) => string {
+  const replacements = new Map<string, string>();
+  for (const entry of [...entries].sort((a, b) => b.text.length - a.text.length)) {
+    if (entry.text.trim() && !replacements.has(entry.text)) {
+      replacements.set(entry.text, entry.replacement);
+    }
+  }
+  if (replacements.size === 0) return (text) => text;
+  const alternatives = [...replacements.keys()].map(escapeRegExp).join("|");
+  const pattern = new RegExp(`(?<![A-Za-z0-9])(?:${alternatives})(?![A-Za-z0-9])`, "g");
+  return (text) => text.replace(pattern, (match) => replacements.get(match) ?? match);
+}
+
+/**
  * Run a readiness source within a time budget and redact its result.
  *
  * Never throws: a failing or slow source yields `{ error }` so the report is
@@ -68,12 +91,9 @@ export async function buildReportReadiness(
   redaction: ReportRedactionOptions,
   timeoutMs: number = DEFAULT_READINESS_TIMEOUT_MS,
 ): Promise<ReportReadiness | undefined> {
-  let identifiers: Array<{ pattern: RegExp; replacement: string }> = [];
-  const redact = (text: string, maxChars = MAX_DETAIL_CHARS): string => {
-    let out = text;
-    for (const { pattern, replacement } of identifiers) out = out.replace(pattern, replacement);
-    return redactReportText(out, { ...redaction, maxChars });
-  };
+  let maskIdentifiers = (text: string): string => text;
+  const redact = (text: string, maxChars = MAX_DETAIL_CHARS): string =>
+    redactReportText(maskIdentifiers(text), { ...redaction, maxChars });
   let timer: ReturnType<typeof setTimeout> | undefined;
   // Aborted when the budget runs out, so the source stops its remaining
   // probes instead of running on unobserved in a long-lived process.
@@ -91,14 +111,7 @@ export async function buildReportReadiness(
     const input = await Promise.race([source(controller.signal), timeout]);
     if (!input) return undefined;
     if (!redaction.shareIdentifiers) {
-      // Longest first so a slug is masked before a name it contains.
-      identifiers = (input.identifiers ?? [])
-        .filter((entry) => entry.text.trim().length > 0)
-        .sort((a, b) => b.text.length - a.text.length)
-        .map((entry) => ({
-          pattern: new RegExp(escapeRegExp(entry.text), "g"),
-          replacement: entry.replacement,
-        }));
+      maskIdentifiers = identifierMasker(input.identifiers ?? []);
     }
     const checks: ReportReadinessCheck[] = input.checks.slice(0, MAX_CHECKS).map((check) => ({
       id: redact(check.id, MAX_ID_CHARS),

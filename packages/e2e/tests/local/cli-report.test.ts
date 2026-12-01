@@ -488,5 +488,16 @@ describe.skipIf(!builtCli)("devintern report", () => {
       ],
       "readiness",
     );
+    // Bare names too: doctor details can print a work-source, repo, or team
+    // name without quotes (`payments-squad: skipped (--offline)`).
+    expectNoLeaks(
+      JSON.stringify(readiness),
+      [
+        ["bare team name", "payments-squad"],
+        ["bare repo name", "billing-service"],
+      ],
+      "readiness",
+    );
+    expect(JSON.stringify(readiness)).toContain("<team>");
   }, 30_000);
 });

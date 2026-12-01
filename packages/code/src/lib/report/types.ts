@@ -119,8 +119,8 @@ export interface ReportReadinessInput {
   checks: Array<{ id: string; status: string; detail?: string }>;
   sandbox?: ReportSandboxVerdict;
   /**
-   * Workspace identifiers (other repositories' slugs, quoted repo and team
-   * names) masked as literals unless the user shares identifiers.
+   * Workspace identifiers (repository remotes and slugs, repo and team names)
+   * masked wherever they stand alone, unless the user shares identifiers.
    */
   identifiers?: Array<{ text: string; replacement: string }>;
 }
