@@ -24,6 +24,7 @@ import { configureSqliteConnection } from "./sqlite";
 import { buildTicketUrl } from "../task/ticket-url";
 import { prepareQueueDbDirectory, resolveQueueDbPath } from "./webhook-queue";
 import { notifyPrClosed, notifyPrOpened } from "../notifications/event-rules";
+import { isPrRef } from "./pr-ref";
 import { parseRunId, RUN_ID_ENV } from "./run-outputs";
 import {
   abandonDeferredPrRuns,
@@ -834,8 +835,8 @@ export class WorkerState {
   }
 
   /**
-   * Merge times of agent-created change requests, for the stats window and
-   * weekly series. Uses the host-reported merge time when recorded and the
+   * Merged agent-created change requests (repository, number, merge time), for
+   * the stats window, weekly series, and shipped metric. Uses the host-reported merge time when recorded and the
    * worker's first-seen time otherwise (the same `mergedAt` the merged list
    * exposes). A `null` marks a PR known merged before merge times were
    * recorded, so callers can count it only in all-time results.
@@ -843,7 +844,7 @@ export class WorkerState {
    * A readonly database that predates the `merged_at` column has no recorded
    * merge times and returns an empty list.
    */
-  listMergedAgentChangeRequestTimes(): (number | null)[] {
+  listMergedAgentPrMerges(): { repo: string; prNumber: number; mergedAt: number | null }[] {
     const columns = readColumnNames(this.db, "agent_prs");
     if (!columns.includes("merged_at")) return [];
     // Host merge time is authoritative; the worker clock is the fallback.
@@ -857,11 +858,29 @@ export class WorkerState {
       : "merged_at IS NOT NULL";
     const rows = this.db
       .query(
-        `SELECT ${mergedAt} AS merged_at FROM agent_prs
+        `SELECT repo, pr_number, ${mergedAt} AS merged_at FROM agent_prs
          WHERE state = 'closed' AND ${where}`,
       )
-      .all() as { merged_at: number | null }[];
-    return rows.map((row) => row.merged_at);
+      .all() as { repo: unknown; pr_number: unknown; merged_at: number | null }[];
+    // SQLite does not enforce column types: skip a corrupted row (like
+    // `mapAgentPrRows`) rather than let it throw in the stats computation.
+    return rows.flatMap((row) =>
+      isPrRef(row) ? [{ repo: row.repo, prNumber: row.pr_number, mergedAt: row.merged_at }] : [],
+    );
+  }
+
+  /**
+   * Repository and number of every agent-created change request, open or
+   * closed, so stats can tell a teammate's PR from the agent's own.
+   */
+  listAgentChangeRequestRefs(): { repo: string; prNumber: number }[] {
+    const rows = this.db.query(`SELECT repo, pr_number FROM agent_prs`).all() as {
+      repo: unknown;
+      pr_number: unknown;
+    }[];
+    return rows.flatMap((row) =>
+      isPrRef(row) ? [{ repo: row.repo, prNumber: row.pr_number }] : [],
+    );
   }
 
   /**

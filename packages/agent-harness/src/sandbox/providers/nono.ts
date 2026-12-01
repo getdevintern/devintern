@@ -69,7 +69,7 @@ import { spawnSync } from "child_process";
 import { existsSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "fs";
 import type { Dirent } from "fs";
 import { tmpdir } from "os";
-import { join, relative } from "path";
+import { dirname, isAbsolute, join, relative } from "path";
 import { findInPath } from "../../resolver.js";
 import { bunSandboxOverlay, trySandboxBunEnv } from "../bun-env.js";
 import type { BunSandboxEnv } from "../bun-env.js";
@@ -412,6 +412,47 @@ function preflightLandlockGrants(
   return current;
 }
 
+/**
+ * Grants for the policy's working set: everything writable, or for a read-only
+ * run the working directory read-only plus the temp directory.
+ *
+ * @param policy - The run's sandbox policy.
+ * @param bunCache - Bun's per-workspace cache, when the overlay applies.
+ */
+function workingGrants(policy: SandboxPolicy, bunCache: string | undefined): NonoGrant[] {
+  const writable = policy.readOnlyWorkingDir
+    ? readOnlyRunWritable(policy.workingDir)
+    : new Set([policy.workingDir, ...policy.writablePaths, ...(bunCache ? [bunCache] : [])]);
+  const grants: NonoGrant[] = [...writable]
+    .filter((p) => existsSync(p))
+    .map((path) => ({ flag: "--allow" as const, path }));
+  if (policy.readOnlyWorkingDir && existsSync(policy.workingDir)) {
+    grants.push({ flag: "--read", path: policy.workingDir });
+  }
+  return grants;
+}
+
+/**
+ * Writable paths for a read-only run: the temp directory only, and not even
+ * that when the working directory lives inside it.
+ *
+ * @param workingDir - The run's working directory.
+ */
+function readOnlyRunWritable(workingDir: string): Set<string> {
+  const temp = process.platform === "darwin" ? dirname(tmpdir()) : tmpdir();
+  const rel = relative(temp, workingDir);
+  const insideTemp = rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+  if (insideTemp) {
+    // The base profiles keep the temp directory writable, and nono cannot deny
+    // inside an allowed path, so this run is not read-only.
+    console.warn(
+      `⚠️  ${workingDir} is inside the temp directory, which nono keeps writable: ` +
+        "this read-only run can still write to it.",
+    );
+  }
+  return new Set(insideTemp ? [] : [temp]);
+}
+
 export class NonoSandboxProvider implements SandboxProvider {
   readonly name = "nono";
   readonly displayName = "nono (kernel sandbox)";
@@ -488,12 +529,10 @@ export class NonoSandboxProvider implements SandboxProvider {
     // from starting.
     const bun = trySandboxBunEnv(undefined, policy.workingDir);
 
-    // Read+write: the policy's writable set.
-    const writable = new Set([policy.workingDir, ...policy.writablePaths]);
-    if (bun) writable.add(bun.writablePath);
-    for (const p of writable) {
-      if (existsSync(p)) grants.push({ flag: "--allow", path: p });
-    }
+    // Read+write: the policy's writable set. A read-only run keeps only the
+    // temp directory (unless it contains the working directory); the working
+    // directory itself is readable, not writable.
+    grants.push(...workingGrants(policy, bun?.writablePath));
 
     // Read+write: the harness's own state (session files, settings). Without
     // this the agent exits at startup (observed with claude-code, which also

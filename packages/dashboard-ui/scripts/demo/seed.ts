@@ -28,7 +28,7 @@ import {
   featuredDelivery,
   featuredReviewDetail,
 } from "./seed-featured";
-import { seedAutoMergeHold } from "./seed-pr-activity";
+import { SHIPPED_AUTOMATION_RUNS, seedAutoMergeHold, seedAutoMerges } from "./seed-pr-activity";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -679,6 +679,9 @@ RUNS.push({
   pr: 4403,
 });
 
+// Automation runs that did their job without opening a PR (Stats "shipped").
+RUNS.push(...SHIPPED_AUTOMATION_RUNS);
+
 // Cron automations ran at their real last occurrence.
 for (const [id, cron] of Object.entries(CRONS)) {
   const latest = RUNS.filter((r) => r.automation === id).sort((a, b) => a.start - b.start)[0];
@@ -974,6 +977,8 @@ for (const id of [
 }
 
 seedAutoMergeHold({ db, store, startedAt: ago(35) });
+// Auto-merge merged some agent PRs, and a few teammates' PRs (Stats "shipped").
+seedAutoMerges({ db, store, runs: RUNS, ago });
 const delegatingRunId = idByAutomation.get(DELEGATING_AUTOMATION);
 if (delegatingRunId !== undefined) {
   seedLineage({

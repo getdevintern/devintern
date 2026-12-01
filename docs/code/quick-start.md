@@ -4,7 +4,7 @@ sidebarLabel: "Quick Start"
 description: "Use when installing DevIntern Code for the first time: set up a worker that turns ready tracker tickets into pull requests, or run one task by hand."
 section: "Automation"
 order: 0
-dateModified: 2026-11-27
+dateModified: 2026-12-01
 tags: ["devintern/code", "quick start", "worker", "jira", "github", "cli"]
 ---
 
@@ -18,7 +18,7 @@ Prefer to set up from a chat? Install the [devintern-setup skill](agent-skills.m
 
 ## Prerequisites
 
-- A Linux or macOS machine that will run the worker, with `git`
+- A Linux or macOS machine that will run the worker, with `git`. For a VPS or cloud VM, see [Run DevIntern on a Cloud VM](./cloud-vm.md)
 - A clone of your project's repository on that machine
 - A task tracker account with API access, or a folder of markdown tasks
 - A token for your source-control host so the worker can push and open PRs. For GitHub, see [GitHub authentication](./configuration.md#github-authentication); a signed-in GitHub CLI (`gh`) is reused when `GITHUB_TOKEN` is unset

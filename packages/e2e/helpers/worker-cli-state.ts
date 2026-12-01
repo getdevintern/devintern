@@ -181,6 +181,14 @@ export interface CliStats {
     totals: { runs: number; byStatus: Record<string, number> };
     byOrigin: Record<string, number>;
     mergedPrs?: number;
+    shipped?: {
+      total: number;
+      mergedPrs: number;
+      autoMerged: number;
+      teamPrsAutoMerged: number;
+      automationRuns: number;
+      perWeek: { weekStart: string }[];
+    };
   } | null;
 }
 

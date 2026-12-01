@@ -14,6 +14,8 @@ import { parseEstimationEntries } from "../automation/estimation-config";
 import type { EstimationConfig } from "../automation/estimation-config";
 import { parseToml } from "./toml";
 import { parseExecutionMemory } from "./config-memory";
+import { isAutomationsOnly, readWorkerMode, validateAutomationsOnly } from "./worker-mode";
+import { parseDailyCaps } from "./config-daily-caps";
 import { readTeamPrFlags } from "./config-team-prs";
 import { parseTrackerSettings } from "./tracker-settings";
 import { validateManualOnlyReferences, workerWorkspaceView } from "./manual-only";
@@ -174,13 +176,12 @@ export function parseWorkspaceConfig(
   );
   validateAutoMergeRules(workspace.autoMerge, repos, errors);
 
-  // Only the worker polls. A workspace whose repos are all manual-only (used
-  // for local CLI runs) needs no pollable fleet tracker. Single-defaults mode
-  // requires one; with [[teams]] every team brings its own (a
-  // [defaults].tracker alongside teams is still honored for any team that
-  // omits one).
+  // Only the worker polls. A workspace whose repos are all manual-only (used for local CLI
+  // runs) needs no pollable fleet tracker. Single-defaults mode requires one; with [[teams]]
+  // every team brings its own (a [defaults].tracker alongside teams is still honored for any
+  // team that omits one). An automations-only worker polls none.
   const hasWorkerRepos = repos.length === 0 || repos.some((repo) => !repo.manualOnly);
-  if (hasWorkerRepos) {
+  if (hasWorkerRepos && !isAutomationsOnly({ workspace })) {
     if (!tracker && teams.length === 0 && errorMonitorTables.length === 0) {
       errors.push('[defaults].tracker is required (e.g. tracker = "jira").');
     }
@@ -209,6 +210,7 @@ export function parseWorkspaceConfig(
     repoNames,
   });
   errors.push(...automationResult.errors);
+  validateAutomationsOnly(workspace, automationResult.automations, errors);
 
   const workerTable = asTable(document.worker, "[worker]", errors);
   const schedule = parseWorkerScheduleSection(workerTable.schedule, "[worker.schedule]");
@@ -310,7 +312,8 @@ function parseWorkspaceSettings(
         message: "[workspace.execution].max_concurrency_per_repo must be a positive integer.",
       },
     ) ?? DEFAULT_MAX_CONCURRENCY_PER_REPO;
-  const { memory, jobMemoryMaxPercent } = parseExecutionMemory(executionTable, errors);
+  const memory = parseExecutionMemory(executionTable, errors);
+  const dailyCaps = parseDailyCaps(executionTable, errors);
   if (maxConcurrencyPerRepo > maxConcurrency) {
     errors.push(
       "[workspace.execution].max_concurrency_per_repo cannot exceed [workspace.execution].max_concurrency.",
@@ -352,7 +355,8 @@ function parseWorkspaceSettings(
   const gitAuthor = readGitAuthor(workspaceTable, "[workspace]", errors);
 
   return {
-    execution: { isolation, maxConcurrency, maxConcurrencyPerRepo, memory, jobMemoryMaxPercent },
+    mode: readWorkerMode(workspaceTable, errors),
+    execution: { isolation, maxConcurrency, maxConcurrencyPerRepo, ...memory, ...dailyCaps },
     worktreesTtlDays,
     dashboard,
     dashboardPort,

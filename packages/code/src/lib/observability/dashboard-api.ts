@@ -81,6 +81,7 @@ import { scheduledJobRunFilter, toAutomationView } from "./dashboard-automation-
 import type { DashboardAutomationView } from "./dashboard-automation-view";
 import { RUN_ORIGINS, RUN_STATUSES } from "./dashboard-run-filters";
 import { withAgentStartFailures } from "./agent-start-health";
+import { withDailyCap } from "../worker/daily-cap";
 
 const STATS_WINDOWS: Record<string, number | null> = {
   "7d": 7 * 24 * 60 * 60 * 1000,
@@ -1444,6 +1445,8 @@ export function handleWorkerStatus(data: DashboardData, serverPid?: number): Api
       ...(sources.error !== undefined ? { sourcesError: sources.error } : {}),
       // Additive, only when present: tasks whose agent CLI failed to start.
       ...withAgentStartFailures(data.dbPath),
+      // Additive, only when a per-day cap is configured: today's usage.
+      ...withDailyCap(data.workspaceDir, data.dbPath),
     },
   };
 }

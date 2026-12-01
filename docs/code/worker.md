@@ -4,12 +4,14 @@ sidebarLabel: "Worker"
 description: "Use when running DevIntern as a long-running worker that picks up tracker tasks, handles PR reviews and CI failures, and runs as a service."
 section: "Automation"
 order: 2
-dateModified: 2026-11-28
+dateModified: 2026-12-01
 ---
 
 # Worker Daemon
 
 `devintern worker` runs DevIntern as a long-running daemon on your own machine. It picks up work for every repository in your [workspace](./workspaces.md) and runs it locally. Your code, credentials, and agent runs stay on your machine.
+
+To run it on a VPS or cloud VM, see [Run DevIntern on a Cloud VM](./cloud-vm.md).
 
 ## What the worker handles
 
@@ -161,6 +163,19 @@ devintern worker doctor [--workspace <path>] [--offline] [--json] [--test-notifi
 ```
 
 It checks that `workspace.toml` parses, that there is something to acquire, tracker credentials per team, a dry run of each `task_query` (with match counts), access to each repository, whether the GitHub credential can read CI status when `auto_merge` or `ci_failure_fix` is on (see [token permissions](./configuration.md#github-authentication)), the git commit identity (a warning when only the generic `DevIntern` identity is left; see [Commit identity](./configuration.md#commit-identity)), your automation license, the agent harness and sandbox, the [relay](./relay.md#troubleshooting) pairing (a warning when a pairing is pending or a repository is not covered), and whether the dashboard port is free. Every failing row includes a fix hint. It exits 0 when ready and 1 when a check fails. When the only thing left is signing in, the license row shows 👉 `Not started: sign in to begin your 14-day free Worker Pilot, no card required` and it exits 2. An active Pilot shows its end date. `--offline` skips network checks. `--test-notifications` sends one test message through each [notification channel](notifications.md). `--json` prints one document (`schema` `devintern.worker-doctor`, `version` 1) with `result` (`success`, `action_required`, or `failure`, exit codes 0, 2, and 1 as above), `code` on a failure, `checks` in the same shape as `worker init --json`, and `nextSteps` in the [same shape](#non-interactive-setup). `setup` says where setup stands, with a one-line `summary`: `complete` (every check passed and a worker is running; setup is done), `ready` (start the worker: the `service` step), `action_required`, or `not_ready`. The text output ends with the same signal, for example `Setup: complete — every check passed and the worker is running (pid 4242).` With `DEVINTERN_SKIP_LICENSE_CHECK=1` (non-release builds only), the license row says the check was skipped. The doctor never edits config or starts the worker. It is safe to run while the worker is up: it reports the running worker, and its dashboard on the port is not flagged as a conflict.
+
+After the checks, a **What this worker will do** section shows what the worker acts on, read from `workspace.toml` and the environment without network calls or printing secrets. `--json` has the same data under `plan`.
+
+| Line    | Shows                                                                                                                                                                                                                                                                                                                                                                                                |
+| ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Mode    | Only with `[workspace].mode = "automations_only"`: the mode, then each handler it turns off as `off (automations-only mode)`; see [Automations-only mode](./workspaces.md#automations-only-mode)                                                                                                                                                                                                     |
+| Tracker | Each tracker query it polls, per team                                                                                                                                                                                                                                                                                                                                                                |
+| Also    | Automations (and how many have `open_pr = true`), Sentry monitors, ad-hoc tasks, and the flags tasks run with (`worker_task_args`)                                                                                                                                                                                                                                                                   |
+| Repo    | Whether it opens PRs (`--create-pr` in `worker_task_args`, or an automation with `open_pr = true`) and handles review feedback, @mentions, CI fixes (`ci_failure_fix`), conflicts (`conflict_resolution`), and auto-merge (`auto_merge`), with the reason when off. On GitHub all of these need `GITHUB_TOKEN` (a custom GitHub App also works without the relay); GitLab needs a code-host token and has no @mentions or auto-merge |
+| Agent   | The `AGENT_HARNESS` chain and the account each agent uses when it can tell: Codex ChatGPT login or API key (`~/.codex/auth.json`, `OPENAI_API_KEY`, `CODEX_API_KEY`); Claude Code subscription login or `ANTHROPIC_API_KEY`. Otherwise `unknown`                                                                                                                                                    |
+| Limits  | `max_concurrency`, `max_concurrency_per_repo`, the service memory budget and per-job cap (Linux), `AGENT_HARNESS_TIMEOUT_MINUTES`, `DEVINTERN_AGENT_START_MAX_ATTEMPTS`, quiet hours (`[worker.schedule]`), daily caps (`max_runs_per_day`, `max_agent_minutes_per_day`), and that agent usage limits are detected and waited out                                                                                                                                 |
+
+Turning PR creation off does not turn off @mentions: with `GITHUB_TOKEN` set, the worker still answers @mentions from users with push access on any pull request. A worker without GitHub credentials shows `no review, @mention, CI, conflict or auto-merge handling: no GITHUB_TOKEN` for each GitHub repository.
 
 ## Polling mode
 
@@ -332,6 +347,8 @@ The per-job cap needs the installed systemd service (it uses the unit's delegate
 A service installed by an earlier version has neither the budget, the per-job cap, nor the crash-loop guard; the same command updates it. See [The worker uses too much memory](./worker-troubleshooting.md#the-worker-uses-too-much-memory) for what happens when the cap is reached.
 
 While running, the worker also pauses new jobs when the host runs low on memory (below 5% of RAM, high kernel memory pressure, or the worker's own cgroup nearing `MemoryHigh`). The worker log shows `pausing new jobs: <reason>` when this starts and another line when it ends. A PR job waiting for a slot shows "Waiting for the host to have enough free memory" in the dashboard; expand the row to see which limit fired and its numbers. Queued jobs start when memory recovers; running jobs are never interrupted. `DEVINTERN_MEMORY_ADMISSION=0` disables the pause. macOS launchd agents have no equivalent cgroup budget.
+
+New jobs also wait when a [daily cap](./workspaces.md#daily-caps) (`max_runs_per_day`, `max_agent_minutes_per_day`) is reached: the worker log shows `pausing new jobs: daily cap reached: …`, `devintern worker status` shows today's usage on its `Daily cap:` line, and the jobs start after local midnight or once you raise the cap.
 
 On Windows, run `devintern worker` in a terminal. For `PATH` pinning, git push credentials, and the commit identity on an unattended host, see [Keeping unattended runs healthy](./automated-task-processing.md#keeping-unattended-runs-healthy).
 

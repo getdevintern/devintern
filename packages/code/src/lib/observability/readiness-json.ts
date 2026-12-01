@@ -24,6 +24,7 @@ import {
 } from "../account/worker-pilot";
 import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 import type { ReadinessCheck } from "./readiness";
+import type { WorkerPlan } from "./worker-plan";
 
 /** `action`: nothing is broken, one step for the user is left (signing in). */
 export type CheckStatus = "pass" | "warn" | "action" | "fail" | "skipped";
@@ -451,6 +452,8 @@ export interface WorkerDoctorReport {
   offline: boolean;
   checks: ReportCheck[];
   nextSteps: NextStep[];
+  /** "What this worker will do"; absent when workspace.toml cannot be parsed. */
+  plan?: WorkerPlan;
 }
 
 /**
@@ -466,6 +469,7 @@ export function buildWorkerDoctorReport(
     env: Record<string, string | undefined>;
     home?: string;
     which?: InstallAgentOptions["which"];
+    plan?: WorkerPlan;
   },
 ): WorkerDoctorReport {
   const reportChecks = checks.map(toReportCheck);
@@ -486,5 +490,6 @@ export function buildWorkerDoctorReport(
     offline: options.offline,
     checks: reportChecks,
     nextSteps,
+    ...(options.plan ? { plan: options.plan } : {}),
   };
 }

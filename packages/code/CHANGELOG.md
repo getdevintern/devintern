@@ -1,5 +1,26 @@
 # @devintern/code Changelog
 
+## [2.35.0] - 2026-12-01
+
+Reliability release: each worker job gets its own memory cap so one runaway job no longer takes down the others, sandbox detection on Linux checks that bwrap actually works and Codex runs inside nono, `LICENSE_KEY` validation falls back to devintern.com when Polar blocks the request, and the run timeline shows stages in start order with every self-review round.
+
+### Added
+
+- **Per-job memory cap**: each job the installed worker service runs (a task run, review fix, conflict resolution, CI fix, auto-merge, or scheduled automation) gets its own memory cap inside the service's memory budget. A runaway job is stopped at its own cap while the worker and other jobs keep running, and the run records `agent exceeded the job memory limit (<size>)`. Set it with `[workspace.execution].job_memory_max_percent` (default: half of `memory_max_percent`, always below `memory_high_percent`; `0` turns it off). Existing installs need one `devintern worker service install`. See `docs/code/worker.md#memory-limits`
+- **Run timeline in start order, with rounds**: the dashboard run timeline orders stages by when they started and shows each start time, numbers repeated stages ("Verification · round 1/2"), and shows the implementation stage's own duration instead of the whole run. Self-review lists every round with its verdict, findings, and fix report (collapsed by default), and marks the last round's unfixed findings as "left open"
+- **Shipped total in stats**: `devintern worker stats` shows a **Shipped** line that counts agent PRs merged, teammates' PRs merged by auto-merge, and automation runs that did work without a PR, each counted once. `GET /api/stats` and `devintern worker stats --json` include an optional `shipped` object with the breakdown and a weekly series
+
+### Fixed
+
+- **`LICENSE_KEY` validation from blocked networks**: when Polar refuses the validation request without an answer (such as a `403` from some cloud hosting IP ranges, a 5xx, or a network error), the key is checked through devintern.com instead, so the worker can start. A definitive answer from either service wins, and the 72-hour grace cache still applies when neither answers
+- **Native sandbox reported available when bwrap can't start on Linux**: `devintern sandbox` and the sandbox picker now run a quick bwrap probe for each harness (including Codex's bundled bwrap). On hosts such as Ubuntu 23.10+ where AppArmor blocks unprivileged user namespaces, native is reported unavailable with a hint to use `AGENT_SANDBOX=nono` or docker, `auto` falls through to nono, and an explicit `AGENT_SANDBOX=native` fails with the reason. See `docs/code/sandboxing.md`
+- **Codex under nono on Linux**: Codex's own sandbox can't start nested inside nono, so every `AGENT_SANDBOX=nono` Codex run on Linux failed. Codex now runs with its own sandbox off inside nono, as on macOS, and read-only Codex runs (plans, clarity checks, estimates) are kept read-only by nono. `devintern sandbox` and `worker doctor` report that Codex runs will fail when its bwrap probe failed and no sandbox replaces it
+
+### Technical
+
+- New Ubuntu 24.04 sandbox CI workflow covering bwrap, the AppArmor profile, and Codex inside nono
+- Offline e2e coverage for the native-sandbox bwrap failure in `worker doctor` and the devintern.com license fallback
+
 ## [2.34.0] - 2026-11-30
 
 Review and delivery release: auto-review stops on non-converging loops, blocks only on issues the PR introduces, and lists open findings in the PR; PR bodies describe the final shipped state and end with an attribution footer you can turn off; auto-merged PRs get a label; and Stats counts merged agent PRs.

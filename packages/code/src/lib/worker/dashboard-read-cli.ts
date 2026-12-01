@@ -46,7 +46,7 @@ import type {
   WorkerQueueStats,
   WorkerStatusView,
 } from "../observability/dashboard-api";
-import type { StatsMergedPrs } from "../observability/dashboard-stats";
+import type { StatsMergedPrs, StatsShipped } from "../observability/dashboard-stats";
 import { resolveWorkspaceArgPath } from "../observability/dashboard-db";
 import { handleOverview } from "../observability/dashboard-overview";
 import type { OverviewResponse } from "../observability/dashboard-overview";
@@ -62,6 +62,7 @@ import type { WorkerLogsResult } from "../observability/worker-logs";
 import { resolveWorkspaceDir, workspaceDbPath } from "../workspace/paths";
 import { probeDatabase } from "./database-probe";
 import { summarizeStartupFailure } from "./lifecycle";
+import type { DailyCapStatus } from "./daily-cap";
 
 /** Top-level `devintern worker` subcommands handled here. */
 export const WORKER_READ_COMMANDS = [
@@ -703,9 +704,25 @@ function autoMergeLine(stats: RunStats): string | null {
   return `Auto-merge:       ${parts.join(", ")}`;
 }
 
+/**
+ * One line for the deduplicated shipped metric, e.g.
+ * `Shipped: 30 (23 PRs merged, 4 teammate PRs auto-merged, 3 automation runs)`.
+ * `autoMerged` (a subset of the merged PRs) is left to `--json`.
+ */
+function shippedLine(shipped: StatsShipped): string {
+  const plural = (count: number, one: string, many: string) =>
+    `${count} ${count === 1 ? one : many}`;
+  const parts = [
+    `${plural(shipped.mergedPrs, "PR", "PRs")} merged`,
+    `${plural(shipped.teamPrsAutoMerged, "teammate PR", "teammate PRs")} auto-merged`,
+    plural(shipped.automationRuns, "automation run", "automation runs"),
+  ];
+  return `Shipped:          ${shipped.total} (${parts.join(", ")})`;
+}
+
 export function renderStats(body: {
   window: string;
-  stats: (RunStats & Partial<StatsMergedPrs>) | null;
+  stats: (RunStats & Partial<StatsMergedPrs> & { shipped?: StatsShipped }) | null;
 }): string {
   const { stats } = body;
   if (!stats) return `No run statistics (window ${body.window}).`;
@@ -721,9 +738,12 @@ export function renderStats(body: {
     `Window:           ${body.window}`,
     `Runs:             ${stats.totals.runs}${byStatus ? ` (${byStatus})` : ""}`,
     `PRs merged:       ${stats.mergedPrs ?? 0}`,
+  ];
+  if (stats.shipped) lines.push(shippedLine(stats.shipped));
+  lines.push(
     `Success rate:     ${formatPercent(stats.successRate)} (excludes auto-merge)`,
     `Escalation rate:  ${formatPercent(stats.escalationRate)} (excludes auto-merge)`,
-  ];
+  );
   const autoMerge = autoMergeLine(stats);
   if (autoMerge) lines.push(autoMerge);
   lines.push(
@@ -896,6 +916,7 @@ function renderStatus(body: {
   dbMissing: boolean;
   relay?: RelayWorkerView | null;
   agentStartFailures?: AgentStartFailureView[];
+  dailyCap?: DailyCapStatus;
 }): string {
   const { queue } = body;
   const lines = [
@@ -906,6 +927,7 @@ function renderStatus(body: {
     `Ad-hoc:     ${queue.injected.pending} pending, ${queue.injected.running} running`,
     `Retries:    ${queue.retries.pending} pending, ${queue.retries.running} running`,
     `Agent PRs:  ${body.agentPrs.open} open, ${body.agentPrs.closed} closed`,
+    ...dailyCapLines(body.dailyCap),
     ...agentStartSection(body.agentStartFailures),
   ];
   if (body.cursors.length > 0) {
@@ -915,6 +937,18 @@ function renderStatus(body: {
     }
   }
   return lines.join("\n");
+}
+
+/** `Daily cap:` line for `worker status`, when a per-day cap is configured. */
+function dailyCapLines(cap: DailyCapStatus | undefined): string[] {
+  if (!cap) return [];
+  const parts: string[] = [];
+  if (cap.maxRunsPerDay !== undefined) parts.push(`${cap.runs}/${cap.maxRunsPerDay} runs`);
+  if (cap.maxAgentMinutesPerDay !== undefined) {
+    parts.push(`${cap.agentMinutes}/${cap.maxAgentMinutesPerDay} agent minutes`);
+  }
+  const line = `Daily cap:  ${parts.join(", ")} today`;
+  return cap.reached ? [line, `            ⏸️  ${cap.reached}`] : [line];
 }
 
 /** `Relay:` line (and conflict lines) for `worker status`. */

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FixtureWorkspace, cliPath } from "../../helpers/fixture-workspace";
 import { checkedCommand, command } from "../../helpers/process";
@@ -17,6 +17,11 @@ interface ReportPayload {
       status: string;
     };
     logs?: Array<{ source: string; text: string; lines: number }>;
+  };
+  readiness?: {
+    error?: string;
+    checks?: Array<{ id: string; status: string; detail?: string }>;
+    sandbox?: { configured: string; harness: string; nextRun: { kind: string } };
   };
 }
 
@@ -61,9 +66,10 @@ describe.skipIf(!builtCli)("devintern report", () => {
   let logPath: string;
 
   /** Run the built report command from the fixture checkout. */
-  function runReport(args: string[], timeout = 30_000) {
+  function runReport(args: string[], timeout = 30_000, extraEnv: Record<string, string> = {}) {
     const env: Record<string, string> = {
       ...workspace.env,
+      ...extraEnv,
       // The CLI resolves the agent harness even for `report`; pin the same
       // inert fixture agent the task run used instead of the host's CLIs.
       AGENT_CLI_PATH: join(workspace.root, "bin/agent.ts"),
@@ -424,5 +430,63 @@ describe.skipIf(!builtCli)("devintern report", () => {
     } finally {
       server.dispose();
     }
+  }, 30_000);
+
+  test("a worker workspace adds redacted offline readiness and the sandbox verdict", async () => {
+    // A separate workspace home so the other cases keep the plain-checkout shape.
+    const workspaceDir = join(workspace.root, "worker-home");
+    mkdirSync(workspaceDir, { recursive: true });
+    const privateSlug = "acme-private/billing-service";
+    writeFileSync(
+      join(workspaceDir, "workspace.toml"),
+      [
+        "[[teams]]",
+        'name = "payments-squad"',
+        'tracker = "github"',
+        'task_query = "label:devintern"',
+        'repo = "billing-service"',
+        "",
+        "[[repos]]",
+        'name = "billing-service"',
+        `remote = "https://github.com/${privateSlug}.git"`,
+        "",
+      ].join("\n"),
+    );
+    writeFileSync(join(workspaceDir, ".env"), `GITHUB_TOKEN=${githubToken}\n`);
+
+    const result = await runReport(
+      ["--title", "Worker idle", "--body", "Nothing is picked up.", "--no-logs", "--print"],
+      30_000,
+      { DEVINTERN_WORKSPACE_DIR: workspaceDir },
+    );
+    expect(result.exitCode, `--print failed: ${result.stderr}`).toBe(0);
+    const payload = parseJson<ReportPayload>(result.stdout);
+    expect(payload.schema).toBe(1);
+    const readiness = payload.readiness;
+    expect(readiness?.error, "readiness failed to compute").toBeUndefined();
+    const ids = readiness?.checks?.map((check) => check.id) ?? [];
+    expect(ids).toContain("workspace-config");
+    expect(ids).toContain("sandbox");
+    // Offline: the license and repository probes are skipped, not run.
+    expect(readiness?.checks?.find((check) => check.id === "entitlement")?.detail).toContain(
+      "--offline",
+    );
+    expect(readiness?.sandbox).toMatchObject({
+      configured: "none",
+      harness: "claude-code",
+      nextRun: { kind: "none" },
+    });
+
+    const serialized = JSON.stringify(payload);
+    expectNoLeaks(
+      serialized,
+      [
+        ["GitHub token", githubToken],
+        ["private repository slug", privateSlug],
+        ["team name", '"payments-squad"'],
+        ["isolated HOME path", workspace.env.HOME],
+      ],
+      "readiness",
+    );
   }, 30_000);
 });

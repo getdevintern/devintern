@@ -45,6 +45,13 @@ export interface SandboxPolicy {
   /** Absolute path to the directory the agent operates in. */
   workingDir: string;
   /**
+   * The wrapper, not the harness, enforces a read-only run: the working
+   * directory is granted read-only and only the harness's own state and the
+   * temp directory stay writable. Set when a read-only harness sandbox cannot
+   * start nested (Codex `--sandbox read-only` inside nono).
+   */
+  readOnlyWorkingDir?: boolean;
+  /**
    * Name of the harness being wrapped (e.g. "claude-code"). MicroVM providers
    * need it to address the agent by name inside the guest.
    */
@@ -80,6 +87,13 @@ export interface SandboxDetection {
   /** Human-readable reason when unavailable (missing binary, platform, deps). */
   reason?: string;
   version?: string;
+  /**
+   * Per-harness availability that overrides the provider-level result for
+   * that harness. Set when usability depends on the harness (the native
+   * sandbox probes the bwrap each harness runs on Linux); read it through
+   * `detectionForHarness`.
+   */
+  harnesses?: Record<string, SandboxDetection>;
 }
 
 export interface SandboxProvider {

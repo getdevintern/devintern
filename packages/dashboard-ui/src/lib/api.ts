@@ -6,7 +6,6 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-
 import type { RunActivity, StatsShipped } from "@/lib/api-stats";
 
 export type { RunActivity } from "@/lib/api-stats";
@@ -640,7 +639,6 @@ export async function cancelTask(taskKey: string): Promise<CancelTaskResult> {
   return { ok: false, outcome, error };
 }
 
-/** One non-empty local weekday × hour bucket for one origin. */
 export interface StatsResponse {
   window: string;
   /** Worker host timezone (cron automations fire in this zone). */
@@ -661,8 +659,7 @@ export interface StatsResponse {
      * Absent from older workers.
      */
     mergedPrsPerWeek?: { weekStart: string; count: number }[];
-    /** Everything delivered in the window, counted once. Absent from older workers. */
-    shipped?: StatsShipped;
+    shipped?: StatsShipped; // Absent from older workers.
     medianDurationMs: number | null;
     byHarness: {
       harness: string;
@@ -815,7 +812,7 @@ export interface QueuedWorkItem {
   /** PR job: worker job kind (`conflict`, `auto_merge`, `review`, `ci_fix`). */
   jobKind?: string;
   /** PR job: blocked by another job on the same PR, the per-repo limit, the global limit, or host memory. */
-  waitingOn?: "exclusive" | "repo" | "global" | "memory";
+  waitingOn?: "exclusive" | "repo" | "global" | "memory" | "daily-cap";
   /** PR job: when waiting on `memory`, the worker's detailed host-memory reason. */
   blockReason?: string;
   /** Ad-hoc / tracker: task keys this task depends on (tracker: its native blockers). */

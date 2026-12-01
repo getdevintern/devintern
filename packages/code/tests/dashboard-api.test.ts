@@ -500,6 +500,137 @@ describe("dashboard API", () => {
     expect(stats.mergedPrsPerWeek.reduce((sum, week) => sum + week.count, 0)).toBe(1);
   });
 
+  test("handleStats skips a corrupted PR repo or number in the shipped metric", () => {
+    const store = new RunStore(dbPath);
+    for (const prNumber of [100, 101]) {
+      const id = store.createRun({ origin: "auto_merge", repo: "acme/web", prNumber });
+      store.finishRun(id, "succeeded");
+    }
+    store.close();
+
+    const state = new WorkerState(dbPath);
+    for (const prNumber of [1, 2]) {
+      state.recordAgentPr({ repo: "acme/web", prNumber });
+      state.markAgentPrClosed("acme/web", prNumber, "merged");
+    }
+    state.close();
+
+    // SQLite does not enforce column types: a blob repo or a text PR number
+    // must not throw from the shipped computation.
+    const raw = new Database(dbPath);
+    raw.run(`UPDATE agent_prs SET repo = x'00' WHERE pr_number = 1`);
+    raw.run(`UPDATE runs SET repo = x'00' WHERE pr_number = 100`);
+    raw.run(`UPDATE runs SET pr_number = 'abc' WHERE pr_number = 101`);
+    raw.close();
+
+    const { stats } = handleStats(data, new URLSearchParams("window=7d")).body as {
+      stats: DashboardStats;
+    };
+    expect(stats).not.toBeNull();
+    expect(stats.totals.runs).toBe(2);
+    expect(stats.mergedPrs).toBe(1);
+    expect(stats.shipped).toMatchObject({ mergedPrs: 1, teamPrsAutoMerged: 0, total: 1 });
+  });
+
+  test("handleStats reports a deduplicated shipped metric", () => {
+    const DAY_MS = 86_400_000;
+    const now = Date.now();
+    const store = new RunStore(dbPath);
+    const age = (id: number, ms: number): void => {
+      // @ts-expect-error - accessing private db for test fixture aging
+      store.db.run(`UPDATE runs SET started_at = ? WHERE id = ?`, [now - ms, id]);
+    };
+    const autoMerge = (
+      repo: string,
+      prNumber: number,
+      status: "succeeded" | "escalated",
+      agoMs = 0,
+    ): number => {
+      const id = store.createRun({ origin: "auto_merge", repo, prNumber });
+      store.finishRun(id, status);
+      age(id, agoMs);
+      return id;
+    };
+    // Teammate PR auto-merged twice (a retry): counts once.
+    autoMerge("acme/web", 100, "succeeded");
+    autoMerge("Acme/Web", 100, "succeeded");
+    // Teammate PR held for review: not a merge.
+    autoMerge("acme/web", 101, "escalated");
+    // Teammate PR first merged 40 days ago: outside 30d even with a later retry.
+    autoMerge("acme/web", 102, "succeeded", 40 * DAY_MS);
+    autoMerge("acme/web", 102, "succeeded");
+    // Teammate PR merged 10 days ago: in 30d, not 7d.
+    autoMerge("acme/api", 7, "succeeded", 10 * DAY_MS);
+    // Agent PRs auto-merged by DevIntern: in autoMerged, never in teammate counts.
+    autoMerge("acme/web", 1, "succeeded");
+    autoMerge("acme/web", 1, "succeeded");
+    autoMerge("acme/web", 3, "succeeded"); // agent PR the registry still shows open
+
+    const automation = (
+      options: { prUrl?: string; reason?: string; origin?: "scheduled" | "manual" | "estimate" },
+      agoMs = 0,
+      status: "succeeded" | "failed" = "succeeded",
+    ): void => {
+      const id = store.createRun({
+        origin: options.origin ?? "scheduled",
+        automationId: "nightly",
+      });
+      if (options.prUrl) store.setRunPr(id, { url: options.prUrl });
+      store.finishRun(id, status, options.reason);
+      age(id, agoMs);
+    };
+    automation({}); // counted
+    automation({ origin: "manual" }); // Run now: counted
+    automation({}, 12 * DAY_MS); // 30d only
+    automation({ prUrl: "https://github.com/acme/web/pull/2" }); // counted when its PR merges
+    automation({ reason: "noop: nothing to update" }); // agent-reported no-op
+    automation({}, 0, "failed");
+    automation({ origin: "estimate" }); // estimations are not shipped work
+    // A succeeded run without an automation is not an automation run.
+    seedRun(store, { origin: "scheduled", status: "succeeded" });
+    store.close();
+
+    const state = new WorkerState(dbPath);
+    for (const prNumber of [1, 2, 3]) state.recordAgentPr({ repo: "acme/web", prNumber });
+    state.markAgentPrClosed("acme/web", 1, "merged", { mergedAt: now });
+    state.markAgentPrClosed("acme/web", 2, "merged", { mergedAt: now - 20 * DAY_MS });
+    state.close();
+
+    const statsFor = (window: string): DashboardStats =>
+      (handleStats(data, new URLSearchParams({ window })).body as { stats: DashboardStats }).stats;
+
+    const week = statsFor("7d").shipped;
+    expect(week).toMatchObject({
+      mergedPrs: 1,
+      autoMerged: 1,
+      teamPrsAutoMerged: 1,
+      automationRuns: 2,
+      total: 4,
+    });
+
+    const month = statsFor("30d");
+    expect(month.shipped).toMatchObject({
+      mergedPrs: month.mergedPrs,
+      autoMerged: 1,
+      teamPrsAutoMerged: 2,
+      automationRuns: 3,
+      total: 2 + 2 + 3,
+    });
+    expect(statsFor("all").shipped).toMatchObject({ teamPrsAutoMerged: 3, automationRuns: 3 });
+
+    // Week buckets: every mergedPrsPerWeek bucket, and each series sums to its total.
+    const perWeek = month.shipped?.perWeek ?? [];
+    expect(perWeek.map((w) => w.weekStart)).toEqual(month.mergedPrsPerWeek.map((w) => w.weekStart));
+    expect(perWeek.map((w) => w.mergedPrs)).toEqual(month.mergedPrsPerWeek.map((w) => w.count));
+    const sum = (key: "mergedPrs" | "teamPrsAutoMerged" | "automationRuns"): number =>
+      perWeek.reduce((total, w) => total + w[key], 0);
+    expect(sum("mergedPrs")).toBe(2);
+    expect(sum("teamPrsAutoMerged")).toBe(2);
+    expect(sum("automationRuns")).toBe(3);
+    const tenDaysAgo = perWeek.find((w) => w.weekStart === weekStartIso(now - 10 * DAY_MS));
+    expect(tenDaysAgo?.teamPrsAutoMerged).toBe(1);
+  });
+
   test("handleStats buckets activity in the requested timezone", () => {
     const store = new RunStore(dbPath);
     seedRun(store, { status: "succeeded" });

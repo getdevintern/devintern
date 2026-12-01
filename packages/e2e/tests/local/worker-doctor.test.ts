@@ -77,6 +77,20 @@ test.skipIf(!builtCli)(
         expect(ready.stdout).toContain(line);
       }
       expect(ready.stdout).not.toContain("❌");
+      // "What this worker will do" sits between the checks and the verdict.
+      const planAt = ready.stdout.indexOf("📋 What this worker will do:");
+      expect(planAt).toBeGreaterThan(ready.stdout.indexOf("✅ Dashboard port"));
+      expect(planAt).toBeLessThan(ready.stdout.indexOf("✅ Everything looks good"));
+      for (const line of [
+        "   Tracker: no tracker query",
+        "   Also: 1 automation enabled (0 with open_pr = true), no Sentry monitors, ad-hoc tasks from `devintern worker add`",
+        '   Repo "fixture" (unrecognized host):',
+        "     – no PRs: unrecognized code host",
+        "   Agent: claude-code",
+        "     no quiet hours; no daily cap; usage limits are detected and waited out",
+      ]) {
+        expect(ready.stdout).toContain(line);
+      }
       // Doctor changes nothing: no state database, no lock, no worker.
       expect(existsSync(worker.dbPath)).toBe(false);
       expect(existsSync(worker.lockFile)).toBe(false);
@@ -145,7 +159,14 @@ test.skipIf(!builtCli)(
       ]);
       const readyJson = await doctor(["--json"]);
       expect(readyJson.exitCode).toBe(0);
-      expect(JSON.parse(readyJson.stdout)).toMatchObject({ result: "success" });
+      const readyDocument = JSON.parse(readyJson.stdout);
+      expect(readyDocument).toMatchObject({ result: "success" });
+      expect(readyDocument.plan).toMatchObject({
+        work: { trackerSources: [], automations: { total: 1, enabled: 1, openPr: 0 } },
+        repos: [{ name: "fixture", host: "other", openPrs: { enabled: false } }],
+        agent: { harnessChain: ["claude-code"] },
+        limits: { maxConcurrency: 1, quietHours: null, usageLimits: "detected-and-waited-out" },
+      });
 
       // A busy dashboard port is a warning only.
       blocker = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("busy") });
@@ -159,6 +180,62 @@ test.skipIf(!builtCli)(
       expect(busy.stdout).toContain(
         `⚠️  Dashboard port — 127.0.0.1:${blocker.port} is already in use (another worker or dashboard running?)`,
       );
+      writeFileSync(configPath, original);
+
+      // A github.com repo with no GITHUB_TOKEN: the plan says PRs and every
+      // follow-up are off, and why. --offline keeps the repo probe local.
+      writeFileSync(
+        configPath,
+        original.replace(
+          `remote = "${worker.remote}"`,
+          'remote = "https://github.com/acme/fixture.git"',
+        ),
+      );
+      writeFileSync(join(worker.workspaceDir, ".env"), "", { mode: 0o600 });
+      const noToken = await doctor(["--offline"], { GITHUB_TOKEN: "" });
+      for (const line of [
+        '   Repo "fixture" (GitHub acme/fixture):',
+        "     – no PRs: no GITHUB_TOKEN or GitHub App credentials",
+        "     – no review, @mention, CI, conflict or auto-merge handling: no GITHUB_TOKEN",
+      ]) {
+        expect(noToken.stdout).toContain(line);
+      }
+      writeFileSync(configPath, original);
+      writeFileSync(join(worker.workspaceDir, ".env"), `GITHUB_TOKEN=${fakeToken}\n`, {
+        mode: 0o600,
+      });
+
+      // Automations-only mode with GITHUB_TOKEN set: the plan shows the mode
+      // and every handler it turns off, and the token turns nothing back on.
+      writeFileSync(
+        configPath,
+        original
+          .replace("[workspace]\n", '[workspace]\nmode = "automations_only"\n')
+          .replace(`remote = "${worker.remote}"`, 'remote = "https://github.com/acme/fixture.git"'),
+      );
+      const automationsOnly = await doctor(["--offline"]);
+      for (const line of [
+        '   Mode: automations-only ([workspace].mode = "automations_only")',
+        "   Runs: 1 automation enabled (0 with open_pr = true), ad-hoc tasks from `devintern worker add`",
+        "     – tracker polling: off (automations-only mode)",
+        "     – relay events: off (automations-only mode)",
+        "     – PR review feedback: off (automations-only mode)",
+        "     – @mentions: off (automations-only mode)",
+        "     – CI fixes: off (automations-only mode)",
+        "     – conflict resolution: off (automations-only mode)",
+        "     – base sync: off (automations-only mode)",
+        "     – auto-merge: off (automations-only mode)",
+        '   Repo "fixture" (GitHub acme/fixture; GITHUB_TOKEN set): no PRs (automations-only mode)',
+        "✅ Relay — off (automations-only mode)",
+      ]) {
+        expect(automationsOnly.stdout).toContain(line);
+      }
+      expect(automationsOnly.stdout).not.toContain("--create-pr");
+      const automationsOnlyJson = JSON.parse((await doctor(["--offline", "--json"])).stdout);
+      expect(automationsOnlyJson.plan).toMatchObject({
+        mode: "automations_only",
+        repos: [{ name: "fixture", openPrs: { enabled: false, reason: "automations-only mode" } }],
+      });
       writeFileSync(configPath, original);
 
       // (b) Missing workspace.toml, by --workspace path and by the default location.

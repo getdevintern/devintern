@@ -69,6 +69,8 @@ The prompt replaces the ticket description, so write it like a task for a new te
 
 Set `open_pr = true` for code changes that should be reviewed. Those runs use `[defaults].worker_task_args` (for example `--create-pr --auto-review --auto-review-iterations 3`) and the repo's PR labels, and always create a PR. The dashboard's Automations table shows an **opens PR** badge on these entries.
 
+To run a worker that does nothing but automations (no tracker pickup, no PRs, no PR follow-ups, even with `GITHUB_TOKEN` set), set `mode = "automations_only"` in `[workspace]`. Every automation must then keep `open_pr = false`. See [Automations-only mode](./workspaces.md#automations-only-mode).
+
 **Upgrading:** PRs used to be the default. Set `open_pr = true` on any automation that should keep opening PRs.
 
 ## Allowing a no-op run

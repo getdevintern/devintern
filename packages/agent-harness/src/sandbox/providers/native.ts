@@ -35,6 +35,12 @@
  * and enforced inside the harness process rather than by the parent, and
  * (for claude-code) covers a narrower scope. Users who want the stronger
  * parent-enforced guarantee choose nono explicitly.
+ *
+ * On Linux both harnesses sandbox with bubblewrap, so detection runs an inert
+ * bwrap probe per harness (see `bwrap-probe.ts`): a host where bwrap cannot
+ * create namespaces (Ubuntu 23.10+ AppArmor userns restriction) reports the
+ * harness unavailable, `auto` moves on to nono, and an explicit
+ * `AGENT_SANDBOX=native` fails with the reason instead of every command failing.
  */
 
 import { mkdtempSync, writeFileSync } from "fs";
@@ -44,6 +50,8 @@ import { applyCodexNetworkArgs } from "../../harnesses/codex.js";
 import { bunSandboxOverlay, isPathWithin, trySandboxBunEnv } from "../bun-env.js";
 import type { BunSandboxOverlay } from "../bun-env.js";
 import { chromiumSandboxEnv } from "../browser-env.js";
+import { defaultBwrapProbeDeps, probeNativeHarnesses } from "../bwrap-probe.js";
+import type { BwrapProbeDeps } from "../bwrap-probe.js";
 import { unsupportedPlatform } from "../probe.js";
 import type { SandboxDetection, SandboxPolicy, SandboxProvider, WrappedCommand } from "../types.js";
 
@@ -57,13 +65,38 @@ export class NativeSandboxProvider implements SandboxProvider {
   readonly docsUrl =
     "https://devintern.com/docs/code/sandboxing#claude-code-native-sandbox-details";
 
+  /** bwrap probe results per binary path; one provider instance per process. */
+  private readonly probeCache = new Map<string, Promise<SandboxDetection>>();
+
+  constructor(private readonly probeDeps: BwrapProbeDeps = defaultBwrapProbeDeps) {}
+
   async detect(): Promise<SandboxDetection> {
     const platform = unsupportedPlatform();
     if (platform) return platform;
-    // Nothing to install: the sandbox ships inside the harness CLI itself.
+    if (this.probeDeps.platform !== "linux") {
+      // Nothing to install: the sandbox ships inside the harness CLI itself.
+      return { available: true, version: `built into ${NATIVE_CAPABLE.join(", ")}` };
+    }
+    const harnesses = await probeNativeHarnesses(NATIVE_CAPABLE, this.probeDeps, this.probeCache);
+    const usable = NATIVE_CAPABLE.filter((name) => harnesses[name]?.available);
+    if (usable.length > 0) {
+      const versions = [...new Set(usable.map((name) => harnesses[name]?.version))];
+      return {
+        available: true,
+        version:
+          `built into ${usable.join(", ")}` +
+          (versions.length === 1 && versions[0] ? `, ${versions[0]}` : ""),
+        harnesses,
+      };
+    }
+    const reasons = [...new Set(NATIVE_CAPABLE.map((name) => harnesses[name]?.reason))];
     return {
-      available: true,
-      version: `built into ${NATIVE_CAPABLE.join(", ")}`,
+      available: false,
+      reason:
+        reasons.length === 1
+          ? (reasons[0] ?? "unavailable")
+          : NATIVE_CAPABLE.map((name) => `${name}: ${harnesses[name]?.reason}`).join("; "),
+      harnesses,
     };
   }
 

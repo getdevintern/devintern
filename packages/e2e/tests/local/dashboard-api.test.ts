@@ -82,6 +82,7 @@ interface StatsResponse {
     totals: { runs: number; byStatus: Record<string, number> };
     byOrigin: Record<string, number>;
     mergedPrs?: number;
+    shipped?: { total: number; mergedPrs: number; perWeek: unknown[] };
   };
 }
 
@@ -262,6 +263,9 @@ test.skipIf(!builtCli)(
       expect(stats.stats.totals.byStatus.succeeded).toBeGreaterThanOrEqual(1);
       expect(stats.stats.byOrigin.local).toBeGreaterThanOrEqual(runs.length);
       expect(typeof stats.stats.mergedPrs).toBe("number");
+      expect(stats.stats.shipped?.mergedPrs).toBe(stats.stats.mergedPrs);
+      expect(typeof stats.stats.shipped?.total).toBe("number");
+      expect(Array.isArray(stats.stats.shipped?.perWeek)).toBe(true);
 
       // --- worker, automations, and method guard ----------------------------
       const liveWorker = await workerStatus(baseUrl);

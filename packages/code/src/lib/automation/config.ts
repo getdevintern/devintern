@@ -224,7 +224,29 @@ const PR_FLAGS_WITH_VALUE = new Set(["--auto-review-iterations"]);
 /** PR/review flags in every form the CLI accepts, bare or `--flag=value`. */
 const PR_FLAG_PATTERN = /^(?:--create-pr|--auto-review(?:-iterations)?)(?:=.*)?$/;
 /** `--create-pr` forms that actually enable PR creation (`--create-pr=false` is not one). */
-const CREATE_PR_PATTERN = /^--create-pr(?:=(?!false$).*)?$/;
+export const CREATE_PR_PATTERN = /^--create-pr(?:=(?!false$).*)?$/;
+
+/**
+ * `args` without any PR/review flag (`--create-pr`, `--auto-review`,
+ * `--auto-review-iterations`, bare or `--flag=value`, with a separate value).
+ */
+export function withoutPrFlags(args: readonly string[]): string[] {
+  const filtered: string[] = [];
+  let skipNext = false;
+  for (const arg of args) {
+    if (skipNext) {
+      skipNext = false;
+      continue;
+    }
+    if (PR_FLAGS_WITH_VALUE.has(arg)) {
+      skipNext = true;
+      continue;
+    }
+    if (PR_FLAG_PATTERN.test(arg)) continue;
+    filtered.push(arg);
+  }
+  return filtered;
+}
 
 /**
  * CLI args for one automation occurrence, derived from the workspace/task
@@ -260,20 +282,7 @@ export function automationTaskArgs(
       ? [...baseArgs]
       : [...baseArgs, "--create-pr"];
   } else {
-    const filtered: string[] = [];
-    let skipNext = false;
-    for (const arg of baseArgs) {
-      if (skipNext) {
-        skipNext = false;
-        continue;
-      }
-      if (PR_FLAGS_WITH_VALUE.has(arg)) {
-        skipNext = true;
-        continue;
-      }
-      if (PR_FLAG_PATTERN.test(arg)) continue;
-      filtered.push(arg);
-    }
+    const filtered = withoutPrFlags(baseArgs);
     if (!filtered.includes("--no-git")) filtered.push("--no-git");
     args = filtered;
   }

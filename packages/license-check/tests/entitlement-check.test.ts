@@ -520,6 +520,82 @@ describe("worker licence messages", () => {
   });
 });
 
+describe("LICENSE_KEY validation fallback", () => {
+  const SUPPORTER_BENEFIT = "d15d2b30-390b-45e3-8adf-b6e32080b704";
+  const automation = { productKey: "devintern/code", requireAutomation: true, licenseKey: "KEY" };
+  const blocked = () =>
+    new Response("error code: 1020", {
+      status: 403,
+      headers: { "content-type": "text/plain; charset=UTF-8", server: "cloudflare" },
+    });
+
+  beforeEach(() => {
+    process.env.DEVINTERN_SKIP_LICENSE_CHECK = "0";
+    process.env.DEVINTERN_API_BASE = "https://license.test";
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    delete process.env.DEVINTERN_API_BASE;
+  });
+
+  test("validates through devintern.com when Polar's edge blocks the request", async () => {
+    const calls: string[] = [];
+    globalThis.fetch = (async (input, init) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.includes("api.polar.sh")) return blocked();
+      expect(url).toBe("https://license.test/api/license/validate-key");
+      expect(JSON.parse(String(init?.body))).toEqual({ key: "KEY" });
+      return Response.json({ valid: true, benefitId: SUPPORTER_BENEFIT });
+    }) as typeof fetch;
+
+    const result = await checkLicense({ ...automation, supabaseConfig: freshSupabaseConfig() });
+    expect(result).toMatchObject({
+      valid: true,
+      source: "license-key",
+      entitlementSource: "solo-automation",
+    });
+    expect(calls).toHaveLength(2);
+  });
+
+  test("an invalid verdict from devintern.com is definitive", async () => {
+    globalThis.fetch = (async (input) =>
+      String(input).includes("api.polar.sh")
+        ? blocked()
+        : Response.json({ valid: false })) as typeof fetch;
+
+    const result = await checkLicense({ ...automation, supabaseConfig: freshSupabaseConfig() });
+    expect(result).toMatchObject({ valid: false, source: "license-key" });
+    expect(result.message).toBe("LICENSE_KEY is invalid or revoked.");
+  });
+
+  test("does not ask devintern.com when Polar answers", async () => {
+    const calls: string[] = [];
+    globalThis.fetch = (async (input) => {
+      calls.push(String(input));
+      return new Response("", { status: 404 });
+    }) as typeof fetch;
+
+    await checkLicense({ ...automation, supabaseConfig: freshSupabaseConfig() });
+    expect(calls).toEqual(["https://api.polar.sh/v1/customer-portal/license-keys/validate"]);
+  });
+
+  test("names both failures when neither gives a verdict", async () => {
+    globalThis.fetch = (async (input) =>
+      String(input).includes("api.polar.sh")
+        ? blocked()
+        : new Response("Not found", { status: 404 })) as typeof fetch;
+
+    const result = await checkLicense({ ...automation, supabaseConfig: freshSupabaseConfig() });
+    expect(result.valid).toBe(false);
+    expect(result.message).toBe(
+      "License validation failed: Polar license validation failed (403); " +
+        "devintern.com license validation failed (404)",
+    );
+  });
+});
+
 describe("release build hardening", () => {
   test("skip flag is honoured outside release builds", () => {
     expect(shouldSkipLicenseCheck({ DEVINTERN_SKIP_LICENSE_CHECK: "1" }, false)).toBe(true);

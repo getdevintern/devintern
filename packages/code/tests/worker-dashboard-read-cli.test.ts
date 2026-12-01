@@ -776,4 +776,29 @@ describe("worker stats formatter", () => {
     expect(out).toContain("Escalation rate:  - (excludes auto-merge)");
     expect(out).toContain("Auto-merge:       0 merged, 1 left for review");
   });
+
+  test("reports the shipped metric on one line, and omits it for older workers", () => {
+    const stats = statsFor([{ origin: "task", status: "succeeded" }]);
+    const shipped = {
+      total: 30,
+      mergedPrs: 23,
+      autoMerged: 5,
+      teamPrsAutoMerged: 4,
+      automationRuns: 3,
+      perWeek: [],
+    };
+    const out = renderStats({ window: "30d", stats: { ...stats, mergedPrs: 23, shipped } });
+    expect(out).toContain(
+      "Shipped:          30 (23 PRs merged, 4 teammate PRs auto-merged, 3 automation runs)",
+    );
+    const single = renderStats({
+      window: "30d",
+      stats: {
+        ...stats,
+        shipped: { ...shipped, total: 3, mergedPrs: 1, teamPrsAutoMerged: 1, automationRuns: 1 },
+      },
+    });
+    expect(single).toContain("(1 PR merged, 1 teammate PR auto-merged, 1 automation run)");
+    expect(renderStats({ window: "30d", stats })).not.toContain("Shipped:");
+  });
 });
