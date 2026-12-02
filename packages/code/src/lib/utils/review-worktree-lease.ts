@@ -2,7 +2,7 @@
  * Lease files that mark a branch-scoped review worktree as in use.
  *
  * PR jobs run as CLI subprocesses, several at a time, and each prepares its
- * own `/tmp/devintern-review-worktree-<branch>` checkout. Any of them may run
+ * own `devintern-review-worktree-<branch>` checkout. Any of them may run
  * the stale-worktree cleanup, so an in-memory "in use" flag is not enough:
  * the lease is a file other processes can read. It records the holder's pid
  * and a heartbeat the holder refreshes while it runs.
@@ -25,6 +25,11 @@ import {
 } from "fs";
 import { basename, join } from "path";
 import { isProcessAlive, takeOverStaleFile } from "./repo-git-lock";
+import {
+  LEGACY_REVIEW_WORKTREE_BASE,
+  ensurePrivateReviewWorktreeRoot,
+  reviewWorktreeBasePath,
+} from "./review-worktree-location";
 
 /** How often a held lease's heartbeat is refreshed. */
 export const REVIEW_WORKTREE_LEASE_HEARTBEAT_MS = 30_000;
@@ -45,14 +50,9 @@ export interface ReviewWorktreeLease {
 /** Heartbeat timers for leases this process holds, by worktree path. */
 const heartbeats = new Map<string, ReturnType<typeof setInterval>>();
 
-/** Base review worktree path (honors `DEVINTERN_REVIEW_WORKTREE_PATH`). */
-function reviewWorktreeBase(): string {
-  return process.env.DEVINTERN_REVIEW_WORKTREE_PATH || "/tmp/devintern-review-worktree";
-}
-
 /** Directory holding lease files for the current review worktree base. */
 export function reviewWorktreeLeaseDir(): string {
-  return `${reviewWorktreeBase()}.leases`;
+  return `${reviewWorktreeBasePath()}.leases`;
 }
 
 /** Lease file for one review worktree. */
@@ -114,6 +114,22 @@ export function isReviewWorktreeLeased(worktreePath: string, now: number = Date.
   const lease = readReviewWorktreeLease(worktreePath);
   if (lease?.pid === process.pid) return heartbeats.has(worktreePath);
   return isReviewWorktreeLeaseLive(lease, now);
+}
+
+/**
+ * Whether an older version still holds a live lease on a worktree at the
+ * legacy `/tmp/devintern-review-worktree-*` location.
+ */
+export function isLegacyReviewWorktreeLeased(worktreePath: string, now = Date.now()): boolean {
+  try {
+    const raw = readFileSync(
+      join(`${LEGACY_REVIEW_WORKTREE_BASE}.leases`, `${basename(worktreePath)}.json`),
+      "utf8",
+    );
+    return isReviewWorktreeLeaseLive(parseLease(raw), now);
+  } catch {
+    return false;
+  }
 }
 
 function writeLease(worktreePath: string, lease: ReviewWorktreeLease): void {
@@ -180,8 +196,12 @@ const ACQUIRE_ATTEMPTS = 5;
  * @throws {ReviewWorktreeInUseError} When another live process holds the
  *   lease (two jobs mapping to the same path, such as two PRs from one head
  *   branch in one repository).
+ * @throws {UnsafeReviewWorktreePathError} When the private review worktree
+ *   directory is a symlink or belongs to another user.
  */
 export function acquireReviewWorktreeLease(worktreePath: string): void {
+  // The lease directory sits in the private parent: create it 0700 first.
+  ensurePrivateReviewWorktreeRoot();
   if (heartbeats.has(worktreePath)) {
     // Already held by this process: refresh only.
     const current = readReviewWorktreeLease(worktreePath);

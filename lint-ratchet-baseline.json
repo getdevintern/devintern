@@ -345,7 +345,6 @@
     "complexity": 1
   },
   "packages/code/src/lib/utils/review-worktree.ts": {
-    "complexity": 1,
     "max-params": 1
   },
   "packages/code/src/lib/webhook/gitlab-webhook.ts": {
