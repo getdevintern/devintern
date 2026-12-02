@@ -14,12 +14,12 @@ import {
 import type { ReloadOutcome } from "../src/lib/workspace/config-reload";
 import { parseWorkspaceConfig } from "../src/lib/workspace/config";
 import type { RepoConfig, WorkspaceConfig } from "../src/lib/workspace/config";
-import type { RepoManagerLike } from "../src/lib/workspace/workspace-worker";
+import type { RepoManagerLike } from "../src/lib/workspace/fleet-executor";
+import { createFleetTaskExecutor } from "../src/lib/workspace/fleet-executor";
 import {
-  createFleetTaskExecutor,
   resolveFleetAutomations,
   validateReloadedWorkspaceConfig,
-} from "../src/lib/workspace/workspace-worker";
+} from "../src/lib/workspace/worker-reload";
 import { toRoutableTask } from "../src/lib/workspace/router";
 
 const V1 = `

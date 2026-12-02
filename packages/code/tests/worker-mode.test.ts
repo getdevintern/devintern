@@ -20,12 +20,10 @@ import { workspaceHasStartupWork } from "../src/lib/workspace/startup-work";
 import { openWorkspaceState } from "../src/lib/workspace/state";
 import type { WorkspaceState } from "../src/lib/workspace/state";
 import { buildTrackerSources } from "../src/lib/workspace/tracker-sources";
-import {
-  buildFleetEventAcquirers,
-  fleetTaskArgs,
-  validateReloadedWorkspaceConfig,
-} from "../src/lib/workspace/workspace-worker";
-import type { RepoManagerLike } from "../src/lib/workspace/workspace-worker";
+import { buildFleetEventAcquirers } from "../src/lib/workspace/fleet-event-acquirers";
+import { fleetTaskArgs } from "../src/lib/workspace/fleet-executor";
+import { validateReloadedWorkspaceConfig } from "../src/lib/workspace/worker-reload";
+import type { RepoManagerLike } from "../src/lib/workspace/fleet-executor";
 import type { RepoManager } from "../src/lib/workspace/repo-manager";
 import {
   isAutomationsOnly,

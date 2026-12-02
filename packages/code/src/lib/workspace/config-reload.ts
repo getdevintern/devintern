@@ -38,7 +38,7 @@ export const DEFAULT_RELOAD_DEBOUNCE_MS = 300;
  * The `worker` section is swapped too, so `[worker]` settings such as
  * `auto_update` apply live; startup-only keys it contains (today
  * `[worker.schedule]`) are startup-only because the daemon installs
- * {@linkcode import("./workspace-worker").validateReloadedWorkspaceConfig}
+ * {@linkcode import("./worker-reload").validateReloadedWorkspaceConfig}
  * as the reloader's `validate` hook, which rejects them before this
  * function runs.
  */

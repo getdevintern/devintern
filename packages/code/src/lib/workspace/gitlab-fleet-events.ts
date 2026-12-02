@@ -16,6 +16,7 @@ import type { WorkspaceState } from "./state";
 import type { RepoManagerLike } from "./fleet-executor";
 import { buildFleetEventEnv } from "./env";
 import { PR_JOB_FETCH_TIMEOUT_MS, prJobEnv } from "./fleet-events";
+import type { WorkerReloadRegistry } from "./worker-runtime";
 
 /**
  * Whether a queued GitLab CI repair is stale: the MR is no longer open or its
@@ -75,12 +76,12 @@ export async function buildGitLabFleetAcquirers(options: {
   state: WorkspaceState;
   repoManager: RepoManagerLike;
   intervalSeconds: number;
-  intervalUpdaters: Array<(seconds: number) => void>;
+  /** Live-reload registry; the GitLab pollers follow `poll_interval` changes. */
+  runtime?: Pick<WorkerReloadRegistry, "onPollIntervalChange">;
   supervisor?: TaskSupervisor;
   verbose?: boolean;
 }) {
-  const { config, workspaceDir, state, repoManager, intervalSeconds, intervalUpdaters, verbose } =
-    options;
+  const { config, workspaceDir, state, repoManager, intervalSeconds, runtime, verbose } = options;
   const acquirers: Acquirer[] = [];
 
   async function runJob<T>(
@@ -237,7 +238,7 @@ export async function buildGitLabFleetAcquirers(options: {
         .filter(Boolean),
     });
     acquirers.push(gitlabPoller);
-    intervalUpdaters.push((seconds) => gitlabPoller.updateInterval(seconds));
+    runtime?.onPollIntervalChange((seconds) => gitlabPoller.updateInterval(seconds));
 
     const gitlabCiRows = new Map<string, Map<number, import("../state/worker-state").AgentPr>>();
     const gitlabRunStore = new RunStore(state.dbPath);
@@ -314,7 +315,7 @@ export async function buildGitLabFleetAcquirers(options: {
       verbose,
     });
     acquirers.push(gitlabCiWatcher);
-    intervalUpdaters.push((seconds) => gitlabCiWatcher.updateInterval(seconds));
+    runtime?.onPollIntervalChange((seconds) => gitlabCiWatcher.updateInterval(seconds));
 
     reconcileGitLabRelay = async (envelope) => {
       const { codeHost, ref } = envelope;

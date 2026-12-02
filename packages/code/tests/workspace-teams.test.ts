@@ -8,8 +8,8 @@ import type { RepoConfig, TeamConfig } from "../src/lib/workspace/config";
 import {
   createFleetTaskExecutor,
   createWorkspaceTaskAcquirer,
-} from "../src/lib/workspace/workspace-worker";
-import type { FleetTask, RepoManagerLike } from "../src/lib/workspace/workspace-worker";
+} from "../src/lib/workspace/fleet-executor";
+import type { FleetTask, RepoManagerLike } from "../src/lib/workspace/fleet-executor";
 import { openWorkspaceState } from "../src/lib/workspace/state";
 import type { WorkspaceState } from "../src/lib/workspace/state";
 import type { ChangeDetector } from "../src/lib/acquirers/change-detector";

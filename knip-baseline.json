@@ -102,8 +102,6 @@
   "types packages/code/src/lib/workspace/config.ts WorkspaceDefaults",
   "types packages/code/src/lib/workspace/config.ts WorkspaceExecutionSettings",
   "types packages/code/src/lib/workspace/config.ts WorkspaceSettings",
-  "types packages/code/src/lib/workspace/workspace-worker.ts FleetSourceRuntime",
-  "types packages/code/src/lib/workspace/workspace-worker.ts WorkspaceTaskAcquirerDeps",
   "types packages/code/src/types/github-webhooks.ts WebhookEvent",
   "types packages/code/src/types/jira.ts AtlassianDocumentNode",
   "types packages/code/src/types/jira.ts DetailedRelatedIssue",

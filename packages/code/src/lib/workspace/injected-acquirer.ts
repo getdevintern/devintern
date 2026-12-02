@@ -87,14 +87,16 @@ export interface InjectedTaskAcquirerOptions {
   /**
    * Global agent concurrency cap. Claim at most this many injected tasks at
    * once so this queue cannot start more work than the worker allows.
-   * Defaults to unbounded (tests and single-source callers).
+   * Defaults to unbounded (tests and single-source callers). The function form
+   * is read on every claim, so a reloaded `max_concurrency` applies live.
    */
-  maxConcurrency?: number;
+  maxConcurrency?: number | (() => number);
   /**
    * Per-repository agent concurrency cap. A task for a saturated repo stays
-   * pending while other repos can still start. Defaults to unbounded.
+   * pending while other repos can still start. Defaults to unbounded. The
+   * function form is read on every claim (live `max_concurrency_per_repo`).
    */
-  maxConcurrencyPerRepo?: number;
+  maxConcurrencyPerRepo?: number | (() => number);
   /**
    * Whether a graceful shutdown drain has begun. The pipeline reports a drain
    * abort as `"interrupted"`; this is the fallback for an executor that throws
@@ -160,6 +162,12 @@ export interface InjectedTaskAcquirerOptions {
  * up quickly — ahead of the slower task/review pollers. Operator-initiated
  * work bypasses working windows, matching `worker run-now` and retries.
  */
+/** Current value of a static or live concurrency cap (unbounded when unset). */
+function resolveLimit(limit: number | (() => number) | undefined): number {
+  if (limit === undefined) return Number.POSITIVE_INFINITY;
+  return typeof limit === "function" ? limit() : limit;
+}
+
 export class InjectedTaskAcquirer implements Acquirer {
   readonly name = INJECTED_TASK_SOURCE;
   private options: InjectedTaskAcquirerOptions;
@@ -546,15 +554,12 @@ export class InjectedTaskAcquirer implements Acquirer {
 
   /** Whether another injected task may start globally right now. */
   private hasCapacity(): boolean {
-    return this.inFlight < (this.options.maxConcurrency ?? Number.POSITIVE_INFINITY);
+    return this.inFlight < resolveLimit(this.options.maxConcurrency);
   }
 
   /** Whether another injected task may start for this repository right now. */
   private hasRepoCapacity(repo: string): boolean {
-    return (
-      (this.inFlightByRepo.get(repo) ?? 0) <
-      (this.options.maxConcurrencyPerRepo ?? Number.POSITIVE_INFINITY)
-    );
+    return (this.inFlightByRepo.get(repo) ?? 0) < resolveLimit(this.options.maxConcurrencyPerRepo);
   }
 
   private reserveSlot(repo: string): void {

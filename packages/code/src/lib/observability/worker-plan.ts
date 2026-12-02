@@ -213,7 +213,7 @@ function hasCustomGitHubApp(env: Env): boolean {
 function prSource(config: WorkspaceConfig, repo: RepoConfig, taskArgs: string[]): PlanCapability {
   const createPr = taskArgs.some((arg) => CREATE_PR_PATTERN.test(arg));
   // An automation without `repo` runs against the only repo of a one-repo
-  // workspace (`workspace-worker.ts`), so it counts for that repo.
+  // workspace (`worker-scheduled-acquirers.ts`), so it counts for that repo.
   const soleRepo = config.repos.length === 1;
   const prAutomations = config.automations.filter(
     (automation) =>
