@@ -1,0 +1,259 @@
+/**
+ * Read-only MCP tools over the worker's dashboard data.
+ *
+ * Every tool runs {@link readWorkerDocument}, the function behind
+ * `devintern worker <runs|stats|...> --json`, so a tool's result is exactly
+ * that command's JSON (and the matching dashboard `GET /api/...` body).
+ * Output schemas type the fields an assistant relies on and allow the rest.
+ */
+
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+
+import { RUN_ORIGINS, RUN_STATUSES } from "../observability/dashboard-run-filters";
+import { readWorkerDocument } from "../worker/dashboard-read-cli";
+import type { WorkerReadKey, WorkerReadValues } from "../worker/dashboard-read-cli";
+import { errorResult, jsonResult, READ_ONLY } from "./tool-result";
+import type { McpContext } from "./tool-result";
+
+const RunSchema = z.looseObject({
+  id: z.number(),
+  status: z.string(),
+  origin: z.string(),
+  startedAt: z.number(),
+});
+
+const RunId = z.number().int().positive().describe("Run id, as listed by list_runs");
+
+const ENVELOPE = { schema: z.string(), version: z.number(), result: z.string() };
+
+interface ReadQuery {
+  key: WorkerReadKey;
+  values?: WorkerReadValues;
+  positionals?: string[];
+}
+
+/** A read tool: its input, output, and how the input maps onto the CLI command. */
+interface ReadToolSpec<Shape extends z.ZodRawShape> {
+  name: string;
+  title: string;
+  description: string;
+  input: Shape;
+  output: z.ZodObject;
+  query: (args: z.infer<z.ZodObject<Shape>>) => ReadQuery;
+}
+
+/** A read tool with its argument parsing bound in, so tools of any shape share one list. */
+interface ReadTool {
+  name: string;
+  title: string;
+  description: string;
+  input: z.ZodRawShape;
+  output: z.ZodObject;
+  /** Parse raw tool arguments and map them onto the CLI command. */
+  toQuery: (args: unknown) => ReadQuery;
+}
+
+function readTool<Shape extends z.ZodRawShape>(spec: ReadToolSpec<Shape>): ReadTool {
+  const parser = z.object(spec.input);
+  return { ...spec, toQuery: (args) => spec.query(parser.parse(args ?? {})) };
+}
+
+/** Flag values from optional tool arguments (unset ones are omitted, numbers stringified). */
+function flags(entries: Record<string, string | number | undefined>): WorkerReadValues {
+  const values: WorkerReadValues = {};
+  for (const [flag, value] of Object.entries(entries)) {
+    if (value !== undefined) values[flag] = String(value);
+  }
+  return values;
+}
+
+const READ_TOOLS: ReadTool[] = [
+  readTool({
+    name: "list_runs",
+    title: "List runs",
+    description:
+      "Recorded worker runs, newest first, with optional filters. Same data as `devintern worker runs --json`.",
+    input: {
+      automation: z.string().optional().describe("Only runs of this automation id"),
+      origin: z.enum(RUN_ORIGINS).optional(),
+      status: z.enum(RUN_STATUSES).optional(),
+      taskKey: z.string().optional().describe("Only runs of this task key"),
+      limit: z.number().int().min(1).max(200).optional().describe("Page size (default 50)"),
+      offset: z.number().int().min(0).optional(),
+    },
+    output: z.looseObject({ runs: z.array(RunSchema), total: z.number() }),
+    query: (args) => ({
+      key: "runs",
+      values: flags({
+        automation: args.automation,
+        origin: args.origin,
+        status: args.status,
+        "task-key": args.taskKey,
+        limit: args.limit,
+        offset: args.offset,
+      }),
+    }),
+  }),
+  readTool({
+    name: "get_run",
+    title: "Get run",
+    description:
+      "One run with its stages, retry eligibility, harness log list, and artifact list (`devintern worker runs show <id> --json`).",
+    input: { runId: RunId },
+    output: z.looseObject({
+      run: RunSchema,
+      stages: z.array(z.looseObject({ stage: z.string(), status: z.string() })),
+      retry: z.looseObject({ eligible: z.boolean() }),
+      harnessLogs: z.array(z.looseObject({ name: z.string(), size: z.number() })),
+      artifacts: z.array(z.looseObject({ id: z.string(), name: z.string() })),
+    }),
+    query: (args) => ({ key: "runs show", positionals: [String(args.runId)] }),
+  }),
+  readTool({
+    name: "read_run_log",
+    title: "Read run log",
+    description:
+      "The redacted tail of one harness (agent transcript) log of a run; names come from get_run's harnessLogs.",
+    input: { runId: RunId, name: z.string().min(1).describe("Log name from get_run") },
+    output: z.looseObject({
+      name: z.string(),
+      content: z.string(),
+      truncated: z.boolean(),
+      totalBytes: z.number(),
+    }),
+    query: (args) => ({ key: "runs logs", positionals: [String(args.runId), args.name] }),
+  }),
+  readTool({
+    name: "read_run_artifact",
+    title: "Read run artifact",
+    description:
+      "The redacted content of one run artifact; ids come from get_run's artifacts. Binary content is null.",
+    input: { runId: RunId, artifactId: z.string().min(1).describe("Artifact id from get_run") },
+    output: z.looseObject({
+      name: z.string(),
+      content: z.string().nullable(),
+      truncated: z.boolean(),
+      totalBytes: z.number(),
+    }),
+    query: (args) => ({
+      key: "runs artifacts",
+      positionals: [String(args.runId), args.artifactId],
+    }),
+  }),
+  readTool({
+    name: "list_automations",
+    title: "List automations",
+    description:
+      "Configured automations and estimations with schedule, next due time, and last run.",
+    input: {},
+    output: z.looseObject({
+      automations: z.array(
+        z.looseObject({ id: z.string(), kind: z.string(), enabled: z.boolean() }),
+      ),
+    }),
+    query: () => ({ key: "automations" }),
+  }),
+  readTool({
+    name: "get_stats",
+    title: "Get stats",
+    description: "Aggregate run statistics over a time window (`devintern worker stats --json`).",
+    input: {
+      window: z.enum(["7d", "30d", "90d", "all"]).optional().describe("Default 30d"),
+    },
+    output: z.looseObject({ window: z.string(), stats: z.looseObject({}).nullable() }),
+    query: (args) => ({ key: "stats", values: flags({ window: args.window }) }),
+  }),
+  readTool({
+    name: "list_agent_prs",
+    title: "List agent PRs",
+    description: "Pull/merge requests the agent opened: open ones, or recently merged.",
+    input: {
+      state: z.enum(["open", "merged"]).optional().describe("Default open"),
+      limit: z.number().int().min(1).max(500).optional().describe("Merged PRs to return"),
+    },
+    output: z.looseObject({
+      prs: z.array(z.looseObject({ repo: z.string(), prNumber: z.number(), prUrl: z.string() })),
+    }),
+    query: (args) => ({ key: "prs", values: flags({ state: args.state, limit: args.limit }) }),
+  }),
+  readTool({
+    name: "get_queue",
+    title: "Get queue",
+    description: "Work queued but not started: ad-hoc tasks, retries, webhooks, automations.",
+    input: {},
+    output: z.looseObject({
+      items: z.array(z.looseObject({ kind: z.string(), title: z.string() })),
+      total: z.number(),
+    }),
+    query: () => ({ key: "queue" }),
+  }),
+  readTool({
+    name: "get_worker_status",
+    title: "Get worker status",
+    description:
+      "Worker liveness, durable queue counts, agent PR counts, poll cursors, and daily caps.",
+    input: {},
+    output: z.looseObject({ ...ENVELOPE, worker: z.looseObject({ status: z.string() }) }),
+    query: () => ({ key: "status" }),
+  }),
+  readTool({
+    name: "get_overview",
+    title: "Get overview",
+    description: "Capacity, harness chain health, config status, and tracker poll freshness.",
+    input: {},
+    output: z.looseObject({
+      ...ENVELOPE,
+      worker: z.looseObject({ status: z.string() }),
+      config: z.looseObject({ path: z.string(), status: z.string() }),
+    }),
+    query: () => ({ key: "overview" }),
+  }),
+  readTool({
+    name: "read_worker_logs",
+    title: "Read worker logs",
+    description: "Most recent worker log entries from the worker's capture files.",
+    input: {
+      lines: z
+        .number()
+        .int()
+        .min(1)
+        .max(1000)
+        .optional()
+        .describe("Entries to return (default 500)"),
+      level: z.enum(["all", "info", "warn", "error"]).optional(),
+    },
+    output: z.looseObject({
+      available: z.boolean(),
+      entries: z.array(z.looseObject({ level: z.string(), message: z.string() })),
+      truncated: z.boolean(),
+    }),
+    query: (args) => ({ key: "logs", values: flags({ lines: args.lines, level: args.level }) }),
+  }),
+];
+
+/** Register every read tool on `server`. */
+export function registerReadTools(server: McpServer, ctx: McpContext): void {
+  for (const tool of READ_TOOLS) {
+    server.registerTool(
+      tool.name,
+      {
+        title: tool.title,
+        description: tool.description,
+        inputSchema: tool.input,
+        outputSchema: tool.output,
+        annotations: READ_ONLY,
+      },
+      (args: unknown) => {
+        const query = tool.toQuery(args);
+        const outcome = readWorkerDocument(
+          ctx.workspaceDir,
+          query.key,
+          query.values,
+          query.positionals,
+        );
+        return outcome.ok ? jsonResult(outcome.document) : errorResult(outcome.error);
+      },
+    );
+  }
+}

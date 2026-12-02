@@ -1,0 +1,112 @@
+/**
+ * Apply a `workspace_config` proposal: write the new `workspace.toml` only if
+ * the file is still the version the proposal was made against, then report
+ * whether the running worker applied or rejected it.
+ */
+
+import { writeFileAtomic } from "../init/worker-init-fs";
+import { LockManager } from "../lock-manager";
+import type { PidLiveness } from "../lock-manager";
+import type { ProposalResult, WorkspaceConfigProposalPayload } from "../state/proposals";
+import { readAppliedConfigRecord } from "../workspace/config-reload";
+import { workspaceConfigPath } from "../workspace/paths";
+import { readWorkspaceText } from "./workspace-text";
+
+/** How long to wait for the worker's reload record after writing. */
+export const DEFAULT_RELOAD_WAIT_MS = 10_000;
+
+/** Result of one apply step; a failed step changed nothing. */
+export type ApplyStepResult =
+  | { ok: true; result: ProposalResult }
+  | { ok: false; error: string; conflict?: boolean };
+
+export interface ConfigApplyOptions {
+  /** Upper bound on waiting for the reload record. */
+  reloadWaitMs?: number;
+  /** Poll interval while waiting. */
+  pollMs?: number;
+  /** Worker liveness (tests); defaults to the workspace worker lock. */
+  workerRunning?: () => PidLiveness;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+type ReloadOutcome =
+  | { reload: "applied" }
+  | { reload: "rejected"; reason: string }
+  | { reload: "no_worker" }
+  | { reload: "timeout" };
+
+/** Wait until the worker records the written version as applied or rejected. */
+async function waitForReload(
+  workspaceDir: string,
+  hash: string,
+  options: ConfigApplyOptions,
+): Promise<ReloadOutcome> {
+  const running =
+    options.workerRunning?.() ??
+    LockManager.readLockStatus(workspaceDir, ".worker.lock")?.running ??
+    false;
+  if (running === false) return { reload: "no_worker" };
+  const deadline = Date.now() + (options.reloadWaitMs ?? DEFAULT_RELOAD_WAIT_MS);
+  const sleep = options.sleep ?? ((ms: number) => new Promise((done) => setTimeout(done, ms)));
+  for (;;) {
+    const record = readAppliedConfigRecord(workspaceDir);
+    if (record?.contentHash === hash) return { reload: "applied" };
+    if (record?.rejection?.contentHash === hash) {
+      return { reload: "rejected", reason: record.rejection.reason };
+    }
+    if (Date.now() >= deadline) return { reload: "timeout" };
+    await sleep(options.pollMs ?? 250);
+  }
+}
+
+function reloadSummary(outcome: ReloadOutcome): string {
+  switch (outcome.reload) {
+    case "applied":
+      return "workspace.toml written; the running worker applied it.";
+    case "rejected":
+      return `workspace.toml written, but the running worker rejected it and keeps its previous config: ${outcome.reason}`;
+    case "no_worker":
+      return "workspace.toml written; no worker is running to apply it (it takes effect when the worker starts).";
+    case "timeout":
+      return "workspace.toml written; the running worker has not reported a reload yet (check `devintern worker overview`).";
+  }
+}
+
+/**
+ * Write the proposed config atomically (temp file + rename, keeping the
+ * file's permissions) when the file still matches `baseHash`.
+ *
+ * @param workspaceDir - Workspace home
+ * @param payload - The stored config proposal
+ */
+export async function applyWorkspaceConfigProposal(
+  workspaceDir: string,
+  payload: WorkspaceConfigProposalPayload,
+  options: ConfigApplyOptions = {},
+): Promise<ApplyStepResult> {
+  const configPath = workspaceConfigPath(workspaceDir);
+  const current = readWorkspaceText(configPath);
+  if (!current) return { ok: false, error: `Cannot read ${configPath}.` };
+  if (current.hash !== payload.baseHash) {
+    return {
+      ok: false,
+      conflict: true,
+      error:
+        "Conflict: workspace.toml changed since this proposal was made " +
+        `(expected ${payload.baseHash.slice(0, 12)}, found ${current.hash.slice(0, 12)}). ` +
+        "Discard it and ask for a new proposal against the current file.",
+    };
+  }
+  writeFileAtomic(configPath, payload.text);
+  const written = readWorkspaceText(configPath);
+  const hash = written?.hash ?? "";
+  const outcome = await waitForReload(workspaceDir, hash, options);
+  return {
+    ok: true,
+    result: {
+      summary: reloadSummary(outcome),
+      detail: { configPath, hash, ...outcome },
+    },
+  };
+}

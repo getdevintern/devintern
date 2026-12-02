@@ -360,9 +360,6 @@
     "max-lines": 1,
     "max-statements": 1
   },
-  "packages/code/src/lib/worker/dashboard-read-cli.ts": {
-    "max-lines": 1
-  },
   "packages/code/src/lib/worker/failover.ts": {
     "complexity": 1
   },

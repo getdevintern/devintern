@@ -57,6 +57,8 @@ Subcommands:
                         'worker init' writes a workspace, ready-tasks query,
                         relay pairing, and the GitHub App (@mentions)
   dashboard            Serve the local observability dashboard (run history and stats)
+  mcp                  MCP server (stdio) for coding agents: inspect the worker and
+                       propose config changes, tasks, and automation runs
   webhook serve        Start the advanced repo-local direct-webhook server
   address-review       Address review feedback on an existing pull request
   resolve-conflicts    Merge a PR's base branch into it, resolving conflicts

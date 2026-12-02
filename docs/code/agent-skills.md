@@ -1,11 +1,11 @@
 ---
 title: "DevIntern Agent Skills"
 sidebarLabel: "Agent Skills"
-description: "Use when you want Codex or Claude Code to set up a DevIntern worker, configure a workspace, delegate tasks, or file a bug report."
+description: "Use when you want Codex or Claude Code to set up a DevIntern worker, configure a workspace, delegate tasks, file a bug report, or inspect the worker through MCP."
 section: "Automation"
 order: 1
 dateModified: 2026-12-02
-tags: ["skills", "codex", "claude-code", "worker"]
+tags: ["skills", "codex", "claude-code", "worker", "mcp"]
 ---
 
 # DevIntern Agent Skills
@@ -84,6 +84,46 @@ Installing a skill gives your agent instructions. It does not install DevIntern,
 - **Bug reports:** check that your CLI supports `devintern report --help`. Anonymous reports need a contact email. The skill previews the redacted payload and asks before submitting. See [reporting bugs](reporting-bugs.md).
 
 The skills operate DevIntern Code. DevIntern PM and PM Desktop setup use their own [quick start](../pm/quick-start.md).
+
+## Use DevIntern from your coding agent (MCP)
+
+`devintern mcp` runs a [Model Context Protocol](https://modelcontextprotocol.io/) server, so your coding agent can read the worker's runs, queue, logs, and configuration directly, and propose changes. The agent never changes anything itself: a config edit, a new task, or an automation run is stored as a proposal that you review and apply.
+
+Add it to Claude Code:
+
+```bash
+claude mcp add --scope user devintern -- devintern mcp
+```
+
+Or to Codex, in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.devintern]
+command = "devintern"
+args = ["mcp"]
+```
+
+The server reads the default workspace (`~/.devintern`, or `DEVINTERN_WORKSPACE_DIR`). For another one, add `--workspace <path to workspace.toml or its directory>` after `mcp`. The worker does not need to be running for the read tools.
+
+| Tool                                                                                                                                              | What it does                                                                                                                      |
+| ------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `list_runs`, `get_run`, `read_run_log`, `read_run_artifact`                                                                                       | Run history, one run's stages and retry eligibility, its agent transcripts and artifacts                                          |
+| `list_automations`, `get_stats`, `list_agent_prs`, `get_queue`, `get_worker_status`, `get_overview`, `read_worker_logs`                           | Same data as `devintern worker <automations\|stats\|prs\|queue\|status\|overview\|logs> --json`                                     |
+| `get_workspace_config`                                                                                                                            | `workspace.toml` (inline secrets replaced by placeholders), its validated summary, and whether the worker applied the last edit |
+| `get_env_status`                                                                                                                                  | Which env keys each scope sets and which tracker, code host, and Sentry credentials are missing. Never returns values            |
+| `get_usage_status`                                                                                                                                | Whether an agent harness is paused by a usage limit and until when, and the daily caps left                                       |
+| `validate_workspace_config`                                                                                                                       | Checks a full `workspace.toml` the way a live reload would, without saving it                                                     |
+| `propose_workspace_change`, `propose_task`, `propose_run_automation`                                                                              | Store a proposal: a validated config edit with its diff, a one-off task, or a manual automation run                               |
+
+Review and apply proposals from the worker host:
+
+```bash
+devintern worker proposals              # pending proposals
+devintern worker proposals show <id>    # diff or task details
+devintern worker proposals apply <id>   # or: discard <id>
+```
+
+Applying a config proposal refuses when `workspace.toml` changed since the agent read it; ask the agent for a new proposal. When a worker is running, `apply` reports whether it applied the new config live or rejected it. A task proposal is enqueued like `devintern worker add`. An automation proposal starts through the running worker's dashboard, so it needs the worker running with `[workspace].dashboard` on. Each proposal can be applied once.
 
 ## Keep skills current
 
