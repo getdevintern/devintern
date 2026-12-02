@@ -44,3 +44,14 @@ test("all-general workspace automations render flat", () => {
   expect(html).not.toContain('scope="rowgroup"');
   expect(html).not.toContain(">General<");
 });
+
+test("a prompt_file that cannot be read shows its problem in the row", () => {
+  const html = render([
+    automation({
+      prompt: "",
+      promptFile: "prompts/nightly.md",
+      promptError: "prompt_file x does not exist",
+    }),
+  ]);
+  expect(html).toContain("prompt_file x does not exist");
+});

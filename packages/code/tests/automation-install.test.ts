@@ -5,12 +5,9 @@ import { join } from "path";
 
 import type { CatalogPack } from "../src/lib/automation/catalog";
 import { listCatalogPacks, loadCatalogPack } from "../src/lib/automation/catalog";
-import {
-  installCatalogPack,
-  tomlBasicString,
-  tomlMultilineString,
-} from "../src/lib/automation/install";
-import { parseWorkspaceConfig, loadWorkspaceConfig } from "../src/lib/workspace/config";
+import { installCatalogPack, tomlBasicString } from "../src/lib/automation/install";
+import { loadAutomationPrompt } from "../src/lib/automation/prompt";
+import { loadWorkspaceConfig } from "../src/lib/workspace/config";
 import { runWorkerScaffold } from "../src/lib/workspace/init";
 import { workspaceConfigPath } from "../src/lib/workspace/paths";
 
@@ -64,8 +61,12 @@ describe("installCatalogPack", () => {
     expect(automation?.cron).toBe("0 8 * * 1");
     expect(automation?.openPr).toBe(true);
     expect(automation?.allowNoChanges).toBe(true);
-    // The prompt round-trips exactly through the multi-line TOML string.
-    expect(automation?.prompt).toBe(pack.prompt.trimEnd());
+    // The prompt lives in prompts/<id>.md, not in workspace.toml.
+    expect(automation?.prompt).toBeUndefined();
+    expect(automation?.promptFile).toBe("prompts/dependency-security.md");
+    expect(result.promptPath).toBe(join(workspaceDir, "prompts", "dependency-security.md"));
+    const loaded = automation ? loadAutomationPrompt(automation, workspaceDir) : undefined;
+    expect(loaded).toEqual({ ok: true, text: `${pack.prompt.trimEnd()}\n` });
   });
 
   test("installs every bundled pack into one workspace", () => {
@@ -80,15 +81,47 @@ describe("installCatalogPack", () => {
     expect(config.automations.map((entry) => entry.id)).toEqual(packs.map((pack) => pack.id));
   });
 
-  test("writes a readable multi-line prompt and a pack version marker", () => {
+  test("writes the prompt to a file and a pack version marker", () => {
     installCatalogPack({
       workspaceDir,
       pack: fakePack({ prompt: 'Search "my-pack in:title".\n\nThen report.\n', version: 3 }),
     });
     const text = readFileSync(workspaceConfigPath(workspaceDir), "utf8");
     expect(text).toContain('# Installed from automation pack "fake-pack" (version 3).');
-    expect(text).toContain('prompt = """\nSearch "my-pack in:title".\n\nThen report."""');
+    expect(text).toContain('prompt_file = "prompts/fake-pack.md"');
+    expect(text).not.toContain("\nprompt = ");
     expect(text).toContain("allow_no_changes = true");
+    expect(readFileSync(join(workspaceDir, "prompts", "fake-pack.md"), "utf8")).toBe(
+      'Search "my-pack in:title".\n\nThen report.\n',
+    );
+  });
+
+  test("stays idempotent for an entry installed with an inline prompt", () => {
+    const configPath = workspaceConfigPath(workspaceDir);
+    writeFileSync(
+      configPath,
+      `${readFileSync(configPath, "utf8")}\n[[automations]]\nid = "fake-pack"\nenabled = true\n` +
+        `cron = "0 1 * * *"\nopen_pr = true\nallow_no_changes = true\n` +
+        `prompt = """\nDo one safe thing."""\n`,
+    );
+    expect(installCatalogPack({ workspaceDir, pack: fakePack() }).added).toBe(false);
+  });
+
+  test("reports a conflict when the installed prompt file was edited", () => {
+    installCatalogPack({ workspaceDir, pack: fakePack() });
+    writeFileSync(join(workspaceDir, "prompts", "fake-pack.md"), "Edited by hand.\n");
+    expect(() => installCatalogPack({ workspaceDir, pack: fakePack() })).toThrow(/already exists/);
+  });
+
+  test("never overwrites an existing prompt file with other content", () => {
+    mkdirSync(join(workspaceDir, "prompts"), { recursive: true });
+    writeFileSync(join(workspaceDir, "prompts", "fake-pack.md"), "Mine.\n");
+    const before = readFileSync(workspaceConfigPath(workspaceDir), "utf8");
+    expect(() => installCatalogPack({ workspaceDir, pack: fakePack() })).toThrow(
+      /already exists with different content/,
+    );
+    expect(readFileSync(join(workspaceDir, "prompts", "fake-pack.md"), "utf8")).toBe("Mine.\n");
+    expect(readFileSync(workspaceConfigPath(workspaceDir), "utf8")).toBe(before);
   });
 
   test("is idempotent for an identical install", () => {
@@ -244,31 +277,5 @@ remote = "git@github.com:acme/frontend.git"
 describe("tomlBasicString", () => {
   test("escapes quotes, backslashes, and newlines", () => {
     expect(tomlBasicString('a"b\\c\nd\te')).toBe('"a\\"b\\\\c\\nd\\te"');
-  });
-});
-
-describe("tomlMultilineString", () => {
-  const roundTrip = (value: string): string => {
-    const config = parseWorkspaceConfig(
-      `[defaults]\ntracker = "jira"\n\n[[automations]]\nid = "x"\nenabled = true\ninterval = "1d"\nprompt = ${tomlMultilineString(value)}\n`,
-      "test.toml",
-    );
-    return config.automations[0]?.prompt ?? "";
-  };
-
-  test.each([
-    "plain text",
-    'quoted "word" and a "trailing quote"',
-    'triple """ quotes and """" more',
-    'ends with two quotes ""',
-    "back\\slash and \\n literal",
-    "tab\tand\nnewlines\n\nkept",
-    "bell\u0007 and escape\u001b",
-  ])("round-trips %p", (value) => {
-    expect(roundTrip(value)).toBe(value);
-  });
-
-  test("normalizes CRLF to LF", () => {
-    expect(roundTrip("a\r\nb")).toBe("a\nb");
   });
 });

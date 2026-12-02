@@ -18,8 +18,9 @@ import { resolveWorkspaceDir, workspaceConfigPath } from "../workspace/paths";
 const HELP = `Usage: devintern automations <command> [options]
 
 Bundled maintenance recipes for your repositories (dependency upkeep, CI
-health, flaky and slow tests, docs drift). Installing a pack writes one
-[[automations]] entry into workspace.toml that you can edit like any other.
+health, flaky and slow tests, docs drift). Installing a pack writes its prompt
+to prompts/<id>.md in the workspace home and one [[automations]] entry into
+workspace.toml that points at it; edit both like any other automation.
 
 Commands:
   list                 List bundled packs (id, schedule, opens PR)
@@ -214,8 +215,10 @@ function runAdd(args: string[]): never {
   }
   console.log(`✅ Installed "${result.id}" into ${result.configPath}`);
   if (result.repo) console.log(`   Repo: ${result.repo}`);
+  if (result.promptPath) console.log(`   Prompt: ${result.promptPath}`);
   console.log(
-    "   A running worker picks it up automatically; edit the entry to adjust the schedule or prompt.",
+    "   A running worker picks it up automatically. Edit the entry to adjust the schedule, " +
+      "or the prompt file to adjust the prompt.",
   );
   process.exit(0);
 }

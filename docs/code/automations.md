@@ -4,7 +4,7 @@ sidebarLabel: "Automations"
 description: "Use when the worker should run a prompt on a schedule: [[automations]] entries, prompt writing, opt-in PRs, no-op and blocked runs, and per-schedule agents."
 section: "Automation"
 order: 2.1
-dateModified: 2026-11-24
+dateModified: 2026-12-02
 ---
 
 # Recurring Automations
@@ -17,7 +17,7 @@ To start from a ready-made recipe instead of writing a prompt, install a bundled
 
 ## Defining an automation
 
-Add `[[automations]]` entries to `workspace.toml`:
+Add `[[automations]]` entries to `workspace.toml`, and keep each prompt in its own Markdown file under `~/.devintern/prompts/`:
 
 ```toml
 [[automations]]
@@ -26,23 +26,30 @@ enabled = true
 repo = "web-app"
 interval = "6h"
 open_pr = true
-prompt = """Pick one outdated dependency and upgrade it within the same major version.
-Run the test suite; if anything breaks, revert the upgrade instead of fixing forward."""
+prompt_file = "prompts/dependency-health.md"   # ~/.devintern/prompts/dependency-health.md
 
 [[automations]]
 id = "weekday-tweets"
 enabled = true
 repo = "web-app"
 cron = "0 21 * * 1-5"
-prompt = """Draft one tweet about the product and save it as a markdown file
-under ~/Documents/Tweets/."""
+prompt = "Draft one tweet about the product and save it as a markdown file under ~/Documents/Tweets/."
 ```
+
+```markdown
+<!-- ~/.devintern/prompts/dependency-health.md -->
+Pick one outdated dependency and upgrade it within the same major version.
+Run the test suite; if anything breaks, revert the upgrade instead of fixing forward.
+```
+
+Prompt files keep `workspace.toml` short enough to read once you have more than a few automations. A short prompt can stay inline in `prompt`, as in the second entry; both forms work.
 
 | Key                | Description                                                                                       |
 | ------------------ | ------------------------------------------------------------------------------------------------- |
 | `id`               | Stable, unique name. Required.                                                                    |
 | `enabled`          | `true` or `false`. Required. Disabled entries are validated but not scheduled.                    |
-| `prompt`           | What the agent should do. Required.                                                               |
+| `prompt_file`      | Markdown file holding what the agent should do. Relative paths start at the workspace home (`~/.devintern`); `~` is expanded. Set exactly one of `prompt_file` or `prompt`. |
+| `prompt`           | What the agent should do, inline. Use it for short prompts instead of `prompt_file`.              |
 | `cron`             | Five-field cron expression in the worker host's timezone. Set exactly one of `cron` or `interval`. |
 | `interval`         | `15m`, `6h`, `1d`, and so on.                                                                     |
 | `repo`             | Target repository. Required when the workspace has more than one repo.                            |
@@ -51,7 +58,7 @@ under ~/Documents/Tweets/."""
 | `on_usage_limit`   | `catch_up` (default) runs an occurrence missed on a usage limit once, a few minutes after the limit resets, restarting the prompt from the beginning. `skip` waits for the next scheduled occurrence. |
 | `harness`, `model`, `effort` | Agent for this schedule. See [Choosing the agent per schedule](#choosing-the-agent-per-schedule). |
 
-A worker with at least one automation runs even without a task query. Edits to `workspace.toml` apply without a restart; an invalid entry is logged and the last valid config keeps running.
+A worker with at least one automation runs even without a task query. Edits to `workspace.toml` apply without a restart; an invalid entry is logged and the last valid config keeps running. A prompt file is read when each occurrence starts, so prompt edits apply to the next run without a reload. `devintern worker doctor` reports a `prompt_file` that is missing or empty.
 
 To try an entry without waiting for its schedule, use **Run now** in the [dashboard](./dashboard.md#run-an-automation-now). It runs the same pipeline with the same `open_pr` setting.
 
@@ -164,6 +171,7 @@ These files are only run inputs and are safe to delete.
 | Symptom                                      | Fix                                                                                                    |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
 | No occurrences fire after editing the TOML   | Check the worker log for validation errors naming the entry. A changed schedule waits for its next time. |
+| `cannot start: prompt_file … does not exist` (or `is empty`) | Create the file, or fix the path. Relative paths start at `~/.devintern`, not the repository. |
 | `occurrence skipped: previous run is active` | The previous occurrence is still running. Use a longer schedule for long prompts.                      |
 | `occurrence skipped: repository is busy`     | Another task holds the repo lock. The next occurrence runs normally.                                   |
 | `occurrence deferred: no agent harness is available until …` or `deferred: <harness> usage limit until …` | The agent is usage-limited. The occurrence catches up after the reset; add a fallback to `AGENT_HARNESS` to keep running meanwhile. |
