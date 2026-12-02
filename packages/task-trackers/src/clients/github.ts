@@ -76,23 +76,40 @@ function isRateLimited(response: Response, body: string): boolean {
   return /rate limit/i.test(body);
 }
 
+/**
+ * Longest one GitHub API request (response and body) may take. `fetch` has no
+ * deadline of its own, so a connection that stalls would otherwise leave the
+ * caller, such as a worker's polling tick, waiting forever without an error.
+ */
+const GITHUB_REQUEST_TIMEOUT_MS = 30_000;
+
+/** Turn the abort of a timed-out request into an error that names it. */
+function describeTimeout(error: unknown, method: string, endpoint: string, ms: number): unknown {
+  if (!(error instanceof Error) || error.name !== "TimeoutError") return error;
+  const path = endpoint.split("?")[0];
+  return new Error(`GitHub API request timed out after ${ms / 1000}s (${method} ${path})`);
+}
+
 export class GitHubClient {
   private token: string;
   private owner: string;
   private repo: string;
   private baseUrl = "https://api.github.com";
+  private requestTimeoutMs: number;
   /** Set once the dependencies API answered 403 (warned once per client). */
   private warnedDependenciesForbidden = false;
 
   /**
    * Create a GitHub REST API client for a single repository.
    *
-   * @param config - PAT and target `owner`/`repo`.
+   * @param config - PAT and target `owner`/`repo`; `requestTimeoutMs`
+   *   bounds each request (default {@link GITHUB_REQUEST_TIMEOUT_MS}).
    */
-  constructor(config: { token: string; owner: string; repo: string }) {
+  constructor(config: { token: string; owner: string; repo: string; requestTimeoutMs?: number }) {
     this.token = config.token;
     this.owner = config.owner;
     this.repo = config.repo;
+    this.requestTimeoutMs = config.requestTimeoutMs ?? GITHUB_REQUEST_TIMEOUT_MS;
   }
 
   /**
@@ -110,17 +127,23 @@ export class GitHubClient {
     body?: Record<string, unknown>,
   ): Promise<T> {
     const response = await this.send(endpoint, method, body);
-
-    if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(`GitHub API error (${response.status}): ${errorText}`);
+    try {
+      if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(`GitHub API error (${response.status}): ${errorText}`);
+      }
+      return (await response.json()) as T;
+    } catch (error) {
+      // The deadline also covers reading the body.
+      throw describeTimeout(error, method, endpoint, this.requestTimeoutMs);
     }
-
-    return response.json() as T;
   }
 
-  /** Send an authenticated request and return the raw response. */
-  private send(
+  /**
+   * Send an authenticated request and return the raw response. The request
+   * (including its body) is aborted after the client's request timeout.
+   */
+  private async send(
     endpoint: string,
     method: string,
     body?: Record<string, unknown>,
@@ -132,14 +155,22 @@ export class GitHubClient {
       "X-GitHub-Api-Version": "2022-11-28",
     };
 
-    const options: RequestInit = { method, headers };
+    const options: RequestInit = {
+      method,
+      headers,
+      signal: AbortSignal.timeout(this.requestTimeoutMs),
+    };
 
     if (body && method !== "GET") {
       headers["Content-Type"] = "application/json";
       options.body = JSON.stringify(body);
     }
 
-    return fetch(url, options);
+    try {
+      return await fetch(url, options);
+    } catch (error) {
+      throw describeTimeout(error, method, endpoint, this.requestTimeoutMs);
+    }
   }
 
   /**

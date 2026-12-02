@@ -254,3 +254,46 @@ describe("GitHubClient.getLabels", () => {
     expect(new URL(calls[2]!.url).searchParams.get("page")).toBe("3");
   });
 });
+
+describe("GitHubClient request timeout", () => {
+  /** A fetch that never answers until its signal aborts, like a stalled connection. */
+  function hangingFetch(): void {
+    globalThis.fetch = ((_url: unknown, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal!.reason), {
+          once: true,
+        });
+      })) as typeof fetch;
+  }
+
+  test("a search that never answers fails with an error naming the request", async () => {
+    hangingFetch();
+    const client = new GitHubClient({
+      token: "tok",
+      owner: "acme",
+      repo: "webapp",
+      requestTimeoutMs: 50,
+    });
+
+    const started = Date.now();
+    const error = await client.searchIssues("is:open label:bug").catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe(
+      "GitHub API request timed out after 0.05s (GET /search/issues)",
+    );
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
+  test("every request carries an abort signal by default", async () => {
+    let signal: AbortSignal | null | undefined;
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      signal = init?.signal;
+      return new Response(JSON.stringify({ total_count: 0, items: [] }));
+    }) as typeof fetch;
+
+    await makeClient().searchIssues("is:open");
+
+    expect(signal).toBeInstanceOf(AbortSignal);
+  });
+});
