@@ -245,6 +245,22 @@ function grantForEntry(
   return undefined;
 }
 
+/**
+ * Grant for an arbitrary path, following symlinks: nono rejects a file passed
+ * to `--allow`/`--read`, so single files get the `-file` variant. Missing or
+ * inaccessible paths get no grant.
+ */
+function grantForPath(path: string, flag: "--allow" | "--read"): NonoGrant | undefined {
+  try {
+    const target = statSync(path);
+    if (target.isDirectory()) return { flag, path };
+    if (target.isFile()) return { flag: DIR_TO_FILE_FLAG[flag], path };
+  } catch {
+    // Missing paths are skipped, as before.
+  }
+  return undefined;
+}
+
 /** How deep a conflicting directory grant is expanded before giving up. */
 const MAX_EXPAND_DEPTH = 3;
 /** nono reports at most 5 conflicts per refusal, so refinement iterates. */
@@ -423,9 +439,10 @@ function workingGrants(policy: SandboxPolicy, bunCache: string | undefined): Non
   const writable = policy.readOnlyWorkingDir
     ? readOnlyRunWritable(policy.workingDir)
     : new Set([policy.workingDir, ...policy.writablePaths, ...(bunCache ? [bunCache] : [])]);
-  const grants: NonoGrant[] = [...writable]
-    .filter((p) => existsSync(p))
-    .map((path) => ({ flag: "--allow" as const, path }));
+  const grants: NonoGrant[] = [...writable].flatMap((path) => {
+    const grant = grantForPath(path, "--allow");
+    return grant ? [grant] : [];
+  });
   if (policy.readOnlyWorkingDir && existsSync(policy.workingDir)) {
     grants.push({ flag: "--read", path: policy.workingDir });
   }

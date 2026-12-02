@@ -142,10 +142,13 @@ export class AssistantService {
     if (limitedUntil !== null) {
       return refusalResponse(messageId, pausedMessage(harness, limitedUntil));
     }
-    if (this.turns.has(request.chatId)) {
+    const current = this.turns.get(request.chatId);
+    if (current) {
       return refusalResponse(
         messageId,
-        "A reply is already running in this chat. Wait for it or stop it first.",
+        current.isEnded
+          ? "The previous reply in this chat is still stopping. Try again in a few seconds."
+          : "A reply is already running in this chat. Wait for it or stop it first.",
       );
     }
     if (this.turns.size >= view.settings.maxConcurrentTurns) {
@@ -185,17 +188,24 @@ export class AssistantService {
 
   /** Replay-then-follow stream of the chat's running reply, or null when none runs. */
   reconnect(chatId: string): Response | null {
-    return this.turns.get(chatId)?.response() ?? null;
+    const turn = this.turns.get(chatId);
+    return turn && !turn.isEnded ? turn.response() : null;
   }
 
-  /** Stop the chat's running reply (kills the harness); false when none runs. */
+  /**
+   * Stop the chat's running reply (kills the harness); false when none runs.
+   * The client gets the abort and `[DONE]` at once, but the chat and global
+   * slots stay held until the process has exited (see {@link runTurn}), so a
+   * new turn cannot resume the same session while the old one is exiting.
+   */
   stop(chatId: string): boolean {
     const turn = this.turns.get(chatId);
     if (!turn) return false;
+    if (turn.stopped) return true;
     turn.stopped = true;
     turn.running?.kill();
     turn.emit(turn.adapter.abort());
-    this.finish(turn);
+    this.complete(turn);
     return true;
   }
 
@@ -253,7 +263,9 @@ export class AssistantService {
     } catch (error) {
       if (!turn.stopped) turn.emit(turn.adapter.fail(this.describeFailure(turn.harness, error)));
     } finally {
-      this.finish(turn);
+      // Reached only after the harness process has exited (or never started).
+      this.complete(turn);
+      if (this.turns.get(turn.chatId) === turn) this.turns.delete(turn.chatId);
     }
   }
 
@@ -312,10 +324,9 @@ export class AssistantService {
     return error instanceof Error ? error.message : String(error);
   }
 
-  /** Save the reply (even partial), end the stream and free the slot; idempotent. */
-  private finish(turn: ActiveTurn): void {
+  /** Save the reply (even partial) and end the stream; idempotent. The slot is freed by runTurn. */
+  private complete(turn: ActiveTurn): void {
     if (turn.isEnded) return;
-    if (this.turns.get(turn.chatId) === turn) this.turns.delete(turn.chatId);
     try {
       this.store.finishTurn({
         chatId: turn.chatId,

@@ -32,6 +32,8 @@ interface Script {
   after?: AgentStreamEvent[];
   /** Reject `done` (without a final event), like the runner on a usage limit. */
   reject?: Error;
+  /** After a kill, the process takes this long to exit (SIGTERM grace). */
+  exitDelayMs?: number;
 }
 
 interface FakeHarness {
@@ -76,7 +78,8 @@ function fakeHarness(scripts: Script[]): FakeHarness {
         kill: () => {
           killed = true;
           fake.kills += 1;
-          release();
+          if (script.exitDelayMs) setTimeout(release, script.exitDelayMs);
+          else release();
         },
       };
     },
@@ -304,7 +307,43 @@ describe("assistant service", () => {
     const messages = assistant.store.listMessages("c1");
     expect(messages.at(-1)?.parts).toContainEqual({ type: "text", text: "partial", state: "done" });
     expect(assistant.store.getChat("c1")?.activeTurnId).toBeNull();
+    await Bun.sleep(10);
     expect(assistant.stop("c1")).toBe(false);
+  });
+
+  test("the first turn's preamble grants the workspace config and asks for in-place writes", async () => {
+    const fake = fakeHarness([{ events: [{ type: "done" }] }]);
+    const assistant = service(fake);
+    await frames(assistant.startTurn(request("c1", "hi")));
+    const spec = fake.calls[0];
+    expect(spec.policy.writablePaths).toContain(join(dir, "workspace.toml"));
+    expect(spec.prompt).toContain("write the file in place");
+  });
+
+  test("a stopped turn holds its chat and global slots until the process exits", async () => {
+    const fake = fakeHarness([
+      { events: [{ type: "text-delta", id: "t1", delta: "x" }], hold: true, exitDelayMs: 80 },
+      { events: [{ type: "done" }] },
+      { events: [{ type: "done" }] },
+    ]);
+    const assistant = service(fake, {
+      workspace: () => ({ settings: { enabled: true, maxConcurrentTurns: 1 }, checkoutPaths: [] }),
+    });
+    const first = assistant.startTurn(request("c1", "go"));
+    await Bun.sleep(20);
+    expect(assistant.stop("c1")).toBe(true);
+    // The client gets the abort and [DONE] right away.
+    expect((await frames(first)).slice(-2)).toEqual([{ type: "abort" }, "[DONE]"]);
+    expect(assistant.reconnect("c1")).toBeNull();
+    const sameChat = await frames(assistant.startTurn(request("c1", "again", "m2")));
+    expect(JSON.stringify(sameChat)).toContain("still stopping");
+    const otherChat = await frames(assistant.startTurn(request("c2", "hi", "m3")));
+    expect(JSON.stringify(otherChat)).toContain("busy");
+    expect(fake.calls).toHaveLength(1);
+    await Bun.sleep(120);
+    expect(assistant.isActive("c1")).toBe(false);
+    await frames(assistant.startTurn(request("c1", "again", "m4")));
+    expect(fake.calls).toHaveLength(2);
   });
 
   test("shutdown stops every running turn", async () => {
@@ -319,6 +358,7 @@ describe("assistant service", () => {
     assistant.shutdown();
     await Promise.all([a.text(), b.text()]);
     expect(fake.kills).toBe(2);
+    await Bun.sleep(10);
     expect(assistant.isActive("a") || assistant.isActive("b")).toBe(false);
   });
 

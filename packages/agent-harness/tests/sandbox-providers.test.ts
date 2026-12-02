@@ -152,6 +152,30 @@ describe("NonoSandboxProvider.wrapCommand", () => {
     }
   });
 
+  test("a single-file writable path is granted with --allow-file, its parent stays unwritable", () => {
+    const root = mkdtempSync(join(tmpdir(), "nono-file-grant-"));
+    const workDir = join(root, "chat");
+    const file = join(root, "workspace.toml");
+    try {
+      mkdirSync(workDir);
+      writeFileSync(file, "");
+      const wrapped = new NonoSandboxProvider(process.env).wrapCommand(
+        "/usr/bin/claude",
+        [],
+        policy({ workingDir: workDir, writablePaths: [workDir, file] }),
+      );
+      const sep = wrapped.args.indexOf("--");
+      const pairs = new Set<string>();
+      for (let i = 0; i < sep; i++) pairs.add(`${wrapped.args[i]} ${wrapped.args[i + 1]}`);
+      expect(pairs.has(`--allow-file ${file}`)).toBe(true);
+      expect(pairs.has(`--allow ${file}`)).toBe(false);
+      expect(pairs.has(`--allow ${workDir}`)).toBe(true);
+      expect(pairs.has(`--allow ${root}`)).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("gives Bun a writable install/temp root instead of ~/.bun", () => {
     const wrapped = new NonoSandboxProvider().wrapCommand("/usr/bin/claude", [], policy());
     const env = wrapped.env;
