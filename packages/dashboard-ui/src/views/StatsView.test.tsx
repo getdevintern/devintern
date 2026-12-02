@@ -3,7 +3,13 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import type { RunOrigin, StatsResponse } from "@/lib/api";
-import { AutoMergeSummary, StatsContent, SummaryRow, rateCounts } from "@/views/StatsView";
+import {
+  AutoMergeSummary,
+  InterruptedSummary,
+  StatsContent,
+  SummaryRow,
+  rateCounts,
+} from "@/views/StatsView";
 
 type Stats = NonNullable<StatsResponse["stats"]>;
 
@@ -161,6 +167,25 @@ test("auto-merge summary is omitted without auto-merge runs", () => {
     }),
   );
   expect(html).toBe("");
+});
+
+test("interrupted-by-stop line appears only when the count is above zero", () => {
+  const shown = renderToStaticMarkup(
+    createElement(InterruptedSummary, { stats: stats({ interruptedByStop: 3 }) }),
+  );
+  expect(shown).toContain('data-slot="stats-interrupted"');
+  expect(shown).toMatch(/>3<\/span> runs interrupted by a worker stop/);
+  const single = renderToStaticMarkup(
+    createElement(InterruptedSummary, { stats: stats({ interruptedByStop: 1 }) }),
+  );
+  expect(single).toMatch(/>1<\/span> run interrupted/);
+  expect(
+    renderToStaticMarkup(
+      createElement(InterruptedSummary, { stats: stats({ interruptedByStop: 0 }) }),
+    ),
+  ).toBe("");
+  // Older workers omit the field.
+  expect(renderToStaticMarkup(createElement(InterruptedSummary, { stats: stats() }))).toBe("");
 });
 
 test("rateCounts falls back to totals for older workers", () => {

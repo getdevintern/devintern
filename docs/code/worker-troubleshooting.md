@@ -77,7 +77,7 @@ The worker also pauses new jobs when memory is tight: below 5% of RAM (with a 51
 
 ## The agent CLI fails to start
 
-When the agent CLI exits right away without output (an invalid API key, a missing login, a broken install), the worker does not count it as a task attempt. It retries the task with growing waits (1, 2, 4, 8 minutes, up to 30). After 5 failed starts in a row, the task's run is marked `failed`, and you get a notification. The service still says `running` during all this, so check:
+When the agent CLI exits right away without output (an invalid API key, a missing login, a broken install), the worker does not count it as a task attempt. It retries the task with growing waits (1, 2, 4, 8 minutes, up to 30). Between retries, a ticket already moved to In Progress goes back to its ready status (a markdown file gets the status it had before, such as `todo`), so your task query still finds it. After 5 failed starts in a row, the task's run is marked `failed`, and you get a notification. The service still says `running` during all this, so check:
 
 - `devintern worker status`, `devintern worker service status`, and `devintern worker queue` list each affected task under `Agent start` with the agent's error and a fix, for example `Fix: run claude once in a terminal to log in, or check ANTHROPIC_API_KEY`.
 - `devintern worker logs --level error` has the full message.

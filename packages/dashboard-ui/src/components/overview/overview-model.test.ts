@@ -156,6 +156,29 @@ test("an exhausted chain raises the pause banner with the first harness to resum
   ]);
 });
 
+test("a chain paused partly by start failures raises the banner without a resuming harness", () => {
+  const mixed = harnesses({
+    entries: [
+      {
+        name: "claude",
+        priority: 0,
+        known: true,
+        active: true,
+        state: "limited",
+        limitedUntil: NOW + 2 * HOUR,
+      },
+      { name: "codex", priority: 1, known: true, active: false, state: "healthy" },
+    ],
+    allExhausted: true,
+    resumesAt: NOW + MINUTE,
+    startFailurePause: true,
+  });
+  expect(overviewAlerts(overview({ harnesses: mixed }), NOW)).toEqual([
+    { kind: "harnesses-exhausted", resumesAt: NOW + MINUTE, startFailurePause: true },
+  ]);
+  expect(harnessSummary(mixed).label).toBe("none available");
+});
+
 test("a reached daily cap is raised only while the worker runs", () => {
   const cap = {
     runs: 20,

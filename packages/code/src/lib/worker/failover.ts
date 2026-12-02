@@ -54,6 +54,9 @@ import type { UsageLimitHint } from "./usage-limit-protocol";
 
 export type CliFailoverResult = "ok" | "failed" | "deferred" | "skipped";
 
+/** Why no harness in the chain can run ({@link WorkerFailover.exhaustionCause}). */
+export type HarnessExhaustionCause = "usage_limit" | "start_failure" | "mixed";
+
 /**
  * How long a harness that could not start is first skipped for this process.
  * Short enough that a fixed path is retried without restarting the worker;
@@ -131,6 +134,7 @@ export class WorkerFailover {
       clearPersistedLimit: queue ? (harness) => queue.clearRateLimit(harness) : undefined,
       persistActive: queue ? (harness) => queue.setActiveHarness(harness) : undefined,
       log: this.log,
+      now: this.now,
     });
 
     if (queue) {
@@ -196,7 +200,33 @@ export class WorkerFailover {
    * no child will use.
    */
   allExhausted(): boolean {
-    return this.manager.allLimited() || this.manager.allUnavailable();
+    return this.manager.noneAvailable();
+  }
+
+  /**
+   * Epoch ms when the first chain entry becomes usable again while
+   * {@link allExhausted}; `undefined` while an entry is usable now. Covers
+   * usage-limit windows and startup-failure cooldowns alike.
+   */
+  chainUsableAtMs(): number | undefined {
+    return this.manager.availableAtMs() ?? undefined;
+  }
+
+  /**
+   * What keeps the chain from running, or null while an entry is usable:
+   * `usage_limit` when every entry is usage-limited, `start_failure` when
+   * every entry is cooling down after failing to start, `mixed` otherwise.
+   */
+  exhaustionCause(): HarnessExhaustionCause | null {
+    if (!this.manager.noneAvailable()) return null;
+    if (this.manager.allLimited()) return "usage_limit";
+    if (this.manager.allUnavailable()) return "start_failure";
+    return "mixed";
+  }
+
+  /** Live startup-failure cooldown ends per chain entry (in memory only). */
+  startCooldowns(): Record<string, number> {
+    return this.manager.startCooldowns();
   }
 
   /** Startup banner line (`Agent harness: a → b (failover enabled)`). */
@@ -366,10 +396,16 @@ export class WorkerFailover {
       clearTimeout(this.timer);
       this.timer = null;
     }
-    const nextMs = this.manager.earliestWindowEndMs();
-    if (nextMs === null) {
+    // While paused, a startup-failure cooldown ending can make the chain
+    // usable before any usage window does (a mixed pause), so wake for it too.
+    const candidates = [
+      this.manager.earliestWindowEndMs(),
+      this.paused ? this.manager.earliestCooldownEndMs() : null,
+    ].filter((ms): ms is number => ms !== null);
+    if (candidates.length === 0) {
       return;
     }
+    const nextMs = Math.min(...candidates);
     this.timer = setTimeout(
       () => {
         this.timer = null;
@@ -383,7 +419,7 @@ export class WorkerFailover {
             this.manager.windowElapsed(harness);
           }
         }
-        if (this.paused && !this.manager.allLimited()) {
+        if (this.paused && !this.manager.noneAvailable()) {
           this.paused = false;
           this.onResume?.();
         }
@@ -529,10 +565,10 @@ export function runHarnessForRecording(pinned?: string): string {
 }
 
 /**
- * When every harness in the chain is usage-limited, the earliest time one of
- * them becomes usable again; `undefined` while any entry can start a run (or
- * when the chain is only cooling down after startup failures, which has no
- * exposed resume time and is short-lived).
+ * When no harness in the chain can start a run, the earliest time one of them
+ * becomes usable again; `undefined` while any entry can start a run. Each
+ * entry is blocked by a usage-limit window, a startup-failure cooldown, or
+ * both (then the later of the two counts for it).
  *
  * Pickup loops use this to pause once with a reason instead of claiming and
  * deferring every ready task on each tick.
@@ -541,13 +577,33 @@ export function harnessChainBlockedUntil(
   failover: WorkerFailover | null = getWorkerFailover(),
   now: number = Date.now(),
 ): number | undefined {
-  if (!failover?.allLimited()) return undefined;
-  return failover.earliestChainResetMs(now);
+  if (!failover) return undefined;
+  if (failover.allLimited()) return failover.earliestChainResetMs(now);
+  if (!failover.allExhausted()) return undefined;
+  return failover.chainUsableAtMs();
 }
 
-/** Human-readable reason for a harness-chain pause, shared by pickup loops. */
-export function harnessBlockedReason(untilMs: number): string {
-  return `no agent harness is available until ${new Date(untilMs).toISOString()} (usage limit)`;
+const EXHAUSTION_CAUSE_LABELS: Record<HarnessExhaustionCause, string> = {
+  usage_limit: "usage limit",
+  start_failure: "agent start failures",
+  mixed: "usage limits and agent start failures",
+};
+
+/**
+ * Human-readable reason for a harness-chain pause, shared by pickup loops.
+ *
+ * @param untilMs - When the chain becomes usable again
+ * @param failover - Controller to word the cause from (usage limit when unknown)
+ */
+export function harnessBlockedReason(
+  untilMs: number,
+  failover: WorkerFailover | null = getWorkerFailover(),
+): string {
+  const cause = failover?.exhaustionCause() ?? "usage_limit";
+  return (
+    `no agent harness is available until ${new Date(untilMs).toISOString()} ` +
+    `(${EXHAUSTION_CAUSE_LABELS[cause]})`
+  );
 }
 
 /**

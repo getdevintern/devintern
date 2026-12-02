@@ -24,7 +24,7 @@ import {
 import { handleQueuedWork } from "../src/lib/observability/queued-work";
 import { RunStore } from "../src/lib/state/run-recorder";
 import { weekStartIso } from "../src/lib/state/run-stats-math";
-import type { RunStats } from "../src/lib/state/run-recorder";
+import type { RunStats } from "../src/lib/state/run-stats";
 import { WebhookQueue } from "../src/lib/state/webhook-queue";
 import { WorkerState } from "../src/lib/state/worker-state";
 import { InjectedTaskStore } from "../src/lib/state/injected-tasks";
@@ -369,6 +369,32 @@ describe("dashboard API", () => {
     expect(harness).toEqual(
       expect.objectContaining({ runs: 5, succeeded: 3, failed: 1, escalated: 1 }),
     );
+  });
+
+  test("handleStats keeps runs interrupted by a clean worker stop out of rates and harness rows", () => {
+    const store = new RunStore(dbPath);
+    seedRun(store, { status: "succeeded", prUrl: "https://github.com/a/b/pull/1" });
+    seedRun(store, { status: "failed" }); // a real failure still counts
+    const crashed = seedRun(store, {}); // crash orphan: reaped failed without clean_stop
+    const stopped = seedRun(store, {});
+    const stoppedOther = seedRun(store, { harness: "codex" });
+    store.markCleanStop(stopped);
+    store.markCleanStop(stoppedOther);
+    expect(store.reapOrphanedRunIds().sort()).toEqual([crashed, stopped, stoppedOther].sort());
+    store.close();
+
+    const { stats } = handleStats(data, new URLSearchParams("window=7d")).body as {
+      stats: RunStats;
+    };
+    expect(stats.totals.runs).toBe(5);
+    expect(stats.totals.byStatus.failed).toBe(4);
+    expect(stats.byOriginStatus.task.failed).toBe(4);
+    expect(stats.interruptedByStop).toBe(2);
+    expect(stats.rateBasis).toEqual({ terminal: 3, succeeded: 1, escalated: 0 });
+    expect(stats.successRate).toBeCloseTo(1 / 3);
+    expect(stats.byHarness).toEqual([
+      expect.objectContaining({ harness: "claude-code", runs: 3, succeeded: 1, failed: 2 }),
+    ]);
   });
 
   test("handleStats with only auto-merge runs has no headline rates or median", () => {

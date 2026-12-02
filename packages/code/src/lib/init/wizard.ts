@@ -61,6 +61,7 @@ import type { EnvPromptStep } from "./scaffold";
 import { collectReadinessChecks, renderReadinessReport } from "../observability/readiness";
 import type { ReadinessCheck } from "../observability/readiness";
 import { describeGitHubCliToken, readGitHubCliToken } from "./github-cli-token";
+import { createMarkdownTasksDir } from "./markdown-tasks-dir";
 import type { GitHubCliToken } from "./github-cli-token";
 import { TRACKER_CAPABILITIES } from "../trackers/capabilities";
 import { gitHubSlugFromRemote } from "../workspace/env";
@@ -296,7 +297,7 @@ export async function runInitWizard(deps: InitWizardDeps = {}): Promise<void> {
     log("\n📝 Next steps:");
     if (result.trackerId === "markdown") {
       const tasksDir = result.values.MARKDOWN_TASKS_DIR ?? "./tasks";
-      log(`   1. Create ${tasksDir} and add a task file, e.g. TASK-1.md`);
+      log(`   1. Add a task file to ${tasksDir}, e.g. TASK-1.md`);
       log("   2. Run 'devintern TASK-1' to start working on it");
     } else {
       log(`   1. Review ${target.envPath} (credentials were written there)`);
@@ -314,7 +315,8 @@ export async function runInitWizard(deps: InitWizardDeps = {}): Promise<void> {
  * Save `MARKDOWN_TASKS_DIR` as an absolute path. The worker service runs from
  * the workspace directory and each task from its checkout, so a relative
  * folder would point somewhere different for each of them; resolve it from
- * where the user ran setup, which is what they meant.
+ * where the user ran setup, which is what they meant. A folder that does not
+ * exist yet is created, so the worker's query check finds it.
  */
 export function absolutizeMarkdownTasksDir(
   values: Record<string, string>,
@@ -326,7 +328,10 @@ export function absolutizeMarkdownTasksDir(
   const absolute = isAbsolute(dir) ? dir : resolve(cwd, dir);
   values.MARKDOWN_TASKS_DIR = absolute;
   if (absolute !== dir) log(`   Saved as the absolute path ${absolute}`);
-  if (!existsSync(absolute)) {
+  const created = createMarkdownTasksDir(absolute);
+  if (created.status === "created") {
+    log(`   📁 Created ${absolute} for your task files.`);
+  } else if (created.status === "failed") {
     log(`   ℹ️  ${absolute} does not exist yet: create it and add your task files there.`);
   }
 }

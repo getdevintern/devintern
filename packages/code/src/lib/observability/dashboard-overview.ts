@@ -15,6 +15,7 @@
 import { getHarness, parseHarnessList } from "@devintern/agent-harness";
 
 import type { RunOrigin, RunRecord } from "../state/run-recorder";
+import { getWorkerFailover } from "../worker/failover";
 import type { WorkspaceConfig } from "../workspace/config";
 import { workspaceConfigPath } from "../workspace/paths";
 import type { ApiResponse, DashboardData, WorkerStatusView } from "./dashboard-api";
@@ -103,10 +104,22 @@ export interface OverviewHarnesses {
   active: string | null;
   /** Active harness last persisted by the worker, for comparison. */
   persistedActive?: string;
-  /** Every entry is inside a usage-limit window; new agent work is paused. */
+  /**
+   * No entry can start a run: each is inside a usage-limit window or (live
+   * worker only) cooling down after failing to start. New agent work is paused.
+   */
   allExhausted: boolean;
-  /** Earliest window end while exhausted (epoch ms). */
+  /**
+   * While exhausted, when the first entry becomes usable again (epoch ms): the
+   * later of an entry's usage window and start cooldown, earliest across entries.
+   */
   resumesAt?: number;
+  /**
+   * Present while exhausted when a start cooldown blocks at least one entry
+   * that has no usage-limit window, so "every harness hit its usage limit"
+   * would be wrong.
+   */
+  startFailurePause?: boolean;
   /** False when `webhook_meta` could not be read (entries are `unknown`). */
   stateAvailable: boolean;
 }
@@ -227,6 +240,15 @@ export function buildCapacity(runs: RunRecord[], config: WorkspaceConfig | null)
 }
 
 /**
+ * Failover state the harness section reads: the persisted windows plus, for a
+ * dashboard embedded in the worker, the live startup-failure cooldowns
+ * (harness name → end, epoch ms), which are never persisted.
+ */
+interface OverviewFailoverState extends DashboardFailoverState {
+  startCooldowns?: Record<string, number>;
+}
+
+/**
  * Harness chain health from persisted usage-limit windows.
  *
  * Mirrors {@link import("../agent/harness-failover").HarnessFailover}'s
@@ -245,12 +267,13 @@ export function buildCapacity(runs: RunRecord[], config: WorkspaceConfig | null)
  */
 export function buildHarnesses(
   names: string[],
-  state: DashboardFailoverState | null,
+  state: OverviewFailoverState | null,
   nowMs: number,
   source: OverviewHarnesses["source"],
   /** Harness name → start (epoch ms) of its most recent succeeded run. */
   lastSuccessAt: Record<string, number> = {},
 ): OverviewHarnesses {
+  const startCooldowns = state?.startCooldowns ?? {};
   const limitedUntil = (name: string): number | undefined => {
     const until = state?.rateLimits[name];
     return until !== undefined && until > nowMs ? until : undefined;
@@ -261,8 +284,19 @@ export function buildHarnesses(
         names.findIndex((name) => limitedUntil(name) === undefined),
       )
     : -1;
+  const cooldownUntil = (name: string): number | undefined => {
+    const until = startCooldowns[name];
+    return until !== undefined && until > nowMs ? until : undefined;
+  };
+  const blockedUntil = (name: string): number | undefined => {
+    const limit = limitedUntil(name);
+    const cooldown = cooldownUntil(name);
+    if (limit === undefined) return cooldown;
+    return cooldown === undefined ? limit : Math.max(limit, cooldown);
+  };
   const allExhausted =
-    state !== null && names.length > 0 && names.every((name) => limitedUntil(name) !== undefined);
+    state !== null && names.length > 0 && names.every((name) => blockedUntil(name) !== undefined);
+  const startFailurePause = allExhausted && names.some((name) => limitedUntil(name) === undefined);
   // An elapsed window is not proof the quota is back: only a run that
   // succeeded after the limit was hit confirms it.
   const unconfirmedLimit = (name: string) => {
@@ -294,16 +328,14 @@ export function buildHarnesses(
       limitEndedAt: unconfirmed?.untilMs,
     };
   });
-  const windows = entries.flatMap((entry) =>
-    entry.limitedUntil === undefined ? [] : [entry.limitedUntil],
-  );
   return {
     source,
     entries,
     active: activeIndex >= 0 ? (names[activeIndex] ?? null) : null,
     persistedActive: state?.activeHarness ?? undefined,
     allExhausted,
-    resumesAt: allExhausted ? Math.min(...windows) : undefined,
+    resumesAt: allExhausted ? Math.min(...names.map((name) => blockedUntil(name)!)) : undefined,
+    ...(startFailurePause ? { startFailurePause } : {}),
     stateAvailable: state !== null,
   };
 }
@@ -370,8 +402,14 @@ export function lastSuccessByHarness(
  *
  * @param data - Dashboard data source
  * @param nowMs - Clock (tests)
+ * @param startCooldowns - Live start-failure cooldowns; the in-process worker's
+ *   when the dashboard is embedded in it, none for a standalone dashboard
  */
-export function buildOverview(data: DashboardData, nowMs: number = Date.now()): OverviewResponse {
+export function buildOverview(
+  data: DashboardData,
+  nowMs: number = Date.now(),
+  startCooldowns: Record<string, number> = getWorkerFailover()?.startCooldowns() ?? {},
+): OverviewResponse {
   const configPath = workspaceConfigPath(data.workspaceDir);
   const load = loadDashboardWorkspaceConfig(configPath);
   const config = load.status === "ok" ? load.config : null;
@@ -394,7 +432,7 @@ export function buildOverview(data: DashboardData, nowMs: number = Date.now()): 
     ),
     harnesses: buildHarnesses(
       parseHarnessList(chain.raw),
-      failover,
+      failover ? { ...failover, startCooldowns } : null,
       nowMs,
       chain.source,
       lastSuccessByHarness(activity),

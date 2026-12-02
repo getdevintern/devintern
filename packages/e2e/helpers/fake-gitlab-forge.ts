@@ -68,6 +68,24 @@ export interface FakeGitlabCiFailure {
   jobName: string;
   /** Raw job trace served from `jobs/<jobId>/trace`. */
   trace: string;
+  /** `allow_failure` of the job above. Defaults to `false`. */
+  allowFailure?: boolean;
+  /**
+   * More jobs in the same pipeline, listed after the job above. Their status
+   * is fixed and does not follow {@link FakeGitlabForge.setCiStatus}.
+   */
+  extraJobs?: FakeGitlabCiJob[];
+}
+
+/** An additional job in the `ci` pipeline (see {@link FakeGitlabCiFailure.extraJobs}). */
+export interface FakeGitlabCiJob {
+  id: number;
+  name: string;
+  status: "failed" | "success";
+  /** Served as the job's `allow_failure`. Defaults to `false`. */
+  allowFailure?: boolean;
+  /** Served from `jobs/<id>/trace`. Without it that route stays unserved (404). */
+  trace?: string;
 }
 
 /** Pipeline and job status {@link FakeGitlabForge.setCiStatus} can serve. */
@@ -394,19 +412,23 @@ export class FakeGitlabForge {
       ]);
     }
     if (rest === `/pipelines/${ci.pipelineId}/jobs`) {
-      return json([
-        {
-          id: ci.jobId,
-          name: ci.jobName,
-          status: this.ciStatus,
-          allow_failure: false,
-          web_url: `${this.baseUrl}/${PROJECT_PATH}/-/jobs/${ci.jobId}`,
-        },
-      ]);
+      const jobs = [
+        { id: ci.jobId, name: ci.jobName, status: this.ciStatus, allowFailure: ci.allowFailure },
+        ...(ci.extraJobs ?? []),
+      ];
+      return json(
+        jobs.map((job) => ({
+          id: job.id,
+          name: job.name,
+          status: job.status,
+          allow_failure: job.allowFailure === true,
+          web_url: `${this.baseUrl}/${PROJECT_PATH}/-/jobs/${job.id}`,
+        })),
+      );
     }
-    if (rest === `/jobs/${ci.jobId}/trace`) {
-      return new Response(ci.trace, { headers: { "content-type": "text/plain" } });
-    }
+    if (rest === `/jobs/${ci.jobId}/trace`) return textResponse(ci.trace);
+    const extraTrace = ci.extraJobs?.find((job) => rest === `/jobs/${job.id}/trace`)?.trace;
+    if (extraTrace !== undefined) return textResponse(extraTrace);
     const statuses = rest.match(/^\/repository\/commits\/([^/]+)\/statuses$/);
     if (statuses?.[1]) return json([]);
     return null;
@@ -630,6 +652,10 @@ function splitLabels(value: unknown): string[] {
 
 function json(body: unknown, status = 200): Response {
   return Response.json(body, { status });
+}
+
+function textResponse(body: string): Response {
+  return new Response(body, { headers: { "content-type": "text/plain" } });
 }
 
 /** What {@link installForgeGitRewrite} needs from a worker or CLI fixture. */
