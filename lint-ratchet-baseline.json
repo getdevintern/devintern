@@ -320,8 +320,7 @@
     "complexity": 1
   },
   "packages/code/src/lib/task/task-failure.ts": {
-    "complexity": 1,
-    "max-depth": 1
+    "complexity": 1
   },
   "packages/code/src/lib/trackers/jira/jira-formatter.ts": {
     "max-lines": 1,

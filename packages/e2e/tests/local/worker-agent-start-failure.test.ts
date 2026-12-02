@@ -8,10 +8,14 @@
  * budget the task is deferred once (visible in `worker queue` and
  * `worker status` with the error and a fix hint), then settled failed. No
  * real agent CLI, account, or network access is involved.
+ *
+ * A polled markdown task behind a status query (`status=todo`) is moved to In
+ * Progress before the agent starts. Its deferral must put the file back to
+ * `status: todo`, or the re-admission query would never match it again.
  */
 
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
 
@@ -47,6 +51,26 @@ function writeBrokenAgent(worker: WorkerFixture): { path: string; invocations: s
   );
   chmodSync(path, 0o755);
   return { path, invocations };
+}
+
+/**
+ * Write an agent stub that fails like {@link writeBrokenAgent} while `flag`
+ * exists and runs the fixture's deterministic agent once it is removed.
+ */
+function writeFlakyAgent(worker: WorkerFixture, flag: string): string {
+  const path = join(worker.root, "flaky-agent.sh");
+  writeFileSync(
+    path,
+    [
+      "#!/bin/sh",
+      'if [ "$1" = "--version" ]; then echo "1.0.0 (stub)"; exit 0; fi',
+      `if [ -e "${flag}" ]; then echo "${STUB_ERROR}" >&2; exit 1; fi`,
+      `exec "${worker.env.AGENT_CLI_PATH}" "$@"`,
+      "",
+    ].join("\n"),
+  );
+  chmodSync(path, 0o755);
+  return path;
 }
 
 function invocationCount(path: string): number {
@@ -156,5 +180,90 @@ cliTest(
     }
   },
   // prepare + readiness + first attempt + 60s backoff + second attempt + checks.
+  240_000,
+);
+
+cliTest(
+  "a deferred markdown task behind a status query goes back to todo and is picked up again",
+  async () => {
+    const worker = new WorkerFixture({
+      rootPrefix: "devintern-e2e-worker-start-failure-md-",
+      workspaceTomlExtra: ['task_query = "status=todo"', "poll_interval = 1"].join("\n"),
+    });
+    try {
+      await worker.prepare();
+      const tasksDir = join(worker.root, "markdown-tasks");
+      mkdirSync(tasksDir, { recursive: true });
+      worker.env.MARKDOWN_TASKS_DIR = tasksDir;
+      const taskFile = join(tasksDir, "task-1.md");
+      writeFileSync(
+        taskFile,
+        [
+          "---",
+          "status: todo",
+          "---",
+          "# Change the greeting",
+          "",
+          "Change the greeting to Hello, world! and run bun test.",
+          "",
+        ].join("\n"),
+      );
+      const statusOf = () => /^status:\s*(.*)$/m.exec(readFileSync(taskFile, "utf8"))?.[1]?.trim();
+      const flag = join(worker.root, "agent-broken");
+      writeFileSync(flag, "");
+      worker.env.AGENT_CLI_PATH = writeFlakyAgent(worker, flag);
+      const diagnostics = () =>
+        `${worker.tail()}\nstatus: ${statusOf()}\nruns: ${JSON.stringify(worker.runRecords(), null, 2)}`;
+
+      worker.start();
+      await worker.waitForReady();
+
+      const deferred = await worker.waitFor(
+        "the implementation start failure to be deferred",
+        () => {
+          const runs = worker.runRecords();
+          return runs.length === 1 && runs[0]!.status === "deferred" ? runs[0] : undefined;
+        },
+        45_000,
+      );
+      expect(deferred.outcome_reason, diagnostics()).toStartWith("agent_start: ");
+      const key = deferred.task_key!;
+      // The run moved the file to In Progress; the deferral hands it back.
+      await worker.waitFor(
+        "the task file to be back at todo",
+        () => (statusOf() === "todo" ? true : undefined),
+        15_000,
+      );
+      await worker.waitForOutput(
+        new RegExp(`Moved ${key} back to 'todo'`),
+        10_000,
+        "the move-back log line",
+      );
+
+      // With a working agent the next eligible poll picks the task up again.
+      rmSync(flag);
+      const runs = await worker.waitFor(
+        "the retried run to succeed",
+        () => {
+          const records = worker.runRecords(key);
+          return records.some((record) => record.status === "succeeded") ? records : undefined;
+        },
+        150_000,
+      );
+      expect(
+        runs.map((record) => record.status),
+        diagnostics(),
+      ).toEqual(["deferred", "succeeded"]);
+      const branch = runs[1]!.branch;
+      expect(branch, diagnostics()).toBeTruthy();
+      expect(await worker.branchFile(branch!, "src/greeting.ts"), diagnostics()).toBe(
+        'export const greeting = "Hello, world!";',
+      );
+      expect(statusOf(), diagnostics()).not.toBe("todo");
+    } finally {
+      await worker.dispose();
+    }
+  },
+  // prepare + readiness + first attempt + deferral backoff + successful run.
   240_000,
 );
