@@ -99,19 +99,21 @@ export const DASHBOARD_ACCESS_HINT =
   "ask the worker owner to add your Tailscale login to [dashboard.access]";
 
 /**
- * Check a caller's level against what a route needs.
+ * Check a caller against the level a route needs. Routes added later (the
+ * assistant, `/mcp`) declare their level in {@link DASHBOARD_ROUTE_LEVELS};
+ * call this directly only for a check inside a handler.
  *
  * @param caller - Resolved caller
- * @param granted - The caller's level ({@link dashboardAccessLevel})
- * @param required - The route's level
+ * @param required - The level needed
+ * @param settings - Live `[dashboard.access]` (defaults when omitted)
  * @returns null when allowed, else the 403 response to send
  */
 export function requireLevel(
   caller: DashboardCaller,
-  granted: DashboardAccessLevel | null,
   required: DashboardAccessLevel,
+  settings: DashboardAccessSettings = defaultDashboardAccessSettings(),
 ): DashboardAccessDenied | null {
-  if (levelSatisfies(granted, required)) return null;
+  if (levelSatisfies(dashboardAccessLevel(caller, settings), required)) return null;
   const hint =
     caller.kind === "token"
       ? "create a token with a higher --level"

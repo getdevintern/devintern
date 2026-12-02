@@ -92,8 +92,10 @@ describe("caller levels", () => {
   });
 
   test("requireLevel returns the 403 shape", () => {
-    expect(requireLevel(ALICE, "act", "act")).toBeNull();
-    const denied = requireLevel(ALICE, "read", "admin");
+    const settings = { read: ["*"], act: ["alice@example.com"], admin: [] };
+    expect(requireLevel(ALICE, "act", settings)).toBeNull();
+    expect(requireLevel(LOCAL, "admin")).toBeNull();
+    const denied = requireLevel(ALICE, "admin", settings);
     expect(denied?.status).toBe(403);
     expect(denied?.body.requiredLevel).toBe("admin");
     expect(denied?.body.error).toContain("[dashboard.access]");

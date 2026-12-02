@@ -9,7 +9,10 @@ import {
 } from "../src/lib/observability/dashboard-access-identity";
 import type { DashboardCallerOptions } from "../src/lib/observability/dashboard-access-identity";
 import { verifyWorkspaceAccessToken } from "../src/lib/observability/dashboard-access-control";
-import { parseDashboardAllowedOrigin } from "../src/lib/observability/dashboard-origins";
+import {
+  mergeDashboardAllowedOrigins,
+  parseDashboardAllowedOrigin,
+} from "../src/lib/observability/dashboard-origins";
 import type { DashboardAllowedOrigin } from "../src/lib/observability/dashboard-origins";
 import { AccessTokenStore, digestsMatch } from "../src/lib/state/access-tokens";
 
@@ -102,6 +105,71 @@ describe("resolveDashboardCaller: browsers", () => {
     expect(resolve(post)).toEqual({
       ok: true,
       caller: { kind: "remote-anonymous", origin: PROXY.origin },
+    });
+  });
+
+  test("a Host-rewriting proxy's same-origin GET (no Origin) counts as remote", () => {
+    // nginx's default proxy_pass: Host rewritten, no forwarding headers.
+    const viaReferer = request("GET", {
+      Host: "127.0.0.1:4400",
+      Referer: `${PROXY.origin}/runs`,
+    });
+    expect(resolve(viaReferer)).toEqual({
+      ok: true,
+      caller: { kind: "remote-anonymous", origin: PROXY.origin },
+    });
+    const noReferer = request("GET", { Host: "127.0.0.1:4400", "Sec-Fetch-Site": "same-origin" });
+    expect(resolve(noReferer)).toMatchObject({ ok: true, caller: { kind: "remote-anonymous" } });
+    // A local browser's page sends a loopback Referer; curl sends neither.
+    const localPage = request("GET", {
+      Host: "127.0.0.1:4400",
+      Referer: "http://127.0.0.1:4400/runs",
+      "Sec-Fetch-Site": "same-origin",
+    });
+    expect(resolve(localPage)).toEqual({ ok: true, caller: { kind: "local" } });
+    // Without a reverse proxy configured, a loopback browser stays local.
+    expect(resolve(noReferer, { allowedOrigins: [SERVE] })).toEqual({
+      ok: true,
+      caller: { kind: "local" },
+    });
+  });
+
+  test("a proxy's Basic login is not a token: the request goes through as the proxy", () => {
+    const basic = { Authorization: "Basic YTpi" };
+    const post = request("POST", {
+      Host: "127.0.0.1:4400",
+      Origin: PROXY.origin,
+      ...JSON_TYPE,
+      ...basic,
+    });
+    expect(resolve(post)).toEqual({
+      ok: true,
+      caller: { kind: "remote-anonymous", origin: PROXY.origin },
+    });
+    expect(resolve(request("GET", { Host: "dash.example.internal", ...basic }))).toEqual({
+      ok: true,
+      caller: { kind: "remote-anonymous", origin: PROXY.origin },
+    });
+    // On a loopback Host with no Origin, a Basic header still marks a proxy.
+    expect(resolve(request("GET", { Host: "127.0.0.1:4400", ...basic }))).toMatchObject({
+      ok: true,
+      caller: { kind: "remote-anonymous" },
+    });
+    // A malformed Bearer header is still refused.
+    expect(
+      resolve(request("GET", { Host: "127.0.0.1:4400", Authorization: "Bearer" })),
+    ).toMatchObject({ ok: false, status: 401, reason: "token" });
+  });
+
+  test("a Serve name also listed in allowed_origins keeps its Serve identity", () => {
+    const explicit = parseDashboardAllowedOrigin(SERVE.origin);
+    if (!explicit.ok) throw new Error(explicit.error);
+    const allowedOrigins = mergeDashboardAllowedOrigins([explicit.value], [SERVE]);
+    expect(allowedOrigins).toEqual([SERVE]);
+    const req = request("GET", { Host: TS_HOST, "Tailscale-User-Login": "alice@example.com" });
+    expect(resolve(req, { allowedOrigins })).toEqual({
+      ok: true,
+      caller: { kind: "tailscale", login: "alice@example.com", name: "alice@example.com" },
     });
   });
 
@@ -230,11 +298,11 @@ describe("resolveDashboardCaller: bearer tokens", () => {
     expect(digestsMatch(a, Buffer.alloc(31, 1))).toBe(false);
   });
 
-  test("malformed Authorization headers and a missing verifier are refused", () => {
-    const basic = resolve(
-      request("GET", { Host: "127.0.0.1:4400", Authorization: "Basic YWxhZGRpbjpvcGVu" }),
+  test("a malformed Bearer header and a missing verifier are refused", () => {
+    const malformed = resolve(
+      request("GET", { Host: "127.0.0.1:4400", Authorization: "Bearer two parts" }),
     );
-    expect(basic).toMatchObject({ ok: false, status: 401 });
+    expect(malformed).toMatchObject({ ok: false, status: 401 });
     const noVerifier = resolve(
       request("GET", { Host: "127.0.0.1:4400", Authorization: "Bearer anything" }),
     );

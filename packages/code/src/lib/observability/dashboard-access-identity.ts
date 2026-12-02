@@ -22,7 +22,11 @@
 
 import type { AccessTokenVerification } from "../state/access-tokens";
 import type { DashboardCaller } from "./dashboard-access";
-import { checkDashboardRequest, matchDashboardHost } from "./dashboard-access-guard";
+import {
+  checkDashboardRequest,
+  hasBearerAuthorization,
+  matchDashboardHost,
+} from "./dashboard-access-guard";
 import type { DashboardRequestHost } from "./dashboard-access-guard";
 import { isLoopbackDashboardHost } from "./dashboard-origins";
 import type { DashboardAllowedOrigin } from "./dashboard-origins";
@@ -95,8 +99,14 @@ export function decodeRfc2047(value: string): string {
     });
 }
 
+/**
+ * Whether a proxy (or Serve) handled the request. A non-Bearer
+ * `Authorization` (a proxy's own `basic_auth`/`auth_basic` login, forwarded
+ * by default) counts too: the dashboard never asks a local browser for one.
+ */
 function hasProxyHeaders(request: Request): boolean {
   if (FORWARDING_HEADERS.some((name) => request.headers.has(name))) return true;
+  if (request.headers.has("authorization") && !hasBearerAuthorization(request)) return true;
   for (const name of request.headers.keys()) {
     if (name.toLowerCase().startsWith("tailscale-")) return true;
   }
@@ -111,6 +121,37 @@ function originIsLoopback(origin: string): boolean {
   }
 }
 
+/**
+ * The allowed origin named by a browser's `Referer` on a request without
+ * `Origin` (same-origin GETs). Lets a proxy that rewrites Host to the loopback
+ * upstream (nginx's default `proxy_pass`) still be classified by its origin.
+ */
+function refererOrigin(request: Request): string | null {
+  const referer = request.headers.get("referer");
+  if (!referer) return null;
+  try {
+    return new URL(referer).origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A browser request (it sends `Sec-Fetch-Site`) on a loopback Host whose page
+ * is not loopback, or unknown: with a reverse proxy configured, a local
+ * browser's dashboard page always sends a loopback `Origin` or `Referer`, so
+ * anything else came through the proxy. Non-browser clients (curl) stay local.
+ */
+function isProxiedBrowserRequest(
+  request: Request,
+  allowedOrigins: readonly DashboardAllowedOrigin[],
+): boolean {
+  if (!allowedOrigins.some((entry) => entry.source === "explicit")) return false;
+  const page = request.headers.get("origin") ?? refererOrigin(request);
+  if (page !== null) return !originIsLoopback(page);
+  return request.headers.has("sec-fetch-site");
+}
+
 /** The allowed origin a request came through, if any. */
 function matchedOrigin(
   request: Request,
@@ -121,8 +162,10 @@ function matchedOrigin(
   if (host.hostMatches.length > 0) {
     return host.hostMatches.find((entry) => entry.origin === origin) ?? host.hostMatches[0];
   }
-  // A proxy that rewrites Host to the loopback upstream: the Origin names it.
-  return origin === null ? null : (allowedOrigins.find((entry) => entry.origin === origin) ?? null);
+  // A proxy that rewrites Host to the loopback upstream: the Origin (or, on
+  // same-origin GETs, the Referer) names it.
+  const page = origin ?? refererOrigin(request);
+  return page === null ? null : (allowedOrigins.find((entry) => entry.origin === page) ?? null);
 }
 
 /** Classify a request that passed the Host/Origin checks and carries no token. */
@@ -147,7 +190,8 @@ function classifyBrowserCaller(
     host.loopback &&
     via === null &&
     (origin === null || originIsLoopback(origin)) &&
-    !hasProxyHeaders(request);
+    !hasProxyHeaders(request) &&
+    !isProxiedBrowserRequest(request, allowedOrigins);
   if (local) return { kind: "local" };
   return { kind: "remote-anonymous", origin: via?.origin ?? origin ?? `http://${host.host}` };
 }
@@ -173,8 +217,10 @@ export function resolveDashboardCaller(
     // Unreachable: the guard above already checked the Host.
     return { ok: false, status: 403, reason: "host", error: "forbidden host" };
   }
+  // Only the Bearer scheme is a token. Other schemes (a reverse proxy's own
+  // basic-auth login, forwarded upstream by default) belong to the proxy.
   const authorization = request.headers.get("authorization");
-  if (authorization !== null) {
+  if (authorization !== null && /^bearer(\s|$)/i.test(authorization.trim())) {
     return resolveTokenCaller(authorization, options.verifyToken);
   }
   return { ok: true, caller: classifyBrowserCaller(request, host, options.allowedOrigins) };

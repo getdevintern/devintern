@@ -26,6 +26,8 @@ The dashboard knows who is calling it and allows each caller one of three levels
 | Tailscale Serve from a tagged device, a reverse proxy, or an SSH tunnel with forwarding headers | The highest level whose list contains `"*"` |
 | A script with an access token                 | The level the token was created with                                  |
 
+A reverse proxy's own login (such as Caddy `basic_auth` or nginx `auth_basic`) works as is; only `Authorization: Bearer` is read as a dashboard token. If your proxy rewrites `Host` to `127.0.0.1:4400` (nginx's default), also send `X-Forwarded-For` (`proxy_set_header X-Forwarded-For $remote_addr;`) so every request through it is treated as coming from another device. A Tailscale name you also list in `allowed_origins` keeps its per-login levels.
+
 Set the lists in `workspace.toml`. Edits apply without a restart:
 
 ```toml

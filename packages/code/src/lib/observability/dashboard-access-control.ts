@@ -110,10 +110,11 @@ export class DashboardAccessControl {
         body: { error: resolved.error },
       };
     }
-    const level = dashboardAccessLevel(resolved.caller, this.settings());
+    const settings = this.settings();
+    const level = dashboardAccessLevel(resolved.caller, settings);
     const required = requiredDashboardLevel(request.method, pathname);
     if (required !== "public") {
-      const denied = requireLevel(resolved.caller, level, required);
+      const denied = requireLevel(resolved.caller, required, settings);
       if (denied) return { ok: false, reason: "level", ...denied };
     }
     return { ok: true, caller: resolved.caller, level };
