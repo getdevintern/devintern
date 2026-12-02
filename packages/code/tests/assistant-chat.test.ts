@@ -12,10 +12,18 @@ import { tmpdir } from "os";
 import { join } from "path";
 
 import { getHarness, UsageLimitError } from "@devintern/agent-harness";
-import type { AgentStreamEvent } from "@devintern/agent-harness";
+import type {
+  AgentStreamEvent,
+  ResolvedSandbox,
+  SpawnAgentOptions,
+} from "@devintern/agent-harness";
 
 import { startDashboardServer } from "../src/dashboard-server";
-import { launchHarnessTurn } from "../src/lib/assistant/harness-turn";
+import {
+  checkAssistantSandbox,
+  createHarnessTurnLauncher,
+  launchHarnessTurn,
+} from "../src/lib/assistant/harness-turn";
 import type { AssistantTurnLauncher, AssistantTurnSpec } from "../src/lib/assistant/harness-turn";
 import { AssistantService } from "../src/lib/assistant/service";
 import type { AssistantServiceOptions } from "../src/lib/assistant/service";
@@ -122,7 +130,7 @@ function service(
     }),
     harnessChain: () => ["claude-code"],
     supportedHarnesses: () => ["claude-code", "codex"],
-    sandboxName: async () => "none",
+    sandboxStatus: async () => ({ name: "nono", confined: true }),
     usageLimits: { limitedUntil: () => null, record: () => Date.now() },
     launcher: fake.launcher,
     ...overrides,
@@ -171,7 +179,7 @@ describe("assistant chat over HTTP", () => {
           checkoutPaths: [],
         }),
         harnessChain: () => ["claude-code"],
-        sandboxName: async () => "none",
+        sandboxStatus: async () => ({ name: "nono", confined: true }),
         usageLimits: { limitedUntil: () => null, record: () => Date.now() },
         launcher: fake.launcher,
       },
@@ -217,8 +225,9 @@ describe("assistant chat over HTTP", () => {
       expect(first.prompt).toContain("You are the DevIntern dashboard assistant");
       expect(first.prompt).toContain("Runs page");
       expect(first.prompt).toContain("Hi there");
-      expect(first.policy.writablePaths).toEqual([first.cwd, join(dir, "workspace.toml")]);
+      expect(first.policy.writablePaths).toEqual([first.cwd]);
       expect(first.policy.readablePaths).toEqual([dir]);
+      expect(first.allowUnsandboxed).toBe(false);
 
       const detail = await fetch(`${base}/api/assistant/chats/chat1`);
       const body = (await detail.json()) as { chat: { title: string }; messages: UIMessage[] };
@@ -258,7 +267,8 @@ describe("assistant chat over HTTP", () => {
         enabled: true,
         harness: "claude-code",
         supportedHarnesses: ["claude-code", "codex"],
-        sandbox: "none",
+        sandbox: "nono",
+        sandboxConfined: true,
       });
       expect((await post("/api/assistant/chat", { id: "../x", messages: [] })).status).toBe(400);
     } finally {
@@ -311,13 +321,40 @@ describe("assistant service", () => {
     expect(assistant.stop("c1")).toBe(false);
   });
 
-  test("the first turn's preamble grants the workspace config and asks for in-place writes", async () => {
+  test("a turn may write only its chat directory, not workspace.toml", async () => {
     const fake = fakeHarness([{ events: [{ type: "done" }] }]);
     const assistant = service(fake);
     await frames(assistant.startTurn(request("c1", "hi")));
     const spec = fake.calls[0];
-    expect(spec.policy.writablePaths).toContain(join(dir, "workspace.toml"));
-    expect(spec.prompt).toContain("write the file in place");
+    expect(spec.policy.writablePaths).toEqual([join(dir, "assistant", "chats", "c1")]);
+    expect(spec.prompt).toContain("You cannot edit workspace.toml");
+    expect(spec.prompt).not.toContain("propose_");
+  });
+
+  test("status disables the assistant when the sandbox does not confine the agent", async () => {
+    const fake = fakeHarness([]);
+    const seen: boolean[] = [];
+    const sandboxStatus = async (_harness: string, allow: boolean) => {
+      seen.push(allow);
+      return checkAssistantSandbox(null, allow);
+    };
+    const refused = await service(fake, { sandboxStatus }).status();
+    expect(refused).toMatchObject({
+      enabled: false,
+      harness: "claude-code",
+      sandbox: "none",
+      sandboxConfined: false,
+    });
+    expect(refused.reason).toContain("allow_unsandboxed");
+    const optedIn = await service(fake, {
+      sandboxStatus,
+      workspace: () => ({
+        settings: { enabled: true, maxConcurrentTurns: 2, allowUnsandboxed: true },
+        checkoutPaths: [],
+      }),
+    }).status();
+    expect(optedIn).toMatchObject({ enabled: true, sandbox: "none", sandboxConfined: false });
+    expect(seen).toEqual([false, true]);
   });
 
   test("a stopped turn holds its chat and global slots until the process exits", async () => {
@@ -478,12 +515,16 @@ describe("[assistant] settings", () => {
   const base = '[defaults]\ntracker = "jira"\n';
 
   test("defaults when the table is absent", () => {
-    expect(parseWorkspaceConfig(base).assistant).toEqual({ enabled: true, maxConcurrentTurns: 2 });
+    expect(parseWorkspaceConfig(base).assistant).toEqual({
+      enabled: true,
+      maxConcurrentTurns: 2,
+      allowUnsandboxed: false,
+    });
   });
 
   test("parses every key and canonicalizes the harness", () => {
     const config = parseWorkspaceConfig(
-      `${base}[assistant]\nharness = "claude"\nenabled = false\nmodel = "opus"\neffort = "high"\nmax_concurrent_turns = 3\n`,
+      `${base}[assistant]\nharness = "claude"\nenabled = false\nmodel = "opus"\neffort = "high"\nmax_concurrent_turns = 3\nallow_unsandboxed = true\n`,
     );
     expect(config.assistant).toEqual({
       enabled: false,
@@ -491,6 +532,7 @@ describe("[assistant] settings", () => {
       model: "opus",
       effort: "high",
       maxConcurrentTurns: 3,
+      allowUnsandboxed: true,
     });
   });
 
@@ -550,6 +592,7 @@ describe("harness launcher", () => {
       prompt: "hi",
       cwd: chatDir,
       policy: {},
+      allowUnsandboxed: true,
       onEvent: (event) => events.push(event),
     });
     await running.done;
@@ -570,6 +613,7 @@ describe("harness launcher", () => {
       prompt: "hi",
       cwd: dir,
       policy: {},
+      allowUnsandboxed: true,
       onEvent: (event) => events.push(event),
     });
     const started = Date.now();
@@ -577,5 +621,72 @@ describe("harness launcher", () => {
     await running.done;
     expect(Date.now() - started).toBeLessThan(5_000);
     expect(events).toEqual([]);
+  });
+
+  describe("sandbox gate", () => {
+    function fakeSandbox(name: string): ResolvedSandbox {
+      return {
+        provider: { name } as ResolvedSandbox["provider"],
+        detection: { available: true },
+      } as ResolvedSandbox;
+    }
+
+    /** Launch with stubbed sandbox resolution; the spawn stub records its input and fails. */
+    async function launch(
+      sandbox: ResolvedSandbox | null,
+      allowUnsandboxed: boolean,
+    ): Promise<{ spawned?: SpawnAgentOptions; error: Error }> {
+      stubCli("exit 0");
+      let spawned: SpawnAgentOptions | undefined;
+      const launcher = createHarnessTurnLauncher({
+        getSandbox: async () => sandbox,
+        spawnAgent: async (options) => {
+          spawned = options;
+          throw new Error("spawn stub");
+        },
+      });
+      const error = await launcher({
+        harness: getHarness("claude-code")!,
+        prompt: "hi",
+        cwd: dir,
+        policy: { writablePaths: [join(dir, "chat")], readablePaths: [dir] },
+        allowUnsandboxed,
+        onEvent: () => {},
+      }).then(
+        () => new Error("launch did not fail"),
+        (e: Error) => e,
+      );
+      return { spawned, error };
+    }
+
+    for (const name of ["nono", "docker"]) {
+      test(`${name} runs the turn without prompts under the chat-dir policy`, async () => {
+        const sandbox = fakeSandbox(name);
+        const { spawned, error } = await launch(sandbox, false);
+        expect(error.message).toBe("spawn stub");
+        expect(spawned?.sandbox).toBe(sandbox);
+        expect(spawned?.policy).toEqual({
+          writablePaths: [join(dir, "chat")],
+          readablePaths: [dir],
+          workingDir: dir,
+        });
+        expect(spawned?.args).toContain("--dangerously-skip-permissions");
+      });
+    }
+
+    for (const sandbox of [null, fakeSandbox("native"), fakeSandbox("container")]) {
+      const name = sandbox?.provider.name ?? "none";
+      test(`${name} is refused without allow_unsandboxed and never spawns`, async () => {
+        const { spawned, error } = await launch(sandbox, false);
+        expect(spawned).toBeUndefined();
+        expect(error.message).toContain("allow_unsandboxed");
+      });
+
+      test(`${name} runs with allow_unsandboxed`, async () => {
+        const { spawned, error } = await launch(sandbox, true);
+        expect(error.message).toBe("spawn stub");
+        expect(spawned?.sandbox).toBe(sandbox);
+      });
+    }
   });
 });

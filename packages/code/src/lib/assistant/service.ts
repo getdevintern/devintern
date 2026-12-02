@@ -18,8 +18,8 @@ import type { AgentHarness, AgentStreamEvent } from "@devintern/agent-harness";
 
 import { workspaceConfigPath } from "../workspace/paths";
 import { ActiveTurn, refusalResponse } from "./active-turn";
-import { assistantSandboxName, launchHarnessTurn } from "./harness-turn";
-import type { AssistantTurnLauncher } from "./harness-turn";
+import { assistantSandboxStatus, launchHarnessTurn } from "./harness-turn";
+import type { AssistantSandboxCheck, AssistantTurnLauncher } from "./harness-turn";
 import { buildFirstTurnPrompt, buildResumedTurnPrompt } from "./prompt";
 import { selectAssistantHarness, workerHarnessChain, workspaceFileView } from "./selection";
 import type { AssistantWorkspaceView } from "./selection";
@@ -41,6 +41,12 @@ export interface AssistantStatus {
   limitedUntil?: number;
   /** Agent sandbox turns run in, or `none` when no sandbox is usable. */
   sandbox: string;
+  /**
+   * Whether that sandbox confines the whole agent process (nono, docker).
+   * When false, turns are refused (`enabled: false` with a `reason`) unless
+   * `[assistant] allow_unsandboxed` is set.
+   */
+  sandboxConfined: boolean;
 }
 
 /** Collaborators; everything but the paths has a production default. */
@@ -56,7 +62,7 @@ export interface AssistantServiceOptions {
   supportedHarnesses?: () => string[];
   launcher?: AssistantTurnLauncher;
   usageLimits?: AssistantUsageLimits;
-  sandboxName?: (harness: string) => Promise<string>;
+  sandboxStatus?: (harness: string, allowUnsandboxed: boolean) => Promise<AssistantSandboxCheck>;
   /** Hook that turns `propose_*` tool calls into typed parts (later task). */
   mapToolCall?: ToolCallMapper;
   now?: () => number;
@@ -82,7 +88,10 @@ export class AssistantService {
   private readonly supportedHarnesses: () => string[];
   private readonly launcher: AssistantTurnLauncher;
   private readonly usageLimits: AssistantUsageLimits;
-  private readonly sandboxName: (harness: string) => Promise<string>;
+  private readonly sandboxStatus: (
+    harness: string,
+    allowUnsandboxed: boolean,
+  ) => Promise<AssistantSandboxCheck>;
   private readonly now: () => number;
 
   constructor(private readonly options: AssistantServiceOptions) {
@@ -93,7 +102,7 @@ export class AssistantService {
     this.supportedHarnesses = options.supportedHarnesses ?? (() => listAssistantHarnessNames());
     this.launcher = options.launcher ?? launchHarnessTurn;
     this.usageLimits = options.usageLimits ?? workerUsageLimits(options.queueDbPath, this.now);
-    this.sandboxName = options.sandboxName ?? assistantSandboxName;
+    this.sandboxStatus = options.sandboxStatus ?? assistantSandboxStatus;
   }
 
   /** Whether a reply is running in `chatId`. */
@@ -104,22 +113,36 @@ export class AssistantService {
   /** Current status for the UI. */
   async status(): Promise<AssistantStatus> {
     const supportedHarnesses = this.supportedHarnesses();
-    const selection = selectAssistantHarness(
-      this.workspace().settings,
-      this.harnessChain(),
-      supportedHarnesses,
-    );
+    const { settings } = this.workspace();
+    const selection = selectAssistantHarness(settings, this.harnessChain(), supportedHarnesses);
     if (!selection.enabled) {
-      return { enabled: false, reason: selection.reason, supportedHarnesses, sandbox: "none" };
+      return {
+        enabled: false,
+        reason: selection.reason,
+        supportedHarnesses,
+        sandbox: "none",
+        sandboxConfined: false,
+      };
     }
     const name = selection.harness.name;
+    const sandbox = await this.sandboxStatus(name, settings.allowUnsandboxed === true);
+    const sandboxFields = { sandbox: sandbox.name, sandboxConfined: sandbox.confined };
+    if (sandbox.refusal) {
+      return {
+        enabled: false,
+        harness: name,
+        reason: sandbox.refusal,
+        supportedHarnesses,
+        ...sandboxFields,
+      };
+    }
     const limitedUntil = this.usageLimits.limitedUntil(name);
     return {
       enabled: true,
       harness: name,
       supportedHarnesses,
       ...(limitedUntil !== null ? { limitedUntil } : {}),
-      sandbox: await this.sandboxName(name),
+      ...sandboxFields,
     };
   }
 
@@ -297,10 +320,14 @@ export class AssistantService {
       ...(input.resumeSessionId ? { resumeSessionId: input.resumeSessionId } : {}),
       ...(view.settings.model ? { model: view.settings.model } : {}),
       ...(view.settings.effort ? { effort: view.settings.effort } : {}),
+      // workspace.toml is not writable: the worker hot-reloads it, and its
+      // repo `env` can switch later worker runs to AGENT_SANDBOX=none, so a
+      // turn must not be able to widen access beyond its own lifetime.
       policy: {
-        writablePaths: [this.chatDir(turn.chatId), workspaceConfigPath(this.options.workspaceDir)],
+        writablePaths: [this.chatDir(turn.chatId)],
         readablePaths: [this.options.workspaceDir, ...view.checkoutPaths],
       },
+      allowUnsandboxed: view.settings.allowUnsandboxed === true,
       onEvent,
     });
     turn.running = running;

@@ -386,6 +386,11 @@ export interface AssistantSettings {
   effort?: import("@devintern/agent-harness").AgentEffort;
   /** Assistant turns that may run at once across all chats (`max_concurrent_turns`, default 2). */
   maxConcurrentTurns: number;
+  /**
+   * Run turns even when the agent sandbox does not confine the whole process
+   * (`allow_unsandboxed`, default false). Turns skip permission prompts.
+   */
+  allowUnsandboxed?: boolean;
 }
 
 /** Parsed and validated `workspace.toml`. */

@@ -384,9 +384,9 @@ test.skipIf(!builtCli || !hasIpv6Loopback())(
 );
 
 test.skipIf(!builtCli)(
-  "GET /api/assistant/status reports the assistant harness from the worker chain",
+  "GET /api/assistant/status reports the harness and refuses turns without a confining sandbox",
   async () => {
-    const worker = new WorkerFixture();
+    const worker = new WorkerFixture({ env: { AGENT_SANDBOX: "none" } });
     let dashboard: DashboardFixture | undefined;
     try {
       await worker.prepare();
@@ -395,14 +395,18 @@ test.skipIf(!builtCli)(
         enabled: boolean;
         harness?: string;
         supportedHarnesses: string[];
+        reason?: string;
         sandbox: string;
+        sandboxConfined: boolean;
         limitedUntil?: number;
       }>(await fetch(`${dashboard.baseUrl}/api/assistant/status`));
       expect(status).toEqual({
-        enabled: true,
+        enabled: false,
         harness: "claude-code",
+        reason: expect.stringContaining("allow_unsandboxed"),
         supportedHarnesses: ["claude-code", "codex"],
-        sandbox: expect.any(String),
+        sandbox: "none",
+        sandboxConfined: false,
       });
 
       expect(

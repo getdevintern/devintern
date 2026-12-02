@@ -12,7 +12,14 @@ import type { AssistantSettings } from "./config-types";
 /** Default number of assistant turns that may run at once across all chats. */
 export const DEFAULT_ASSISTANT_MAX_CONCURRENT_TURNS = 2;
 
-const ASSISTANT_KEYS = new Set(["harness", "enabled", "model", "effort", "max_concurrent_turns"]);
+const ASSISTANT_KEYS = new Set([
+  "harness",
+  "enabled",
+  "model",
+  "effort",
+  "max_concurrent_turns",
+  "allow_unsandboxed",
+]);
 
 /** Parse the optional `[assistant]` table; every key is optional. */
 export function parseAssistantSection(
@@ -54,5 +61,7 @@ export function parseAssistantSection(
     ...(model ? { model } : {}),
     ...(effort && isAgentEffort(effort) ? { effort } : {}),
     maxConcurrentTurns: maxConcurrentTurns ?? DEFAULT_ASSISTANT_MAX_CONCURRENT_TURNS,
+    allowUnsandboxed:
+      readOptionalBoolean(table, "allow_unsandboxed", "[assistant]", errors) ?? false,
   };
 }

@@ -3,9 +3,13 @@
  *
  * Like worker runs, the process is spawned through `spawnAgent` with the
  * agent sandbox `getSandbox` selects (`AGENT_SANDBOX` / per-harness auto
- * selection), so the sandbox is the boundary: the turn runs in the harness's
- * default mode. The process handle is kept so a stop or a dashboard shutdown
- * can kill it, which the shared runners (`runAgentNode`) do not allow.
+ * selection). The turn runs without permission prompts, so the sandbox is the
+ * only boundary: a turn starts only under a provider that wraps the whole
+ * process and enforces the policy's writable paths (see
+ * {@link checkAssistantSandbox}), unless the user opted in with
+ * `[assistant] allow_unsandboxed = true`. The process handle is kept so a stop
+ * or a dashboard shutdown can kill it, which the shared runners
+ * (`runAgentNode`) do not allow.
  */
 
 import {
@@ -45,6 +49,8 @@ export interface AssistantTurnSpec {
   effort?: AgentEffort;
   /** Sandbox grants on top of the default agent policy. */
   policy: Partial<SandboxPolicy>;
+  /** `[assistant] allow_unsandboxed`: run even when no confining sandbox resolves. */
+  allowUnsandboxed: boolean;
   /** Receives every normalized event as it arrives. */
   onEvent: (event: AgentStreamEvent) => void;
 }
@@ -73,20 +79,83 @@ function timeoutMs(): number {
   return (Number.isFinite(minutes) && minutes > 0 ? minutes : DEFAULT_TIMEOUT_MINUTES) * 60_000;
 }
 
-/** Sandbox name for the status endpoint: the provider a turn would use, or `none`. */
-export async function assistantSandboxName(harnessName: string): Promise<string> {
+/**
+ * Providers that wrap the whole harness process, so the policy's writable
+ * paths bind every tool the agent has: nono grants exactly the policy paths,
+ * and Docker Sandboxes mount only the working directory. `native` confines
+ * only Bash (Claude Code's own Edit/Write tools are not covered), and
+ * `container` trusts the surrounding container, where `~/.devintern` stays
+ * writable.
+ */
+const CONFINING_PROVIDERS: ReadonlySet<string> = new Set(["nono", "docker"]);
+
+/** Whether a turn may run under a resolved sandbox. */
+export interface AssistantSandboxCheck {
+  /** Provider name, or `none`. */
+  name: string;
+  /** The provider confines the whole process to the turn's policy. */
+  confined: boolean;
+  /** Set when turns are refused under this sandbox. */
+  refusal?: string;
+}
+
+/** Decide whether an assistant turn may run under `sandbox`. */
+export function checkAssistantSandbox(
+  sandbox: ResolvedSandbox | null,
+  allowUnsandboxed: boolean,
+): AssistantSandboxCheck {
+  const name = sandbox?.provider.name ?? "none";
+  const confined = CONFINING_PROVIDERS.has(name);
+  if (confined || allowUnsandboxed) return { name, confined };
+  const current =
+    name === "none"
+      ? "no agent sandbox is configured"
+      : `the ${name} sandbox does not confine the whole agent`;
+  return {
+    name,
+    confined,
+    refusal:
+      `The assistant runs without permission prompts, so it needs the nono or docker agent sandbox, ` +
+      `and ${current}. Set AGENT_SANDBOX=nono (or docker), or set ` +
+      "`[assistant] allow_unsandboxed = true` in workspace.toml to run it unconfined.",
+  };
+}
+
+/** Sandbox check for the status endpoint; a resolution error counts as no sandbox. */
+export async function assistantSandboxStatus(
+  harnessName: string,
+  allowUnsandboxed: boolean,
+): Promise<AssistantSandboxCheck> {
   let sandbox: ResolvedSandbox | null;
   try {
     sandbox = await getSandbox(harnessName);
   } catch {
     sandbox = null;
   }
-  return sandbox?.provider.name ?? "none";
+  return checkAssistantSandbox(sandbox, allowUnsandboxed);
+}
+
+/** Process-level collaborators of the real launcher; tests stub them. */
+export interface HarnessTurnDeps {
+  getSandbox: (harnessName: string) => Promise<ResolvedSandbox | null>;
+  spawnAgent: typeof spawnAgent;
 }
 
 /** Real launcher: spawn the harness CLI under the agent sandbox. */
-export const launchHarnessTurn: AssistantTurnLauncher = async (spec) => {
+export function createHarnessTurnLauncher(
+  deps: HarnessTurnDeps = { getSandbox, spawnAgent },
+): AssistantTurnLauncher {
+  return (spec) => launchTurn(spec, deps);
+}
+
+async function launchTurn(
+  spec: AssistantTurnSpec,
+  deps: HarnessTurnDeps,
+): Promise<RunningAssistantTurn> {
   const { harness } = spec;
+  const sandbox = await deps.getSandbox(harness.name);
+  const check = checkAssistantSandbox(sandbox, spec.allowUnsandboxed);
+  if (check.refusal) throw new Error(check.refusal);
   const options: AgentRunOptions = {
     mode: "default",
     skipPermissions: true,
@@ -111,7 +180,7 @@ export const launchHarnessTurn: AssistantTurnLauncher = async (spec) => {
   const events = createAgentEventStream(harness, options);
   let spawned: Awaited<ReturnType<typeof spawnAgent>>;
   try {
-    spawned = await spawnAgent({
+    spawned = await deps.spawnAgent({
       resolvedPath,
       args: invocation.args,
       spawnOptions: {
@@ -119,7 +188,7 @@ export const launchHarnessTurn: AssistantTurnLauncher = async (spec) => {
         stdio: HEADLESS_AGENT_STDIO,
         env: harnessSpawnEnv(invocation.env),
       },
-      sandbox: await getSandbox(harness.name),
+      sandbox,
       policy: { ...spec.policy, workingDir: spec.cwd },
       sink: createHarnessLogSink({
         harness,
@@ -189,4 +258,7 @@ export const launchHarnessTurn: AssistantTurnLauncher = async (spec) => {
     });
   });
   return { done, kill };
-};
+}
+
+/** Real launcher with the production sandbox resolution and spawn. */
+export const launchHarnessTurn: AssistantTurnLauncher = createHarnessTurnLauncher();

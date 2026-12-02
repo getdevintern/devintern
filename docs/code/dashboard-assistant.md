@@ -9,22 +9,26 @@ dateModified: 2026-12-02
 
 # Dashboard Assistant
 
-The [dashboard](./dashboard.md) includes a chat assistant. Ask it to change your workspace configuration or automations, explain why a run failed, or summarize the agent's open PRs. Chats are saved in the workspace database, and a reply keeps running if you reload the page.
+The [dashboard](./dashboard.md) includes a chat assistant. Ask it how to change your workspace configuration or automations, explain why a run failed, or summarize the agent's open PRs. Chats are saved in the workspace database, and a reply keeps running if you reload the page.
 
 ## What it can do
 
-The assistant is one of your installed agent CLIs, running on the worker machine inside the same [agent sandbox](./sandboxing.md) as worker runs. In that sandbox it can:
+The assistant is one of your installed agent CLIs, running on the worker machine inside the same [agent sandbox](./sandboxing.md) as worker runs. It runs without permission prompts, so in that sandbox it can:
 
-- read your workspace and the registered repository checkouts, and run commands such as `git`, `gh`, and `devintern worker runs`;
-- edit `~/.devintern/workspace.toml`. The worker reloads it automatically; an invalid edit is ignored and the last valid configuration stays in effect.
+- read your workspace and the registered repository checkouts (under `docker`, only its chat directory), and run commands such as `git`, `gh`, and `devintern worker runs`;
+- write only its own chat directory.
 
-Everything else under `~/.devintern` and your checkouts is read-only to it. When you want to review a change before it is made, ask for a proposal: the assistant shows the change and you apply it from the dashboard.
+It cannot edit `~/.devintern/workspace.toml`. Ask it for a configuration change and it shows the TOML to add or replace; you apply it, and the worker reloads the file automatically.
 
-If no sandbox is available on the machine, the assistant runs without one, like worker runs do. `GET /api/assistant/status` reports the sandbox in use (`sandbox`, or `none`).
+### Sandbox requirement
+
+Because the assistant skips permission prompts, it only runs under a sandbox that confines the whole agent process: `AGENT_SANDBOX=nono` or `AGENT_SANDBOX=docker` (or `auto` when it picks one of them). With `native`, `container`, or no sandbox, the assistant is disabled and the dashboard says why. The `native` sandbox confines only shell commands, not the agent's own file edits.
+
+To run it anyway, set `allow_unsandboxed = true` (see [Settings](#settings)). The agent can then read and write anything your user can on the worker machine, including credentials. `GET /api/assistant/status` reports the sandbox in use (`sandbox`, or `none`) and whether it confines the agent (`sandboxConfined`).
 
 ## Supported agents
 
-The assistant needs an agent CLI that can stream its progress, resume a conversation, and load DevIntern's tools: **Claude Code** or **Codex**. DevIntern uses `[assistant] harness` when it is set to one of them, otherwise the first supported agent in your `AGENT_HARNESS` chain. If none is supported, the assistant is disabled and the dashboard names the agents that would work.
+The assistant needs an agent CLI that can stream its progress and resume a conversation: **Claude Code** or **Codex**. DevIntern uses `[assistant] harness` when it is set to one of them, otherwise the first supported agent in your `AGENT_HARNESS` chain. If none is supported, the assistant is disabled and the dashboard names the agents that would work.
 
 ## Usage limits
 
@@ -46,6 +50,7 @@ harness = "claude-code"
 | `model`                | the agent's default          | Model for assistant replies.                                   |
 | `effort`               | the agent's default          | Reasoning effort: `low`, `medium`, or `high`.                  |
 | `max_concurrent_turns` | `2`                          | Replies that may run at once across all chats (1 to 16).       |
+| `allow_unsandboxed`    | `false`                      | Run the assistant without a confining sandbox (see above).     |
 
 Changes apply to the next message without restarting the worker.
 
