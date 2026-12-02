@@ -8,9 +8,11 @@
  * and polled tracker tickets held back by their native blockers.
  *
  * Rows that are already running are deliberately left out: they own a run
- * row and show up under "Active work" instead. Every reader here follows the
- * dashboard's read-only GET contract (see `dashboard-db.ts`): a missing file
- * or table degrades to an empty list and nothing is ever created.
+ * row and show up under "Active work" instead. The one exception is a running
+ * ad-hoc row with a cancellation in flight, listed so the queue shows the
+ * "cancelling" progress the operator just asked for. Every reader here follows
+ * the dashboard's read-only GET contract (see `dashboard-db.ts`): a missing
+ * file or table degrades to an empty list and nothing is ever created.
  */
 
 import { Database } from "bun:sqlite";
@@ -413,6 +415,8 @@ export interface QueuedWorkSources {
   queueDbPath: string;
   /** Pending ad-hoc rows in pickup order; may throw when the DB is missing. */
   listInjected: (limit: number) => InjectedTask[];
+  /** Running ad-hoc rows whose cancellation is in flight; may throw. */
+  listCancelling?: (limit: number) => InjectedTask[];
   /** The run a retry re-runs, for its title and repo. */
   lookupRun: (id: number) => Pick<RunRecord, "taskDescription" | "repo"> | null;
   /** Pending count across every queue, beyond the listed rows. */
@@ -582,6 +586,14 @@ export function collectQueuedWork(sources: QueuedWorkSources): QueuedWorkRespons
   } catch {
     // Missing DB or table: no ad-hoc work queued.
   }
+  let cancelling: QueuedWorkItem[] = [];
+  try {
+    cancelling = (sources.listCancelling?.(QUEUED_SOURCE_LIMIT) ?? []).map(
+      injectedTaskToQueuedItem,
+    );
+  } catch {
+    // Missing DB/table or a legacy row without the cancellation columns.
+  }
   const retries = readPendingRetries(sources.queueDbPath).map((retry) =>
     retryToQueuedItem(retry, sources.lookupRun),
   );
@@ -616,7 +628,7 @@ export function collectQueuedWork(sources: QueuedWorkSources): QueuedWorkRespons
     trackerWaitToQueuedItem,
   );
   const items = attachDependencyLinks(
-    [...adHoc, ...retries, ...webhooks, ...automations, ...prJobs, ...tracker].sort(
+    [...adHoc, ...cancelling, ...retries, ...webhooks, ...automations, ...prJobs, ...tracker].sort(
       (a, b) => queuedEligibleAt(a) - queuedEligibleAt(b),
     ),
     sources.resolveLinks,
@@ -655,6 +667,7 @@ export function handleQueuedWork(data: DashboardData): ApiResponse {
     dbPath: data.dbPath,
     queueDbPath: data.queueDbPath,
     listInjected: (limit) => data.getInjectedTaskReadStore().listPending(limit),
+    listCancelling: (limit) => data.getInjectedTaskReadStore().listCancelling(limit),
     lookupRun: (id) => data.getRunDetail(id)?.run ?? null,
     pendingTotal: stats.pending + stats.injected.pending + stats.retries.pending,
     listAutomations: () => data.getAutomations(),

@@ -668,6 +668,18 @@ describe("dashboard cancel", () => {
     expect((await handleCancelTask(data, "local-a", { reason: 5 })).status).toBe(400);
   });
 
+  test("the queue shows a running task whose cancellation is in flight", () => {
+    seed("local-a");
+    withStore((store) => {
+      store.claimNext();
+      store.markCancelRequested("local-a", "dashboard");
+    });
+    const queue = handleQueuedWork(data).body as QueuedWorkResponse;
+    expect(queue.items).toEqual([
+      expect.objectContaining({ taskKey: "local-a", cancelling: true }),
+    ]);
+  });
+
   test("the queue drops the cancelled row and lists it as recently cancelled", async () => {
     seed("local-a");
     seed("local-b", { createdAt: Date.now() + 1 });

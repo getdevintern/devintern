@@ -304,6 +304,13 @@ export class InjectedTaskControls {
 
   /** Recorded edits of one task, newest first. */
   listEdits(taskKey: string, limit = 50): InjectedTaskEdit[] {
+    // A read-only store (the dashboard GET path) skips schema initialisation,
+    // so a workspace database created before edit history existed has no
+    // `injected_task_edits` table. That is an empty history, not an error.
+    const table = this.db
+      .query("SELECT 1 AS one FROM sqlite_master WHERE type = 'table' AND name = ?")
+      .get("injected_task_edits") as { one: number } | null;
+    if (!table) return [];
     const rows = this.db
       .query(
         `SELECT * FROM injected_task_edits WHERE task_key = ?
@@ -311,6 +318,18 @@ export class InjectedTaskControls {
       )
       .all(taskKey, limit) as EditRow[];
     return rows.map(rowToEdit);
+  }
+
+  /** Running rows with a cancellation in flight, oldest request first. */
+  listCancelling(limit = 50): InjectedTask[] {
+    const rows = this.db
+      .query(
+        `SELECT * FROM injected_tasks
+         WHERE status = 'running' AND cancel_requested_at IS NOT NULL
+         ORDER BY cancel_requested_at ASC, id ASC LIMIT ?`,
+      )
+      .all(limit) as ControlRow[];
+    return rows.map((row) => this.task(row)!);
   }
 
   /** Record a cancellation request on a running row. */

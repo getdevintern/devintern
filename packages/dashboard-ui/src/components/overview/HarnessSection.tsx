@@ -16,6 +16,16 @@ const HARNESS_SOURCE_LABELS: Record<OverviewHarnesses["source"], string> = {
   default: "Default chain (AGENT_HARNESS is not set)",
 };
 
+/** Persisted-only confirmation shown when no worker could apply the change live. */
+function HarnessNotice({ notice }: { notice?: string }) {
+  if (!notice) return null;
+  return (
+    <span className="mt-1 text-xs whitespace-normal text-success" role="status">
+      {notice}
+    </span>
+  );
+}
+
 function HarnessRow({
   entry,
   last,
@@ -38,9 +48,11 @@ function HarnessRow({
   const [confirming, setConfirming] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [error, setError] = useState<string | undefined>();
+  const [notice, setNotice] = useState<string | undefined>();
   const clearLimit = async () => {
     setClearing(true);
     setError(undefined);
+    setNotice(undefined);
     const outcome = await clearHarnessLimit(entry.name);
     setClearing(false);
     if (!outcome.ok) {
@@ -48,6 +60,9 @@ function HarnessRow({
       return;
     }
     setConfirming(false);
+    // With no worker there is no in-memory window to drop; the response says
+    // the persisted row was cleared and the next start applies it.
+    if (!outcome.result.workerRunning) setNotice(outcome.result.message);
     notifyQueueChanged();
   };
   return (
@@ -136,11 +151,10 @@ function HarnessRow({
                 type="button"
                 className="mt-0.5 rounded border border-border px-2 py-0.5 text-xs text-muted-foreground hover:text-foreground"
                 onClick={() => setConfirming(true)}
-                disabled={!workerRunning}
                 title={
                   workerRunning
                     ? "Clear the recorded usage limit"
-                    : "Start the worker to clear its in-memory limit"
+                    : "Clear the recorded usage limit; the next worker start applies it"
                 }
               >
                 Clear limit
@@ -168,6 +182,7 @@ function HarnessRow({
             unknown
           </span>
         )}
+        <HarnessNotice notice={notice} />
       </span>
     </li>
   );

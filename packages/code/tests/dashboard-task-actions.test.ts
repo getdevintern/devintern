@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -112,6 +113,33 @@ describe("GET /api/tasks/:key", () => {
     expect(details.edits[0]?.previousTitle).toBe("Title of local-a");
     expect((await handleGetTask(data, "local-missing")).status).toBe(404);
   });
+
+  test("treats a legacy database without the edit-history table as an empty history", async () => {
+    seed("local-old");
+    const raw = new Database(dbPath);
+    try {
+      raw.run("DROP TABLE IF EXISTS injected_task_edits");
+    } finally {
+      raw.close();
+    }
+    // A fresh DashboardData so its read-only store is not already cached.
+    const legacy = new DashboardData({
+      dbPath,
+      workingDir: dir,
+      workspaceDir: dir,
+      logDirs: [],
+    });
+    try {
+      const response = await handleGetTask(legacy, "local-old");
+      expect(response.status).toBe(200);
+      const details = response.body as InjectedTaskDetails;
+      expect(details.taskKey).toBe("local-old");
+      expect(details.edits).toEqual([]);
+      expect(details.editCount).toBe(0);
+    } finally {
+      legacy.close();
+    }
+  });
 });
 
 describe("POST /api/harnesses/:name/clear-limit", () => {
@@ -158,5 +186,24 @@ describe("POST /api/tasks/:key/resume", () => {
       check.close();
     }
     expect(handleResumeTask(data, "local-missing").status).toBe(404);
+  });
+
+  test("refuses a task cancelled before it ran, like `worker add --resume`", () => {
+    seed("local-a");
+    const store = new InjectedTaskStore(dbPath);
+    try {
+      store.cancel("local-a", { actor: "cli", reason: "wrong repo" });
+    } finally {
+      store.close();
+    }
+    const response = handleResumeTask(data, "local-a");
+    expect(response.status).toBe(409);
+    expect((response.body as { error: string }).error).toContain("cancelled before it ran");
+    const check = new InjectedTaskStore(dbPath);
+    try {
+      expect(check.getByTaskKey("local-a")!.status).toBe("cancelled");
+    } finally {
+      check.close();
+    }
   });
 });

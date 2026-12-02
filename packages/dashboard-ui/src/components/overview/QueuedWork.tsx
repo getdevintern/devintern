@@ -40,6 +40,7 @@ function heldUntil(item: QueuedWorkItem, now: number): number | undefined {
 
 /** One-line reason under the kind label: backoff, failed attempts, or who queued it. */
 function statusDetail(item: QueuedWorkItem, now: number): string | undefined {
+  if (item.cancelling) return "Cancelling";
   if (item.dependencyState) {
     const label = item.dependencyState === "blocked" ? "Blocked" : "Waiting";
     return item.dependencyReason ? `${label}: ${item.dependencyReason}` : label;
@@ -91,7 +92,9 @@ function CancelTaskControl({
   const [confirming, setConfirming] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const taskKey = item.taskKey;
-  if (!taskKey || isDemoMode()) return null;
+  // A running row already has a cancellation in flight; a second request
+  // would only be refused as "already started".
+  if (!taskKey || item.cancelling || isDemoMode()) return null;
   const cancel = async () => {
     setConfirming(false);
     setBusy(true);

@@ -13,6 +13,7 @@ import { runWorkerAdd } from "../src/lib/workspace/add-command";
 import { workspaceConfigPath, workspaceDbPath } from "../src/lib/workspace/paths";
 import { readProcessStartTime } from "../src/lib/workspace/injected-recovery";
 import { handleWorkerControlRequest } from "../src/lib/worker/control-handler";
+import { listWorkerControlRequests } from "../src/lib/worker/control-request";
 import { processGroupAlive, stopProcessGroup } from "../src/lib/worker/process-group";
 
 const WORKSPACE_TOML = `[defaults]
@@ -76,6 +77,16 @@ function spawnTerminatingGroup(): number {
   return child.pid!;
 }
 
+/** A detached process group that exits 1.5 s after SIGTERM. */
+function spawnSlowTerminatingGroup(): number {
+  const child = spawn("sh", ["-c", 'trap "sleep 1.5; exit 0" TERM; while :; do sleep 0.2; done'], {
+    detached: true,
+    stdio: "ignore",
+  });
+  spawned.push(child.pid!);
+  return child.pid!;
+}
+
 /** A detached process group that ignores SIGTERM (parent and child). */
 function spawnStubbornGroup(): number {
   const child = spawn("sh", ["-c", 'trap "" TERM; sleep 60 & wait; exit 0'], {
@@ -99,6 +110,20 @@ async function waitForRunning(store: InjectedTaskStore, taskKey: string): Promis
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   throw new Error("task was never claimed");
+}
+
+async function waitForStatus(
+  store: InjectedTaskStore,
+  taskKey: string,
+  status: string,
+  timeoutMs = 5_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (store.getByTaskKey(taskKey)?.status === status) return;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error(`${taskKey} did not settle ${status}`);
 }
 
 describe("stopProcessGroup", () => {
@@ -168,6 +193,138 @@ describe("cancelling a running ad-hoc task", () => {
     } finally {
       store.close();
       runs.close();
+    }
+  });
+
+  test("stale-pid path honors --no-wait and settles in the background", async () => {
+    seed("local-a");
+    const pid = spawnSlowTerminatingGroup();
+    withStore((store) => {
+      const claimed = store.claimNext()!;
+      store.setChildPid(claimed.id, pid, readProcessStartTime(pid) ?? Date.now());
+    });
+    const store = new InjectedTaskStore(dbPath);
+    let check: InjectedTaskStore | undefined;
+    try {
+      const started = Date.now();
+      const report = await cancelTaskAction({
+        store,
+        workspaceDir: dir,
+        taskKey: "local-a",
+        actor: "cli",
+        wait: false,
+      });
+      expect(Date.now() - started).toBeLessThan(500);
+      expect(report.outcome).toBe("cancelling");
+      // The CLI closes its store as soon as the call returns; the background
+      // stop must still settle the row with its own handle.
+      store.close();
+      check = new InjectedTaskStore(dbPath);
+      await waitForStatus(check, "local-a", "cancelled");
+      expect(processGroupAlive(pid)).toBe(false);
+    } finally {
+      store.close();
+      check?.close();
+    }
+  });
+
+  test("stale-pid --no-wait can hand the stop to a detached process", async () => {
+    seed("local-a");
+    const pid = spawnSlowTerminatingGroup();
+    withStore((store) => {
+      const claimed = store.claimNext()!;
+      store.setChildPid(claimed.id, pid, readProcessStartTime(pid) ?? Date.now());
+    });
+    const store = new InjectedTaskStore(dbPath);
+    try {
+      const started = Date.now();
+      const report = await cancelTaskAction({
+        store,
+        workspaceDir: dir,
+        taskKey: "local-a",
+        actor: "cli",
+        wait: false,
+        detachStaleStop: () => true,
+      });
+      expect(Date.now() - started).toBeLessThan(500);
+      expect(report.outcome).toBe("cancelling");
+      // The detached helper owns the stop; this process must not settle it.
+      expect(store.getByTaskKey("local-a")!.status).toBe("running");
+    } finally {
+      store.close();
+    }
+  });
+
+  test("stale-pid path bounds the stop grace by a short --timeout", async () => {
+    seed("local-a");
+    const pid = spawnSlowTerminatingGroup();
+    withStore((store) => {
+      const claimed = store.claimNext()!;
+      store.setChildPid(claimed.id, pid, readProcessStartTime(pid) ?? Date.now());
+    });
+    const store = new InjectedTaskStore(dbPath);
+    try {
+      const started = Date.now();
+      const report = await cancelTaskAction({
+        store,
+        workspaceDir: dir,
+        taskKey: "local-a",
+        actor: "cli",
+        waitMs: 50,
+      });
+      // The child waits 1.5 s after TERM; a 50 ms timeout must KILL it instead.
+      expect(Date.now() - started).toBeLessThan(1_500);
+      expect(report.outcome).toBe("cancelled");
+      expect(processGroupAlive(pid)).toBe(false);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("a timed-out request stays queued and settles when the worker consumes it", async () => {
+    seed("local-a");
+    withStore((store) => {
+      store.claimNext();
+    });
+    // A live worker lock whose process never polls the mailbox: this test.
+    writeFileSync(
+      join(dir, ".worker.lock"),
+      JSON.stringify({ pid: process.pid, timestamp: new Date().toISOString() }),
+    );
+    const store = new InjectedTaskStore(dbPath);
+    try {
+      const report = await cancelTaskAction({
+        store,
+        workspaceDir: dir,
+        taskKey: "local-a",
+        actor: "cli",
+        waitMs: 40,
+        pollIntervalMs: 5,
+      });
+      expect(report.outcome).toBe("cancelling");
+      // The worker has not consumed the request, so it must survive the timeout.
+      const requests = listWorkerControlRequests(dir);
+      expect(requests).toHaveLength(1);
+
+      // The worker later handles the retained request and settles the row.
+      const status = await handleWorkerControlRequest(
+        {
+          workspaceDir: dir,
+          dbPath,
+          store,
+          requestCancel: () => false,
+          failover: () => null,
+          clearPersistedLimit: () => undefined,
+          persistLimit: () => undefined,
+          now: () => Date.now(),
+          log: () => undefined,
+        },
+        requests[0]!,
+      );
+      expect(status.state).toBe("done");
+      expect(store.getByTaskKey("local-a")!.status).toBe("cancelled");
+    } finally {
+      store.close();
     }
   });
 

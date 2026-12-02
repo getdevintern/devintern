@@ -11,15 +11,13 @@
 import { randomUUID } from "node:crypto";
 
 import { LockManager } from "../lock-manager";
-import type {
-  InjectedCancelActor,
-  InjectedCancelOutcome,
-  InjectedTaskStore,
-} from "../state/injected-tasks";
+import { InjectedTaskStore } from "../state/injected-tasks";
+import type { InjectedCancelActor, InjectedCancelOutcome } from "../state/injected-tasks";
 import { cancelInjectedTask, cancelRunningInjectedTask, cancelSucceeded } from "./injected-cancel";
 import { interruptedChildStillRunning } from "./injected-recovery";
 import {
   clearWorkerControlStatus,
+  clearWorkerControlStatusFile,
   readWorkerControlStatus,
   writeWorkerControlRequest,
 } from "../worker/control-request";
@@ -49,6 +47,12 @@ export interface CancelTaskActionOptions {
   pollIntervalMs?: number;
   /** Called with progress lines while waiting (never required). */
   progress?: (message: string) => void;
+  /**
+   * `--no-wait` on a stale pid: hand the stop to a detached process so the
+   * caller can exit at once. Returns false when no detached process started,
+   * in which case the stop continues in this process.
+   */
+  detachStaleStop?: () => boolean;
 }
 
 /** Whether the outcome leaves the task cancelled (or a stop accepted). */
@@ -60,25 +64,56 @@ function result(taskKey: string, outcome: CancelTaskOutcome, message: string): C
   return { taskKey, outcome, message };
 }
 
+/** Default SIGTERM grace when the caller did not bound the wait. */
+const DEFAULT_STOP_GRACE_MS = 30_000;
+
+/**
+ * Keep the stale-pid stop inside the caller's wait bound. `--timeout 0` means
+ * no outer bound, so the normal 30-second grace still applies there.
+ */
+function boundedGraceMs(waitMs: number | undefined): number {
+  if (waitMs === undefined || waitMs === 0) return DEFAULT_STOP_GRACE_MS;
+  return Math.min(waitMs, DEFAULT_STOP_GRACE_MS);
+}
+
 /** Settle a running row directly when no live worker owns it (a stale pid). */
 async function settleWithoutWorker(options: CancelTaskActionOptions): Promise<CancelTaskResult> {
   const { store, taskKey } = options;
   const existing = store.getByTaskKey(taskKey)!;
   options.progress?.(`ℹ️  No live worker; settling ${taskKey} directly.`);
-  if (existing.childPid !== undefined && interruptedChildStillRunning(existing)) {
-    await stopProcessGroup(existing.childPid);
-  }
-  const direct = cancelRunningInjectedTask(store, taskKey, {
-    actor: options.actor,
-    ...(options.reason ? { reason: options.reason } : {}),
-    runDbPath: store.path,
-  });
-  return {
-    taskKey,
-    outcome: direct.outcome,
-    message: direct.message,
-    ...(direct.outcome === "cancelled" ? { branchKept: true } : {}),
+  const settle = async (target: InjectedTaskStore): Promise<CancelTaskResult> => {
+    if (existing.childPid !== undefined && interruptedChildStillRunning(existing)) {
+      // A short --timeout must not wait through the full default grace period.
+      await stopProcessGroup(existing.childPid, { graceMs: boundedGraceMs(options.waitMs) });
+    }
+    const direct = cancelRunningInjectedTask(target, taskKey, {
+      actor: options.actor,
+      ...(options.reason ? { reason: options.reason } : {}),
+      runDbPath: target.path,
+    });
+    return {
+      taskKey,
+      outcome: direct.outcome,
+      message: direct.message,
+      ...(direct.outcome === "cancelled" ? { branchKept: true } : {}),
+    };
   };
+  if (options.wait === false) {
+    // A detached process can outlive the CLI and finish the stop; prefer it so
+    // `--no-wait` returns at once. It re-runs the same cancellation without
+    // `--no-wait`, so it waits for the child and settles the row.
+    if (options.detachStaleStop?.()) {
+      return result(taskKey, "cancelling", `Cancellation of ${taskKey} requested.`);
+    }
+    // No detached process: keep this one alive until the stop finishes. Give
+    // the stop its own store because the caller closes its handle on return.
+    const detached = new InjectedTaskStore(store.path);
+    void settle(detached)
+      .catch(() => undefined)
+      .finally(() => detached.close());
+    return result(taskKey, "cancelling", `Cancellation of ${taskKey} requested.`);
+  }
+  return settle(store);
 }
 
 /** Poll the row and the worker's status file until the cancellation settles. */
@@ -129,7 +164,11 @@ async function waitForRunningCancel(
       );
     }
     if (Date.now() >= deadline) {
-      clearWorkerControlStatus(options.workspaceDir, id);
+      // Keep the request queued: the worker may not have consumed it yet, and
+      // removing it here would drop the cancellation while the CLI reports
+      // `cancelling`. Only the stale status is cleared; the worker rewrites it
+      // when it eventually handles the request.
+      clearWorkerControlStatusFile(options.workspaceDir, id);
       return result(
         taskKey,
         "cancelling",

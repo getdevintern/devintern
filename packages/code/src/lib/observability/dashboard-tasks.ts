@@ -430,7 +430,9 @@ export function handleCreateTask(data: DashboardData, raw: unknown): ApiResponse
  *
  * This is the "Resume" action for a task whose branch still has work: it reuses
  * `requeueSettled` under the same key, so session pickup continues the branch.
- * A running task keeps running; the operator must cancel it first.
+ * A running task keeps running; the operator must cancel it first. A task
+ * cancelled before its first run has nothing to continue, so it is refused
+ * exactly like `worker add --resume` and the dashboard retry action.
  */
 export function handleResumeTask(data: DashboardData, rawId: string): ApiResponse {
   let taskKey: string;
@@ -452,6 +454,19 @@ export function handleResumeTask(data: DashboardData, rawId: string): ApiRespons
         status: 409,
         body: { error: `${key} is already ${task.status}; nothing to resume` },
       };
+    }
+    if (task.status === "cancelled") {
+      // A pending cancel left no branch or run to continue. The same rule
+      // guards `worker add --resume` and the dashboard's retry action.
+      const hasRun = data.listRuns({ taskKey: key, limit: 1, offset: 0 }).runs.length > 0;
+      if (!hasRun) {
+        return {
+          status: 409,
+          body: {
+            error: `${key} was cancelled before it ran; enqueue it again instead of resuming`,
+          },
+        };
+      }
     }
     if (interruptedChildStillRunning(task)) {
       return {

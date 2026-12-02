@@ -82,9 +82,26 @@ explicitly. Tasks are attributed to the `local:add` source in worker logs, run
 records, and the [dashboard](dashboard.md), and start on a `feature/local-<slug>` branch (the
 `local-` prefix cannot collide with a tracker key).
 
-After dispatch, correct a pending task with `devintern worker task update`, stop
-a running one with `devintern worker cancel`, and read its full brief with
-`devintern worker task show`. See [Adjust and Inspect Delegated Tasks](./delegation-control.md).
+## Adjust after dispatch
+
+A dispatched task is a durable row. Correct it, stop it, inspect it, or clear a
+false usage-limit window without cancelling and re-queueing:
+
+```bash
+devintern worker task update local-fix-checkout-retry --after local-bump-lockfile --json
+devintern worker cancel local-fix-checkout-retry --reason "wrong approach" --json
+devintern worker task show local-fix-checkout-retry --json
+devintern worker harness clear-limit claude-code --json
+```
+
+| Action | Command | Main options |
+| --- | --- | --- |
+| Edit a pending task | `worker task update <key>` | `--title`, `--body-file`, `--after`, `--remove-after`, `--clear-after`, `--stack`/`--wait-merge`, `--harness`, `--model`, `--effort` |
+| Cancel pending or running | `worker cancel <key>` | `--reason`, `--timeout`, `--no-wait` |
+| Read the full task | `worker task show <key>` | Full `body`, `edits`, `dependsOn`, `agent`, `runs`, and `resumable` |
+| Clear a recorded limit | `worker harness clear-limit <harness>` | `--until <iso>` to set a window instead |
+
+All accept `--json`. See [Adjust and Inspect Delegated Tasks](./delegation-control.md) for outcomes, timeouts, and dashboard actions.
 
 ## Options
 
@@ -195,23 +212,17 @@ Without `--wait`, success means the task was durably enqueued, not implemented. 
 
 ## Cancel a pending task
 
-Withdraw a task that has not started yet, for example one with the wrong repo,
-a bad brief, or a duplicate:
+Withdraw a task that has not started yet:
 
 ```bash
 devintern worker cancel local-fix-flaky-checkout-test --reason "wrong repo"
 ```
 
-The task never runs: no branch, run, or PR is created for it. The dashboard's
-**Cancel task** action in the Overview's **Queued** list does the same. `cancel`
-also stops a **running** task: its row settles `cancelled` and its branch is kept
-for `--resume`. Use `worker task update` instead when the task only needs a fixed
-brief or dependency. See [Adjust and Inspect Delegated Tasks](./delegation-control.md#cancel-a-running-task)
-for the running-task outcomes, timeouts, and resume rules.
-
-A cancelled pending task frees its `--idempotency-key` for a new task and is
-pruned with other settled tasks after the retention window. A task that depends
-on a cancelled one stays blocked.
+The task never runs: no branch, run, or PR is created for it. `cancel` also stops
+a **running** task, whose branch is kept for `--resume`; see [Cancel a running
+task](./delegation-control.md#cancel-a-running-task). A cancelled pending task
+frees its `--idempotency-key`, and a task that depends on a cancelled one stays
+blocked.
 
 
 ## Resuming and interrupted tasks (`--resume`)

@@ -1,9 +1,15 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { execSync } from "child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
 import { InjectedTaskStore } from "../src/lib/state/injected-tasks";
+import { RunStore } from "../src/lib/state/run-recorder";
+import { cancelTaskAction } from "../src/lib/workspace/cancel-task";
+import type { RepoConfig } from "../src/lib/workspace/config";
+import { RepoManager } from "../src/lib/workspace/repo-manager";
+import { collectInjectedTaskDetails } from "../src/lib/workspace/task-show";
 import type { InjectedTaskDetails } from "../src/lib/workspace/task-show";
 import { runWorkerTaskCommand } from "../src/lib/workspace/task-command";
 import { parseDashboardTaskPatch, updateInjectedTask } from "../src/lib/workspace/task-update";
@@ -360,5 +366,74 @@ describe("worker task show", () => {
     const result = await show("local-nope");
     expect(result.code).toBe(1);
     expect(result.err.join("\n")).toContain("No ad-hoc task");
+  });
+});
+
+describe("resumable after a running cancellation", () => {
+  function git(cwd: string, command: string): string {
+    return execSync(`git ${command}`, { cwd, encoding: "utf8" }).trim();
+  }
+
+  test("a preserved branch with commits is resumable", async () => {
+    const origin = join(dir, "origin");
+    mkdirSync(origin, { recursive: true });
+    git(origin, "init -b main");
+    git(origin, 'config user.name "Fixture User"');
+    git(origin, 'config user.email "fixture@example.com"');
+    writeFileSync(join(origin, "README.md"), "# Fixture\n");
+    git(origin, "add .");
+    git(origin, 'commit -m "Initial commit"');
+
+    const repo: RepoConfig = {
+      name: "backend",
+      remote: `file://${origin}`,
+      defaultBranch: "main",
+      env: {},
+    };
+    const manager = new RepoManager(dir);
+    await manager.ensureBareClone(repo);
+    const worktree = await manager.createTaskWorktree(repo, "local-a");
+    git(worktree, "checkout -b feature/local-a");
+    git(worktree, 'config user.name "Fixture User"');
+    git(worktree, 'config user.email "fixture@example.com"');
+    writeFileSync(join(worktree, "work.txt"), "landed work\n");
+    git(worktree, "add .");
+    git(worktree, 'commit -m "landed work"');
+
+    seed("local-a");
+    withStore((store) => {
+      store.claimNext();
+    });
+    const runs = new RunStore(dbPath);
+    const runId = runs.createRun({
+      origin: "local",
+      tracker: "local",
+      repo: "backend",
+      taskKey: "local-a",
+    });
+    runs.setRunBranch(runId, "feature/local-a");
+    const store = new InjectedTaskStore(dbPath);
+    try {
+      const report = await cancelTaskAction({
+        store,
+        workspaceDir: dir,
+        taskKey: "local-a",
+        actor: "cli",
+        waitMs: 5_000,
+      });
+      expect(report.outcome).toBe("cancelled");
+      expect(runs.getRun(runId)).toMatchObject({
+        status: "abandoned",
+        branch: "feature/local-a",
+      });
+
+      const details = await collectInjectedTaskDetails(store, dir, "local-a");
+      expect(details?.status).toBe("cancelled");
+      expect(details?.resumable).toBe(true);
+      expect(details?.resumableReason).toContain("feature/local-a");
+    } finally {
+      store.close();
+      runs.close();
+    }
   });
 });

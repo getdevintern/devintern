@@ -14,6 +14,7 @@
  * startup recovery uses.
  */
 
+import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -130,6 +131,27 @@ function parseArgsStrict(args: string[]) {
   });
 }
 
+/**
+ * Start the same cancellation in a detached process for `--no-wait` on a
+ * stale pid. Returns false when this is not the CLI entry point or the spawn
+ * cannot be prepared, so the caller keeps the stop in this process.
+ */
+function spawnDetachedCancel(configPath: string, taskKey: string): boolean {
+  const entry = process.argv[1];
+  if (!entry || process.argv[2] !== "worker" || !existsSync(entry)) return false;
+  try {
+    const child = spawn(
+      process.execPath,
+      [entry, "worker", "cancel", taskKey, "--workspace", configPath, "--timeout", "30", "--json"],
+      { detached: true, stdio: "ignore" },
+    );
+    child.unref();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Cancel an ad-hoc task, waiting for a running child to stop when needed. */
 export async function runWorkerCancel(
   args: string[],
@@ -172,6 +194,8 @@ export async function runWorkerCancel(
       wait: parsed.wait,
       waitMs: options.timeoutMs ?? parsed.timeoutSeconds * 1_000,
       ...(options.pollIntervalMs !== undefined ? { pollIntervalMs: options.pollIntervalMs } : {}),
+      // Only used by the `--no-wait` stale-pid path.
+      detachStaleStop: () => spawnDetachedCancel(configPath, parsed.taskKey),
       progress: status,
     });
     const ok = cancelOutcomeSucceeded(report.outcome);

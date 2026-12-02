@@ -162,9 +162,13 @@ async function runWorkerAddSubcommand(args: string[]): Promise<never> {
 }
 
 /** `devintern worker cancel <taskKey>` — withdraw a pending or stop a running task. */
-async function runWorkerCancelSubcommand(args: string[]): Promise<never> {
+async function runWorkerCancelSubcommand(args: string[]): Promise<void> {
   const { runWorkerCancel } = await import("../workspace/cancel-command");
-  process.exit(await runWorkerCancel(args));
+  // `--no-wait` on a stale pid hands the stop to a detached process, or (when
+  // that cannot start) finishes it from a background timer here. Set the exit
+  // code instead of calling process.exit so a fallback timer can finish first;
+  // every other path has no pending handles and exits immediately anyway.
+  process.exitCode = await runWorkerCancel(args);
 }
 
 /** `devintern worker task <update|show> <taskKey>` — edit or inspect an ad-hoc task. */

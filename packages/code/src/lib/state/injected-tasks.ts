@@ -890,6 +890,8 @@ export class InjectedTaskStore {
     return rows.map(rowToInjectedTask);
   }
 
+  listCancelling = (limit = 50): InjectedTask[] => this.controls().listCancelling(limit);
+
   /**
    * Most recently cancelled rows (dashboard and `worker queue` audit view).
    *

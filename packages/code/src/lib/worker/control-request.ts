@@ -211,6 +211,17 @@ export function clearWorkerControlStatus(workspaceDir: string, id: string): void
   rmSync(requestPath(workspaceDir, id), { force: true });
 }
 
+/**
+ * Delete only the status file, leaving the request queued for the worker.
+ *
+ * A CLI that timed out waiting has not seen the action finish; removing the
+ * request would silently drop it while the row still shows the action in
+ * flight. The worker rewrites the status when it eventually consumes it.
+ */
+export function clearWorkerControlStatusFile(workspaceDir: string, id: string): void {
+  rmSync(statusPath(workspaceDir, id), { force: true });
+}
+
 /** Every parseable pending request, oldest first. Malformed files are ignored. */
 export function listWorkerControlRequests(workspaceDir: string): WorkerControlRequest[] {
   let names: string[];
