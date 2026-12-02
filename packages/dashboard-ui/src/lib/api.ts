@@ -7,10 +7,9 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RunActivity, StatsShipped } from "@/lib/api-stats";
+import type { AutomationActivity, AutomationDeferral } from "@/lib/api-automations";
 
 export type { RunActivity } from "@/lib/api-stats";
-
-import type { AutomationActivity, AutomationDeferral } from "@/lib/api-automations";
 
 export type RunOrigin =
   | "task"
