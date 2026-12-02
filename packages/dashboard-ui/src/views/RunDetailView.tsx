@@ -42,7 +42,12 @@ import { FailureBanner } from "./run-detail/FailureBanner";
 import { SourcedFrom, SpawnedWorkSection } from "./run-detail/Lineage";
 import { Reference } from "./run-detail/Reference";
 import { ReportProblem } from "./run-detail/ReportProblem";
-import { RetryAuditList, RetryConfirm, RetryFeedback } from "./run-detail/RetryParts";
+import {
+  newRetryResult,
+  RetryAuditList,
+  RetryConfirm,
+  RetryFeedback,
+} from "./run-detail/RetryParts";
 import { Timeline } from "./run-detail/Timeline";
 // oxlint-disable-next-line import/no-unassigned-import -- view styles
 import "./run-detail.css";
@@ -169,7 +174,13 @@ function OutcomePanel({
           onConfirm={() => void handleRetry()}
         />
       ) : null}
-      {feedback ? <RetryFeedback {...feedback} /> : null}
+      {feedback ? (
+        <RetryFeedback
+          kind={feedback.kind}
+          message={feedback.message}
+          resultRun={newRetryResult(data.retry.audit, feedback.baselineAuditId)}
+        />
+      ) : null}
     </div>
   );
 }
@@ -426,9 +437,13 @@ function Facts({
 function useRetry(data: RunDetailResponse | null | undefined, refresh: () => void) {
   const [confirming, setConfirming] = useState(false);
   const [posting, setPosting] = useState(false);
-  const [feedback, setFeedback] = useState<{ kind: "success" | "error"; message: string } | null>(
-    null,
-  );
+  // `baselineAuditId` is the newest audit entry before a successful retry, so
+  // the banner links only the run produced by this click's entry.
+  const [feedback, setFeedback] = useState<{
+    kind: "success" | "error";
+    message: string;
+    baselineAuditId?: number;
+  } | null>(null);
 
   async function handleRetry() {
     if (!data) {
@@ -436,6 +451,7 @@ function useRetry(data: RunDetailResponse | null | undefined, refresh: () => voi
     }
     setPosting(true);
     try {
+      const baselineAuditId = data.retry.audit[0]?.id ?? -1;
       const { ok, body } = await triggerRunRetry(data.run.id);
       if (ok) {
         const scheduled = body.status === "scheduled";
@@ -443,6 +459,7 @@ function useRetry(data: RunDetailResponse | null | undefined, refresh: () => voi
         if (data.retry.kind === "automation") {
           const triggered = body.status === "triggered";
           setFeedback({
+            baselineAuditId,
             kind: triggered ? "success" : "error",
             message: triggered
               ? `Automation re-run triggered. A fresh run will appear in the run list shortly.`
@@ -450,11 +467,13 @@ function useRetry(data: RunDetailResponse | null | undefined, refresh: () => voi
           });
         } else if (data.retry.kind === "injected") {
           setFeedback({
+            baselineAuditId,
             kind: "success",
             message: `Re-queued. The worker will resume ${data.run.taskKey} on its next poll.`,
           });
         } else {
           setFeedback({
+            baselineAuditId,
             kind: "success",
             message: scheduled
               ? `Retry scheduled. The worker will start a fresh run for ${data.run.taskKey} shortly.`

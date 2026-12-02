@@ -29,6 +29,7 @@ import {
   featuredReviewDetail,
 } from "./seed-featured";
 import { SHIPPED_AUTOMATION_RUNS, seedAutoMergeHold, seedAutoMerges } from "./seed-pr-activity";
+import { seedRetries } from "./seed-retries";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -979,6 +980,7 @@ for (const id of [
 seedAutoMergeHold({ db, store, startedAt: ago(35) });
 // Auto-merge merged some agent PRs, and a few teammates' PRs (Stats "shipped").
 seedAutoMerges({ db, store, runs: RUNS, ago });
+seedRetries({ db, store, dbPath, ago });
 const delegatingRunId = idByAutomation.get(DELEGATING_AUTOMATION);
 if (delegatingRunId !== undefined) {
   seedLineage({
@@ -990,7 +992,6 @@ if (delegatingRunId !== undefined) {
     createdAt: ago(delegatingStart - 5),
   });
 }
-
 db.close();
 store.close();
 state.close();

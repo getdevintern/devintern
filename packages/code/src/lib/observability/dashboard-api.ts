@@ -40,9 +40,10 @@ import type {
   RetryActor,
   RetryEligibility,
   RetryKind,
-  RunRetryAuditEntry,
   SpawnedRetryProcess,
 } from "../state/run-retry";
+import { resolveRetryResults } from "../state/run-retry-results";
+import type { RunRetryAuditEntryWithResult } from "../state/run-retry-results";
 import { readWorkerLogs } from "./worker-logs";
 import type { LogEntry, WorkerLogLevel, WorkerLogsResult } from "./worker-logs";
 import { harnessLogsDir, listHarnessLogs, readHarnessLogContent } from "./harness-logs";
@@ -164,8 +165,11 @@ export interface RunRetryInfo {
    */
   kind?: RetryKind;
   reason?: string;
-  /** Recent dashboard retries of this run, most recent first. */
-  audit: RunRetryAuditEntry[];
+  /**
+   * Recent dashboard retries of this run, most recent first, each with the
+   * run it produced once that run has started.
+   */
+  audit: RunRetryAuditEntryWithResult[];
 }
 
 /** A log entry extended with the latest matching run, when one exists. */
@@ -430,15 +434,19 @@ export class DashboardData {
   /** Eligibility plus audit history for a run's retry action. */
   getRetryInfo(runId: number): RunRetryInfo | null {
     const detail = this.getRunDetail(runId);
-    if (!detail) {
-      return null;
-    }
-    const eligibility = resolveRetryEligibility(this, detail.run);
+    return detail ? this.retryInfoFor(detail.run) : null;
+  }
+
+  /** Retry info for a loaded run; each audit entry carries the run it produced. */
+  retryInfoFor(run: RunRecord): RunRetryInfo {
+    const eligibility = resolveRetryEligibility(this, run);
     return {
       eligible: eligibility.eligible,
       kind: eligibility.kind,
       reason: eligibility.reason,
-      audit: this.getRetryAuditStore().listForRun(runId),
+      audit: resolveRetryResults(run, this.getRetryAuditStore().listForRun(run.id), (filter) =>
+        this.read([], (stores) => stores.runs.listRuns(filter)),
+      ),
     };
   }
 
@@ -1231,13 +1239,7 @@ export function handleRunDetail(data: DashboardData, idParam: string): ApiRespon
   if (!detail) {
     return { status: 404, body: { error: `run ${id} not found` } };
   }
-  const eligibility = resolveRetryEligibility(data, detail.run);
-  const retry: RunRetryInfo = {
-    eligible: eligibility.eligible,
-    kind: eligibility.kind,
-    reason: eligibility.reason,
-    audit: data.getRetryAuditStore().listForRun(id),
-  };
+  const retry = data.retryInfoFor(detail.run);
   return {
     status: 200,
     body: {
