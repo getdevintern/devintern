@@ -182,6 +182,44 @@ function extractResetHint(text: string): string | undefined {
  * limit phrase. In particular, a bare `429` or `Too Many Requests` in agent
  * stdout is often just text from a file the agent inspected.
  */
+/** Provider limit terms accepted inside a JSON error envelope. */
+const JSON_LIMIT_TERMS =
+  /rate_limit|quota|insufficient balance|add credits|payment required|usage balance exhausted/i;
+
+/**
+ * Whether a line is a JSON error envelope that names a provider limit, e.g.
+ * `{"type":"rate_limit_error"}`, `{"type":"error","error":{...}}`, or
+ * `{"error":{"message":"Insufficient balance..."}}`.
+ *
+ * Only the error part is searched. Agents also print ordinary JSON (review
+ * verdicts, structured reports) that may quote limit vocabulary such as
+ * `rate_limit:*`; matching the whole line killed an approved verify run and
+ * paused a healthy harness for an hour. A line that does not parse is accepted
+ * only when it visibly carries an error key and the term.
+ */
+function isJsonErrorEnvelope(trimmed: string): boolean {
+  if (!/^[{[]/.test(trimmed) || !/[}\]]$/.test(trimmed)) {
+    return false;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return (
+      /^\{\s*"(?:error"\s*:|type"\s*:\s*"[^"]*error")/i.test(trimmed) &&
+      JSON_LIMIT_TERMS.test(trimmed)
+    );
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return false;
+  }
+  const record = parsed as Record<string, unknown>;
+  const errorPart =
+    record.error ??
+    (typeof record.type === "string" && /error/i.test(record.type) ? record : undefined);
+  return errorPart !== undefined && JSON_LIMIT_TERMS.test(JSON.stringify(errorPart));
+}
+
 function isLikelyProviderDiagnostic(line: OutputLine): boolean {
   const trimmed = line.normalized.trim();
   if (isSourceOrDiffLine(trimmed)) {
@@ -204,9 +242,7 @@ function isLikelyProviderDiagnostic(line: OutputLine): boolean {
       trimmed,
     ) ||
     /^(?:internal error|error:\s*internal error)\b/i.test(trimmed) ||
-    /^\s*[{"[].*(?:rate_limit|quota|insufficient balance|add credits|payment required|usage balance exhausted).*[}\]]\s*$/i.test(
-      trimmed,
-    ) ||
+    isJsonErrorEnvelope(trimmed) ||
     /\b(?:last error|provider (?:error|response)|response status|returned (?:an? )?(?:error|status)|request failed)\b/i.test(
       trimmed,
     )
