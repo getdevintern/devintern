@@ -44,6 +44,28 @@ export class InvalidRunOptionsError extends Error {
 const MCP_SERVER_NAME = /^[A-Za-z0-9_-]+$/;
 
 /**
+ * MCP server `env` values may hold tokens. Only a harness that reads injected
+ * servers from a private file (`renderMcpConfigFile`) keeps them out of the
+ * process list; on other harnesses they would become command-line arguments.
+ */
+function assertMcpEnvStaysOffCommandLine(
+  harness: AgentHarness,
+  servers: NonNullable<AgentRunOptions["mcpServers"]>,
+): void {
+  if (harness.renderMcpConfigFile) {
+    return;
+  }
+  for (const [name, server] of Object.entries(servers)) {
+    if (Object.keys(server.env ?? {}).length > 0) {
+      throw new InvalidRunOptionsError(
+        `${harness.displayName} would pass MCP server "${name}" env values on the command line; ` +
+          `omit env for this harness.`,
+      );
+    }
+  }
+}
+
+/**
  * Fail closed when a run requests stream events, resume or MCP servers from
  * a harness without the capability, or combines options that conflict.
  * No-op when none of the options are set.
@@ -81,5 +103,6 @@ export function assertRunFeaturesSupported(harness: AgentHarness, options: Agent
         );
       }
     }
+    assertMcpEnvStaysOffCommandLine(harness, options.mcpServers);
   }
 }

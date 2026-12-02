@@ -24,9 +24,10 @@
  *   0.173). The `exec` options stay before the subcommand: `--sandbox` exists
  *   only on `exec`, while `-c`, `--json`, `--model` and
  *   `--skip-git-repo-check` are accepted on both.
- * - `mcpServers` → `-c mcp_servers.<name>.command=…` / `.args=[…]` /
- *   `.env={…}` overrides (values are TOML; JSON strings and string arrays
- *   are valid TOML).
+ * - `mcpServers` → `-c mcp_servers.<name>.command=…` / `.args=[…]`
+ *   overrides (values are TOML; JSON strings and string arrays are valid
+ *   TOML). Server `env` is rejected by `assertRunFeaturesSupported`: as a
+ *   `-c` override its values (often tokens) would show in the process list.
  *
  * No assistant capability (`readonlyModeAllowsInjectedMcpTools` unset):
  * Codex cannot limit a readonly run to one MCP server's tools. The
@@ -132,10 +133,12 @@ export function buildCodexEffortArgs(effort: AgentEffort): string[] {
 
 /**
  * Build Codex `-c mcp_servers.<name>.*` overrides for injected MCP servers.
- * Server names are validated by `assertRunFeaturesSupported` (bare TOML keys).
+ * Server names are validated by `assertRunFeaturesSupported` (bare TOML keys),
+ * which also rejects `env` so secrets never reach the command line.
  *
  * @param servers - Servers keyed by name.
  * @returns Config-override args appended to `codex exec`.
+ * @throws {Error} when a server sets `env` (defense in depth).
  */
 export function buildCodexMcpArgs(servers: Readonly<Record<string, McpServerConfig>>): string[] {
   const args: string[] = [];
@@ -143,10 +146,8 @@ export function buildCodexMcpArgs(servers: Readonly<Record<string, McpServerConf
     const key = `mcp_servers.${name}`;
     args.push("-c", `${key}.command=${JSON.stringify(server.command)}`);
     args.push("-c", `${key}.args=${JSON.stringify(server.args)}`);
-    const env = Object.entries(server.env ?? {});
-    if (env.length > 0) {
-      const table = env.map(([k, v]) => `${JSON.stringify(k)} = ${JSON.stringify(v)}`).join(", ");
-      args.push("-c", `${key}.env={ ${table} }`);
+    if (Object.keys(server.env ?? {}).length > 0) {
+      throw new Error(`Codex cannot take MCP server "${name}" env without exposing it in argv`);
     }
   }
   return args;

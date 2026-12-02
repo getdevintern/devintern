@@ -168,6 +168,12 @@ export interface AgentStreamParserSink {
 export interface AgentStreamLineParser {
   /** Handle one complete stdout line that parsed as JSON. */
   line(value: unknown): void;
+  /**
+   * Called once after the last line, before the stream checks for a terminal
+   * event. A parser may emit a deferred `error` here; events after a
+   * terminal event are dropped.
+   */
+  end?(): void;
 }
 
 /** Extra inputs for {@link AgentHarness.buildArgs} prepared by the invocation builder. */

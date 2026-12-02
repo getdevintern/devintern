@@ -238,6 +238,39 @@ describe("Codex --json parser", () => {
     ]);
   });
 
+  test("a recoverable error line does not end a turn that completes", () => {
+    const lines = [
+      { type: "thread.started", thread_id: "t1" },
+      { type: "error", message: "Reconnecting... 1/5" },
+      { type: "item.completed", item: { id: "i1", type: "agent_message", text: "hello" } },
+      { type: "turn.completed", usage: { input_tokens: 3, output_tokens: 1 } },
+    ];
+    expect(run(codex, lines.map((line) => JSON.stringify(line)).join("\n"))).toEqual([
+      { type: "session", sessionId: "t1" },
+      { type: "text-delta", id: "i1", delta: "hello" },
+      { type: "text-end", id: "i1" },
+      {
+        type: "usage",
+        inputTokens: 3,
+        outputTokens: 1,
+        cachedInputTokens: undefined,
+        reasoningTokens: undefined,
+      },
+      { type: "done", result: "hello" },
+    ]);
+  });
+
+  test("an error line is reported when the output ends without a turn result", () => {
+    const lines = [
+      { type: "thread.started", thread_id: "t1" },
+      { type: "error", message: "Reconnecting... 5/5" },
+    ];
+    expect(run(codex, lines.map((line) => JSON.stringify(line)).join("\n"), 7, 1)).toEqual([
+      { type: "session", sessionId: "t1" },
+      { type: "error", message: "Reconnecting... 5/5" },
+    ]);
+  });
+
   test("failed MCP tool call reports its error", () => {
     const line = {
       type: "item.completed",

@@ -116,6 +116,7 @@ export function createAgentEventStream(
       drain();
       handleLine(buffer);
       buffer = "";
+      parser.end?.();
       if (!terminal) {
         const detail = lastLine(stderr);
         sink.emit({

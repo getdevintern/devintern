@@ -10,7 +10,12 @@
  *   - `mcp_tool_call`, `command_execution`, `file_change`, `web_search` →
  *     `tool-call` (on start) and `tool-result` (on completion)
  * - `{"type":"turn.completed","usage":{…}}` → `usage`, then `done`
- * - `{"type":"turn.failed","error":{"message"}}` and `{"type":"error","message"}` → `error`
+ * - `{"type":"turn.failed","error":{"message"}}` → `error`
+ * - `{"type":"error","message"}` is not final on its own: Codex also sends
+ *   it for notices it recovers from (stream reconnects), and a real failure
+ *   is followed by `turn.failed`. The parser logs it and keeps the last one,
+ *   emitting it as `error` only if the output ends without `turn.completed`
+ *   or `turn.failed`.
  *
  * Other events (`turn.started`, `todo_list` items, …) are ignored.
  */
@@ -38,6 +43,7 @@ type CodexLine =
   | { kind: "item"; phase: CodexItemPhase; item: CodexItem }
   | { kind: "turn-completed"; usage?: AgentStreamUsage }
   | { kind: "failed"; message: string }
+  | { kind: "error-notice"; message: string }
   | { kind: "ignored"; description: string };
 
 /** Statuses Codex reports for a tool item that did not succeed. */
@@ -151,7 +157,10 @@ function parseCodexLine(value: unknown): CodexLine {
         message: asString(asObject(line?.error)?.message) ?? "Codex turn failed",
       };
     case "error":
-      return { kind: "failed", message: asString(line?.message) ?? "Codex reported an error" };
+      return {
+        kind: "error-notice",
+        message: asString(line?.message) ?? "Codex reported an error",
+      };
     default:
       return { kind: "ignored", description: type };
   }
@@ -163,6 +172,8 @@ class CodexStreamParser implements AgentStreamLineParser {
   private readonly emittedText = new Map<string, string>();
   private readonly toolCalls = new Set<string>();
   private lastMessage: string | undefined;
+  /** Last top-level `error` line, reported only if the turn never ends. */
+  private pendingError: string | undefined;
 
   constructor(private readonly sink: AgentStreamParserSink) {}
 
@@ -184,8 +195,19 @@ class CodexStreamParser implements AgentStreamLineParser {
       case "failed":
         this.sink.emit({ type: "error", message: line.message });
         return;
+      case "error-notice":
+        this.pendingError = line.message;
+        this.sink.log(`error notice: ${line.message}`);
+        return;
       case "ignored":
         this.sink.log(`ignored event: ${line.description}`);
+    }
+  }
+
+  end(): void {
+    // Dropped by the sink when turn.completed / turn.failed already ended the run.
+    if (this.pendingError !== undefined) {
+      this.sink.emit({ type: "error", message: this.pendingError });
     }
   }
 

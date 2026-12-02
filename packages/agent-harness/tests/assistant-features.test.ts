@@ -38,6 +38,11 @@ const MCP: Record<string, McpServerConfig> = {
   },
 };
 
+/** Same server without env: Codex rejects env (it would land in argv). */
+const MCP_NO_ENV: Record<string, McpServerConfig> = {
+  devintern: { command: MCP.devintern.command, args: MCP.devintern.args },
+};
+
 const ASSISTANT_RUN: AgentRunOptions = {
   mode: "readonly",
   allowedTools: ["mcp__devintern__*"],
@@ -214,7 +219,7 @@ describe("argument snapshots: codex", () => {
   });
 
   test("assistant-style run: --json, MCP overrides, resume subcommand last", () => {
-    expect(codex.buildArgs(ASSISTANT_RUN)).toEqual([
+    expect(codex.buildArgs({ ...ASSISTANT_RUN, mcpServers: MCP_NO_ENV })).toEqual([
       "exec",
       "--skip-git-repo-check",
       "--sandbox",
@@ -226,11 +231,15 @@ describe("argument snapshots: codex", () => {
       'mcp_servers.devintern.command="/usr/local/bin/devintern"',
       "-c",
       'mcp_servers.devintern.args=["mcp","--workspace","/home/u/.devintern"]',
-      "-c",
-      'mcp_servers.devintern.env={ "DEVINTERN_TOKEN" = "a\\"b" }',
       "resume",
       "ecab366b-313e-4d13-b413-57e6358f08ce",
     ]);
+  });
+
+  test("MCP server env never reaches the command line", () => {
+    expect(() => assertRunFeaturesSupported(codex, ASSISTANT_RUN)).toThrow(InvalidRunOptionsError);
+    expect(() => codex.buildArgs(ASSISTANT_RUN)).toThrow(/env/);
+    expect(() => assertRunFeaturesSupported(claude, ASSISTANT_RUN)).not.toThrow();
   });
 
   test("MCP overrides omit an empty env", () => {
@@ -259,7 +268,10 @@ describe("buildHarnessInvocation with mcpServers", () => {
   });
 
   test("codex needs no file and no cleanup", async () => {
-    const invocation = await buildHarnessInvocation(codex, "/nonexistent/codex", ASSISTANT_RUN);
+    const invocation = await buildHarnessInvocation(codex, "/nonexistent/codex", {
+      ...ASSISTANT_RUN,
+      mcpServers: MCP_NO_ENV,
+    });
     expect(invocation.cleanup).toBeUndefined();
   });
 
