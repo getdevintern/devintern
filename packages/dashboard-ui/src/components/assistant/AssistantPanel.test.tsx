@@ -11,7 +11,7 @@ import { STARTER_PROMPTS } from "@/components/assistant/AssistantChat";
 import { demoAssistantFetch, demoTiming } from "@/lib/assistant-demo";
 import { pausedMessage } from "@/lib/assistant-api";
 
-import { AssistantHarness } from "./assistant-fixtures.test-helpers";
+import { AssistantHarness, FIXTURE_MESSAGES } from "./assistant-fixtures.test-helpers";
 
 let page: AssistantHarness | undefined;
 afterEach(async () => {
@@ -186,4 +186,47 @@ test("Stop calls the stop endpoint, then ends the reply locally", async () => {
   expect(page.writes().map((call) => call.url)).toContain("/api/assistant/chat/chat-s/stop");
   expect(page.button("Stop")).toBeNull();
   expect(page.button("Send")).not.toBeNull();
+});
+
+test("a stored chat's acted-on proposals stay settled after a reload", async () => {
+  const history = [
+    ...FIXTURE_MESSAGES.slice(0, 1),
+    {
+      ...FIXTURE_MESSAGES[1],
+      parts: (FIXTURE_MESSAGES[1]?.parts ?? []).map((part) =>
+        // The server recorded the run proposal's discard as its tool output.
+        "toolCallId" in part && part.toolCallId === "call-5"
+          ? { ...part, state: "output-available", output: { status: "discarded" } }
+          : part,
+      ),
+    },
+    // The follow-ups the drawer sent after applying the config and task cards.
+    { id: "u2", role: "user", parts: [{ type: "text", text: "Applied proposal cfg-1: applied" }] },
+    {
+      id: "u3",
+      role: "user",
+      parts: [{ type: "text", text: "Applied proposal task-1: enqueued" }],
+    },
+  ];
+  page = new AssistantHarness((url, init) => {
+    if (url.startsWith("/api/assistant/chats/")) return Response.json({ messages: history });
+    return backend(ENABLED)(url, init);
+  });
+  await page.render(
+    createElement(AssistantPanelBody, {
+      open: true,
+      chatId: "chat-h",
+      context: null,
+      onClearContext: () => {},
+    }),
+  );
+  await page.settle();
+  const card = (id: string) => page?.body.querySelector(`[data-proposal-id='${id}']`) ?? null;
+  expect(card("cfg-1")?.querySelector("[data-outcome]")?.textContent).toBe("Applied");
+  expect(card("task-1")?.querySelector("[data-outcome]")?.textContent).toBe("Enqueued");
+  expect(card("run-1")?.querySelector("[data-outcome]")?.textContent).toBe("Discarded");
+  for (const label of ["Apply", "Delegate", "Run now", "Discard", "Dismiss"]) {
+    expect(page.button(label)).toBeNull();
+  }
+  expect(page.writes().filter((call) => call.url.includes("/proposals/"))).toEqual([]);
 });

@@ -22,7 +22,7 @@ import type { Proposal } from "@/lib/assistant-proposals";
 
 import { ContextChip } from "./ContextChip";
 import { AssistantMessage } from "./MessageParts";
-import { appliedFollowUp, ProposalStoreContext } from "./proposal-store";
+import { appliedFollowUp, outcomesFromMessages, ProposalStoreContext } from "./proposal-store";
 import type { ProposalStore } from "./proposal-store";
 
 export const STARTER_PROMPTS = [
@@ -51,9 +51,19 @@ function contentSize(messages: UIMessage[]): string {
   return `${messages.length}:${last?.parts.length ?? 0}:${lastSize}`;
 }
 
-/** Proposal outcomes, and the follow-up messages applies send back to the agent. */
-function useProposalFollowUps(send: (text: string) => void, ready: boolean): ProposalStore {
-  const [outcomes, setOutcomes] = useState<Record<string, ProposalOutcome>>({});
+/**
+ * Proposal outcomes, and the follow-up messages applies send back to the
+ * agent. Outcomes start from what the messages already record, so a stored
+ * chat's acted-on cards stay settled after a reload.
+ */
+function useProposalFollowUps(
+  messages: UIMessage[],
+  send: (text: string) => void,
+  ready: boolean,
+): ProposalStore {
+  const [clicked, setClicked] = useState<Record<string, ProposalOutcome>>({});
+  const persisted = useMemo(() => outcomesFromMessages(messages), [messages]);
+  const outcomes = useMemo(() => ({ ...persisted, ...clicked }), [persisted, clicked]);
   const queue = useRef<string[]>([]);
   const readyRef = useRef(ready);
   readyRef.current = ready;
@@ -71,7 +81,7 @@ function useProposalFollowUps(send: (text: string) => void, ready: boolean): Pro
     () => ({
       outcomes,
       record: (proposalId, outcome) =>
-        setOutcomes((current) => ({ ...current, [proposalId]: outcome })),
+        setClicked((current) => ({ ...current, [proposalId]: outcome })),
       onApplied: (proposal: Proposal, outcome: ProposalOutcome) => {
         const text = appliedFollowUp(proposal.proposalId, outcome);
         if (text === null) return;
@@ -121,7 +131,7 @@ export function AssistantChat({
     },
     [sendMessage, onClearContext],
   );
-  const store = useProposalFollowUps(send, status === "ready" && !paused);
+  const store = useProposalFollowUps(messages, send, status === "ready" && !paused);
 
   const onStop = () => {
     void stopChatTurn(chatId).then(() => stop());

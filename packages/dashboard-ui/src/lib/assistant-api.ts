@@ -4,6 +4,13 @@
  * Every response is parsed into a named domain type here, where it crosses
  * into the UI. Requests go through {@link assistantFetch}, which serves the
  * scripted fake backend in demo mode (see `assistant-demo.ts`).
+ *
+ * The server must treat apply and discard as idempotent per `proposalId`:
+ * a repeated request returns the first outcome instead of acting again. The
+ * drawer settles cards from the chat history (see `outcomesFromMessages`),
+ * but that cannot cover a request whose answer never reached the browser.
+ * The server should also write each outcome as the proposal tool part's
+ * output, since a discard leaves no follow-up message in the history.
  */
 
 import type { UIMessage } from "ai";

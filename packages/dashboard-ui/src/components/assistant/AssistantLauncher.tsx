@@ -7,6 +7,7 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { Sparkles } from "lucide-react";
 
+import { ASSISTANT_STATUS_URL, assistantFetch } from "@/lib/assistant-api";
 import { contextFromRoute } from "@/lib/assistant-context";
 import type { AssistantContext } from "@/lib/assistant-context";
 import type { Route } from "@/lib/routes";
@@ -31,7 +32,34 @@ export function isAssistantShortcut(
 const isMac = (): boolean =>
   typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform ?? "");
 
+/**
+ * Whether this dashboard serves the assistant: one probe of the status route
+ * on mount. A dashboard server without the assistant answers any unknown
+ * `/api` path with 404, so a 404 hides the launcher instead of offering a
+ * drawer that can only say "Could not reach the assistant". Any other answer
+ * (including a disabled status or a network error) shows it, since the
+ * drawer explains those itself. Hidden until the probe answers.
+ */
+function useAssistantServed(): boolean {
+  const [served, setServed] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    assistantFetch(ASSISTANT_STATUS_URL, { signal: controller.signal })
+      .then((response) => setServed(response.status !== 404))
+      .catch(() => {
+        if (!controller.signal.aborted) setServed(true);
+      });
+    return () => controller.abort();
+  }, []);
+  return served;
+}
+
 export function AssistantLauncher({ route }: { route: Route }) {
+  const served = useAssistantServed();
+  return served ? <AssistantEntry route={route} /> : null;
+}
+
+function AssistantEntry({ route }: { route: Route }) {
   const [open, setOpen] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [context, setContext] = useState<AssistantContext | null>(null);

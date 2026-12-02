@@ -8,7 +8,11 @@ import { afterEach, expect, test } from "bun:test";
 import { createElement } from "react";
 
 import { ProposalCard } from "@/components/assistant/ProposalCards";
-import { appliedFollowUp, ProposalStoreContext } from "@/components/assistant/proposal-store";
+import {
+  appliedFollowUp,
+  parseAppliedFollowUp,
+  ProposalStoreContext,
+} from "@/components/assistant/proposal-store";
 import type { ProposalStore } from "@/components/assistant/proposal-store";
 import type { ProposalOutcome } from "@/lib/assistant-api";
 import { parseProposalPart } from "@/lib/assistant-proposals";
@@ -171,4 +175,23 @@ test("the follow-up message tells the agent what happened", () => {
   );
   expect(appliedFollowUp("cfg-1", { status: "discarded" })).toBeNull();
   expect(appliedFollowUp("cfg-1", { status: "error", message: "x" })).toBeNull();
+});
+
+test("every follow-up the drawer sends parses back to the outcome it reports", () => {
+  const outcomes: ProposalOutcome[] = [
+    { status: "applied", message: "workspace.toml updated" },
+    { status: "enqueued", message: "", detail: { taskKey: "DI-7" } },
+    { status: "started", message: "" },
+    { status: "rejected", message: "invalid: missing name" },
+    { status: "conflict", message: "base changed (re-read it)" },
+  ];
+  for (const outcome of outcomes) {
+    const text = appliedFollowUp("cfg: 1", outcome);
+    expect(text).not.toBeNull();
+    const parsed = parseAppliedFollowUp(text as string);
+    expect(parsed?.proposalId).toBe("cfg: 1");
+    expect(parsed?.outcome.status).toBe(outcome.status);
+  }
+  expect(parseAppliedFollowUp("Applied proposal x: maybe")).toBeNull();
+  expect(parseAppliedFollowUp("please apply proposal x")).toBeNull();
 });
