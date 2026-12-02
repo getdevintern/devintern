@@ -427,7 +427,7 @@ function AutomationRows({
               tabIndex={-1}
               title="Show the full prompt"
             >
-              {promptPreview(automation.prompt)}
+              {automation.promptError ?? promptPreview(automation.prompt)}
             </button>
           )}
         </TableCell>
@@ -457,14 +457,20 @@ function AutomationRows({
           >
             <div className="ws-prompt">
               <div className="ws-prompt-meta">
-                <span>Prompt</span>
+                <span>
+                  {automation.promptFile ? `Prompt · ${automation.promptFile}` : "Prompt"}
+                </span>
                 {automation.allowNoChanges ? <span>May finish without changes</span> : null}
                 {agent ? <span>Agent: {agent}</span> : null}
                 <a href={automationHref(automation.id)} className="ref-link ml-auto">
                   Open automation <ChevronRight className="size-3" aria-hidden="true" />
                 </a>
               </div>
-              <PromptBody prompt={automation.prompt.trim()} />
+              {automation.promptError ? (
+                <p className="text-sm text-destructive">{automation.promptError}</p>
+              ) : (
+                <PromptBody prompt={automation.prompt.trim()} />
+              )}
             </div>
           </TableCell>
         </TableRow>

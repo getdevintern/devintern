@@ -26,6 +26,7 @@ import {
 } from "@devintern/agent-harness";
 import { WorkspaceConfigError, parseWorkspaceConfig } from "../workspace/config";
 import { workerWorkspaceView } from "../workspace/manual-only";
+import { automationPromptFileChecks } from "../automation/prompt";
 import type { RepoConfig, TeamConfig, WorkspaceConfig } from "../workspace/config";
 import {
   buildRepoCredentialEnv,
@@ -644,6 +645,7 @@ async function collectConfigScopedChecks(
 ): Promise<void> {
   const { config, workspaceDir, processEnv, offline, timeoutMs, deps } = ctx;
   checks.push(workSourcesCheck(config, ctx.manualOnlyRepos));
+  checks.push(...automationPromptFileChecks(config.automations, workspaceDir));
   const sources = polledSources(config, workspaceDir, processEnv);
 
   // 2. Tracker credentials per source

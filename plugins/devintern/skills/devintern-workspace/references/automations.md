@@ -6,7 +6,7 @@ Read the [recurring automation guide](https://devintern.com/docs/code/automation
 
 ## Start from a bundled pack when one fits
 
-For common repository maintenance (CI fixes on the default branch, dependency security or freshness, flaky or slow tests, docs drift), check `devintern automations list` first. When a pack matches the request, install it with `devintern automations add <pack> --repo <name>` (`--id` for a second copy, `--disabled` for a paused draft), then edit the installed entry for the requested schedule or project-specific commands. See the [automation packs guide](https://devintern.com/docs/code/automation-packs). Write a prompt from scratch only when no pack fits.
+For common repository maintenance (CI fixes on the default branch, dependency security or freshness, flaky or slow tests, docs drift), check `devintern automations list` first. When a pack matches the request, install it with `devintern automations add <pack> --repo <name>` (`--id` for a second copy, `--disabled` for a paused draft), then edit the installed entry for the requested schedule, and its prompt file (`prompts/<id>.md` in the workspace home) for project-specific commands. See the [automation packs guide](https://devintern.com/docs/code/automation-packs). Write a prompt from scratch only when no pack fits.
 
 ## Translate the request into an entry
 
@@ -21,7 +21,9 @@ Automations bypass `[worker.schedule]` task pickup windows. Encode requested hou
 
 ## Write the task prompt
 
-The inline `prompt` is the task description. Include the necessary context, one bounded unit of work per occurrence, acceptance criteria, verification commands appropriate to the repository, and when to stop or make no changes. Prefer concrete recurring maintenance over broad instructions such as "improve the codebase."
+Put the task description in a Markdown file in the workspace home's `prompts/` directory, next to `workspace.toml`, named after the automation ID (`prompts/<id>.md`), and point the entry at it with `prompt_file = "prompts/<id>.md"`. Relative paths start at the workspace home, not the repository; `~` is expanded. Set exactly one of `prompt_file` or inline `prompt`. Inline `prompt` still works and suits a one-line task; leave existing inline entries inline unless the user asks to move them. `prompt_file` needs DevIntern Code 2.36.0 or newer: check `devintern --version`, and use inline `prompt` on older versions. Do not create prompt files under `automations/`, which holds per-run copies that are safe to delete.
+
+The prompt is the task description. Include the necessary context, one bounded unit of work per occurrence, acceptance criteria, verification commands appropriate to the repository, and when to stop or make no changes. Prefer concrete recurring maintenance over broad instructions such as "improve the codebase."
 
 Make repeat runs useful: check whether the work or output already exists, avoid duplicate changes, and state the outcome when nothing needs doing. For external output, use a destination available on the worker host and define whether to append, replace, or create a dated file. Do not assume a local path or file from the current chat exists on a remote worker. Check existing sandbox access if the output is outside the repository; do not broaden permissions as an incidental config edit. Include only external publishing or messaging actions covered by the user's request.
 
@@ -36,23 +38,29 @@ enabled = true
 repo = "web-app"
 cron = "0 9 * * 1"
 open_pr = true
-prompt = """Check for outdated dependencies and upgrade at most one within its current major version.
+prompt_file = "prompts/dependency-health.md"
+```
+
+with `prompts/dependency-health.md` in the workspace home:
+
+```markdown
+Check for outdated dependencies and upgrade at most one within its current major version.
 Check whether an existing open PR already covers the upgrade; skip it if so.
 Run bun test. If verification fails, revert this run's upgrade and report the failure.
 Do not change unrelated dependencies or production behavior.
-Done means one verified upgrade with a summary, or an explanation that no eligible upgrade remains."""
+Done means one verified upgrade with a summary, or an explanation that no eligible upgrade remains.
 ```
 
-Use TOML multiline strings for prompts and escape their delimiters or backslashes correctly. Do not invent `prompt_file`, per-entry task flags, or other undocumented fields.
+Write the prompt file before saving the entry that references it, and do not overwrite an existing prompt file another automation uses. For an inline `prompt`, use TOML multiline strings and escape their delimiters or backslashes correctly. Do not invent per-entry task flags or other undocumented fields.
 
 ## Validate and activate
 
-Preserve unrelated TOML and existing automation entries. Validate syntax plus the entry's fields, unique ID, registered repo, and schedule before saving to a running workspace. Disabled entries are still validated. In a source checkout, `parseWorkspaceConfig` validates the schema; also check repository selection with `resolveFleetAutomations` in `packages/code/src/lib/workspace/worker-reload.ts`, because the parser alone does not reject a missing repo in a multi-repo automation. Neither requires starting a daemon. With only an installed CLI, inspect help for a validator; do not invent `worker validate`. Report syntax/documented-constraint validation honestly if schema validation is unavailable.
+Preserve unrelated TOML and existing automation entries. Validate syntax plus the entry's fields, unique ID, registered repo, schedule, and that its `prompt_file` exists and is not empty before saving to a running workspace. Disabled entries are still validated. In a source checkout, `parseWorkspaceConfig` validates the schema; also check repository selection with `resolveFleetAutomations` in `packages/code/src/lib/workspace/worker-reload.ts`, because the parser alone does not reject a missing repo in a multi-repo automation. Neither requires starting a daemon. With only an installed CLI, inspect help for a validator; do not invent `worker validate`. Report syntax/documented-constraint validation honestly if schema validation is unavailable. `devintern worker doctor` reports a missing or empty `prompt_file`; the parser does not read the file.
 
-Automation edits live-reload for subsequent work. Inspect existing worker logs for a successful reload and, when available, the dashboard's Automations table for the entry, schedule, repository, and PR setting. An invalid reload leaves the last valid configuration running. If the worker is stopped, the entry is configured but will not execute until it starts; do not launch a second daemon to validate. Follow the workspace skill's restart guidance when the change also involves startup-only settings.
+Automation edits live-reload for subsequent work. A prompt file is read when each occurrence starts, so prompt edits need no reload. Inspect existing worker logs for a successful reload and, when available, the dashboard's Automations table for the entry, schedule, repository, and PR setting. An invalid reload leaves the last valid configuration running. If the worker is stopped, the entry is configured but will not execute until it starts; do not launch a second daemon to validate. Follow the workspace skill's restart guidance when the change also involves startup-only settings.
 
 Adding or changing a schedule sets its next due time; saving an entry does not immediately execute it. Unchanged schedules retain their interval anchor. Disabling or removing an entry stops future scheduling but lets an active occurrence finish. Missed occurrences coalesce to at most one run after startup; overlapping or repository-busy occurrences are skipped rather than replayed. Do not promise execution at an exact minute when the worker or repository is busy.
 
 When the user requests an immediate trial, use the dashboard's **Automations → Run now** action if available. It uses the same repository, environment, PR policy, and overlap lease as scheduled work; it performs real work and may create a PR. Do not invent an automation CLI subcommand or use `worker run-now`, which drains task pickup rather than selecting an automation. Inspect the resulting run and artifacts before reporting success.
 
-Report the config path, automation ID, repository, enabled state, cadence with host timezone, PR policy or output destination, validation performed, and evidence of reload or the remaining activation step. Distinguish a configured schedule from a successfully executed occurrence.
+Report the config path, prompt file path, automation ID, repository, enabled state, cadence with host timezone, PR policy or output destination, validation performed, and evidence of reload or the remaining activation step. Distinguish a configured schedule from a successfully executed occurrence.

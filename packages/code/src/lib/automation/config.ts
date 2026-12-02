@@ -11,7 +11,16 @@ import type { AgentSelection } from "../agent/selection";
 export interface AutomationConfig extends AgentSelection {
   id: string;
   enabled: boolean;
-  prompt: string;
+  /**
+   * Inline prompt text from `prompt`. Exactly one of `prompt` and
+   * `promptFile` is set; read the text through `loadAutomationPrompt`.
+   */
+  prompt?: string;
+  /**
+   * `prompt_file` as written (unresolved): relative paths are taken from the
+   * workspace home, and the file is read on every occurrence.
+   */
+  promptFile?: string;
   cron?: string;
   interval?: string;
   intervalMs?: number;
@@ -154,6 +163,22 @@ function parseUsageLimitPolicy(
   return undefined;
 }
 
+/** Exactly one of inline `prompt` and `prompt_file`; `null` (with an error) otherwise. */
+function parsePromptSource(
+  prompt: string | undefined,
+  promptFile: string | undefined,
+  context: { label: string; errors: string[] },
+): { prompt: string } | { promptFile: string } | null {
+  if (prompt !== undefined && promptFile !== undefined) {
+    context.errors.push(`${context.label}: set only one of prompt and prompt_file.`);
+    return null;
+  }
+  if (promptFile !== undefined) return { promptFile };
+  if (prompt !== undefined) return { prompt };
+  context.errors.push(`${context.label}.prompt is required (or set prompt_file to a prompt file).`);
+  return null;
+}
+
 /** Validate and normalize `[[automations]]` tables, collecting every error. */
 export function parseAutomationEntries(
   value: unknown,
@@ -198,8 +223,10 @@ export function parseAutomationEntries(
         `${label}.kind is not supported; scheduled estimation belongs in [[estimations]].`,
       );
     }
-    const prompt = stringValue("prompt");
-    if (!prompt) errors.push(`${label}.prompt is required.`);
+    const promptSource = parsePromptSource(stringValue("prompt"), stringValue("prompt_file"), {
+      label,
+      errors,
+    });
 
     const schedule = parseCronOrIntervalSchedule(table, { label }, errors);
 
@@ -230,11 +257,11 @@ export function parseAutomationEntries(
 
     const onUsageLimit = parseUsageLimitPolicy(table.on_usage_limit, label, errors);
 
-    if (id && typeof enabledValue === "boolean" && prompt && schedule) {
+    if (id && typeof enabledValue === "boolean" && promptSource && schedule) {
       automations.push({
         id,
         enabled: enabledValue,
-        prompt,
+        ...promptSource,
         cron: schedule.cron,
         interval: schedule.interval,
         intervalMs: schedule.intervalMs,

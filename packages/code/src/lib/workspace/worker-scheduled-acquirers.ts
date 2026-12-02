@@ -114,6 +114,7 @@ export function buildScheduledAcquirers(options: {
   const automations = new AutomationAcquirer({
     automations: resolveFleetAutomations(config).automations,
     dbPath,
+    workspaceDir,
     // Each automation's `open_pr` decides PR creation — workspace-level
     // `worker_task_args` (`--create-pr --auto-review`) applies only when the
     // schedule opts in, and off/omitted runs get `--no-git` instead.

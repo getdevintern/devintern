@@ -1,18 +1,25 @@
 /**
  * Install a bundled automation pack into a workspace.
  *
- * `devintern automations add <pack>` appends one `[[automations]]` entry to
- * `workspace.toml` with the pack prompt inlined as a multi-line string, so the
- * occurrence runs through the normal automation path and the user can edit the
- * prompt in place afterwards.
+ * `devintern automations add <pack>` writes the pack prompt to
+ * `prompts/<id>.md` in the workspace home and appends one `[[automations]]`
+ * entry pointing at it with `prompt_file`, so `workspace.toml` stays short and
+ * the user edits the prompt as a Markdown file afterwards.
  */
 
-import { existsSync, readFileSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
+import { dirname } from "path";
 
 import { parseWorkspaceConfig } from "../workspace/config";
 import { workerWorkspaceView } from "../workspace/manual-only";
 import { workspaceConfigPath } from "../workspace/paths";
 import type { CatalogPack } from "./catalog";
+import type { AutomationConfig } from "./config";
+import {
+  AUTOMATION_PROMPTS_DIR,
+  loadAutomationPrompt,
+  resolveAutomationPromptPath,
+} from "./prompt";
 
 export interface InstallCatalogPackOptions {
   workspaceDir: string;
@@ -41,6 +48,8 @@ export interface InstallCatalogPackResult {
   /** false when an identical automation was already installed. */
   added: boolean;
   repo?: string;
+  /** Absolute path of the prompt file written for a new install. */
+  promptPath?: string;
 }
 
 /** Escape a string as a single-line TOML basic string (handles newlines). */
@@ -54,28 +63,31 @@ export function tomlBasicString(value: string): string {
   return `"${escaped}"`;
 }
 
+/** Whether an installed entry's prompt (inline or file) matches the pack's. */
+function installedPromptMatches(
+  existing: AutomationConfig,
+  prompt: string,
+  workspaceDir: string,
+): boolean {
+  const loaded = loadAutomationPrompt(existing, workspaceDir);
+  return loaded.ok && loaded.text.replace(/\r\n/g, "\n").trimEnd() === prompt;
+}
+
 /**
- * Encode a string as a TOML multi-line basic string (`"""…"""`).
- *
- * The leading newline after the opening delimiter is trimmed by TOML, so the
- * parsed value round-trips exactly. Backslashes, quote runs that could close
- * the string, and control characters other than tab and newline are escaped;
- * single quotes stay as written.
+ * Write the pack prompt to `prompts/<id>.md`. An existing file is kept when it
+ * already holds this prompt and refused otherwise, so a hand-written prompt is
+ * never overwritten.
  */
-export function tomlMultilineString(value: string): string {
-  let escaped = value
-    .replace(/\r\n/g, "\n")
-    .replace(/\\/g, "\\\\")
-    .replace(
-      // oxlint-disable-next-line no-control-regex -- escaping control characters is the point
-      /[\u0000-\u0008\u000B-\u001F\u007F]/g,
-      (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0").toUpperCase()}`,
+function writePromptFile(path: string, prompt: string): void {
+  if (existsSync(path)) {
+    if (readFileSync(path, "utf8").replace(/\r\n/g, "\n").trimEnd() === prompt) return;
+    throw new Error(
+      `Prompt file ${path} already exists with different content. ` +
+        `Choose another id with --id, or move the file away first.`,
     );
-  // Only a run of three quotes (or a quote touching the closing delimiter)
-  // can end the string early; ordinary quotes stay readable.
-  while (escaped.includes('"""')) escaped = escaped.replace('"""', '""\\"');
-  if (escaped.endsWith('"')) escaped = `${escaped.slice(0, -1)}\\"`;
-  return `"""\n${escaped}"""`;
+  }
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, `${prompt}\n`);
 }
 
 function schedulesEqual(a: CatalogPack["schedule"], b: CatalogPack["schedule"]): boolean {
@@ -105,7 +117,7 @@ export function installCatalogPack(options: InstallCatalogPackOptions): InstallC
       `Invalid automation id "${id}": use letters, digits, ".", "_", or "-", starting with a letter or digit.`,
     );
   }
-  const prompt = pack.prompt.trimEnd();
+  const prompt = pack.prompt.replace(/\r\n/g, "\n").trimEnd();
 
   const existing = config.automations.find((automation) => automation.id === id);
   if (existing) {
@@ -115,7 +127,7 @@ export function installCatalogPack(options: InstallCatalogPackOptions): InstallC
     // silently overwritten.
     const repoMatches = options.repo === undefined || existing.repo === options.repo;
     if (
-      existing.prompt === prompt &&
+      installedPromptMatches(existing, prompt, workspaceDir) &&
       schedulesEqual(existing, pack.schedule) &&
       existing.enabled === !options.disabled &&
       (existing.openPr ?? false) === pack.openPr &&
@@ -175,15 +187,18 @@ export function installCatalogPack(options: InstallCatalogPackOptions): InstallC
   if (repo) lines.push(`repo = ${tomlBasicString(repo)}`);
   lines.push(`open_pr = ${pack.openPr ? "true" : "false"}`);
   lines.push(`allow_no_changes = ${pack.allowNoChanges ? "true" : "false"}`);
-  lines.push(`prompt = ${tomlMultilineString(prompt)}`);
+  const promptFile = `${AUTOMATION_PROMPTS_DIR}/${id}.md`;
+  lines.push(`prompt_file = ${tomlBasicString(promptFile)}`);
   lines.push("");
 
   const separator = content.endsWith("\n") ? "" : "\n";
   const updated = `${content}${separator}${lines.join("\n")}`;
 
-  // Validate the whole document before persisting it.
+  // Validate the whole document before persisting anything.
   parseWorkspaceConfig(updated, configPath);
+  const promptPath = resolveAutomationPromptPath(promptFile, workspaceDir);
+  writePromptFile(promptPath, prompt);
   writeFileSync(configPath, updated);
 
-  return { id, configPath, added: true, repo };
+  return { id, configPath, added: true, repo, promptPath };
 }

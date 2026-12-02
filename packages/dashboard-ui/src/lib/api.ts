@@ -333,6 +333,10 @@ export interface AutomationSchedule {
   repo?: string;
   /** The prompt executed per occurrence. */
   prompt: string;
+  /** `prompt_file` as configured, when the prompt lives in a file. */
+  promptFile?: string;
+  /** Why the `prompt_file` could not be read; `prompt` is empty then. */
+  promptError?: string;
   /** Whether occurrences open a pull request (opt-in; default off). */
   openPr?: boolean;
   /** Per-automation agent harness override; absent inherits the workspace agent. */

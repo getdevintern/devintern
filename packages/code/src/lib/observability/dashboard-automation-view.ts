@@ -26,6 +26,10 @@ export interface DashboardAutomationView extends AgentSelection {
   repo?: string;
   /** The prompt executed per occurrence (a description for non-prompt jobs). */
   prompt: string;
+  /** `prompt_file` as configured, when the prompt lives in a file. */
+  promptFile?: string;
+  /** Why the `prompt_file` could not be read; `prompt` is empty then. */
+  promptError?: string;
   /** Whether occurrences open a pull request (opt-in; default off). */
   openPr: boolean;
   /** Next scheduled occurrence (epoch ms), when the scheduler registered it. */
@@ -67,6 +71,8 @@ export function toAutomationView(
     schedule: status.cron ?? status.interval,
     repo: status.repo,
     prompt: status.prompt,
+    ...(status.promptFile ? { promptFile: status.promptFile } : {}),
+    ...(status.promptError ? { promptError: status.promptError } : {}),
     openPr: status.openPr === true,
     ...pickAgentSelection(status),
     nextDueAt: status.nextDueAt,

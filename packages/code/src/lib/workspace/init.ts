@@ -161,7 +161,8 @@ poll_interval = 60
 # id = "weekday-maintenance"
 # enabled = true
 # cron = "0 9 * * 1-5"       # exactly one of cron / interval
-# prompt = "Inspect dependency health and fix one safe issue."
+# prompt_file = "prompts/weekday-maintenance.md"  # relative to this directory
+# prompt = "Inspect dependency health and fix one safe issue."  # or inline
 # open_pr = true              # default false: occurrences open no pull request
 # repo = "backend"            # required in a multi-repo workspace
 `;

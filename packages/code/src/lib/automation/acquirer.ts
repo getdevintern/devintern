@@ -13,7 +13,8 @@ import type { SpawnedAutomationRun } from "./automation-process";
 import { automationDeferralMessage, usageLimitNextDue } from "./usage-limit-catch-up";
 import { workerTaskArgs } from "../acquirers/task-polling";
 import { applyAgentSelectionEnv, pickAgentSelection } from "../agent/selection";
-import { automationsDir } from "../workspace/paths";
+import { automationsDir, resolveWorkspaceDir } from "../workspace/paths";
+import { automationPromptView, loadAutomationPrompt } from "./prompt";
 import { RUN_ORIGIN_ENV } from "../observability/analytics";
 import type { RunOrigin } from "../state/run-recorder";
 import type { RunOutcomeHint } from "../worker/run-outcome-protocol";
@@ -117,7 +118,12 @@ export interface AutomationScheduleStatus extends AgentSelection {
   cron?: string;
   interval?: string;
   repo?: string;
+  /** Prompt text; for a `prompt_file` entry, the file's current contents. */
   prompt: string;
+  /** `prompt_file` as configured, when the prompt lives in a file. */
+  promptFile?: string;
+  /** Why the `prompt_file` could not be read; `prompt` is empty then. */
+  promptError?: string;
   /** Whether occurrences open a pull request (opt-in; default off). */
   openPr?: boolean;
   /** Durable next occurrence (epoch ms); absent before first registration. */
@@ -187,6 +193,8 @@ export interface AutomationAcquirerOptions {
    * for unpinned entries, the pinned harness's own window otherwise.
    */
   harnessBlockedUntil?: (automation: AutomationConfig) => number | null;
+  /** Workspace home that relative `prompt_file` paths start at; defaults to the resolved one. */
+  workspaceDir?: string;
 }
 
 interface ActiveAutomationRun {
@@ -457,10 +465,11 @@ export class AutomationAcquirer implements Acquirer {
           continue;
         }
         console.log(`\n⏰ [${kind}:${automation.id}] starting scheduled run`);
+        const runnable = this.withPromptText(automation);
         const run = this.options.spawnRun
-          ? this.options.spawnRun(automation, context)
+          ? this.options.spawnRun(runnable, context)
           : defaultSpawnRun(
-              automation,
+              runnable,
               context,
               this.resolveAutomationArgs(automation),
               "scheduled",
@@ -562,17 +571,14 @@ export class AutomationAcquirer implements Acquirer {
   }
 
   /**
-   * Dashboard "Run now": execute one automation occurrence immediately through
-   * the same pipeline a scheduled run uses (context resolution, task-file
-   * materialization, CLI subprocess), attributed with the `manual` origin so
-   * run history distinguishes it from scheduled runs.
-   *
-   * The manual run holds the automation's overlap lease while active, so a
-   * scheduled occurrence coming due mid-run is coalesced (skipped) instead of
-   * running concurrently, and a second manual trigger is rejected while one
-   * is in flight.
+   * Why "Run now" cannot start this automation, or the entry and its runnable
+   * copy (prompt file read now) when it can.
    */
-  async triggerManual(automationId: string): Promise<ManualTriggerOutcome> {
+  private manualRunTarget(
+    automationId: string,
+  ):
+    | { ok: true; automation: AutomationConfig; runnable: AutomationConfig }
+    | { ok: false; reason: string } {
     const automation = this.options.automations.find((item) => item.id === automationId);
     if (!automation) {
       return { ok: false, reason: `automation "${automationId}" is not configured` };
@@ -596,6 +602,28 @@ export class AutomationAcquirer implements Acquirer {
     if (blockedUntil !== null) {
       return { ok: false, reason: harnessBlockedReason(blockedUntil) };
     }
+    try {
+      return { ok: true, automation, runnable: this.withPromptText(automation) };
+    } catch (error) {
+      return { ok: false, reason: (error as Error).message };
+    }
+  }
+
+  /**
+   * Dashboard "Run now": execute one automation occurrence immediately through
+   * the same pipeline a scheduled run uses (context resolution, task-file
+   * materialization, CLI subprocess), attributed with the `manual` origin so
+   * run history distinguishes it from scheduled runs.
+   *
+   * The manual run holds the automation's overlap lease while active, so a
+   * scheduled occurrence coming due mid-run is coalesced (skipped) instead of
+   * running concurrently, and a second manual trigger is rejected while one
+   * is in flight.
+   */
+  async triggerManual(automationId: string): Promise<ManualTriggerOutcome> {
+    const target = this.manualRunTarget(automationId);
+    if (!target.ok) return target;
+    const { automation, runnable } = target;
 
     const stateId = this.stateId(automation);
     const state = this.store.get(stateId);
@@ -679,9 +707,9 @@ export class AutomationAcquirer implements Acquirer {
     let run: SpawnedAutomationRun;
     try {
       run = this.options.spawnManualRun
-        ? this.options.spawnManualRun(automation, context)
+        ? this.options.spawnManualRun(runnable, context)
         : spawnManualAutomationRun(
-            automation,
+            runnable,
             context,
             this.resolveAutomationArgs(automation),
             this.options.terminationGraceMs,
@@ -714,7 +742,7 @@ export class AutomationAcquirer implements Acquirer {
         cron: automation.cron,
         interval: automation.interval,
         repo: automation.repo,
-        prompt: automation.prompt,
+        ...automationPromptView(automation, this.workspaceDir()),
         openPr: automation.openPr === true,
         ...pickAgentSelection(automation),
         nextDueAt: state?.nextDueAt,
@@ -730,6 +758,24 @@ export class AutomationAcquirer implements Acquirer {
           : {}),
       };
     });
+  }
+
+  private workspaceDir(): string {
+    return this.options.workspaceDir ?? resolveWorkspaceDir();
+  }
+
+  /**
+   * The entry with its prompt text inline. A `prompt_file` is read now, so an
+   * edit applies to the next occurrence without a reload.
+   *
+   * @throws When the prompt file is missing, unreadable, or empty
+   */
+  private withPromptText(automation: AutomationConfig): AutomationConfig {
+    if (automation.promptFile === undefined) return automation;
+    const loaded = loadAutomationPrompt(automation, this.workspaceDir());
+    if (!loaded.ok) throw new Error(`cannot start: ${loaded.problem}`);
+    const { promptFile: _promptFile, ...inline } = automation;
+    return { ...inline, prompt: loaded.text };
   }
 
   /** Per-run CLI args: per-automation policy first, then the shared defaults. */
@@ -798,6 +844,15 @@ export function automationTaskDir(context: AutomationRunContext): string {
   return context.taskFileDir ?? automationsDir();
 }
 
+function inlinePromptText(automation: AutomationConfig): string {
+  if (automation.prompt === undefined) {
+    throw new Error(
+      `automation "${automation.id}": prompt_file must be read before the run starts`,
+    );
+  }
+  return automation.prompt.trim();
+}
+
 /**
  * Materialize the automation prompt as a local markdown task file so the
  * regular task pipeline can process it like any other tracker-less task.
@@ -817,7 +872,7 @@ export function writeAutomationTaskFile(
     "",
     `# ${automation.id}`,
     "",
-    automation.prompt.trim(),
+    inlinePromptText(automation),
     "",
   ].join("\n");
   writeFileSync(filePath, body);

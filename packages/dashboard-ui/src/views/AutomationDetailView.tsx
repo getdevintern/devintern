@@ -278,11 +278,20 @@ function JobBody({ automation }: { automation: AutomationSchedule }) {
         <h3 id="ad-prompt" className="section-title">
           {kind === "automation" ? "Prompt" : "About"}
         </h3>
-        {kind === "automation" ? <CopyPromptButton text={prompt} /> : null}
+        {kind === "automation" && prompt ? <CopyPromptButton text={prompt} /> : null}
       </div>
-      <div className="max-w-[72ch]">
-        <Markdown>{prompt}</Markdown>
-      </div>
+      {automation.promptFile ? (
+        <p className="max-w-[72ch] font-mono text-xs text-muted-foreground">
+          {automation.promptFile}
+        </p>
+      ) : null}
+      {automation.promptError ? (
+        <p className="max-w-[72ch] text-sm text-destructive">{automation.promptError}</p>
+      ) : (
+        <div className="max-w-[72ch]">
+          <Markdown>{prompt}</Markdown>
+        </div>
+      )}
     </>
   );
 }
