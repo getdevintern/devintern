@@ -1,14 +1,16 @@
 /**
  * Types mirroring the read-only JSON API served by `devintern dashboard`
  * (packages/code/src/lib/dashboard-api.ts), plus a polling fetch hook.
- * Overview and workspace response types live in `api-overview.ts` and
- * `api-workspace.ts`.
+ * Overview, workspace, and automation activity types live in `api-overview.ts`,
+ * `api-workspace.ts`, and `api-automations.ts`.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RunActivity, StatsShipped } from "@/lib/api-stats";
 
 export type { RunActivity } from "@/lib/api-stats";
+
+import type { AutomationActivity, AutomationDeferral } from "@/lib/api-automations";
 
 export type RunOrigin =
   | "task"
@@ -351,20 +353,11 @@ export interface AutomationSchedule {
   lastRun?: RunRecord;
   /** Occurrence in flight on this worker, including one still waiting for a slot. */
   activity?: AutomationActivity;
-}
-
-/**
- * What an occurrence is doing before (or while) its run record exists. A run
- * waiting for a free slot has no run row yet, so this is its only trace.
- */
-export interface AutomationActivity {
-  /** `waiting`: not admitted yet. `running`: the run's process has started. */
-  state: "waiting" | "running";
-  /** When the occurrence entered this state (epoch ms). */
-  since: number;
-  trigger: "scheduled" | "manual";
-  /** Why a waiting occurrence has not started yet. */
-  reason?: string;
+  /**
+   * Latest usage-limit deferral not yet followed by a started run: when the
+   * harness limit resets (epoch ms) and which harness hit it.
+   */
+  deferral?: AutomationDeferral;
 }
 
 export interface AutomationsResponse {
