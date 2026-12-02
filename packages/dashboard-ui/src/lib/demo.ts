@@ -35,6 +35,16 @@ export function isDemoMode(): boolean {
 }
 
 /**
+ * Whether the assistant drawer talks to the scripted fake backend in
+ * `assistant-demo.ts` instead of `/api/assistant/*`: always in the demo build,
+ * and in a dev or live build with `VITE_ASSISTANT_DEMO=1`, so the drawer can be
+ * developed and reviewed without an assistant backend.
+ */
+export function isAssistantDemo(): boolean {
+  return isDemoMode() || import.meta.env.VITE_ASSISTANT_DEMO === "1";
+}
+
+/**
  * Where the demo's call to action leads: `VITE_DASHBOARD_DEMO_CTA_URL` at
  * build time, or the DevIntern pilot page.
  */

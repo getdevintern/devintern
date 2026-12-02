@@ -220,15 +220,35 @@ describe("real delegated service cgroup", () => {
   test.skipIf(!delegatedServiceAvailable())(
     "a runaway job is OOM-killed at its cap while the job and the daemon survive",
     () => {
-      const job = join(dir, "job.ts");
+      // The OOM killer picks the largest process in the cgroup. Keep the job
+      // itself a tiny shell and run the reporter as separate short-lived
+      // processes, so the runaway child is always the victim. A Bun parent
+      // (with its larger baseline) could otherwise be killed first on a host
+      // where the cap leaves the child less room than the parent already uses.
+      const snapshot = join(dir, "snapshot.ts");
       writeFileSync(
-        job,
-        `import { spawnSync } from "child_process";
-import { jobMemoryExceededSince, jobMemoryOomSnapshot } from ${JSON.stringify(join(SRC, "job-cgroup.ts"))};
-const snapshot = jobMemoryOomSnapshot();
-spawnSync(process.execPath, ["-e", "const a = []; for (;;) a.push(Buffer.alloc(16 << 20, 1));"]);
+        snapshot,
+        `import { jobMemoryOomSnapshot } from ${JSON.stringify(join(SRC, "job-cgroup.ts"))};
+process.stdout.write(jobMemoryOomSnapshot()?.toString() ?? "");
+`,
+      );
+      const check = join(dir, "check.ts");
+      writeFileSync(
+        check,
+        `import { jobMemoryExceededSince } from ${JSON.stringify(join(SRC, "job-cgroup.ts"))};
+const raw = process.env.JOB_OOM_SNAPSHOT;
+const snapshot = raw === undefined || raw === "" ? undefined : Number(raw);
 console.log("job-exceeded=" + jobMemoryExceededSince(snapshot) + " arg=" + process.argv[2]);
 process.exit(3);
+`,
+      );
+      const job = join(dir, "job.sh");
+      writeFileSync(
+        job,
+        `#!/bin/sh
+JOB_OOM_SNAPSHOT=$("${process.execPath}" "${snapshot}"); export JOB_OOM_SNAPSHOT
+"${process.execPath}" -e 'const a = []; for (;;) a.push(Buffer.alloc(16 << 20, 1));' || true
+"${process.execPath}" "${check}" "$1"
 `,
       );
       const daemon = join(dir, "daemon.ts");
@@ -237,7 +257,7 @@ process.exit(3);
         `import { spawn } from "child_process";
 import { enableJobCgroups, jobMemorySpawn } from ${JSON.stringify(join(SRC, "job-cgroup.ts"))};
 console.log(enableJobCgroups({ percent: 1, totalMemoryBytes: 256 * 100 * 1024 * 1024 }));
-const job = jobMemorySpawn(process.execPath, [${JSON.stringify(job)}, "keep $HOME"], process.env);
+const job = jobMemorySpawn("/bin/sh", [${JSON.stringify(job)}, "keep $HOME"], process.env);
 const child = spawn(job.command, job.args, { stdio: "inherit", env: job.env });
 child.on("close", (code) => console.log("code=" + code + " daemon=" + JSON.stringify(job.onClose())));
 `,
