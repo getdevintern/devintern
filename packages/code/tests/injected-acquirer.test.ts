@@ -6,7 +6,7 @@ import { tmpdir } from "os";
 
 import { InjectedTaskStore } from "../src/lib/state/injected-tasks";
 import { RunStore } from "../src/lib/state/run-recorder";
-import { resetWorkerFailover } from "../src/lib/worker/failover";
+import { resetWorkerFailover, startWorkerFailover } from "../src/lib/worker/failover";
 import { createTaskSupervisor } from "../src/lib/worker/supervisor";
 import {
   InjectedTaskAcquirer,
@@ -213,6 +213,49 @@ describe("InjectedTaskAcquirer", () => {
       expect(calls).toEqual(["local-a"]);
       expect(store.hasPending()).toBe(false);
       expect(store.getById(1)?.status).toBe("done");
+    } finally {
+      logs.mockRestore();
+    }
+  });
+
+  test("stays idle while the chain is exhausted by a usage limit plus a start cooldown", async () => {
+    enqueue("local-a");
+    let now = Date.now();
+    const failover = await startWorkerFailover({
+      checkInstalled: false,
+      sandboxName: "none",
+      raw: "claude-code,opencode",
+      log: () => {},
+      now: () => now,
+    });
+    failover.reportFromHint({ untilMs: now + 3_600_000 }, "claude-code");
+    expect(failover.reportStartFailure("opencode").kind).toBe("exhausted");
+
+    const calls: string[] = [];
+    const logs = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      // No `isPaused` override: the drain reads the process-wide failover.
+      const acquirer = new InjectedTaskAcquirer({
+        store,
+        execute: async (task) => {
+          calls.push(task.taskKey);
+          return true;
+        },
+        intervalSeconds: 3600,
+        now: () => now,
+      });
+
+      for (let i = 0; i < 5; i++) await acquirer.tick();
+      expect(calls).toEqual([]);
+      const row = store.getByTaskKey("local-a");
+      expect(row?.status).toBe("pending");
+      expect(row?.deferCount ?? 0).toBe(0);
+
+      // Once opencode's one-minute cooldown is over, the row runs.
+      now += 61_000;
+      await acquirer.tick();
+      expect(calls).toEqual(["local-a"]);
+      expect(store.getByTaskKey("local-a")?.status).toBe("done");
     } finally {
       logs.mockRestore();
     }
