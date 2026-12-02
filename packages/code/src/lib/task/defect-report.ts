@@ -4,7 +4,7 @@
  * Runs after the failed run is recorded and tracker feedback is posted, so it
  * can only add information: the run status, tracker comment, and exit code
  * are already decided. Disabled unless `[reporting] auto_report` is on in
- * `workspace.toml` (or `DEVINTERN_AUTO_REPORT` turns it on).
+ * `workspace.toml`.
  */
 
 import { VERSION } from "../cli/bootstrap";

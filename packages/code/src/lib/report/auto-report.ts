@@ -1,8 +1,8 @@
 /**
  * Automatic DevIntern defect reports for failed task runs (opt-in).
  *
- * When `[reporting] auto_report` is on in `workspace.toml` (or
- * `DEVINTERN_AUTO_REPORT` overrides it), a failed task run is analysed locally
+ * When `[reporting] auto_report` is on in `workspace.toml`, a failed task run
+ * is analysed locally
  * ({@link analyzeFailure}). Only a confirmed DevIntern defect is submitted,
  * through the same intake as `devintern report` (devintern.com, or
  * `DEVINTERN_REPORT_URL`). The destination never depends on the task's
@@ -29,11 +29,6 @@ import type { SpoolEntry } from "./store";
 import { currentInstallKind, isValidContactEmail, submitWithSpool } from "./submission";
 import type { BugReporter, BugReporterOptions } from "./types";
 
-/** Environment override for `[reporting] auto_report` (on or off). */
-export const AUTO_REPORT_ENV = "DEVINTERN_AUTO_REPORT";
-/** Fallback contact address when `[reporting] contact_email` is unset. */
-export const AUTO_REPORT_EMAIL_ENV = "DEVINTERN_REPORT_EMAIL";
-
 /** Evidence key that marks a payload as an automatic report. */
 export const AUTO_REPORT_EVIDENCE_KEY = "auto-report";
 const DEFAULT_TIMEOUT_MS = 15_000;
@@ -55,23 +50,6 @@ export interface AutoReportSettings {
   contactEmail?: string;
 }
 
-const ENV_ON = new Set(["1", "true", "yes", "on"]);
-const ENV_OFF = new Set(["0", "false", "no", "off"]);
-
-/**
- * Whether automatic defect reports are enabled: `DEVINTERN_AUTO_REPORT`
- * (when set to a recognised value) overrides `[reporting] auto_report`.
- */
-export function isAutoReportEnabled(
-  settings: AutoReportSettings | undefined,
-  env: NodeJS.ProcessEnv = process.env,
-): boolean {
-  const raw = env[AUTO_REPORT_ENV]?.trim().toLowerCase();
-  if (raw && ENV_ON.has(raw)) return true;
-  if (raw && ENV_OFF.has(raw)) return false;
-  return settings?.autoReport ?? false;
-}
-
 export interface AutoReportInput {
   error: unknown;
   /** Task key, used only to redact it from anything sent. */
@@ -84,7 +62,6 @@ export interface AutoReportInput {
 export interface AutoReportDeps {
   /** Workspace `[reporting]` settings; reports are off when omitted. */
   settings?: AutoReportSettings;
-  env?: NodeJS.ProcessEnv;
   configDir?: string;
   cwd?: string;
   /** Override identity lookup (tests). */
@@ -130,19 +107,9 @@ function abortableFetch(base: typeof fetch, signal: AbortSignal): typeof fetch {
   return Object.assign(wrapped, base);
 }
 
-/** `[reporting] contact_email`, else `DEVINTERN_REPORT_EMAIL` when valid. */
-function resolveContactEmail(
-  settings: AutoReportSettings | undefined,
-  env: NodeJS.ProcessEnv,
-): string | undefined {
-  const email = settings?.contactEmail ?? env[AUTO_REPORT_EMAIL_ENV]?.trim();
-  return isValidContactEmail(email) ? email : undefined;
-}
-
 async function runAutoReport(
   input: AutoReportInput,
   deps: AutoReportDeps,
-  env: NodeJS.ProcessEnv,
   signal: AbortSignal,
 ): Promise<AutoReportOutcome> {
   const cwd = deps.cwd ?? process.cwd();
@@ -170,7 +137,8 @@ async function runAutoReport(
   }
 
   const identity = deps.identity ?? readStoredIdentity(deps.configDir);
-  const contactEmail = resolveContactEmail(deps.settings, env);
+  const email = deps.settings?.contactEmail;
+  const contactEmail = isValidContactEmail(email) ? email : undefined;
   if (!identity.signedIn && !contactEmail) {
     return { status: "no_contact", analysis };
   }
@@ -241,8 +209,7 @@ export async function maybeAutoReportFailure(
   input: AutoReportInput,
   deps: AutoReportDeps = {},
 ): Promise<AutoReportOutcome> {
-  const env = deps.env ?? process.env;
-  if (!isAutoReportEnabled(deps.settings, env)) return { status: "disabled" };
+  if (!deps.settings?.autoReport) return { status: "disabled" };
 
   // Wait for an earlier analysis in this process (another task slot) to
   // finish, so it can record its report before this one checks for duplicates.
@@ -259,7 +226,7 @@ export async function maybeAutoReportFailure(
   let timer: ReturnType<typeof setTimeout> | undefined;
   const work = (async () => {
     try {
-      return await runAutoReport(input, deps, env, controller.signal);
+      return await runAutoReport(input, deps, controller.signal);
     } catch (error) {
       return {
         status: "error",

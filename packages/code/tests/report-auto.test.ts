@@ -6,7 +6,6 @@ import { join } from "node:path";
 import {
   autoReportMessage,
   autoReportStage,
-  isAutoReportEnabled,
   maybeAutoReportFailure,
 } from "../src/lib/report/auto-report";
 import type { AutoReportDeps } from "../src/lib/report/auto-report";
@@ -61,7 +60,7 @@ function deps(overrides: Partial<AutoReportDeps> = {}): AutoReportDeps {
     return respond();
   }) as typeof fetch;
   return {
-    env: { DEVINTERN_AUTO_REPORT: "1" },
+    settings: { autoReport: true },
     configDir: workdir,
     cwd: workdir,
     identity: { signedIn: true, accessToken: "token" },
@@ -71,30 +70,6 @@ function deps(overrides: Partial<AutoReportDeps> = {}): AutoReportDeps {
     ...overrides,
   };
 }
-
-describe("isAutoReportEnabled", () => {
-  test("follows [reporting] auto_report and is off by default", () => {
-    expect(isAutoReportEnabled(undefined, {})).toBe(false);
-    expect(isAutoReportEnabled({ autoReport: false }, {})).toBe(false);
-    expect(isAutoReportEnabled({ autoReport: true }, {})).toBe(true);
-  });
-
-  test("DEVINTERN_AUTO_REPORT overrides the workspace setting both ways", () => {
-    for (const value of ["1", "true", "YES", "on"]) {
-      expect(isAutoReportEnabled({ autoReport: false }, { DEVINTERN_AUTO_REPORT: value })).toBe(
-        true,
-      );
-    }
-    for (const value of ["0", "false", "no", "OFF"]) {
-      expect(isAutoReportEnabled({ autoReport: true }, { DEVINTERN_AUTO_REPORT: value })).toBe(
-        false,
-      );
-    }
-    expect(isAutoReportEnabled({ autoReport: true }, { DEVINTERN_AUTO_REPORT: "maybe" })).toBe(
-      true,
-    );
-  });
-});
 
 describe("[reporting] settings", () => {
   test("parses auto_report and contact_email", () => {
@@ -230,7 +205,7 @@ describe("maybeAutoReportFailure", () => {
   test("does nothing when disabled", async () => {
     const outcome = await maybeAutoReportFailure(
       { error: devInternTypeError() },
-      deps({ env: {} }),
+      deps({ settings: { autoReport: false } }),
     );
     expect(outcome.status).toBe("disabled");
     expect(requests).toHaveLength(0);
@@ -318,37 +293,23 @@ describe("maybeAutoReportFailure", () => {
       { error: devInternTypeError() },
       deps({
         identity: { signedIn: false },
-        env: {},
         settings: { autoReport: true, contactEmail: "ops@example.com" },
       }),
     );
     expect(withEmail.status).toBe("reported");
     expect(requests[0]?.contact?.email).toBe("ops@example.com");
-
-    const withEnvEmail = await maybeAutoReportFailure(
-      { error: devInternTypeError("Cannot read properties of null (reading 'other')") },
-      deps({
-        identity: { signedIn: false },
-        env: { DEVINTERN_AUTO_REPORT: "1", DEVINTERN_REPORT_EMAIL: "env@example.com" },
-      }),
-    );
-    expect(withEnvEmail.status).toBe("reported");
-    expect(requests[1]?.contact?.email).toBe("env@example.com");
   });
 
   test("never throws", async () => {
-    const env: NodeJS.ProcessEnv = { DEVINTERN_AUTO_REPORT: "1" };
     const broken = await maybeAutoReportFailure(
       { error: devInternTypeError() },
       deps({
-        env,
         createReporter: () => {
           throw new Error("reporter exploded");
         },
       }),
     );
     expect(broken).toEqual({ status: "error", error: "reporter exploded" });
-    expect(env).toEqual({ DEVINTERN_AUTO_REPORT: "1" });
   });
 
   test("concurrent failures queue instead of being dropped", async () => {

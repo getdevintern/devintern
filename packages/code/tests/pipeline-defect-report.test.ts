@@ -17,8 +17,6 @@ import { listSpoolEntries } from "../src/lib/report/store";
 import { WORKER_SUBPROCESS_ENV, resolveRuntimeStateDir } from "../src/lib/config/config-dir";
 
 const ENV_KEYS = [
-  "DEVINTERN_AUTO_REPORT",
-  "DEVINTERN_REPORT_EMAIL",
   "DEVINTERN_REPORT_URL",
   WORKER_SUBPROCESS_ENV,
   "DEVINTERN_WORKSPACE_DIR",
@@ -46,7 +44,6 @@ beforeEach(() => {
   savedOptions = runContext.options;
   runContext.options = { skipComments: true } as ProgramOptions;
   runContext.activeTaskContext = null;
-  process.env.DEVINTERN_REPORT_EMAIL = "ops@example.com";
   // Worker runs keep report state in the workspace (pinned to a temp dir by
   // the test runner), never in the checkout's `.devintern-code`.
   process.env[WORKER_SUBPROCESS_ENV] = "1";
@@ -85,6 +82,14 @@ async function failRun(error: unknown) {
   }
 }
 
+/** Turn automatic reports on the way users do: `[reporting]` in workspace.toml. */
+function enableAutoReport(): void {
+  writeFileSync(
+    join(workspace, "workspace.toml"),
+    '[reporting]\nauto_report = true\ncontact_email = "ops@example.com"\n',
+  );
+}
+
 function serveReports(handler: (request: Request) => Response | Promise<Response>): void {
   server = Bun.serve({ port: 0, fetch: handler });
   process.env.DEVINTERN_REPORT_URL = `http://127.0.0.1:${server.port}/api/reports`;
@@ -106,12 +111,7 @@ describe("handleTaskFailure automatic defect reports", () => {
   });
 
   test("records a reported defect on the failed run with the failed step", async () => {
-    // Turned on in workspace.toml, with its contact address (no env override).
-    delete process.env.DEVINTERN_REPORT_EMAIL;
-    writeFileSync(
-      join(workspace, "workspace.toml"),
-      '[reporting]\nauto_report = true\ncontact_email = "ops@example.com"\n',
-    );
+    enableAutoReport();
     const bodies: Array<{ description?: string }> = [];
     serveReports(async (request) => {
       bodies.push((await request.json()) as { description?: string });
@@ -132,7 +132,7 @@ describe("handleTaskFailure automatic defect reports", () => {
   });
 
   test("a failing intake keeps the original result and records the failure", async () => {
-    process.env.DEVINTERN_AUTO_REPORT = "1";
+    enableAutoReport();
     serveReports(() => new Response("boom", { status: 500 }));
     const error = devInternTypeError();
     const { thrown, run, stages } = await failRun(error);
@@ -144,7 +144,7 @@ describe("handleTaskFailure automatic defect reports", () => {
   });
 
   test("a task failure is analysed but never sent", async () => {
-    process.env.DEVINTERN_AUTO_REPORT = "1";
+    enableAutoReport();
     let requests = 0;
     serveReports(() => {
       requests += 1;
