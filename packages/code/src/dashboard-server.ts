@@ -60,6 +60,9 @@ import type { DashboardAllowedOrigin } from "./lib/observability/dashboard-origi
 import { resolveDashboardPort } from "./lib/observability/dashboard-port";
 import { TailscaleOriginDetector } from "./lib/observability/dashboard-tailscale";
 import type { TailscaleStatusProbe } from "./lib/observability/dashboard-tailscale";
+import { AssistantRoutes } from "./lib/assistant/routes";
+import { AssistantService } from "./lib/assistant/service";
+import type { AssistantServiceOptions } from "./lib/assistant/service";
 
 export { isLoopbackDashboardHost };
 
@@ -218,6 +221,11 @@ export interface DashboardServerOptions {
   tailscaleProbe?: TailscaleStatusProbe;
   /** Collaborator overrides for bug-report preview/submission (tests). */
   reportDeps?: DashboardReportDeps;
+  /**
+   * Dashboard assistant overrides: the embedded worker passes its live
+   * `[assistant]` view; tests pass a fake turn launcher.
+   */
+  assistant?: Partial<Omit<AssistantServiceOptions, "workspaceDir" | "queueDbPath">>;
 }
 
 /** Log trusted origins and the access warning they carry. */
@@ -258,6 +266,11 @@ function json(payload: { status: number; body: unknown }): Response {
     status: payload.status,
     headers: { "Content-Type": "application/json" },
   });
+}
+
+/** A route result as a response: streaming routes return a `Response` already. */
+function toResponse(result: ApiResponse | Response): Response {
+  return result instanceof Response ? result : json(result);
 }
 
 /**
@@ -337,6 +350,12 @@ export function startDashboardServer(
   // Notifications live in the durable queue DB, which is the workspace DB a
   // `--workspace` worker writes to; run history and the queue can differ.
   const notifications = new DashboardNotifications(data.queueDbPath);
+  const assistant = new AssistantService({
+    ...options.assistant,
+    workspaceDir: data.workspaceDir,
+    queueDbPath: data.queueDbPath,
+  });
+  const assistantRoutes = new AssistantRoutes(assistant);
   const uiDir = resolveUiDir();
 
   const runDetailPattern = /^\/api\/runs\/([^/]+)$/;
@@ -373,9 +392,16 @@ export function startDashboardServer(
     });
 
   /** Non-GET `/api` routes (already past the guard); anything else is 405. */
-  const routeWrite = async (request: Request, pathname: string): Promise<ApiResponse> => {
+  const routeWrite = async (
+    request: Request,
+    pathname: string,
+  ): Promise<ApiResponse | Response> => {
     if (request.method !== "POST") {
       return { status: 405, body: { error: "method not allowed" } };
+    }
+    const assistantWrite = await assistantRoutes.route(request, pathname);
+    if (assistantWrite) {
+      return assistantWrite;
     }
     const retry = pathname.match(runRetryPattern);
     if (retry) {
@@ -422,6 +448,19 @@ export function startDashboardServer(
     return { status: 405, body: { error: "method not allowed" } };
   };
 
+  /** GET routes owned by a feature module (notifications, assistant); null when none matches. */
+  const routeModuleGet = async (
+    request: Request,
+    pathname: string,
+    params: URLSearchParams,
+  ): Promise<Response | null> => {
+    const notificationRead = notifications.routeGet(pathname, params);
+    if (notificationRead) {
+      return json(notificationRead);
+    }
+    return assistantRoutes.route(request, pathname);
+  };
+
   const server = Bun.serve({
     port,
     hostname: host,
@@ -442,7 +481,7 @@ export function startDashboardServer(
           return json({ status: rejection.status, body: { error: rejection.error } });
         }
         if (request.method !== "GET") {
-          return json(await routeWrite(request, pathname));
+          return toResponse(await routeWrite(request, pathname));
         }
         if (pathname === "/api/health") {
           return json({ status: 200, body: { status: "ok", version: VERSION } });
@@ -508,9 +547,9 @@ export function startDashboardServer(
         if (pathname === "/api/agent-prs") {
           return json(handleAgentPrs(data, url.searchParams));
         }
-        const notificationRead = notifications.routeGet(pathname, url.searchParams);
-        if (notificationRead) {
-          return json(notificationRead);
+        const moduleRead = await routeModuleGet(request, pathname, url.searchParams);
+        if (moduleRead) {
+          return moduleRead;
         }
         if (pathname === "/api/logs") {
           return json(handleLogs(data, url.searchParams));
@@ -557,6 +596,14 @@ export function startDashboardServer(
     // Fire-and-forget: detection never delays or fails startup.
     void tailscale.refresh();
   }
+
+  // Assistant turns are harness processes: kill them (saving partial
+  // replies) whenever the dashboard stops, standalone or inside the worker.
+  const stopServer = server.stop.bind(server);
+  server.stop = (closeActiveConnections?: boolean) => {
+    assistant.shutdown();
+    return stopServer(closeActiveConnections);
+  };
 
   return server;
 }

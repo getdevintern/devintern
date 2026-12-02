@@ -1,0 +1,541 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
+
+import { getHarness, UsageLimitError } from "@devintern/agent-harness";
+import type { AgentStreamEvent } from "@devintern/agent-harness";
+
+import { startDashboardServer } from "../src/dashboard-server";
+import { launchHarnessTurn } from "../src/lib/assistant/harness-turn";
+import type { AssistantTurnLauncher, AssistantTurnSpec } from "../src/lib/assistant/harness-turn";
+import { AssistantService } from "../src/lib/assistant/service";
+import type { AssistantServiceOptions } from "../src/lib/assistant/service";
+import type { ChatRequest, UIMessage } from "../src/lib/assistant/ui-message";
+import { workerUsageLimits } from "../src/lib/assistant/usage-limits";
+import { parseWorkspaceConfig } from "../src/lib/workspace/config";
+import { WebhookQueue } from "../src/lib/state/webhook-queue";
+
+/** One scripted harness run. */
+interface Script {
+  events: AgentStreamEvent[];
+  /** Wait for `release()` after `events`, then emit `after`. */
+  hold?: boolean;
+  after?: AgentStreamEvent[];
+  /** Reject `done` (without a final event), like the runner on a usage limit. */
+  reject?: Error;
+}
+
+interface FakeHarness {
+  launcher: AssistantTurnLauncher;
+  calls: AssistantTurnSpec[];
+  kills: number;
+  release: () => void;
+}
+
+function fakeHarness(scripts: Script[]): FakeHarness {
+  const releases: Array<() => void> = [];
+  const fake: FakeHarness = {
+    calls: [],
+    kills: 0,
+    release: () => releases.shift()?.(),
+    launcher: async (spec) => {
+      fake.calls.push(spec);
+      const script = scripts.shift();
+      if (!script) throw new Error("no scripted run left");
+      let killed = false;
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      if (script.hold) releases.push(release);
+      const emit = async (events: AgentStreamEvent[] = []): Promise<void> => {
+        for (const event of events) {
+          await Bun.sleep(1);
+          if (killed) return;
+          spec.onEvent(event);
+        }
+      };
+      const done = (async () => {
+        await emit(script.events);
+        if (script.hold) await gate;
+        if (killed) return;
+        await emit(script.after);
+        if (script.reject) throw script.reject;
+      })();
+      return {
+        done,
+        kill: () => {
+          killed = true;
+          fake.kills += 1;
+          release();
+        },
+      };
+    },
+  };
+  return fake;
+}
+
+const TEXT_RUN: AgentStreamEvent[] = [
+  { type: "session", sessionId: "s1" },
+  { type: "text-delta", id: "t1", delta: "Hel" },
+  { type: "text-delta", id: "t1", delta: "lo" },
+  { type: "text-end", id: "t1" },
+  { type: "tool-call", toolCallId: "c1", toolName: "Bash", input: { command: "ls" } },
+  { type: "tool-result", toolCallId: "c1", output: "a.txt", isError: false },
+  { type: "done", result: "Hello" },
+];
+
+let dir: string;
+let dbPath: string;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "assistant-chat-"));
+  dbPath = join(dir, "queue.db");
+});
+
+afterEach(() => {
+  rmSync(dir, { recursive: true, force: true });
+});
+
+function service(
+  fake: FakeHarness,
+  overrides: Partial<AssistantServiceOptions> = {},
+): AssistantService {
+  return new AssistantService({
+    workspaceDir: dir,
+    queueDbPath: dbPath,
+    workspace: () => ({
+      settings: { enabled: true, maxConcurrentTurns: 2 },
+      checkoutPaths: [],
+    }),
+    harnessChain: () => ["claude-code"],
+    supportedHarnesses: () => ["claude-code", "codex"],
+    sandboxName: async () => "none",
+    usageLimits: { limitedUntil: () => null, record: () => Date.now() },
+    launcher: fake.launcher,
+    ...overrides,
+  });
+}
+
+function request(chatId: string, text: string, messageId = `m-${text.length}`): ChatRequest {
+  return { chatId, message: { id: messageId, role: "user", parts: [{ type: "text", text }] } };
+}
+
+/** SSE `data:` payloads of a response body (keepalive comments dropped). */
+async function frames(response: Response): Promise<unknown[]> {
+  const text = await response.text();
+  expect(text.endsWith("data: [DONE]\n\n")).toBe(true);
+  return text
+    .split("\n\n")
+    .filter((frame) => frame.startsWith("data: "))
+    .map((frame) => frame.slice("data: ".length))
+    .map((data) => (data === "[DONE]" ? data : JSON.parse(data)));
+}
+
+function errorTexts(chunks: unknown[]): string[] {
+  return chunks.flatMap((chunk) =>
+    typeof chunk === "object" && chunk !== null && (chunk as { type?: string }).type === "error"
+      ? [(chunk as { errorText: string }).errorText]
+      : [],
+  );
+}
+
+describe("assistant chat over HTTP", () => {
+  test("streams the expected SSE lines, saves the reply, and resumes the session", async () => {
+    const fake = fakeHarness([
+      { events: TEXT_RUN },
+      { events: [{ type: "text-delta", id: "t9", delta: "Again" }, { type: "done" }] },
+    ]);
+    const server = startDashboardServer({
+      port: 0,
+      dbPath,
+      workingDir: dir,
+      workspaceDir: dir,
+      logDirs: [],
+      tailscaleAutodetect: false,
+      assistant: {
+        workspace: () => ({
+          settings: { enabled: true, maxConcurrentTurns: 2 },
+          checkoutPaths: [],
+        }),
+        harnessChain: () => ["claude-code"],
+        sandboxName: async () => "none",
+        usageLimits: { limitedUntil: () => null, record: () => Date.now() },
+        launcher: fake.launcher,
+      },
+    });
+    try {
+      const base = `http://127.0.0.1:${server.port}`;
+      const post = (path: string, body: unknown) =>
+        fetch(`${base}${path}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Origin: base },
+          body: JSON.stringify(body),
+        });
+      const response = await post("/api/assistant/chat", {
+        id: "chat1",
+        messages: [{ id: "u1", role: "user", parts: [{ type: "text", text: "Hi there" }] }],
+        context: "Runs page",
+      });
+      expect(response.headers.get("x-vercel-ai-ui-message-stream")).toBe("v1");
+      expect(response.headers.get("content-type")).toBe("text/event-stream");
+      const text = await response.text();
+      const messageId = /"messageId":"([^"]+)"/.exec(text)?.[1];
+      const dynamic = '"dynamic":true,"providerExecuted":true';
+      expect(text).toBe(
+        [
+          `data: {"type":"start","messageId":"${messageId}"}`,
+          'data: {"type":"start-step"}',
+          'data: {"type":"text-start","id":"t1"}',
+          'data: {"type":"text-delta","id":"t1","delta":"Hel"}',
+          'data: {"type":"text-delta","id":"t1","delta":"lo"}',
+          'data: {"type":"text-end","id":"t1"}',
+          `data: {"type":"tool-input-available","toolCallId":"c1","toolName":"Bash","input":{"command":"ls"},${dynamic}}`,
+          `data: {"type":"tool-output-available","toolCallId":"c1","output":"a.txt",${dynamic}}`,
+          'data: {"type":"finish-step"}',
+          'data: {"type":"finish"}',
+          "data: [DONE]",
+          "",
+        ].join("\n\n"),
+      );
+
+      const first = fake.calls[0];
+      expect(first.resumeSessionId).toBeUndefined();
+      expect(first.cwd).toBe(join(dir, "assistant", "chats", "chat1"));
+      expect(first.prompt).toContain("You are the DevIntern dashboard assistant");
+      expect(first.prompt).toContain("Runs page");
+      expect(first.prompt).toContain("Hi there");
+      expect(first.policy.writablePaths).toEqual([first.cwd, join(dir, "workspace.toml")]);
+      expect(first.policy.readablePaths).toEqual([dir]);
+
+      const detail = await fetch(`${base}/api/assistant/chats/chat1`);
+      const body = (await detail.json()) as { chat: { title: string }; messages: UIMessage[] };
+      expect(body.chat.title).toBe("Hi there");
+      expect(body.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
+      expect(body.messages[1]).toEqual({
+        id: messageId!,
+        role: "assistant",
+        parts: [
+          { type: "step-start" },
+          { type: "text", text: "Hello", state: "done" },
+          {
+            type: "dynamic-tool",
+            toolName: "Bash",
+            toolCallId: "c1",
+            state: "output-available",
+            input: { command: "ls" },
+            output: "a.txt",
+            providerExecuted: true,
+          },
+        ],
+      });
+
+      const again = await post("/api/assistant/chat", {
+        id: "chat1",
+        messages: [{ id: "u2", role: "user", parts: [{ type: "text", text: "More" }] }],
+      });
+      await again.text();
+      expect(fake.calls[1].resumeSessionId).toBe("s1");
+      expect(fake.calls[1].prompt).toBe("More");
+
+      const list = await fetch(`${base}/api/assistant/chats`);
+      expect(((await list.json()) as { chats: Array<{ id: string }> }).chats[0].id).toBe("chat1");
+      expect((await fetch(`${base}/api/assistant/chat/chat1/stream`)).status).toBe(204);
+      const status = await fetch(`${base}/api/assistant/status`);
+      expect(await status.json()).toEqual({
+        enabled: true,
+        harness: "claude-code",
+        supportedHarnesses: ["claude-code", "codex"],
+        sandbox: "none",
+      });
+      expect((await post("/api/assistant/chat", { id: "../x", messages: [] })).status).toBe(400);
+    } finally {
+      server.stop(true);
+    }
+  });
+});
+
+describe("assistant service", () => {
+  test("reconnect replays the buffered parts and then follows live ones", async () => {
+    const fake = fakeHarness([
+      {
+        events: [{ type: "text-delta", id: "t1", delta: "one " }],
+        hold: true,
+        after: [{ type: "text-delta", id: "t1", delta: "two" }, { type: "done" }],
+      },
+    ]);
+    const assistant = service(fake);
+    const original = assistant.startTurn(request("c1", "go"));
+    await Bun.sleep(20);
+    const reconnected = assistant.reconnect("c1");
+    expect(reconnected).not.toBeNull();
+    fake.release();
+    const [live, replayed] = await Promise.all([frames(original), frames(reconnected!)]);
+    expect(replayed).toEqual(live);
+    expect(replayed).toContainEqual({ type: "text-delta", id: "t1", delta: "one " });
+    expect(replayed).toContainEqual({ type: "text-delta", id: "t1", delta: "two" });
+    expect(assistant.reconnect("c1")).toBeNull();
+  });
+
+  test("stop kills the process and saves the partial reply", async () => {
+    const fake = fakeHarness([
+      {
+        events: [{ type: "text-delta", id: "t1", delta: "partial" }],
+        hold: true,
+        after: [{ type: "text-delta", id: "t1", delta: " never" }, { type: "done" }],
+      },
+    ]);
+    const assistant = service(fake);
+    const response = assistant.startTurn(request("c1", "go"));
+    await Bun.sleep(20);
+    expect(assistant.stop("c1")).toBe(true);
+    expect(fake.kills).toBe(1);
+    const chunks = await frames(response);
+    expect(chunks.slice(-3)).toEqual([{ type: "finish-step" }, { type: "abort" }, "[DONE]"]);
+    const messages = assistant.store.listMessages("c1");
+    expect(messages.at(-1)?.parts).toContainEqual({ type: "text", text: "partial", state: "done" });
+    expect(assistant.store.getChat("c1")?.activeTurnId).toBeNull();
+    expect(assistant.stop("c1")).toBe(false);
+  });
+
+  test("shutdown stops every running turn", async () => {
+    const fake = fakeHarness([
+      { events: [], hold: true },
+      { events: [], hold: true },
+    ]);
+    const assistant = service(fake);
+    const a = assistant.startTurn(request("a", "go"));
+    const b = assistant.startTurn(request("b", "go"));
+    await Bun.sleep(10);
+    assistant.shutdown();
+    await Promise.all([a.text(), b.text()]);
+    expect(fake.kills).toBe(2);
+    expect(assistant.isActive("a") || assistant.isActive("b")).toBe(false);
+  });
+
+  test("a missing session falls back to a fresh session seeded with the transcript", async () => {
+    const fake = fakeHarness([
+      { events: TEXT_RUN },
+      {
+        events: [
+          { type: "session", sessionId: "s1" },
+          { type: "error", message: "No conversation found with session ID: s1" },
+        ],
+      },
+      {
+        events: [
+          { type: "session", sessionId: "s2" },
+          { type: "text-delta", id: "t2", delta: "fresh" },
+          { type: "done" },
+        ],
+      },
+    ]);
+    const assistant = service(fake);
+    await assistant.startTurn(request("c1", "first question", "u1")).text();
+    const chunks = await frames(assistant.startTurn(request("c1", "second question", "u2")));
+    expect(errorTexts(chunks)).toEqual([]);
+    expect(chunks).toContainEqual({ type: "text-delta", id: "t2", delta: "fresh" });
+    expect(fake.calls[1].resumeSessionId).toBe("s1");
+    const fresh = fake.calls[2];
+    expect(fresh.resumeSessionId).toBeUndefined();
+    expect(fresh.prompt).toContain("You are the DevIntern dashboard assistant");
+    expect(fresh.prompt).toContain("User: first question");
+    expect(fresh.prompt).toContain("Assistant: [used tools: Bash] Hello");
+    expect(fresh.prompt).not.toContain("User: second question");
+    expect(assistant.store.getChat("c1")?.sessionId).toBe("s2");
+  });
+
+  test("the paused gate refuses without starting a harness", async () => {
+    const until = Date.now() + 3_600_000;
+    const fake = fakeHarness([]);
+    const assistant = service(fake, {
+      usageLimits: { limitedUntil: () => until, record: () => until },
+    });
+    const chunks = await frames(assistant.startTurn(request("c1", "hi")));
+    expect(errorTexts(chunks)).toEqual([
+      `The assistant is paused until ${new Date(until).toISOString()} because Claude Code reached its usage limit.`,
+    ]);
+    expect(fake.calls).toHaveLength(0);
+    expect((await assistant.status()).limitedUntil).toBe(until);
+  });
+
+  test("a usage limit mid-turn ends the turn and is recorded for the worker", async () => {
+    const fake = fakeHarness([
+      {
+        events: [{ type: "text-delta", id: "t1", delta: "Working" }],
+        reject: new UsageLimitError(),
+      },
+    ]);
+    const assistant = service(fake, { usageLimits: workerUsageLimits(dbPath) });
+    const chunks = await frames(assistant.startTurn(request("c1", "hi")));
+    const [error] = errorTexts(chunks);
+    expect(error).toContain("Claude Code hit its usage limit. The assistant is paused until ");
+    const queue = new WebhookQueue({ dbPath, readonly: true });
+    try {
+      expect(queue.getRateLimit("claude-code")).toBeGreaterThan(Date.now());
+    } finally {
+      queue.close();
+    }
+    const status = await assistant.status();
+    expect(status.limitedUntil).toBeGreaterThan(Date.now());
+    expect(assistant.store.listMessages("c1").at(-1)?.parts).toContainEqual({
+      type: "text",
+      text: "Working",
+      state: "done",
+    });
+  });
+
+  test("a chain of unsupported harnesses reports disabled with a reason", async () => {
+    const assistant = service(fakeHarness([]), { harnessChain: () => ["opencode", "grok"] });
+    const status = await assistant.status();
+    expect(status.enabled).toBe(false);
+    expect(status.reason).toContain("opencode → grok");
+    expect(status.reason).toContain("Supported harnesses: claude-code, codex");
+    const chunks = await frames(assistant.startTurn(request("c1", "hi")));
+    expect(errorTexts(chunks)[0]).toBe(status.reason!);
+  });
+
+  test("[assistant] harness wins over the chain when it supports the assistant", async () => {
+    const assistant = service(fakeHarness([]), {
+      workspace: () => ({
+        settings: { enabled: true, harness: "codex", maxConcurrentTurns: 2 },
+        checkoutPaths: [],
+      }),
+    });
+    expect((await assistant.status()).harness).toBe("codex");
+  });
+
+  test("enforces one turn per chat and the global limit", async () => {
+    const fake = fakeHarness([
+      { events: [], hold: true },
+      { events: [], hold: true },
+    ]);
+    const assistant = service(fake);
+    const a = assistant.startTurn(request("a", "go"));
+    const b = assistant.startTurn(request("b", "go"));
+    await Bun.sleep(10);
+    const sameChat = errorTexts(await frames(assistant.startTurn(request("a", "again", "x1"))));
+    expect(sameChat[0]).toContain("already running in this chat");
+    const third = errorTexts(await frames(assistant.startTurn(request("c", "go"))));
+    expect(third[0]).toContain("busy");
+    expect(fake.calls).toHaveLength(2);
+    fake.release();
+    fake.release();
+    await Promise.all([a.text(), b.text()]);
+  });
+});
+
+describe("[assistant] settings", () => {
+  const base = '[defaults]\ntracker = "jira"\n';
+
+  test("defaults when the table is absent", () => {
+    expect(parseWorkspaceConfig(base).assistant).toEqual({ enabled: true, maxConcurrentTurns: 2 });
+  });
+
+  test("parses every key and canonicalizes the harness", () => {
+    const config = parseWorkspaceConfig(
+      `${base}[assistant]\nharness = "claude"\nenabled = false\nmodel = "opus"\neffort = "high"\nmax_concurrent_turns = 3\n`,
+    );
+    expect(config.assistant).toEqual({
+      enabled: false,
+      harness: "claude-code",
+      model: "opus",
+      effort: "high",
+      maxConcurrentTurns: 3,
+    });
+  });
+
+  test("rejects unknown keys and bad values", () => {
+    expect(() =>
+      parseWorkspaceConfig(`${base}[assistant]\nharness = "nope"\neffort = "max"\nfoo = 1\n`),
+    ).toThrow(/\[assistant\]\.foo[\s\S]*harness "nope"[\s\S]*effort must be/);
+  });
+});
+
+describe("harness launcher", () => {
+  const fixture = join(
+    import.meta.dir,
+    "..",
+    "..",
+    "agent-harness",
+    "tests",
+    "fixtures",
+    "stream-events",
+    "claude-text.jsonl",
+  );
+  let saved: Record<string, string | undefined>;
+
+  beforeEach(() => {
+    saved = {
+      CLAUDE_CODE_CLI_PATH: process.env.CLAUDE_CODE_CLI_PATH,
+      AGENT_SANDBOX: process.env.AGENT_SANDBOX,
+    };
+    process.env.AGENT_SANDBOX = "none";
+  });
+
+  afterEach(() => {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  function stubCli(body: string): string {
+    const path = join(dir, "claude-stub.sh");
+    writeFileSync(
+      path,
+      `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "2.1.200 (Claude Code)"; exit 0; fi\n${body}\n`,
+    );
+    chmodSync(path, 0o755);
+    process.env.CLAUDE_CODE_CLI_PATH = path;
+    return path;
+  }
+
+  test("spawns the CLI in the chat directory and streams its events", async () => {
+    stubCli(`pwd > "${join(dir, "cwd.txt")}"\ncat "${fixture}"`);
+    const chatDir = join(dir, "chat");
+    mkdirSync(chatDir);
+    const events: AgentStreamEvent[] = [];
+    const running = await launchHarnessTurn({
+      harness: getHarness("claude-code")!,
+      prompt: "hi",
+      cwd: chatDir,
+      policy: {},
+      onEvent: (event) => events.push(event),
+    });
+    await running.done;
+    expect(readFileSync(join(dir, "cwd.txt"), "utf8").trim()).toBe(realpathSync(chatDir));
+    expect(events[0]).toEqual({
+      type: "session",
+      sessionId: "ecab366b-313e-4d13-b413-57e6358f08ce",
+    });
+    expect(events.some((event) => event.type === "text-delta")).toBe(true);
+    expect(events.at(-1)?.type).toBe("done");
+  });
+
+  test("kill stops a running CLI without a final event", async () => {
+    stubCli("sleep 30");
+    const events: AgentStreamEvent[] = [];
+    const running = await launchHarnessTurn({
+      harness: getHarness("claude-code")!,
+      prompt: "hi",
+      cwd: dir,
+      policy: {},
+      onEvent: (event) => events.push(event),
+    });
+    const started = Date.now();
+    running.kill();
+    await running.done;
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(events).toEqual([]);
+  });
+});

@@ -374,10 +374,26 @@ export interface DashboardSettings {
   tailscaleAutodetect: boolean;
 }
 
+/** Dashboard assistant settings from the optional `[assistant]` table. */
+export interface AssistantSettings {
+  /** Turn the assistant off without uninstalling a harness (`enabled`, default true). */
+  enabled: boolean;
+  /** Preferred harness (canonical name); unset follows the worker's harness chain. */
+  harness?: string;
+  /** Model override for assistant turns. */
+  model?: string;
+  /** Reasoning effort override for assistant turns. */
+  effort?: import("@devintern/agent-harness").AgentEffort;
+  /** Assistant turns that may run at once across all chats (`max_concurrent_turns`, default 2). */
+  maxConcurrentTurns: number;
+}
+
 /** Parsed and validated `workspace.toml`. */
 export interface WorkspaceConfig {
   workspace: WorkspaceSettings;
   dashboard: DashboardSettings;
+  /** Dashboard assistant (`[assistant]`); defaults apply when the table is absent. */
+  assistant: AssistantSettings;
   worker: WorkerSettings;
   /**
    * Out-of-dashboard notification delivery (`[notifications]`); absent or

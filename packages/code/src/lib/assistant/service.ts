@@ -1,0 +1,339 @@
+/**
+ * Dashboard assistant service: harness selection and status, the usage-limit
+ * gate, turn concurrency, turn execution with resume fallback, and saving
+ * each reply when its turn ends.
+ *
+ * At most one turn runs per chat, and at most `[assistant]
+ * max_concurrent_turns` (default 2) across chats, so the assistant never
+ * competes with worker job slots. Turns are killed on stop and when the
+ * dashboard shuts down.
+ */
+
+import { randomUUID } from "crypto";
+import { mkdirSync } from "fs";
+import { join } from "path";
+
+import { listAssistantHarnessNames, UsageLimitError } from "@devintern/agent-harness";
+import type { AgentHarness, AgentStreamEvent } from "@devintern/agent-harness";
+
+import { workspaceConfigPath } from "../workspace/paths";
+import { ActiveTurn, refusalResponse } from "./active-turn";
+import { assistantSandboxName, launchHarnessTurn } from "./harness-turn";
+import type { AssistantTurnLauncher } from "./harness-turn";
+import { buildFirstTurnPrompt, buildResumedTurnPrompt } from "./prompt";
+import { selectAssistantHarness, workerHarnessChain, workspaceFileView } from "./selection";
+import type { AssistantWorkspaceView } from "./selection";
+import { AssistantChatStore, chatTitle } from "./store";
+import type { AssistantChat } from "./store";
+import { messageText } from "./ui-message";
+import type { ChatRequest, UIMessage } from "./ui-message";
+import type { ToolCallMapper } from "./ui-stream";
+import { workerUsageLimits } from "./usage-limits";
+import type { AssistantUsageLimits } from "./usage-limits";
+
+/** `GET /api/assistant/status` body (shared contract; `sandbox` is additive). */
+export interface AssistantStatus {
+  enabled: boolean;
+  harness?: string;
+  reason?: string;
+  supportedHarnesses: string[];
+  /** Epoch ms until which the selected harness is paused by a usage limit. */
+  limitedUntil?: number;
+  /** Agent sandbox turns run in, or `none` when no sandbox is usable. */
+  sandbox: string;
+}
+
+/** Collaborators; everything but the paths has a production default. */
+export interface AssistantServiceOptions {
+  workspaceDir: string;
+  /** Workspace DB holding the chats and the usage-limit windows. */
+  queueDbPath: string;
+  /** Live workspace view (the embedded worker passes its reloaded config). */
+  workspace?: () => AssistantWorkspaceView;
+  /** Worker harness chain, priority first. */
+  harnessChain?: () => string[];
+  /** Names of harnesses that support the assistant. */
+  supportedHarnesses?: () => string[];
+  launcher?: AssistantTurnLauncher;
+  usageLimits?: AssistantUsageLimits;
+  sandboxName?: (harness: string) => Promise<string>;
+  /** Hook that turns `propose_*` tool calls into typed parts (later task). */
+  mapToolCall?: ToolCallMapper;
+  now?: () => number;
+}
+
+/** Harness messages that mean the session to resume does not exist. */
+const MISSING_SESSION =
+  /no (?:conversation|session|thread|rollout)[^\n]*found|(?:session|thread|conversation|rollout)[^\n]*(?:not found|does not exist|missing)/i;
+
+/** Whether a harness error says the session to resume is gone. */
+export function isMissingSessionError(message: string): boolean {
+  return MISSING_SESSION.test(message);
+}
+
+type AttemptOutcome = "finished" | "resume-failed" | "stopped";
+
+/** The assistant behind the `/api/assistant/*` routes. */
+export class AssistantService {
+  readonly store: AssistantChatStore;
+  private readonly turns = new Map<string, ActiveTurn>();
+  private readonly workspace: () => AssistantWorkspaceView;
+  private readonly harnessChain: () => string[];
+  private readonly supportedHarnesses: () => string[];
+  private readonly launcher: AssistantTurnLauncher;
+  private readonly usageLimits: AssistantUsageLimits;
+  private readonly sandboxName: (harness: string) => Promise<string>;
+  private readonly now: () => number;
+
+  constructor(private readonly options: AssistantServiceOptions) {
+    this.now = options.now ?? Date.now;
+    this.store = new AssistantChatStore(options.queueDbPath, this.now);
+    this.workspace = options.workspace ?? workspaceFileView(options.workspaceDir);
+    this.harnessChain = options.harnessChain ?? (() => workerHarnessChain(options.workspaceDir));
+    this.supportedHarnesses = options.supportedHarnesses ?? (() => listAssistantHarnessNames());
+    this.launcher = options.launcher ?? launchHarnessTurn;
+    this.usageLimits = options.usageLimits ?? workerUsageLimits(options.queueDbPath, this.now);
+    this.sandboxName = options.sandboxName ?? assistantSandboxName;
+  }
+
+  /** Whether a reply is running in `chatId`. */
+  isActive(chatId: string): boolean {
+    return this.turns.has(chatId);
+  }
+
+  /** Current status for the UI. */
+  async status(): Promise<AssistantStatus> {
+    const supportedHarnesses = this.supportedHarnesses();
+    const selection = selectAssistantHarness(
+      this.workspace().settings,
+      this.harnessChain(),
+      supportedHarnesses,
+    );
+    if (!selection.enabled) {
+      return { enabled: false, reason: selection.reason, supportedHarnesses, sandbox: "none" };
+    }
+    const name = selection.harness.name;
+    const limitedUntil = this.usageLimits.limitedUntil(name);
+    return {
+      enabled: true,
+      harness: name,
+      supportedHarnesses,
+      ...(limitedUntil !== null ? { limitedUntil } : {}),
+      sandbox: await this.sandboxName(name),
+    };
+  }
+
+  /**
+   * Start a turn for the request and return its UI message stream. Refusals
+   * (disabled, paused, busy) are a complete stream with one error part; no
+   * harness is started for them.
+   */
+  startTurn(request: ChatRequest): Response {
+    const messageId = randomUUID();
+    const view = this.workspace();
+    const selection = selectAssistantHarness(
+      view.settings,
+      this.harnessChain(),
+      this.supportedHarnesses(),
+    );
+    if (!selection.enabled) return refusalResponse(messageId, selection.reason);
+    const { harness } = selection;
+    const limitedUntil = this.usageLimits.limitedUntil(harness.name);
+    if (limitedUntil !== null) {
+      return refusalResponse(messageId, pausedMessage(harness, limitedUntil));
+    }
+    if (this.turns.has(request.chatId)) {
+      return refusalResponse(
+        messageId,
+        "A reply is already running in this chat. Wait for it or stop it first.",
+      );
+    }
+    if (this.turns.size >= view.settings.maxConcurrentTurns) {
+      return refusalResponse(
+        messageId,
+        `The assistant is busy with ${this.turns.size} other chat(s) ` +
+          `([assistant] max_concurrent_turns = ${view.settings.maxConcurrentTurns}). Try again shortly.`,
+      );
+    }
+    const turn = new ActiveTurn(
+      randomUUID(),
+      request.chatId,
+      messageId,
+      harness,
+      this.options.mapToolCall,
+    );
+    const chatDir = this.chatDir(request.chatId);
+    let chat: AssistantChat;
+    try {
+      mkdirSync(chatDir, { recursive: true, mode: 0o700 });
+      chat = this.store.beginTurn({
+        chatId: request.chatId,
+        cwd: chatDir,
+        title: chatTitle(messageText(request.message)),
+        turnId: turn.id,
+        message: request.message,
+      });
+    } catch (error) {
+      return refusalResponse(messageId, `Could not save the chat: ${(error as Error).message}`);
+    }
+    this.turns.set(request.chatId, turn);
+    turn.emit(turn.adapter.start(messageId));
+    const response = turn.response();
+    void this.runTurn(turn, chat, request, view);
+    return response;
+  }
+
+  /** Replay-then-follow stream of the chat's running reply, or null when none runs. */
+  reconnect(chatId: string): Response | null {
+    return this.turns.get(chatId)?.response() ?? null;
+  }
+
+  /** Stop the chat's running reply (kills the harness); false when none runs. */
+  stop(chatId: string): boolean {
+    const turn = this.turns.get(chatId);
+    if (!turn) return false;
+    turn.stopped = true;
+    turn.running?.kill();
+    turn.emit(turn.adapter.abort());
+    this.finish(turn);
+    return true;
+  }
+
+  /** Stop every running reply (dashboard shutdown); partial replies are saved. */
+  shutdown(): void {
+    // Deleting the visited entry while iterating a Map is safe.
+    for (const chatId of this.turns.keys()) this.stop(chatId);
+  }
+
+  private chatDir(chatId: string): string {
+    return join(this.options.workspaceDir, "assistant", "chats", chatId);
+  }
+
+  private async runTurn(
+    turn: ActiveTurn,
+    chat: AssistantChat,
+    request: ChatRequest,
+    view: AssistantWorkspaceView,
+  ): Promise<void> {
+    const userText = messageText(request.message);
+    const resumable = chat.sessionId && chat.harness === turn.harness.name ? chat.sessionId : null;
+    const firstPrompt = (history?: UIMessage[]): string =>
+      buildFirstTurnPrompt({
+        userText,
+        workspaceDir: this.options.workspaceDir,
+        workspaceConfigPath: workspaceConfigPath(this.options.workspaceDir),
+        chatDir: chat.cwd,
+        ...(request.pageContext ? { pageContext: request.pageContext } : {}),
+        ...(history && history.length > 0 ? { history } : {}),
+      });
+    try {
+      let outcome: AttemptOutcome;
+      if (resumable) {
+        outcome = await this.attempt(turn, view, {
+          prompt: buildResumedTurnPrompt(userText, request.pageContext),
+          resumeSessionId: resumable,
+        });
+        if (outcome === "resume-failed") {
+          this.store.clearSession(chat.id);
+          turn.adapter.forgetSession();
+          const history = this.store
+            .listMessages(chat.id)
+            .filter((message) => message.id !== request.message.id);
+          outcome = await this.attempt(turn, view, { prompt: firstPrompt(history) });
+        }
+      } else {
+        // A chat whose session belongs to another harness starts over with
+        // its transcript.
+        const history = chat.sessionId
+          ? this.store.listMessages(chat.id).filter((m) => m.id !== request.message.id)
+          : undefined;
+        outcome = await this.attempt(turn, view, { prompt: firstPrompt(history) });
+      }
+      if (outcome === "finished") turn.emit(turn.adapter.finish());
+    } catch (error) {
+      if (!turn.stopped) turn.emit(turn.adapter.fail(this.describeFailure(turn.harness, error)));
+    } finally {
+      this.finish(turn);
+    }
+  }
+
+  /** Run the harness once; rejects like the launcher (usage limit, timeout, spawn error). */
+  private async attempt(
+    turn: ActiveTurn,
+    view: AssistantWorkspaceView,
+    input: { prompt: string; resumeSessionId?: string },
+  ): Promise<AttemptOutcome> {
+    let resumeFailed = false;
+    const onEvent = (event: AgentStreamEvent): void => {
+      if (turn.stopped || resumeFailed) return;
+      if (
+        input.resumeSessionId &&
+        event.type === "error" &&
+        !turn.builder.hasContent &&
+        isMissingSessionError(event.message)
+      ) {
+        // Hold the error back: the turn retries in a fresh session.
+        resumeFailed = true;
+        return;
+      }
+      turn.emit(turn.adapter.map(event));
+    };
+    const running = await this.launcher({
+      harness: turn.harness,
+      prompt: input.prompt,
+      cwd: this.chatDir(turn.chatId),
+      ...(input.resumeSessionId ? { resumeSessionId: input.resumeSessionId } : {}),
+      ...(view.settings.model ? { model: view.settings.model } : {}),
+      ...(view.settings.effort ? { effort: view.settings.effort } : {}),
+      policy: {
+        writablePaths: [this.chatDir(turn.chatId), workspaceConfigPath(this.options.workspaceDir)],
+        readablePaths: [this.options.workspaceDir, ...view.checkoutPaths],
+      },
+      onEvent,
+    });
+    turn.running = running;
+    if (turn.stopped) running.kill();
+    await running.done;
+    if (turn.stopped) return "stopped";
+    return resumeFailed ? "resume-failed" : "finished";
+  }
+
+  /** Error text for a rejected run; a usage limit is also recorded for the worker. */
+  private describeFailure(harness: AgentHarness, error: unknown): string {
+    if (error instanceof UsageLimitError) {
+      let until: number;
+      try {
+        until = this.usageLimits.record(harness.name, error);
+      } catch {
+        until = this.now();
+      }
+      return `${harness.displayName} hit its usage limit. ${pausedMessage(harness, until)}`;
+    }
+    return error instanceof Error ? error.message : String(error);
+  }
+
+  /** Save the reply (even partial), end the stream and free the slot; idempotent. */
+  private finish(turn: ActiveTurn): void {
+    if (turn.isEnded) return;
+    if (this.turns.get(turn.chatId) === turn) this.turns.delete(turn.chatId);
+    try {
+      this.store.finishTurn({
+        chatId: turn.chatId,
+        turnId: turn.id,
+        message: turn.builder.hasContent ? turn.builder.message() : null,
+        harness: turn.harness.name,
+        sessionId: turn.adapter.session ?? null,
+      });
+    } catch (error) {
+      console.warn(`⚠️  Could not save assistant reply: ${(error as Error).message}`);
+    }
+    turn.end();
+  }
+}
+
+function pausedMessage(harness: AgentHarness, untilMs: number): string {
+  return (
+    `The assistant is paused until ${new Date(untilMs).toISOString()} ` +
+    `because ${harness.displayName} reached its usage limit.`
+  );
+}
