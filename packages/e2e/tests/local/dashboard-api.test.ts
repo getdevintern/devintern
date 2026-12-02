@@ -81,6 +81,8 @@ interface StatsResponse {
   stats: {
     totals: { runs: number; byStatus: Record<string, number> };
     byOrigin: Record<string, number>;
+    interruptedByStop: number;
+    rateBasis: { terminal: number; succeeded: number; escalated: number };
     mergedPrs?: number;
     shipped?: { total: number; mergedPrs: number; perWeek: unknown[] };
   };
@@ -624,6 +626,15 @@ test.skipIf(!builtCli)(
       const stats = await readJson<StatsResponse>(await fetch(`${baseUrl}/api/stats?window=all`));
       expect(stats.stats.totals.byStatus.failed).toBeGreaterThanOrEqual(1);
       expect(stats.stats.totals.byStatus.succeeded).toBeGreaterThanOrEqual(1);
+      // A real failure (not a clean worker stop) still counts against the rate.
+      expect(stats.stats.interruptedByStop).toBe(0);
+      const { byStatus } = stats.stats.totals;
+      expect(stats.stats.rateBasis.terminal).toBe(
+        (byStatus.failed ?? 0) +
+          (byStatus.succeeded ?? 0) +
+          (byStatus.escalated ?? 0) +
+          (byStatus.abandoned ?? 0),
+      );
 
       const remoteBranches = await worker.remoteBranches();
       expect(remoteBranches, settledDiagnostics()).toContain(successBranch);

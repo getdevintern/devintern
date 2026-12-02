@@ -249,6 +249,7 @@ test.skipIf(!builtCli)(
       expect(stats.stats?.totals.byStatus.succeeded).toBe(1);
       expect(stats.stats?.byOrigin.local).toBe(1);
       expect(stats.stats?.mergedPrs).toBe(0);
+      expect(stats.stats?.interruptedByStop).toBe(0);
       // One local run and no merges or automation runs: nothing shipped yet.
       expect(stats.stats?.shipped).toMatchObject({
         total: 0,
@@ -370,6 +371,8 @@ test.skipIf(!builtCli)(
       expect(statsText.stdout).toContain(
         "Shipped:          0 (0 PRs merged, 0 teammate PRs auto-merged, 0 automation runs)",
       );
+      // No worker stop interrupted a run, so the interrupted line stays hidden.
+      expect(statsText.stdout).not.toContain("Interrupted:");
       const statusText = await worker.runCli(["worker", "status"]);
       expect(statusText.stdout).toContain("Worker:     stopped");
       expect(statusText.stdout).not.toContain("Daily cap:");
