@@ -10,20 +10,25 @@ import type { RepoConfig } from "../src/lib/workspace/config";
 import { applyWorkspaceConfig } from "../src/lib/workspace/config-reload";
 import {
   buildFleetEventAcquirers,
+  buildFleetEvents,
+} from "../src/lib/workspace/fleet-event-acquirers";
+import { createWorkerRuntime } from "../src/lib/workspace/worker-runtime";
+import {
   buildInjectedTaskAcquirer,
-  buildRetryQueueAcquirer,
+  isHarnessChainPaused,
+} from "../src/lib/workspace/worker-sources";
+import { buildRetryQueueAcquirer } from "../src/lib/workspace/retry-queue-builder";
+import {
   createFleetTaskExecutor,
   createWorkspaceTaskAcquirer,
   errorMonitorTaskArgs,
   fleetTaskArgs,
-  isHarnessChainPaused,
+  MAX_DEBUG_WORKTREES_PER_TASK,
   resolveActionedSource,
-  resolveWorkspaceAutomationContext,
-  startWorktreeSweeper,
-  sweepAllWorktrees,
-} from "../src/lib/workspace/workspace-worker";
-import type { FleetTask, RepoManagerLike } from "../src/lib/workspace/workspace-worker";
-import { MAX_DEBUG_WORKTREES_PER_TASK } from "../src/lib/workspace/fleet-executor";
+} from "../src/lib/workspace/fleet-executor";
+import { resolveWorkspaceAutomationContext } from "../src/lib/workspace/schedule-context";
+import { startWorktreeSweeper, sweepAllWorktrees } from "../src/lib/workspace/worker-maintenance";
+import type { FleetTask, RepoManagerLike } from "../src/lib/workspace/fleet-executor";
 import { InjectedTaskStore } from "../src/lib/state/injected-tasks";
 import type { InjectedTask } from "../src/lib/state/injected-tasks";
 import { ScheduledRetryStore, isRunRetriable } from "../src/lib/state/run-retry";
@@ -1381,6 +1386,134 @@ remote = "git@github.com:acme/frontend.git"
   });
 });
 
+describe("buildInjectedTaskAcquirer live concurrency limits", () => {
+  let workspaceDir: string;
+  let state: WorkspaceState;
+  let store: InjectedTaskStore;
+
+  beforeEach(() => {
+    workspaceDir = join(
+      tmpdir(),
+      `ws-injected-limits-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    );
+    mkdirSync(workspaceDir, { recursive: true });
+    state = openWorkspaceState(workspaceDir);
+    store = new InjectedTaskStore(join(workspaceDir, "injected-tasks.db"));
+  });
+
+  afterEach(() => {
+    store.close();
+    state.close();
+    rmSync(workspaceDir, { recursive: true, force: true });
+  });
+
+  /** Live config with the given caps (reloads mutate this instance in place). */
+  function liveConfig(maxConcurrency: number, maxConcurrencyPerRepo: number) {
+    return parseWorkspaceConfig(`
+[defaults]
+tracker = "markdown"
+
+[workspace.execution]
+isolation = "best_effort_host"
+max_concurrency = ${maxConcurrency}
+max_concurrency_per_repo = ${maxConcurrencyPerRepo}
+
+[[repos]]
+name = "backend"
+remote = "git@github.com:acme/backend.git"
+`);
+  }
+
+  /** Acquirer whose runs block until released, so in-flight counts are observable. */
+  function blockingAcquirer(config: ReturnType<typeof liveConfig>) {
+    const running: string[] = [];
+    const releases: Array<() => void> = [];
+    const acquirer = buildInjectedTaskAcquirer(
+      {
+        config,
+        workspaceDir,
+        skips: state.skips,
+        repoManager: new FakeRepoManager(workspaceDir),
+        runTask: async (taskRef) => {
+          running.push(taskRef);
+          await new Promise<void>((resolve) => releases.push(resolve));
+          return true;
+        },
+      },
+      store,
+    );
+    return { acquirer, running, releases };
+  }
+
+  function enqueue(count: number): void {
+    for (let index = 1; index <= count; index++) {
+      store.enqueue({
+        taskKey: `local-task-${index}`,
+        repo: "backend",
+        title: `Task ${index}`,
+        body: "",
+        taskFile: join(workspaceDir, "injected", `local-task-${index}.md`),
+      });
+    }
+  }
+
+  async function settle(): Promise<void> {
+    for (let i = 0; i < 20; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+
+  test("a reloaded max_concurrency raises the worker add cap without a restart", async () => {
+    const config = liveConfig(1, 1);
+    const { acquirer, running, releases } = blockingAcquirer(config);
+    enqueue(3);
+
+    void acquirer.tick();
+    await settle();
+    expect(running).toHaveLength(1);
+
+    // Reload: applyWorkspaceConfig swaps the live config's sections in place.
+    applyWorkspaceConfig(config, liveConfig(3, 3));
+    void acquirer.tick();
+    await settle();
+    expect(running).toHaveLength(3);
+
+    for (const release of releases) release();
+    await settle();
+  });
+
+  test("a lowered max_concurrency_per_repo holds the next task until the repo is under it", async () => {
+    const config = liveConfig(3, 2);
+    const { acquirer, running, releases } = blockingAcquirer(config);
+    enqueue(3);
+
+    void acquirer.tick();
+    await settle();
+    expect(running).toHaveLength(2);
+
+    applyWorkspaceConfig(config, liveConfig(3, 1));
+    // Two already running: both keep running, the third stays pending.
+    void acquirer.tick();
+    await settle();
+    expect(running).toHaveLength(2);
+
+    // One finishing still leaves the repo at the new limit.
+    releases[0]!();
+    await settle();
+    void acquirer.tick();
+    await settle();
+    expect(running).toHaveLength(2);
+
+    // Below the limit: the next task starts.
+    releases[1]!();
+    await settle();
+    void acquirer.tick();
+    await settle();
+    expect(running).toHaveLength(3);
+
+    for (const release of releases) release();
+    await settle();
+  });
+});
+
 describe("harness-chain pause wiring", () => {
   let workspaceDir: string;
   let state: WorkspaceState;
@@ -1894,11 +2027,9 @@ remote = "https://forgejo.example/acme/forgejo.git"
     }) as unknown as typeof fetch;
 
     try {
-      const intervalUpdaters: Array<(seconds: number) => void> = [];
-      const hooksOut: {
-        hooks?: import("../src/lib/workspace/workspace-worker").FleetEventReloadHooks;
-      } = {};
-      const acquirers = await buildFleetEventAcquirers({
+      const runtime = createWorkerRuntime(nonGithub);
+      const intervalChanges: number[] = [];
+      const { acquirers, controls } = await buildFleetEvents({
         config: nonGithub,
         workspaceDir,
         state,
@@ -1906,8 +2037,7 @@ remote = "https://forgejo.example/acme/forgejo.git"
         searchTasks: async () => ({ tasks: [] }),
         query: "status=todo",
         intervalSeconds: 60,
-        intervalUpdaters,
-        reloadHooksOut: hooksOut,
+        runtime,
       });
 
       expect(acquirers.map((acquirer) => acquirer.name)).toEqual([
@@ -1915,19 +2045,35 @@ remote = "https://forgejo.example/acme/forgejo.git"
         "poll:ci-failures",
         "poll:auto-merge",
       ]);
-      expect(hooksOut.hooks?.mentionSweepRepos()).toEqual([]);
+      expect(controls?.mentionSweepRepos()).toEqual([]);
 
       // Live reload adds two GitHub repos; reconciling attaches their sweeps
-      // without a restart.
-      applyWorkspaceConfig(nonGithub, CONFIG);
-      hooksOut.hooks?.reconcileMentionSweeps();
-      expect(hooksOut.hooks?.mentionSweepRepos()).toEqual(["acme/backend", "acme/frontend"]);
-      expect(intervalUpdaters.length).toBeGreaterThanOrEqual(2);
+      // without a restart, and they follow later poll_interval changes.
+      const MentionSweep = (await import("../src/lib/acquirers/mention-sweep"))
+        .MentionSweepAcquirer;
+      const updateSpy = spyOn(MentionSweep.prototype, "updateInterval").mockImplementation(
+        (seconds: number) => {
+          intervalChanges.push(seconds);
+        },
+      );
+      try {
+        applyWorkspaceConfig(nonGithub, CONFIG);
+        runtime.applyConfig(nonGithub);
+        expect(controls?.mentionSweepRepos()).toEqual(["acme/backend", "acme/frontend"]);
+        runtime.applyConfig({
+          ...nonGithub,
+          defaults: { ...nonGithub.defaults, pollIntervalSeconds: 17 },
+        });
+        expect(intervalChanges).toEqual([17, 17]);
 
-      // Removing a repo stops its sweep on the next reload.
-      applyWorkspaceConfig(nonGithub, FRONTEND_ONLY_CONFIG);
-      hooksOut.hooks?.reconcileMentionSweeps();
-      expect(hooksOut.hooks?.mentionSweepRepos()).toEqual(["acme/frontend"]);
+        // Removing a repo stops its sweep on the next reload.
+        applyWorkspaceConfig(nonGithub, FRONTEND_ONLY_CONFIG);
+        runtime.applyConfig(nonGithub);
+        expect(controls?.mentionSweepRepos()).toEqual(["acme/frontend"]);
+      } finally {
+        updateSpy.mockRestore();
+        await runtime.stop();
+      }
     } finally {
       globalThis.fetch = originalFetch;
       if (savedToken === undefined) delete process.env.GITHUB_TOKEN;

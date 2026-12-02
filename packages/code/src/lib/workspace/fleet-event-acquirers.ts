@@ -21,6 +21,8 @@ import type { openWorkspaceState } from "./state";
 import type { TaskSupervisor } from "../worker/supervisor";
 import { runHarnessForRecording } from "../worker/failover";
 import type { TaskTrackerClient } from "../trackers/client";
+import type { WorkerReloadRegistry } from "./worker-runtime";
+import { manageMentionSweeps } from "./mention-sweep-manager";
 
 type FleetGitHubClient = import("../code-host/github/reviews").GitHubReviewsClient;
 type AutoMergeWatcherAcquirer = import("../acquirers/auto-merge-watcher").AutoMergeWatcherAcquirer;
@@ -31,14 +33,11 @@ type WebhookQueue = import("../state/webhook-queue").WebhookQueue;
 type AutoMergeRunNowOutcome = import("../acquirers/auto-merge-watcher").AutoMergeRunNowOutcome;
 
 /**
- * Reconciliation hooks exposed to the live config reload path by the fleet
- * event wiring (see {@linkcode buildFleetEventAcquirers}).
+ * Dashboard-facing controls of the fleet event wiring (see
+ * {@linkcode buildFleetEvents}). Live-reload reconciliation is registered on
+ * the {@link WorkerReloadRegistry} instead.
  */
-export interface FleetEventReloadHooks {
-  /** Re-run mention-sweep reconciliation against the live config's repos. */
-  reconcileMentionSweeps(): void;
-  /** Apply live conflict-resolution mode and schedule settings. */
-  reconcileConflictResolution(): void;
+export interface FleetEventControls {
   /** Slugs currently served by a mention sweep (sorted). */
   mentionSweepRepos(): string[];
   /** Scheduled conflict window state for the dashboard (null unless scheduled). */
@@ -331,7 +330,7 @@ async function startRelayAutoVerify(
     fetchImpl: options.relayFetchImpl,
     verbose: options.verbose,
   });
-  if (options.reloadHooksOut) options.reloadHooksOut.verifyRelayRepos = verifyRelayRepos;
+  options.runtime?.onConfigApplied(() => void verifyRelayRepos());
   void verifyRelayRepos();
 }
 
@@ -384,14 +383,12 @@ export interface FleetEventAcquirerOptions {
   query?: string | (() => string | undefined);
   intervalSeconds: number;
   verbose?: boolean;
-  /** Collectors of cadence changes, applied on live config reloads. */
-  intervalUpdaters?: Array<(seconds: number) => void>;
-  /** Published once event acquirers are wired (mention-sweep reconcile). */
-  reloadHooksOut?: {
-    hooks?: FleetEventReloadHooks;
-    /** Browser-free relay verification of unverified GitHub repos; never throws. */
-    verifyRelayRepos?: () => Promise<void>;
-  };
+  /**
+   * Live-reload registry: pollers follow `poll_interval`, mention sweeps and
+   * conflict resolution reconcile, and relay repos re-verify on each reload.
+   * Absent in focused tests, which then see the startup settings only.
+   */
+  runtime?: WorkerReloadRegistry;
   /** Injectable relay fetch for tests. */
   relayFetchImpl?: typeof fetch;
   /** Stacked-base lookup for the auto-merge guard (see `stacked-pr-acquirer.ts`). */
@@ -413,16 +410,25 @@ export interface FleetEventAcquirerOptions {
 export async function buildFleetEventAcquirers(
   options: FleetEventAcquirerOptions,
 ): Promise<import("../../worker").Acquirer[]> {
+  return (await buildFleetEvents(options)).acquirers;
+}
+
+/** Fleet event acquirers plus their dashboard controls (absent without GitHub credentials). */
+export interface FleetEvents {
+  acquirers: import("../../worker").Acquirer[];
+  controls?: FleetEventControls;
+}
+
+/** {@link buildFleetEventAcquirers}, also returning the dashboard controls. */
+export async function buildFleetEvents(options: FleetEventAcquirerOptions): Promise<FleetEvents> {
   // Automations-only: no PR follow-ups (GitHub or GitLab) and no relay, whatever the credentials.
   if (!isAutomationsOnly(options.config)) return buildPrAndRelayAcquirers(options);
   if (options.verbose)
     console.log(`   [fleet] PR follow-ups and relay off (${AUTOMATIONS_ONLY_REASON})`);
-  return [];
+  return { acquirers: [] };
 }
 
-async function buildPrAndRelayAcquirers(
-  options: FleetEventAcquirerOptions,
-): Promise<import("../../worker").Acquirer[]> {
+async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Promise<FleetEvents> {
   const { config, workspaceDir, state, repoManager, intervalSeconds, verbose } = options;
   const taskSources: Array<
     Pick<
@@ -443,8 +449,11 @@ async function buildPrAndRelayAcquirers(
           },
         ]
       : []);
-  const intervalUpdaters = options.intervalUpdaters ?? [];
+  const { runtime } = options;
+  // New sweeps attached by a reload start on the live cadence.
+  const currentIntervalSeconds = () => runtime?.pollIntervalSeconds() ?? intervalSeconds;
   const acquirers: import("../../worker").Acquirer[] = [];
+  let controls: FleetEventControls | undefined;
 
   // `sync_team_prs` hands teammates' code to the coding agent; refuse to
   // start unless every opted-in repo's effective env names a sandbox.
@@ -635,7 +644,7 @@ async function buildPrAndRelayAcquirers(
       verbose,
     });
     acquirers.push(ciWatcher);
-    intervalUpdaters.push((seconds) => ciWatcher.updateInterval(seconds));
+    runtime?.onPollIntervalChange((seconds) => ciWatcher.updateInterval(seconds));
 
     const autoMergeWatcher = await buildAutoMergeWatcher({
       config,
@@ -650,7 +659,7 @@ async function buildPrAndRelayAcquirers(
       isStackedBase: options.isStackedBase,
     });
     acquirers.push(autoMergeWatcher);
-    intervalUpdaters.push((seconds) => autoMergeWatcher.updateInterval(seconds));
+    runtime?.onPollIntervalChange((seconds) => autoMergeWatcher.updateInterval(seconds));
 
     // Tier 2: one mention sweep per GitHub repo (cursor sources are already
     // namespaced by slug). The permission gate runs in the fleet handler.
@@ -659,12 +668,11 @@ async function buildPrAndRelayAcquirers(
     const { MentionSweepAcquirer, collectReviewsSince } =
       await import("../acquirers/mention-sweep");
     type MentionSweep = import("../acquirers/mention-sweep").MentionSweepAcquirer;
-    const mentionSweeps = new Map<string, MentionSweep>();
     const createMentionSweep = (slug: string): MentionSweep => {
       const [repoOwner, repoName] = slug.split("/") as [string, string];
       return new MentionSweepAcquirer({
         repo: slug,
-        intervalSeconds,
+        intervalSeconds: currentIntervalSeconds(),
         shouldPollFeedback,
         workerState: state.workerState,
         queue: state.queue,
@@ -724,48 +732,25 @@ async function buildPrAndRelayAcquirers(
         verbose,
       });
     };
-    for (const slug of slugs) {
-      const sweep = createMentionSweep(slug);
-      mentionSweeps.set(slug, sweep);
-      acquirers.push(sweep);
-      intervalUpdaters.push((seconds) => sweep.updateInterval(seconds));
-    }
-
-    if (options.reloadHooksOut && !options.reloadHooksOut.hooks) {
-      options.reloadHooksOut.hooks = {
-        reconcileMentionSweeps: () => {
-          const wanted = new Set(fleetGitHubSlugs(config));
-          for (const [slug, sweep] of mentionSweeps) {
-            if (!wanted.has(slug)) {
-              // A stale updater calling updateInterval on a stopped sweep
-              // only mutates options (no timer) and is harmless.
-              sweep.stop();
-              mentionSweeps.delete(slug);
-              console.log(`🧹 [config] stopped @mention sweep for removed repo ${slug}`);
-            }
-          }
-          for (const slug of wanted) {
-            if (!mentionSweeps.has(slug)) {
-              const sweep = createMentionSweep(slug);
-              mentionSweeps.set(slug, sweep);
-              intervalUpdaters.push((seconds) => sweep.updateInterval(seconds));
-              void sweep.start();
-              console.log(`➕ [config] watching @mentions on newly added repo ${slug}`);
-            }
-          }
-        },
-        reconcileConflictResolution: () =>
-          reviewAcquirer.updateConflictResolution(
-            config.workspace.conflictResolution,
-            config.workspace.conflictSchedule,
-          ),
-        mentionSweepRepos: () => [...mentionSweeps.keys()].sort(),
-        conflictWindowStatus: () => reviewAcquirer.conflictWindowStatus(),
-        openConflictWindowNow: () => reviewAcquirer.openConflictWindowNow(),
-        autoMergeStatus: () => autoMergeWatcher.status(),
-        runAutoMergeNow: () => autoMergeWatcher.runNow(),
-      };
-    }
+    const mentionSweeps = manageMentionSweeps(
+      runtime,
+      () => fleetGitHubSlugs(config),
+      createMentionSweep,
+    );
+    acquirers.push(...mentionSweeps.initial);
+    runtime?.onConfigApplied(() =>
+      reviewAcquirer.updateConflictResolution(
+        config.workspace.conflictResolution,
+        config.workspace.conflictSchedule,
+      ),
+    );
+    controls = {
+      mentionSweepRepos: () => mentionSweeps.repos(),
+      conflictWindowStatus: () => reviewAcquirer.conflictWindowStatus(),
+      openConflictWindowNow: () => reviewAcquirer.openConflictWindowNow(),
+      autoMergeStatus: () => autoMergeWatcher.status(),
+      runAutoMergeNow: () => autoMergeWatcher.runNow(),
+    };
   } else if (verbose) {
     console.log(
       hasGitHubCreds
@@ -783,7 +768,7 @@ async function buildPrAndRelayAcquirers(
     state,
     repoManager,
     intervalSeconds,
-    intervalUpdaters,
+    runtime,
     supervisor: options.supervisor,
     verbose,
   });
@@ -916,7 +901,7 @@ async function buildPrAndRelayAcquirers(
     }
   }
 
-  return acquirers;
+  return { acquirers, controls };
 }
 
 /**
