@@ -169,7 +169,7 @@ export function RetryAuditList({ entries }: { entries: RetryAuditEntry[] }) {
                 {entry.resultRun ? (
                   <RetryResultLink result={entry.resultRun} />
                 ) : (
-                  <span className="text-subtle-foreground">waiting for the run to start</span>
+                  <span className="text-subtle-foreground">no run recorded yet</span>
                 )}
               </div>
             )}

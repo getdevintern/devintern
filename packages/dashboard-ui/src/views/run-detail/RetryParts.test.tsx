@@ -44,19 +44,19 @@ describe("RetryAuditList", () => {
     expect(html).not.toContain("retrying later");
     // Succeeded runs carry no reason line.
     expect(html).not.toContain("Opened PR #1");
-    expect(html).not.toContain("waiting for the run to start");
+    expect(html).not.toContain("no run recorded yet");
   });
 
   test("shows the waiting text while the retry's run has not started", () => {
     const html = renderList([BASE]);
-    expect(html).toContain("waiting for the run to start");
+    expect(html).toContain("no run recorded yet");
     expect(html).not.toContain("#/runs/");
   });
 
   test("a failed (spawn failure) entry shows no result", () => {
     const html = renderList([{ ...BASE, action: "failed", message: "entry point missing" }]);
     expect(html).toContain("entry point missing");
-    expect(html).not.toContain("waiting for the run to start");
+    expect(html).not.toContain("no run recorded yet");
     expect(html).not.toContain("#/runs/");
   });
 });

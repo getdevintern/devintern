@@ -24,6 +24,8 @@ interface SeededRun {
   reason: string;
   attempt: number;
   pr?: number;
+  /** Queue claim of the retry that started this run (links its audit entry). */
+  queueClaim?: string;
 }
 
 /** Write the original failed run, its two retries' runs, and their audit entries. */
@@ -49,6 +51,7 @@ export function seedRetries(input: {
     status: "deferred",
     reason: "Agent usage limit reached; resets at 18:00 UTC.\nThe worker retries automatically.",
     attempt: 2,
+    queueClaim: "demo-retry-1",
   });
   createRun(input, {
     startedAt: secondRetryAt + 3_000,
@@ -57,11 +60,12 @@ export function seedRetries(input: {
     reason: "Opened pull request #1937",
     attempt: 3,
     pr: 1937,
+    queueClaim: "demo-retry-2",
   });
   const audit = new RunRetryAuditStore(input.dbPath);
-  for (const [createdAt, pid] of [
-    [firstRetryAt, 48211],
-    [secondRetryAt, 49007],
+  for (const [createdAt, pid, queueClaim] of [
+    [firstRetryAt, 48211, "demo-retry-1"],
+    [secondRetryAt, 49007, "demo-retry-2"],
   ] as const) {
     audit.record({
       runId: original,
@@ -70,6 +74,7 @@ export function seedRetries(input: {
       action: "triggered",
       command: `devintern ${RETRIED_TASK.key} --force`,
       pid,
+      queueClaim,
       createdAt,
     });
   }
@@ -88,6 +93,7 @@ function createRun(input: { db: Database; store: RunStore }, run: SeededRun): nu
     repo: "acme/api",
     ticketUrl: RETRIED_TASK.ticketUrl,
     attempt: run.attempt,
+    ...(run.queueClaim ? { queueClaim: run.queueClaim } : {}),
   });
   const prUrl = run.pr ? `https://github.com/acme/api/pull/${run.pr}` : null;
   input.db.run(

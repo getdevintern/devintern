@@ -13,7 +13,10 @@
  */
 
 import { Database } from "bun:sqlite";
+import { randomUUID } from "crypto";
 import { basename } from "path";
+
+import { QUEUE_CLAIM_ENV } from "../workspace/queue-failure-reason";
 
 import type { RunRecord, RunStatus } from "./run-recorder";
 import { prepareQueueDbDirectory } from "./webhook-queue";
@@ -132,6 +135,12 @@ export interface RunRetryAuditEntry {
   command?: string;
   pid?: number;
   message?: string;
+  /**
+   * Queue claim the retry's run records (`runs.queue_claim`), linking the
+   * entry to exactly the run it started. Set for task retries (spawned CLI or
+   * scheduled), absent for injected and automation retries and older rows.
+   */
+  queueClaim?: string;
   createdAt: number;
 }
 
@@ -144,6 +153,7 @@ interface AuditRow {
   command: string | null;
   pid: number | null;
   message: string | null;
+  queue_claim?: string | null;
   created_at: number;
 }
 
@@ -158,8 +168,17 @@ function rowToEntry(row: AuditRow): RunRetryAuditEntry {
     command: row.command ?? undefined,
     pid: row.pid ?? undefined,
     message: row.message ?? undefined,
+    ...(row.queue_claim ? { queueClaim: row.queue_claim } : {}),
     createdAt: row.created_at,
   };
+}
+
+/** Add `column` to `table` when a database created by an older version lacks it. */
+function ensureColumn(db: Database, table: string, column: string): void {
+  const columns = db.query(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  if (!columns.some((existing) => existing.name === column)) {
+    db.run(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
+  }
 }
 
 const MAX_AUDIT_ROWS = 200;
@@ -191,9 +210,11 @@ export class RunRetryAuditStore {
         command TEXT,
         pid INTEGER,
         message TEXT,
-        created_at INTEGER NOT NULL
+        created_at INTEGER NOT NULL,
+        queue_claim TEXT
       )
     `);
+    ensureColumn(this.db, "run_retry_audit", "queue_claim");
     this.db.run("CREATE INDEX IF NOT EXISTS idx_run_retry_audit_run_id ON run_retry_audit(run_id)");
     return this.db;
   }
@@ -202,8 +223,8 @@ export class RunRetryAuditStore {
   record(entry: Omit<RunRetryAuditEntry, "id" | "createdAt"> & { createdAt?: number }): void {
     const db = this.ensureDb();
     db.run(
-      `INSERT INTO run_retry_audit (run_id, task_key, actor, action, command, pid, message, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO run_retry_audit (run_id, task_key, actor, action, command, pid, message, queue_claim, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         entry.runId,
         entry.taskKey ?? null,
@@ -212,6 +233,7 @@ export class RunRetryAuditStore {
         entry.command ?? null,
         entry.pid ?? null,
         entry.message ?? null,
+        entry.queueClaim ?? null,
         entry.createdAt ?? Date.now(),
       ],
     );
@@ -262,6 +284,8 @@ export interface SpawnedRetryProcess {
   pid?: number;
   /** Human-readable command line used for the audit log. */
   command: string;
+  /** Queue claim handed to the spawned CLI; its run records it. */
+  queueClaim?: string;
 }
 
 /** A dashboard-scheduled retry waiting for (or being run by) the worker. */
@@ -272,6 +296,8 @@ export interface ScheduledRetry {
   team?: string;
   repo?: string;
   actor: string;
+  /** Queue claim the worker hands the retry's run (see `RunRetryAuditEntry.queueClaim`). */
+  queueClaim?: string;
   status: "pending" | "running" | "done" | "failed";
   message?: string;
   createdAt: number;
@@ -286,6 +312,7 @@ interface ScheduledRetryRow {
   team: string | null;
   repo: string | null;
   actor: string;
+  queue_claim?: string | null;
   status: string;
   message: string | null;
   created_at: number;
@@ -301,6 +328,7 @@ function rowToScheduledRetry(row: ScheduledRetryRow): ScheduledRetry {
     team: row.team ?? undefined,
     repo: row.repo ?? undefined,
     actor: row.actor,
+    ...(row.queue_claim ? { queueClaim: row.queue_claim } : {}),
     status: row.status as ScheduledRetry["status"],
     message: row.message ?? undefined,
     createdAt: row.created_at,
@@ -352,6 +380,7 @@ export class ScheduledRetryStore {
     if (!columns.some((column) => column.name === "repo")) {
       this.db.run("ALTER TABLE scheduled_retries ADD COLUMN repo TEXT");
     }
+    ensureColumn(this.db, "scheduled_retries", "queue_claim");
     this.db.run(
       "CREATE INDEX IF NOT EXISTS idx_scheduled_retries_status ON scheduled_retries(status)",
     );
@@ -371,6 +400,7 @@ export class ScheduledRetryStore {
     team?: string;
     repo?: string;
     actor: string;
+    queueClaim?: string;
     createdAt?: number;
   }): {
     scheduled: boolean;
@@ -381,14 +411,15 @@ export class ScheduledRetryStore {
       return { scheduled: false, reason: "a retry is already scheduled or running" };
     }
     db.run(
-      `INSERT INTO scheduled_retries (task_key, run_id, team, repo, actor, status, created_at)
-       VALUES (?, ?, ?, ?, ?, 'pending', ?)`,
+      `INSERT INTO scheduled_retries (task_key, run_id, team, repo, actor, queue_claim, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`,
       [
         entry.taskKey,
         entry.runId ?? null,
         entry.team ?? null,
         entry.repo ?? null,
         entry.actor,
+        entry.queueClaim ?? null,
         entry.createdAt ?? Date.now(),
       ],
     );
@@ -520,13 +551,15 @@ export function spawnCliForceRetry(options: {
     throw new Error("could not determine the devintern entry point to invoke");
   }
   const args = [script, options.taskKey, "--force"];
+  // The CLI records this claim on its run, so the audit entry links to it.
+  const queueClaim = randomUUID();
   const child = Bun.spawn([process.execPath, ...args], {
     cwd: options.workingDir,
-    env: process.env,
+    env: { ...process.env, [QUEUE_CLAIM_ENV]: queueClaim },
     // Outlive the dashboard request/process so long agent runs survive.
     detached: true,
   });
   child.unref();
   const command = `${basename(process.execPath)} devintern ${options.taskKey} --force`;
-  return { pid: child.pid, command };
+  return { pid: child.pid, command, queueClaim };
 }

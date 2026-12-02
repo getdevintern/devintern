@@ -67,17 +67,24 @@ describe("retryResultFilter", () => {
 });
 
 describe("resolveRetryResults", () => {
-  test("task kind: links the first run of the key started after the retry", () => {
+  test("task kind: links the run that recorded the entry's queue claim", () => {
     const original = run({ id: 1, status: "failed", startedAt: T0 - 60_000 });
     const runs = [
       original,
-      run({ id: 2, startedAt: T0 + 2_000, status: "deferred", outcomeReason: "usage limit" }),
-      run({ id: 3, startedAt: T0 + 90_000 }),
-      run({ id: 4, startedAt: T0 + 3_000, taskKey: "OTHER-1" }),
+      // A worker pickup of the same ticket, earlier than the retry's run.
+      run({ id: 3, startedAt: T0 + 1_000, queueClaim: "worker-poll" }),
+      run({
+        id: 2,
+        startedAt: T0 + 2_000,
+        status: "deferred",
+        outcomeReason: "usage limit",
+        queueClaim: "c-10",
+      }),
+      run({ id: 4, startedAt: T0 + 3_000, taskKey: "OTHER-1", queueClaim: "c-10" }),
     ];
     const [result] = resolveRetryResults(
       original,
-      [entry({ id: 10, createdAt: T0 })],
+      [entry({ id: 10, createdAt: T0, queueClaim: "c-10" })],
       lister(runs),
     );
     expect(result.resultRun).toEqual({
@@ -86,6 +93,26 @@ describe("resolveRetryResults", () => {
       outcomeReason: "usage limit",
       startedAt: T0 + 2_000,
     });
+    expect(result).not.toHaveProperty("queueClaim");
+  });
+
+  test("task kind: an unrelated run of the same ticket is never taken for the retry", () => {
+    // The retry CLI exited before recording a run; a worker poll ran the ticket 6h later.
+    const original = run({ id: 1, status: "failed", startedAt: T0 - 60_000 });
+    const runs = [original, run({ id: 7, startedAt: T0 + 6 * 60 * 60 * 1000 })];
+    const withClaim = resolveRetryResults(
+      original,
+      [entry({ id: 10, createdAt: T0, queueClaim: "c-10" })],
+      lister(runs),
+    );
+    expect(withClaim[0].resultRun).toBeUndefined();
+    // Entries written before claims were recorded are not guessed either.
+    const legacy = resolveRetryResults(
+      original,
+      [entry({ id: 10, createdAt: T0 })],
+      lister([original, run({ id: 7, startedAt: T0 + 1_000 })]),
+    );
+    expect(legacy[0].resultRun).toBeUndefined();
   });
 
   test("injected kind: the re-queued row keeps its key", () => {
@@ -130,11 +157,14 @@ describe("resolveRetryResults", () => {
     const original = run({ id: 1, status: "failed", startedAt: T0 - 60_000 });
     const runs = [
       original,
-      run({ id: 2, startedAt: T0 + 1_000, status: "deferred" }),
-      run({ id: 3, startedAt: T0 + 39_000, status: "deferred" }),
+      run({ id: 2, startedAt: T0 + 1_000, status: "deferred", queueClaim: "c-10" }),
+      run({ id: 3, startedAt: T0 + 39_000, status: "deferred", queueClaim: "c-11" }),
     ];
     // Most recent first, as listForRun returns them.
-    const audit = [entry({ id: 11, createdAt: T0 + 38_000 }), entry({ id: 10, createdAt: T0 })];
+    const audit = [
+      entry({ id: 11, createdAt: T0 + 38_000, queueClaim: "c-11" }),
+      entry({ id: 10, createdAt: T0, queueClaim: "c-10" }),
+    ];
     const results = resolveRetryResults(original, audit, lister(runs));
     expect(results.map((e) => [e.id, e.resultRun?.id])).toEqual([
       [11, 3],
@@ -142,17 +172,39 @@ describe("resolveRetryResults", () => {
     ]);
   });
 
+  test("a claim requeued after a deferred run links its latest run", () => {
+    const original = run({ id: 1, status: "failed", startedAt: T0 - 60_000 });
+    const runs = [
+      original,
+      run({ id: 2, startedAt: T0 + 10, status: "deferred", queueClaim: "c-10" }),
+      run({ id: 3, startedAt: T0 + 20, status: "succeeded", queueClaim: "c-10" }),
+    ];
+    const audit = [
+      entry({ id: 11, createdAt: T0 + 5 }),
+      entry({ id: 10, createdAt: T0, queueClaim: "c-10" }),
+    ];
+    const results = attributeRetryResults(audit, runs, original.id);
+    expect(results.map((e) => [e.id, e.resultRun?.id, e.resultRun?.status])).toEqual([
+      [11, undefined, undefined],
+      [10, 3, "succeeded"],
+    ]);
+  });
+
   test("a second retry whose run has not started yet stays unresolved", () => {
     const original = run({ id: 1, status: "failed", startedAt: T0 - 60_000 });
-    const runs = [original, run({ id: 2, startedAt: T0 + 1_000 })];
-    const audit = [entry({ id: 11, createdAt: T0 + 500 }), entry({ id: 10, createdAt: T0 })];
+    const runs = [original, run({ id: 2, startedAt: T0 + 1_000, queueClaim: "c-10" })];
+    const audit = [
+      entry({ id: 11, createdAt: T0 + 500, queueClaim: "c-11" }),
+      entry({ id: 10, createdAt: T0, queueClaim: "c-10" }),
+    ];
     const results = resolveRetryResults(original, audit, lister(runs));
     expect(results.map((e) => e.resultRun?.id)).toEqual([undefined, 2]);
   });
 
   test("no match: nothing started yet, out of window, or the retried run itself", () => {
-    const original = run({ id: 1, status: "failed", startedAt: T0 + 10 });
-    const runs = [original, run({ id: 2, startedAt: T0 + RETRY_RESULT_WINDOW_MS + 1 })];
+    const local = { origin: "local", taskKey: "local-x" } as const;
+    const original = run({ id: 1, ...local, status: "failed", startedAt: T0 + 10 });
+    const runs = [original, run({ id: 2, ...local, startedAt: T0 + RETRY_RESULT_WINDOW_MS + 1 })];
     const [result] = resolveRetryResults(original, [entry({ id: 1, createdAt: T0 })], lister(runs));
     expect(result.resultRun).toBeUndefined();
   });
@@ -190,13 +242,19 @@ describe("DashboardData.getRetryInfo result runs", () => {
     const store = new RunStore(dbPath);
     const original = store.createRun({ origin: "task", taskKey: "PROJ-9" });
     store.finishRun(original, "failed", "boom");
-    const retried = store.createRun({ origin: "task", taskKey: "PROJ-9" });
+    const retried = store.createRun({ origin: "task", taskKey: "PROJ-9", queueClaim: "c-9" });
     store.finishRun(retried, "deferred", "Agent usage limit reached\nresets at 5pm");
     const startedAt = store.getRun(retried)!.startedAt;
     store.close();
 
     const audit = data.getRetryAuditStore();
-    audit.record({ runId: original, taskKey: "PROJ-9", actor: "a", action: "triggered" });
+    audit.record({
+      runId: original,
+      taskKey: "PROJ-9",
+      actor: "a",
+      action: "triggered",
+      queueClaim: "c-9",
+    });
     audit.record({ runId: original, taskKey: "PROJ-9", actor: "a", action: "failed" });
     // Backdate the triggered entry so it precedes the retried run.
     data.close();

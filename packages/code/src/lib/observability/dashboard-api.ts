@@ -11,6 +11,7 @@
  * state instead of failing, so the dashboard always renders.
  */
 
+import { randomUUID } from "crypto";
 import { existsSync } from "fs";
 import { resolve } from "path";
 
@@ -876,12 +877,15 @@ export async function handleRetryRun(
 
   if (data.retryMode === "schedule") {
     const store = data.getScheduledRetryStore();
+    // Shared by the queued row and its audit entry, so the entry links to the run.
+    const queueClaim = randomUUID();
     const scheduled = store.schedule({
       taskKey,
       runId: id,
       team: run.team,
       repo: run.repo,
       actor: actorLabel,
+      queueClaim,
     });
     if (!scheduled.scheduled) {
       return conflict(`a retry of ${taskKey} is already scheduled or running`);
@@ -892,6 +896,7 @@ export async function handleRetryRun(
       actor: actorLabel,
       action: "scheduled",
       message: "queued for the worker",
+      queueClaim,
     });
     return {
       status: 202,
@@ -931,6 +936,7 @@ export async function handleRetryRun(
     action: "triggered",
     command: spawned.command,
     pid: spawned.pid,
+    ...(spawned.queueClaim ? { queueClaim: spawned.queueClaim } : {}),
   });
 
   return {
