@@ -4,7 +4,7 @@ sidebarLabel: "Agent Skills"
 description: "Use when you want Codex or Claude Code to set up a DevIntern worker, configure a workspace, delegate tasks, or file a bug report."
 section: "Automation"
 order: 1
-dateModified: 2026-11-18
+dateModified: 2026-12-02
 tags: ["skills", "codex", "claude-code", "worker"]
 ---
 
@@ -70,7 +70,7 @@ Running `claude plugin marketplace add getdevintern/devintern --scope project --
 | Skill                                                                                                                   | When to use it                                                                                           | Example prompt                                                                                                                                            |
 | ----------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [devintern-setup](https://github.com/getdevintern/devintern/tree/main/plugins/devintern/skills/devintern-setup)         | First-time installation, account connections, authorization, and worker activation.                      | "Set up a DevIntern worker for this repo using Codex and GitHub Issues. Help me connect the accounts and verify it is ready."                             |
-| [devintern-workspace](https://github.com/getdevintern/devintern/tree/main/plugins/devintern/skills/devintern-workspace) | Existing workspace repositories, teams, routing, schedules, monitors, pipelines, and runtime policy.     | "Add a weekly dependency-health automation for web-app on Mondays at 09:00 in the worker host's timezone, opening a PR for at most one verified upgrade." |
+| [devintern-workspace](https://github.com/getdevintern/devintern/tree/main/plugins/devintern/skills/devintern-workspace) | Existing workspace repositories, teams, routing, schedules, monitors, pipelines, auto-merge, budgets, and runtime policy; diagnosing why work was not picked up. | "Add a weekly dependency-health automation for web-app on Mondays at 09:00 in the worker host's timezone, opening a PR for at most one verified upgrade." |
 | [devintern-delegate](https://github.com/getdevintern/devintern/tree/main/plugins/devintern/skills/devintern-delegate)   | Dispatch agreed implementation work to a registered worker repository without creating a tracker ticket. | "Delegate the checkout retry fix we agreed on to the backend repo through DevIntern. Include the acceptance criteria and return the task ID."             |
 | [devintern-report](https://github.com/getdevintern/devintern/tree/main/plugins/devintern/skills/devintern-report)       | Diagnose a DevIntern failure and file a redacted bug report without leaking secrets or task content.     | "The worker crashed after switching harnesses. Check whether this is a DevIntern bug and, if so, file a report with the last run and the log."            |
 
