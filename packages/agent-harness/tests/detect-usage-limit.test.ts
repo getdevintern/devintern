@@ -554,6 +554,33 @@ describe("detectUsageLimit", () => {
     expect(detectUsageLimit(out, "").limited).toBe(false);
   });
 
+  test("ignores a JSON verdict that quotes limit vocabulary outside an error", () => {
+    // A verify run's approved verdict quoted `rate_limit:*` from the code it
+    // reviewed; the detector killed it and paused Claude Code for an hour.
+    const verdict = JSON.stringify({
+      summary:
+        "get_usage_status (persisted rate_limit:* windows plus readDailyCapStatus) reports quota and insufficient balance states.",
+      issues: [{ priority: "low", issue: "payment required path untested" }],
+      approved: true,
+    });
+    expect(detectUsageLimit(verdict, "").limited).toBe(false);
+    expect(detectUsageLimit("", verdict).limited).toBe(false);
+    expect(detectUsageLimit(JSON.stringify(["rate_limit", "quota"]), "").limited).toBe(false);
+  });
+
+  test("ignores truncated non-error JSON mentioning rate_limit", () => {
+    const truncated = '{"summary":"see rate_limit windows", "approved": tru}';
+    expect(detectUsageLimit(truncated, "").limited).toBe(false);
+  });
+
+  test("detects Anthropic's nested rate_limit_error envelope", () => {
+    const out = JSON.stringify({
+      type: "error",
+      error: { type: "rate_limit_error", message: "Number of requests has exceeded your limit" },
+    });
+    expect(detectUsageLimit(out, "").limited).toBe(true);
+  });
+
   test("detects provider 'Rate limit reached' JSON error", () => {
     const out =
       'Too Many Requests: {"error":{"code":"1302","message":"Rate limit reached for req"}}';
