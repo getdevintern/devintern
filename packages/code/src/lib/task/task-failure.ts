@@ -159,7 +159,7 @@ export async function handleTaskFailure(error: unknown, attempt: TaskAttempt): P
   } catch {
     /* best-effort */
   }
-  // Opt-in (DEVINTERN_AUTO_REPORT): report confirmed DevIntern defects.
+  // Opt-in ([reporting] auto_report): report confirmed DevIntern defects.
   // Never throws, and runs after the failure is recorded and fed back.
   await reportDevInternDefect({
     error,

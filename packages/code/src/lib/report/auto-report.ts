@@ -1,7 +1,8 @@
 /**
  * Automatic DevIntern defect reports for failed task runs (opt-in).
  *
- * When `DEVINTERN_AUTO_REPORT` is on, a failed task run is analysed locally
+ * When `[reporting] auto_report` is on in `workspace.toml` (or
+ * `DEVINTERN_AUTO_REPORT` overrides it), a failed task run is analysed locally
  * ({@link analyzeFailure}). Only a confirmed DevIntern defect is submitted,
  * through the same intake as `devintern report` (devintern.com, or
  * `DEVINTERN_REPORT_URL`). The destination never depends on the task's
@@ -11,8 +12,8 @@
  * - Off by default; when off, nothing is analysed or sent.
  * - Never throws and is bounded by a timeout, so the original task result
  *   (failed run, tracker feedback, exit code) is always preserved.
- * - Never re-enters itself: a process-level flag plus an environment marker
- *   (inherited by any child process) stop recursive analysis.
+ * - One analysis at a time per process: concurrent failures (a worker with
+ *   several task slots) queue behind each other instead of being dropped.
  * - Payloads carry no logs, run history, task content, or identifiers.
  */
 
@@ -28,12 +29,10 @@ import type { SpoolEntry } from "./store";
 import { currentInstallKind, isValidContactEmail, submitWithSpool } from "./submission";
 import type { BugReporter, BugReporterOptions } from "./types";
 
-/** Opt-in switch. */
+/** Environment override for `[reporting] auto_report` (on or off). */
 export const AUTO_REPORT_ENV = "DEVINTERN_AUTO_REPORT";
-/** Contact address for anonymous automatic reports. */
+/** Fallback contact address when `[reporting] contact_email` is unset. */
 export const AUTO_REPORT_EMAIL_ENV = "DEVINTERN_REPORT_EMAIL";
-/** Set while an automatic report is in progress; blocks recursion in children. */
-export const AUTO_REPORT_ACTIVE_ENV = "DEVINTERN_AUTO_REPORT_ACTIVE";
 
 /** Evidence key that marks a payload as an automatic report. */
 export const AUTO_REPORT_EVIDENCE_KEY = "auto-report";
@@ -43,7 +42,6 @@ const DUPLICATE_WINDOW_DAYS = 30;
 
 export type AutoReportOutcome =
   | { status: "disabled" }
-  | { status: "recursive" }
   | { status: "not_reported"; analysis: FailureAnalysis }
   | { status: "duplicate"; analysis: FailureAnalysis; reportId: string; url?: string }
   | { status: "no_contact"; analysis: FailureAnalysis }
@@ -51,10 +49,27 @@ export type AutoReportOutcome =
   | { status: "submit_failed"; analysis: FailureAnalysis; error: string; savedPath?: string }
   | { status: "error"; error: string };
 
-/** Whether automatic defect reports are enabled. */
-export function isAutoReportEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+/** Workspace `[reporting]` settings this module needs. */
+export interface AutoReportSettings {
+  autoReport: boolean;
+  contactEmail?: string;
+}
+
+const ENV_ON = new Set(["1", "true", "yes", "on"]);
+const ENV_OFF = new Set(["0", "false", "no", "off"]);
+
+/**
+ * Whether automatic defect reports are enabled: `DEVINTERN_AUTO_REPORT`
+ * (when set to a recognised value) overrides `[reporting] auto_report`.
+ */
+export function isAutoReportEnabled(
+  settings: AutoReportSettings | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
   const raw = env[AUTO_REPORT_ENV]?.trim().toLowerCase();
-  return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
+  if (raw && ENV_ON.has(raw)) return true;
+  if (raw && ENV_OFF.has(raw)) return false;
+  return settings?.autoReport ?? false;
 }
 
 export interface AutoReportInput {
@@ -67,6 +82,8 @@ export interface AutoReportInput {
 }
 
 export interface AutoReportDeps {
+  /** Workspace `[reporting]` settings; reports are off when omitted. */
+  settings?: AutoReportSettings;
   env?: NodeJS.ProcessEnv;
   configDir?: string;
   cwd?: string;
@@ -83,7 +100,11 @@ export interface AutoReportDeps {
   log?: (message: string) => void;
 }
 
-let running = false;
+/**
+ * Settles when the previous analysis has finished (or its grace period ran
+ * out). Each call waits on it, so concurrent failures run one after another.
+ */
+let queueTail: Promise<void> = Promise.resolve();
 
 /** Find an earlier automatic report with the same defect signature. */
 function findDuplicate(reportDir: string, signature: string, now: Date): SpoolEntry | null {
@@ -107,6 +128,15 @@ function abortableFetch(base: typeof fetch, signal: AbortSignal): typeof fetch {
       signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal,
     });
   return Object.assign(wrapped, base);
+}
+
+/** `[reporting] contact_email`, else `DEVINTERN_REPORT_EMAIL` when valid. */
+function resolveContactEmail(
+  settings: AutoReportSettings | undefined,
+  env: NodeJS.ProcessEnv,
+): string | undefined {
+  const email = settings?.contactEmail ?? env[AUTO_REPORT_EMAIL_ENV]?.trim();
+  return isValidContactEmail(email) ? email : undefined;
 }
 
 async function runAutoReport(
@@ -140,8 +170,7 @@ async function runAutoReport(
   }
 
   const identity = deps.identity ?? readStoredIdentity(deps.configDir);
-  const email = env[AUTO_REPORT_EMAIL_ENV]?.trim();
-  const contactEmail = isValidContactEmail(email) ? email : undefined;
+  const contactEmail = resolveContactEmail(deps.settings, env);
   if (!identity.signedIn && !contactEmail) {
     return { status: "no_contact", analysis };
   }
@@ -213,12 +242,18 @@ export async function maybeAutoReportFailure(
   deps: AutoReportDeps = {},
 ): Promise<AutoReportOutcome> {
   const env = deps.env ?? process.env;
-  if (!isAutoReportEnabled(env)) return { status: "disabled" };
-  if (running || env[AUTO_REPORT_ACTIVE_ENV] === "1") return { status: "recursive" };
+  if (!isAutoReportEnabled(deps.settings, env)) return { status: "disabled" };
 
-  running = true;
-  const previousMarker = env[AUTO_REPORT_ACTIVE_ENV];
-  env[AUTO_REPORT_ACTIVE_ENV] = "1";
+  // Wait for an earlier analysis in this process (another task slot) to
+  // finish, so it can record its report before this one checks for duplicates.
+  const previous = queueTail;
+  let releaseSlot: () => void = () => {};
+  const slot = new Promise<void>((resolve) => {
+    releaseSlot = resolve;
+  });
+  queueTail = previous.then(() => slot);
+  await previous;
+
   const timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -232,18 +267,15 @@ export async function maybeAutoReportFailure(
       } satisfies AutoReportOutcome;
     }
   })();
-  // The recursion guard stays up until the work really settles, even when the
-  // caller stops waiting on a timeout: a later failure in the same process
-  // cannot start a second analysis while this one is still winding down. A
-  // grace period bounds that, so work that never settles cannot silence
-  // every later report in a long batch.
+  // The queue slot stays held until the work really settles, even when the
+  // caller stops waiting on a timeout: the next failure in the same process
+  // does not start while this one is still winding down. A grace period
+  // bounds that, so work that never settles cannot stall every later report.
   let released = false;
   const release = () => {
     if (released) return;
     released = true;
-    if (previousMarker === undefined) delete env[AUTO_REPORT_ACTIVE_ENV];
-    else env[AUTO_REPORT_ACTIVE_ENV] = previousMarker;
-    running = false;
+    releaseSlot();
   };
   void work.finally(release);
   try {
@@ -272,7 +304,6 @@ export function autoReportStage(outcome: AutoReportOutcome): {
 } | null {
   switch (outcome.status) {
     case "disabled":
-    case "recursive":
       return null;
     case "reported":
       return {
@@ -310,7 +341,8 @@ export function autoReportStage(outcome: AutoReportOutcome): {
     case "no_contact":
       return {
         status: "skipped",
-        summary: `DevIntern defect found but not reported: sign in or set ${AUTO_REPORT_EMAIL_ENV}`,
+        summary:
+          "DevIntern defect found but not reported: sign in or set [reporting] contact_email in workspace.toml",
         detail: { reported: false, verdict: "defect", rationale: outcome.analysis.rationale },
       };
     case "submit_failed":
@@ -333,11 +365,10 @@ export function autoReportStage(outcome: AutoReportOutcome): {
   }
 }
 
-/** One console line describing an outcome, or null for disabled/recursive. */
+/** One console line describing an outcome, or null when reports are off. */
 export function autoReportMessage(outcome: AutoReportOutcome): string | null {
   switch (outcome.status) {
     case "disabled":
-    case "recursive":
       return null;
     case "reported":
       return `🐞 Reported a DevIntern issue for this failure: ${outcome.url ?? outcome.reportId}`;
@@ -346,7 +377,7 @@ export function autoReportMessage(outcome: AutoReportOutcome): string | null {
     case "not_reported":
       return `🔎 Failure analysis: ${outcome.analysis.verdict === "task" ? "not a DevIntern defect" : "inconclusive"}; no report sent.`;
     case "no_contact":
-      return `🔎 Failure analysis found a DevIntern defect, but no report was sent. Run \`devintern login\` or set ${AUTO_REPORT_EMAIL_ENV}.`;
+      return `🔎 Failure analysis found a DevIntern defect, but no report was sent. Run \`devintern login\` or set [reporting] contact_email in workspace.toml.`;
     case "submit_failed":
       return `⚠️  DevIntern defect report could not be sent (${outcome.error}). Retry with \`devintern report --from ${outcome.savedPath ?? "<path>"}\`.`;
     case "error":

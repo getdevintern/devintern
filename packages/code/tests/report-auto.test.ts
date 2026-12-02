@@ -1,10 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
-  AUTO_REPORT_ACTIVE_ENV,
   autoReportMessage,
   autoReportStage,
   isAutoReportEnabled,
@@ -20,6 +19,11 @@ import {
 } from "../src/lib/report/failure-analysis";
 import { listSpoolEntries } from "../src/lib/report/store";
 import type { BugReportPayload } from "../src/lib/report/types";
+import { parseWorkspaceConfig } from "../src/lib/workspace/config";
+import {
+  loadWorkspaceReportingSettings,
+  parseReportingSettings,
+} from "../src/lib/workspace/reporting-settings";
 
 const ROOT = "/opt/devintern-code";
 
@@ -69,13 +73,62 @@ function deps(overrides: Partial<AutoReportDeps> = {}): AutoReportDeps {
 }
 
 describe("isAutoReportEnabled", () => {
-  test("is off by default and accepts common truthy values", () => {
-    expect(isAutoReportEnabled({})).toBe(false);
-    expect(isAutoReportEnabled({ DEVINTERN_AUTO_REPORT: "0" })).toBe(false);
-    expect(isAutoReportEnabled({ DEVINTERN_AUTO_REPORT: "false" })).toBe(false);
+  test("follows [reporting] auto_report and is off by default", () => {
+    expect(isAutoReportEnabled(undefined, {})).toBe(false);
+    expect(isAutoReportEnabled({ autoReport: false }, {})).toBe(false);
+    expect(isAutoReportEnabled({ autoReport: true }, {})).toBe(true);
+  });
+
+  test("DEVINTERN_AUTO_REPORT overrides the workspace setting both ways", () => {
     for (const value of ["1", "true", "YES", "on"]) {
-      expect(isAutoReportEnabled({ DEVINTERN_AUTO_REPORT: value })).toBe(true);
+      expect(isAutoReportEnabled({ autoReport: false }, { DEVINTERN_AUTO_REPORT: value })).toBe(
+        true,
+      );
     }
+    for (const value of ["0", "false", "no", "OFF"]) {
+      expect(isAutoReportEnabled({ autoReport: true }, { DEVINTERN_AUTO_REPORT: value })).toBe(
+        false,
+      );
+    }
+    expect(isAutoReportEnabled({ autoReport: true }, { DEVINTERN_AUTO_REPORT: "maybe" })).toBe(
+      true,
+    );
+  });
+});
+
+describe("[reporting] settings", () => {
+  test("parses auto_report and contact_email", () => {
+    const errors: string[] = [];
+    expect(
+      parseReportingSettings({ auto_report: true, contact_email: " ops@example.com " }, errors),
+    ).toEqual({ autoReport: true, contactEmail: "ops@example.com" });
+    expect(parseReportingSettings(undefined, errors)).toEqual({ autoReport: false });
+    expect(errors).toEqual([]);
+  });
+
+  test("rejects unknown keys and bad values", () => {
+    const errors: string[] = [];
+    parseReportingSettings({ auto_report: "yes", contact_email: "nope", extra: 1 }, errors);
+    expect(errors).toHaveLength(3);
+  });
+
+  test("loads from workspace.toml and stays off when the table is invalid", () => {
+    writeFileSync(
+      join(workdir, "workspace.toml"),
+      '[reporting]\nauto_report = true\ncontact_email = "ops@example.com"\n',
+    );
+    expect(loadWorkspaceReportingSettings(workdir)).toEqual({
+      autoReport: true,
+      contactEmail: "ops@example.com",
+    });
+    writeFileSync(join(workdir, "workspace.toml"), "[reporting]\nauto_report = 1\n");
+    expect(loadWorkspaceReportingSettings(workdir)).toEqual({ autoReport: false });
+  });
+
+  test("a bad [reporting] table fails workspace validation", () => {
+    expect(() => parseWorkspaceConfig("[reporting]\nauto_report = 1\n")).toThrow(
+      "[reporting].auto_report must be a boolean.",
+    );
   });
 });
 
@@ -265,20 +318,25 @@ describe("maybeAutoReportFailure", () => {
       { error: devInternTypeError() },
       deps({
         identity: { signedIn: false },
-        env: { DEVINTERN_AUTO_REPORT: "1", DEVINTERN_REPORT_EMAIL: "ops@example.com" },
+        env: {},
+        settings: { autoReport: true, contactEmail: "ops@example.com" },
       }),
     );
     expect(withEmail.status).toBe("reported");
     expect(requests[0]?.contact?.email).toBe("ops@example.com");
+
+    const withEnvEmail = await maybeAutoReportFailure(
+      { error: devInternTypeError("Cannot read properties of null (reading 'other')") },
+      deps({
+        identity: { signedIn: false },
+        env: { DEVINTERN_AUTO_REPORT: "1", DEVINTERN_REPORT_EMAIL: "env@example.com" },
+      }),
+    );
+    expect(withEnvEmail.status).toBe("reported");
+    expect(requests[1]?.contact?.email).toBe("env@example.com");
   });
 
-  test("never recurses and never throws", async () => {
-    const nested = await maybeAutoReportFailure(
-      { error: devInternTypeError() },
-      deps({ env: { DEVINTERN_AUTO_REPORT: "1", [AUTO_REPORT_ACTIVE_ENV]: "1" } }),
-    );
-    expect(nested.status).toBe("recursive");
-
+  test("never throws", async () => {
     const env: NodeJS.ProcessEnv = { DEVINTERN_AUTO_REPORT: "1" };
     const broken = await maybeAutoReportFailure(
       { error: devInternTypeError() },
@@ -290,24 +348,52 @@ describe("maybeAutoReportFailure", () => {
       }),
     );
     expect(broken).toEqual({ status: "error", error: "reporter exploded" });
-    expect(env[AUTO_REPORT_ACTIVE_ENV]).toBeUndefined();
+    expect(env).toEqual({ DEVINTERN_AUTO_REPORT: "1" });
   });
 
-  test("gives up after the timeout and releases the guard after a grace period", async () => {
-    const env: NodeJS.ProcessEnv = { DEVINTERN_AUTO_REPORT: "1" };
+  test("concurrent failures queue instead of being dropped", async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const slow = (async (_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await Bun.sleep(20);
+      inFlight -= 1;
+      requests.push(JSON.parse(String(init?.body)) as BugReportPayload);
+      return respond();
+    }) as typeof fetch;
+    const outcomes = await Promise.all([
+      maybeAutoReportFailure({ error: devInternTypeError() }, deps({ fetchImpl: slow })),
+      maybeAutoReportFailure(
+        { error: devInternTypeError("Cannot read properties of null (reading 'other')") },
+        deps({ fetchImpl: slow }),
+      ),
+      // Same defect as the first: queued behind it, so it sees the first report.
+      maybeAutoReportFailure({ error: devInternTypeError() }, deps({ fetchImpl: slow })),
+    ]);
+    expect(outcomes.map((outcome) => outcome.status)).toEqual([
+      "reported",
+      "reported",
+      "duplicate",
+    ]);
+    expect(maxInFlight).toBe(1);
+    expect(requests).toHaveLength(2);
+  });
+
+  test("gives up after the timeout and frees the queue after a grace period", async () => {
     const outcome = await maybeAutoReportFailure(
       { error: devInternTypeError() },
       deps({
-        env,
         timeoutMs: 20,
         // Ignores the abort signal and never settles.
         fetchImpl: (() => new Promise<Response>(() => {})) as unknown as typeof fetch,
       }),
     );
     expect(outcome.status).toBe("error");
-    expect(env[AUTO_REPORT_ACTIVE_ENV]).toBe("1");
-    await Bun.sleep(60);
-    expect(env[AUTO_REPORT_ACTIVE_ENV]).toBeUndefined();
+    const started = Date.now();
+    const next = await maybeAutoReportFailure({ error: devInternTypeError() }, deps());
+    expect(next.status).toBe("reported");
+    expect(Date.now() - started).toBeGreaterThanOrEqual(10);
   });
 });
 
@@ -430,40 +516,43 @@ describe("analyzeFailure input errors from built-ins", () => {
 });
 
 describe("maybeAutoReportFailure timeout", () => {
-  test("aborts the in-flight submission and keeps the guard until it settles", async () => {
+  test("aborts the in-flight submission and holds the queue until it settles", async () => {
     let aborted = false;
-    let settle: (() => void) | undefined;
-    const settled = new Promise<void>((resolve) => {
-      settle = resolve;
-    });
-    const env: NodeJS.ProcessEnv = { DEVINTERN_AUTO_REPORT: "1" };
+    let firstSettled = false;
     const hanging = ((_input: Parameters<typeof fetch>[0], init?: RequestInit) =>
       new Promise<Response>((_resolve, reject) => {
         init?.signal?.addEventListener("abort", () => {
           aborted = true;
-          // Settle a moment later, like a real socket teardown.
+          // Settle a moment later (within the grace period), like a real
+          // socket teardown.
           setTimeout(() => {
+            firstSettled = true;
             reject(new Error("aborted"));
-            setTimeout(() => settle?.(), 0);
-          }, 30);
+          }, 10);
         });
       })) as unknown as typeof fetch;
 
     const outcome = await maybeAutoReportFailure(
       { error: devInternTypeError() },
-      deps({ env, timeoutMs: 20, fetchImpl: hanging }),
+      deps({ timeoutMs: 20, fetchImpl: hanging }),
     );
     expect(outcome).toEqual({ status: "error", error: "timed out after 20 ms" });
     expect(aborted).toBe(true);
-    // The abandoned attempt is still winding down: a new failure must not start another.
-    expect(env[AUTO_REPORT_ACTIVE_ENV]).toBe("1");
-    expect(
-      (await maybeAutoReportFailure({ error: devInternTypeError() }, deps({ env }))).status,
-    ).toBe("recursive");
-
-    await settled;
-    await Bun.sleep(5);
-    expect(env[AUTO_REPORT_ACTIVE_ENV]).toBeUndefined();
+    expect(firstSettled).toBe(false);
+    // The abandoned attempt is still winding down: the next failure waits for it.
+    let startedAfterSettle: boolean | undefined;
+    const base = deps().fetchImpl!;
+    const next = await maybeAutoReportFailure(
+      { error: devInternTypeError() },
+      deps({
+        fetchImpl: ((input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+          startedAfterSettle = firstSettled;
+          return base(input, init);
+        }) as typeof fetch,
+      }),
+    );
+    expect(next.status).toBe("reported");
+    expect(startedAfterSettle).toBe(true);
   });
 });
 

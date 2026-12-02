@@ -3,7 +3,8 @@
  *
  * Runs after the failed run is recorded and tracker feedback is posted, so it
  * can only add information: the run status, tracker comment, and exit code
- * are already decided. Disabled unless `DEVINTERN_AUTO_REPORT` is set.
+ * are already decided. Disabled unless `[reporting] auto_report` is on in
+ * `workspace.toml` (or `DEVINTERN_AUTO_REPORT` turns it on).
  */
 
 import { VERSION } from "../cli/bootstrap";
@@ -11,6 +12,7 @@ import { resolveRuntimeStateDir } from "../config/config-dir";
 import { autoReportMessage, autoReportStage, maybeAutoReportFailure } from "../report/auto-report";
 import type { AutoReportOutcome } from "../report/auto-report";
 import { recordStageForRun } from "../state/run-recorder";
+import { loadWorkspaceReportingSettings } from "../workspace/reporting-settings";
 
 export interface DefectReportInput {
   error: unknown;
@@ -32,9 +34,13 @@ export async function reportDevInternDefect(input: DefectReportInput): Promise<A
         cliVersion: VERSION,
         ...(input.failedStep ? { failedStep: input.failedStep } : {}),
       },
-      // Same state directory as `devintern report`: the worker workspace for
-      // worker runs, never a `.devintern-code` inside the task's checkout.
-      { configDir: resolveRuntimeStateDir() },
+      {
+        // Read per failure, so a workspace.toml edit applies without a restart.
+        settings: loadWorkspaceReportingSettings(),
+        // Same state directory as `devintern report`: the worker workspace for
+        // worker runs, never a `.devintern-code` inside the task's checkout.
+        configDir: resolveRuntimeStateDir(),
+      },
     );
   } catch (error) {
     outcome = { status: "error", error: (error as Error).message };

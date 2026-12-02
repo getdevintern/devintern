@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -18,7 +18,6 @@ import { WORKER_SUBPROCESS_ENV, resolveRuntimeStateDir } from "../src/lib/config
 
 const ENV_KEYS = [
   "DEVINTERN_AUTO_REPORT",
-  "DEVINTERN_AUTO_REPORT_ACTIVE",
   "DEVINTERN_REPORT_EMAIL",
   "DEVINTERN_REPORT_URL",
   WORKER_SUBPROCESS_ENV,
@@ -107,7 +106,12 @@ describe("handleTaskFailure automatic defect reports", () => {
   });
 
   test("records a reported defect on the failed run with the failed step", async () => {
-    process.env.DEVINTERN_AUTO_REPORT = "1";
+    // Turned on in workspace.toml, with its contact address (no env override).
+    delete process.env.DEVINTERN_REPORT_EMAIL;
+    writeFileSync(
+      join(workspace, "workspace.toml"),
+      '[reporting]\nauto_report = true\ncontact_email = "ops@example.com"\n',
+    );
     const bodies: Array<{ description?: string }> = [];
     serveReports(async (request) => {
       bodies.push((await request.json()) as { description?: string });
@@ -125,7 +129,6 @@ describe("handleTaskFailure automatic defect reports", () => {
     const reportDir = join(resolveRuntimeStateDir(), "reports");
     expect(reportDir.startsWith(workspace)).toBe(true);
     expect(existsSync(reportDir) && listSpoolEntries(reportDir).length).toBe(1);
-    expect(process.env.DEVINTERN_AUTO_REPORT_ACTIVE).toBeUndefined();
   });
 
   test("a failing intake keeps the original result and records the failure", async () => {
