@@ -765,6 +765,17 @@ describe("worker stats formatter", () => {
     });
     expect(out).toContain("Success rate:     100% (excludes auto-merge)");
     expect(out).not.toContain("Auto-merge:");
+    expect(out).not.toContain("Interrupted:");
+  });
+
+  test("reports runs interrupted by a worker stop on their own line", () => {
+    const stats = statsFor([{ origin: "task", status: "succeeded" }]);
+    const out = renderStats({ window: "all", stats: { ...stats, interruptedByStop: 2 } });
+    expect(out).toContain(
+      "Interrupted:      2 runs by a worker stop (resumed separately, excluded from rates)",
+    );
+    const single = renderStats({ window: "all", stats: { ...stats, interruptedByStop: 1 } });
+    expect(single).toContain("Interrupted:      1 run by a worker stop");
   });
 
   test("shows no headline rates when only auto-merge runs finished", () => {

@@ -581,6 +581,11 @@ export interface StatsResponse {
       medianDurationMs: number | null;
     }[];
     byOrigin: Record<RunOrigin, number>;
+    /**
+     * Failed runs a clean worker stop interrupted (resumed in a new run), left
+     * out of the rates and harness rows. Absent from older workers.
+     */
+    interruptedByStop?: number;
     /** Terminal-status counts per origin. Absent from older workers. */
     byOriginStatus?: Record<
       RunOrigin,
