@@ -10,7 +10,7 @@ Agent Skills that teach Claude Code to set up a self-hosted [DevIntern](https://
 | Skill                                                      | Purpose                                                                         |
 | ---------------------------------------------------------- | ------------------------------------------------------------------------------- |
 | [devintern-setup](skills/devintern-setup/SKILL.md)         | Install DevIntern Code, connect code-host and tracker accounts, start a worker. |
-| [devintern-workspace](skills/devintern-workspace/SKILL.md) | Change repositories, routing, schedules, monitors, and policies of a worker.    |
+| [devintern-workspace](skills/devintern-workspace/SKILL.md) | Change repositories, routing, schedules, monitors, auto-merge, limits, and policies of a worker; diagnose why work was not picked up. |
 | [devintern-delegate](skills/devintern-delegate/SKILL.md)   | Queue agreed work as an ad-hoc task on a registered worker repository.          |
 | [devintern-report](skills/devintern-report/SKILL.md)       | Diagnose a DevIntern failure and file a redacted bug report.                    |
 
