@@ -25,7 +25,6 @@
  */
 
 import { startFirstTickInBackground } from "./background-tick";
-import { POLL_PHASE_TIMEOUT_MS, withPollDeadline } from "./poll-deadline";
 import { spawn } from "child_process";
 
 import type { ChangeDetector } from "./change-detector";
@@ -141,11 +140,6 @@ export interface TaskPollingAcquirerOptions {
   harnessBlockedUntil?: () => number | undefined;
   /** Clock for the waiting re-check backoff (injected for tests). */
   now?: () => number;
-  /**
-   * Deadline for each tracker phase of a tick (detection, search, actioned
-   * check); default {@link POLL_PHASE_TIMEOUT_MS}. Injected for tests.
-   */
-  phaseTimeoutMs?: number;
   verbose?: boolean;
 }
 
@@ -399,9 +393,7 @@ export class TaskPollingAcquirer implements Acquirer {
    * (unless overridden for a manual run or startup catch-up). The scheduled
    * executions are awaited only after the busy gate is released, so the next
    * interval tick keeps polling and fills free concurrency slots while the
-   * current batch runs. Each tracker phase is bounded by `phaseTimeoutMs`, so
-   * a request that never answers fails the tick with a log line instead of
-   * holding the busy gate forever.
+   * current batch runs.
    */
   async tick(bypass: { ignoreGate?: boolean } = {}): Promise<void> {
     if (this.busy) {
@@ -426,10 +418,7 @@ export class TaskPollingAcquirer implements Acquirer {
       // deciding whether this tick has work to evaluate.
       this.loadPendingRescans(detector.source);
       cursorBefore = workerState.getCursor(detector.source)?.cursorValue ?? null;
-      const detection = await this.withinDeadline(
-        detector.changesSince(cursorBefore),
-        "change detection",
-      );
+      const detection = await detector.changesSince(cursorBefore);
       nextCursor = detection.nextCursor;
       // A task edited mid-run or deferred keeps a pending stamp. Re-evaluate
       // once its run has settled — not on every tick — so the cursor can
@@ -440,7 +429,7 @@ export class TaskPollingAcquirer implements Acquirer {
       );
 
       if (detection.changed || hasReadyPending) {
-        const { tasks } = await this.withinDeadline(searchTasks(query), "task search");
+        const { tasks } = await searchTasks(query);
         const skipped: string[] = [];
         const actionedSkips: string[] = [];
         const heldSkips: string[] = [];
@@ -459,10 +448,7 @@ export class TaskPollingAcquirer implements Acquirer {
         // batching keeps the async tracker reads out of the per-task claim loop
         // so releasing the busy gate is not delayed by an in-flight execution
         // starting mid-loop (see the pending-rescan timing the tests pin).
-        const actionedKeys = await this.withinDeadline(
-          this.resolveActionedKeys(tasks),
-          "actioned check",
-        );
+        const actionedKeys = await this.resolveActionedKeys(tasks);
         const held = new Set([...heldBefore, ...this.heldKeys()]);
 
         for (const task of tasks) {
@@ -660,15 +646,6 @@ export class TaskPollingAcquirer implements Acquirer {
   private async isActionedUnchanged(task: ReadyTask): Promise<boolean> {
     if (!this.options.isTaskActionedUnchanged) return false;
     return this.options.isTaskActionedUnchanged(task);
-  }
-
-  /**
-   * Bound one tracker phase of the tick. A request that never answers would
-   * otherwise keep `busy` set forever and silently skip every later tick; on
-   * timeout the tick fails like any tracker error (cursor kept, logged once).
-   */
-  private withinDeadline<T>(promise: Promise<T>, phase: string): Promise<T> {
-    return withPollDeadline(promise, this.options.phaseTimeoutMs ?? POLL_PHASE_TIMEOUT_MS, phase);
   }
 
   /**
