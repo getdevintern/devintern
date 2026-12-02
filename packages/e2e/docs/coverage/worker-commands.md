@@ -102,29 +102,29 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Escalated, abandoned, and PR-closed dependencies.
 - Last reviewed: 2026-11-21
 
-### `worker cancel`: withdraw a pending ad-hoc task
+### `worker cancel`: withdraw a pending ad-hoc task, stop a running one
 
 - Surface: `devintern worker` surface
 - Status: `default`
-- Evidence: `tests/local/worker-cancel.test.ts`: `cancelled`, `already_cancelled` (first reason kept), and `not_found` outcomes and exit codes; the task moves to `cancelled` in `worker queue --json` and never runs; a background `worker add --wait --json` exits 3 with `status: "cancelled"`; a running task returns `already_started`, exit 1, and completes; an `--after` dependent of a cancelled task is `blocked` (`bun run --filter @devintern/e2e test`)
-- Missing: — (the dashboard **Cancel task** action and the `--resume` refusal have their own rows below).
-- Last reviewed: 2026-11-22
+- Evidence: `tests/local/worker-cancel.test.ts`: `cancelled`, `already_cancelled` (first reason kept), and `not_found` outcomes and exit codes; the task moves to `cancelled` in `worker queue --json` and never runs; a background `worker add --wait --json` exits 3 with `status: "cancelled"`; a running slow task is cancelled to `cancelled` (its run settles `abandoned` and its branch is kept instead of being pushed); an `--after` dependent of a cancelled task is `blocked` (`bun run --filter @devintern/e2e test`)
+- Missing: — (the dashboard **Cancel task** action and the `--resume` conditional refusal have their own rows below).
+- Last reviewed: 2026-12-02
 
-### Dashboard Cancel task (`POST /api/tasks/:id/cancel`): withdraw a pending ad-hoc task
+### Dashboard Cancel task (`POST /api/tasks/:id/cancel`): withdraw a pending ad-hoc task or stop a running one
 
 - Surface: `devintern worker` surface
 - Status: `default`
-- Evidence: `tests/local/worker-cancel.test.ts` ("dashboard Cancel task …"), against a standalone `devintern dashboard` on the same workspace: by task key with `{ "reason": "e2e" }`, 200 `cancelled`, a background `worker add --wait --json` exits 3 with `status: "cancelled"`, and `worker queue --json` lists it as cancelled by `dashboard` with the reason; by numeric row id, 200 with the task key; a repeat returns 200 `already_cancelled`, an unknown key 404 `not_found`, a running task 409 `already_started` (it still succeeds), and a finished task 409 `already_finished`; a POST without the Origin/Content-Type guard headers (403), a numeric reason, and a 501-character reason (400) leave the row pending; after a later task completes, the cancelled tasks have no run and no branch on the bare remote (`bun run --filter @devintern/e2e test`)
+- Evidence: `tests/local/worker-cancel.test.ts` ("dashboard Cancel task …"), against a standalone `devintern dashboard` on the same workspace: by task key with `{ "reason": "e2e" }`, 200 `cancelled`, a background `worker add --wait --json` exits 3 with `status: "cancelled"`, and `worker queue --json` lists it as cancelled by `dashboard` with the reason; by numeric row id, 200 with the task key; a repeat returns 200 `already_cancelled`, an unknown key 404 `not_found`, and a running slow task answers 200/202 with `cancelled`/`cancelling` before settling `cancelled` (its run `abandoned`); a POST without the Origin/Content-Type guard headers (403), a numeric reason, and a 501-character reason (400) leave the row pending; after a later task completes, the pending-cancelled tasks have no run and no branch on the bare remote while the running cancel kept its branch only locally (`bun run --filter @devintern/e2e test`)
 - Missing: The dashboard UI button itself (the test calls the API the button uses); an empty-body or malformed-JSON POST.
-- Last reviewed: 2026-11-22
+- Last reviewed: 2026-12-02
 
-### `worker add --resume` refuses a cancelled task
+### `worker add --resume` refuses a task cancelled while still pending
 
 - Surface: `devintern worker` surface
 - Status: `default`
-- Evidence: `tests/local/worker-cancel.test.ts` ("dashboard Cancel task …"): `worker add --resume <key> --json` on each dashboard-cancelled task exits non-zero, prints nothing on stdout, and names the task with "a cancelled task cannot be resumed" on stderr; `worker queue --json` gains no pending row and still lists the task as cancelled with its original actor and reason (`bun run --filter @devintern/e2e test`)
-- Missing: `--resume --wait` on a cancelled task; a task cancelled through the CLI (the refusal does not depend on the actor).
-- Last reviewed: 2026-11-22
+- Evidence: `tests/local/worker-cancel.test.ts` ("dashboard Cancel task …"): `worker add --resume <key> --json` on each pending-cancelled task exits non-zero, prints nothing on stdout, and names the task with "a cancelled task cannot be resumed" on stderr; `worker queue --json` gains no pending row and still lists the task as cancelled with its original actor and reason. A task cancelled while running keeps its run and branch, so `--resume` may continue it (`bun run --filter @devintern/e2e test`)
+- Missing: `--resume --wait` on a running-cancelled task; a task cancelled through the CLI (the refusal does not depend on the actor).
+- Last reviewed: 2026-12-02
 
 ### Read-only worker commands (status, overview, stats, prs, automations, logs, runs) and --json parity with the dashboard API
 
@@ -328,23 +328,24 @@ running, re-cancels it, cancels an unknown key, and checks that an `--after`
 dependent of the cancelled task is `blocked`. With the daemon running a slow
 task in the only slot, it cancels a second task that a background
 `worker add --wait --json` is waiting on (the waiter exits 3 with
-`status: "cancelled"`), confirms cancelling the running task exits 1 and that
-task still succeeds, and runs a later task to completion to show no cancelled
-or blocked task ever started.
+`status: "cancelled"`), cancels the running slow task (its row settles
+`cancelled` and its run `abandoned`, with the branch kept), and runs a later
+task to completion to show no pending-cancelled or blocked task ever started.
 
 A second test in the same file drives the dashboard **Cancel task** API
 (`POST /api/tasks/:id/cancel`) on a standalone `devintern dashboard` bound to an
 ephemeral loopback port against the same workspace. With no worker running, it
 checks that a POST without the write-guard headers, a numeric reason, and a
 501-character reason are rejected without changing the row, then cancels that
-task by its numeric row id. With a slow task in the only slot, it gets 409
-`already_started` for the running task, cancels a task a background
-`worker add --wait --json` is waiting on (exit 3, `status: "cancelled"`), and
-checks `already_cancelled`, `not_found`, and, once the slow task succeeds,
-`already_finished`. `worker add --resume` on each cancelled task exits non-zero
-with "a cancelled task cannot be resumed" and enqueues nothing. A later task
-then completes, and the cancelled tasks have no run and no branch on the bare
-remote. This test keeps the default `--create-pr` task args, so runs push to the
+task by its numeric row id. With a slow task in the only slot, it cancels a task
+a background `worker add --wait --json` is waiting on (exit 3,
+`status: "cancelled"`), stops the running slow task (200/202
+`cancelled`/`cancelling`), and checks `already_cancelled` and `not_found`.
+`worker add --resume` on each pending-cancelled task exits non-zero with
+"a cancelled task cannot be resumed" and enqueues nothing; a running-cancelled
+task keeps its branch and run so it can be resumed. A later task
+then completes, and the pending-cancelled tasks have no run and no branch on the
+bare remote while the running cancel never pushed its branch. This test keeps the default `--create-pr` task args, so runs push to the
 bare remote.
 
 Prerequisites: the built CLI only (no tracker, code host, network, or

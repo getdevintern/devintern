@@ -9,8 +9,10 @@ import { RunStore } from "../src/lib/state/run-recorder";
 import { InjectedTaskAcquirer } from "../src/lib/workspace/injected-acquirer";
 import { cancelRunningInjectedTask } from "../src/lib/workspace/injected-cancel";
 import { cancelTaskAction } from "../src/lib/workspace/cancel-task";
+import { runWorkerAdd } from "../src/lib/workspace/add-command";
 import { workspaceConfigPath, workspaceDbPath } from "../src/lib/workspace/paths";
 import { readProcessStartTime } from "../src/lib/workspace/injected-recovery";
+import { handleWorkerControlRequest } from "../src/lib/worker/control-handler";
 import { processGroupAlive, stopProcessGroup } from "../src/lib/worker/process-group";
 
 const WORKSPACE_TOML = `[defaults]
@@ -248,6 +250,116 @@ describe("cancelling a running ad-hoc task", () => {
       expect(runs.getRun(runId)!.status).toBe("succeeded");
     } finally {
       runs.close();
+    }
+  });
+
+  test("requestCancel refuses a running row this process did not claim", () => {
+    seed("local-a");
+    withStore((store) => store.claimNext());
+    const store = new InjectedTaskStore(dbPath);
+    const acquirer = new InjectedTaskAcquirer({
+      store,
+      intervalSeconds: 3_600,
+      execute: async () => true as const,
+    });
+    try {
+      expect(acquirer.ownsRunning("local-a")).toBe(false);
+      expect(acquirer.requestCancel("local-a", { actor: "cli" })).toBe(false);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("the control handler stops a surviving child when the worker owns no controller", async () => {
+    seed("local-a");
+    const pid = spawnTerminatingGroup();
+    withStore((store) => {
+      const claimed = store.claimNext()!;
+      store.setChildPid(claimed.id, pid, readProcessStartTime(pid) ?? Date.now());
+    });
+    const store = new InjectedTaskStore(dbPath);
+    const acquirer = new InjectedTaskAcquirer({
+      store,
+      intervalSeconds: 3_600,
+      execute: async () => true as const,
+    });
+    try {
+      const status = await handleWorkerControlRequest(
+        {
+          workspaceDir: dir,
+          dbPath,
+          store,
+          requestCancel: (taskKey, options) => acquirer.requestCancel(taskKey, options),
+          failover: () => null,
+          clearPersistedLimit: () => undefined,
+          persistLimit: () => undefined,
+          now: () => Date.now(),
+          log: () => undefined,
+        },
+        {
+          id: "control-1",
+          pid: process.pid,
+          requestedAt: Date.now(),
+          kind: "cancel-task",
+          taskKey: "local-a",
+          actor: "cli",
+          reason: "operator stop",
+        },
+      );
+      expect(status).toMatchObject({ state: "done", outcome: "cancelled" });
+      expect(processGroupAlive(pid)).toBe(false);
+      expect(store.getByTaskKey("local-a")).toMatchObject({
+        status: "cancelled",
+        cancelledBy: "cli",
+        cancelReason: "operator stop",
+      });
+    } finally {
+      store.close();
+    }
+  });
+
+  test("a running cancel with a recorded run can be resumed on the same branch", async () => {
+    process.env.DEVINTERN_SKIP_LICENSE_CHECK = "1";
+    try {
+      seed("local-a");
+      const pid = spawnTerminatingGroup();
+      withStore((store) => {
+        const claimed = store.claimNext()!;
+        store.setChildPid(claimed.id, pid, readProcessStartTime(pid) ?? Date.now());
+      });
+      const { runId, runs } = addRunWithBranch("local-a", "feature/local-a");
+      const store = new InjectedTaskStore(dbPath);
+      try {
+        const report = await cancelTaskAction({
+          store,
+          workspaceDir: dir,
+          taskKey: "local-a",
+          actor: "cli",
+          waitMs: 5_000,
+        });
+        expect(report.outcome).toBe("cancelled");
+        expect(runs.getRun(runId)).toMatchObject({
+          status: "abandoned",
+          branch: "feature/local-a",
+        });
+
+        const cap = { out: [] as string[], err: [] as string[] };
+        const code = await runWorkerAdd(
+          ["--workspace", workspaceConfigPath(dir), "--resume", "local-a", "--json"],
+          { log: (message) => cap.out.push(message), error: (message) => cap.err.push(message) },
+        );
+        expect(code, cap.err.join("\n")).toBe(0);
+        expect(JSON.parse(cap.out.at(-1)!)).toMatchObject({
+          taskKey: "local-a",
+          status: "pending",
+        });
+        expect(store.getByTaskKey("local-a")!.status).toBe("pending");
+      } finally {
+        store.close();
+        runs.close();
+      }
+    } finally {
+      delete process.env.DEVINTERN_SKIP_LICENSE_CHECK;
     }
   });
 });

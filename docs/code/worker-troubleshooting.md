@@ -144,7 +144,7 @@ Search the worker log for `[poll:<tracker>]` lines (for example `[poll:jira]`):
 | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
 | `📌 picking up KEY`                                              | Picked up on this poll.                                                                                      |
 | `⏳ KEY deferred; will retry next poll`                          | The repository was busy. It is retried automatically.                                                        |
-| `⏳ pickup paused: no agent harness is available until …`        | Every harness in `AGENT_HARNESS` is usage-limited. Pickup resumes when a limit resets.                       |
+| `⏳ pickup paused: no agent harness is available until …`        | Every harness in `AGENT_HARNESS` is usage-limited. Pickup resumes when a limit resets. If the reset is wrong (the quota came back early, or the limit was detected by mistake), run `devintern worker harness clear-limit <harness>`; a real limit will be hit again. |
 | `⏭️ KEY skipped (previous attempt reported incomplete; ticket unchanged)` | Edit or comment on the ticket to [retry it](#re-running-a-task).                                    |
 | `⏭️ skipping KEY (already processed at this update)`             | Already picked up at this version. Edit or comment on it.                                                    |
 | `⏭️ skipping KEY (already actioned; no change since the PR)`     | A PR already exists. See [Tickets already actioned after a PR](#tickets-already-actioned-after-a-pr).        |

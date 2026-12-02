@@ -93,4 +93,4 @@ This changes DevIntern's bookkeeping, not the account's quota: if the account re
 
 ## Dashboard actions
 
-The Overview's **Queued** list and task rows show edited count and cancellation progress. **Cancel task** works for pending and running rows, and the harness section offers **Clear limit**. The dashboard API exposes the same operations: `PATCH /api/tasks/:key`, `GET /api/tasks/:key`, `POST /api/tasks/:id/cancel`, `POST /api/tasks/:key/resume`, and `POST /api/harnesses/:name/clear-limit`.
+The Overview's **Queued** list and task rows show edited count and cancellation progress. **Cancel task** in the queued view withdraws a pending row; a running row is cancelled through `POST /api/tasks/:id/cancel` (the active-work view has no button yet), and the harness section offers **Clear limit**. The dashboard API exposes the same operations: `PATCH /api/tasks/:key`, `GET /api/tasks/:key`, `POST /api/tasks/:id/cancel`, `POST /api/tasks/:key/resume`, and `POST /api/harnesses/:name/clear-limit`.

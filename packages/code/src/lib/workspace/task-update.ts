@@ -31,7 +31,11 @@ import type {
   InjectedTaskUpdateOutcome,
 } from "../state/injected-tasks";
 import { extractDependsOn } from "../utils/general";
-import { MAX_INJECTED_BODY_CHARS, rewriteInjectedTaskFile } from "./injected-enqueue";
+import {
+  dependencySupportError,
+  MAX_INJECTED_BODY_CHARS,
+  rewriteInjectedTaskFile,
+} from "./injected-enqueue";
 
 /** Upper bound on one dependency key (matches the dashboard request parser). */
 const MAX_DEPENDENCY_KEY_CHARS = 200;
@@ -65,6 +69,14 @@ export interface ResolvedInjectedTaskEdit {
   agent?: AgentSelection;
   /** Body `Depends on:` keys ignored because no ad-hoc task has them. */
   ignoredDependencies: string[];
+  /** Non-fatal note the caller should surface (a mode with no dependency). */
+  warning?: string;
+}
+
+/** Workspace-level facts that constrain an edit but are not edit fields. */
+export interface InjectedTaskEditOptions {
+  /** Set in automations-only mode: adding a dependency is refused with this reason. */
+  dependenciesUnsupported?: string;
 }
 
 export type EditResolution =
@@ -141,9 +153,10 @@ function resolveDependencies(
     clear: boolean;
     body: string | undefined;
     mode: DependencyMode | undefined;
+    dependenciesUnsupported: string | undefined;
   },
 ): EditResolution {
-  const { additions, removals, clear, body, mode } = input;
+  const { additions, removals, clear, body, mode, dependenciesUnsupported } = input;
   const removed = new Set(removals.map((key) => key.trim()).filter(Boolean));
   for (const key of removed) {
     if (key.length > MAX_DEPENDENCY_KEY_CHARS) {
@@ -191,6 +204,8 @@ function resolveDependencies(
   ];
   const cycle = findDependencyCycle(task.taskKey, dependsOn, (key) => store.dependenciesOf(key));
   if (cycle) return { ok: false, error: `dependency cycle: ${cycle.join(" → ")}` };
+  const unsupported = dependencySupportError(dependsOn, dependenciesUnsupported);
+  if (unsupported) return { ok: false, error: unsupported };
   return {
     ok: true,
     edit: {
@@ -213,6 +228,7 @@ export function resolveInjectedTaskEdit(
   store: InjectedTaskStore,
   task: InjectedTask,
   fields: InjectedTaskEditFields,
+  options: InjectedTaskEditOptions = {},
 ): EditResolution {
   const title = fields.title?.trim();
   if (fields.title !== undefined && !title) {
@@ -232,18 +248,24 @@ export function resolveInjectedTaskEdit(
     clear: fields.clearAfter === true,
     body: fields.body,
     mode: fields.dependencyMode,
+    dependenciesUnsupported: options.dependenciesUnsupported,
   });
   if (!dependencies.ok) return dependencies;
   const dependent = (dependencies.edit.dependsOn ?? task.dependsOn).length > 0;
-  if (fields.dependencyMode !== undefined && !dependent) {
-    return { ok: false, error: "--stack / --wait-merge has no effect without a dependency." };
-  }
+  // `worker add` warns instead of failing when a mode is set without a
+  // dependency; mirror that so changing the mode keeps working.
+  const warning =
+    fields.dependencyMode !== undefined && !dependent
+      ? `${fields.dependencyMode === "stacked" ? "--stack" : "--wait-merge"} has no effect ` +
+        "without a dependency."
+      : undefined;
   return {
     ok: true,
     edit: {
       ...(title !== undefined ? { title } : {}),
       ...dependencies.edit,
       ...(fields.agent ? { agent: fields.agent } : {}),
+      ...(warning ? { warning } : {}),
     },
   };
 }
@@ -253,6 +275,8 @@ export interface InjectedTaskUpdateReport {
   taskKey: string;
   outcome: InjectedTaskUpdateOutcome;
   message: string;
+  /** Non-fatal note (a dependency mode set without a dependency). */
+  warning?: string;
   task?: InjectedTask;
 }
 
@@ -286,7 +310,7 @@ export function updateInjectedTask(
   store: InjectedTaskStore,
   taskKey: string,
   fields: InjectedTaskEditFields,
-  options: { actor: string; now?: number },
+  options: { actor: string; now?: number; dependenciesUnsupported?: string },
 ): InjectedTaskUpdateReport {
   const task = store.getByTaskKey(taskKey);
   if (!task)
@@ -299,7 +323,9 @@ export function updateInjectedTask(
     const outcome = task.status === "running" ? "claimed_elsewhere" : "already_finished";
     return { taskKey, outcome, message: describeOutcome(taskKey, outcome, task), task };
   }
-  const resolved = resolveInjectedTaskEdit(store, task, fields);
+  const resolved = resolveInjectedTaskEdit(store, task, fields, {
+    dependenciesUnsupported: options.dependenciesUnsupported,
+  });
   if (!resolved.ok) throw new InjectedTaskEditError(resolved.error);
   const edit = resolved.edit;
   // Re-evaluate immediately so `queue --json` reports the post-edit verdict.
@@ -329,6 +355,7 @@ export function updateInjectedTask(
     taskKey,
     outcome: result.outcome,
     message: describeOutcome(taskKey, result.outcome, result.task),
+    ...(edit.warning ? { warning: edit.warning } : {}),
     ...(result.task ? { task: result.task } : {}),
   };
 }

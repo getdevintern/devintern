@@ -11,6 +11,7 @@ import {
 } from "../src/lib/acquirers/task-polling";
 import type { ReadyTask, TaskExecutionResult } from "../src/lib/acquirers/task-polling";
 import type { PickupGate } from "../src/lib/worker/schedule";
+import { processGroupAlive } from "../src/lib/worker/process-group";
 import { TASK_POLL_LAST_DRAIN_KEY, WorkerState } from "../src/lib/state/worker-state";
 import { WebhookQueue } from "../src/lib/state/webhook-queue";
 import {
@@ -78,6 +79,43 @@ describe("runTaskViaCli", () => {
       expect(result).toBe("interrupted");
     } finally {
       process.argv[1] = originalArgv1;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a cancelled child that ignores SIGTERM is SIGKILLed after the requested grace", async () => {
+    const dir = uniqueDir("task-via-cli-stubborn");
+    mkdirSync(dir, { recursive: true });
+    const script = join(dir, "fake-stubborn.ts");
+    writeFileSync(script, "process.on('SIGTERM', () => {});\nsetInterval(() => {}, 1000);\n");
+    const originalArgv1 = process.argv[1];
+    const controller = new AbortController();
+    let pid: number | undefined;
+    const started = Date.now();
+    try {
+      process.argv[1] = script;
+      const result = await runTaskViaCli("local-stubborn", [], {
+        env: { ...process.env },
+        signal: controller.signal,
+        onChildSpawn: (childPid) => {
+          pid = childPid;
+          setTimeout(() => controller.abort({ cancelGraceMs: 300 }), 50);
+        },
+      });
+      const elapsed = Date.now() - started;
+      expect(result).toBe("interrupted");
+      expect(elapsed).toBeGreaterThanOrEqual(250);
+      expect(pid).toBeGreaterThan(0);
+      expect(processGroupAlive(pid!)).toBe(false);
+    } finally {
+      process.argv[1] = originalArgv1;
+      if (pid !== undefined) {
+        try {
+          process.kill(-pid, "SIGKILL");
+        } catch {
+          // Already gone.
+        }
+      }
       rmSync(dir, { recursive: true, force: true });
     }
   });

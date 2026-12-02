@@ -18,6 +18,8 @@ import { InjectedTaskStore } from "../state/injected-tasks";
 import { collectInjectedTaskDetails } from "./task-show";
 import type { InjectedTaskDetails } from "./task-show";
 import { InjectedTaskEditError, parseAgentEdit, updateInjectedTask } from "./task-update";
+import { loadWorkspaceConfig } from "./config";
+import { injectedDependenciesUnsupported } from "./worker-mode";
 import { resolveWorkspaceDir, workspaceConfigPath, workspaceDbPath } from "./paths";
 
 export interface WorkerTaskCommandOptions {
@@ -181,14 +183,24 @@ function resolveBodyFile(path: string, options: WorkerTaskCommandOptions): strin
 function resolveSelectedWorkspace(
   workspacePath: string | undefined,
   error: (message: string) => void,
-): { dir: string } | null {
+): { dir: string; configPath: string } | null {
   const dir = workspacePath ? dirname(resolve(workspacePath)) : resolveWorkspaceDir();
   const configPath = workspacePath ? resolve(workspacePath) : workspaceConfigPath(dir);
   if (!existsSync(configPath)) {
     error(`❌ No workspace.toml at ${configPath}.`);
     return null;
   }
-  return { dir };
+  return { dir, configPath };
+}
+
+/** Why dependencies are refused in this workspace, or undefined when allowed. */
+function dependenciesUnsupportedFor(configPath: string): string | undefined {
+  try {
+    return injectedDependenciesUnsupported(loadWorkspaceConfig(configPath));
+  } catch {
+    // The row can still be edited; an unreadable config is reported elsewhere.
+    return undefined;
+  }
 }
 
 /** Run `worker task <subcommand>`. Returns the process exit code. */
@@ -214,7 +226,12 @@ export async function runWorkerTaskCommand(
   try {
     return parsed.kind === "show"
       ? await runTaskShow(store, workspace.dir, parsed, log, error)
-      : runTaskUpdate(store, parsed, options, log, error);
+      : runTaskUpdate(parsed, options, {
+          store,
+          log,
+          error,
+          dependenciesUnsupported: dependenciesUnsupportedFor(workspace.configPath),
+        });
   } finally {
     store.close();
   }
@@ -282,6 +299,7 @@ function reportPayload(report: ReturnType<typeof updateInjectedTask>) {
     taskKey: report.taskKey,
     outcome: report.outcome,
     message: report.message,
+    ...(report.warning ? { warning: report.warning } : {}),
     ...(report.task
       ? {
           editCount: report.task.editCount,
@@ -301,12 +319,16 @@ function reportPayload(report: ReturnType<typeof updateInjectedTask>) {
 }
 
 function runTaskUpdate(
-  store: InjectedTaskStore,
   parsed: Extract<ParsedTaskArgs, { kind: "update" }>,
   options: WorkerTaskCommandOptions,
-  log: (message: string) => void,
-  error: (message: string) => void,
+  context: {
+    store: InjectedTaskStore;
+    log: (message: string) => void;
+    error: (message: string) => void;
+    dependenciesUnsupported: string | undefined;
+  },
 ): number {
+  const { store, log, error, dependenciesUnsupported } = context;
   const fields = parsed.fields;
   const body = resolveUpdateBody(fields, options, error);
   if (!body) return 1;
@@ -325,9 +347,15 @@ function runTaskUpdate(
         ...(fields.dependencyMode ? { dependencyMode: fields.dependencyMode } : {}),
         ...(agent ? { agent } : {}),
       },
-      { actor: "cli" },
+      {
+        actor: "cli",
+        ...(dependenciesUnsupported !== undefined ? { dependenciesUnsupported } : {}),
+      },
     );
     const payload = reportPayload(report);
+    if (report.warning) {
+      (parsed.json ? error : log)(`⚠️  ${report.warning}`);
+    }
     if (report.outcome === "updated") {
       log(parsed.json ? JSON.stringify(payload) : `✅ ${report.message}`);
       return 0;

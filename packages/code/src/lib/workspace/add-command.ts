@@ -711,7 +711,8 @@ async function reportTask(task: InjectedTask, ctx: TaskContext): Promise<number>
  * `feature/local-<slug>` branch the interrupted attempt recorded and session
  * pickup can hand the prior report to the next agent. An already-active row is
  * reported instead of queued twice.
- */ async function resumeTask(
+ */
+async function resumeTask(
   taskKey: string,
   ctx: TaskContext & { workerRunning: PidLiveness },
 ): Promise<number> {

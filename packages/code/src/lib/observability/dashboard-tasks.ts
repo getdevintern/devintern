@@ -558,6 +558,7 @@ export interface DashboardUpdateTaskResponse {
   taskKey: string;
   outcome: string;
   message: string;
+  warning?: string;
   editCount?: number;
   dependsOn?: string[];
   dependencyState?: string;
@@ -586,7 +587,15 @@ export function handleUpdateTask(data: DashboardData, rawId: string, raw: unknow
     const key = /^[1-9][0-9]*$/.test(taskKey)
       ? (store.getById(Number(taskKey))?.taskKey ?? taskKey)
       : taskKey;
-    const report = updateInjectedTask(store, key, parsed.fields, { actor: DASHBOARD_TASK_ACTOR });
+    // Same dependency rule as `worker add`: an automations-only workspace
+    // cannot gain a dependency the enqueue path would refuse.
+    const loaded = loadDashboardWorkspaceConfig(workspaceConfigPath(data.workspaceDir));
+    const dependenciesUnsupported =
+      loaded.status === "ok" ? injectedDependenciesUnsupported(loaded.config) : undefined;
+    const report = updateInjectedTask(store, key, parsed.fields, {
+      actor: DASHBOARD_TASK_ACTOR,
+      ...(dependenciesUnsupported !== undefined ? { dependenciesUnsupported } : {}),
+    });
     if (report.outcome === "not_found") {
       return { status: 404, body: { error: report.message } };
     }
@@ -597,6 +606,7 @@ export function handleUpdateTask(data: DashboardData, rawId: string, raw: unknow
       taskKey: report.taskKey,
       outcome: report.outcome,
       message: report.message,
+      ...(report.warning ? { warning: report.warning } : {}),
       ...(report.task
         ? {
             editCount: report.task.editCount,

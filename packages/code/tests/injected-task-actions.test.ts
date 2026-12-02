@@ -213,6 +213,38 @@ describe("worker task update", () => {
     ).toThrow(/too large/);
   });
 
+  test("rejects a dependency in an automations-only workspace like worker add", async () => {
+    seed("local-dep");
+    seed("local-a");
+    writeFileSync(
+      workspaceConfigPath(dir),
+      `[workspace]\nmode = "automations_only"\n\n[defaults]\ntracker = "markdown"\n\n[[repos]]\nname = "backend"\nremote = "git@github.com:acme/backend.git"\n`,
+    );
+    const result = await updateCli("local-a", "--after", "local-dep", "--json");
+    expect(result.code).toBe(1);
+    expect(result.err.join("\n")).toContain("cannot depend on local-dep");
+    expect(result.err.join("\n")).toContain('"automations_only" opens none');
+    expect(withStore((store) => store.getByTaskKey("local-a"))!.dependsOn).toEqual([]);
+  });
+
+  test("a dependency mode without a dependency warns instead of failing", async () => {
+    seed("local-a");
+    const direct = withStore((store) =>
+      updateInjectedTask(store, "local-a", { dependencyMode: "stacked" }, { actor: "cli" }),
+    );
+    expect(direct.outcome).toBe("updated");
+    expect(direct.warning).toContain("--stack has no effect");
+    expect(direct.task?.dependencyMode).toBeUndefined();
+
+    const result = await updateCli("local-a", "--stack", "--json");
+    expect(result.code, result.err.join("\n")).toBe(0);
+    expect(result.err.join("\n")).toContain("--stack has no effect");
+    expect(JSON.parse(result.out[0]!)).toMatchObject({
+      outcome: "updated",
+      warning: expect.stringContaining("--stack has no effect"),
+    });
+  });
+
   test("CLI updates title, body, dependencies, and pins a harness", async () => {
     seed("local-dep");
     seed("local-a");

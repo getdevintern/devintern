@@ -44,7 +44,6 @@ export function notifyHarnessLimitChanged(
         : `${event.actor} cleared the recorded usage limit. Selection follows the AGENT_HARNESS ` +
           `priority again${event.activeHarness ? ` (active: ${event.activeHarness})` : ""}. ` +
           "If the account is still limited, the next agent run will record a new window.",
-      links: [{ label: "Open the overview" }],
     });
   });
 }

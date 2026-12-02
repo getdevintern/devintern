@@ -107,12 +107,25 @@ async function waitForRunningCancel(
       };
     }
     const workerStatus = readWorkerControlStatus(options.workspaceDir, id);
-    if (workerStatus?.state === "failed") {
+    // `done` covers the handler's `already_finished` / `already_cancelled`
+    // answers; a row that wins the race settles `done`/`failed` on its own.
+    if (workerStatus?.state === "done" || workerStatus?.state === "failed") {
       clearWorkerControlStatus(options.workspaceDir, id);
       return result(
         taskKey,
         (workerStatus.outcome as CancelTaskOutcome) ?? "already_finished",
-        workerStatus.message ?? "the worker could not cancel the task",
+        workerStatus.message ??
+          (workerStatus.state === "failed"
+            ? "the worker could not cancel the task"
+            : `${taskKey} already finished; nothing to cancel`),
+      );
+    }
+    if (current.status === "done" || current.status === "failed") {
+      clearWorkerControlStatus(options.workspaceDir, id);
+      return result(
+        taskKey,
+        "already_finished",
+        `${taskKey} already finished (${current.status}); nothing to cancel`,
       );
     }
     if (Date.now() >= deadline) {

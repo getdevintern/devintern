@@ -17,8 +17,11 @@ import { classifyDependency } from "../src/lib/dependencies/gate";
 import { readLocalDependencyFacts } from "../src/lib/dependencies/local-facts";
 import { runWorkerAdd, WAIT_CANCELLED_EXIT_CODE } from "../src/lib/workspace/add-command";
 import { parseWorkerCancelArgs, runWorkerCancel } from "../src/lib/workspace/cancel-command";
+import { cancelTaskAction } from "../src/lib/workspace/cancel-task";
 import { cancelInjectedTask } from "../src/lib/workspace/injected-cancel";
 import { InjectedTaskAcquirer } from "../src/lib/workspace/injected-acquirer";
+import { startWorkerControlWatcher } from "../src/lib/worker/control-watcher";
+import { listWorkerControlRequests } from "../src/lib/worker/control-request";
 import { workspaceConfigPath, workspaceDbPath } from "../src/lib/workspace/paths";
 import type { TaskExecutionResult } from "../src/lib/acquirers/task-polling";
 
@@ -452,6 +455,58 @@ describe("devintern worker cancel", () => {
     const missing = await cancelCli("local-zzz", "--json");
     expect(missing.code).toBe(1);
     expect(JSON.parse(missing.out[0]!)).toMatchObject({ outcome: "not_found" });
+  });
+
+  test("a cancel that races completion reports the terminal outcome instead of timing out", async () => {
+    seed("local-a");
+    withStore((store) => {
+      store.claimNext();
+    });
+    writeFileSync(
+      join(dir, ".worker.lock"),
+      JSON.stringify({ pid: process.pid, timestamp: new Date().toISOString() }),
+    );
+    const store = new InjectedTaskStore(dbPath);
+    const watcher = startWorkerControlWatcher({
+      workspaceDir: dir,
+      pid: process.pid,
+      intervalMs: 3_600_000,
+      handler: {
+        dbPath,
+        store,
+        requestCancel: () => false,
+        failover: () => null,
+        clearPersistedLimit: () => undefined,
+        persistLimit: () => undefined,
+        log: () => undefined,
+      },
+    });
+    try {
+      const started = Date.now();
+      const pending = cancelTaskAction({
+        store,
+        workspaceDir: dir,
+        taskKey: "local-a",
+        actor: "cli",
+        waitMs: 5_000,
+        pollIntervalMs: 10,
+      });
+      for (let attempt = 0; attempt < 200; attempt++) {
+        if (listWorkerControlRequests(dir).length > 0) break;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      // The run finishes while the request is in flight: the worker answers
+      // `already_finished` instead of the CLI waiting out its timeout.
+      store.finish(store.getByTaskKey("local-a")!.id, "done");
+      await watcher.check();
+      const report = await pending;
+      expect(Date.now() - started).toBeLessThan(1_000);
+      expect(report.outcome).toBe("already_finished");
+      expect(report.message).toContain("already finished");
+    } finally {
+      watcher.stop();
+      store.close();
+    }
   });
 });
 

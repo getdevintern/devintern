@@ -579,7 +579,8 @@ export class InjectedTaskStore {
    * Record the detached child process spawned for a claimed row. A hard-killed
    * worker leaves this pid behind; startup recovery checks it (and its recorded
    * start time, to detect a recycled pid) before resuming.
-   */ setChildPid(id: number, pid: number, startedAt: number = Date.now()): void {
+   */
+  setChildPid(id: number, pid: number, startedAt: number = Date.now()): void {
     this.ensureDb().run(
       `UPDATE injected_tasks
        SET child_pid = ?, child_started_at = ?
@@ -623,7 +624,6 @@ export class InjectedTaskStore {
    * @returns The updated row and whether it was requeued; `null` when the row
    *   is no longer running (a concurrent settle won).
    */
-  /** Requeue a deferred run with backoff, or settle it `failed` once exhausted. */
   defer(
     id: number,
     options: DeferInjectedTaskOptions,

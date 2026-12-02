@@ -17,7 +17,6 @@ import type { Acquirer } from "../../worker";
 import type { InjectedCancelActor, InjectedTask, InjectedTaskStore } from "../state/injected-tasks";
 import type { TaskExecutionResult } from "../acquirers/task-polling";
 import { randomUUID } from "crypto";
-import { RunStore } from "../state/run-recorder";
 import type {
   DependencyFacts,
   DependencyGateDecision,
@@ -30,6 +29,8 @@ import { applyStackBase } from "../dependencies/stacked-base";
 import { getWorkerFailover } from "../worker/failover";
 import { rewriteInjectedTaskFile } from "./injected-enqueue";
 import { cleanExitFailureReason, queueFailureReason } from "./queue-failure-reason";
+import { settleRunningCancel } from "./injected-cancel";
+import type { CancelRequestMetadata } from "./injected-cancel";
 
 /**
  * Minimum time between code-host lookups for one dependency PR the gate is
@@ -168,13 +169,6 @@ export interface InjectedTaskAcquirerOptions {
   verbose?: boolean;
 }
 
-/** Who asked to stop a running task, and with what note. */
-interface CancelRequestMetadata {
-  actor: InjectedCancelActor;
-  reason?: string;
-  graceMs: number;
-}
-
 /**
  * Poll the injected-task table on a short interval so `worker add` is picked
  * up quickly — ahead of the slower task/review pollers. Operator-initiated
@@ -210,6 +204,12 @@ export class InjectedTaskAcquirer implements Acquirer {
    * exists, closing the claim/registration race.
    */
   private readonly earlyCancellations = new Map<string, CancelRequestMetadata>();
+  /**
+   * Task keys this process claimed and has not settled. A claim precedes
+   * {@link runOne} installing its controller. Rows another process claims are
+   * absent, so the control handler stops the surviving child process group.
+   */
+  private readonly claimed = new Set<string>();
 
   constructor(options: InjectedTaskAcquirerOptions) {
     this.options = options;
@@ -234,9 +234,11 @@ export class InjectedTaskAcquirer implements Acquirer {
     };
     const entry = this.running.get(taskKey);
     if (!entry) {
-      // The row may be claimed but not registered yet; only then is an early
-      // request meaningful. A settled row has no child to stop.
-      if (this.options.store.getByTaskKey(taskKey)?.status === "running") {
+      // The row may be claimed by this process but not registered yet; only
+      // then is an early request meaningful. A settled row, or one claimed by
+      // another process, has no controller here: return false so the control
+      // handler stops the surviving child process group directly.
+      if (this.claimed.has(taskKey)) {
         this.earlyCancellations.set(taskKey, metadata);
         return true;
       }
@@ -365,10 +367,17 @@ export class InjectedTaskAcquirer implements Acquirer {
         }
         this.reserveSlot(task.repo);
         const stackBase = decision ? this.prepareDependencyBase(task, decision) : undefined;
+        // Mark the claim before the promise chain yields: a cancel request can
+        // arrive while `recordStackBaseHead` runs, before `runOne` registers
+        // its controller.
+        this.claimed.add(task.taskKey);
         executions.push(
           this.recordStackBaseHead(task, stackBase)
             .then(() => this.runOne(task))
-            .finally(() => this.releaseSlot(task.repo)),
+            .finally(() => {
+              this.claimed.delete(task.taskKey);
+              this.releaseSlot(task.repo);
+            }),
         );
       }
     } finally {
@@ -739,6 +748,13 @@ export class InjectedTaskAcquirer implements Acquirer {
       if (store.isClosed()) {
         return;
       }
+      // A cancellation can make the executor throw (for example a team lookup
+      // that runs after the abort). Settlement must still be `cancelled`, never
+      // `failed`, because the operator asked for the stop.
+      if (running.cancellation) {
+        this.settleCancelled(task, running.cancellation, false);
+        return;
+      }
       // Fallback for an executor that throws on a drain (rather than reporting
       // `"interrupted"`): its row must stay claimed for startup recovery.
       if (this.options.isDraining?.()) {
@@ -770,28 +786,13 @@ export class InjectedTaskAcquirer implements Acquirer {
     cancellation: CancelRequestMetadata,
     result: TaskExecutionResult,
   ): void {
-    const { store } = this.options;
-    if (store.isClosed()) return;
-    const reason = cancellation.reason;
-    const cancelled = store.finishCancelled(task.id, {
-      actor: cancellation.actor,
-      ...(reason ? { reason } : {}),
-    });
-    if (!cancelled) return;
-    let runs: RunStore | undefined;
-    try {
-      if (this.options.runDbPath) {
-        runs = new RunStore(this.options.runDbPath);
-        runs.cancelRunForTask(task.taskKey, {
-          reason: `cancelled by ${cancellation.actor}${reason ? `: ${reason}` : ""}`,
-          notBefore: task.startedAt,
-        });
-      }
-    } catch {
-      // Run finalization is best-effort; the queue row is authoritative.
-    } finally {
-      runs?.close();
-    }
+    const settled = settleRunningCancel(
+      this.options.store,
+      task,
+      cancellation,
+      this.options.runDbPath,
+    );
+    if (!settled) return;
     const detail = result === true ? " (the run completed before the stop)" : "";
     console.log(`⛔ [${this.name}] ${task.taskKey} cancelled${detail}`);
   }

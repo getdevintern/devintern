@@ -107,15 +107,7 @@ function settleDeferredRun(dbPath: string, task: InjectedTask): void {
 }
 
 /**
- * Cancel a running ad-hoc task after its child stopped (or was confirmed dead).
- *
- * The row becomes `cancelled` with the actor and reason, and the task's latest
- * run is finalized `abandoned` with a clear reason. The branch and worktree are
- * untouched, so `worker add --resume <key>` can continue the work later.
- *
- * @param store - Writable injected-task store
- * @param taskKey - Ad-hoc key
- * @param options - Audit actor, optional reason, and the workspace DB for runs
+ * Result of stopping a running task's child (`worker cancel` while running).
  */
 export interface RunningCancelReport {
   taskKey: string;
@@ -182,4 +174,32 @@ export function finalizeCancelledRun(
   } finally {
     runs?.close();
   }
+}
+
+/** Who asked to stop a running task, and with what note. */
+export interface CancelRequestMetadata {
+  actor: InjectedCancelActor;
+  reason?: string;
+  graceMs: number;
+}
+
+/**
+ * Settle a running row whose child stopped because an operator cancelled it.
+ * The row becomes `cancelled` (never `failed`) and the latest run is finalized
+ * `abandoned`. Returns false when a concurrent settle already moved the row.
+ */
+export function settleRunningCancel(
+  store: InjectedTaskStore,
+  task: InjectedTask,
+  cancellation: CancelRequestMetadata,
+  runDbPath: string | undefined,
+): boolean {
+  if (store.isClosed()) return false;
+  const cancelled = store.finishCancelled(task.id, {
+    actor: cancellation.actor,
+    ...(cancellation.reason ? { reason: cancellation.reason } : {}),
+  });
+  if (!cancelled) return false;
+  finalizeCancelledRun(runDbPath, task, cancellation);
+  return true;
 }
