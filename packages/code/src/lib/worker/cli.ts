@@ -21,6 +21,7 @@ import {
   workspaceConfigPath,
 } from "../workspace/paths";
 import { startWorkerCapture } from "../observability/worker-capture";
+import { sweepStaleDevinternTempDirs } from "../utils/temp-cleanup";
 import { parseRunNowArgs, runWorkerRunNow } from "./run-now";
 import {
   armWorkerStartupGuard,
@@ -653,6 +654,7 @@ async function runWorkerDaemon(args: string[]): Promise<void> {
     process.env.DEVINTERN_WORKER_TRIAL = "1";
   }
 
+  pruneStaleTempDirs();
   const { runWorkspaceWorker } = await import("../workspace/workspace-worker");
   try {
     await startWorkspaceDaemon(runWorkspaceWorker, {
@@ -692,6 +694,18 @@ function licenseFixHint(result: { signInRequired?: boolean }, loginCommand: stri
     `   The worker will not retry until this is fixed. ${fix},`,
     "   then start it again: devintern worker service restart (or `devintern worker`).",
   ].join("\n");
+}
+
+/**
+ * Remove `devintern-*` temp dirs abandoned by killed runs, so they cannot pile
+ * up until tmpfs runs out of inodes. Silent on a clean host.
+ */
+function pruneStaleTempDirs(): void {
+  const { removed, failed } = sweepStaleDevinternTempDirs();
+  const dirs = (count: number) =>
+    `${count} stale DevIntern temp ${count === 1 ? "directory" : "directories"}`;
+  if (removed.length > 0) console.log(`🧹 Removed ${dirs(removed.length)}.`);
+  if (failed.length > 0) console.warn(`⚠️  Could not remove ${dirs(failed.length)}.`);
 }
 
 /** Report an error thrown while the daemon was starting and exit. */

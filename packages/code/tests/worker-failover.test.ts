@@ -519,6 +519,7 @@ describe("usage-limit hint file", () => {
       } else {
         process.env[USAGE_LIMIT_FILE_ENV] = previous;
       }
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

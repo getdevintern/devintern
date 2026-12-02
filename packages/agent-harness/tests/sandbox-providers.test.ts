@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from "fs";
 import { homedir, tmpdir } from "os";
-import { delimiter, join } from "path";
+import { delimiter, dirname, join } from "path";
 import { bunSandboxOverlay, isPathWithin, sandboxBunEnv } from "../src/sandbox/bun-env.js";
 import { DockerSandboxProvider } from "../src/sandbox/providers/docker.js";
 import type { SandboxPolicy } from "../src/sandbox/types.js";
@@ -446,6 +446,40 @@ describe("NonoSandboxProvider.wrapCommand", () => {
     expect(wrapped.args.slice(0, 3)).toEqual(["run", "--profile", "devintern"]);
     const sep = wrapped.args.indexOf("--");
     expect(wrapped.args.slice(sep + 1)).toEqual(["/usr/bin/claude", "-p", "hi"]);
+  });
+
+  test("cleanup removes a generated Linux composite profile dir", async () => {
+    const wrapped = new NonoSandboxProvider(process.env).wrapCommand("/usr/bin/claude", [], policy());
+    if (process.platform !== "linux") {
+      // macOS passes the pack profile by name: nothing on disk to remove.
+      expect(wrapped.cleanup).toBeUndefined();
+      return;
+    }
+    const profileIdx = wrapped.args.indexOf("--profile");
+    const profileDir = dirname(wrapped.args[profileIdx + 1] as string);
+    expect(existsSync(profileDir)).toBe(true);
+    expect(wrapped.cleanup).toBeDefined();
+    await wrapped.cleanup?.();
+    expect(existsSync(profileDir)).toBe(false);
+  });
+
+  test("leaves a user-supplied AGENT_SANDBOX_NONO_PROFILE file untouched", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nono-user-profile-"));
+    try {
+      const file = join(dir, "profile.jsonc");
+      writeFileSync(file, "{}");
+      process.env.AGENT_SANDBOX_NONO_PROFILE = file;
+      const wrapped = new NonoSandboxProvider(process.env).wrapCommand(
+        "/usr/bin/claude",
+        [],
+        policy(),
+      );
+      expect(wrapped.args.slice(0, 3)).toEqual(["run", "--profile", file]);
+      expect(wrapped.cleanup).toBeUndefined();
+      expect(existsSync(file)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("maps a domain allowlist to repeated --allow-domain flags", () => {

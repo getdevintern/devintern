@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { homedir, tmpdir } from "os";
-import { delimiter, join } from "path";
+import { delimiter, dirname, join } from "path";
 import { MuseHarness } from "../src/harnesses/muse.js";
 import { buildPromptArgs, MAX_PROMPT_ARG_BYTES } from "../src/prompt-args.js";
 import { resetBunEnvWarning } from "../src/sandbox/bun-env.js";
@@ -82,6 +82,18 @@ describe("NativeSandboxProvider", () => {
     // hard-fails in -p print mode with the escape hatch closed.
     expect(settings.sandbox.network.allowedDomains).toEqual(["*"]);
     expect(settings.sandbox.network.allowLocalBinding).toBe(true);
+  });
+
+  test("claude-code: cleanup removes the generated settings dir", async () => {
+    const wrapped = new NativeSandboxProvider().wrapCommand("/usr/bin/claude", ["-p", "x"], policy());
+    const settingsDir = dirname(wrapped.args[wrapped.args.indexOf("--settings") + 1] as string);
+    // The dir must survive until the child exits; only cleanup removes it.
+    expect(existsSync(settingsDir)).toBe(true);
+    expect(wrapped.cleanup).toBeDefined();
+    await wrapped.cleanup?.();
+    expect(existsSync(settingsDir)).toBe(false);
+    // Idempotent: a second call (error and exit paths both firing) is harmless.
+    await wrapped.cleanup?.();
   });
 
   test("claude-code: gives Bun a writable install root and resolves it on PATH", () => {

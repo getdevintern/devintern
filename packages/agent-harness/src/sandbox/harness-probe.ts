@@ -324,6 +324,9 @@ async function runProbe(
         if (settled) return;
         settled = true;
         if (timer) clearTimeout(timer);
+        // Best-effort and non-blocking: per-run provider state (settings or
+        // profile dirs) must not leak, but must not delay the verdict either.
+        wrapped.cleanup?.().catch(() => {});
         if (ownsWorkingDir) {
           try {
             rmSync(workingDir, { recursive: true, force: true });
