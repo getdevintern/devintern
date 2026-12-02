@@ -461,6 +461,27 @@ ptyTest(
 );
 
 ptyTest(
+  "worker init wizard: a missing markdown tasks folder is created, so the query works and setup completes",
+  async () => {
+    await withWizardFixture(async (fixture, proxy) => {
+      const tasks = join(fixture.repoDir, "tasks");
+      expect(existsSync(tasks)).toBe(false);
+      const answers = markdownAnswers(fixture, { tasksDir: "./tasks", licensing: false });
+      const run = await runWizard(fixture, proxy, answers, { licensing: false });
+      expect(run.exitCode, run.output).toBe(0);
+      expect(run.answered).toHaveLength(answers.length);
+      expect(run.output).toContain(`📁 Created ${tasks} for your task files.`);
+      expect(run.output).toContain("✅ Query works: 0 task(s) match right now.");
+      expect(run.output).not.toContain("Query failed");
+      expect(run.output).not.toContain("Edit the query");
+      expect(run.output).toContain("🎉 Worker setup complete — the worker is ready.");
+      expect(statSync(tasks).isDirectory()).toBe(true);
+    });
+  },
+  180_000,
+);
+
+ptyTest(
   "worker init wizard: the token prompt does not echo the typed secret and the token is saved to .env",
   async () => {
     await withWizardFixture(async (fixture, proxy) => {

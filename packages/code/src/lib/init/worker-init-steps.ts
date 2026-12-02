@@ -66,6 +66,7 @@ import { errorMessage } from "./worker-init-fs";
 import { githubTokenStep } from "./worker-init-github-token";
 import { hostStep, withoutRepeatedHostFailures } from "./worker-init-host";
 import { defaultDevinternLabelOps } from "./worker-init-label";
+import { ensurePlannedTasksDir, missingTasksDirFromError } from "./markdown-tasks-dir";
 import { describeQueryFailure, githubCredentialRow } from "./worker-init-query-failure";
 import {
   createQueryCorrectionAttempts,
@@ -395,6 +396,44 @@ async function queryStep(run: SetupRun): Promise<StepResult> {
 }
 
 /**
+ * What to do after the ready-tasks dry run failed: go `back` to the tracker
+ * step (credentials or repository access), `keep` the query (a missing
+ * markdown folder, or the user declined to edit), or `edit` it.
+ */
+async function handleDryRunFailure(
+  run: PromptRun,
+  message: string,
+): Promise<"back" | "keep" | "edit"> {
+  const missingDir = missingTasksDirFromError(message);
+  if (missingDir) {
+    // The folder is missing, not the query: editing the query cannot help.
+    run.log(`❌ The markdown tasks folder ${missingDir} does not exist.`);
+    run.log(
+      `   Keeping the query. Create the folder (mkdir -p ${missingDir}) or set MARKDOWN_TASKS_DIR ` +
+        "to an existing one, then check with `devintern worker doctor`.",
+    );
+    return "keep";
+  }
+  const failure = describeQueryFailure(message, process.env.GITHUB_REPO);
+  if (failure.access) {
+    // Not the query's fault: editing it cannot help, the tracker settings can.
+    run.log(`❌ ${failure.text}`);
+    if (await askBackToTracker(run)) return "back";
+    run.log(
+      `   Keeping the query. Fix the token or GITHUB_REPO in ${workspaceEnvPath(run.workspaceDir || resolveWorkspaceDir())}, ` +
+        "then check with `devintern worker doctor`.",
+    );
+    return "keep";
+  }
+  run.log(`❌ Query failed against ${run.trackerName}: ${failure.text}`);
+  if (!(await askYesNo(run, "Edit the query and try again? [Y/n]: ", true))) {
+    run.log("   Keeping the query as entered; fix it later in workspace.toml.");
+    return "keep";
+  }
+  return "edit";
+}
+
+/**
  * Prompt for the ready-tasks query until one is entered (and, with a dry run,
  * works). `back` when the dry run failed on credentials or repository access
  * and the user chose to fix them in the tracker step.
@@ -444,22 +483,9 @@ async function promptReadyQuery(
       try {
         count = await run.deps.dryRunQuery(query);
       } catch (error) {
-        const failure = describeQueryFailure((error as Error).message, process.env.GITHUB_REPO);
-        if (failure.access) {
-          // Not the query's fault: editing it cannot help, the tracker settings can.
-          run.log(`❌ ${failure.text}`);
-          if (await askBackToTracker(run)) return { query, back: true };
-          run.log(
-            `   Keeping the query. Fix the token or GITHUB_REPO in ${workspaceEnvPath(run.workspaceDir || resolveWorkspaceDir())}, ` +
-              "then check with `devintern worker doctor`.",
-          );
-          break;
-        }
-        run.log(`❌ Query failed against ${run.trackerName}: ${failure.text}`);
-        if (!(await askYesNo(run, "Edit the query and try again? [Y/n]: ", true))) {
-          run.log("   Keeping the query as entered; fix it later in workspace.toml.");
-          break;
-        }
+        const next = await handleDryRunFailure(run, (error as Error).message);
+        if (next === "back") return { query, back: true };
+        if (next === "keep") break;
         correctQuery();
         continue;
       }
@@ -629,6 +655,8 @@ async function saveStep(run: SetupRun): Promise<boolean> {
   // Report the token only once the workspace `.env` holds it: a run that
   // refuses to update an existing workspace must not claim a token was saved.
   if (plan.tokenSource) report.tokenSource = plan.tokenSource;
+  // Before the readiness checks, so the query check finds the folder.
+  run.createdDirs = ensurePlannedTasksDir(plan, report.warnings);
   report.changed = run.writes.length > 0;
   noteRepo(run);
   return true;

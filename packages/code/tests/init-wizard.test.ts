@@ -554,6 +554,30 @@ describe("runInitWizard", () => {
     expect(env).toContain(`MARKDOWN_TASKS_DIR=${join(tempDir, "tasks")}`);
   });
 
+  test("markdown tracker: creates the missing tasks folder and says so", async () => {
+    const logs: string[] = [];
+    const { prompt } = promptQueue([
+      "markdown",
+      "", // accept ./tasks default
+      "", // skip PR token
+      "n", // decline sign-in offer
+    ]);
+    const tasksDir = join(tempDir, "tasks");
+    expect(existsSync(tasksDir)).toBe(false);
+
+    await runInitWizard({
+      ...testDeps(),
+      prompt,
+      probe: () => Promise.resolve(),
+      cwd: tempDir,
+      log: (m) => logs.push(m),
+    });
+
+    expect(statSync(tasksDir).isDirectory()).toBe(true);
+    expect(logs).toContain(`   📁 Created ${tasksDir} for your task files.`);
+    expect(logs.join("\n")).not.toContain("does not exist yet");
+  });
+
   test("github tracker skips the extra PR-token step", async () => {
     const { prompt, remaining } = promptQueue([
       "github",
