@@ -13,11 +13,7 @@ import {
 import { HarnessUnavailableError } from "../agent/harness-startup";
 import { flushAnalyticsAndExit } from "../cli/bootstrap";
 import { isWorkerTaskProcess, runContext } from "../cli/context";
-import {
-  getActiveTrackerType,
-  getTodoStatusForProject,
-  loadProjectSettings,
-} from "../config/project-settings";
+import { getActiveTrackerType } from "../config/project-settings";
 import { readAgentStartFailureStreak } from "../observability/agent-start-health";
 import { flushAnalytics, trackInteractiveTaskRun } from "../observability/analytics";
 import { failureFromError, formatFailureCause } from "../state/run-outcome";
@@ -32,7 +28,7 @@ import {
 } from "../worker/usage-limit-protocol";
 import { reportDevInternDefect } from "./defect-report";
 import { finishUnfinishedRun } from "./preserve-work";
-import { reportProcessingFailure } from "./processing-failure";
+import { reportProcessingFailure, returnDeferredTaskToReady } from "./processing-failure";
 
 /** Identifies the task attempt for failure handling. */
 export interface TaskAttempt {
@@ -53,19 +49,7 @@ export async function handleTaskFailure(error: unknown, attempt: TaskAttempt): P
     await finishTaskRun("deferred", error.message);
     if (isWorkerChild()) {
       console.warn(`\n⏳ ${error.message}. Signaling worker to fail over.`);
-      if (runContext.activeTaskContext?.movedToInProgress) {
-        try {
-          const todoStatus = getTodoStatusForProject(
-            runContext.activeTaskContext.projectKey,
-            loadProjectSettings(),
-          );
-          if (todoStatus?.trim()) {
-            await runContext.activeTaskContext.tracker.transitionStatus(taskKey, todoStatus.trim());
-          }
-        } catch {
-          /* best-effort */
-        }
-      }
+      await returnDeferredTaskToReady();
       if (runContext.lockManager) {
         runContext.lockManager.release();
       }
@@ -89,8 +73,9 @@ export async function handleTaskFailure(error: unknown, attempt: TaskAttempt): P
 
   // A harness that could not start is a configuration problem, not a task
   // attempt. In a worker child, signal the parent to fail over/defer without
-  // posting a failure comment, recording retry state, or transitioning the
-  // ticket. Interactive runs keep the normal failure path below.
+  // posting a failure comment or recording retry state. A deferral hands the
+  // ticket back to its ready status, so the next poll's query sees it again.
+  // Interactive runs keep the normal failure path below.
   if (error instanceof HarnessUnavailableError && isWorkerChild()) {
     // Bound the loop: an agent CLI that exits at once (bad API key, missing
     // login) would otherwise be deferred and retried forever. After the
@@ -124,6 +109,7 @@ export async function handleTaskFailure(error: unknown, attempt: TaskAttempt): P
       `\n🛠️  ${error.message}. Start attempt ${attempt}/${maxAttempts}; ` +
         "signaling worker to try the next harness or retry later.",
     );
+    await returnDeferredTaskToReady();
     if (runContext.lockManager) {
       runContext.lockManager.release();
     }

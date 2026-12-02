@@ -1014,6 +1014,10 @@ async function transitionToInProgress(input: {
       try {
         console.log(`\n🔄 Updating status in ${basename(raw.filePath)} to 'In Progress'...`);
         await tracker.transitionStatus(workflowKey, "In Progress");
+        if (runContext.activeTaskContext && runContext.activeTaskContext.taskKey === workflowKey) {
+          runContext.activeTaskContext.movedToInProgress = true;
+          runContext.activeTaskContext.restoreStatus = raw.frontmatter.status;
+        }
       } catch (statusError) {
         console.warn(`⚠️  Failed to update status: ${(statusError as Error).message}`);
       }

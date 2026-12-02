@@ -12,6 +12,12 @@ export interface ActiveTaskContext {
   projectKey: string;
   movedToInProgress: boolean;
   /**
+   * Status to hand the ticket back to when the run does not complete, in
+   * place of the project's To Do status. Markdown files record the status
+   * they had before the In Progress transition (e.g. `todo`).
+   */
+  restoreStatus?: string;
+  /**
    * Set when this run attempted a PR on a supported code host and it failed
    * (5xx, rate limit, expired token). The worker then leaves the ticket
    * unmarked so the next poll retries delivery.
