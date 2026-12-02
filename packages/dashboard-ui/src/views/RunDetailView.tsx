@@ -124,8 +124,9 @@ function OutcomePanel({
   const Icon = outcome?.kind === "partial" ? OctagonAlert : PANEL_ICONS[tone];
   const headline = outcomeHeadline(run, report);
   const knownIssue = outcome?.kind === "known_issue" ? outcome.detail : undefined;
-  const notRetriable =
-    data.retry.eligible || run.status === "succeeded" ? undefined : data.retry.reason;
+  // A working run shows its live step on the timeline; "not retriable" adds nothing.
+  const settled = run.status !== "succeeded" && run.status !== "in_progress";
+  const notRetriable = data.retry.eligible || !settled ? undefined : data.retry.reason;
   const quiet = tone === "success";
   if (!headline && !knownIssue && !notRetriable && !confirming && !feedback) {
     return null;
