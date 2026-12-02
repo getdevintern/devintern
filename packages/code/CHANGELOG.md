@@ -1,5 +1,48 @@
 # @devintern/code Changelog
 
+## [2.36.0] - 2026-12-02
+
+Operations and sharing release: per-day run caps, an explicit automations-only worker mode, `worker restart --when-idle`, automation prompts in files, automation occurrences that catch up after a usage limit, a `container` sandbox, opt-in automatic defect reports, and a Stats share card with a weekly recap. The worker also pauses when mixed usage limits and start cooldowns leave no harness usable, and deferred runs move their ticket back so they are picked up again.
+
+### Added
+
+- **Per-day run caps**: `[workspace.execution]` accepts `max_runs_per_day` and `max_agent_minutes_per_day` (unset by default, no cap). When a cap is reached the worker starts no new jobs until local midnight; running jobs continue. The dashboard status strip shows today's usage against the caps and an Overview banner says when the cap has paused the worker. See `docs/code/worker.md`
+- **Automations-only worker mode**: `[workspace] mode = "automations_only"` runs only scheduled automations, with no tracker polling, Sentry monitors, estimations, PR follow-ups, @mentions, CI fixes, conflict resolution or auto-merge, even when `GITHUB_TOKEN` is set. `[[automations]]` with `open_pr = true` fails validation, and `worker add` tasks commit to a local branch without pushing. The default `mode = "full"` keeps today's behavior
+- **`devintern worker restart --when-idle`**: restarts the worker on the current binary without interrupting running jobs. New work is held while running jobs finish (`--timeout`, default 3600s); on timeout the worker keeps running and the command exits `1`. The dashboard Overview shows a banner while the restart is pending
+- **Automation prompts in files**: `[[automations]]` entries accept `prompt_file`, a Markdown file read at the start of every occurrence, so prompt edits apply without a reload. `devintern automations add` writes pack prompts to `prompts/<id>.md`, `worker doctor` fails on a missing or empty prompt file, and the dashboard shows the file path and any read error
+- **Automation catch-up after a usage limit**: an occurrence blocked by a usage-limited harness, or stopped by one mid-run, runs once shortly after the limit resets instead of waiting for the next scheduled time. Occurrences missed during one limit become a single catch-up run
+- **`AGENT_SANDBOX=container`**: an explicit-only sandbox for workers running inside a container or a dedicated VM, where the container is the boundary. It refuses to run outside a detected container (set `DEVINTERN_IN_CONTAINER=1` for a dedicated VM) and turns off Codex's own nested sandbox. See `docs/code/sandboxing.md`
+- **Automatic defect reports (DEV-189)**: opt in with `[reporting] auto_report = true` in `workspace.toml`. Each failed task run is checked locally and reported only when the failure is a programming error in DevIntern's own code; tracker, network, credential, usage-limit and agent failures are never reported. The failed run gets a **DevIntern issue report** stage. The published CLI now ships a source map so stack traces point at DevIntern sources. See `docs/code/reporting-bugs.md#automatic-defect-reports`
+- **Readiness in bug reports**: `devintern report` and reports filed from the dashboard attach redacted `worker doctor --offline` results and the sandbox verdict when a workspace exists. Repository, team and work-source names are masked unless you pass `--share-identifiers`
+- **`worker doctor`: "What this worker will do"**: a new section lists which tracker pickup, GitHub and GitLab follow-ups, automations and limits are active, and which agent account type each harness uses
+- **Stats share card**: **Stats → Share** renders a shipped or agent-time card from the selected window, with totals only. Share the image through the OS share sheet, or post to X or LinkedIn with a short devintern.com link that previews the card. The Overview offers a weekly card and milestone prompts at most once per week
+- **Weekly recap notification**: set `weekly_recap = true` on a notification channel to get a Monday summary of the last 7 days (merged PRs, automation runs, agent time) with a link to the share card. Quiet weeks send nothing. See `docs/code/notifications.md`
+- **New task dialog options**: the dashboard **New task** dialog accepts attachments (including pasted screenshots), and an advanced section for harness, model, reasoning effort and "Depends on" task keys
+- **Automation descriptions in the dashboard**: the Automations list shows the first line of each prompt (or the tracker query for estimation sweeps) under the name
+- **Tracker repo mismatch recovery in `worker init`**: when the task query fails on credentials or repository access, the wizard offers to go back to the tracker step and re-enter settings. A `GITHUB_REPO` that matches none of the worker's repositories is reported as an info line in the wizard and in `worker doctor`
+- **Cloud VM guide**: new `docs/code/cloud-vm.md`, and the installer prints a note when AppArmor will block bwrap on Ubuntu 23.10+
+
+### Fixed
+
+- **Worker pauses when no harness is usable**: when one harness is usage-limited and another is cooling down after failing to start, the worker now pauses until the earliest one is usable instead of starting jobs that fail immediately
+- **Deferred runs move the ticket back**: a run deferred by a usage limit or an agent that couldn't start now moves the ticket from In Progress back to its earlier status (or To Do), so status-based task queries pick it up again
+- **False usage limit from JSON agent output**: agent output that merely mentioned `rate_limit` or `quota` inside JSON (such as a verification verdict) no longer kills the run and pauses the harness; only JSON error envelopes count
+- **Clearer agent start failures**: the startup failure reason names the CLI's own `Error: …` line instead of a nono capability row
+- **Reloaded concurrency limits apply to `worker add` tasks (DEV-213)**: a raised `max_concurrency` or `max_concurrency_per_repo` takes effect on the next claim after a reload instead of keeping the startup cap
+- **Branch and tag with the same name**: branch fetches use fully qualified refs, so a tag named like a branch no longer shadows it, and invalid branch names are refused before git runs
+- **Review worktrees in a private directory**: PR review worktrees are created under a per-user `0700` directory in the temp dir instead of a predictable `/tmp` path; a symlink or another user's directory at the path is refused
+- **Runs that change nothing**: the built-in goal-outcome prompt asks for `status=noop` (nothing to do) or `status=done` (goal met outside the repository), so such runs are no longer recorded as failed
+- **Stats ignore runs interrupted by a worker stop**: runs reaped after a clean stop or restart no longer lower success rates; `devintern worker stats` shows them on an **Interrupted** line
+- **`worker init` with markdown tasks**: the wizard and non-interactive setup create the default tasks folder instead of failing the query check
+- **Dashboard scroll jumps on mobile**: run details and other pages no longer jump to the top when the browser's address bar hides or reappears
+
+### Technical
+
+- Worker composition root split into a `WorkerRuntime` registry for reload and shutdown hooks; workspace config parser split into modules
+- Size and complexity lint ratchet for source files
+- Agent harness: streaming events, session resume and MCP config injection for the upcoming dashboard assistant, plus its chat drawer UI (shown only when the dashboard serves the assistant)
+- Offline e2e coverage for Sentry source health, GitLab relay CI events, notification daily digests, markdown Depends-on, `worker init` tracker probes, failover chains, and GitLab Issues estimation sweeps
+
 ## [2.35.0] - 2026-12-01
 
 Reliability release: each worker job gets its own memory cap so one runaway job no longer takes down the others, sandbox detection on Linux checks that bwrap actually works and Codex runs inside nono, `LICENSE_KEY` validation falls back to devintern.com when Polar blocks the request, and the run timeline shows stages in start order with every self-review round.

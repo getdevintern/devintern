@@ -23,52 +23,18 @@ import type { QueuedWorkResponse } from "../observability/queued-work";
 import type { TaskArtifactContent, TaskArtifactFile } from "../observability/task-artifacts";
 import type { HarnessLogContent } from "../observability/harness-logs";
 import { hourProfile, quietestWindow } from "../state/run-activity";
-import type { RunRecord, RunStageRecord, RunStats } from "../state/run-recorder";
+import type { RunRecord, RunStageRecord } from "../state/run-recorder";
+import type { RunStats } from "../state/run-stats";
 import type { WorkerLogsResult } from "../observability/worker-logs";
 import { summarizeStartupFailure } from "./lifecycle";
+import {
+  formatBytes,
+  formatDuration,
+  formatPercent,
+  formatTime,
+  table,
+} from "./dashboard-read-format";
 import type { DailyCapStatus } from "./daily-cap";
-
-function formatTime(epochMs: number | null | undefined): string {
-  if (epochMs === null || epochMs === undefined) return "-";
-  const date = new Date(epochMs);
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return (
-    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ` +
-    `${pad(date.getHours())}:${pad(date.getMinutes())}`
-  );
-}
-
-function formatDuration(ms: number | null | undefined): string {
-  if (ms === null || ms === undefined || ms < 0) return "-";
-  const seconds = Math.round(ms / 1000);
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m${String(seconds % 60).padStart(2, "0")}s`;
-  return `${Math.floor(minutes / 60)}h${String(minutes % 60).padStart(2, "0")}m`;
-}
-
-function formatPercent(fraction: number | null): string {
-  return fraction === null ? "-" : `${Math.round(fraction * 100)}%`;
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-}
-
-/** Left-aligned table; the last column is not padded. */
-function table(headers: string[], rows: string[][]): string {
-  const widths = headers.map((header, column) =>
-    Math.max(header.length, ...rows.map((row) => (row[column] ?? "").length)),
-  );
-  const line = (cells: string[]) =>
-    cells
-      .map((cell, column) => (column === cells.length - 1 ? cell : cell.padEnd(widths[column])))
-      .join("  ")
-      .trimEnd();
-  return [line(headers), ...rows.map(line)].join("\n");
-}
 
 function runSubject(run: RunRecord): string {
   return run.taskKey ?? run.automationId ?? (run.prNumber ? `PR #${run.prNumber}` : "-");
@@ -254,6 +220,12 @@ export function renderStats(body: {
   );
   const autoMerge = autoMergeLine(stats);
   if (autoMerge) lines.push(autoMerge);
+  const interrupted = stats.interruptedByStop ?? 0;
+  if (interrupted > 0) {
+    lines.push(
+      `Interrupted:      ${interrupted} ${interrupted === 1 ? "run" : "runs"} by a worker stop (resumed separately, excluded from rates)`,
+    );
+  }
   lines.push(
     `Median duration:  ${formatDuration(stats.medianDurationMs)} (succeeded runs with a PR, excludes auto-merge)`,
   );

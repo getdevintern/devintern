@@ -390,8 +390,81 @@ describe("runNonInteractiveWorkerInit", () => {
     );
     expect(queriedDir).toBe(absolute);
     expect(logs).toContain(`ℹ️  MARKDOWN_TASKS_DIR=./tasks saved as the absolute path ${absolute}`);
-    // The folder itself is not created.
-    expect(existsSync(absolute)).toBe(false);
+    // The missing folder is created, and the report says so.
+    expect(statSync(absolute).isDirectory()).toBe(true);
+    expect(report.warnings).toContain(
+      `Created the markdown tasks folder ${absolute} (MARKDOWN_TASKS_DIR); add your task files there.`,
+    );
+  });
+
+  /** A markdown dry run that fails like the real client when the folder is missing. */
+  const markdownDryRun = async (_tracker: string, env: Record<string, string | undefined>) => {
+    const dir = env.MARKDOWN_TASKS_DIR ?? "";
+    if (!existsSync(dir)) throw new Error(`Markdown tasks directory not found: ${dir}`);
+    return 0;
+  };
+
+  test("a missing MARKDOWN_TASKS_DIR is created before the checks, and a re-run is unchanged", async () => {
+    const tasksDir = join(root, "nested", "tasks");
+    const envFile = join(root, "creds.env");
+    writeFileSync(envFile, `MARKDOWN_TASKS_DIR=${tasksDir}\n`, { mode: 0o600 });
+    const args = { tracker: "markdown", taskQuery: "status=todo", envFile };
+    const deps = { doctorOverrides: { dryRunQuery: markdownDryRun } };
+
+    const first = await run(args, deps);
+    expect(first.result).not.toBe("failure");
+    expect(first.checks.find((check) => check.name === "query")?.status).toBe("warn");
+    expect(statSync(tasksDir).isDirectory()).toBe(true);
+    expect(
+      first.warnings.some((w) => w.startsWith(`Created the markdown tasks folder ${tasksDir}`)),
+    ).toBe(true);
+
+    const second = await run(args, deps);
+    expect(second.result).toBe("unchanged");
+    expect(second.warnings.some((w) => w.startsWith("Created the markdown tasks folder"))).toBe(
+      false,
+    );
+  });
+
+  test("a failed run removes the tasks folder it created", async () => {
+    const tasksDir = join(root, "nested", "tasks");
+    const report = await run(
+      { tracker: "markdown", taskQuery: "status=todo" },
+      {
+        processEnv: { MARKDOWN_TASKS_DIR: tasksDir },
+        doctorOverrides: {
+          dryRunQuery: async () => {
+            throw new Error("Invalid markdown query: unknown field 'bogus'");
+          },
+        },
+      },
+    );
+    expect(report.result).toBe("failure");
+    expect(existsSync(tasksDir)).toBe(false);
+    // Parents it created go too; the ones that were there stay.
+    expect(existsSync(join(root, "nested"))).toBe(false);
+    expect(existsSync(root)).toBe(true);
+    expect(report.warnings.some((w) => w.startsWith("Created the markdown tasks folder"))).toBe(
+      false,
+    );
+  });
+
+  test("a failed run keeps a tasks folder that already existed", async () => {
+    const tasksDir = join(root, "tasks");
+    mkdirSync(tasksDir);
+    const report = await run(
+      { tracker: "markdown", taskQuery: "status=todo" },
+      {
+        processEnv: { MARKDOWN_TASKS_DIR: tasksDir },
+        doctorOverrides: {
+          dryRunQuery: async () => {
+            throw new Error("Invalid markdown query");
+          },
+        },
+      },
+    );
+    expect(report.result).toBe("failure");
+    expect(existsSync(tasksDir)).toBe(true);
   });
 
   test("a relative MARKDOWN_TASKS_DIR from --env-file is saved as an absolute path", async () => {

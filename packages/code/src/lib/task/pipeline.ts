@@ -1014,6 +1014,12 @@ async function transitionToInProgress(input: {
       try {
         console.log(`\n🔄 Updating status in ${basename(raw.filePath)} to 'In Progress'...`);
         await tracker.transitionStatus(workflowKey, "In Progress");
+        // Record the previous status for a deferral only. `movedToInProgress`
+        // stays false: a failed markdown run keeps the file In Progress, so a
+        // task that always fails is not picked up again on every poll.
+        if (runContext.activeTaskContext && runContext.activeTaskContext.taskKey === workflowKey) {
+          runContext.activeTaskContext.restoreStatus = raw.frontmatter.status;
+        }
       } catch (statusError) {
         console.warn(`⚠️  Failed to update status: ${(statusError as Error).message}`);
       }

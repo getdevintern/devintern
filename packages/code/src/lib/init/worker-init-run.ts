@@ -296,6 +296,8 @@ export interface FlagsRun {
   plan?: Plan;
   /** What the save step wrote, so a failed check can restore it. */
   writes: AppliedWrite[];
+  /** Markdown tasks folders the save step created, so a failed check can remove them. */
+  createdDirs?: string[];
   /** The license step's entitlement check; the readiness step reports its verdict. */
   entitlement?: Promise<WorkerEntitlementLike>;
   /** A `--sign-in` that could not start, appended after the readiness checks. */
