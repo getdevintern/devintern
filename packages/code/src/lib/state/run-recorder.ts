@@ -18,6 +18,7 @@ import { mkdirSync, readdirSync } from "fs";
 import { dirname, join } from "path";
 import { computeRunActivity, hostTimeZone } from "./run-activity";
 import type { RunActivity } from "./run-activity";
+import { median, weekStartIso } from "./run-stats-math";
 import { configureSqliteConnection } from "./sqlite";
 import { initRunsSchema } from "./run-schema";
 import { listShippedRunCandidates } from "./run-shipped";
@@ -85,7 +86,9 @@ export type RunStage =
   | "auto_review"
   | "change_request"
   | "delivery"
-  | "outcome";
+  | "outcome"
+  // Optional automatic DevIntern defect report for a failed run.
+  | "defect_report";
 
 export type StageStatus =
   | "succeeded"
@@ -252,27 +255,6 @@ type TerminalRunStatus = (typeof TERMINAL_STATUSES)[number];
 
 function isTerminalStatus(status: RunStatus): status is TerminalRunStatus {
   return (TERMINAL_STATUSES as readonly RunStatus[]).includes(status);
-}
-
-/** ISO date (UTC) of the Monday starting the week that contains `epochMs`. */
-export function weekStartIso(epochMs: number): string {
-  const date = new Date(epochMs);
-  // getUTCDay(): 0 = Sunday; shift so Monday starts the week.
-  const daysSinceMonday = (date.getUTCDay() + 6) % 7;
-  const monday = new Date(
-    Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() - daysSinceMonday),
-  );
-  return monday.toISOString().slice(0, 10);
-}
-
-/** Median of a numeric list, or null when empty. */
-function median(values: number[]): number | null {
-  if (values.length === 0) {
-    return null;
-  }
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
 /**
@@ -1234,13 +1216,27 @@ interface RunStageInput {
  * @param data - Stage outcome, summary, and optional structured detail
  */
 export function recordRunStage(stage: RunStage, data: RunStageInput): void {
-  if (currentStore === null || currentRunId === null) {
+  if (currentRunId !== null) {
+    recordStageForRun(currentRunId, stage, data);
+  }
+}
+
+/**
+ * Append a stage to a specific run, even one that ended: post-run consumers
+ * (automatic defect reports) run after {@link endRun}. No-op without a store.
+ *
+ * @param runId - Run id captured before the run ended
+ * @param stage - Pipeline stage name
+ * @param data - Stage outcome, summary, and optional structured detail
+ */
+export function recordStageForRun(runId: number, stage: RunStage, data: RunStageInput): void {
+  if (currentStore === null) {
     return;
   }
   try {
     const detail = data.detail === undefined ? undefined : JSON.stringify(data.detail);
     const { status, summary, startedAt } = data;
-    currentStore.addStage(currentRunId, stage, status, summary, detail, startedAt);
+    currentStore.addStage(runId, stage, status, summary, detail, startedAt);
   } catch (error) {
     warnOnce(`stage:${stage}`, error);
   }

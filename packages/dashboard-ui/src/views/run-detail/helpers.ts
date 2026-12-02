@@ -10,6 +10,7 @@ export const STAGE_LABELS: Record<RunStageRecord["stage"], string> = {
   change_request: "Change request",
   delivery: "Delivery",
   outcome: "Outcome",
+  defect_report: "DevIntern issue report",
 };
 
 export function formatStageLabel(stage: string): string {

@@ -6,11 +6,10 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { AutomationActivity, AutomationDeferral } from "@/lib/api-automations";
 import type { RunActivity, StatsShipped } from "@/lib/api-stats";
 
 export type { RunActivity } from "@/lib/api-stats";
-
-import type { AutomationActivity, AutomationDeferral } from "@/lib/api-automations";
 
 export type RunOrigin =
   | "task"
@@ -97,7 +96,8 @@ export interface RunStageRecord {
     | "auto_review"
     | "change_request"
     | "delivery"
-    | "outcome";
+    | "outcome"
+    | "defect_report";
   status: StageStatus;
   summary?: string;
   detail?: string;
@@ -564,10 +564,7 @@ export interface StatsResponse {
     runsPerWeek: { weekStart: string; count: number }[];
     /** Agent PRs merged in the window. Absent from older workers. */
     mergedPrs?: number;
-    /**
-     * Merged PRs per week: `runsPerWeek` buckets plus merge-only weeks.
-     * Absent from older workers.
-     */
+    /** Merged PRs per week: `runsPerWeek` buckets plus merge-only weeks. Absent from older workers. */
     mergedPrsPerWeek?: { weekStart: string; count: number }[];
     shipped?: StatsShipped; // Absent from older workers.
     medianDurationMs: number | null;
