@@ -1,0 +1,12 @@
+{"type":"thread.started","thread_id":"0199a213-81c0-7800-8aa1-bbab2a035a53"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"reasoning","text":"**Checking worker status**"}}
+{"type":"item.started","item":{"id":"item_1","type":"mcp_tool_call","server":"devintern","tool":"get_status","arguments":{"verbose":true},"result":null,"error":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"mcp_tool_call","server":"devintern","tool":"get_status","arguments":{"verbose":true},"result":{"content":[{"type":"text","text":"worker idle, 0 tasks"}],"structured_content":null},"error":null,"status":"completed"}}
+{"type":"item.started","item":{"id":"item_2","type":"command_execution","command":"bash -lc 'touch x.txt'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_2","type":"command_execution","command":"bash -lc 'touch x.txt'","aggregated_output":"touch: cannot touch 'x.txt': Read-only file system\n","exit_code":1,"status":"failed"}}
+{"type":"item.started","item":{"id":"item_3","type":"todo_list","items":[{"text":"Report status","completed":false}]}}
+{"type":"session.future_event","detail":"unknown to this parser"}
+{"type":"item.updated","item":{"id":"item_4","type":"agent_message","text":"The worker is"}}
+{"type":"item.completed","item":{"id":"item_4","type":"agent_message","text":"The worker is idle with no tasks."}}
+{"type":"turn.completed","usage":{"input_tokens":24763,"cached_input_tokens":24448,"output_tokens":122,"reasoning_output_tokens":64}}

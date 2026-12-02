@@ -47,6 +47,9 @@
       "ignore": ["src/renderer/src/components/ui/**"],
       "ignoreDependencies": ["@sentry/node"]
     },
+    "packages/agent-harness": {
+      "entry": ["src/index.ts", "scripts/*.ts"]
+    },
     "packages/*": {}
   }
 }

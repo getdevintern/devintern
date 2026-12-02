@@ -15,6 +15,8 @@ import { buildHarnessInvocation } from "../probe.js";
 import { buildPromptArgs } from "../prompt-args.js";
 import { spawnReapable, reapTree } from "../process-reaper.js";
 import { resolveExecutablePathWithRetry } from "../resolver.js";
+import { assertRunFeaturesSupported } from "../run-features.js";
+import { createAgentEventStream } from "../stream-events.js";
 import { assertStructuredOutputSupported, parseStructuredOutput } from "../structured-output.js";
 import type { AgentHarness, AgentRunOptions, AgentRunResult } from "../types.js";
 
@@ -53,6 +55,8 @@ function logAgent(message: string, options: NodeRunnerOptions): void {
  * @throws {UnsupportedAgentModeError} when `options.mode` is not supported.
  * @throws {UnsupportedStructuredOutputError} when `options.structuredOutput`
  *   is requested from a harness whose CLI cannot emit JSON.
+ * @throws {UnsupportedHarnessFeatureError} when `streamEvents`,
+ *   `resumeSessionId` or `mcpServers` is requested without harness support.
  */
 export async function runAgentNode(
   harness: AgentHarness,
@@ -62,6 +66,7 @@ export async function runAgentNode(
 ): Promise<AgentRunResult> {
   assertModeSupported(harness, options.mode);
   assertStructuredOutputSupported(harness, options);
+  assertRunFeaturesSupported(harness, options);
 
   // Wait out any in-progress CLI auto-update swap before spawning (see
   // resolveExecutablePathWithRetry), so a transient `spawn ENOENT` doesn't
@@ -73,151 +78,164 @@ export async function runAgentNode(
   // Probe the CLI once so version-dependent flags (e.g. Opencode v1/v2) are
   // chosen correctly before the process is spawned.
   const invocation = await buildHarnessInvocation(harness, resolvedPath, options);
+  const events = options.streamEvents ? createAgentEventStream(harness, options) : undefined;
 
-  return new Promise((resolve, reject) => {
-    const inputMethod = options.inputMethod ?? "arg";
-    const { prompt: effectivePrompt, imageArgs } = preparePromptWithAttachments(
-      harness,
-      prompt,
-      options,
-    );
-    const args = [...invocation.args];
+  try {
+    return await new Promise<AgentRunResult>((resolve, reject) => {
+      const inputMethod = options.inputMethod ?? "arg";
+      const { prompt: effectivePrompt, imageArgs } = preparePromptWithAttachments(
+        harness,
+        prompt,
+        options,
+      );
+      const args = [...invocation.args];
 
-    if (inputMethod === "arg") {
-      args.push(...buildPromptArgs(harness, effectivePrompt));
-    }
-    args.push(...imageArgs);
-
-    const timeoutMinutes =
-      options.timeoutMinutes ?? parseInt(process.env.AGENT_HARNESS_TIMEOUT_MINUTES || "60", 10);
-
-    if (!options.silent) {
-      console.log(`\n🤖 Running ${harness.displayName}...\n`);
-    }
-
-    logAgent(
-      `Spawning ${harness.displayName}: ${resolvedPath} ${args
-        .map((arg) => (arg === effectivePrompt ? `<prompt:${effectivePrompt.length} chars>` : arg))
-        .join(" ")} (input: ${inputMethod})`,
-      options,
-    );
-
-    const startedAt = Date.now();
-    let gotOutput = false;
-
-    const proc: ChildProcess = spawnReapable(resolvedPath, args, {
-      cwd: options.cwd,
-      // Only pipe stdin when feeding the prompt that way. An open stdin pipe (even
-      // unused) makes opencode block until EOF.
-      stdio: [inputMethod === "stdin" ? "pipe" : "ignore", "pipe", "pipe"],
-      env: invocation.env ? { ...process.env, ...invocation.env } : undefined,
-    });
-
-    logAgent(`${harness.displayName} pid ${proc.pid ?? "unknown"} started`, options);
-
-    let stdout = "";
-    let stderr = "";
-    let timedOut = false;
-    let usageLimit: ReturnType<typeof detectUsageLimit> | undefined;
-
-    const stopOnUsageLimit = (): void => {
-      if (usageLimit?.limited) {
-        return;
+      if (inputMethod === "arg") {
+        args.push(...buildPromptArgs(harness, effectivePrompt));
       }
-      const detected = detectUsageLimit(stdout, stderr);
-      if (detected.limited) {
-        usageLimit = detected;
-        reapTree(proc, "SIGTERM");
-      }
-    };
+      args.push(...imageArgs);
 
-    const markOutput = (stream: "stdout" | "stderr", chunk: string): void => {
-      if (!gotOutput && chunk.length > 0) {
-        gotOutput = true;
-        logAgent(
-          `First ${stream} from ${harness.displayName} after ${((Date.now() - startedAt) / 1000).toFixed(1)}s (${chunk.length} bytes)`,
-          options,
-        );
-      }
-    };
+      const timeoutMinutes =
+        options.timeoutMinutes ?? parseInt(process.env.AGENT_HARNESS_TIMEOUT_MINUTES || "60", 10);
 
-    const timeout = setTimeout(
-      () => {
-        timedOut = true;
-        console.error(
-          `\n⏰ ${harness.displayName} process timed out after ${timeoutMinutes} minutes, killing...`,
-        );
-        reapTree(proc, "SIGTERM");
-        setTimeout(() => {
-          if (!proc.killed) {
-            reapTree(proc, "SIGKILL");
+      if (!options.silent) {
+        console.log(`\n🤖 Running ${harness.displayName}...\n`);
+      }
+
+      logAgent(
+        `Spawning ${harness.displayName}: ${resolvedPath} ${args
+          .map((arg) =>
+            arg === effectivePrompt ? `<prompt:${effectivePrompt.length} chars>` : arg,
+          )
+          .join(" ")} (input: ${inputMethod})`,
+        options,
+      );
+
+      const startedAt = Date.now();
+      let gotOutput = false;
+
+      const proc: ChildProcess = spawnReapable(resolvedPath, args, {
+        cwd: options.cwd,
+        // Only pipe stdin when feeding the prompt that way. An open stdin pipe (even
+        // unused) makes opencode block until EOF.
+        stdio: [inputMethod === "stdin" ? "pipe" : "ignore", "pipe", "pipe"],
+        env: invocation.env ? { ...process.env, ...invocation.env } : undefined,
+      });
+
+      logAgent(`${harness.displayName} pid ${proc.pid ?? "unknown"} started`, options);
+
+      let stdout = "";
+      let stderr = "";
+      let timedOut = false;
+      let usageLimit: ReturnType<typeof detectUsageLimit> | undefined;
+
+      const stopOnUsageLimit = (): void => {
+        if (usageLimit?.limited) {
+          return;
+        }
+        const detected = detectUsageLimit(stdout, stderr);
+        if (detected.limited) {
+          usageLimit = detected;
+          reapTree(proc, "SIGTERM");
+        }
+      };
+
+      const markOutput = (stream: "stdout" | "stderr", chunk: string): void => {
+        if (!gotOutput && chunk.length > 0) {
+          gotOutput = true;
+          logAgent(
+            `First ${stream} from ${harness.displayName} after ${((Date.now() - startedAt) / 1000).toFixed(1)}s (${chunk.length} bytes)`,
+            options,
+          );
+        }
+      };
+
+      const timeout = setTimeout(
+        () => {
+          timedOut = true;
+          console.error(
+            `\n⏰ ${harness.displayName} process timed out after ${timeoutMinutes} minutes, killing...`,
+          );
+          reapTree(proc, "SIGTERM");
+          setTimeout(() => {
+            if (!proc.killed) {
+              reapTree(proc, "SIGKILL");
+            }
+          }, 10_000);
+        },
+        timeoutMinutes * 60 * 1000,
+      );
+
+      if (proc.stdout) {
+        proc.stdout.on("data", (data: Buffer) => {
+          const chunk = data.toString();
+          stdout += chunk;
+          events?.write(data);
+          stopOnUsageLimit();
+          markOutput("stdout", chunk);
+          if (options.displayRealtime) {
+            process.stdout.write(chunk);
           }
-        }, 10_000);
-      },
-      timeoutMinutes * 60 * 1000,
-    );
+        });
+      }
 
-    if (proc.stdout) {
-      proc.stdout.on("data", (data: Buffer) => {
-        const chunk = data.toString();
-        stdout += chunk;
-        stopOnUsageLimit();
-        markOutput("stdout", chunk);
-        if (options.displayRealtime) {
-          process.stdout.write(chunk);
+      if (proc.stderr) {
+        proc.stderr.on("data", (data: Buffer) => {
+          const chunk = data.toString();
+          stderr += chunk;
+          stopOnUsageLimit();
+          markOutput("stderr", chunk);
+          if (options.displayRealtime) {
+            process.stderr.write(chunk);
+          }
+        });
+      }
+
+      proc.on("error", (error: NodeJS.ErrnoException) => {
+        clearTimeout(timeout);
+        if (error.code === "ENOENT") {
+          reject(
+            new Error(
+              `${harness.displayName} CLI not found at: ${resolvedPath}\n` +
+                `Please install ${harness.displayName} or specify the correct path.`,
+            ),
+          );
+        } else {
+          reject(new Error(`Failed to run ${harness.displayName}: ${error.message}`));
         }
       });
-    }
 
-    if (proc.stderr) {
-      proc.stderr.on("data", (data: Buffer) => {
-        const chunk = data.toString();
-        stderr += chunk;
-        stopOnUsageLimit();
-        markOutput("stderr", chunk);
-        if (options.displayRealtime) {
-          process.stderr.write(chunk);
+      proc.on("close", (code: number | null) => {
+        clearTimeout(timeout);
+        if (timedOut) {
+          reject(new Error(`${harness.displayName} timed out after ${timeoutMinutes} minutes`));
+        } else if (usageLimit?.limited) {
+          reject(new UsageLimitError(usageLimit.resetsAt, usageLimit.period));
+        } else {
+          events?.finish(code ?? 1, stderr);
+          const result: AgentRunResult = {
+            stdout,
+            stderr,
+            exitCode: code ?? 1,
+            maxTurnsReached: detectMaxTurnsReached(
+              stdout,
+              stderr,
+              harness.supportsMaxTurns === true,
+            ),
+          };
+          if (options.structuredOutput) {
+            result.structured = parseStructuredOutput(stdout);
+          }
+          resolve(result);
         }
       });
-    }
 
-    proc.on("error", (error: NodeJS.ErrnoException) => {
-      clearTimeout(timeout);
-      if (error.code === "ENOENT") {
-        reject(
-          new Error(
-            `${harness.displayName} CLI not found at: ${resolvedPath}\n` +
-              `Please install ${harness.displayName} or specify the correct path.`,
-          ),
-        );
-      } else {
-        reject(new Error(`Failed to run ${harness.displayName}: ${error.message}`));
+      if (proc.stdin && inputMethod === "stdin") {
+        proc.stdin.write(effectivePrompt);
+        proc.stdin.end();
       }
     });
-
-    proc.on("close", (code: number | null) => {
-      clearTimeout(timeout);
-      if (timedOut) {
-        reject(new Error(`${harness.displayName} timed out after ${timeoutMinutes} minutes`));
-      } else if (usageLimit?.limited) {
-        reject(new UsageLimitError(usageLimit.resetsAt, usageLimit.period));
-      } else {
-        const result: AgentRunResult = {
-          stdout,
-          stderr,
-          exitCode: code ?? 1,
-          maxTurnsReached: detectMaxTurnsReached(stdout, stderr, harness.supportsMaxTurns === true),
-        };
-        if (options.structuredOutput) {
-          result.structured = parseStructuredOutput(stdout);
-        }
-        resolve(result);
-      }
-    });
-
-    if (proc.stdin && inputMethod === "stdin") {
-      proc.stdin.write(effectivePrompt);
-      proc.stdin.end();
-    }
-  });
+  } finally {
+    invocation.cleanup?.();
+  }
 }

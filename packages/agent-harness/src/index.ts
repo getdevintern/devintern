@@ -17,9 +17,15 @@ export type {
   AgentRunMode,
   AgentRunOptions,
   AgentRunResult,
+  AgentStreamEvent,
+  AgentStreamLineParser,
+  AgentStreamParserSink,
+  AgentStreamUsage,
+  HarnessBuildContext,
   HarnessInvocation,
   HarnessProbe,
   HarnessProbeOptions,
+  McpServerConfig,
   ResolvedHarness,
   StructuredOutputResult,
 } from "./types.js";
@@ -244,6 +250,16 @@ export {
 
 // Open-question detection (agent blocked on user input)
 export { detectOpenQuestions, type OpenQuestionsResult } from "./detect-open-questions.js";
+
+// Assistant run features: event streaming, session resume, MCP config injection
+export {
+  InvalidRunOptionsError,
+  UnsupportedHarnessFeatureError,
+  assertRunFeaturesSupported,
+  type HarnessFeature,
+} from "./run-features.js";
+export { createAgentEventStream, type AgentEventStream } from "./stream-events.js";
+export { listAssistantHarnessNames, supportsAssistant } from "./assistant.js";
 
 // Structured (JSON) output
 export {
