@@ -40,10 +40,10 @@ function resolve(req: Request, options: Partial<DashboardCallerOptions> = {}) {
 
 describe("resolveDashboardCaller: browsers", () => {
   test("loopback Host with no Origin, or a loopback Origin, is local", () => {
-    expect(resolve(request("GET", { Host: "127.0.0.1:4400" }))).toEqual({
-      ok: true,
-      caller: { kind: "local" },
-    });
+    // Without a reverse proxy configured, a header-less loopback request is local.
+    expect(
+      resolve(request("GET", { Host: "127.0.0.1:4400" }), { allowedOrigins: [SERVE] }),
+    ).toEqual({ ok: true, caller: { kind: "local" } });
     const post = request("POST", {
       Host: "localhost:4400",
       Origin: "http://localhost:4400",
@@ -120,7 +120,7 @@ describe("resolveDashboardCaller: browsers", () => {
     });
     const noReferer = request("GET", { Host: "127.0.0.1:4400", "Sec-Fetch-Site": "same-origin" });
     expect(resolve(noReferer)).toMatchObject({ ok: true, caller: { kind: "remote-anonymous" } });
-    // A local browser's page sends a loopback Referer; curl sends neither.
+    // A local browser's page sends a loopback Referer.
     const localPage = request("GET", {
       Host: "127.0.0.1:4400",
       Referer: "http://127.0.0.1:4400/runs",
@@ -132,6 +132,30 @@ describe("resolveDashboardCaller: browsers", () => {
       ok: true,
       caller: { kind: "local" },
     });
+  });
+
+  test("with a reverse proxy configured, a loopback request needs a loopback Origin or Referer to be local", () => {
+    // A Host-rewriting proxy without forwarding headers relays curl or a
+    // script like this: nothing tells it apart from a local client, so it is
+    // not given admin.
+    const bare = request("GET", { Host: "127.0.0.1:4400" });
+    expect(resolve(bare)).toEqual({
+      ok: true,
+      caller: { kind: "remote-anonymous", origin: "http://127.0.0.1:4400" },
+    });
+    const bareProxyOnly = resolve(bare, { allowedOrigins: [PROXY] });
+    expect(bareProxyOnly).toMatchObject({ ok: true, caller: { kind: "remote-anonymous" } });
+    // A loopback Origin or Referer is the local signal.
+    const localSignals: Array<Record<string, string>> = [
+      { Origin: "http://127.0.0.1:4400" },
+      { Referer: "http://localhost:4400/inbox" },
+    ];
+    for (const header of localSignals) {
+      expect(resolve(request("GET", { Host: "127.0.0.1:4400", ...header }))).toEqual({
+        ok: true,
+        caller: { kind: "local" },
+      });
+    }
   });
 
   test("a proxy's Basic login is not a token: the request goes through as the proxy", () => {

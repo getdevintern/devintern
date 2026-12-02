@@ -16,7 +16,10 @@ import type {
   DashboardAccessSettings,
   DashboardCaller,
 } from "../src/lib/observability/dashboard-access";
-import { workspaceAccessSettingsSource } from "../src/lib/observability/dashboard-access-settings";
+import {
+  loadWorkspaceAccessSettings,
+  workspaceAccessSettingsSource,
+} from "../src/lib/observability/dashboard-access-settings";
 import type { AccessTokenVerification } from "../src/lib/state/access-tokens";
 import { parseWorkspaceConfig } from "../src/lib/workspace/config";
 import { validateReloadedWorkspaceConfig } from "../src/lib/workspace/worker-reload";
@@ -27,8 +30,8 @@ const TS_HOST = "box.tail125e4f.ts.net";
 const WRITE_ROUTES: Array<{ path: string; level: DashboardAccessLevel }> = [
   { path: "/api/notifications/1/read", level: "read" },
   { path: "/api/notifications/read-all", level: "read" },
-  { path: "/api/notifications/mute", level: "read" },
-  { path: "/api/notifications/unmute", level: "read" },
+  { path: "/api/notifications/mute", level: "act" },
+  { path: "/api/notifications/unmute", level: "act" },
   { path: "/api/notifications/1/resolve", level: "act" },
   { path: "/api/tasks", level: "act" },
   { path: "/api/tasks/local-x/cancel", level: "act" },
@@ -176,6 +179,39 @@ describe("[dashboard.access] parsing", () => {
       utimesSync(path, new Date(), new Date(Date.now() + 10_000));
       // An invalid edit keeps the last good grants.
       expect(source().admin).toEqual(["owner@example.com"]);
+    } finally {
+      warn.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a workspace.toml that fails to load makes other devices read-only until it loads", () => {
+    const dir = mkdtempSync(join(tmpdir(), "dashboard-access-settings-"));
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const path = join(dir, "workspace.toml");
+      writeFileSync(
+        path,
+        `${base}[dashboard.access]
+owner = []
+`,
+      );
+      const source = loadWorkspaceAccessSettings(path);
+      expect(source()).toEqual({ read: ["*"], act: [], admin: [] });
+      expect(dashboardAccessLevel(ANON, source())).toBe("read");
+      expect(requireLevel(ANON, "act", source())).not.toBeNull();
+      expect(dashboardAccessLevel(LOCAL, source())).toBe("admin");
+      writeFileSync(
+        path,
+        `${base}[dashboard.access]
+act = ["alice@example.com"]
+`,
+      );
+      const { utimesSync } = require("fs");
+      utimesSync(path, new Date(), new Date(Date.now() + 5_000));
+      expect(source()).toEqual({ read: ["*"], act: ["alice@example.com"], admin: [] });
+      // A valid file at startup is used as is.
+      expect(loadWorkspaceAccessSettings(path)().act).toEqual(["alice@example.com"]);
     } finally {
       warn.mockRestore();
       rmSync(dir, { recursive: true, force: true });
@@ -367,7 +403,10 @@ describe("permission matrix over the server", () => {
         caller: { kind: "remote-anonymous", origin: "https://dash.example" },
         level: null,
       });
-      expect((await fetch(`${base}/api/runs`)).status).toBe(200);
+      // On this machine, a loopback Origin marks a local caller (always admin).
+      expect((await fetch(`${base}/api/runs`, { headers: { Origin: base } })).status).toBe(200);
+      // A bare request could be a Host-rewriting proxy, so it gets the remote level.
+      expect((await fetch(`${base}/api/runs`)).status).toBe(403);
     } finally {
       instance.stop(true);
     }

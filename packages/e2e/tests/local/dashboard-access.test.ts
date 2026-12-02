@@ -6,7 +6,7 @@
  */
 
 import { expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DashboardFixture } from "../../helpers/dashboard";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
@@ -94,7 +94,7 @@ cliTest(
         level: "read",
       });
 
-      // A read token can read and mark notifications read, but not queue work.
+      // A read token can read and mark notifications read, but not queue work or mute.
       expect((await fetch(`${baseUrl}/api/overview`, { headers: bearer(secret) })).status).toBe(
         200,
       );
@@ -112,6 +112,14 @@ cliTest(
       const deniedBody = (await denied.json()) as { error: string; requiredLevel: string };
       expect(deniedBody.requiredLevel).toBe("act");
       expect(deniedBody.error).toContain("needs act access");
+      // Muting stops Slack/email delivery for everyone, so it needs act too.
+      const mute = await fetch(`${baseUrl}/api/notifications/mute`, {
+        method: "POST",
+        headers: { ...bearer(secret), "Content-Type": "application/json" },
+        body: JSON.stringify({ groupKey: "x" }),
+      });
+      expect(mute.status).toBe(403);
+      expect(((await mute.json()) as { requiredLevel: string }).requiredLevel).toBe("act");
 
       const wrong = await fetch(`${baseUrl}/api/access/me`, {
         headers: bearer(`${secret.slice(0, -1)}${secret.endsWith("A") ? "B" : "A"}`),
@@ -150,6 +158,60 @@ cliTest(
       expect(await afterRevoke.json()).toEqual({ error: "unauthorized: access token revoked" });
 
       expect(dashboard.stdout + dashboard.stderr).not.toContain(secret);
+    } finally {
+      await dashboard?.stop();
+      await worker.dispose();
+    }
+  },
+  120_000,
+);
+
+cliTest(
+  "plain `devintern dashboard` follows the default workspace's [dashboard.access], read-only when it cannot load",
+  async () => {
+    const worker = new WorkerFixture();
+    const proxyOrigin = "https://proxy.e2e.example";
+    let dashboard: DashboardFixture | undefined;
+    try {
+      await worker.prepare();
+      const configPath = join(worker.workspaceDir, "workspace.toml");
+      const original = readFileSync(configPath, "utf8");
+      const start = () =>
+        DashboardFixture.start(worker, {
+          args: ["--allow-origin", proxyOrigin, "--no-tailscale-autodetect"],
+          env: { DASHBOARD_TAILSCALE_AUTODETECT: "0" },
+        });
+      const levelVia = async (baseUrl: string, origin: string) =>
+        (
+          (await (
+            await fetch(`${baseUrl}/api/access/me`, { headers: { Origin: origin } })
+          ).json()) as {
+            level: string | null;
+          }
+        ).level;
+
+      // No --workspace: the default workspace's `act = []` still applies.
+      writeFileSync(configPath, `${original}\n[dashboard.access]\nact = []\n`);
+      dashboard = await start();
+      expect(await levelVia(dashboard.baseUrl, proxyOrigin)).toBe("read");
+      expect(await levelVia(dashboard.baseUrl, dashboard.baseUrl)).toBe("admin");
+      const denied = await fetch(`${dashboard.baseUrl}/api/tasks`, {
+        method: "POST",
+        headers: { Origin: proxyOrigin, "Content-Type": "application/json" },
+        body: JSON.stringify({ repo: worker.repoName, title: "not allowed" }),
+      });
+      expect(denied.status).toBe(403);
+      await dashboard.stop();
+      dashboard = undefined;
+
+      // A workspace.toml that fails to load leaves other devices read-only
+      // (the defaults would have given them act).
+      writeFileSync(configPath, `${original}\n[dashboard.access]\nowner = []\n`);
+      dashboard = await start();
+      expect(await levelVia(dashboard.baseUrl, proxyOrigin)).toBe("read");
+      expect(dashboard.stdout + dashboard.stderr).toContain(
+        "Other devices are read-only until workspace.toml loads again.",
+      );
     } finally {
       await dashboard?.stop();
       await worker.dispose();

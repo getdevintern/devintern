@@ -17,7 +17,8 @@
  * The stripping only protects requests that went through Serve, so identity
  * headers are trusted only when the Host matched an auto-detected Tailscale
  * Serve origin. Anything else that is not plainly this machine (a loopback
- * Host and Origin with no forwarding or Tailscale headers) is remote.
+ * Host and Origin with no forwarding or Tailscale headers, and, when a reverse
+ * proxy is configured, a loopback Origin or Referer) is remote.
  */
 
 import type { AccessTokenVerification } from "../state/access-tokens";
@@ -137,19 +138,21 @@ function refererOrigin(request: Request): string | null {
 }
 
 /**
- * A browser request (it sends `Sec-Fetch-Site`) on a loopback Host whose page
- * is not loopback, or unknown: with a reverse proxy configured, a local
- * browser's dashboard page always sends a loopback `Origin` or `Referer`, so
- * anything else came through the proxy. Non-browser clients (curl) stay local.
+ * With a reverse proxy configured (an explicit allowed origin), a loopback
+ * Host is not proof of a local caller: a proxy that rewrites Host to the
+ * loopback upstream (nginx's default `proxy_pass`) and adds no forwarding
+ * header looks the same. So such a request counts as local only with a
+ * positive local signal, a loopback `Origin` or `Referer` (which a local
+ * browser's dashboard page always sends). Clients that send neither (curl,
+ * scripts) get the remote level; on this machine, use an access token.
  */
-function isProxiedBrowserRequest(
+function isProxiedRequest(
   request: Request,
   allowedOrigins: readonly DashboardAllowedOrigin[],
 ): boolean {
   if (!allowedOrigins.some((entry) => entry.source === "explicit")) return false;
   const page = request.headers.get("origin") ?? refererOrigin(request);
-  if (page !== null) return !originIsLoopback(page);
-  return request.headers.has("sec-fetch-site");
+  return page === null || !originIsLoopback(page);
 }
 
 /** The allowed origin a request came through, if any. */
@@ -191,7 +194,7 @@ function classifyBrowserCaller(
     via === null &&
     (origin === null || originIsLoopback(origin)) &&
     !hasProxyHeaders(request) &&
-    !isProxiedBrowserRequest(request, allowedOrigins);
+    !isProxiedRequest(request, allowedOrigins);
   if (local) return { kind: "local" };
   return { kind: "remote-anonymous", origin: via?.origin ?? origin ?? `http://${host.host}` };
 }

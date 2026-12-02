@@ -3,8 +3,10 @@
  * and what it may do ({@link DashboardAccessLevel}).
  *
  * Levels are ordered `read < act < admin`:
- * - `read`: every GET, plus marking notifications read and muting them;
- * - `act`: queue, retry, and cancel work, run automations, report problems;
+ * - `read`: every GET, plus marking notifications read;
+ * - `act`: queue, retry, and cancel work, run automations, report problems,
+ *   resolve and mute notifications (a muted group stops Slack/email delivery
+ *   for everyone, not just this inbox);
  * - `admin`: change the worker's configuration (assistant config proposals).
  *
  * Grants come from `[dashboard.access]` (see {@link DashboardAccessSettings}):
@@ -148,10 +150,11 @@ export interface DashboardRouteLevel {
 export const DASHBOARD_ROUTE_LEVELS: readonly DashboardRouteLevel[] = [
   // The UI asks who it is talking to before it knows its level.
   { method: "GET", pattern: /^\/api\/access\/me$/, level: "public" },
-  // Notifications: reading and muting only changes what this inbox shows.
+  // Notifications: marking read only changes this inbox's unread state.
   { method: "POST", pattern: /^\/api\/notifications\/[^/]+\/read$/, level: "read" },
   { method: "POST", pattern: /^\/api\/notifications\/read-all$/, level: "read" },
-  { method: "POST", pattern: /^\/api\/notifications\/(mute|unmute)$/, level: "read" },
+  // Muting stops the group's external delivery (Slack, email) for everyone.
+  { method: "POST", pattern: /^\/api\/notifications\/(mute|unmute)$/, level: "act" },
   { method: "POST", pattern: /^\/api\/notifications\/[^/]+\/resolve$/, level: "act" },
   // Work: queue, retry, cancel, run now, report problems.
   { method: "POST", pattern: /^\/api\/tasks$/, level: "act" },

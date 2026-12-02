@@ -78,7 +78,6 @@ export async function runDashboardCommand(args: string[]): Promise<void> {
   let allowedOrigins = flagOrigins.origins;
 
   let workspaceDir: string | undefined;
-  let accessSettings: (() => import("./dashboard-access").DashboardAccessSettings) | undefined;
   if (workspacePath) {
     const { resolveWorkspaceArgPath } = await import("./dashboard-db");
     const configPath = resolveWorkspaceArgPath(workspacePath);
@@ -88,15 +87,14 @@ export async function runDashboardCommand(args: string[]): Promise<void> {
       process.exit(1);
     }
     workspaceDir = dirname(configPath);
-    // The workspace's [dashboard] access settings apply to the standalone
-    // dashboard too, so it is reachable the same way as the worker's.
+    // The workspace's [dashboard] origin settings apply to the standalone
+    // dashboard too, so it is reachable the same way as the worker's
+    // ([dashboard.access] is loaded below).
     try {
       const { loadWorkspaceConfig } = await import("../workspace/config");
       const { dashboard } = loadWorkspaceConfig(configPath);
       allowedOrigins = mergeDashboardAllowedOrigins(allowedOrigins, dashboard.allowedOrigins);
       tailscaleAutodetect &&= dashboard.tailscaleAutodetect;
-      const { workspaceAccessSettingsSource } = await import("./dashboard-access-settings");
-      accessSettings = workspaceAccessSettingsSource(configPath, dashboard.access);
     } catch (error) {
       console.warn(
         `⚠️  Ignoring [dashboard] settings: ${error instanceof Error ? error.message : String(error)}`,
@@ -126,9 +124,18 @@ export async function runDashboardCommand(args: string[]): Promise<void> {
   const queueDbPath = workspaceDir ? resolveDashboardQueueDbPath(workspaceDir) : undefined;
   // Automations live only in workspace.toml: list the explicit workspace's
   // [[automations]] (read-only), else the default workspace's when one exists.
-  const { hasWorkspace, resolveWorkspaceDir } = await import("../workspace/paths");
+  const { hasWorkspace, resolveWorkspaceDir, workspaceConfigPath } =
+    await import("../workspace/paths");
   const automationWorkspaceDir =
     workspaceDir ?? (hasWorkspace(resolveWorkspaceDir()) ? resolveWorkspaceDir() : undefined);
+  // [dashboard.access] comes from the same workspace as the automations, so
+  // Run now and the other actions follow its grants (live, and read-only for
+  // other devices while workspace.toml cannot be loaded).
+  const accessSettings = automationWorkspaceDir
+    ? (await import("./dashboard-access-settings")).loadWorkspaceAccessSettings(
+        workspaceConfigPath(automationWorkspaceDir),
+      )
+    : undefined;
   const automationActions = automationWorkspaceDir
     ? (await import("../automation/workspace-dashboard")).loadWorkspaceAutomationActions(
         automationWorkspaceDir,

@@ -13,8 +13,8 @@ The dashboard knows who is calling it and allows each caller one of three levels
 
 | Level   | Allows                                                                                       |
 | ------- | -------------------------------------------------------------------------------------------- |
-| `read`  | Every page, plus marking Inbox notifications read and muting them                            |
-| `act`   | Also: new tasks, retries, cancelling queued tasks, **Run now**, resolving notifications, bug reports |
+| `read`  | Every page, plus marking Inbox notifications read                                            |
+| `act`   | Also: new tasks, retries, cancelling queued tasks, **Run now**, resolving and muting notifications (muting also stops their Slack and email delivery), bug reports |
 | `admin` | Also: changes to the worker's configuration (for example, assistant config proposals)        |
 
 ## Who gets which level
@@ -28,7 +28,9 @@ The dashboard knows who is calling it and allows each caller one of three levels
 
 A reverse proxy's own login (such as Caddy `basic_auth` or nginx `auth_basic`) works as is; only `Authorization: Bearer` is read as a dashboard token. If your proxy rewrites `Host` to `127.0.0.1:4400` (nginx's default), also send `X-Forwarded-For` (`proxy_set_header X-Forwarded-For $remote_addr;`) so every request through it is treated as coming from another device. A Tailscale name you also list in `allowed_origins` keeps its per-login levels.
 
-Set the lists in `workspace.toml`. Edits apply without a restart:
+With `allowed_origins` set, a request on the worker machine counts as **this machine** only when it carries a `localhost` `Origin` or `Referer`, as the dashboard page in your browser does. `curl` and scripts there get the level for `"*"`; give them an access token if they need more.
+
+Set the lists in `workspace.toml`. Edits apply without a restart. `devintern dashboard` reads them from the `--workspace` it is given, or else from your default workspace. If `workspace.toml` cannot be loaded, other devices are read-only until it loads again:
 
 ```toml
 [dashboard.access]

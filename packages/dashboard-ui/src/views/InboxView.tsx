@@ -17,6 +17,7 @@ import {
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useAccessGate } from "@/lib/access";
 import { usePoll } from "@/lib/api";
 import {
   INBOX_TAB_LABELS,
@@ -183,6 +184,7 @@ function MutedGroups({ actionsEnabled }: { actionsEnabled: boolean }) {
     refreshOn: NOTIFICATIONS_CHANGED_EVENT,
   });
   const [error, setError] = useState<string | null>(null);
+  const act = useAccessGate("act");
   const mutes = data?.mutes ?? [];
   if (mutes.length === 0) return null;
   return (
@@ -200,6 +202,8 @@ function MutedGroups({ actionsEnabled }: { actionsEnabled: boolean }) {
                 variant="ghost"
                 size="xs"
                 aria-label={`Unmute ${mute.groupKey}`}
+                disabled={!act.allowed}
+                title={act.hint}
                 onClick={() =>
                   void unmuteNotificationGroup(mute.groupKey).then((result) =>
                     setError(result.ok ? null : result.error),

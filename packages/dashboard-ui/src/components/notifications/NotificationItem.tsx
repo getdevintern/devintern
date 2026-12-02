@@ -167,7 +167,8 @@ export function NotificationItem({
             <Button
               variant="ghost"
               size="xs"
-              disabled={busy !== null}
+              disabled={busy !== null || !act.allowed}
+              title={act.hint}
               onClick={() => onMute(notification)}
               aria-label={`Mute this group: ${notification.title}`}
             >
