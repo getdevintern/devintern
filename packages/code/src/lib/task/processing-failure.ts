@@ -41,7 +41,7 @@ export async function reportProcessingFailure(taskKey: string, reason: string): 
     trackerType: process.env.TASK_TRACKER || "jira",
     projectKey: context.projectKey,
     movedToInProgress: context.movedToInProgress,
-    getTodoStatus: () => readyStatusFor(context),
+    getTodoStatus: () => getTodoStatusForProject(context.projectKey, loadProjectSettings()),
     log: console.log,
     warn: console.warn,
   });
@@ -69,7 +69,8 @@ function readyStatusFor(context: ActiveTaskContext): string | undefined {
  */
 export async function returnDeferredTaskToReady(): Promise<void> {
   const context = runContext.activeTaskContext;
-  if (!context?.movedToInProgress) return;
+  if (!context) return;
+  if (!context.movedToInProgress && context.restoreStatus === undefined) return;
   const { taskKey } = context;
   // Ad-hoc `worker add` runs have no tracker ticket to move (see above).
   if (process.env[RUN_ORIGIN_ENV] === "local") return;
@@ -78,6 +79,7 @@ export async function returnDeferredTaskToReady(): Promise<void> {
     if (!status) return;
     await context.tracker.transitionStatus(taskKey, status);
     context.movedToInProgress = false;
+    context.restoreStatus = undefined;
     console.log(`🔄 Moved ${taskKey} back to '${status}' so the deferred run is picked up again`);
   } catch (error) {
     console.warn(

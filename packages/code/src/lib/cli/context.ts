@@ -12,9 +12,10 @@ export interface ActiveTaskContext {
   projectKey: string;
   movedToInProgress: boolean;
   /**
-   * Status to hand the ticket back to when the run does not complete, in
-   * place of the project's To Do status. Markdown files record the status
-   * they had before the In Progress transition (e.g. `todo`).
+   * Status a deferred run (usage limit, agent CLI that could not start) hands
+   * the ticket back to. Markdown files record the status they had before the
+   * In Progress transition (e.g. `todo`) here and leave `movedToInProgress`
+   * false, so a failed (not deferred) markdown run stays In Progress.
    */
   restoreStatus?: string;
   /**

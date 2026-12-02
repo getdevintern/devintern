@@ -9,6 +9,7 @@ import type { ProgramOptions } from "../src/lib/cli/program";
 import { loadProjectSettings } from "../src/lib/config/project-settings";
 import { RUN_ORIGIN_ENV } from "../src/lib/observability/analytics";
 import { taskSteps } from "../src/lib/task/pipeline";
+import { reportProcessingFailure } from "../src/lib/task/processing-failure";
 import { handleTaskFailure } from "../src/lib/task/task-failure";
 import type { TaskTrackerClient } from "../src/lib/trackers/client";
 import { MarkdownTaskTrackerClient } from "../src/lib/trackers/markdown/markdown-task-tracker-client";
@@ -101,7 +102,9 @@ async function startMarkdownTask(): Promise<{ file: string; key: string }> {
     projectKey: "",
   } as unknown as Parameters<typeof inProgressStep.run>[0]);
   expect(readFileSync(file, "utf8")).toContain("status: In Progress");
-  expect(runContext.activeTaskContext.movedToInProgress).toBe(true);
+  // Only a deferral restores the file; a failed run leaves it In Progress.
+  expect(runContext.activeTaskContext.movedToInProgress).toBe(false);
+  expect(runContext.activeTaskContext.restoreStatus).toBe("todo");
   return { file, key: task.key };
 }
 
@@ -192,5 +195,21 @@ describe("a deferred worker run returns the ticket to its ready status", () => {
     };
     expect(await fail(startFailure(), "PROJ-3")).toBe(HARNESS_UNAVAILABLE_EXIT_CODE);
     expect(logs.some((line) => line.includes("Failed to move PROJ-3 back"))).toBe(true);
+  });
+});
+
+describe("a failed markdown run keeps its In Progress status", () => {
+  test("a generic failure on a polled markdown task leaves the file In Progress", async () => {
+    const { file, key } = await startMarkdownTask();
+    expect(await fail(new Error("agent blew up"), key)).toBe(1);
+    // Moving it back would change the file's mtime (its dedupe stamp) and
+    // re-admit a task that always fails on every poll.
+    expect(readFileSync(file, "utf8")).toContain("status: In Progress");
+  });
+
+  test("an interrupted markdown run leaves the file In Progress", async () => {
+    const { file, key } = await startMarkdownTask();
+    await reportProcessingFailure(key, "Processing was interrupted (SIGINT)");
+    expect(readFileSync(file, "utf8")).toContain("status: In Progress");
   });
 });
