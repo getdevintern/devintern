@@ -59,6 +59,16 @@ function restoreAndValidate(
       ],
     };
   }
+  const moved = map.unprotected(restored.text);
+  if (moved.length > 0) {
+    return {
+      ok: false,
+      errors: [
+        `Secret placeholder(s) ${moved.join(", ")} moved out of an env table value or URL ` +
+          "credentials: keep each placeholder where get_workspace_config returned it.",
+      ],
+    };
+  }
   map.learn(restored.text);
   const validation = validateWorkspaceText(restored.text, current?.text);
   if (!validation.ok) {

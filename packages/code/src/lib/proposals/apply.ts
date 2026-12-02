@@ -9,6 +9,7 @@
  * - `run_automation`: the dashboard's Run now (`handleRunAutomation`).
  */
 
+import { isStaleApplying, STALE_APPLY_MS } from "../state/proposals";
 import type { Proposal, ProposalStore, TaskProposalPayload } from "../state/proposals";
 import { workspaceConfigPath } from "../workspace/paths";
 import { applyWorkspaceConfigProposal } from "./apply-config";
@@ -120,23 +121,34 @@ function applyStep(deps: ApplyDeps, proposal: Proposal): Promise<ApplyStepResult
   }
 }
 
+/** Why a non-pending proposal cannot be applied or discarded right now. */
+function notPendingError(proposal: Proposal, verb: "applied" | "discarded"): string {
+  if (proposal.status === "applying") {
+    const minutes = Math.round(STALE_APPLY_MS / 60_000);
+    return (
+      `Proposal ${proposal.id} is being applied (claimed ${new Date(proposal.updatedAt).toISOString()}). ` +
+      `If that apply was interrupted, it can be ${verb} once the claim is ${minutes} minutes old.`
+    );
+  }
+  return `Proposal ${proposal.id} is ${proposal.status}; only a pending proposal can be ${verb}.`;
+}
+
 function notPending(proposal: Proposal): ApplyOutcome {
-  return {
-    ok: false,
-    code: "not_pending",
-    error: `Proposal ${proposal.id} is ${proposal.status}; only a pending proposal can be applied.`,
-  };
+  return { ok: false, code: "not_pending", error: notPendingError(proposal, "applied") };
 }
 
 /**
  * Apply a pending proposal once. A failed apply that changed nothing leaves
  * it pending (with the error recorded); a second apply of an applied one is
- * refused.
+ * refused. A proposal stuck `applying` by an interrupted apply is retried
+ * once its claim is stale: a config proposal whose text is already on disk is
+ * recorded as applied, a task is deduplicated by its idempotency key.
  */
 export async function applyProposal(deps: ApplyDeps, id: string): Promise<ApplyOutcome> {
   const proposal = deps.store.get(id);
   if (!proposal) return { ok: false, code: "not_found", error: `No proposal ${id}.` };
-  if (proposal.status !== "pending" || !deps.store.claim(id)) return notPending(proposal);
+  const claimable = proposal.status === "pending" || isStaleApplying(proposal);
+  if (!claimable || !deps.store.claim(id)) return notPending(deps.store.get(id) ?? proposal);
   let step: ApplyStepResult;
   try {
     step = await applyStep(deps, proposal);
@@ -162,7 +174,7 @@ export function discardProposal(store: ProposalStore, id: string): ApplyOutcome 
     return {
       ok: false,
       code: "not_pending",
-      error: `Proposal ${id} is ${proposal.status}; only a pending proposal can be discarded.`,
+      error: notPendingError(store.get(id) ?? proposal, "discarded"),
     };
   }
   const discarded = store.get(id);

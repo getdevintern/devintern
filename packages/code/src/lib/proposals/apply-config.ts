@@ -88,6 +88,16 @@ export async function applyWorkspaceConfigProposal(
   const configPath = workspaceConfigPath(workspaceDir);
   const current = readWorkspaceText(configPath);
   if (!current) return { ok: false, error: `Cannot read ${configPath}.` };
+  if (current.text === payload.text) {
+    // An earlier apply wrote it and was interrupted before recording that.
+    return {
+      ok: true,
+      result: {
+        summary: "workspace.toml already holds this proposal; nothing was written.",
+        detail: { configPath, hash: current.hash, reload: "already_written" },
+      },
+    };
+  }
   if (current.hash !== payload.baseHash) {
     return {
       ok: false,

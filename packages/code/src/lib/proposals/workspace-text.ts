@@ -109,6 +109,20 @@ export class SecretMap {
     const unknown = [...new Set(restored.match(PLACEHOLDER_PATTERN) ?? [])];
     return unknown.length > 0 ? { ok: false, unknown } : { ok: true, text: restored };
   }
+
+  /**
+   * Placeholders whose secret shows in `text` somewhere {@link learn} would
+   * not find it again (outside an env table or URL userinfo). Such a secret
+   * would come back in plain text the next time the file is redacted, so a
+   * restored edit that moves a placeholder there must be refused.
+   */
+  unprotected(text: string): string[] {
+    const relearned = new SecretMap().learn(text);
+    const known = new Set(relearned.entries.map((entry) => entry.raw));
+    return this.entries
+      .filter((entry) => text.includes(entry.raw) && !known.has(entry.raw))
+      .map((entry) => entry.placeholder);
+  }
 }
 
 /** String values of every `env` table anywhere in the document. */

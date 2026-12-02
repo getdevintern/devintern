@@ -11,6 +11,9 @@
  * from `pending` to `applying` in one conditional `UPDATE`, so of two
  * concurrent appliers exactly one wins. An apply that fails before changing
  * anything releases the claim back to `pending` with the error recorded.
+ * A claim whose process died (Ctrl-C during the reload wait, a crash) is
+ * stale after {@link STALE_APPLY_MS}; a stale `applying` row can be claimed
+ * again or discarded, so an interrupted apply never strands a proposal.
  */
 
 import { Database } from "bun:sqlite";
@@ -32,6 +35,21 @@ export const PROPOSAL_KINDS = ["workspace_config", "task", "run_automation"] as 
 
 export const PROPOSAL_STATUSES = ["pending", "applying", "applied", "discarded"] as const;
 export type ProposalStatus = (typeof PROPOSAL_STATUSES)[number];
+
+/**
+ * How long an `applying` claim is trusted. Applying takes seconds (a 10s
+ * reload wait, a 15s dashboard trigger), so a claim this old belongs to a
+ * process that was interrupted.
+ */
+export const STALE_APPLY_MS = 10 * 60_000;
+
+/** Whether a proposal is `applying` under a claim older than {@link STALE_APPLY_MS}. */
+export function isStaleApplying(proposal: Proposal, now: number = Date.now()): boolean {
+  return proposal.status === "applying" && proposal.updatedAt <= now - STALE_APPLY_MS;
+}
+
+/** Rows a claim or discard may take: pending, or applying under a stale claim. */
+const CLAIMABLE = "(status = 'pending' OR (status = 'applying' AND updated_at <= ?))";
 
 /** A replacement `workspace.toml`, valid when it was proposed. */
 export const WorkspaceConfigProposalPayload = z.object({
@@ -191,15 +209,19 @@ export class ProposalStore {
     return row ? parseProposalRow(row) : null;
   }
 
-  /** Proposals newest first, optionally only one status. */
-  list(options: { status?: ProposalStatus; limit?: number } = {}): Proposal[] {
+  /** Proposals newest first, optionally only some statuses. */
+  list(
+    options: { status?: ProposalStatus | readonly ProposalStatus[]; limit?: number } = {},
+  ): Proposal[] {
     const limit = options.limit ?? 100;
-    const rows = options.status
+    const statuses = options.status === undefined ? [] : [options.status].flat();
+    const rows = statuses.length
       ? this.ensureDb()
           .query(
-            "SELECT * FROM assistant_proposals WHERE status = ? ORDER BY created_at DESC, id LIMIT ?",
+            `SELECT * FROM assistant_proposals WHERE status IN (${statuses.map(() => "?").join(", ")})
+             ORDER BY created_at DESC, id LIMIT ?`,
           )
-          .all(options.status, limit)
+          .all(...statuses, limit)
       : this.ensureDb()
           .query("SELECT * FROM assistant_proposals ORDER BY created_at DESC, id LIMIT ?")
           .all(limit);
@@ -207,13 +229,13 @@ export class ProposalStore {
   }
 
   /**
-   * Claim a pending proposal for applying. Returns false when it is not
-   * pending (already applied, discarded, or being applied elsewhere).
+   * Claim a pending proposal (or one under a stale claim) for applying.
+   * Returns false when it is applied, discarded, or being applied elsewhere.
    */
   claim(id: string, now: number = Date.now()): boolean {
     const result = this.ensureDb().run(
-      "UPDATE assistant_proposals SET status = 'applying', updated_at = ? WHERE id = ? AND status = 'pending'",
-      [now, id],
+      `UPDATE assistant_proposals SET status = 'applying', updated_at = ? WHERE id = ? AND ${CLAIMABLE}`,
+      [now, id, now - STALE_APPLY_MS],
     );
     return result.changes === 1;
   }
@@ -237,12 +259,12 @@ export class ProposalStore {
     );
   }
 
-  /** Discard a pending proposal; false when it is not pending. */
+  /** Discard a pending proposal (or one under a stale claim); false otherwise. */
   discard(id: string, now: number = Date.now()): boolean {
     const result = this.ensureDb().run(
       `UPDATE assistant_proposals SET status = 'discarded', discarded_at = ?, updated_at = ?
-       WHERE id = ? AND status = 'pending'`,
-      [now, now, id],
+       WHERE id = ? AND ${CLAIMABLE}`,
+      [now, now, id, now - STALE_APPLY_MS],
     );
     return result.changes === 1;
   }

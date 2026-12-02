@@ -25,7 +25,7 @@ import {
   SecretMap,
 } from "../src/lib/proposals/workspace-text";
 import { InjectedTaskStore } from "../src/lib/state/injected-tasks";
-import { ProposalStore } from "../src/lib/state/proposals";
+import { ProposalStore, STALE_APPLY_MS } from "../src/lib/state/proposals";
 import { recordConfigApplied } from "../src/lib/workspace/config-reload";
 import {
   workspaceAppliedConfigPath,
@@ -118,6 +118,113 @@ describe("secret placeholders", () => {
     expect(proposal.payload.text).toContain(`GITHUB_TOKEN = "${SECRET}"`);
     expect(proposal.payload.diff).toContain("+worktrees_ttl_days = 5");
     expect(proposal.payload.diff).not.toContain(SECRET);
+  });
+});
+
+describe("moved secret placeholders", () => {
+  test("refuses an env secret moved into a plain field, and stores nothing", () => {
+    const outcome = proposeWorkspaceChange(
+      { workspaceDir, store },
+      assistantEdit((text) => {
+        const placeholder = /"__DEVINTERN_SECRET_\d+__"/.exec(text)?.[0] ?? "";
+        expect(placeholder).not.toBe("");
+        return text
+          .replace(`[repos.env]\nGITHUB_TOKEN = ${placeholder}\n`, "")
+          .replace("dashboard = false", `dashboard = false\ndescription = ${placeholder}`);
+      }),
+    );
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) expect(outcome.errors.join("\n")).toMatch(/__DEVINTERN_SECRET_1__.*moved/);
+    expect(store.list()).toEqual([]);
+    expect(readFileSync(configPath, "utf8")).toBe(WORKSPACE_TOML);
+  });
+
+  test("refuses URL credentials moved out of the URL", () => {
+    writeFileSync(
+      configPath,
+      WORKSPACE_TOML.replace(
+        "https://github.com/acme/web.git",
+        "https://bot:pw12345@github.com/acme/web.git",
+      ),
+    );
+    const outcome = proposeWorkspaceChange(
+      { workspaceDir, store },
+      assistantEdit((text) => {
+        const match = /https:\/\/(__DEVINTERN_SECRET_\d+__)@/.exec(text);
+        expect(match).not.toBeNull();
+        const placeholder = match?.[1] ?? "";
+        return text
+          .replace(`${placeholder}@`, "")
+          .replace("dashboard = false", `dashboard = false\nnote = "${placeholder}"`);
+      }),
+    );
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) expect(outcome.errors.join("\n")).toContain("moved out of an env table");
+  });
+
+  test("still accepts a placeholder moved to another env table", () => {
+    const outcome = proposeWorkspaceChange(
+      { workspaceDir, store },
+      assistantEdit((text) => text.replace("GITHUB_TOKEN =", "GH_TOKEN =")),
+    );
+    if (!outcome.ok) throw new Error(outcome.errors.join("\n"));
+    const proposal = store.get(outcome.proposal.id);
+    if (proposal?.kind !== "workspace_config") throw new Error("expected a config proposal");
+    expect(proposal.payload.text).toContain(`GH_TOKEN = "${SECRET}"`);
+    expect(redactWorkspaceText(proposal.payload.text).text).not.toContain(SECRET);
+  });
+});
+
+describe("interrupted applies", () => {
+  test("a fresh claim blocks apply and discard; a stale one can be discarded", () => {
+    const id = proposeTtlChange();
+    const claimedAt = Date.now();
+    expect(store.claim(id, claimedAt)).toBe(true);
+    expect(discardProposal(store, id)).toMatchObject({ ok: false, code: "not_pending" });
+    expect(store.claim(id, claimedAt + 1000)).toBe(false);
+    // Still listed by default so it can be found again.
+    expect(store.list({ status: ["pending", "applying"] }).map((p) => p.id)).toEqual([id]);
+
+    expect(store.discard(id, claimedAt + STALE_APPLY_MS)).toBe(true);
+    expect(store.get(id)?.status).toBe("discarded");
+  });
+
+  test("a stale claim whose config write landed is recorded as applied, not as a conflict", async () => {
+    const id = proposeTtlChange();
+    const proposal = store.get(id);
+    if (proposal?.kind !== "workspace_config") throw new Error("expected a config proposal");
+    // Simulate an apply killed after the write, before markApplied.
+    expect(store.claim(id, Date.now() - STALE_APPLY_MS - 1)).toBe(true);
+    writeFileSync(configPath, proposal.payload.text);
+
+    const outcome = await applyProposal({ workspaceDir, store }, id);
+    expect(outcome).toMatchObject({ ok: true });
+    expect(store.get(id)).toMatchObject({
+      status: "applied",
+      result: { detail: { reload: "already_written" } },
+    });
+    expect(readFileSync(configPath, "utf8")).toBe(proposal.payload.text);
+  });
+
+  test("a stale claim that wrote nothing is applied normally", async () => {
+    const id = proposeTtlChange();
+    expect(store.claim(id, Date.now() - STALE_APPLY_MS - 1)).toBe(true);
+    const outcome = await applyProposal({ workspaceDir, store }, id);
+    expect(outcome).toMatchObject({ ok: true });
+    expect(readFileSync(configPath, "utf8")).toContain("worktrees_ttl_days = 5");
+  });
+
+  test("`worker proposals` lists an applying proposal by default", async () => {
+    const id = proposeTtlChange();
+    store.claim(id, Date.now() - STALE_APPLY_MS - 1);
+    const out: string[] = [];
+    const code = await runWorkerProposals(["list", "--workspace", workspaceDir], {
+      stdout: (text) => out.push(text),
+      stderr: (text) => out.push(text),
+    });
+    expect(code).toBe(0);
+    expect(out.join("")).toContain(id);
+    expect(out.join("")).toContain("apply was interrupted");
   });
 });
 

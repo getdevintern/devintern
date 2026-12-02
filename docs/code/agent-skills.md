@@ -118,12 +118,12 @@ The server reads the default workspace (`~/.devintern`, or `DEVINTERN_WORKSPACE_
 Review and apply proposals from the worker host:
 
 ```bash
-devintern worker proposals              # pending proposals
+devintern worker proposals              # pending and in-progress proposals
 devintern worker proposals show <id>    # diff or task details
 devintern worker proposals apply <id>   # or: discard <id>
 ```
 
-Applying a config proposal refuses when `workspace.toml` changed since the agent read it; ask the agent for a new proposal. When a worker is running, `apply` reports whether it applied the new config live or rejected it. A task proposal is enqueued like `devintern worker add`. An automation proposal starts through the running worker's dashboard, so it needs the worker running with `[workspace].dashboard` on. Each proposal can be applied once.
+Applying a config proposal refuses when `workspace.toml` changed since the agent read it; ask the agent for a new proposal. When a worker is running, `apply` reports whether it applied the new config live or rejected it. A task proposal is enqueued like `devintern worker add`. An automation proposal starts through the running worker's dashboard, so it needs the worker running with `[workspace].dashboard` on. Each proposal can be applied once. If an `apply` is interrupted (Ctrl-C, a crash), the proposal shows as interrupted in the list; after 10 minutes you can run `apply` or `discard` on it again.
 
 ## Keep skills current
 

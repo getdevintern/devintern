@@ -6,7 +6,7 @@
 import { parseArgs } from "util";
 
 import { writeStderr, writeStdout } from "../cli/stdio";
-import { ProposalStore } from "../state/proposals";
+import { isStaleApplying, ProposalStore } from "../state/proposals";
 import type { Proposal } from "../state/proposals";
 import { resolveSelectedWorkspace } from "../worker/dashboard-read-cli";
 import { workspaceDbPath } from "../workspace/paths";
@@ -32,7 +32,8 @@ export function proposalsUsage(): string {
     "until you run `apply`; each proposal can be applied once.",
     "",
     "Subcommands:",
-    "  list           Proposals, newest first (default; --all includes applied/discarded)",
+    "  list           Pending and in-progress proposals, newest first (default;",
+    "                 --all includes applied/discarded)",
     "  show <id>      One proposal with its diff or task details",
     "  apply <id>     Apply it: write workspace.toml, enqueue the task, or run the automation",
     "  discard <id>   Drop a pending proposal (kept as history)",
@@ -52,7 +53,9 @@ function renderList(proposals: Proposal[]): string {
   return proposals
     .map(
       (proposal) =>
-        `${proposal.id}  ${proposal.status.padEnd(9)}  ${new Date(proposal.createdAt).toISOString()}  ${describeProposal(proposal)}`,
+        `${proposal.id}  ${proposal.status.padEnd(9)}  ${new Date(proposal.createdAt).toISOString()}  ${describeProposal(proposal)}${
+          isStaleApplying(proposal) ? "  (apply was interrupted; apply or discard it again)" : ""
+        }`,
     )
     .join("\n");
 }
@@ -161,7 +164,8 @@ async function runAction(
     case "discard":
       return reportOutcome(discardProposal(store, id), parsed.json, io);
     default: {
-      const proposals = store.list(parsed.all ? {} : { status: "pending" });
+      // In-flight and interrupted applies stay visible so they can be recovered.
+      const proposals = store.list(parsed.all ? {} : { status: ["pending", "applying"] });
       io.stdout(
         parsed.json
           ? `${JSON.stringify({ proposals: proposals.map(toProposalView) })}\n`
