@@ -1,0 +1,11 @@
+{"type":"system","subtype":"hook_started","session_id":"5202b7aa-4e80-407b-8a77-19ee65b5ed77"}
+{"type":"system","subtype":"hook_response","session_id":"5202b7aa-4e80-407b-8a77-19ee65b5ed77"}
+{"type":"system","subtype":"init","session_id":"5202b7aa-4e80-407b-8a77-19ee65b5ed77","tools":["mcp__devintern__get_status"],"permissionMode":"plan"}
+{"type":"assistant","message":{"id":"msg_011ChcdtV9UPpRRzoVkKoRkm","role":"assistant","content":[{"type":"thinking","thinking":"","signature":"sig"}]},"session_id":"5202b7aa-4e80-407b-8a77-19ee65b5ed77","parent_tool_use_id":null}
+{"type":"assistant","message":{"id":"msg_011ChcdtV9UPpRRzoVkKoRkm","role":"assistant","content":[{"type":"tool_use","id":"toolu_019XCYzh5xmDmdQQUp144fm2","name":"mcp__devintern__get_status","input":{}}]},"session_id":"5202b7aa-4e80-407b-8a77-19ee65b5ed77","parent_tool_use_id":null}
+{"type":"system","subtype":"permission_denied","session_id":"5202b7aa-4e80-407b-8a77-19ee65b5ed77"}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"Cannot call mcp__devintern__get_status while in plan mode.","is_error":true,"tool_use_id":"toolu_019XCYzh5xmDmdQQUp144fm2"}]},"session_id":"5202b7aa-4e80-407b-8a77-19ee65b5ed77","parent_tool_use_id":null}
+{"type":"rate_limit_event","rate_limit_info":{"status":"allowed"}}
+{"type":"assistant","message":{"id":"msg_011Chcdtag7Ykt5AprHJG1tG","role":"assistant","content":[{"type":"thinking","thinking":"","signature":"sig"}]},"session_id":"5202b7aa-4e80-407b-8a77-19ee65b5ed77","parent_tool_use_id":null}
+{"type":"assistant","message":{"id":"msg_011Chcdtag7Ykt5AprHJG1tG","role":"assistant","content":[{"type":"text","text":"Plan mode blocked the status call."}]},"session_id":"5202b7aa-4e80-407b-8a77-19ee65b5ed77","parent_tool_use_id":null}
+{"type":"result","subtype":"success","is_error":false,"result":"Plan mode blocked the status call.","session_id":"5202b7aa-4e80-407b-8a77-19ee65b5ed77","usage":{"input_tokens":4,"output_tokens":85,"cache_read_input_tokens":7999},"permission_denials":[{"tool_name":"mcp__devintern__get_status","tool_use_id":"toolu_019XCYzh5xmDmdQQUp144fm2","tool_input":{}}]}

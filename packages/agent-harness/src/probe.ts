@@ -20,6 +20,8 @@ import { delimiter, isAbsolute, join, resolve } from "path";
 import { DEEPSEEK_REASONIX_MIGRATION_HINT, isReasonixBinary } from "./deepseek-migration.js";
 import { warnEffortUnsupported } from "./effort.js";
 import { HarnessUnavailableError } from "./errors.js";
+import { writeMcpConfigFile } from "./mcp-config.js";
+import { assertRunFeaturesSupported } from "./run-features.js";
 import type {
   AgentHarness,
   AgentRunOptions,
@@ -298,6 +300,9 @@ export async function probeHarness(
  *   does not report a parseable version. Debian/Ubuntu's `dsh` package
  *   (Dancer's distributed shell) installs the same binary name but has no
  *   `--version`; spawning it would run the prompt as a remote shell command.
+ * @throws {UnsupportedHarnessFeatureError} When `streamEvents`,
+ *   `resumeSessionId` or `mcpServers` is requested from a harness without
+ *   that capability (see `assertRunFeaturesSupported`).
  */
 export async function buildHarnessInvocation(
   harness: AgentHarness,
@@ -328,10 +333,21 @@ export async function buildHarnessInvocation(
     );
   }
   warnEffortUnsupported(harness, options);
-  return {
-    args: harness.buildArgs(options, probe),
-    env: harness.buildEnv?.(options, probe),
-  };
+  assertRunFeaturesSupported(harness, options);
+  const mcpConfig = writeMcpConfigFile(harness, options);
+  try {
+    const invocation: HarnessInvocation = {
+      args: harness.buildArgs(options, probe, { mcpConfigPath: mcpConfig?.path }),
+      env: harness.buildEnv?.(options, probe),
+    };
+    if (mcpConfig) {
+      invocation.cleanup = mcpConfig.cleanup;
+    }
+    return invocation;
+  } catch (error) {
+    mcpConfig?.cleanup();
+    throw error;
+  }
 }
 
 /** Clear the probe cache. Exposed for tests that swap CLI versions. */

@@ -17,11 +17,39 @@
  * outside the sandbox and are NOT restricted by it — read-only mode is not a
  * guarantee against MCP-side effects.
  *
+ * Assistant features (opt-in; worker runs without them keep the args above):
+ * - `streamEvents` → `--json` (JSONL thread/turn/item events), parsed by
+ *   `stream-parsers/codex-json.ts`.
+ * - `resumeSessionId` → `exec [options] resume <id> [prompt]` (Codex
+ *   0.173). The `exec` options stay before the subcommand: `--sandbox` exists
+ *   only on `exec`, while `-c`, `--json`, `--model` and
+ *   `--skip-git-repo-check` are accepted on both.
+ * - `mcpServers` → `-c mcp_servers.<name>.command=…` / `.args=[…]` /
+ *   `.env={…}` overrides (values are TOML; JSON strings and string arrays
+ *   are valid TOML).
+ *
+ * No assistant capability (`readonlyModeAllowsInjectedMcpTools` unset):
+ * Codex cannot limit a readonly run to one MCP server's tools. The
+ * read-only sandbox blocks file writes but still lets the agent run (read-only)
+ * shell commands, MCP servers from the user's `config.toml` still load
+ * alongside the injected ones, and there is no tool allowlist equivalent to
+ * Claude Code's `--allowedTools`, so `allowedTools` is ignored. Whether
+ * injected MCP tools are auto-approved under `approval_policy="never"` was
+ * not verified live (the CLI could not authenticate in the test sandbox).
+ *
  * @see https://platform.openai.com/docs/codex
  */
 
 import { effectiveSkipPermissions, isConstrainedMode, assertModeSupported } from "../modes.js";
-import type { AgentEffort, AgentHarness, AgentRunOptions } from "../types.js";
+import { createCodexStreamParser } from "../stream-parsers/codex-json.js";
+import type {
+  AgentEffort,
+  AgentHarness,
+  AgentRunOptions,
+  AgentStreamLineParser,
+  AgentStreamParserSink,
+  McpServerConfig,
+} from "../types.js";
 
 export type CodexNetworkPolicy = "open" | { allowedDomains: readonly string[] };
 
@@ -102,6 +130,28 @@ export function buildCodexEffortArgs(effort: AgentEffort): string[] {
   return ["-c", `model_reasoning_effort="${effort}"`];
 }
 
+/**
+ * Build Codex `-c mcp_servers.<name>.*` overrides for injected MCP servers.
+ * Server names are validated by `assertRunFeaturesSupported` (bare TOML keys).
+ *
+ * @param servers - Servers keyed by name.
+ * @returns Config-override args appended to `codex exec`.
+ */
+export function buildCodexMcpArgs(servers: Readonly<Record<string, McpServerConfig>>): string[] {
+  const args: string[] = [];
+  for (const [name, server] of Object.entries(servers)) {
+    const key = `mcp_servers.${name}`;
+    args.push("-c", `${key}.command=${JSON.stringify(server.command)}`);
+    args.push("-c", `${key}.args=${JSON.stringify(server.args)}`);
+    const env = Object.entries(server.env ?? {});
+    if (env.length > 0) {
+      const table = env.map(([k, v]) => `${JSON.stringify(k)} = ${JSON.stringify(v)}`).join(", ");
+      args.push("-c", `${key}.env={ ${table} }`);
+    }
+  }
+  return args;
+}
+
 export class CodexHarness implements AgentHarness {
   readonly name = "codex";
   readonly displayName = "Codex";
@@ -124,6 +174,13 @@ export class CodexHarness implements AgentHarness {
    * error. Verified `codex exec -- "<prompt>"` executes normally.
    */
   readonly endOfOptionsMarker = "--";
+  readonly supportsStreamEvents = true;
+  readonly supportsResume = true;
+  readonly supportsMcpConfig = true;
+
+  createStreamParser(sink: AgentStreamParserSink): AgentStreamLineParser {
+    return createCodexStreamParser(sink);
+  }
 
   /**
    * Build trailing `-i` flags for native image attachment.
@@ -147,7 +204,8 @@ export class CodexHarness implements AgentHarness {
    *
    * @param options - Supports `mode`, `skipPermissions` (sandbox + approval),
    *   `model`, `effort` (`-c model_reasoning_effort="…"`), and
-   *   `structuredOutput` (`--json`).
+   *   `structuredOutput` / `streamEvents` (`--json`), `mcpServers` and
+   *   `resumeSessionId`.
    * @returns Args starting with `exec`; prompt is appended as a positional argument.
    */
   buildArgs(options: AgentRunOptions): string[] {
@@ -179,8 +237,12 @@ export class CodexHarness implements AgentHarness {
       args.push(...buildCodexEffortArgs(options.effort));
     }
 
-    if (options.structuredOutput) {
+    if (options.structuredOutput || options.streamEvents) {
       args.push("--json");
+    }
+
+    if (options.mcpServers) {
+      args.push(...buildCodexMcpArgs(options.mcpServers));
     }
 
     // Codex does not currently support --max-turns in exec mode.
@@ -188,6 +250,11 @@ export class CodexHarness implements AgentHarness {
     // if (options.maxTurns !== undefined) {
     //   args.push("--max-turns", String(options.maxTurns));
     // }
+
+    if (options.resumeSessionId !== undefined) {
+      // Subcommand last: the prompt and `-i` images follow it positionally.
+      args.push("resume", options.resumeSessionId);
+    }
 
     return args;
   }
