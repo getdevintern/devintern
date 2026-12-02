@@ -9,7 +9,15 @@
  * wants it) a stub `claude` CLI; see `helpers/worker-init.ts`.
  */
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { cliPath } from "../../helpers/fixture-workspace";
 import { checkedCommand } from "../../helpers/process";
@@ -149,6 +157,60 @@ cliTest(
       },
       { tasks: 0 },
     );
+  },
+  180_000,
+);
+
+cliTest(
+  "worker init --non-interactive: a missing MARKDOWN_TASKS_DIR is created, and a re-run is unchanged",
+  async () => {
+    await withFixture(async (fixture) => {
+      const tasksDir = join(fixture.root, "new-tasks");
+      const envFile = join(fixture.root, "markdown.env");
+      writeFileSync(envFile, `MARKDOWN_TASKS_DIR=${tasksDir}\n`, { mode: 0o600 });
+
+      const result = await fixture.init(["--env-file", envFile, "--json"]);
+      expect(result.exitCode, result.stderr).toBe(0);
+      expectNoStackTrace(result);
+      const report = parseReport(result.stdout);
+      expect(report.result).toBe("success");
+      expect(statSync(tasksDir).isDirectory()).toBe(true);
+      expect(report.warnings).toContain(
+        `Created the markdown tasks folder ${tasksDir} (MARKDOWN_TASKS_DIR); add your task files there.`,
+      );
+      const query = report.checks.find((check) => check.name === "query");
+      expect(query).toMatchObject({ status: "warn" });
+      expect(query!.message).toContain("0 tasks match");
+
+      const again = parseReport((await fixture.init(["--env-file", envFile, "--json"])).stdout);
+      expect(again.result).toBe("unchanged");
+      expect(
+        (again.warnings ?? []).some((warning) => warning.startsWith("Created the markdown")),
+      ).toBe(false);
+    });
+  },
+  180_000,
+);
+
+cliTest(
+  "worker init --non-interactive: a failed run removes the MARKDOWN_TASKS_DIR it created",
+  async () => {
+    await withFixture(async (fixture) => {
+      const tasksDir = join(fixture.root, "new-tasks");
+      // The registered repository's remote is gone, so the repo check fails.
+      rmSync(fixture.remoteDir, { recursive: true, force: true });
+
+      const result = await fixture.init(["--json"], { env: { MARKDOWN_TASKS_DIR: tasksDir } });
+      expect(result.exitCode).toBe(1);
+      expectNoStackTrace(result);
+      const report = parseReport(result.stdout);
+      expect(report.result).toBe("failure");
+      expect(report.checks.find((check) => check.name === "repo")?.status).toBe("fail");
+      expect(existsSync(tasksDir)).toBe(false);
+      expect(
+        (report.warnings ?? []).some((warning) => warning.startsWith("Created the markdown")),
+      ).toBe(false);
+    });
   },
   180_000,
 );
