@@ -6,18 +6,13 @@ import { parseAutomationEntries } from "../automation/config";
 import { parseWorkerScheduleSection } from "../worker/schedule";
 import { parseToml } from "./toml";
 import { isAutomationsOnly, validateAutomationsOnly } from "./worker-mode";
+import { parseReportingSettings } from "./reporting-settings";
 import { parseTrackerSettings } from "./tracker-settings";
 import { validateManualOnlyReferences, workerWorkspaceView } from "./manual-only";
-import { parseDashboardAllowedOriginList } from "../observability/dashboard-origins";
 import { parseNotificationsSection } from "../notifications/delivery/config";
-import type { DashboardSettings, WorkspaceConfig } from "./config-types";
-import {
-  asTable,
-  asTableArray,
-  readString,
-  readStringList,
-  readOptionalBoolean,
-} from "./config-readers";
+import type { WorkspaceConfig } from "./config-types";
+import { parseDashboardSection } from "./config-dashboard";
+import { asTable, asTableArray, readString, readOptionalBoolean } from "./config-readers";
 import { validateAutoMergeRules } from "./config-auto-merge";
 import { parseWorkspaceSettings } from "./config-workspace-settings";
 import {
@@ -204,6 +199,8 @@ export function parseWorkspaceConfig(
   );
 
   const trackerSettings = parseTrackerSettings(document.trackers, errors);
+  // Validated here so a bad table is flagged; read per failure by loadWorkspaceReportingSettings.
+  parseReportingSettings(document.reporting, errors);
 
   if (errors.length > 0) {
     throw new WorkspaceConfigError(`Invalid ${sourceLabel}:\n- ${errors.join("\n- ")}`, errors);
@@ -222,31 +219,6 @@ export function parseWorkspaceConfig(
     automations: automationResult.automations,
     estimations,
     trackerSettings,
-  };
-}
-
-const DASHBOARD_KEYS = new Set(["allowed_origins", "tailscale_autodetect"]);
-
-/** Parse `[dashboard]` access settings. */
-function parseDashboardSection(
-  document: Record<string, unknown>,
-  errors: string[],
-): DashboardSettings {
-  const table = asTable(document.dashboard, "[dashboard]", errors);
-  for (const key of Object.keys(table)) {
-    if (!DASHBOARD_KEYS.has(key)) {
-      errors.push(
-        `[dashboard].${key} is not supported; known keys: ${[...DASHBOARD_KEYS].join(", ")}.`,
-      );
-    }
-  }
-  const entries = readStringList(table, "allowed_origins", "[dashboard]", errors);
-  const parsed = parseDashboardAllowedOriginList(entries, "[dashboard].allowed_origins");
-  errors.push(...parsed.errors);
-  return {
-    allowedOrigins: parsed.origins,
-    tailscaleAutodetect:
-      readOptionalBoolean(table, "tailscale_autodetect", "[dashboard]", errors) ?? true,
   };
 }
 

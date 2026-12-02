@@ -8,7 +8,7 @@
  */
 
 import { NOOP_OUTCOME_REASON_PREFIX } from "../agent/implementation-outcome";
-import { weekStartIso } from "../state/run-recorder";
+import { weekStartIso } from "../state/run-stats-math";
 import type { RunStats, RunStatsWeek, RunStore } from "../state/run-recorder";
 import type { ShippedRunCandidates } from "../state/run-shipped";
 import type { WorkerState } from "../state/worker-state";

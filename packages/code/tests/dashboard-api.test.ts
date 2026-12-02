@@ -22,7 +22,8 @@ import {
   resolveWorkspaceArgPath,
 } from "../src/lib/observability/dashboard-db";
 import { handleQueuedWork } from "../src/lib/observability/queued-work";
-import { RunStore, weekStartIso } from "../src/lib/state/run-recorder";
+import { RunStore } from "../src/lib/state/run-recorder";
+import { weekStartIso } from "../src/lib/state/run-stats-math";
 import type { RunStats } from "../src/lib/state/run-recorder";
 import { WebhookQueue } from "../src/lib/state/webhook-queue";
 import { WorkerState } from "../src/lib/state/worker-state";
