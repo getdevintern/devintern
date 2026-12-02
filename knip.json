@@ -41,7 +41,8 @@
     },
     "packages/dashboard-ui": {
       "entry": ["scripts/demo/*.ts"],
-      "ignore": ["src/components/ui/**"]
+      "ignore": ["src/components/ui/**"],
+      "ignoreDependencies": ["zod"]
     },
     "packages/pm-desktop": {
       "ignore": ["src/renderer/src/components/ui/**"],

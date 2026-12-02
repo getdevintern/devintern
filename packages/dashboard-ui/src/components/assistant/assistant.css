@@ -1,0 +1,122 @@
+/* ---------- Assistant: sidebar entry point ---------- */
+.dashboard-assistant-button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+  margin-top: 14px;
+  padding: 0 10px;
+  border: 1px solid var(--sidebar-border);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--sidebar-primary) 8%, transparent);
+  color: var(--foreground);
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 150ms ease-out,
+    border-color 150ms ease-out;
+}
+
+.dashboard-assistant-button svg {
+  flex: none;
+  color: var(--sidebar-primary);
+}
+
+.dashboard-assistant-button:hover,
+.dashboard-assistant-button-active {
+  border-color: color-mix(in srgb, var(--sidebar-primary) 40%, transparent);
+  background: color-mix(in srgb, var(--sidebar-primary) 14%, transparent);
+}
+
+.dashboard-assistant-button:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.dashboard-assistant-label {
+  flex: 1;
+}
+
+.dashboard-assistant-kbd {
+  color: var(--subtle-foreground);
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+}
+
+/* Phones: the sidebar is a tab row, so the entry point floats bottom right. */
+@media (max-width: 900px) {
+  .dashboard-assistant-button {
+    position: fixed;
+    right: 16px;
+    bottom: 16px;
+    z-index: 30;
+    margin: 0;
+    min-height: 44px;
+    padding: 0 16px;
+    border-color: var(--border-strong);
+    border-radius: 999px;
+    background: var(--raised);
+    box-shadow: 0 6px 20px rgb(0 0 0 / 0.35);
+  }
+
+  .dashboard-assistant-kbd {
+    display: none;
+  }
+}
+
+/* ---------- Assistant: the drawer ---------- */
+.assistant-panel {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 40;
+  display: flex;
+  width: min(460px, 100vw);
+  flex-direction: column;
+  border-left: 1px solid var(--border);
+  background: var(--sidebar);
+  color: var(--foreground);
+  box-shadow: -12px 0 32px rgb(0 0 0 / 0.3);
+  transition:
+    transform 200ms ease-out,
+    visibility 0s linear 0s;
+}
+
+.assistant-panel[data-open="false"] {
+  visibility: hidden;
+  transform: translateX(100%);
+  transition:
+    transform 200ms ease-in,
+    visibility 0s linear 200ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .assistant-panel,
+  .assistant-panel[data-open="false"],
+  .dashboard-assistant-button {
+    transition: none;
+  }
+}
+
+/* Streamdown output inside the drawer: dashboard tokens, compact rhythm. */
+.assistant-markdown a,
+.assistant-markdown [data-streamdown="link"] {
+  color: var(--primary);
+}
+
+.assistant-markdown pre,
+.assistant-markdown code {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+}
+
+.assistant-markdown :not(pre) > code {
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--raised);
+}

@@ -13,6 +13,7 @@ import {
   Workflow,
 } from "lucide-react";
 
+import { AssistantLauncher } from "@/components/assistant/AssistantLauncher";
 import { NewTaskDialog } from "@/components/NewTaskDialog";
 import { NotificationBell } from "@/components/notifications/NotificationBell";
 import { SidebarHelp } from "@/components/SidebarHelp";
@@ -153,6 +154,8 @@ export function App() {
             );
           })}
         </nav>
+
+        <AssistantLauncher route={route} />
 
         <SidebarHelp />
       </aside>

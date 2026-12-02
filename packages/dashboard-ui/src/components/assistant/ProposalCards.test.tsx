@@ -1,0 +1,174 @@
+/**
+ * Click-through tests for the proposal cards: each apply outcome shows
+ * inline, an acted-on card cannot be acted on again, and an apply tells the
+ * agent through the store.
+ */
+
+import { afterEach, expect, test } from "bun:test";
+import { createElement } from "react";
+
+import { ProposalCard } from "@/components/assistant/ProposalCards";
+import { appliedFollowUp, ProposalStoreContext } from "@/components/assistant/proposal-store";
+import type { ProposalStore } from "@/components/assistant/proposal-store";
+import type { ProposalOutcome } from "@/lib/assistant-api";
+import { parseProposalPart } from "@/lib/assistant-proposals";
+import type { Proposal } from "@/lib/assistant-proposals";
+
+import {
+  AssistantHarness,
+  CONFIG_INPUT,
+  RUN_INPUT,
+  TASK_INPUT,
+} from "./assistant-fixtures.test-helpers";
+
+let page: AssistantHarness | undefined;
+afterEach(async () => {
+  await page?.close();
+  page = undefined;
+});
+
+function proposal(type: string, input: object): Proposal {
+  const parsed = parseProposalPart({ type, toolCallId: "c", state: "input-available", input });
+  if (!parsed) throw new Error("fixture did not parse");
+  return parsed;
+}
+
+const CONFIG = proposal("tool-proposeConfigChange", CONFIG_INPUT);
+const TASK = proposal("tool-proposeTask", TASK_INPUT);
+const RUN = proposal("tool-proposeRunAutomation", RUN_INPUT);
+
+async function mount(card: Proposal, reply: object, status = 200): Promise<AssistantHarness> {
+  page = new AssistantHarness(() => Response.json(reply, { status }));
+  await page.render(createElement(ProposalCard, { proposal: card }));
+  return page;
+}
+
+function notice(harness: AssistantHarness): string {
+  return harness.body.querySelector("[data-outcome]")?.textContent ?? "";
+}
+
+test("Apply on a config change posts once and shows it applied", async () => {
+  const harness = await mount(CONFIG, { status: "applied", message: "workspace.toml updated" });
+  await harness.click(harness.button("Apply"));
+  expect(harness.writes()).toEqual([
+    { url: "/api/assistant/proposals/cfg-1/apply", method: "POST" },
+  ]);
+  expect(notice(harness)).toBe("Applied: workspace.toml updated");
+  // Acted on: no buttons left to click.
+  expect(harness.button("Apply")).toBeNull();
+  expect(harness.button("Discard")).toBeNull();
+});
+
+test("a card cannot be applied twice, even with a second click mid-request", async () => {
+  let resolve: (response: Response) => void = () => {};
+  page = new AssistantHarness(() => new Promise<Response>((done) => (resolve = done)));
+  await page.render(createElement(ProposalCard, { proposal: CONFIG }));
+  const apply = page.button("Apply");
+  await page.click(apply);
+  expect(apply?.disabled).toBe(true);
+  await page.click(apply);
+  await page.click(page.button("Discard"));
+  resolve(Response.json({ status: "applied", message: "" }));
+  await page.settle();
+  expect(page.writes()).toHaveLength(1);
+  expect(notice(page)).toBe("Applied");
+  expect(page.button("Apply")).toBeNull();
+});
+
+test("a conflict explains that the file changed", async () => {
+  const harness = await mount(CONFIG, { status: "conflict", message: "hash mismatch" });
+  await harness.click(harness.button("Apply"));
+  expect(notice(harness)).toBe(
+    "Conflict: The file changed since the assistant read it, ask it to redo the change.",
+  );
+  expect(harness.button("Apply")).toBeNull();
+});
+
+test("a rejection shows the server's message", async () => {
+  const harness = await mount(CONFIG, { status: "rejected", message: "invalid cron expression" });
+  await harness.click(harness.button("Apply"));
+  expect(notice(harness)).toBe("Rejected: invalid cron expression");
+  expect(harness.button("Apply")).toBeNull();
+});
+
+test("Discard posts to the discard endpoint and settles the card", async () => {
+  const harness = await mount(CONFIG, { status: "discarded" });
+  await harness.click(harness.button("Discard"));
+  expect(harness.writes()[0]?.url).toBe("/api/assistant/proposals/cfg-1/discard");
+  expect(notice(harness)).toBe("Discarded");
+  expect(harness.button("Apply")).toBeNull();
+});
+
+test("a failed request keeps the card usable for a retry", async () => {
+  const harness = await mount(CONFIG, { error: "server exploded" }, 500);
+  await harness.click(harness.button("Apply"));
+  expect(notice(harness)).toContain("server exploded");
+  expect(harness.button("Apply")?.disabled).toBe(false);
+});
+
+test("Delegate sends the edited title and body and shows the task key", async () => {
+  const harness = await mount(TASK, {
+    status: "enqueued",
+    message: "queued",
+    detail: { taskKey: "local-fix-flaky-retry-test" },
+  });
+  expect(harness.body.querySelector("[data-testid=proposal-repo]")?.textContent).toBe("backend");
+  await harness.type(harness.body.querySelector("input"), "Fix the retry test");
+  await harness.type(harness.body.querySelector("textarea"), "Make it deterministic.");
+  await harness.click(harness.button("Delegate"));
+  expect(harness.writes()).toEqual([
+    {
+      url: "/api/assistant/proposals/task-1/apply",
+      method: "POST",
+      body: { title: "Fix the retry test", body: "Make it deterministic." },
+    },
+  ]);
+  expect(notice(harness)).toBe("Enqueued as local-fix-flaky-retry-test");
+  expect(harness.button("Delegate")).toBeNull();
+  expect((harness.body.querySelector("input") as HTMLInputElement).disabled).toBe(true);
+});
+
+test("Run now starts the automation; Dismiss is gone afterwards", async () => {
+  const harness = await mount(RUN, { status: "started", message: "run #88" });
+  await harness.click(harness.button("Run now"));
+  expect(harness.writes()[0]?.url).toBe("/api/assistant/proposals/run-1/apply");
+  expect(notice(harness)).toBe("Started: run #88");
+  expect(harness.button("Dismiss")).toBeNull();
+});
+
+test("an apply reports to the store, which keeps the card settled across re-mounts", async () => {
+  const applied: Array<[string, ProposalOutcome]> = [];
+  const outcomes: Record<string, ProposalOutcome> = {};
+  const store: ProposalStore = {
+    outcomes,
+    record: (id, outcome) => {
+      outcomes[id] = outcome;
+    },
+    onApplied: (p, outcome) => applied.push([p.proposalId, outcome]),
+  };
+  page = new AssistantHarness(() => Response.json({ status: "started", message: "" }));
+  const tree = () =>
+    createElement(
+      ProposalStoreContext.Provider,
+      { value: { ...store, outcomes: { ...outcomes } } },
+      createElement(ProposalCard, { key: Math.random(), proposal: RUN }),
+    );
+  await page.render(tree());
+  await page.click(page.button("Run now"));
+  expect(applied).toEqual([["run-1", { status: "started", message: "" }]]);
+  // A fresh card instance for the same proposal reads the stored outcome.
+  await page.render(tree());
+  expect(page.button("Run now")).toBeNull();
+  expect(notice(page)).toBe("Started");
+});
+
+test("the follow-up message tells the agent what happened", () => {
+  expect(appliedFollowUp("cfg-1", { status: "applied", message: "ok" })).toBe(
+    "Applied proposal cfg-1: applied",
+  );
+  expect(appliedFollowUp("cfg-1", { status: "conflict", message: "hash mismatch" })).toBe(
+    "Applied proposal cfg-1: conflict (hash mismatch)",
+  );
+  expect(appliedFollowUp("cfg-1", { status: "discarded" })).toBeNull();
+  expect(appliedFollowUp("cfg-1", { status: "error", message: "x" })).toBeNull();
+});
