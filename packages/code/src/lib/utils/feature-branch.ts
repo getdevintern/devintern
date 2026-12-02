@@ -1,6 +1,7 @@
 import { lstatSync, realpathSync, rmSync } from "fs";
 import { basename, dirname, join } from "path";
 import type { GitCommandResult, GitOptions } from "./types";
+import { branchNameError, remoteBranchRefspec } from "./branch-name";
 import { GIT_CLEAN_ARGS } from "./constants";
 import { executeGitCommandWithConfigLockRetry } from "./git-exec";
 import { hasUncommittedWork, realWorkStashArgs, uncommittedWorkStatus } from "./git-stage";
@@ -129,6 +130,10 @@ export async function continueFeatureBranch(
 ): Promise<{ success: boolean; branchName: string; message: string }> {
   const cwd = options?.cwd;
   const gitOpts = cwd ? { cwd } : undefined;
+  const invalid = branchNameError(branch);
+  if (invalid) {
+    return { success: false, branchName: branch, message: `Invalid branch name: ${invalid}` };
+  }
   try {
     if (!(await Utils.isGitRepository(cwd))) {
       return { success: false, branchName: branch, message: "Not in a git repository" };
@@ -136,7 +141,7 @@ export async function continueFeatureBranch(
 
     // Best-effort refresh of the remote ref so a branch pushed by the prior
     // attempt is available locally.
-    await Utils.executeGitCommand(["fetch", "origin", branch], gitOpts);
+    await Utils.executeGitCommand(["fetch", "origin", remoteBranchRefspec(branch)], gitOpts);
 
     const checkout = await Utils.executeGitCommand(["checkout", branch], gitOpts);
     if (checkout.success) {
@@ -285,6 +290,8 @@ async function resolveFeatureBaseBranch(
   let targetBranch = baseBranch
     ? await Utils.resolveDefaultBranch(baseBranch, { cwd })
     : await Utils.getMainBranchName({ cwd });
+  const invalid = branchNameError(targetBranch);
+  if (invalid) return { error: `Invalid base branch name: ${invalid}` };
   const currentBranch = await Utils.getCurrentBranch(cwd);
 
   // Track whether we should create branch from remote ref instead of local checkout
@@ -334,7 +341,7 @@ async function syncFeatureBaseBranch(
     // Fetch the target branch from remote without checking it out
     console.log(`📥 Fetching latest '${targetBranch}' from remote...`);
     const fetchResult = await Utils.executeGitCommand(
-      ["fetch", "origin", `${targetBranch}:refs/remotes/origin/${targetBranch}`],
+      ["fetch", "origin", remoteBranchRefspec(targetBranch)],
       gitOpts,
     );
     if (!fetchResult.success) {
@@ -346,7 +353,10 @@ async function syncFeatureBaseBranch(
 
   // Ensure target branch is up to date with remote
   console.log(`📥 Pulling latest changes for target branch '${targetBranch}'...`);
-  const pullResult = await Utils.executeGitCommand(["pull", "origin", targetBranch], gitOpts);
+  const pullResult = await Utils.executeGitCommand(
+    ["pull", "origin", `refs/heads/${targetBranch}`],
+    gitOpts,
+  );
   if (!pullResult.success) {
     console.log(`⚠️  Failed to pull latest changes for '${targetBranch}': ${pullResult.error}`);
     console.log("   Continuing with local version of the branch...");

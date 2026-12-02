@@ -2,6 +2,7 @@ import { createHash } from "crypto";
 import { existsSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from "fs";
 import { basename, dirname, isAbsolute, join, resolve } from "path";
 import type { GitCommandResult, GitOptions } from "./types";
+import { branchNameError, remoteBranchRefspec } from "./branch-name";
 import { GIT_CLEAN_ARGS } from "./constants";
 import { logVerbose } from "./general";
 import { describeConfigLockPlaceholder, executeGitCommandWithConfigLockRetry } from "./git-exec";
@@ -212,6 +213,10 @@ export async function prepareReviewWorktree(
   // Options for git commands that must run against the *source* repository
   // (worktree add/remove, fetch, branch -D). Distinct from `cwd: worktreePath`
   // calls below, which operate inside the created worktree.
+  // Validate before any git call: the name reaches fetch, checkout,
+  // worktree add, and branch -D argv.
+  const invalid = branchNameError(branch);
+  if (invalid) return { success: false, error: `Invalid branch name: ${invalid}` };
   const repoOpts = { verbose, cwd };
   const repoOptsQuiet = { verbose: false, cwd };
 
@@ -237,7 +242,13 @@ export async function prepareReviewWorktree(
     // runs before the git metadata lock: it is network-bound and can take
     // minutes, and other jobs on the repository must not wait on it.
     logVerbose(verbose, `   Fetching branch ${branch} from origin...`);
-    const fetchResult = await Utils.executeGitCommand(["fetch", "origin", branch], repoOpts);
+    // The refspec is fully qualified so a same-named tag cannot be fetched
+    // instead, and it writes refs/remotes/origin/<branch>, which the checkout
+    // below reads.
+    const fetchResult = await Utils.executeGitCommand(
+      ["fetch", "origin", remoteBranchRefspec(branch)],
+      repoOpts,
+    );
     logVerbose(verbose, `   ✓ Fetch completed (success: ${fetchResult.success})`);
 
     if (!fetchResult.success) {
