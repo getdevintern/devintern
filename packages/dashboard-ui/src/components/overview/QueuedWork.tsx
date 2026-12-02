@@ -18,6 +18,7 @@ import { TaskDescription } from "@/components/TaskDescription";
 import { TicketKey } from "@/components/TicketKey";
 import { Button } from "@/components/ui/button";
 import { cancelTask, notifyQueueChanged } from "@/lib/api";
+import { fetchTaskDetails, resumeTask } from "@/lib/api-tasks";
 import type { CancelledTaskItem, QueuedWorkItem, QueuedWorkKind } from "@/lib/api";
 import { isDemoMode } from "@/lib/demo";
 import { automationHash, runHash } from "@/lib/routes";
@@ -150,6 +151,25 @@ function CancelTaskControl({
   );
 }
 
+/** Ad-hoc edit and cancellation-progress facts, kept out of the already-complex row body. */
+function EditFacts({ item }: { item: QueuedWorkItem }) {
+  if (!item.editCount && !item.cancelling) return null;
+  return (
+    <>
+      {item.editCount ? (
+        <Fact label="Edits">
+          edited {item.editCount} time{item.editCount === 1 ? "" : "s"}
+        </Fact>
+      ) : null}
+      {item.cancelling ? (
+        <Fact label="Cancelling">
+          <span className="text-warning">stopping the running child…</span>
+        </Fact>
+      ) : null}
+    </>
+  );
+}
+
 function QueuedDetails({
   item,
   now,
@@ -200,6 +220,7 @@ function QueuedDetails({
           </Fact>
         ) : null}
         {item.deferCount ? <Fact label="Deferrals">{item.deferCount}</Fact> : null}
+        <EditFacts item={item} />
         {item.attempts ? <Fact label="Attempts">{item.attempts}</Fact> : null}
         {item.message ? (
           <Fact
@@ -321,6 +342,75 @@ function cancelledLine(item: CancelledTaskItem, now: number): string {
   return `Cancelled${by}${when}`;
 }
 
+/** One cancelled row with an on-demand detail view and a resume action. */
+function CancelledRow({ item, now }: { item: CancelledTaskItem; now: number }) {
+  const [open, setOpen] = useState(false);
+  const [details, setDetails] = useState<Awaited<ReturnType<typeof fetchTaskDetails>>>(null);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | undefined>();
+  const toggle = async () => {
+    if (!open) setDetails(await fetchTaskDetails(item.taskKey));
+    setOpen(!open);
+  };
+  const resume = async () => {
+    setBusy(true);
+    const result = await resumeTask(item.taskKey);
+    setBusy(false);
+    if (result.ok) {
+      notifyQueueChanged();
+      setNotice("Re-queued; the worker resumes this branch on its next poll.");
+    } else {
+      setNotice(result.error ?? "The task could not be re-queued.");
+    }
+  };
+  return (
+    <li className="aq-cancelled-row">
+      <span className="aq-title" title={item.title}>
+        {item.title}
+      </span>
+      <span
+        className="text-subtle-foreground"
+        title={item.cancelledAt !== undefined ? formatTime(item.cancelledAt) : undefined}
+      >
+        {item.taskKey} · {item.repo.split("/").pop()} · {cancelledLine(item, now)}
+        {item.editCount ? ` · edited ${item.editCount} time${item.editCount === 1 ? "" : "s"}` : ""}
+        {item.cancelReason ? ` · ${item.cancelReason}` : ""}
+      </span>
+      <span className="flex items-center gap-2">
+        <button type="button" className="aq-link" onClick={() => void toggle()}>
+          {open ? "Hide details" : "Details"}
+        </button>
+        {details?.resumable ? (
+          <button
+            type="button"
+            className="aq-link"
+            onClick={() => void resume()}
+            disabled={busy}
+            title={details.resumableReason}
+          >
+            {busy ? "Resuming…" : "Resume"}
+          </button>
+        ) : null}
+      </span>
+      {open ? (
+        <span className="aq-body col-span-full text-xs">
+          {details ? (
+            <>
+              <span className={details.resumable ? "text-warning" : "text-subtle-foreground"}>
+                Resumable: {details.resumable ? "yes" : "no"} ({details.resumableReason})
+              </span>
+              <TaskDescription description={details.body} title={details.title} />
+            </>
+          ) : (
+            "Loading details…"
+          )}
+          {notice ? <p className="text-warning">{notice}</p> : null}
+        </span>
+      ) : null}
+    </li>
+  );
+}
+
 /** Recently cancelled ad-hoc tasks: the audit trail of what will not run. */
 function CancelledList({ items, now }: { items: CancelledTaskItem[]; now: number }) {
   if (items.length === 0) return null;
@@ -329,18 +419,7 @@ function CancelledList({ items, now }: { items: CancelledTaskItem[]; now: number
       <p className="aq-cancelled-title">Recently cancelled</p>
       <ul aria-label="Recently cancelled tasks">
         {items.map((item) => (
-          <li key={item.id} className="aq-cancelled-row">
-            <span className="aq-title" title={item.title}>
-              {item.title}
-            </span>
-            <span
-              className="text-subtle-foreground"
-              title={item.cancelledAt !== undefined ? formatTime(item.cancelledAt) : undefined}
-            >
-              {item.taskKey} · {item.repo.split("/").pop()} · {cancelledLine(item, now)}
-              {item.cancelReason ? ` · ${item.cancelReason}` : ""}
-            </span>
-          </li>
+          <CancelledRow key={item.id} item={item} now={now} />
         ))}
       </ul>
     </div>

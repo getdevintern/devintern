@@ -1,0 +1,332 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
+
+import { InjectedTaskStore } from "../src/lib/state/injected-tasks";
+import type { InjectedTaskDetails } from "../src/lib/workspace/task-show";
+import { runWorkerTaskCommand } from "../src/lib/workspace/task-command";
+import { parseDashboardTaskPatch, updateInjectedTask } from "../src/lib/workspace/task-update";
+import { workspaceConfigPath, workspaceDbPath } from "../src/lib/workspace/paths";
+
+const WORKSPACE_TOML = `[defaults]
+tracker = "markdown"
+
+[[repos]]
+name = "backend"
+remote = "git@github.com:acme/backend.git"
+`;
+
+let dir: string;
+let dbPath: string;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "injected-task-actions-"));
+  writeFileSync(workspaceConfigPath(dir), WORKSPACE_TOML);
+  dbPath = workspaceDbPath(dir);
+});
+
+afterEach(() => {
+  rmSync(dir, { recursive: true, force: true });
+});
+
+function withStore<T>(fn: (store: InjectedTaskStore) => T): T {
+  const store = new InjectedTaskStore(dbPath);
+  try {
+    return fn(store);
+  } finally {
+    store.close();
+  }
+}
+
+function seed(taskKey: string, body = "Original brief") {
+  const taskFile = join(dir, `${taskKey}.md`);
+  writeFileSync(taskFile, "prompt");
+  return withStore(
+    (store) =>
+      store.enqueue({
+        taskKey,
+        repo: "backend",
+        title: `Title of ${taskKey}`,
+        body,
+        taskFile,
+      }).task,
+  );
+}
+
+function capture() {
+  const out: string[] = [];
+  const err: string[] = [];
+  return {
+    out,
+    err,
+    options: {
+      log: (message: string) => out.push(message),
+      error: (message: string) => err.push(message),
+    },
+  };
+}
+
+async function updateCli(taskKey: string, ...args: string[]) {
+  const cap = capture();
+  const code = await runWorkerTaskCommand(
+    ["update", taskKey, "--workspace", workspaceConfigPath(dir), ...args],
+    cap.options,
+  );
+  return { code, ...cap };
+}
+
+describe("InjectedTaskStore.updatePending", () => {
+  test("edits a pending row and records the previous values", () => {
+    seed("local-a");
+    const report = withStore((store) =>
+      store.updatePending("local-a", {
+        title: "New title",
+        body: "New brief",
+        actor: "cli",
+        now: 5_000,
+      }),
+    );
+    expect(report.outcome).toBe("updated");
+    expect(report.task).toMatchObject({
+      title: "New title",
+      body: "New brief",
+      editCount: 1,
+      lastEditedBy: "cli",
+      lastEditedAt: 5_000,
+    });
+    const edits = withStore((store) => store.listEdits("local-a"));
+    expect(edits).toHaveLength(1);
+    expect(edits[0]).toMatchObject({
+      actor: "cli",
+      editedAt: 5_000,
+      previousTitle: "Title of local-a",
+      previousBody: "Original brief",
+    });
+  });
+
+  test("a claim that wins the race reports claimed_elsewhere and saves nothing", () => {
+    seed("local-a");
+    withStore((store) => {
+      store.claimNext();
+      const report = store.updatePending("local-a", { title: "Too late", actor: "cli" });
+      expect(report.outcome).toBe("claimed_elsewhere");
+      expect(store.getByTaskKey("local-a")).toMatchObject({
+        status: "running",
+        title: "Title of local-a",
+        editCount: 0,
+      });
+      expect(store.listEdits("local-a")).toHaveLength(0);
+    });
+  });
+
+  test("a second update re-reads the row's revision (compare-and-set succeeds)", () => {
+    seed("local-a");
+    withStore((store) => {
+      expect(store.updatePending("local-a", { title: "One", actor: "cli" }).outcome).toBe(
+        "updated",
+      );
+      expect(store.updatePending("local-a", { title: "Two", actor: "cli" }).outcome).toBe(
+        "updated",
+      );
+      expect(store.getByTaskKey("local-a")).toMatchObject({ title: "Two", editCount: 2 });
+    });
+  });
+
+  test("settled rows report already_finished", () => {
+    seed("local-a");
+    withStore((store) => {
+      const claimed = store.claimNext()!;
+      store.finish(claimed.id, "done");
+      const report = store.updatePending("local-a", { title: "No", actor: "cli" });
+      expect(report.outcome).toBe("already_finished");
+      expect(report.task?.status).toBe("done");
+    });
+  });
+});
+
+describe("edit history retention", () => {
+  test("pruning a settled row also drops its edit trail", () => {
+    seed("local-a");
+    withStore((store) => {
+      store.updatePending("local-a", { title: "Changed", actor: "cli" });
+      const claimed = store.claimNext()!;
+      store.finish(claimed.id, "done");
+      expect(store.listEdits("local-a")).toHaveLength(1);
+      expect(store.pruneSettled(0, Date.now() + 1_000)).toBe(1);
+      expect(store.listEdits("local-a")).toEqual([]);
+    });
+  });
+});
+
+describe("worker task update", () => {
+  test("re-evaluates dependency state when a dependency is added and removed", () => {
+    seed("local-dep");
+    seed("local-a");
+    const added = withStore((store) =>
+      updateInjectedTask(store, "local-a", { addAfter: ["local-dep"] }, { actor: "cli" }),
+    );
+    expect(added.outcome).toBe("updated");
+    expect(added.task).toMatchObject({
+      dependsOn: ["local-dep"],
+      dependencyMode: "merged",
+      dependencyState: "waiting",
+    });
+    expect(added.task?.dependencyReason).toContain("local-dep");
+
+    const removed = withStore((store) =>
+      updateInjectedTask(store, "local-a", { removeAfter: ["local-dep"] }, { actor: "cli" }),
+    );
+    expect(removed.task?.dependsOn).toEqual([]);
+    expect(removed.task?.dependencyState).toBeUndefined();
+  });
+
+  test("rejects a dependency cycle and a self-dependency", () => {
+    seed("local-a");
+    seed("local-b");
+    withStore((store) =>
+      updateInjectedTask(store, "local-b", { addAfter: ["local-a"] }, { actor: "cli" }),
+    );
+    expect(() =>
+      withStore((store) =>
+        updateInjectedTask(store, "local-a", { addAfter: ["local-b"] }, { actor: "cli" }),
+      ),
+    ).toThrow(/dependency cycle/);
+    expect(() =>
+      withStore((store) =>
+        updateInjectedTask(store, "local-a", { addAfter: ["local-a"] }, { actor: "cli" }),
+      ),
+    ).toThrow(/cannot depend on itself/);
+  });
+
+  test("rejects an unknown dependency and a body over the limit", () => {
+    seed("local-a");
+    expect(() =>
+      withStore((store) =>
+        updateInjectedTask(store, "local-a", { addAfter: ["local-nope"] }, { actor: "cli" }),
+      ),
+    ).toThrow(/unknown dependency/);
+    expect(() =>
+      withStore((store) =>
+        updateInjectedTask(store, "local-a", { body: "x".repeat(20_001) }, { actor: "cli" }),
+      ),
+    ).toThrow(/too large/);
+  });
+
+  test("CLI updates title, body, dependencies, and pins a harness", async () => {
+    seed("local-dep");
+    seed("local-a");
+    const result = await updateCli(
+      "local-a",
+      "--title",
+      "Refined",
+      "--body",
+      "A better brief",
+      "--after",
+      "local-dep",
+      "--harness",
+      "claude-code",
+      "--json",
+    );
+    expect(result.code, result.err.join("\n")).toBe(0);
+    const body = JSON.parse(result.out[0]!) as {
+      outcome: string;
+      editCount: number;
+      dependsOn: string[];
+      dependencyState: string;
+      agent: { harness: string };
+    };
+    expect(body).toMatchObject({
+      outcome: "updated",
+      editCount: 1,
+      dependsOn: ["local-dep"],
+      dependencyState: "waiting",
+      agent: { harness: "claude-code" },
+    });
+    expect(withStore((store) => store.getByTaskKey("local-a"))).toMatchObject({
+      title: "Refined",
+      body: "A better brief",
+      agent: { harness: "claude-code" },
+    });
+  });
+
+  test("CLI refuses a running row with a clear state message", async () => {
+    seed("local-a");
+    withStore((store) => store.claimNext());
+    const result = await updateCli("local-a", "--title", "No");
+    expect(result.code).toBe(1);
+    expect(result.err.join("\n")).toContain("claimed by the worker");
+  });
+
+  test("dashboard PATCH fields parse like the CLI", () => {
+    const parsed = parseDashboardTaskPatch({
+      title: "New",
+      after: ["local-dep"],
+      removeAfter: [],
+      dependencyMode: "stacked",
+      harness: "claude-code",
+      effort: "high",
+    });
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.fields).toMatchObject({
+        title: "New",
+        addAfter: ["local-dep"],
+        dependencyMode: "stacked",
+        agent: { harness: "claude-code", effort: "high" },
+      });
+    }
+    expect(parseDashboardTaskPatch({ dependencyMode: "nope" }).ok).toBe(false);
+    expect(parseDashboardTaskPatch({ effort: "extreme" }).ok).toBe(false);
+  });
+});
+
+describe("worker task show", () => {
+  async function show(taskKey: string) {
+    const cap = capture();
+    const code = await runWorkerTaskCommand(
+      ["show", taskKey, "--json", "--workspace", workspaceConfigPath(dir)],
+      cap.options,
+    );
+    return {
+      code,
+      ...cap,
+      body: cap.out[0] ? (JSON.parse(cap.out[0]) as InjectedTaskDetails) : undefined,
+    };
+  }
+
+  test("prints the full body, edit history, dependencies, agent, and resumable reason", async () => {
+    seed("local-dep");
+    const longBody = `${"line\n".repeat(500)}end`;
+    seed("local-a", longBody);
+    withStore((store) =>
+      updateInjectedTask(
+        store,
+        "local-a",
+        { addAfter: ["local-dep"], agent: { harness: "claude-code" } },
+        { actor: "cli" },
+      ),
+    );
+    const result = await show("local-a");
+    expect(result.code, result.err.join("\n")).toBe(0);
+    expect(result.body).toMatchObject({
+      taskKey: "local-a",
+      body: longBody,
+      editCount: 1,
+      agent: { harness: "claude-code" },
+      resumable: false,
+      resumableReason: "task is pending",
+    });
+    expect(result.body?.edits).toHaveLength(1);
+    expect(result.body?.edits[0]?.previousBody).toBe(longBody);
+    expect(result.body?.dependsOn).toEqual([
+      expect.objectContaining({ key: "local-dep", state: "pending" }),
+    ]);
+  });
+
+  test("unknown keys exit non-zero", async () => {
+    const result = await show("local-nope");
+    expect(result.code).toBe(1);
+    expect(result.err.join("\n")).toContain("No ad-hoc task");
+  });
+});

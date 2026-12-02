@@ -52,7 +52,24 @@ For dependent work, enqueue every step immediately: dispatch the first task, the
 
 Wait only when completion is needed for the caller's next step. Append `--wait --wait-timeout 600` for a bounded ten-minute wait, choosing a limit appropriate to the task. The CLI default is six hours; `0` disables the timeout. With `--wait --json`, stdout still contains one final object. Exit `0` indicates success and `1` indicates failure to complete the wait successfully.
 
-A timeout, worker stop, or inconclusive wait can produce a `status: "failed"` result with an `error` even though the task itself has not failed or been cancelled. Inspect the error and existing run before considering another enqueue: `devintern worker runs --task-key <taskKey> --json` and `devintern worker runs show <id> --json` read the run history without the dashboard (they also work inside a sandbox), and `devintern worker logs --level warn` shows recent worker output. Do not edit the queue database or managed prompt files to retry or cancel work; withdraw a task that has not started with `devintern worker cancel <taskKey>` (a `--wait` caller then exits `3` with `status: "cancelled"`).
+A timeout, worker stop, or inconclusive wait can produce a `status: "failed"` result with an `error` even though the task itself has not failed or been cancelled. Inspect the error and existing run before considering another enqueue: `devintern worker runs --task-key <taskKey> --json` and `devintern worker runs show <id> --json` read the run history without the dashboard (they also work inside a sandbox), and `devintern worker logs --level warn` shows recent worker output. Do not edit the queue database or managed prompt files to retry or cancel work.
+
+## Adjust a dispatched task
+
+Read the full brief and state before deciding what to change: `devintern worker task show <taskKey> --json` returns the whole body (never truncated), the edit history, dependency states, pinned agent, recent runs, and a `resumable` flag with its reason. `devintern worker queue --json` is still the short queue view.
+
+A **pending** task is edited in place; do not cancel and re-queue it under a new key:
+
+```bash
+devintern worker task update <taskKey> --after <dependencyKey> --json
+devintern worker task update <taskKey> --body-file /tmp/revised-brief.md --json
+```
+
+`task update` accepts `--title`, `--body`/`--body-file`, `--after` (add), `--remove-after`, `--clear-after`, `--stack`/`--wait-merge`, `--harness`, `--model`, and `--effort`. It applies the same dependency, body-size, and agent validation as `worker add`, re-evaluates the dependency verdict immediately, and fails with a clear state message if the worker claimed the row meanwhile.
+
+For a **running** task, cancel it and let the worker stop the child: `devintern worker cancel <taskKey> --reason "..." --json`. The row settles `cancelled` (not `failed`) and its branch is kept, so `devintern worker add --resume <taskKey>` can continue later. `--no-wait` returns after the stop request is accepted; otherwise the CLI waits up to `--timeout 60`. Only ad-hoc tasks are cancellable; tracker tasks, reviews, and automations are out of scope. A task that depends on the cancelled one stays blocked.
+
+If DevIntern recorded a usage limit that is no longer true, clear it without restarting the worker: `devintern worker harness clear-limit <harness> --json`. The running worker drops its in-memory window and the highest-priority harness becomes active again. This changes DevIntern's bookkeeping only: a real limit is simply hit again on the next run.
 
 ## Report the outcome
 

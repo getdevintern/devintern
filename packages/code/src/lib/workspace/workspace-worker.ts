@@ -35,6 +35,9 @@ import type { PickupGate } from "../worker/schedule";
 import { createWorkerRestartHandoff } from "../worker/restart-handoff";
 import { startWorkerRestartWatcher } from "../worker/restart-watcher";
 import type { WorkerRestartWatcher } from "../worker/restart-watcher";
+import { startWorkerControlWatcher } from "../worker/control-watcher";
+import type { WorkerControlWatcher } from "../worker/control-watcher";
+import { getWorkerFailover } from "../worker/failover";
 import { cleanUpClosedPrs } from "./closed-pr-cleanup";
 import { loadWorkerWorkspaceConfig } from "./config";
 import type { WorkspaceConfig } from "./config";
@@ -85,6 +88,7 @@ import {
   buildInjectedTaskAcquirer,
   buildTrackerTaskAcquirers,
 } from "./worker-sources";
+import type { InjectedTaskAcquirer } from "./injected-acquirer";
 import { buildScheduledAcquirers } from "./worker-scheduled-acquirers";
 
 export interface RunWorkspaceWorkerOptions {
@@ -182,16 +186,23 @@ async function buildWorkerAcquirers(deps: WorkerAcquirerDeps): Promise<{
   acquirers: Acquirer[];
   automationActions: DashboardAutomationActions;
   sourceCount: number;
+  injectedAcquirer: InjectedTaskAcquirer;
 }> {
   const { runtime, config, workspaceDir, state, repoManager, supervisor, verbose } = deps;
   const executorDeps = { config, workspaceDir, skips: state.skips, repoManager, supervisor };
   // Native-blocker gate per polled source, filled as the sources are built.
   const dependencyGates = new Map<string | undefined, TrackerDependencyGate>();
+  const injectedAcquirer = buildInjectedTaskAcquirer(
+    executorDeps,
+    deps.injectedTasks,
+    verbose,
+    state.workerState,
+  );
   const acquirers: Acquirer[] = [
     buildRetryQueueAcquirer(executorDeps, deps.retryQueue, verbose, (team) =>
       dependencyGates.get(team),
     ),
-    buildInjectedTaskAcquirer(executorDeps, deps.injectedTasks, verbose, state.workerState),
+    injectedAcquirer,
     // Keep stacked PRs on their base: restack, retarget after a merge.
     ...(await buildStackedPrAcquirer({
       config,
@@ -256,7 +267,7 @@ async function buildWorkerAcquirers(deps: WorkerAcquirerDeps): Promise<{
     autoMerge: () => fleetEvents.controls,
     autoMergeSettings: () => config.workspace.autoMerge,
   });
-  return { acquirers, automationActions, sourceCount: sources.length };
+  return { acquirers, automationActions, sourceCount: sources.length, injectedAcquirer };
 }
 
 /**
@@ -381,20 +392,21 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
     void warnOnCiPermissionIssues(config, workspaceDir);
   }
 
-  const { acquirers, automationActions, sourceCount } = await buildWorkerAcquirers({
-    ...queues,
-    runtime,
-    config,
-    workspaceDir,
-    state,
-    repoManager,
-    supervisor,
-    pickupGate,
-    multiTeam,
-    initialQuery,
-    intervalSeconds,
-    verbose: options.verbose,
-  });
+  const { acquirers, automationActions, sourceCount, injectedAcquirer } =
+    await buildWorkerAcquirers({
+      ...queues,
+      runtime,
+      config,
+      workspaceDir,
+      state,
+      repoManager,
+      supervisor,
+      pickupGate,
+      multiTeam,
+      initialQuery,
+      intervalSeconds,
+      verbose: options.verbose,
+    });
   const reloader = startWorkerConfigReloader({
     runtime,
     config,
@@ -428,6 +440,11 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
   runtime.onStop("restart watcher", () => {
     restartWatcher?.stop();
     restartWatcher = null;
+  });
+  let controlWatcher: WorkerControlWatcher | null = null;
+  runtime.onStop("control watcher", () => {
+    controlWatcher?.stop();
+    controlWatcher = null;
   });
 
   const analyticsTracker = multiTeam
@@ -476,4 +493,18 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
     isShuttingDown: () => supervisor.isDraining(),
   });
   restartWatcher.start();
+
+  controlWatcher = startWorkerControlWatcher({
+    workspaceDir,
+    handler: {
+      dbPath: queues.injectedTasks.path,
+      store: queues.injectedTasks,
+      requestCancel: (taskKey, options) => injectedAcquirer.requestCancel(taskKey, options),
+      failover: () => getWorkerFailover(),
+      clearPersistedLimit: (harness) => state.queue.clearRateLimit(harness),
+      persistLimit: (harness, untilMs) => state.queue.setRateLimit(harness, untilMs),
+    },
+    isShuttingDown: () => supervisor.isDraining(),
+  });
+  controlWatcher.start();
 }

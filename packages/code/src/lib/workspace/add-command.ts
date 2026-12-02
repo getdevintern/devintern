@@ -30,6 +30,8 @@ import { injectedDependenciesUnsupported } from "./worker-mode";
 import { InjectedTaskStore } from "../state/injected-tasks";
 import { appendRunOutput, parseRunId, RUN_ID_ENV, RUN_OUTPUTS_ENV } from "../state/run-outputs";
 import type { InjectedTask } from "../state/injected-tasks";
+import { RunStore } from "../state/run-recorder";
+import { latestScopedTaskRun } from "../state/session-pickup";
 import { applyWorkspaceProcessEnv, repoGitHubSlug } from "./env";
 import {
   enqueueInjectedTask,
@@ -152,6 +154,30 @@ function recordTaskOutput(task: InjectedTask, lineage: TaskLineage, status: (m: 
 
 function capitalize(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/**
+ * Whether a cancelled row has a recorded run, so its preserved branch can be
+ * resumed. A pending cancel has no run and cannot be resumed; a running cancel
+ * always settled a run (or the attempt failed before opening one, in which case
+ * there is nothing to continue).
+ */
+function cancelledTaskHasRun(task: InjectedTask, workspaceDir: string): boolean {
+  let runs: RunStore | undefined;
+  try {
+    runs = new RunStore(workspaceDbPath(workspaceDir));
+    return (
+      latestScopedTaskRun(runs, task.taskKey, {
+        origin: "local",
+        tracker: "local",
+        repo: task.repo,
+      }) !== undefined
+    );
+  } catch {
+    return false;
+  } finally {
+    runs?.close();
+  }
 }
 
 function displayPath(path: string): string {
@@ -685,8 +711,7 @@ async function reportTask(task: InjectedTask, ctx: TaskContext): Promise<number>
  * `feature/local-<slug>` branch the interrupted attempt recorded and session
  * pickup can hand the prior report to the next agent. An already-active row is
  * reported instead of queued twice.
- */
-async function resumeTask(
+ */ async function resumeTask(
   taskKey: string,
   ctx: TaskContext & { workerRunning: PidLiveness },
 ): Promise<number> {
@@ -707,14 +732,18 @@ async function resumeTask(
     }
     return await waitForTask(task.id, { ...ctx, ...paused, deduplicated: true, taskKey }, task);
   }
-  // A cancelled row was withdrawn on purpose; restarting it is not supported.
+  // A cancelled row was withdrawn on purpose. A pending cancel produced no
+  // work, so it cannot be resumed; a running cancel preserved the attempt's
+  // branch and run, so `--resume` continues that work.
   if (task.status === "cancelled") {
     const detail = describeCancellation(task);
-    ctx.error(
-      `❌ ${taskKey} was cancelled${detail ? ` ${detail}` : ""}; a cancelled task cannot be resumed.`,
-    );
-    ctx.error("   Enqueue it again with `devintern worker add --title ...`.");
-    return 1;
+    if (!cancelledTaskHasRun(task, ctx.selectedDir)) {
+      ctx.error(
+        `❌ ${taskKey} was cancelled${detail ? ` ${detail}` : ""}; a cancelled task cannot be resumed.`,
+      );
+      ctx.error("   Enqueue it again with `devintern worker add --title ...`.");
+      return 1;
+    }
   }
 
   // A hard-killed worker's detached child may still be running this attempt in
@@ -725,7 +754,7 @@ async function resumeTask(
     return 1;
   }
 
-  const revived = store.requeueSettled(taskKey);
+  const revived = store.requeueSettled(taskKey, { includeCancelled: true });
   if (!revived) {
     ctx.error(`❌ ${taskKey} could not be re-queued; it moved on. Reload and try again.`);
     return 1;

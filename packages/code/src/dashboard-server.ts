@@ -37,8 +37,12 @@ import { handleQueuedWork } from "./lib/observability/queued-work";
 import {
   handleCancelTask,
   handleCreateTask,
+  handleGetTask,
+  handleResumeTask,
   handleTaskOptions,
+  handleUpdateTask,
 } from "./lib/observability/dashboard-tasks";
+import { handleClearHarnessLimit } from "./lib/observability/dashboard-harness";
 import { VERSION } from "./lib/cli/bootstrap";
 import { DashboardReports } from "./lib/observability/dashboard-report";
 import type { DashboardReportDeps } from "./lib/observability/dashboard-report";
@@ -302,6 +306,13 @@ const MISSING_UI_PAGE =
   "If you are running from source, build the UI first:\n" +
   "  bun run --filter @devintern/dashboard-ui build\n";
 
+/** `GET /api/tasks/options` and `GET /api/tasks/:key` (kept out of the server's route body). */
+async function readTaskRoute(data: DashboardData, pathname: string): Promise<ApiResponse | null> {
+  if (pathname === "/api/tasks/options") return handleTaskOptions();
+  const detail = /^\/api\/tasks\/([^/]+)$/.exec(pathname);
+  return detail ? handleGetTask(data, detail[1]!) : null;
+}
+
 /**
  * Start the dashboard HTTP server.
  *
@@ -349,6 +360,9 @@ export function startDashboardServer(
   const runReportPreviewPattern = /^\/api\/runs\/([^/]+)\/report\/preview$/;
   const automationRunPattern = /^\/api\/automations\/([^/]+)\/run$/;
   const taskCancelPattern = /^\/api\/tasks\/([^/]+)\/cancel$/;
+  const taskResumePattern = /^\/api\/tasks\/([^/]+)\/resume$/;
+  const taskDetailPattern = /^\/api\/tasks\/([^/]+)$/;
+  const harnessClearLimitPattern = /^\/api\/harnesses\/([^/]+)\/clear-limit$/;
   const notificationReadPattern = /^\/api\/notifications\/([^/]+)\/read$/;
   const notificationResolvePattern = /^\/api\/notifications\/([^/]+)\/resolve$/;
 
@@ -374,6 +388,13 @@ export function startDashboardServer(
 
   /** Non-GET `/api` routes (already past the guard); anything else is 405. */
   const routeWrite = async (request: Request, pathname: string): Promise<ApiResponse> => {
+    if (request.method === "PATCH") {
+      const taskUpdate = pathname.match(taskDetailPattern);
+      if (taskUpdate) {
+        return handleUpdateTask(data, taskUpdate[1]!, await readJsonBody(request));
+      }
+      return { status: 405, body: { error: "method not allowed" } };
+    }
     if (request.method !== "POST") {
       return { status: 405, body: { error: "method not allowed" } };
     }
@@ -385,12 +406,20 @@ export function startDashboardServer(
     if (automationRun) {
       return handleRunAutomation(data, automationRun[1], options.automationDeps);
     }
+    const harnessClear = pathname.match(harnessClearLimitPattern);
+    if (harnessClear) {
+      return handleClearHarnessLimit(data, harnessClear[1]!, await readJsonBody(request));
+    }
     if (pathname === "/api/tasks") {
       return createTaskFromRequest(data, request);
     }
     const taskCancel = pathname.match(taskCancelPattern);
     if (taskCancel) {
       return handleCancelTask(data, taskCancel[1], await readJsonBody(request));
+    }
+    const taskResume = pathname.match(taskResumePattern);
+    if (taskResume) {
+      return handleResumeTask(data, taskResume[1]!);
     }
     const reportPreview = pathname.match(runReportPreviewPattern);
     if (reportPreview) {
@@ -502,9 +531,8 @@ export function startDashboardServer(
         if (pathname === "/api/workspace") {
           return json(handleWorkspace(data));
         }
-        if (pathname === "/api/tasks/options") {
-          return json(handleTaskOptions());
-        }
+        const taskRead = await readTaskRoute(data, pathname);
+        if (taskRead) return json(taskRead);
         if (pathname === "/api/agent-prs") {
           return json(handleAgentPrs(data, url.searchParams));
         }

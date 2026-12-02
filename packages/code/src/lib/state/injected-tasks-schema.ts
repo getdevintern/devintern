@@ -46,6 +46,11 @@ export function initInjectedTaskSchema(db: Database): void {
       stack_notice TEXT,
       cancelled_by TEXT,
       cancel_reason TEXT,
+      cancel_requested_at INTEGER,
+      cancel_requested_by TEXT,
+      edit_count INTEGER NOT NULL DEFAULT 0,
+      last_edited_by TEXT,
+      last_edited_at INTEGER,
       created_at INTEGER NOT NULL,
       started_at INTEGER,
       finished_at INTEGER,
@@ -65,6 +70,26 @@ export function initInjectedTaskSchema(db: Database): void {
       archived_at INTEGER NOT NULL
     )
   `);
+  // Audit trail of edits to a pending task. One row per accepted edit, so an
+  // operator can see what changed after a task was dispatched.
+  db.run(`
+    CREATE TABLE IF NOT EXISTS injected_task_edits (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      task_key TEXT NOT NULL,
+      actor TEXT NOT NULL,
+      edited_at INTEGER NOT NULL,
+      previous_title TEXT NOT NULL,
+      previous_body TEXT NOT NULL,
+      previous_depends_on TEXT,
+      previous_dependency_mode TEXT,
+      previous_agent_harness TEXT,
+      previous_agent_model TEXT,
+      previous_agent_effort TEXT
+    )
+  `);
+  db.run(
+    "CREATE INDEX IF NOT EXISTS idx_injected_task_edits_key ON injected_task_edits(task_key, edited_at)",
+  );
   // Older databases predate the durable auto-resume budget; add the column
   // in place instead of requiring a migration step.
   const columns = db.query("PRAGMA table_info(injected_tasks)").all() as Array<{
@@ -109,6 +134,18 @@ export function initInjectedTaskSchema(db: Database): void {
   ]) {
     if (!columns.some((column) => column.name === name)) {
       addColumnIfMissing(db, `${name} TEXT`);
+    }
+  }
+  for (const ddl of [
+    "cancel_requested_at INTEGER",
+    "cancel_requested_by TEXT",
+    "edit_count INTEGER NOT NULL DEFAULT 0",
+    "last_edited_by TEXT",
+    "last_edited_at INTEGER",
+  ]) {
+    const name = ddl.split(" ")[0]!;
+    if (!columns.some((column) => column.name === name)) {
+      addColumnIfMissing(db, ddl);
     }
   }
   db.run("CREATE INDEX IF NOT EXISTS idx_injected_tasks_status ON injected_tasks(status)");

@@ -244,6 +244,17 @@ export function workspaceWorkerRestartStatusPath(
   return join(workspaceDir, ".worker.restart-status.json");
 }
 
+/**
+ * Mailbox for cross-process control requests (`worker cancel` on a running
+ * task, `worker harness clear-limit`). Each request is one JSON file; the
+ * running worker consumes it, writes a status file next to it, and removes the
+ * request. A directory (rather than one fixed file) lets two operators cancel
+ * different tasks without replacing each other's request.
+ */
+export function workspaceWorkerControlDir(workspaceDir: string = resolveWorkspaceDir()): string {
+  return join(workspaceDir, ".worker.control");
+}
+
 /** Directory holding the worker-managed bare clones (`repos/<name>.git`). */
 export function reposDir(workspaceDir: string = resolveWorkspaceDir()): string {
   return join(workspaceDir, "repos");

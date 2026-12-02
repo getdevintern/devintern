@@ -161,10 +161,22 @@ async function runWorkerAddSubcommand(args: string[]): Promise<never> {
   process.exit(await runWorkerAdd(args));
 }
 
-/** `devintern worker cancel <taskKey>` — withdraw a pending ad-hoc task. */
+/** `devintern worker cancel <taskKey>` — withdraw a pending or stop a running task. */
 async function runWorkerCancelSubcommand(args: string[]): Promise<never> {
   const { runWorkerCancel } = await import("../workspace/cancel-command");
-  process.exit(runWorkerCancel(args));
+  process.exit(await runWorkerCancel(args));
+}
+
+/** `devintern worker task <update|show> <taskKey>` — edit or inspect an ad-hoc task. */
+async function runWorkerTaskSubcommand(args: string[]): Promise<never> {
+  const { runWorkerTaskCommand } = await import("../workspace/task-command");
+  process.exit(await runWorkerTaskCommand(args));
+}
+
+/** `devintern worker harness clear-limit <harness>` — clear a usage-limit window. */
+async function runWorkerHarnessSubcommand(args: string[]): Promise<never> {
+  const { runWorkerHarnessCommand } = await import("../workspace/harness-command");
+  process.exit(await runWorkerHarnessCommand(args));
 }
 
 /**
@@ -548,7 +560,7 @@ async function runWorkerDaemon(args: string[]): Promise<void> {
       verbose = true;
     } else if (arg === "--help" || arg === "-h") {
       console.log(
-        "Usage: devintern worker [init|login|scaffold|add-repo|add|cancel|run-now|restart|doctor] [options]",
+        "Usage: devintern worker [init|login|scaffold|add-repo|add|cancel|task|harness|run-now|restart|doctor] [options]",
       );
       console.log("       devintern worker connect [target] [--workspace <path>]");
       console.log(
@@ -578,7 +590,9 @@ async function runWorkerDaemon(args: string[]): Promise<void> {
       console.log("  scaffold            Create workspace.toml and the shared .env only");
       console.log("  add-repo            Add the current repository to the worker workspace");
       console.log("  add                 Enqueue a one-off task for a workspace repo");
-      console.log("  cancel              Cancel a pending ad-hoc task before it starts");
+      console.log("  cancel              Cancel a pending task, or stop a running one");
+      console.log("  task                Edit a pending task or show its full details");
+      console.log("  harness             Manage agent harness usage limits");
       console.log("  connect             Configure relay integrations or Sentry auto-fixes");
       console.log("  run-now             One immediate drain, ignoring working windows");
       console.log("  restart             Restart the worker after running jobs finish");
@@ -789,6 +803,8 @@ export async function runWorkerCli(args: string[]): Promise<void> {
   if (subcommand === "add-repo") return runWorkerAddRepoSubcommand(rest);
   if (subcommand === "add") return runWorkerAddSubcommand(rest);
   if (subcommand === "cancel") return runWorkerCancelSubcommand(rest);
+  if (subcommand === "task") return runWorkerTaskSubcommand(rest);
+  if (subcommand === "harness") return runWorkerHarnessSubcommand(rest);
   if (subcommand === "run-now") return runWorkerRunNowSubcommand(rest);
   if (subcommand === "restart") return runWorkerRestartSubcommand(rest);
   if (subcommand === "init") return runWorkerInitSubcommand(rest);

@@ -45,7 +45,11 @@ export function describeCancellation(
   return `${parts.join(" ")}${reason}`;
 }
 
-function outcomeMessage(taskKey: string, outcome: InjectedCancelOutcome, task?: InjectedTask) {
+function outcomeMessage(
+  taskKey: string,
+  outcome: InjectedCancelOutcome | "not_running",
+  task?: InjectedTask,
+) {
   switch (outcome) {
     case "cancelled":
       return `Cancelled ${taskKey}`;
@@ -54,9 +58,11 @@ function outcomeMessage(taskKey: string, outcome: InjectedCancelOutcome, task?: 
       return `${taskKey} already cancelled${detail ? ` ${detail}` : ""}`;
     }
     case "already_started":
-      return `${taskKey} already started; it was not cancelled (running tasks cannot be cancelled)`;
+      return `${taskKey} already started; retry the cancel to stop the running task`;
     case "already_finished":
       return `${taskKey} already finished (${task?.status ?? "settled"}); nothing to cancel`;
+    case "not_running":
+      return `${taskKey} is pending, not running; use the pending cancel path`;
     case "not_found":
       return `${taskKey} not found: no ad-hoc task with that key in this workspace`;
   }
@@ -93,6 +99,84 @@ function settleDeferredRun(dbPath: string, task: InjectedTask): void {
     runs = new RunStore(dbPath);
     const detail = describeCancellation(task);
     runs.abandonDeferredRun(task.taskKey, `cancelled${detail ? ` ${detail}` : ""}`);
+  } catch {
+    /* best-effort */
+  } finally {
+    runs?.close();
+  }
+}
+
+/**
+ * Cancel a running ad-hoc task after its child stopped (or was confirmed dead).
+ *
+ * The row becomes `cancelled` with the actor and reason, and the task's latest
+ * run is finalized `abandoned` with a clear reason. The branch and worktree are
+ * untouched, so `worker add --resume <key>` can continue the work later.
+ *
+ * @param store - Writable injected-task store
+ * @param taskKey - Ad-hoc key
+ * @param options - Audit actor, optional reason, and the workspace DB for runs
+ */
+export interface RunningCancelReport {
+  taskKey: string;
+  outcome: InjectedCancelOutcome | "not_running";
+  message: string;
+  /** The row after the attempt; unset when it was not found. */
+  task?: InjectedTask;
+}
+
+/**
+ * Cancel a running ad-hoc task after its child stopped (or was confirmed dead).
+ *
+ * The row becomes `cancelled` with the actor and reason, and the task's latest
+ * run is finalized `abandoned` with a clear reason. The branch and worktree are
+ * untouched, so `worker add --resume <key>` can continue the work later.
+ *
+ * @param store - Writable injected-task store
+ * @param taskKey - Ad-hoc key
+ * @param options - Audit actor, optional reason, and the workspace DB for runs
+ */
+export function cancelRunningInjectedTask(
+  store: InjectedTaskStore,
+  taskKey: string,
+  options: {
+    actor: InjectedCancelActor;
+    reason?: string;
+    /** Workspace DB used to finalize the run record. */
+    runDbPath?: string;
+    now?: number;
+  },
+): RunningCancelReport {
+  const result = store.cancelRunning(taskKey, {
+    actor: options.actor,
+    ...(options.reason ? { reason: options.reason } : {}),
+    ...(options.now !== undefined ? { now: options.now } : {}),
+  });
+  if (result.outcome === "cancelled" && result.task) {
+    finalizeCancelledRun(options.runDbPath, result.task, options);
+  }
+  return {
+    taskKey,
+    outcome: result.outcome,
+    message: outcomeMessage(taskKey, result.outcome, result.task),
+    ...(result.task ? { task: result.task } : {}),
+  };
+}
+
+/** Finalize the latest run of a cancelled task as abandoned (best-effort). */
+export function finalizeCancelledRun(
+  dbPath: string | undefined,
+  task: InjectedTask,
+  options: { actor: InjectedCancelActor; reason?: string },
+): void {
+  if (!dbPath) return;
+  let runs: RunStore | undefined;
+  try {
+    runs = new RunStore(dbPath);
+    runs.cancelRunForTask(task.taskKey, {
+      reason: `cancelled by ${options.actor}${options.reason ? `: ${options.reason}` : ""}`,
+      notBefore: task.startedAt,
+    });
   } catch {
     /* best-effort */
   } finally {

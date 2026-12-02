@@ -11,6 +11,13 @@ export interface CliQueuedItem {
   id: string;
   kind: string;
   taskKey?: string;
+  /** Ad-hoc brief, clipped by the server. */
+  body?: string;
+  bodyTruncated?: boolean;
+  /** Ad-hoc edits accepted while pending. */
+  editCount?: number;
+  /** Ad-hoc running cancellation in flight. */
+  cancelling?: boolean;
   dependsOn?: string[];
   dependencyMode?: "merged" | "stacked";
   dependencyState?: "waiting" | "blocked";

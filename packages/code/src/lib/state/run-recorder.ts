@@ -11,7 +11,6 @@
  * the (strictly sequential) task pipeline. Every call is best-effort:
  * recording must never fail or slow a run.
  */
-
 import { redactText } from "@devintern/utils";
 import { Database } from "bun:sqlite";
 import { mkdirSync, readdirSync } from "fs";
@@ -20,6 +19,7 @@ import { computeRunActivity, hostTimeZone } from "./run-activity";
 import type { RunActivity } from "./run-activity";
 import { median, weekStartIso } from "./run-stats-math";
 import { configureSqliteConnection } from "./sqlite";
+import { cancelRunForTask } from "./run-cancel";
 import { initRunsSchema } from "./run-schema";
 import { listShippedRunCandidates } from "./run-shipped";
 import type { ShippedRunCandidates } from "./run-shipped";
@@ -629,6 +629,14 @@ export class RunStore {
         return latest.id;
       })
       .immediate();
+  }
+
+  /** Finalize the latest run of a cancelled task (see `run-cancel.ts`). */
+  cancelRunForTask(
+    taskKey: string,
+    options: { reason: string; notBefore?: number; now?: number },
+  ): number | null {
+    return cancelRunForTask(this.db, taskKey, options);
   }
 
   /**

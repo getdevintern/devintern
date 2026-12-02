@@ -14,9 +14,10 @@
  */
 
 import type { Acquirer } from "../../worker";
-import type { InjectedTask, InjectedTaskStore } from "../state/injected-tasks";
+import type { InjectedCancelActor, InjectedTask, InjectedTaskStore } from "../state/injected-tasks";
 import type { TaskExecutionResult } from "../acquirers/task-polling";
 import { randomUUID } from "crypto";
+import { RunStore } from "../state/run-recorder";
 import type {
   DependencyFacts,
   DependencyGateDecision,
@@ -82,7 +83,11 @@ export interface InjectedTaskAcquirerOptions {
   /** Shared workspace queue DB, for best-effort failed-run diagnostics. */
   runDbPath?: string;
   /** Run one claimed task through the fleet executor. */
-  execute: (task: InjectedTask, queueClaim: string) => Promise<TaskExecutionResult>;
+  execute: (
+    task: InjectedTask,
+    queueClaim: string,
+    options?: { signal?: AbortSignal },
+  ) => Promise<TaskExecutionResult>;
   intervalSeconds: number;
   /**
    * Global agent concurrency cap. Claim at most this many injected tasks at
@@ -154,7 +159,20 @@ export interface InjectedTaskAcquirerOptions {
   mergeStateLookupTimeoutMs?: number;
   /** Clock for claims and backoff (tests). */
   now?: () => number;
+  /**
+   * Default grace between SIGTERM and SIGKILL when a running task is
+   * cancelled (default 30 s). The owning worker aborts the child; the child's
+   * pipeline performs the process-group signals.
+   */
+  cancelGraceMs?: number;
   verbose?: boolean;
+}
+
+/** Who asked to stop a running task, and with what note. */
+interface CancelRequestMetadata {
+  actor: InjectedCancelActor;
+  reason?: string;
+  graceMs: number;
 }
 
 /**
@@ -176,9 +194,64 @@ export class InjectedTaskAcquirer implements Acquirer {
   private stopped = false;
   private inFlight = 0;
   private readonly inFlightByRepo = new Map<string, number>();
+  /**
+   * Task keys whose claimed run is currently executing in this process, with
+   * the controller that stops its child. A `worker cancel` request reaches
+   * this map through the control watcher; the entry is removed when the run
+   * settles.
+   */
+  private readonly running = new Map<
+    string,
+    { controller: AbortController; cancellation?: CancelRequestMetadata }
+  >();
+  /**
+   * Cancellations that arrived after the claim but before the run registered
+   * its controller. `runOne` applies the request as soon as the controller
+   * exists, closing the claim/registration race.
+   */
+  private readonly earlyCancellations = new Map<string, CancelRequestMetadata>();
 
   constructor(options: InjectedTaskAcquirerOptions) {
     this.options = options;
+  }
+
+  /**
+   * Ask this worker to cancel a running task it owns.
+   *
+   * The child is aborted (SIGTERM to its process group, then SIGKILL after the
+   * grace period) by the pipeline's abort handler. {@link runOne} then settles
+   * the row `cancelled` and finalizes its run instead of treating the stop as a
+   * failure. Returns false when this process does not own the task.
+   */
+  requestCancel(
+    taskKey: string,
+    options: { actor: InjectedCancelActor; reason?: string; graceMs?: number },
+  ): boolean {
+    const metadata: CancelRequestMetadata = {
+      actor: options.actor,
+      ...(options.reason ? { reason: options.reason } : {}),
+      graceMs: options.graceMs ?? this.options.cancelGraceMs ?? 30_000,
+    };
+    const entry = this.running.get(taskKey);
+    if (!entry) {
+      // The row may be claimed but not registered yet; only then is an early
+      // request meaningful. A settled row has no child to stop.
+      if (this.options.store.getByTaskKey(taskKey)?.status === "running") {
+        this.earlyCancellations.set(taskKey, metadata);
+        return true;
+      }
+      return false;
+    }
+    entry.cancellation = metadata;
+    // Abort is idempotent; a repeated cancel updates the recorded reason so the
+    // row carries the latest operator note.
+    entry.controller.abort({ cancelGraceMs: metadata.graceMs });
+    return true;
+  }
+
+  /** Whether this process currently owns a child for the task key. */
+  ownsRunning(taskKey: string): boolean {
+    return this.running.has(taskKey);
   }
 
   /**
@@ -607,10 +680,25 @@ export class InjectedTaskAcquirer implements Acquirer {
   private async runOne(task: InjectedTask): Promise<void> {
     const { store, execute, verbose } = this.options;
     const queueClaim = randomUUID();
+    const controller = new AbortController();
+    const running: { controller: AbortController; cancellation?: CancelRequestMetadata } = {
+      controller,
+    };
+    this.running.set(task.taskKey, running);
+    const early = this.earlyCancellations.get(task.taskKey);
+    if (early) {
+      this.earlyCancellations.delete(task.taskKey);
+      running.cancellation = early;
+      controller.abort({ cancelGraceMs: early.graceMs });
+    }
     console.log(`📥 [${this.name}] running ${task.taskKey} → ${task.repo}`);
     try {
-      const result = await execute(task, queueClaim);
+      const result = await execute(task, queueClaim, { signal: controller.signal });
       if (store.isClosed()) {
+        return;
+      }
+      if (running.cancellation) {
+        this.settleCancelled(task, running.cancellation, result);
         return;
       }
       if (result === true) {
@@ -664,9 +752,47 @@ export class InjectedTaskAcquirer implements Acquirer {
       store.finish(task.id, "failed", message);
       console.error(`❌ [${this.name}] ${task.taskKey} failed: ${message}`);
     } finally {
+      this.running.delete(task.taskKey);
       if (verbose && !store.isClosed()) {
         console.log(`   [${this.name}] ${task.taskKey} settled`);
       }
     }
+  }
+
+  /**
+   * Settle a run the operator cancelled: the row becomes `cancelled` (never
+   * `failed`) and the latest run is finalized as `abandoned` with the cancel
+   * reason. The branch and worktree are left in place so the task can be
+   * resumed later.
+   */
+  private settleCancelled(
+    task: InjectedTask,
+    cancellation: CancelRequestMetadata,
+    result: TaskExecutionResult,
+  ): void {
+    const { store } = this.options;
+    if (store.isClosed()) return;
+    const reason = cancellation.reason;
+    const cancelled = store.finishCancelled(task.id, {
+      actor: cancellation.actor,
+      ...(reason ? { reason } : {}),
+    });
+    if (!cancelled) return;
+    let runs: RunStore | undefined;
+    try {
+      if (this.options.runDbPath) {
+        runs = new RunStore(this.options.runDbPath);
+        runs.cancelRunForTask(task.taskKey, {
+          reason: `cancelled by ${cancellation.actor}${reason ? `: ${reason}` : ""}`,
+          notBefore: task.startedAt,
+        });
+      }
+    } catch {
+      // Run finalization is best-effort; the queue row is authoritative.
+    } finally {
+      runs?.close();
+    }
+    const detail = result === true ? " (the run completed before the stop)" : "";
+    console.log(`⛔ [${this.name}] ${task.taskKey} cancelled${detail}`);
   }
 }

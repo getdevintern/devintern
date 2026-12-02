@@ -78,7 +78,7 @@ async function pendingKeys(worker: WorkerFixture): Promise<string[]> {
 }
 
 cliTest(
-  "worker cancel withdraws pending tasks, wakes --wait, and refuses running ones",
+  "worker cancel withdraws pending tasks, wakes --wait, and stops running ones",
   async () => {
     const worker = new WorkerFixture({ workerTaskArgs: "--skip-clarity-check --skip-comments" });
     let waiter: ReturnType<WorkerFixture["spawnCli"]> | undefined;
@@ -142,11 +142,6 @@ cliTest(
           ? true
           : undefined,
       );
-      // A running task cannot be cancelled and completes normally.
-      const running = await cancel(worker, [slow.taskKey]);
-      expect(running.exitCode).toBe(1);
-      expect(singleJson<CancelJson>(running).outcome).toBe("already_started");
-
       waiter = worker.spawnCli([
         "worker",
         "add",
@@ -174,9 +169,25 @@ cliTest(
       expect(queueAfterWait.items.map((item) => item.taskKey)).not.toContain(waitedKey);
       expect(queueAfterWait.cancelled.map((item) => item.taskKey)).toContain(waitedKey);
 
-      // The running task was left alone and completes normally.
+      // A running task is stopped: the row settles cancelled and its branch is
+      // kept for a later resume.
+      const running = await cancel(worker, [slow.taskKey, "--reason", "operator stop"]);
+      expect(running.exitCode, running.stderr).toBe(0);
+      expect(singleJson<CancelJson>(running).outcome).toBe("cancelled");
+      await pollCli(worker, `${slow.taskKey} to be cancelled`, async () =>
+        (await cliRuns(worker, slow.taskKey)).some((run) => run.status === "abandoned")
+          ? true
+          : undefined,
+      );
       const [slowRun] = await waitForSettledRun(worker, slow.taskKey);
-      expect(slowRun!.status).toBe("succeeded");
+      expect(slowRun!.status).toBe("abandoned");
+      const cancelledSlow = (await cliQueue(worker)).cancelled.find(
+        (item) => item.taskKey === slow.taskKey,
+      );
+      expect(cancelledSlow).toMatchObject({
+        cancelledBy: "cli",
+        cancelReason: "operator stop",
+      });
 
       // A later task runs to completion, so the drain had every chance to
       // start the cancelled tasks or the blocked dependent.
@@ -242,8 +253,7 @@ cliTest(
       expect(viaId.status).toBe(200);
       expect(viaId.body).toMatchObject({ taskKey: byId.taskKey, outcome: "cancelled" });
 
-      // A slow task holds the only slot so later tasks stay pending; the
-      // dashboard refuses to cancel the running one.
+      // A slow task holds the only slot so later tasks stay pending.
       worker.env.E2E_AGENT_DELAY_MS = "15000";
       const slow = await add(worker, [
         "--title",
@@ -258,10 +268,6 @@ cliTest(
           ? true
           : undefined,
       );
-      const running = await dashboardCancel(dashboard, slow.taskKey, { reason: "too late" });
-      expect(running.status).toBe(409);
-      expect(running.body).toMatchObject({ taskKey: slow.taskKey, outcome: "already_started" });
-
       // Cancel by task key wakes a `worker add --wait` waiter (which needs a
       // running worker).
       waiter = worker.spawnCli([
@@ -286,6 +292,16 @@ cliTest(
       expect(Date.now() - cancelledAt).toBeLessThan(10_000);
       expect(waited.exitCode, waited.stderr).toBe(3);
       expect(singleJson(waited)).toMatchObject({ taskKey: waitedKey, status: "cancelled" });
+
+      // A running task is stopped through the same control path.
+      const running = await dashboardCancel(dashboard, slow.taskKey, { reason: "too late" });
+      expect([200, 202]).toContain(running.status);
+      expect(["cancelled", "cancelling"]).toContain(running.body.outcome ?? "");
+      await pollCli(worker, `${slow.taskKey} to be cancelled from the dashboard`, async () =>
+        (await cliQueue(worker)).cancelled.some((item) => item.taskKey === slow.taskKey)
+          ? true
+          : undefined,
+      );
 
       const afterCancel = await cliQueue(worker);
       expect(afterCancel.items.map((item) => item.taskKey)).not.toContain(waitedKey);
@@ -328,30 +344,28 @@ cliTest(
       );
       expect(afterResume.cancelled.map((item) => item.taskKey)).toContain(byId.taskKey);
 
-      // The refused cancel left the running task alone.
+      // The running task was cancelled, not left alone.
       const [slowRun] = await waitForSettledRun(worker, slow.taskKey);
-      expect(slowRun!.status).toBe("succeeded");
-      expect((await cliQueue(worker)).cancelled.map((item) => item.taskKey)).not.toContain(
+      expect(slowRun!.status).toBe("abandoned");
+      expect((await cliQueue(worker)).cancelled.map((item) => item.taskKey)).toContain(
         slow.taskKey,
       );
 
       const finished = await dashboardCancel(dashboard, slow.taskKey, undefined);
-      expect(finished.status).toBe(409);
-      expect(finished.body).toMatchObject({ taskKey: slow.taskKey, outcome: "already_finished" });
+      expect(finished.status).toBe(200);
+      expect(finished.body).toMatchObject({ taskKey: slow.taskKey, outcome: "already_cancelled" });
 
       // A later task completes, so the drain had every chance to start the
-      // cancelled ones: they have no run and no branch on the bare remote.
+      // cancelled ones: the pending withdrawals have no run and no branch on
+      // the bare remote. The running cancel keeps its branch locally for a
+      // later resume, but it was stopped before it pushed.
       const sentinel = await add(worker, ["--title", "Sentinel after dashboard cancels"]);
       const [sentinelRun] = await waitForSettledRun(worker, sentinel.taskKey);
       expect(sentinelRun!.status).toBe("succeeded");
       expect(await cliRuns(worker, waitedKey)).toHaveLength(0);
       expect(await cliRuns(worker, byId.taskKey)).toHaveLength(0);
       const branches = await worker.remoteBranches();
-      expect(
-        branches.some((branch) => branch.includes(slow.taskKey)),
-        branches.join(", "),
-      ).toBe(true);
-      for (const key of [waitedKey, byId.taskKey]) {
+      for (const key of [waitedKey, byId.taskKey, slow.taskKey]) {
         expect(
           branches.some((branch) => branch.includes(key)),
           branches.join(", "),

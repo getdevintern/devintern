@@ -58,6 +58,10 @@ export interface QueuedWorkItem {
   body?: string;
   /** Whether {@link body} was clipped. */
   bodyTruncated?: boolean;
+  /** Ad-hoc: number of accepted edits while the task was pending. */
+  editCount?: number;
+  /** Ad-hoc: a running task has a cancellation in flight. */
+  cancelling?: boolean;
   /** Retry: the run being retried. */
   runId?: number;
   /** Webhook: provider event type (`issue_comment`, `gitlab:note`, ...). */
@@ -118,6 +122,8 @@ export interface CancelledTaskItem {
   /** `cli` (`worker cancel`) or `dashboard`. */
   cancelledBy?: "cli" | "dashboard";
   cancelReason?: string;
+  /** Edits accepted while the task was pending. */
+  editCount?: number;
 }
 
 export interface QueuedWorkResponse {
@@ -152,6 +158,7 @@ export function injectedTaskToCancelledItem(task: InjectedTask): CancelledTaskIt
     cancelledAt: task.finishedAt,
     cancelledBy: task.cancelledBy,
     cancelReason: task.cancelReason,
+    ...(task.editCount > 0 ? { editCount: task.editCount } : {}),
   };
 }
 
@@ -172,6 +179,8 @@ export function injectedTaskToQueuedItem(task: InjectedTask): QueuedWorkItem {
     notBefore: task.notBefore,
     deferCount: task.deferCount > 0 ? task.deferCount : undefined,
     message: task.message,
+    editCount: task.editCount > 0 ? task.editCount : undefined,
+    cancelling: task.cancelRequestedAt !== undefined ? true : undefined,
     body: task.body.trim() ? task.body.slice(0, QUEUED_BODY_LIMIT) : undefined,
     bodyTruncated: truncated || undefined,
     ...(task.dependsOn.length > 0

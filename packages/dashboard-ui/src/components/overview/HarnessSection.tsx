@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { consumeHarnessFocus, HARNESS_SECTION_ID } from "@/components/overview/focus";
 import {
   formatClock,
@@ -7,6 +7,7 @@ import {
   resumingHarness,
 } from "@/components/overview/overview-model";
 import type { OverviewHarnessEntry, OverviewHarnesses } from "@/lib/api-overview";
+import { clearHarnessLimit, notifyQueueChanged } from "@/lib/api";
 import { PANEL, Section } from "@/components/overview/OverviewPanel";
 
 const HARNESS_SOURCE_LABELS: Record<OverviewHarnesses["source"], string> = {
@@ -34,6 +35,21 @@ function HarnessRow({
   // nothing is actually in use, so the tag moves to the harness that resumes.
   // A stopped worker uses nothing.
   const inUse = workerRunning && entry.active && entry.state !== "limited";
+  const [confirming, setConfirming] = useState(false);
+  const [clearing, setClearing] = useState(false);
+  const [error, setError] = useState<string | undefined>();
+  const clearLimit = async () => {
+    setClearing(true);
+    setError(undefined);
+    const outcome = await clearHarnessLimit(entry.name);
+    setClearing(false);
+    if (!outcome.ok) {
+      setError(outcome.error);
+      return;
+    }
+    setConfirming(false);
+    notifyQueueChanged();
+  };
   return (
     <li
       className="ov-harness grid grid-cols-[22px_minmax(7rem,1fr)_auto] items-center gap-3 px-4 py-2.5"
@@ -89,6 +105,47 @@ function HarnessRow({
                 {formatIn(entry.limitedUntil, now)}
               </span>
             ) : null}
+            {confirming ? (
+              <span className="mt-1 flex flex-col items-end gap-1 whitespace-normal text-xs">
+                <span className="text-warning">
+                  This only clears the recorded limit. If the account is really limited, the next
+                  agent run hits it again.
+                </span>
+                <span className="flex gap-2">
+                  <button
+                    type="button"
+                    className="rounded border border-border px-2 py-0.5 text-muted-foreground"
+                    onClick={() => setConfirming(false)}
+                    disabled={clearing}
+                  >
+                    Keep limit
+                  </button>
+                  <button
+                    type="button"
+                    className="rounded border border-warning/50 px-2 py-0.5 font-medium text-warning"
+                    onClick={() => void clearLimit()}
+                    disabled={clearing}
+                  >
+                    {clearing ? "Clearing…" : "Clear limit"}
+                  </button>
+                </span>
+                {error ? <span className="text-danger">{error}</span> : null}
+              </span>
+            ) : (
+              <button
+                type="button"
+                className="mt-0.5 rounded border border-border px-2 py-0.5 text-xs text-muted-foreground hover:text-foreground"
+                onClick={() => setConfirming(true)}
+                disabled={!workerRunning}
+                title={
+                  workerRunning
+                    ? "Clear the recorded usage limit"
+                    : "Start the worker to clear its in-memory limit"
+                }
+              >
+                Clear limit
+              </button>
+            )}
           </>
         ) : entry.state === "unconfirmed" ? (
           <>

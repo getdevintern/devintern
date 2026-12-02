@@ -242,6 +242,13 @@ export async function runTaskViaCli(
         abort = () => {
           if (child.pid === undefined) return;
           interrupted = true;
+          const reason = (opts.signal as { reason?: unknown } | undefined)?.reason;
+          const requestedGrace =
+            typeof reason === "object" && reason !== null && "cancelGraceMs" in reason
+              ? Number((reason as { cancelGraceMs?: unknown }).cancelGraceMs)
+              : Number.NaN;
+          const graceMs =
+            Number.isFinite(requestedGrace) && requestedGrace >= 0 ? requestedGrace : 5_000;
           try {
             if (detached) process.kill(-child.pid, "SIGTERM");
             else child.kill("SIGTERM");
@@ -255,7 +262,7 @@ export async function runTaskViaCli(
             } catch {
               // The child may already have exited.
             }
-          }, 5_000);
+          }, graceMs);
           killTimer.unref?.();
         };
         opts.signal?.addEventListener("abort", abort, { once: true });

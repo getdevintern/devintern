@@ -63,7 +63,7 @@ cliTest(
       const doctor = await worker.runCli(["worker", "doctor"]);
       expect(doctor.exitCode, doctor.stdout).toBe(1);
       const known =
-        "known kinds: escalated, retries_exhausted, automation_broke, work_spawned, pr_opened, pr_auto_merged, source_unhealthy, internal_error.";
+        "known kinds: escalated, retries_exhausted, automation_broke, work_spawned, pr_opened, pr_auto_merged, source_unhealthy, internal_error, harness_limit_cleared.";
       expect(doctor.stdout).toContain(
         `❌ Workspace config — [notifications.slack].kinds has unknown kind "pr_merged"; ${known}`,
       );

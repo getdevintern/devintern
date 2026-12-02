@@ -1,0 +1,162 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { DashboardData } from "../src/lib/observability/dashboard-api";
+import { handleClearHarnessLimit } from "../src/lib/observability/dashboard-harness";
+import {
+  handleGetTask,
+  handleResumeTask,
+  handleUpdateTask,
+} from "../src/lib/observability/dashboard-tasks";
+import type { InjectedTaskDetails } from "../src/lib/workspace/task-show";
+import { InjectedTaskStore } from "../src/lib/state/injected-tasks";
+import { WebhookQueue } from "../src/lib/state/webhook-queue";
+import { workspaceConfigPath, workspaceDbPath } from "../src/lib/workspace/paths";
+
+const WORKSPACE_TOML = `[defaults]
+tracker = "markdown"
+
+[[repos]]
+name = "backend"
+remote = "git@github.com:acme/backend.git"
+`;
+
+let dir: string;
+let dbPath: string;
+let data: DashboardData;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "dashboard-task-actions-"));
+  writeFileSync(workspaceConfigPath(dir), WORKSPACE_TOML);
+  dbPath = workspaceDbPath(dir);
+  data = new DashboardData({ dbPath, workingDir: dir, workspaceDir: dir, logDirs: [] });
+});
+
+afterEach(() => {
+  data.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+function seed(taskKey: string, body = "Brief") {
+  const taskFile = join(dir, `${taskKey}.md`);
+  writeFileSync(taskFile, "prompt");
+  const store = new InjectedTaskStore(dbPath);
+  try {
+    return store.enqueue({
+      taskKey,
+      repo: "backend",
+      title: `Title of ${taskKey}`,
+      body,
+      taskFile,
+    }).task;
+  } finally {
+    store.close();
+  }
+}
+
+describe("PATCH /api/tasks/:key", () => {
+  test("updates a pending task and re-evaluates dependencies", () => {
+    seed("local-dep");
+    seed("local-a");
+    const response = handleUpdateTask(data, "local-a", {
+      title: "Refined",
+      after: ["local-dep"],
+      dependencyMode: "merged",
+      harness: "claude-code",
+    });
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({
+      taskKey: "local-a",
+      outcome: "updated",
+      editCount: 1,
+      dependsOn: ["local-dep"],
+      dependencyState: "waiting",
+    });
+  });
+
+  test("validates input and refuses a claimed row", () => {
+    seed("local-a");
+    const store = new InjectedTaskStore(dbPath);
+    try {
+      store.claimNext();
+    } finally {
+      store.close();
+    }
+    const claimed = handleUpdateTask(data, "local-a", { title: "Late" });
+    expect(claimed.status).toBe(409);
+    expect((claimed.body as { outcome: string }).outcome).toBe("claimed_elsewhere");
+
+    expect(handleUpdateTask(data, "local-a", { dependencyMode: "nope" }).status).toBe(400);
+    expect(handleUpdateTask(data, "local-a", { effort: "extreme" }).status).toBe(400);
+    expect(handleUpdateTask(data, "local-missing", { title: "x" }).status).toBe(404);
+  });
+});
+
+describe("GET /api/tasks/:key", () => {
+  test("returns the full body, edit history, and resumable flag", async () => {
+    const body = `${"detail\n".repeat(1_000)}end`;
+    seed("local-a", body);
+    const updated = handleUpdateTask(data, "local-a", { title: "New title" });
+    expect(updated.status).toBe(200);
+    const response = await handleGetTask(data, "local-a");
+    expect(response.status).toBe(200);
+    const details = response.body as InjectedTaskDetails;
+    expect(details).toMatchObject({
+      taskKey: "local-a",
+      body,
+      editCount: 1,
+      resumable: false,
+    });
+    expect(details.edits[0]?.previousTitle).toBe("Title of local-a");
+    expect((await handleGetTask(data, "local-missing")).status).toBe(404);
+  });
+});
+
+describe("POST /api/harnesses/:name/clear-limit", () => {
+  test("clears the persisted window without a worker", async () => {
+    const queue = new WebhookQueue({ dbPath });
+    try {
+      queue.setRateLimit("codex", Date.now() + 60_000);
+      const response = await handleClearHarnessLimit(data, "codex", undefined);
+      expect(response.status).toBe(200);
+      expect(response.body).toMatchObject({
+        harness: "codex",
+        cleared: true,
+        workerRunning: false,
+      });
+      expect(queue.getAllRateLimits().codex).toBeUndefined();
+    } finally {
+      queue.close();
+    }
+  });
+
+  test("validates the harness and --until", async () => {
+    expect((await handleClearHarnessLimit(data, "not-a-harness", undefined)).status).toBe(400);
+    expect((await handleClearHarnessLimit(data, "codex", { until: "soon" })).status).toBe(400);
+  });
+});
+
+describe("POST /api/tasks/:key/resume", () => {
+  test("re-queues a settled task so the worker resumes its branch", () => {
+    seed("local-a");
+    const store = new InjectedTaskStore(dbPath);
+    try {
+      const claimed = store.claimNext()!;
+      store.finish(claimed.id, "done");
+    } finally {
+      store.close();
+    }
+    const response = handleResumeTask(data, "local-a");
+    expect(response.status).toBe(202);
+    expect(response.body).toMatchObject({ taskKey: "local-a", status: "pending" });
+    const check = new InjectedTaskStore(dbPath);
+    try {
+      expect(check.getByTaskKey("local-a")!.status).toBe("pending");
+    } finally {
+      check.close();
+    }
+    expect(handleResumeTask(data, "local-missing").status).toBe(404);
+  });
+});
