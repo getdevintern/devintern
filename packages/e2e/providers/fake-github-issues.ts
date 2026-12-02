@@ -1,0 +1,332 @@
+/**
+ * In-process GitHub Issues (REST) fake for offline worker suites.
+ *
+ * The product clients hard-code `https://api.github.com`, so a process reaches
+ * this fake through `helpers/github-api-redirect-preload.cjs` (loaded with
+ * `BUN_OPTIONS=--preload …`, which every Bun child inherits). Implements only
+ * what `worker init --tracker github` and a polling worker call for one
+ * repository:
+ *
+ * - `GET  /user`, `GET /repos/:owner/:repo`
+ * - `GET  /search/issues` (`repo:`, `is:issue`, `is:open`, `label:`,
+ *   `updated:>=` qualifiers; anything else in `q` fails the request)
+ * - `GET|PATCH /repos/:owner/:repo/issues/:number`
+ * - `GET|POST /repos/:owner/:repo/issues/:number/comments`
+ * - `GET  /repos/:owner/:repo/issues/:number/dependencies/blocked_by` (404:
+ *   the API is not available, which the client treats as no blockers)
+ * - `GET  /repos/:owner/:repo/labels`, `GET /repos/:owner/:repo/labels/:name`
+ * - `GET|POST /repos/:owner/:repo/pulls`
+ *
+ * Search is hidden from an issue until {@link FakeGitHubIssues.publish} is
+ * called, standing in for GitHub's search index catching up with the REST
+ * API. {@link FakeGitHubIssues.stallNextSearch} holds one search open
+ * without answering, like a stalled connection to GitHub. Any other route answers 404 and is kept in
+ * {@link FakeGitHubIssues.unexpectedRequests}. Requests without the per-run
+ * token answer 401. The request log keeps method, path, query and status
+ * only, never headers.
+ */
+
+interface FakeIssue {
+  number: number;
+  title: string;
+  body: string;
+  state: "open" | "closed";
+  labels: string[];
+  created_at: string;
+  updated_at: string;
+  comments: Array<{ id: number; body: string; created_at: string; updated_at: string }>;
+  /** Visible to `/search/issues` (the search index caught up). */
+  searchable: boolean;
+}
+
+/** One request the fake answered. */
+export interface FakeGitHubRequest {
+  method: string;
+  path: string;
+  query: string;
+  status: number;
+  at: number;
+}
+
+/** Repository-scoped fake GitHub Issues API on `127.0.0.1:0`. */
+export class FakeGitHubIssues {
+  readonly owner = "e2e-org";
+  readonly repo = "fixture";
+  readonly token = `ghp_e2e_${crypto.randomUUID().replace(/-/g, "")}`;
+  readonly requests: FakeGitHubRequest[] = [];
+  readonly unexpectedRequests: FakeGitHubRequest[] = [];
+  private readonly issues = new Map<number, FakeIssue>();
+  private readonly labels: string[];
+  private nextNumber = 100;
+  private nextCommentId = 1;
+  private stalledSearches = 0;
+  private readonly server: ReturnType<typeof Bun.serve>;
+
+  /** @param labels - Repository labels (status labels must exist for transitions) */
+  constructor(labels: string[]) {
+    this.labels = [...labels];
+    this.server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      // A stalled search must stay open until the client gives up, not until
+      // the server's own idle timeout drops the connection.
+      idleTimeout: 0,
+      fetch: (request) => this.handle(request),
+    });
+  }
+
+  get slug(): string {
+    return `${this.owner}/${this.repo}`;
+  }
+
+  /** Base URL that replaces `https://api.github.com` in the preload. */
+  get url(): string {
+    return `http://127.0.0.1:${this.server.port}`;
+  }
+
+  /** Create an open issue; it stays out of search until {@link publish}. */
+  createIssue(title: string, body: string, labels: string[]): number {
+    const now = new Date().toISOString();
+    const number = this.nextNumber++;
+    this.issues.set(number, {
+      number,
+      title,
+      body,
+      state: "open",
+      labels: [...labels],
+      created_at: now,
+      updated_at: now,
+      comments: [],
+      searchable: false,
+    });
+    return number;
+  }
+
+  /** Let `/search/issues` return the issue (the search index caught up). */
+  publish(number: number): void {
+    this.issue(number).searchable = true;
+  }
+
+  /**
+   * Hold the next `/search/issues` request open without answering until the
+   * client aborts it (or the fake stops); it is logged only after that.
+   */
+  stallNextSearch(): void {
+    this.stalledSearches++;
+  }
+
+  /** Current labels of an issue. */
+  issueLabels(number: number): string[] {
+    return [...this.issue(number).labels];
+  }
+
+  /** Search requests whose `q` contains `fragment`. */
+  searches(fragment: string): FakeGitHubRequest[] {
+    return this.requests.filter(
+      (request) => request.path === "/search/issues" && request.query.includes(fragment),
+    );
+  }
+
+  stop(): void {
+    this.server.stop(true);
+  }
+
+  private issue(number: number): FakeIssue {
+    const issue = this.issues.get(number);
+    if (!issue) throw new Error(`fake GitHub: no issue #${number}`);
+    return issue;
+  }
+
+  private async handle(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    const response = await this.route(request, url);
+    const entry = {
+      method: request.method,
+      path: url.pathname,
+      query: decodeURIComponent(url.search),
+      status: response.status,
+      at: Date.now(),
+    };
+    this.requests.push(entry);
+    if (response.status === 404 && !url.pathname.endsWith("/dependencies/blocked_by")) {
+      this.unexpectedRequests.push(entry);
+    }
+    return response;
+  }
+
+  private async route(request: Request, url: URL): Promise<Response> {
+    if (request.headers.get("authorization") !== `Bearer ${this.token}`) {
+      return Response.json({ message: "Bad credentials" }, { status: 401 });
+    }
+    const { pathname } = url;
+    const method = request.method;
+    if (method === "GET" && pathname === "/user") {
+      return Response.json({ login: "e2e-user", id: 1, type: "User" });
+    }
+    if (method === "GET" && pathname === "/search/issues") {
+      if (this.stalledSearches > 0) {
+        this.stalledSearches--;
+        return stalled(request);
+      }
+      return this.search(url.searchParams.get("q") ?? "");
+    }
+    const prefix = `/repos/${this.slug}`;
+    if (!pathname.startsWith(prefix)) return notFound();
+    const rest = pathname.slice(prefix.length);
+    if (method === "GET" && rest === "") {
+      return Response.json({
+        full_name: this.slug,
+        name: this.repo,
+        owner: { login: this.owner },
+        private: true,
+        default_branch: "main",
+        permissions: { admin: false, push: true, pull: true },
+      });
+    }
+    if (method === "GET" && rest === "/labels") {
+      // One page holds every label; later pages are empty, ending pagination.
+      const page = Number(new URL(request.url).searchParams.get("page") ?? "1");
+      const labels = page > 1 ? [] : this.labels;
+      return Response.json(labels.map((name, id) => ({ id, name, color: "ededed" })));
+    }
+    const label = /^\/labels\/(.+)$/.exec(rest);
+    if (method === "GET" && label) {
+      const name = decodeURIComponent(label[1]!);
+      return this.labels.includes(name) ? Response.json({ name, color: "ededed" }) : notFound();
+    }
+    if (rest === "/pulls") {
+      if (method === "GET") return Response.json([]);
+      if (method === "POST") {
+        const body = (await request.json()) as { title?: string; head?: string; base?: string };
+        return Response.json(
+          {
+            number: 1,
+            state: "open",
+            title: body.title,
+            html_url: `https://github.com/${this.slug}/pull/1`,
+            head: { ref: body.head },
+            base: { ref: body.base },
+          },
+          { status: 201 },
+        );
+      }
+    }
+    return this.issueRoute(request, rest);
+  }
+
+  private async issueRoute(request: Request, rest: string): Promise<Response> {
+    const match =
+      /^\/issues\/(\d+)(\/comments|\/labels(?:\/.+)?|\/dependencies\/blocked_by)?$/.exec(rest);
+    const issue = match ? this.issues.get(Number(match[1])) : undefined;
+    if (!match || !issue) return notFound();
+    const method = request.method;
+    const sub = match[2];
+    if (sub === "/dependencies/blocked_by") return notFound();
+    if (sub?.startsWith("/labels")) return this.labelRoute(request, issue, sub);
+    if (sub === "/comments") {
+      if (method === "GET") return Response.json(issue.comments.map(commentJson));
+      if (method === "POST") {
+        const { body } = (await request.json()) as { body: string };
+        const now = new Date().toISOString();
+        const comment = { id: this.nextCommentId++, body, created_at: now, updated_at: now };
+        issue.comments.push(comment);
+        issue.updated_at = now;
+        return Response.json(commentJson(comment), { status: 201 });
+      }
+      return notFound();
+    }
+    if (method === "PATCH") {
+      const patch = (await request.json()) as { labels?: Array<string | { name: string }> };
+      if (patch.labels) {
+        issue.labels = patch.labels.map((entry) =>
+          typeof entry === "string" ? entry : entry.name,
+        );
+      }
+      issue.updated_at = new Date().toISOString();
+    } else if (method !== "GET") {
+      return notFound();
+    }
+    return Response.json(this.issueJson(issue));
+  }
+
+  private async labelRoute(request: Request, issue: FakeIssue, sub: string): Promise<Response> {
+    if (request.method === "POST" && sub === "/labels") {
+      const { labels } = (await request.json()) as { labels: string[] };
+      for (const name of labels) if (!issue.labels.includes(name)) issue.labels.push(name);
+    } else if (request.method === "DELETE" && sub.startsWith("/labels/")) {
+      const name = decodeURIComponent(sub.slice("/labels/".length));
+      if (!issue.labels.includes(name)) return notFound();
+      issue.labels = issue.labels.filter((label) => label !== name);
+    } else {
+      return notFound();
+    }
+    issue.updated_at = new Date().toISOString();
+    return Response.json(issue.labels.map((name) => ({ name })));
+  }
+
+  private search(q: string): Response {
+    const terms = q.split(/\s+/).filter(Boolean);
+    let since: number | undefined;
+    const labels: string[] = [];
+    for (const term of terms) {
+      if (term === `repo:${this.slug}` || term === "is:issue" || term === "is:open") continue;
+      if (term.startsWith("label:")) {
+        labels.push(term.slice("label:".length));
+      } else if (term.startsWith("updated:>=")) {
+        since = Date.parse(term.slice("updated:>=".length));
+      } else {
+        return Response.json(
+          { message: `fake GitHub: unsupported qualifier ${term}` },
+          { status: 422 },
+        );
+      }
+    }
+    const items = [...this.issues.values()]
+      .filter((issue) => issue.searchable && issue.state === "open")
+      .filter((issue) => labels.every((name) => issue.labels.includes(name)))
+      .filter((issue) => since === undefined || Date.parse(issue.updated_at) >= since)
+      .map((issue) => this.issueJson(issue));
+    return Response.json({ total_count: items.length, incomplete_results: false, items });
+  }
+
+  private issueJson(issue: FakeIssue): Record<string, unknown> {
+    return {
+      id: issue.number,
+      node_id: `I_${issue.number}`,
+      number: issue.number,
+      title: issue.title,
+      body: issue.body,
+      state: issue.state,
+      labels: issue.labels.map((name) => ({ name })),
+      assignees: [],
+      user: { login: "e2e-user" },
+      comments: issue.comments.length,
+      created_at: issue.created_at,
+      updated_at: issue.updated_at,
+      html_url: `https://github.com/${this.slug}/issues/${issue.number}`,
+    };
+  }
+}
+
+function commentJson(comment: {
+  id: number;
+  body: string;
+  created_at: string;
+  updated_at: string;
+}) {
+  return { ...comment, user: { login: "e2e-user" } };
+}
+
+function notFound(): Response {
+  return Response.json({ message: "Not Found" }, { status: 404 });
+}
+
+/** A response that never reaches the client: settles only once the client aborts. */
+function stalled(request: Request): Promise<Response> {
+  // oxlint-disable-next-line promise/avoid-new -- settles only on the client's abort.
+  return new Promise((resolve) => {
+    request.signal.addEventListener("abort", () => resolve(new Response(null, { status: 200 })), {
+      once: true,
+    });
+  });
+}
