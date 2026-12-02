@@ -1,5 +1,5 @@
 import { createHash } from "crypto";
-import { existsSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from "fs";
+import { existsSync, readFileSync, readdirSync, realpathSync, rmSync } from "fs";
 import { basename, dirname, isAbsolute, join, resolve } from "path";
 import type { GitCommandResult, GitOptions } from "./types";
 import { branchNameError, remoteBranchRefspec } from "./branch-name";
@@ -12,10 +12,18 @@ import {
   ReviewWorktreeInUseError,
   acquireReviewWorktreeLease,
   deleteReviewWorktreeLease,
+  isLegacyReviewWorktreeLeased,
   isReviewWorktreeLeased,
   readReviewWorktreeLease,
   releaseReviewWorktreeLease,
 } from "./review-worktree-lease";
+import {
+  LEGACY_REVIEW_WORKTREE_BASE,
+  assertOwnedReviewWorktreePath,
+  hasReviewWorktreePathOverride,
+  ownedDirectoryStat,
+  reviewWorktreeBasePath,
+} from "./review-worktree-location";
 
 /** Idle review worktrees kept per repository never drop below this. */
 export const REVIEW_WORKTREE_MIN_IDLE_CAP = 2;
@@ -39,10 +47,6 @@ export function reviewWorktreeIdleCap(maxConcurrencyPerRepo?: number): number {
   const fromEnv = Number.parseInt(process.env[MAX_CONCURRENCY_PER_REPO_ENV] ?? "", 10);
   const limit = maxConcurrencyPerRepo ?? (Number.isInteger(fromEnv) && fromEnv > 0 ? fromEnv : 1);
   return Math.max(limit, REVIEW_WORKTREE_MIN_IDLE_CAP);
-}
-
-function reviewWorktreeBasePath(): string {
-  return process.env.DEVINTERN_REVIEW_WORKTREE_PATH || "/tmp/devintern-review-worktree";
 }
 
 /**
@@ -106,7 +110,8 @@ export function releaseReviewWorktree(worktreePath: string): void {
 /**
  * Remove a git worktree directory and unregister it from git.
  *
- * A worktree leased by another live process is left in place.
+ * A worktree leased by another live process is left in place. A path that
+ * is a symlink or belongs to another user is refused, never deleted.
  *
  * @param worktreePath - Absolute worktree path
  * @param options - Verbose logging and the owning repository directory
@@ -126,7 +131,7 @@ export async function removeReviewWorktree(
       logVerbose(verbose, `⏭️  Worktree ${worktreePath} is in use by pid ${lease.pid}; keeping it`);
       return { success: true };
     }
-    if (!existsSync(worktreePath)) {
+    if (!assertOwnedReviewWorktreePath(worktreePath)) {
       deleteReviewWorktreeLease(worktreePath);
       if (verbose) {
         console.log(`⏭️  Worktree does not exist: ${worktreePath}`);
@@ -184,7 +189,9 @@ export interface PrepareReviewWorktreeResult {
 
 /**
  * Prepare or reuse a branch-scoped review worktree under
- * `/tmp/devintern-review-worktree-<branch>/`.
+ * `<base>-<branch>-<repo-hash>/` (see {@link getReviewWorktreePath}). An
+ * existing directory there is reused or replaced only when it is owned by the
+ * current user and is not a symlink; otherwise preparation fails.
  *
  * The path is scoped to the branch so a PR's own test suite can never delete
  * the worktree the review is running in (see `getReviewWorktreePath`). The
@@ -258,7 +265,8 @@ export async function prepareReviewWorktree(
 
     const prepared = await withOptionalGitLock(gitDir, async () => {
       // Check if worktree directory exists on filesystem
-      const worktreeExists = existsSync(worktreePath);
+      // Refuses (throws) a symlink or another user's directory at the path.
+      const worktreeExists = assertOwnedReviewWorktreePath(worktreePath);
       logVerbose(verbose, `   Worktree directory exists: ${worktreeExists}`);
 
       if (worktreeExists) {
@@ -312,6 +320,8 @@ export async function prepareReviewWorktree(
  * (`<base>-<branch>-<hash>`) so repositories sharing a branch name never map
  * to one directory.
  *
+ * The base defaults to `devintern-review-worktree` inside a per-user private
+ * directory under `os.tmpdir()` (`devintern-review-<uid>`, mode 0700).
  * Honors `DEVINTERN_REVIEW_WORKTREE_PATH` so tests can point the base
  * worktree at an isolated directory.
  */
@@ -353,7 +363,7 @@ interface IdleReviewWorktree {
 
 /**
  * Remove idle sibling review worktrees left over from reviews of other
- * branches, bounding `/tmp` disk use without touching live ones.
+ * branches, bounding temp disk use without touching live ones.
  *
  * - Worktrees with a live lease (a running job, in any process) are skipped.
  *   A lease whose pid is dead counts as idle.
@@ -361,8 +371,12 @@ interface IdleReviewWorktree {
  *   {@link REVIEW_WORKTREE_IDLE_MAX_AGE_MS} are removed, then the oldest
  *   others until at most `idleCap` remain ({@link reviewWorktreeIdleCap}).
  * - The `keepPath` (the worktree being prepared) and the bare base path
- *   (`/tmp/devintern-review-worktree`, the path project test suites target)
- *   are never removed.
+ *   (the path project test suites target) are never removed.
+ * - Only real directories owned by the current user are considered; symlinks
+ *   and other users' directories are left alone.
+ * - With the default base, worktrees older versions left at the legacy
+ *   `/tmp/devintern-review-worktree-*` location are removed once idle for
+ *   more than {@link REVIEW_WORKTREE_IDLE_MAX_AGE_MS}.
  *
  * Each repository's removals run under its git metadata lock and re-check
  * the lease right before removing, so a job that leases a worktree while the
@@ -380,37 +394,27 @@ export async function cleanupStaleReviewWorktrees(
   const cwd = options?.cwd;
   const now = options?.now ?? Date.now();
   const idleCap = options?.idleCap ?? reviewWorktreeIdleCap();
-  const base = reviewWorktreeBasePath();
-  const parent = dirname(base);
-  const prefix = basename(base);
-  const keepName = basename(keepPath);
-
-  let entries: string[];
-  try {
-    entries = readdirSync(parent);
-  } catch {
-    return;
-  }
-
   // Group idle candidates by the repository that owns them ("" = orphaned
   // directories with no readable worktree link).
   const groups = new Map<string, IdleReviewWorktree[]>();
-  for (const entry of entries) {
-    if (!entry.startsWith(`${prefix}-`) || entry === keepName) continue;
-    const path = join(parent, entry);
-    let lastUsedMs: number;
-    try {
-      const stat = statSync(path);
-      if (!stat.isDirectory()) continue;
-      lastUsedMs = stat.mtimeMs;
-    } catch {
-      continue;
-    }
-    if (isReviewWorktreeLeased(path, now)) continue;
+  const addIdle = (path: string, lastUsedMs: number) => {
     const owner = worktreeOwnerGitDir(path) ?? "";
     const group = groups.get(owner) ?? [];
     group.push({ path, lastUsedMs });
     groups.set(owner, group);
+  };
+  for (const item of listReviewWorktreeDirs(reviewWorktreeBasePath(), keepPath)) {
+    if (!isReviewWorktreeLeased(item.path, now)) addIdle(item.path, item.lastUsedMs);
+  }
+  if (!hasReviewWorktreePathOverride()) {
+    // Legacy location: other versions' leases live next to it, and nothing
+    // new is created there, so only long-idle directories are removed.
+    for (const item of listReviewWorktreeDirs(LEGACY_REVIEW_WORKTREE_BASE, keepPath)) {
+      const expired = now - item.lastUsedMs > REVIEW_WORKTREE_IDLE_MAX_AGE_MS;
+      if (expired && !isLegacyReviewWorktreeLeased(item.path, now)) {
+        addIdle(item.path, item.lastUsedMs);
+      }
+    }
   }
 
   for (const [owner, idle] of groups) {
@@ -456,6 +460,30 @@ export async function cleanupStaleReviewWorktrees(
       Utils.executeGitCommand(["worktree", "prune"], { verbose: false, cwd }),
     );
   }
+}
+
+/**
+ * Branch-scoped worktree directories next to `base` (`<base>-*`), except
+ * `keepPath`: only real directories owned by the current user.
+ */
+function listReviewWorktreeDirs(base: string, keepPath: string): IdleReviewWorktree[] {
+  const parent = dirname(base);
+  const prefix = `${basename(base)}-`;
+  let entries: string[];
+  try {
+    entries = readdirSync(parent);
+  } catch {
+    return [];
+  }
+  const keep = resolve(keepPath);
+  const found: IdleReviewWorktree[] = [];
+  for (const entry of entries) {
+    const path = join(parent, entry);
+    if (!entry.startsWith(prefix) || resolve(path) === keep) continue;
+    const stat = ownedDirectoryStat(path);
+    if (stat) found.push({ path, lastUsedMs: stat.mtimeMs });
+  }
+  return found;
 }
 
 /** Reuse an existing valid review worktree for `branch`; false when unusable. */

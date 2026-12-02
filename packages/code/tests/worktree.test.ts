@@ -196,11 +196,13 @@ describe("Git Worktree Utilities - Single Reusable Worktree", () => {
     expect(Utils.getReviewWorktreePath("feature/dev-16", "/repos/web.git")).toBe(web);
   });
 
-  test("should default to /tmp path without override", () => {
+  test("should default to a per-user directory under the temp dir without override", () => {
     const saved = process.env.DEVINTERN_REVIEW_WORKTREE_PATH;
     delete process.env.DEVINTERN_REVIEW_WORKTREE_PATH;
     try {
-      expect(Utils.getReviewWorktreePath()).toBe("/tmp/devintern-review-worktree");
+      expect(Utils.getReviewWorktreePath()).toBe(
+        join(tmpdir(), `devintern-review-${process.getuid!()}`, "devintern-review-worktree"),
+      );
     } finally {
       if (saved !== undefined) process.env.DEVINTERN_REVIEW_WORKTREE_PATH = saved;
     }
