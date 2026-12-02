@@ -13,6 +13,11 @@
  *
  * Submission spools the payload locally first, like the CLI, so a failed send
  * leaves a copy for `devintern report --from <path>`.
+ *
+ * Previews attach the same redacted worker readiness as the CLI (offline
+ * doctor checks + sandbox verdict), computed for the workspace this dashboard
+ * serves. At most one readiness collection runs at a time: a preview that
+ * arrives while one is still running shares it instead of starting another.
  */
 
 import { randomUUID } from "node:crypto";
@@ -27,7 +32,13 @@ import type { ReportPreviewSummary } from "../report/preview";
 import type { ReportIdentity } from "../report/session";
 import { pruneSpool } from "../report/store";
 import { currentInstallKind, isValidContactEmail, submitWithSpool } from "../report/submission";
-import type { BugReporter, BugReportPayload, PreparedReport } from "../report/types";
+import type {
+  BugReporter,
+  BugReportPayload,
+  PreparedReport,
+  ReportReadinessInput,
+  ReportReadinessSource,
+} from "../report/types";
 import type { ApiResponse, DashboardData } from "./dashboard-api";
 
 /** How long a preview stays submittable. */
@@ -43,6 +54,8 @@ export interface ReportPreviewRequest {
   title: string;
   description: string;
   shareIdentifiers: boolean;
+  /** Attach run metadata, logs, and worker readiness (default true). */
+  diagnostics: boolean;
 }
 
 /** Validated `POST /api/reports` body. */
@@ -63,7 +76,7 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 export function parseReportPreviewRequest(value: unknown): Parsed<ReportPreviewRequest> {
   const record = asRecord(value);
   if (!record) return { ok: false, error: "request body must be a JSON object" };
-  const { title, description, shareIdentifiers } = record;
+  const { title, description, shareIdentifiers, diagnostics } = record;
   if (typeof title !== "string" || !title.trim()) {
     return { ok: false, error: "title is required" };
   }
@@ -82,12 +95,16 @@ export function parseReportPreviewRequest(value: unknown): Parsed<ReportPreviewR
   if (shareIdentifiers !== undefined && typeof shareIdentifiers !== "boolean") {
     return { ok: false, error: "shareIdentifiers must be a boolean" };
   }
+  if (diagnostics !== undefined && typeof diagnostics !== "boolean") {
+    return { ok: false, error: "diagnostics must be a boolean" };
+  }
   return {
     ok: true,
     value: {
       title: title.trim(),
       description: description.trim(),
       shareIdentifiers: shareIdentifiers === true,
+      diagnostics: diagnostics !== false,
     },
   };
 }
@@ -129,6 +146,25 @@ export interface DashboardReportDeps {
   previewTtlMs?: number;
   /** Version reported in the environment block. */
   cliVersion?: string;
+  /**
+   * Unredacted worker readiness for `workspaceDir` (default: the offline
+   * doctor checks and sandbox verdict, as `devintern report` collects them).
+   */
+  collectReadiness?: (
+    workspaceDir: string,
+    signal: AbortSignal,
+  ) => Promise<ReportReadinessInput | null>;
+  /** Budget for readiness (default: the reporter's 5 seconds). */
+  readinessTimeoutMs?: number;
+}
+
+/** Default readiness: loaded lazily, it pulls in workspace and harness code. */
+async function defaultCollectReadiness(
+  workspaceDir: string,
+  signal: AbortSignal,
+): Promise<ReportReadinessInput | null> {
+  const { collectWorkspaceReadiness } = await import("../report/readiness-source");
+  return collectWorkspaceReadiness(process.env, { workspaceDir, signal });
 }
 
 interface StoredPreview {
@@ -172,6 +208,8 @@ export class DashboardReports {
   private readonly previews = new Map<string, StoredPreview>();
   private readonly now: () => number;
   private readonly ttlMs: number;
+  /** The readiness collection still running, shared by overlapping previews. */
+  private readinessRun: Promise<ReportReadinessInput | null> | null = null;
 
   constructor(
     private readonly data: DashboardData,
@@ -184,6 +222,21 @@ export class DashboardReports {
   private get configDir(): string {
     return this.deps.configDir ?? resolveRuntimeStateDir();
   }
+
+  /**
+   * Readiness source for one preview. The first caller's signal aborts the
+   * shared run when its budget runs out; the run is cleared once it settles,
+   * so a later preview starts fresh rather than piling up behind a hung one.
+   */
+  private readonly readinessSource: ReportReadinessSource = (signal) => {
+    if (!this.readinessRun) {
+      const collect = this.deps.collectReadiness ?? defaultCollectReadiness;
+      this.readinessRun = collect(this.data.workspaceDir, signal).finally(() => {
+        this.readinessRun = null;
+      });
+    }
+    return this.readinessRun;
+  };
 
   private prune(): void {
     const now = this.now();
@@ -233,6 +286,10 @@ export class DashboardReports {
       configDir,
       runDbPath: this.data.dbPath,
       workerLogDirs: [this.data.workspaceDir],
+      readiness: this.readinessSource,
+      ...(this.deps.readinessTimeoutMs !== undefined
+        ? { readinessTimeoutMs: this.deps.readinessTimeoutMs }
+        : {}),
       ...(this.deps.endpoint ? { endpoint: this.deps.endpoint } : {}),
       ...(this.deps.fetchImpl ? { fetchImpl: this.deps.fetchImpl } : {}),
     });
@@ -244,7 +301,7 @@ export class DashboardReports {
         description: request.description,
         source: "cli",
         ...(runId === null ? { attachRun: false } : { runId }),
-        diagnostics: true,
+        diagnostics: request.diagnostics,
         logs: true,
         shareIdentifiers: request.shareIdentifiers,
       });

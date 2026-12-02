@@ -57,7 +57,9 @@ export type QueuedJobWaitReason =
   /** Every global slot is in use. */
   | "global"
   /** Host memory pressure: starting another job now could push the machine into swap. */
-  | "memory";
+  | "memory"
+  /** A per-day cap (`max_runs_per_day`, `max_agent_minutes_per_day`) is reached until local midnight. */
+  | "daily-cap";
 
 /** A queued job as reported by {@link TaskSupervisor.queuedJobs}. */
 export interface QueuedJobSnapshot {
@@ -73,7 +75,8 @@ export interface QueuedJobSnapshot {
   /**
    * `waitingOn: "memory"`: the probe's detailed reason (which threshold fired
    * and its numbers), so an operator can tell a false positive from real OOM
-   * risk without guessing.
+   * risk without guessing. `waitingOn: "daily-cap"`: which cap is reached and
+   * when it resets.
    */
   blockReason?: string;
 }
@@ -202,10 +205,20 @@ export interface SupervisorOptions {
    * does not list.
    */
   onBackpressureChange?: (reason: string | null) => void;
+  /**
+   * Daily-cap probe consulted before a queued job starts, given the start
+   * times of the jobs running now. Returning a reason defers admission (the
+   * job stays queued with `waitingOn: "daily-cap"`); running jobs are never
+   * interrupted. A throwing probe fails open. See `worker/daily-cap.ts`.
+   */
+  dailyCap?: (runningSince: readonly number[]) => string | null;
+  /** Like {@link onBackpressureChange}, for jobs held back by the daily cap. */
+  onDailyCapChange?: (reason: string | null) => void;
 }
 
 interface RunningJob {
   request: ScheduleRequest<unknown>;
+  startedAt: number;
   controller: AbortController;
   settled: Promise<void>;
 }
@@ -280,14 +293,30 @@ export function createTaskSupervisor(
     }
   };
 
+  /** Current daily-cap reason, or null. A throwing probe fails open. */
+  const capReason = (): string | null => {
+    if (!options.dailyCap) return null;
+    try {
+      return options.dailyCap([...running.values()].map((job) => job.startedAt));
+    } catch {
+      return null;
+    }
+  };
+
+  /** One admission snapshot: host pressure and the daily cap. */
+  interface Gates {
+    pressure: string | null;
+    cap: string | null;
+  }
+
   /**
-   * Why `request` cannot start right now, or null when it can. `pressure` is
-   * the pump's single host-pressure snapshot: probing per job makes admission
-   * and the retry timer disagree when the reading changes mid-pump.
+   * Why `request` cannot start right now, or null when it can. `gates` is
+   * the pump's snapshot: probing per job makes admission and the retry timer
+   * disagree when the reading changes mid-pump.
    */
   const blockedOn = (
     request: ScheduleRequest<unknown>,
-    pressure: string | null,
+    { pressure, cap }: Gates,
   ): QueuedJobWaitReason | null => {
     if (request.exclusiveKey !== undefined && heldExclusiveKeys.has(request.exclusiveKey)) {
       return "exclusive";
@@ -308,14 +337,17 @@ export function createTaskSupervisor(
       if (occupiedBaseRepos.has(request.repo!)) return "repo";
     }
     if (running.size >= limits.maxConcurrency) return "global";
+    // A slot is free, but today's run or agent-minute budget is spent. The
+    // job stays queued until midnight or until the cap is raised.
+    if (cap !== null) return "daily-cap";
     // Last: a slot is free, but the host has no memory headroom for another
     // agent process tree. The job stays queued and a timer re-checks.
     if (pressure !== null) return "memory";
     return null;
   };
 
-  const canStart = (request: ScheduleRequest<unknown>, pressure: string | null): boolean =>
-    blockedOn(request, pressure) === null;
+  const canStart = (request: ScheduleRequest<unknown>, gates: Gates): boolean =>
+    blockedOn(request, gates) === null;
 
   const acquireResources = (request: ScheduleRequest<unknown>): void => {
     if (request.checkoutClass === "task_worktree") {
@@ -344,13 +376,13 @@ export function createTaskSupervisor(
     at - job.enqueuedAt >= PRIORITY_AGING_MS ? 0 : JOB_PRIORITY[job.request.kind];
 
   /** Index of the highest-priority job that can start (FIFO within a level), or -1. */
-  const nextAdmissible = (pressure: string | null): number => {
+  const nextAdmissible = (gates: Gates): number => {
     const at = now();
     let best = -1;
     let bestPriority = Infinity;
     for (let index = 0; index < queued.length; index++) {
       const job = queued[index]!;
-      if (!canStart(job.request, pressure)) continue;
+      if (!canStart(job.request, gates)) continue;
       const priority = priorityOf(job, at);
       if (priority < bestPriority) {
         best = index;
@@ -362,15 +394,23 @@ export function createTaskSupervisor(
   };
 
   let pumping = false;
-  /** Whether the last pump left at least one queued job held back by pressure. */
+  /** Whether the last pump left at least one queued job held back by pressure / the cap. */
   let heldByPressure = false;
-  const reportPressure = (pressure: string | null): void => {
-    const held =
-      pressure !== null && queued.some((job) => blockedOn(job.request, pressure) === "memory");
-    if (held === heldByPressure) return;
-    heldByPressure = held;
+  let heldByCap = false;
+  const reportGates = (gates: Gates): void => {
+    const heldBy = (reason: QueuedJobWaitReason): boolean =>
+      queued.some((job) => blockedOn(job.request, gates) === reason);
+    const pressureHeld = gates.pressure !== null && heldBy("memory");
+    const capHeld = gates.cap !== null && heldBy("daily-cap");
     try {
-      options.onBackpressureChange?.(held ? pressure : null);
+      if (pressureHeld !== heldByPressure) {
+        heldByPressure = pressureHeld;
+        options.onBackpressureChange?.(pressureHeld ? gates.pressure : null);
+      }
+      if (capHeld !== heldByCap) {
+        heldByCap = capHeld;
+        options.onDailyCapChange?.(capHeld ? gates.cap : null);
+      }
     } catch {
       // A broken logger must not break admission.
     }
@@ -387,13 +427,16 @@ export function createTaskSupervisor(
     // One host-pressure reading per pump: the admission scan and the retry
     // timer below must agree. A second probe could return clear right after
     // the scan saw pressure, leaving queued work with nothing to re-pump it.
-    let pressure: string | null = null;
+    // The daily cap is re-read after every admission (each one uses up part
+    // of it); the last reading drives the timer.
+    const gates: Gates = { pressure: null, cap: null };
     try {
-      pressure = pressureReason();
+      gates.pressure = pressureReason();
       // Scan for the best admissible job each time. A saturated repository
       // must not block unrelated work queued behind it.
       for (;;) {
-        const index = nextAdmissible(pressure);
+        gates.cap = queued.length > 0 ? capReason() : null;
+        const index = nextAdmissible(gates);
         if (index < 0) return;
         const [job] = queued.splice(index, 1);
         if (!job) return;
@@ -405,7 +448,7 @@ export function createTaskSupervisor(
         const settled = new Promise<void>((resolve) => {
           settleRunning = resolve;
         });
-        running.set(request.id, { request, controller, settled });
+        running.set(request.id, { request, startedAt: now(), controller, settled });
 
         let runPromise: Promise<unknown>;
         try {
@@ -437,16 +480,20 @@ export function createTaskSupervisor(
       }
     } finally {
       pumping = false;
-      reportPressure(pressure);
-      // A job held back only by host pressure has no completion event to
-      // re-pump: poll while the queue is non-empty so it starts once memory
-      // recovers. One unref'd timer at a time. The snapshot from this pump,
-      // not a fresh probe, decides whether a job was actually held back; the
-      // `running.size === 0` arm is the safety net for a queue that ended the
-      // scan with nothing running and nothing scheduled to call pump again.
+      reportGates(gates);
+      // A job held back only by host pressure or the daily cap has no
+      // completion event to re-pump: poll while the queue is non-empty so it
+      // starts once memory recovers or the day rolls over. One unref'd timer
+      // at a time. The snapshot from this pump, not a fresh probe, decides
+      // whether a job was actually held back; the `running.size === 0` arm is
+      // the safety net for a queue that ended the scan with nothing running
+      // and nothing scheduled to call pump again.
       if (queued.length === 0) {
         clearPressureTimer();
-      } else if (pressureTimer === undefined && (pressure !== null || running.size === 0)) {
+      } else if (
+        pressureTimer === undefined &&
+        (gates.pressure !== null || gates.cap !== null || running.size === 0)
+      ) {
         pressureTimer = setTimeout(() => {
           pressureTimer = undefined;
           pump();
@@ -561,12 +608,17 @@ export function createTaskSupervisor(
 
     queuedJobs(): QueuedJobSnapshot[] {
       // One snapshot for every row, like a pump: rows must not disagree about
-      // the host's pressure.
-      const pressure = pressureReason();
+      // the host's pressure or the cap.
+      const gates: Gates = {
+        pressure: pressureReason(),
+        cap: queued.length > 0 ? capReason() : null,
+      };
       return queued.map(({ request, enqueuedAt }) => {
         // A job left in the queue after a pump is blocked; "global" covers the
         // brief window before the pump admits it.
-        const waitingOn = blockedOn(request, pressure) ?? "global";
+        const waitingOn = blockedOn(request, gates) ?? "global";
+        const blockReason =
+          waitingOn === "memory" ? gates.pressure : waitingOn === "daily-cap" ? gates.cap : null;
         return {
           id: request.id,
           source: request.source,
@@ -577,7 +629,7 @@ export function createTaskSupervisor(
           ...(request.exclusiveKey !== undefined ? { exclusiveKey: request.exclusiveKey } : {}),
           enqueuedAt,
           waitingOn,
-          ...(waitingOn === "memory" && pressure !== null ? { blockReason: pressure } : {}),
+          ...(blockReason !== null ? { blockReason } : {}),
         };
       });
     },

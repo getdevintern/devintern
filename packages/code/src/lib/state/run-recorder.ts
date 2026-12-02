@@ -618,8 +618,10 @@ export class RunStore {
           )
           .get(taskKey) as { id: number; status: string } | null;
         if (!latest || latest.status !== "deferred") return null;
+        // Keep the time the run deferred; the wait before the cancel is not agent time.
         this.db.run(
-          `UPDATE runs SET status = 'abandoned', outcome_reason = ?, finished_at = ?, step_active = 0
+          `UPDATE runs SET status = 'abandoned', outcome_reason = ?,
+             finished_at = COALESCE(finished_at, ?), step_active = 0
            WHERE id = ? AND status = 'deferred'`,
           [reason, Date.now(), latest.id],
         );

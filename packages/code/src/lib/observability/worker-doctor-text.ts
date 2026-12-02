@@ -7,6 +7,7 @@ import { applyWorkspaceProcessEnv } from "../workspace/env";
 import { setupStateFor } from "./readiness-json";
 import { renderReadinessReport } from "./readiness";
 import type { ReadinessCheck } from "./readiness";
+import { loadWorkerPlan, renderWorkerPlan } from "./worker-plan";
 import { collectWorkerDoctorChecks, workerDoctorClosingLine } from "./worker-readiness";
 import type { WorkerDoctorOptions } from "./worker-readiness";
 
@@ -42,6 +43,8 @@ export async function runWorkerDoctorText(
   const report = renderReadinessReport(checks);
   log(`🩺 devintern worker readiness${options.offline ? " (offline)" : ""}:\n`);
   log(report.lines.join("\n"));
+  const plan = loadWorkerPlan(workspaceDir, options.workspacePath, { ...process.env });
+  if (plan) log(`\n${renderWorkerPlan(plan).join("\n")}`);
   log(`\n${workerDoctorClosingLine(checks, report)}`);
   const { setup, summary } = setupStateFor(checks);
   // The done signal for scripts and agents reading the text output.

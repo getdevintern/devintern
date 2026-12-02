@@ -36,6 +36,7 @@ import type {
   NotificationRecord,
 } from "@/lib/api-notifications";
 import { isDemoMode } from "@/lib/demo";
+import { centerHorizontally } from "@/lib/scroll";
 import { formatTime } from "@/lib/utils";
 
 const PAGE_SIZE = 50;
@@ -87,10 +88,8 @@ function InboxTabList({ tab }: { tab: InboxTab }) {
   };
   useEffect(() => {
     const el = ref.current;
-    el?.querySelector<HTMLElement>('[data-state="active"]')?.scrollIntoView({
-      block: "nearest",
-      inline: "center",
-    });
+    const active = el?.querySelector<HTMLElement>('[data-state="active"]');
+    if (el && active) centerHorizontally(el, active);
     measure();
   }, [tab]);
   useEffect(() => {

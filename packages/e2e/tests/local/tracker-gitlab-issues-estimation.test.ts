@@ -9,6 +9,11 @@
  * `findEstimationComment` finds the existing marker note. An unchanged issue
  * is skipped without an agent call.
  *
+ * `--query "is:open label:<label>" --estimate` selects through one filtered
+ * issue list and notes only the matches. `--skip-comments --estimate` writes
+ * nothing to the issue (there is no field to fall back on); the resulting
+ * failed run and exit code are logged as observed, not asserted.
+ *
  * The CLI skips issues created less than 24 hours ago, so the fake backdates
  * `created_at`. The loopback fake (`providers/fake-gitlab-issues.ts`) shares
  * no code with the product client.
@@ -23,6 +28,8 @@ import { FakeGitLabIssues } from "../../providers/fake-gitlab-issues";
 
 const ESTIMATION_COMMENT_MARKER = "Automated Story Points Estimation";
 const KEEP = "e2e-keep";
+const ESTIMATE_LABEL = "e2e-needs-estimate";
+const ESTIMATE_QUERY = `is:open label:${ESTIMATE_LABEL}`;
 const TWO_DAYS_MS = 2 * 24 * 60 * 60 * 1000;
 const ISSUE_BODY =
   "# Expand the greeting\n\nChange the greeting to Hello, world! and run bun test.\n";
@@ -191,6 +198,158 @@ test.skipIf(!existsSync(cliPath))(
       for (const output of [firstOutput, unchangedOutput, updatedOutput]) {
         expectNoToken(output, tracker.token);
       }
+    } finally {
+      await tracker.cleanup();
+      run.dispose();
+    }
+  },
+  150_000,
+);
+
+test.skipIf(!existsSync(cliPath))(
+  "built CLI --query --estimate notes only the GitLab issues the query selects",
+  async () => {
+    const tracker = new FakeGitLabIssues({ labels: [ESTIMATE_LABEL, KEEP] });
+    const run = new FixtureWorkspace();
+    try {
+      const createdAt = new Date(Date.now() - TWO_DAYS_MS).toISOString();
+      const selected = [
+        tracker.createIssue({
+          title: "Expand the greeting",
+          description: ISSUE_BODY,
+          labels: [ESTIMATE_LABEL, KEEP],
+          createdAt,
+        }),
+        tracker.createIssue({
+          title: "Document the greeting",
+          description: "# Document the greeting\n\nAdd a README line.\n",
+          labels: [ESTIMATE_LABEL],
+          createdAt,
+        }),
+      ];
+      // Open but unlabelled, and labelled but closed: both outside the query.
+      const decoys = [
+        tracker.createIssue({
+          title: "Unlabelled decoy",
+          description: `# Decoy\n\nMentions ${ESTIMATE_LABEL} only in the description.\n`,
+          labels: [KEEP],
+          createdAt,
+        }),
+        tracker.createIssue({
+          title: "Closed decoy",
+          description: "# Closed decoy\n",
+          labels: [ESTIMATE_LABEL],
+          state: "closed",
+          createdAt,
+        }),
+      ];
+      const decoyStamps = decoys.map((decoy) => tracker.issue(decoy.iid).updated_at);
+      await prepare(run, tracker);
+
+      const result = await run.runTask({
+        query: ESTIMATE_QUERY,
+        skipComments: false,
+        extraArgs: ["--estimate"],
+      });
+      const output = `${result.stdout}\n${result.stderr}`;
+      expect(result.exitCode, output).toBe(0);
+      expect(output).toContain("Estimated: 2");
+
+      // The query became one filtered issue list on the project.
+      const searches = tracker
+        .searchRequests()
+        .filter((search) => search.params.labels === ESTIMATE_LABEL);
+      expect(searches).toHaveLength(1);
+      expect(searches[0]!.params.state).toBe("opened");
+      expect(searches[0]!.params.search).toBeUndefined();
+      expect([...searches[0]!.iids].sort((a, b) => a - b)).toEqual(
+        selected.map((issue) => issue.iid).sort((a, b) => a - b),
+      );
+
+      for (const issue of selected) {
+        const notes = estimationNotes(tracker, issue.iid);
+        expect(notes).toHaveLength(1);
+        expect(notes[0]!.body).toContain("**Story Points:** 3");
+        expect(writeShapes(tracker, issue.iid)).toEqual([`POST issues/${issue.iid}/notes`]);
+      }
+      decoys.forEach((decoy, index) => {
+        expect(tracker.writesTo(decoy.iid)).toEqual([]);
+        expect(tracker.notesOf(decoy.iid)).toEqual([]);
+        expect(tracker.issue(decoy.iid).updated_at).toBe(decoyStamps[index]!);
+      });
+
+      const records = run.runRecords({ allTasks: true });
+      expect(records.map((record) => record.task_key).sort()).toEqual(
+        selected.map((issue) => issue.key).sort(),
+      );
+      for (const record of records) {
+        expect(record).toMatchObject({
+          origin: "estimate",
+          status: "succeeded",
+          tracker: "gitlab",
+        });
+      }
+      expect(run.agentInvocations().map((invocation) => invocation.mode)).toEqual([
+        "estimate",
+        "estimate",
+      ]);
+      for (const issue of selected) await assertNoGitDelivery(run, issue.iid);
+      expect(tracker.unexpectedRequests).toEqual([]);
+      expectNoToken(output, tracker.token);
+    } finally {
+      await tracker.cleanup();
+      run.dispose();
+    }
+  },
+  150_000,
+);
+
+test.skipIf(!existsSync(cliPath))(
+  "built CLI --estimate --skip-comments writes no GitLab note",
+  async () => {
+    const tracker = new FakeGitLabIssues({ labels: [ESTIMATE_LABEL, KEEP] });
+    const run = new FixtureWorkspace();
+    try {
+      const createdAt = new Date(Date.now() - TWO_DAYS_MS).toISOString();
+      const issue = tracker.createIssue({
+        title: "Expand the greeting",
+        description: ISSUE_BODY,
+        labels: [ESTIMATE_LABEL, KEEP],
+        createdAt,
+      });
+      const stamp = tracker.issue(issue.iid).updated_at;
+      await prepare(run, tracker);
+
+      // `runTask` adds `--skip-comments` unless told otherwise.
+      const result = await run.runTask({
+        query: ESTIMATE_QUERY,
+        skipComments: true,
+        extraArgs: ["--estimate"],
+      });
+      const output = `${result.stdout}\n${result.stderr}`;
+
+      // Documented: `--skip-comments` posts no tracker comments, and GitLab
+      // has no estimate field, so nothing at all is written to the issue.
+      expect(output).toContain("Skipping estimation comment (--skip-comments)");
+      expect(output).toContain("No story points field found — skipping field update");
+      expect(tracker.notesOf(issue.iid)).toEqual([]);
+      expect(tracker.writesTo(issue.iid)).toEqual([]);
+      expect(tracker.labelsOf(issue.iid)).toEqual([ESTIMATE_LABEL, KEEP]);
+      expect(tracker.issue(issue.iid).updated_at).toBe(stamp);
+      expect(run.agentInvocations().map((invocation) => invocation.mode)).toEqual(["estimate"]);
+      await assertNoGitDelivery(run, issue.iid);
+      expect(tracker.unexpectedRequests).toEqual([]);
+      expectNoToken(output, tracker.token);
+
+      // Observed (unconfirmed intent), recorded in the coverage area file
+      // rather than asserted: the zero-write attempt is classified as a
+      // failure ("Estimation wrote nothing to the tracker"), the run record is
+      // `failed`, and the CLI exits 1.
+      const records = run.runRecords({ allTasks: true });
+      console.info(
+        `[observed] --skip-comments --estimate on GitLab: exit ${result.exitCode}, ` +
+          `runs ${JSON.stringify(records.map((record) => [record.status, record.outcome_reason]))}`,
+      );
     } finally {
       await tracker.cleanup();
       run.dispose();

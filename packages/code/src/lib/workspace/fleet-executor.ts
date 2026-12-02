@@ -19,6 +19,8 @@ import { effectiveRoutingRules, routeTask, routeTaskWithRules, toRoutableTask } 
 import type { RoutableTask } from "./router";
 import { RUN_ORIGIN_ENV } from "../observability/analytics";
 import { AUTOMATION_ID_ENV } from "../automation/acquirer";
+import { withoutPrFlags } from "../automation/config";
+import { isAutomationsOnly } from "./worker-mode";
 import { INJECTED_CREATED_AT_ENV, PICKUP_RUN_ID_ENV } from "../state/session-pickup";
 import { actionedSourceKey } from "../task/actioned-state";
 import { QUEUE_CLAIM_ENV } from "./queue-failure-reason";
@@ -30,6 +32,7 @@ import { encodeStackBaseEnv, STACKED_ON_ENV } from "../dependencies/stacked-base
 import { worktreeKeepReason } from "../utils/worktree-keep";
 import { failureFromError } from "../state/run-outcome";
 import type { TrackerDependencyGate } from "./tracker-dependency-gate";
+import type { AgentSelection } from "../agent/selection";
 
 /** Cap the description snapshot read from an ad-hoc task file. */
 const MAX_SETUP_FAILURE_DESCRIPTION = 20_000;
@@ -165,6 +168,7 @@ export interface WorkspaceTaskAcquirerDeps {
       signal?: AbortSignal;
       isDraining?: () => boolean;
       onChildSpawn?: (pid: number) => void;
+      harnessPin?: string;
     },
   ) => Promise<TaskExecutionResult>;
   /** Shared admission supervisor. A local instance is created only for focused tests. */
@@ -175,6 +179,13 @@ export interface WorkspaceTaskAcquirerDeps {
    * defaults to the worker's failover controller.
    */
   isHarnessExhausted?: () => boolean;
+  /**
+   * Pinned-harness gate: epoch ms until which `harness` is usage-limited, or
+   * `null` when it can run. A run pinned to one harness never fails over, so
+   * it waits on that harness's own window rather than the chain's. Injected
+   * for tests; defaults to the worker's failover controller.
+   */
+  harnessLimitedUntil?: (harness: string) => number | null;
   /**
    * Polling pause gate: resume time while every harness is usage-limited.
    * Injected for tests; defaults to the worker's failover controller.
@@ -190,13 +201,15 @@ export interface WorkspaceTaskAcquirerDeps {
   onPolledTasks?: (keys: ReadonlySet<string>) => void;
 }
 
-/** Per-task CLI args from `[defaults].worker_task_args`, else `--create-pr`. */
+/**
+ * Per-task CLI args from `[defaults].worker_task_args`, else `--create-pr`.
+ * An automations-only worker opens no PRs, so PR/review flags are dropped
+ * (ad-hoc and retried tasks then commit locally without pushing).
+ */
 export function fleetTaskArgs(config: WorkspaceConfig): string[] {
   const raw = config.defaults.workerTaskArgs;
-  if (raw && raw.trim()) {
-    return raw.trim().split(/\s+/);
-  }
-  return workerTaskArgs();
+  const args = raw && raw.trim() ? raw.trim().split(/\s+/) : workerTaskArgs();
+  return isAutomationsOnly(config) ? withoutPrFlags(args) : args;
 }
 
 /**
@@ -343,6 +356,7 @@ export type FleetExecutorDeps = Pick<
   | "supervisor"
   | "actionedSource"
   | "isHarnessExhausted"
+  | "harnessLimitedUntil"
 >;
 
 /** Options for {@link createFleetTaskExecutor} / {@link createGatedFleetTaskExecutor}. */
@@ -389,6 +403,12 @@ export type FleetExecutorOptions = {
    * verdict hands its base to the task subprocess via `STACKED_ON_ENV`.
    */
   dependencyGate?: TrackerDependencyGate;
+  /**
+   * Harness/model/effort chosen for this one task (an ad-hoc task's advanced
+   * options). A harness pins the child to that agent and opts it out of the
+   * failover chain, like a pinned automation.
+   */
+  agentSelection?: AgentSelection;
 };
 
 /**
@@ -456,6 +476,9 @@ export function createGatedFleetTaskExecutor(
   const runTask = deps.runTask ?? runTaskViaCli;
   const isHarnessExhausted =
     deps.isHarnessExhausted ?? (() => getWorkerFailover()?.allExhausted() ?? false);
+  const harnessLimitedUntil =
+    deps.harnessLimitedUntil ??
+    ((harness: string) => getWorkerFailover()?.limitedUntil(harness) ?? null);
   const supervisor =
     deps.supervisor ??
     createTaskSupervisor(
@@ -514,7 +537,11 @@ export function createGatedFleetTaskExecutor(
     // or cooling down, the CLI child would exit without starting work, yet the
     // worktree created for it is kept "for debugging". Poll retries would then
     // leak one disposable worktree per tick until the limit window ends.
-    if (isHarnessExhausted()) {
+    // A pinned run never fails over, so only its own harness's window matters:
+    // a limited pin defers even when the chain is free, and a free pin runs
+    // even when the chain is exhausted.
+    const pinnedHarness = options.agentSelection?.harness;
+    if (pinnedHarness ? harnessLimitedUntil(pinnedHarness) !== null : isHarnessExhausted()) {
       return "deferred";
     }
 
@@ -544,10 +571,12 @@ export function createGatedFleetTaskExecutor(
             ? buildTeamTaskEnv(repo, team, workspaceDir, {
                 actionedSource: deps.actionedSource,
                 pipelineDefaultFile,
+                agentSelection: options.agentSelection,
               })
             : buildRepoRunEnv(repo, options.credentialTeam, workspaceDir, {
                 actionedSource: deps.actionedSource,
                 pipelineDefaultFile,
+                agentSelection: options.agentSelection,
               });
           if (options.runOrigin === "local") {
             // An injected task is never an automation run. A marker leaked from
@@ -604,6 +633,9 @@ export function createGatedFleetTaskExecutor(
               signal,
               isDraining: () => supervisor.isDraining(),
               ...(options.onChildSpawn ? { onChildSpawn: options.onChildSpawn } : {}),
+              ...(options.agentSelection?.harness
+                ? { harnessPin: options.agentSelection.harness }
+                : {}),
             });
           } finally {
             activeTaskWorktrees.delete(worktree);

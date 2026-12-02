@@ -2,7 +2,9 @@
  * License check module for devintern CLI tools.
  *
  * Resolves entitlement in this order:
- *   1. LICENSE_KEY env / explicit arg → Polar customer-portal validation.
+ *   1. LICENSE_KEY env / explicit arg → Polar customer-portal validation,
+ *                                       through devintern.com when Polar
+ *                                       refuses the request.
  *   2. Authenticated Supabase user   → devintern.com entitlement endpoint
  *                                       (covers Supporter and Team/Business
  *                                       automation licenses).
@@ -24,7 +26,7 @@ import {
   isAutomationSource,
   validatePolarLicenseKey,
 } from "@getdevintern/license-policy";
-import type { EntitlementSource } from "@getdevintern/license-policy";
+import type { EntitlementSource, ValidatedPolarKey } from "@getdevintern/license-policy";
 
 export {
   type EntitlementSource,
@@ -417,14 +419,63 @@ async function checkEntitlementViaWebsite(
   }
 }
 
-/** Validate an explicit `LICENSE_KEY` against the Polar customer portal. */
+/**
+ * Validates a key through devintern.com, which runs the same keyless Polar
+ * check from its own network. Used when the direct request fails: Polar's
+ * edge answers some hosting-provider IP ranges (DigitalOcean, for one) with a
+ * Cloudflare 403 that says nothing about the key.
+ *
+ * @throws {Error} When devintern.com is unreachable or does not give a verdict.
+ */
+async function validateKeyViaWebsite(key: string): Promise<ValidatedPolarKey> {
+  const response = await fetch(`${resolveApiBase()}/api/license/validate-key`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ key }),
+  });
+  const body = (await response.json().catch(() => null)) as {
+    valid?: unknown;
+    benefitId?: unknown;
+  } | null;
+  if (!response.ok || typeof body?.valid !== "boolean") {
+    throw new Error(`devintern.com license validation failed (${response.status})`);
+  }
+  return {
+    valid: body.valid,
+    benefitId: typeof body.benefitId === "string" ? body.benefitId : undefined,
+  };
+}
+
+/**
+ * Validates a key with Polar directly, then through devintern.com when Polar
+ * fails without a verdict (blocked, 5xx, network error). A definitive answer
+ * from either one wins.
+ *
+ * @throws {Error} When neither gives a verdict; the message names both causes.
+ */
+async function validateLicenseKey(key: string): Promise<ValidatedPolarKey> {
+  try {
+    return await validatePolarLicenseKey(key);
+  } catch (polarError) {
+    const polarMessage = polarError instanceof Error ? polarError.message : String(polarError);
+    try {
+      return await validateKeyViaWebsite(key);
+    } catch (websiteError) {
+      const websiteMessage =
+        websiteError instanceof Error ? websiteError.message : String(websiteError);
+      throw new Error(`${polarMessage}; ${websiteMessage}`, { cause: polarError });
+    }
+  }
+}
+
+/** Validate an explicit `LICENSE_KEY` with Polar (or devintern.com as a fallback). */
 async function checkExplicitLicenseKey(
   explicitKey: string,
   options: LicenseCheckOptions,
 ): Promise<LicenseCheckResult> {
   const { productKey, supabaseConfig, requireAutomation = false } = options;
   try {
-    const result = await validatePolarLicenseKey(explicitKey);
+    const result = await validateLicenseKey(explicitKey);
     if (!result.valid) {
       clearCachedEntitlement(supabaseConfig);
       return {

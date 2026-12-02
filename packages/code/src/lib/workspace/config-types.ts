@@ -12,6 +12,13 @@ import type { MemoryBudgetPercentages } from "../worker/memory-budget";
 /** When automatic conflict resolution on the agent's PRs runs. */
 export type ConflictResolutionMode = "auto" | "scheduled" | "disabled";
 
+/**
+ * What the worker runs, from `[workspace].mode`. `full` (default) runs every
+ * configured source and PR follow-up; `automations_only` runs only
+ * `[[automations]]` and `devintern worker add` tasks (see `worker-mode.ts`).
+ */
+export type WorkerMode = "full" | "automations_only";
+
 /** Execution isolation available in the host-concurrency release. */
 export type WorkspaceExecutionIsolation = "best_effort_host";
 
@@ -35,10 +42,22 @@ export interface WorkspaceExecutionSettings {
    * below `memory.highPercent` (see `worker/job-cgroup.ts`).
    */
   jobMemoryMaxPercent?: number;
+  /**
+   * Agent jobs started per local calendar day (`max_runs_per_day`); unset
+   * means no cap. Counted from the run records (see `worker/daily-cap.ts`).
+   */
+  maxRunsPerDay?: number;
+  /** Agent wall-clock minutes per local calendar day (`max_agent_minutes_per_day`); unset means no cap. */
+  maxAgentMinutesPerDay?: number;
 }
 
 /** Workspace-wide settings from the `[workspace]` table. */
 export interface WorkspaceSettings {
+  /**
+   * `[workspace].mode`; unset means `full`. Read it through
+   * `isAutomationsOnly` (`worker-mode.ts`), never directly.
+   */
+  mode?: WorkerMode;
   /** Agent execution and concurrency settings from `[workspace.execution]`. */
   execution: WorkspaceExecutionSettings;
   /** Days before a leftover (failed-run) task worktree is swept. */

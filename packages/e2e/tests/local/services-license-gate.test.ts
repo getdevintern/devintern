@@ -33,6 +33,8 @@ const AUTOMATION_ACCESS_EXIT_CODE = 77;
 const POLAR_HOST = "api.polar.sh";
 /** `DEFAULT_SUPABASE_URL` host (packages/auth/src/index.ts). */
 const SUPABASE_HOST = "robbzuhuqcgpfevaorux.supabase.co";
+/** `DEFAULT_API_BASE` host (packages/license-check/src/index.ts). */
+const API_HOST = "devintern.com";
 
 const FAKE_LICENSE_KEY = "E2E-FAKE-LICENSE-KEY-not-a-real-key-0000";
 const FAKE_REFRESH_TOKEN = "e2e-fake-refresh-token-not-real";
@@ -191,7 +193,7 @@ test.skipIf(skip)(
 );
 
 test.skipIf(skip)(
-  "a fake LICENSE_KEY with Polar unreachable fails closed without printing the key",
+  "a fake LICENSE_KEY with Polar and devintern.com unreachable fails closed without printing the key",
   async () => {
     await withGatedTaskRun(async (run, proxy) => {
       run.env.LICENSE_KEY = FAKE_LICENSE_KEY;
@@ -200,10 +202,12 @@ test.skipIf(skip)(
       expect(result.stderr).toContain("❌ License check failed");
       expect(result.stderr).toContain("License validation failed:");
       expectNoSecrets(result);
-      // The explicit key is validated against Polar only; no cached entitlement
-      // exists, so the 72-hour grace path cannot open the gate.
+      // Polar gives no verdict, so devintern.com is asked next. Neither answers
+      // and no cached entitlement exists, so the 72-hour grace path cannot open
+      // the gate.
       expect(proxy.requestsTo(POLAR_HOST).length).toBeGreaterThan(0);
-      expectOnlyHosts(proxy, [POLAR_HOST]);
+      expect(proxy.requestsTo(API_HOST).length).toBeGreaterThan(0);
+      expectOnlyHosts(proxy, [POLAR_HOST, API_HOST]);
       await expectNoWork(run);
     });
   },

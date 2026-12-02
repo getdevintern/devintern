@@ -12,6 +12,7 @@ import { collectDiagnostics } from "./collect";
 import { resolveReportConfigDir } from "./paths";
 import { DEFAULT_REPORT_ENDPOINT, postReport } from "./client";
 import { buildFingerprint } from "./fingerprint";
+import { buildReportReadiness } from "./readiness";
 import { redactReportText } from "./redact";
 import type { ReportRedactionOptions } from "./redact";
 import type {
@@ -23,6 +24,7 @@ import type {
   ReportContext,
   ReportEvidence,
   ReportLogAttachment,
+  ReportReadiness,
   RunDiagnostics,
   SubmittedReport,
 } from "./types";
@@ -73,6 +75,9 @@ function fitPayload(payload: BugReportPayload): void {
     }
     if (evidence.length === 0 && payload.context) delete payload.context.evidence;
   }
+  if (byteSize() > MAX_PAYLOAD_BYTES && payload.readiness) {
+    payload.readiness = { error: "omitted: payload over the size limit" };
+  }
   if (byteSize() > MAX_PAYLOAD_BYTES) {
     throw new Error(
       `Report payload exceeds the ${Math.floor(MAX_PAYLOAD_BYTES / 1024)} KB limit. ` +
@@ -95,6 +100,16 @@ function prepareEvidence(
       : {}),
     text: redactReportText(item.text, { ...redaction, maxChars: MAX_EVIDENCE_CHARS }),
   }));
+}
+
+/** The readiness section, when a source is configured and diagnostics are on. */
+async function prepareReadiness(
+  options: BugReporterOptions,
+  draft: BugReportDraft,
+  redaction: ReportRedactionOptions,
+): Promise<ReportReadiness | undefined> {
+  if (!options.readiness || draft.diagnostics === false) return undefined;
+  return buildReportReadiness(options.readiness, redaction, options.readinessTimeoutMs);
 }
 
 /** Redaction options shared by every field in one report. */
@@ -164,6 +179,7 @@ export function createBugReporter(options: BugReporterOptions = {}): BugReporter
       text: redactReportText(log.text, { ...redaction, maxChars: 64 * 1024 }),
     }));
     if (context && logs) context.logs = logs;
+    const readiness = await prepareReadiness(options, draft, redaction);
 
     const payload: BugReportPayload = {
       schema: 1,
@@ -185,6 +201,7 @@ export function createBugReporter(options: BugReporterOptions = {}): BugReporter
         : {}),
       environment: collected.environment,
       ...(context && Object.keys(context).length > 0 ? { context } : {}),
+      ...(readiness ? { readiness } : {}),
       fingerprint: buildFingerprint({
         title,
         failedStep: context?.run?.failedStep,
@@ -270,7 +287,12 @@ export type {
   ReportEnvironment,
   ReportEvidence,
   ReportLogAttachment,
+  ReportReadiness,
+  ReportReadinessCheck,
+  ReportReadinessInput,
+  ReportReadinessSource,
   ReportRunSummary,
+  ReportSandboxVerdict,
   ReportSource,
   RunDiagnostics,
   SubmittedReport,

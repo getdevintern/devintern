@@ -12,8 +12,8 @@ import {
   teamPrSyncSandboxProblems,
   teamPrSyncSlugs,
 } from "../src/lib/workspace/team-pr-sync";
-import type { RepoManagerLike } from "../src/lib/workspace/workspace-worker";
-import { validateReloadedWorkspaceConfig } from "../src/lib/workspace/workspace-worker";
+import type { RepoManagerLike } from "../src/lib/workspace/fleet-executor";
+import { validateReloadedWorkspaceConfig } from "../src/lib/workspace/worker-reload";
 
 const BASE = `
 [defaults]

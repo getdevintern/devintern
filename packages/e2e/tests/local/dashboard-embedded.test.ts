@@ -13,10 +13,13 @@
  *   refused with 409 (the dashboard's in-progress run check, or the scheduler's
  *   "already running" active-run/lease check, whichever the timing hits).
  * - `packages/code/src/lib/observability/worker-logs.ts` `redactSecrets`.
+ * - `packages/code/src/lib/observability/dashboard-tasks.ts` `handleTaskOptions`
+ *   and the "New task" advanced fields of `handleCreateTask` (harness, model,
+ *   effort, attachments saved next to the prompt).
  */
 
 import { expect, test } from "bun:test";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   DashboardFixture,
@@ -545,6 +548,101 @@ test.skipIf(!builtCli)(
       expect(worker.injectedRows().map((row) => [row.title, row.actor, row.status])).toEqual(
         accepted.map((item) => [item.title, "local:dashboard", "pending"]),
       );
+
+      // --- "New task" advanced options -------------------------------------
+      const options = await request(`${baseUrl}/api/tasks/options`);
+      expect(options.status).toBe(200);
+      const optionsBody = await jsonOf<{
+        harnesses: Array<{
+          name: string;
+          displayName: string;
+          installed: boolean;
+          supportsEffort: boolean;
+        }>;
+        defaultHarness: string;
+        efforts: string[];
+        limits: {
+          maxAttachments: number;
+          maxAttachmentBytes: number;
+          maxAttachmentsTotalBytes: number;
+        };
+      }>(options);
+      // The fixture's `AGENT_HARNESS=claude-code` is the default.
+      expect(optionsBody.defaultHarness).toBe("claude-code");
+      expect(optionsBody.harnesses).toContainEqual(
+        expect.objectContaining({ name: "claude-code", installed: expect.any(Boolean) }),
+      );
+      expect(optionsBody.efforts).toContain("high");
+      expect(optionsBody.limits).toEqual({
+        maxAttachments: 10,
+        maxAttachmentBytes: 10 * 1024 * 1024,
+        maxAttachmentsTotalBytes: 25 * 1024 * 1024,
+      });
+
+      const attachmentText = "stack trace from the e2e attachment\n";
+      const customTitle = "custom agent and attachment";
+      const custom = await request(tasksUrl, {
+        method: "POST",
+        headers: dashboardWriteHeaders(baseUrl),
+        body: JSON.stringify({
+          repo: worker.repoName,
+          title: customTitle,
+          body: "Look at the attached log.",
+          harness: "Claude-Code",
+          model: "claude-e2e-model",
+          effort: "HIGH",
+          attachments: [
+            {
+              name: "../crash log.txt",
+              contentBase64: Buffer.from(attachmentText).toString("base64"),
+            },
+          ],
+        }),
+      });
+      expect(custom.status, dashboard.stderr).toBe(201);
+      const created = await jsonOf<{ taskKey: string; status: string }>(custom);
+      expect(created.status).toBe("pending");
+      // Harness and effort are normalized; the model is stored as given.
+      expect(worker.injectedAgentSelection(created.taskKey)).toEqual({
+        agent_harness: "claude-code",
+        agent_model: "claude-e2e-model",
+        agent_effort: "high",
+      });
+      const customRow = worker.findInjectedTask({ taskKey: created.taskKey });
+      expect(customRow?.title).toBe(customTitle);
+      // The file lands, with a sanitized name, beside the prompt, and the
+      // prompt points the agent at it.
+      const attachmentsDir = `${customRow!.task_file.replace(/\.md$/, "")}.attachments`;
+      expect(readdirSync(attachmentsDir)).toEqual(["crash_log.txt"]);
+      expect(readFileSync(join(attachmentsDir, "crash_log.txt"), "utf8")).toBe(attachmentText);
+      const prompt = readFileSync(customRow!.task_file, "utf8");
+      expect(prompt).toContain("## Attachments");
+      expect(prompt).toContain(`\`${join(attachmentsDir, "crash_log.txt")}\``);
+
+      // Invalid selections are refused before anything is enqueued.
+      const rowsBefore = worker.injectedRows().length;
+      const invalid = [
+        { harness: "no-such-harness" },
+        { model: "two words" },
+        { effort: "extreme" },
+        { attachments: [{ name: "bad.bin", contentBase64: "not base64!" }] },
+      ];
+      for (const extra of invalid) {
+        const refused = await outcome(
+          await request(tasksUrl, {
+            method: "POST",
+            headers: dashboardWriteHeaders(baseUrl),
+            body: JSON.stringify({
+              repo: worker.repoName,
+              title: "refused",
+              body: "never enqueued",
+              ...extra,
+            }),
+          }),
+        );
+        expect(refused.status, JSON.stringify(extra)).toBe(400);
+      }
+      expect(worker.injectedRows()).toHaveLength(rowsBefore);
 
       // Startup log names the explicit origins and never Tailscale ones.
       expect(dashboard.stdout).toContain(`Allowed origins: ${flagOrigin}, ${envOrigin}`);

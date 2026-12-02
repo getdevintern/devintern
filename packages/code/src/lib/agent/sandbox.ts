@@ -15,6 +15,7 @@ import { existsSync } from "fs";
 import {
   decideHarnessSandbox,
   detectSandboxProviders,
+  detectionForHarness,
   pickAutoSandboxProvider,
   resolveHarnessChain,
   resolveSandbox,
@@ -218,7 +219,9 @@ function describeProviders(
   linux: boolean,
 ): string[] {
   const lines: string[] = ["Providers on this machine:\n"];
-  for (const { provider, detection } of detections) {
+  for (const { provider, detection: providerDetection } of detections) {
+    // Availability for the configured harness (native probes per harness).
+    const detection = detectionForHarness(providerDetection, harnessName);
     const notes: string[] = [];
     if (provider.priority <= 0) notes.push("explicit-only, never picked by auto");
     if (provider.supportsHarness && !provider.supportsHarness(harnessName)) {
@@ -429,6 +432,90 @@ export interface SandboxDoctorExtras {
   preflight?: HarnessPreflightReport;
 }
 
+/** How Codex's own sandbox affects the next run, when it cannot start. */
+export interface CodexOwnSandboxNote {
+  /** True when every command the agent runs will fail. */
+  fails: boolean;
+  message: string;
+}
+
+/**
+ * Codex always runs with `--sandbox workspace-write`, which uses bubblewrap on
+ * Linux. When that bwrap cannot create namespaces (Ubuntu 23.10+ AppArmor
+ * restriction), every command fails unless an outer sandbox replaces it:
+ * inside nono, DevIntern turns Codex's own sandbox off; with no sandbox, or
+ * inside a sandbox DevIntern did not add, nothing does.
+ *
+ * @param detections - Provider detections (the native one carries the per-harness probe).
+ * @param configured - The AGENT_SANDBOX value.
+ * @param harnessName - The harness to check.
+ * @param platform - Host platform.
+ * @param activeSandbox - Enclosing sandbox, if any.
+ * @returns A note, or undefined when Codex's own sandbox is not a problem here.
+ */
+// oxlint-disable-next-line max-params -- mirrors buildSandboxDoctorReport's inputs.
+export function codexOwnSandboxNote(
+  detections: readonly DetectedSandboxProvider[],
+  configured: string,
+  harnessName: string,
+  platform: string,
+  activeSandbox?: string,
+): CodexOwnSandboxNote | undefined {
+  if (platform !== "linux" || harnessName !== "codex") return undefined;
+  const own = detections.find((d) => d.provider.name === "native")?.detection.harnesses?.codex;
+  // Only a bwrap that ran and failed; a missing one is reported by the native row.
+  if (!own || own.available || !own.reason?.includes("cannot create a sandbox")) return undefined;
+  const decision = decideHarnessSandbox({
+    sandboxName: configured,
+    harnessName,
+    detections: [...detections],
+    activeSandbox,
+  });
+  if (decision.kind === "provider" && decision.provider.name === "container") {
+    return {
+      fails: false,
+      message:
+        "codex's own sandbox cannot start on this host, so DevIntern turns it off; the container is the boundary",
+    };
+  }
+  if (decision.kind === "provider" && decision.provider.name === "nono") {
+    return {
+      fails: false,
+      message:
+        "codex's own sandbox cannot start on this host, so DevIntern turns it off inside nono; nono is the boundary",
+    };
+  }
+  if (
+    decision.kind === "none" ||
+    decision.kind === "unsandboxed" ||
+    decision.kind === "inherited"
+  ) {
+    return {
+      fails: true,
+      message: `codex runs every command in its own sandbox, which cannot start on this host: ${own.reason ?? "bubblewrap unavailable"}`,
+    };
+  }
+  return undefined;
+}
+
+/** Report lines for {@link codexOwnSandboxNote} across a harness chain. */
+// oxlint-disable-next-line max-params -- mirrors buildSandboxDoctorReport's inputs.
+function describeCodexOwnSandbox(
+  detections: readonly DetectedSandboxProvider[],
+  configured: string,
+  chain: readonly string[],
+  platform: string,
+  activeSandbox?: string,
+): { lines: string[]; primaryFails: boolean } {
+  if (!chain.includes("codex")) return { lines: [], primaryFails: false };
+  const note = codexOwnSandboxNote(detections, configured, "codex", platform, activeSandbox);
+  if (!note) return { lines: [], primaryFails: false };
+  return {
+    lines: [`            ${note.fails ? "❌" : "ℹ"} ${note.message}`],
+    primaryFails: note.fails && chain[0] === "codex",
+  };
+}
+
 /**
  * Operator-facing "Next run" text for one shared-picker decision.
  *
@@ -479,11 +566,14 @@ function describeNextRunDecision(
           };
         case "unavailable": {
           const detection = detections.find((d) => d.provider.name === decision.requested);
+          const reason = detection
+            ? detectionForHarness(detection.detection, decision.harnessName).reason
+            : undefined;
           return {
             text:
               `❌ fails — ${decision.requested} is not usable on this machine ` +
               "(an explicit provider is never silently skipped):",
-            more: [detection?.detection.reason ?? "unavailable"],
+            more: [reason ?? "unavailable"],
           };
         }
         case "incompatible":
@@ -614,6 +704,8 @@ export function buildSandboxDoctorReport(
       decisions[0]?.kind === "error";
     lines.push(...describeNextRun(decisions, detections));
   }
+  const codex = describeCodexOwnSandbox(detections, configured, chain, platform, activeSandbox);
+  lines.push(...codex.lines);
   lines.push("");
 
   lines.push(...describeProviders(detections, harnessName, linux));
@@ -673,5 +765,5 @@ export function buildSandboxDoctorReport(
     "\nEnable by setting AGENT_SANDBOX in ~/.devintern/env/<repo>.env (or ~/.devintern/.env) or passing --sandbox <name>." +
       "\nProvider setup guide: https://devintern.com/docs/code/sandboxing",
   );
-  return { lines, nextRunFails };
+  return { lines, nextRunFails: [nextRunFails, codex.primaryFails].includes(true) };
 }

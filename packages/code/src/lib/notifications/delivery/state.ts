@@ -4,7 +4,7 @@
  *
  * - `notification_delivery_channels`: per channel, when delivery started
  *   (older notifications are never sent), the last tick that had the channel
- *   configured, and the last digest.
+ *   configured, the last digest, and the local Monday of the last weekly recap.
  * - `notification_delivery_ticks`: when the dispatcher last ticked, so a
  *   channel that was removed and later re-added is told apart from a worker
  *   that was simply stopped.
@@ -32,6 +32,8 @@ export interface ChannelState {
   since: number;
   lastDigestDay?: string;
   lastDigestAt?: number;
+  /** Local date (`YYYY-MM-DD`, a Monday) of the last weekly recap handled. */
+  lastRecapDay?: string;
 }
 
 export interface DeliveryRecord {
@@ -48,9 +50,18 @@ export function initDeliverySchema(db: Database): void {
       since INTEGER NOT NULL,
       last_active_at INTEGER,
       last_digest_day TEXT,
-      last_digest_at INTEGER
+      last_digest_at INTEGER,
+      last_recap_day TEXT
     )
   `);
+  // Tables created before the weekly recap lack its column.
+  const columns = db
+    .query("PRAGMA table_info(notification_delivery_channels)")
+    .all()
+    .map((raw) => parseRowObject(raw, "table_info row").name);
+  if (!columns.includes("last_recap_day")) {
+    db.run("ALTER TABLE notification_delivery_channels ADD COLUMN last_recap_day TEXT");
+  }
   db.run(`
     CREATE TABLE IF NOT EXISTS notification_delivery_ticks (
       id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -141,10 +152,12 @@ export class DeliveryStateStore {
     const context = "notification_delivery_channels row";
     const lastDigestDay = optionalString(row, "last_digest_day", context);
     const lastDigestAt = optionalNumber(row, "last_digest_at", context);
+    const lastRecapDay = optionalString(row, "last_recap_day", context);
     return {
       since: requireNumber(row, "since", context),
       ...(lastDigestDay !== undefined ? { lastDigestDay } : {}),
       ...(lastDigestAt !== undefined ? { lastDigestAt } : {}),
+      ...(lastRecapDay !== undefined ? { lastRecapDay } : {}),
     };
   }
 
@@ -164,6 +177,14 @@ export class DeliveryStateStore {
       "UPDATE notification_delivery_channels SET last_digest_day = ?, last_digest_at = ? WHERE channel = ?",
       [day, at, channel],
     );
+  }
+
+  /** Mark the weekly recap of the local Monday `day` handled (sent, or skipped as empty). */
+  recordRecap(channel: string, day: string): void {
+    this.db.run("UPDATE notification_delivery_channels SET last_recap_day = ? WHERE channel = ?", [
+      day,
+      channel,
+    ]);
   }
 
   record(

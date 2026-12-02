@@ -75,6 +75,27 @@ test("shows the detailed host-memory reason for a PR job held by memory pressure
   expect(html).toContain("<dt>Memory</dt>");
 });
 
+test("shows which daily cap holds a PR job back", () => {
+  const html = render({
+    items: [
+      {
+        id: "pr-job:capped",
+        kind: "pr-job",
+        title: "Review feedback on acme/web#14",
+        repo: "web",
+        createdAt: NOW - 1_000,
+        waitingOn: "daily-cap",
+        message: "Waiting for the daily cap to reset at local midnight",
+        blockReason:
+          "daily cap reached: 20/20 runs (max_runs_per_day); new jobs wait until 00:00 local time",
+      },
+    ],
+  });
+  expect(html).toContain("Daily cap reached");
+  expect(html).toContain("20/20 runs (max_runs_per_day)");
+  expect(html).toContain("<dt>Daily cap</dt>");
+});
+
 test("renders nothing, and no Cancel control, when nothing is queued or cancelled", () => {
   expect(render({ items: [] })).toBe("");
 });

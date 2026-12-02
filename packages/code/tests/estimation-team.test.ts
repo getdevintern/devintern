@@ -8,10 +8,8 @@ import { parseWorkspaceConfig } from "../src/lib/workspace/config";
 import { WorkspaceConfigReloader } from "../src/lib/workspace/config-reload";
 import { WORKSPACE_REPO_ENV, WORKSPACE_TEAM_ENV } from "../src/lib/workspace/env";
 import { workspaceDbPath } from "../src/lib/workspace/paths";
-import {
-  resolveWorkspaceEstimationContext,
-  validateReloadedWorkspaceConfig,
-} from "../src/lib/workspace/workspace-worker";
+import { resolveWorkspaceEstimationContext } from "../src/lib/workspace/schedule-context";
+import { validateReloadedWorkspaceConfig } from "../src/lib/workspace/worker-reload";
 
 /** Jira defaults plus a Jira team and a GitHub-Issues team with its own credentials. */
 function teamsConfig(estimations: string): string {

@@ -35,6 +35,7 @@ import {
 } from "../src/lib/workspace/injected-enqueue";
 import { parseWorkerAddArgs, runWorkerAdd } from "../src/lib/workspace/add-command";
 import { workspaceDbPath } from "../src/lib/workspace/paths";
+import { injectedDependenciesUnsupported } from "../src/lib/workspace/worker-mode";
 import { resetWorkerFailover } from "../src/lib/worker/failover";
 import type { InjectedTask } from "../src/lib/state/injected-tasks";
 import type { TaskExecutionResult } from "../src/lib/acquirers/task-polling";
@@ -552,6 +553,78 @@ describe("ad-hoc task dependencies", () => {
       expect(task.dependencyMode).toBe("stacked");
       expect(task.dependencyState).toBe("waiting");
       expect(task.dependencyReason).toBe("local-second not started; local-first not started");
+    });
+  });
+
+  describe("automations-only mode", () => {
+    const UNSUPPORTED = injectedDependenciesUnsupported({
+      workspace: { mode: "automations_only" },
+    })!;
+
+    test("is the only mode that refuses dependencies", () => {
+      expect(UNSUPPORTED).toContain('"automations_only" opens none');
+      expect(injectedDependenciesUnsupported({ workspace: { mode: "full" } })).toBeUndefined();
+    });
+
+    test("rejects --after and body Depends on: at enqueue, writes nothing", () => {
+      add("First");
+      const request = { repo: "backend", body: "", dependenciesUnsupported: UNSUPPORTED };
+      expect(() =>
+        enqueueInjectedTask(store, dir, { ...request, title: "A", after: ["local-first"] }),
+      ).toThrow(InjectedTaskDependencyError);
+      expect(() =>
+        enqueueInjectedTask(store, dir, {
+          ...request,
+          title: "B",
+          body: "Depends on: local-first",
+        }),
+      ).toThrow(/cannot depend on local-first: task dependencies need PRs/);
+      expect(store.list().map((task) => task.taskKey)).toEqual(["local-first"]);
+      // No dependency (or only a non-task key) still enqueues.
+      const plain = enqueueInjectedTask(store, dir, {
+        ...request,
+        title: "C",
+        body: "Depends on: PROJ-1",
+      });
+      expect(plain.task.dependsOn).toEqual([]);
+    });
+
+    test("holds a pending dependent row blocked without asking the code host", async () => {
+      add("Base");
+      // Enqueued before the worker switched modes, with an open PR on record.
+      const dependent = add("Next", { after: ["local-base"], mode: "stacked" });
+      settle("local-base", "done");
+      finishRun("local-base", "succeeded", { number: 12 });
+
+      const lookups: number[] = [];
+      const heads: string[] = [];
+      const executed: InjectedTask[] = [];
+      await acquirer(executed, {
+        dependenciesUnsupported: UNSUPPORTED,
+        resolveMergeState: async ({ pr }) => {
+          lookups.push(pr.number);
+          return { state: "merged" };
+        },
+        resolveBranchHead: async (_repo, branch) => {
+          heads.push(branch);
+          return "abc";
+        },
+      }).tick();
+
+      expect(executed).toHaveLength(0);
+      expect(lookups).toEqual([]);
+      expect(heads).toEqual([]);
+      const row = store.getById(dependent.id);
+      expect(row?.status).toBe("pending");
+      expect(row?.dependencyState).toBe("blocked");
+      expect(row?.dependencyReason).toBe(`depends on local-base, but ${UNSUPPORTED}`);
+    });
+
+    test("still runs rows without dependencies", async () => {
+      add("Solo");
+      const executed: InjectedTask[] = [];
+      await acquirer(executed, { dependenciesUnsupported: UNSUPPORTED }).tick();
+      expect(executed.map((task) => task.taskKey)).toEqual(["local-solo"]);
     });
   });
 
@@ -1168,6 +1241,30 @@ remote = "git@github.com:acme/backend.git"
       message: "--stack and --wait-merge are mutually exclusive.",
     });
     expect(parseWorkerAddArgs(["--resume", "local-x", "--after", "local-a"]).kind).toBe("error");
+  });
+
+  test("automations-only mode rejects --after with the reason and enqueues nothing", async () => {
+    writeFileSync(
+      configPath,
+      `[workspace]
+dashboard = false
+mode = "automations_only"
+
+[defaults]
+tracker = "markdown"
+
+[[repos]]
+name = "backend"
+remote = "git@github.com:acme/backend.git"
+`,
+    );
+    expect((await run(["--title", "Base", "--json"])).code).toBe(0);
+    const rejected = await run(["--title", "Next", "--after", "local-base", "--json"]);
+    expect(rejected.code).toBe(1);
+    expect(rejected.err.join("\n")).toContain(
+      'cannot depend on local-base: task dependencies need PRs, and [workspace].mode = "automations_only" opens none.',
+    );
+    expect(rejected.err.join("\n")).toContain("No task was enqueued.");
   });
 
   test("without [defaults].dependency_mode: GitHub repos stack, other repos wait for merge", async () => {

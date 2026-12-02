@@ -146,10 +146,13 @@ test("only one Next marker across groups, on the soonest enabled automation", ()
   expect(next).toBeLessThan(html.indexOf(">c<"));
 });
 
-test("list rows omit the prompt and link to the automation detail page", () => {
-  const html = render([automation({ id: "needs space", prompt: "Secret prompt body" })]);
+test("list rows show only the prompt's first line and link to the automation detail page", () => {
+  const html = render([
+    automation({ id: "needs space", prompt: "Prompt summary\n\nFull prompt body" }),
+  ]);
 
-  expect(html).not.toContain("Secret prompt body");
+  expect(html).toContain(">Prompt summary<");
+  expect(html).not.toContain("Full prompt body");
   expect(html).not.toContain("Show more");
   expect(html).toContain('href="#/automations/needs%20space"');
 });
@@ -310,4 +313,19 @@ test("the Auto-merge entry shows why its last check left a PR open", () => {
 
   const other = render([automation({ lastRun: lastRun({ outcomeReason: "done" }) })]);
   expect(other).not.toContain('data-slot="auto-merge-reason"');
+});
+
+test("rows show the prompt's first line as a one-line description", () => {
+  const html = render([automation({ prompt: "## Triage open issues\n\nThen summarise." })]);
+  expect(html).toContain('data-slot="automation-summary"');
+  expect(html).toContain(">Triage open issues<");
+  expect(html).not.toContain("Then summarise.");
+
+  const estimation = render([
+    automation({ kind: "estimation", prompt: "", query: "project = DEV AND status = Backlog" }),
+  ]);
+  expect(estimation).toContain(">project = DEV AND status = Backlog<");
+
+  const empty = render([automation({ prompt: "  " })]);
+  expect(empty).not.toContain('data-slot="automation-summary"');
 });

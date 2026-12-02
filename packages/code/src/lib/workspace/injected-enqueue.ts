@@ -13,8 +13,10 @@
  */
 
 import { randomBytes } from "crypto";
-import { mkdirSync, unlinkSync, writeFileSync } from "fs";
-import { join } from "path";
+import { mkdirSync, rmSync, unlinkSync, writeFileSync } from "fs";
+import { extname, join } from "path";
+
+import type { AgentSelection } from "../agent/selection";
 
 import type { DependencyMode } from "../dependencies/gate";
 import { evaluateDependencyGate, findDependencyCycle } from "../dependencies/gate";
@@ -23,11 +25,94 @@ import type {
   InjectedTask,
   InjectedTaskStore,
 } from "../state/injected-tasks";
+import { injectedAttachmentsDir } from "../state/injected-task-files";
 import { extractDependsOn } from "../utils/general";
 import { injectedTasksDir } from "./paths";
 
 /** Maximum body size accepted (matches the run recorder's description cap). */
 export const MAX_INJECTED_BODY_CHARS = 20_000;
+
+/** Most files one ad-hoc task can carry. */
+export const MAX_INJECTED_ATTACHMENTS = 10;
+
+/** Largest single attached file, in bytes. */
+export const MAX_INJECTED_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+
+/** Largest total size of one task's attached files, in bytes. */
+export const MAX_INJECTED_ATTACHMENTS_TOTAL_BYTES = 25 * 1024 * 1024;
+
+/** A file (screenshot, log, spec) handed to the agent with the task. */
+export interface InjectedAttachment {
+  /** Original file name; sanitized before it touches the filesystem. */
+  name: string;
+  data: Uint8Array;
+}
+
+const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg"]);
+
+/**
+ * A filesystem-safe version of an uploaded file name: no directories, no
+ * leading dots, only portable characters, and at most 100 characters.
+ */
+export function sanitizeAttachmentName(name: string): string {
+  const base = name.split(/[\\/]/).pop() ?? "";
+  const cleaned = base
+    .replace(/[^A-Za-z0-9._-]+/g, "_")
+    .replace(/^[._]+/, "")
+    .slice(-100);
+  return cleaned || "attachment";
+}
+
+/** Unique sanitized names, in upload order (`a.png`, `a-2.png`, ...). */
+function uniqueAttachmentNames(attachments: readonly InjectedAttachment[]): string[] {
+  const used = new Set<string>();
+  return attachments.map(({ name }) => {
+    const safe = sanitizeAttachmentName(name);
+    const ext = extname(safe);
+    const stem = safe.slice(0, safe.length - ext.length);
+    let candidate = safe;
+    for (let suffix = 2; used.has(candidate.toLowerCase()); suffix++) {
+      candidate = `${stem}-${suffix}${ext}`;
+    }
+    used.add(candidate.toLowerCase());
+    return candidate;
+  });
+}
+
+/**
+ * Write a task's attachments into `dir` (owner-only) and return the Markdown
+ * section that points the agent at them, or "" when there are none.
+ */
+function writeInjectedAttachments(
+  dir: string,
+  attachments: readonly InjectedAttachment[] | undefined,
+): string {
+  if (!attachments || attachments.length === 0) return "";
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const names = uniqueAttachmentNames(attachments);
+  const lines = attachments.map((attachment, index) => {
+    const name = names[index]!;
+    const path = join(dir, name);
+    writeFileSync(path, attachment.data, { mode: 0o600 });
+    const kind = IMAGE_EXTENSIONS.has(extname(name).toLowerCase()) ? " (image)" : "";
+    return `- \`${path}\`${kind}`;
+  });
+  return [
+    "## Attachments",
+    "",
+    "Files attached to this task. They are outside the repository: open them from these paths, " +
+      "and do not copy them into the repository unless the task asks for it.",
+    "",
+    ...lines,
+  ].join("\n");
+}
+
+/** Append the attachments section to a task body. */
+function withAttachmentsSection(body: string, section: string): string {
+  if (!section) return body;
+  const trimmed = body.trimEnd();
+  return trimmed ? `${trimmed}\n\n${section}\n` : `${section}\n`;
+}
 
 /** Bound the re-derive/retry loop if many callers race the same title. */
 const MAX_TASK_KEY_ATTEMPTS = 50;
@@ -122,6 +207,19 @@ export interface InjectedTaskRequest {
   dependencyMode?: DependencyMode;
   /** Agent run that delegated the task (run lineage); never applied to a deduplicated row. */
   parentRunId?: number;
+  /**
+   * Set when the worker cannot honor dependencies (automations-only mode: no
+   * task opens a PR, so none can merge or be stacked on). A request that
+   * resolves to any dependency is then rejected with this reason.
+   */
+  dependenciesUnsupported?: string;
+  /** Validated harness/model/effort for the task's runs (dashboard advanced options). */
+  agent?: AgentSelection;
+  /**
+   * Files saved next to the prompt and listed in an `## Attachments` section
+   * of the body. Callers enforce the count and size limits.
+   */
+  attachments?: readonly InjectedAttachment[];
 }
 
 /** A rejected dependency declaration (unknown, cross-repo, or cyclic). */
@@ -252,6 +350,11 @@ export function enqueueInjectedTask(
     request.after,
     request.body,
   );
+  if (dependsOn.length > 0 && request.dependenciesUnsupported) {
+    throw new InjectedTaskDependencyError(
+      `cannot depend on ${dependsOn.join(", ")}: ${request.dependenciesUnsupported}`,
+    );
+  }
   // Callers resolve the mode per repo (`resolveDependencyMode`); without one,
   // fall back to the mode that needs no stacked-PR maintenance.
   const dependencyMode = request.dependencyMode ?? "merged";
@@ -275,11 +378,26 @@ export function enqueueInjectedTask(
     // Unique per call: if a concurrent caller wins the same key or idempotency
     // row, unlinking our own file can never delete the winner's prompt.
     const taskFile = join(dir, injectedTaskFileName(taskKey));
-    writeFileSync(
-      taskFile,
-      buildInjectedTaskMarkdown({ taskKey, title: request.title, body: request.body }),
-      { encoding: "utf8", mode: 0o600 },
-    );
+    const attachmentsDir = injectedAttachmentsDir(taskFile);
+    let body: string;
+    try {
+      body = withAttachmentsSection(
+        request.body,
+        writeInjectedAttachments(attachmentsDir, request.attachments),
+      );
+      writeFileSync(taskFile, buildInjectedTaskMarkdown({ taskKey, title: request.title, body }), {
+        encoding: "utf8",
+        mode: 0o600,
+      });
+    } catch (writeError) {
+      rmSync(attachmentsDir, { recursive: true, force: true });
+      unlinkQuietly(taskFile);
+      throw writeError;
+    }
+    const discardFiles = () => {
+      unlinkQuietly(taskFile);
+      rmSync(attachmentsDir, { recursive: true, force: true });
+    };
 
     let enqueued: EnqueueInjectedTaskResult;
     try {
@@ -288,18 +406,19 @@ export function enqueueInjectedTask(
         repo: request.repo,
         ...(request.team ? { team: request.team } : {}),
         title: request.title.trim(),
-        body: request.body,
+        body,
         taskFile,
         idempotencyKey: request.idempotencyKey,
         actor: request.actor ?? "local:add",
         ...(request.parentRunId !== undefined ? { parentRunId: request.parentRunId } : {}),
+        ...(request.agent && Object.keys(request.agent).length > 0 ? { agent: request.agent } : {}),
         dependsOn,
         dependencyMode,
         dependencyState: initial && initial.kind !== "ready" ? initial.kind : undefined,
         dependencyReason: initial && initial.kind !== "ready" ? initial.reason : undefined,
       });
     } catch (enqueueError) {
-      unlinkQuietly(taskFile);
+      discardFiles();
       // A concurrent caller claimed this task_key first; re-derive (now seeing
       // their committed row) and retry with a suffixed key.
       if (isTaskKeyConflict(enqueueError) && attempt < MAX_TASK_KEY_ATTEMPTS) continue;
@@ -307,7 +426,7 @@ export function enqueueInjectedTask(
     }
 
     // Lost an idempotency race: drop our own file and report their row.
-    if (enqueued.deduplicated) unlinkQuietly(taskFile);
+    if (enqueued.deduplicated) discardFiles();
     return { ...enqueued, ignoredDependencies: enqueued.deduplicated ? [] : ignored };
   }
 }

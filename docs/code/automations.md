@@ -48,6 +48,7 @@ under ~/Documents/Tweets/."""
 | `repo`             | Target repository. Required when the workspace has more than one repo.                            |
 | `open_pr`          | Open a pull request for the result. Default `false`.                                              |
 | `allow_no_changes` | Treat a run that changes nothing as a success. Default `false`.                                   |
+| `on_usage_limit`   | `catch_up` (default) runs an occurrence missed on a usage limit once, a few minutes after the limit resets, restarting the prompt from the beginning. `skip` waits for the next scheduled occurrence. |
 | `harness`, `model`, `effort` | Agent for this schedule. See [Choosing the agent per schedule](#choosing-the-agent-per-schedule). |
 
 A worker with at least one automation runs even without a task query. Edits to `workspace.toml` apply without a restart; an invalid entry is logged and the last valid config keeps running.
@@ -68,6 +69,8 @@ The prompt replaces the ticket description, so write it like a task for a new te
 `open_pr` decides whether an occurrence becomes a pull request. It is off by default, which suits work whose output lands outside the repository (reports, drafts). With it off, no branch is pushed and no PR is created, even if `[defaults].worker_task_args` contains `--create-pr`.
 
 Set `open_pr = true` for code changes that should be reviewed. Those runs use `[defaults].worker_task_args` (for example `--create-pr --auto-review --auto-review-iterations 3`) and the repo's PR labels, and always create a PR. The dashboard's Automations table shows an **opens PR** badge on these entries.
+
+To run a worker that does nothing but automations (no tracker pickup, no PRs, no PR follow-ups, even with `GITHUB_TOKEN` set), set `mode = "automations_only"` in `[workspace]`. Every automation must then keep `open_pr = false`. See [Automations-only mode](./workspaces.md#automations-only-mode).
 
 **Upgrading:** PRs used to be the default. Set `open_pr = true` on any automation that should keep opening PRs.
 
@@ -103,7 +106,7 @@ An agent that stops cleanly has not necessarily succeeded. Every implementation 
 | `noop` or `done` | Nothing to do, or the goal was met.                                    | `succeeded`                          |
 | no marker        | —                                                                      | `succeeded`                          |
 
-"Nothing to do" is not blocked: a `main-red-fixer` that finds main green should omit the marker or use `status=noop`. A gate that already fails the same way on the base commit, in a way the change did not cause, is reported as `partial` unless making that gate pass is the task's goal. The agent confirms this by re-running the gate on the base revision. The run is recorded `succeeded` with a reason starting `partial: pre-existing on base:`, so you can find and review these runs. The dashboard shows such a run as complete, with the failing check on a separate "Known issue not caused by this change" line; a `partial` run that left part of the task undone is shown as "Partly done" in warning colors. Prompts can rely on the built-in instruction or name which failures count as blocked ("if the test gate fails, report the run as blocked").
+"Nothing to do" is not blocked: a `main-red-fixer` that finds main green reports `status=noop`. The built-in instruction tells the agent to always report an outcome when it changes no repository files: `status=noop` when there was nothing to do, and `status=done` when it met its goal outside the repository, such as filing a ticket. Both settle as `succeeded`; only `noop` runs are left out of the shipped count. A gate that already fails the same way on the base commit, in a way the change did not cause, is reported as `partial` unless making that gate pass is the task's goal. The agent confirms this by re-running the gate on the base revision. The run is recorded `succeeded` with a reason starting `partial: pre-existing on base:`, so you can find and review these runs. The dashboard shows such a run as complete, with the failing check on a separate "Known issue not caused by this change" line; a `partial` run that left part of the task undone is shown as "Partly done" in warning colors. Prompts can rely on the built-in instruction or name which failures count as blocked ("if the test gate fails, report the run as blocked").
 
 Escalated runs appear in the dashboard, the stats escalation rate, and `devintern report --last`. The next attempt is the next occurrence, **Run now**, or a dashboard retry. For tracker tasks, a blocked outcome changes only the run record: a PR the run already opened stays open, and a markdown task is not marked `Done`. Only a whole line in the final report counts; the reason is truncated to 300 characters.
 
@@ -141,8 +144,8 @@ Changes apply to the next occurrence; a run in progress keeps its agent.
 
 - Missed occurrences (for example while the worker was down) collapse into at most one run after startup.
 - If the previous occurrence of the same automation is still running, or another task holds the repository, the occurrence is skipped, not queued.
-- When every agent harness is usage-limited, the occurrence is skipped and the schedule moves on.
-- An entry with `harness` set is skipped while that agent is usage-limited. A pinned run that hits a limit records the agent's reset time, so later occurrences and dashboard **Run now** wait for it instead of starting into the same limit. The pinned run is not retried on another agent.
+- When every agent harness is usage-limited, or a run stops on a usage limit, the occurrence is deferred: it runs once a few minutes after the limit resets, unless the next scheduled occurrence comes first. Occurrences missed during one limit run only once. Set `on_usage_limit = "skip"` to wait for the next scheduled occurrence instead. A catch-up runs the whole prompt again from the start, so work a stopped run already did (files written outside the repository, commits pushed, a PR opened, a message posted) can happen twice; use `skip` for jobs that are not safe to repeat. The dashboard shows such a job as **Deferred until** the reset time, next to its last run. **Run now** on a deferred job replaces its pending catch-up.
+- An entry with `harness` set is deferred the same way while that agent is usage-limited. A pinned run that hits a limit records the agent's reset time, so later occurrences and dashboard **Run now** wait for it instead of starting into the same limit. The pinned run is not retried on another agent. A **Run now** run that stops on a limit is not re-queued.
 - Changing an entry's schedule resets it: the next run is the next scheduled time.
 - Occurrences skip the clarity (feasibility) check.
 
@@ -163,7 +166,7 @@ These files are only run inputs and are safe to delete.
 | No occurrences fire after editing the TOML   | Check the worker log for validation errors naming the entry. A changed schedule waits for its next time. |
 | `occurrence skipped: previous run is active` | The previous occurrence is still running. Use a longer schedule for long prompts.                      |
 | `occurrence skipped: repository is busy`     | Another task holds the repo lock. The next occurrence runs normally.                                   |
-| `occurrence skipped: no agent harness is available until …` | Every harness is usage-limited. Add a fallback to `AGENT_HARNESS`.                     |
+| `occurrence deferred: no agent harness is available until …` or `deferred: <harness> usage limit until …` | The agent is usage-limited. The occurrence catches up after the reset; add a fallback to `AGENT_HARNESS` to keep running meanwhile. |
 | Scheduled runs missing from the dashboard    | Filter runs by origin `scheduled`. Check the startup log for a license problem.                        |
 | A PR-opening run fails with `Implementation was not committed` | Have the prompt report `status=noop` when there is nothing to do, or set `allow_no_changes = true` to accept any run that changes nothing. |
 

@@ -20,8 +20,8 @@ import {
   fleetGitHubSlugs,
   repoBySlug,
 } from "../src/lib/workspace/fleet-events";
-import { createFleetTaskExecutor } from "../src/lib/workspace/workspace-worker";
-import type { RepoManagerLike } from "../src/lib/workspace/workspace-worker";
+import { createFleetTaskExecutor } from "../src/lib/workspace/fleet-executor";
+import type { RepoManagerLike } from "../src/lib/workspace/fleet-executor";
 import { openWorkspaceState } from "../src/lib/workspace/state";
 import type { WorkspaceState } from "../src/lib/workspace/state";
 import { createTaskSupervisor } from "../src/lib/worker/supervisor";

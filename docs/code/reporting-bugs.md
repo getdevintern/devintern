@@ -4,7 +4,7 @@ sidebarLabel: "Bug Reports"
 description: "File a redacted DevIntern bug report from the CLI or the dashboard, attach a relevant run, and preview the evidence before sending."
 section: "Automation Reference"
 order: 2
-dateModified: 2026-11-25
+dateModified: 2026-12-01
 tags: ["troubleshooting", "bug-report", "diagnostics", "privacy"]
 ---
 
@@ -45,11 +45,11 @@ devintern PROJ-123 --create-pr 2>&1 | tee /tmp/devintern-run.log
 devintern report --last --log /tmp/devintern-run.log
 ```
 
-Log attachment is bounded (64 KB per source) and credentials are masked. Pass `--no-logs` to omit log text, or `--no-diagnostics` to skip run metadata and logs.
+Log attachment is bounded (64 KB per source) and credentials are masked. Pass `--no-logs` to omit log text, or `--no-diagnostics` to skip run metadata, logs, and worker readiness.
 
 ## Report from the dashboard
 
-The [worker dashboard](dashboard.md) can file the same report without a terminal. Open the run and choose **Report a problem**. For a problem that is not tied to one run, choose **Report a bug** at the bottom of the sidebar instead: it attaches your environment and recent worker logs, but no run.
+The [worker dashboard](dashboard.md) can file the same report without a terminal. Open the run and choose **Report a problem**. For a problem that is not tied to one run, choose **Report a bug** at the bottom of the sidebar instead: it attaches your environment, worker readiness, and recent worker logs, but no run.
 
 1. Enter a title and describe what you expected and what happened. Do not paste secrets, credentials, or customer data. Leave **Share identifiers** off unless the task key and repository slug help triage (it matches `--share-identifiers`).
 2. Choose **Preview report** to see the full redacted payload, collected like `devintern report --run <id>`. Nothing is sent yet.
@@ -83,9 +83,10 @@ The payload contains:
 - CLI version, install kind, OS/arch, runtime versions, tracker type, harness name, and whether the run was automated
 - The failing run's status, failed stage, duration, warnings, and reason
 - Bounded log tails you explicitly attach or that the worker captured
+- On a worker host: the `devintern worker doctor --offline` results (check, status, redacted detail) and the `devintern sandbox` verdict for the configured harness
 - A stable failure fingerprint used to group duplicates
 
-Task descriptions, prompts, agent transcripts, diffs, source files, and `.env` contents are not collected. Known credentials, checkout and home paths, task keys, and the repository slug are masked; `--share-identifiers` keeps task and repository identifiers. Redaction cannot recognize every secret, so review the preview of your description and attached logs before submitting.
+Task descriptions, prompts, agent transcripts, diffs, source files, and `.env` contents are not collected. Known credentials, checkout and home paths, task keys, the repository slug, and the repository and team names from `workspace.toml` in worker readiness are masked; `--share-identifiers` keeps task, repository, and team identifiers. Redaction cannot recognize every secret, so review the preview of your description and attached logs before submitting.
 
 Crashes are already captured through Sentry. A manual report adds what an exception cannot: what you expected, how to reproduce it, and wrong results from runs that succeeded. A manual report is sent only when you confirm (or pass `--yes`). Task runs send nothing unless you turn on [automatic defect reports](#automatic-defect-reports).
 

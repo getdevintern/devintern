@@ -14,15 +14,32 @@
  * automation license at startup, and the worker re-checks before running.
  */
 
+import {
+  AGENT_EFFORTS,
+  getHarness,
+  isAgentEffort,
+  isHarnessInstalled,
+  listHarnesses,
+} from "@devintern/agent-harness";
+import type { AgentEffort } from "@devintern/agent-harness";
+
+import type { AgentSelection } from "../agent/selection";
+import { primaryHarnessName } from "../agent/selection";
+import { isDependencyMode, resolveDependencyMode } from "../dependencies/gate";
+import type { DependencyMode } from "../dependencies/gate";
 import { resolveCredentialTeam } from "../workspace/config";
+import { injectedDependenciesUnsupported } from "../workspace/worker-mode";
 import {
   enqueueInjectedTask,
   InjectedTaskDependencyError,
+  MAX_INJECTED_ATTACHMENT_BYTES,
+  MAX_INJECTED_ATTACHMENTS,
+  MAX_INJECTED_ATTACHMENTS_TOTAL_BYTES,
   MAX_INJECTED_BODY_CHARS,
 } from "../workspace/injected-enqueue";
+import type { InjectedAttachment } from "../workspace/injected-enqueue";
 import { cancelInjectedTask, cancelSucceeded } from "../workspace/injected-cancel";
 import type { InjectedCancelOutcome } from "../state/injected-tasks";
-import { resolveDependencyMode } from "../dependencies/gate";
 import { repoGitHubSlug } from "../workspace/env";
 import { workspaceConfigPath } from "../workspace/paths";
 import type { ApiResponse, DashboardData } from "./dashboard-api";
@@ -34,6 +51,16 @@ export const DASHBOARD_TASK_ACTOR = "local:dashboard";
 /** Upper bound on a client-supplied idempotency key. */
 const MAX_IDEMPOTENCY_KEY_CHARS = 200;
 
+/** Upper bound on one `after` dependency key and on how many a request names. */
+const MAX_DEPENDENCY_KEY_CHARS = 200;
+const MAX_DEPENDENCIES = 20;
+
+/** Upper bound on a model identifier. */
+const MAX_MODEL_CHARS = 200;
+
+/** Same grammar the task-description `Model:` preference accepts. */
+const MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/:@#-]*$/;
+
 /** A validated `POST /api/tasks` body. */
 export interface DashboardTaskRequest {
   repo: string;
@@ -42,6 +69,59 @@ export interface DashboardTaskRequest {
   title: string;
   body: string;
   idempotencyKey?: string;
+  /** Harness (canonical name), model, and effort for this task's runs. */
+  agent?: AgentSelection;
+  /** Ad-hoc task keys this task waits on (like `worker add --after`). */
+  after?: string[];
+  /** `stacked` (`--stack`) or `merged` (`--wait-merge`); default from `[defaults]`. */
+  dependencyMode?: DependencyMode;
+  /** Files decoded from base64, saved next to the prompt. */
+  attachments?: InjectedAttachment[];
+}
+
+/** `GET /api/tasks/options`: choices for the "New task" advanced options. */
+export interface DashboardTaskOptionsResponse {
+  harnesses: Array<{
+    name: string;
+    displayName: string;
+    /** CLI found on this machine (as seen by the dashboard process). */
+    installed: boolean;
+    supportsEffort: boolean;
+  }>;
+  /** Primary harness of the workspace chain (`AGENT_HARNESS`), the default. */
+  defaultHarness: string;
+  efforts: readonly AgentEffort[];
+  limits: {
+    maxAttachments: number;
+    maxAttachmentBytes: number;
+    maxAttachmentsTotalBytes: number;
+  };
+}
+
+/**
+ * Choices for the "New task" advanced options: every registered harness (with
+ * whether its CLI is installed here), the effort levels, and attachment limits.
+ */
+export function handleTaskOptions(): ApiResponse {
+  const defaultHarness = primaryHarnessName(process.env.AGENT_HARNESS);
+  const body: DashboardTaskOptionsResponse = {
+    harnesses: listHarnesses().map((harness) => ({
+      name: harness.name,
+      displayName: harness.displayName,
+      installed: isHarnessInstalled(harness, {
+        includeGlobalCliPath: harness.name === defaultHarness,
+      }),
+      supportsEffort: harness.supportsEffort === true,
+    })),
+    defaultHarness,
+    efforts: AGENT_EFFORTS,
+    limits: {
+      maxAttachments: MAX_INJECTED_ATTACHMENTS,
+      maxAttachmentBytes: MAX_INJECTED_ATTACHMENT_BYTES,
+      maxAttachmentsTotalBytes: MAX_INJECTED_ATTACHMENTS_TOTAL_BYTES,
+    },
+  };
+  return { status: 200, body };
 }
 
 /** `POST /api/tasks` success body (same shape as `worker add --json`). */
@@ -103,6 +183,12 @@ export function parseDashboardTaskRequest(raw: unknown): ParsedDashboardTaskRequ
       };
     }
   }
+  const agent = parseAgentFields(raw);
+  if (!agent.ok) return agent;
+  const dependencies = parseDependencyFields(raw);
+  if (!dependencies.ok) return dependencies;
+  const attachments = parseAttachments(raw.attachments);
+  if (!attachments.ok) return attachments;
   return {
     ok: true,
     request: {
@@ -111,8 +197,135 @@ export function parseDashboardTaskRequest(raw: unknown): ParsedDashboardTaskRequ
       title,
       body: description,
       ...(typeof idempotencyKey === "string" ? { idempotencyKey } : {}),
+      ...(Object.keys(agent.value).length > 0 ? { agent: agent.value } : {}),
+      ...dependencies.value,
+      ...(attachments.value.length > 0 ? { attachments: attachments.value } : {}),
     },
   };
+}
+
+type FieldResult<T> = { ok: true; value: T } | { ok: false; error: string };
+
+/** An optional string field: absent/null/"" reads as unset. */
+function optionalString(value: unknown, field: string): FieldResult<string | undefined> {
+  if (value === undefined || value === null) return { ok: true, value: undefined };
+  if (typeof value !== "string") return { ok: false, error: `${field} must be a string` };
+  return { ok: true, value: value.trim() || undefined };
+}
+
+/** `harness`, `model`, `effort`: validated like `[[automations]]` selections. */
+function parseAgentFields(raw: Record<string, unknown>): FieldResult<AgentSelection> {
+  const harness = optionalString(raw.harness, "harness");
+  if (!harness.ok) return harness;
+  const model = optionalString(raw.model, "model");
+  if (!model.ok) return model;
+  const effort = optionalString(raw.effort, "effort");
+  if (!effort.ok) return effort;
+  const selection: AgentSelection = {};
+  if (harness.value) {
+    const known = getHarness(harness.value) ?? getHarness(harness.value.toLowerCase());
+    if (!known) {
+      const available = listHarnesses()
+        .map((entry) => entry.name)
+        .join(", ");
+      return {
+        ok: false,
+        error: `unknown harness "${harness.value}"; available harnesses: ${available}`,
+      };
+    }
+    selection.harness = known.name;
+  }
+  if (model.value) {
+    if (model.value.length > MAX_MODEL_CHARS || !MODEL_PATTERN.test(model.value)) {
+      return {
+        ok: false,
+        error: "model must be a single model name or identifier, without spaces",
+      };
+    }
+    selection.model = model.value;
+  }
+  if (effort.value) {
+    const normalized = effort.value.toLowerCase();
+    if (!isAgentEffort(normalized)) {
+      return { ok: false, error: `effort must be one of ${AGENT_EFFORTS.join(", ")}` };
+    }
+    selection.effort = normalized;
+  }
+  return { ok: true, value: selection };
+}
+
+/** `after` (task keys) and `dependencyMode`, like `--after` / `--stack` / `--wait-merge`. */
+function parseDependencyFields(
+  raw: Record<string, unknown>,
+): FieldResult<{ after?: string[]; dependencyMode?: DependencyMode }> {
+  const { after, dependencyMode } = raw;
+  const value: { after?: string[]; dependencyMode?: DependencyMode } = {};
+  if (after !== undefined && after !== null) {
+    if (
+      !Array.isArray(after) ||
+      after.length > MAX_DEPENDENCIES ||
+      after.some(
+        (key) => typeof key !== "string" || !key.trim() || key.length > MAX_DEPENDENCY_KEY_CHARS,
+      )
+    ) {
+      return {
+        ok: false,
+        error: `after must be a list of up to ${MAX_DEPENDENCIES} task keys`,
+      };
+    }
+    const keys = (after as string[]).map((key) => key.trim());
+    if (keys.length > 0) value.after = keys;
+  }
+  if (dependencyMode !== undefined && dependencyMode !== null) {
+    if (!isDependencyMode(dependencyMode)) {
+      return { ok: false, error: 'dependencyMode must be "stacked" or "merged"' };
+    }
+    value.dependencyMode = dependencyMode;
+  }
+  return { ok: true, value };
+}
+
+/** `attachments`: `[{ name, contentBase64 }]`, decoded and size-checked. */
+function parseAttachments(raw: unknown): FieldResult<InjectedAttachment[]> {
+  if (raw === undefined || raw === null) return { ok: true, value: [] };
+  if (!Array.isArray(raw)) return { ok: false, error: "attachments must be a list" };
+  if (raw.length > MAX_INJECTED_ATTACHMENTS) {
+    return {
+      ok: false,
+      error: `too many attachments (${raw.length}; maximum ${MAX_INJECTED_ATTACHMENTS})`,
+    };
+  }
+  const attachments: InjectedAttachment[] = [];
+  let total = 0;
+  for (const entry of raw) {
+    if (!isRecord(entry) || typeof entry.name !== "string" || !entry.name.trim()) {
+      return { ok: false, error: "each attachment needs a non-empty name" };
+    }
+    const { name, contentBase64 } = entry;
+    if (typeof contentBase64 !== "string" || !/^[A-Za-z0-9+/]*={0,2}$/.test(contentBase64)) {
+      return { ok: false, error: `attachment "${name}" must carry base64 contentBase64` };
+    }
+    const data = new Uint8Array(Buffer.from(contentBase64, "base64"));
+    if (data.byteLength > MAX_INJECTED_ATTACHMENT_BYTES) {
+      return {
+        ok: false,
+        error: `attachment "${name}" is too large (maximum ${formatMegabytes(MAX_INJECTED_ATTACHMENT_BYTES)})`,
+      };
+    }
+    total += data.byteLength;
+    if (total > MAX_INJECTED_ATTACHMENTS_TOTAL_BYTES) {
+      return {
+        ok: false,
+        error: `attachments are too large in total (maximum ${formatMegabytes(MAX_INJECTED_ATTACHMENTS_TOTAL_BYTES)})`,
+      };
+    }
+    attachments.push({ name, data });
+  }
+  return { ok: true, value: attachments };
+}
+
+function formatMegabytes(bytes: number): string {
+  return `${Math.round(bytes / (1024 * 1024))} MB`;
 }
 
 /**
@@ -178,9 +391,11 @@ export function handleCreateTask(data: DashboardData, raw: unknown): ApiResponse
         ...request,
         actor: DASHBOARD_TASK_ACTOR,
         dependencyMode: resolveDependencyMode({
+          override: request.dependencyMode,
           configured: load.config.defaults.dependencyMode,
           stackMaintained: repoConfig !== undefined && repoGitHubSlug(repoConfig) !== undefined,
         }),
+        dependenciesUnsupported: injectedDependenciesUnsupported(load.config),
       },
     );
     const body: DashboardTaskResponse = {

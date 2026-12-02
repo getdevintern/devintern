@@ -31,10 +31,6 @@
  * and leave the current version running for the next idle window.
  */
 
-import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import {
   detectInstallKind,
   installGlobalCliAsync,
@@ -43,8 +39,11 @@ import {
   shouldSkipUpdateCheck,
 } from "@devintern/utils";
 import type { TaskSupervisor } from "../worker/supervisor";
-import { WORKER_READY_FILE_ENV_VAR } from "../worker/handover";
+import { createWorkerRestartHandoff } from "../worker/restart-handoff";
+import type { WorkerRestartHandoff } from "../worker/restart-handoff";
 import type { WorkspaceConfig } from "./config";
+
+export { runningUnderServiceManager, spawnWorkerSuccessor } from "../worker/restart-handoff";
 
 /** How often the armed timer re-evaluates the update conditions. */
 export const WORKER_AUTO_UPDATE_TICK_MS = 60_000;
@@ -54,12 +53,6 @@ const BUSY_LOG_INTERVAL_MS = 60 * 60 * 1000;
 
 /** Default minimum ms between registry checks (matches the CLI update cache). */
 const DEFAULT_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
-
-/**
- * Maximum time for the replacement to start its acquirers and acknowledge
- * readiness. A mere process spawn does not prove that it can serve work.
- */
-const SUCCESSOR_READY_TIMEOUT_MS = 30_000;
 
 const PACKAGE_NAME = "@getdevintern/code";
 const BIN_NAME = "devintern";
@@ -77,9 +70,17 @@ export interface IdleAutoUpdaterOptions {
   cliVersion: string;
   /**
    * Begin the worker's graceful shutdown after a successful install. Called
-   * at most once per attempt; implementations must be idempotent.
+   * at most once per attempt; implementations must be idempotent. Ignored when
+   * {@link handoff} is given.
    */
-  requestShutdown: () => void;
+  requestShutdown?: () => void;
+  /**
+   * Shared hold/wait/hand-over controller. The workspace worker passes the
+   * same instance to `worker restart --when-idle`, so either path can request
+   * the one restart and its exit code follows the shared state. Without it,
+   * the updater builds its own from `requestShutdown` and the overrides below.
+   */
+  handoff?: WorkerRestartHandoff;
   /** argv used for opt-out detection and the successor spawn (tests). */
   argv?: string[];
   /** Env used for opt-out detection and manager detection (tests). */
@@ -136,163 +137,6 @@ export interface IdleAutoUpdaterHandle {
 }
 
 /**
- * Env var tagging a worker that a previous worker spawned as its own
- * successor (see `spawnWorkerSuccessor`). Once the parent exits, macOS
- * reparents the detached child to launchd (pid 1), which is indistinguishable
- * from a launchd job by ppid alone — so a tagged worker must never take the
- * manager-restart path (exit non-zero expecting a relaunch that will never
- * come) and instead always spawns its own successor.
- */
-export const WORKER_HANDOVER_ENV_VAR = "DEVINTERN_HANDOVER";
-
-/**
- * Whether this process was started by a service manager, so exiting non-zero
- * makes it come back (systemd user unit or launchd agent). systemd exports
- * `INVOCATION_ID`/`SYSTEMD_EXEC_PID` to every unit process; generated
- * definitions set `DEVINTERN_SERVICE=1` (launchd exports no identifying
- * variables). As a fallback on macOS, a job parented directly by launchd
- * (pid 1) is also treated as manager-supervised — except for handover
- * successors (`DEVINTERN_HANDOVER=1`, set by `spawnWorkerSuccessor`): their
- * pid-1 parent may just be launchd reparenting an orphan, so the ppid
- * heuristic is skipped for them and they self-spawn instead. The explicit
- * markers above stay authoritative for tagged processes too.
- */
-export function runningUnderServiceManager(
-  env: NodeJS.ProcessEnv = process.env,
-  platform: NodeJS.Platform = process.platform,
-  ppid: number = process.ppid,
-): boolean {
-  if (env.DEVINTERN_SERVICE === "1") return true;
-  if (env.INVOCATION_ID) return true;
-  if (env.SYSTEMD_EXEC_PID) return true;
-  if (env[WORKER_HANDOVER_ENV_VAR] === "1") return false;
-  if (platform === "darwin" && ppid === 1) return true;
-  return false;
-}
-
-/**
- * Whether `pid` belongs to a live process, probed with signal 0. A missing
- * pid (the spawn already failed) reads as dead; EPERM still means the
- * process exists (owned by another user), so only ESRCH reads as dead.
- */
-function isProcessAlive(
-  pid: number | undefined,
-  signalFn: typeof process.kill = process.kill,
-): boolean {
-  if (!pid) return false;
-  try {
-    signalFn(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code !== "ESRCH";
-  }
-}
-
-/**
- * Spawn a replacement worker process on the (already updated) global
- * install, detached so it outlives this process and survives terminal
- * hangups. The successor is tagged `DEVINTERN_HANDOVER=1` so its own update
- * cycle cannot mistake macOS's reparent-to-launchd (pid 1) for service-
- * manager supervision and exit non-zero for a restart that will never come.
- * Resolves true only after the replacement has started its acquirers and
- * acknowledged readiness. Early exits, spawn errors, and startup timeouts
- * fail the handover instead of letting the parent exit successfully.
- */
-export function spawnWorkerSuccessor(options?: {
-  argv?: string[];
-  execPath?: string;
-  env?: NodeJS.ProcessEnv;
-  spawnFn?: typeof spawn;
-  /** Override the startup readiness timeout (tests). */
-  verifyTimeoutMs?: number;
-  /** Override the liveness probe used after readiness (tests). */
-  signalFn?: typeof process.kill;
-  log?: (message: string) => void;
-  warn?: (message: string) => void;
-}): Promise<boolean> {
-  const log = options?.log ?? console.log;
-  const warn = options?.warn ?? console.warn;
-  const execPath = options?.execPath ?? process.execPath;
-  const args = (options?.argv ?? process.argv).slice(1);
-  const spawnFn = options?.spawnFn ?? spawn;
-  const signalFn = options?.signalFn ?? process.kill;
-  let readyDir: string;
-  try {
-    readyDir = mkdtempSync(join(tmpdir(), "devintern-handover-"));
-  } catch (error) {
-    warn(`⚠️  [update] could not prepare worker handover: ${(error as Error).message}`);
-    return Promise.resolve(false);
-  }
-  const readyFile = join(readyDir, "ready");
-  const env = {
-    ...(options?.env ?? process.env),
-    [WORKER_HANDOVER_ENV_VAR]: "1",
-    [WORKER_READY_FILE_ENV_VAR]: readyFile,
-  };
-  try {
-    const child = spawnFn(execPath, args, {
-      detached: true,
-      stdio: "inherit",
-      env,
-    });
-    child.unref();
-    log(`🔁 [update] handing over to the updated worker (pid ${child.pid ?? "?"})`);
-    // The successor writes the marker only after the lock, acquirers, and
-    // shutdown handlers are ready. Keep the timer referenced while waiting:
-    // the detached child itself does not keep the parent alive.
-    // oxlint-disable-next-line promise/avoid-new -- deliberate event-to-promise bridge for readiness.
-    return new Promise<boolean>((resolve) => {
-      let settled = false;
-      const poll = setInterval(() => {
-        try {
-          if (readFileSync(readyFile, "utf8") !== String(child.pid)) return;
-        } catch {
-          return;
-        }
-        if (isProcessAlive(child.pid, signalFn)) settle(true);
-        else {
-          warn("⚠️  [update] replacement worker exited before it became ready.");
-          settle(false);
-        }
-      }, 50);
-      const timeout = setTimeout(() => {
-        warn(
-          `⚠️  [update] replacement worker did not become ready within ${options?.verifyTimeoutMs ?? SUCCESSOR_READY_TIMEOUT_MS}ms.`,
-        );
-        try {
-          child.kill?.("SIGTERM");
-        } catch {
-          // The child may have exited concurrently.
-        }
-        settle(false);
-      }, options?.verifyTimeoutMs ?? SUCCESSOR_READY_TIMEOUT_MS);
-      const settle = (ready: boolean): void => {
-        if (settled) return;
-        settled = true;
-        clearInterval(poll);
-        // oxlint-disable-next-line promise/no-multiple-resolved -- settled guards every completion path.
-        clearTimeout(timeout);
-        rmSync(readyDir, { recursive: true, force: true });
-        // oxlint-disable-next-line promise/no-multiple-resolved -- settled guards every completion path.
-        resolve(ready);
-      };
-      child.once("error", (error) => {
-        warn(`⚠️  [update] replacement worker failed to start: ${(error as Error).message}`);
-        settle(false);
-      });
-      child.once("exit", () => {
-        warn("⚠️  [update] replacement worker exited before it became ready.");
-        settle(false);
-      });
-    });
-  } catch (error) {
-    rmSync(readyDir, { recursive: true, force: true });
-    warn(`⚠️  [update] could not start the updated worker: ${(error as Error).message}`);
-    return Promise.resolve(false);
-  }
-}
-
-/**
  * Build the idle self-update loop. See the module doc for the policy; every
  * condition is evaluated per tick so live config edits apply immediately.
  */
@@ -306,6 +150,19 @@ export function createIdleWorkerAutoUpdater(
   const now = options.now ?? Date.now;
   const checkIntervalMs = options.checkIntervalMs ?? DEFAULT_CHECK_INTERVAL_MS;
   const supervisor = options.supervisor;
+  const handoff =
+    options.handoff ??
+    createWorkerRestartHandoff({
+      supervisor,
+      requestShutdown: options.requestShutdown ?? (() => undefined),
+      argv,
+      env,
+      ...(options.underServiceManager ? { underServiceManager: options.underServiceManager } : {}),
+      ...(options.spawnSuccessor ? { spawnSuccessor: options.spawnSuccessor } : {}),
+      logLabel: "update",
+      log,
+      warn,
+    });
 
   const installKind = detectInstallKind({
     scriptPath: argv[1] ?? "",
@@ -388,7 +245,7 @@ export function createIdleWorkerAutoUpdater(
     supervisor.inFlightCount() + (supervisor.queuedCount?.() ?? 0);
 
   const tick = async (): Promise<void> => {
-    if (attemptInFlight || restartPending) return;
+    if (attemptInFlight || restartPending || handoff.isRestartPending()) return;
 
     if (shouldSkipUpdateCheck({ argv, env, noUpdateEnv: "DEVINTERN_NO_UPDATE" })) {
       logOnce(
@@ -421,7 +278,10 @@ export function createIdleWorkerAutoUpdater(
 
     if (activeJobCount() > 0) {
       // Busy: wait for idle instead of interrupting work. Re-evaluated on the
-      // next tick; a job running longer than a day just defers the update.
+      // next tick; a job running longer than a day just defers the update. The
+      // hold/wait/hand-over helper stays out of this phase on purpose: holding
+      // admissions for an update that may wait hours would pause the worker,
+      // so the per-tick check below re-evaluates instead.
       const at = now();
       if (at - lastBusyLogAt >= BUSY_LOG_INTERVAL_MS) {
         lastBusyLogAt = at;
@@ -430,13 +290,14 @@ export function createIdleWorkerAutoUpdater(
       return;
     }
 
-    // Idle and due: hold admissions so no new work starts during the check
-    // and install, run the attempt, then release (skip) or hand over (update).
-    supervisor.holdAdmissions();
+    // Idle and due: hold admissions through the shared controller so no new
+    // work starts during the check and install, run the attempt, then release
+    // (skip) or hand over (update).
+    handoff.holdAdmissions();
     if (activeJobCount() > 0) {
       // A job raced past the idle check (possible with a custom supervisor);
       // release and retry on the next tick rather than running over it.
-      supervisor.resume();
+      handoff.releaseAdmissions();
       return;
     }
 
@@ -455,10 +316,10 @@ export function createIdleWorkerAutoUpdater(
 
     if (outcome === "updated") {
       restartPending = true;
-      options.requestShutdown();
+      handoff.requestRestart("update");
       return;
     }
-    supervisor.resume();
+    handoff.releaseAdmissions();
     log(`[update] check complete; continuing on ${BIN_NAME} ${options.cliVersion}`);
   };
 
@@ -475,19 +336,11 @@ export function createIdleWorkerAutoUpdater(
     },
     tick,
     isRestartPending(): boolean {
-      return restartPending;
+      return restartPending || handoff.isRestartPending();
     },
-    async finalExitCode(): Promise<number | undefined> {
-      if (!restartPending) return undefined;
-      if (options.underServiceManager?.() ?? runningUnderServiceManager(env)) {
-        log(
-          "[update] exiting with a restart-requested status so the service manager " +
-            "brings the worker back on the new version.",
-        );
-        return 1;
-      }
-      const spawned = await (options.spawnSuccessor ?? spawnWorkerSuccessor)({ log, warn });
-      return spawned ? 0 : 1;
+    finalExitCode(): Promise<number | undefined> {
+      if (!restartPending && !handoff.isRestartPending()) return Promise.resolve(undefined);
+      return handoff.finalExitCode();
     },
   };
 }

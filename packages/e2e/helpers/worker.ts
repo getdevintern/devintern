@@ -680,6 +680,24 @@ export class WorkerFixture {
     );
   }
 
+  /** Stored per-task harness/model/effort (dashboard "New task" options), by task key. */
+  injectedAgentSelection(
+    taskKey: string,
+    dbPath: string = this.dbPath,
+  ):
+    | { agent_harness: string | null; agent_model: string | null; agent_effort: string | null }
+    | undefined {
+    return this.query<{
+      agent_harness: string | null;
+      agent_model: string | null;
+      agent_effort: string | null;
+    }>(
+      "SELECT agent_harness, agent_model, agent_effort FROM injected_tasks WHERE task_key = ?",
+      [taskKey],
+      dbPath,
+    )[0];
+  }
+
   /** Find one injected-task row by task key and/or idempotency key. */
   findInjectedTask(
     input: { taskKey?: string; idempotencyKey?: string },
@@ -1058,6 +1076,32 @@ export class WorkerFixture {
     await this.exitPromise?.catch(() => undefined);
     this.child = null;
     return pid;
+  }
+
+  /**
+   * Stop the process currently holding the workspace lock.
+   *
+   * A foreground worker that restarts itself spawns a detached successor,
+   * which is not this fixture's tracked child. Teardown must stop whichever
+   * pid owns `.worker.lock` now, or that successor keeps running against the
+   * deleted fixture workspace.
+   */
+  async stopLockHolder(timeoutMs = 25_000): Promise<void> {
+    const pid = this.daemonPid();
+    if (pid === undefined) return;
+    if (this.child?.pid === pid) {
+      await this.stop(timeoutMs);
+      return;
+    }
+    this.signalPid(pid, "SIGTERM");
+    await this.waitForPidsToExit([pid], timeoutMs);
+    if (isAlive(pid)) {
+      this.signalPid(pid, "SIGKILL");
+      await this.waitForPidsToExit([pid], 5_000);
+    }
+    if (isAlive(pid)) {
+      throw new Error(`Worker lock holder ${pid} did not exit after SIGKILL\n${this.tail()}`);
+    }
   }
 
   /** Stop the daemon and remove every temporary path. */

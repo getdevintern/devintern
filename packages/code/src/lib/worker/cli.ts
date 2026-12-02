@@ -249,10 +249,12 @@ async function runWorkerDoctorSubcommand(args: string[]): Promise<never> {
     );
     const { buildWorkerDoctorReport, readinessExitCode } =
       await import("../observability/readiness-json");
+    const { loadWorkerPlan } = await import("../observability/worker-plan");
     const document = buildWorkerDoctorReport(checks, {
       workspaceDir,
       offline,
       env: { ...process.env },
+      plan: loadWorkerPlan(workspaceDir, workspacePath, { ...process.env }),
     });
     console.log(JSON.stringify(document, null, 2));
     process.exit(readinessExitCode(document.result));
@@ -465,6 +467,8 @@ export async function runInteractiveWorkerInit(args: string[]): Promise<number> 
       devinternLabelOps: defaultDevinternLabelOps,
       firstTask: { sampleTicketOps: defaultSampleTicketOps },
       dryRunQuery: async (query) => {
+        // A fresh client each time: going back to the tracker step can change the credentials.
+        trackerManager.reset();
         const result = await trackerManager.getClient().searchTasks(query);
         return result.tasks.length;
       },
@@ -544,7 +548,7 @@ async function runWorkerDaemon(args: string[]): Promise<void> {
       verbose = true;
     } else if (arg === "--help" || arg === "-h") {
       console.log(
-        "Usage: devintern worker [init|login|scaffold|add-repo|add|cancel|run-now|doctor] [options]",
+        "Usage: devintern worker [init|login|scaffold|add-repo|add|cancel|run-now|restart|doctor] [options]",
       );
       console.log("       devintern worker connect [target] [--workspace <path>]");
       console.log(
@@ -577,6 +581,7 @@ async function runWorkerDaemon(args: string[]): Promise<void> {
       console.log("  cancel              Cancel a pending ad-hoc task before it starts");
       console.log("  connect             Configure relay integrations or Sentry auto-fixes");
       console.log("  run-now             One immediate drain, ignoring working windows");
+      console.log("  restart             Restart the worker after running jobs finish");
       console.log("  doctor              Check workspace readiness without starting the worker");
       console.log("  service             Install, start, stop, or inspect the background service");
       console.log("");
@@ -760,6 +765,17 @@ async function startWorkspaceDaemon(
 }
 
 /**
+ * `devintern worker restart --when-idle` — restart the running worker without
+ * interrupting jobs. Never starts a worker.
+ */
+async function runWorkerRestartSubcommand(args: string[]): Promise<never> {
+  const { runWorkerRestartCommand } = await import("./restart-command");
+  const exitCode = await runWorkerRestartCommand(args);
+  await flushAnalytics();
+  return exitAfterFlush(exitCode);
+}
+
+/**
  * Dispatch `devintern worker <subcommand>`.
  *
  * Each subcommand owns its argument parsing and exits on completion; the
@@ -774,6 +790,7 @@ export async function runWorkerCli(args: string[]): Promise<void> {
   if (subcommand === "add") return runWorkerAddSubcommand(rest);
   if (subcommand === "cancel") return runWorkerCancelSubcommand(rest);
   if (subcommand === "run-now") return runWorkerRunNowSubcommand(rest);
+  if (subcommand === "restart") return runWorkerRestartSubcommand(rest);
   if (subcommand === "init") return runWorkerInitSubcommand(rest);
   if (subcommand === "login") return runWorkerLoginSubcommand(rest);
   if (subcommand === "doctor") return runWorkerDoctorSubcommand(rest);

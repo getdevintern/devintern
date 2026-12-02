@@ -455,6 +455,8 @@ export class FakeTrelloTracker implements TrackerFixture {
       ]);
     }
     if (path === "/search") return this.search(url);
+    const boardMatch = path.match(/^\/boards\/([^/]+)$/);
+    if (boardMatch?.[1]) return this.getBoard(boardMatch[1]);
 
     const listsMatch = path.match(/^\/boards\/([^/]+)\/lists$/);
     if (listsMatch?.[1]) return this.getLists(listsMatch[1]);
@@ -532,6 +534,13 @@ export class FakeTrelloTracker implements TrackerFixture {
       const searchable = `${card.name}\n${card.desc}`.toLowerCase();
       return search.terms.every((term) => searchable.includes(term.toLowerCase()));
     });
+  }
+
+  /** `GET /1/boards/:id` (short id resolution); Trello's plain-text 404 for an unknown board. */
+  private getBoard(boardId: string): Response {
+    const board = this.findBoard(boardId);
+    if (!board) return textResponse("The requested resource was not found.", 404);
+    return json({ id: board.id, name: board.name, shortLink: board.shortLink });
   }
 
   private getLists(boardId: string): Response {

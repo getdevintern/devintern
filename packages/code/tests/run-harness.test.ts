@@ -890,15 +890,20 @@ describe("runAgentHarness git delivery", () => {
       );
     });
 
-    test("status=done with no changes still fails on an ad-hoc task", async () => {
-      process.env[RUN_ORIGIN_ENV] = "local";
-      scenario.stdout = "Done.\n<!-- devintern:outcome status=done -->\n";
-      commitResult = { success: false, message: "No changes to commit" };
+    for (const run of IN_SCOPE_RUNS) {
+      test(`${run.name} with status=done and no changes succeeds without a noop reason`, async () => {
+        run.setup();
+        activeContext();
+        scenario.stdout = "Filed the ticket.\n<!-- devintern:outcome status=done -->\n";
+        commitResult = { success: false, message: "No changes to commit" };
 
-      await expect(runAgentHarness({ ...baseInput(), createPr: true })).rejects.toThrow(
-        "Implementation was not committed",
-      );
-    });
+        await runAgentHarness({ ...baseInput(), createPr: true });
+
+        expect(deliveryEvents).toEqual(["commit"]);
+        expect(hookCalls).toBe(0);
+        expect(runContext.activeTaskContext?.noopDeliveryReason).toBeUndefined();
+      });
+    }
 
     test("status=partial with no changes still fails on an ad-hoc task", async () => {
       process.env[RUN_ORIGIN_ENV] = "local";
@@ -922,11 +927,15 @@ describe("runAgentHarness git delivery", () => {
       expect(runContext.activeTaskContext?.noopDeliveryReason).toBeUndefined();
     });
 
-    for (const origin of [undefined, "worker"]) {
-      test(`a tracker-ticket run (origin ${origin ?? "unset"}) with status=noop still fails`, async () => {
+    for (const [origin, status, report] of [
+      [undefined, "noop", NOOP_REPORT],
+      ["worker", "noop", NOOP_REPORT],
+      ["worker", "done", "Done.\n<!-- devintern:outcome status=done -->\n"],
+    ] as const) {
+      test(`a tracker-ticket run (origin ${origin ?? "unset"}) with status=${status} still fails`, async () => {
         if (origin) process.env[RUN_ORIGIN_ENV] = origin;
         activeContext();
-        scenario.stdout = NOOP_REPORT;
+        scenario.stdout = report;
         commitResult = { success: false, message: "No changes to commit" };
 
         await expect(runAgentHarness({ ...baseInput(), createPr: true })).rejects.toThrow(

@@ -4,12 +4,13 @@
  * ```toml
  * [notifications]
  * dashboard_url = "https://box.tailnet.ts.net"   # optional link base
- * timezone = "Europe/Berlin"                      # optional, for digest_time
+ * timezone = "Europe/Berlin"                      # optional, for digest_time and weekly_recap
  *
  * [notifications.slack]
  * url_env = "SLACK_WEBHOOK_URL"                   # URL lives in the workspace .env
  * min_severity = "high"
  * digest_time = "09:00"
+ * weekly_recap = true                             # Monday recap at digest_time (else 09:00)
  * ```
  *
  * One table per channel type (`desktop`, `slack`, `webhook`); a present table
@@ -63,6 +64,8 @@ export interface NotificationChannelConfig {
   notifyResolved: boolean;
   /** Send a daily digest at this local time. */
   digestTime?: DailyTime;
+  /** Send a weekly recap on Monday (at `digestTime`, else 09:00). Off by default. */
+  weeklyRecap?: boolean;
   /** Inline endpoint (webhook only; never Slack). */
   url?: string;
   /** Env var holding the endpoint URL (Slack, webhook). */
@@ -75,7 +78,7 @@ export interface NotificationChannelConfig {
 export interface NotificationsSettings {
   /** Base for dashboard links; derived from the dashboard config when absent. */
   dashboardUrl?: string;
-  /** IANA timezone for `digest_time`; machine local time when absent. */
+  /** IANA timezone for `digest_time` and the weekly recap; machine local time when absent. */
   timezone?: string;
   /** Enabled channels, in `desktop`, `slack`, `webhook` order. */
   channels: NotificationChannelConfig[];
@@ -90,6 +93,7 @@ const COMMON_CHANNEL_KEYS = [
   "rate_limit_minutes",
   "notify_resolved",
   "digest_time",
+  "weekly_recap",
 ];
 const CHANNEL_KEYS: Record<NotificationChannelType, Set<string>> = {
   desktop: new Set(COMMON_CHANNEL_KEYS),
@@ -201,6 +205,8 @@ function parseChannel(
     else errors.push(`${label}.digest_time must be a local time "HH:MM", e.g. "09:00".`);
   }
 
+  const weeklyRecap = readOptionalBoolean(table, "weekly_recap", label, errors) ?? false;
+
   const channel: NotificationChannelConfig = {
     type,
     minSeverity,
@@ -209,6 +215,7 @@ function parseChannel(
     rateLimitMinutes,
     notifyResolved,
     ...(digestTime ? { digestTime } : {}),
+    ...(weeklyRecap ? { weeklyRecap } : {}),
   };
 
   if (type === "slack") {

@@ -50,7 +50,10 @@ export function initInjectedTaskSchema(db: Database): void {
       started_at INTEGER,
       finished_at INTEGER,
       team TEXT,
-      parent_run_id INTEGER
+      parent_run_id INTEGER,
+      agent_harness TEXT,
+      agent_model TEXT,
+      agent_effort TEXT
     )
   `);
   db.run(`
@@ -99,6 +102,10 @@ export function initInjectedTaskSchema(db: Database): void {
     "stack_notice",
     "cancelled_by",
     "cancel_reason",
+    // Per-task agent selection (dashboard "New task" advanced options).
+    "agent_harness",
+    "agent_model",
+    "agent_effort",
   ]) {
     if (!columns.some((column) => column.name === name)) {
       addColumnIfMissing(db, `${name} TEXT`);

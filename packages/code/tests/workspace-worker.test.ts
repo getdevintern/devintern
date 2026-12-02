@@ -10,20 +10,25 @@ import type { RepoConfig } from "../src/lib/workspace/config";
 import { applyWorkspaceConfig } from "../src/lib/workspace/config-reload";
 import {
   buildFleetEventAcquirers,
+  buildFleetEvents,
+} from "../src/lib/workspace/fleet-event-acquirers";
+import { createWorkerRuntime } from "../src/lib/workspace/worker-runtime";
+import {
   buildInjectedTaskAcquirer,
-  buildRetryQueueAcquirer,
+  isHarnessChainPaused,
+} from "../src/lib/workspace/worker-sources";
+import { buildRetryQueueAcquirer } from "../src/lib/workspace/retry-queue-builder";
+import {
   createFleetTaskExecutor,
   createWorkspaceTaskAcquirer,
   errorMonitorTaskArgs,
   fleetTaskArgs,
-  isHarnessChainPaused,
+  MAX_DEBUG_WORKTREES_PER_TASK,
   resolveActionedSource,
-  resolveWorkspaceAutomationContext,
-  startWorktreeSweeper,
-  sweepAllWorktrees,
-} from "../src/lib/workspace/workspace-worker";
-import type { FleetTask, RepoManagerLike } from "../src/lib/workspace/workspace-worker";
-import { MAX_DEBUG_WORKTREES_PER_TASK } from "../src/lib/workspace/fleet-executor";
+} from "../src/lib/workspace/fleet-executor";
+import { resolveWorkspaceAutomationContext } from "../src/lib/workspace/schedule-context";
+import { startWorktreeSweeper, sweepAllWorktrees } from "../src/lib/workspace/worker-maintenance";
+import type { FleetTask, RepoManagerLike } from "../src/lib/workspace/fleet-executor";
 import { InjectedTaskStore } from "../src/lib/state/injected-tasks";
 import type { InjectedTask } from "../src/lib/state/injected-tasks";
 import { ScheduledRetryStore, isRunRetriable } from "../src/lib/state/run-retry";
@@ -749,6 +754,30 @@ describe("createFleetTaskExecutor serialization", () => {
     expect(repoManager.calls.some((call) => call.startsWith("remove:"))).toBe(false);
   });
 
+  test("a pinned run gates on its own harness window, not the chain", async () => {
+    const limited = new Set(["codex"]);
+    const run = (harness: string, chainExhausted: boolean, key: string) =>
+      createFleetTaskExecutor(
+        {
+          config: CONFIG,
+          workspaceDir,
+          skips: state.skips,
+          repoManager,
+          runTask: async () => true,
+          isHarnessExhausted: () => chainExhausted,
+          harnessLimitedUntil: (name) => (limited.has(name) ? Date.now() + 3_600_000 : null),
+        },
+        { agentSelection: { harness } },
+      )(key, toRoutableTask({ key, labels: ["backend"], components: [] }));
+
+    // Limited pin, free chain: defers before touching git.
+    expect(await run("codex", false, "T-PIN-LIMITED")).toBe("deferred");
+    expect(repoManager.calls).not.toContain("worktree:backend:T-PIN-LIMITED");
+    // Free pin, exhausted chain: still runs.
+    expect(await run("claude", true, "T-PIN-FREE")).toBe(true);
+    expect(repoManager.calls).toContain("worktree:backend:T-PIN-FREE");
+  });
+
   test("a persisted retry repo bypasses lossy task-key-only rerouting", async () => {
     const executor = createFleetTaskExecutor(
       {
@@ -964,6 +993,122 @@ describe("buildInjectedTaskAcquirer", () => {
       expect(observed?.args).toEqual(["--create-pr", "--auto-review"]);
       expect(repoManager.calls).toContain("worktree:backend:local-bump-deps");
       expect(store.getById(task.id)?.status).toBe("done");
+    } finally {
+      store.close();
+    }
+  });
+
+  test("pins the harness and applies the model/effort chosen for the task", async () => {
+    const repoManager = new FakeRepoManager(workspaceDir);
+    const store = new InjectedTaskStore(join(workspaceDir, "injected-tasks.db"));
+    try {
+      store.enqueue({
+        taskKey: "local-pinned",
+        repo: "backend",
+        title: "Pinned",
+        body: "",
+        taskFile: join(workspaceDir, "injected", "local-pinned.md"),
+        agent: { harness: "codex", model: "gpt-5.2", effort: "high" },
+      });
+      store.enqueue({
+        taskKey: "local-default",
+        repo: "backend",
+        title: "Default",
+        body: "",
+        taskFile: join(workspaceDir, "injected", "local-default.md"),
+      });
+
+      const observed = new Map<
+        string,
+        { env: Record<string, string | undefined>; harnessPin?: string }
+      >();
+      const acquirer = buildInjectedTaskAcquirer(
+        {
+          config: CONFIG,
+          workspaceDir,
+          skips: state.skips,
+          repoManager,
+          runTask: async (taskRef, _args, options) => {
+            observed.set(taskRef, { env: options.env, harnessPin: options.harnessPin });
+            return true;
+          },
+        },
+        store,
+      );
+
+      await acquirer.tick();
+      await acquirer.tick();
+
+      const pinned = observed.get(join(workspaceDir, "injected", "local-pinned.md"));
+      expect(pinned?.harnessPin).toBe("codex");
+      expect(pinned?.env.AGENT_HARNESS).toBe("codex");
+      expect(pinned?.env.CODEX_MODEL).toBe("gpt-5.2");
+      expect(pinned?.env.AGENT_EFFORT).toBe("high");
+
+      const plain = observed.get(join(workspaceDir, "injected", "local-default.md"));
+      expect(plain).toBeDefined();
+      expect(plain?.harnessPin).toBeUndefined();
+    } finally {
+      store.close();
+    }
+  });
+
+  test("automations-only mode blocks a dependent row instead of gating it on PRs", async () => {
+    const config = parseWorkspaceConfig(`
+[workspace]
+mode = "automations_only"
+
+[defaults]
+tracker = "markdown"
+
+[[repos]]
+name = "backend"
+remote = "git@github.com:acme/backend.git"
+`);
+    const repoManager = new FakeRepoManager(workspaceDir);
+    const store = new InjectedTaskStore(join(workspaceDir, "injected-tasks.db"));
+    try {
+      store.enqueue({
+        taskKey: "local-base",
+        repo: "backend",
+        title: "Base",
+        body: "",
+        taskFile: join(workspaceDir, "injected", "local-base.md"),
+      });
+      const { task } = store.enqueue({
+        taskKey: "local-next",
+        repo: "backend",
+        title: "Next",
+        body: "",
+        taskFile: join(workspaceDir, "injected", "local-next.md"),
+        dependsOn: ["local-base"],
+        dependencyMode: "stacked",
+      });
+      const ran: string[] = [];
+      const acquirer = buildInjectedTaskAcquirer(
+        {
+          config,
+          workspaceDir,
+          skips: state.skips,
+          repoManager,
+          runTask: async (taskRef) => {
+            ran.push(taskRef);
+            return true;
+          },
+        },
+        store,
+        false,
+        state.workerState,
+      );
+
+      await acquirer.tick();
+
+      // The dependency-free row still runs; the dependent one never does.
+      expect(ran).toEqual([join(workspaceDir, "injected", "local-base.md")]);
+      const row = store.getById(task.id);
+      expect(row?.status).toBe("pending");
+      expect(row?.dependencyState).toBe("blocked");
+      expect(row?.dependencyReason).toContain('"automations_only" opens none');
     } finally {
       store.close();
     }
@@ -1238,6 +1383,134 @@ remote = "git@github.com:acme/frontend.git"
       else process.env.TASK_TRACKER = savedTracker;
       store.close();
     }
+  });
+});
+
+describe("buildInjectedTaskAcquirer live concurrency limits", () => {
+  let workspaceDir: string;
+  let state: WorkspaceState;
+  let store: InjectedTaskStore;
+
+  beforeEach(() => {
+    workspaceDir = join(
+      tmpdir(),
+      `ws-injected-limits-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    );
+    mkdirSync(workspaceDir, { recursive: true });
+    state = openWorkspaceState(workspaceDir);
+    store = new InjectedTaskStore(join(workspaceDir, "injected-tasks.db"));
+  });
+
+  afterEach(() => {
+    store.close();
+    state.close();
+    rmSync(workspaceDir, { recursive: true, force: true });
+  });
+
+  /** Live config with the given caps (reloads mutate this instance in place). */
+  function liveConfig(maxConcurrency: number, maxConcurrencyPerRepo: number) {
+    return parseWorkspaceConfig(`
+[defaults]
+tracker = "markdown"
+
+[workspace.execution]
+isolation = "best_effort_host"
+max_concurrency = ${maxConcurrency}
+max_concurrency_per_repo = ${maxConcurrencyPerRepo}
+
+[[repos]]
+name = "backend"
+remote = "git@github.com:acme/backend.git"
+`);
+  }
+
+  /** Acquirer whose runs block until released, so in-flight counts are observable. */
+  function blockingAcquirer(config: ReturnType<typeof liveConfig>) {
+    const running: string[] = [];
+    const releases: Array<() => void> = [];
+    const acquirer = buildInjectedTaskAcquirer(
+      {
+        config,
+        workspaceDir,
+        skips: state.skips,
+        repoManager: new FakeRepoManager(workspaceDir),
+        runTask: async (taskRef) => {
+          running.push(taskRef);
+          await new Promise<void>((resolve) => releases.push(resolve));
+          return true;
+        },
+      },
+      store,
+    );
+    return { acquirer, running, releases };
+  }
+
+  function enqueue(count: number): void {
+    for (let index = 1; index <= count; index++) {
+      store.enqueue({
+        taskKey: `local-task-${index}`,
+        repo: "backend",
+        title: `Task ${index}`,
+        body: "",
+        taskFile: join(workspaceDir, "injected", `local-task-${index}.md`),
+      });
+    }
+  }
+
+  async function settle(): Promise<void> {
+    for (let i = 0; i < 20; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+
+  test("a reloaded max_concurrency raises the worker add cap without a restart", async () => {
+    const config = liveConfig(1, 1);
+    const { acquirer, running, releases } = blockingAcquirer(config);
+    enqueue(3);
+
+    void acquirer.tick();
+    await settle();
+    expect(running).toHaveLength(1);
+
+    // Reload: applyWorkspaceConfig swaps the live config's sections in place.
+    applyWorkspaceConfig(config, liveConfig(3, 3));
+    void acquirer.tick();
+    await settle();
+    expect(running).toHaveLength(3);
+
+    for (const release of releases) release();
+    await settle();
+  });
+
+  test("a lowered max_concurrency_per_repo holds the next task until the repo is under it", async () => {
+    const config = liveConfig(3, 2);
+    const { acquirer, running, releases } = blockingAcquirer(config);
+    enqueue(3);
+
+    void acquirer.tick();
+    await settle();
+    expect(running).toHaveLength(2);
+
+    applyWorkspaceConfig(config, liveConfig(3, 1));
+    // Two already running: both keep running, the third stays pending.
+    void acquirer.tick();
+    await settle();
+    expect(running).toHaveLength(2);
+
+    // One finishing still leaves the repo at the new limit.
+    releases[0]!();
+    await settle();
+    void acquirer.tick();
+    await settle();
+    expect(running).toHaveLength(2);
+
+    // Below the limit: the next task starts.
+    releases[1]!();
+    await settle();
+    void acquirer.tick();
+    await settle();
+    expect(running).toHaveLength(3);
+
+    for (const release of releases) release();
+    await settle();
   });
 });
 
@@ -1754,11 +2027,9 @@ remote = "https://forgejo.example/acme/forgejo.git"
     }) as unknown as typeof fetch;
 
     try {
-      const intervalUpdaters: Array<(seconds: number) => void> = [];
-      const hooksOut: {
-        hooks?: import("../src/lib/workspace/workspace-worker").FleetEventReloadHooks;
-      } = {};
-      const acquirers = await buildFleetEventAcquirers({
+      const runtime = createWorkerRuntime(nonGithub);
+      const intervalChanges: number[] = [];
+      const { acquirers, controls } = await buildFleetEvents({
         config: nonGithub,
         workspaceDir,
         state,
@@ -1766,8 +2037,7 @@ remote = "https://forgejo.example/acme/forgejo.git"
         searchTasks: async () => ({ tasks: [] }),
         query: "status=todo",
         intervalSeconds: 60,
-        intervalUpdaters,
-        reloadHooksOut: hooksOut,
+        runtime,
       });
 
       expect(acquirers.map((acquirer) => acquirer.name)).toEqual([
@@ -1775,19 +2045,35 @@ remote = "https://forgejo.example/acme/forgejo.git"
         "poll:ci-failures",
         "poll:auto-merge",
       ]);
-      expect(hooksOut.hooks?.mentionSweepRepos()).toEqual([]);
+      expect(controls?.mentionSweepRepos()).toEqual([]);
 
       // Live reload adds two GitHub repos; reconciling attaches their sweeps
-      // without a restart.
-      applyWorkspaceConfig(nonGithub, CONFIG);
-      hooksOut.hooks?.reconcileMentionSweeps();
-      expect(hooksOut.hooks?.mentionSweepRepos()).toEqual(["acme/backend", "acme/frontend"]);
-      expect(intervalUpdaters.length).toBeGreaterThanOrEqual(2);
+      // without a restart, and they follow later poll_interval changes.
+      const MentionSweep = (await import("../src/lib/acquirers/mention-sweep"))
+        .MentionSweepAcquirer;
+      const updateSpy = spyOn(MentionSweep.prototype, "updateInterval").mockImplementation(
+        (seconds: number) => {
+          intervalChanges.push(seconds);
+        },
+      );
+      try {
+        applyWorkspaceConfig(nonGithub, CONFIG);
+        runtime.applyConfig(nonGithub);
+        expect(controls?.mentionSweepRepos()).toEqual(["acme/backend", "acme/frontend"]);
+        runtime.applyConfig({
+          ...nonGithub,
+          defaults: { ...nonGithub.defaults, pollIntervalSeconds: 17 },
+        });
+        expect(intervalChanges).toEqual([17, 17]);
 
-      // Removing a repo stops its sweep on the next reload.
-      applyWorkspaceConfig(nonGithub, FRONTEND_ONLY_CONFIG);
-      hooksOut.hooks?.reconcileMentionSweeps();
-      expect(hooksOut.hooks?.mentionSweepRepos()).toEqual(["acme/frontend"]);
+        // Removing a repo stops its sweep on the next reload.
+        applyWorkspaceConfig(nonGithub, FRONTEND_ONLY_CONFIG);
+        runtime.applyConfig(nonGithub);
+        expect(controls?.mentionSweepRepos()).toEqual(["acme/frontend"]);
+      } finally {
+        updateSpy.mockRestore();
+        await runtime.stop();
+      }
     } finally {
       globalThis.fetch = originalFetch;
       if (savedToken === undefined) delete process.env.GITHUB_TOKEN;

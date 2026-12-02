@@ -40,6 +40,7 @@ import { resolveDashboardPort } from "./dashboard-port";
 import { entitlementCheck } from "./worker-entitlement";
 import type { WorkerEntitlementLike } from "./worker-entitlement";
 import { defaultQueryZeroMatchHint } from "../trackers/capabilities";
+import { trackerRepoNotice } from "../trackers/github/tracker-repo-notice";
 import { createTrackerClient, trackerRequiredEnv } from "../trackers/manager";
 import { redactUrlCredentials } from "./dashboard-workspace";
 import {
@@ -47,7 +48,8 @@ import {
   hasConfiguredCredentialHelper,
   redactGitCredentials,
 } from "../utils/git-credentials";
-import { collectHarnessPreflight } from "../agent/sandbox";
+import { codexOwnSandboxNote, collectHarnessPreflight } from "../agent/sandbox";
+import { primaryHarnessName } from "../agent/selection";
 import { resolveWorkerStatus } from "./dashboard-api";
 import type { WorkerStatusView } from "./dashboard-api";
 import type { ReadinessCheck } from "./readiness";
@@ -55,6 +57,8 @@ import { defaultCheckHarness, harnessEnvScopes } from "./harness-readiness";
 import type { HarnessEnvScope } from "./harness-readiness";
 import { notificationDoctorCheck } from "../notifications/delivery/doctor";
 import { gitCommitIdentityCheck } from "./git-identity-readiness";
+import { isAutomationsOnly } from "../workspace/worker-mode";
+import { workSourcesCheck } from "./work-sources-readiness";
 import { relayReadinessCheck } from "./relay-readiness";
 import type { GitIdentityCheckInput } from "./git-identity-readiness";
 import { workerLivenessCheck } from "./worker-liveness-readiness";
@@ -398,17 +402,44 @@ export async function defaultCheckSandbox(env: Env): Promise<ReadinessCheck> {
   const label = "Agent sandbox";
   const configured = env.AGENT_SANDBOX || "none";
   const hint =
-    "Set AGENT_SANDBOX in the workspace .env to none, auto, native, nono, or docker; run `devintern sandbox` for setup steps";
+    "Set AGENT_SANDBOX in the workspace .env to none, auto, native, nono, docker, or container; run `devintern sandbox` for setup steps";
   const removed = removedSandboxProviderMessage(configured);
   if (removed) {
     return { id: "sandbox", label, status: "fail", detail: `${configured}: ${removed}`, hint };
   }
+  const primaryHarness = primaryHarnessName(env.AGENT_HARNESS);
+  const codexHint =
+    "Load the bwrap AppArmor profile (https://devintern.com/docs/code/sandboxing#native-sandbox-on-ubuntu-2310-and-later) or set AGENT_SANDBOX=nono";
+  const codexCheck = async (
+    detections?: Awaited<ReturnType<typeof detectSandboxProviders>>,
+  ): Promise<ReadinessCheck | undefined> => {
+    if (process.platform !== "linux" || primaryHarness !== "codex") return undefined;
+    const note = codexOwnSandboxNote(
+      detections ?? (await detectSandboxProviders()),
+      configured,
+      primaryHarness,
+      process.platform,
+      activeSandboxName(),
+    );
+    if (!note?.fails) return undefined;
+    return {
+      id: "sandbox",
+      label,
+      status: "fail",
+      detail: `${configured}: ${note.message}`,
+      hint: codexHint,
+    };
+  };
   if (configured === "none") {
+    const codex = await codexCheck().catch(() => undefined);
+    if (codex) return codex;
     return { id: "sandbox", label, status: "ok", detail: "none (agents run unsandboxed)" };
   }
   try {
     const detections = await detectSandboxProviders();
     const activeSandbox = activeSandboxName();
+    const codex = await codexCheck(detections);
+    if (codex) return codex;
     if (configured !== "auto") {
       const chosen = detections.find((d) => d.provider.name === configured);
       if (!chosen) {
@@ -566,6 +597,7 @@ function polledSources(
   workspaceDir: string,
   processEnv: Env,
 ): PolledSource[] {
+  if (isAutomationsOnly(config)) return [];
   if (config.teams.length > 0) {
     return config.teams.map((team) => {
       const location = team.envFile
@@ -595,38 +627,6 @@ function polledSources(
       credentialLocation: workspaceEnvPath(workspaceDir),
     },
   ];
-}
-
-/** Report the empty work-source state instead of letting the worker idle silently. */
-function workSourcesCheck(config: WorkspaceConfig, manualOnlyRepos: string[] = []): ReadinessCheck {
-  const queries = config.teams.length > 0 ? config.teams.length : config.defaults.taskQuery ? 1 : 0;
-  const detail =
-    `${plural(queries, "tracker query", "tracker queries")}, ${plural(config.automations.length, "automation")}, ` +
-    `${plural(config.errorMonitors.length, "error monitor")}, ${plural(config.repos.length, "repo")}`;
-  if (config.repos.length === 0) {
-    return {
-      id: "work-sources",
-      label: "Work sources",
-      status: "warn",
-      detail,
-      hint:
-        manualOnlyRepos.length > 0
-          ? `${manualOnlyRepos.map((name) => `"${name}"`).join(", ")} ${manualOnlyRepos.length === 1 ? "is" : "are"} ` +
-            "manual-only (registered by `devintern init`); run `devintern worker add-repo` in its checkout " +
-            "so the worker uses it"
-          : "Add a repository with `devintern worker add-repo` (run inside its checkout)",
-    };
-  }
-  if (queries === 0 && config.automations.length === 0 && config.errorMonitors.length === 0) {
-    return {
-      id: "work-sources",
-      label: "Work sources",
-      status: "warn",
-      detail,
-      hint: "Set [defaults].task_query, add a [[teams]] entry, or add [[automations]] so the worker has work to acquire",
-    };
-  }
-  return { id: "work-sources", label: "Work sources", status: "ok", detail };
 }
 
 /** Checks that need a parsed config: work sources, credentials, queries, repos. */
@@ -693,6 +693,20 @@ async function collectConfigScopedChecks(
       label: "Tracker credentials",
       status: "ok",
       detail: source.name,
+    });
+  }
+
+  // 2a. GitHub Issues in a repository the worker does not open PRs in: legitimate, so info only.
+  const prRepos = config.repos.map((repo) => gitHubSlugFromRemote(repo.remote));
+  for (const source of sources) {
+    if (source.tracker !== "github") continue;
+    const notice = trackerRepoNotice(source.env.GITHUB_REPO, prRepos);
+    if (!notice) continue;
+    checks.push({
+      id: "tracker-repo",
+      label: "Tracker repository",
+      status: "ok",
+      detail: `${notice} (fine if intended; otherwise fix GITHUB_REPO)`,
     });
   }
 
@@ -802,7 +816,9 @@ async function collectConfigScopedChecks(
   }
 
   // 4a. CI status access (auto-merge / CI fixes only)
-  checks.push(...(await ciPermissionChecks({ config, workspaceDir, offline, timeoutMs, deps })));
+  if (!isAutomationsOnly(config)) {
+    checks.push(...(await ciPermissionChecks({ config, workspaceDir, offline, timeoutMs, deps })));
+  }
 }
 
 /**

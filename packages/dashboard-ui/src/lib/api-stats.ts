@@ -1,4 +1,23 @@
-/** `/api/stats` "shipped" types (see packages/code/src/lib/observability/dashboard-stats.ts). */
+/** `/api/stats` types split out of `api.ts` (see packages/code/src/lib/observability/dashboard-stats.ts). */
+
+import type { RunOrigin } from "@/lib/api";
+
+/** One non-empty local weekday × hour bucket for one origin. */
+export interface RunActivityCell {
+  origin: RunOrigin;
+  /** 0 = Monday … 6 = Sunday. */
+  weekday: number;
+  hour: number;
+  starts: number;
+  /** Agent time in this hour; overlapping runs add up. */
+  busyMs: number;
+}
+
+export interface RunActivity {
+  /** IANA timezone the buckets are expressed in. */
+  timezone: string;
+  cells: RunActivityCell[];
+}
 
 /** One week of {@linkcode StatsShipped}; buckets match `mergedPrsPerWeek`. */
 export interface StatsShippedWeek {

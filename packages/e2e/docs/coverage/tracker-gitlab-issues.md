@@ -35,8 +35,16 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: task trackers
 - Status: `default`
 - Evidence: `tests/local/tracker-gitlab-issues-estimation.test.ts`, `providers/fake-gitlab-issues.ts`; run with `bun run --filter @devintern/e2e test`
-- Missing: Estimation against a live GitLab instance; `--query` selection and `--skip-comments` with `--estimate`; scheduled `[[estimations]]` sweeps for GitLab; the run output states only that no story points field exists, the comment-only wording is in `--help`.
-- Last reviewed: 2026-11-23
+- Missing: Estimation against a live GitLab instance; ~~`--query` selection and `--skip-comments` with `--estimate`~~ (covered, gap `e2e-tracker-gitlab-issues-estimate-query-skip-comments`); ~~scheduled `[[estimations]]` sweeps for GitLab~~ (covered by the row below); free-text `search` and `assignee:` qualifiers in an estimation query; the run output states only that no story points field exists, the comment-only wording is in `--help`. Observed (unconfirmed intent): `--skip-comments --estimate` on GitLab writes nothing, then counts the attempt as failed (`Estimation wrote nothing to the tracker`), records a `failed` run, and exits 1. The docs define only that no comment is posted, so the test asserts the no-write part and logs the rest.
+- Last reviewed: 2026-12-01
+
+### GitLab Issues: scheduled `[[estimations]]` sweep (gap `e2e-tracker-gitlab-issues-scheduled-estimation`)
+
+- Surface: External dependency: task trackers
+- Status: `default`
+- Evidence: `tests/local/worker-gitlab-issues-scheduled-estimation.test.ts`, `providers/fake-gitlab-issues.ts`, `helpers/worker.ts` (`estimations`), `helpers/recording-proxy.ts`; run with `bun run --filter @devintern/e2e test`
+- Missing: A sweep against a live GitLab instance; cron schedules, `team`-scoped GitLab estimations, and usage-limit aborts mid-sweep for GitLab (covered generically for other trackers only); more than 100 matches (the client reads one page).
+- Last reviewed: 2026-12-01
 
 ### GitLab Issues: issue URL task arguments (offline fake)
 
@@ -96,7 +104,7 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 
 ## Test notes
 
-`tests/local/worker-gitlab-issues-dependencies.test.ts`, `tests/local/tracker-gitlab-issues-estimation.test.ts`, and `tests/local/tracker-gitlab-issues-url-forms.test.ts` run in the default offline suite and needs no GitLab account, token, or container:
+`tests/local/worker-gitlab-issues-dependencies.test.ts`, `tests/local/worker-gitlab-issues-scheduled-estimation.test.ts`, `tests/local/tracker-gitlab-issues-estimation.test.ts`, and `tests/local/tracker-gitlab-issues-url-forms.test.ts` run in the default offline suite and need no GitLab account, token, or container:
 
 ```sh
 bun run --filter @getdevintern/code build
@@ -117,6 +125,18 @@ Scenarios:
 - The first run posts exactly one estimation note on the selected issue and writes nothing else: title, description, labels, and state are unchanged. It records one `estimate` run, writes no branch or commit, and leaves the decoy untouched.
 - A second run on the unchanged issue is skipped before the agent is called.
 - After a human edit, the next run rewrites the same note in place (`PUT …/notes/:note_id`) with the new points, with no second note.
+- `--query "is:open label:e2e-needs-estimate" --estimate` sends one issue list with `state=opened&labels=e2e-needs-estimate` (no free-text `search`), posts one note on each of the two labelled open issues, records two `estimate` runs, and never writes to an open unlabelled decoy or a closed labelled decoy.
+- `--query … --estimate --skip-comments` calls the agent once but writes nothing to the issue (no note, label, or `updated_at` change) and logs both `Skipping estimation comment (--skip-comments)` and `No story points field found`. The docs (`usage.md`) define only that no comment is posted. The exit code (1) and the `failed` run record with `Estimation wrote nothing to the tracker` are printed by the test as `[observed]`, not asserted.
+
+`tests/local/worker-gitlab-issues-scheduled-estimation.test.ts` runs a real `devintern worker` with `[defaults].tracker = "gitlab"` pointed at the fake and one `[[estimations]]` entry (`interval = "15m"`, `query = "is:open label:e2e-needs-estimate"`). Each sweep is made due by stopping the worker, moving the schedule cursor back, and restarting it. It proves:
+
+- The first start only registers the schedule (`interval:15m`) with no search, run, or write.
+- Sweep 1 sends one filtered issue list, posts exactly one estimation note on each of two backdated matching issues, and changes no labels. It records two succeeded `estimate` runs attributed to `gitlab-groom` (no branch, PR, or repo), also shown by `worker runs --json`. A just-created matching issue is selected and skipped (`< 24h`); an open unlabelled decoy and a closed labelled decoy get no write.
+- Sweep 2 on unchanged issues searches again but calls no agent and writes nothing.
+- After a description edit, sweep 3 re-estimates only that issue with a single `PUT …/notes/:note_id` on its existing note (new points, no second note); the other issue is skipped.
+- The bare remote and seed checkout stay at the fixture commit, the refusing recording proxy sees no request, the fake sees no unrouted or 401 request, the token is absent from the worker log, and the worker stops gracefully.
+
+Prerequisites are the built CLI and `git`. The test owns its temporary root, the fake, and the proxy, and releases each in `finally` independently, reporting any that fail.
 
 `tests/local/tracker-gitlab-issues-url-forms.test.ts` passes three issue URLs to one batch run: `<base>/<project>/-/issues/<iid>`, the legacy `<base>/<project>/issues/<iid>/` with a trailing slash, and `…/-/issues/<iid>?scope=all#note_…`. Each resolves to its own issue, the same as the bare iid. Each gets a run record keyed by the iid, a `feature/<iid>` branch, its own prompt, a status-label swap, and one implementation note. A decoy carrying the ready label is never written to. A `/-/work_items/<iid>` URL fails with `Invalid GitLab issue reference` and makes no writes or agent call.
 

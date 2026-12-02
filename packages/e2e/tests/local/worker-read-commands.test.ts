@@ -12,7 +12,7 @@
 
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { waitForDashboardHealth } from "../../helpers/dashboard";
 import { proxyEnvironment, startRecordingProxy } from "../../helpers/recording-proxy";
@@ -372,6 +372,23 @@ test.skipIf(!builtCli)(
       );
       const statusText = await worker.runCli(["worker", "status"]);
       expect(statusText.stdout).toContain("Worker:     stopped");
+      expect(statusText.stdout).not.toContain("Daily cap:");
+      // A per-day cap adds today's usage, counted from the run history.
+      const tomlPath = join(worker.workspaceDir, "workspace.toml");
+      writeFileSync(
+        tomlPath,
+        readFileSync(tomlPath, "utf8").replace(
+          "max_concurrency_per_repo = 1",
+          "max_concurrency_per_repo = 1\nmax_runs_per_day = 1",
+        ),
+      );
+      const cappedStatus = await worker.runCli(["worker", "status"]);
+      // `\d+`: the run may have started before midnight when the suite crosses it.
+      expect(cappedStatus.stdout).toMatch(/Daily cap: {2}\d+\/1 runs today/);
+      const cappedJson = JSON.parse(
+        (await worker.runCli(["worker", "status", "--json"])).stdout,
+      ) as { dailyCap?: { maxRunsPerDay: number; runs: number } };
+      expect(cappedJson.dailyCap?.maxRunsPerDay).toBe(1);
       const queueText = await worker.runCli(["worker", "queue"]);
       expect(queueText.stdout).toContain(`blocked: ${cancelled.task_key} was cancelled`);
 

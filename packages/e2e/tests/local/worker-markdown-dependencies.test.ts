@@ -411,3 +411,167 @@ test.skipIf(!existsSync(cliPath))(
   },
   240_000,
 );
+
+test.skipIf(!existsSync(cliPath))(
+  "Markdown Depends-on with several blockers waits until every one of them is done",
+  async () => {
+    const marker = `E2E_DESCRIPTION_MARKER_${crypto.randomUUID()}`;
+    const worker = new MarkdownDependencyWorker(marker, "devintern-e2e-worker-markdown-dep-multi-");
+    await withOwnedWorker(worker, async () => {
+      // One blocker of each pair is already done; the other is still open.
+      blockerTask(worker, "auth-schema", "done");
+      blockerTask(worker, "auth-client", "in-progress");
+      blockerTask(worker, "ui-theme", "done");
+      blockerTask(worker, "ui-icons", "in-progress");
+      // Comma-separated and space-separated lists (docs/code/worker.md).
+      dependentTask(worker, "task-30", marker, ["Depends on: auth-schema, auth-client"]);
+      dependentTask(worker, "task-31", marker, ["Depends on: ui-theme ui-icons"]);
+
+      await startWorker(worker);
+
+      // Both blockers are listed; the reason names only the unfinished one.
+      let held = await waitHeld(worker, "task-30", ["auth-schema", "auth-client"]);
+      expect(held?.dependencyReason, diagnostics(worker)).toBe(
+        "auth-client not done (in-progress)",
+      );
+      held = await waitHeld(worker, "task-31", ["ui-theme", "ui-icons"]);
+      expect(held?.dependencyReason, diagnostics(worker)).toBe("ui-icons not done (in-progress)");
+      await assertHeld(worker, ["task-30", "task-31"]);
+      expect(worker.agentInvocations(), diagnostics(worker)).toEqual([]);
+
+      // --- The last open blocker of the comma list is done: task-30 runs. ---
+      setStatus(worker, "auth-client", "done");
+      touch(worker, "task-30");
+      await assertRunsOnce(worker, "task-30");
+      expect(worker.runRecords("task-31"), diagnostics(worker)).toEqual([]);
+      expect(statusOf(worker, "task-31"), diagnostics(worker)).toBe("todo");
+
+      // --- The last open blocker of the space list is done: task-31 runs. ---
+      setStatus(worker, "ui-icons", "done");
+      touch(worker, "task-31");
+      await assertRunsOnce(worker, "task-31");
+
+      const detail = diagnostics(worker);
+      expect(worker.agentInvocations(), detail).toEqual([
+        { mode: "implement" },
+        { mode: "implement" },
+      ]);
+      for (const blocker of ["auth-schema", "auth-client", "ui-theme", "ui-icons"]) {
+        expect(worker.runRecords(blocker), detail).toEqual([]);
+      }
+    });
+  },
+  240_000,
+);
+
+test.skipIf(!existsSync(cliPath))(
+  "Markdown Depends-on blockers marked complete, completed, or closed release their dependents",
+  async () => {
+    const marker = `E2E_DESCRIPTION_MARKER_${crypto.randomUUID()}`;
+    const worker = new MarkdownDependencyWorker(marker, "devintern-e2e-worker-markdown-dep-done-");
+    // Dependent, its blocker, and the done status the blocker is moved to
+    // (docs/code/worker.md: done, complete(d), closed, or cancel(l)ed).
+    const cases = [
+      { dependent: "task-40", blocker: "export-1", done: "complete" },
+      { dependent: "task-41", blocker: "export-2", done: "completed" },
+      { dependent: "task-42", blocker: "export-3", done: "closed" },
+    ];
+    await withOwnedWorker(worker, async () => {
+      for (const { dependent, blocker } of cases) {
+        blockerTask(worker, blocker, "in-progress");
+        dependentTask(worker, dependent, marker, [`Depends on: ${blocker}`]);
+      }
+
+      await startWorker(worker);
+
+      for (const { dependent, blocker } of cases) {
+        const held = await waitHeld(worker, dependent, [blocker]);
+        expect(held?.dependencyReason, diagnostics(worker)).toBe(
+          `${blocker} not done (in-progress)`,
+        );
+      }
+      await assertHeld(
+        worker,
+        cases.map(({ dependent }) => dependent),
+      );
+      expect(worker.agentInvocations(), diagnostics(worker)).toEqual([]);
+
+      for (const [index, { dependent, blocker, done }] of cases.entries()) {
+        setStatus(worker, blocker, done);
+        touch(worker, dependent);
+        await assertRunsOnce(worker, dependent);
+        // The dependents whose blockers are still open stay held.
+        for (const later of cases.slice(index + 1)) {
+          expect(worker.runRecords(later.dependent), diagnostics(worker)).toEqual([]);
+          expect(statusOf(worker, later.dependent), diagnostics(worker)).toBe("todo");
+        }
+      }
+
+      const detail = diagnostics(worker);
+      expect(worker.agentInvocations(), detail).toEqual(cases.map(() => ({ mode: "implement" })));
+      for (const { blocker } of cases) {
+        expect(worker.runRecords(blocker), detail).toEqual([]);
+      }
+    });
+  },
+  240_000,
+);
+
+test.skipIf(!existsSync(cliPath))(
+  "Markdown Depends-on ignores non-key words and resolves keys by case and with a .md suffix",
+  async () => {
+    const marker = `E2E_DESCRIPTION_MARKER_${crypto.randomUUID()}`;
+    const worker = new MarkdownDependencyWorker(marker, "devintern-e2e-worker-markdown-dep-keys-");
+    await withOwnedWorker(worker, async () => {
+      // `third-party` and `v2` pass the markdown key check (a hyphen or digit)
+      // but are not ticket-shaped, and no such files exist, so they are prose.
+      dependentTask(worker, "task-50", marker, ["Depends on: third-party, v2"]);
+      // Case: the key is lowercase but the file is `Orders-API.md`; the key is
+      // mixed-case but the file is `ledger-9.md`.
+      blockerTask(worker, "Orders-API", "in-progress");
+      blockerTask(worker, "ledger-9", "in-progress");
+      dependentTask(worker, "task-51", marker, ["Depends on: orders-api, Ledger-9"]);
+      // The key is written as its file name, `.md` suffix included.
+      blockerTask(worker, "billing-7", "in-progress");
+      dependentTask(worker, "task-52", marker, ["Depends on: billing-7.md"]);
+
+      await startWorker(worker);
+
+      // task-50 has no blockers and runs straight away.
+      await assertRunsOnce(worker, "task-50");
+      expect(worker.gateCheckedAt("task-50"), diagnostics(worker)).toBeUndefined();
+
+      // Each key resolves to its blocker's file: the reason is the blocker's
+      // own status, not `not found`, and the key is the sanitized file stem.
+      let held = await waitHeld(worker, "task-51", ["orders-api", "ledger-9"]);
+      expect(held?.dependencyReason, diagnostics(worker)).toBe(
+        "orders-api not done (in-progress); ledger-9 not done (in-progress)",
+      );
+      held = await waitHeld(worker, "task-52", ["billing-7"]);
+      expect(held?.dependencyReason, diagnostics(worker)).toBe("billing-7 not done (in-progress)");
+      await assertHeld(worker, ["task-51", "task-52"]);
+      expect(worker.logs, diagnostics(worker)).not.toMatch(
+        /task-5[012] names blockers markdown cannot find/,
+      );
+
+      // --- Marking the blocker files done releases each dependent once. ---
+      setStatus(worker, "Orders-API", "done");
+      setStatus(worker, "ledger-9", "done");
+      touch(worker, "task-51");
+      await assertRunsOnce(worker, "task-51");
+      expect(worker.runRecords("task-52"), diagnostics(worker)).toEqual([]);
+
+      setStatus(worker, "billing-7", "done");
+      touch(worker, "task-52");
+      await assertRunsOnce(worker, "task-52");
+
+      const detail = diagnostics(worker);
+      expect(worker.agentInvocations(), detail).toEqual([
+        { mode: "implement" },
+        { mode: "implement" },
+        { mode: "implement" },
+      ]);
+    });
+  },
+  240_000,
+);

@@ -870,6 +870,62 @@ export class WorkerState {
   }
 
   /**
+   * Closed GitHub agent PRs with no recorded close reason: closed before
+   * reasons were recorded, so stats cannot tell a merge from a plain close.
+   */
+  listAgentPrsMissingCloseReason(): { repo: string; prNumber: number }[] {
+    if (!readColumnNames(this.db, "agent_prs").includes("close_reason")) return [];
+    const rows = this.db
+      .query(
+        `SELECT repo, pr_number FROM agent_prs
+         WHERE provider = 'github' AND state = 'closed' AND close_reason IS NULL`,
+      )
+      .all() as { repo: unknown; pr_number: unknown }[];
+    return rows.flatMap((row) =>
+      isPrRef(row) ? [{ repo: row.repo, prNumber: row.pr_number }] : [],
+    );
+  }
+
+  /**
+   * Fill in how an already-closed agent PR closed (see
+   * {@link listAgentPrsMissingCloseReason}). Unlike {@link markAgentPrClosed}
+   * it has no close side effects, and a merge without a worker-seen time takes
+   * the host's merge time rather than now.
+   *
+   * @returns Whether a row was updated
+   */
+  recordAgentPrCloseReason(
+    repo: string,
+    prNumber: number,
+    reason: AgentPrCloseReason,
+    merge: AgentPrMergeDetails = {},
+  ): boolean {
+    const [hostMergedAt, mergedInto, mergedIntoDefault] = mergeDetailParams(merge);
+    return (
+      this.db.run(
+        `UPDATE agent_prs SET close_reason = ?, updated_at = ?,
+           merged_at = CASE WHEN ? = 'merged' THEN COALESCE(merged_at, ?) ELSE merged_at END,
+           host_merged_at = COALESCE(?, host_merged_at),
+           merged_into = COALESCE(?, merged_into),
+           merged_into_default = COALESCE(?, merged_into_default)
+         WHERE provider = 'github' AND repo = ? AND pr_number = ?
+           AND state = 'closed' AND close_reason IS NULL`,
+        [
+          reason,
+          Date.now(),
+          reason,
+          hostMergedAt,
+          hostMergedAt,
+          mergedInto,
+          mergedIntoDefault,
+          repo,
+          prNumber,
+        ],
+      ).changes > 0
+    );
+  }
+
+  /**
    * Repository and number of every agent-created change request, open or
    * closed, so stats can tell a teammate's PR from the agent's own.
    */

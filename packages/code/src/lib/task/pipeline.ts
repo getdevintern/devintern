@@ -44,6 +44,7 @@ import { finishTaskRun } from "../state/task-run";
 import {
   deliveryDispositionFailure,
   deliveryRunDisposition,
+  noopOutcomeReason,
   outcomeRunDisposition,
 } from "../agent/implementation-outcome";
 import { TaskFormatter } from "../task/formatter";
@@ -308,8 +309,14 @@ export async function settleImplementationRun(input: {
   // into a failure. Resolve it before any tracker transition so a blocked or
   // undelivered markdown task is not written as Done.
   // A no-change delivery accepted on the agent's `noop` marker keeps its
-  // `noop: …` reason so those runs stay queryable.
-  const noopDeliveryReason = runContext.activeTaskContext?.noopDeliveryReason;
+  // `noop: …` reason so those runs stay queryable, and so does a `noop` run
+  // with git off (an automation that opens no PR), which delivers nothing
+  // either way. A git run that delivered changes keeps a plain success.
+  const options = runContext.options as typeof runContext.options | undefined;
+  const gitOff = options !== undefined && !(options.git && options.autoCommit);
+  const noopDeliveryReason =
+    runContext.activeTaskContext?.noopDeliveryReason ??
+    (gitOff && outcome?.status === "noop" ? noopOutcomeReason(outcome) : undefined);
   const disposition = deliveryRunDisposition(
     noopDeliveryReason === undefined
       ? outcomeRunDisposition(outcome)

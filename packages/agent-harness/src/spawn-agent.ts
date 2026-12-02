@@ -198,16 +198,39 @@ export function buildDefaultSandboxPolicy(workingDir: string): SandboxPolicy {
 const SEATBELT_WRAPPERS = new Set(["nono"]);
 
 /**
- * Avoid nested Seatbelt on macOS when an external wrapper contains a harness
- * that also self-sandboxes.
+ * Codex's own sandbox mode when it would have to start nested inside an
+ * external wrapper (nono) and so must be replaced by it.
  *
- * Codex always runs with `--sandbox workspace-write` (its own Seatbelt on
- * macOS), and Muse Code also uses Seatbelt on macOS. `sandbox-exec` inside
- * `sandbox-exec` is not supported, so under nono on macOS the inner
- * sandbox would fail to initialize. The outer wrapper already provides the
- * (stronger, whole-process) boundary, so switch the harness's own sandbox off
- * for the wrapped run. On Linux the layers stack (Landlock/bwrap compose), so
- * both are kept for defense in depth.
+ * @returns `"workspace-write"` or `"read-only"`, or undefined when no swap applies.
+ */
+function codexNestedSandboxMode(
+  providerName: string,
+  harnessName: string | undefined,
+  args: readonly string[],
+  platform: NodeJS.Platform = process.platform,
+): "workspace-write" | "read-only" | undefined {
+  if (harnessName !== "codex") return undefined;
+  // In container mode the container is the boundary on every platform; Codex's
+  // bwrap cannot create user namespaces under Docker's default seccomp profile.
+  const replaced =
+    providerName === "container" ||
+    (SEATBELT_WRAPPERS.has(providerName) && (platform === "darwin" || platform === "linux"));
+  if (!replaced) return undefined;
+  const index = args.indexOf("--sandbox");
+  const mode = index === -1 ? undefined : args[index + 1];
+  return mode === "workspace-write" || mode === "read-only" ? mode : undefined;
+}
+
+/**
+ * Avoid a nested sandbox the harness cannot start inside an external wrapper.
+ *
+ * Codex always runs with `--sandbox workspace-write`: Seatbelt on macOS,
+ * bubblewrap on Linux. Neither starts inside nono: `sandbox-exec` inside
+ * `sandbox-exec` is unsupported, and bwrap cannot set up its user namespace
+ * under nono ("setting up uid map: Permission denied"), so every command the
+ * agent ran failed. Muse Code also uses Seatbelt on macOS. The outer wrapper
+ * already provides the (stronger, whole-process) boundary, so switch the
+ * harness's own sandbox off for the wrapped run.
  *
  * Exported for tests; `platform` is injectable for the same reason.
  *
@@ -223,22 +246,26 @@ export function applyNestingGuard(
   args: readonly string[],
   platform: NodeJS.Platform = process.platform,
 ): readonly string[] {
-  if (platform !== "darwin" || !SEATBELT_WRAPPERS.has(providerName)) {
-    return args;
+  const codexMode = codexNestedSandboxMode(providerName, harnessName, args, platform);
+  if (codexMode) {
+    const adjusted = [...args];
+    adjusted[args.indexOf("--sandbox") + 1] = "danger-full-access";
+    console.log(
+      providerName === "container"
+        ? `🔒 Disabled codex's own ${codexMode} sandbox: AGENT_SANDBOX=container makes the container the boundary` +
+            (codexMode === "read-only" ? " (read-only is not enforced)." : ".")
+        : `🔒 Disabled codex's own ${codexMode} sandbox inside ${providerName} (it cannot start nested; ` +
+            `the outer sandbox is the enforcement boundary${codexMode === "read-only" ? " and keeps the working directory read-only" : ""}).`,
+    );
+    return adjusted;
   }
-  if (harnessName === "codex") {
-    const index = args.indexOf("--sandbox");
-    if (index !== -1 && args[index + 1] === "workspace-write") {
-      const adjusted = [...args];
-      adjusted[index + 1] = "danger-full-access";
-      console.log(
-        `🔒 Disabled codex's own sandbox inside ${providerName} (nested Seatbelt is ` +
-          "unsupported on macOS; the outer sandbox is the enforcement boundary).",
-      );
-      return adjusted;
-    }
-  }
-  if (harnessName === "muse" && !args.includes("--disable-sandbox") && !args.includes("--yolo")) {
+  if (
+    harnessName === "muse" &&
+    SEATBELT_WRAPPERS.has(providerName) &&
+    platform === "darwin" &&
+    !args.includes("--disable-sandbox") &&
+    !args.includes("--yolo")
+  ) {
     console.log(
       `🔒 Disabled Muse Code's own sandbox inside ${providerName} (nested Seatbelt is ` +
         "unsupported on macOS; the outer sandbox is the enforcement boundary).",
@@ -346,6 +373,10 @@ export async function spawnAgent(options: SpawnAgentOptions): Promise<SpawnedAge
       policy.denyReadPaths = [...(policy.denyReadPaths ?? []), ...credentialGuard.denyReadPaths];
     }
 
+    // Codex's read-only sandbox cannot start inside nono: nono enforces it instead.
+    if (codexNestedSandboxMode(sandbox.provider.name, policy.harnessName, args) === "read-only") {
+      policy.readOnlyWorkingDir = true;
+    }
     const guardedArgs = applyNestingGuard(sandbox.provider.name, policy.harnessName, args);
     const wrapped = await sandbox.provider.wrapCommand(resolvedPath, guardedArgs, policy);
     const env = wrapped.env

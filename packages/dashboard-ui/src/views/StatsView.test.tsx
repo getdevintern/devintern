@@ -110,6 +110,40 @@ test("a window with merges but no run starts still shows the PRs merged metric",
   expect(html).not.toContain("No runs in this window");
   expect(html).toContain("PRs merged");
   expect(html).toContain(">1</div>");
+  expect(html).toContain("Share");
+});
+
+test("the share button is hidden for an empty window", () => {
+  const empty = stats({
+    totals: {
+      runs: 0,
+      byStatus: {
+        in_progress: 0,
+        succeeded: 0,
+        failed: 0,
+        deferred: 0,
+        escalated: 0,
+        abandoned: 0,
+      },
+    },
+    runsPerWeek: [],
+    mergedPrs: 0,
+  });
+  const html = renderToStaticMarkup(
+    createElement(StatsContent, {
+      data: { window: "7d", hostTimeZone: "UTC", stats: empty },
+      error: null,
+      stats: empty,
+      hostZone: "UTC",
+      viewerZone: "UTC",
+      zone: "worker",
+      onZoneChange: () => {},
+      window: "7d",
+      onWindowChange: () => {},
+    }),
+  );
+  expect(html).toContain("No runs in this window");
+  expect(html).not.toContain(">Share<");
 });
 
 test("auto-merge summary shows merged and left-for-review counts", () => {

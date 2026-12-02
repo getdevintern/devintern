@@ -7,7 +7,7 @@
  * what the user reviewed is what leaves the machine.
  */
 
-import type { ReportDraft, ReportPreview, ReportSubmitResult } from "@/lib/api";
+import type { ReportDraft, ReportPreview, ReportSubmitResult } from "@/lib/report-api";
 
 export type SentResult = Extract<ReportSubmitResult, { status: "sent" }>;
 export type SavedResult = Extract<ReportSubmitResult, { status: "saved" }>;
