@@ -52,6 +52,8 @@ export function applyWorkspaceConfig(target: WorkspaceConfig, next: WorkspaceCon
   target.automations = next.automations;
   target.estimations = next.estimations;
   target.notifications = next.notifications;
+  // Only `[dashboard.access]` can differ here (the rest is startup-only).
+  target.dashboard = next.dashboard;
 }
 
 /** Deterministic serialization used to skip no-op saves/touches. */

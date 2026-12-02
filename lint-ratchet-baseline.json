@@ -23,8 +23,7 @@
   },
   "packages/code/src/dashboard-server.ts": {
     "complexity": 1,
-    "max-lines-per-function": 1,
-    "max-statements": 1
+    "max-lines-per-function": 1
   },
   "packages/code/src/index.ts": {
     "complexity": 1,

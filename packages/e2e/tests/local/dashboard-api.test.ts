@@ -528,7 +528,7 @@ test.skipIf(!builtCli)(
         {
           run_id: failedRun.id,
           task_key: task.task_key,
-          actor: "local-dashboard",
+          actor: "dashboard:local",
           action: "scheduled",
           message: "re-queued the interrupted ad-hoc task (resumes its branch)",
         },
@@ -555,7 +555,7 @@ test.skipIf(!builtCli)(
         expect.objectContaining({
           runId: failedRun.id,
           taskKey: task.task_key,
-          actor: "local-dashboard",
+          actor: "dashboard:local",
           action: "scheduled",
           message: "re-queued the interrupted ad-hoc task (resumes its branch)",
         }),

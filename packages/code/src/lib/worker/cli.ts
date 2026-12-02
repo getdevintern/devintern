@@ -583,6 +583,7 @@ async function runWorkerDaemon(args: string[]): Promise<void> {
       console.log("  run-now             One immediate drain, ignoring working windows");
       console.log("  restart             Restart the worker after running jobs finish");
       console.log("  doctor              Check workspace readiness without starting the worker");
+      console.log("  access              Manage dashboard access tokens (access token --help)");
       console.log("  service             Install, start, stop, or inspect the background service");
       console.log("");
       console.log("Read-only dashboard data (no dashboard, worker, or network needed; --json");
@@ -794,6 +795,10 @@ export async function runWorkerCli(args: string[]): Promise<void> {
   if (subcommand === "init") return runWorkerInitSubcommand(rest);
   if (subcommand === "login") return runWorkerLoginSubcommand(rest);
   if (subcommand === "doctor") return runWorkerDoctorSubcommand(rest);
+  if (subcommand === "access") {
+    const { runWorkerAccess } = await import("../observability/dashboard-access-cli");
+    return exitAfterFlush(runWorkerAccess(rest));
+  }
   if (subcommand === "service") {
     const { runWorkerServiceCommand } = await import("./service-command");
     return exitAfterFlush(await runWorkerServiceCommand(rest));

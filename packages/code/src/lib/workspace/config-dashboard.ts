@@ -3,11 +3,50 @@
  * within its file-length budget.
  */
 
+import {
+  DASHBOARD_ACCESS_LEVELS,
+  defaultDashboardAccessSettings,
+} from "../observability/dashboard-access";
+import type { DashboardAccessSettings } from "../observability/dashboard-access";
 import { parseDashboardAllowedOriginList } from "../observability/dashboard-origins";
 import { asTable, readOptionalBoolean, readStringList } from "./config-readers";
 import type { DashboardSettings } from "./config-types";
 
-const DASHBOARD_KEYS = new Set(["allowed_origins", "tailscale_autodetect"]);
+const DASHBOARD_KEYS = new Set(["allowed_origins", "tailscale_autodetect", "access"]);
+
+/**
+ * Parse `[dashboard.access]`: per-level lists of Tailscale logins or `"*"`.
+ * A level that is not set keeps its default (`read`/`act`: `["*"]`, `admin`:
+ * loopback only).
+ */
+export function parseDashboardAccessSection(
+  value: unknown,
+  errors: string[],
+): DashboardAccessSettings {
+  const label = "[dashboard.access]";
+  const table = asTable(value, label, errors);
+  const settings = defaultDashboardAccessSettings();
+  for (const key of Object.keys(table)) {
+    if (!(DASHBOARD_ACCESS_LEVELS as readonly string[]).includes(key)) {
+      errors.push(
+        `${label}.${key} is not supported; known keys: ${DASHBOARD_ACCESS_LEVELS.join(", ")}.`,
+      );
+    }
+  }
+  for (const level of DASHBOARD_ACCESS_LEVELS) {
+    if (table[level] === undefined) continue;
+    const entries = readStringList(table, level, label, errors);
+    for (const entry of entries) {
+      if (entry !== "*" && /[\s*]/.test(entry)) {
+        errors.push(
+          `${label}.${level} entry "${entry}" is invalid: use a Tailscale login (e.g. alice@example.com) or "*".`,
+        );
+      }
+    }
+    settings[level] = entries;
+  }
+  return settings;
+}
 
 /** Parse `[dashboard]` access settings. */
 export function parseDashboardSection(
@@ -29,5 +68,6 @@ export function parseDashboardSection(
     allowedOrigins: parsed.origins,
     tailscaleAutodetect:
       readOptionalBoolean(table, "tailscale_autodetect", "[dashboard]", errors) ?? true,
+    access: parseDashboardAccessSection(table.access, errors),
   };
 }

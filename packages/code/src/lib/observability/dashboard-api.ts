@@ -804,6 +804,7 @@ export async function handleRetryRun(
   data: DashboardData,
   idParam: string,
   deps: RetryHandlerDeps = {},
+  caller?: string,
 ): Promise<ApiResponse> {
   const id = parseInt(idParam, 10);
   if (!Number.isFinite(id) || String(id) !== idParam) {
@@ -821,8 +822,9 @@ export async function handleRetryRun(
     return conflict(`not retriable: ${eligibility.reason ?? "unknown reason"}`);
   }
 
-  const actor = await deps.resolveActor?.(data.workingDir);
-  const actorLabel = actor?.email ?? "local-dashboard";
+  // The caller the server resolved (`dashboard:<login>`) names who acted.
+  const actorLabel =
+    caller ?? (await deps.resolveActor?.(data.workingDir))?.email ?? "local-dashboard";
 
   // Automation runs: re-run the automation (its taskKey is only the markdown
   // occurrence file's stem and must never be forced as a tracker key).
@@ -1028,7 +1030,9 @@ async function retryAutomationRun(
     return conflict(`a manual run of "${automationId}" was just triggered and is starting`);
   }
 
-  const trigger = triggerOverride ?? ((id: string) => data.getAutomationActions().trigger(id));
+  const trigger =
+    triggerOverride ??
+    ((id: string) => data.getAutomationActions().trigger(id, { actor: actorLabel }));
   let outcome: ManualTriggerOutcome;
   try {
     outcome = await trigger(automationId);
@@ -1113,6 +1117,7 @@ export async function handleRunAutomation(
   data: DashboardData,
   idParam: string,
   deps: AutomationRunDeps = {},
+  actor?: string,
 ): Promise<ApiResponse> {
   let automationId: string;
   try {
@@ -1148,7 +1153,9 @@ export async function handleRunAutomation(
     return conflict(`a manual run of "${automationId}" was just triggered and is starting`);
   }
 
-  const trigger = deps.trigger ?? ((id: string) => data.getAutomationActions().trigger(id));
+  const trigger =
+    deps.trigger ??
+    ((id: string) => data.getAutomationActions().trigger(id, actor ? { actor } : undefined));
   let outcome: ManualTriggerOutcome;
   try {
     outcome = await trigger(automationId);

@@ -1,3 +1,4 @@
+import { useAccessGate } from "@/lib/access";
 import { useState } from "react";
 import { ArrowLeft, Check, Copy, GitPullRequest, Play, RefreshCcw } from "lucide-react";
 
@@ -302,6 +303,7 @@ function JobBody({ automation }: { automation: AutomationSchedule }) {
  * recent runs.
  */
 export function AutomationDetailView({ automationId }: { automationId: string }) {
+  const act = useAccessGate("act");
   const { data, error, loading, refresh } = usePoll<AutomationsResponse>("/api/automations");
   const automation = data?.automations.find((candidate) => candidate.id === automationId);
   const runFilter = automation?.runFilter ?? runFilterForJobId(automationId);
@@ -370,13 +372,14 @@ export function AutomationDetailView({ automationId }: { automationId: string })
           <Button
             size="sm"
             className="auto-touch ad-run-now"
-            disabled={busy || automation.activity !== undefined}
+            disabled={busy || automation.activity !== undefined || !act.allowed}
             aria-busy={busy || undefined}
             onClick={() => void runNow(automation)}
             title={
-              automation.activity !== undefined
+              act.hint ??
+              (automation.activity !== undefined
                 ? "An occurrence is already in flight"
-                : runNowHint(kind)
+                : runNowHint(kind))
             }
           >
             {started ? <Check /> : <Play />} {busy ? "Starting…" : started ? "Started" : "Run now"}

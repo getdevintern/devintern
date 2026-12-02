@@ -1,3 +1,4 @@
+import { useAccessGate } from "@/lib/access";
 import { useEffect, useState } from "react";
 import { consumeSourceHealthFocus, SOURCE_HEALTH_SECTION_ID } from "@/components/overview/focus";
 import { formatClock, formatIn } from "@/components/overview/overview-model";
@@ -136,6 +137,7 @@ function AutomationRow({
   onOpenRun: (id: number) => void;
   onOpenAutomation: (id: string) => void;
 }) {
+  const act = useAccessGate("act");
   const busy = busyId === automation.id;
   const started = startedId === automation.id;
   const lastRun = automation.lastRun;
@@ -239,11 +241,13 @@ function AutomationRow({
               variant="outline"
               size="sm"
               className="auto-touch"
-              disabled={busy || inFlight}
+              disabled={busy || inFlight || !act.allowed}
               aria-busy={busy || undefined}
               onClick={() => onRunNow(automation)}
               aria-label={`Run ${title} now`}
-              title={inFlight ? "An occurrence is already in flight" : runNowHint(kind)}
+              title={
+                act.hint ?? (inFlight ? "An occurrence is already in flight" : runNowHint(kind))
+              }
             >
               {started ? <Check className="text-success" /> : <Play />}
               <span className="auto-run-label">

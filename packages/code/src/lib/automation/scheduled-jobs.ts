@@ -17,6 +17,7 @@
 import type {
   AutomationScheduleStatus,
   DashboardAutomationActions,
+  ManualTriggerOptions,
   ManualTriggerOutcome,
 } from "./acquirer";
 import type { CronOrIntervalSchedule } from "./config";
@@ -44,7 +45,7 @@ export const AUTO_MERGE_JOB_ID = "workspace:auto-merge";
 /** Minimal scheduler surface (an `AutomationAcquirer` or `EstimationAcquirer`). */
 interface ScheduleSource {
   listSchedules(): AutomationScheduleStatus[];
-  triggerManual(id: string): Promise<ManualTriggerOutcome>;
+  triggerManual(id: string, options?: ManualTriggerOptions): Promise<ManualTriggerOutcome>;
 }
 
 /** The review poller's scheduled conflict window, when GitHub reviews are wired. */
@@ -176,7 +177,10 @@ export function composeScheduledJobActions(
     return jobs;
   };
 
-  const trigger = async (id: string): Promise<ManualTriggerOutcome> => {
+  const trigger = async (
+    id: string,
+    options?: ManualTriggerOptions,
+  ): Promise<ManualTriggerOutcome> => {
     if (id === AUTO_MERGE_JOB_ID) {
       const autoMerge = sources.autoMerge?.();
       if (!autoMerge) return { ok: false, reason: "auto-merge is not available on this worker" };
@@ -193,9 +197,9 @@ export function composeScheduledJobActions(
       if (!sources.estimations) {
         return { ok: false, reason: "estimation sweeps are not available on this worker" };
       }
-      return sources.estimations.triggerManual(id.slice(ESTIMATION_JOB_PREFIX.length));
+      return sources.estimations.triggerManual(id.slice(ESTIMATION_JOB_PREFIX.length), options);
     }
-    return sources.automations.triggerManual(id);
+    return sources.automations.triggerManual(id, options);
   };
 
   return { list, trigger };

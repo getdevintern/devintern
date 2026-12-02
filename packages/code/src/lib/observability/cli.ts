@@ -78,6 +78,7 @@ export async function runDashboardCommand(args: string[]): Promise<void> {
   let allowedOrigins = flagOrigins.origins;
 
   let workspaceDir: string | undefined;
+  let accessSettings: (() => import("./dashboard-access").DashboardAccessSettings) | undefined;
   if (workspacePath) {
     const { resolveWorkspaceArgPath } = await import("./dashboard-db");
     const configPath = resolveWorkspaceArgPath(workspacePath);
@@ -94,6 +95,8 @@ export async function runDashboardCommand(args: string[]): Promise<void> {
       const { dashboard } = loadWorkspaceConfig(configPath);
       allowedOrigins = mergeDashboardAllowedOrigins(allowedOrigins, dashboard.allowedOrigins);
       tailscaleAutodetect &&= dashboard.tailscaleAutodetect;
+      const { workspaceAccessSettingsSource } = await import("./dashboard-access-settings");
+      accessSettings = workspaceAccessSettingsSource(configPath, dashboard.access);
     } catch (error) {
       console.warn(
         `⚠️  Ignoring [dashboard] settings: ${error instanceof Error ? error.message : String(error)}`,
@@ -143,6 +146,7 @@ export async function runDashboardCommand(args: string[]): Promise<void> {
       automationActions,
       allowedOrigins,
       tailscaleAutodetect,
+      accessSettings,
     });
   } catch (error) {
     // Non-loopback --host, malformed DASHBOARD_ALLOWED_ORIGINS, busy port.

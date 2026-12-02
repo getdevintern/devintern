@@ -336,6 +336,29 @@
   font-variant-numeric: tabular-nums;
 }
 
+.dashboard-help-link:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.dashboard-help-link:disabled:hover {
+  background: transparent;
+  color: var(--muted-foreground);
+}
+
+.dashboard-help-identity {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.dashboard-help-identity span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .dashboard-main {
   min-width: 0;
   background: var(--background);

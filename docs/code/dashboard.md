@@ -210,7 +210,7 @@ The commands use the workspace from `--workspace`, then `DEVINTERN_WORKSPACE_DIR
 
 ## Local by design
 
-The dashboard listens only on a loopback address and cannot be bound to another one. It has no login of its own, and its actions retry runs, trigger automations, enqueue and cancel tasks, and send bug reports with your credentials.
+The dashboard listens only on a loopback address and cannot be bound to another one. It has no login of its own, and its actions retry runs, trigger automations, enqueue and cancel tasks, and send bug reports with your credentials. [Access levels](./dashboard-access.md) limit what other devices can do.
 
 To protect it from other websites open in your browser, the API accepts requests only for `localhost`, `127.0.0.1`, `[::1]` (any port), or an [allowed origin](#allowed-origins). Actions must come from the same origin as the dashboard page and send `Content-Type: application/json`.
 
@@ -232,7 +232,20 @@ Keep the dashboard on loopback and put something that authenticates in front of 
 | Tailscale Serve               | Phone and multiple devices             | `tailscale serve --bg 4400`, then open the `https://<machine>.<tailnet>.ts.net/` URL it prints.          |
 | Reverse proxy with a login    | A fixed address on an internal network | Proxy to `127.0.0.1:4400` with authentication, and add the proxy's address to `allowed_origins`.         |
 
-Tailscale Serve origins are detected and trusted automatically. Limit who can reach the machine with [Tailscale ACLs](https://tailscale.com/kb/1018/acls). Do not use `tailscale funnel`, which publishes the dashboard on the public internet with no login.
+Tailscale Serve origins are detected and trusted automatically. Limit who can reach the machine with [Tailscale ACLs](https://tailscale.com/kb/1018/acls). Do not use `tailscale funnel`, which publishes the dashboard on the public internet; the dashboard refuses Funnel requests.
+
+### Who can do what
+
+Other devices can read and act (queue tasks, retry, **Run now**) by default; configuration changes are allowed only from the worker machine. Narrow or widen that per Tailscale login:
+
+```toml
+[dashboard.access]
+read = ["*"]
+act = ["alice@example.com"]   # only Alice can start work from another device
+admin = []                    # config changes only from the worker machine
+```
+
+Scripts use an access token (`devintern worker access token create`). See [Dashboard Access Levels and Tokens](./dashboard-access.md).
 
 A reverse proxy example with Caddy basic auth (generate the hash with `caddy hash-password`):
 
@@ -257,11 +270,11 @@ An allowed origin is a full `scheme://host[:port]` the dashboard trusts in addit
 | Environment variable (comma-separated)                     | `DASHBOARD_ALLOWED_ORIGINS=https://dash.example.internal,http://192.168.1.50:8088` |
 | `devintern dashboard` flag (repeatable)                    | `--allow-origin https://dash.example.internal`                                  |
 
-Restart the worker after changing `[dashboard]`. A malformed entry stops startup with an error that names it.
+Restart the worker after changing `allowed_origins` or `tailscale_autodetect` (`[dashboard.access]` applies live). A malformed entry stops startup with an error that names it.
 
 To turn off Tailscale detection, set `[dashboard].tailscale_autodetect = false` or `DASHBOARD_TAILSCALE_AUTODETECT=0`, or pass `--no-tailscale-autodetect`.
 
-Allowed origins do not authenticate anyone. Who can reach the address is still up to your SSH access, Tailscale ACLs, or proxy login.
+Allowed origins do not authenticate anyone. Who can reach the address is still up to your SSH access, Tailscale ACLs, or proxy login; a request through a reverse proxy gets the `"*"` [access levels](./dashboard-access.md).
 
 ## Artifacts
 

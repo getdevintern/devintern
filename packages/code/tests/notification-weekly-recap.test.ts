@@ -251,7 +251,11 @@ describe("weekly recap scheduling", () => {
     return new NotificationDispatcher(db, {
       config: () => ({
         workspace: { dashboardPort: 4400 } as never,
-        dashboard: { allowedOrigins: [], tailscaleAutodetect: true },
+        dashboard: {
+          allowedOrigins: [],
+          tailscaleAutodetect: true,
+          access: { read: ["*"], act: ["*"], admin: [] },
+        },
         notifications: settings,
       }),
       deps,

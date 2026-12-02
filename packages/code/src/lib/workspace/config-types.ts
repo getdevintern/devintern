@@ -372,6 +372,8 @@ export interface DashboardSettings {
   allowedOrigins: DashboardAllowedOrigin[];
   /** Trust names `tailscale serve` proxies to the dashboard (`tailscale_autodetect`, default true). */
   tailscaleAutodetect: boolean;
+  /** Who gets each permission level (`[dashboard.access]`); applies live on reload. */
+  access: import("../observability/dashboard-access").DashboardAccessSettings;
 }
 
 /** Parsed and validated `workspace.toml`. */
