@@ -28,6 +28,12 @@
  * `event:write`, a revoked token, or a Sentry outage. Every comment attempt,
  * accepted or rejected, is counted in {@link FakeSentryServer.commentAttempts};
  * only accepted bodies reach {@link FakeSentryServer.commentBodies}.
+ *
+ * Issue-list reads can fail on purpose with {@link
+ * FakeSentryServer.setIssueListFailure} (401, 429 with `Retry-After`, 5xx),
+ * even when the token is right, to model a revoked token, a rate limit, or an
+ * outage. {@link FakeSentryServer.issueListRequests} counts every issue-list
+ * request with the status it got, answered or rejected.
  */
 
 /** Issue fields the product reads from a Sentry issue-list row. */
@@ -91,6 +97,22 @@ export interface FakeSentryListRequest {
   receivedAt: number;
 }
 
+/**
+ * A forced issue-list failure. `retryAfterSeconds` adds a `Retry-After`
+ * header (seconds form), as Sentry sends with a 429.
+ */
+export interface FakeSentryIssueListFailure {
+  status: 401 | 403 | 429 | 500 | 502 | 503;
+  retryAfterSeconds?: number;
+}
+
+/** One issue-list request with the status the fake answered, accepted or rejected. */
+export interface FakeSentryIssueListAttempt {
+  status: number;
+  /** `Date.now()` when the fake answered. */
+  receivedAt: number;
+}
+
 /** One issue-comment request as the fake answered it, accepted or rejected. */
 export interface FakeSentryCommentAttempt {
   issueId: string;
@@ -139,6 +161,8 @@ export class FakeSentryServer {
   private readonly expectedToken: string | undefined;
   private readonly authorizationHeaders: Array<string | null> = [];
   private rejectedAuth = 0;
+  private issueListFailure: FakeSentryIssueListFailure | undefined;
+  private readonly listAttempts: FakeSentryIssueListAttempt[] = [];
   private readonly comments: FakeSentryComment[] = [];
   private readonly attempts: FakeSentryCommentAttempt[] = [];
   private readonly commentAuthorizationHeaders: Array<string | null> = [];
@@ -223,6 +247,28 @@ export class FakeSentryServer {
   /** Issue-list reads rejected with 401 because of a wrong or missing token. */
   get rejectedAuthCount(): number {
     return this.rejectedAuth;
+  }
+
+  /**
+   * Make every later issue-list read fail with `failure.status` (after the
+   * token and scope checks pass), or answer normally again with `undefined`.
+   */
+  setIssueListFailure(failure: FakeSentryIssueListFailure | undefined): void {
+    if (failure !== undefined) {
+      validRejection(failure.status);
+      const seconds = failure.retryAfterSeconds;
+      if (seconds !== undefined && (!Number.isInteger(seconds) || seconds < 0)) {
+        throw new Error(
+          `FakeSentryServer retryAfterSeconds must be a whole number, got ${seconds}`,
+        );
+      }
+    }
+    this.issueListFailure = failure === undefined ? undefined : { ...failure };
+  }
+
+  /** Every issue-list request the fake answered (any status), oldest first. */
+  get issueListRequests(): FakeSentryIssueListAttempt[] {
+    return this.listAttempts.map((attempt) => ({ ...attempt }));
   }
 
   /**
@@ -315,15 +361,27 @@ export class FakeSentryServer {
     this.authorizationHeaders.push(authorization);
     if (this.expectedToken !== undefined && authorization !== `Bearer ${this.expectedToken}`) {
       this.rejectedAuth++;
+      this.listAttempts.push({ status: 401, receivedAt: Date.now() });
       return json({ detail: "Invalid token" }, 401);
     }
     if (organization !== this.organization || (project !== undefined && project !== this.project)) {
+      this.listAttempts.push({ status: 404, receivedAt: Date.now() });
       return this.unmatched(
         "GET",
         path,
         `unexpected scope "${organization}/${project ?? "(organization-wide)"}"`,
       );
     }
+    const failure = this.issueListFailure;
+    if (failure !== undefined) {
+      this.listAttempts.push({ status: failure.status, receivedAt: Date.now() });
+      const response = json({ detail: rejectionDetail(failure.status) }, failure.status);
+      if (failure.retryAfterSeconds !== undefined) {
+        response.headers.set("retry-after", String(failure.retryAfterSeconds));
+      }
+      return response;
+    }
+    this.listAttempts.push({ status: 200, receivedAt: Date.now() });
 
     this.readCount++;
     this.listRequests.push({
@@ -414,7 +472,7 @@ function issuePayload(issue: FakeSentryIssue): Record<string, unknown> {
 function validRejection(status: number | undefined): number | undefined {
   if (status === undefined) return undefined;
   if (!Number.isInteger(status) || status < 400 || status > 599) {
-    throw new Error(`FakeSentryServer comment rejection must be a 4xx/5xx status, got ${status}`);
+    throw new Error(`FakeSentryServer rejection must be a 4xx/5xx status, got ${status}`);
   }
   return status;
 }
