@@ -282,6 +282,8 @@ async function startWorkerDashboard(options: {
       port: config.workspace.dashboardPort,
       allowedOrigins: config.dashboard.allowedOrigins,
       tailscaleAutodetect: config.dashboard.tailscaleAutodetect,
+      // Reloads replace `config.dashboard`; read it per request.
+      accessSettings: () => config.dashboard.access,
       retryMode: "schedule",
       automationActions: options.automationActions,
       scheduleSnapshot: () => (pickupGate.enabled ? pickupGate.snapshot() : null),

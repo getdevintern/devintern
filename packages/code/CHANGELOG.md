@@ -1,5 +1,24 @@
 # @devintern/code Changelog
 
+## [2.37.0] - 2026-12-03
+
+Worker hygiene and dashboard release: abandoned DevIntern temp directories are swept so they can no longer exhaust `/tmp` inodes, agent-browser and Chromium run under nono on Linux, a stalled GitHub request no longer freezes task pickup, and the run detail shows the live step of an in-progress run and links each retry to the run it produced.
+
+### Added
+
+- **Live step in run detail**: the dashboard timeline of an in-progress run ends with what the run is doing now, using the same wording as Overview's Active work row and the time since the step started
+- **Retry history links to runs**: a run's **Retry history** links each retry to the run it started, with that run's status (for example deferred on a usage limit), or shows "no run recorded yet" until one begins. See `docs/code/dashboard.md`
+
+### Fixed
+
+- **Temp directories no longer exhaust `/tmp`**: sandbox settings, nono profiles and probe homes are removed when their run ends, and the worker sweeps `devintern-*` temp directories left behind by killed runs once they are a day old, so a busy worker host no longer runs out of tmpfs inodes
+- **agent-browser and Chromium under nono on Linux**: nono runs now get the same browser setup as the native sandbox (Chromium started with `--no-sandbox`, a per-run agent-browser socket directory), so system Chromium no longer aborts at launch. See `docs/code/sandboxing.md`
+- **Stalled GitHub requests no longer stop pickup**: each GitHub API request times out after 30 seconds, so a stalled connection no longer leaves the worker's polling tick waiting forever without picking up labelled issues. The worker logs when a poll has been waiting on the tracker for over a minute. See `docs/code/worker-troubleshooting.md`
+
+### Technical
+
+- Offline e2e coverage for GitHub Issues onboarding pickup with a fake GitHub Issues provider, and for retry attribution in the dashboard API
+
 ## [2.36.0] - 2026-12-02
 
 Operations and sharing release: per-day run caps, an explicit automations-only worker mode, `worker restart --when-idle`, automation prompts in files, automation occurrences that catch up after a usage limit, a `container` sandbox, opt-in automatic defect reports, and a Stats share card with a weekly recap. The worker also pauses when mixed usage limits and start cooldowns leave no harness usable, and deferred runs move their ticket back so they are picked up again.

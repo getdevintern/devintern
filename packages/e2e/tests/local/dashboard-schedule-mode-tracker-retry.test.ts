@@ -218,7 +218,7 @@ test.skipIf(!existsSync(cliPath))(
         {
           run_id: failed.id,
           task_key: issue.key,
-          actor: "local-dashboard",
+          actor: "dashboard:local",
           action: "scheduled",
           message: "queued for the worker",
         },
@@ -235,7 +235,7 @@ test.skipIf(!existsSync(cliPath))(
           task_key: issue.key,
           run_id: failed.id,
           repo: w.repoName,
-          actor: "local-dashboard",
+          actor: "dashboard:local",
           status: "done",
         },
       ]);

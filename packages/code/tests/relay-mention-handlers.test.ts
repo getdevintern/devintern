@@ -133,6 +133,39 @@ describe("relay mention handlers", () => {
     expect(handled).toHaveLength(2);
   });
 
+  test("a mention is claimed in flight while its run is going", async () => {
+    comments[11] = { id: 11, body: "@devintern-ai go", user: { login: "danii1" } };
+    const inFlightDuringRun: boolean[] = [];
+    const { handlePrComment } = createRelayMentionHandlers({
+      github: () => github,
+      queue,
+      handleMention: async () => {
+        inFlightDuringRun.push(queue.isInFlight("github:mentions", "comment:11"));
+        // A concurrent redelivery of the same mention does not start a second run.
+        expect(await handlePrComment("acme/e2e", 47, 11)).toBe("skipped");
+        return true;
+      },
+    });
+    expect(await handlePrComment("acme/e2e", 47, 11)).toBe(true);
+    expect(inFlightDuringRun).toEqual([true]);
+    expect(queue.isInFlight("github:mentions", "comment:11")).toBe(false);
+    expect(queue.hasProcessed("github:mentions", "comment:11")).toBe(true);
+  });
+
+  test("a throwing run releases its claim without recording it", async () => {
+    comments[12] = { id: 12, body: "@devintern-ai go", user: { login: "danii1" } };
+    const { handlePrComment } = createRelayMentionHandlers({
+      github: () => github,
+      queue,
+      handleMention: async () => {
+        throw new Error("GitHub API 502");
+      },
+    });
+    await expect(handlePrComment("acme/e2e", 47, 12)).rejects.toThrow("502");
+    expect(queue.isInFlight("github:mentions", "comment:12")).toBe(false);
+    expect(queue.hasProcessed("github:mentions", "comment:12")).toBe(false);
+  });
+
   test("a review whose body mentions the bot is handled as a review mention", async () => {
     reviews = [
       {

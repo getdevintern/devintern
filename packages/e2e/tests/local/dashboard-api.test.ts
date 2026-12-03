@@ -66,6 +66,7 @@ interface RetryAuditEntry {
   action: string;
   message?: string;
   createdAt: number;
+  resultRun?: { id: number; status: string; outcomeReason?: string; startedAt: number };
 }
 
 interface RetryScheduledBody {
@@ -530,7 +531,7 @@ test.skipIf(!builtCli)(
         {
           run_id: failedRun.id,
           task_key: task.task_key,
-          actor: "local-dashboard",
+          actor: "dashboard:local",
           action: "scheduled",
           message: "re-queued the interrupted ad-hoc task (resumes its branch)",
         },
@@ -557,7 +558,7 @@ test.skipIf(!builtCli)(
         expect.objectContaining({
           runId: failedRun.id,
           taskKey: task.task_key,
-          actor: "local-dashboard",
+          actor: "dashboard:local",
           action: "scheduled",
           message: "re-queued the interrupted ad-hoc task (resumes its branch)",
         }),
@@ -594,6 +595,15 @@ test.skipIf(!builtCli)(
         { mode: "implement" },
       ]);
       expect(worker.running, settledDiagnostics()).toBe(true);
+
+      // The audit entry links the run the retry produced.
+      const linked = await readJson<RunDetailResponse>(
+        await fetch(`${baseUrl}/api/runs/${failedRun.id}`),
+      );
+      expect(linked.retry.audit[0]?.resultRun, settledDiagnostics()).toMatchObject({
+        id: successRun.id,
+        status: "succeeded",
+      });
 
       const list = await readJson<RunsResponse>(
         await fetch(`${baseUrl}/api/runs?taskKey=${encodeURIComponent(task.task_key)}`),

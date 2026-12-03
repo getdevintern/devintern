@@ -115,5 +115,5 @@ dashboard's `POST /api/tasks` endpoint through an SSH tunnel, Tailscale Serve,
 or an authenticating reverse proxy. It takes the same fields and returns the
 same result as `worker add --json`; see
 [Delegate a task](dashboard.md#delegate-a-task) and
-[Access the dashboard from another device](dashboard.md#access-the-dashboard-from-another-device).
+[Access the dashboard from another device](dashboard-access.md#access-the-dashboard-from-another-device).
 It cannot `--wait`, and it needs the worker's dashboard to be running.

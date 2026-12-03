@@ -75,7 +75,8 @@ export interface WrappedCommand {
   env?: Record<string, string>;
   /**
    * Per-run teardown for resources that outlive the wrapper CLI process
-   * (microVMs). Callers invoke it after the child exits or is reaped.
+   * (microVMs, per-run settings or profile directories). Callers invoke it
+   * after the child exits or is reaped.
    * Kept on the wrapped command (not the provider) so concurrent runs
    * through one provider instance clean up independently.
    */

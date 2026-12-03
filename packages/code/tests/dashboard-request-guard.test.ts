@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 
-import { checkDashboardRequest, startDashboardServer } from "../src/dashboard-server";
+import { startDashboardServer } from "../src/dashboard-server";
+import { checkDashboardRequest } from "../src/lib/observability/dashboard-access-guard";
 import {
   isDashboardTailscaleAutodetectDisabledByEnv,
   parseDashboardAllowedOrigin,
@@ -245,6 +246,7 @@ describe("allowed origin parsing", () => {
     expect(parseWorkspaceConfig(base).dashboard).toEqual({
       allowedOrigins: [],
       tailscaleAutodetect: true,
+      access: { read: ["*"], act: ["*"], admin: [] },
     });
     const config = parseWorkspaceConfig(
       `${base}[dashboard]\nallowed_origins = ["https://box.ts.net/"]\ntailscale_autodetect = false\n`,
@@ -493,7 +495,7 @@ describe("dashboard server request guard", () => {
         "Allowed origins: https://dash.example.internal, https://env.example.internal",
       );
       expect(warn.mock.calls.map((call) => String(call[0])).join("\n")).toContain(
-        "Anyone who can reach these addresses gets full dashboard access",
+        "Anyone who can reach these addresses gets the [dashboard.access] read and act levels",
       );
 
       const base = `http://127.0.0.1:${server.port}`;

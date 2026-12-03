@@ -82,7 +82,7 @@ ssh -N -L 4400:127.0.0.1:4400 devintern@your-vm
 # then open http://localhost:4400
 ```
 
-Don't forward the port with a firewall rule or a proxy without a login: the dashboard has no login of its own. For Tailscale or a reverse proxy, see [Access the dashboard from another device](./dashboard.md#access-the-dashboard-from-another-device).
+Don't forward the port with a firewall rule or a proxy without a login: the dashboard has no login of its own. For Tailscale or a reverse proxy, see [Access the dashboard from another device](./dashboard-access.md#access-the-dashboard-from-another-device).
 
 ## Provision with cloud-init
 

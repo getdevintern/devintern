@@ -6,6 +6,7 @@ import {
   CircleAlert,
   CirclePause,
   Info,
+  LoaderCircle,
   Minus,
   OctagonAlert,
   X,
@@ -32,6 +33,8 @@ import {
   stageStartedAt,
   statusTone,
 } from "./helpers";
+import { liveStep } from "./live-step";
+import type { LiveStep } from "./live-step";
 import { SelfReviewRounds } from "./SelfReviewRounds";
 
 const STAGE_ICONS: Record<StageStatus, LucideIcon> = {
@@ -242,6 +245,33 @@ function StageRow({
   );
 }
 
+/** The step an in-progress run is on now: no check mark, a clock while it runs. */
+function LiveStepRow({ step }: { step: LiveStep }) {
+  return (
+    <li className="rd-stage" data-last data-live-step={step.active ? "active" : "idle"}>
+      <span
+        className={cn("rd-node", NODE_TONES[step.active ? "info" : "neutral"])}
+        aria-hidden="true"
+      >
+        {step.active ? (
+          <LoaderCircle className="size-3 motion-safe:animate-spin" strokeWidth={2.5} />
+        ) : (
+          <span className="size-1.5 rounded-full bg-current" />
+        )}
+      </span>
+      <div className="min-w-0">
+        <div className="rd-stage-head">
+          <span className="font-medium text-foreground">{step.label}</span>
+          {step.active ? <span className="text-xs text-muted-foreground">In progress</span> : null}
+          {step.elapsed ? (
+            <span className="tabular ml-auto text-xs text-muted-foreground">{step.elapsed}</span>
+          ) : null}
+        </div>
+      </div>
+    </li>
+  );
+}
+
 /**
  * A succeeded outcome stage with no summary or detail only repeats the run's
  * status badge; hide it unless it is the only stage.
@@ -276,6 +306,8 @@ export function Timeline({
   compact?: boolean;
 }) {
   const stages = visibleStages(allStages);
+  // Re-read on every render; the page's live polling re-renders it.
+  const live = liveStep(run, stages);
   const rounds = stageRounds(stages);
   const tight = compact && stages.length <= 1;
   const drift = verificationDrift(stages);
@@ -303,7 +335,7 @@ export function Timeline({
           </Button>
         ) : null}
       </div>
-      {stages.length === 0 ? (
+      {stages.length === 0 && !live ? (
         <EmptyState title="No stages recorded" body="This run has no stage records yet." />
       ) : (
         <>
@@ -324,11 +356,12 @@ export function Timeline({
                 round={rounds.get(stage.id)}
                 run={run}
                 artifacts={artifacts}
-                last={index === stages.length - 1}
+                last={!live && index === stages.length - 1}
                 open={isOpen(stage)}
                 onToggle={() => setOverrides((prev) => ({ ...prev, [stage.id]: !isOpen(stage) }))}
               />
             ))}
+            {live ? <LiveStepRow step={live} /> : null}
           </ol>
         </>
       )}
