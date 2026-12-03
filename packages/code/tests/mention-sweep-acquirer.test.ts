@@ -515,6 +515,24 @@ describe("MentionSweepAcquirer", () => {
     expect(handled.map((h) => h.id)).toEqual([1, 2, 1]);
   });
 
+  test("a mention the relay is running is left alone and picked up later if released", async () => {
+    const first = comment({ id: 1, created_at: new Date(Date.now() + 60_000).toISOString() });
+    const second = comment({ id: 2, created_at: new Date(Date.now() + 120_000).toISOString() });
+    const { acquirer, handled } = makeAcquirer({ issueComments: [first, second] });
+    queue.beginDelivery("github:mentions", "comment:1");
+
+    await acquirer.tick();
+    // The relay's mention is not joined; the later one still runs.
+    expect(handled).toEqual([{ id: 2, prNumber: 5 }]);
+    expect((workerState.getCursor(ISSUE_CURSOR)?.cursorValue ?? "") < first.created_at).toBe(true);
+
+    // The relay run did not settle (released without being recorded), so
+    // the next sweep takes the mention over.
+    queue.abandonDelivery("github:mentions", "comment:1");
+    await acquirer.tick();
+    expect(handled.map((h) => h.id)).toEqual([2, 1]);
+  });
+
   test("a settled run clears the attempt history left by earlier throws", async () => {
     const { acquirer, handled } = makeAcquirer({
       issueComments: [comment({})],
