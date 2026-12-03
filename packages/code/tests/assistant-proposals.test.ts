@@ -477,6 +477,17 @@ describe("proposal apply and discard endpoints", () => {
   });
 
   test("a task proposal is enqueued with the edited title and body, recording the caller", async () => {
+    // The real `worker add` path runs the license check; skip it like the
+    // `runWorkerAdd` tests do so the result never depends on this machine.
+    process.env.DEVINTERN_SKIP_LICENSE_CHECK = "1";
+    try {
+      await enqueuesEditedTask();
+    } finally {
+      delete process.env.DEVINTERN_SKIP_LICENSE_CHECK;
+    }
+  });
+
+  async function enqueuesEditedTask() {
     const r = routes();
     const proposal = proposeTaskFor();
     const result = await post(r, `/api/assistant/proposals/${proposal.id}/apply`, actor, {
@@ -504,7 +515,7 @@ describe("proposal apply and discard endpoints", () => {
       body: "",
     });
     expect(again.body).toEqual(result.body);
-  });
+  }
 
   test("an automation proposal is started through the Run now trigger", async () => {
     const started: Array<{ id: string; actor?: string }> = [];

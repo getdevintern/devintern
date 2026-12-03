@@ -5,11 +5,12 @@
  * sandbox, chosen by {@link resolveAssistantSandbox}: under
  * `AGENT_SANDBOX=auto` nono is preferred whenever it is available, otherwise
  * the configured provider is used. A turn never prompts, so the sandbox is the
- * boundary (see {@link checkAssistantSandbox}): nono, docker and native Codex
+ * boundary (see {@link checkAssistantSandbox}): nono and native Codex
  * confine the whole process; native Claude Code confines Bash, and the turn
  * adds permission rules that keep its file tools in the chat directory. With
  * no sandbox or `container`, turns are refused unless the user opted in with
- * `[assistant] allow_unsandboxed = true`. The process handle is kept so a stop
+ * `[assistant] allow_unsandboxed = true`. Docker is always refused: its microVM
+ * cannot reach the dashboard's devintern MCP bridge. The process handle is kept so a stop
  * or a dashboard shutdown can kill it, which the shared runners
  * (`runAgentNode`) do not allow.
  */
@@ -110,6 +111,18 @@ export interface AssistantSandboxCheck {
 
 const SANDBOX_DOCS = "https://devintern.com/docs/code/sandboxing";
 
+/**
+ * Docker runs the agent in an `sbx` microVM that mounts only the working dir:
+ * the dashboard's MCP bridge (the host devintern executable and its unix
+ * socket) does not exist in the guest, so the agent could neither read config
+ * nor propose changes. Refused even with `allow_unsandboxed`, which does not
+ * change where the agent runs.
+ */
+const DOCKER_REFUSAL =
+  "The assistant cannot run in the docker sandbox: its devintern tools run in the dashboard " +
+  "and are not reachable from the Docker sandbox VM. " +
+  `Install nono (${SANDBOX_DOCS}#providers) and set AGENT_SANDBOX=auto or nono, or use the native sandbox.`;
+
 /** Confinement a resolved sandbox gives a turn of `harnessName`. */
 export function assistantConfinement(
   sandbox: ResolvedSandbox | null,
@@ -134,6 +147,7 @@ export function checkAssistantSandbox(
 ): AssistantSandboxCheck {
   const name = sandbox?.provider.name ?? "none";
   const confined = assistantConfinement(sandbox, harnessName);
+  if (name === "docker") return { name, confined, refusal: DOCKER_REFUSAL };
   if (confined !== "none" || allowUnsandboxed) return { name, confined };
   const current =
     name === "none"

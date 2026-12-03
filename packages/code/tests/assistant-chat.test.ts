@@ -833,19 +833,30 @@ describe("harness launcher", () => {
       return { spawned, error, mcpConfig };
     }
 
-    for (const name of ["nono", "docker"]) {
-      test(`${name} runs the turn without prompts under the chat-dir policy`, async () => {
-        const sandbox = fakeSandbox(name);
-        const { spawned, error } = await launch(sandbox, false);
-        expect(error.message).toBe("spawn stub");
-        expect(spawned?.sandbox).toBe(sandbox);
-        // Only the chat dir: the MCP server runs in the dashboard, not the wrapper.
-        expect(spawned?.policy).toEqual({
-          writablePaths: [join(dir, "chat")],
-          readablePaths: [dir],
-          workingDir: dir,
-        });
-        expect(spawned?.args).toContain("--dangerously-skip-permissions");
+    test("nono runs the turn without prompts under the chat-dir policy", async () => {
+      const sandbox = fakeSandbox("nono");
+      const { spawned, error } = await launch(sandbox, false);
+      expect(error.message).toBe("spawn stub");
+      expect(spawned?.sandbox).toBe(sandbox);
+      // Only the chat dir: the MCP server runs in the dashboard, not the wrapper.
+      expect(spawned?.policy).toEqual({
+        writablePaths: [join(dir, "chat")],
+        readablePaths: [dir],
+        workingDir: dir,
+      });
+      expect(spawned?.args).toContain("--dangerously-skip-permissions");
+    });
+
+    for (const allowUnsandboxed of [false, true]) {
+      test(`docker is refused (allow_unsandboxed=${allowUnsandboxed}): its VM cannot reach the MCP bridge`, async () => {
+        const sandbox = fakeSandbox("docker");
+        const { spawned, error } = await launch(sandbox, allowUnsandboxed);
+        expect(spawned).toBeUndefined();
+        expect(error.message).toContain("cannot run in the docker sandbox");
+        expect(error.message).toContain("Install nono");
+        expect(checkAssistantSandbox(sandbox, "claude-code", allowUnsandboxed).refusal).toBe(
+          error.message,
+        );
       });
     }
 

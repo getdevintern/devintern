@@ -15,7 +15,7 @@ The [dashboard](./dashboard.md) includes a chat assistant. Ask it how to change 
 
 The assistant is one of your installed agent CLIs, running on the worker machine inside an [agent sandbox](./sandboxing.md). It runs without permission prompts. In the sandbox it can:
 
-- read your workspace and the registered repository checkouts (under `docker`, only its chat directory), and run commands such as `git`, `gh`, and `devintern worker runs`;
+- read your workspace and the registered repository checkouts, and run commands such as `git`, `gh`, and `devintern worker runs`;
 - write its own chat directory. Like worker runs, it can also write the agent's own state (such as `~/.claude`), the temp directory, browser caches, and any `AGENT_SANDBOX_WRITABLE_PATHS`.
 
 It cannot read `~/.devintern/.env` or `~/.devintern/env/`, and it cannot edit `~/.devintern/workspace.toml` or the worker's state database (the `devintern mcp` server it talks to runs in the dashboard, outside the sandbox). It reads your configuration and which credentials are set through the [`devintern mcp`](./agent-skills.md#use-devintern-from-your-coding-agent-mcp) tools, which never return secret values, and it follows the DevIntern workspace, delegate, and report guides. For credentials it points you to `devintern worker connect` instead of asking for them.
@@ -40,10 +40,11 @@ With `AGENT_SANDBOX=auto`, the assistant uses nono whenever it is installed, eve
 
 | Sandbox             | What it confines                                                                                                                   |
 | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `nono`, `docker`    | The whole agent process.                                                                                                           |
+| `nono`              | The whole agent process.                                                                                                           |
 | `native` (Codex)    | The whole agent process (`--sandbox workspace-write`). Codex can still read the env files.                                         |
 | `native` (Claude)   | Shell commands, plus permission rules that let its file tools edit only the chat directory and deny everything not allowed.         |
 | `container`, `none` | Nothing. The assistant is disabled unless you set `allow_unsandboxed = true`.                                                       |
+| `docker`            | Not supported. The Docker sandbox VM cannot reach the assistant's `devintern mcp` tools, so the assistant is disabled.             |
 
 When the assistant is disabled for lack of a sandbox, [install nono](./sandboxing.md#providers), [fix bubblewrap](./sandboxing.md#native-sandbox-on-ubuntu-2310-and-later) so `native` works, or opt in with `allow_unsandboxed = true` (see [Settings](#settings)). Unsandboxed, the agent can read and write anything your user can on the worker machine, including credentials.
 
