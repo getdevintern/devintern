@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from "fs";
 import { homedir, tmpdir } from "os";
-import { delimiter, join } from "path";
+import { delimiter, dirname, join } from "path";
 import { bunSandboxOverlay, isPathWithin, sandboxBunEnv } from "../src/sandbox/bun-env.js";
 import { DockerSandboxProvider } from "../src/sandbox/providers/docker.js";
 import type { SandboxPolicy } from "../src/sandbox/types.js";
@@ -507,6 +507,26 @@ describe("NonoSandboxProvider.wrapCommand", () => {
     }
     expect(allowFiles).toContain("/dev/ptmx");
   });
+
+  test.if(process.platform === "linux")(
+    "starts browsers with --no-sandbox and gives agent-browser a granted socket dir",
+    () => {
+      const wrapped = new NonoSandboxProvider(process.env).wrapCommand(
+        "/usr/bin/claude",
+        [],
+        policy({ env: {} }),
+      );
+      expect(wrapped.env?.AGENT_BROWSER_ARGS).toBe("--no-sandbox");
+      const socketDir = wrapped.env?.AGENT_BROWSER_SOCKET_DIR as string;
+      expect(socketDir).toBeDefined();
+      const sep = wrapped.args.indexOf("--");
+      const allows: string[] = [];
+      for (let i = 0; i < sep; i++) {
+        if (wrapped.args[i] === "--allow") allows.push(wrapped.args[i + 1] as string);
+      }
+      expect(allows).toContain(dirname(socketDir));
+    },
+  );
 });
 
 describe("sandboxBunEnv", () => {
