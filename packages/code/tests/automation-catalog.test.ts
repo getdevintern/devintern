@@ -69,6 +69,27 @@ describe("bundled catalog", () => {
     }
   });
 
+  test("every prompt is short, untemplated, and deduplicates by open PR", () => {
+    const { packs } = validateCatalog(defaultCatalogDir());
+    for (const pack of packs) {
+      expect(pack.prompt.length).toBeLessThan(4000);
+      // Prompts are passed through verbatim; nothing fills template slots.
+      expect(pack.prompt).not.toMatch(/\{\{|\}\}|\$\{/);
+      expect(pack.prompt).toContain("title contains this automation's id");
+    }
+  });
+
+  test("review-lessons only edits instruction files on repeated evidence", () => {
+    const pack = loadCatalogPack("review-lessons");
+    expect(pack.schedule.cron).toBe("0 7 * * 4");
+    expect(pack.openPr).toBe(true);
+    expect(pack.allowNoChanges).toBe(true);
+    expect(pack.prompt).toContain("last 14 days");
+    expect(pack.prompt).toContain("at least two separate PRs");
+    expect(pack.prompt).toContain("at most 5 lessons");
+    expect(pack.prompt).toContain("never change code, tests, or CI");
+  });
+
   test("rejects an unknown pack id with a hint", () => {
     expect(() => loadCatalogPack("does-not-exist")).toThrow(/automations list/);
   });

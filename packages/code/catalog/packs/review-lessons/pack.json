@@ -1,0 +1,10 @@
+{
+  "id": "review-lessons",
+  "version": 1,
+  "name": "Review lessons",
+  "description": "Turn review feedback that recurs across recent pull requests into small additions to the repository's agent instructions.",
+  "schedule": { "cron": "0 7 * * 4" },
+  "openPr": true,
+  "allowNoChanges": true,
+  "prompt": "prompt.md"
+}
