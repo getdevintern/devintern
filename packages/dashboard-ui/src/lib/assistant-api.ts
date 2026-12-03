@@ -188,6 +188,12 @@ export type ProposalOutcome =
       autoApplied?: boolean;
     }
   | { status: "discarded"; message?: string }
+  /**
+   * The server refused to act (the step failed, or the proposal is no longer
+   * pending); the card stays usable. `autoApplied` marks a failed auto-apply.
+   */
+  | { status: "failed"; message: string; autoApplied?: boolean }
+  /** The request did not reach the server. */
   | { status: "error"; message: string };
 
 const APPLY_STATUSES: ReadonlySet<string> = new Set([
@@ -198,9 +204,20 @@ const APPLY_STATUSES: ReadonlySet<string> = new Set([
   "started",
 ]);
 
-/** An apply or discard response body, or null when it is neither. */
+/**
+ * An apply or discard response body, or null when it is neither. An error
+ * body (`{ error }`) is a `failed` outcome.
+ */
 export function parseProposalOutcome(body: unknown): ProposalOutcome | null {
-  if (!isRecord(body) || typeof body.status !== "string") return null;
+  if (!isRecord(body)) return null;
+  if (body.status === undefined && typeof body.error === "string") {
+    return {
+      status: "failed",
+      message: body.error,
+      ...(body.autoApplied === true ? { autoApplied: true } : {}),
+    };
+  }
+  if (typeof body.status !== "string") return null;
   if (body.status === "discarded") return { status: "discarded" };
   if (!APPLY_STATUSES.has(body.status)) return null;
   return {
@@ -231,8 +248,7 @@ async function postProposal(url: string, payload?: object): Promise<ProposalOutc
     const body = (await response.json().catch(() => null)) as unknown;
     const outcome = parseProposalOutcome(body);
     if (outcome) return outcome;
-    const error = isRecord(body) ? optionalString(body.error) : undefined;
-    return { status: "error", message: error ?? `Request failed (HTTP ${response.status})` };
+    return { status: "error", message: `Request failed (HTTP ${response.status})` };
   } catch (cause) {
     return { status: "error", message: cause instanceof Error ? cause.message : String(cause) };
   }

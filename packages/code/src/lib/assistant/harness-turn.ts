@@ -58,14 +58,6 @@ export interface AssistantTurnSpec {
    * permission rules would otherwise deny them.
    */
   mcpServers?: Readonly<Record<string, McpServerConfig>>;
-  /**
-   * Files the injected MCP servers write (the workspace DB holding the
-   * proposals). Granted only by wrapper sandboxes (nono, docker), whose
-   * confinement covers the MCP servers the harness starts; a native sandbox
-   * confines the agent's tools but not its MCP servers, so the agent gets no
-   * such grant there.
-   */
-  mcpWritablePaths?: readonly string[];
   /** `[assistant] allow_unsandboxed`: run even when no confining sandbox resolves. */
   allowUnsandboxed: boolean;
   /** Receives every normalized event as it arrives. */
@@ -229,22 +221,6 @@ export function allowMcpServerToolsArgs(
   return names.length > 0 ? ["--allowedTools", names.map((name) => `mcp__${name}`).join(",")] : [];
 }
 
-/** Policy of a turn: the spec's grants, plus the MCP servers' files when they run inside the sandbox. */
-export function turnPolicy(
-  spec: Pick<AssistantTurnSpec, "policy" | "cwd" | "mcpWritablePaths">,
-  check: Pick<AssistantSandboxCheck, "name" | "confined">,
-): Partial<SandboxPolicy> {
-  const wrapped = check.confined === "process" && check.name !== "native";
-  const mcpPaths = wrapped ? (spec.mcpWritablePaths ?? []) : [];
-  return {
-    ...spec.policy,
-    ...(mcpPaths.length > 0
-      ? { writablePaths: [...(spec.policy.writablePaths ?? []), ...mcpPaths] }
-      : {}),
-    workingDir: spec.cwd,
-  };
-}
-
 /** Real launcher: spawn the harness CLI under the agent sandbox. */
 export function createHarnessTurnLauncher(
   deps: HarnessTurnDeps = { getSandbox, spawnAgent },
@@ -305,7 +281,7 @@ async function launchTurn(
         env: harnessSpawnEnv(invocation.env),
       },
       sandbox,
-      policy: turnPolicy(spec, check),
+      policy: { ...spec.policy, workingDir: spec.cwd },
       sink: createHarnessLogSink({
         harness,
         label: "assistant",

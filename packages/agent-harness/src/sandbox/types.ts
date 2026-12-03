@@ -46,6 +46,12 @@ export interface SandboxPolicy {
    */
   fileToolWritablePaths?: string[];
   /**
+   * Unix sockets the agent may connect to, for providers that gate socket
+   * connects (nono's `--allow-unix-socket`). Used for a dashboard-owned MCP
+   * bridge socket; the ssh-agent socket is added by the provider itself.
+   */
+  unixSockets?: string[];
+  /**
    * Network policy. "open" keeps egress unrestricted — the agent needs LLM
    * APIs, git push, and package registries, so this is the default. Domain
    * allowlists are enforced by providers that support them (nono's proxy

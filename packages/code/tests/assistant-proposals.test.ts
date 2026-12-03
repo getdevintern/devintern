@@ -220,6 +220,11 @@ function service(
     sandboxStatus: async () => ({ name: "nono", confined: "process" }),
     usageLimits: { limitedUntil: () => null, record: () => Date.now() },
     skillsDir: null,
+    mcpBridge: async () => ({
+      socketPath: join(workspaceDir, "mcp.sock"),
+      token: "t",
+      close: async () => {},
+    }),
     applyDeps: { config: { workerRunning: () => false } },
     launcher,
     ...overrides,
@@ -328,6 +333,39 @@ describe("assistant turns stream proposal parts", () => {
       actor: "dashboard:local (auto-apply)",
     });
     expect(chunks.at(-1)).toEqual({ type: "finish" });
+  });
+
+  test("a failed auto-apply is the card's output, marked auto-applied, and stays pending", async () => {
+    let config: Proposal | undefined;
+    const lockPath = join(workspaceDir, ".worker-init.lock");
+    const assistant = service(
+      scripted([
+        proposalRun(() => {
+          config = proposeConfig();
+          // Another writer holds the workspace lock, so the apply step fails.
+          writeFileSync(lockPath, JSON.stringify({ pid: process.pid, acquiredAt: Date.now() }));
+          return config;
+        }, "mcp__devintern__propose_workspace_change"),
+      ]),
+      {
+        workspace: () => ({
+          settings: { enabled: true, maxConcurrentTurns: 2, autoApply: true },
+          checkoutPaths: [],
+        }),
+      },
+    );
+    const chunks = await frames(
+      assistant.startTurn(chatRequest("c1"), { actor: "dashboard:local" }),
+    );
+    rmSync(lockPath, { force: true });
+    const outputs = chunks.filter((chunk) => chunk.type === "tool-output-available");
+    expect(outputs).toHaveLength(1);
+    expect(outputs[0]?.output).toEqual({
+      error: expect.stringContaining("being modified"),
+      autoApplied: true,
+    });
+    expect(store.get(config!.id)?.status).toBe("pending");
+    expect(readFileSync(configPath, "utf8")).toBe(WORKSPACE_TOML);
   });
 
   test("auto_apply leaves task proposals for a click", async () => {

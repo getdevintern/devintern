@@ -69,8 +69,13 @@ export function parseTaskEdits(
   return { ok: true, edits: { title: body.title, body: body.body } };
 }
 
-function errorResponse(status: number, error: string): ApiResponse {
-  return { status, body: { error } };
+/**
+ * An error answer. `autoApplied` marks one the backend's auto-apply got, which
+ * the chat emits as the card's tool output so the card can say the attempt
+ * failed (and still offer Apply).
+ */
+function errorResponse(status: number, error: string, autoApplied = false): ApiResponse {
+  return { status, body: autoApplied ? { error, autoApplied: true } : { error } };
 }
 
 /** Apply and discard for the dashboard assistant. */
@@ -121,14 +126,14 @@ export class AssistantProposals {
         case "not_found":
           return errorResponse(404, outcome.error);
         case "not_pending":
-          return errorResponse(409, outcome.error);
+          return errorResponse(409, outcome.error, request.autoApplied);
         case "conflict":
           return this.respond(proposalId, 409, {
             status: "conflict",
             message: outcome.error,
           });
         case "failed":
-          return errorResponse(422, outcome.error);
+          return errorResponse(422, outcome.error, request.autoApplied);
       }
     }
     const body = appliedProposalBody(outcome.proposal);

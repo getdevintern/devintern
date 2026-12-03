@@ -26,6 +26,9 @@ export function mcpUsage(): string {
     "Options:",
     "  --workspace <path>  Use this workspace.toml or workspace directory (default:",
     "                      ~/.devintern, or DEVINTERN_WORKSPACE_DIR)",
+    "  --connect <socket>  Relay stdio to an MCP bridge socket the dashboard opened",
+    "                      for an assistant turn (internal; needs --token)",
+    "  --token <token>     Bridge token sent before relaying (with --connect)",
     "  -h, --help          Display this help message",
     "",
   ].join("\n");
@@ -44,11 +47,16 @@ function redirectConsoleToStderr(): void {
  * argument or workspace path.
  */
 export async function runMcpCommand(args: string[]): Promise<never> {
-  let values: { workspace?: string; help?: boolean };
+  let values: { workspace?: string; connect?: string; token?: string; help?: boolean };
   try {
     ({ values } = parseArgs({
       args,
-      options: { workspace: { type: "string" }, help: { type: "boolean", short: "h" } },
+      options: {
+        workspace: { type: "string" },
+        connect: { type: "string" },
+        token: { type: "string" },
+        help: { type: "boolean", short: "h" },
+      },
       strict: true,
       allowPositionals: false,
     }));
@@ -61,6 +69,14 @@ export async function runMcpCommand(args: string[]): Promise<never> {
   if (values.help) {
     process.stdout.write(mcpUsage());
     process.exit(0);
+  }
+  if (values.connect !== undefined) {
+    if (!values.token) {
+      process.stderr.write("❌ --connect needs --token.\n");
+      process.exit(1);
+    }
+    const { relayStdioToBridge } = await import("./bridge");
+    return relayStdioToBridge(values.connect, values.token);
   }
   const workspace = resolveSelectedWorkspace(values.workspace);
   if (!workspace.ok) {

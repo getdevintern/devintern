@@ -77,6 +77,13 @@ function outcomeText(outcome: ProposalOutcome): { text: string; tone: string } {
       return { text: `Conflict: ${CONFLICT_TEXT}`, tone: "warning" };
     case "discarded":
       return { text: "Discarded", tone: "neutral" };
+    case "failed":
+      return {
+        text: outcome.autoApplied
+          ? `Auto-apply failed: ${outcome.message}`
+          : withMessage("Could not apply", outcome.message),
+        tone: "danger",
+      };
     case "error":
       return { text: `Could not reach the dashboard: ${outcome.message}`, tone: "danger" };
   }
@@ -97,7 +104,9 @@ const AUTO_APPLIED_NOTE = "Applied automatically ([assistant] auto_apply is on).
 
 function OutcomeNotice({ outcome }: { outcome: ProposalOutcome }) {
   const { text, tone } = outcomeText(outcome);
-  const auto = "autoApplied" in outcome && outcome.autoApplied === true;
+  // A failed auto-apply says so in its own text.
+  const auto =
+    outcome.status !== "failed" && "autoApplied" in outcome && outcome.autoApplied === true;
   return (
     <p
       role="status"

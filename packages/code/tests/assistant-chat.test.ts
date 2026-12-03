@@ -33,6 +33,7 @@ import {
 import type { AssistantTurnLauncher, AssistantTurnSpec } from "../src/lib/assistant/harness-turn";
 import { AssistantService } from "../src/lib/assistant/service";
 import type { AssistantServiceOptions } from "../src/lib/assistant/service";
+import type { McpBridge } from "../src/lib/mcp/bridge";
 import type { ChatRequest, UIMessage } from "../src/lib/assistant/ui-message";
 import { workerUsageLimits } from "../src/lib/assistant/usage-limits";
 import { parseWorkspaceConfig } from "../src/lib/workspace/config";
@@ -139,8 +140,29 @@ function service(
     sandboxStatus: async () => ({ name: "nono", confined: "process" }),
     usageLimits: { limitedUntil: () => null, record: () => Date.now() },
     launcher: fake.launcher,
+    mcpBridge: fakeMcpBridge,
     ...overrides,
   });
+}
+
+/** Bridges handed to turns, so tests can check each was closed. */
+const bridges: Array<{ socketPath: string; token: string; closed: boolean }> = [];
+
+/** A stand-in for the per-turn MCP bridge (no socket: some test sandboxes forbid them). */
+async function fakeMcpBridge(): Promise<McpBridge> {
+  const bridge = {
+    socketPath: join(dir, `bridge-${bridges.length}.sock`),
+    token: "a".repeat(48),
+    closed: false,
+  };
+  bridges.push(bridge);
+  return {
+    socketPath: bridge.socketPath,
+    token: bridge.token,
+    close: async () => {
+      bridge.closed = true;
+    },
+  };
 }
 
 function request(chatId: string, text: string, messageId = `m-${text.length}`): ChatRequest {
@@ -188,6 +210,7 @@ describe("assistant chat over HTTP", () => {
         sandboxStatus: async () => ({ name: "nono", confined: "process" }),
         usageLimits: { limitedUntil: () => null, record: () => Date.now() },
         launcher: fake.launcher,
+        mcpBridge: fakeMcpBridge,
       },
     });
     try {
@@ -341,12 +364,12 @@ describe("assistant service", () => {
     const configPath = join(dir, "workspace.toml");
     expect(spec.policy.writablePaths).not.toContain(configPath);
     expect(spec.policy.fileToolWritablePaths).not.toContain(configPath);
-    expect(spec.mcpWritablePaths).not.toContain(configPath);
-    expect(spec.mcpWritablePaths).toEqual([
-      join(dir, "state", "queue.db"),
-      join(dir, "state", "queue.db-wal"),
-      join(dir, "state", "queue.db-shm"),
-    ]);
+    // Nor is the workspace DB: the MCP server runs outside the sandbox, so a
+    // stored proposal cannot be edited after its card is shown.
+    const db = join(dir, "state", "queue.db");
+    for (const path of [db, `${db}-wal`, `${db}-shm`]) {
+      expect(spec.policy.writablePaths).not.toContain(path);
+    }
     expect(spec.prompt).toContain("`validate_workspace_config`");
     expect(spec.prompt).toContain("`propose_workspace_change`");
     expect(spec.prompt).toContain("`propose_task`");
@@ -356,16 +379,22 @@ describe("assistant service", () => {
     expect(spec.prompt).not.toContain("show the exact TOML");
   });
 
-  test("every turn gets the devintern MCP server for its workspace", async () => {
+  test("every turn gets a devintern MCP relay to a bridge it may connect to", async () => {
     const fake = fakeHarness([{ events: [{ type: "done" }] }]);
-    const assistant = service(fake, { mcpServer: undefined });
+    bridges.length = 0;
+    const assistant = service(fake);
     await frames(assistant.startTurn(request("c1", "hi")));
-    expect(fake.calls[0]?.mcpServers).toEqual({
+    const spec = fake.calls[0]!;
+    const bridge = bridges[0]!;
+    expect(spec.policy.unixSockets).toEqual([bridge.socketPath]);
+    expect(spec.mcpServers).toEqual({
       devintern: {
         command: process.execPath,
-        args: [process.argv[1]!, "mcp", "--workspace", dir],
+        args: [process.argv[1]!, "mcp", "--connect", bridge.socketPath, "--token", bridge.token],
       },
     });
+    // The bridge only lives for the turn.
+    expect(bridge.closed).toBe(true);
   });
 
   test("the first turn copies the DevIntern skills into the chat and lists them", async () => {
@@ -795,7 +824,6 @@ describe("harness launcher", () => {
         cwd: dir,
         policy: { writablePaths: [join(dir, "chat")], readablePaths: [dir] },
         mcpServers: MCP_SERVERS,
-        mcpWritablePaths: [join(dir, "state", "queue.db")],
         allowUnsandboxed,
         onEvent: () => {},
       }).then(
@@ -811,9 +839,9 @@ describe("harness launcher", () => {
         const { spawned, error } = await launch(sandbox, false);
         expect(error.message).toBe("spawn stub");
         expect(spawned?.sandbox).toBe(sandbox);
-        // The MCP server runs inside the wrapper, so it gets the DB file grant.
+        // Only the chat dir: the MCP server runs in the dashboard, not the wrapper.
         expect(spawned?.policy).toEqual({
-          writablePaths: [join(dir, "chat"), join(dir, "state", "queue.db")],
+          writablePaths: [join(dir, "chat")],
           readablePaths: [dir],
           workingDir: dir,
         });

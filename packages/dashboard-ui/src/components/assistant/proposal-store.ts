@@ -27,9 +27,9 @@ export function useProposalStore(): ProposalStore {
   return useContext(ProposalStoreContext);
 }
 
-/** Whether the card is settled: anything but a failed request ends it. */
+/** Whether the card is settled: anything but a failed request or a refused apply ends it. */
 export function isSettled(outcome: ProposalOutcome | undefined): boolean {
-  return outcome !== undefined && outcome.status !== "error";
+  return outcome !== undefined && outcome.status !== "error" && outcome.status !== "failed";
 }
 
 /**
@@ -38,7 +38,9 @@ export function isSettled(outcome: ProposalOutcome | undefined): boolean {
  * conflicts carry the server's message.
  */
 export function appliedFollowUp(proposalId: string, outcome: ProposalOutcome): string | null {
-  if (outcome.status === "error" || outcome.status === "discarded") return null;
+  if (outcome.status === "error" || outcome.status === "failed" || outcome.status === "discarded") {
+    return null;
+  }
   const head = `Applied proposal ${proposalId}: ${outcome.status}`;
   const needsMessage = outcome.status === "rejected" || outcome.status === "conflict";
   return needsMessage && outcome.message ? `${head} (${outcome.message})` : head;
@@ -68,7 +70,7 @@ export function parseAppliedFollowUp(
   return {
     proposalId: proposalId as string,
     outcome: {
-      status: status as Exclude<ProposalOutcome["status"], "discarded" | "error">,
+      status: status as Exclude<ProposalOutcome["status"], "discarded" | "error" | "failed">,
       message: message ?? "",
     },
   };

@@ -6,10 +6,12 @@
 
 import { afterEach, expect, test } from "bun:test";
 import { createElement } from "react";
+import type { UIMessage } from "ai";
 
 import { ProposalCard } from "@/components/assistant/ProposalCards";
 import {
   appliedFollowUp,
+  outcomesFromMessages,
   parseAppliedFollowUp,
   ProposalStoreContext,
 } from "@/components/assistant/proposal-store";
@@ -241,4 +243,47 @@ test("an auto-applied outcome says so on the card", async () => {
     "Applied automatically",
   );
   expect(page.button("Apply")).toBeNull();
+});
+
+test("a failed auto-apply says so and keeps Apply available", async () => {
+  page = new AssistantHarness(() => Response.json({}));
+  const parsed = outcomesFromMessages([
+    {
+      id: "a1",
+      role: "assistant",
+      parts: [
+        {
+          type: "tool-proposeConfigChange",
+          toolCallId: "c",
+          state: "output-available",
+          input: CONFIG_INPUT,
+          output: { error: "Cannot read workspace.toml.", autoApplied: true },
+        },
+      ],
+    },
+  ] as UIMessage[]);
+  const outcome = parsed[CONFIG.proposalId];
+  expect(outcome).toEqual({
+    status: "failed",
+    message: "Cannot read workspace.toml.",
+    autoApplied: true,
+  });
+  const store: ProposalStore = { outcomes: parsed, record: () => {}, onApplied: () => {} };
+  await page.render(
+    createElement(
+      ProposalStoreContext.Provider,
+      { value: store },
+      createElement(ProposalCard, { proposal: CONFIG }),
+    ),
+  );
+  expect(notice(page)).toContain("Auto-apply failed: Cannot read workspace.toml.");
+  expect(page.body.querySelector("[data-auto-applied]")).toBeNull();
+  expect((page.button("Apply") as HTMLButtonElement).disabled).toBe(false);
+});
+
+test("a refused apply shows the server's error and leaves the card usable", async () => {
+  const harness = await mount(CONFIG, { error: "The proposed config no longer validates" }, 422);
+  await harness.click(harness.button("Apply"));
+  expect(notice(harness)).toBe("Could not apply: The proposed config no longer validates");
+  expect(harness.button("Apply")?.disabled).toBe(false);
 });

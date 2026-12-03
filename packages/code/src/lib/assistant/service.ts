@@ -22,6 +22,8 @@ import type {
 } from "@devintern/agent-harness";
 
 import type { ApplyDeps } from "../proposals/apply";
+import { startMcpBridge } from "../mcp/bridge";
+import type { McpBridge } from "../mcp/bridge";
 import { ProposalStore } from "../state/proposals";
 import { workspaceConfigPath, workspaceDbPath } from "../workspace/paths";
 import { ActiveTurn, refusalResponse } from "./active-turn";
@@ -77,8 +79,8 @@ export interface AssistantServiceOptions {
   launcher?: AssistantTurnLauncher;
   usageLimits?: AssistantUsageLimits;
   sandboxStatus?: (harness: string, allowUnsandboxed: boolean) => Promise<AssistantSandboxCheck>;
-  /** The `devintern mcp` server injected into every turn (defaults to this executable). */
-  mcpServer?: (workspaceDir: string) => McpServerConfig;
+  /** Starts the per-turn MCP bridge (defaults to the real `devintern mcp` server in this process). */
+  mcpBridge?: (workspaceDir: string) => Promise<McpBridge>;
   /** Bundled skills directory; null skips copying skills into chats (tests). */
   skillsDir?: string | null;
   /** Apply collaborators (the dashboard passes its in-process automation trigger). */
@@ -87,18 +89,27 @@ export interface AssistantServiceOptions {
 }
 
 /**
- * The `devintern mcp` server of this executable for `workspaceDir`: the
- * same runtime and entry script (`dist/index.js`, or `src/index.ts` from
- * source), so the agent talks to the installed version.
+ * The MCP server a turn's harness starts: `devintern mcp --connect`, a stdio
+ * relay to the turn's bridge socket, run with this executable's runtime and
+ * entry script (`dist/index.js`, or `src/index.ts` from source). The real
+ * server runs in the dashboard process (see `lib/mcp/bridge.ts`), so the
+ * sandbox never needs write access to the workspace DB.
  */
 export function devinternMcpServer(
-  workspaceDir: string,
+  bridge: Pick<McpBridge, "socketPath" | "token">,
   runtime: string = process.execPath,
   entry: string | undefined = process.argv[1],
 ): McpServerConfig {
   return {
     command: runtime,
-    args: [...(entry ? [entry] : []), "mcp", "--workspace", workspaceDir],
+    args: [
+      ...(entry ? [entry] : []),
+      "mcp",
+      "--connect",
+      bridge.socketPath,
+      "--token",
+      bridge.token,
+    ],
   };
 }
 
@@ -408,29 +419,32 @@ export class AssistantService {
           console.warn(`⚠️  Assistant event handling failed: ${(error as Error).message}`);
         });
     };
-    const running = await this.launcher({
-      harness: turn.harness,
-      prompt: input.prompt,
-      cwd: this.chatDir(turn.chatId),
-      ...(input.resumeSessionId ? { resumeSessionId: input.resumeSessionId } : {}),
-      ...(view.settings.model ? { model: view.settings.model } : {}),
-      ...(view.settings.effort ? { effort: view.settings.effort } : {}),
-      policy: assistantPolicy(this.options.workspaceDir, this.chatDir(turn.chatId), view),
-      mcpServers: {
-        [DEVINTERN_MCP_SERVER]: (this.options.mcpServer ?? devinternMcpServer)(
-          this.options.workspaceDir,
-        ),
-      },
-      mcpWritablePaths: workspaceDbFiles(this.options.workspaceDir),
-      allowUnsandboxed: view.settings.allowUnsandboxed === true,
-      onEvent,
-    });
-    turn.running = running;
-    if (turn.stopped) running.kill();
+    const bridge = await (this.options.mcpBridge ?? startMcpBridge)(this.options.workspaceDir);
     try {
-      await running.done;
+      const running = await this.launcher({
+        harness: turn.harness,
+        prompt: input.prompt,
+        cwd: this.chatDir(turn.chatId),
+        ...(input.resumeSessionId ? { resumeSessionId: input.resumeSessionId } : {}),
+        ...(view.settings.model ? { model: view.settings.model } : {}),
+        ...(view.settings.effort ? { effort: view.settings.effort } : {}),
+        policy: {
+          ...assistantPolicy(this.options.workspaceDir, this.chatDir(turn.chatId), view),
+          unixSockets: [bridge.socketPath],
+        },
+        mcpServers: { [DEVINTERN_MCP_SERVER]: devinternMcpServer(bridge) },
+        allowUnsandboxed: view.settings.allowUnsandboxed === true,
+        onEvent,
+      });
+      turn.running = running;
+      if (turn.stopped) running.kill();
+      try {
+        await running.done;
+      } finally {
+        await pending;
+      }
     } finally {
-      await pending;
+      await bridge.close();
     }
     if (turn.stopped) return "stopped";
     return resumeFailed ? "resume-failed" : "finished";
@@ -475,24 +489,17 @@ interface TurnContext {
 }
 
 /**
- * The workspace DB and its WAL files, which the `devintern` MCP server writes
- * when it stores a proposal (granted only where the MCP server runs inside
- * the sandbox; see `AssistantTurnSpec.mcpWritablePaths`).
- */
-function workspaceDbFiles(workspaceDir: string): string[] {
-  const db = workspaceDbPath(workspaceDir);
-  return [db, `${db}-wal`, `${db}-shm`];
-}
-
-/**
  * Sandbox grants of a turn. Only the chat directory is writable (the merged
  * default policy still adds the harness state, temp and browser caches, and
  * `AGENT_SANDBOX_WRITABLE_PATHS`). workspace.toml stays read-only: the worker
  * hot-reloads it, and its repo `env` can switch later worker runs to
  * AGENT_SANDBOX=none, so a turn must not widen access beyond its own
  * lifetime; config changes go through the `devintern` MCP proposal tools.
- * The workspace env files are unreadable: the masked MCP tools report
- * credential state instead.
+ * The workspace DB is not writable either: the MCP server runs in the
+ * dashboard process behind a socket. The workspace env files are unreadable:
+ * the masked MCP tools report credential state instead. workspace.toml stays
+ * readable because the `devintern worker ...` status commands the agent may
+ * run load it.
  */
 function assistantPolicy(
   workspaceDir: string,
