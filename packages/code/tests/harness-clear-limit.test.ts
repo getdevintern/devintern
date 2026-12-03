@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -10,13 +11,16 @@ import { WebhookQueue } from "../src/lib/state/webhook-queue";
 import { WorkerFailover } from "../src/lib/worker/failover";
 import {
   listWorkerControlRequests,
+  pruneWorkerControlStatuses,
   readWorkerControlStatus,
   writeWorkerControlRequest,
+  writeWorkerControlStatus,
 } from "../src/lib/worker/control-request";
 import type { ClearHarnessLimitControlRequest } from "../src/lib/worker/control-request";
 import { startWorkerControlWatcher } from "../src/lib/worker/control-watcher";
 import { clearHarnessLimitAction } from "../src/lib/worker/harness-limit";
 import { runWorkerHarnessCommand } from "../src/lib/workspace/harness-command";
+import { readProcessStartTime } from "../src/lib/workspace/injected-recovery";
 import { workspaceConfigPath, workspaceDbPath } from "../src/lib/workspace/paths";
 
 const WORKSPACE_TOML = `[defaults]
@@ -290,5 +294,105 @@ describe("harness clear-limit through the worker", () => {
       queue.close();
       failover.stop();
     }
+  });
+
+  test("a slow stale-child cancel does not hold a clear-limit request behind it", async () => {
+    const taskFile = join(dir, "local-a.md");
+    writeFileSync(taskFile, "prompt");
+    // A previous worker's child that ignores SIGTERM: stopping it waits out
+    // the whole grace period.
+    const stubborn = spawn("sh", ["-c", 'trap "" TERM; sleep 60 & wait'], {
+      detached: true,
+      stdio: "ignore",
+    });
+    const store = new InjectedTaskStore(dbPath);
+    const queue = new WebhookQueue({ dbPath });
+    store.enqueue({ taskKey: "local-a", repo: "backend", title: "A", body: "B", taskFile });
+    const claimed = store.claimNext()!;
+    store.setChildPid(claimed.id, stubborn.pid!, readProcessStartTime(stubborn.pid!) ?? Date.now());
+    const watcher = startWorkerControlWatcher({
+      workspaceDir: dir,
+      intervalMs: 3_600_000,
+      log: () => undefined,
+      handler: {
+        dbPath,
+        store,
+        requestCancel: () => false,
+        failover: () => null,
+        clearPersistedLimit: (harness) => queue.clearRateLimit(harness),
+        persistLimit: (harness, untilMs) => queue.setRateLimit(harness, untilMs),
+        log: () => undefined,
+      },
+    });
+    try {
+      queue.setRateLimit("claude-code", Date.now() + 60_000);
+      writeWorkerControlRequest(dir, {
+        id: "req-cancel",
+        pid: process.pid,
+        requestedAt: Date.now() - 10,
+        kind: "cancel-task",
+        taskKey: "local-a",
+        actor: "cli",
+        graceMs: 1_500,
+      });
+      writeWorkerControlRequest(dir, {
+        id: "req-clear",
+        pid: process.pid,
+        requestedAt: Date.now(),
+        kind: "clear-harness-limit",
+        harness: "claude-code",
+        actor: "cli",
+      });
+      const started = Date.now();
+      const checking = watcher.check();
+      let cleared = readWorkerControlStatus(dir, "req-clear");
+      while (!cleared && Date.now() - started < 1_000) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        cleared = readWorkerControlStatus(dir, "req-clear");
+      }
+      expect(cleared?.state).toBe("done");
+      expect(Date.now() - started).toBeLessThan(1_000);
+      // The cancel is still waiting for the stubborn child.
+      expect(readWorkerControlStatus(dir, "req-cancel")).toBeNull();
+      await checking;
+      expect(readWorkerControlStatus(dir, "req-cancel")?.outcome).toBe("cancelled");
+      expect(store.getByTaskKey("local-a")!.status).toBe("cancelled");
+    } finally {
+      watcher.stop();
+      try {
+        process.kill(-stubborn.pid!, "SIGKILL");
+      } catch {
+        // Already gone.
+      }
+      store.close();
+      queue.close();
+    }
+  });
+
+  test("old uncollected status files are pruned; fresh ones and requests are kept", () => {
+    const status = (id: string) => ({
+      id,
+      pid: process.pid,
+      kind: "cancel-task" as const,
+      state: "done" as const,
+      updatedAt: Date.now(),
+    });
+    writeWorkerControlStatus(dir, status("old"));
+    writeWorkerControlStatus(dir, status("fresh"));
+    writeWorkerControlRequest(dir, {
+      id: "queued",
+      pid: process.pid,
+      requestedAt: Date.now(),
+      kind: "clear-harness-limit",
+      harness: "claude-code",
+      actor: "cli",
+    });
+    const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60_000);
+    utimesSync(join(dir, ".worker.control", "status-old.json"), twoDaysAgo, twoDaysAgo);
+    utimesSync(join(dir, ".worker.control", "request-queued.json"), twoDaysAgo, twoDaysAgo);
+    expect(pruneWorkerControlStatuses(dir)).toBe(1);
+    expect(readWorkerControlStatus(dir, "old")).toBeNull();
+    expect(readWorkerControlStatus(dir, "fresh")).not.toBeNull();
+    expect(listWorkerControlRequests(dir).map((request) => request.id)).toEqual(["queued"]);
   });
 });

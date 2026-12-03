@@ -17,6 +17,8 @@ import type { RunFinishRuleOptions } from "../notifications/run-rules";
 import { latestScopedTaskRun, resolveSessionPickup } from "../state/session-pickup";
 import type { SessionPickupRunStore } from "../state/session-pickup";
 import { Utils } from "../utils";
+import { stopProcessTree } from "../worker/process-group";
+import { injectedRunScope } from "./injected-task-runs";
 import { workspaceDbPath } from "./paths";
 import { RepoManager } from "./repo-manager";
 
@@ -203,6 +205,7 @@ export interface InjectedTaskRecoveryOptions {
     reapOrphanedRuns?: () => number;
     reapOrphanedRunIds?: (options?: ReapOrphanedRunsOptions) => number[];
     notifySettledRun?: (runId: number, options?: RunFinishRuleOptions) => void;
+    cancelRunForTask?: RunStore["cancelRunForTask"];
   };
   /**
    * Optional branch-existence probe scoped to the row's repo. Absent (or a
@@ -269,6 +272,12 @@ export async function recoverOrphanedInjectedTasks(
 
   try {
     for (const orphan of store.listRunning()) {
+      // An operator asked to cancel this row, but its worker drained or died
+      // before acting on it: honor the request instead of resuming the task.
+      if (orphan.cancelRequestedAt !== undefined) {
+        await settleRequestedCancel(store, orphan, options);
+        continue;
+      }
       // A hard kill can leave the detached task child alive. That child is the
       // same task and may still finish successfully, so resume only once it is
       // gone (a mismatched start time means its pid was recycled).
@@ -340,6 +349,56 @@ export async function recoverOrphanedInjectedTasks(
     // Best-effort: the finish rules must run even if one row's recovery threw.
     notifyDeferred();
   }
+}
+
+/** SIGTERM → SIGKILL grace for a cancelled row's surviving child at startup. */
+const RECOVERY_CANCEL_GRACE_MS = 10_000;
+
+/**
+ * Settle a row whose cancellation was requested but never applied (the worker
+ * was draining for `restart --when-idle`, or crashed). A run that already
+ * succeeded for this claim keeps the row `done`; otherwise a surviving child
+ * tree is stopped, the row becomes `cancelled`, and its run is finalized
+ * `abandoned`. The branch is kept so the task can be resumed.
+ */
+async function settleRequestedCancel(
+  store: InjectedTaskStore,
+  orphan: InjectedTask,
+  options: InjectedTaskRecoveryOptions,
+): Promise<void> {
+  const log = options.log ?? console.log;
+  const runStore = options.runStore;
+  let latest: RunRecord | undefined;
+  try {
+    latest = runStore
+      ? latestScopedTaskRun(runStore, orphan.taskKey, injectedRunScope(orphan))
+      : undefined;
+  } catch {
+    latest = undefined;
+  }
+  if (succeededRunCoversClaim(latest, orphan.startedAt)) {
+    store.finish(orphan.id, "done", `run #${latest!.id} already succeeded before the cancel`);
+    log(`✅ [fleet] ${orphan.taskKey} finished before its cancellation took effect; kept as done`);
+    return;
+  }
+  if (interruptedChildStillRunning(orphan)) {
+    await stopProcessTree(orphan.childPid!, { graceMs: RECOVERY_CANCEL_GRACE_MS });
+  }
+  const actor = orphan.cancelRequestedBy ?? "cli";
+  const cancelled = store.finishCancelled(orphan.id, {
+    actor,
+    ...(orphan.cancelReason ? { reason: orphan.cancelReason } : {}),
+  });
+  if (!cancelled) return;
+  try {
+    runStore?.cancelRunForTask?.(orphan.taskKey, {
+      reason: `cancelled by ${actor}${orphan.cancelReason ? `: ${orphan.cancelReason}` : ""}`,
+      notBefore: orphan.startedAt,
+    });
+  } catch {
+    // Best-effort: the queue row is authoritative.
+  }
+  log(`⛔ [fleet] ${orphan.taskKey} cancelled (requested before the worker restarted)`);
 }
 
 /**

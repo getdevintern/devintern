@@ -29,7 +29,7 @@ import { applyStackBase } from "../dependencies/stacked-base";
 import { getWorkerFailover } from "../worker/failover";
 import { rewriteInjectedTaskFile } from "./injected-enqueue";
 import { cleanExitFailureReason, queueFailureReason } from "./queue-failure-reason";
-import { settleRunningCancel } from "./injected-cancel";
+import { settleCancelledClaim } from "./injected-cancel";
 import type { CancelRequestMetadata } from "./injected-cancel";
 
 /**
@@ -707,7 +707,7 @@ export class InjectedTaskAcquirer implements Acquirer {
         return;
       }
       if (running.cancellation) {
-        this.settleCancelled(task, running.cancellation, result);
+        this.settleCancelled(task, running.cancellation, result, queueClaim);
         return;
       }
       if (result === true) {
@@ -752,7 +752,7 @@ export class InjectedTaskAcquirer implements Acquirer {
       // that runs after the abort). Settlement must still be `cancelled`, never
       // `failed`, because the operator asked for the stop.
       if (running.cancellation) {
-        this.settleCancelled(task, running.cancellation, false);
+        this.settleCancelled(task, running.cancellation, false, queueClaim);
         return;
       }
       // Fallback for an executor that throws on a drain (rather than reporting
@@ -775,25 +775,25 @@ export class InjectedTaskAcquirer implements Acquirer {
     }
   }
 
-  /**
-   * Settle a run the operator cancelled: the row becomes `cancelled` (never
-   * `failed`) and the latest run is finalized as `abandoned` with the cancel
-   * reason. The branch and worktree are left in place so the task can be
-   * resumed later.
-   */
+  /** Settle a cancelled claim; a run that already succeeded stays `done`. */
   private settleCancelled(
     task: InjectedTask,
     cancellation: CancelRequestMetadata,
     result: TaskExecutionResult,
+    queueClaim: string,
   ): void {
-    const settled = settleRunningCancel(
-      this.options.store,
-      task,
-      cancellation,
-      this.options.runDbPath,
-    );
-    if (!settled) return;
-    const detail = result === true ? " (the run completed before the stop)" : "";
-    console.log(`⛔ [${this.name}] ${task.taskKey} cancelled${detail}`);
+    const { store, runDbPath } = this.options;
+    const settled = settleCancelledClaim(store, task, cancellation, {
+      runDbPath,
+      queueClaim,
+      exitedCleanly: result === true,
+    });
+    if (settled === "done") {
+      console.log(
+        `✅ [${this.name}] ${task.taskKey} finished before the cancel took effect; kept as done`,
+      );
+    } else if (settled === "cancelled") {
+      console.log(`⛔ [${this.name}] ${task.taskKey} cancelled`);
+    }
   }
 }

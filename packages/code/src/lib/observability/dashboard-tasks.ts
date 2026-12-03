@@ -47,10 +47,13 @@ import type { CancelTaskOutcome } from "../workspace/cancel-task";
 import {
   InjectedTaskEditError,
   parseDashboardTaskPatch,
+  parseExpectedEditCount,
   updateInjectedTask,
 } from "../workspace/task-update";
+import type { InjectedTaskUpdateReport } from "../workspace/task-update";
 import { collectInjectedTaskDetails } from "../workspace/task-show";
 import { repoGitHubSlug } from "../workspace/env";
+import { injectedTaskHasRun } from "../workspace/injected-task-runs";
 import { workspaceConfigPath } from "../workspace/paths";
 import type { ApiResponse, DashboardData } from "./dashboard-api";
 import { loadDashboardWorkspaceConfig } from "./dashboard-workspace";
@@ -465,8 +468,7 @@ export function handleResumeTask(data: DashboardData, rawId: string): ApiRespons
     if (task.status === "cancelled") {
       // A pending cancel left no branch or run to continue. The same rule
       // guards `worker add --resume` and the dashboard's retry action.
-      const hasRun = data.listRuns({ taskKey: key, limit: 1, offset: 0 }).runs.length > 0;
-      if (!hasRun) {
+      if (!injectedTaskHasRun(data.dbPath, task)) {
         return {
           status: 409,
           body: {
@@ -587,12 +589,37 @@ export interface DashboardUpdateTaskResponse {
   dependencyReason?: string;
 }
 
+/** The `PATCH /api/tasks/:key` 200 body for an accepted edit. */
+function updateResponseBody(report: InjectedTaskUpdateReport): DashboardUpdateTaskResponse {
+  const task = report.task;
+  return {
+    taskKey: report.taskKey,
+    outcome: report.outcome,
+    message: report.message,
+    ...(report.warning ? { warning: report.warning } : {}),
+    ...(task
+      ? {
+          editCount: task.editCount,
+          ...(task.dependsOn.length > 0
+            ? {
+                dependsOn: task.dependsOn,
+                ...(task.dependencyState ? { dependencyState: task.dependencyState } : {}),
+                ...(task.dependencyReason ? { dependencyReason: task.dependencyReason } : {}),
+              }
+            : {}),
+        }
+      : {}),
+  };
+}
+
 /**
  * Edit a pending ad-hoc task (`PATCH /api/tasks/:key`).
  *
  * The body accepts `title`, `body`, `after`, `removeAfter`, `clearAfter`,
  * `dependencyMode`, `harness`, `model`, and `effort` — the same fields as
- * `worker task update`. A row the worker claimed meanwhile returns 409.
+ * `worker task update` — plus an optional `expectedEditCount` (the revision
+ * the form was loaded at). A row the worker claimed meanwhile, or one edited
+ * since `expectedEditCount`, returns 409.
  */
 export function handleUpdateTask(data: DashboardData, rawId: string, raw: unknown): ApiResponse {
   let taskKey: string;
@@ -604,6 +631,10 @@ export function handleUpdateTask(data: DashboardData, rawId: string, raw: unknow
   if (!taskKey) return { status: 400, body: { error: "task id is required" } };
   const parsed = parseDashboardTaskPatch(raw);
   if (!parsed.ok) return { status: 400, body: { error: parsed.error } };
+  const expectedEditCount = parseExpectedEditCount(raw);
+  if (expectedEditCount === null) {
+    return { status: 400, body: { error: "expectedEditCount must be a non-negative integer" } };
+  }
   try {
     const store = data.getInjectedTaskStore();
     const key = /^[1-9][0-9]*$/.test(taskKey)
@@ -617,6 +648,7 @@ export function handleUpdateTask(data: DashboardData, rawId: string, raw: unknow
     const report = updateInjectedTask(store, key, parsed.fields, {
       actor: DASHBOARD_TASK_ACTOR,
       ...(dependenciesUnsupported !== undefined ? { dependenciesUnsupported } : {}),
+      ...(expectedEditCount !== undefined ? { expectedEditCount } : {}),
     });
     if (report.outcome === "not_found") {
       return { status: 404, body: { error: report.message } };
@@ -624,28 +656,7 @@ export function handleUpdateTask(data: DashboardData, rawId: string, raw: unknow
     if (report.outcome !== "updated") {
       return { status: 409, body: { error: report.message, outcome: report.outcome } };
     }
-    const body: DashboardUpdateTaskResponse = {
-      taskKey: report.taskKey,
-      outcome: report.outcome,
-      message: report.message,
-      ...(report.warning ? { warning: report.warning } : {}),
-      ...(report.task
-        ? {
-            editCount: report.task.editCount,
-            ...(report.task.dependsOn.length > 0
-              ? {
-                  dependsOn: report.task.dependsOn,
-                  ...(report.task.dependencyState
-                    ? { dependencyState: report.task.dependencyState }
-                    : {}),
-                  ...(report.task.dependencyReason
-                    ? { dependencyReason: report.task.dependencyReason }
-                    : {}),
-                }
-              : {}),
-          }
-        : {}),
-    };
+    const body = updateResponseBody(report);
     return { status: 200, body };
   } catch (error) {
     if (error instanceof InjectedTaskEditError) {

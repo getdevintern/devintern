@@ -45,7 +45,7 @@ export interface ClearHarnessLimitOptions {
   actor: ControlActor;
   /** Set a window ending at this epoch ms instead of clearing. */
   untilMs?: number;
-  /** How long to wait for the running worker's answer (default 2 s). */
+  /** How long to wait for the running worker's answer (default 5 s). */
   waitMs?: number;
 }
 
@@ -214,6 +214,6 @@ export async function clearHarnessLimitAction(
     request,
     harness,
     options.untilMs,
-    options.waitMs ?? 2_000,
+    options.waitMs ?? 5_000,
   );
 }

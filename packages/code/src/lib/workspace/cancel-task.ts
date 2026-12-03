@@ -21,7 +21,7 @@ import {
   readWorkerControlStatus,
   writeWorkerControlRequest,
 } from "../worker/control-request";
-import { stopProcessGroup } from "../worker/process-group";
+import { stopProcessTree } from "../worker/process-group";
 
 /** Outcomes a cancel attempt can report. */
 export type CancelTaskOutcome = InjectedCancelOutcome | "cancelling" | "not_running";
@@ -84,7 +84,7 @@ async function settleWithoutWorker(options: CancelTaskActionOptions): Promise<Ca
   const settle = async (target: InjectedTaskStore): Promise<CancelTaskResult> => {
     if (existing.childPid !== undefined && interruptedChildStillRunning(existing)) {
       // A short --timeout must not wait through the full default grace period.
-      await stopProcessGroup(existing.childPid, { graceMs: boundedGraceMs(options.waitMs) });
+      await stopProcessTree(existing.childPid, { graceMs: boundedGraceMs(options.waitMs) });
     }
     const direct = cancelRunningInjectedTask(target, taskKey, {
       actor: options.actor,
@@ -200,6 +200,10 @@ export async function cancelTaskAction(
     return result(taskKey, direct.outcome, direct.message);
   }
 
+  // Durable before anything else: if the worker is draining (its mailbox
+  // watcher has stopped) or dies before it reads the request, the next
+  // worker's startup recovery still settles the row `cancelled`.
+  store.markCancelRequested(taskKey, options.actor, Date.now(), options.reason);
   const lock = LockManager.readLockStatus(options.workspaceDir, ".worker.lock");
   if (lock?.running === false || lock?.pid === undefined) {
     return settleWithoutWorker(options);

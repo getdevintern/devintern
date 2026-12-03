@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -11,10 +11,17 @@ import { cancelRunningInjectedTask } from "../src/lib/workspace/injected-cancel"
 import { cancelTaskAction } from "../src/lib/workspace/cancel-task";
 import { runWorkerAdd } from "../src/lib/workspace/add-command";
 import { workspaceConfigPath, workspaceDbPath } from "../src/lib/workspace/paths";
-import { readProcessStartTime } from "../src/lib/workspace/injected-recovery";
+import {
+  readProcessStartTime,
+  recoverOrphanedInjectedTasks,
+} from "../src/lib/workspace/injected-recovery";
 import { handleWorkerControlRequest } from "../src/lib/worker/control-handler";
 import { listWorkerControlRequests } from "../src/lib/worker/control-request";
-import { processGroupAlive, stopProcessGroup } from "../src/lib/worker/process-group";
+import {
+  descendantProcessGroups,
+  processGroupAlive,
+  stopProcessTree,
+} from "../src/lib/worker/process-group";
 
 const WORKSPACE_TOML = `[defaults]
 tracker = "markdown"
@@ -126,24 +133,58 @@ async function waitForStatus(
   throw new Error(`${taskKey} did not settle ${status}`);
 }
 
-describe("stopProcessGroup", () => {
+describe("stopProcessTree", () => {
   test("SIGKILL follows SIGTERM only after the grace period", async () => {
     const pid = spawnStubbornGroup();
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(processGroupAlive(pid)).toBe(true);
     const started = Date.now();
-    const stopped = await stopProcessGroup(pid, { graceMs: 300 });
+    const stopped = await stopProcessTree(pid, { graceMs: 300 });
     const elapsed = Date.now() - started;
     expect(stopped).toBe(true);
     expect(processGroupAlive(pid)).toBe(false);
     expect(elapsed).toBeGreaterThanOrEqual(250);
   });
 
+  test("a grandchild that calls setsid and ignores SIGTERM is killed too", async () => {
+    // Mirrors the stale-pid path: the task child is alive, the harness it
+    // started runs in its own session and ignores SIGTERM.
+    const pidFile = join(dir, "grandchild.pid");
+    const script = join(dir, "harness-parent.ts");
+    writeFileSync(
+      script,
+      [
+        'import { spawn } from "node:child_process";',
+        "spawn(",
+        '  "sh",',
+        `  ["-c", ${JSON.stringify(`trap '' TERM; echo $$ > '${pidFile}'; while :; do sleep 0.1; done`)}],`,
+        '  { detached: true, stdio: "ignore" },',
+        ").unref();",
+        "setInterval(() => {}, 1000);",
+        "",
+      ].join("\n"),
+    );
+    const child = spawn(process.execPath, [script], { detached: true, stdio: "ignore" });
+    spawned.push(child.pid!);
+    let grandchild = 0;
+    for (let i = 0; i < 200 && !grandchild; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      if (existsSync(pidFile)) grandchild = Number(readFileSync(pidFile, "utf8").trim());
+    }
+    expect(grandchild).toBeGreaterThan(0);
+    spawned.push(grandchild);
+    expect(processGroupAlive(grandchild)).toBe(true);
+    expect(descendantProcessGroups(child.pid!)).toContain(grandchild);
+    expect(await stopProcessTree(child.pid!, { graceMs: 300 })).toBe(true);
+    expect(processGroupAlive(child.pid!)).toBe(false);
+    expect(processGroupAlive(grandchild)).toBe(false);
+  });
+
   test("a process group that exits on SIGTERM stops without waiting", async () => {
     const pid = spawnTerminatingGroup();
     await new Promise((resolve) => setTimeout(resolve, 100));
     const started = Date.now();
-    expect(await stopProcessGroup(pid, { graceMs: 5_000 })).toBe(true);
+    expect(await stopProcessTree(pid, { graceMs: 5_000 })).toBe(true);
     expect(Date.now() - started).toBeLessThan(2_000);
     expect(processGroupAlive(pid)).toBe(false);
   });
@@ -403,10 +444,47 @@ describe("cancelling a running ad-hoc task", () => {
           runDbPath: dbPath,
         }),
       );
-      expect(report.outcome).toBe("cancelled");
+      // The PR is open and the run says so: settle `done`, answer the cancel
+      // with `already_finished`, and never block dependents as "cancelled".
+      expect(report.outcome).toBe("already_finished");
       expect(runs.getRun(runId)!.status).toBe("succeeded");
+      const row = withStore((store) => store.getByTaskKey("local-a"))!;
+      expect(row.status).toBe("done");
+      expect(row.cancelledBy).toBeUndefined();
+      expect(row.cancelRequestedAt).toBeUndefined();
     } finally {
       runs.close();
+    }
+  });
+
+  test("a cancel that lands after the child exited 0 settles the row done", async () => {
+    seed("local-a");
+    const store = new InjectedTaskStore(dbPath);
+    try {
+      let finishCleanup: (() => void) | undefined;
+      const acquirer = new InjectedTaskAcquirer({
+        store,
+        runDbPath: dbPath,
+        intervalSeconds: 3_600,
+        // The child already exited 0; only worktree cleanup is still pending
+        // when the cancel arrives, and it completes successfully.
+        execute: async () =>
+          new Promise((resolve) => {
+            finishCleanup = () => resolve(true);
+          }),
+      });
+      const draining = acquirer.tick();
+      await waitForRunning(store, "local-a");
+      store.markCancelRequested("local-a", "cli");
+      expect(acquirer.requestCancel("local-a", { actor: "cli", graceMs: 100 })).toBe(true);
+      finishCleanup!();
+      await draining;
+      const row = store.getByTaskKey("local-a")!;
+      expect(row.status).toBe("done");
+      expect(row.cancelledBy).toBeUndefined();
+      expect(row.cancelRequestedAt).toBeUndefined();
+    } finally {
+      store.close();
     }
   });
 
@@ -517,6 +595,96 @@ describe("cancelling a running ad-hoc task", () => {
       }
     } finally {
       delete process.env.DEVINTERN_SKIP_LICENSE_CHECK;
+    }
+  });
+
+  test("startup recovery honors a cancel the previous worker never applied", async () => {
+    seed("local-a");
+    seed("local-b");
+    // Both rows were claimed by a worker that then drained (or crashed); a
+    // cancel was requested on local-a only, through the CLI.
+    withStore((store) => {
+      store.claimNext();
+      store.claimNext();
+      store.markCancelRequested("local-a", "dashboard", Date.now(), "wrong brief");
+    });
+    const { runId, runs } = addRunWithBranch("local-a", "feature/local-a");
+    const store = new InjectedTaskStore(dbPath);
+    try {
+      await recoverOrphanedInjectedTasks(store, {
+        runStore: runs,
+        log: () => undefined,
+        warn: () => undefined,
+      });
+      expect(store.getByTaskKey("local-a")).toMatchObject({
+        status: "cancelled",
+        cancelledBy: "dashboard",
+        cancelReason: "wrong brief",
+      });
+      expect(store.getByTaskKey("local-a")!.cancelRequestedAt).toBeUndefined();
+      expect(runs.getRun(runId)).toMatchObject({
+        status: "abandoned",
+        branch: "feature/local-a",
+      });
+      // The row without a request follows the normal interrupted path.
+      expect(store.getByTaskKey("local-b")!.status).toBe("failed");
+    } finally {
+      store.close();
+      runs.close();
+    }
+  });
+
+  test("startup recovery keeps a cancel-requested row done when its run succeeded", async () => {
+    seed("local-a");
+    withStore((store) => {
+      store.claimNext();
+      store.markCancelRequested("local-a", "cli");
+    });
+    const { runId, runs } = addRunWithBranch("local-a", "feature/local-a");
+    runs.finishRun(runId, "succeeded");
+    const store = new InjectedTaskStore(dbPath);
+    try {
+      await recoverOrphanedInjectedTasks(store, {
+        runStore: runs,
+        log: () => undefined,
+        warn: () => undefined,
+      });
+      const row = store.getByTaskKey("local-a")!;
+      expect(row.status).toBe("done");
+      expect(row.cancelledBy).toBeUndefined();
+      expect(runs.getRun(runId)!.status).toBe("succeeded");
+    } finally {
+      store.close();
+      runs.close();
+    }
+  });
+
+  test("a cancel request is recorded on the row before the worker reads it", async () => {
+    seed("local-a");
+    withStore((store) => store.claimNext());
+    // A live worker that never reads its mailbox (it is draining).
+    writeFileSync(
+      join(dir, ".worker.lock"),
+      JSON.stringify({ pid: process.pid, timestamp: new Date().toISOString() }),
+    );
+    const store = new InjectedTaskStore(dbPath);
+    try {
+      const report = await cancelTaskAction({
+        store,
+        workspaceDir: dir,
+        taskKey: "local-a",
+        actor: "cli",
+        reason: "stop it",
+        wait: false,
+      });
+      expect(report.outcome).toBe("cancelling");
+      expect(store.getByTaskKey("local-a")).toMatchObject({
+        status: "running",
+        cancelRequestedBy: "cli",
+      });
+      expect(store.getByTaskKey("local-a")!.cancelRequestedAt).toBeGreaterThan(0);
+    } finally {
+      store.close();
     }
   });
 });

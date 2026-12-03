@@ -14,7 +14,15 @@
  * affect an unrelated process.
  */
 
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 
 import { workspaceWorkerControlDir } from "../workspace/paths";
@@ -243,4 +251,40 @@ export function listWorkerControlRequests(workspaceDir: string): WorkerControlRe
     }
   }
   return requests.sort((a, b) => a.requestedAt - b.requestedAt);
+}
+
+/** Age after which an uncollected status file is removed. */
+export const WORKER_CONTROL_STATUS_MAX_AGE_MS = 24 * 60 * 60_000;
+
+/**
+ * Remove status files (and leftover temp files) older than `maxAgeMs`. A
+ * `--no-wait` cancel or a CLI that timed out never collects its status, so
+ * without this the mailbox grows forever. Pending requests are kept: a queued
+ * request is still work for the worker. Returns how many files were removed.
+ */
+export function pruneWorkerControlStatuses(
+  workspaceDir: string,
+  now: number = Date.now(),
+  maxAgeMs: number = WORKER_CONTROL_STATUS_MAX_AGE_MS,
+): number {
+  const dir = workspaceWorkerControlDir(workspaceDir);
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return 0;
+  }
+  let removed = 0;
+  for (const name of names) {
+    if (!/^status-.+\.json$/.test(name) && !name.endsWith(".tmp")) continue;
+    const path = join(dir, name);
+    try {
+      if (now - statSync(path).mtimeMs < maxAgeMs) continue;
+      rmSync(path, { force: true });
+      removed += 1;
+    } catch {
+      // Removed concurrently: nothing to do.
+    }
+  }
+  return removed;
 }

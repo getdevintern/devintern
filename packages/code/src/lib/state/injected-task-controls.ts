@@ -25,6 +25,7 @@ import type {
 export type InjectedTaskUpdateOutcome =
   | "updated"
   | "claimed_elsewhere"
+  | "changed"
   | "already_finished"
   | "not_found";
 
@@ -48,6 +49,11 @@ export interface InjectedTaskUpdateInput {
   agent?: AgentSelection;
   /** Who accepted the edit (audit). */
   actor: string;
+  /**
+   * Edit revision the change was computed from. Another edit since then
+   * fails the compare-and-set with `changed` instead of overwriting it.
+   */
+  expectedEditCount?: number;
   now?: number;
 }
 
@@ -69,6 +75,13 @@ export interface DeferInjectedTaskOptions {
   maxDeferrals: number;
   backoffMs: (deferCount: number) => number;
   exhaustedMessage: string;
+  now?: number;
+}
+
+/** Who cancels a row, with an optional note and clock. */
+export interface InjectedCancelOptions {
+  actor: InjectedCancelActor;
+  reason?: string;
   now?: number;
 }
 
@@ -278,6 +291,12 @@ export class InjectedTaskControls {
             task: this.task(row),
           };
         }
+        if (
+          input.expectedEditCount !== undefined &&
+          (row.edit_count ?? 0) !== input.expectedEditCount
+        ) {
+          return { outcome: "changed", task: this.task(row) };
+        }
         const { sets, values } = this.updateAssignments(row, input, now);
         const updated = this.db
           .query(
@@ -285,12 +304,17 @@ export class InjectedTaskControls {
              WHERE id = ? AND status = 'pending' AND edit_count = ?
              RETURNING *`,
           )
-          .get(...values, row.id, row.edit_count ?? 0) as ControlRow | null;
+          .get(
+            ...values,
+            row.id,
+            input.expectedEditCount ?? row.edit_count ?? 0,
+          ) as ControlRow | null;
         if (!updated) {
           const current = this.db
             .query("SELECT * FROM injected_tasks WHERE id = ?")
             .get(row.id) as ControlRow | null;
           if (!current) return { outcome: "not_found" };
+          if (current.status === "pending") return { outcome: "changed", task: this.task(current) };
           return {
             outcome: current.status === "running" ? "claimed_elsewhere" : "already_finished",
             task: this.task(current),
@@ -332,21 +356,28 @@ export class InjectedTaskControls {
     return rows.map((row) => this.task(row)!);
   }
 
-  /** Record a cancellation request on a running row. */
+  /**
+   * Record a cancellation request on a running row. The first request's time
+   * and actor are kept; the latest reason wins. `cancel_reason` doubles as the
+   * pending request's note until the row settles.
+   */
   markCancelRequested(
     taskKey: string,
     actor: InjectedCancelActor,
     now: number = Date.now(),
+    reason?: string,
   ): InjectedTask | null {
+    const note = reason?.trim() ? reason.trim() : null;
     const row = this.db
       .query(
         `UPDATE injected_tasks
          SET cancel_requested_at = COALESCE(cancel_requested_at, ?),
-             cancel_requested_by = COALESCE(cancel_requested_by, ?)
+             cancel_requested_by = COALESCE(cancel_requested_by, ?),
+             cancel_reason = COALESCE(?, cancel_reason)
          WHERE task_key = ? AND status = 'running'
          RETURNING *`,
       )
-      .get(now, actor, taskKey) as ControlRow | null;
+      .get(now, actor, note, taskKey) as ControlRow | null;
     return this.task(row) ?? null;
   }
 

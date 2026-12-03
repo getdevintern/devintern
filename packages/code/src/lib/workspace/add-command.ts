@@ -30,8 +30,7 @@ import { injectedDependenciesUnsupported } from "./worker-mode";
 import { InjectedTaskStore } from "../state/injected-tasks";
 import { appendRunOutput, parseRunId, RUN_ID_ENV, RUN_OUTPUTS_ENV } from "../state/run-outputs";
 import type { InjectedTask } from "../state/injected-tasks";
-import { RunStore } from "../state/run-recorder";
-import { latestScopedTaskRun } from "../state/session-pickup";
+import { injectedTaskHasRun } from "./injected-task-runs";
 import { applyWorkspaceProcessEnv, repoGitHubSlug } from "./env";
 import {
   enqueueInjectedTask,
@@ -154,30 +153,6 @@ function recordTaskOutput(task: InjectedTask, lineage: TaskLineage, status: (m: 
 
 function capitalize(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
-}
-
-/**
- * Whether a cancelled row has a recorded run, so its preserved branch can be
- * resumed. A pending cancel has no run and cannot be resumed; a running cancel
- * always settled a run (or the attempt failed before opening one, in which case
- * there is nothing to continue).
- */
-function cancelledTaskHasRun(task: InjectedTask, workspaceDir: string): boolean {
-  let runs: RunStore | undefined;
-  try {
-    runs = new RunStore(workspaceDbPath(workspaceDir));
-    return (
-      latestScopedTaskRun(runs, task.taskKey, {
-        origin: "local",
-        tracker: "local",
-        repo: task.repo,
-      }) !== undefined
-    );
-  } catch {
-    return false;
-  } finally {
-    runs?.close();
-  }
 }
 
 function displayPath(path: string): string {
@@ -738,7 +713,7 @@ async function resumeTask(
   // branch and run, so `--resume` continues that work.
   if (task.status === "cancelled") {
     const detail = describeCancellation(task);
-    if (!cancelledTaskHasRun(task, ctx.selectedDir)) {
+    if (!injectedTaskHasRun(workspaceDbPath(ctx.selectedDir), task)) {
       ctx.error(
         `❌ ${taskKey} was cancelled${detail ? ` ${detail}` : ""}; a cancelled task cannot be resumed.`,
       );

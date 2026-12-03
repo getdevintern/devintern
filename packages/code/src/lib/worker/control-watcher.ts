@@ -2,14 +2,18 @@
  * Worker-side watcher for the control-request mailbox.
  *
  * Polls `~/.devintern/.worker.control/` for requests addressed to this process,
- * executes one at a time, and writes the status file the CLI polls. A request
+ * executes each one, and writes the status file the CLI polls. Requests run
+ * concurrently (each at most once): a cancel that has to wait out a stale
+ * child's 30 s SIGTERM grace must not hold a `clear-limit` behind it. A request
  * from another pid is stale (a previous worker) and is deleted, so a leftover
- * file cannot affect an unrelated worker.
+ * file cannot affect an unrelated worker. Status files nobody collected (a
+ * `--no-wait` cancel, a CLI that timed out) are pruned once they are old.
  */
 
 import {
   clearWorkerControlRequest,
   listWorkerControlRequests,
+  pruneWorkerControlStatuses,
   writeWorkerControlStatus,
 } from "./control-request";
 import type { WorkerControlRequest, WorkerControlStatus } from "./control-request";
@@ -18,6 +22,9 @@ import type { WorkerControlHandlerDeps } from "./control-handler";
 
 /** Default cadence for noticing a control request. */
 const WORKER_CONTROL_POLL_INTERVAL_MS = 1_000;
+
+/** How often uncollected status files are swept. */
+const PRUNE_INTERVAL_MS = 10 * 60_000;
 
 export interface WorkerControlWatcherOptions {
   workspaceDir: string;
@@ -52,7 +59,9 @@ export function startWorkerControlWatcher(
   const deps: WorkerControlHandlerDeps = { ...options.handler, workspaceDir, now };
   let timer: ReturnType<typeof setInterval> | null = null;
   let stopped = false;
-  let inProgress = false;
+  let lastPrune = Number.NEGATIVE_INFINITY;
+  /** Requests being handled now, so a poll never starts one twice. */
+  const handling = new Map<string, Promise<void>>();
 
   const run = async (request: WorkerControlRequest): Promise<void> => {
     let status: WorkerControlStatus;
@@ -75,23 +84,31 @@ export function startWorkerControlWatcher(
   };
 
   const check = async (): Promise<void> => {
-    if (stopped || inProgress || options.isShuttingDown?.()) return;
-    inProgress = true;
+    if (stopped || options.isShuttingDown?.()) return;
+    const started: Promise<void>[] = [];
     try {
+      if (now() - lastPrune >= PRUNE_INTERVAL_MS) {
+        lastPrune = now();
+        pruneWorkerControlStatuses(workspaceDir, now());
+      }
       for (const request of listWorkerControlRequests(workspaceDir)) {
-        if (stopped) return;
+        if (stopped) break;
         if (request.pid !== pid) {
           // Addressed to a previous worker: never apply it here.
           clearWorkerControlRequest(workspaceDir, request.id);
           continue;
         }
-        await run(request);
+        if (handling.has(request.id)) continue;
+        const job = run(request).finally(() => handling.delete(request.id));
+        handling.set(request.id, job);
+        started.push(job);
       }
     } catch (error) {
       warn(`⚠️  [control] request check failed: ${(error as Error).message}`);
-    } finally {
-      inProgress = false;
     }
+    // Callers (and tests) that await a check see the requests it started
+    // finish; the interval tick does not wait, so new requests keep flowing.
+    await Promise.all(started);
   };
 
   return {

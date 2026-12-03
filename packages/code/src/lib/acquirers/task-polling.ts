@@ -35,6 +35,7 @@ import type { WorkerState } from "../state/worker-state";
 import type { Acquirer } from "../../worker";
 import { cliResultToTaskResult, harnessBlockedReason, runWithFailover } from "../worker/failover";
 import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
+import { stopProcessTree } from "../worker/process-group";
 
 export interface ReadyTask {
   key: string;
@@ -215,6 +216,7 @@ export async function runTaskViaCli(
       new Promise<number>((resolve) => {
         let settled = false;
         let killTimer: ReturnType<typeof setTimeout> | undefined;
+        let stopping: Promise<boolean> | undefined;
         let abort: (() => void) | undefined;
         const finish = (code: number) => {
           if (settled) return;
@@ -249,23 +251,22 @@ export async function runTaskViaCli(
         abort = () => {
           if (child.pid === undefined) return;
           interrupted = true;
-          const reason = (opts.signal as { reason?: unknown } | undefined)?.reason;
-          const requestedGrace =
-            typeof reason === "object" && reason !== null && "cancelGraceMs" in reason
-              ? Number((reason as { cancelGraceMs?: unknown }).cancelGraceMs)
-              : Number.NaN;
-          const graceMs =
-            Number.isFinite(requestedGrace) && requestedGrace >= 0 ? requestedGrace : 5_000;
+          const graceMs = abortGraceMs(opts.signal);
+          if (detached) {
+            // The harness runs in its own session (`spawnReapable`), outside
+            // the child's group: stop the whole tree, and keep escalating to
+            // SIGKILL even after the child itself has exited.
+            stopping = stopProcessTree(child.pid, { graceMs });
+            return;
+          }
           try {
-            if (detached) process.kill(-child.pid, "SIGTERM");
-            else child.kill("SIGTERM");
+            child.kill("SIGTERM");
           } catch {
             // The child may already have exited.
           }
           killTimer = setTimeout(() => {
             try {
-              if (detached) process.kill(-child.pid!, "SIGKILL");
-              else child.kill("SIGKILL");
+              child.kill("SIGKILL");
             } catch {
               // The child may already have exited.
             }
@@ -281,7 +282,10 @@ export async function runTaskViaCli(
           if (memory.exceeded && !interrupted) {
             console.warn(`⚠️  ${taskKey}: ${jobMemoryLimitReason(memory.label)}`);
           }
-          finish(code ?? 1);
+          // An aborted run settles only once its harness groups are gone, so
+          // the next claim never races a surviving agent in the worktree.
+          if (stopping) void stopping.finally(() => finish(code ?? 1));
+          else finish(code ?? 1);
         });
         child.on("error", (error) => {
           job.onClose();
@@ -294,6 +298,19 @@ export async function runTaskViaCli(
   );
   if (interrupted) return "interrupted";
   return cliResultToTaskResult(result);
+}
+
+/**
+ * SIGTERM → SIGKILL grace for an aborted task child: a cancel passes its own
+ * (`{ cancelGraceMs }` as the abort reason); a shutdown drain uses 5 s.
+ */
+function abortGraceMs(signal: AbortSignal | undefined): number {
+  const reason: unknown = signal?.reason;
+  const requested =
+    typeof reason === "object" && reason !== null && "cancelGraceMs" in reason
+      ? Number((reason as { cancelGraceMs?: unknown }).cancelGraceMs)
+      : Number.NaN;
+  return Number.isFinite(requested) && requested >= 0 ? requested : 5_000;
 }
 
 /**

@@ -45,7 +45,7 @@ The row can be edited while it is `pending`, including while it waits on depende
 
 Dependencies use the same checks as `worker add`: the key must exist in this workspace, be in the same repo, and not create a cycle. The dependency verdict (`waiting`/`blocked` and its reason) is re-evaluated immediately and reported by `worker queue --json`.
 
-Outcomes are `updated`, `claimed_elsewhere` (the worker started it first), `already_finished`, and `not_found`. Only `updated` exits `0`.
+Outcomes are `updated`, `claimed_elsewhere` (the worker started it first), `changed` (another edit landed first; reload with `task show` and retry), `already_finished`, and `not_found`. Only `updated` exits `0`. The dashboard's `PATCH /api/tasks/:key` and the MCP `update_task` tool accept an `expectedEditCount` (the `editCount` you loaded), so an edit based on an older version answers `changed` instead of overwriting the newer one.
 
 ## Cancel a running task
 
@@ -55,7 +55,9 @@ Outcomes are `updated`, `claimed_elsewhere` (the worker started it first), `alre
 devintern worker cancel local-fix-checkout-retry --reason "wrong approach" --json
 ```
 
-For a running task, the CLI asks the owning worker to stop the child's process group: `SIGTERM` first, then `SIGKILL` after a 30-second grace period. The row settles `cancelled` — never `failed` — with who cancelled it and the reason, and the task's latest run is finalized as abandoned. The branch and worktree are preserved, so `worker add --resume <key>` can continue the work later. If no live worker owns the row (a stale pid after a crash), the CLI stops the surviving child itself using the same pid and start-time check startup recovery uses, then settles the row.
+For a running task, the CLI asks the owning worker to stop the task's processes, including the agent harness and its sandbox: `SIGTERM` first, then `SIGKILL` after a 30-second grace period. The row settles `cancelled` — never `failed` — with who cancelled it and the reason, and the task's latest run is finalized as abandoned. The branch and worktree are preserved, so `worker add --resume <key>` can continue the work later. If no live worker owns the row (a stale pid after a crash), the CLI stops the surviving processes itself using the same pid and start-time check startup recovery uses, then settles the row.
+
+A cancel that arrives after the run already succeeded (for example while its worktree is being cleaned up) leaves the task `done` and answers `already_finished`; the PR stays open. A cancel requested while the worker is restarting (`restart --when-idle`) or just before it crashed is applied by the next worker at startup instead of re-running the task.
 
 The CLI waits for the row to settle, bounded by `--timeout <seconds>` (default 60). `--no-wait` returns as soon as the worker accepted the request.
 

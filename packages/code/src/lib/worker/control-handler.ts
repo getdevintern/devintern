@@ -22,7 +22,7 @@ import type {
 } from "./control-request";
 import { interruptedChildStillRunning } from "../workspace/injected-recovery";
 import { cancelInjectedTask, cancelRunningInjectedTask } from "../workspace/injected-cancel";
-import { stopProcessGroup } from "./process-group";
+import { stopProcessTree } from "./process-group";
 
 export interface WorkerControlHandlerDeps {
   workspaceDir: string;
@@ -107,7 +107,7 @@ async function handleCancelTask(
       `${request.taskKey} already finished (${task.status}); nothing to cancel`,
     );
   }
-  deps.store.markCancelRequested(request.taskKey, request.actor, now);
+  deps.store.markCancelRequested(request.taskKey, request.actor, now, request.reason);
   if (
     deps.requestCancel(request.taskKey, {
       actor: request.actor,
@@ -130,7 +130,7 @@ async function handleCancelTask(
       `⛔ [control] ${request.taskKey}: stopping the surviving child process group ` +
         `(pid ${task.childPid}) from a previous worker.`,
     );
-    await stopProcessGroup(task.childPid, {
+    await stopProcessTree(task.childPid, {
       ...(request.graceMs !== undefined ? { graceMs: request.graceMs } : {}),
       ...(deps.now ? { now: deps.now } : {}),
     });

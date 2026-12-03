@@ -290,6 +290,11 @@ function describeOutcome(
       return `${taskKey} not found: no ad-hoc task with that key in this workspace`;
     case "claimed_elsewhere":
       return `${taskKey} was claimed by the worker while it was being edited; no changes were saved`;
+    case "changed":
+      return (
+        `${taskKey} changed while it was being edited (now at edit ${task?.editCount ?? 0}); ` +
+        "no changes were saved. Reload the task and retry"
+      );
     case "already_finished":
       return `${taskKey} already finished (${task?.status ?? "settled"}); only pending tasks can be edited`;
     case "updated":
@@ -301,6 +306,12 @@ function describeOutcome(
  * Apply a validated edit, re-evaluate the dependency verdict, and rewrite the
  * task's markdown prompt from the updated row.
  *
+ * The row is read, validated (including the dependency-cycle check over every
+ * other row), and written in one IMMEDIATE transaction, so two concurrent
+ * edits can neither overwrite each other nor each add half of a cycle.
+ * `expectedEditCount` (the revision a caller's form was loaded at) turns a
+ * stale edit into `changed` instead of silently replacing a newer one.
+ *
  * @param store - Writable injected-task store
  * @param taskKey - Ad-hoc key
  * @param fields - Requested changes
@@ -310,18 +321,45 @@ export function updateInjectedTask(
   store: InjectedTaskStore,
   taskKey: string,
   fields: InjectedTaskEditFields,
-  options: { actor: string; now?: number; dependenciesUnsupported?: string },
+  options: {
+    actor: string;
+    now?: number;
+    dependenciesUnsupported?: string;
+    expectedEditCount?: number;
+  },
 ): InjectedTaskUpdateReport {
+  const report = store.immediateTransaction(() => applyEdit(store, taskKey, fields, options));
+  if (report.outcome === "updated" && report.task) {
+    try {
+      rewriteInjectedTaskFile(report.task, report.task.body);
+    } catch {
+      // A missing/unwritable prompt file must not discard the accepted row edit;
+      // the row is the durable source and the next claim rewrites it.
+    }
+  }
+  return report;
+}
+
+/** Validate and write one edit (runs inside the caller's transaction). */
+function applyEdit(
+  store: InjectedTaskStore,
+  taskKey: string,
+  fields: InjectedTaskEditFields,
+  options: Parameters<typeof updateInjectedTask>[3],
+): InjectedTaskUpdateReport {
+  const report = (outcome: InjectedTaskUpdateOutcome, task: InjectedTask | undefined) => ({
+    taskKey,
+    outcome,
+    message: describeOutcome(taskKey, outcome, task),
+    ...(task ? { task } : {}),
+  });
   const task = store.getByTaskKey(taskKey);
-  if (!task)
-    return {
-      taskKey,
-      outcome: "not_found",
-      message: describeOutcome(taskKey, "not_found", undefined),
-    };
+  if (!task) return report("not_found", undefined);
   if (task.status !== "pending") {
-    const outcome = task.status === "running" ? "claimed_elsewhere" : "already_finished";
-    return { taskKey, outcome, message: describeOutcome(taskKey, outcome, task), task };
+    return report(task.status === "running" ? "claimed_elsewhere" : "already_finished", task);
+  }
+  if (options.expectedEditCount !== undefined && task.editCount !== options.expectedEditCount) {
+    return report("changed", task);
   }
   const resolved = resolveInjectedTaskEdit(store, task, fields, {
     dependenciesUnsupported: options.dependenciesUnsupported,
@@ -341,22 +379,12 @@ export function updateInjectedTask(
         ? { dependencyState: null }
         : {}),
     actor: options.actor,
+    expectedEditCount: task.editCount,
     ...(options.now !== undefined ? { now: options.now } : {}),
   });
-  if (result.outcome === "updated" && result.task) {
-    try {
-      rewriteInjectedTaskFile(result.task, result.task.body);
-    } catch {
-      // A missing/unwritable prompt file must not discard the accepted row edit;
-      // the row is the durable source and the next claim rewrites it.
-    }
-  }
   return {
-    taskKey,
-    outcome: result.outcome,
-    message: describeOutcome(taskKey, result.outcome, result.task),
+    ...report(result.outcome, result.task),
     ...(edit.warning ? { warning: edit.warning } : {}),
-    ...(result.task ? { task: result.task } : {}),
   };
 }
 
@@ -378,6 +406,18 @@ function gateState(
     store.dependencyFacts(edit.dependsOn),
   );
   return decision.kind === "ready" ? null : { state: decision.kind, reason: decision.reason };
+}
+
+/**
+ * The optional `expectedEditCount` of a dashboard patch: the edit revision
+ * the form was loaded at. `undefined` when absent, `null` when malformed.
+ */
+export function parseExpectedEditCount(raw: unknown): number | undefined | null {
+  if (!isRecord(raw) || raw.expectedEditCount === undefined || raw.expectedEditCount === null) {
+    return undefined;
+  }
+  const value = raw.expectedEditCount;
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null;
 }
 
 /** Validate a dashboard-shaped patch object into edit fields. */

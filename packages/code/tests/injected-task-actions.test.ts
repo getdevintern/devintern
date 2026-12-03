@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { execSync } from "child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
@@ -203,6 +204,73 @@ describe("worker task update", () => {
         updateInjectedTask(store, "local-a", { addAfter: ["local-a"] }, { actor: "cli" }),
       ),
     ).toThrow(/cannot depend on itself/);
+  });
+
+  test("an edit computed from a stale revision fails with changed and saves nothing", () => {
+    seed("local-a");
+    // Someone else edits the task after this caller loaded it at revision 0.
+    withStore((store) =>
+      updateInjectedTask(store, "local-a", { title: "Newer title" }, { actor: "dashboard" }),
+    );
+    const stale = withStore((store) =>
+      updateInjectedTask(
+        store,
+        "local-a",
+        { title: "Stale title" },
+        { actor: "cli", expectedEditCount: 0 },
+      ),
+    );
+    expect(stale.outcome).toBe("changed");
+    expect(stale.message).toContain("retry");
+    const row = withStore((store) => store.getByTaskKey("local-a"))!;
+    expect(row.title).toBe("Newer title");
+    expect(row.editCount).toBe(1);
+  });
+
+  test("validation runs under the write lock, so concurrent edits cannot form a cycle", () => {
+    seed("local-a");
+    seed("local-b");
+    const store = new InjectedTaskStore(dbPath);
+    const other = new Database(dbPath);
+    other.run("PRAGMA busy_timeout = 0");
+    let concurrentWrite: unknown;
+    const original = store.dependenciesOf.bind(store);
+    // While local-a's cycle check reads the graph, another process tries to
+    // make local-b depend on local-a.
+    store.dependenciesOf = (key: string) => {
+      if (concurrentWrite === undefined) {
+        try {
+          other.run(
+            `UPDATE injected_tasks SET depends_on = '["local-a"]', edit_count = edit_count + 1
+             WHERE task_key = 'local-b'`,
+          );
+          concurrentWrite = "committed";
+        } catch (error) {
+          concurrentWrite = error;
+        }
+      }
+      return original(key);
+    };
+    try {
+      const report = updateInjectedTask(
+        store,
+        "local-a",
+        { addAfter: ["local-b"] },
+        { actor: "cli" },
+      );
+      expect(report.outcome).toBe("updated");
+      expect(String(concurrentWrite)).toMatch(/locked|busy/i);
+      expect(store.getByTaskKey("local-b")!.dependsOn).toEqual([]);
+    } finally {
+      other.close();
+      store.close();
+    }
+    // The other edit, retried through the same path, now sees the edge.
+    expect(() =>
+      withStore((store) =>
+        updateInjectedTask(store, "local-b", { addAfter: ["local-a"] }, { actor: "cli" }),
+      ),
+    ).toThrow(/dependency cycle/);
   });
 
   test("rejects an unknown dependency and a body over the limit", () => {

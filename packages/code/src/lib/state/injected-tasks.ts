@@ -36,6 +36,7 @@ import type { RunRecord } from "./run-recorder";
 import type { AgentSelection } from "../agent/selection";
 import type {
   DeferInjectedTaskOptions,
+  InjectedCancelOptions,
   InjectedCancelResult,
   InjectedRunningCancelResult,
   InjectedTaskEdit,
@@ -70,6 +71,7 @@ export type InjectedCancelOutcome =
 
 export type {
   DeferInjectedTaskOptions,
+  InjectedCancelOptions,
   InjectedCancelResult,
   InjectedRunningCancelResult,
   InjectedTaskEdit,
@@ -530,6 +532,11 @@ export class InjectedTaskStore {
     return row ? rowToInjectedTask(row) : null;
   }
 
+  /** Run `fn` in one `BEGIN IMMEDIATE` transaction (its reads cannot go stale). */
+  immediateTransaction<T>(fn: () => T): T {
+    return this.ensureDb().transaction(fn).immediate();
+  }
+
   private controls(): InjectedTaskControls {
     return new InjectedTaskControls(this.ensureDb(), rowToInjectedTask as never);
   }
@@ -538,10 +545,7 @@ export class InjectedTaskStore {
    * Withdraw a `pending` row before the worker claims it (see
    * `injected-task-controls.ts` for the guarded transition).
    */
-  cancel(
-    taskKey: string,
-    options: { actor: InjectedCancelActor; reason?: string; now?: number },
-  ): InjectedCancelResult {
+  cancel(taskKey: string, options: InjectedCancelOptions): InjectedCancelResult {
     return this.controls().cancel(taskKey, options);
   }
 
@@ -557,21 +561,16 @@ export class InjectedTaskStore {
     taskKey: string,
     actor: InjectedCancelActor,
     now: number = Date.now(),
+    reason?: string,
   ): InjectedTask | null {
-    return this.controls().markCancelRequested(taskKey, actor, now);
+    return this.controls().markCancelRequested(taskKey, actor, now, reason);
   }
 
-  finishCancelled(
-    id: number,
-    options: { actor: InjectedCancelActor; reason?: string; now?: number },
-  ): InjectedTask | null {
+  finishCancelled(id: number, options: InjectedCancelOptions): InjectedTask | null {
     return this.controls().finishCancelled(id, options);
   }
 
-  cancelRunning(
-    taskKey: string,
-    options: { actor: InjectedCancelActor; reason?: string; now?: number },
-  ): InjectedRunningCancelResult {
+  cancelRunning(taskKey: string, options: InjectedCancelOptions): InjectedRunningCancelResult {
     return this.controls().cancelRunning(taskKey, options);
   }
 
@@ -593,7 +592,8 @@ export class InjectedTaskStore {
   finish(id: number, outcome: "done" | "failed", message?: string): void {
     this.ensureDb().run(
       `UPDATE injected_tasks
-       SET status = ?, message = ?, finished_at = ?, child_pid = NULL, child_started_at = NULL
+       SET status = ?, message = ?, finished_at = ?, child_pid = NULL, child_started_at = NULL,
+           cancel_requested_at = NULL, cancel_requested_by = NULL, cancel_reason = NULL
        WHERE id = ? AND status = 'running'`,
       [outcome, message ?? null, Date.now(), id],
     );

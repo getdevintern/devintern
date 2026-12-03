@@ -14,6 +14,8 @@ import type {
   InjectedTaskStore,
 } from "../state/injected-tasks";
 import { RunStore } from "../state/run-recorder";
+import { succeededInjectedClaimRun } from "./injected-task-runs";
+import { cleanExitFailureReason, queueClaimSucceeded } from "./queue-failure-reason";
 
 /** What one cancel attempt reported (the `worker cancel --json` object). */
 export interface InjectedCancelReport {
@@ -139,6 +141,23 @@ export function cancelRunningInjectedTask(
     now?: number;
   },
 ): RunningCancelReport {
+  // A run that already succeeded is kept: the child finished (its PR may be
+  // open) before the stop arrived, so the row settles `done`, not `cancelled`.
+  const current = store.getByTaskKey(taskKey);
+  const succeeded =
+    current?.status === "running"
+      ? succeededInjectedClaimRun(options.runDbPath, current)
+      : undefined;
+  if (current && succeeded) {
+    store.finish(current.id, "done", `run #${succeeded.id} already succeeded before the cancel`);
+    const task = store.getByTaskKey(taskKey) ?? current;
+    return {
+      taskKey,
+      outcome: "already_finished",
+      message: outcomeMessage(taskKey, "already_finished", task),
+      task,
+    };
+  }
   const result = store.cancelRunning(taskKey, {
     actor: options.actor,
     ...(options.reason ? { reason: options.reason } : {}),
@@ -202,4 +221,34 @@ export function settleRunningCancel(
   if (!cancelled) return false;
   finalizeCancelledRun(runDbPath, task, cancellation);
   return true;
+}
+
+/**
+ * Settle a claim whose run the operator cancelled, in the owning worker.
+ *
+ * A cancel that lands after the child already succeeded (it exited 0 without
+ * a recorded failure, or recorded its run `succeeded` before the stop reached
+ * it, e.g. during worktree cleanup) settles `done`: the PR is open and the run
+ * says so, and dependents must not be blocked as "cancelled". The CLI then
+ * sees the row `done` and answers `already_finished`. Otherwise the row
+ * becomes `cancelled` and its run `abandoned`, with the branch kept.
+ *
+ * @returns How the row settled, or null when a concurrent settle won
+ */
+export function settleCancelledClaim(
+  store: InjectedTaskStore,
+  task: InjectedTask,
+  cancellation: CancelRequestMetadata,
+  claim: { runDbPath: string | undefined; queueClaim: string; exitedCleanly: boolean },
+): "done" | "cancelled" | null {
+  if (store.isClosed()) return null;
+  const succeeded =
+    (claim.exitedCleanly &&
+      cleanExitFailureReason(claim.runDbPath, claim.queueClaim) === undefined) ||
+    queueClaimSucceeded(claim.runDbPath, claim.queueClaim);
+  if (succeeded) {
+    store.finish(task.id, "done");
+    return "done";
+  }
+  return settleRunningCancel(store, task, cancellation, claim.runDbPath) ? "cancelled" : null;
 }
