@@ -28,15 +28,14 @@
  * base sync — never review-feedback addressing — on teammates' open,
  * non-draft, same-repo PRs whose `author_association` marks a team member
  * (see {@link isTeamAuthor}). Those PRs flow through the same
- * `maybeSyncBase` → `refetchForBaseSync` → `executeBaseSync` path as the
- * agent's own, so mode, schedule window, quiet period, retry backoff, and
- * defer caps apply unchanged. The agent's own PRs are skipped in the sweep.
+ * `maybeSyncBase` → `refetchForBaseSync` → `executeBaseSync` path in
+ * `./base-sync` as the agent's own, so mode, schedule window, quiet period,
+ * retry backoff, and defer caps apply unchanged. The agent's own PRs are skipped in the sweep.
  */
 
 import { startFirstTickInBackground } from "./background-tick";
 import { captureError } from "@devintern/utils";
 
-import { runHarnessForRecording } from "../worker/failover";
 import {
   agentPrKey,
   agentPrStateCursorSource,
@@ -51,32 +50,19 @@ import {
   isGitHubAuthError,
   isGitHubTransientError,
 } from "../code-host/github/github-errors";
-import { nextScheduleOccurrence } from "../automation/config";
 import type { CronOrIntervalSchedule } from "../automation/config";
 import type { RunStore } from "../state/run-recorder";
-import { failureFromError } from "../state/run-outcome";
-import type { RunFailure } from "../state/run-outcome";
 import type { TaskExecutionResult } from "./task-polling";
 import type { WebhookQueue } from "../state/webhook-queue";
 import type { WorkerState } from "../state/worker-state";
 import type { ConflictResolutionMode } from "../workspace/config";
 import type { Acquirer } from "../../worker";
-import type { AutomaticResolveResult } from "./review-cli";
-import { isTeamAuthor, TeamPrSweeper } from "./team-pr-sweep";
+import { TeamPrSweeper } from "./team-pr-sweep";
 import type { PolledPrListItem, TeamPrSweepHost } from "./team-pr-sweep";
-import {
-  CONFLICT_WINDOW_SOURCE,
-  extendConflictWindow,
-  isConflictWindowOpen,
-  openConflictWindow,
-  parseConflictWindowState,
-  resolveConflictWindowGraceMs,
-} from "./conflict-window";
-import type {
-  ConflictWindowState,
-  ConflictWindowStatus,
-  ConflictWindowTriggerOutcome,
-} from "./conflict-window";
+import { BaseSyncScheduler } from "./base-sync";
+import type { ResolveConflicts } from "./base-sync";
+import { ConflictWindowController } from "./conflict-window-controller";
+import type { ConflictWindowStatus, ConflictWindowTriggerOutcome } from "./conflict-window";
 
 // The PR-state protocol types live with the reconciler, which shares them;
 // re-exported so poller consumers keep their existing import paths.
@@ -101,6 +87,8 @@ export {
 } from "./review-cli";
 export type { AutomaticResolveResult } from "./review-cli";
 export type { ConflictWindowStatus, ConflictWindowTriggerOutcome };
+// Base-sync policy lives in ./base-sync; re-exported for existing importers.
+export { baseSyncFailure, baseSyncRetryBackoffMs, baseSyncReviveCooldownMs } from "./base-sync";
 
 export interface PolledReview {
   id: number;
@@ -190,11 +178,7 @@ export interface ReviewPollingAcquirerOptions {
    * Resolve merge conflicts on one of the agent's own PRs (injected for
    * tests). Omit to disable automatic conflict resolution.
    */
-  resolveConflicts?: (
-    repo: string,
-    prNumber: number,
-    expected: { headSha: string; baseSha: string },
-  ) => Promise<AutomaticResolveResult>;
+  resolveConflicts?: ResolveConflicts;
   /** Stable-head window before execution (default 30 seconds). */
   quietPeriodSeconds?: number;
   /**
@@ -278,67 +262,6 @@ function recordStages(
 
 /** Dedupe source for review/comment ids. */
 const SOURCE = "github:reviews";
-const BASE_SYNC_SOURCE = "github:base-sync";
-
-/**
- * Consecutive `deferred` resolver outcomes tolerated for one base-sync event
- * before it is exhausted. Defers do not consume attempts (they model benign
- * branch movement), so without a cap a deterministic defer would retry
- * silently on every poll tick forever.
- */
-const MAX_CONSECUTIVE_DEFERS = 3;
-
-/**
- * Wait before retrying a base sync deferred for lack of harness capacity when
- * the failover chain exposes no reset time.
- */
-const CAPACITY_RETRY_FALLBACK_MS = 5 * 60_000;
-
-/** Backoff before the first retry of a failed base-sync event. */
-const RETRY_BACKOFF_BASE_MS = 30_000;
-const REVIVE_COOLDOWN_BASE_MS = 3 * 60 * 60_000;
-const REVIVE_COOLDOWN_MAX_MS = 24 * 60 * 60_000;
-
-/**
- * Wait after an exhausted base sync's last failure before its base branch
- * moving earns it another attempt: 3 hours, doubling per earlier revival, at
- * most a day. A transient failure recovers within hours, while a conflict the
- * agent cannot resolve costs about one run a day instead of one per merge.
- */
-export function baseSyncReviveCooldownMs(revivals: number): number {
-  return Math.min(REVIVE_COOLDOWN_BASE_MS * 2 ** Math.max(0, revivals), REVIVE_COOLDOWN_MAX_MS);
-}
-
-/** Upper bound on the wait between retries of a failed base-sync event. */
-const RETRY_BACKOFF_MAX_MS = 10 * 60_000;
-
-/**
- * Wait required before retrying a base-sync event that has failed `attempts`
- * times: 30s after the first failure, doubling to a 10-minute cap. Keeps
- * persistent failures (bad credentials, repo renamed, agent crash loop) from
- * hammering GitHub and the agent on every poll tick while still retrying.
- */
-export function baseSyncRetryBackoffMs(attempts: number): number {
-  if (attempts <= 0) return 0;
-  return Math.min(RETRY_BACKOFF_BASE_MS * 2 ** (attempts - 1), RETRY_BACKOFF_MAX_MS);
-}
-
-/**
- * Classify a failed base sync. `aborted` means the conflict agent could not
- * produce a mergeable tree (the merge was rolled back), which is the agent's
- * failure; setup, push, and verification failures are DevIntern's git steps
- * (or the environment).
- *
- * @param result - Resolver result with outcome `failed`
- */
-export function baseSyncFailure(result: AutomaticResolveResult): RunFailure {
-  return failureFromError(
-    result.message,
-    "base_sync",
-    result.failureKind === "aborted" ? "agent" : "internal",
-  );
-}
-
 /**
  * Polls the agent's own PRs for review feedback.
  */
@@ -348,16 +271,10 @@ export class ReviewPollingAcquirer implements Acquirer {
   private timer: ReturnType<typeof setInterval> | null = null;
   private busy = false;
   private prCache = new Map<string, PolledPr>();
-  /** Consecutive `deferred` resolver outcomes per base-sync event. */
-  private deferCounts = new Map<string, number>();
-  /** Base-sync events waiting for harness capacity, keyed to their retry time. */
-  private capacityRetryAt = new Map<string, number>();
-  /** Base syncs running in the background, keyed by {@link agentPrKey}. */
-  private inFlightBaseSyncs = new Map<string, Promise<void>>();
-  /** Base branch tips read this tick (`repo#branch`), so each is fetched once. */
-  private branchTips = new Map<string, Promise<string | null>>();
-  /** Cached scheduled-window state; `undefined` = not loaded from the cursor yet. */
-  private conflictWindowState: ConflictWindowState | null | undefined;
+  /** Base sync of conflicting or behind PRs (own and, opted in, teammates'). */
+  private baseSync: BaseSyncScheduler;
+  /** Scheduled conflict-resolution window (`conflict_resolution = "scheduled"`). */
+  private conflictWindow: ConflictWindowController;
   private lastFeedbackPollAt: number;
   /**
    * Per-repo/per-stage throttle state for permanent credential failures. Fleet
@@ -375,6 +292,11 @@ export class ReviewPollingAcquirer implements Acquirer {
 
   constructor(options: ReviewPollingAcquirerOptions) {
     this.options = options;
+    // Both read the live options object, so reloads that mutate it apply.
+    this.conflictWindow = new ConflictWindowController(this.name, options, () =>
+      this.baseSync.resetDeferBudget(),
+    );
+    this.baseSync = new BaseSyncScheduler(this.name, options, this.conflictWindow);
     this.lastFeedbackPollAt = (options.now ?? Date.now)();
   }
 
@@ -399,8 +321,8 @@ export class ReviewPollingAcquirer implements Acquirer {
       `🔎 Polling reviews on agent PRs every ${this.options.intervalSeconds}s ` +
         `(watching ${this.options.workerState.listOpenAgentPrs().length} open PR(s))`,
     );
-    this.syncConflictWindow();
-    this.logConflictMode();
+    this.conflictWindow.sync();
+    this.conflictWindow.logMode();
     if (
       this.resolveTeamSyncRepos(allowedRepos).length > 0 &&
       !this.options.github.listOpenPullRequests
@@ -430,15 +352,7 @@ export class ReviewPollingAcquirer implements Acquirer {
 
   /** Resolves once every base sync running in the background has settled. */
   async waitForBaseSyncs(): Promise<void> {
-    while (this.inFlightBaseSyncs.size > 0) {
-      await Promise.all(this.inFlightBaseSyncs.values());
-    }
-  }
-
-  private baseSyncLimit(): number {
-    const raw = this.options.maxConcurrentBaseSyncs;
-    const limit = typeof raw === "function" ? raw() : raw;
-    return limit !== undefined && Number.isFinite(limit) && limit >= 1 ? Math.floor(limit) : 1;
+    await this.baseSync.waitForBaseSyncs();
   }
 
   /**
@@ -459,10 +373,10 @@ export class ReviewPollingAcquirer implements Acquirer {
   ): void {
     this.options.conflictResolution = conflictResolution;
     this.options.conflictSchedule = conflictSchedule;
-    this.conflictWindowState = null;
-    this.deferCounts.clear();
-    this.syncConflictWindow();
-    this.logConflictMode();
+    this.conflictWindow.reset();
+    this.baseSync.resetDeferBudget();
+    this.conflictWindow.sync();
+    this.conflictWindow.logMode();
   }
 
   private resolveAllowedRepos(): string[] | undefined {
@@ -503,8 +417,8 @@ export class ReviewPollingAcquirer implements Acquirer {
     this.busy = true;
 
     try {
-      this.branchTips.clear();
-      this.syncConflictWindow();
+      this.baseSync.beginTick();
+      this.conflictWindow.sync();
       const { workerState } = this.options;
       const allowedRepos = this.resolveAllowedRepos();
       const fallbackMs = (this.options.feedbackFallbackIntervalSeconds ?? 30 * 60) * 1000;
@@ -754,11 +668,11 @@ export class ReviewPollingAcquirer implements Acquirer {
       if (prResult.data) this.prCache.set(prKey, prResult.data);
 
       if (resolveConflicts && prResult.data) {
-        await this.maybeSyncBase(repo, prNumber, prResult.data);
+        await this.baseSync.maybeSyncBase(repo, prNumber, prResult.data);
       }
     } else if (resolveConflicts) {
       const cachedPr = this.prCache.get(prKey);
-      if (cachedPr) await this.maybeSyncBase(repo, prNumber, cachedPr);
+      if (cachedPr) await this.baseSync.maybeSyncBase(repo, prNumber, cachedPr);
     }
 
     // Reconciliation and base sync may spend additional PR-state requests; only
@@ -904,7 +818,8 @@ export class ReviewPollingAcquirer implements Acquirer {
           ? github.listOpenPullRequests(repo, etag)
           : Promise.resolve({ data: [], notModified: false }),
       fetchPr: (repo, prNumber, etag) => github.fetchPr(repo, prNumber, etag),
-      syncBase: (repo, prNumber, pr) => this.maybeSyncBase(repo, prNumber, pr, { external: true }),
+      syncBase: (repo, prNumber, pr) =>
+        this.baseSync.maybeSyncBase(repo, prNumber, pr, { external: true }),
       resolveBaseSync: (repo, prNumber) =>
         this.options.queue.resolveBaseSyncExhausted(repo, prNumber),
       onSuccess: (repo, stage) => recordStages(stages.succeeded, repo, [stage]),
@@ -932,467 +847,11 @@ export class ReviewPollingAcquirer implements Acquirer {
   }
 
   /**
-   * Re-fetch the PR immediately before executing a base sync. Returns a "go"
-   * with the fresh refs, or "stop" after recording/deferring or when the PR
-   * changed, resolved itself, or GitHub is still recomputing mergeability.
-   */
-  private async refetchForBaseSync(
-    repo: string,
-    prNumber: number,
-    expected: { headSha: string; baseSha: string },
-    externalId: string,
-    now: number,
-    external = false,
-  ): Promise<
-    { kind: "go"; headSha: string; baseSha: string; branch: string | undefined } | { kind: "stop" }
-  > {
-    const { github, queue } = this.options;
-    const freshResult = await github.fetchPr(repo, prNumber);
-    const fresh = freshResult.data;
-    // Teammate PRs: eligibility must still hold on the payload the run acts
-    // on (the author's association or draft flag may have changed).
-    if (external && fresh && (fresh.draft === true || !isTeamAuthor(fresh.author_association))) {
-      return { kind: "stop" };
-    }
-    if (
-      !fresh ||
-      fresh.state !== "open" ||
-      fresh.head?.sha !== expected.headSha ||
-      fresh.base?.sha !== expected.baseSha
-    ) {
-      if (fresh?.state === "open" && fresh.head?.sha && fresh.base?.sha) {
-        queue.observeBaseSyncEvent({
-          externalId: this.baseSyncExternalId(repo, prNumber, fresh.base.sha, fresh.head.sha),
-          repo,
-          prNumber,
-          baseSha: fresh.base.sha,
-          headSha: fresh.head.sha,
-          now,
-        });
-      }
-      return { kind: "stop" };
-    }
-    // Mergeability resolved itself while we waited (someone else synced the
-    // branch): nothing left to do.
-    if (fresh.mergeable_state === "unknown" || !fresh.mergeable_state) {
-      return { kind: "stop" };
-    }
-    if (fresh.mergeable_state !== "dirty" && fresh.mergeable_state !== "behind") {
-      this.deferCounts.delete(externalId);
-      this.capacityRetryAt.delete(externalId);
-      queue.completeBaseSyncEvent(BASE_SYNC_SOURCE, externalId);
-      // A human (or GitHub's own merge) may have resolved the conflict while
-      // this event waited; the exhaustion row is no longer true.
-      queue.resolveBaseSyncExhausted(repo, prNumber);
-      return { kind: "stop" };
-    }
-    return { kind: "go", headSha: fresh.head.sha, baseSha: fresh.base.sha, branch: fresh.head.ref };
-  }
-
-  /** Run conflict resolution for a queued base-sync event and advance its state. */
-  private async executeBaseSync(params: {
-    repo: string;
-    prNumber: number;
-    externalId: string;
-    now: number;
-    headSha: string;
-    baseSha: string;
-    branch: string | undefined;
-    /** Teammate PR (team-PR base sync); affects logging only. */
-    external?: boolean;
-  }): Promise<void> {
-    const { queue, resolveConflicts, runStore } = this.options;
-    if (!resolveConflicts) return;
-    const { repo, prNumber, externalId, now, headSha, baseSha, branch } = params;
-
-    const attempt = queue.beginBaseSyncAttempt(externalId, now);
-    this.extendConflictWindowForDrain(now);
-    let runId: number | null = null;
-    try {
-      runId =
-        runStore?.createRun({
-          origin: "conflict_resolution",
-          repo,
-          prNumber,
-          prUrl: `https://github.com/${repo}/pull/${prNumber}`,
-          branch,
-          harness: runHarnessForRecording(
-            typeof this.options.harness === "function"
-              ? this.options.harness()
-              : this.options.harness,
-          ),
-          attempt,
-        }) ?? null;
-    } catch (error) {
-      console.warn(`⚠️  Run recording (base sync begin) failed: ${(error as Error).message}`);
-    }
-
-    console.log(
-      `\n🔀 [${this.name}] syncing ${repo}#${prNumber}` +
-        `${params.external ? " (external PR)" : ""} with its advanced base`,
-    );
-    let result: AutomaticResolveResult;
-    try {
-      result = await resolveConflicts(repo, prNumber, { headSha, baseSha });
-    } catch (error) {
-      result = { outcome: "failed", message: (error as Error).message };
-    }
-    const exhausted = this.settleBaseSync(repo, prNumber, externalId, result, now);
-    // Live (or just-landed) conflict work keeps a scheduled window draining.
-    if (!exhausted) this.extendConflictWindowForDrain(this.now());
-    if (runId !== null) {
-      try {
-        runStore?.finishRun(
-          runId,
-          result.outcome === "failed"
-            ? "failed"
-            : result.outcome === "deferred"
-              ? "deferred"
-              : "succeeded",
-          result.message,
-          result.outcome === "failed" ? { failure: baseSyncFailure(result) } : {},
-        );
-      } catch (error) {
-        console.warn(`⚠️  Run recording (base sync end) failed: ${(error as Error).message}`);
-      }
-    }
-  }
-
-  /** Persist a resolver outcome on its base-sync event; returns true when exhausted. */
-  private settleBaseSync(
-    repo: string,
-    prNumber: number,
-    externalId: string,
-    result: AutomaticResolveResult,
-    now: number,
-  ): boolean {
-    const { queue } = this.options;
-    if (result.outcome !== "failed" && result.outcome !== "deferred") {
-      this.deferCounts.delete(externalId);
-      this.capacityRetryAt.delete(externalId);
-      queue.completeBaseSyncEvent(BASE_SYNC_SOURCE, externalId);
-      return false;
-    }
-    if (result.outcome === "deferred" && result.capacity) {
-      // No harness could run the resolver: nothing about the PR failed, so
-      // keep the event pending without spending an attempt or a defer, and
-      // wait for capacity instead of exhausting the conflict.
-      const retryAt =
-        result.retryAt && result.retryAt > now ? result.retryAt : now + CAPACITY_RETRY_FALLBACK_MS;
-      this.capacityRetryAt.set(externalId, retryAt);
-      console.log(
-        `⏳ [${this.name}] ${repo}#${prNumber} base sync waiting for agent capacity until ` +
-          `${new Date(retryAt).toISOString()}: ${result.message}`,
-      );
-      queue.deferBaseSyncAttempt(externalId);
-      return false;
-    }
-    this.capacityRetryAt.delete(externalId);
-    if (result.outcome === "deferred") {
-      const defers = (this.deferCounts.get(externalId) ?? 0) + 1;
-      this.deferCounts.set(externalId, defers);
-      console.warn(
-        `⚠️  [${this.name}] ${repo}#${prNumber} base sync deferred: ${result.message} ` +
-          `(${defers}/${MAX_CONSECUTIVE_DEFERS})`,
-      );
-      if (defers >= MAX_CONSECUTIVE_DEFERS) {
-        console.warn(
-          `⛔ [${this.name}] ${repo}#${prNumber} base sync keeps deferring; giving up until ` +
-            `the head or base moves again`,
-        );
-        this.deferCounts.delete(externalId);
-        queue.exhaustBaseSyncEvent(BASE_SYNC_SOURCE, externalId, result.message);
-        return true;
-      }
-      queue.deferBaseSyncAttempt(externalId);
-      return false;
-    }
-    console.warn(`⚠️  [${this.name}] ${repo}#${prNumber} base sync failed: ${result.message}`);
-    const exhausted = queue.failBaseSyncEvent(externalId, result.message, now);
-    if (exhausted) queue.exhaustBaseSyncEvent(BASE_SYNC_SOURCE, externalId, result.message);
-    return exhausted;
-  }
-
-  /**
-   * Run a base sync in the background: the tick goes on polling other PRs
-   * (and starting their syncs) while this resolution runs. The tick is
-   * sequential, so the caller's limit check and this registration cannot
-   * interleave.
-   */
-  private startBaseSync(syncKey: string, params: Parameters<typeof this.executeBaseSync>[0]): void {
-    const { repo, prNumber } = params;
-    const run = this.executeBaseSync(params)
-      .catch((error: unknown) => {
-        captureError(error, { acquirer: this.name, repo, prNumber, stage: "base-sync" });
-        console.warn(
-          `⚠️  [${this.name}] ${repo}#${prNumber} base sync crashed: ${(error as Error).message}`,
-        );
-      })
-      .finally(() => {
-        this.inFlightBaseSyncs.delete(syncKey);
-      });
-    this.inFlightBaseSyncs.set(syncKey, run);
-  }
-
-  /**
-   * False while the event waits for harness capacity, or while the poller is
-   * at its base-sync limit; either way the event stays pending for a later tick.
-   */
-  private canStartBaseSync(externalId: string, now: number): boolean {
-    const capacityRetryAt = this.capacityRetryAt.get(externalId);
-    if (capacityRetryAt !== undefined && now < capacityRetryAt) return false;
-    return this.inFlightBaseSyncs.size < this.baseSyncLimit();
-  }
-
-  /**
-   * Whether the event may still run: not yet processed, or exhausted but
-   * revived here because its base branch moved (see {@link reviveExhaustedBaseSync}).
-   */
-  private async baseSyncEventOpen(
-    repo: string,
-    prNumber: number,
-    baseRef: string | undefined,
-    externalId: string,
-  ): Promise<boolean> {
-    if (!this.options.queue.hasProcessed(BASE_SYNC_SOURCE, externalId)) return true;
-    return this.reviveExhaustedBaseSync(repo, prNumber, baseRef, externalId);
-  }
-
-  /**
-   * Revive an exhausted base sync for one more attempt when its base branch
-   * tip has moved since it was last recorded and the revival cooldown since
-   * the last failure has passed. The first time an exhausted event is seen,
-   * only the tip is recorded. A completed event is never revived.
-   */
-  private async reviveExhaustedBaseSync(
-    repo: string,
-    prNumber: number,
-    baseRef: string | undefined,
-    externalId: string,
-  ): Promise<boolean> {
-    const { queue } = this.options;
-    if (!baseRef || !this.options.github.fetchBranchHeadSha) return false;
-    const event = queue.getBaseSyncEvent(externalId);
-    if (event?.status !== "failed") return false;
-    const tip = await this.branchTip(repo, baseRef);
-    if (!tip) return false;
-    if (!event.reviveBaseTip) {
-      queue.noteBaseSyncBaseTip(externalId, tip);
-      return false;
-    }
-    if (tip === event.reviveBaseTip) return false;
-    if (this.now() - event.updatedAt < baseSyncReviveCooldownMs(event.revivals)) return false;
-    queue.reviveBaseSyncEvent(BASE_SYNC_SOURCE, externalId, tip);
-    console.log(
-      `🔁 [${this.name}] ${repo}#${prNumber} base sync gave up earlier, but ${baseRef} has ` +
-        `moved to ${tip.slice(0, 8)}; trying once more (revival ${event.revivals + 1})`,
-    );
-    return true;
-  }
-
-  /** Base branch tip for this tick; null when unreadable (the error is logged). */
-  private branchTip(repo: string, branch: string): Promise<string | null> {
-    const key = `${repo.toLowerCase()}#${branch}`;
-    let tip = this.branchTips.get(key);
-    if (!tip) {
-      const fetchTip = this.options.github.fetchBranchHeadSha;
-      tip = (fetchTip ? fetchTip(repo, branch) : Promise.resolve(null)).catch((error: unknown) => {
-        console.warn(
-          `⚠️  [${this.name}] reading ${repo} branch ${branch} failed: ${(error as Error).message}`,
-        );
-        return null;
-      });
-      this.branchTips.set(key, tip);
-    }
-    return tip;
-  }
-
-  /**
-   * Clear a restart-exhaustion row only for a definitive non-conflicting
-   * mergeability verdict. `unknown` (GitHub recomputing after a push) and a
-   * missing value prove nothing: the PR may still conflict, so the row must
-   * survive until a later tick resolves the verdict.
-   */
-  private clearBaseSyncExhaustionIfClean(
-    repo: string,
-    prNumber: number,
-    mergeableState: string | undefined,
-  ): void {
-    if (mergeableState && mergeableState !== "unknown") {
-      this.options.queue.resolveBaseSyncExhausted(repo, prNumber);
-    }
-  }
-
-  private async maybeSyncBase(
-    repo: string,
-    prNumber: number,
-    pr: PolledPr,
-    opts: { external?: boolean } = {},
-  ): Promise<void> {
-    const { queue, resolveConflicts } = this.options;
-    if (!resolveConflicts || this.options.conflictResolution === "disabled") return;
-    if (!pr.head?.sha || !pr.base?.sha || !pr.head.ref) return;
-    // A sync already running for this PR settles its own event; a head or
-    // base that moved meanwhile is picked up on a later tick.
-    const syncKey = agentPrKey(repo, prNumber);
-    if (this.inFlightBaseSyncs.has(syncKey)) return;
-
-    // The event key includes the head SHA so that new commits on the branch
-    // (e.g. after a failed attempt was exhausted) open a fresh event without
-    // waiting for the API-reported base SHA to move.
-    const externalId = this.baseSyncExternalId(repo, prNumber, pr.base.sha, pr.head.sha);
-    if (pr.head.repo?.full_name && pr.head.repo.full_name.toLowerCase() !== repo.toLowerCase()) {
-      if (!queue.hasProcessed(BASE_SYNC_SOURCE, externalId)) {
-        queue.observeBaseSyncEvent({
-          externalId,
-          repo,
-          prNumber,
-          baseSha: pr.base.sha,
-          headSha: pr.head.sha,
-        });
-        queue.completeBaseSyncEvent(BASE_SYNC_SOURCE, externalId);
-      }
-      return;
-    }
-
-    // GitHub's own mergeability verdict is the source of truth: "dirty"
-    // means conflicting with the base, "behind" means mergeable but not up
-    // to date. Ancestry checks against the API-reported base.sha are not
-    // usable here — the field can lag the real branch tip for days, which
-    // makes branches cut from newer main look "already included" and skips
-    // them forever. "unknown" just means GitHub is recomputing after a push.
-    if (pr.mergeable_state !== "dirty" && pr.mergeable_state !== "behind") {
-      // A definitive non-conflicting verdict means the conflict is gone
-      // without a worker run (a human pushed, or merged the base): clear any
-      // exhaustion row from an earlier restart loop. An exhausted event never
-      // reaches the execution path below, so this is the only place a clean
-      // PR clears it. "unknown"/missing must only wait: the PR may still
-      // conflict, and the event stays paused until GitHub recomputes.
-      this.clearBaseSyncExhaustionIfClean(repo, prNumber, pr.mergeable_state);
-      return;
-    }
-
-    if (!(await this.baseSyncEventOpen(repo, prNumber, pr.base.ref, externalId))) return;
-    const now = this.options.now?.() ?? Date.now();
-    const event = queue.observeBaseSyncEvent({
-      externalId,
-      repo,
-      prNumber,
-      baseSha: pr.base.sha,
-      headSha: pr.head.sha,
-      now,
-    });
-    if (event.status !== "pending") return;
-    // A conflict first seen (or whose head moved) while a scheduled window
-    // is open keeps that window draining long enough to resolve it.
-    const windowOpen = isConflictWindowOpen(this.conflictWindowState, now);
-    if (event.updatedAt === now && windowOpen) this.extendConflictWindowForDrain(now);
-
-    // Retry backoff: a previously failed event waits (doubled per further
-    // failure) before another attempt. The anchor is the event's own
-    // `updated_at`, stamped by the queue's clock at the last meaningful
-    // change, so this works across worker restarts too.
-    const backoffMs = baseSyncRetryBackoffMs(event.attempts);
-    if (backoffMs > 0 && now - event.updatedAt < backoffMs) return;
-
-    // Scheduled mode, outside the window: the conflict stays queued (the
-    // event above is durable) and the agent is not invoked. A manual
-    // `devintern resolve-conflicts <pr-url>` still runs on demand; once the
-    // PR is no longer conflicting, the mergeability check above keeps the
-    // queued event out of execution without spending tokens.
-    if (this.options.conflictSchedule && !windowOpen) return;
-
-    const quietMs = (this.options.quietPeriodSeconds ?? 30) * 1000;
-    if (now - event.headObservedAt < quietMs) return;
-
-    if (!this.canStartBaseSync(externalId, now)) return;
-
-    // Re-fetch immediately before execution. Any movement leaves the current
-    // event pending and consumes no retry; a new base supersedes it immediately.
-    const freshState = await this.refetchForBaseSync(
-      repo,
-      prNumber,
-      { headSha: pr.head.sha, baseSha: pr.base.sha },
-      externalId,
-      now,
-      opts.external,
-    );
-    if (freshState.kind === "stop") return;
-    this.startBaseSync(syncKey, {
-      repo,
-      prNumber,
-      externalId,
-      now,
-      headSha: freshState.headSha,
-      baseSha: freshState.baseSha,
-      branch: freshState.branch,
-      external: opts.external,
-    });
-  }
-
-  /**
-   * Advance the durable scheduled-window state for this tick. Auto mode
-   * (no schedule) is a no-op. The first tick after enabling scheduled mode
-   * only schedules the next occurrence — conflicts detected from now on
-   * queue for it instead of running. When an occurrence arrives, a grace
-   * window opens so pending conflicts resolve on the following ticks.
-   */
-  private syncConflictWindow(): void {
-    if (this.options.conflictResolution === "disabled") return;
-    const schedule = this.options.conflictSchedule;
-    if (!schedule) return;
-    const now = this.now();
-    if (this.conflictWindowState === undefined) {
-      // Corrupt or missing state re-initializes below.
-      this.conflictWindowState = parseConflictWindowState(
-        this.options.workerState.getCursor(CONFLICT_WINDOW_SOURCE)?.cursorValue,
-      );
-    }
-
-    let state = this.conflictWindowState;
-    if (!state) {
-      state = {
-        nextWindowAt: nextScheduleOccurrence(schedule, now),
-        windowOpenUntil: 0,
-        windowCapAt: 0,
-      };
-      this.saveConflictWindowState(state);
-      return;
-    }
-    if (now >= state.nextWindowAt) {
-      // Fresh window: each window gets its own defer budget, and anything
-      // still pending (including from a missed window while the worker was
-      // down) resolves now.
-      this.deferCounts.clear();
-      state = openConflictWindow(
-        nextScheduleOccurrence(schedule, now),
-        now,
-        this.conflictWindowGraceMs(),
-      );
-      this.saveConflictWindowState(state);
-      console.log(
-        `⏰ [${this.name}] conflict-resolution window open until ${new Date(
-          state.windowOpenUntil,
-        ).toISOString()}; queued conflicts will resolve now`,
-      );
-    }
-  }
-
-  /**
    * Scheduled mode only: the configured window and its durable state, or
    * `null` when conflicts resolve immediately (`auto`) or never (`disabled`).
    */
   conflictWindowStatus(): ConflictWindowStatus | null {
-    const schedule = this.options.conflictSchedule;
-    if (this.options.conflictResolution === "disabled" || !schedule) return null;
-    if (!this.options.resolveConflicts) return null;
-    const state = this.conflictWindowState ?? undefined;
-    const now = this.now();
-    return {
-      schedule,
-      nextWindowAt: state?.nextWindowAt,
-      openUntil: state && now <= state.windowOpenUntil ? state.windowOpenUntil : undefined,
-    };
+    return this.conflictWindow.status();
   }
 
   /**
@@ -1403,93 +862,10 @@ export class ReviewPollingAcquirer implements Acquirer {
    * (mergeability re-check, quiet period, retry backoff, repo locks).
    */
   openConflictWindowNow(): ConflictWindowTriggerOutcome {
-    if (this.options.conflictResolution === "disabled") {
-      return { ok: false, reason: "conflict resolution is disabled in workspace.toml" };
-    }
-    if (!this.options.conflictSchedule) {
-      return {
-        ok: false,
-        reason: "conflict resolution runs automatically as soon as a conflict is detected",
-      };
-    }
-    if (!this.options.resolveConflicts) {
-      return { ok: false, reason: "conflict resolution is not available on this worker" };
-    }
-    // Load (or initialize) the durable cursor so the next occurrence is kept.
-    this.syncConflictWindow();
-    const now = this.now();
-    const nextWindowAt =
-      this.conflictWindowState?.nextWindowAt ??
-      nextScheduleOccurrence(this.options.conflictSchedule, now);
-    this.deferCounts.clear();
-    this.saveConflictWindowState(
-      openConflictWindow(nextWindowAt, now, this.conflictWindowGraceMs()),
-    );
-    console.log(
-      `⏰ [${this.name}] conflict-resolution window opened on demand (dashboard) until ${new Date(
-        now + this.conflictWindowGraceMs(),
-      ).toISOString()}`,
-    );
+    const outcome = this.conflictWindow.openNow();
     // An in-flight tick finishes its pass; the open window covers the next one.
-    if (this.timer) void this.tick();
-    return { ok: true };
-  }
-
-  /**
-   * Scheduled mode: keep the window open for the drain grace past `now`, up
-   * to its hard cap. Only called for work begun inside an open window, so a
-   * late event after an idle close never reopens it.
-   */
-  private extendConflictWindowForDrain(now: number): void {
-    if (!this.options.conflictSchedule) return;
-    const state = this.conflictWindowState;
-    const extended = state ? extendConflictWindow(state, now) : null;
-    if (!extended) return;
-    this.saveConflictWindowState(extended);
-    const until = new Date(extended.windowOpenUntil).toISOString();
-    console.log(`⏰ [${this.name}] conflict window kept open until ${until} while work drains`);
-  }
-
-  private saveConflictWindowState(state: ConflictWindowState): void {
-    this.conflictWindowState = state;
-    this.options.workerState.setCursor(CONFLICT_WINDOW_SOURCE, JSON.stringify(state));
-  }
-
-  private conflictWindowGraceMs(): number {
-    return resolveConflictWindowGraceMs(this.options.conflictWindowGraceMs);
-  }
-
-  private scheduleLabel(): string {
-    const schedule = this.options.conflictSchedule;
-    if (!schedule) return "auto";
-    return schedule.cron ? `cron "${schedule.cron}"` : `interval ${schedule.interval}`;
-  }
-
-  /** Surface the active conflict-resolution mode on worker startup. */
-  private logConflictMode(): void {
-    const mode =
-      this.options.conflictResolution ?? (this.options.conflictSchedule ? "scheduled" : "auto");
-    if (mode === "disabled") {
-      console.log(
-        `⏸️  [${this.name}] conflict resolution: disabled (conflicts stay for manual resolution)`,
-      );
-      return;
-    }
-    if (!this.options.conflictSchedule) {
-      console.log(
-        `🔀 [${this.name}] conflict resolution: auto (immediately when a conflict is detected)`,
-      );
-      return;
-    }
-    const nextWindowAt = this.conflictWindowState?.nextWindowAt;
-    console.log(
-      `⏰ [${this.name}] conflict resolution: scheduled (${this.scheduleLabel()})` +
-        (nextWindowAt ? `; next window ${new Date(nextWindowAt).toISOString()}` : ""),
-    );
-  }
-
-  private baseSyncExternalId(repo: string, prNumber: number, baseSha: string, headSha: string) {
-    return `base-sync:${repo}#${prNumber}:${baseSha}:${headSha}`;
+    if (outcome.ok && this.timer) void this.tick();
+    return outcome;
   }
 
   private clearPrCache(key: string): void {
