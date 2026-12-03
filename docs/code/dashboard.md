@@ -4,7 +4,7 @@ sidebarLabel: "Dashboard"
 description: "Use when checking what the worker is doing, reading agent transcripts, diagnosing failed runs, retrying work, or delegating an ad-hoc task from the local dashboard."
 section: "Automation"
 order: 4
-dateModified: 2026-12-02
+dateModified: 2026-12-03
 ---
 
 # Worker Dashboard
@@ -19,7 +19,7 @@ The dashboard shows what the worker has been doing: current and past runs, agent
 | **Automations** | Recurring automations, estimations, and scheduled jobs, with **Run now**.                                      |
 | **Pull requests** | The agent's PRs, switchable between **Open** (awaiting review, oldest first) and **Merged** (up to the 50 most recently merged, newest first), each linked to its ticket. Merges are recorded when the worker sees them, so PRs merged before this feature and PRs closed without merging are not listed. **Last activity** shows the worker's latest run on each PR (such as an auto-merge escalation or a CI fix), with its status and reason, and links to that run. |
 | **Workspace**   | A read-only view of `workspace.toml`: routing, repositories, automations, credentials (key names only), and policy. |
-| **Stats**       | Success rates, durations, **PRs merged** (agent PRs whose merge time falls in the window), and **When runs happen**, a weekday × hour heatmap. Use it to move automations into quiet hours, or [share your results](#share-your-results). Success and escalation rates and the median duration exclude auto-merge decisions, which are shown on their own line. |
+| **Stats**       | Success rates, durations, **PRs merged** (agent PRs whose merge time falls in the window), and **When runs happen**, a weekday × hour heatmap. Use it to move automations into quiet hours, or [share your results](#share-your-results). Success and escalation rates and the median duration exclude auto-merge decisions and runs interrupted by a worker stop or restart (the work resumes in a new run); each is shown on its own line. |
 
 ## Check worker health
 
@@ -60,7 +60,7 @@ Repeats of the same event share one row with a count such as **×88**, and the r
 
 - **Mark read** clears the unread state. **Mark all read** does it for every row.
 - **Resolve** closes a row you have dealt with. Rows also resolve on their own when the problem goes away, for example when a later run of the same task succeeds. Turn on **Show resolved** to see them again.
-- **Mute** hides this row and every future notification from the same cause. Use it for a known, noisy problem you do not want to hear about. Muted groups are listed at the bottom of the inbox with **Unmute**.
+- **Mute** hides this row and every future notification from the same cause, and stops their Slack and email delivery. Use it for a known, noisy problem you do not want to hear about. Muted groups are listed at the bottom of the inbox with **Unmute**.
 
 To get these on your desktop, in Slack, or at a webhook without keeping the dashboard open, see [Notifications](notifications.md).
 
@@ -79,7 +79,7 @@ The banner also shows the work status: **Work saved on branch** (a retry continu
 
 ## Retry a failed run
 
-Fix the cause first (missing credentials, unclear task details, a temporary agent failure), then open the run and choose **Retry**. The worker queues a fresh attempt with the same routing and checks for queued retries every 5 seconds (`WORKER_RETRY_INTERVAL_SECONDS`). A run that already has an attempt queued or running cannot be retried again.
+Fix the cause first (missing credentials, unclear task details, a temporary agent failure), then open the run and choose **Retry**. The worker queues a fresh attempt with the same routing and checks for queued retries every 5 seconds (`WORKER_RETRY_INTERVAL_SECONDS`). A run that already has an attempt queued or running cannot be retried again. The run's **Retry history** links each retry to the run it started, with that run's status (for example deferred on a usage limit), or shows "no run recorded yet" until one begins. A retry that fails before its run starts stays that way: check the worker log.
 
 Ad-hoc tasks from `devintern worker add` show **Re-queue task** instead. It resumes the prior attempt on its existing branch rather than opening a second PR. It is also offered on a successful run that pushed its branch but failed to open the PR (for example on bad credentials); the re-queued run opens the PR from that branch. A fresh branch is used only when the old branch is gone or its PR was merged or closed. The worker also resumes an interrupted ad-hoc task once on its own at startup when there is work to resume. If a task cannot be re-queued, for example because its queue entry expired after 30 days, the run explains why; use `devintern worker add` to submit it again.
 
@@ -181,7 +181,7 @@ This shows existing run history while the worker is stopped. Only explicit actio
 | `--port <number>`           | `4400`      | Listen on another port (env: `DASHBOARD_PORT`).                                            |
 | `--host <host>`             | `127.0.0.1` | Loopback address to bind: `127.0.0.1`, `localhost`, or `::1`.                              |
 | `--workspace <path>`        | `~/.devintern` | Pass the same `workspace.toml` (or its directory) you gave the worker, so queue counts, automations, and transcripts follow it. |
-| `--allow-origin <origin>`   |             | Trust an extra origin; repeatable. See [Allowed origins](#allowed-origins).                |
+| `--allow-origin <origin>`   |             | Trust an extra origin; repeatable. See [Allowed origins](./dashboard-access.md#allowed-origins).                |
 | `--no-tailscale-autodetect` |             | Do not trust Tailscale Serve origins automatically.                                        |
 
 Starting a standalone dashboard requires an active Worker Pilot or automation license. The dashboard inside the worker stays available when an expired Worker Pilot pauses new work.
@@ -196,7 +196,7 @@ Every read-only dashboard view is also a `devintern worker` subcommand. These co
 | `devintern worker runs show <id>`         | One run with its stages, retry status, harness logs, and artifacts    |
 | `devintern worker runs logs <id> [name]`  | A run's agent transcripts, or the redacted tail of one                |
 | `devintern worker runs artifacts <id> [artifact-id]` | A run's artifacts, or one artifact's content               |
-| `devintern worker stats`                  | Success rates, durations, agent PRs merged in the window, the shipped total, and activity by hour (`--window 7d\|30d\|90d\|all`, default `30d`; `--tz <zone>`). Rates and the median duration exclude auto-merge decisions, which are shown on their own line |
+| `devintern worker stats`                  | Success rates, durations, agent PRs merged in the window, the shipped total, and activity by hour (`--window 7d\|30d\|90d\|all`, default `30d`; `--tz <zone>`). Rates and the median duration exclude auto-merge decisions and runs interrupted by a worker stop or restart, each shown on its own line |
 | `devintern worker automations`            | Automations and estimation sweeps with next and last run. Read from `workspace.toml`, so it omits the **Conflicts** and **Auto-merge** entries a running worker's dashboard adds |
 | `devintern worker prs`                    | PRs and MRs opened by the agent: open (default) or recently merged (`--state open\|merged`; `--limit N`, 1..500, default 50) |
 | `devintern worker queue`                  | Queued work that has not started                                      |
@@ -214,9 +214,9 @@ The commands use the workspace from `--workspace`, then `DEVINTERN_WORKSPACE_DIR
 
 ## Local by design
 
-The dashboard listens only on a loopback address and cannot be bound to another one. It has no login of its own, and its actions retry runs, trigger automations, enqueue and cancel tasks, and send bug reports with your credentials.
+The dashboard listens only on a loopback address and cannot be bound to another one. It has no login of its own, and its actions retry runs, trigger automations, enqueue and cancel tasks, and send bug reports with your credentials. [Access levels](./dashboard-access.md) limit what other devices can do.
 
-To protect it from other websites open in your browser, the API accepts requests only for `localhost`, `127.0.0.1`, `[::1]` (any port), or an [allowed origin](#allowed-origins). Actions must come from the same origin as the dashboard page and send `Content-Type: application/json`.
+To protect it from other websites open in your browser, the API accepts requests only for `localhost`, `127.0.0.1`, `[::1]` (any port), or an [allowed origin](./dashboard-access.md#allowed-origins). Actions must come from the same origin as the dashboard page and send `Content-Type: application/json`.
 
 To disable the dashboard or change its port:
 
@@ -228,44 +228,9 @@ dashboard = false
 
 ## Access the dashboard from another device
 
-Keep the dashboard on loopback and put something that authenticates in front of it. Run transcripts, logs, and artifacts can contain credentials or customer data, so do not expose the port without a login.
+Keep the dashboard on loopback and put something that authenticates in front of it: an SSH tunnel, Tailscale Serve, or a reverse proxy with a login. Do not use `tailscale funnel`; the dashboard refuses requests from the public internet. By default other devices can read and act (queue tasks, retry, **Run now**), and configuration changes are allowed only from the worker machine.
 
-| Option                        | Best for                               | Setup                                                                                                   |
-| ----------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| SSH tunnel                    | Another computer                       | `ssh -N -L 4400:127.0.0.1:4400 you@worker-host`, then open `http://localhost:4400`. Any local port works. |
-| Tailscale Serve               | Phone and multiple devices             | `tailscale serve --bg 4400`, then open the `https://<machine>.<tailnet>.ts.net/` URL it prints.          |
-| Reverse proxy with a login    | A fixed address on an internal network | Proxy to `127.0.0.1:4400` with authentication, and add the proxy's address to `allowed_origins`.         |
-
-Tailscale Serve origins are detected and trusted automatically. Limit who can reach the machine with [Tailscale ACLs](https://tailscale.com/kb/1018/acls). Do not use `tailscale funnel`, which publishes the dashboard on the public internet with no login.
-
-A reverse proxy example with Caddy basic auth (generate the hash with `caddy hash-password`):
-
-```caddyfile
-http://192.168.1.50:8088 {
-	basic_auth {
-		you $2a$14$REPLACE_WITH_OUTPUT_OF_CADDY_HASH_PASSWORD
-	}
-	reverse_proxy 127.0.0.1:4400
-}
-```
-
-Plain HTTP sends the password and data unencrypted, so use it only on a trusted network, or add `tls internal` with an `https://` address.
-
-### Allowed origins
-
-An allowed origin is a full `scheme://host[:port]` the dashboard trusts in addition to loopback, such as a reverse proxy address or a Tailscale name that was not detected. Matching is exact, with no wildcards. Set it in any of these places; the lists are merged:
-
-| Source                                                     | Example                                                                         |
-| ---------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| `workspace.toml` (worker and `devintern dashboard --workspace`) | `[dashboard]` `allowed_origins = ["http://192.168.1.50:8088"]`             |
-| Environment variable (comma-separated)                     | `DASHBOARD_ALLOWED_ORIGINS=https://dash.example.internal,http://192.168.1.50:8088` |
-| `devintern dashboard` flag (repeatable)                    | `--allow-origin https://dash.example.internal`                                  |
-
-Restart the worker after changing `[dashboard]`. A malformed entry stops startup with an error that names it.
-
-To turn off Tailscale detection, set `[dashboard].tailscale_autodetect = false` or `DASHBOARD_TAILSCALE_AUTODETECT=0`, or pass `--no-tailscale-autodetect`.
-
-Allowed origins do not authenticate anyone. Who can reach the address is still up to your SSH access, Tailscale ACLs, or proxy login.
+Setup for each option, [allowed origins](./dashboard-access.md#allowed-origins), per-person access levels, and access tokens for scripts are in [Dashboard Access Levels and Tokens](./dashboard-access.md).
 
 ## Artifacts
 

@@ -120,14 +120,22 @@ export function isDashboardTailscaleAutodetectDisabledByEnv(value: string | unde
   return ["0", "false", "no", "off"].includes((value ?? "").trim().toLowerCase());
 }
 
-/** Merge lists, keeping the first entry for each origin. */
+/**
+ * Merge lists, keeping the first entry for each origin, except that a
+ * Tailscale-detected entry replaces an explicit one: a Serve name also listed
+ * in `allowed_origins` must keep its Serve source, or its identity headers
+ * (and the logins in `[dashboard.access]`) would be ignored.
+ */
 export function mergeDashboardAllowedOrigins(
   ...lists: readonly (readonly DashboardAllowedOrigin[])[]
 ): DashboardAllowedOrigin[] {
   const seen = new Map<string, DashboardAllowedOrigin>();
   for (const list of lists) {
     for (const entry of list) {
-      if (!seen.has(entry.origin)) seen.set(entry.origin, entry);
+      const existing = seen.get(entry.origin);
+      if (!existing || (existing.source === "explicit" && entry.source !== "explicit")) {
+        seen.set(entry.origin, entry);
+      }
     }
   }
   return [...seen.values()];

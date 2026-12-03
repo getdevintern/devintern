@@ -229,13 +229,18 @@ export function OverviewAlertBanner({
             ) : undefined
           }
         >
-          Every harness in the chain has hit its usage limit. {waiting}
+          {alert.startFailurePause
+            ? "Every harness in the chain has hit its usage limit or failed to start. "
+            : "Every harness in the chain has hit its usage limit. "}
+          {waiting}
           {alert.resumesWith ? (
             <>
               {" "}
               and the worker resumes with{" "}
               <strong className="text-foreground">{alert.resumesWith}</strong> when its window ends.
             </>
+          ) : alert.startFailurePause ? (
+            " until a usage window or start cooldown ends."
           ) : (
             " until a window ends."
           )}

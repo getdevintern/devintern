@@ -1,3 +1,4 @@
+import { useAccessGate } from "@/lib/access";
 import { useState } from "react";
 import { Bug, ExternalLink, FolderOpen, GitBranch, TriangleAlert } from "lucide-react";
 
@@ -73,6 +74,7 @@ function WorkStatus({ run }: { run: RunRecord }) {
  * failure) a Report problem action with the stage and cause pre-filled.
  */
 export function FailureBanner({ run, canReport = true }: { run: RunRecord; canReport?: boolean }) {
+  const act = useAccessGate("act");
   const [reporting, setReporting] = useState(false);
   if (!isUnsuccessfulRun(run) || (!run.outcomeClass && !run.workStatus)) return null;
   const cause = runCause(run);
@@ -102,6 +104,8 @@ export function FailureBanner({ run, canReport = true }: { run: RunRecord; canRe
               variant="outline"
               size="sm"
               className="max-sm:min-h-10"
+              disabled={!act.allowed}
+              title={act.hint}
               onClick={() => setReporting(true)}
             >
               <Bug />

@@ -77,7 +77,7 @@ In a checkout that is not set up yet, it first asks how you want to run tickets.
 
 Your answers are saved in `~/.devintern/`; nothing is written into your checkout. Re-run `devintern worker init` at any time: it keeps your answers as defaults and finishes a setup that stopped partway, including one you stopped with Ctrl+C.
 
-No tracker account yet? Choose **Markdown files**. Tasks are read from a folder and need no credentials. See [Markdown File Tasks](./markdown-tasks.md).
+No tracker account yet? Choose **Markdown files**. Tasks are read from a folder and need no credentials; setup creates the folder if it does not exist yet. See [Markdown File Tasks](./markdown-tasks.md).
 
 ## 3. Start the worker in the background
 
@@ -98,7 +98,7 @@ When the wizard has started the worker, it ends with one more question: "Create 
 | Tracker           | What the wizard creates                                                                                     |
 | ----------------- | ----------------------------------------------------------------------------------------------------------- |
 | GitHub, GitLab    | An issue with the labels your query selects on (`label:devintern`). On GitHub, an ad-hoc task instead when the repository you registered is not `GITHUB_REPO` |
-| Markdown          | A task file in your tasks folder with the fields your query filters on (`status=todo`)                     |
+| Markdown          | A task file in your tasks folder (setup creates the folder) with the fields your query filters on (`status=todo`) |
 | Any other tracker | An ad-hoc task queued with [`devintern worker add`](./delegation.md); no ticket                             |
 
 It then waits up to two minutes for the worker to start the task and prints the dashboard link to the run. Answer `n` and nothing is created. If your query selects on something setup cannot set (an assignee, a milestone), the wizard tells you to make the ticket match it yourself. `worker init --non-interactive` never creates a sample; it lists the command as the optional `try-first-task` next step.

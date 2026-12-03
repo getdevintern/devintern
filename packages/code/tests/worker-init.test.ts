@@ -938,6 +938,30 @@ describe("runWorkerInit", () => {
     expect(config.defaults.taskQuery).toBe("status=todo");
   });
 
+  test("a missing markdown tasks folder points at the folder, not the query", async () => {
+    const questions: string[] = [];
+    const missing = path.join(tempDir, "gone");
+    const queued = ["status=todo"];
+    const result = await runWorkerInit(
+      deps([], {
+        dryRunQuery: async () => {
+          throw new Error(`Markdown tasks directory not found: ${missing}`);
+        },
+        prompt: async (question: string) => {
+          questions.push(question);
+          if (question.startsWith(RECOMMENDED_QUESTION)) throw new Error(`asked: ${question}`);
+          return queued.shift() ?? "n";
+        },
+      }),
+    );
+    expect(result.ok).toBe(true);
+    expect(questions.filter((q) => q.startsWith("Edit the query"))).toEqual([]);
+    expect(logs).toContain(`❌ The markdown tasks folder ${missing} does not exist.`);
+    expect(logs.join("\n")).not.toContain("Query failed against");
+    const config = loadWorkspaceConfig(path.join(workspaceDir, "workspace.toml"));
+    expect(config.defaults.taskQuery).toBe("status=todo");
+  });
+
   test("the fifth failing dry-run correction stops setup instead of keeping the query", async () => {
     const questions: string[] = [];
     let dryRuns = 0;

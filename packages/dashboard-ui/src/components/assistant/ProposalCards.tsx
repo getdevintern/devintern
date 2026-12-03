@@ -1,0 +1,289 @@
+/**
+ * Cards for the assistant's proposals. The agent never changes anything
+ * itself: it proposes, and a person acts here. Each card calls the
+ * proposals endpoint, shows the result inline, and cannot be acted on again
+ * once the server has answered (a failed request can be retried).
+ */
+
+import { useRef, useState } from "react";
+import type { ReactNode } from "react";
+import { FileDiff, ListPlus, Play } from "lucide-react";
+
+import { DiffBlock } from "@/components/ai/code-block";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { applyProposal, discardProposal } from "@/lib/assistant-api";
+import type { ProposalOutcome, TaskProposalEdits } from "@/lib/assistant-api";
+import type {
+  ConfigChangeProposal,
+  Proposal,
+  RunAutomationProposal,
+  TaskProposal,
+} from "@/lib/assistant-proposals";
+import { automationHash } from "@/lib/routes";
+import { cn } from "@/lib/utils";
+
+import { enqueuedTaskKey, isSettled, useProposalStore } from "./proposal-store";
+
+type Action = "apply" | "discard";
+
+/** Apply/discard for one proposal, guarded so it reaches the server once. */
+function useProposalAction(proposal: Proposal) {
+  const store = useProposalStore();
+  const [local, setLocal] = useState<ProposalOutcome | undefined>(undefined);
+  const [pending, setPending] = useState<Action | null>(null);
+  const busy = useRef(false);
+  const outcome = store.outcomes[proposal.proposalId] ?? local;
+  const settled = isSettled(outcome);
+
+  const act = async (action: Action, edits?: TaskProposalEdits) => {
+    if (busy.current || settled) return;
+    busy.current = true;
+    setPending(action);
+    const result =
+      action === "apply"
+        ? await applyProposal(proposal.proposalId, edits)
+        : await discardProposal(proposal.proposalId);
+    setLocal(result);
+    store.record(proposal.proposalId, result);
+    if (action === "apply") store.onApplied(proposal, result);
+    setPending(null);
+    // A failed request leaves the card usable; any server answer ends it.
+    busy.current = isSettled(result);
+  };
+  return { outcome, pending, settled, act };
+}
+
+const CONFLICT_TEXT = "The file changed since the assistant read it, ask it to redo the change.";
+
+function outcomeText(outcome: ProposalOutcome): { text: string; tone: string } {
+  switch (outcome.status) {
+    case "applied":
+      return { text: withMessage("Applied", outcome.message), tone: "success" };
+    case "enqueued": {
+      const key = enqueuedTaskKey(outcome);
+      return {
+        text: key ? `Enqueued as ${key}` : withMessage("Enqueued", outcome.message),
+        tone: "success",
+      };
+    }
+    case "started":
+      return { text: withMessage("Started", outcome.message), tone: "success" };
+    case "rejected":
+      return { text: withMessage("Rejected", outcome.message), tone: "danger" };
+    case "conflict":
+      return { text: `Conflict: ${CONFLICT_TEXT}`, tone: "warning" };
+    case "discarded":
+      return { text: "Discarded", tone: "neutral" };
+    case "error":
+      return { text: `Could not reach the dashboard: ${outcome.message}`, tone: "danger" };
+  }
+}
+
+function withMessage(head: string, message: string): string {
+  return message ? `${head}: ${message}` : head;
+}
+
+const TONE_CLASS: Record<string, string> = {
+  success: "border-success-border bg-success-subtle text-success",
+  danger: "border-danger-border bg-danger-subtle text-danger",
+  warning: "border-warning-border bg-warning-subtle text-warning",
+  neutral: "border-neutral-border bg-neutral-subtle text-neutral",
+};
+
+function OutcomeNotice({ outcome }: { outcome: ProposalOutcome }) {
+  const { text, tone } = outcomeText(outcome);
+  return (
+    <p
+      role="status"
+      data-outcome={outcome.status}
+      className={cn("rounded-md border px-2.5 py-1.5 text-xs", TONE_CLASS[tone])}
+    >
+      {text}
+    </p>
+  );
+}
+
+interface FrameProps {
+  icon: ReactNode;
+  title: string;
+  proposal: Proposal;
+  children?: ReactNode;
+  outcome: ProposalOutcome | undefined;
+  actions: ReactNode;
+  settled: boolean;
+}
+
+function ProposalFrame({ icon, title, proposal, children, outcome, actions, settled }: FrameProps) {
+  return (
+    <section
+      className="w-full space-y-2.5 rounded-lg border border-border-strong bg-card p-3"
+      data-proposal-id={proposal.proposalId}
+      data-proposal-kind={proposal.kind}
+      aria-label={title}
+    >
+      <header className="flex items-center gap-2 text-xs font-semibold text-foreground">
+        <span className="text-primary" aria-hidden="true">
+          {icon}
+        </span>
+        {title}
+      </header>
+      {proposal.rationale ? (
+        <p className="text-[0.8125rem] leading-relaxed text-foreground/90">{proposal.rationale}</p>
+      ) : null}
+      {children}
+      {outcome ? <OutcomeNotice outcome={outcome} /> : null}
+      {settled ? null : <div className="flex flex-wrap gap-2">{actions}</div>}
+    </section>
+  );
+}
+
+function ActionButtons({
+  primary,
+  secondary,
+  pending,
+  onAct,
+}: {
+  primary: string;
+  secondary: string;
+  pending: Action | null;
+  onAct: (action: Action) => void;
+}) {
+  return (
+    <>
+      <Button
+        type="button"
+        size="sm"
+        disabled={pending !== null}
+        aria-busy={pending === "apply"}
+        onClick={() => onAct("apply")}
+      >
+        {pending === "apply" ? `${primary}…` : primary}
+      </Button>
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        disabled={pending !== null}
+        aria-busy={pending === "discard"}
+        onClick={() => onAct("discard")}
+      >
+        {secondary}
+      </Button>
+    </>
+  );
+}
+
+export function ConfigChangeCard({ proposal }: { proposal: ConfigChangeProposal }) {
+  const { outcome, pending, settled, act } = useProposalAction(proposal);
+  return (
+    <ProposalFrame
+      icon={<FileDiff className="size-4" />}
+      title="Proposed configuration change"
+      proposal={proposal}
+      outcome={outcome}
+      settled={settled}
+      actions={
+        <ActionButtons
+          primary="Apply"
+          secondary="Discard"
+          pending={pending}
+          onAct={(action) => void act(action)}
+        />
+      }
+    >
+      <DiffBlock diff={proposal.diff} />
+    </ProposalFrame>
+  );
+}
+
+export function TaskProposalCard({ proposal }: { proposal: TaskProposal }) {
+  const { outcome, pending, settled, act } = useProposalAction(proposal);
+  const [title, setTitle] = useState(proposal.title);
+  const [body, setBody] = useState(proposal.body);
+  const locked = settled || pending !== null;
+  const id = `proposal-${proposal.proposalId}`;
+  return (
+    <ProposalFrame
+      icon={<ListPlus className="size-4" />}
+      title="Proposed task"
+      proposal={proposal}
+      outcome={outcome}
+      settled={settled}
+      actions={
+        <ActionButtons
+          primary="Delegate"
+          secondary="Discard"
+          pending={pending}
+          onAct={(action) => void act(action, action === "apply" ? { title, body } : undefined)}
+        />
+      }
+    >
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 text-xs">
+        <dt className="text-subtle-foreground">Repository</dt>
+        <dd className="font-mono text-foreground" data-testid="proposal-repo">
+          {proposal.repo}
+        </dd>
+      </dl>
+      <label className="block space-y-1 text-xs text-muted-foreground" htmlFor={`${id}-title`}>
+        <span>Title</span>
+        <Input
+          id={`${id}-title`}
+          value={title}
+          disabled={locked}
+          onChange={(event) => setTitle(event.target.value)}
+        />
+      </label>
+      <label className="block space-y-1 text-xs text-muted-foreground" htmlFor={`${id}-body`}>
+        <span>Description</span>
+        <textarea
+          id={`${id}-body`}
+          className="block max-h-60 min-h-20 w-full resize-y rounded-md border border-input bg-input/30 px-2 py-1.5 text-xs leading-relaxed text-foreground outline-none [field-sizing:content] focus-visible:border-ring disabled:opacity-60"
+          value={body}
+          disabled={locked}
+          onChange={(event) => setBody(event.target.value)}
+        />
+      </label>
+    </ProposalFrame>
+  );
+}
+
+export function RunAutomationCard({ proposal }: { proposal: RunAutomationProposal }) {
+  const { outcome, pending, settled, act } = useProposalAction(proposal);
+  return (
+    <ProposalFrame
+      icon={<Play className="size-4" />}
+      title="Run an automation"
+      proposal={proposal}
+      outcome={outcome}
+      settled={settled}
+      actions={
+        <ActionButtons
+          primary="Run now"
+          secondary="Dismiss"
+          pending={pending}
+          onAct={(action) => void act(action)}
+        />
+      }
+    >
+      <p className="text-xs text-muted-foreground">
+        Automation{" "}
+        <a className="font-mono text-primary" href={automationHash(proposal.automationId)}>
+          {proposal.automationId}
+        </a>
+      </p>
+    </ProposalFrame>
+  );
+}
+
+/** The card for any proposal. */
+export function ProposalCard({ proposal }: { proposal: Proposal }) {
+  switch (proposal.kind) {
+    case "config":
+      return <ConfigChangeCard proposal={proposal} />;
+    case "task":
+      return <TaskProposalCard proposal={proposal} />;
+    case "runAutomation":
+      return <RunAutomationCard proposal={proposal} />;
+  }
+}

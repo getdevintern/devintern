@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, rmSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 
@@ -9,7 +9,12 @@ import {
   handleRunDetail,
 } from "../src/lib/observability/dashboard-api";
 import type { RetryHandlerDeps } from "../src/lib/observability/dashboard-api";
-import { isRunRetriable, ScheduledRetryStore } from "../src/lib/state/run-retry";
+import {
+  isRunRetriable,
+  ScheduledRetryStore,
+  spawnCliForceRetry,
+} from "../src/lib/state/run-retry";
+import { RetryQueueAcquirer } from "../src/lib/workspace/retry-acquirer";
 import type { SpawnedRetryProcess } from "../src/lib/state/run-retry";
 import { InjectedTaskStore } from "../src/lib/state/injected-tasks";
 import { RunStore } from "../src/lib/state/run-recorder";
@@ -217,6 +222,26 @@ describe("handleRetryRun", () => {
     expect(detailBody.retry.audit[0].action).toBe("triggered");
     expect(detailBody.retry.audit[0].actor).toBe("sup@example.com");
     expect(detailBody.retry.audit[0].pid).toBe(pids[0]);
+  });
+
+  test("links the retry only to the run that records the spawned CLI's queue claim", async () => {
+    const id = seedFailedRun("PROJ-7");
+    const { deps } = stubDeps({
+      spawn: () => ({ pid: 4100, command: "bun devintern PROJ-7 --force", queueClaim: "cli-7" }),
+    });
+    expect((await handleRetryRun(data, String(id), deps)).status).toBe(202);
+
+    const store = new RunStore(dbPath);
+    // A worker pickup of the same ticket, then the retry CLI's own run.
+    store.createRun({ origin: "task", taskKey: "PROJ-7", queueClaim: "worker-poll" });
+    const retried = store.createRun({ origin: "task", taskKey: "PROJ-7", queueClaim: "cli-7" });
+    store.close();
+
+    const detail = handleRunDetail(data, String(id)).body as {
+      retry: { audit: { resultRun?: { id: number }; queueClaim?: string }[] };
+    };
+    expect(detail.retry.audit[0].resultRun?.id).toBe(retried);
+    expect(detail.retry.audit[0].queueClaim).toBeUndefined();
   });
 
   test("rejects non-terminal or ineligible statuses with 409", async () => {
@@ -665,6 +690,33 @@ describe("handleRetryRun (schedule mode)", () => {
     expect(detailBody.retry.audit[0].actor).toBe("sup@example.com");
   });
 
+  test("the worker's run of the scheduled retry is the one the audit entry links to", async () => {
+    const id = seedFailedRun("PROJ-9");
+    expect((await handleRetryRun(data, String(id), stubDeps().deps)).status).toBe(202);
+
+    const runs = new RunStore(dbPath);
+    // An unrelated pickup of the ticket starts before the worker drains the retry.
+    runs.createRun({ origin: "task", taskKey: "PROJ-9", queueClaim: "worker-poll" });
+    let retried = 0;
+    const acquirer = new RetryQueueAcquirer({
+      store: data.getScheduledRetryStore(),
+      execute: async (taskKey, _routable, _retry, queueClaim) => {
+        retried = runs.createRun({ origin: "task", taskKey, queueClaim });
+        return true;
+      },
+      isPaused: () => false,
+      intervalSeconds: 3600,
+    });
+    await acquirer.tick();
+    runs.close();
+
+    const detail = handleRunDetail(data, String(id)).body as {
+      retry: { audit: { resultRun?: { id: number } }[] };
+    };
+    expect(retried).toBeGreaterThan(0);
+    expect(detail.retry.audit[0].resultRun?.id).toBe(retried);
+  });
+
   test("refuses a second retry while one is scheduled or running", async () => {
     const id = seedFailedRun("PROJ-1");
     const { deps } = stubDeps();
@@ -811,5 +863,32 @@ describe("ScheduledRetryStore", () => {
     expect([first?.team, second?.team].sort()).toEqual(["growth", "platform"]);
     expect([first?.repo, second?.repo].sort()).toEqual(["api", "web"]);
     store.close();
+  });
+});
+
+describe("spawnCliForceRetry", () => {
+  test("hands the spawned CLI the queue claim it reports for the audit entry", async () => {
+    const dir = join(tmpdir(), `retry-spawn-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+    mkdirSync(dir, { recursive: true });
+    const out = join(dir, "claim.txt");
+    const script = join(dir, "fake-devintern.ts");
+    writeFileSync(
+      script,
+      `require("fs").writeFileSync(${JSON.stringify(out)}, process.env.DEVINTERN_QUEUE_CLAIM ?? "");`,
+    );
+    const savedScript = process.argv[1];
+    process.argv[1] = script;
+    try {
+      const spawned = spawnCliForceRetry({ taskKey: "PROJ-1", workingDir: dir });
+      const deadline = Date.now() + 10_000;
+      while (!existsSync(out) && Date.now() < deadline) {
+        await Bun.sleep(25);
+      }
+      expect(spawned.queueClaim).toBeTruthy();
+      expect(readFileSync(out, "utf8")).toBe(spawned.queueClaim!);
+    } finally {
+      process.argv[1] = savedScript;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

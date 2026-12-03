@@ -77,7 +77,7 @@ The worker also pauses new jobs when memory is tight: below 5% of RAM (with a 51
 
 ## The agent CLI fails to start
 
-When the agent CLI exits right away without output (an invalid API key, a missing login, a broken install), the worker does not count it as a task attempt. It retries the task with growing waits (1, 2, 4, 8 minutes, up to 30). After 5 failed starts in a row, the task's run is marked `failed`, and you get a notification. The service still says `running` during all this, so check:
+When the agent CLI exits right away without output (an invalid API key, a missing login, a broken install), the worker does not count it as a task attempt. It retries the task with growing waits (1, 2, 4, 8 minutes, up to 30). Between retries, a ticket already moved to In Progress goes back to its ready status (a markdown file gets the status it had before, such as `todo`), so your task query still finds it. After 5 failed starts in a row, the task's run is marked `failed`, and you get a notification. The service still says `running` during all this, so check:
 
 - `devintern worker status`, `devintern worker service status`, and `devintern worker queue` list each affected task under `Agent start` with the agent's error and a fix, for example `Fix: run claude once in a terminal to log in, or check ANTHROPIC_API_KEY`.
 - `devintern worker logs --level error` has the full message.
@@ -145,6 +145,8 @@ Search the worker log for `[poll:<tracker>]` lines (for example `[poll:jira]`):
 | `📌 picking up KEY`                                              | Picked up on this poll.                                                                                      |
 | `⏳ KEY deferred; will retry next poll`                          | The repository was busy. It is retried automatically.                                                        |
 | `⏳ pickup paused: no agent harness is available until …`        | Every harness in `AGENT_HARNESS` is usage-limited. Pickup resumes when a limit resets.                       |
+| `⏳ no new tasks are picked up: the poll started …s ago is still waiting on the tracker` | A tracker request has not returned for a minute. Pickup resumes when it returns or fails. If it repeats, check the network path and the tracker's status page. |
+| `polling tick failed: GitHub API request timed out after 30s` | GitHub did not answer within 30 seconds. The next poll retries. |
 | `⏭️ KEY skipped (previous attempt reported incomplete; ticket unchanged)` | Edit or comment on the ticket to [retry it](#re-running-a-task).                                    |
 | `⏭️ skipping KEY (already processed at this update)`             | Already picked up at this version. Edit or comment on it.                                                    |
 | `⏭️ skipping KEY (already actioned; no change since the PR)`     | A PR already exists. See [Tickets already actioned after a PR](#tickets-already-actioned-after-a-pr).        |

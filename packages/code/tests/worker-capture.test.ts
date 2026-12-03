@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
 import { join } from "path";
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 
@@ -18,19 +19,17 @@ describe("startWorkerCapture", () => {
     error: console.error,
   };
 
+  const createdDirs: string[] = [];
   const makeTempDir = (): string => {
-    const dir = join(
-      "/tmp",
-      `devintern-worker-capture-${process.pid}-${Math.random().toString(36).slice(2)}`,
-    );
-    mkdirSync(dir, { recursive: true });
+    const dir = mkdtempSync(join(tmpdir(), "devintern-worker-capture-"));
+    createdDirs.push(dir);
     return dir;
   };
 
   afterAll(() => {
     Object.assign(console, savedConsole);
-    if (tempDir) {
-      rmSync(tempDir, { recursive: true, force: true });
+    for (const dir of createdDirs) {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 

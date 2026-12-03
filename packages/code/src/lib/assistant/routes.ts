@@ -11,8 +11,8 @@
  * | POST   | `/api/assistant/chat/:id/stop`    | admin  | kill the running turn, `{ stopped }`            |
  *
  * Chatting runs a harness that can use a shell on the worker host, so the
- * chat, stream and stop routes need `admin`. The levels are declared in
- * {@link ASSISTANT_ROUTES} only.
+ * chat, stream and stop routes need `admin`; the dashboard server enforces
+ * that through `DASHBOARD_ROUTE_LEVELS` before routing here.
  */
 
 import type { ApiResponse } from "../observability/dashboard-api";
@@ -49,12 +49,9 @@ function json(payload: ApiResponse): Response {
 }
 
 /**
- * Access check for a route. The dashboard only serves loopback and
- * explicitly trusted origins today, and loopback is always admin.
- *
- * TODO(local-dashboard-access-control-caller-identity): enforce `level`
- * through that task's `requireLevel` once it lands; the levels themselves are
- * already declared in {@link ASSISTANT_ROUTES}.
+ * Access check for a route. The dashboard server already enforced these
+ * levels through `DASHBOARD_ROUTE_LEVELS` (POSTs default to admin; the
+ * stream GET is listed there) before routing here.
  */
 function authorize(_level: AccessLevel, _request: Request): Response | null {
   return null;

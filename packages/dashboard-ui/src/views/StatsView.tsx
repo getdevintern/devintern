@@ -304,6 +304,19 @@ export function AutoMergeSummary({ stats }: { stats: Stats }) {
   );
 }
 
+/** Runs a worker stop interrupted; omitted when there are none (or an older worker). */
+export function InterruptedSummary({ stats }: { stats: Stats }) {
+  const count = stats.interruptedByStop ?? 0;
+  if (count === 0) return null;
+  return (
+    <p data-slot="stats-interrupted" className="subtle-text mt-2 text-xs">
+      <span className="font-medium text-foreground tabular-nums">{count}</span>{" "}
+      {count === 1 ? "run" : "runs"} interrupted by a worker stop (resumed separately), excluded
+      from rates.
+    </p>
+  );
+}
+
 export function SummaryRow({ stats }: { stats: Stats }) {
   const { byStatus } = stats.totals;
   const basis = rateCounts(stats);
@@ -482,6 +495,7 @@ export function StatsContent({
           <div>
             <SummaryRow stats={stats} />
             <AutoMergeSummary stats={stats} />
+            <InterruptedSummary stats={stats} />
           </div>
 
           {hasRuns ? (

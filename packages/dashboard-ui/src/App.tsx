@@ -13,6 +13,7 @@ import {
   Workflow,
 } from "lucide-react";
 
+import { AssistantLauncher } from "@/components/assistant/AssistantLauncher";
 import { NewTaskDialog } from "@/components/NewTaskDialog";
 import { NotificationBell } from "@/components/notifications/NotificationBell";
 import { SidebarHelp } from "@/components/SidebarHelp";
@@ -28,6 +29,8 @@ import { StatsView } from "@/views/StatsView";
 import { OverviewView } from "@/views/OverviewView";
 import { WorkspaceView } from "@/views/WorkspaceView";
 import { InboxView } from "@/views/InboxView";
+import { AccessProvider, fetchAccessMe, useAccessGate } from "@/lib/access";
+import type { AccessMe } from "@/lib/access";
 import { demoCtaUrl, isDemoMode } from "@/lib/demo";
 import { INBOX_HASH, parseHash, redirectHash, RUNS_HASH, runHash } from "@/lib/routes";
 import { centerHorizontally } from "@/lib/scroll";
@@ -71,9 +74,35 @@ const openRun = (id: number): void => {
   window.location.hash = runHash(id);
 };
 
+/** Read `/api/access/me` once per page load. */
+function useAccessMe(): AccessMe | null {
+  const [me, setMe] = useState<AccessMe | null>(null);
+  useEffect(() => {
+    if (isDemoMode()) return;
+    let cancelled = false;
+    void fetchAccessMe().then((value) => {
+      if (!cancelled) setMe(value);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  return me;
+}
+
 export function App() {
+  const me = useAccessMe();
+  return (
+    <AccessProvider value={me}>
+      <DashboardShell />
+    </AccessProvider>
+  );
+}
+
+function DashboardShell() {
   const [route, setRoute] = useState<Route>(currentHash);
   const [newTaskOpen, setNewTaskOpen] = useState(false);
+  const newTask = useAccessGate("act");
 
   useEffect(() => {
     const onHashChange = () => setRoute(currentHash());
@@ -154,6 +183,8 @@ export function App() {
           })}
         </nav>
 
+        <AssistantLauncher route={route} />
+
         <SidebarHelp />
       </aside>
 
@@ -197,6 +228,8 @@ export function App() {
                 size="sm"
                 className="dashboard-new-task"
                 aria-label="New task"
+                disabled={!newTask.allowed}
+                title={newTask.hint}
                 onClick={() => setNewTaskOpen(true)}
               >
                 <Plus aria-hidden="true" />

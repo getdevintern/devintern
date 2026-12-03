@@ -6,6 +6,7 @@
  * run page to list the queued tasks a task blocks.
  */
 
+import { useAccessGate } from "@/lib/access";
 import { useState } from "react";
 import type { ReactNode } from "react";
 
@@ -84,6 +85,7 @@ const RETRY_LABELS: Record<NonNullable<TaskLink["retryKind"]>, string> = {
  * moves from Blocked to Waiting on the next read.
  */
 function DependencyRetry({ link }: { link: TaskLink }) {
+  const act = useAccessGate("act");
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: "success" | "error"; message: string } | null>(
@@ -137,6 +139,8 @@ function DependencyRetry({ link }: { link: TaskLink }) {
           variant="outline"
           size="sm"
           data-dependency-retry={link.key}
+          disabled={!act.allowed}
+          title={act.hint}
           onClick={() => {
             setFeedback(null);
             setConfirming(true);

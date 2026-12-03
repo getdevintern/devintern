@@ -211,9 +211,14 @@ function spawnOnce(
   });
 }
 
-/** Earliest instant a usage-limited harness in the failover chain returns. */
+/**
+ * Earliest instant a harness in the failover chain is usable again: when no
+ * entry is usable (usage limits, start cooldowns, or both) the chain's resume
+ * time, otherwise the earliest usage-limit reset.
+ */
 function failoverRetryAt(now: number): number | undefined {
-  return getWorkerFailover()?.earliestChainResetMs(now);
+  const failover = getWorkerFailover();
+  return failover?.chainUsableAtMs() ?? failover?.earliestChainResetMs(now);
 }
 
 function quotaDeferral(retryAt: number | undefined): AutoMergeResult {

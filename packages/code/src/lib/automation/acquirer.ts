@@ -101,6 +101,8 @@ export interface AutomationActivity {
   since: number;
   /** What started the occurrence. */
   trigger: "scheduled" | "manual";
+  /** Who started a manual occurrence (`dashboard:<login>`), when known. */
+  actor?: string;
   /** Why a waiting occurrence has not started yet. */
   reason?: string;
 }
@@ -149,7 +151,13 @@ export interface AutomationScheduleStatus extends AgentSelection {
  */
 export interface DashboardAutomationActions {
   list(): AutomationScheduleStatus[];
-  trigger(automationId: string): Promise<ManualTriggerOutcome>;
+  trigger(automationId: string, options?: ManualTriggerOptions): Promise<ManualTriggerOutcome>;
+}
+
+/** Audit context for a manual ("Run now") trigger. */
+export interface ManualTriggerOptions {
+  /** Who asked for the run (`dashboard:<login>`); shown on the queued item. */
+  actor?: string;
 }
 
 export interface AutomationAcquirerOptions {
@@ -202,6 +210,7 @@ interface ActiveAutomationRun {
   lifecycle: Promise<void>;
   startedAt: number;
   trigger: AutomationActivity["trigger"];
+  actor?: string;
 }
 
 /**
@@ -216,8 +225,7 @@ export function defaultHarnessBlockedUntil(automation: AutomationConfig): number
     return failover.limitedUntil(automation.harness);
   }
   if (!failover.allExhausted()) return null;
-  const now = Date.now();
-  return failover.earliestChainResetMs(now) ?? now;
+  return failover.chainUsableAtMs() ?? Date.now();
 }
 
 /** Calculate the first future occurrence after `afterMs` (cron uses host timezone). */
@@ -254,7 +262,10 @@ export class AutomationAcquirer implements Acquirer {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private active = new Map<string, ActiveAutomationRun>();
   /** Occurrences holding the lease while `resolveContext` waits for a slot. */
-  private waiting = new Map<string, { since: number; trigger: AutomationActivity["trigger"] }>();
+  private waiting = new Map<
+    string,
+    { since: number; trigger: AutomationActivity["trigger"]; actor?: string }
+  >();
   private tickPromise: Promise<void> | null = null;
   private stopped = true;
   private paused = false;
@@ -620,7 +631,10 @@ export class AutomationAcquirer implements Acquirer {
    * running concurrently, and a second manual trigger is rejected while one
    * is in flight.
    */
-  async triggerManual(automationId: string): Promise<ManualTriggerOutcome> {
+  async triggerManual(
+    automationId: string,
+    options: ManualTriggerOptions = {},
+  ): Promise<ManualTriggerOutcome> {
     const target = this.manualRunTarget(automationId);
     if (!target.ok) return target;
     const { automation, runnable } = target;
@@ -665,7 +679,11 @@ export class AutomationAcquirer implements Acquirer {
       Math.max(1, heartbeatMs),
     );
     (preparationHeartbeat as { unref?: () => void }).unref?.();
-    this.waiting.set(automation.id, { since: this.now(), trigger: "manual" });
+    this.waiting.set(automation.id, {
+      since: this.now(),
+      trigger: "manual",
+      ...(options.actor ? { actor: options.actor } : {}),
+    });
     try {
       context = await this.options.resolveContext(automation);
     } catch (error) {
@@ -703,7 +721,9 @@ export class AutomationAcquirer implements Acquirer {
       return { ok: false, reason: `the run slot for "${automationId}" was lost; try again` };
     }
 
-    console.log(`\n⏰ [${this.jobKind()}:${automationId}] starting manual run (dashboard)`);
+    console.log(
+      `\n⏰ [${this.jobKind()}:${automationId}] starting manual run (${options.actor ?? "dashboard"})`,
+    );
     let run: SpawnedAutomationRun;
     try {
       run = this.options.spawnManualRun
@@ -726,6 +746,8 @@ export class AutomationAcquirer implements Acquirer {
       throw error;
     }
     this.trackActiveRun(automation, stateId, context, run, "manual");
+    const active = this.active.get(automation.id);
+    if (active && options.actor) active.actor = options.actor;
     return { ok: true };
   }
 
@@ -794,7 +816,14 @@ export class AutomationAcquirer implements Acquirer {
   /** In-flight occurrence of one automation, for the dashboard. */
   private activityOf(automation: AutomationConfig): AutomationActivity | undefined {
     const active = this.active.get(automation.id);
-    if (active) return { state: "running", since: active.startedAt, trigger: active.trigger };
+    if (active) {
+      return {
+        state: "running",
+        since: active.startedAt,
+        trigger: active.trigger,
+        ...(active.actor ? { actor: active.actor } : {}),
+      };
+    }
     const waiting = this.waiting.get(automation.id);
     if (!waiting) return undefined;
     return { state: "waiting", ...waiting, reason: this.waitingReason(automation) };

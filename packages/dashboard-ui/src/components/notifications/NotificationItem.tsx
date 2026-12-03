@@ -1,3 +1,4 @@
+import { useAccessGate } from "@/lib/access";
 import { useState } from "react";
 import { BellOff, Check, ChevronDown, CircleCheck } from "lucide-react";
 
@@ -59,6 +60,7 @@ export function NotificationItem({
   onMute: (notification: NotificationRecord) => void;
 }) {
   const [busy, setBusy] = useState<"read" | "resolve" | null>(null);
+  const act = useAccessGate("act");
   const [error, setError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
   const unread = isUnread(notification);
@@ -152,7 +154,8 @@ export function NotificationItem({
               variant="ghost"
               size="xs"
               aria-busy={busy === "resolve" || undefined}
-              disabled={busy !== null}
+              disabled={busy !== null || !act.allowed}
+              title={act.hint}
               onClick={() => void run("resolve", resolveNotification)}
               aria-label={`Resolve: ${notification.title}`}
             >
@@ -164,7 +167,8 @@ export function NotificationItem({
             <Button
               variant="ghost"
               size="xs"
-              disabled={busy !== null}
+              disabled={busy !== null || !act.allowed}
+              title={act.hint}
               onClick={() => onMute(notification)}
               aria-label={`Mute this group: ${notification.title}`}
             >

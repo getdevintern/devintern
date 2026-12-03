@@ -269,6 +269,16 @@ export interface RetryAuditEntry {
   pid?: number;
   message?: string;
   createdAt: number;
+  /** The run this retry produced, once it has started (never set on `failed` entries). */
+  resultRun?: RetryResultRun;
+}
+
+/** The run a dashboard retry produced, resolved from the run history. */
+export interface RetryResultRun {
+  id: number;
+  status: RunStatus;
+  outcomeReason?: string;
+  startedAt: number;
 }
 
 /** Retry metadata embedded in a run-detail response. */
@@ -581,6 +591,11 @@ export interface StatsResponse {
       medianDurationMs: number | null;
     }[];
     byOrigin: Record<RunOrigin, number>;
+    /**
+     * Failed runs a clean worker stop interrupted (resumed in a new run), left
+     * out of the rates and harness rows. Absent from older workers.
+     */
+    interruptedByStop?: number;
     /** Terminal-status counts per origin. Absent from older workers. */
     byOriginStatus?: Record<
       RunOrigin,

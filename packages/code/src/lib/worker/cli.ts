@@ -21,6 +21,7 @@ import {
   workspaceConfigPath,
 } from "../workspace/paths";
 import { startWorkerCapture } from "../observability/worker-capture";
+import { sweepStaleDevinternTempDirs } from "../utils/temp-cleanup";
 import { parseRunNowArgs, runWorkerRunNow } from "./run-now";
 import {
   armWorkerStartupGuard,
@@ -583,6 +584,7 @@ async function runWorkerDaemon(args: string[]): Promise<void> {
       console.log("  run-now             One immediate drain, ignoring working windows");
       console.log("  restart             Restart the worker after running jobs finish");
       console.log("  doctor              Check workspace readiness without starting the worker");
+      console.log("  access              Manage dashboard access tokens (access token --help)");
       console.log("  service             Install, start, stop, or inspect the background service");
       console.log("");
       console.log("Read-only dashboard data (no dashboard, worker, or network needed; --json");
@@ -654,6 +656,10 @@ async function runWorkerDaemon(args: string[]): Promise<void> {
   }
 
   const { runWorkspaceWorker } = await import("../workspace/workspace-worker");
+  // Sweep once the daemon is under way: on a host with thousands of stale dirs
+  // the synchronous removal would otherwise hold up startup. Only dirs older
+  // than a day are touched, so it cannot race the runs the daemon starts.
+  setImmediate(pruneStaleTempDirs);
   try {
     await startWorkspaceDaemon(runWorkspaceWorker, {
       workspacePath,
@@ -692,6 +698,18 @@ function licenseFixHint(result: { signInRequired?: boolean }, loginCommand: stri
     `   The worker will not retry until this is fixed. ${fix},`,
     "   then start it again: devintern worker service restart (or `devintern worker`).",
   ].join("\n");
+}
+
+/**
+ * Remove `devintern-*` temp dirs abandoned by killed runs, so they cannot pile
+ * up until tmpfs runs out of inodes. Silent on a clean host.
+ */
+function pruneStaleTempDirs(): void {
+  const { removed, failed } = sweepStaleDevinternTempDirs();
+  const dirs = (count: number) =>
+    `${count} stale DevIntern temp ${count === 1 ? "directory" : "directories"}`;
+  if (removed.length > 0) console.log(`🧹 Removed ${dirs(removed.length)}.`);
+  if (failed.length > 0) console.warn(`⚠️  Could not remove ${dirs(failed.length)}.`);
 }
 
 /** Report an error thrown while the daemon was starting and exit. */
@@ -794,6 +812,10 @@ export async function runWorkerCli(args: string[]): Promise<void> {
   if (subcommand === "init") return runWorkerInitSubcommand(rest);
   if (subcommand === "login") return runWorkerLoginSubcommand(rest);
   if (subcommand === "doctor") return runWorkerDoctorSubcommand(rest);
+  if (subcommand === "access") {
+    const { runWorkerAccess } = await import("../observability/dashboard-access-cli");
+    return exitAfterFlush(runWorkerAccess(rest));
+  }
   if (subcommand === "service") {
     const { runWorkerServiceCommand } = await import("./service-command");
     return exitAfterFlush(await runWorkerServiceCommand(rest));

@@ -50,7 +50,6 @@ import type {
 } from "./lib/observability/dashboard-api";
 import type { DashboardAutomationActions } from "./lib/automation/acquirer";
 import {
-  dashboardOriginMatchesHost,
   isDashboardTailscaleAutodetectDisabledByEnv,
   isLoopbackDashboardHost,
   mergeDashboardAllowedOrigins,
@@ -63,108 +62,20 @@ import type { TailscaleStatusProbe } from "./lib/observability/dashboard-tailsca
 import { AssistantRoutes } from "./lib/assistant/routes";
 import { AssistantService } from "./lib/assistant/service";
 import type { AssistantServiceOptions } from "./lib/assistant/service";
+import { dashboardCallerActor } from "./lib/observability/dashboard-access";
+import type {
+  DashboardAccessMeResponse,
+  DashboardAccessSettings,
+  DashboardCaller,
+} from "./lib/observability/dashboard-access";
+import { DashboardAccessControl } from "./lib/observability/dashboard-access-control";
+import {
+  FUNNEL_REFUSAL,
+  isTailscaleFunnelRequest,
+} from "./lib/observability/dashboard-access-identity";
+import type { DashboardTokenVerifier } from "./lib/observability/dashboard-access-identity";
 
 export { isLoopbackDashboardHost };
-
-/** Why {@link checkDashboardRequest} refused a request. */
-export interface DashboardRequestRejection {
-  status: 403 | 415;
-  /** `host`: the Host is neither loopback nor allowlisted (worth a re-detection). */
-  reason: "host" | "origin" | "content-type";
-  error: string;
-}
-
-export interface DashboardRequestGuardOptions {
-  /** Trusted non-loopback origins (explicit and auto-detected). */
-  allowedOrigins?: readonly DashboardAllowedOrigin[];
-}
-
-/** Parse a `Host` header into its lowercased authority, or null when malformed. */
-function parseHostHeader(header: string | null): { host: string; hostname: string } | null {
-  if (!header || /[/@?#\s]/.test(header)) return null;
-  let parsed: URL;
-  try {
-    parsed = new URL(`http://${header}`);
-  } catch {
-    return null;
-  }
-  return { host: parsed.host, hostname: parsed.hostname };
-}
-
-/**
- * Central CSRF / DNS-rebinding guard for every `/api` request.
- *
- * Host (every method, GET included, because rebinding can read):
- * - a loopback name (`127.0.0.1`, `localhost`, `[::1]`) on ANY port is
- *   accepted. A DNS-rebinding page cannot make a browser send a loopback Host
- *   (the Host is the attacker's own name), and a remapped port (an SSH tunnel
- *   on `localhost:8440`) is still the user's own machine;
- * - otherwise the Host must belong to an allowed origin (explicit
- *   `allowed_origins` or a detected Tailscale Serve name), else 403.
- *
- * Writes (non-GET/HEAD):
- * - `Origin` must be the origin of the request's own Host: `http://<Host>`
- *   for a loopback Host, or the allowed origin whose Host matched. A page on
- *   another localhost port can neither read the API (same-origin policy, no
- *   CORS headers) nor write it (its Origin is not this Host). An allowed
- *   origin is also accepted on a loopback Host, for proxies that rewrite Host
- *   to the upstream address. A missing `Origin` passes only with
- *   `Sec-Fetch-Site: same-origin`. Otherwise 403;
- * - `Content-Type` must start with `application/json`, which a cross-origin
- *   page cannot send without a CORS preflight the server never approves,
- *   else 415.
- *
- * `X-Forwarded-*` headers are never consulted.
- *
- * @param request - Incoming request
- * @param options - Allowed non-loopback origins
- * @returns null when the request may proceed, else the rejection to send
- */
-export function checkDashboardRequest(
-  request: Request,
-  options: DashboardRequestGuardOptions = {},
-): DashboardRequestRejection | null {
-  const allowedOrigins = options.allowedOrigins ?? [];
-  const host = parseHostHeader(request.headers.get("host"));
-  const loopback = host !== null && isLoopbackDashboardHost(host.hostname);
-  const hostMatches = host
-    ? allowedOrigins.filter((entry) => dashboardOriginMatchesHost(entry, host.host))
-    : [];
-  if (!host || (!loopback && hostMatches.length === 0)) {
-    return {
-      status: 403,
-      reason: "host",
-      error:
-        "forbidden host; open the dashboard via http://localhost:<port> or http://127.0.0.1:<port>, " +
-        "or add its origin to [dashboard].allowed_origins",
-    };
-  }
-  if (request.method === "GET" || request.method === "HEAD") {
-    return null;
-  }
-  const origin = request.headers.get("origin");
-  if (origin === null) {
-    if (request.headers.get("sec-fetch-site") !== "same-origin") {
-      return { status: 403, reason: "origin", error: "forbidden: missing Origin header" };
-    }
-  } else {
-    const trusted = loopback
-      ? origin === `http://${host.host}` || allowedOrigins.some((entry) => entry.origin === origin)
-      : hostMatches.some((entry) => entry.origin === origin);
-    if (!trusted) {
-      return { status: 403, reason: "origin", error: "forbidden: cross-origin request" };
-    }
-  }
-  const contentType = request.headers.get("content-type") ?? "";
-  if (!contentType.toLowerCase().startsWith("application/json")) {
-    return {
-      status: 415,
-      reason: "content-type",
-      error: "unsupported media type: expected application/json",
-    };
-  }
-  return null;
-}
 
 export interface DashboardServerOptions {
   port?: number;
@@ -226,6 +137,13 @@ export interface DashboardServerOptions {
    * `[assistant]` view; tests pass a fake turn launcher.
    */
   assistant?: Partial<Omit<AssistantServiceOptions, "workspaceDir" | "queueDbPath">>;
+  /**
+   * Live `[dashboard.access]` grants, read per request so edits apply
+   * without a restart (default: read and act for everyone, admin loopback only).
+   */
+  accessSettings?: () => DashboardAccessSettings;
+  /** Bearer-token checker override (tests); defaults to the workspace DB's tokens. */
+  verifyToken?: DashboardTokenVerifier;
 }
 
 /** Log trusted origins and the access warning they carry. */
@@ -233,14 +151,14 @@ function logAllowedOrigins(origins: readonly DashboardAllowedOrigin[], label: st
   if (origins.length === 0) return;
   console.log(`   ${label}: ${origins.map((entry) => entry.origin).join(", ")}`);
   console.warn(
-    "   ⚠️  Anyone who can reach these addresses gets full dashboard access, including retries and automation runs.",
+    "   ⚠️  Anyone who can reach these addresses gets the [dashboard.access] read and act levels " +
+      "(by default: everyone), including retries and automation runs.",
   );
   const funnel = origins.filter((entry) => entry.source === "tailscale-funnel");
   if (funnel.length > 0) {
     console.warn(
-      `   🚨 Tailscale Funnel publishes ${funnel.map((entry) => entry.origin).join(", ")} on the PUBLIC INTERNET ` +
-        "with no login: anyone on the internet can read run transcripts and trigger work. " +
-        "Run `tailscale funnel reset` or set DASHBOARD_TAILSCALE_AUTODETECT=0.",
+      `   🚨 Tailscale Funnel publishes ${funnel.map((entry) => entry.origin).join(", ")} on the PUBLIC INTERNET. ` +
+        "The dashboard refuses Funnel requests (403); run `tailscale funnel reset` to stop publishing it.",
     );
   }
 }
@@ -275,16 +193,20 @@ function toResponse(result: ApiResponse | Response): Response {
 
 /**
  * `POST /api/tasks`: decode the JSON body and enqueue the ad-hoc task. The
- * Origin/Content-Type checks already ran in {@link checkDashboardRequest}.
+ * Origin/Content-Type checks and the caller's level check already ran.
  */
-async function createTaskFromRequest(data: DashboardData, request: Request): Promise<ApiResponse> {
+async function createTaskFromRequest(
+  data: DashboardData,
+  request: Request,
+  caller: DashboardCaller,
+): Promise<ApiResponse> {
   let payload: unknown;
   try {
     payload = await request.json();
   } catch {
     return { status: 400, body: { error: "request body must be valid JSON" } };
   }
-  return handleCreateTask(data, payload);
+  return handleCreateTask(data, payload, dashboardCallerActor(caller));
 }
 
 /** Parse a JSON request body; undefined when it is missing or malformed. */
@@ -384,17 +306,28 @@ export function startDashboardServer(
     !isDashboardTailscaleAutodetectDisabledByEnv(process.env.DASHBOARD_TAILSCALE_AUTODETECT);
   // Assigned once the bound port is known (port 0 binds an ephemeral one).
   let tailscale: TailscaleOriginDetector | null = null;
-  const guard = (request: Request) =>
-    checkDashboardRequest(request, {
-      allowedOrigins: tailscale
+  const access = new DashboardAccessControl({
+    queueDbPath: data.queueDbPath,
+    settings: options.accessSettings,
+    verifyToken: options.verifyToken,
+  });
+  const authorize = (request: Request, pathname: string) =>
+    access.authorize(
+      request,
+      pathname,
+      tailscale
         ? mergeDashboardAllowedOrigins(explicitOrigins, tailscale.current)
         : explicitOrigins,
-    });
+    );
 
-  /** Non-GET `/api` routes (already past the guard); anything else is 405. */
+  /**
+   * Non-GET `/api` routes (already past the guard and the level check in
+   * `DASHBOARD_ROUTE_LEVELS`); anything else is 405.
+   */
   const routeWrite = async (
     request: Request,
     pathname: string,
+    caller: DashboardCaller,
   ): Promise<ApiResponse | Response> => {
     if (request.method !== "POST") {
       return { status: 405, body: { error: "method not allowed" } };
@@ -403,16 +336,17 @@ export function startDashboardServer(
     if (assistantWrite) {
       return assistantWrite;
     }
+    const actor = dashboardCallerActor(caller);
     const retry = pathname.match(runRetryPattern);
     if (retry) {
-      return handleRetryRun(data, retry[1], options.retryDeps);
+      return handleRetryRun(data, retry[1], options.retryDeps, actor);
     }
     const automationRun = pathname.match(automationRunPattern);
     if (automationRun) {
-      return handleRunAutomation(data, automationRun[1], options.automationDeps);
+      return handleRunAutomation(data, automationRun[1], options.automationDeps, actor);
     }
     if (pathname === "/api/tasks") {
-      return createTaskFromRequest(data, request);
+      return createTaskFromRequest(data, request, caller);
     }
     const taskCancel = pathname.match(taskCancelPattern);
     if (taskCancel) {
@@ -461,27 +395,45 @@ export function startDashboardServer(
     return assistantRoutes.route(request, pathname);
   };
 
+  /**
+   * Central CSRF / DNS-rebinding guard, caller identity, and route level;
+   * must run ahead of every `/api` route. Answers `GET /api/access/me` itself.
+   */
+  const gateApi = async (
+    request: Request,
+    pathname: string,
+  ): Promise<Response | { caller: DashboardCaller }> => {
+    let auth = authorize(request, pathname);
+    if (!auth.ok && auth.reason === "host" && tailscale) {
+      // An unknown Host may be a `tailscale serve` added after startup:
+      // re-detect (rate limited) before refusing.
+      await tailscale.refreshIfStale();
+      auth = authorize(request, pathname);
+    }
+    if (!auth.ok) return json(auth);
+    if (pathname === "/api/access/me" && request.method === "GET") {
+      const body: DashboardAccessMeResponse = { caller: auth.caller, level: auth.level };
+      return json({ status: 200, body });
+    }
+    return { caller: auth.caller };
+  };
+
   const server = Bun.serve({
     port,
     hostname: host,
     async fetch(request): Promise<Response> {
       const url = new URL(request.url);
       const { pathname } = url;
+      if (isTailscaleFunnelRequest(request)) {
+        // The public internet never reaches the API or the UI.
+        return json({ status: 403, body: { error: FUNNEL_REFUSAL } });
+      }
 
       if (pathname.startsWith("/api")) {
-        // Central CSRF / DNS-rebinding guard; must stay ahead of every route.
-        let rejection = guard(request);
-        if (rejection?.reason === "host" && tailscale) {
-          // An unknown Host may be a `tailscale serve` added after startup:
-          // re-detect (rate limited) before refusing.
-          await tailscale.refreshIfStale();
-          rejection = guard(request);
-        }
-        if (rejection) {
-          return json({ status: rejection.status, body: { error: rejection.error } });
-        }
+        const auth = await gateApi(request, pathname);
+        if (auth instanceof Response) return auth;
         if (request.method !== "GET") {
-          return toResponse(await routeWrite(request, pathname));
+          return toResponse(await routeWrite(request, pathname, auth.caller));
         }
         if (pathname === "/api/health") {
           return json({ status: 200, body: { status: "ok", version: VERSION } });

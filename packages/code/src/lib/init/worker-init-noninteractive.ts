@@ -31,6 +31,7 @@ import { parseEnvFile } from "../workspace/env";
 import { resolveWorkspaceDir, workspaceEnvPath } from "../workspace/paths";
 import { sampleTaskAddCommand } from "./worker-init-first-task";
 import { errorMessage } from "./worker-init-fs";
+import { CREATED_TASKS_DIR_WARNING, removeCreatedTasksDirs } from "./markdown-tasks-dir";
 import { rollbackWrites } from "./worker-init-noninteractive-plan";
 import type { Plan } from "./worker-init-noninteractive-plan";
 import {
@@ -375,6 +376,7 @@ function sampleRepoName(
 /** Put back what a failed run wrote, and say so. */
 function restoreWrites(run: FlagsRun): void {
   const { report, writes } = run;
+  removeCreatedDirs(run);
   if (writes.length === 0) return;
   const problems = rollbackWrites(run.workspaceDir, writes);
   report.filesWritten = [];
@@ -389,6 +391,18 @@ function restoreWrites(run: FlagsRun): void {
       : `The checks failed, but some files could not be restored: ${problems.join("; ")}`,
   );
   for (const write of writes) run.log(`↩️  Restored ${write.path}`);
+}
+
+/** Remove the markdown tasks folder a failed run created, and drop the note that it was. */
+function removeCreatedDirs(run: FlagsRun): void {
+  const created = run.createdDirs ?? [];
+  if (created.length === 0) return;
+  const problems = removeCreatedTasksDirs(created);
+  run.report.warnings = run.report.warnings.filter(
+    (warning) => !warning.startsWith(CREATED_TASKS_DIR_WARNING),
+  );
+  for (const problem of problems) run.report.warnings.push(`Could not remove ${problem}`);
+  run.createdDirs = [];
 }
 
 /** A report check as a readiness row, for the shared next-step builder. */

@@ -158,6 +158,36 @@ describe("GET /api/overview", () => {
     expect(harnesses.entries.every((entry) => entry.state === "limited")).toBe(true);
   });
 
+  test("a usage window plus a live start cooldown is exhausted until the earliest end", () => {
+    const now = 1_000_000;
+    const state = (startCooldowns: Record<string, number>) => ({
+      rateLimits: { "claude-code": now + 3_600_000 },
+      activeHarness: "opencode",
+      lastLimits: {},
+      startCooldowns,
+    });
+    const chain = ["claude-code", "opencode"];
+    const mixed = buildHarnesses(chain, state({ opencode: now + 60_000 }), now, "workspace_env");
+    expect(mixed.allExhausted).toBe(true);
+    expect(mixed.resumesAt).toBe(now + 60_000);
+    expect(mixed.startFailurePause).toBe(true);
+
+    // An entry both limited and cooling down is usable after the later end.
+    const both = buildHarnesses(
+      ["claude-code"],
+      state({ "claude-code": now + 7_200_000 }),
+      now,
+      "workspace_env",
+    );
+    expect(both.resumesAt).toBe(now + 7_200_000);
+    expect(both.startFailurePause).toBeUndefined();
+
+    // Elapsed cooldowns (or none, as for a standalone dashboard) do not pause.
+    const elapsed = buildHarnesses(chain, state({ opencode: now - 1 }), now, "workspace_env");
+    expect(elapsed.allExhausted).toBe(false);
+    expect(elapsed.startFailurePause).toBeUndefined();
+  });
+
   test("an elapsed limit with no success since is unconfirmed, not healthy", () => {
     const now = 10_000_000;
     const hitAt = now - 3_600_000;

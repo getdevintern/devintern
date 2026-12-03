@@ -115,7 +115,8 @@ export class RetryQueueAcquirer implements Acquirer {
   /** Run one claimed retry; false when it was requeued for the next tick. */
   private async runOne(retry: ScheduledRetry): Promise<boolean> {
     const { store, execute, verbose } = this.options;
-    const queueClaim = randomUUID();
+    // The dashboard picks the claim at schedule time so its audit entry links to this run.
+    const queueClaim = retry.queueClaim ?? randomUUID();
     console.log(`🔁 [${this.name}] re-running ${retry.taskKey} (scheduled by ${retry.actor})`);
     try {
       const result = await execute(

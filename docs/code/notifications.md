@@ -137,6 +137,6 @@ A weekly recap has `"type": "weekly_recap"` and the numbers as fields next to th
 | Doctor shows `notify-send not found on PATH`    | Install `libnotify` (`notify-send`). On a headless server, use Slack or a webhook instead.                     |
 | No desktop notifications from the service       | The worker must run in your desktop session to reach the notification daemon. Use Slack or a webhook on servers. |
 | Test fails with `HTTP 403` or `HTTP 404`        | The webhook URL was revoked or mistyped. Create a new one and update `.env`.                                  |
-| Links open `localhost` on another device        | Set `[notifications] dashboard_url`, or add the address to `[dashboard].allowed_origins` ([Access from another device](dashboard.md#access-the-dashboard-from-another-device)). |
+| Links open `localhost` on another device        | Set `[notifications] dashboard_url`, or add the address to `[dashboard].allowed_origins` ([Access from another device](dashboard-access.md#access-the-dashboard-from-another-device)). |
 
 A failed delivery is retried a few times and then logged in the worker log (`devintern worker logs`). It never affects runs or what the inbox shows.

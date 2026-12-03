@@ -12,6 +12,13 @@ export interface ActiveTaskContext {
   projectKey: string;
   movedToInProgress: boolean;
   /**
+   * Status a deferred run (usage limit, agent CLI that could not start) hands
+   * the ticket back to. Markdown files record the status they had before the
+   * In Progress transition (e.g. `todo`) here and leave `movedToInProgress`
+   * false, so a failed (not deferred) markdown run stays In Progress.
+   */
+  restoreStatus?: string;
+  /**
    * Set when this run attempted a PR on a supported code host and it failed
    * (5xx, rate limit, expired token). The worker then leaves the ticket
    * unmarked so the next poll retries delivery.

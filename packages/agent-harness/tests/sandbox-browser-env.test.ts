@@ -24,6 +24,7 @@ describe("chromiumSandboxEnv", () => {
     const launcher = join(dir, "chromium");
     expect(env).toEqual({
       AGENT_BROWSER_ARGS: "--no-sandbox",
+      AGENT_BROWSER_SOCKET_DIR: join(dir, "agent-browser"),
       DEVINTERN_CHROMIUM: launcher,
       PUPPETEER_EXECUTABLE_PATH: launcher,
       CHROME_PATH: launcher,
@@ -69,7 +70,15 @@ describe("chromiumSandboxEnv", () => {
 
   test("without a system Chromium only agent-browser is adjusted", () => {
     const env = chromiumSandboxEnv(dir, {}, { platform: "linux", find: () => null });
-    expect(env).toEqual({ AGENT_BROWSER_ARGS: "--no-sandbox" });
+    expect(env).toEqual({
+      AGENT_BROWSER_ARGS: "--no-sandbox",
+      AGENT_BROWSER_SOCKET_DIR: join(dir, "agent-browser"),
+    });
+  });
+
+  test("keeps an agent-browser socket dir the user set", () => {
+    const env = chromiumSandboxEnv(dir, { AGENT_BROWSER_SOCKET_DIR: "/srv/ab" }, linux)!;
+    expect(env.AGENT_BROWSER_SOCKET_DIR).toBeUndefined();
   });
 
   test("does nothing on macOS, where Chromium's own sandbox works", () => {
