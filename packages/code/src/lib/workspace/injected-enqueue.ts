@@ -222,7 +222,7 @@ export interface InjectedTaskRequest {
   attachments?: readonly InjectedAttachment[];
 }
 
-/** A rejected dependency declaration (unknown, cross-repo, or cyclic). */
+/** A rejected dependency declaration (unknown or cyclic). */
 export class InjectedTaskDependencyError extends Error {
   constructor(message: string) {
     super(message);
@@ -248,14 +248,13 @@ export interface ResolvedInjectedDependencies {
  * `--after` is an explicit request, so an unknown key there is an error. A
  * body is free-form markdown written by people and agents, so a `Depends on:`
  * key that matches no ad-hoc task is dropped (reported in `ignored`) rather
- * than rejecting the whole enqueue. Any key that does name a task must be in
- * the same repo.
+ * than rejecting the whole enqueue. A dependency may be in any repo of the
+ * workspace; one in another repo always waits for its PR to merge.
  *
- * @throws {InjectedTaskDependencyError} unknown `--after` key or cross-repo dependency
+ * @throws {InjectedTaskDependencyError} unknown `--after` key
  */
 export function resolveInjectedDependencies(
   store: InjectedTaskStore,
-  repo: string,
   after: readonly string[] | undefined,
   body: string,
 ): ResolvedInjectedDependencies {
@@ -273,13 +272,6 @@ export function resolveInjectedDependencies(
   }
   const ignored = fromBody.filter((key) => !repos.has(key));
   const dependsOn = all.filter((key) => repos.has(key));
-  const foreign = dependsOn.filter((key) => repos.get(key) !== repo);
-  if (foreign.length > 0) {
-    const detail = foreign.map((key) => `${key} (repo "${repos.get(key)}")`).join(", ");
-    throw new InjectedTaskDependencyError(
-      `cross-repo dependencies are not supported: ${detail} is not in repo "${repo}"`,
-    );
-  }
   return { dependsOn, ignored };
 }
 
@@ -360,12 +352,7 @@ export function enqueueInjectedTask(
     if (existing) return { task: existing, deduplicated: true, ignoredDependencies: [] };
   }
 
-  const { dependsOn, ignored } = resolveInjectedDependencies(
-    store,
-    request.repo,
-    request.after,
-    request.body,
-  );
+  const { dependsOn, ignored } = resolveInjectedDependencies(store, request.after, request.body);
   if (dependsOn.length > 0 && request.dependenciesUnsupported) {
     const unsupported = dependencySupportError(dependsOn, request.dependenciesUnsupported)!;
     throw new InjectedTaskDependencyError(unsupported);
@@ -388,7 +375,7 @@ export function enqueueInjectedTask(
     // the worker's next gate pass.
     const initial =
       dependsOn.length > 0
-        ? evaluateDependencyGate(dependencyMode, store.dependencyFacts(dependsOn))
+        ? evaluateDependencyGate(dependencyMode, store.dependencyFacts(dependsOn, request.repo))
         : undefined;
     // Unique per call: if a concurrent caller wins the same key or idempotency
     // row, unlinking our own file can never delete the winner's prompt.

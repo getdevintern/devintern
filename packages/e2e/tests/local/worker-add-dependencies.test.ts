@@ -148,7 +148,64 @@ cliTest(
 );
 
 cliTest(
-  "worker add dependency validation rejects unknown and cross-repo keys and ignores stray Depends on:",
+  "worker add --after across two repos holds the dependent until the other repo's task succeeds",
+  async () => {
+    const worker = fixture({ repos: ["fixture", "other"] });
+    try {
+      await worker.prepare();
+      worker.env.E2E_AGENT_DELAY_MS = "4000";
+      const root = await add(worker, [
+        "--repo",
+        "other",
+        "--title",
+        "Library root",
+        "--body",
+        "Change the greeting to Hello, world!",
+      ]);
+      const dependent = await add(worker, [
+        "--repo",
+        "fixture",
+        "--title",
+        "Website after library",
+        "--body",
+        "Make the greeting friendlier.",
+        "--after",
+        root.taskKey,
+      ]);
+      expect(dependent.repo).toBe("fixture");
+      expect(dependent.dependsOn).toEqual([root.taskKey]);
+
+      worker.start();
+      await worker.waitForReady();
+      const waiting = await pollCli(
+        worker,
+        `${dependent.taskKey} waiting on ${root.taskKey}`,
+        async () => {
+          const item = await queuedItem(worker, dependent.taskKey);
+          return item?.dependencyState === "waiting" && item.dependencyReason?.includes("running")
+            ? item
+            : undefined;
+        },
+      );
+      expect(waiting.dependencyReason).toBe(`other:${root.taskKey} running`);
+      expect(await cliRuns(worker, dependent.taskKey)).toHaveLength(0);
+
+      const [rootRun] = await waitForSettledRun(worker, root.taskKey);
+      expect(rootRun!.status).toBe("succeeded");
+      const rootDetail = await cliRun(worker, rootRun!.id);
+      // Succeeded without a PR (nothing to merge): satisfied.
+      const [dependentRun] = await waitForSettledRun(worker, dependent.taskKey);
+      expect(dependentRun!.status).toBe("succeeded");
+      expect(dependentRun!.startedAt).toBeGreaterThanOrEqual(rootDetail.finishedAt!);
+    } finally {
+      await cleanup([["worker fixture", () => worker.dispose()]]);
+    }
+  },
+  240_000,
+);
+
+cliTest(
+  "worker add dependency validation rejects unknown keys, accepts cross-repo keys, and ignores stray Depends on:",
   async () => {
     const worker = fixture({ repos: ["fixture", "other"] });
     try {
@@ -171,22 +228,68 @@ cliTest(
       expect(unknown.stderr).toContain("unknown dependency local-does-not-exist");
       expect(unknown.stdout.trim()).toBe("");
 
-      const crossRepo = await worker.runAdd([
+      const after = (await cliQueue(worker)).items.map((item) => item.taskKey).sort();
+      expect(after).toEqual(before);
+
+      // A dependency in another registered repo is accepted and always waits
+      // for its merge, even when the task itself is stacked.
+      const crossRepo = await add(worker, [
         "--repo",
         "fixture",
         "--title",
         "After another repo's task",
         "--after",
         foreign.taskKey,
+        "--after",
+        local.taskKey,
+        "--stack",
+      ]);
+      expect(crossRepo.dependsOn).toEqual([foreign.taskKey, local.taskKey]);
+      expect(crossRepo.dependencyMode).toBe("stacked");
+      const crossItem = await queuedItem(worker, crossRepo.taskKey);
+      expect(crossItem?.dependencyState).toBe("waiting");
+      expect(crossItem?.dependencyReason).toBe(
+        `other:${foreign.taskKey} not started; ${local.taskKey} not started`,
+      );
+      expect(
+        crossItem?.dependencyLinks?.map(({ key, repo, mode }) => ({ key, repo, mode })),
+      ).toEqual([
+        { key: foreign.taskKey, repo: "other", mode: "merged" },
+        { key: local.taskKey, repo: "fixture", mode: "stacked" },
+      ]);
+      const shown = await worker.runCli(["worker", "task", "show", crossRepo.taskKey, "--json"]);
+      expect(shown.exitCode, shown.stderr).toBe(0);
+      const details = singleJson<{
+        dependencyMode?: string;
+        dependsOn: Array<{ key: string; state: string; crossRepo?: string; mode: string }>;
+      }>(shown);
+      expect(details.dependencyMode).toBe("stacked");
+      expect(details.dependsOn).toEqual([
+        expect.objectContaining({
+          key: foreign.taskKey,
+          state: "pending",
+          crossRepo: "other",
+          mode: "merged",
+        }),
+        expect.objectContaining({ key: local.taskKey, state: "pending", mode: "stacked" }),
+      ]);
+      expect(details.dependsOn[1]!.crossRepo).toBeUndefined();
+      const human = await worker.runCli(["worker", "task", "show", crossRepo.taskKey]);
+      expect(human.exitCode, human.stderr).toBe(0);
+      expect(human.stdout).toContain(`other:${foreign.taskKey} (pending, waits for merge)`);
+
+      // A cycle through the other repo is still refused.
+      const cycle = await worker.runCli([
+        "worker",
+        "task",
+        "update",
+        foreign.taskKey,
+        "--after",
+        crossRepo.taskKey,
         "--json",
       ]);
-      expect(crossRepo.exitCode).not.toBe(0);
-      expect(crossRepo.stderr).toContain("cross-repo dependencies are not supported");
-      expect(crossRepo.stderr).toContain(foreign.taskKey);
-      expect(crossRepo.stdout.trim()).toBe("");
-
-      const after = (await cliQueue(worker)).items.map((item) => item.taskKey).sort();
-      expect(after).toEqual(before);
+      expect(cycle.exitCode).toBe(1);
+      expect(cycle.stdout + cycle.stderr).toContain("dependency cycle");
 
       const stray = await worker.runAdd([
         "--repo",

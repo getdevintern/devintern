@@ -33,7 +33,7 @@ The row can be edited while it is `pending`, including while it waits on depende
 | `--title <text>`      | New title                                                                      |
 | `--body <text>`       | New description (20,000 character limit, same as `worker add`)                 |
 | `--body-file <path>`  | Read the description from a file (`-` reads stdin)                             |
-| `--after <taskKey>`   | Add a dependency in the same repo; repeatable                                  |
+| `--after <taskKey>`   | Add a dependency (any repo in the workspace); repeatable                       |
 | `--remove-after <key>`| Remove a dependency; repeatable                                                |
 | `--clear-after`       | Remove every dependency                                                        |
 | `--stack`             | Stack on an unmerged dependency's branch (same rules as `worker add`)          |

@@ -69,7 +69,7 @@ export interface InjectedTask {
   deferCount: number;
   /** Earliest claim time (epoch ms) after a deferral backoff; unset = now. */
   notBefore?: number;
-  /** Task keys (same repo) this task waits on; empty when it has none. */
+  /** Task keys (any repo in the workspace) this task waits on; empty when it has none. */
   dependsOn: string[];
   /** How it waits on {@link dependsOn}; set whenever it has dependencies. */
   dependencyMode?: DependencyMode;

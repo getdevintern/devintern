@@ -120,7 +120,7 @@ To give the agent screenshots, logs, or specs, choose **Attach files**, or paste
 | Agent harness    | The `AGENT_HARNESS` chain         | Runs the task on this harness only, with no failover. If that harness is usage-limited, the task waits for its reset. See [Agent harness](agent-harness.md)           |
 | Model            | The harness's default             | Passed to the harness as written. Without a harness, it applies to the primary harness only                                                                             |
 | Reasoning effort | The harness's default             | `low`, `medium`, or `high`; ignored by harnesses that do not support it                                                                                                |
-| Depends on       | None                              | Ad-hoc task keys in the same repository to wait for, like `--after`. See [Dependent tasks](delegation-dependencies.md)                                                  |
+| Depends on       | None                              | Ad-hoc task keys (any repository in the workspace) to wait for, like `--after`. See [Dependent tasks](delegation-dependencies.md)                                                  |
 | Dependency mode  | `[defaults].dependency_mode`      | **Stack on the unmerged branch** (`--stack`) or **Wait until merged** (`--wait-merge`); shown once a dependency is named                                                 |
 
 **New task** needs a workspace with at least one registered repository; add one with `devintern worker add-repo`.

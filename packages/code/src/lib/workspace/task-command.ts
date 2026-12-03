@@ -48,10 +48,10 @@ export function workerTaskUsage(): string {
     "  --title <text>         New title",
     "  --body <text>          New description",
     "  --body-file <path>     Read the description from a file ('-' for stdin)",
-    "  --after <taskKey>      Add a dependency (same repo); repeatable",
+    "  --after <taskKey>      Add a dependency (any repo in the workspace); repeatable",
     "  --remove-after <key>   Remove a dependency; repeatable",
     "  --clear-after          Remove every dependency",
-    "  --stack                Stack on an unmerged dependency's branch",
+    "  --stack                Stack on an unmerged same-repo dependency's branch",
     "  --wait-merge           Wait until every dependency's PR merged",
     "  --harness <name>       Pin the task (and later resumes) to this agent",
     "  --model <model>        Model for the pinned harness",
@@ -403,7 +403,13 @@ export function formatTaskDetails(details: InjectedTaskDetails): string {
   if (details.dependsOn.length > 0) {
     lines.push(
       `Depends on (${details.dependencyMode ?? "merged"}): ` +
-        details.dependsOn.map((dep) => `${dep.key} (${dep.state})`).join(", "),
+        details.dependsOn
+          .map((dep) =>
+            dep.crossRepo
+              ? `${dep.crossRepo}:${dep.key} (${dep.state}, waits for merge)`
+              : `${dep.key} (${dep.state})`,
+          )
+          .join(", "),
     );
   }
   if (details.edits.length > 0) {

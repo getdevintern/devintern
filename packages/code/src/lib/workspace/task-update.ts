@@ -9,8 +9,8 @@
  * this module only validates the requested changes and refreshes the derived
  * dependency verdict and markdown prompt.
  *
- * Validation mirrors `devintern worker add`: `--after` keys must exist in the
- * same repo, the graph must stay acyclic, a body is capped at the same size,
+ * Validation mirrors `devintern worker add`: `--after` keys must name an
+ * ad-hoc task in the workspace (any repo), the graph must stay acyclic, a body is capped at the same size,
  * and a harness/model/effort pin is checked against the harness registry.
  */
 
@@ -188,16 +188,6 @@ function resolveDependencies(
         "(check `devintern worker queue`)",
     };
   }
-  const foreign = explicit.filter((key) => repos.get(key) !== task.repo);
-  if (foreign.length > 0) {
-    return {
-      ok: false,
-      error:
-        `cross-repo dependencies are not supported: ` +
-        foreign.map((key) => `${key} (repo "${repos.get(key)}")`).join(", ") +
-        ` is not in repo "${task.repo}"`,
-    };
-  }
   const ignored = bodyKeys.filter((key) => !repos.has(key) && key !== task.taskKey);
   const dependsOn = [
     ...new Set([...explicit, ...bodyKeys.filter((key) => repos.has(key) && key !== task.taskKey)]),
@@ -367,7 +357,8 @@ function applyEdit(
   if (!resolved.ok) throw new InjectedTaskEditError(resolved.error);
   const edit = resolved.edit;
   // Re-evaluate immediately so `queue --json` reports the post-edit verdict.
-  const dependencyState = edit.dependsOn !== undefined ? gateState(store, edit) : undefined;
+  const dependencyState =
+    edit.dependsOn !== undefined ? gateState(store, task.repo, edit) : undefined;
   const result = store.updatePending(taskKey, {
     ...edit,
     ...(dependencyState !== null && dependencyState !== undefined
@@ -398,12 +389,13 @@ export class InjectedTaskEditError extends Error {
 
 function gateState(
   store: InjectedTaskStore,
+  repo: string,
   edit: ResolvedInjectedTaskEdit,
 ): { state: "waiting" | "blocked"; reason: string } | null {
   if (!edit.dependsOn || edit.dependsOn.length === 0) return null;
   const decision = evaluateDependencyGate(
     edit.dependencyMode ?? "merged",
-    store.dependencyFacts(edit.dependsOn),
+    store.dependencyFacts(edit.dependsOn, repo),
   );
   return decision.kind === "ready" ? null : { state: decision.kind, reason: decision.reason };
 }
