@@ -93,6 +93,10 @@ export function initErrorTracking(options: ErrorTrackingOptions): void {
       // We register our own process-level handlers so we can flush before
       // exiting; Sentry's default global handlers would double-report.
       defaultIntegrations: false,
+      // Skip the import-in-the-middle ESM loader hook: we use no module
+      // auto-instrumentation, and its `module.register()` call prints a
+      // DEP0205 deprecation warning on every run under Node.js 26+.
+      registerEsmLoaderHooks: false,
     });
   } catch {
     state = null;

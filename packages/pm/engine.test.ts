@@ -320,6 +320,80 @@ describe("createEngine", () => {
     expect((caught as EngineError).detail).toBe("Agent hit max-turns limit");
   });
 
+  test("generateStory falls back to a stdout tail when the agent fails with empty stderr", async () => {
+    const engine = await createEngine(
+      stubConfig(),
+      { promptsDir: PROMPTS_DIR },
+      {
+        backend: stubBackend(),
+        runAgent: agentReturning({
+          exitCode: 1,
+          stdout: "\nNot logged in · Please run /login\n\n",
+          stderr: "",
+        }),
+      },
+    );
+
+    let caught: unknown;
+    try {
+      await engine.generateStory({
+        source: { type: "prompt", content: "x" },
+        promptStyle: "technical",
+      });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(EngineError);
+    expect((caught as EngineError).code).toBe("agent-failed");
+    expect((caught as EngineError).detail).toBe("Not logged in · Please run /login");
+  });
+
+  test("generateStory caps the stdout tail used as failure detail", async () => {
+    const lines = Array.from({ length: 20 }, (_, i) => `line ${i} ${"x".repeat(100)}`);
+    const engine = await createEngine(
+      stubConfig(),
+      { promptsDir: PROMPTS_DIR },
+      {
+        backend: stubBackend(),
+        runAgent: agentReturning({ exitCode: 1, stdout: lines.join("\n"), stderr: "" }),
+      },
+    );
+
+    let caught: unknown;
+    try {
+      await engine.generateStory({
+        source: { type: "prompt", content: "x" },
+        promptStyle: "technical",
+      });
+    } catch (error) {
+      caught = error;
+    }
+    const detail = (caught as EngineError).detail ?? "";
+    expect(detail.length).toBeLessThanOrEqual(401);
+    expect(detail.startsWith("…")).toBe(true);
+    expect(detail.endsWith(lines[19]!)).toBe(true);
+    expect(detail).not.toContain("line 0 ");
+  });
+
+  test("generateStory reports an unknown agent error when stdout and stderr are empty", async () => {
+    const engine = await createEngine(
+      stubConfig(),
+      { promptsDir: PROMPTS_DIR },
+      { backend: stubBackend(), runAgent: agentReturning({ exitCode: 1 }) },
+    );
+
+    let caught: unknown;
+    try {
+      await engine.generateStory({
+        source: { type: "prompt", content: "x" },
+        promptStyle: "technical",
+      });
+    } catch (error) {
+      caught = error;
+    }
+    expect((caught as EngineError).detail).toBe("Unknown agent error");
+  });
+
   test("generateStory retries once with a corrective reminder after malformed output", async () => {
     const prompts: string[] = [];
     let calls = 0;
