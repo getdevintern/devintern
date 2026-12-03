@@ -46,7 +46,8 @@ import { InjectedTaskStore } from "../src/lib/state/injected-tasks";
 import { RunStore } from "../src/lib/state/run-recorder";
 import { ScheduledRetryStore } from "../src/lib/state/run-retry";
 import { WorkerState } from "../src/lib/state/worker-state";
-import { renderStats, runWorkerReadCommand } from "../src/lib/worker/dashboard-read-cli";
+import { runWorkerReadCommand } from "../src/lib/worker/dashboard-read-cli";
+import { renderStats } from "../src/lib/worker/dashboard-read-render";
 import type { WorkerReadCommand } from "../src/lib/worker/dashboard-read-cli";
 import { workspaceDbPath, workspaceStateDir } from "../src/lib/workspace/paths";
 

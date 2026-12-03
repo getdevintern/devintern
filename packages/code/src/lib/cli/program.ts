@@ -45,6 +45,7 @@ const SUBCOMMANDS = [
   "automations",
   "doctor",
   "report",
+  "mcp",
 ] as const;
 
 /** Whether `command` is handled by the pre-Commander subcommand dispatch. */

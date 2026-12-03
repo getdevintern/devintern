@@ -565,7 +565,7 @@ async function runWorkerDaemon(args: string[]): Promise<void> {
       verbose = true;
     } else if (arg === "--help" || arg === "-h") {
       console.log(
-        "Usage: devintern worker [init|login|scaffold|add-repo|add|cancel|task|harness|run-now|restart|doctor] [options]",
+        "Usage: devintern worker [init|login|scaffold|add-repo|add|cancel|task|harness|run-now|restart|doctor|proposals] [options]",
       );
       console.log("       devintern worker connect [target] [--workspace <path>]");
       console.log(
@@ -604,6 +604,9 @@ async function runWorkerDaemon(args: string[]): Promise<void> {
       console.log("  doctor              Check workspace readiness without starting the worker");
       console.log("  access              Manage dashboard access tokens (access token --help)");
       console.log("  service             Install, start, stop, or inspect the background service");
+      console.log(
+        "  proposals           Review and apply changes proposed through `devintern mcp`",
+      );
       console.log("");
       console.log("Read-only dashboard data (no dashboard, worker, or network needed; --json");
       console.log("prints the matching /api response body):");
@@ -832,6 +835,10 @@ export async function runWorkerCli(args: string[]): Promise<void> {
   if (subcommand === "init") return runWorkerInitSubcommand(rest);
   if (subcommand === "login") return runWorkerLoginSubcommand(rest);
   if (subcommand === "doctor") return runWorkerDoctorSubcommand(rest);
+  if (subcommand === "proposals") {
+    const { runWorkerProposals } = await import("../proposals/cli");
+    return exitAfterFlush(await runWorkerProposals(rest));
+  }
   if (subcommand === "access") {
     const { runWorkerAccess } = await import("../observability/dashboard-access-cli");
     return exitAfterFlush(runWorkerAccess(rest));
