@@ -62,6 +62,14 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Provider parity: real PR review feedback on GitHub/GitLab remains live/opt-in.
 - Last reviewed: 2026-11-17
 
+### GitHub: devintern auto-merge gates (safe paths, deny paths, CI checks, merge method and labels)
+
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/github-auto-merge.test.ts` (`bun run --filter @devintern/e2e test`), against the loopback fake `providers/fake-github-pulls.ts`. Covers one-shot `devintern auto-merge <pr-url> --no-review`: a safe-path-only PR with green checks merges (`PUT .../merge` body carries the evaluated head `sha` and `--method`, default `squash`), with the merged label (default `auto-merged` or `--merged-label`) and a matching `--expected-head`; a built-in deny path (`.github/**`, `**/CODEOWNERS`) or a `--deny-path` hit sends no merge, names the path, and applies the review label (default `needs-human-review`, `--review-label`, or none with `--no-review-label`); a failing check run (`unstable`), a `failure` commit status (`clean`), and a pending check run send no merge (pending adds no label); a code PR outside the safe paths never merges with `--no-review`; `--dry-run` reports it would merge and writes nothing; a stale `--expected-head` refuses with no writes. Every scenario asserts the product called no route the fake does not serve.
+- Missing: The worker-side watcher (`[workspace].auto_merge = true`, `auto-merge-watcher.ts`, `WORKER_AUTO_MERGE_QUIET_SECONDS`) merging a worker's own PR; the agent merge-safety review (code PRs without `--no-review`, `--review-path`, `--policy`, large-diff checkout review); `--require-checks` and `--require-approval` (GraphQL `reviewDecision`); the fine-grained-token fallback (403 on check runs, GraphQL `statusCheckRollup`); `/pulls/:n/files` pagination past 100 files and the `changed_files` truncation guard; GitHub merge errors (409/405, `merged: false`); outstanding change requests; draft, fork, and non-`clean` mergeable states other than `unstable`. GitHub's real responses are not exercised offline.
+- Last reviewed: 2026-12-03
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -81,3 +89,9 @@ Runs the built CLI as a `devintern worker` daemon against unique refs in the Git
 Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test:e2e:github`. Prerequisites: `E2E_GITHUB_TOKEN` or a working `gh auth login`, with write access to `E2E_GITHUB_REPOSITORY` for contents, pull requests and commit statuses. A preflight explains what to set when the repository is unreadable or not writable. Direct `bun test` skips the file.
 
 Cleanup closes this run's PRs and deletes the unique `e2e/base-<uuid>` and `feature/local-e2e-<id>-…` branches, even when an assertion fails. Commit statuses cannot be deleted. They remain on the run's unique head SHAs, and failure messages list them.
+
+### `tests/local/github-auto-merge.test.ts` (default offline suite)
+
+Runs the built CLI's `devintern auto-merge https://github.com/e2e-org/fixture/pull/7 --no-review --safe-path 'docs/**' ...` against `providers/fake-github-pulls.ts`, a loopback GitHub pull-request API reached through `helpers/github-api-redirect-preload.cjs` (`BUN_OPTIONS=--preload`, `E2E_GITHUB_API_URL`). Each test gets its own temporary HOME, workspace, queue database, local bare repository (the PR's base and head SHAs are real commits there), fake server, and per-run fake token; nothing reaches the network and no agent runs.
+
+Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test tests/local/github-auto-merge.test.ts` from `packages/e2e`). Prerequisites: none beyond the built CLI; the file skips when `packages/code/dist/index.js` is missing.
