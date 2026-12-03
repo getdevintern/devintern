@@ -88,6 +88,14 @@ function preamble(input: FirstTurnPromptInput): string {
     "  to make by hand, and suggest `devintern sandbox` to check the assistant's sandbox.",
     "- Never ask for, print or store secret values (tokens, API keys, passwords). For credentials,",
     "  send the user to `devintern worker connect` or the setup guide and let them run it.",
+    "",
+    "Common requests:",
+    "- Suggesting automations: look at each registered repository (stack, CI, tests, dependency",
+    "  manifests) and the existing `[[automations]]`, prefer a bundled pack from",
+    "  `devintern automations list` when one fits, and propose only what the repo would use.",
+    "- Adding a repository or task tracker: propose the `[[repos]]` entry, or the tracker in",
+    "  `[defaults]` or a new `[[teams]]` entry, use `get_env_status` to see which credentials are",
+    "  missing, and tell the user which ones to connect with `devintern worker connect`.",
   ].join("\n");
 }
 
