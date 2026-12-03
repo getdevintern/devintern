@@ -1,0 +1,355 @@
+/**
+ * Delegation MCP tools for a coding agent working with a person in a terminal:
+ * `delegate_task`, `wait_for_tasks`, and `list_my_tasks` (`get_task`,
+ * `update_task`, and `cancel_task` live in `task-tools.ts`).
+ *
+ * `delegate_task` enqueues directly through `devintern worker add`
+ * (`runWorkerAdd`, the injected-enqueue path), so validation, the body limit,
+ * idempotency, run lineage (`DEVINTERN_RUN_ID`), and the `--json` body are the
+ * CLI's. The host's own tool-approval prompt is the confirmation step; an
+ * operator who wants a person to apply every task sets
+ * `[mcp] allow_direct_delegation = false`, and the agent then uses
+ * `propose_task`. `wait_for_tasks` is `devintern worker wait` with a capped
+ * deadline, so one tool call cannot hang a session.
+ */
+
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { RequestHandlerExtra } from "@modelcontextprotocol/sdk/shared/protocol.js";
+import type { ServerNotification, ServerRequest } from "@modelcontextprotocol/sdk/types.js";
+import { existsSync } from "fs";
+import { z } from "zod";
+
+import type { AgentSelection } from "../agent/selection";
+import { InjectedTaskStore } from "../state/injected-tasks";
+import type { InjectedTaskFilter } from "../state/injected-tasks";
+import { parseRunId, RUN_ID_ENV } from "../state/run-outputs";
+import { listDelegatedTasks } from "../workspace/delegated-tasks";
+import { MAX_INJECTED_BODY_CHARS } from "../workspace/injected-enqueue";
+import { loadWorkspaceMcpSettings } from "../workspace/mcp-settings";
+import { workspaceConfigPath, workspaceDbPath } from "../workspace/paths";
+import { parseAgentEdit } from "../workspace/task-update";
+import { waitForTaskKeys } from "../workspace/wait-command";
+import { errorResult, jsonResult, READ_ONLY } from "./tool-result";
+import type { McpContext } from "./tool-result";
+
+type ToolExtra = RequestHandlerExtra<ServerRequest, ServerNotification>;
+
+/** Longest `wait_for_tasks` call, in seconds; longer requests are cut to this. */
+export const MAX_MCP_WAIT_SECONDS = 600;
+
+/** Most tasks one `list_my_tasks` call returns. */
+const MAX_LISTED_TASKS = 50;
+
+/** How far back `list_my_tasks` looks when given no filter and no parent run. */
+const DEFAULT_LIST_MINUTES = 24 * 60;
+
+/** How often a long wait reports progress to a client that asked for it. */
+const WAIT_PROGRESS_INTERVAL_MS = 15_000;
+
+const DIRECT_DELEGATION_OFF =
+  "Direct delegation is turned off for this workspace ([mcp] allow_direct_delegation = false " +
+  "in workspace.toml). Use propose_task instead: it stores the task as a proposal that a " +
+  "person applies with `devintern worker proposals apply <id>`.";
+
+/** `worker add` rejects a flag value that starts with a dash. */
+const flagValue = (label: string) =>
+  z
+    .string()
+    .min(1)
+    .max(200)
+    .refine((value) => !value.startsWith("-"), `${label} must not start with "-"`);
+
+const TaskKeys = z
+  .array(z.string().min(1).max(200))
+  .min(1)
+  .max(50)
+  .describe("Ad-hoc task keys (`local-…`) returned by delegate_task or list_my_tasks");
+
+const DELEGATE_DESCRIPTION = [
+  "Enqueue an ad-hoc task for a workspace repo, exactly like `devintern worker add --json`:",
+  "a DevIntern worker implements it in its own checkout and usually opens a PR.",
+  "Use it only for work the user agreed to hand off, preferably independent pieces that can be",
+  "reviewed separately. The brief must be self-contained: the worker does not see this chat,",
+  "uncommitted edits, or local-only files, so include the goal, relevant files, acceptance",
+  "criteria, scope limits, and verification commands, and push commits it depends on.",
+  `The body is limited to ${MAX_INJECTED_BODY_CHARS} characters.`,
+  "Pass a stable idempotencyKey so a retry returns the same task (deduplicated: true) instead of",
+  "a second one. For dependent work, enqueue each step now with after: [earlier taskKey]",
+  "(same repo) instead of waiting. Success means queued, not implemented: follow up with",
+  "wait_for_tasks or get_task. When this is refused because direct delegation is off, use",
+  "propose_task.",
+].join(" ");
+
+const WAIT_DESCRIPTION = [
+  "Wait until ad-hoc tasks settle and return each one's status and structured result",
+  "(outcome, prUrl, verification caveats, error), like `devintern worker wait --json`.",
+  "Only wait when the next step needs the outcome. timeoutSeconds is required and capped at",
+  `${MAX_MCP_WAIT_SECONDS}; tasks usually take much longer than one call, so wait in bounded`,
+  "slices. On timeout the call still succeeds with timedOut: true and the current states.",
+  'mode "any" returns as soon as one task settles. A worker that is not running fails the wait',
+  "for pending tasks quickly instead of timing out.",
+].join(" ");
+
+const LIST_DESCRIPTION = [
+  "List ad-hoc tasks you delegated earlier, newest first, with status and a short result",
+  "(outcome, prUrl, prState, error, verification), to recover task keys later in a long session.",
+  "Filters combine: parentRunId (the DevIntern run that delegated them), idempotencyKeyPrefix,",
+  "sinceMinutes. With none, it lists the tasks of the current DevIntern run when one is set",
+  `(DEVINTERN_RUN_ID), else those created in the last ${DEFAULT_LIST_MINUTES / 60} hours.`,
+  "Use get_task for one task's full brief and result.",
+].join(" ");
+
+/** `worker add` arguments for a delegate_task call (the body goes on stdin). */
+function workerAddArgs(
+  workspaceDir: string,
+  input: {
+    repo: string;
+    title: string;
+    idempotencyKey?: string;
+    after?: string[];
+    dependencyMode?: "merged" | "stacked";
+  },
+): string[] {
+  const args = [
+    "--workspace",
+    workspaceConfigPath(workspaceDir),
+    "--repo",
+    input.repo,
+    "--title",
+    input.title,
+    "--body-file",
+    "-",
+    "--json",
+  ];
+  if (input.idempotencyKey) args.push("--idempotency-key", input.idempotencyKey);
+  for (const key of input.after ?? []) args.push("--after", key);
+  if (input.dependencyMode) {
+    args.push(input.dependencyMode === "stacked" ? "--stack" : "--wait-merge");
+  }
+  return args;
+}
+
+/** Why delegation is refused here, or undefined when `delegate_task` may enqueue. */
+function delegationRefusal(ctx: McpContext): string | undefined {
+  const policy = loadWorkspaceMcpSettings(ctx.workspaceDir);
+  if (!policy.ok) return `${policy.error}\nFix the [mcp] table, or use propose_task meanwhile.`;
+  return policy.settings.allowDirectDelegation ? undefined : DIRECT_DELEGATION_OFF;
+}
+
+/** Validated harness/model/effort, or the validation error. */
+function agentSelection(raw: {
+  harness?: string;
+  model?: string;
+  effort?: string;
+}): { ok: true; agent?: AgentSelection } | { ok: false; error: string } {
+  const errors: string[] = [];
+  const agent = parseAgentEdit(raw, (message) => errors.push(message));
+  if (agent === false) return { ok: false, error: errors[0] ?? "invalid agent fields" };
+  return { ok: true, ...(agent ? { agent } : {}) };
+}
+
+function registerDelegateTask(server: McpServer, ctx: McpContext): void {
+  server.registerTool(
+    "delegate_task",
+    {
+      title: "Delegate task",
+      description: DELEGATE_DESCRIPTION,
+      inputSchema: {
+        repo: flagValue("repo").describe("[[repos]] name (see get_workspace_config)"),
+        title: flagValue("title").describe("Short task title; also names the branch"),
+        body: z
+          .string()
+          .describe(
+            `Self-contained Markdown brief (at most ${MAX_INJECTED_BODY_CHARS} characters)`,
+          ),
+        idempotencyKey: flagValue("idempotencyKey")
+          .optional()
+          .describe("Stable key for retries of the same dispatch"),
+        after: z
+          .array(flagValue("after"))
+          .max(20)
+          .optional()
+          .describe("Task keys (same repo) this task starts after"),
+        dependencyMode: z
+          .enum(["merged", "stacked"])
+          .optional()
+          .describe(
+            "stacked: branch from a dependency once it succeeded; merged: wait for its PR to " +
+              "merge. Default: the workspace's [defaults].dependency_mode",
+          ),
+        harness: z.string().optional().describe("Pin the run to this agent harness"),
+        model: z.string().optional(),
+        effort: z.string().optional().describe("Reasoning effort: low, medium, or high"),
+      },
+      outputSchema: z.looseObject({
+        id: z.number(),
+        taskKey: z.string(),
+        repo: z.string(),
+        status: z.string(),
+        deduplicated: z.boolean(),
+        harnessPausedUntil: z.string().optional(),
+        dependsOn: z.array(z.string()).optional(),
+        dependencyMode: z.string().optional(),
+        dependencyState: z.string().optional(),
+        dependencyReason: z.string().optional(),
+        warnings: z.array(z.string()).optional(),
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    async ({ body, harness, model, effort, ...input }) => {
+      const refusal = delegationRefusal(ctx);
+      if (refusal) return errorResult(refusal);
+      const selection = agentSelection({ harness, model, effort });
+      if (!selection.ok) return errorResult(selection.error);
+      // Lazy: `worker add` pulls in the license check and harness registry.
+      const { runWorkerAdd } = await import("../workspace/add-command");
+      const stdout: string[] = [];
+      const stderr: string[] = [];
+      const code = await runWorkerAdd(workerAddArgs(ctx.workspaceDir, input), {
+        readStdin: () => body,
+        log: (message) => stdout.push(message),
+        error: (message) => stderr.push(message),
+        env: ctx.env ?? process.env,
+        ...(selection.agent ? { agent: selection.agent } : {}),
+      });
+      if (code !== 0) {
+        return errorResult(stderr.join("\n").trim() || `devintern worker add exited ${code}`);
+      }
+      const document = JSON.parse(stdout.at(-1) ?? "{}") as Record<string, unknown>;
+      const warnings = stderr.filter((line) => line.startsWith("⚠️"));
+      return jsonResult(warnings.length > 0 ? { ...document, warnings } : document);
+    },
+  );
+}
+
+/** Report progress every so often when the client sent a progress token. */
+function startWaitProgress(extra: ToolExtra, totalSeconds: number): () => void {
+  const token = extra._meta?.progressToken;
+  if (token === undefined) return () => {};
+  const started = Date.now();
+  const timer = setInterval(() => {
+    const progress = Math.min(totalSeconds, Math.round((Date.now() - started) / 1_000));
+    extra
+      .sendNotification({
+        method: "notifications/progress",
+        params: { progressToken: token, progress, total: totalSeconds },
+      })
+      .catch(() => {});
+  }, WAIT_PROGRESS_INTERVAL_MS);
+  return () => clearInterval(timer);
+}
+
+function registerWaitForTasks(server: McpServer, ctx: McpContext): void {
+  server.registerTool(
+    "wait_for_tasks",
+    {
+      title: "Wait for tasks",
+      description: WAIT_DESCRIPTION,
+      inputSchema: {
+        taskKeys: TaskKeys,
+        mode: z.enum(["all", "any"]).default("all"),
+        timeoutSeconds: z
+          .number()
+          .int()
+          .min(1)
+          .describe(`Seconds to wait; capped at ${MAX_MCP_WAIT_SECONDS}`),
+      },
+      outputSchema: z.looseObject({
+        tasks: z.array(z.looseObject({ taskKey: z.string(), status: z.string() })),
+        timedOut: z.boolean(),
+        timeoutSeconds: z.number(),
+      }),
+      annotations: READ_ONLY,
+    },
+    async ({ taskKeys, mode, timeoutSeconds }, extra) => {
+      const effective = Math.min(timeoutSeconds, MAX_MCP_WAIT_SECONDS);
+      const store = new InjectedTaskStore(workspaceDbPath(ctx.workspaceDir));
+      const stopProgress = startWaitProgress(extra, effective);
+      try {
+        const outcome = await waitForTaskKeys(store, ctx.workspaceDir, [...new Set(taskKeys)], {
+          mode,
+          timeoutSeconds: effective,
+          timeoutFlag: "timeoutSeconds",
+          status: () => {},
+          signal: extra.signal,
+          ...(ctx.waitPollIntervalMs !== undefined
+            ? { pollIntervalMs: ctx.waitPollIntervalMs }
+            : {}),
+        });
+        if (outcome.kind === "unknown") {
+          return errorResult(`${outcome.message}. List your tasks with list_my_tasks.`);
+        }
+        return jsonResult({ ...outcome.document, timeoutSeconds: effective });
+      } finally {
+        stopProgress();
+        store.close();
+      }
+    },
+  );
+}
+
+/** The filter a list_my_tasks call asked for, with its defaults. */
+function listFilter(
+  input: { parentRunId?: number; idempotencyKeyPrefix?: string; sinceMinutes?: number },
+  env: NodeJS.ProcessEnv,
+): InjectedTaskFilter {
+  const filter: InjectedTaskFilter = {
+    ...(input.parentRunId !== undefined ? { parentRunId: input.parentRunId } : {}),
+    ...(input.idempotencyKeyPrefix ? { idempotencyKeyPrefix: input.idempotencyKeyPrefix } : {}),
+    ...(input.sinceMinutes !== undefined
+      ? { createdSince: Date.now() - input.sinceMinutes * 60_000 }
+      : {}),
+  };
+  if (Object.keys(filter).length > 0) return filter;
+  const runId = parseRunId(env[RUN_ID_ENV]);
+  return runId !== undefined
+    ? { parentRunId: runId }
+    : { createdSince: Date.now() - DEFAULT_LIST_MINUTES * 60_000 };
+}
+
+function registerListMyTasks(server: McpServer, ctx: McpContext): void {
+  server.registerTool(
+    "list_my_tasks",
+    {
+      title: "List my delegated tasks",
+      description: LIST_DESCRIPTION,
+      inputSchema: {
+        parentRunId: z.number().int().positive().optional(),
+        idempotencyKeyPrefix: z.string().min(1).max(200).optional(),
+        sinceMinutes: z
+          .number()
+          .int()
+          .positive()
+          .max(60 * 24 * 90)
+          .optional(),
+        limit: z.number().int().min(1).max(MAX_LISTED_TASKS).default(20),
+      },
+      outputSchema: z.looseObject({
+        tasks: z.array(z.looseObject({ taskKey: z.string(), status: z.string() })),
+      }),
+      annotations: READ_ONLY,
+    },
+    ({ limit, ...input }) => {
+      if (!existsSync(workspaceDbPath(ctx.workspaceDir))) return jsonResult({ tasks: [] });
+      const store = new InjectedTaskStore(workspaceDbPath(ctx.workspaceDir), { readonly: true });
+      try {
+        const filter = listFilter(input, ctx.env ?? process.env);
+        return jsonResult({ tasks: listDelegatedTasks(store, ctx.workspaceDir, filter, limit) });
+      } finally {
+        store.close();
+      }
+    },
+  );
+}
+
+/** Register the delegation tools. */
+export function registerDelegationTools(server: McpServer, ctx: McpContext): void {
+  registerDelegateTask(server, ctx);
+  registerWaitForTasks(server, ctx);
+  registerListMyTasks(server, ctx);
+}

@@ -172,6 +172,12 @@ async function runWorkerCancelSubcommand(args: string[]): Promise<void> {
   process.exitCode = await runWorkerCancel(args);
 }
 
+/** `devintern worker wait <taskKey>...` — wait for delegated tasks to settle. */
+async function runWorkerWaitSubcommand(args: string[]): Promise<never> {
+  const { runWorkerWait } = await import("../workspace/wait-command");
+  process.exit(await runWorkerWait(args));
+}
+
 /** `devintern worker task <update|show> <taskKey>` — edit or inspect an ad-hoc task. */
 async function runWorkerTaskSubcommand(args: string[]): Promise<never> {
   const { runWorkerTaskCommand } = await import("../workspace/task-command");
@@ -597,6 +603,7 @@ async function runWorkerDaemon(args: string[]): Promise<void> {
       console.log("  add                 Enqueue a one-off task for a workspace repo");
       console.log("  cancel              Cancel a pending task, or stop a running one");
       console.log("  task                Edit a pending task or show its full details");
+      console.log("  wait                Wait for ad-hoc tasks to settle and report their results");
       console.log("  harness             Manage agent harness usage limits");
       console.log("  connect             Configure relay integrations or Sentry auto-fixes");
       console.log("  run-now             One immediate drain, ignoring working windows");
@@ -829,6 +836,7 @@ export async function runWorkerCli(args: string[]): Promise<void> {
   if (subcommand === "add") return runWorkerAddSubcommand(rest);
   if (subcommand === "cancel") return runWorkerCancelSubcommand(rest);
   if (subcommand === "task") return runWorkerTaskSubcommand(rest);
+  if (subcommand === "wait") return runWorkerWaitSubcommand(rest);
   if (subcommand === "harness") return runWorkerHarnessSubcommand(rest);
   if (subcommand === "run-now") return runWorkerRunNowSubcommand(rest);
   if (subcommand === "restart") return runWorkerRestartSubcommand(rest);

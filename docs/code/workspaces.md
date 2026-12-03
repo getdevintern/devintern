@@ -82,6 +82,7 @@ Keys not shown here are documented on the page for their feature:
 | `[dashboard].allowed_origins`, `tailscale_autodetect`                                                    | [Dashboard](./dashboard-access.md#allowed-origins)                                        |
 | `[dashboard.access]`                                                                                     | [Dashboard access levels](./dashboard-access.md)                                   |
 | `[reporting].auto_report`, `contact_email`                                                               | [Reporting Bugs](./reporting-bugs.md#automatic-defect-reports)                     |
+| `[mcp].allow_direct_delegation`                                                                          | [Agent Skills: Delegate tasks through MCP](./agent-skills.md#delegate-tasks-through-mcp) |
 | `[workspace].git_author_name`, `git_author_email` (also per `[[repos]]`)                                 | [Configuration: Commit identity](./configuration.md#commit-identity)               |
 | `[defaults].dependency_mode`                                                                             | [Delegation: Dependent tasks](./delegation.md#dependent-tasks---after)             |
 | `[[teams]].dependency_mode`                                                                              | [Worker Daemon: Ticket dependencies](./worker.md#ticket-dependencies)              |

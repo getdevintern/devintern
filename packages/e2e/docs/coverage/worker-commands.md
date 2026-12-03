@@ -102,6 +102,14 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Escalated, abandoned, and PR-closed dependencies.
 - Last reviewed: 2026-11-21
 
+### `worker wait` and the settled task `result`
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-delegation-results.test.ts`: `worker add --wait --json` carries `result` (`outcome: "branch_pushed"`, branch, run id, duration) and `worker task show --json` returns the same `result`; `worker wait k1 k2 --json` exits 0 with one `{ tasks, timedOut }` object; an unknown key exits 2 and is listed; with no worker, a cancelled task exits 3 and a pending one fails fast with 1 (`bun run --filter @devintern/e2e test`)
+- Missing: `pr_opened`/`pr_updated` against a code host, and the `--timeout` exit code 4 (unit-tested in `packages/code/tests/worker-wait-command.test.ts`).
+- Last reviewed: 2026-12-03
+
 ### `worker cancel`: withdraw a pending ad-hoc task, stop a running one
 
 - Surface: `devintern worker` surface

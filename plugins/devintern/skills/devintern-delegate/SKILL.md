@@ -5,7 +5,25 @@ description: Delegate agreed implementation work to a DevIntern worker as ad-hoc
 
 # Delegate work to DevIntern
 
-Use `devintern worker add` to hand work to an existing workspace worker. It runs the task through the configured implementation pipeline in a separate checkout. Creating tracker tickets with `devpm` is a different workflow.
+Hand work to an existing workspace worker with the `devintern` MCP tools when that server is connected, or with `devintern worker add` otherwise. Either way the worker runs the task through the configured implementation pipeline in a separate checkout. Creating tracker tickets with `devpm` is a different workflow.
+
+## MCP tools or CLI
+
+When the `devintern` MCP server is connected (`devintern mcp`; its tools include `delegate_task`), use its tools. They wrap the same commands and return the same JSON, so the guidance below still applies:
+
+| Step | MCP tool | CLI fallback |
+| --- | --- | --- |
+| Enqueue | `delegate_task` (`repo`, `title`, `body`, `idempotencyKey`, `after`, `dependencyMode`, `harness`, `model`, `effort`) | `devintern worker add … --json` |
+| Wait for results | `wait_for_tasks` (`taskKeys`, `mode`, `timeoutSeconds`, at most 600) | `devintern worker wait … --json` |
+| Read one task | `get_task` | `devintern worker task show <taskKey> --json` |
+| Recover earlier tasks | `list_my_tasks` (`parentRunId`, `idempotencyKeyPrefix`, `sinceMinutes`) | `devintern worker queue --json`, `devintern worker runs --json` |
+| Edit or cancel | `update_task`, `cancel_task` | `devintern worker task update`, `devintern worker cancel` |
+
+- Pass the brief as `body`; no temporary file is needed. Read repo names with `get_workspace_config`.
+- When `delegate_task` fails because direct delegation is off (`[mcp] allow_direct_delegation = false`), call `propose_task` with the same repo, title, and brief, and tell the user to apply it with `devintern worker proposals apply <id>`. Do not change that setting yourself.
+- `wait_for_tasks` waits at most 10 minutes per call. A result with `timedOut: true` is not a failure: tell the user the task is still running, or call it again if the next step needs the outcome.
+- The MCP server runs where your agent runs. For a remote worker (next section), use the CLI over SSH.
+- Without the MCP server, or when a tool is missing from it (older CLI), use the CLI commands below.
 
 ## Local or remote worker
 
@@ -73,6 +91,6 @@ If DevIntern recorded a usage limit that is no longer true, clear it without res
 
 ## Report the outcome
 
-Return the repository, task ID/key, and whether this was a new enqueue or a deduplicated task. Say whether the task is queued, completed, failed, or its completion is unknown. If the result carried `harnessPausedUntil`, say the task is queued behind a usage limit until that time. Include a PR URL only when confirmed by the run record (`prUrl` in `devintern worker runs show <id> --json`), its artifacts, or the dashboard; the enqueue response itself does not provide one.
+Return the repository, task ID/key, and whether this was a new enqueue or a deduplicated task. Say whether the task is queued, completed, failed, or its completion is unknown. If the result carried `harnessPausedUntil`, say the task is queued behind a usage limit until that time. Once a task settled, read its `result` (from `--wait --json`, `devintern worker wait <taskKey>... --json`, or `devintern worker task show <taskKey> --json`) instead of looking the PR up separately: report `result.outcome`, the `prUrl` when present, every `result.verification` caveat, and `result.error` for a failure. To collect several delegated tasks at once, run `devintern worker wait k1 k2 --json` (add `--any` to react to the first one); it exits `0` success, `1` failed, `3` cancelled, `4` timed out. A response without `result` (enqueue only, or a task still running) does not provide a PR URL.
 
 For command behavior and troubleshooting, consult the [delegation guide](https://devintern.com/docs/code/delegation). When working in the DevIntern source repository, the corresponding source is `docs/code/delegation.md`; check the installed CLI's help when documentation and installed capabilities differ.

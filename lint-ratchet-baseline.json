@@ -48,9 +48,9 @@
     "complexity": 1
   },
   "packages/code/src/lib/acquirers/review-polling.ts": {
-    "complexity": 4,
+    "complexity": 2,
     "max-lines": 1,
-    "max-params": 2
+    "max-params": 1
   },
   "packages/code/src/lib/acquirers/task-polling.ts": {
     "complexity": 1,
@@ -388,7 +388,7 @@
     "complexity": 1
   },
   "packages/code/src/lib/workspace/add-command.ts": {
-    "complexity": 3,
+    "complexity": 2,
     "max-lines": 1
   },
   "packages/code/src/lib/workspace/config-error-monitors.ts": {
