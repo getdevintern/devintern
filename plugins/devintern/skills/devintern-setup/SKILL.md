@@ -103,10 +103,11 @@ Stdout is `schema` `devintern.worker-init`, `version` 1. Read:
 | `retry` | init | Nothing was saved; re-run setup after the fixes above it |
 | `update` | init | With `code` `workspace_exists`: the exact re-run with `--yes` |
 | `service` | init, doctor | Install and start the background service (step 5) |
+| `check-worker` | doctor | This process cannot see the worker (sandbox or another PID namespace); run `command` on the host or ask the user, and do not install the service |
 | `connect` | init | Optional relay pairing (step 6); only when already signed in and not paired |
 | `try-first-task` | init | Optional, last: queues a small docs-only sample task with `worker add` so the user can watch a first run. It opens a PR, so ask the user before running it |
 
-`service` and `connect` are withheld while a check fails. `service` is left out once `--start` installed the service or deferred it to the sign-in, and `connect` while a sign-in is pending (completing it pairs the relay).
+`service`, `check-worker` and `connect` are withheld while a check fails. Doctor gives `check-worker` in place of `service` when the `Worker` check warns. `service` is left out once `--start` installed the service or deferred it to the sign-in, and `connect` while a sign-in is pending (completing it pairs the relay).
 
 **Re-runs.** Rerunning with the same flags is safe: it returns `unchanged`, or `action_required` again while sign-in is pending. Once a run reports `envFileRemoved: true`, drop `--env-file` and `--remove-env-file` from every re-run: the values are in the workspace `.env` now, and naming the deleted file fails with `code` `env_file_unreadable`. Different flags on an existing workspace return `failure` with `code` `workspace_exists` and an `update` next step; confirm with the user before running it, because `--yes` updates the tracker, query, and repository entries (other settings are kept). The same applies to any next-step command containing `--yes` (`fix-credentials`, `fix-query`, `add-repo`) when the workspace existed before this session.
 

@@ -85,6 +85,38 @@ describe("buildWorkerDoctorReport", () => {
     );
   });
 
+  test("an unverifiable worker alongside a blocking check gets neither check-worker nor service", () => {
+    const worker: ReadinessCheck = {
+      id: "worker",
+      label: "Worker",
+      status: "warn",
+      detail: "unknown (cannot verify from this sandbox)",
+    };
+    const failing = buildWorkerDoctorReport(
+      [{ id: "query", label: "Task query", status: "fail", detail: "bad JQL" }, worker],
+      options,
+    );
+    expect(failing.result).toBe("failure");
+    const failingIds = failing.nextSteps.map((step) => step.id);
+    expect(failingIds).not.toContain("check-worker");
+    expect(failingIds).not.toContain("service");
+
+    const signIn = buildWorkerDoctorReport(
+      [
+        {
+          id: "entitlement",
+          label: "Automation entitlement",
+          status: "action",
+          detail: "Not started",
+        },
+        worker,
+      ],
+      options,
+    );
+    expect(signIn.result).toBe("action_required");
+    expect(signIn.nextSteps.map((step) => step.id)).toEqual(["sign-in"]);
+  });
+
   test("only sign-in left: action_required, exit 2, runnable sign-in command", () => {
     const report = buildWorkerDoctorReport(
       [
