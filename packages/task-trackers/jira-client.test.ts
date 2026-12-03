@@ -566,3 +566,48 @@ describe("JiraClient labels", () => {
     });
   });
 });
+
+describe("JiraClient API errors", () => {
+  async function failWith(status: number, statusText: string, body: string): Promise<unknown> {
+    const client = new JiraClient({
+      domain: "acme.atlassian.net",
+      email: "user@example.com",
+      apiToken: "token",
+      verbose: false,
+    });
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => new Response(body, { status, statusText });
+    try {
+      await client.jiraApiCall("GET", "/rest/api/3/issue/ACME-404");
+    } catch (error) {
+      return error;
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    throw new Error("expected jiraApiCall to throw");
+  }
+
+  test("a missing or hidden issue (404) keeps its message but opts out of error tracking", async () => {
+    const body =
+      '{"errorMessages":["Issue does not exist or you do not have permission to see it."],"errors":{}}';
+    const error = (await failWith(404, "Not Found", body)) as {
+      message: string;
+      status: number;
+      reportToErrorTracking: boolean;
+    };
+
+    expect(error.message).toBe(`JIRA API Error: 404 Not Found - ${body}`);
+    expect(error.status).toBe(404);
+    expect(error.reportToErrorTracking).toBe(false);
+  });
+
+  test("a bad request (400) is still reported", async () => {
+    const error = (await failWith(400, "Bad Request", '{"errorMessages":["bad"]}')) as {
+      status: number;
+      reportToErrorTracking: boolean;
+    };
+
+    expect(error.status).toBe(400);
+    expect(error.reportToErrorTracking).toBe(true);
+  });
+});

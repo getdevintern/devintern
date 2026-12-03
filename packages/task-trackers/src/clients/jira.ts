@@ -49,6 +49,25 @@ export const JIRA_SEARCH_ISSUE_FIELDS = [
   "fixVersions",
 ] as const;
 
+/**
+ * A failed Jira REST API response.
+ *
+ * A 404 means the issue (or project) does not exist or the configured account
+ * cannot see it: a wrong key or missing permission on the user's side, not a
+ * DevIntern defect, so it opts out of error tracking.
+ */
+class JiraApiError extends Error {
+  readonly status: number;
+  readonly reportToErrorTracking: boolean;
+
+  constructor(status: number, statusText: string, body: string) {
+    super(`JIRA API Error: ${status} ${statusText} - ${body}`);
+    this.name = "JiraApiError";
+    this.status = status;
+    this.reportToErrorTracking = status !== 404;
+  }
+}
+
 export interface JiraStory {
   key: string;
   url: string;
@@ -229,7 +248,7 @@ export class JiraClient {
         console.log(`❌ JIRA API Error: ${response.status} ${response.statusText}`);
         console.log(`   Error details: ${errorText}`);
       }
-      throw new Error(`JIRA API Error: ${response.status} ${response.statusText} - ${errorText}`);
+      throw new JiraApiError(response.status, response.statusText, errorText);
     }
 
     if (response.status === 204) {
