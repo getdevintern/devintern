@@ -15,6 +15,7 @@ import type {
   DashboardAccessLevel,
   DashboardAccessSettings,
   DashboardCaller,
+  DashboardRouteLevel,
 } from "../src/lib/observability/dashboard-access";
 import {
   loadWorkspaceAccessSettings,
@@ -61,6 +62,21 @@ describe("required levels", () => {
 
   test("an undeclared write route is admin-only", () => {
     expect(requiredDashboardLevel("POST", "/api/assistant/proposals/1/apply")).toBe("admin");
+    expect(requiredDashboardLevel("PATCH", "/api/tasks/local-x")).toBe("admin");
+    expect(requiredDashboardLevel("DELETE", "/api/tasks/local-x")).toBe("admin");
+  });
+
+  test("PATCH and DELETE routes can declare their level, matched by method", () => {
+    const routes: DashboardRouteLevel[] = [
+      { method: "PATCH", pattern: /^\/api\/tasks\/[^/]+$/, level: "act" },
+      { method: "DELETE", pattern: /^\/api\/tasks\/[^/]+$/, level: "read" },
+    ];
+    expect(requiredDashboardLevel("PATCH", "/api/tasks/local-x", routes)).toBe("act");
+    expect(requiredDashboardLevel("patch", "/api/tasks/local-x", routes)).toBe("act");
+    expect(requiredDashboardLevel("DELETE", "/api/tasks/local-x", routes)).toBe("read");
+    // Another method on the same path falls back to its default.
+    expect(requiredDashboardLevel("POST", "/api/tasks/local-x", routes)).toBe("admin");
+    expect(requiredDashboardLevel("GET", "/api/tasks/local-x", routes)).toBe("read");
   });
 });
 
@@ -311,6 +327,23 @@ describe("permission matrix over the server", () => {
           }
         }
       }
+      // Undeclared PATCH and DELETE routes are admin-only, checked before dispatch.
+      for (const method of ["PATCH", "DELETE"]) {
+        for (const [token, level] of Object.entries(tokens)) {
+          const response = await fetch(`${base}/api/tasks/local-x`, {
+            method,
+            headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+            body: "{}",
+          });
+          const label = `${token} ${method} -> ${response.status}`;
+          expect([label, response.status === 403]).toEqual([label, level !== "admin"]);
+          if (level !== "admin") {
+            expect(((await response.json()) as Record<string, unknown>).requiredLevel).toBe(
+              "admin",
+            );
+          }
+        }
+      }
       expect(
         (await fetch(`${base}/api/runs`, { headers: { Authorization: "Bearer read-token" } }))
           .status,
@@ -345,6 +378,7 @@ describe("permission matrix over the server", () => {
         Host: TS_HOST,
         Origin: `https://${TS_HOST}`,
         "Content-Type": "application/json",
+        "X-Forwarded-For": "100.101.102.103",
         "Tailscale-User-Login": "alice@example.com",
         "Tailscale-User-Name": "Alice",
       };

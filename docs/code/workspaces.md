@@ -79,7 +79,7 @@ Keys not shown here are documented on the page for their feature:
 | `[[error_monitors]]`                                                                                     | [Sentry Auto-fixes](./sentry-integration.md)                                       |
 | `[workspace].conflict_resolution*`, `auto_merge*`, `ci_failure_fix`; `[[repos]].sync_team_prs`, `auto_merge_team_prs`, `auto_merge_safe_paths`, `auto_merge_deny_paths`, `auto_merge_review_paths` | [PR Follow-up](./pr-follow-up.md) |
 | `[worker.schedule]`, `[worker].auto_update`, `[workspace].dashboard_port`                                | [Worker Daemon](./worker.md)                                                       |
-| `[dashboard].allowed_origins`, `tailscale_autodetect`                                                    | [Dashboard](./dashboard.md#allowed-origins)                                        |
+| `[dashboard].allowed_origins`, `tailscale_autodetect`                                                    | [Dashboard](./dashboard-access.md#allowed-origins)                                        |
 | `[dashboard.access]`                                                                                     | [Dashboard access levels](./dashboard-access.md)                                   |
 | `[reporting].auto_report`, `contact_email`                                                               | [Reporting Bugs](./reporting-bugs.md#automatic-defect-reports)                     |
 | `[workspace].git_author_name`, `git_author_email` (also per `[[repos]]`)                                 | [Configuration: Commit identity](./configuration.md#commit-identity)               |

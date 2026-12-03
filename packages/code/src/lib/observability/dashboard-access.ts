@@ -131,17 +131,21 @@ export function requireLevel(
   };
 }
 
+/** HTTP methods a route level can be declared for (HEAD is checked as GET). */
+export type DashboardRouteMethod = "GET" | "POST" | "PATCH" | "DELETE";
+
 /** Required level of one route; `public` routes skip the level check. */
 export interface DashboardRouteLevel {
-  method: "GET" | "POST";
+  method: DashboardRouteMethod;
   pattern: RegExp;
   level: DashboardAccessLevel | "public";
 }
 
 /**
  * Every route's required level, in one place. GET routes not listed need
- * `read`; POST routes not listed need `admin`, so a write route added without
- * an entry is locked to the worker owner instead of opened to everyone.
+ * `read`; POST, PATCH, and DELETE routes not listed need `admin`, so a write
+ * route added without an entry is locked to the worker owner instead of
+ * opened to everyone.
  *
  * Routes added later declare their level here, for example the assistant's
  * `POST /api/assistant/chat` and `/stop` (`act`) and
@@ -170,15 +174,16 @@ export const DASHBOARD_ROUTE_LEVELS: readonly DashboardRouteLevel[] = [
  *
  * @param method - HTTP method
  * @param pathname - URL path under `/api`
+ * @param routes - Route table (tests pass their own)
  */
 export function requiredDashboardLevel(
   method: string,
   pathname: string,
+  routes: readonly DashboardRouteLevel[] = DASHBOARD_ROUTE_LEVELS,
 ): DashboardAccessLevel | "public" {
-  const normalized = method === "HEAD" ? "GET" : method;
-  const entry = DASHBOARD_ROUTE_LEVELS.find(
-    (route) => route.method === normalized && route.pattern.test(pathname),
-  );
+  const upper = method.toUpperCase();
+  const normalized = upper === "HEAD" ? "GET" : upper;
+  const entry = routes.find((route) => route.method === normalized && route.pattern.test(pathname));
   if (entry) return entry.level;
   return normalized === "GET" ? "read" : "admin";
 }

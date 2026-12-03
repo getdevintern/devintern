@@ -5,6 +5,7 @@ import { join } from "path";
 
 import {
   decodeRfc2047,
+  isTailnetAddress,
   resolveDashboardCaller,
 } from "../src/lib/observability/dashboard-access-identity";
 import type { DashboardCallerOptions } from "../src/lib/observability/dashboard-access-identity";
@@ -29,6 +30,8 @@ const PROXY = (() => {
   return parsed.value;
 })();
 const JSON_TYPE = { "Content-Type": "application/json" };
+/** The single X-Forwarded-For Tailscale Serve sets: the tailnet client's address. */
+const TAILNET_IP = "100.101.102.103";
 
 function request(method: string, headers: Record<string, string>, path = "/api/runs"): Request {
   return new Request(`http://127.0.0.1:4400${path}`, { method, headers });
@@ -55,6 +58,7 @@ describe("resolveDashboardCaller: browsers", () => {
   test("Tailscale Serve with identity headers is a tailscale caller (RFC 2047 names decoded)", () => {
     const req = request("GET", {
       Host: TS_HOST,
+      "X-Forwarded-For": TAILNET_IP,
       "Tailscale-User-Login": "alice@example.com",
       "Tailscale-User-Name": "=?utf-8?q?Ferris_B=C3=BCller?=",
     });
@@ -190,11 +194,71 @@ describe("resolveDashboardCaller: browsers", () => {
     if (!explicit.ok) throw new Error(explicit.error);
     const allowedOrigins = mergeDashboardAllowedOrigins([explicit.value], [SERVE]);
     expect(allowedOrigins).toEqual([SERVE]);
-    const req = request("GET", { Host: TS_HOST, "Tailscale-User-Login": "alice@example.com" });
+    const req = request("GET", {
+      Host: TS_HOST,
+      "X-Forwarded-For": TAILNET_IP,
+      "Tailscale-User-Login": "alice@example.com",
+    });
     expect(resolve(req, { allowedOrigins })).toEqual({
       ok: true,
       caller: { kind: "tailscale", login: "alice@example.com", name: "alice@example.com" },
     });
+  });
+
+  test("identity headers need X-Forwarded-For to be one tailnet address", () => {
+    const identity = { Host: TS_HOST, "Tailscale-User-Login": "alice@example.com" };
+    const anonymous = {
+      ok: true as const,
+      caller: { kind: "remote-anonymous" as const, origin: SERVE.origin },
+    };
+    for (const forwarded of [TAILNET_IP, "fd7a:115c:a1e0::1234", "FD7A:115C:A1E0:AB12::1"]) {
+      expect(resolve(request("GET", { ...identity, "X-Forwarded-For": forwarded }))).toMatchObject({
+        ok: true,
+        caller: { kind: "tailscale", login: "alice@example.com" },
+      });
+    }
+    const untrusted = [
+      null, // no X-Forwarded-For
+      "203.0.113.9", // outside the tailnet
+      "100.128.0.1", // just past 100.64.0.0/10
+      "100.63.255.255", // just before it
+      "fd7a:115c:a1e1::1", // outside fd7a:115c:a1e0::/48
+      `${TAILNET_IP}, 100.64.0.2`, // a chain: more than one hop
+      "not-an-ip",
+    ];
+    for (const forwarded of untrusted) {
+      const headers: Record<string, string> = { ...identity };
+      if (forwarded !== null) headers["X-Forwarded-For"] = forwarded;
+      expect([forwarded, resolve(request("GET", headers))]).toEqual([forwarded, anonymous]);
+    }
+    expect(isTailnetAddress("100.64.0.0")).toBe(true);
+    expect(isTailnetAddress("100.127.255.255")).toBe(true);
+    expect(isTailnetAddress("::ffff:100.64.0.1")).toBe(true);
+    expect(isTailnetAddress("127.0.0.1")).toBe(false);
+  });
+
+  test("a reverse proxy that keeps the Host or sends X-Forwarded-For is never local", () => {
+    // Even with a forged loopback Origin or Referer, a remote client relayed by
+    // a proxy that keeps the original Host, or adds X-Forwarded-For, is remote.
+    const forged = { Referer: "http://127.0.0.1:4400/runs" };
+    expect(resolve(request("GET", { Host: "dash.example.internal", ...forged }))).toEqual({
+      ok: true,
+      caller: { kind: "remote-anonymous", origin: PROXY.origin },
+    });
+    const forwarded = request("GET", {
+      Host: "127.0.0.1:4400",
+      Origin: "http://127.0.0.1:4400",
+      "X-Forwarded-For": "203.0.113.9",
+      ...forged,
+    });
+    expect(resolve(forwarded)).toMatchObject({ ok: true, caller: { kind: "remote-anonymous" } });
+    // A forged loopback Origin on a POST through a Host-keeping proxy is refused outright.
+    const post = request("POST", {
+      Host: "dash.example.internal",
+      Origin: "http://127.0.0.1:4400",
+      ...JSON_TYPE,
+    });
+    expect(resolve(post)).toMatchObject({ ok: false, status: 403, reason: "origin" });
   });
 
   test("forwarding headers on a loopback request make it remote", () => {

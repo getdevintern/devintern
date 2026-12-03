@@ -14,12 +14,18 @@
  *   tagged devices", and Funnel traffic carries none; Funnel requests get
  *   `Tailscale-Funnel-Request: ?1` instead.
  *
+ * - Serve sets a single `X-Forwarded-For` to the client's tailnet address
+ *   (`addProxyForwardedHeaders` in serve.go), replacing any the client sent.
+ *
  * The stripping only protects requests that went through Serve, so identity
  * headers are trusted only when the Host matched an auto-detected Tailscale
- * Serve origin. Anything else that is not plainly this machine (a loopback
+ * Serve origin and `X-Forwarded-For` is one tailnet address
+ * (`100.64.0.0/10` or `fd7a:115c:a1e0::/48`). Anything else that is not plainly this machine (a loopback
  * Host and Origin with no forwarding or Tailscale headers, and, when a reverse
  * proxy is configured, a loopback Origin or Referer) is remote.
  */
+
+import { isIPv4, isIPv6 } from "net";
 
 import type { AccessTokenVerification } from "../state/access-tokens";
 import type { DashboardCaller } from "./dashboard-access";
@@ -155,6 +161,32 @@ function isProxiedRequest(
   return page === null || !originIsLoopback(page);
 }
 
+/** Whether an IP address is in Tailscale's ranges, `100.64.0.0/10` or `fd7a:115c:a1e0::/48`. */
+export function isTailnetAddress(address: string): boolean {
+  const value = address
+    .trim()
+    .toLowerCase()
+    .replace(/^::ffff:(?=\d+\.)/, "");
+  if (isIPv4(value)) {
+    const [first, second] = value.split(".").map(Number);
+    return first === 100 && second >= 64 && second <= 127;
+  }
+  if (!isIPv6(value)) return false;
+  // The URL parser normalizes IPv6 (lowercase, no leading zeros); the first
+  // three groups of the tailnet prefix are non-zero, so they stay spelled out.
+  return new URL(`http://[${value}]/`).hostname.startsWith("[fd7a:115c:a1e0:");
+}
+
+/**
+ * Whether `X-Forwarded-For` is exactly one tailnet address, as Serve sets it.
+ * A missing, repeated, or listed value means Serve did not forward the request.
+ */
+function forwardedFromTailnet(request: Request): boolean {
+  const forwarded = request.headers.get("x-forwarded-for");
+  if (forwarded === null || forwarded.includes(",")) return false;
+  return isTailnetAddress(forwarded);
+}
+
 /** The allowed origin a request came through, if any. */
 function matchedOrigin(
   request: Request,
@@ -178,9 +210,10 @@ function classifyBrowserCaller(
   allowedOrigins: readonly DashboardAllowedOrigin[],
 ): DashboardCaller {
   const via = matchedOrigin(request, host, allowedOrigins);
-  // Serve forwards the Host unchanged, so a Host that matched a detected
-  // Serve name is the signal; a loopback Host never carries trusted identity.
-  const servedByTailscale = host.hostMatches.some((entry) => entry.source !== "explicit");
+  // Serve forwards the Host unchanged and sets X-Forwarded-For to the tailnet
+  // client, so both are the signal; a loopback Host never carries identity.
+  const servedByTailscale =
+    host.hostMatches.some((entry) => entry.source !== "explicit") && forwardedFromTailnet(request);
   if (servedByTailscale) {
     const login = decodeRfc2047(request.headers.get(TAILSCALE_USER_LOGIN) ?? "").trim();
     if (login) {
