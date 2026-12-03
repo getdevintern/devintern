@@ -13,6 +13,15 @@
  * exponentially (5s to 5min) and recovers when the relay returns; Mode 1
  * polling keeps running as the fallback sweep, and the shared
  * `processed_events` dedupe keeps the two from double-running work.
+ *
+ * Dispatch does not block the long-poll: each envelope's work (often a whole
+ * agent run) starts in the background, so an @mention on one PR is not held
+ * behind a run on another, and the poll keeps reporting relay health while
+ * runs are going. Envelopes about the same subject (one PR, one task, one
+ * code-host change) still run in arrival order. The durable cursor only moves
+ * past an envelope once everything fetched before it has settled (see
+ * {@link RelayCursorWindow}); a retryable failure rewinds the fetch position
+ * to that cursor, so the relay redelivers it after a backoff.
  */
 
 import { captureError } from "@devintern/utils";
@@ -20,6 +29,7 @@ import { captureError } from "@devintern/utils";
 import type { WebhookQueue } from "../state/webhook-queue";
 import type { WorkerState } from "../state/worker-state";
 import { classifyWebhookError } from "../webhook/webhook-errors";
+import { RelayCursorWindow } from "./cursor-window";
 import type { Acquirer } from "../../worker";
 
 export type RelayEventType =
@@ -153,6 +163,31 @@ class RelayDeferredError extends Error {}
 const REQUEST_TIMEOUT_MS = 35_000;
 const BACKOFF_INITIAL_MS = 5_000;
 const BACKOFF_MAX_MS = 5 * 60 * 1000;
+/**
+ * Most envelope dispatches in flight at once. Runs are admitted by the
+ * workspace supervisor anyway; this only bounds how far the fetch position
+ * runs ahead of the durable cursor.
+ */
+const MAX_IN_FLIGHT_DISPATCHES = 32;
+
+/**
+ * Key of the subject an envelope is about. Envelopes with the same key are
+ * dispatched one after another, in arrival order.
+ */
+function subjectKey(envelope: RelayEnvelope): string {
+  if (envelope.repo && envelope.ref.pr !== undefined) {
+    return `pr:${envelope.repo.toLowerCase()}#${envelope.ref.pr}`;
+  }
+  if (envelope.ref.task) {
+    return `task:${envelope.source}:${envelope.team ?? ""}:${envelope.ref.task}`;
+  }
+  if (envelope.codeHost) {
+    const { provider, projectPath } = envelope.codeHost;
+    const target = envelope.ref.change ?? envelope.ref.branch ?? envelope.ref.headSha ?? "";
+    return `code:${provider}:${projectPath.toLowerCase()}:${target}`;
+  }
+  return `delivery:${envelope.deliveryId}`;
+}
 
 /**
  * Long-polls the control plane and dispatches envelopes.
@@ -166,6 +201,15 @@ export class RelayAcquirer implements Acquirer {
   private backoffMs = BACKOFF_INITIAL_MS;
   private cursorSource: string;
   private upgradeWarned = false;
+  /** Next fetch position; runs ahead of the durable cursor while envelopes are in flight. */
+  private fetchCursor: string | null = null;
+  private window = new RelayCursorWindow();
+  private dispatches = new Set<Promise<void>>();
+  /** Tail of the dispatch chain per subject (see {@link subjectKey}). */
+  private subjects = new Map<string, Promise<void>>();
+  /** Set when a dispatch failed retryably: rewind the fetch position and back off. */
+  private retryRequested = false;
+  private retryBackoffMs = BACKOFF_INITIAL_MS;
 
   constructor(options: RelayAcquirerOptions) {
     this.options = options;
@@ -180,21 +224,29 @@ export class RelayAcquirer implements Acquirer {
     this.loopDone = this.loop();
   }
 
-  /** Stop the loop, abort any in-flight poll, and cut short any backoff. */
+  /**
+   * Stop the loop, abort any in-flight poll, cut short any backoff, and wait
+   * for dispatched envelopes to settle.
+   */
   async stop(): Promise<void> {
     this.running = false;
     this.abort?.abort();
     this.wakeSleep?.();
     await this.loopDone;
+    await Promise.allSettled(this.dispatches);
   }
 
   private async loop(): Promise<void> {
     while (this.running) {
       try {
+        await this.waitForDispatchCapacity();
         const received = await this.pollOnce();
         this.backoffMs = BACKOFF_INITIAL_MS;
         if (this.options.verbose && received > 0) {
-          console.log(`   [relay] processed ${received} envelope${received === 1 ? "" : "s"}`);
+          console.log(`   [relay] received ${received} envelope${received === 1 ? "" : "s"}`);
+        }
+        if (this.retryRequested && this.running) {
+          await this.rewindForRetry();
         }
       } catch (error) {
         if (!this.running) {
@@ -216,7 +268,7 @@ export class RelayAcquirer implements Acquirer {
     // All of an account's relay partitions share one sequence space, so a
     // legacy cursor stays valid after the worker gains an identity; only a
     // worker with no cursor at all starts from the registration head.
-    const cursor = stored ?? String(this.options.initialCursor ?? 0);
+    const cursor = this.fetchCursor ?? stored ?? String(this.options.initialCursor ?? 0);
     if (stored === undefined && this.options.initialCursor !== undefined) {
       this.options.workerState.setCursor(this.cursorSource, cursor);
     }
@@ -257,13 +309,79 @@ export class RelayAcquirer implements Acquirer {
       console.warn(`⚠️  [relay] ${message}`);
     }
     for (const envelope of body.events) {
-      await this.dispatch(envelope);
-      // Advance per envelope so a crash never re-delivers handled work
-      // beyond what processed_events already guards. On empty responses the
-      // local cursor is already correct (never trust the echo to move it).
-      this.options.workerState.setCursor(this.cursorSource, String(envelope.seq));
+      // On empty responses the fetch position is already correct (never
+      // trust the echo to move it).
+      this.fetchCursor = String(envelope.seq);
+      this.track(envelope);
     }
     return body.events.length;
+  }
+
+  /** Wait while the in-flight dispatch bound is reached. */
+  private async waitForDispatchCapacity(): Promise<void> {
+    while (this.running && this.dispatches.size >= MAX_IN_FLIGHT_DISPATCHES) {
+      await Promise.race(this.dispatches);
+    }
+  }
+
+  /**
+   * Start an envelope's dispatch in the background, after any earlier
+   * envelope about the same subject. A redelivery of an envelope that is
+   * still running or already settled is ignored.
+   */
+  private track(envelope: RelayEnvelope): void {
+    const state = this.window.get(envelope.seq);
+    if (state === "running" || state === "done") {
+      return;
+    }
+    this.window.start(envelope.seq);
+    const key = subjectKey(envelope);
+    const previous = this.subjects.get(key) ?? Promise.resolve();
+    const run = previous.then(() => this.dispatchTracked(envelope));
+    this.subjects.set(key, run);
+    this.dispatches.add(run);
+    void run.finally(() => {
+      this.dispatches.delete(run);
+      if (this.subjects.get(key) === run) this.subjects.delete(key);
+    });
+  }
+
+  /**
+   * Dispatch one tracked envelope. Settling commits the durable cursor as far
+   * as the window allows (so a crash never re-delivers handled work beyond
+   * what processed_events already guards); a retryable failure keeps it in
+   * the window and asks the loop to rewind.
+   */
+  private async dispatchTracked(envelope: RelayEnvelope): Promise<void> {
+    try {
+      await this.dispatch(envelope);
+    } catch {
+      // dispatch() already logged and released the claim.
+      this.window.retry(envelope.seq);
+      this.retryRequested = true;
+      return;
+    }
+    this.retryBackoffMs = BACKOFF_INITIAL_MS;
+    const committed = this.window.settle(envelope.seq);
+    if (committed !== undefined) {
+      this.options.workerState.setCursor(this.cursorSource, String(committed));
+    }
+  }
+
+  /**
+   * Fetch again from the durable cursor after a backoff, so the relay
+   * redelivers the envelope that failed. Envelopes after it that are running
+   * or settled are skipped on redelivery.
+   */
+  private async rewindForRetry(): Promise<void> {
+    this.retryRequested = false;
+    this.fetchCursor = null;
+    const delayMs = this.retryBackoffMs;
+    this.retryBackoffMs = Math.min(this.retryBackoffMs * 2, BACKOFF_MAX_MS);
+    if (this.options.verbose) {
+      console.log(`   [relay] retrying unsettled deliveries in ${Math.round(delayMs / 1000)}s`);
+    }
+    await this.sleep(delayMs);
   }
 
   private async dispatch(envelope: RelayEnvelope): Promise<void> {
@@ -278,6 +396,7 @@ export class RelayAcquirer implements Acquirer {
     if (claim === "inFlight") {
       // Another dispatcher owns this delivery. Keep the cursor here until
       // that run settles; skipping it would acknowledge unfinished work.
+      console.warn(`⏳ [relay] ${externalId} is still in flight elsewhere; will retry`);
       throw new Error(`Relay delivery ${externalId} is still in flight`);
     }
     if (claim === "handled") {

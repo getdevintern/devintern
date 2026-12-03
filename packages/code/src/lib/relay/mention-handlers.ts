@@ -7,9 +7,10 @@
  * the PR's reviews with local credentials, keeps only items that @mention the
  * bot and were not written by the bot or the worker, and hands each to the
  * fleet mention handler (push-access gate, then an address-review run with
- * the mention as feedback). Handled mentions are recorded under the same
- * `processed_events` ids the fallback mention sweep uses, so the sweep never
- * runs them a second time.
+ * the mention as feedback). A mention is claimed in flight while its run is
+ * going and recorded once settled, under the same `processed_events` ids the
+ * fallback mention sweep uses, so the sweep never runs it a second time and
+ * leaves one the relay is still running alone.
  */
 
 import {
@@ -47,7 +48,10 @@ export type RelayMentionOutcome = boolean | "deferred" | "skipped" | "interrupte
 
 export interface RelayMentionHandlerOptions {
   github: (repo: string) => RelayMentionGitHub;
-  queue: Pick<WebhookQueue, "hasProcessed" | "markProcessed">;
+  queue: Pick<
+    WebhookQueue,
+    "beginDelivery" | "completeDelivery" | "abandonDelivery" | "markProcessed"
+  >;
   handleMention: (
     repo: string,
     comment: { id: number; body: string | null; user: { login: string; type?: string } },
@@ -80,7 +84,10 @@ export function createRelayMentionHandlers(options: RelayMentionHandlerOptions):
   const { queue, handleMention, verbose } = options;
   const now = options.now ?? Date.now;
 
-  /** Run one mention unless already handled; record it once settled. */
+  /**
+   * Run one mention unless already handled or running; hold an in-flight
+   * claim during the run and record it once settled.
+   */
   const runOnce = async (
     repo: string,
     prNumber: number,
@@ -88,13 +95,22 @@ export function createRelayMentionHandlers(options: RelayMentionHandlerOptions):
     kind: MentionKind,
   ): Promise<RelayMentionOutcome> => {
     const dedupeId = mentionDedupeId(kind, item.id);
-    if (queue.hasProcessed(MENTION_DEDUPE_SOURCE, dedupeId)) {
-      if (verbose) console.log(`   [relay] mention ${dedupeId} already handled; skipping`);
+    const claim = queue.beginDelivery(MENTION_DEDUPE_SOURCE, dedupeId);
+    if (claim !== "started") {
+      if (verbose) console.log(`   [relay] mention ${dedupeId} already ${claim}; skipping`);
       return "skipped";
     }
-    const outcome = await handleMention(repo, item, prNumber, kind);
-    if (settled(outcome)) queue.markProcessed(MENTION_DEDUPE_SOURCE, dedupeId);
-    return outcome;
+    let outcome: TaskExecutionResult | undefined;
+    try {
+      outcome = await handleMention(repo, item, prNumber, kind);
+      return outcome;
+    } finally {
+      if (outcome !== undefined && settled(outcome)) {
+        queue.completeDelivery(MENTION_DEDUPE_SOURCE, dedupeId);
+      } else {
+        queue.abandonDelivery(MENTION_DEDUPE_SOURCE, dedupeId);
+      }
+    }
   };
 
   return {
