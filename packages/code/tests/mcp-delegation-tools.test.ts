@@ -255,6 +255,43 @@ describe("delegate_task", () => {
     expect(rows(dir)).toHaveLength(0);
   });
 
+  test("delegate_task and update_task accept a dependency in another repo", async () => {
+    const dir = workspace();
+    client = await connect({ workspaceDir: dir, env: {} });
+    const library = await call(client, "delegate_task", {
+      repo: "backend",
+      title: "Add the date helper",
+      body: "Add it.",
+    });
+    expect(library.isError, textOf(library)).toBeFalsy();
+    const libraryKey = library.structuredContent?.taskKey as string;
+
+    const website = await call(client, "delegate_task", {
+      repo: "web",
+      title: "Use the date helper",
+      body: "Use it.",
+      after: [libraryKey],
+    });
+    expect(website.isError, textOf(website)).toBeFalsy();
+    const websiteKey = website.structuredContent?.taskKey as string;
+    expect(rows(dir).find((row) => row.taskKey === websiteKey)?.dependsOn).toEqual([libraryKey]);
+
+    const removed = await call(client, "update_task", {
+      taskKey: websiteKey,
+      removeAfter: [libraryKey],
+    });
+    expect(removed.isError, textOf(removed)).toBeFalsy();
+    expect(removed.structuredContent).toMatchObject({ outcome: "updated", dependsOn: [] });
+
+    const readded = await call(client, "update_task", { taskKey: websiteKey, after: [libraryKey] });
+    expect(readded.isError, textOf(readded)).toBeFalsy();
+    expect(readded.structuredContent).toMatchObject({
+      outcome: "updated",
+      dependsOn: [libraryKey],
+      dependencyState: "waiting",
+    });
+  });
+
   test("allow_direct_delegation = false refuses and names propose_task", async () => {
     const dir = workspace("\n[mcp]\nallow_direct_delegation = false\n");
     expect(() => loadWorkspaceConfig(join(dir, "workspace.toml"))).not.toThrow();
