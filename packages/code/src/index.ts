@@ -235,20 +235,26 @@ runContext.autoReviewIterationCap = (() => {
   }
 })();
 
-// Resolve the final agent harness. A missing or invalid agent CLI is a setup
-// problem, not a crash: print the resolver's message without a stack trace.
-const resolvedAgent = (() => {
-  try {
-    return resolveAgentHarness(options.agentPath || options.claudePath);
-  } catch (error) {
-    console.error(`❌ ${error instanceof Error ? error.message : String(error)}`);
-    console.error("   Run `devintern doctor` to check your setup.");
-    process.exit(1);
+// Resolve the final agent harness for the task-processing path only. The
+// subcommands above have already finished (or resolve their own harness when
+// they need one); resolving here too would turn a successful `auto-merge
+// --no-review` or `whoami` into exit 1 on a machine without the agent CLI.
+// A missing or invalid agent CLI is a setup problem, not a crash: print the
+// resolver's message without a stack trace.
+if (!isSubcommand) {
+  const resolvedAgent = (() => {
+    try {
+      return resolveAgentHarness(options.agentPath || options.claudePath);
+    } catch (error) {
+      console.error(`❌ ${error instanceof Error ? error.message : String(error)}`);
+      console.error("   Run `devintern doctor` to check your setup.");
+      process.exit(1);
+    }
+  })();
+  runContext.resolvedAgent = resolvedAgent;
+  if (options.verbose) {
+    console.log(`🤖 ${resolvedAgent.harness.displayName} resolved to: ${resolvedAgent.path}`);
   }
-})();
-runContext.resolvedAgent = resolvedAgent;
-if (options.verbose) {
-  console.log(`🤖 ${resolvedAgent.harness.displayName} resolved to: ${resolvedAgent.path}`);
 }
 
 /** CLI entry: parse args, acquire lock, and process task key(s) or JQL results. */

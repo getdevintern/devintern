@@ -97,6 +97,10 @@ async function scenario(
     BUN_OPTIONS: `--preload ${PRELOAD}`,
     E2E_GITHUB_API_URL: github.url,
     NO_PROXY: "127.0.0.1,localhost,::1",
+    // `--no-review` runs no agent, so it must not need an agent CLI. Name a
+    // command that is on no PATH, so a `claude` on the contributor's PATH
+    // cannot hide a lookup that fails on a CI runner without one.
+    AGENT_CLI_PATH: "devintern-e2e-missing-agent-cli",
   });
   return {
     github,
@@ -130,7 +134,7 @@ cliTest("a safe-path-only PR with green checks merges with the requested method"
   ]);
 
   expect(result.output).toContain("🔀 Merged: every change is inside the configured safe paths");
-  expect(result.exitCode).toBe(0);
+  expect(result.exitCode, result.output).toBe(0);
   const merges = github.writes("PUT", "/merge");
   expect(merges.map((request) => request.body)).toEqual([
     { sha: github.pr.headSha, merge_method: "rebase" },
@@ -147,7 +151,7 @@ cliTest("defaults merge with squash and apply the auto-merged label", async () =
   const result = await run(SAFE);
 
   expect(result.output).toContain("🔀 Merged");
-  expect(result.exitCode).toBe(0);
+  expect(result.exitCode, result.output).toBe(0);
   expect(github.writes("PUT", "/merge").map((request) => request.body)).toEqual([
     { sha: github.pr.headSha, merge_method: "squash" },
   ]);
@@ -162,7 +166,7 @@ cliTest("a built-in deny path (.github/**) blocks the merge and labels for revie
   expect(result.output).toContain(
     "🛑 Not merging: .github/workflows/ci.yml matches deny pattern .github/**",
   );
-  expect(result.exitCode).toBe(0);
+  expect(result.exitCode, result.output).toBe(0);
   expect(github.writes("PUT", "/merge")).toEqual([]);
   expect(github.merged).toBe(false);
   expect(github.labels).toEqual(["needs-human-review"]);
@@ -185,7 +189,7 @@ cliTest("a --deny-path hit blocks the merge and applies --review-label", async (
   expect(result.output).toContain(
     "🛑 Not merging: docs/secret/keys.md matches deny pattern docs/secret/**",
   );
-  expect(result.exitCode).toBe(0);
+  expect(result.exitCode, result.output).toBe(0);
   expect(github.writes("PUT", "/merge")).toEqual([]);
   expect(github.labels).toEqual(["e2e-hold"]);
   expect(github.unexpectedRequests).toEqual([]);
@@ -196,7 +200,7 @@ cliTest("--no-review-label leaves a denied PR without any label", async () => {
   const result = await run([...SAFE, "--no-review-label"]);
 
   expect(result.output).toContain("🛑 Not merging: .github/CODEOWNERS matches deny pattern");
-  expect(result.exitCode).toBe(0);
+  expect(result.exitCode, result.output).toBe(0);
   expect(github.writes("PUT", "/merge")).toEqual([]);
   expect(github.writes("POST", "/labels")).toEqual([]);
   expect(github.labels).toEqual([]);
@@ -212,7 +216,7 @@ cliTest("a failing check run on the head (GitHub reports unstable) blocks the me
 
   expect(result.output).toContain("⏳ Not ready: Ready gate:");
   expect(result.output).toContain("ci");
-  expect(result.exitCode).toBe(0);
+  expect(result.exitCode, result.output).toBe(0);
   expect(github.writes("PUT", "/merge")).toEqual([]);
   expect(github.labels).toEqual(["needs-human-review"]);
   expect(github.comments.map((comment) => comment.body).join("\n")).toContain(
@@ -229,7 +233,7 @@ cliTest("a failure commit status blocks the merge even when GitHub reports clean
 
   expect(result.output).toContain("⏳ Not ready: Ready gate:");
   expect(result.output).toContain("legacy-ci");
-  expect(result.exitCode).toBe(0);
+  expect(result.exitCode, result.output).toBe(0);
   expect(github.writes("PUT", "/merge")).toEqual([]);
   expect(github.unexpectedRequests).toEqual([]);
 });
@@ -241,7 +245,7 @@ cliTest("a pending check blocks the merge without the review label", async () =>
   const result = await run(SAFE);
 
   expect(result.output).toContain("⏳ Not ready: Ready gate:");
-  expect(result.exitCode).toBe(0);
+  expect(result.exitCode, result.output).toBe(0);
   expect(github.writes("PUT", "/merge")).toEqual([]);
   // Pending checks usually resolve on their own: a comment, but no call for a human.
   expect(github.writes("POST", "/labels")).toEqual([]);
@@ -258,7 +262,7 @@ cliTest("a code PR outside the safe paths never merges with --no-review", async 
   expect(result.output).toContain("🛑 Not merging:");
   expect(result.output).toContain("src/index.js");
   expect(result.output).toContain("agent review is disabled");
-  expect(result.exitCode).toBe(0);
+  expect(result.exitCode, result.output).toBe(0);
   expect(github.writes("PUT", "/merge")).toEqual([]);
   expect(github.labels).toEqual(["needs-human-review"]);
   expect(github.unexpectedRequests).toEqual([]);
@@ -271,7 +275,7 @@ cliTest("--dry-run evaluates every gate but writes nothing", async () => {
   expect(result.output).toContain(
     "✅ Would merge: every change is inside the configured safe paths",
   );
-  expect(result.exitCode).toBe(0);
+  expect(result.exitCode, result.output).toBe(0);
   expect(writes(github)).toEqual([]);
   // Every gate was read: PR, reviews, files, check runs and statuses.
   const reads = github.requests.map((request) => request.path);
@@ -286,7 +290,7 @@ cliTest("a stale --expected-head refuses without merging or writing", async () =
   const result = await run([...SAFE, "--expected-head", github.pr.baseSha]);
 
   expect(result.output).toContain("⏳ Not ready: PR head moved since it was checked");
-  expect(result.exitCode).toBe(0);
+  expect(result.exitCode, result.output).toBe(0);
   expect(writes(github)).toEqual([]);
   expect(github.unexpectedRequests).toEqual([]);
 });
