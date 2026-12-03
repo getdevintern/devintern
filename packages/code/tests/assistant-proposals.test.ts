@@ -368,6 +368,44 @@ describe("assistant turns stream proposal parts", () => {
     expect(readFileSync(configPath, "utf8")).toBe(WORKSPACE_TOML);
   });
 
+  test("auto_apply holds a proposal that turns off the sandbox for a click", async () => {
+    let config: Proposal | undefined;
+    const assistant = service(
+      scripted([
+        proposalRun(() => {
+          const redacted = redactWorkspaceText(readFileSync(configPath, "utf8"));
+          const outcome = proposeWorkspaceChange(
+            { workspaceDir, store },
+            {
+              toml: `${redacted.text!}\n[assistant]\nallow_unsandboxed = true\n`,
+              baseHash: redacted.baseHash,
+            },
+          );
+          if (!outcome.ok) throw new Error(outcome.errors.join("\n"));
+          config = outcome.proposal;
+          return config;
+        }, "mcp__devintern__propose_workspace_change"),
+      ]),
+      {
+        workspace: () => ({
+          settings: { enabled: true, maxConcurrentTurns: 2, autoApply: true },
+          checkoutPaths: [],
+        }),
+      },
+    );
+    const chunks = await frames(
+      assistant.startTurn(chatRequest("c1"), { actor: "dashboard:local" }),
+    );
+    const outputs = chunks.filter((chunk) => chunk.type === "tool-output-available");
+    expect(outputs).toHaveLength(1);
+    expect(outputs[0]?.output).toEqual({
+      error: expect.stringContaining("assistant.allow_unsandboxed"),
+      autoApplied: true,
+    });
+    expect(store.get(config!.id)?.status).toBe("pending");
+    expect(readFileSync(configPath, "utf8")).toBe(WORKSPACE_TOML);
+  });
+
   test("auto_apply leaves task proposals for a click", async () => {
     const assistant = service(
       scripted([proposalRun(() => proposeTaskFor(), "mcp__devintern__propose_task")]),

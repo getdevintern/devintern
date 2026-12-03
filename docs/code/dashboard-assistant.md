@@ -75,7 +75,7 @@ harness = "claude-code"
 | `effort`               | the agent's default          | Reasoning effort: `low`, `medium`, or `high`.                  |
 | `max_concurrent_turns` | `2`                          | Replies that may run at once across all chats (1 to 16).       |
 | `allow_unsandboxed`    | `false`                      | Run the assistant without a confining sandbox (see above).     |
-| `auto_apply`           | `false`                      | Apply configuration proposals as soon as they are validated, with the same checks as **Apply**. The card shows the result and that it was applied automatically. Task and automation proposals still wait for a click. |
+| `auto_apply`           | `false`                      | Apply configuration proposals as soon as they are validated, with the same checks as **Apply**. The card shows the result and that it was applied automatically. Only changes to tracker queries, teams, repository branches, `[[routing]]`, `[[automations]]`, `[worker.schedule]`, `worktrees_ttl_days` and `max_concurrency` apply on their own. Any other setting (remotes, paths, `pipeline_file`, `env`, `[notifications]`, auto-merge, `[assistant]`, `[dashboard]`) waits for a click, because text the assistant reads (code, PRs, run logs) could steer it. Task and automation proposals also wait for a click. |
 
 Changes apply to the next message without restarting the worker.
 

@@ -45,8 +45,11 @@ function applySection(autoApply: boolean): string[] {
     ? [
         "- Auto-apply is on ([assistant] auto_apply = true): a stored config proposal is applied",
         "  right away, and the chat shows the result on its card. Check the outcome with",
-        "  `get_workspace_config` (lastApplied / lastRejected) before you report it. Task and",
-        "  automation proposals still wait for the user's click.",
+        "  `get_workspace_config` (lastApplied / lastRejected) before you report it. Only changes to",
+        "  tracker queries, teams, repo branches, routing, automations, [worker.schedule],",
+        "  worktrees_ttl_days and max_concurrency apply on their own. Any other setting (remotes,",
+        "  paths, pipeline_file, env, notifications, auto-merge, [assistant], [dashboard]) and",
+        "  task and automation proposals wait for the user's click.",
       ]
     : [
         "- Each proposal appears in the chat as a card; the user reviews it and clicks Apply",
@@ -81,6 +84,8 @@ function preamble(input: FirstTurnPromptInput): string {
     "- Delegate implementation work only with `propose_task`, and start an automation run only",
     "  with `propose_run_automation`. Never run `devintern worker add` or edit files to do either.",
     ...applySection(input.autoApply === true),
+    "- If the `devintern` MCP tools are missing, say so, show the exact TOML change for the user",
+    "  to make by hand, and suggest `devintern sandbox` to check the assistant's sandbox.",
     "- Never ask for, print or store secret values (tokens, API keys, passwords). For credentials,",
     "  send the user to `devintern worker connect` or the setup guide and let them run it.",
   ].join("\n");

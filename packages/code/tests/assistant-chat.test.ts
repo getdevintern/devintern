@@ -376,7 +376,7 @@ describe("assistant service", () => {
     expect(spec.prompt).toContain("`propose_run_automation`");
     expect(spec.prompt).toContain("`get_env_status`");
     expect(spec.prompt).toContain("devintern worker connect");
-    expect(spec.prompt).not.toContain("show the exact TOML");
+    expect(spec.prompt).toContain("If the `devintern` MCP tools are missing");
   });
 
   test("every turn gets a devintern MCP relay to a bridge it may connect to", async () => {

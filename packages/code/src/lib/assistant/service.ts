@@ -22,6 +22,7 @@ import type {
 } from "@devintern/agent-harness";
 
 import type { ApplyDeps } from "../proposals/apply";
+import { autoApplyHoldReason } from "../proposals/sensitive-config";
 import { startMcpBridge } from "../mcp/bridge";
 import type { McpBridge } from "../mcp/bridge";
 import { ProposalStore } from "../state/proposals";
@@ -366,7 +367,8 @@ export class AssistantService {
   /**
    * Emit the chunks of one agent event. A config proposal under `[assistant]
    * auto_apply` is applied first, and its card carries the apply outcome as
-   * the tool output.
+   * the tool output; one that changes a setting outside the auto-apply allowlist is held
+   * for a click instead (its card says why).
    */
   private async handleEvent(
     turn: ActiveTurn,
@@ -384,6 +386,17 @@ export class AssistantService {
       return;
     }
     turn.emit(mapped.chunks.filter((chunk) => chunk.type === "tool-input-available"));
+    // Only allowlisted settings (queries, routing, automations, schedule)
+    // apply on their own; the rest wait for a person, since the agent may
+    // have been steered by text it read.
+    const hold = autoApplyHoldReason(
+      workspaceConfigPath(this.options.workspaceDir),
+      proposal.payload.text,
+    );
+    if (hold) {
+      turn.emit(turn.adapter.toolOutputChunk(event.toolCallId, { error: hold, autoApplied: true }));
+      return;
+    }
     const applied = await this.proposals.apply(proposal.id, {
       actor: `${context.caller.actor} (auto-apply)`,
       autoApplied: true,
