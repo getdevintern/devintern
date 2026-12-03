@@ -43,13 +43,13 @@ const FAKE_SIGNATURE = "e2e-fake-signature-not-real";
 const AUTOMATION_DENIAL =
   "Automated execution detected (CI / systemd / cron) but no automation license was found.";
 const LICENSE_KEY_GUIDANCE =
-  "Set LICENSE_KEY to a Supporter, Team, or Business license key from https://devintern.com/account";
+  "Set LICENSE_KEY to a Solo, Team, or Business license key from https://devintern.com/account";
 const SIGN_IN_ALTERNATIVE = "Alternatively, sign in if your account already holds one.";
 /** Where the Worker Pilot is allowed, its sign-in leads and LICENSE_KEY is the alternative. */
 const WORKER_PILOT_SIGN_IN =
   "Sign in to start your free 14-day Worker Pilot: `devintern login` (no card required).";
 const WORKER_PILOT_LICENSE_KEY_ALTERNATIVE =
-  "Already have a Supporter, Team, or Business license? Set LICENSE_KEY in the workspace .env instead.";
+  "Already have a Solo, Team, or Business license? Set LICENSE_KEY in the workspace .env instead.";
 /** The daemon names the workspace sign-in (with `--workspace` for a non-default workspace). */
 const WORKER_DAEMON_PILOT_SIGN_IN =
   /Sign in to start your free 14-day Worker Pilot: `devintern worker login( --workspace [^`]+)?` \(no card required\)\./;

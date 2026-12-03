@@ -29,13 +29,14 @@ export function isAutomationSource(source: EntitlementSource | undefined): boole
 /**
  * Polar license-key benefit IDs that grant unattended automation, tagged with
  * the entitlement source for reporting. Under FSL interactive use is free, so
- * only automation benefits are listed: the Supporter one-time license grants
- * `solo-automation`; the Team and Business subscriptions (monthly and yearly)
- * share one reusable `team-automation` benefit.
+ * only automation benefits are listed. The Solo subscriptions (monthly and
+ * yearly) and the retired Supporter one-time license share one
+ * `solo-automation` benefit; the Team and Business subscriptions (monthly and
+ * yearly) share one reusable `team-automation` benefit.
  */
 const ALLOWED_BENEFITS: Record<string, Array<{ id: string; source: EntitlementSource }>> = {
   "devintern/code": [
-    { id: "d15d2b30-390b-45e3-8adf-b6e32080b704", source: "solo-automation" }, // Supporter (one-time)
+    { id: "d15d2b30-390b-45e3-8adf-b6e32080b704", source: "solo-automation" }, // Solo (subscription) and retired Supporter (one-time)
     { id: "5d9628d5-2ee8-44eb-9b32-f75c4c4daf0a", source: "team-automation" }, // Team/Business (subscription)
   ],
 };

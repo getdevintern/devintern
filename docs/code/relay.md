@@ -4,7 +4,7 @@ sidebarLabel: "Relay & Connections"
 description: "Use when the worker should receive PR and tracker events in seconds through the DevIntern relay instead of polling or self-hosted webhooks."
 section: "Automation"
 order: 5
-dateModified: 2026-11-26
+dateModified: 2026-12-03
 ---
 
 # Relay (Instant Events)
@@ -168,4 +168,4 @@ You can also copy `~/.devintern/state/code/.auth-session.json` from a machine wh
 
 ## Availability
 
-The relay requires a signed-in DevIntern account with automation access: an active [Worker Pilot](./worker.md#worker-pilot-and-licenses) or an automation license (Supporter, Team, or Business, or a legacy server add-on). Every integration also works with plain polling if you prefer no DevIntern infrastructure.
+The relay requires a signed-in DevIntern account with automation access: an active [Worker Pilot](./worker.md#worker-pilot-and-licenses) or an automation license (Solo, Team, or Business, or a legacy server add-on). Every integration also works with plain polling if you prefer no DevIntern infrastructure.

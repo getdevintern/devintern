@@ -6,7 +6,7 @@
  *                                       through devintern.com when Polar
  *                                       refuses the request.
  *   2. Authenticated Supabase user   → devintern.com entitlement endpoint
- *                                       (covers Supporter and Team/Business
+ *                                       (covers Solo and Team/Business
  *                                       automation licenses).
  *
  * When the check server is unreachable (network error, 5xx), a cached
@@ -56,7 +56,7 @@ export const WORKER_PILOT_DOCS_URL =
 export function workerPilotSignInMessage(loginCommand: string = "devintern worker login"): string {
   return (
     `Sign in to start your free 14-day Worker Pilot: \`${loginCommand}\` (no card required). ` +
-    "Already have a Supporter, Team, or Business license? Set LICENSE_KEY in the workspace .env instead. " +
+    "Already have a Solo, Team, or Business license? Set LICENSE_KEY in the workspace .env instead. " +
     `See ${WORKER_PILOT_DOCS_URL}`
   );
 }
@@ -69,7 +69,7 @@ export function workerPilotSignInMessage(loginCommand: string = "devintern worke
 function workerPilotOverMessage(): string {
   return (
     "Your free Worker Pilot is over and this account has no automation license. " +
-    "Set LICENSE_KEY in the workspace .env to a Supporter, Team, or Business license key from " +
+    "Set LICENSE_KEY in the workspace .env to a Solo, Team, or Business license key from " +
     `https://devintern.com/account (buy one at https://devintern.com/pricing). See ${WORKER_PILOT_DOCS_URL}`
   );
 }
@@ -84,7 +84,7 @@ function sessionRejectedMessage(loginCommand: string, reason: string | undefined
   return (
     `The license server rejected your session${reason ? ` (${reason})` : ""}. ` +
     `Sign in again: \`${loginCommand}\`. ` +
-    "Or set LICENSE_KEY in the workspace .env to a Supporter, Team, or Business license key. " +
+    "Or set LICENSE_KEY in the workspace .env to a Solo, Team, or Business license key. " +
     `See ${WORKER_PILOT_DOCS_URL}`
   );
 }
@@ -93,7 +93,7 @@ function sessionRejectedMessage(loginCommand: string, reason: string | undefined
 function noPilotGrantedMessage(reason: string | undefined): string {
   return (
     `This account has no automation license, and the license server did not grant a Worker Pilot${reason ? ` (${reason})` : ""}. ` +
-    "Set LICENSE_KEY in the workspace .env to a Supporter, Team, or Business license key from " +
+    "Set LICENSE_KEY in the workspace .env to a Solo, Team, or Business license key from " +
     `https://devintern.com/account (buy one at https://devintern.com/pricing). See ${WORKER_PILOT_DOCS_URL}`
   );
 }
@@ -147,7 +147,7 @@ export interface LicenseCheckOptions {
   /** Supabase auth config for user-based checks */
   supabaseConfig: SupabaseAuthConfig;
   /**
-   * Restrict acceptance to automation licenses only (Supporter / Team /
+   * Restrict acceptance to automation licenses only (Solo / Team /
    * Business). Used for unattended execution (systemd, cron, CI) where only
    * an automation entitlement grants the right to run.
    */
@@ -503,7 +503,7 @@ async function checkExplicitLicenseKey(
         valid: false,
         source: "license-key",
         message:
-          "Automated execution requires an automation license (Supporter, Team, or Business). " +
+          "Automated execution requires an automation license (Solo, Team, or Business). " +
           "Purchase one at https://devintern.com/pricing.",
       };
     }
@@ -726,7 +726,7 @@ function noLicenseResult(
       messages.push(`License entitlement check failed: ${entitlementCheckError}.`);
     }
     messages.push(
-      "Set LICENSE_KEY to a Supporter, Team, or Business license key from https://devintern.com/account, or purchase one at https://devintern.com/pricing.",
+      "Set LICENSE_KEY to a Solo, Team, or Business license key from https://devintern.com/account, or purchase one at https://devintern.com/pricing.",
     );
     if (!signedIn) {
       messages.push("Alternatively, sign in if your account already holds one.");
