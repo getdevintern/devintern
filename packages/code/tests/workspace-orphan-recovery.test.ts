@@ -6,11 +6,14 @@ import { join } from "path";
 import { tmpdir } from "os";
 
 import {
+  baseWorktreePath,
+  migrateWorkspaceTrackerSettings,
   recoverOrphanedWorkspaceRuns,
   scheduleOrphanPickups,
-  startInjectedTaskSweeper,
-  workspaceHasStartupWork,
-} from "../src/lib/workspace/workspace-worker";
+} from "../src/lib/workspace/worker-startup-recovery";
+import { loadWorkspaceTrackerSettings } from "../src/lib/workspace/tracker-settings";
+import { startInjectedTaskSweeper } from "../src/lib/workspace/worker-maintenance";
+import { workspaceHasStartupWork } from "../src/lib/workspace/startup-work";
 import {
   createInjectedBranchExistsProbe,
   createInjectedCommitProbe,
@@ -42,11 +45,28 @@ const fakeTracker = {
 
 const realTrackerManager = { ...(await import("../src/lib/trackers/manager")) };
 
+/** Team clients built by recovery, keyed by the team's tracker repo/project. */
+const teamClients: Array<{ trackerType: string; scope: string; commented: string[] }> = [];
+function fakeTeamClient(trackerType: string, env: Record<string, string | undefined>) {
+  const record = { trackerType, scope: env.GITHUB_REPO ?? "", commented: [] as string[] };
+  teamClients.push(record);
+  return {
+    ...fakeTracker,
+    postComment: async (key: string) => {
+      record.commented.push(key);
+    },
+    postIncompleteImplementationComment: async (key: string) => {
+      record.commented.push(key);
+    },
+  };
+}
+
 // Recovery imports the tracker manager lazily, so this mock is registered
 // before the first `recoverOrphanedWorkspaceRuns` call. Existing tests keep
 // `trackerAvailable` false to reproduce the missing-credentials path.
 mock.module("../src/lib/trackers/manager", () => ({
   ...realTrackerManager,
+  createTrackerClient: fakeTeamClient,
   TaskTrackerManager: class {
     getClient() {
       if (!trackerAvailable) throw new Error("tracker unavailable");
@@ -79,6 +99,7 @@ describe("recoverOrphanedWorkspaceRuns", () => {
 
   beforeEach(() => {
     trackerAvailable = false;
+    teamClients.length = 0;
     workspaceDir = join(
       tmpdir(),
       `orphan-workspace-${Date.now()}-${Math.random().toString(36).slice(2)}`,
@@ -153,6 +174,22 @@ describe("recoverOrphanedWorkspaceRuns", () => {
     rmSync(workspaceDir, { recursive: true, force: true });
   });
 
+  test("the tracker settings migration copies a base worktree's settings.json into workspace.toml", () => {
+    expect(baseWorktreePath(workspaceDir, "web-app")).toBe(
+      join(workspaceDir, "worktrees", "web-app", BASE_WORKTREE_NAME),
+    );
+    writeFileSync(
+      join(workspaceDir, "workspace.toml"),
+      '[defaults]\ntracker = "jira"\n\n[[repos]]\nname = "web-app"\nremote = "https://github.com/acme/web-app.git"\n',
+    );
+    migrateWorkspaceTrackerSettings(workspaceConfig(), workspaceDir);
+    const settings = loadWorkspaceTrackerSettings(workspaceDir);
+    expect(settings?.jira?.projects?.PROJ).toMatchObject({
+      inProgressStatus: "In Progress",
+      todoStatus: "To Do",
+    });
+  });
+
   test("reaps orphans and degrades to reap-only when tracker credentials are missing", async () => {
     process.env.TASK_TRACKER = "jira";
     delete process.env.JIRA_BASE_URL;
@@ -173,6 +210,150 @@ describe("recoverOrphanedWorkspaceRuns", () => {
     expect(runs).toHaveLength(1);
     expect(runs[0]?.status).toBe("failed");
     expect(runs[0]?.outcomeReason).toContain("orphaned");
+  });
+
+  describe("multi-team workspaces", () => {
+    function team(name: string, env: Record<string, string>) {
+      return { name, tracker: "github", env };
+    }
+
+    function multiTeamConfig(teams: ReturnType<typeof team>[]): WorkspaceConfig {
+      return {
+        ...workspaceConfig(),
+        defaults: { pollIntervalSeconds: 60 },
+        teams,
+      } as unknown as WorkspaceConfig;
+    }
+
+    const alpha = team("alpha", { GITHUB_TOKEN: "t", GITHUB_REPO: "acme/alpha" });
+    const beta = team("beta", { GITHUB_TOKEN: "t", GITHUB_REPO: "acme/beta" });
+
+    async function recoverCapturingWarnings(config: WorkspaceConfig) {
+      const warnings: string[] = [];
+      const warn = spyOn(console, "warn").mockImplementation((...args: unknown[]) => {
+        warnings.push(args.map(String).join(" "));
+      });
+      try {
+        const result = await recoverOrphanedWorkspaceRuns({ config, workspaceDir, dbPath });
+        return { result, warnings };
+      } finally {
+        warn.mockRestore();
+      }
+    }
+
+    test("recovers each team's orphan through that team's own client", async () => {
+      store.createRun({ origin: "task", taskKey: "20", team: "alpha", tracker: "github" });
+      store.createRun({ origin: "task", taskKey: "7", team: "beta", tracker: "github" });
+
+      const { result, warnings } = await recoverCapturingWarnings(multiTeamConfig([alpha, beta]));
+
+      expect(result.reaped).toBe(2);
+      expect(result.recovered).toBe(2);
+      const clients = teamClients.map(({ scope, commented }) => ({ scope, commented }));
+      clients.sort((a, b) => a.scope.localeCompare(b.scope));
+      expect(clients).toEqual([
+        { scope: "acme/alpha", commented: ["20"] },
+        { scope: "acme/beta", commented: ["7"] },
+      ]);
+      expect(warnings.join("\n")).not.toContain("task key alone");
+    });
+
+    test("schedules a pickup for a resumable multi-team orphan", async () => {
+      const baseWorktree = initBaseRepo();
+      execSync("git checkout -b feature/20", { cwd: baseWorktree });
+      writeFileSync(join(baseWorktree, "feature.txt"), "landed work\n", "utf8");
+      execSync("git add .", { cwd: baseWorktree });
+      execSync("git commit -m 'landed work'", { cwd: baseWorktree });
+      execSync("git checkout main", { cwd: baseWorktree });
+      const runId = store.createRun({
+        origin: "task",
+        taskKey: "20",
+        team: "alpha",
+        tracker: "github",
+        repo: "web-app",
+        branch: "feature/20",
+      });
+      store.addStage(runId, "implementation", "succeeded", undefined, '{"report":"done"}');
+
+      const { result } = await recoverCapturingWarnings(multiTeamConfig([alpha]));
+
+      expect(result.resumable.map((run) => run.id)).toEqual([runId]);
+      expect(teamClients[0]?.commented).toEqual([]);
+      const retryStore = new ScheduledRetryStore(dbPath);
+      try {
+        const claimed = retryStore.claimNext();
+        expect(claimed?.taskKey).toBe("20");
+        expect(claimed?.team).toBe("alpha");
+      } finally {
+        retryStore.close();
+      }
+    });
+
+    test("reaps orphans it cannot map, naming them, while other teams recover", async () => {
+      const removed = store.createRun({
+        origin: "task",
+        taskKey: "PROJ-1",
+        team: "removed",
+        tracker: "jira",
+      });
+      const teamless = store.createRun({ origin: "task", taskKey: "PROJ-2", tracker: "jira" });
+      const switched = store.createRun({
+        origin: "task",
+        taskKey: "PROJ-3",
+        team: "alpha",
+        tracker: "jira",
+      });
+      store.createRun({ origin: "task", taskKey: "20", team: "alpha", tracker: "github" });
+
+      const { result, warnings } = await recoverCapturingWarnings(multiTeamConfig([alpha]));
+
+      expect(result.reaped).toBe(4);
+      expect(result.recovered).toBe(1);
+      expect(teamClients.map((client) => client.commented)).toEqual([["20"]]);
+      for (const runId of [removed, teamless, switched]) {
+        expect(store.getRun(runId)?.status).toBe("failed");
+      }
+      const text = warnings.join("\n");
+      expect(text).toContain('team "removed", which is no longer configured');
+      expect(text).toContain(`run #${teamless} (PROJ-2) has no recorded team`);
+      expect(text).toContain('team "alpha" now uses github');
+    });
+
+    test("a team missing required env does not block other teams", async () => {
+      const broken = team("broken", { GITHUB_TOKEN: "t" });
+      const brokenRun = store.createRun({
+        origin: "task",
+        taskKey: "5",
+        team: "broken",
+        tracker: "github",
+      });
+      store.createRun({ origin: "task", taskKey: "20", team: "alpha", tracker: "github" });
+
+      const { result, warnings } = await recoverCapturingWarnings(multiTeamConfig([broken, alpha]));
+
+      expect(result.recovered).toBe(1);
+      expect(teamClients.map((client) => client.scope)).toEqual(["acme/alpha"]);
+      expect(store.getRun(brokenRun)?.status).toBe("failed");
+      expect(warnings.join("\n")).toContain('team "broken"');
+      expect(warnings.join("\n")).toContain("GITHUB_REPO");
+    });
+
+    test("builds no tracker client without task-origin orphans", async () => {
+      store.createRun({ origin: "error_monitor", taskKey: "sentry-1", tracker: "sentry" });
+
+      const { result } = await recoverCapturingWarnings(multiTeamConfig([alpha, beta]));
+
+      expect(result.reaped).toBe(1);
+      expect(teamClients).toHaveLength(0);
+    });
+
+    test("only builds clients for teams that have orphans", async () => {
+      store.createRun({ origin: "task", taskKey: "7", team: "beta", tracker: "github" });
+
+      await recoverCapturingWarnings(multiTeamConfig([alpha, beta]));
+
+      expect(teamClients.map((client) => client.scope)).toEqual(["acme/beta"]);
+    });
   });
 
   test("leaves terminal history untouched", async () => {

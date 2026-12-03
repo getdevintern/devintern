@@ -22,8 +22,9 @@ import {
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { previewReport, submitReport } from "@/lib/api";
-import type { ReportDraft, ReportPreview, RunRecord, RunStatus } from "@/lib/api";
+import type { RunRecord, RunStatus } from "@/lib/api";
+import { previewReport, submitReport } from "@/lib/report-api";
+import type { ReportDraft, ReportPreview } from "@/lib/report-api";
 import { OUTCOME_CLASS_META, runCause, workStatusText } from "@/lib/run-outcome";
 import { formatDuration } from "@/lib/utils";
 import {
@@ -177,8 +178,23 @@ function Check({ children }: { children: ReactNode }) {
   );
 }
 
+type ReadinessSummary = NonNullable<ReportPreview["attachments"]["readiness"]>;
+
+/** One line for the readiness section, matching `devintern report`'s preview. */
+function readinessLine(readiness: ReadinessSummary): string {
+  if (readiness.error) return `Worker readiness: not attached (${readiness.error})`;
+  const parts = [`${readiness.checks} doctor check(s)`];
+  if (readiness.failing.length > 0) parts.push(`failing: ${readiness.failing.join(", ")}`);
+  if (readiness.warnings > 0) parts.push(`${readiness.warnings} warning(s)`);
+  if (readiness.sandbox) {
+    parts.push(`sandbox: ${readiness.sandbox}${readiness.sandboxFails ? " (next run fails)" : ""}`);
+  }
+  return `Worker readiness: ${parts.join(", ")}`;
+}
+
 function AttachmentList({ preview }: { preview: ReportPreview }) {
-  const { environment, run, logs, evidenceCount, identifiersShared } = preview.attachments;
+  const { environment, run, logs, readiness, evidenceCount, identifiersShared } =
+    preview.attachments;
   return (
     <ul className="space-y-1 text-[0.8125rem]">
       <Check>
@@ -205,6 +221,18 @@ function AttachmentList({ preview }: { preview: ReportPreview }) {
           {log.truncated ? " (tail)" : ""}
         </Check>
       ))}
+      {readiness ? (
+        readiness.error ? (
+          <li>
+            <span className="text-muted-foreground" aria-hidden="true">
+              •
+            </span>{" "}
+            {readinessLine(readiness)}
+          </li>
+        ) : (
+          <Check>{readinessLine(readiness)}</Check>
+        )
+      ) : null}
       {evidenceCount > 0 ? <Check>Evidence: {evidenceCount} item(s)</Check> : null}
       <li>
         <span className="text-muted-foreground" aria-hidden="true">

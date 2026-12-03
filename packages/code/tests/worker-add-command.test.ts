@@ -35,7 +35,7 @@ import {
   writeWorkerStartMarker,
 } from "../src/lib/workspace/paths";
 import { loadWorkspaceConfig } from "../src/lib/workspace/config";
-import { recoverOrphanedWorkspaceRuns } from "../src/lib/workspace/workspace-worker";
+import { recoverOrphanedWorkspaceRuns } from "../src/lib/workspace/worker-startup-recovery";
 import { InjectedTaskAcquirer } from "../src/lib/workspace/injected-acquirer";
 import {
   readProcessStartTime,

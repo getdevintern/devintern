@@ -1,8 +1,8 @@
 /**
  * Messages and process probes for injected-task startup recovery.
  *
- * Kept out of `workspace-worker.ts` so the daemon module stays within its
- * lint budget while the recovery rules remain independently readable.
+ * Kept out of the worker composition root so the recovery rules remain
+ * independently readable.
  */
 
 import { execFileSync } from "child_process";

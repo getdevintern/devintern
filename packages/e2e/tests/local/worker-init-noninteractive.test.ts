@@ -9,7 +9,15 @@
  * wants it) a stub `claude` CLI; see `helpers/worker-init.ts`.
  */
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { cliPath } from "../../helpers/fixture-workspace";
 import { checkedCommand } from "../../helpers/process";
@@ -154,6 +162,60 @@ cliTest(
 );
 
 cliTest(
+  "worker init --non-interactive: a missing MARKDOWN_TASKS_DIR is created, and a re-run is unchanged",
+  async () => {
+    await withFixture(async (fixture) => {
+      const tasksDir = join(fixture.root, "new-tasks");
+      const envFile = join(fixture.root, "markdown.env");
+      writeFileSync(envFile, `MARKDOWN_TASKS_DIR=${tasksDir}\n`, { mode: 0o600 });
+
+      const result = await fixture.init(["--env-file", envFile, "--json"]);
+      expect(result.exitCode, result.stderr).toBe(0);
+      expectNoStackTrace(result);
+      const report = parseReport(result.stdout);
+      expect(report.result).toBe("success");
+      expect(statSync(tasksDir).isDirectory()).toBe(true);
+      expect(report.warnings).toContain(
+        `Created the markdown tasks folder ${tasksDir} (MARKDOWN_TASKS_DIR); add your task files there.`,
+      );
+      const query = report.checks.find((check) => check.name === "query");
+      expect(query).toMatchObject({ status: "warn" });
+      expect(query!.message).toContain("0 tasks match");
+
+      const again = parseReport((await fixture.init(["--env-file", envFile, "--json"])).stdout);
+      expect(again.result).toBe("unchanged");
+      expect(
+        (again.warnings ?? []).some((warning) => warning.startsWith("Created the markdown")),
+      ).toBe(false);
+    });
+  },
+  180_000,
+);
+
+cliTest(
+  "worker init --non-interactive: a failed run removes the MARKDOWN_TASKS_DIR it created",
+  async () => {
+    await withFixture(async (fixture) => {
+      const tasksDir = join(fixture.root, "new-tasks");
+      // The registered repository's remote is gone, so the repo check fails.
+      rmSync(fixture.remoteDir, { recursive: true, force: true });
+
+      const result = await fixture.init(["--json"], { env: { MARKDOWN_TASKS_DIR: tasksDir } });
+      expect(result.exitCode).toBe(1);
+      expectNoStackTrace(result);
+      const report = parseReport(result.stdout);
+      expect(report.result).toBe("failure");
+      expect(report.checks.find((check) => check.name === "repo")?.status).toBe("fail");
+      expect(existsSync(tasksDir)).toBe(false);
+      expect(
+        (report.warnings ?? []).some((warning) => warning.startsWith("Created the markdown")),
+      ).toBe(false);
+    });
+  },
+  180_000,
+);
+
+cliTest(
   "worker init --non-interactive: no agent CLI on PATH fails the harness check with exit 1",
   async () => {
     await withFixture(
@@ -181,10 +243,12 @@ cliTest(
   async () => {
     await withFixture(async (fixture) => {
       // Missing flags, text mode: every missing flag and variable in one line.
+      // Jira has a default query (open tickets labeled `devintern`), so
+      // `--task-query` is not among them.
       expectInputError(
         fixture,
         await fixture.run(["worker", "init", "--non-interactive", "--tracker", "jira"]),
-        "missing: --task-query, JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN.",
+        "missing: JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN.",
       );
 
       // Missing flags, JSON mode: the error is in the document, stderr stays empty.
@@ -327,8 +391,10 @@ cliTest(
       expect(refused.stdout).toBe("");
       expect(outputLines(refused.stderr)).toEqual([
         `❌ ${fixture.configPath} already exists with other settings; nothing was changed. Pass --yes to update its tracker, task_query, and repository entries (all other settings are kept).`,
-        expect.stringContaining("--task-query 'status=ready' --repo-from-cwd --yes --json"),
+        expect.stringContaining("--task-query 'status=ready' --repo-from-cwd --yes"),
       ]);
+      // Text output is for a person: the rerun hint leaves out the agent's --json.
+      expect(refused.stderr).not.toContain("--json");
       expect(readFileSync(fixture.configPath, "utf8")).toBe(configBefore);
       expect(fixture.hash(fixture.envPath)).toBe(envBefore);
 
@@ -464,6 +530,30 @@ cliTest(
     });
   },
   240_000,
+);
+
+cliTest(
+  "worker init --non-interactive --start: with only sign-in left it records the intent and shrinks the next steps",
+  async () => {
+    await withFixture(async (fixture) => {
+      const result = await fixture.init(["--start", "--json"], {
+        env: { DEVINTERN_SKIP_LICENSE_CHECK: "0" },
+      });
+      expect(result.exitCode, result.stdout + result.stderr).toBe(2);
+      expectNoStackTrace(result);
+      const report = parseReport(result.stdout);
+      expect(report.result).toBe("action_required");
+      expect(report.start).toEqual({ result: "after_sign_in" });
+      // The completing `worker login` pairs the relay and starts the service,
+      // so neither is a separate step.
+      expect(report.nextSteps.map((step) => step.id)).toEqual(["sign-in"]);
+      const intentPath = join(fixture.workspaceDir, "state", "code", "start-after-sign-in.json");
+      expect(existsSync(intentPath)).toBe(true);
+      expect(JSON.parse(readFileSync(intentPath, "utf8"))).toMatchObject({ relay: true });
+      expect(fixture.workspaceFiles()).not.toContain("devintern-worker.service");
+    });
+  },
+  120_000,
 );
 
 cliTest(

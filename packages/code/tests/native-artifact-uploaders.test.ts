@@ -277,7 +277,9 @@ describe("native GitLab uploads", () => {
     const headers = upload.init?.headers as Record<string, string>;
     expect(headers["PRIVATE-TOKEN"]).toBe("glpat");
     expect(headers["Content-Type"]).toBeUndefined();
-    const file = (upload.init?.body as FormData).get("file") as File;
+    const body = upload.init?.body;
+    expect(body).toBeInstanceOf(FormData);
+    const file = (body as FormData).get("file") as File;
     expect(file.name).toBe("screen.png");
     expect(file.size).toBe(png.byteLength);
   });

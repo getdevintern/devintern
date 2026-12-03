@@ -20,6 +20,16 @@ import { RunStore } from "../../../code/src/lib/state/run-recorder";
 import { WebhookQueue } from "../../../code/src/lib/state/webhook-queue";
 import { WorkerState } from "../../../code/src/lib/state/worker-state";
 import { DELEGATED_RUN, DELEGATING_AUTOMATION, seedLineage } from "./seed-lineage";
+import {
+  FEATURED,
+  FEATURED_DESCRIPTION,
+  FEATURED_REVIEW_SUMMARY,
+  FEATURED_VERIFIED_SHA,
+  featuredDelivery,
+  featuredReviewDetail,
+} from "./seed-featured";
+import { SHIPPED_AUTOMATION_RUNS, seedAutoMergeHold, seedAutoMerges } from "./seed-pr-activity";
+import { seedRetries } from "./seed-retries";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -249,8 +259,6 @@ const CRONS: Record<string, string> = {
   "docs-drift": "0 10 * * 4",
   "security-audit": "0 8 * * 3",
 };
-
-const FEATURED = "PROJ-1842";
 
 const RUNS: DemoRun[] = [
   // Three tasks in flight at once (max_concurrency = 3), one per repository.
@@ -672,6 +680,9 @@ RUNS.push({
   pr: 4403,
 });
 
+// Automation runs that did their job without opening a PR (Stats "shipped").
+RUNS.push(...SHIPPED_AUTOMATION_RUNS);
+
 // Cron automations ran at their real last occurrence.
 for (const [id, cron] of Object.entries(CRONS)) {
   const latest = RUNS.filter((r) => r.automation === id).sort((a, b) => a.start - b.start)[0];
@@ -694,16 +705,7 @@ RUNS.push({
 });
 
 const DESCRIPTIONS: Record<string, string> = {
-  [FEATURED]: `# Rate limit the password reset endpoint
-
-\`POST /v1/auth/password-reset\` can be called without limits, so an attacker can flood a user's inbox or probe which addresses are registered.
-
-**Acceptance criteria**
-
-- Limit to 5 requests per hour per email address and 20 per hour per IP.
-- Return \`429\` with a \`Retry-After\` header once a limit is hit.
-- Respond identically whether or not the account exists.
-- Cover the limits with tests.`,
+  [FEATURED]: FEATURED_DESCRIPTION,
 };
 
 function descriptionFor(run: DemoRun): string | undefined {
@@ -776,10 +778,12 @@ for (const run of sorted) {
   );
   seedStages(id, run, started);
   if (run.pr && run.status === "succeeded" && run.origin !== "pr_mention") {
+    const mergedAt = run.open ? null : (finished ?? started);
     db.run(
       `INSERT INTO agent_prs (provider, instance_url, project_path, change_number, web_url,
-         repo, pr_number, branch, task_key, ticket_url, state, created_at, updated_at)
-       VALUES ('github', 'https://github.com', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         repo, pr_number, branch, task_key, ticket_url, state, close_reason,
+         merged_at, host_merged_at, created_at, updated_at)
+       VALUES ('github', 'https://github.com', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         `acme/${run.repo}`,
         run.pr,
@@ -790,6 +794,9 @@ for (const run of sorted) {
         run.key ?? null,
         ticketUrl(run) ?? null,
         run.open ? "open" : "closed",
+        run.open ? null : "merged",
+        mergedAt,
+        mergedAt,
         finished ?? started,
         finished ?? started,
       ],
@@ -915,22 +922,19 @@ function seedStages(runId: number, run: DemoRun, started: number): void {
       summary: featured
         ? "Unit and integration tests pass; limits verified at the boundary."
         : "Tests pass.",
+      ...(featured ? { commitSha: FEATURED_VERIFIED_SHA } : {}),
     },
   );
   stage(
     "auto_review",
     "succeeded",
-    featured ? "Approved after 1 iteration; no blocking findings." : "Approved after 1 iteration.",
+    featured ? FEATURED_REVIEW_SUMMARY : "Approved after 1 iteration.",
     at(0.94),
-    {
-      iterations: 1,
-      success: true,
-      finalFeedback: {
-        summary: featured ? "Approved after 1 iteration; no blocking findings." : "Approved.",
-        items: [],
-      },
-    },
+    featured
+      ? featuredReviewDetail()
+      : { iterations: 1, success: true, finalFeedback: { summary: "Approved.", items: [] } },
   );
+  if (featured) featuredDelivery(stage, at(0.98));
   stage("outcome", "succeeded", defaultReason(run), at(1));
 }
 
@@ -973,6 +977,10 @@ for (const id of [
   );
 }
 
+seedAutoMergeHold({ db, store, startedAt: ago(35) });
+// Auto-merge merged some agent PRs, and a few teammates' PRs (Stats "shipped").
+seedAutoMerges({ db, store, runs: RUNS, ago });
+seedRetries({ db, store, dbPath, ago });
 const delegatingRunId = idByAutomation.get(DELEGATING_AUTOMATION);
 if (delegatingRunId !== undefined) {
   seedLineage({
@@ -984,7 +992,6 @@ if (delegatingRunId !== undefined) {
     createdAt: ago(delegatingStart - 5),
   });
 }
-
 db.close();
 store.close();
 state.close();

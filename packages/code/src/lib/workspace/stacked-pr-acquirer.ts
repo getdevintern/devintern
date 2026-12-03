@@ -7,6 +7,7 @@
  * so their stacked PRs keep their base until a human retargets them.
  */
 
+import { isAutomationsOnly } from "./worker-mode";
 import { startFirstTickInBackground } from "../acquirers/background-tick";
 import { parseEnvInteger } from "../config/env-integer";
 import type { StackHost } from "../dependencies/stack-maintainer";
@@ -205,7 +206,10 @@ export async function createStackedPrGitHubResolver(
   return createFleetGitHubClientResolver(config, workspaceDir, usesHostedApp, ClientClass);
 }
 
-/** Build the fleet stacked-PR acquirer. */
+/**
+ * Build the fleet stacked-PR acquirer: a one-element list, empty in
+ * automations-only mode (no PRs to keep stacked).
+ */
 export async function buildStackedPrAcquirer(options: {
   config: WorkspaceConfig;
   workspaceDir: string;
@@ -213,8 +217,9 @@ export async function buildStackedPrAcquirer(options: {
   /** Run registry for the busy check; defaults to the workspace DB. */
   runStore?: Pick<RunStore, "listRuns">;
   repoManager: RepoManager;
-}): Promise<StackedPrAcquirer> {
+}): Promise<StackedPrAcquirer[]> {
   const { config, workspaceDir, store, repoManager } = options;
+  if (isAutomationsOnly(config)) return [];
   const runStore = options.runStore ?? new RunStore(workspaceDbPath(workspaceDir));
   const gh = await createStackedPrGitHubResolver(config, workspaceDir);
   const maintainer = new StackMaintainer({
@@ -232,11 +237,13 @@ export async function buildStackedPrAcquirer(options: {
     }),
     isPrBusy: createPrBusyChecker(config, runStore),
   });
-  return new StackedPrAcquirer(
-    maintainer,
-    parseEnvInteger("WORKER_STACKED_PRS_INTERVAL_SECONDS", DEFAULT_STACKED_PR_INTERVAL_SECONDS, {
-      min: 5,
-    }),
-    () => store.isClosed(),
-  );
+  return [
+    new StackedPrAcquirer(
+      maintainer,
+      parseEnvInteger("WORKER_STACKED_PRS_INTERVAL_SECONDS", DEFAULT_STACKED_PR_INTERVAL_SECONDS, {
+        min: 5,
+      }),
+      () => store.isClosed(),
+    ),
+  ];
 }

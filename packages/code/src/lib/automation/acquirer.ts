@@ -1,8 +1,5 @@
 import { randomUUID } from "crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
-import { spawn } from "child_process";
-import type { ChildProcess } from "child_process";
-import { tmpdir } from "os";
+import { mkdirSync, writeFileSync } from "fs";
 import { join } from "path";
 
 import type { Acquirer } from "../../worker";
@@ -10,24 +7,22 @@ import type { AutomationConfig } from "./config";
 import type { AgentSelection } from "../agent/selection";
 import { automationTaskArgs, nextScheduleOccurrence } from "./config";
 import { AutomationStateStore } from "./state";
+import type { AutomationDeferral } from "./state";
+import { spawnAutomationProcess } from "./automation-process";
+import type { SpawnedAutomationRun } from "./automation-process";
+import { automationDeferralMessage, usageLimitNextDue } from "./usage-limit-catch-up";
 import { workerTaskArgs } from "../acquirers/task-polling";
-import {
-  applyAgentSelectionEnv,
-  pickAgentSelection,
-  pinnedHarnessChildEnv,
-} from "../agent/selection";
-import { automationsDir } from "../workspace/paths";
+import { applyAgentSelectionEnv, pickAgentSelection } from "../agent/selection";
+import { automationsDir, resolveWorkspaceDir } from "../workspace/paths";
+import { automationPromptView, loadAutomationPrompt } from "./prompt";
 import { RUN_ORIGIN_ENV } from "../observability/analytics";
 import type { RunOrigin } from "../state/run-recorder";
-import { readRunOutcomeHint, RUN_OUTCOME_FILE_ENV } from "../worker/run-outcome-protocol";
 import type { RunOutcomeHint } from "../worker/run-outcome-protocol";
 import { getWorkerFailover, harnessBlockedReason } from "../worker/failover";
-import {
-  HARNESS_UNAVAILABLE_EXIT_CODE,
-  readUsageLimitHint,
-  USAGE_LIMIT_EXIT_CODE,
-  USAGE_LIMIT_FILE_ENV,
-} from "../worker/usage-limit-protocol";
+
+export { spawnAutomationProcess } from "./automation-process";
+export type { SpawnedAutomationRun } from "./automation-process";
+export { automationDeferralMessage, catchUpJitterMs } from "./usage-limit-catch-up";
 
 /** Environment markers the task pipeline reads to attribute scheduled runs. */
 export const AUTOMATION_ORIGIN_ENV = RUN_ORIGIN_ENV;
@@ -37,7 +32,6 @@ export const MANUAL_ORIGIN_ENV_VALUE = "manual";
 
 const LEASE_MS = 2 * 60_000;
 const HEARTBEAT_MS = 30_000;
-const TERMINATION_GRACE_MS = 5_000;
 export const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 export interface AutomationRunContext {
@@ -50,16 +44,6 @@ export interface AutomationRunContext {
    */
   taskFileDir?: string;
   release(): void | Promise<void>;
-}
-
-export interface SpawnedAutomationRun {
-  completion: Promise<boolean>;
-  terminate(): void;
-  /**
-   * Terminal status the child recorded, read after a clean exit. A clean exit
-   * can still be an escalated run (the agent reported its goal as blocked).
-   */
-  outcome?(): RunOutcomeHint | undefined;
 }
 
 /**
@@ -134,11 +118,21 @@ export interface AutomationScheduleStatus extends AgentSelection {
   cron?: string;
   interval?: string;
   repo?: string;
+  /** Prompt text; for a `prompt_file` entry, the file's current contents. */
   prompt: string;
+  /** `prompt_file` as configured, when the prompt lives in a file. */
+  promptFile?: string;
+  /** Why the `prompt_file` could not be read; `prompt` is empty then. */
+  promptError?: string;
   /** Whether occurrences open a pull request (opt-in; default off). */
   openPr?: boolean;
   /** Durable next occurrence (epoch ms); absent before first registration. */
   nextDueAt?: number;
+  /**
+   * Usage-limit deferral not yet followed by a started run, while its reset
+   * time is still ahead: the reset time and the harness, when known.
+   */
+  deferral?: { until: number; harness?: string };
   /** Estimation sweeps: tracker query selecting the tickets to estimate. */
   query?: string;
   /** Estimation sweeps: `[[teams]]` name whose tracker the sweep uses. */
@@ -199,6 +193,8 @@ export interface AutomationAcquirerOptions {
    * for unpinned entries, the pinned harness's own window otherwise.
    */
   harnessBlockedUntil?: (automation: AutomationConfig) => number | null;
+  /** Workspace home that relative `prompt_file` paths start at; defaults to the resolved one. */
+  workspaceDir?: string;
 }
 
 interface ActiveAutomationRun {
@@ -215,15 +211,12 @@ interface ActiveAutomationRun {
 export function defaultHarnessBlockedUntil(automation: AutomationConfig): number | null {
   const failover = getWorkerFailover();
   if (!failover) return null;
-  const windows = failover.windows();
   if (automation.harness) {
-    const until = windows[automation.harness];
-    return until !== undefined && until > Date.now() ? until : null;
+    // Includes windows recorded by earlier runs pinned to this harness.
+    return failover.limitedUntil(automation.harness);
   }
   if (!failover.allExhausted()) return null;
-  const now = Date.now();
-  const until = Math.min(...Object.values(windows).filter((value) => value > now));
-  return Number.isFinite(until) ? until : now;
+  return failover.chainUsableAtMs() ?? Date.now();
 }
 
 /** Calculate the first future occurrence after `afterMs` (cron uses host timezone). */
@@ -393,9 +386,25 @@ export class AutomationAcquirer implements Acquirer {
       const blockedUntil = this.harnessBlockedUntil(automation);
       if (blockedUntil !== null) {
         const skipNow = this.now();
-        if (this.store.skipDue(stateId, skipNow, nextAutomationDue(automation, skipNow))) {
+        // Missed occurrences collapse: each skip replaces the cursor, so at
+        // most one catch-up run follows the reset.
+        const next = usageLimitNextDue(
+          automation,
+          stateId,
+          nextAutomationDue(automation, skipNow),
+          blockedUntil,
+          skipNow,
+        );
+        const deferral = { untilMs: blockedUntil, harness: automation.harness };
+        if (this.store.skipDue(stateId, skipNow, next.nextDueAt, deferral, next.catchUp)) {
           console.warn(
-            `⏭️  [${kind}:${automation.id}] occurrence skipped: ${harnessBlockedReason(blockedUntil)}`,
+            next.catchUp
+              ? `⏳ [${kind}:${automation.id}] occurrence deferred: ` +
+                  `${harnessBlockedReason(blockedUntil)}; catching up at ` +
+                  new Date(next.nextDueAt).toISOString()
+              : `⏭️  [${kind}:${automation.id}] occurrence skipped: ` +
+                  `${harnessBlockedReason(blockedUntil)}; next occurrence ` +
+                  new Date(next.nextDueAt).toISOString(),
           );
         }
         continue;
@@ -455,10 +464,11 @@ export class AutomationAcquirer implements Acquirer {
           continue;
         }
         console.log(`\n⏰ [${kind}:${automation.id}] starting scheduled run`);
+        const runnable = this.withPromptText(automation);
         const run = this.options.spawnRun
-          ? this.options.spawnRun(automation, context)
+          ? this.options.spawnRun(runnable, context)
           : defaultSpawnRun(
-              automation,
+              runnable,
               context,
               this.resolveAutomationArgs(automation),
               "scheduled",
@@ -498,15 +508,21 @@ export class AutomationAcquirer implements Acquirer {
       trigger,
     };
     active.lifecycle = run.completion
-      .then((ok) =>
+      .then((ok) => {
+        const deferral = ok ? undefined : run.deferral?.();
+        if (deferral) {
+          this.settleDeferral(automation, stateId, deferral, trigger);
+          return;
+        }
         console.log(
           automationCompletionMessage(
             `${kind}:${automation.id}`,
             ok,
             ok ? run.outcome?.() : undefined,
+            trigger === "manual" ? "manual run " : "",
           ),
-        ),
-      )
+        );
+      })
       .catch((error) => console.error(`❌ [${kind}:${automation.id}] ${(error as Error).message}`))
       .finally(async () => {
         try {
@@ -521,17 +537,47 @@ export class AutomationAcquirer implements Acquirer {
   }
 
   /**
-   * Dashboard "Run now": execute one automation occurrence immediately through
-   * the same pipeline a scheduled run uses (context resolution, task-file
-   * materialization, CLI subprocess), attributed with the `manual` origin so
-   * run history distinguishes it from scheduled runs.
-   *
-   * The manual run holds the automation's overlap lease while active, so a
-   * scheduled occurrence coming due mid-run is coalesced (skipped) instead of
-   * running concurrently, and a second manual trigger is rejected while one
-   * is in flight.
+   * Record a run that ended deferred on a usage limit. A scheduled run moves
+   * the cursor up to one catch-up run after the reset (unless the job opted
+   * out); a manual run is never re-queued.
    */
-  async triggerManual(automationId: string): Promise<ManualTriggerOutcome> {
+  private settleDeferral(
+    automation: AutomationConfig,
+    stateId: string,
+    deferral: AutomationDeferral,
+    trigger: AutomationActivity["trigger"],
+  ): void {
+    const label = `${this.jobKind()}:${automation.id}`;
+    const subject = trigger === "manual" ? "manual run " : "";
+    const current = this.store.get(stateId)?.nextDueAt;
+    let next: { nextDueAt?: number; catchUp: boolean } = { nextDueAt: current, catchUp: false };
+    if (trigger === "scheduled" && current !== undefined) {
+      next = usageLimitNextDue(automation, stateId, current, deferral.untilMs, this.now());
+    }
+    const nextDueAt = this.store.recordDeferral(
+      stateId,
+      deferral,
+      next.catchUp ? next.nextDueAt : undefined,
+    );
+    console.warn(
+      automationDeferralMessage(
+        label,
+        deferral,
+        { catchUp: next.catchUp, nextDueAt: nextDueAt ?? undefined },
+        subject,
+      ),
+    );
+  }
+
+  /**
+   * Why "Run now" cannot start this automation, or the entry and its runnable
+   * copy (prompt file read now) when it can.
+   */
+  private manualRunTarget(
+    automationId: string,
+  ):
+    | { ok: true; automation: AutomationConfig; runnable: AutomationConfig }
+    | { ok: false; reason: string } {
     const automation = this.options.automations.find((item) => item.id === automationId);
     if (!automation) {
       return { ok: false, reason: `automation "${automationId}" is not configured` };
@@ -555,6 +601,28 @@ export class AutomationAcquirer implements Acquirer {
     if (blockedUntil !== null) {
       return { ok: false, reason: harnessBlockedReason(blockedUntil) };
     }
+    try {
+      return { ok: true, automation, runnable: this.withPromptText(automation) };
+    } catch (error) {
+      return { ok: false, reason: (error as Error).message };
+    }
+  }
+
+  /**
+   * Dashboard "Run now": execute one automation occurrence immediately through
+   * the same pipeline a scheduled run uses (context resolution, task-file
+   * materialization, CLI subprocess), attributed with the `manual` origin so
+   * run history distinguishes it from scheduled runs.
+   *
+   * The manual run holds the automation's overlap lease while active, so a
+   * scheduled occurrence coming due mid-run is coalesced (skipped) instead of
+   * running concurrently, and a second manual trigger is rejected while one
+   * is in flight.
+   */
+  async triggerManual(automationId: string): Promise<ManualTriggerOutcome> {
+    const target = this.manualRunTarget(automationId);
+    if (!target.ok) return target;
+    const { automation, runnable } = target;
 
     const stateId = this.stateId(automation);
     const state = this.store.get(stateId);
@@ -569,7 +637,16 @@ export class AutomationAcquirer implements Acquirer {
     if (state.leaseOwner && (state.leaseExpiresAt ?? 0) > now) {
       return { ok: false, reason: `automation "${automationId}" is already running` };
     }
-    if (!this.store.acquireManual(stateId, this.owner, this.now(), leaseMs)) {
+    const acquireNow = this.now();
+    if (
+      !this.store.acquireManual(
+        stateId,
+        this.owner,
+        acquireNow,
+        leaseMs,
+        nextAutomationDue(automation, acquireNow),
+      )
+    ) {
       return {
         ok: false,
         reason: `could not acquire the run slot for "${automationId}"; try again`,
@@ -629,9 +706,9 @@ export class AutomationAcquirer implements Acquirer {
     let run: SpawnedAutomationRun;
     try {
       run = this.options.spawnManualRun
-        ? this.options.spawnManualRun(automation, context)
+        ? this.options.spawnManualRun(runnable, context)
         : spawnManualAutomationRun(
-            automation,
+            runnable,
             context,
             this.resolveAutomationArgs(automation),
             this.options.terminationGraceMs,
@@ -653,6 +730,7 @@ export class AutomationAcquirer implements Acquirer {
 
   /** Dashboard catalog: every configured schedule with its durable next-due state. */
   listSchedules(): AutomationScheduleStatus[] {
+    const now = this.now();
     return this.options.automations.map((automation) => {
       const state = this.store.get(this.stateId(automation));
       const activity = this.activityOf(automation);
@@ -663,12 +741,40 @@ export class AutomationAcquirer implements Acquirer {
         cron: automation.cron,
         interval: automation.interval,
         repo: automation.repo,
-        prompt: automation.prompt,
+        ...automationPromptView(automation, this.workspaceDir()),
         openPr: automation.openPr === true,
         ...pickAgentSelection(automation),
         nextDueAt: state?.nextDueAt,
+        // A deferral is only news until its limit resets: past that the row
+        // keeps it (only a started run clears it), but it is no longer true.
+        ...(state?.deferredUntil !== undefined && state.deferredUntil > now
+          ? {
+              deferral: {
+                until: state.deferredUntil,
+                ...(state.deferredHarness ? { harness: state.deferredHarness } : {}),
+              },
+            }
+          : {}),
       };
     });
+  }
+
+  private workspaceDir(): string {
+    return this.options.workspaceDir ?? resolveWorkspaceDir();
+  }
+
+  /**
+   * The entry with its prompt text inline. A `prompt_file` is read now, so an
+   * edit applies to the next occurrence without a reload.
+   *
+   * @throws When the prompt file is missing, unreadable, or empty
+   */
+  private withPromptText(automation: AutomationConfig): AutomationConfig {
+    if (automation.promptFile === undefined) return automation;
+    const loaded = loadAutomationPrompt(automation, this.workspaceDir());
+    if (!loaded.ok) throw new Error(`cannot start: ${loaded.problem}`);
+    const { promptFile: _promptFile, ...inline } = automation;
+    return { ...inline, prompt: loaded.text };
   }
 
   /** Per-run CLI args: per-automation policy first, then the shared defaults. */
@@ -737,6 +843,15 @@ export function automationTaskDir(context: AutomationRunContext): string {
   return context.taskFileDir ?? automationsDir();
 }
 
+function inlinePromptText(automation: AutomationConfig): string {
+  if (automation.prompt === undefined) {
+    throw new Error(
+      `automation "${automation.id}": prompt_file must be read before the run starts`,
+    );
+  }
+  return automation.prompt.trim();
+}
+
 /**
  * Materialize the automation prompt as a local markdown task file so the
  * regular task pipeline can process it like any other tracker-less task.
@@ -756,7 +871,7 @@ export function writeAutomationTaskFile(
     "",
     `# ${automation.id}`,
     "",
-    automation.prompt.trim(),
+    inlinePromptText(automation),
     "",
   ].join("\n");
   writeFileSync(filePath, body);
@@ -821,170 +936,4 @@ export function spawnManualAutomationRun(
     MANUAL_ORIGIN_ENV_VALUE,
     terminationGraceMs,
   );
-}
-
-/**
- * Spawn one isolated automation subprocess (the normal CLI pipeline for the
- * materialized task file) and terminate its process tree within a bound.
- */
-export function spawnAutomationProcess(
-  executable: string,
-  args: string[],
-  options: {
-    cwd: string;
-    env: Record<string, string | undefined>;
-    /**
-     * Explicit harness pinned by the scheduled entry (`harness` field). When
-     * set, the child is pinned to it and the workspace failover overlay is
-     * skipped so the entry always uses the agent it named. Entries without a
-     * `harness` keep normal workspace failover.
-     */
-    harnessPin?: string;
-    terminationGraceMs?: number;
-  },
-): SpawnedAutomationRun {
-  const detached = process.platform !== "win32";
-  let child: ChildProcess | null = null;
-  let terminating = false;
-  let exitResult: boolean | undefined;
-  let terminationTimer: ReturnType<typeof setTimeout> | undefined;
-  let hintDir: string | undefined;
-  let outcomeHint: RunOutcomeHint | undefined;
-  const outcomeDir = mkdtempSync(join(tmpdir(), "devintern-run-outcome-"));
-  const outcomePath = join(outcomeDir, "outcome.json");
-  let settle!: (ok: boolean) => void;
-  const completion = new Promise<boolean>((resolve) => {
-    settle = (ok) => {
-      if (ok) outcomeHint = readRunOutcomeHint(outcomePath);
-      rmSync(outcomeDir, { recursive: true, force: true });
-      resolve(ok);
-    };
-  });
-  const cleanupHint = () => {
-    if (!hintDir) return;
-    rmSync(hintDir, { recursive: true, force: true });
-    hintDir = undefined;
-  };
-  const kill = (signal: NodeJS.Signals) => {
-    if (child?.pid && detached) {
-      try {
-        process.kill(-child.pid, signal);
-        return;
-      } catch {
-        // Fall through to the direct child.
-      }
-    }
-    try {
-      child?.kill(signal);
-    } catch {
-      // The child may already have exited.
-    }
-  };
-  const processGroupAlive = () => {
-    if (!child?.pid || !detached) return false;
-    try {
-      process.kill(-child.pid, 0);
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  const beginTermination = () => {
-    if (terminating || exitResult !== undefined) return;
-    terminating = true;
-    kill("SIGTERM");
-    terminationTimer = setTimeout(() => {
-      kill("SIGKILL");
-      cleanupHint();
-      settle(false);
-    }, options.terminationGraceMs ?? TERMINATION_GRACE_MS);
-  };
-
-  const start = (env: Record<string, string | undefined>): void => {
-    // A failover re-spawn must not inherit the previous attempt's status.
-    rmSync(outcomePath, { force: true });
-    const spawned = spawn(executable, args, {
-      cwd: options.cwd,
-      env: { ...env, [RUN_OUTCOME_FILE_ENV]: outcomePath },
-      stdio: "inherit",
-      detached,
-    });
-    child = spawned;
-    spawned.once("close", (code) => {
-      if (terminating) {
-        if (!processGroupAlive()) {
-          if (terminationTimer) clearTimeout(terminationTimer);
-          cleanupHint();
-          settle(false);
-        }
-        return;
-      }
-      if (code === USAGE_LIMIT_EXIT_CODE || code === HARNESS_UNAVAILABLE_EXIT_CODE) {
-        const failover = getWorkerFailover();
-        // A harness pinned by the entry opts out of workspace failover, so an
-        // explicit selection never silently runs a different agent.
-        if (!options.harnessPin && failover) {
-          const outcome =
-            code === USAGE_LIMIT_EXIT_CODE
-              ? failover.reportFromHint(
-                  readUsageLimitHint(env[USAGE_LIMIT_FILE_ENV]),
-                  env.AGENT_HARNESS ?? failover.activeName,
-                )
-              : failover.reportStartFailure(env.AGENT_HARNESS ?? failover.activeName);
-          if (outcome.kind !== "exhausted") {
-            cleanupHint();
-            const nextEnv = pinAutomationEnv(options.env, options.harnessPin);
-            hintDir = nextEnv.hintDir;
-            start(nextEnv.env);
-            return;
-          }
-        }
-        exitResult = false;
-        cleanupHint();
-        settle(false);
-        return;
-      }
-      exitResult = code === 0;
-      if (exitResult) getWorkerFailover()?.recordSuccess(env.AGENT_HARNESS);
-      cleanupHint();
-      settle(exitResult);
-    });
-    spawned.once("error", () => {
-      exitResult = false;
-      if (terminationTimer) clearTimeout(terminationTimer);
-      cleanupHint();
-      settle(false);
-    });
-  };
-
-  const initial = pinAutomationEnv(options.env, options.harnessPin);
-  hintDir = initial.hintDir;
-  start(initial.env);
-
-  return {
-    completion,
-    terminate: beginTermination,
-    outcome: () => outcomeHint,
-  };
-}
-
-function pinAutomationEnv(
-  base: Record<string, string | undefined>,
-  harnessPin?: string,
-): {
-  env: Record<string, string | undefined>;
-  hintDir?: string;
-} {
-  if (harnessPin) {
-    // The entry named its agent: pin it and skip the workspace failover
-    // overlay. `spawnAutomationProcess`'s `!options.harnessPin` guard ignores
-    // a usage-limit exit rather than re-spawning on another harness.
-    return { env: pinnedHarnessChildEnv(base, harnessPin) };
-  }
-  const failover = getWorkerFailover();
-  if (!failover) {
-    return { env: base };
-  }
-  const hintDir = mkdtempSync(join(tmpdir(), "devintern-usage-limit-"));
-  return { env: failover.childEnv(base, join(hintDir, "hint.json")), hintDir };
 }

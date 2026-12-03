@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from "fs";
 import { homedir, tmpdir } from "os";
-import { delimiter, join } from "path";
+import { delimiter, dirname, join } from "path";
 import { bunSandboxOverlay, isPathWithin, sandboxBunEnv } from "../src/sandbox/bun-env.js";
 import { DockerSandboxProvider } from "../src/sandbox/providers/docker.js";
 import type { SandboxPolicy } from "../src/sandbox/types.js";
@@ -122,6 +122,33 @@ describe("NonoSandboxProvider.wrapCommand", () => {
         expect(wrapped.args[i + 1]).not.toContain(".local/state/nono");
         expect(wrapped.args[i + 1]).not.toBe(process.env.HOME);
       }
+    }
+  });
+
+  test("read-only run: working directory readable, not writable; only temp stays writable", () => {
+    // A real directory outside the temp dir (the package itself).
+    const workDir = join(import.meta.dir, "..");
+    const extra = mkdtempSync(join(tmpdir(), "nono-ro-extra-"));
+    try {
+      const wrapped = new NonoSandboxProvider(process.env).wrapCommand(
+        "/usr/bin/codex",
+        [],
+        policy({
+          workingDir: workDir,
+          writablePaths: [workDir, extra],
+          harnessName: "codex",
+          readOnlyWorkingDir: true,
+        }),
+      );
+      const sep = wrapped.args.indexOf("--");
+      const pairs = new Set<string>();
+      for (let i = 0; i < sep; i++) pairs.add(`${wrapped.args[i]} ${wrapped.args[i + 1]}`);
+      expect(pairs.has(`--read ${workDir}`)).toBe(true);
+      expect(pairs.has(`--allow ${workDir}`)).toBe(false);
+      expect(pairs.has(`--allow ${extra}`)).toBe(false);
+      expect(pairs.has(`--allow ${tmpdir()}`)).toBe(true);
+    } finally {
+      rmSync(extra, { recursive: true, force: true });
     }
   });
 
@@ -480,6 +507,26 @@ describe("NonoSandboxProvider.wrapCommand", () => {
     }
     expect(allowFiles).toContain("/dev/ptmx");
   });
+
+  test.if(process.platform === "linux")(
+    "starts browsers with --no-sandbox and gives agent-browser a granted socket dir",
+    () => {
+      const wrapped = new NonoSandboxProvider(process.env).wrapCommand(
+        "/usr/bin/claude",
+        [],
+        policy({ env: {} }),
+      );
+      expect(wrapped.env?.AGENT_BROWSER_ARGS).toBe("--no-sandbox");
+      const socketDir = wrapped.env?.AGENT_BROWSER_SOCKET_DIR as string;
+      expect(socketDir).toBeDefined();
+      const sep = wrapped.args.indexOf("--");
+      const allows: string[] = [];
+      for (let i = 0; i < sep; i++) {
+        if (wrapped.args[i] === "--allow") allows.push(wrapped.args[i + 1] as string);
+      }
+      expect(allows).toContain(dirname(socketDir));
+    },
+  );
 });
 
 describe("sandboxBunEnv", () => {

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { parseHash, redirectHash, RUNS_HASH, runHash } from "@/lib/routes";
+import { parseHash, redirectHash, RUNS_HASH, runHash, shareHash } from "@/lib/routes";
 
 test("the landing hash is the overview", () => {
   expect(parseHash("")).toEqual({ view: "overview" });
@@ -34,4 +34,26 @@ test("the retired task activity page redirects to the overview", () => {
   for (const current of ["", "#/", RUNS_HASH, runHash(7), "#/automations", "#/logs"]) {
     expect(redirectHash(current)).toBeNull();
   }
+});
+
+test("the share deep link opens Stats on one card and window", () => {
+  expect(parseHash("#/stats?share=shipped&window=7d")).toEqual({
+    view: "stats",
+    share: { kind: "shipped", window: "7d" },
+  });
+  expect(parseHash("#/stats?window=all&share=agent-time")).toEqual({
+    view: "stats",
+    share: { kind: "agent-time", window: "all" },
+  });
+  expect(parseHash(shareHash({ kind: "agent-time", window: "90d" }))).toEqual({
+    view: "stats",
+    share: { kind: "agent-time", window: "90d" },
+  });
+});
+
+test("invalid share params fall back to the plain Stats view", () => {
+  expect(parseHash("#/stats?share=bogus&window=7d")).toEqual({ view: "stats" });
+  expect(parseHash("#/stats?share=shipped&window=1y")).toEqual({ view: "stats" });
+  expect(parseHash("#/stats?share=shipped")).toEqual({ view: "stats" });
+  expect(parseHash("#/stats?")).toEqual({ view: "stats" });
 });

@@ -1,10 +1,11 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdtempSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { deliveryHaltFailure } from "../src/lib/agent/run-harness-finalize";
+import { deliveryHaltFailure, publishImplementation } from "../src/lib/agent/run-harness-finalize";
 import type { DeliveryState } from "../src/lib/agent/run-harness-finalize";
 import type { FinalizeContext } from "../src/lib/agent/run-harness-git";
 import { verifyImplementation } from "../src/lib/agent/verify";
@@ -32,6 +33,13 @@ import { composeOutcomeReason, finishTaskRun } from "../src/lib/state/task-run";
 import { deliveryDispositionFailure } from "../src/lib/agent/implementation-outcome";
 import { preservedWorkStatus } from "../src/lib/task/preserve-work";
 import { AuthenticationError } from "../src/types/task-tracker-errors";
+import { Utils } from "../src/lib/utils";
+import { pushWithHookRetry as pushReviewFix } from "../src/lib/review/address";
+import type { pushWithHookRetry as PushReviewFix } from "../src/lib/review/address";
+import {
+  describeRemotePushRejection,
+  findRemotePushRejection,
+} from "../src/lib/utils/git-push-rejection";
 
 /** What `getPRDiff` threw in run 953 after the stacked base PR merged mid-run. */
 const RUN_953_ERROR =
@@ -318,6 +326,7 @@ describe("classifying the current run", () => {
         outputDir,
         enableGit: true,
         committed: true,
+        agentRounds: new Map(),
         context: {
           verify: { onFail: "loopback" },
           taskFile: join(outputDir, "task.md"),
@@ -336,6 +345,7 @@ describe("classifying the current run", () => {
           throw new Error("unreachable");
         },
         filterItems: (items) => items,
+        readHeadSha: () => undefined,
       });
       expect(result).toMatchObject({ kind: "halt" });
       // The pipeline then settles the halted run through its generic
@@ -351,5 +361,197 @@ describe("classifying the current run", () => {
     } finally {
       rmSync(outputDir, { recursive: true, force: true });
     }
+  });
+
+  async function publishWithFailedPush(result: Record<string, unknown>) {
+    beginRun({ origin: "task", taskKey: "P-1" });
+    const hasHook = spyOn(Utils, "hasPrePushHook").mockResolvedValue(true);
+    try {
+      const state = {
+        hookValidated: true,
+        output: "",
+        context: { enableGit: true, taskKey: "P-1", taskSummary: "s", createPr: true, task: {} },
+        helpers: { pushWithHookRetry: async () => ({ success: false, result }) },
+      } as unknown as DeliveryState;
+      const step = await publishImplementation(state);
+      expect(step).toMatchObject({ kind: "halt", reason: "Push failed" });
+      return pendingRunFailure();
+    } finally {
+      hasHook.mockRestore();
+    }
+  }
+
+  test.each([
+    "refusing to allow a Personal Access Token to create or update workflow `.github/workflows/ci.yml` without `workflow` scope",
+    "protected branch hook declined",
+    "pre-receive hook declined",
+    "cannot lock ref 'refs/heads/feature/p-1'",
+  ])(
+    "a server-side push refusal %p is the environment, even with a pre-push hook",
+    async (reason) => {
+      const rejection = findRemotePushRejection(
+        ` ! [remote rejected] feature/p-1 -> feature/p-1 (${reason})`,
+        "feature/p-1",
+      )!;
+      const failure = await publishWithFailedPush({
+        success: false,
+        message: describeRemotePushRejection(rejection, "feature/p-1"),
+        remoteRejection: rejection,
+      });
+      expect(failure).toMatchObject({ outcomeClass: "environment", stage: "publish" });
+    },
+  );
+
+  test("a pre-push hook failure stays the agent's", async () => {
+    const failure = await publishWithFailedPush({
+      success: false,
+      message: "Failed to push branch: lint failed",
+      hookError: "lint failed",
+    });
+    expect(failure?.outcomeClass).toBe("agent");
+  });
+
+  test("a review fix push the remote refused is the environment", async () => {
+    const rejection = findRemotePushRejection(
+      " ! [remote rejected] feature/p-1 -> feature/p-1 (protected branch hook declined)",
+      "feature/p-1",
+    )!;
+    const push = spyOn(Utils, "pushCurrentBranch").mockResolvedValue({
+      success: false,
+      message: describeRemotePushRejection(rejection, "feature/p-1"),
+      remoteRejection: rejection,
+    });
+    const hasHook = spyOn(Utils, "hasPrePushHook").mockResolvedValue(true);
+    try {
+      const thrown = await pushReviewFix({
+        workDir: "/nonexistent",
+        verbose: false,
+        hookRetries: 2,
+        harness: {} as Parameters<typeof PushReviewFix>[0]["harness"],
+        executablePath: "/usr/bin/agent",
+        maxTurns: 1,
+        prBranch: "feature/p-1",
+      }).catch((error: unknown) => error);
+      expect(failureFromError(thrown, "publish").outcomeClass).toBe("environment");
+      expect(push).toHaveBeenCalledTimes(1);
+    } finally {
+      push.mockRestore();
+      hasHook.mockRestore();
+    }
+  });
+});
+
+/**
+ * Run the real `publishImplementation` in a child process whose cwd is a temp
+ * repository. Tests cannot `process.chdir` (tests/setup/guard-git-state.ts), and
+ * the publish path records `HEAD` from the process cwd, so the probe script is
+ * the only way to exercise the wiring against a repository fixture.
+ */
+function publishDelivery(dir: string, verifiedSha: string): unknown {
+  const finalizeModule = join(import.meta.dir, "../src/lib/agent/run-harness-finalize.ts");
+  const recorderModule = join(import.meta.dir, "../src/lib/state/run-recorder.ts");
+  const script = `
+    const { publishImplementation } = await import(${JSON.stringify(finalizeModule)});
+    const { beginRun, recordRunStage, latestRunStage } = await import(${JSON.stringify(recorderModule)});
+    beginRun({ origin: "task", taskKey: "P-PUBLISH" });
+    recordRunStage("verify", {
+      status: "succeeded",
+      summary: "Tests pass.",
+      detail: { approved: true, summary: "Tests pass.", commitSha: process.env.VERIFIED_SHA },
+    });
+    const state = {
+      hookValidated: true,
+      output: "",
+      briefing: { render: () => "" },
+      context: {
+        enableGit: true,
+        taskKey: "P-PUBLISH",
+        taskSummary: "s",
+        createPr: true,
+        task: {},
+      },
+      helpers: {
+        pushWithHookRetry: async () => ({ success: true, result: {} }),
+        createPrAndTransition: async () => undefined,
+      },
+    };
+    const step = await publishImplementation(state);
+    if (step) throw new Error("publish halted: " + JSON.stringify(step));
+    const delivery = latestRunStage("delivery");
+    console.log(
+      JSON.stringify({
+        status: delivery?.status,
+        summary: delivery?.summary,
+        detail: JSON.parse(delivery?.detail ?? "null"),
+      }),
+    );
+  `;
+  const child = spawnSync(process.execPath, ["-e", script], {
+    cwd: dir,
+    env: { ...process.env, VERIFIED_SHA: verifiedSha },
+    encoding: "utf8",
+  });
+  if (child.status !== 0) {
+    throw new Error(`publish probe failed (${child.status}): ${child.stderr}\n${child.stdout}`);
+  }
+  return JSON.parse(child.stdout.trim().split("\n").at(-1)!);
+}
+
+describe("recording the delivered head on publish", () => {
+  const GIT_IDENTITY = ["-c", "user.email=t@t.co", "-c", "user.name=T"];
+
+  function gitIn(cwd: string, ...args: string[]): string {
+    const result = spawnSync("git", [...GIT_IDENTITY, ...args], { cwd, encoding: "utf8" });
+    if (result.status !== 0) {
+      throw new Error(`git ${args.join(" ")} failed: ${result.stderr}`);
+    }
+    return result.stdout.trim();
+  }
+
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "run-publish-success-"));
+    gitIn(dir, "init", "-q");
+    writeFileSync(join(dir, "a.txt"), "v1\n");
+    gitIn(dir, "add", ".");
+    gitIn(dir, "commit", "-qm", "init");
+    writeFileSync(join(dir, "a.txt"), "v2\n");
+    gitIn(dir, "add", ".");
+    gitIn(dir, "commit", "-qm", "fix");
+  });
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("a successful push records the delivered head and commits after verification", () => {
+    const verifiedSha = gitIn(dir, "rev-parse", "HEAD~1");
+    const headSha = gitIn(dir, "rev-parse", "HEAD");
+
+    expect(publishDelivery(dir, verifiedSha)).toEqual({
+      status: "succeeded",
+      summary: `Pushed ${headSha.slice(0, 8)} (1 commit(s) after verification)`,
+      detail: { commitSha: headSha, commitsAfterVerify: 1 },
+    });
+  });
+
+  test("a successful push after a rebase records the rewritten head", () => {
+    // Verification approved the feature commit; afterwards the stack-base guard
+    // replays it onto a base that gained a commit, so the verified SHA stops
+    // being an ancestor of HEAD without the feature patch changing.
+    const verifiedSha = gitIn(dir, "rev-parse", "HEAD");
+    gitIn(dir, "checkout", "-q", "-b", "feature");
+    gitIn(dir, "checkout", "-q", "-b", "base", "HEAD~1");
+    writeFileSync(join(dir, "base.txt"), "base\n");
+    gitIn(dir, "add", ".");
+    gitIn(dir, "commit", "-qm", "base");
+    gitIn(dir, "checkout", "-q", "feature");
+    gitIn(dir, "rebase", "-q", "base");
+    const headSha = gitIn(dir, "rev-parse", "HEAD");
+
+    const delivery = publishDelivery(dir, verifiedSha) as { summary: string; detail: unknown };
+    expect(delivery.summary).toContain("head history changed after verification");
+    expect(delivery.detail).toEqual({ commitSha: headSha, historyRewritten: true });
   });
 });

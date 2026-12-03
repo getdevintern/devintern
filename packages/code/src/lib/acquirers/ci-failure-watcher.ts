@@ -48,6 +48,8 @@ import { classifyAgentPrState, resolveAgentPrMerge } from "../review/agent-pr-re
 import { serializePrRun } from "./review-polling";
 import { childOutputMode, forwardChildOutput } from "../observability/child-output";
 import { runWithFailover } from "../worker/failover";
+import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
+import { PR_HEAD_MOVED_EXIT_CODE } from "../worker/usage-limit-protocol";
 import { describeGitHubAuthFailure, isGitHubAuthError } from "../code-host/github/github-errors";
 
 import type {
@@ -56,8 +58,18 @@ import type {
   CiFailure as PendingFailure,
 } from "../code-host/ci-provider";
 
-/** Outcome of requesting one CI repair from the workspace executor. */
-export type CiFixResult = boolean | "deferred";
+/**
+ * Outcome of requesting one CI repair from the workspace executor.
+ *
+ * - `true` / `false`: the repair ran and pushed / did not complete (counts
+ *   against the PR's retry budget).
+ * - `"deferred"`: never started (usage limit, busy worktree, slot not
+ *   granted); retried later without using an attempt.
+ * - `"superseded"`: never started because the PR/MR head moved since the
+ *   failure was seen, or the change is no longer open. No attempt is used and
+ *   the next poll evaluates the new head.
+ */
+export type CiFixResult = boolean | "deferred" | "superseded";
 
 export interface CiFailureWatcherAcquirerOptions {
   intervalSeconds: number;
@@ -74,6 +86,12 @@ export interface CiFailureWatcherAcquirerOptions {
     feedbackPath: string,
     expectedHeadSha: string,
   ) => Promise<CiFixResult>;
+  /**
+   * Settle the `in_progress` CI-fix run after a failed `fixPr`. The child that
+   * owns the run may have been killed before it could close it; failing it
+   * here keeps the restart reaper from counting the same attempt twice.
+   */
+  settleCiFixRun?: (repo: string, prNumber: number) => void;
   /** Max consecutive failed autofix attempts per PR (default 3). */
   maxAttempts?: number;
   /** Live workspace switch; false suppresses all GitHub polling and fixes. */
@@ -104,6 +122,9 @@ export interface CiFailureWatcherAcquirerOptions {
 
 /** Dedupe source for CI failures (keyed by head SHA + workflow run/status id). */
 const SOURCE = "github:ci";
+
+/** Reason recorded on a CI-fix run whose child never closed it. */
+export const CI_FIX_INCOMPLETE_REASON = "CI fix attempt did not complete";
 
 /** Default consecutive-attempt cap per PR (`CI_FIX_MAX_ATTEMPTS` override). */
 export const DEFAULT_CI_FIX_MAX_ATTEMPTS = 3;
@@ -222,6 +243,9 @@ export function runCiFixViaCli(
     // a usage limit fails over to the next chain entry, and an exhausted
     // chain defers instead of burning the PR's retry budget on a harness that
     // is still limited.
+    // Exit code of the last child; `runWithFailover` reports a stale head
+    // (PR_HEAD_MOVED_EXIT_CODE) as a plain "failed".
+    let lastCode: number | undefined;
     const status = await runWithFailover(
       (env) =>
         new Promise<number>((resolve) => {
@@ -231,6 +255,7 @@ export function runCiFixViaCli(
           const finish = (code: number) => {
             if (settled) return;
             settled = true;
+            lastCode = code;
             if (abort) opts.signal?.removeEventListener("abort", abort);
             if (killTimer) clearTimeout(killTimer);
             // oxlint-disable-next-line promise/no-multiple-resolved -- settled guards a single resolution.
@@ -241,7 +266,7 @@ export function runCiFixViaCli(
             return;
           }
           const detached = process.platform !== "win32";
-          const child = spawn(
+          const job = jobMemorySpawn(
             process.execPath,
             [
               process.argv[1],
@@ -251,13 +276,14 @@ export function runCiFixViaCli(
               feedbackPath,
               ...(opts.expectedHeadSha ? ["--expected-head", opts.expectedHeadSha] : []),
             ],
-            {
-              stdio: ["inherit", childOutputMode(), childOutputMode()],
-              cwd: opts.cwd,
-              env,
-              detached,
-            },
+            env,
           );
+          const child = spawn(job.command, job.args, {
+            stdio: ["inherit", childOutputMode(), childOutputMode()],
+            cwd: opts.cwd,
+            env: job.env,
+            detached,
+          });
           forwardChildOutput(child, `ci-fix ${prUrl}`);
           abort = () => {
             if (child.pid === undefined) return;
@@ -279,9 +305,14 @@ export function runCiFixViaCli(
           };
           opts.signal?.addEventListener("abort", abort, { once: true });
           child.on("close", (code) => {
+            const memory = job.onClose();
+            if (memory.exceeded && !opts.signal?.aborted) {
+              console.warn(`⚠️  ci-fix for ${prUrl}: ${jobMemoryLimitReason(memory.label)}`);
+            }
             finish(code ?? 1);
           });
           child.on("error", (error) => {
+            job.onClose();
             console.error(`❌ Failed to spawn ci-fix for ${prUrl}: ${error.message}`);
             finish(1);
           });
@@ -291,6 +322,9 @@ export function runCiFixViaCli(
     // `runWithFailover` already maps a worktree held by another PR job (exit 4)
     // to `deferred`, so the watcher keeps its retry budget in that case too.
     if (status === "deferred") return "deferred";
+    // The child refused stale feedback before running the agent: the head
+    // moved (for example a conflict resolution pushed while this job waited).
+    if (status === "failed" && lastCode === PR_HEAD_MOVED_EXIT_CODE) return "superseded";
     return status === "ok";
   });
 }
@@ -568,7 +602,10 @@ export class CiFailureWatcherAcquirer implements Acquirer {
       pending.length === 0 &&
       states.every((state) => state === "success" || state === "empty") &&
       states.some((state) => state === "success");
-    if (fullyGreen) this.resetRetryBudget(repo, prNumber, "CI passed");
+    if (fullyGreen) {
+      this.resetRetryBudget(repo, prNumber, "CI passed");
+      this.settleDeferredFixes(repo, prNumber);
+    }
     return { pending, ciChanged, fullyGreen };
   }
 
@@ -654,11 +691,32 @@ export class CiFailureWatcherAcquirer implements Acquirer {
         );
         return "active";
       }
+      if (result === "superseded") {
+        // Nothing ran for the current head, so keep the budget and leave the
+        // failures unprocessed: the next poll evaluates the new head (failure
+        // ids are keyed by head SHA, so new-head failures are fresh anyway).
+        console.log(
+          `⏭️  [${this.name}] ${this.describe(repo, prNumber)}: head moved since the CI failure on ` +
+            `${headSha.slice(0, 7)}; skipping the stale repair`,
+        );
+        return "active";
+      }
       const ok = result;
       state.consecutiveFailures += 1;
       if (ok) {
         for (const failure of fresh) {
           this.options.queue.markProcessed(this.source, failure.externalId);
+        }
+      } else {
+        // The child may have been killed before closing its run. Settle it now
+        // so a later restart reap does not count this attempt again.
+        try {
+          this.options.settleCiFixRun?.(repo, prNumber);
+        } catch (error) {
+          console.warn(
+            `⚠️  [${this.name}] could not settle the failed CI fix run for ${repo}#${prNumber}: ` +
+              `${(error as Error).message}`,
+          );
         }
       }
       if (!ok && state.consecutiveFailures >= this.maxAttempts && !state.escalatedSha) {
@@ -771,6 +829,27 @@ export class CiFailureWatcherAcquirer implements Acquirer {
     }
 
     return this.handleFreshCiFailures({ repo, prNumber, headSha, fresh, pending });
+  }
+
+  /**
+   * Green CI supersedes a CI fix deferred by a usage limit: nothing is left
+   * for it to fix, so settle it instead of leaving it "waiting to retry".
+   */
+  private settleDeferredFixes(repo: string, prNumber: number): void {
+    try {
+      const settled = this.options.workerState.settleDeferredCiFixRuns(repo, prNumber);
+      if (settled.length > 0) {
+        console.log(
+          `   [${this.name}] ${this.describe(repo, prNumber)} CI is green; settled ` +
+            `${settled.length} deferred CI fix run(s)`,
+        );
+      }
+    } catch (error) {
+      console.warn(
+        `⚠️  [${this.name}] could not settle deferred CI fixes for ` +
+          `${this.describe(repo, prNumber)}: ${(error as Error).message}`,
+      );
+    }
   }
 
   /** Schedule the next observation for CI that is still terminal green. */

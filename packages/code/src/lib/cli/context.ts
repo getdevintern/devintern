@@ -12,6 +12,13 @@ export interface ActiveTaskContext {
   projectKey: string;
   movedToInProgress: boolean;
   /**
+   * Status a deferred run (usage limit, agent CLI that could not start) hands
+   * the ticket back to. Markdown files record the status they had before the
+   * In Progress transition (e.g. `todo`) here and leave `movedToInProgress`
+   * false, so a failed (not deferred) markdown run stays In Progress.
+   */
+  restoreStatus?: string;
+  /**
    * Set when this run attempted a PR on a supported code host and it failed
    * (5xx, rate limit, expired token). The worker then leaves the ticket
    * unmarked so the next poll retries delivery.
@@ -28,6 +35,12 @@ export interface ActiveTaskContext {
    * followed) mid-run: the actionable reason the run escalates with.
    */
   stackBlocked?: string;
+  /**
+   * Set when delivery accepted a run with nothing to commit because the agent
+   * reported `status=noop`: the `noop: …` outcome reason the run is recorded
+   * with.
+   */
+  noopDeliveryReason?: string;
 }
 
 /** A PR that was requested after a successful push but could not be created. */

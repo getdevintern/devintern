@@ -167,16 +167,29 @@ const ACTIONABLE_LINE =
  */
 const DSH_ERROR_LINE = /\bdsh:\s*[A-Z][A-Z0-9_]*:/;
 
+/**
+ * A row of nono's capability banner (`r+w  /home/u/.config/opencode (dir)`).
+ * The banner lists every granted path, so a row such as
+ * `r /home/u/.config/sandboxes (dir)` would otherwise satisfy
+ * {@link ACTIONABLE_LINE} and be reported as the reason the harness failed.
+ */
+const NONO_CAPABILITY_LINE = /^(?:r|w|rw|r\+w)\s+\/\S.*\((?:dir|file)\)$/;
+
+/** An explicit error line printed by the CLI itself (`Error: UnexpectedStatus: 500`). */
+const EXPLICIT_ERROR_LINE = /^error:\s*\S/i;
+
 /** Pick the line that best explains why the process could not start. */
 function firstActionableLine(stdout: string, stderr: string): string | undefined {
   const lines = stderr
     .split(/\r?\n/)
     .map((line) => line.trim())
-    .filter(Boolean);
+    .filter((line) => line !== "" && !NONO_CAPABILITY_LINE.test(line));
   // Prefer an explicit `dsh: <CODE>: ...` error over generic phrases, because
   // agent reasoning can contain words like "failed" or "ENOENT".
   const dshError = lines.find((line) => DSH_ERROR_LINE.test(line));
   if (dshError) return dshError;
+  const explicitError = lines.find((line) => EXPLICIT_ERROR_LINE.test(line));
+  if (explicitError) return explicitError;
   const actionable = lines.find((line) => ACTIONABLE_LINE.test(line));
   if (actionable) return actionable;
   const stdoutLine = stdout

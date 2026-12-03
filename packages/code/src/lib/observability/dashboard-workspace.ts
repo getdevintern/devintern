@@ -24,6 +24,7 @@ import { isAbsolute, join } from "path";
 
 import { pickAgentSelection } from "../agent/selection";
 import type { CronOrIntervalSchedule } from "../automation/config";
+import { automationPromptView } from "../automation/prompt";
 import { fingerprintConfigFile, readAppliedConfigRecord } from "../workspace/config-reload";
 import type { AppliedConfigRecord, ConfigFileFingerprint } from "../workspace/config-reload";
 import { loadWorkspaceConfig } from "../workspace/config";
@@ -36,6 +37,7 @@ import type {
 import { parseEnvFile } from "../workspace/env";
 import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 import type { WorkerScheduleConfig } from "../worker/schedule";
+import type { MemoryBudgetPercentages } from "../worker/memory-budget";
 import type { ApiResponse, DashboardData } from "./dashboard-api";
 import { resolveWorkerStatus } from "./dashboard-api";
 
@@ -126,6 +128,7 @@ export interface WorkspaceRepoView {
   remote: string;
   defaultBranch?: string;
   prLabels?: string[];
+  prAttribution?: boolean;
   pipelineFile?: string;
   envFile?: WorkspaceEnvFileView;
   /** Inline `[repos.env]` key names only. */
@@ -138,7 +141,12 @@ export interface WorkspaceAutomationView extends WorkspaceScheduleView {
   repo?: string;
   openPr: boolean;
   allowNoChanges: boolean;
+  /** Prompt text; for a `prompt_file` entry, the file's current contents. */
   prompt: string;
+  /** `prompt_file` as configured, when the prompt lives in a file. */
+  promptFile?: string;
+  /** Why the `prompt_file` could not be read; `prompt` is empty then. */
+  promptError?: string;
   /** Per-automation agent harness override; absent inherits the workspace agent. */
   harness?: string;
   /** Per-automation model override. */
@@ -178,6 +186,8 @@ export interface WorkspaceConfigView {
       isolation?: WorkspaceExecutionIsolation;
       maxConcurrency: number;
       maxConcurrencyPerRepo: number;
+      /** Host-memory percentages written into the generated systemd unit. */
+      memory: MemoryBudgetPercentages;
     };
     worktreesTtlDays: number;
     dashboard: boolean;
@@ -196,6 +206,7 @@ export interface WorkspaceConfigView {
     taskQuery?: string;
     workerTaskArgs?: string;
     prLabels?: string[];
+    prAttribution?: boolean;
     pipelineFile?: string;
     pollIntervalSeconds: number;
   };
@@ -328,6 +339,7 @@ export function toWorkspaceConfigView(
       remote: redactUrlCredentials(repo.remote),
       defaultBranch: repo.defaultBranch,
       prLabels: repo.prLabels,
+      prAttribution: repo.prAttribution,
       pipelineFile: repo.pipelineFile,
       envFile: envFile(repo.envFile),
       envKeys: sortedKeys(repo.env),
@@ -344,7 +356,7 @@ export function toWorkspaceConfigView(
       repo: automation.repo,
       openPr: automation.openPr === true,
       allowNoChanges: automation.allowNoChanges === true,
-      prompt: automation.prompt,
+      ...automationPromptView(automation, workspaceDir),
       ...pickAgentSelection(automation),
     })),
     estimations: config.estimations.map((estimation) => ({

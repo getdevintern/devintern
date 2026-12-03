@@ -10,8 +10,9 @@
  * state database, and that the commands keep working once the worker stops.
  */
 
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { waitForDashboardHealth } from "../../helpers/dashboard";
 import { proxyEnvironment, startRecordingProxy } from "../../helpers/recording-proxy";
@@ -247,6 +248,16 @@ test.skipIf(!builtCli)(
       const stats = await cliStats(worker, "all");
       expect(stats.stats?.totals.byStatus.succeeded).toBe(1);
       expect(stats.stats?.byOrigin.local).toBe(1);
+      expect(stats.stats?.mergedPrs).toBe(0);
+      expect(stats.stats?.interruptedByStop).toBe(0);
+      // One local run and no merges or automation runs: nothing shipped yet.
+      expect(stats.stats?.shipped).toMatchObject({
+        total: 0,
+        mergedPrs: 0,
+        autoMerged: 0,
+        teamPrsAutoMerged: 0,
+        automationRuns: 0,
+      });
       expect((await cliAutomations(worker)).map((automation) => automation.id)).toEqual([
         AUTOMATION_ID,
       ]);
@@ -293,6 +304,28 @@ test.skipIf(!builtCli)(
       ]);
       expect((await cliPrs(worker)).prs).toEqual([]);
       expect((await cliPrs(worker, "merged")).prs).toEqual([]);
+      // The local bare remote opens no PR, so register one and point the run
+      // at it: `prs` then reports that run as the PR's latest activity.
+      const prUrl = "https://github.com/e2e/fixture/pull/1";
+      const db = new Database(worker.dbPath);
+      try {
+        db.run(
+          `INSERT INTO agent_prs (provider, instance_url, project_path, change_number, web_url,
+             repo, pr_number, state, created_at, updated_at)
+           VALUES ('github', 'https://github.com', 'e2e/fixture', 1, ?, 'e2e/fixture', 1,
+             'open', ?, ?)`,
+          [prUrl, Date.now(), Date.now()],
+        );
+        db.run("UPDATE runs SET pr_url = ? WHERE id = ?", [prUrl, runId]);
+      } finally {
+        db.close();
+      }
+      expect((await cliPrs(worker)).prs).toEqual([
+        expect.objectContaining({
+          prUrl,
+          latestRun: expect.objectContaining({ id: runId, status: "succeeded" }),
+        }),
+      ]);
       const queue = await cliQueue(worker);
       expect(queue.items.map((item) => [item.taskKey, item.dependencyState])).toEqual([
         [blockedKey, "blocked"],
@@ -333,8 +366,32 @@ test.skipIf(!builtCli)(
         });
         expect(result.stdout.trim().length).toBeGreaterThan(0);
       }
+      const statsText = await worker.runCli(["worker", "stats", "--window", "all"]);
+      expect(statsText.stdout).toContain("PRs merged:");
+      expect(statsText.stdout).toContain(
+        "Shipped:          0 (0 PRs merged, 0 teammate PRs auto-merged, 0 automation runs)",
+      );
+      // No worker stop interrupted a run, so the interrupted line stays hidden.
+      expect(statsText.stdout).not.toContain("Interrupted:");
       const statusText = await worker.runCli(["worker", "status"]);
       expect(statusText.stdout).toContain("Worker:     stopped");
+      expect(statusText.stdout).not.toContain("Daily cap:");
+      // A per-day cap adds today's usage, counted from the run history.
+      const tomlPath = join(worker.workspaceDir, "workspace.toml");
+      writeFileSync(
+        tomlPath,
+        readFileSync(tomlPath, "utf8").replace(
+          "max_concurrency_per_repo = 1",
+          "max_concurrency_per_repo = 1\nmax_runs_per_day = 1",
+        ),
+      );
+      const cappedStatus = await worker.runCli(["worker", "status"]);
+      // `\d+`: the run may have started before midnight when the suite crosses it.
+      expect(cappedStatus.stdout).toMatch(/Daily cap: {2}\d+\/1 runs today/);
+      const cappedJson = JSON.parse(
+        (await worker.runCli(["worker", "status", "--json"])).stdout,
+      ) as { dailyCap?: { maxRunsPerDay: number; runs: number } };
+      expect(cappedJson.dailyCap?.maxRunsPerDay).toBe(1);
       const queueText = await worker.runCli(["worker", "queue"]);
       expect(queueText.stdout).toContain(`blocked: ${cancelled.task_key} was cancelled`);
 

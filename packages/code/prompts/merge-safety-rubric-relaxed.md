@@ -24,7 +24,7 @@ A behavior change still needs **some test that exercises the changed path**: new
 Changes that are typically safe under this policy, as long as they stay clear of every category above:
 - documentation, comments, and test-only additions that do not weaken existing tests;
 - feature work, bug fixes, and refactors with tests covering the changed path, including small behavior changes covered by existing tests;
-- dependency additions and major upgrades, when the lockfile installs cleanly and the tests pass;
+- dependency additions and major upgrades, when a CI check passed on this head and the lockfile changes in the diff match the manifest changes;
 - schema migrations that do not drop or rewrite existing data;
 - changed defaults that the PR documents in the docs and the changelog.
 

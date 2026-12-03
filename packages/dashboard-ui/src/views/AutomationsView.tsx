@@ -3,7 +3,11 @@ import { consumeSourceHealthFocus, SOURCE_HEALTH_SECTION_ID } from "@/components
 import { formatClock, formatIn } from "@/components/overview/overview-model";
 import { Check, GitPullRequest, Play } from "lucide-react";
 
-import { AutomationActivityStatus, visibleActivity } from "@/components/AutomationActivity";
+import {
+  AutomationActivityStatus,
+  AutomationDeferralStatus,
+  visibleActivity,
+} from "@/components/AutomationActivity";
 import { AutomationGroupHeaderRow } from "@/components/AutomationGroupHeader";
 import { RunResult } from "@/components/RunResult";
 import { EmptyState, StatusBadge, StatusPill } from "@/components/shared";
@@ -28,6 +32,7 @@ import { groupAutomationsByRepo, showsGroupHeaders } from "@/lib/automation-grou
 import {
   jobKind,
   jobKindLabel,
+  jobSummary,
   jobTitle,
   runNowHint,
   runStartedMessage,
@@ -64,6 +69,52 @@ export function RunFeedback({ kind, message }: { kind: "success" | "error"; mess
     >
       {message}
     </div>
+  );
+}
+
+/** Last run's status, age, and result, opening the run on click. */
+function LastRunSummary({
+  run,
+  kind,
+  title,
+  onOpenRun,
+}: {
+  run: NonNullable<AutomationSchedule["lastRun"]>;
+  kind: ReturnType<typeof jobKind>;
+  title: string;
+  onOpenRun: (id: number) => void;
+}) {
+  return (
+    <>
+      <button
+        type="button"
+        className="inline-flex items-center gap-2 rounded-sm focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+        aria-label={`Open last run for ${title}`}
+        title={`${formatRunOrigin(run.origin)} · ${formatTime(run.startedAt)}`}
+        onClick={(event) => {
+          event.stopPropagation();
+          onOpenRun(run.id);
+        }}
+      >
+        <StatusBadge status={run.status} />
+        <span className="text-xs text-muted-foreground">{formatAge(run.startedAt)} ago</span>
+      </button>
+      {run.ticketKey || run.prNumber !== undefined || run.prUrl ? (
+        <span className="text-xs">
+          <RunResult run={run} />
+        </span>
+      ) : null}
+      {/* Auto-merge checks say why a PR was left open (e.g. no CI checks). */}
+      {kind === "auto_merge" && run.status !== "succeeded" && run.outcomeReason ? (
+        <span
+          data-slot="auto-merge-reason"
+          className="max-w-xs truncate text-xs text-muted-foreground"
+          title={run.outcomeReason}
+        >
+          {run.outcomeReason}
+        </span>
+      ) : null}
+    </>
   );
 }
 
@@ -133,6 +184,7 @@ function AutomationRow({
             <span className="shrink-0 text-xs font-normal text-subtle-foreground">disabled</span>
           ) : null}
         </span>
+        <JobSummaryLine automation={automation} />
       </TableCell>
       <TableCell
         className="auto-cell-schedule px-4 py-2.5 align-middle whitespace-normal"
@@ -162,41 +214,18 @@ function AutomationRow({
       <TableCell className="auto-cell-last min-w-0 px-4 py-2.5 align-middle">
         {activity ? (
           <AutomationActivityStatus activity={activity} />
-        ) : lastRun ? (
+        ) : lastRun || automation.deferral ? (
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <button
-              type="button"
-              className="inline-flex items-center gap-2 rounded-sm focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
-              aria-label={`Open last run for ${title}`}
-              title={`${formatRunOrigin(lastRun.origin)} · ${formatTime(lastRun.startedAt)}`}
-              onClick={(event) => {
-                event.stopPropagation();
-                onOpenRun(lastRun.id);
-              }}
-            >
-              <StatusBadge status={lastRun.status} />
-              <span className="text-xs text-muted-foreground">
-                {formatAge(lastRun.startedAt)} ago
-              </span>
-            </button>
-            {lastRun.ticketKey || lastRun.prNumber !== undefined || lastRun.prUrl ? (
-              <span className="text-xs">
-                <RunResult run={lastRun} />
-              </span>
+            {/* A deferral sits beside the last run so its result stays visible. */}
+            {automation.deferral ? (
+              <AutomationDeferralStatus deferral={automation.deferral} />
             ) : null}
-            {/* Auto-merge checks say why a PR was left open (e.g. no CI checks). */}
-            {kind === "auto_merge" && lastRun.status !== "succeeded" && lastRun.outcomeReason ? (
-              <span
-                data-slot="auto-merge-reason"
-                className="max-w-xs truncate text-xs text-muted-foreground"
-                title={lastRun.outcomeReason}
-              >
-                {lastRun.outcomeReason}
-              </span>
+            {lastRun ? (
+              <LastRunSummary run={lastRun} kind={kind} title={title} onOpenRun={onOpenRun} />
             ) : null}
           </div>
         ) : (
-          <span className="text-muted-foreground">–</span>
+          <span className="text-xs text-muted-foreground">Never run</span>
         )}
       </TableCell>
       {/* The read-only demo has no actions, so it drops the column. */}
@@ -209,14 +238,17 @@ function AutomationRow({
             <Button
               variant="outline"
               size="sm"
+              className="auto-touch"
               disabled={busy || inFlight}
               aria-busy={busy || undefined}
               onClick={() => onRunNow(automation)}
               aria-label={`Run ${title} now`}
               title={inFlight ? "An occurrence is already in flight" : runNowHint(kind)}
             >
-              {started ? <Check className="text-success" /> : <Play />}{" "}
-              {busy ? "Starting…" : started ? "Started" : "Run now"}
+              {started ? <Check className="text-success" /> : <Play />}
+              <span className="auto-run-label">
+                {busy ? "Starting…" : started ? "Started" : "Run now"}
+              </span>
             </Button>
           ) : (
             <span
@@ -229,6 +261,21 @@ function AutomationRow({
         </TableCell>
       )}
     </TableRow>
+  );
+}
+
+/** One-line description under the job name: first prompt line, or the estimation query. */
+function JobSummaryLine({ automation }: { automation: AutomationSchedule }) {
+  const summary = jobSummary(automation);
+  if (!summary) return null;
+  return (
+    <span
+      data-slot="automation-summary"
+      className="mt-0.5 block truncate text-xs font-normal text-muted-foreground"
+      title={summary}
+    >
+      {summary}
+    </span>
   );
 }
 

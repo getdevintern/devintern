@@ -1,7 +1,11 @@
 import { useState } from "react";
 import { ArrowLeft, Check, Copy, GitPullRequest, Play, RefreshCcw } from "lucide-react";
 
-import { AutomationActivityStatus, visibleActivity } from "@/components/AutomationActivity";
+import {
+  AutomationActivityStatus,
+  AutomationDeferralStatus,
+  visibleActivity,
+} from "@/components/AutomationActivity";
 import { RunResult } from "@/components/RunResult";
 import { EmptyState, StatusBadge, StatusPill } from "@/components/shared";
 import { Button } from "@/components/ui/button";
@@ -10,6 +14,7 @@ import type { AutomationSchedule, AutomationsResponse, RunRecord, RunsResponse }
 import { isDemoMode } from "@/lib/demo";
 import { Markdown } from "@/lib/markdown";
 import { formatRunOrigin } from "@/lib/run-origin";
+import { outcomeReasonText } from "@/lib/run-outcome";
 import {
   jobKind,
   jobKindLabel,
@@ -50,7 +55,13 @@ function CopyPromptButton({ text }: { text: string }) {
     }
   }
   return (
-    <Button variant="ghost" size="xs" onClick={() => void copy()} aria-label="Copy prompt">
+    <Button
+      variant="ghost"
+      size="xs"
+      className="auto-touch"
+      onClick={() => void copy()}
+      aria-label="Copy prompt"
+    >
       {copied ? <Check className="text-success" /> : <Copy />} {copied ? "Copied" : "Copy"}
     </Button>
   );
@@ -109,14 +120,14 @@ function RecentRuns({
                 {run.outcomeReason || run.prNumber !== undefined || run.prUrl ? (
                   <span
                     className="ad-run-detail min-w-0 truncate text-xs text-muted-foreground"
-                    title={run.outcomeReason}
+                    title={outcomeReasonText(run)}
                   >
                     {run.prNumber !== undefined || run.prUrl ? (
                       <span className="mr-2">
                         <RunResult run={run} />
                       </span>
                     ) : null}
-                    {run.outcomeReason}
+                    {outcomeReasonText(run)}
                   </span>
                 ) : null}
               </a>
@@ -212,6 +223,10 @@ function JobFacts({ automation }: { automation: AutomationSchedule }) {
             </span>
           ) : null}
         </Fact>
+      ) : automation.deferral ? (
+        <Fact label="Now">
+          <AutomationDeferralStatus deferral={automation.deferral} />
+        </Fact>
       ) : null}
       <Fact label="Last run">
         {lastRun ? (
@@ -263,11 +278,20 @@ function JobBody({ automation }: { automation: AutomationSchedule }) {
         <h3 id="ad-prompt" className="section-title">
           {kind === "automation" ? "Prompt" : "About"}
         </h3>
-        {kind === "automation" ? <CopyPromptButton text={prompt} /> : null}
+        {kind === "automation" && prompt ? <CopyPromptButton text={prompt} /> : null}
       </div>
-      <div className="max-w-[72ch]">
-        <Markdown>{prompt}</Markdown>
-      </div>
+      {automation.promptFile ? (
+        <p className="max-w-[72ch] font-mono text-xs text-muted-foreground">
+          {automation.promptFile}
+        </p>
+      ) : null}
+      {automation.promptError ? (
+        <p className="max-w-[72ch] text-sm text-destructive">{automation.promptError}</p>
+      ) : (
+        <div className="max-w-[72ch]">
+          <Markdown>{prompt}</Markdown>
+        </div>
+      )}
     </>
   );
 }
@@ -345,6 +369,7 @@ export function AutomationDetailView({ automationId }: { automationId: string })
         {isDemoMode() ? null : automation.enabled ? (
           <Button
             size="sm"
+            className="auto-touch ad-run-now"
             disabled={busy || automation.activity !== undefined}
             aria-busy={busy || undefined}
             onClick={() => void runNow(automation)}

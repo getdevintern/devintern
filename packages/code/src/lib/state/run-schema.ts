@@ -117,12 +117,42 @@ export function initRunsSchema(db: Database): void {
       status TEXT NOT NULL,
       summary TEXT,
       detail TEXT,
-      created_at INTEGER NOT NULL
+      created_at INTEGER NOT NULL,
+      started_at INTEGER
     )
   `);
+  // When the stage's work began; null on rows written before it was recorded
+  // (readers fall back to created_at).
+  const stageColumns = db.query("PRAGMA table_info(run_stages)").all() as Array<{ name: string }>;
+  if (!stageColumns.some((c) => c.name === "started_at")) {
+    db.run("ALTER TABLE run_stages ADD COLUMN started_at INTEGER");
+  }
 
   db.run(`
     CREATE INDEX IF NOT EXISTS idx_run_stages_run_id ON run_stages(run_id)
   `);
+  repairSupersededRunFinishTimes(db);
   initRunOutputsSchema(db);
+}
+
+/**
+ * Undo the finish time older workers wrote when they settled a deferred run as
+ * superseded: they overwrote it with the settle time, so a run deferred for a
+ * usage limit counted the days until its PR closed as agent time. Such a row
+ * finishes at exactly its outcome stage's timestamp (one `now` wrote both);
+ * current workers keep the deferral time instead. The repair ends the run at
+ * its last recorded stage before the outcome, or its start. Idempotent: a
+ * repaired row no longer matches its outcome stage's timestamp.
+ *
+ * @param db - Writable queue-database connection
+ */
+function repairSupersededRunFinishTimes(db: Database): void {
+  db.run(`
+    UPDATE runs SET finished_at = MAX(started_at, COALESCE(
+      (SELECT MAX(s.created_at) FROM run_stages s WHERE s.run_id = runs.id AND s.stage <> 'outcome'),
+      started_at))
+    WHERE status = 'abandoned' AND outcome_reason LIKE 'superseded:%'
+      AND finished_at = (SELECT MAX(s.created_at) FROM run_stages s
+                         WHERE s.run_id = runs.id AND s.stage = 'outcome')
+  `);
 }

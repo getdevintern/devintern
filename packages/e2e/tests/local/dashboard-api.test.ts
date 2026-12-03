@@ -42,7 +42,13 @@ interface RunDetailResponse {
     attempt?: number;
     outcomeReason?: string;
   };
-  stages: Array<{ runId: number; stage: string; status: string }>;
+  stages: Array<{
+    runId: number;
+    stage: string;
+    status: string;
+    createdAt: number;
+    startedAt?: number;
+  }>;
   retry: {
     eligible: boolean;
     kind?: string;
@@ -60,6 +66,7 @@ interface RetryAuditEntry {
   action: string;
   message?: string;
   createdAt: number;
+  resultRun?: { id: number; status: string; outcomeReason?: string; startedAt: number };
 }
 
 interface RetryScheduledBody {
@@ -75,6 +82,10 @@ interface StatsResponse {
   stats: {
     totals: { runs: number; byStatus: Record<string, number> };
     byOrigin: Record<string, number>;
+    interruptedByStop: number;
+    rateBasis: { terminal: number; succeeded: number; escalated: number };
+    mergedPrs?: number;
+    shipped?: { total: number; mergedPrs: number; perWeek: unknown[] };
   };
 }
 
@@ -201,6 +212,12 @@ test.skipIf(!builtCli)(
       expect(detail.stages.length).toBeGreaterThan(0);
       expect(detail.stages.every((stage) => stage.runId === run.id)).toBe(true);
       expect(detail.stages.map((stage) => stage.stage)).toContain("implementation");
+      // The implementation stage records when the agent started, so the
+      // timeline can order it before later stages even when it is re-recorded.
+      const implementation = detail.stages.find((stage) => stage.stage === "implementation");
+      expect(implementation?.startedAt).toBeTypeOf("number");
+      expect(implementation!.startedAt!).toBeLessThanOrEqual(implementation!.createdAt);
+      expect(implementation!.startedAt!).toBeGreaterThanOrEqual(detail.run.startedAt);
       // A succeeded run has no retry write path to trigger.
       expect(detail.retry.eligible).toBe(false);
       expect(detail.harnessLogs).toBeArray();
@@ -248,6 +265,10 @@ test.skipIf(!builtCli)(
       expect(stats.stats.totals.runs).toBeGreaterThanOrEqual(runs.length);
       expect(stats.stats.totals.byStatus.succeeded).toBeGreaterThanOrEqual(1);
       expect(stats.stats.byOrigin.local).toBeGreaterThanOrEqual(runs.length);
+      expect(typeof stats.stats.mergedPrs).toBe("number");
+      expect(stats.stats.shipped?.mergedPrs).toBe(stats.stats.mergedPrs);
+      expect(typeof stats.stats.shipped?.total).toBe("number");
+      expect(Array.isArray(stats.stats.shipped?.perWeek)).toBe(true);
 
       // --- worker, automations, and method guard ----------------------------
       const liveWorker = await workerStatus(baseUrl);
@@ -575,6 +596,15 @@ test.skipIf(!builtCli)(
       ]);
       expect(worker.running, settledDiagnostics()).toBe(true);
 
+      // The audit entry links the run the retry produced.
+      const linked = await readJson<RunDetailResponse>(
+        await fetch(`${baseUrl}/api/runs/${failedRun.id}`),
+      );
+      expect(linked.retry.audit[0]?.resultRun, settledDiagnostics()).toMatchObject({
+        id: successRun.id,
+        status: "succeeded",
+      });
+
       const list = await readJson<RunsResponse>(
         await fetch(`${baseUrl}/api/runs?taskKey=${encodeURIComponent(task.task_key)}`),
       );
@@ -606,6 +636,15 @@ test.skipIf(!builtCli)(
       const stats = await readJson<StatsResponse>(await fetch(`${baseUrl}/api/stats?window=all`));
       expect(stats.stats.totals.byStatus.failed).toBeGreaterThanOrEqual(1);
       expect(stats.stats.totals.byStatus.succeeded).toBeGreaterThanOrEqual(1);
+      // A real failure (not a clean worker stop) still counts against the rate.
+      expect(stats.stats.interruptedByStop).toBe(0);
+      const { byStatus } = stats.stats.totals;
+      expect(stats.stats.rateBasis.terminal).toBe(
+        (byStatus.failed ?? 0) +
+          (byStatus.succeeded ?? 0) +
+          (byStatus.escalated ?? 0) +
+          (byStatus.abandoned ?? 0),
+      );
 
       const remoteBranches = await worker.remoteBranches();
       expect(remoteBranches, settledDiagnostics()).toContain(successBranch);

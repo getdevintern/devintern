@@ -22,7 +22,7 @@ import type { StackBase } from "../src/lib/dependencies/gate";
 import { collectQueuedWork, queuedDependencyStatus } from "../src/lib/observability/queued-work";
 import { RunStore } from "../src/lib/state/run-recorder";
 import { ScheduledRetryStore } from "../src/lib/state/run-retry";
-import { buildRetryQueueAcquirer } from "../src/lib/workspace/workspace-worker";
+import { buildRetryQueueAcquirer } from "../src/lib/workspace/retry-queue-builder";
 import { dropUnusedStackBase, recordConfirmedStackBase } from "../src/lib/task/stack-base-run";
 import { TaskFormatter } from "../src/lib/task/formatter";
 import type { FormattedTaskDetails } from "../src/types/task-tracker";

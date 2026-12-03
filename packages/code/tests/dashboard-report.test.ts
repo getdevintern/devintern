@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { startDashboardServer } from "../src/dashboard-server";
@@ -15,6 +15,7 @@ import type {
   ReportPreviewResponse,
 } from "../src/lib/observability/dashboard-report";
 import type { ReportIdentity } from "../src/lib/report/session";
+import type { ReportReadinessInput } from "../src/lib/report/types";
 import { RunStore } from "../src/lib/state/run-recorder";
 
 interface Captured {
@@ -59,6 +60,8 @@ function harness(
     identity?: ReportIdentity;
     respond?: (captured: Captured) => Response;
     now?: () => number;
+    collectReadiness?: DashboardReportDeps["collectReadiness"];
+    readinessTimeoutMs?: number;
   } = {},
 ): { reports: DashboardReports; requests: Captured[]; deps: DashboardReportDeps } {
   const requests: Captured[] = [];
@@ -84,6 +87,12 @@ function harness(
     fetchImpl,
     resolveIdentity: async () => options.identity ?? { signedIn: false },
     ...(options.now ? { now: options.now } : {}),
+    // No workspace.toml unless a test writes one: the default source then
+    // attaches nothing, so most tests do not run the doctor.
+    ...(options.collectReadiness ? { collectReadiness: options.collectReadiness } : {}),
+    ...(options.readinessTimeoutMs !== undefined
+      ? { readinessTimeoutMs: options.readinessTimeoutMs }
+      : {}),
   };
   return { reports: new DashboardReports(data, deps), requests, deps };
 }
@@ -101,7 +110,12 @@ describe("request parsing", () => {
     expect(parseReportPreviewRequest({ ...DRAFT, shareIdentifiers: "yes" }).ok).toBe(false);
     expect(parseReportPreviewRequest(DRAFT)).toEqual({
       ok: true,
-      value: { ...DRAFT, shareIdentifiers: false },
+      value: { ...DRAFT, shareIdentifiers: false, diagnostics: true },
+    });
+    expect(parseReportPreviewRequest({ ...DRAFT, diagnostics: "no" }).ok).toBe(false);
+    expect(parseReportPreviewRequest({ ...DRAFT, diagnostics: false })).toMatchObject({
+      ok: true,
+      value: { diagnostics: false },
     });
   });
 
@@ -165,6 +179,156 @@ describe("report preview", () => {
     expect((await reports.preview("1", { title: "only a title" })).status).toBe(400);
     expect((await reports.preview("1", undefined)).status).toBe(400);
   });
+});
+
+const TOKEN = `ghp_${"a".repeat(36)}`;
+
+function readinessInput(): ReportReadinessInput {
+  return {
+    checks: [
+      { id: "workspace-config", status: "ok", detail: `1 repo (${homedir()}/ws/workspace.toml)` },
+      { id: "work-sources", status: "fail", detail: `jira: rejected token ${TOKEN}` },
+      { id: "repos", status: "warn", detail: 'repo "billing" (acme/billing) not cloned' },
+    ],
+    sandbox: {
+      configured: "native",
+      harness: "codex",
+      nextRun: { kind: "provider", provider: "native" },
+      nextRunFails: false,
+    },
+    identifiers: [
+      { text: "acme/billing", replacement: "<repo>" },
+      { text: '"billing"', replacement: '"<repo>"' },
+    ],
+  };
+}
+
+describe("report preview readiness", () => {
+  test("attaches redacted readiness for the dashboard's workspace", async () => {
+    const seen: string[] = [];
+    const { reports } = harness({
+      collectReadiness: async (dir) => {
+        seen.push(dir);
+        return readinessInput();
+      },
+    });
+    const body = (await reports.previewGeneral(DRAFT)).body as ReportPreviewResponse;
+    expect(seen).toEqual([workspaceDir]);
+
+    const readiness = body.payload.readiness;
+    expect(readiness && "checks" in readiness).toBe(true);
+    const text = JSON.stringify(readiness);
+    expect(text).not.toContain(TOKEN);
+    expect(text).not.toContain(homedir());
+    expect(text).not.toContain("acme/billing");
+    expect(text).toContain("<repo>");
+    expect(body.attachments.readiness).toEqual({
+      checks: 3,
+      failing: ["work-sources"],
+      warnings: 1,
+      sandbox: "native",
+      sandboxFails: false,
+    });
+  });
+
+  test("shareIdentifiers keeps workspace identifiers but still redacts secrets", async () => {
+    const { reports } = harness({ collectReadiness: async () => readinessInput() });
+    const body = (await reports.previewGeneral({ ...DRAFT, shareIdentifiers: true }))
+      .body as ReportPreviewResponse;
+    const text = JSON.stringify(body.payload.readiness);
+    expect(text).toContain("acme/billing");
+    expect(text).not.toContain(TOKEN);
+  });
+
+  test("diagnostics off skips readiness without collecting it", async () => {
+    let calls = 0;
+    const runId = seedFailedRun();
+    const { reports } = harness({
+      collectReadiness: async () => {
+        calls++;
+        return readinessInput();
+      },
+    });
+    const body = (await reports.preview(String(runId), { ...DRAFT, diagnostics: false }))
+      .body as ReportPreviewResponse;
+    expect(body.payload.readiness).toBeUndefined();
+    expect(body.attachments.readiness).toBeUndefined();
+    expect(calls).toBe(0);
+  });
+
+  test("a timed-out collection is aborted and overlapping previews share it", async () => {
+    const signals: AbortSignal[] = [];
+    let release: (() => void) | undefined;
+    const { reports } = harness({
+      readinessTimeoutMs: 30,
+      collectReadiness: (_dir, signal) => {
+        signals.push(signal);
+        // Hangs past the budget, like a stuck probe, until the test releases it.
+        return new Promise((resolve) => {
+          release = () => resolve(readinessInput());
+        });
+      },
+    });
+
+    const [first, second] = await Promise.all([
+      reports.previewGeneral(DRAFT),
+      reports.previewGeneral(DRAFT),
+    ]);
+    for (const response of [first, second]) {
+      const readiness = (response.body as ReportPreviewResponse).payload.readiness;
+      expect(readiness).toEqual({ error: "timed out after 0s" });
+    }
+    // One collection for both previews, aborted when the budget ran out.
+    expect(signals).toHaveLength(1);
+    expect(signals[0]?.aborted).toBe(true);
+
+    // Still running: a third preview waits on it rather than starting another.
+    await reports.previewGeneral(DRAFT);
+    expect(signals).toHaveLength(1);
+
+    // Once it settles, the next preview collects afresh.
+    release?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await reports.previewGeneral(DRAFT);
+    expect(signals).toHaveLength(2);
+    release?.();
+  });
+
+  test("the default source reads the dashboard's workspace.toml, offline", async () => {
+    const host = "gitlab.secretcorp.internal";
+    writeFileSync(
+      join(workspaceDir, "workspace.toml"),
+      [
+        "[defaults]",
+        'tracker = "github"',
+        "",
+        "[[repos]]",
+        'name = "ledger"',
+        `remote = "git@${host}:finance/ledger.git"`,
+        "",
+      ].join("\n"),
+    );
+    const previous = process.env.DEVINTERN_WORKSPACE_DIR;
+    // The dashboard process's env points elsewhere; readiness must not follow it.
+    process.env.DEVINTERN_WORKSPACE_DIR = join(dir, "elsewhere");
+    try {
+      const { reports } = harness({ readinessTimeoutMs: 20_000 });
+      const body = (await reports.previewGeneral(DRAFT)).body as ReportPreviewResponse;
+      const readiness = body.payload.readiness;
+      expect(readiness && "checks" in readiness).toBe(true);
+      if (!readiness || !("checks" in readiness)) return;
+      expect(readiness.checks.find((c) => c.id === "workspace-config")?.status).not.toBe("fail");
+      expect(readiness.checks.find((c) => c.id === "entitlement")?.detail).toBe(
+        "skipped (--offline)",
+      );
+      const text = JSON.stringify(readiness);
+      expect(text).not.toContain(host);
+      expect(text).not.toContain("finance");
+    } finally {
+      if (previous === undefined) delete process.env.DEVINTERN_WORKSPACE_DIR;
+      else process.env.DEVINTERN_WORKSPACE_DIR = previous;
+    }
+  }, 30_000);
 });
 
 describe("general report preview", () => {

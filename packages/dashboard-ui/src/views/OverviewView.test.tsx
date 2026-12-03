@@ -195,6 +195,65 @@ test("an exhausted chain shows the queue-paused banner with its countdown", () =
   expect(html).toContain("New agent work waits");
 });
 
+test("a reached daily cap raises a paused banner with the reason and reset time", () => {
+  const resetsAt = new Date(2026, 10, 14, 0, 0, 0).getTime();
+  const html = render(overview(), {
+    ...workerInfo,
+    dailyCap: {
+      runs: 20,
+      agentMinutes: 95,
+      dayStart: new Date(2026, 10, 13).getTime(),
+      resetsAt,
+      maxRunsPerDay: 20,
+      reached:
+        "daily cap reached: 20/20 runs (max_runs_per_day); new jobs wait until 00:00 local time",
+    },
+  });
+
+  expect(html).toContain('data-slot="overview-alert"');
+  expect(html).toContain("New work is paused: daily cap reached");
+  expect(html).toContain("20/20 runs (max_runs_per_day)");
+  expect(html).toContain("resumes at");
+  expect(html).toContain("in 11h 40m");
+  expect(html).toContain("max_agent_minutes_per_day");
+  expect(html).toContain("workspace.toml");
+});
+
+test("a daily cap with room, or no cap at all, adds no banner", () => {
+  const cap = {
+    runs: 12,
+    agentMinutes: 95,
+    dayStart: new Date(2026, 10, 13).getTime(),
+    resetsAt: new Date(2026, 10, 14).getTime(),
+    maxRunsPerDay: 20,
+  };
+  expect(render(overview(), { ...workerInfo, dailyCap: cap })).not.toContain(
+    'data-slot="overview-alert"',
+  );
+  expect(render(overview())).not.toContain('data-slot="overview-alert"');
+});
+
+test("a pending idle restart raises a banner with the running count", () => {
+  const html = render(
+    overview({
+      worker: {
+        status: "running",
+        pid: 4242,
+        restartPending: {
+          state: "waiting",
+          requestedAt: NOW - 5_000,
+          running: 2,
+          updatedAt: NOW - 1_000,
+        },
+      },
+    }),
+  );
+
+  expect(html).toContain('data-slot="overview-alert"');
+  expect(html).toContain("Restart pending");
+  expect(html).toContain("New work is held until 2 running jobs finish");
+});
+
 test("unknown harness state is reported honestly", () => {
   const html = render(
     overview({

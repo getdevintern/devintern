@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { ArtifactStore } from "../src/lib/artifacts/store";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "fs";
@@ -14,6 +15,7 @@ import {
   handleWorkerStatus,
   resolveWorkerStatus,
 } from "../src/lib/observability/dashboard-api";
+import type { DashboardStats } from "../src/lib/observability/dashboard-stats";
 import {
   resolveDashboardHistoryDbPath,
   resolveDashboardQueueDbPath,
@@ -21,7 +23,8 @@ import {
 } from "../src/lib/observability/dashboard-db";
 import { handleQueuedWork } from "../src/lib/observability/queued-work";
 import { RunStore } from "../src/lib/state/run-recorder";
-import type { RunStats } from "../src/lib/state/run-recorder";
+import { weekStartIso } from "../src/lib/state/run-stats-math";
+import type { RunStats } from "../src/lib/state/run-stats";
 import { WebhookQueue } from "../src/lib/state/webhook-queue";
 import { WorkerState } from "../src/lib/state/worker-state";
 import { InjectedTaskStore } from "../src/lib/state/injected-tasks";
@@ -368,6 +371,32 @@ describe("dashboard API", () => {
     );
   });
 
+  test("handleStats keeps runs interrupted by a clean worker stop out of rates and harness rows", () => {
+    const store = new RunStore(dbPath);
+    seedRun(store, { status: "succeeded", prUrl: "https://github.com/a/b/pull/1" });
+    seedRun(store, { status: "failed" }); // a real failure still counts
+    const crashed = seedRun(store, {}); // crash orphan: reaped failed without clean_stop
+    const stopped = seedRun(store, {});
+    const stoppedOther = seedRun(store, { harness: "codex" });
+    store.markCleanStop(stopped);
+    store.markCleanStop(stoppedOther);
+    expect(store.reapOrphanedRunIds().sort()).toEqual([crashed, stopped, stoppedOther].sort());
+    store.close();
+
+    const { stats } = handleStats(data, new URLSearchParams("window=7d")).body as {
+      stats: RunStats;
+    };
+    expect(stats.totals.runs).toBe(5);
+    expect(stats.totals.byStatus.failed).toBe(4);
+    expect(stats.byOriginStatus.task.failed).toBe(4);
+    expect(stats.interruptedByStop).toBe(2);
+    expect(stats.rateBasis).toEqual({ terminal: 3, succeeded: 1, escalated: 0 });
+    expect(stats.successRate).toBeCloseTo(1 / 3);
+    expect(stats.byHarness).toEqual([
+      expect.objectContaining({ harness: "claude-code", runs: 3, succeeded: 1, failed: 2 }),
+    ]);
+  });
+
   test("handleStats with only auto-merge runs has no headline rates or median", () => {
     const store = new RunStore(dbPath);
     // The auto-merge watcher always records the PR it gated.
@@ -403,6 +432,230 @@ describe("dashboard API", () => {
     expect((all.body as { stats: RunStats }).stats.totals.runs).toBe(1);
 
     expect(handleStats(data, new URLSearchParams("window=1y")).status).toBe(400);
+  });
+
+  test("handleStats counts merged agent PRs by merge time and aligns weekly buckets", () => {
+    const DAY_MS = 86_400_000;
+    const now = Date.now();
+    const store = new RunStore(dbPath);
+    seedRun(store, { status: "succeeded" });
+    const olderRun = seedRun(store, { status: "succeeded" });
+    // One run in the current week, one in the week ten days ago.
+    // @ts-expect-error - accessing private db for test fixture aging
+    store.db.run(`UPDATE runs SET started_at = ? WHERE id = ?`, [now - 10 * DAY_MS, olderRun]);
+    store.close();
+
+    const state = new WorkerState(dbPath);
+    const merge = (prNumber: number, mergedAt?: number): void => {
+      state.recordAgentPr({ repo: "acme/web", prNumber });
+      state.markAgentPrClosed(
+        "acme/web",
+        prNumber,
+        "merged",
+        mergedAt === undefined ? {} : { mergedAt },
+      );
+    };
+    merge(1, now); // in every window
+    merge(2, now - 10 * DAY_MS); // in 30d/all only
+    merge(3, now - 40 * DAY_MS); // all only
+    merge(4); // no host time: the worker's first-seen time (now)
+    merge(5); // known merged, timestamp stripped below
+    // Merge in a week with no run starts: it must still appear in the series.
+    merge(6, now - 20 * DAY_MS);
+    state.close();
+
+    // A row merged before merge times were recorded: countable for all time,
+    // but it cannot be placed in a window or a week.
+    const raw = new Database(dbPath);
+    raw.run(`UPDATE agent_prs SET merged_at = NULL, host_merged_at = NULL WHERE pr_number = 5`);
+    raw.close();
+
+    const statsFor = (window: string): DashboardStats =>
+      (handleStats(data, new URLSearchParams({ window })).body as { stats: DashboardStats }).stats;
+
+    expect(statsFor("7d").mergedPrs).toBe(2);
+    expect(statsFor("30d").mergedPrs).toBe(4);
+    expect(statsFor("all").mergedPrs).toBe(6);
+
+    const month = statsFor("30d");
+    const mergeOnlyWeek = weekStartIso(now - 20 * DAY_MS);
+    expect(month.runsPerWeek.map(({ weekStart }) => weekStart)).not.toContain(mergeOnlyWeek);
+    const expectedWeekCounts = new Map([
+      [weekStartIso(now), 2],
+      [weekStartIso(now - 10 * DAY_MS), 1],
+      [mergeOnlyWeek, 1],
+    ]);
+    expect(month.mergedPrsPerWeek).toEqual(
+      [...expectedWeekCounts.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([weekStart, count]) => ({ weekStart, count })),
+    );
+    expect(month.mergedPrsPerWeek).toHaveLength(month.runsPerWeek.length + 1);
+    // Every dated merge in the window is represented in the weekly series.
+    expect(month.mergedPrsPerWeek.reduce((sum, week) => sum + week.count, 0)).toBe(month.mergedPrs);
+  });
+
+  test("handleStats skips a corrupted merge time instead of nulling the stats body", () => {
+    const store = new RunStore(dbPath);
+    seedRun(store, { status: "succeeded" });
+    store.close();
+
+    const state = new WorkerState(dbPath);
+    for (const prNumber of [1, 2, 3]) {
+      state.recordAgentPr({ repo: "acme/web", prNumber });
+      state.markAgentPrClosed("acme/web", prNumber, "merged");
+    }
+    state.close();
+
+    // SQLite does not enforce the column type: a corrupted row can hold text,
+    // and an out-of-range number would make `Date#toISOString` throw.
+    const raw = new Database(dbPath);
+    raw.run(
+      `UPDATE agent_prs SET merged_at = 'not-a-number', host_merged_at = 'not-a-number'
+       WHERE pr_number = 1`,
+    );
+    raw.run(`UPDATE agent_prs SET host_merged_at = 9e15 WHERE pr_number = 2`);
+    raw.close();
+
+    const { stats } = handleStats(data, new URLSearchParams("window=7d")).body as {
+      stats: DashboardStats;
+    };
+    // The valid row still counts and the run totals survive.
+    expect(stats).not.toBeNull();
+    expect(stats.totals.runs).toBe(1);
+    expect(stats.mergedPrs).toBe(1);
+    expect(stats.mergedPrsPerWeek.reduce((sum, week) => sum + week.count, 0)).toBe(1);
+  });
+
+  test("handleStats skips a corrupted PR repo or number in the shipped metric", () => {
+    const store = new RunStore(dbPath);
+    for (const prNumber of [100, 101]) {
+      const id = store.createRun({ origin: "auto_merge", repo: "acme/web", prNumber });
+      store.finishRun(id, "succeeded");
+    }
+    store.close();
+
+    const state = new WorkerState(dbPath);
+    for (const prNumber of [1, 2]) {
+      state.recordAgentPr({ repo: "acme/web", prNumber });
+      state.markAgentPrClosed("acme/web", prNumber, "merged");
+    }
+    state.close();
+
+    // SQLite does not enforce column types: a blob repo or a text PR number
+    // must not throw from the shipped computation.
+    const raw = new Database(dbPath);
+    raw.run(`UPDATE agent_prs SET repo = x'00' WHERE pr_number = 1`);
+    raw.run(`UPDATE runs SET repo = x'00' WHERE pr_number = 100`);
+    raw.run(`UPDATE runs SET pr_number = 'abc' WHERE pr_number = 101`);
+    raw.close();
+
+    const { stats } = handleStats(data, new URLSearchParams("window=7d")).body as {
+      stats: DashboardStats;
+    };
+    expect(stats).not.toBeNull();
+    expect(stats.totals.runs).toBe(2);
+    expect(stats.mergedPrs).toBe(1);
+    expect(stats.shipped).toMatchObject({ mergedPrs: 1, teamPrsAutoMerged: 0, total: 1 });
+  });
+
+  test("handleStats reports a deduplicated shipped metric", () => {
+    const DAY_MS = 86_400_000;
+    const now = Date.now();
+    const store = new RunStore(dbPath);
+    const age = (id: number, ms: number): void => {
+      // @ts-expect-error - accessing private db for test fixture aging
+      store.db.run(`UPDATE runs SET started_at = ? WHERE id = ?`, [now - ms, id]);
+    };
+    const autoMerge = (
+      repo: string,
+      prNumber: number,
+      status: "succeeded" | "escalated",
+      agoMs = 0,
+    ): number => {
+      const id = store.createRun({ origin: "auto_merge", repo, prNumber });
+      store.finishRun(id, status);
+      age(id, agoMs);
+      return id;
+    };
+    // Teammate PR auto-merged twice (a retry): counts once.
+    autoMerge("acme/web", 100, "succeeded");
+    autoMerge("Acme/Web", 100, "succeeded");
+    // Teammate PR held for review: not a merge.
+    autoMerge("acme/web", 101, "escalated");
+    // Teammate PR first merged 40 days ago: outside 30d even with a later retry.
+    autoMerge("acme/web", 102, "succeeded", 40 * DAY_MS);
+    autoMerge("acme/web", 102, "succeeded");
+    // Teammate PR merged 10 days ago: in 30d, not 7d.
+    autoMerge("acme/api", 7, "succeeded", 10 * DAY_MS);
+    // Agent PRs auto-merged by DevIntern: in autoMerged, never in teammate counts.
+    autoMerge("acme/web", 1, "succeeded");
+    autoMerge("acme/web", 1, "succeeded");
+    autoMerge("acme/web", 3, "succeeded"); // agent PR the registry still shows open
+
+    const automation = (
+      options: { prUrl?: string; reason?: string; origin?: "scheduled" | "manual" | "estimate" },
+      agoMs = 0,
+      status: "succeeded" | "failed" = "succeeded",
+    ): void => {
+      const id = store.createRun({
+        origin: options.origin ?? "scheduled",
+        automationId: "nightly",
+      });
+      if (options.prUrl) store.setRunPr(id, { url: options.prUrl });
+      store.finishRun(id, status, options.reason);
+      age(id, agoMs);
+    };
+    automation({}); // counted
+    automation({ origin: "manual" }); // Run now: counted
+    automation({}, 12 * DAY_MS); // 30d only
+    automation({ prUrl: "https://github.com/acme/web/pull/2" }); // counted when its PR merges
+    automation({ reason: "noop: nothing to update" }); // agent-reported no-op
+    automation({}, 0, "failed");
+    automation({ origin: "estimate" }); // estimations are not shipped work
+    // A succeeded run without an automation is not an automation run.
+    seedRun(store, { origin: "scheduled", status: "succeeded" });
+    store.close();
+
+    const state = new WorkerState(dbPath);
+    for (const prNumber of [1, 2, 3]) state.recordAgentPr({ repo: "acme/web", prNumber });
+    state.markAgentPrClosed("acme/web", 1, "merged", { mergedAt: now });
+    state.markAgentPrClosed("acme/web", 2, "merged", { mergedAt: now - 20 * DAY_MS });
+    state.close();
+
+    const statsFor = (window: string): DashboardStats =>
+      (handleStats(data, new URLSearchParams({ window })).body as { stats: DashboardStats }).stats;
+
+    const week = statsFor("7d").shipped;
+    expect(week).toMatchObject({
+      mergedPrs: 1,
+      autoMerged: 1,
+      teamPrsAutoMerged: 1,
+      automationRuns: 2,
+      total: 4,
+    });
+
+    const month = statsFor("30d");
+    expect(month.shipped).toMatchObject({
+      mergedPrs: month.mergedPrs,
+      autoMerged: 1,
+      teamPrsAutoMerged: 2,
+      automationRuns: 3,
+      total: 2 + 2 + 3,
+    });
+    expect(statsFor("all").shipped).toMatchObject({ teamPrsAutoMerged: 3, automationRuns: 3 });
+
+    // Week buckets: every mergedPrsPerWeek bucket, and each series sums to its total.
+    const perWeek = month.shipped?.perWeek ?? [];
+    expect(perWeek.map((w) => w.weekStart)).toEqual(month.mergedPrsPerWeek.map((w) => w.weekStart));
+    expect(perWeek.map((w) => w.mergedPrs)).toEqual(month.mergedPrsPerWeek.map((w) => w.count));
+    const sum = (key: "mergedPrs" | "teamPrsAutoMerged" | "automationRuns"): number =>
+      perWeek.reduce((total, w) => total + w[key], 0);
+    expect(sum("mergedPrs")).toBe(2);
+    expect(sum("teamPrsAutoMerged")).toBe(2);
+    expect(sum("automationRuns")).toBe(3);
+    const tenDaysAgo = perWeek.find((w) => w.weekStart === weekStartIso(now - 10 * DAY_MS));
+    expect(tenDaysAgo?.teamPrsAutoMerged).toBe(1);
   });
 
   test("handleStats buckets activity in the requested timezone", () => {
@@ -1233,7 +1486,13 @@ describe("dashboard server", () => {
     store.finishRun(id, "succeeded");
     const state = new WorkerState(dbPath);
     state.recordAgentPr({ repo: "acme/webapp", prNumber: 7, taskKey: "DEV-1" });
+    state.recordAgentPr({ repo: "acme/webapp", prNumber: 8, taskKey: "DEV-2" });
     state.close();
+    const gate = store.createRun({
+      origin: "auto_merge",
+      prUrl: "https://github.com/acme/webapp/pull/7",
+    });
+    store.finishRun(gate, "escalated", "agent review: changes credential loading");
     store.close();
 
     const server = startDashboardServer({ port: 0, dbPath, workingDir: dir });
@@ -1245,11 +1504,14 @@ describe("dashboard server", () => {
       expect(await health.json()).toMatchObject({ status: "ok", version: expect.any(String) });
 
       const runs = (await (await fetch(`${base}/api/runs`)).json()) as { total: number };
-      expect(runs.total).toBe(1);
+      expect(runs.total).toBe(2);
       const activity = await fetch(`${base}/api/task-activity`);
       expect(activity.status).toBe(200);
       expect(await activity.json()).toMatchObject({
-        runs: [{ id, status: "succeeded", stepActive: false }],
+        runs: [
+          { id: gate, status: "escalated" },
+          { id, status: "succeeded", stepActive: false },
+        ],
         recentLimit: 100,
       });
 
@@ -1265,9 +1527,22 @@ describe("dashboard server", () => {
       expect(worker.worker.status).toBe("unknown");
 
       const agentPrs = (await (await fetch(`${base}/api/agent-prs`)).json()) as {
-        prs: { prUrl: string }[];
+        prs: { prUrl: string; latestRun?: Record<string, unknown> }[];
       };
-      expect(agentPrs.prs.map((pr) => pr.prUrl)).toEqual(["https://github.com/acme/webapp/pull/7"]);
+      expect(agentPrs.prs.map((pr) => pr.prUrl).sort()).toEqual([
+        "https://github.com/acme/webapp/pull/7",
+        "https://github.com/acme/webapp/pull/8",
+      ]);
+      const byUrl = new Map(agentPrs.prs.map((pr) => [pr.prUrl, pr]));
+      expect(byUrl.get("https://github.com/acme/webapp/pull/7")?.latestRun).toEqual({
+        id: gate,
+        origin: "auto_merge",
+        status: "escalated",
+        outcomeReason: "agent review: changes credential loading",
+        startedAt: expect.any(Number),
+        finishedAt: expect.any(Number),
+      });
+      expect(byUrl.get("https://github.com/acme/webapp/pull/8")).not.toHaveProperty("latestRun");
 
       const missing = await fetch(`${base}/api/nope`);
       expect(missing.status).toBe(404);
@@ -1519,5 +1794,41 @@ describe("resolveWorkerStatus PID-namespace liveness", () => {
     const missing = join(workspaceDir, "not-created");
     expect(resolveWorkerStatus(missing)).toEqual({ status: "unknown" });
     expect(existsSync(missing)).toBe(false);
+  });
+
+  function writeRestartStatus(fields: Record<string, unknown>): void {
+    writeFileSync(
+      join(workspaceDir, ".worker.restart-status.json"),
+      JSON.stringify({
+        id: "req-1",
+        pid: process.pid,
+        state: "waiting",
+        requestedAt: 1_000,
+        updatedAt: 2_000,
+        running: 2,
+        queued: 1,
+        timeoutAt: 61_000,
+        ...fields,
+      }),
+    );
+  }
+
+  test("reports a pending restart for the live worker's own pid", () => {
+    writeWorkspaceLock({ pid: process.pid });
+    writeRestartStatus({});
+
+    expect(resolveWorkerStatus(workspaceDir).restartPending).toEqual({
+      state: "waiting",
+      requestedAt: 1_000,
+      running: 2,
+      updatedAt: 2_000,
+    });
+  });
+
+  test("ignores a pending restart that names another pid", () => {
+    writeWorkspaceLock({ pid: process.pid });
+    writeRestartStatus({ pid: process.pid + 1 });
+
+    expect(resolveWorkerStatus(workspaceDir).restartPending).toBeUndefined();
   });
 });

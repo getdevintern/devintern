@@ -1,11 +1,15 @@
 /**
  * Types mirroring the read-only JSON API served by `devintern dashboard`
  * (packages/code/src/lib/dashboard-api.ts), plus a polling fetch hook.
- * Overview and workspace response types live in `api-overview.ts` and
- * `api-workspace.ts`.
+ * Overview, workspace, and automation activity types live in `api-overview.ts`,
+ * `api-workspace.ts`, and `api-automations.ts`.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { AutomationActivity, AutomationDeferral } from "@/lib/api-automations";
+import type { RunActivity, StatsShipped } from "@/lib/api-stats";
+
+export type { RunActivity } from "@/lib/api-stats";
 
 export type RunOrigin =
   | "task"
@@ -85,11 +89,21 @@ export type StageStatus =
 export interface RunStageRecord {
   id: number;
   runId: number;
-  stage: "feasibility" | "implementation" | "verify" | "auto_review" | "change_request" | "outcome";
+  stage:
+    | "feasibility"
+    | "implementation"
+    | "verify"
+    | "auto_review"
+    | "change_request"
+    | "delivery"
+    | "outcome"
+    | "defect_report";
   status: StageStatus;
   summary?: string;
   detail?: string;
   createdAt: number;
+  /** When the stage's work began (absent on records from older workers). */
+  startedAt?: number;
 }
 
 export interface TaskActivityResponse {
@@ -134,6 +148,8 @@ export interface RunDetailResponse {
   artifacts: TaskArtifactFile[];
   /** Where this run came from and what it spawned (absent from older servers). */
   lineage?: RunLineage;
+  /** Queued tasks waiting on this run's task (absent from older servers). */
+  blocks?: TaskDependent[];
 }
 
 /** How a run relates to the run it was sourced from. */
@@ -253,6 +269,16 @@ export interface RetryAuditEntry {
   pid?: number;
   message?: string;
   createdAt: number;
+  /** The run this retry produced, once it has started (never set on `failed` entries). */
+  resultRun?: RetryResultRun;
+}
+
+/** The run a dashboard retry produced, resolved from the run history. */
+export interface RetryResultRun {
+  id: number;
+  status: RunStatus;
+  outcomeReason?: string;
+  startedAt: number;
 }
 
 /** Retry metadata embedded in a run-detail response. */
@@ -293,126 +319,6 @@ export async function triggerRunRetry(runId: number): Promise<{
   return { ok: response.ok, body };
 }
 
-/** What the user typed in the "Report a problem" form. */
-export interface ReportDraft {
-  title: string;
-  description: string;
-  shareIdentifiers: boolean;
-}
-
-/** Redacted bug-report payload exactly as it will be sent (opaque to the UI). */
-export interface ReportPayload {
-  reportId: string;
-  title: string;
-  description: string;
-  [key: string]: unknown;
-}
-
-/**
- * `POST /api/runs/:id/report/preview` (or `POST /api/reports/preview` for a
- * report with no run) response: what will be sent.
- */
-export interface ReportPreview {
-  previewId: string;
-  expiresAt: number;
-  /** The attached run, or null for a general report. */
-  runId: number | null;
-  signedIn: boolean;
-  /** Anonymous reports need a contact email to submit. */
-  contactRequired: boolean;
-  destination: string;
-  title: string;
-  description: string;
-  bytes: number;
-  attachments: {
-    environment: {
-      cliVersion: string;
-      installKind: string;
-      os: string;
-      arch: string;
-      ci: boolean;
-      harness?: string;
-      tracker?: string;
-      sandbox?: string;
-      signedIn: boolean;
-    };
-    run: {
-      id?: number;
-      status: string;
-      failedStep?: string;
-      durationMs?: number;
-      stageCount: number;
-      hasReason: boolean;
-    } | null;
-    logs: { source: string; lines: number; bytes: number; truncated: boolean }[];
-    evidenceCount: number;
-    identifiersShared: boolean;
-  };
-  omitted: string[];
-  payload: ReportPayload;
-}
-
-/** `POST /api/reports` outcome. */
-export type ReportSubmitResult =
-  | { status: "sent"; reportId: string; shortId: string; url?: string; receipt?: string }
-  | {
-      status: "saved";
-      error: string;
-      authExpired: boolean;
-      savedPath: string;
-      retryCommand: string;
-    };
-
-/** Read an error message from a JSON error body. */
-function errorMessage(body: unknown, fallback: string): string {
-  if (body !== null && typeof body === "object" && "error" in body) {
-    const { error } = body as { error: unknown };
-    if (typeof error === "string" && error.trim()) return error;
-  }
-  return fallback;
-}
-
-/**
- * Build the redacted report without sending it, for a run or (with a null
- * run id) for the worker as a whole. Throws with the server's message on
- * failure.
- */
-export async function previewReport(
-  runId: number | null,
-  draft: ReportDraft,
-): Promise<ReportPreview> {
-  const url = runId === null ? "/api/reports/preview" : `/api/runs/${runId}/report/preview`;
-  const response = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(draft),
-  });
-  const body: unknown = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(errorMessage(body, `Preview failed (HTTP ${response.status})`));
-  }
-  return body as ReportPreview;
-}
-
-/**
- * Send a previewed report. A failed delivery that was saved locally resolves
- * with `status: "saved"`; validation errors (missing email, expired preview)
- * throw with the server's message.
- */
-export async function submitReport(previewId: string, email?: string): Promise<ReportSubmitResult> {
-  const response = await fetch("/api/reports", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(email ? { previewId, email } : { previewId }),
-  });
-  const body: unknown = await response.json().catch(() => ({}));
-  if (body !== null && typeof body === "object" && "status" in body) {
-    const { status } = body as { status: unknown };
-    if (status === "sent" || status === "saved") return body as ReportSubmitResult;
-  }
-  throw new Error(errorMessage(body, `Send failed (HTTP ${response.status})`));
-}
-
 /** One configured scheduled automation as served by `GET /api/automations`. */
 export type ScheduledJobKind = "automation" | "estimation" | "conflict_resolution" | "auto_merge";
 
@@ -437,6 +343,10 @@ export interface AutomationSchedule {
   repo?: string;
   /** The prompt executed per occurrence. */
   prompt: string;
+  /** `prompt_file` as configured, when the prompt lives in a file. */
+  promptFile?: string;
+  /** Why the `prompt_file` could not be read; `prompt` is empty then. */
+  promptError?: string;
   /** Whether occurrences open a pull request (opt-in; default off). */
   openPr?: boolean;
   /** Per-automation agent harness override; absent inherits the workspace agent. */
@@ -457,20 +367,11 @@ export interface AutomationSchedule {
   lastRun?: RunRecord;
   /** Occurrence in flight on this worker, including one still waiting for a slot. */
   activity?: AutomationActivity;
-}
-
-/**
- * What an occurrence is doing before (or while) its run record exists. A run
- * waiting for a free slot has no run row yet, so this is its only trace.
- */
-export interface AutomationActivity {
-  /** `waiting`: not admitted yet. `running`: the run's process has started. */
-  state: "waiting" | "running";
-  /** When the occurrence entered this state (epoch ms). */
-  since: number;
-  trigger: "scheduled" | "manual";
-  /** Why a waiting occurrence has not started yet. */
-  reason?: string;
+  /**
+   * Latest usage-limit deferral not yet followed by a started run: when the
+   * harness limit resets (epoch ms) and which harness hit it.
+   */
+  deferral?: AutomationDeferral;
 }
 
 export interface AutomationsResponse {
@@ -508,6 +409,43 @@ export interface CreateTaskInput {
   body: string;
   /** Dedupes a resubmission while the first task is pending/running. */
   idempotencyKey: string;
+  /** Pin the run to this harness (no failover); omitted keeps the workspace agent. */
+  harness?: string;
+  /** Model name or identifier, passed to the harness as written. */
+  model?: string;
+  /** Reasoning effort, applied when the harness supports it. */
+  effort?: string;
+  /** Ad-hoc task keys (same repo) this task waits on, like `worker add --after`. */
+  after?: string[];
+  /** `stacked` (`--stack`) or `merged` (`--wait-merge`); omitted uses `[defaults]`. */
+  dependencyMode?: "stacked" | "merged";
+  /** Files handed to the agent with the task. */
+  attachments?: TaskAttachmentInput[];
+}
+
+/** One attached file, base64-encoded for the JSON body. */
+export interface TaskAttachmentInput {
+  name: string;
+  contentBase64: string;
+}
+
+export const TASK_OPTIONS_URL = "/api/tasks/options";
+
+/** `GET /api/tasks/options`: choices for the "New task" advanced options. */
+export interface TaskOptionsResponse {
+  harnesses: Array<{
+    name: string;
+    displayName: string;
+    installed: boolean;
+    supportsEffort: boolean;
+  }>;
+  defaultHarness: string;
+  efforts: string[];
+  limits: {
+    maxAttachments: number;
+    maxAttachmentBytes: number;
+    maxAttachmentsTotalBytes: number;
+  };
 }
 
 /** `POST /api/tasks` success body (same shape as `worker add --json`). */
@@ -625,23 +563,6 @@ export async function cancelTask(taskKey: string): Promise<CancelTaskResult> {
   return { ok: false, outcome, error };
 }
 
-/** One non-empty local weekday × hour bucket for one origin. */
-export interface RunActivityCell {
-  origin: RunOrigin;
-  /** 0 = Monday … 6 = Sunday. */
-  weekday: number;
-  hour: number;
-  starts: number;
-  /** Agent time in this hour; overlapping runs add up. */
-  busyMs: number;
-}
-
-export interface RunActivity {
-  /** IANA timezone the buckets are expressed in. */
-  timezone: string;
-  cells: RunActivityCell[];
-}
-
 export interface StatsResponse {
   window: string;
   /** Worker host timezone (cron automations fire in this zone). */
@@ -655,6 +576,11 @@ export interface StatsResponse {
     /** Counts behind the rates. Absent from older workers. */
     rateBasis?: { terminal: number; succeeded: number; escalated: number };
     runsPerWeek: { weekStart: string; count: number }[];
+    /** Agent PRs merged in the window. Absent from older workers. */
+    mergedPrs?: number;
+    /** Merged PRs per week: `runsPerWeek` buckets plus merge-only weeks. Absent from older workers. */
+    mergedPrsPerWeek?: { weekStart: string; count: number }[];
+    shipped?: StatsShipped; // Absent from older workers.
     medianDurationMs: number | null;
     byHarness: {
       harness: string;
@@ -665,6 +591,11 @@ export interface StatsResponse {
       medianDurationMs: number | null;
     }[];
     byOrigin: Record<RunOrigin, number>;
+    /**
+     * Failed runs a clean worker stop interrupted (resumed in a new run), left
+     * out of the rates and harness rows. Absent from older workers.
+     */
+    interruptedByStop?: number;
     /** Terminal-status counts per origin. Absent from older workers. */
     byOriginStatus?: Record<
       RunOrigin,
@@ -701,6 +632,13 @@ export interface WorkerStatus {
    * pid cannot be verified from here.
    */
   reason?: "pid-namespace";
+  /** A `worker restart --when-idle` is holding new work until jobs finish. */
+  restartPending?: {
+    state: "waiting" | "restarting";
+    requestedAt: number;
+    running: number;
+    updatedAt: number;
+  };
 }
 
 export interface WorkerResponse {
@@ -729,6 +667,27 @@ export interface WorkerResponse {
    */
   sources?: SourceHealth[];
   sourcesError?: string;
+  /** Today's usage against the per-day run caps; absent when no cap is configured. */
+  dailyCap?: DailyCapStatus;
+}
+
+/**
+ * Per-day run caps (`[workspace.execution] max_runs_per_day` /
+ * `max_agent_minutes_per_day`), mirroring the server's `DailyCapStatus`.
+ */
+export interface DailyCapStatus {
+  /** Jobs started today. */
+  runs: number;
+  /** Agent wall-clock minutes spent today, rounded down. */
+  agentMinutes: number;
+  /** Local midnight that started the day (epoch ms). */
+  dayStart: number;
+  /** Next local midnight, when the counts reset (epoch ms). */
+  resetsAt: number;
+  maxRunsPerDay?: number;
+  maxAgentMinutesPerDay?: number;
+  /** Why new jobs wait, when a cap is reached; absent otherwise. */
+  reached?: string;
 }
 
 /** Outcome of the most recent read of an automation source. */
@@ -754,6 +713,29 @@ export interface SourcesResponse {
 
 /** Where a queued item came from. */
 export type QueuedWorkKind = "ad-hoc" | "retry" | "webhook" | "automation" | "pr-job" | "tracker";
+
+/** Where a dependency stands; `unknown` when nothing is recorded for its key (e.g. pruned). */
+export type TaskLinkStatus = "pending" | "running" | "done" | "failed" | "cancelled" | "unknown";
+
+/** A dependency key resolved to where it can be opened and retried. */
+export interface TaskLink {
+  key: string;
+  status: TaskLinkStatus;
+  latestRunId?: number;
+  latestRunStatus?: RunStatus;
+  /** Queued-work item id while the dependency itself waits in the queue. */
+  queuedItemId?: string;
+  /** Set when `POST /api/runs/<latestRunId>/retry` would re-run it: how it dispatches. */
+  retryKind?: NonNullable<RetryInfo["kind"]>;
+}
+
+/** A queued task waiting on a run's task (`blocks` of `GET /api/runs/:id`). */
+export type TaskDependent = {
+  key: string;
+  title: string;
+  queuedItemId: string;
+  latestRunId?: number;
+} & Pick<QueuedWorkItem, "dependencyState" | "dependencyReason">;
 
 /** One pending item from `GET /api/queue`; running rows are active work instead. */
 export interface QueuedWorkItem {
@@ -783,8 +765,10 @@ export interface QueuedWorkItem {
   automationId?: string;
   /** PR job: worker job kind (`conflict`, `auto_merge`, `review`, `ci_fix`). */
   jobKind?: string;
-  /** PR job: blocked by another job on the same PR, the per-repo limit, or the global limit. */
-  waitingOn?: "exclusive" | "repo" | "global";
+  /** PR job: blocked by another job on the same PR, the per-repo limit, the global limit, or host memory. */
+  waitingOn?: "exclusive" | "repo" | "global" | "memory" | "daily-cap";
+  /** PR job: when waiting on `memory`, the worker's detailed host-memory reason. */
+  blockReason?: string;
   /** Ad-hoc / tracker: task keys this task depends on (tracker: its native blockers). */
   dependsOn?: string[];
   /** Ad-hoc / tracker: `merged` (wait for merges) or `stacked` (branch from one unmerged dependency). */
@@ -793,6 +777,10 @@ export interface QueuedWorkItem {
   dependencyState?: "waiting" | "blocked";
   /** Ad-hoc / tracker: why, naming the dependency. */
   dependencyReason?: string;
+  /** Ad-hoc / tracker: the dependency a stacked claim branched from. */
+  stackedOn?: string;
+  /** `dependsOn` (then `stackedOn`) resolved server-side; absent on older servers. */
+  dependencyLinks?: TaskLink[];
   /** Tracker: the tracker the ticket was polled from. */
   tracker?: string;
   /** Tracker: the team that polled it. */
@@ -822,24 +810,6 @@ export interface QueuedWorkResponse {
 }
 
 /** One agent-created PR (registry rows reconciled with GitHub by the worker). */
-export interface AgentPrRecord {
-  provider?: string;
-  repo: string;
-  prNumber: number;
-  prUrl: string;
-  branch?: string;
-  taskKey?: string;
-  ticketUrl?: string;
-  /** When the worker saw the PR merged (epoch ms); only in the merged list. */
-  mergedAt?: number;
-  createdAt: number;
-  updatedAt: number;
-}
-
-export interface AgentPrsResponse {
-  prs: AgentPrRecord[];
-}
-
 export type WorkerLogLevel = "info" | "warn" | "error";
 
 export type LogStream = "out" | "err";

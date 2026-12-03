@@ -42,6 +42,7 @@ import {
   agentPrStateCursorSource,
   applyAgentPrFetch,
   classifyAgentPrState,
+  backfillAgentPrCloseReasons,
   reconcileOpenAgentPrs,
 } from "../review/agent-pr-reconciler";
 import type { ConditionalResult, PolledPr } from "../review/agent-pr-reconciler";
@@ -369,6 +370,8 @@ export class ReviewPollingAcquirer implements Acquirer {
   private inaccessibleWarnAt = new Map<string, number>();
   /** Team-PR base sync discovery state (`sync_team_prs`). */
   private teamPrs = new TeamPrSweeper(this.name);
+  /** Whether this process has backfilled legacy close reasons (once per start). */
+  private closeReasonsBackfilled = false;
 
   constructor(options: ReviewPollingAcquirerOptions) {
     this.options = options;
@@ -532,6 +535,12 @@ export class ReviewPollingAcquirer implements Acquirer {
         console.log(
           `🧹 [${this.name}] ${closure.repo}#${closure.prNumber} is ${closure.reason}; unwatching`,
         );
+      }
+      if (!this.closeReasonsBackfilled) {
+        this.closeReasonsBackfilled = true;
+        const github = this.options.github;
+        const n = await backfillAgentPrCloseReasons({ workerState, github, allowedRepos });
+        if (n > 0) console.log(`🧾 [${this.name}] recorded how ${n} closed agent PR(s) closed`);
       }
 
       const watchedPrs = workerState.listOpenAgentPrs();
@@ -896,6 +905,8 @@ export class ReviewPollingAcquirer implements Acquirer {
           : Promise.resolve({ data: [], notModified: false }),
       fetchPr: (repo, prNumber, etag) => github.fetchPr(repo, prNumber, etag),
       syncBase: (repo, prNumber, pr) => this.maybeSyncBase(repo, prNumber, pr, { external: true }),
+      resolveBaseSync: (repo, prNumber) =>
+        this.options.queue.resolveBaseSyncExhausted(repo, prNumber),
       onSuccess: (repo, stage) => recordStages(stages.succeeded, repo, [stage]),
       onFailure: (repo, prNumber, error, stage) =>
         this.handlePollFailure(stages, repo, prNumber, error, stage),
@@ -970,6 +981,9 @@ export class ReviewPollingAcquirer implements Acquirer {
       this.deferCounts.delete(externalId);
       this.capacityRetryAt.delete(externalId);
       queue.completeBaseSyncEvent(BASE_SYNC_SOURCE, externalId);
+      // A human (or GitHub's own merge) may have resolved the conflict while
+      // this event waited; the exhaustion row is no longer true.
+      queue.resolveBaseSyncExhausted(repo, prNumber);
       return { kind: "stop" };
     }
     return { kind: "go", headSha: fresh.head.sha, baseSha: fresh.base.sha, branch: fresh.head.ref };
@@ -1193,6 +1207,22 @@ export class ReviewPollingAcquirer implements Acquirer {
     return tip;
   }
 
+  /**
+   * Clear a restart-exhaustion row only for a definitive non-conflicting
+   * mergeability verdict. `unknown` (GitHub recomputing after a push) and a
+   * missing value prove nothing: the PR may still conflict, so the row must
+   * survive until a later tick resolves the verdict.
+   */
+  private clearBaseSyncExhaustionIfClean(
+    repo: string,
+    prNumber: number,
+    mergeableState: string | undefined,
+  ): void {
+    if (mergeableState && mergeableState !== "unknown") {
+      this.options.queue.resolveBaseSyncExhausted(repo, prNumber);
+    }
+  }
+
   private async maybeSyncBase(
     repo: string,
     prNumber: number,
@@ -1231,7 +1261,16 @@ export class ReviewPollingAcquirer implements Acquirer {
     // usable here — the field can lag the real branch tip for days, which
     // makes branches cut from newer main look "already included" and skips
     // them forever. "unknown" just means GitHub is recomputing after a push.
-    if (pr.mergeable_state !== "dirty" && pr.mergeable_state !== "behind") return;
+    if (pr.mergeable_state !== "dirty" && pr.mergeable_state !== "behind") {
+      // A definitive non-conflicting verdict means the conflict is gone
+      // without a worker run (a human pushed, or merged the base): clear any
+      // exhaustion row from an earlier restart loop. An exhausted event never
+      // reaches the execution path below, so this is the only place a clean
+      // PR clears it. "unknown"/missing must only wait: the PR may still
+      // conflict, and the event stays paused until GitHub recomputes.
+      this.clearBaseSyncExhaustionIfClean(repo, prNumber, pr.mergeable_state);
+      return;
+    }
 
     if (!(await this.baseSyncEventOpen(repo, prNumber, pr.base.ref, externalId))) return;
     const now = this.options.now?.() ?? Date.now();

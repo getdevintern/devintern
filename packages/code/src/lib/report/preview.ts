@@ -6,7 +6,7 @@
  * the user files a report.
  */
 
-import type { BugReportPayload } from "./types";
+import type { BugReportPayload, ReportReadiness } from "./types";
 
 /** Content classes the collector never reads into a report. */
 export const REPORT_NEVER_SENT = [
@@ -50,14 +50,54 @@ export interface ReportPreviewLog {
   truncated: boolean;
 }
 
+/** Readiness counts for the preview; `error` when it could not be computed. */
+export interface ReportPreviewReadiness {
+  checks: number;
+  /** Ids of checks with status fail or action. */
+  failing: string[];
+  warnings: number;
+  /** Sandbox next-run decision for the primary harness, e.g. "native" or "error: unavailable". */
+  sandbox?: string;
+  sandboxFails?: boolean;
+  error?: string;
+}
+
 /** Structured "what is attached / what is omitted" view of a payload. */
 export interface ReportPreviewSummary {
   environment: ReportPreviewEnvironment;
   run: ReportPreviewRun | null;
   logs: ReportPreviewLog[];
+  readiness?: ReportPreviewReadiness;
   evidenceCount: number;
   identifiersShared: boolean;
   omitted: string[];
+}
+
+/** Summarize the readiness section for a consent preview. */
+function summarizeReadiness(readiness: ReportReadiness): ReportPreviewReadiness {
+  if ("error" in readiness) {
+    return { checks: 0, failing: [], warnings: 0, error: readiness.error };
+  }
+  const { sandbox } = readiness;
+  const decision = sandbox?.nextRun;
+  return {
+    checks: readiness.checks.length,
+    failing: readiness.checks
+      .filter((check) => check.status === "fail" || check.status === "action")
+      .map((check) => check.id),
+    warnings: readiness.checks.filter((check) => check.status === "warn").length,
+    ...(decision
+      ? {
+          sandbox:
+            decision.kind === "error"
+              ? `error: ${decision.reason ?? "unknown"}`
+              : decision.kind === "inherited"
+                ? `inherits ${decision.provider ?? "enclosing sandbox"}`
+                : (decision.provider ?? decision.kind),
+          sandboxFails: sandbox.nextRunFails,
+        }
+      : {}),
+  };
 }
 
 /** Summarize a payload for a consent preview. */
@@ -95,6 +135,7 @@ export function summarizeReportPayload(
       bytes: Buffer.byteLength(log.text, "utf8"),
       truncated: log.truncated === true,
     })),
+    ...(payload.readiness ? { readiness: summarizeReadiness(payload.readiness) } : {}),
     evidenceCount: payload.context?.evidence?.length ?? 0,
     identifiersShared: options.shareIdentifiers,
     omitted: [...REPORT_NEVER_SENT, ...(options.shareIdentifiers ? [] : [REPORT_IDENTIFIERS])],

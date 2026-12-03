@@ -9,6 +9,7 @@ import {
   FileX,
   PowerOff,
   RadioTower,
+  RefreshCw,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -228,19 +229,69 @@ export function OverviewAlertBanner({
             ) : undefined
           }
         >
-          Every harness in the chain has hit its usage limit. {waiting}
+          {alert.startFailurePause
+            ? "Every harness in the chain has hit its usage limit or failed to start. "
+            : "Every harness in the chain has hit its usage limit. "}
+          {waiting}
           {alert.resumesWith ? (
             <>
               {" "}
               and the worker resumes with{" "}
               <strong className="text-foreground">{alert.resumesWith}</strong> when its window ends.
             </>
+          ) : alert.startFailurePause ? (
+            " until a usage window or start cooldown ends."
           ) : (
             " until a window ends."
           )}
         </AlertBanner>
       );
     }
+    case "daily-cap-reached": {
+      // The server reason repeats the title's "daily cap reached:" prefix.
+      const detail = alert.reason.replace(/^daily cap reached:\s*/i, "");
+      return (
+        <AlertBanner
+          tone="warning"
+          icon={CirclePause}
+          prominent
+          title="New work is paused: daily cap reached"
+          aside={
+            <div className="col-start-2 flex flex-col sm:col-start-auto sm:items-end sm:border-l sm:border-warning-border sm:pl-5 sm:text-right">
+              <span className="text-2xl leading-tight font-semibold tracking-[-0.02em] whitespace-nowrap text-warning tabular-nums">
+                resumes at {formatClock(alert.resetsAt, now)}
+              </span>
+              <span className="text-xs whitespace-nowrap text-[color-mix(in_srgb,var(--foreground)_70%,var(--warning))]">
+                {formatIn(alert.resetsAt, now)}
+              </span>
+            </div>
+          }
+        >
+          <p>
+            Limit hit: {detail}. Running jobs continue; no new job starts until the counts reset.
+          </p>
+          <p className="mt-1">
+            To resume sooner, raise or remove <Code>max_runs_per_day</Code> or{" "}
+            <Code>max_agent_minutes_per_day</Code> in <Code>workspace.toml</Code>; the worker
+            applies it on reload.
+          </p>
+        </AlertBanner>
+      );
+    }
+    case "restart-pending":
+      return (
+        <AlertBanner
+          tone="warning"
+          icon={RefreshCw}
+          title={alert.state === "restarting" ? "Restarting the worker" : "Restart pending"}
+        >
+          {alert.state === "restarting"
+            ? "Running jobs finished; the worker is restarting on the current binary. Queued work resumes when it comes back."
+            : `New work is held until ${alert.running} running ${
+                alert.running === 1 ? "job finishes" : "jobs finish"
+              }. Running jobs are not interrupted; queued work resumes after the restart.`}
+        </AlertBanner>
+      );
     case "stale-polls": {
       const interval = formatInterval(pollIntervalSeconds ?? 60);
       const [first] = alert.sources;

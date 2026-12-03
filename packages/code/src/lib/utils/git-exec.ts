@@ -1,8 +1,12 @@
 import { spawn } from "child_process";
 import { statSync } from "fs";
+import { lstat } from "fs/promises";
+import { join } from "path";
 import { gitCredentialEnv, redactGitCredentials } from "./git-credentials";
 import { commitIdentityEnv, isGitCommitCommand } from "./git-identity";
+import { isSandboxPlaceholderEntry } from "./git-stage";
 import { Utils } from "./registry";
+import { EXCLUDES_FILE_CONFIG_ARGS, inheritedExcludesFileFrom } from "./sandbox-placeholders";
 
 /**
  * Execute a git subprocess and capture stdout/stderr.
@@ -154,15 +158,44 @@ export async function getCurrentBranch(cwd?: string): Promise<string | null> {
 }
 
 /**
- * Check for staged or unstaged changes in the working tree.
+ * Check for real uncommitted work in the working tree: tracked changes or new
+ * files, including ones at paths a worker worktree's sandbox excludes file
+ * hides, but not the sandbox placeholders (see `hasUncommittedWork`).
  *
  * @param cwd - Optional git working directory
  */
 export async function hasUncommittedChanges(cwd?: string): Promise<boolean> {
-  const result = await Utils.executeGitCommand(["status", "--porcelain"], {
-    cwd,
+  // Async twin of the synchronous `hasUncommittedWork`: this runs in the
+  // long-lived worker, so it goes through `Utils.executeGitCommand` instead
+  // of blocking the event loop.
+  const toplevel = await Utils.executeGitCommand(["rev-parse", "--show-toplevel"], { cwd });
+  if (!toplevel.success) return false;
+  const root = toplevel.output;
+
+  const tracked = await Utils.executeGitCommand(["status", "--porcelain", "--untracked-files=no"], {
+    cwd: root,
   });
-  return result.success && result.output.length > 0;
+  if (!tracked.success) return false;
+  if (tracked.output !== "") return true;
+
+  // The inherited excludes file, not the worktree's sandbox one, which hides
+  // real new files at placeholder paths; placeholders are decided by content.
+  const configured = await Utils.executeGitCommand(EXCLUDES_FILE_CONFIG_ARGS, { cwd: root });
+  const excludesFile = inheritedExcludesFileFrom(
+    configured.success ? configured.output : undefined,
+    root,
+  );
+  const listed = await Utils.executeGitCommand(
+    ["-c", `core.excludesFile=${excludesFile}`, "ls-files", "-z", "--others", "--exclude-standard"],
+    { cwd: root },
+  );
+  if (!listed.success) return false;
+  for (const path of listed.output.split("\0")) {
+    if (path === "") continue;
+    const stats = await lstat(join(root, path)).catch(() => undefined);
+    if (!isSandboxPlaceholderEntry(stats, path)) return true;
+  }
+  return false;
 }
 
 /**

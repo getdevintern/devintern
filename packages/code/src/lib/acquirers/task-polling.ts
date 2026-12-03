@@ -34,6 +34,7 @@ import type { WebhookQueue } from "../state/webhook-queue";
 import type { WorkerState } from "../state/worker-state";
 import type { Acquirer } from "../../worker";
 import { cliResultToTaskResult, harnessBlockedReason, runWithFailover } from "../worker/failover";
+import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
 
 export interface ReadyTask {
   key: string;
@@ -144,6 +145,13 @@ export interface TaskPollingAcquirerOptions {
 
 const EMPTY_KEYS: ReadonlySet<string> = new Set();
 
+/**
+ * How long one detect/evaluate/claim phase may run before a skipped tick says
+ * so. Ticks never overlap that phase, so a tracker request that does not
+ * return holds every later pickup; this makes the hold visible in the log.
+ */
+export const POLL_STALL_NOTICE_MS = 60_000;
+
 /** Longest gap between re-checks of a ticket its blockers keep holding back. */
 export const WAITING_RECHECK_MAX_MS = 15 * 60_000;
 
@@ -193,6 +201,8 @@ export async function runTaskViaCli(
     isDraining?: () => boolean;
     /** Called once with the spawned child pid, for durable interrupt recovery. */
     onChildSpawn?: (pid: number) => void;
+    /** Run on this one harness only, bypassing the failover chain. */
+    harnessPin?: string;
   } = {},
 ): Promise<TaskExecutionResult> {
   // Distinguishes "the drain killed this run" from "the run failed and the
@@ -220,10 +230,11 @@ export async function runTaskViaCli(
           return;
         }
         const detached = process.platform !== "win32";
-        const child = spawn(process.execPath, [process.argv[1], taskKey, ...extraArgs], {
+        const job = jobMemorySpawn(process.execPath, [process.argv[1], taskKey, ...extraArgs], env);
+        const child = spawn(job.command, job.args, {
           stdio: "inherit",
           cwd: opts.cwd,
-          env,
+          env: job.env,
           detached,
         });
         if (child.pid !== undefined) {
@@ -256,17 +267,23 @@ export async function runTaskViaCli(
         };
         opts.signal?.addEventListener("abort", abort, { once: true });
         child.on("close", (code, signal) => {
+          const memory = job.onClose();
           if (!interrupted && opts.isDraining?.() && exitedOnTermination(code, signal)) {
             interrupted = true;
+          }
+          if (memory.exceeded && !interrupted) {
+            console.warn(`⚠️  ${taskKey}: ${jobMemoryLimitReason(memory.label)}`);
           }
           finish(code ?? 1);
         });
         child.on("error", (error) => {
+          job.onClose();
           console.error(`❌ Failed to spawn task run for ${taskKey}: ${error.message}`);
           finish(1);
         });
       }),
     opts.env ?? process.env,
+    opts.harnessPin ? { harnessPin: opts.harnessPin } : {},
   );
   if (interrupted) return "interrupted";
   return cliResultToTaskResult(result);
@@ -293,6 +310,10 @@ export class TaskPollingAcquirer implements Acquirer {
   private options: TaskPollingAcquirerOptions;
   private timer: ReturnType<typeof setInterval> | null = null;
   private busy = false;
+  /** When the running detect/evaluate/claim phase started (set while busy). */
+  private busySince = 0;
+  /** Whether the running phase was already reported as stalled. */
+  private stallNoticed = false;
   /** Task keys with an execution in flight, to avoid running one key twice at once. */
   private readonly inFlightKeys = new Set<string>();
   /**
@@ -387,6 +408,7 @@ export class TaskPollingAcquirer implements Acquirer {
    */
   async tick(bypass: { ignoreGate?: boolean } = {}): Promise<void> {
     if (this.busy) {
+      this.noticeStalledPhase();
       return;
     }
     const query = this.resolveQuery();
@@ -395,6 +417,8 @@ export class TaskPollingAcquirer implements Acquirer {
     if (!this.pickupAllowed(bypass)) return;
 
     this.busy = true;
+    this.busySince = this.now();
+    this.stallNoticed = false;
 
     const { detector, workerState, queue, searchTasks, executeTask, verbose } = this.options;
     const executions: Promise<void>[] = [];
@@ -627,6 +651,21 @@ export class TaskPollingAcquirer implements Acquirer {
         this.scheduleGuard(() => workerState.setCursor(detector.source, finalCursor), undefined);
       }
     }
+  }
+
+  /**
+   * A tick found the previous detect/evaluate/claim phase still running. Say
+   * once, after {@link POLL_STALL_NOTICE_MS}, that new pickups wait on it.
+   */
+  private noticeStalledPhase(): void {
+    if (this.stallNoticed) return;
+    const waitedMs = this.now() - this.busySince;
+    if (waitedMs < POLL_STALL_NOTICE_MS) return;
+    this.stallNoticed = true;
+    console.warn(
+      `⏳ [${this.name}] no new tasks are picked up: the poll started ${Math.round(waitedMs / 1000)}s ago ` +
+        "is still waiting on the tracker; polling resumes when it returns or fails",
+    );
   }
 
   /**

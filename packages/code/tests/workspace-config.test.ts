@@ -17,6 +17,11 @@ import {
   parseWorkspaceConfig,
 } from "../src/lib/workspace/config";
 import {
+  DEFAULT_MEMORY_HIGH_PERCENT,
+  DEFAULT_MEMORY_MAX_PERCENT,
+  DEFAULT_MEMORY_SWAP_MAX_PERCENT,
+} from "../src/lib/worker/memory-budget";
+import {
   hasWorkspace,
   locksDir,
   reposDir,
@@ -73,6 +78,11 @@ describe("parseWorkspaceConfig", () => {
       isolation: undefined,
       maxConcurrency: DEFAULT_MAX_CONCURRENCY,
       maxConcurrencyPerRepo: DEFAULT_MAX_CONCURRENCY_PER_REPO,
+      memory: {
+        highPercent: DEFAULT_MEMORY_HIGH_PERCENT,
+        maxPercent: DEFAULT_MEMORY_MAX_PERCENT,
+        swapMaxPercent: DEFAULT_MEMORY_SWAP_MAX_PERCENT,
+      },
     });
     expect(config.defaults.tracker).toBe("jira");
     expect(config.defaults.taskQuery).toBe("labels = devintern");
@@ -278,6 +288,11 @@ tracker = "markdown"
       isolation: "best_effort_host",
       maxConcurrency: 4,
       maxConcurrencyPerRepo: 2,
+      memory: {
+        highPercent: DEFAULT_MEMORY_HIGH_PERCENT,
+        maxPercent: DEFAULT_MEMORY_MAX_PERCENT,
+        swapMaxPercent: DEFAULT_MEMORY_SWAP_MAX_PERCENT,
+      },
     });
   });
 
@@ -501,6 +516,51 @@ remote = "git@github.com:acme/a.git"
 pr_labels = [""]
 `),
     ).toThrow(/\[\[repos\]\]\[0\]\.pr_labels must be an array of non-empty strings/);
+  });
+
+  test("parses pr_attribution with per-repo inheritance and override", () => {
+    const config = parseWorkspaceConfig(`
+[defaults]
+tracker = "jira"
+pr_attribution = false
+
+[[repos]]
+name = "backend"
+remote = "git@github.com:acme/backend.git"
+pr_attribution = true
+
+[[repos]]
+name = "frontend"
+remote = "git@github.com:acme/frontend.git"
+`);
+
+    expect(config.defaults.prAttribution).toBe(false);
+    expect(findRepo(config, "backend")?.prAttribution).toBe(true);
+    expect(findRepo(config, "frontend")?.prAttribution).toBe(false);
+  });
+
+  test("leaves pr_attribution unset when the key is absent", () => {
+    const config = parseWorkspaceConfig(`
+[defaults]
+tracker = "jira"
+
+[[repos]]
+name = "backend"
+remote = "git@github.com:acme/backend.git"
+`);
+
+    expect(config.defaults.prAttribution).toBeUndefined();
+    expect(findRepo(config, "backend")?.prAttribution).toBeUndefined();
+  });
+
+  test("rejects non-boolean pr_attribution values", () => {
+    expect(() =>
+      parseWorkspaceConfig(`
+[defaults]
+tracker = "jira"
+pr_attribution = "no"
+`),
+    ).toThrow(/\[defaults\]\.pr_attribution must be a boolean/);
   });
 
   test("rejects invalid TOML", () => {
@@ -1181,6 +1241,7 @@ remote = "git@github.com:acme/api.git"
       denyPaths: [],
       reviewPaths: [],
       reviewLabel: "needs-human-review",
+      mergedLabel: "auto-merged",
       recheckOnPush: false,
       policy: "strict",
     });
@@ -1206,6 +1267,20 @@ ${base}`).workspace.autoMerge.reviewLabel;
     expect(parse('"  triage  "')).toBe("triage");
     expect(parse('""')).toBe("");
     expect(() => parse("true")).toThrow(/auto_merge_review_label must be a string/);
+  });
+
+  test("auto_merge_merged_label defaults to auto-merged; an empty string disables it", () => {
+    const parse = (line: string) =>
+      parseWorkspaceConfig(`
+[workspace]
+${line}
+${base}`).workspace.autoMerge.mergedLabel;
+    expect(parse("")).toBe("auto-merged");
+    expect(parse('auto_merge_merged_label = "  bot-merged  "')).toBe("bot-merged");
+    expect(parse('auto_merge_merged_label = ""')).toBe("");
+    expect(() => parse("auto_merge_merged_label = 1")).toThrow(
+      /auto_merge_merged_label must be a string/,
+    );
   });
 
   test("parses the policy, agent override, and per-repo path lists", () => {
@@ -1239,6 +1314,7 @@ remote = "git@github.com:acme/web.git"
       denyPaths: ["db/migrations/**"],
       reviewPaths: [],
       reviewLabel: "needs-human-review",
+      mergedLabel: "auto-merged",
       recheckOnPush: true,
       policy: "strict",
       agent: { model: "sonnet" },

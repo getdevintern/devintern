@@ -23,6 +23,7 @@ import { loadWorkspaceConfig } from "../workspace/config";
 import { workspaceConfigPath, workspaceDbPath } from "../workspace/paths";
 import { pickAgentSelection } from "../agent/selection";
 import { ESTIMATION_JOB_PREFIX } from "./scheduled-jobs";
+import { automationPromptView } from "./prompt";
 
 /** Reason shown when "Run now" is pressed on a standalone workspace dashboard. */
 export const WORKSPACE_MANUAL_RUN_UNAVAILABLE =
@@ -80,7 +81,7 @@ export function loadWorkspaceAutomationActions(workspaceDir: string): DashboardA
       cron: automation.cron,
       interval: automation.interval,
       repo: automation.repo,
-      prompt: automation.prompt,
+      ...automationPromptView(automation, workspaceDir),
       openPr: automation.openPr === true,
       ...pickAgentSelection(automation),
       nextDueAt: nextDue.get(automation.id),

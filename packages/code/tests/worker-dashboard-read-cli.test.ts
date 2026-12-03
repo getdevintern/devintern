@@ -370,6 +370,7 @@ describe("devintern worker read-only dashboard commands", () => {
     expect(run("stats", ["--window", "all"]).stdout).toContain(
       "Success rate:     50% (excludes auto-merge)",
     );
+    expect(run("stats", ["--window", "all"]).stdout).toContain("PRs merged:       1");
     expect(run("status", []).stdout).toContain("Ad-hoc:     1 pending, 0 running");
     expect(run("logs", []).stdout).toContain("Processing PROJ-1");
     const merged = run("prs", ["--state", "merged"]);
@@ -664,6 +665,56 @@ describe("devintern worker runs on a read-only state directory", () => {
       writer.close();
     }
   });
+
+  test("pipes a large `runs show --json` document in full before exiting", async () => {
+    const store = new RunStore(workspaceDbPath(workspaceDir));
+    const id = store.createRun({ origin: "task", taskKey: "PROJ-BIG", repo: "web" });
+    for (let i = 0; i < 8; i++) {
+      store.addStage(id, "implementation", "succeeded", `stage ${i}`, "x".repeat(49_000));
+    }
+    store.finishRun(id, "succeeded");
+    store.close();
+
+    // A slow consumer on a real OS pipe (Bun.spawn's own pipe is read eagerly):
+    // the reader waits before draining, so the CLI's write is still queued when
+    // it finishes. Exiting without flushing loses everything past the first
+    // pipe buffer. Exit with the CLI's status, not the reader's.
+    const proc = Bun.spawn({
+      cmd: [
+        "bash",
+        "-c",
+        '"$@" | { sleep 1; cat; }; exit "${PIPESTATUS[0]}"',
+        "bash",
+        "bun",
+        CLI_PATH,
+        "worker",
+        "runs",
+        "show",
+        String(id),
+        "--json",
+      ],
+      cwd: workspaceDir,
+      env: {
+        ...process.env,
+        DEVINTERN_WORKSPACE_DIR: workspaceDir,
+        DEVINTERN_NO_UPDATE: "1",
+        SENTRY_DISABLED: "1",
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    expect(stderr).toBe("");
+    expect(code).toBe(0);
+    expect(stdout.length).toBeGreaterThan(256 * 1024);
+    const body = JSON.parse(stdout);
+    expect(body.run.id).toBe(id);
+    expect(stdout).toBe(`${JSON.stringify(body)}\n`);
+  });
 });
 
 test("the worker dispatcher routes exactly the read-only command names", async () => {
@@ -714,6 +765,17 @@ describe("worker stats formatter", () => {
     });
     expect(out).toContain("Success rate:     100% (excludes auto-merge)");
     expect(out).not.toContain("Auto-merge:");
+    expect(out).not.toContain("Interrupted:");
+  });
+
+  test("reports runs interrupted by a worker stop on their own line", () => {
+    const stats = statsFor([{ origin: "task", status: "succeeded" }]);
+    const out = renderStats({ window: "all", stats: { ...stats, interruptedByStop: 2 } });
+    expect(out).toContain(
+      "Interrupted:      2 runs by a worker stop (resumed separately, excluded from rates)",
+    );
+    const single = renderStats({ window: "all", stats: { ...stats, interruptedByStop: 1 } });
+    expect(single).toContain("Interrupted:      1 run by a worker stop");
   });
 
   test("shows no headline rates when only auto-merge runs finished", () => {
@@ -724,5 +786,30 @@ describe("worker stats formatter", () => {
     expect(out).toContain("Success rate:     - (excludes auto-merge)");
     expect(out).toContain("Escalation rate:  - (excludes auto-merge)");
     expect(out).toContain("Auto-merge:       0 merged, 1 left for review");
+  });
+
+  test("reports the shipped metric on one line, and omits it for older workers", () => {
+    const stats = statsFor([{ origin: "task", status: "succeeded" }]);
+    const shipped = {
+      total: 30,
+      mergedPrs: 23,
+      autoMerged: 5,
+      teamPrsAutoMerged: 4,
+      automationRuns: 3,
+      perWeek: [],
+    };
+    const out = renderStats({ window: "30d", stats: { ...stats, mergedPrs: 23, shipped } });
+    expect(out).toContain(
+      "Shipped:          30 (23 PRs merged, 4 teammate PRs auto-merged, 3 automation runs)",
+    );
+    const single = renderStats({
+      window: "30d",
+      stats: {
+        ...stats,
+        shipped: { ...shipped, total: 3, mergedPrs: 1, teamPrsAutoMerged: 1, automationRuns: 1 },
+      },
+    });
+    expect(single).toContain("(1 PR merged, 1 teammate PR auto-merged, 1 automation run)");
+    expect(renderStats({ window: "30d", stats })).not.toContain("Shipped:");
   });
 });

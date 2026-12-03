@@ -13,6 +13,10 @@
  *    resolved get one resolve message.
  * 3. With `digest_time`, the routine items since the last digest are sent
  *    once a day after that local time.
+ * 4. With `weekly_recap`, last week's totals are sent once on Monday after
+ *    `digest_time` (else 09:00). The local Monday is recorded per channel, so
+ *    a restart never sends the same week twice; a worker that is down all
+ *    Monday skips that week rather than sending a stale "last week" later.
  *
  * Delivery is fully isolated from runs and storage: every failure is logged,
  * the row is marked handled, and the tick moves on. A send that fails its
@@ -24,18 +28,24 @@
 
 import { Database } from "bun:sqlite";
 
+import type { DashboardStats } from "../../observability/dashboard-stats";
+import { hostTimeZone } from "../../state/run-activity";
 import { configureSqliteConnection } from "../../state/sqlite";
 import type { WorkspaceConfig } from "../../workspace/config-types";
 import { WallClock } from "../../worker/schedule";
 import { hasTable, rowToNotification } from "../store";
 import { channelAvailability, defaultChannelDeps, sendToChannel } from "./channels";
-import type { ChannelDeps } from "./channels";
+import type { ChannelAvailability, ChannelDeps } from "./channels";
 import type { NotificationChannelConfig } from "./config";
 import { buildDigest, buildNotificationMessage, resolveDashboardBaseUrl } from "./message";
 import type { DeliveryMessage } from "./message";
 import { decideImmediate, digestIncludes, rateLimitAllows } from "./policy";
 import type { DeliveryCandidate } from "./policy";
+import { DEFAULT_RECAP_MINUTES, RECAP_WINDOW_MS, buildWeeklyRecap } from "./recap";
+import { recapStatsReader } from "./recap-stats";
+import type { RecapStatsReader } from "./recap-stats";
 import { DeliveryStateStore } from "./state";
+import type { ChannelState } from "./state";
 
 /** Interval between delivery ticks. */
 export const DELIVERY_INTERVAL_MS = 30_000;
@@ -62,6 +72,8 @@ export interface DispatcherOptions {
   deps: ChannelDeps;
   now?: () => number;
   log?: DeliveryLogger;
+  /** Stats source for the weekly recap; without one no recap is sent. */
+  recapStats?: RecapStatsReader;
 }
 
 /** What one tick did, for tests and logs. */
@@ -72,11 +84,15 @@ export interface TickSummary {
   held: number;
   digests: number;
   resolved: number;
+  recaps: number;
 }
 
 function emptySummary(): TickSummary {
-  return { sent: 0, failed: 0, skipped: 0, held: 0, digests: 0, resolved: 0 };
+  return { sent: 0, failed: 0, skipped: 0, held: 0, digests: 0, resolved: 0, recaps: 0 };
 }
+
+/** Stats for one tick, read at most once and shared by every recap channel. */
+type TickStats = () => DashboardStats;
 
 const consoleLogger: DeliveryLogger = {
   info: (message) => console.log(message),
@@ -88,6 +104,12 @@ function localDayKey(clock: WallClock, at: number): string {
   return `${wall.year}-${String(wall.month).padStart(2, "0")}-${String(wall.day).padStart(2, "0")}`;
 }
 
+/** Whether the local calendar day at `at` is a Monday. */
+function isLocalMonday(clock: WallClock, at: number): boolean {
+  const wall = clock.wallAt(at);
+  return new Date(Date.UTC(wall.year, wall.month - 1, wall.day)).getUTCDay() === 1;
+}
+
 /** Delivers notifications from one database connection. */
 export class NotificationDispatcher {
   private readonly state: DeliveryStateStore;
@@ -97,6 +119,8 @@ export class NotificationDispatcher {
   private lastPruneAt = 0;
   /** Last failed digest send per channel, to space out retries. */
   private readonly digestFailedAt = new Map<string, number>();
+  /** Last failed recap attempt per channel, to space out retries. */
+  private readonly recapFailedAt = new Map<string, number>();
 
   constructor(
     private readonly db: Database,
@@ -141,15 +165,23 @@ export class NotificationDispatcher {
       this.state.recordTick(tickAt);
       for (const channel of channels) this.state.activate(channel.type, tickAt, previousTickAt);
     })();
-    if (channels.length === 0 || !hasTable(this.db, "notifications")) return;
+    if (channels.length === 0) return;
+    const hasNotifications = hasTable(this.db, "notifications");
     const base = resolveDashboardBaseUrl(config, this.options.deps.env);
     const clock = new WallClock(config.notifications?.timezone);
+    const timeZone = config.notifications?.timezone ?? hostTimeZone();
+    let cached: DashboardStats | undefined;
+    const tickStats: TickStats = () => {
+      if (!this.options.recapStats) throw new Error("no stats source");
+      cached ??= this.options.recapStats(RECAP_WINDOW_MS, timeZone);
+      return cached;
+    };
     // Channels run concurrently, so a slow or hanging endpoint on one does not
     // delay the others. Their state is keyed by channel type, one per type.
     await Promise.all(
       channels.map(async (channel) => {
         try {
-          await this.deliverChannel(channel, base, clock, summary);
+          await this.deliverChannel(channel, base, clock, tickStats, hasNotifications, summary);
         } catch (error) {
           this.log.warn(
             `⚠️  [notifications] ${channel.type} delivery pass failed: ${(error as Error).message}`,
@@ -183,6 +215,8 @@ export class NotificationDispatcher {
     channel: NotificationChannelConfig,
     base: string,
     clock: WallClock,
+    tickStats: TickStats,
+    hasNotifications: boolean,
     summary: TickSummary,
   ): Promise<void> {
     const name = channel.type;
@@ -201,6 +235,39 @@ export class NotificationDispatcher {
       this.warnedUnavailable.delete(name);
     }
 
+    // A fresh workspace has no notifications table until the first one is
+    // emitted; the weekly recap reads run stats and does not need it.
+    const broken = hasNotifications
+      ? await this.deliverNotifications(channel, base, clock, channelState, availability, summary)
+      : false;
+
+    if (channel.weeklyRecap) {
+      await this.maybeSendRecap(
+        channel,
+        base,
+        clock,
+        tickStats,
+        availability.available && !broken,
+        summary,
+      );
+    }
+  }
+
+  /**
+   * Immediate sends, resolve messages, and the daily digest for one channel.
+   *
+   * @returns Whether a send failed its retry budget (the channel is broken for this tick)
+   */
+  private async deliverNotifications(
+    channel: NotificationChannelConfig,
+    base: string,
+    clock: WallClock,
+    channelState: ChannelState,
+    availability: ChannelAvailability,
+    summary: TickSummary,
+  ): Promise<boolean> {
+    const name = channel.type;
+    const now = this.now();
     const since = Math.max(channelState.since, now - MAX_LOOKBACK_MS);
     // Circuit breaker: after one send fails its whole retry budget, stop using
     // this channel for the rest of the tick. Remaining candidates stay
@@ -269,6 +336,51 @@ export class NotificationDispatcher {
     } else {
       this.state.clearDigest(name);
     }
+    return broken;
+  }
+
+  /**
+   * Send last week's recap once on Monday after the channel's send time. A
+   * quiet week is recorded as handled without a message; an unavailable
+   * channel or a failed send leaves the week open for a later tick that day.
+   */
+  private async maybeSendRecap(
+    channel: NotificationChannelConfig,
+    base: string,
+    clock: WallClock,
+    tickStats: TickStats,
+    available: boolean,
+    summary: TickSummary,
+  ): Promise<void> {
+    const name = channel.type;
+    const now = this.now();
+    if (!isLocalMonday(clock, now)) return;
+    const sendAt = channel.digestTime?.minutes ?? DEFAULT_RECAP_MINUTES;
+    if (clock.minutesOfDay(now) < sendAt) return;
+    const today = localDayKey(clock, now);
+    if (this.state.channel(name, now).lastRecapDay === today || !available) return;
+    const failedAt = this.recapFailedAt.get(name);
+    if (failedAt !== undefined && now - failedAt < DIGEST_RETRY_MS) return;
+    let stats: DashboardStats;
+    try {
+      stats = tickStats();
+    } catch (error) {
+      this.recapFailedAt.set(name, now);
+      this.log.warn(
+        `⚠️  [notifications] could not read stats for the weekly recap: ${(error as Error).message}`,
+      );
+      return;
+    }
+    const recap = buildWeeklyRecap(stats, { since: now - RECAP_WINDOW_MS, until: now }, base);
+    if (recap) {
+      if (!(await this.send(channel, recap))) {
+        this.recapFailedAt.set(name, now);
+        return;
+      }
+      summary.recaps++;
+    }
+    this.recapFailedAt.delete(name);
+    this.state.recordRecap(name, today);
   }
 
   private async maybeSendDigest(
@@ -321,7 +433,11 @@ export class NotificationDispatcher {
       return true;
     } catch (error) {
       const what =
-        message.type === "digest" ? "daily digest" : `notification #${message.notification.id}`;
+        message.type === "digest"
+          ? "daily digest"
+          : message.type === "weekly_recap"
+            ? "weekly recap"
+            : `notification #${message.notification.id}`;
       this.log.warn(
         `⚠️  [notifications] ${channel.type} delivery of ${what} failed: ${(error as Error).message}`,
       );
@@ -503,7 +619,11 @@ export function workerNotificationDelivery(
   return {
     start: () => {
       if (handle) return;
-      handle = startNotificationDelivery(dbPath, { config, deps: defaultChannelDeps(process.env) });
+      handle = startNotificationDelivery(dbPath, {
+        config,
+        deps: defaultChannelDeps(process.env),
+        recapStats: recapStatsReader(dbPath),
+      });
       const channels = config().notifications?.channels ?? [];
       if (channels.length > 0) {
         console.log(`🔔 Notification delivery: ${channels.map((entry) => entry.type).join(", ")}`);

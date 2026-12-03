@@ -1,5 +1,14 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
@@ -8,11 +17,21 @@ import { DashboardData } from "../src/lib/observability/dashboard-api";
 import {
   DASHBOARD_TASK_ACTOR,
   handleCreateTask,
+  handleTaskOptions,
   parseDashboardTaskRequest,
 } from "../src/lib/observability/dashboard-tasks";
-import type { DashboardTaskResponse } from "../src/lib/observability/dashboard-tasks";
+import type {
+  DashboardTaskOptionsResponse,
+  DashboardTaskResponse,
+} from "../src/lib/observability/dashboard-tasks";
 import { InjectedTaskStore } from "../src/lib/state/injected-tasks";
-import { MAX_INJECTED_BODY_CHARS } from "../src/lib/workspace/injected-enqueue";
+import { injectedAttachmentsDir } from "../src/lib/state/injected-task-files";
+import {
+  MAX_INJECTED_ATTACHMENT_BYTES,
+  MAX_INJECTED_ATTACHMENTS,
+  MAX_INJECTED_BODY_CHARS,
+  sanitizeAttachmentName,
+} from "../src/lib/workspace/injected-enqueue";
 import { injectedTasksDir, workspaceConfigPath } from "../src/lib/workspace/paths";
 
 const WORKSPACE_TOML = `[workspace]
@@ -158,6 +177,135 @@ remote = "git@github.com:acme/web.git"
     expect(readRows()).toHaveLength(0);
   });
 
+  test("stores the harness, model, and effort on the row", () => {
+    writeWorkspace();
+    const response = handleCreateTask(data, {
+      repo: "web",
+      title: "Pinned",
+      harness: "codex",
+      model: "gpt-5.2",
+      effort: "HIGH",
+    });
+    expect(response.status).toBe(201);
+    expect(readRows()[0]?.agent).toEqual({ harness: "codex", model: "gpt-5.2", effort: "high" });
+
+    const plain = handleCreateTask(data, { repo: "web", title: "Plain", harness: "", model: " " });
+    expect(plain.status).toBe(201);
+    expect(readRows()[0]?.agent).toBeUndefined();
+  });
+
+  test("rejects an unknown harness, a bad effort, or a model with spaces", () => {
+    writeWorkspace();
+    for (const extra of [{ harness: "nope" }, { effort: "max" }, { model: "two words" }]) {
+      const response = handleCreateTask(data, { repo: "web", title: "Bad", ...extra });
+      expect(response.status).toBe(400);
+    }
+    expect(readRows()).toHaveLength(0);
+  });
+
+  test("saves attachments next to the prompt and lists them in the body", () => {
+    writeWorkspace();
+    const response = handleCreateTask(data, {
+      repo: "web",
+      title: "With files",
+      body: "See the screenshot.",
+      attachments: [
+        { name: "../screen shot.png", contentBase64: Buffer.from("png-bytes").toString("base64") },
+        { name: "screen shot.png", contentBase64: Buffer.from("second").toString("base64") },
+        { name: "trace.log", contentBase64: "" },
+      ],
+    });
+    expect(response.status).toBe(201);
+
+    const [row] = readRows();
+    const dir = injectedAttachmentsDir(row!.taskFile);
+    expect(readdirSync(dir).sort()).toEqual(["screen_shot-2.png", "screen_shot.png", "trace.log"]);
+    expect(readFileSync(join(dir, "screen_shot.png"), "utf8")).toBe("png-bytes");
+    expect(statSync(join(dir, "screen_shot.png")).mode & 0o777).toBe(0o600);
+    const markdown = readFileSync(row!.taskFile, "utf8");
+    expect(markdown).toContain("See the screenshot.\n\n## Attachments");
+    expect(markdown).toContain(`- \`${join(dir, "screen_shot.png")}\` (image)`);
+    expect(markdown).toContain(`- \`${join(dir, "trace.log")}\``);
+    // The stored body carries the section too, so a claim-time rewrite keeps it.
+    expect(row?.body).toContain("## Attachments");
+  });
+
+  test("a deduplicated submission leaves no attachment files behind", () => {
+    writeWorkspace();
+    const input = {
+      repo: "web",
+      title: "Dedupe",
+      idempotencyKey: "form-files",
+      attachments: [{ name: "a.txt", contentBase64: Buffer.from("a").toString("base64") }],
+    };
+    expect(handleCreateTask(data, input).status).toBe(201);
+    expect(handleCreateTask(data, input).status).toBe(200);
+    const entries = readdirSync(injectedTasksDir(workspaceDir));
+    expect(entries.filter((name) => name.endsWith(".attachments"))).toHaveLength(1);
+    expect(entries.filter((name) => name.endsWith(".md"))).toHaveLength(1);
+  });
+
+  test("pruning a settled task removes its attachments", () => {
+    writeWorkspace();
+    handleCreateTask(data, {
+      repo: "web",
+      title: "Prune me",
+      attachments: [{ name: "a.txt", contentBase64: Buffer.from("a").toString("base64") }],
+    });
+    const store = new InjectedTaskStore(dbPath);
+    try {
+      const [task] = store.list();
+      store.cancel(task!.taskKey, { actor: "dashboard" });
+      expect(store.pruneSettled(0, Date.now() + 1_000)).toBe(1);
+      expect(existsSync(injectedAttachmentsDir(task!.taskFile))).toBe(false);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("rejects too many, oversized, or malformed attachments", () => {
+    writeWorkspace();
+    const file = { name: "a.txt", contentBase64: "" };
+    const cases = [
+      Array.from({ length: MAX_INJECTED_ATTACHMENTS + 1 }, () => file),
+      [
+        {
+          name: "big.bin",
+          contentBase64: Buffer.alloc(MAX_INJECTED_ATTACHMENT_BYTES + 1).toString("base64"),
+        },
+      ],
+      [{ name: "bad.bin", contentBase64: "not base64!" }],
+      [{ name: "", contentBase64: "" }],
+      "a.txt",
+    ];
+    for (const attachments of cases) {
+      const response = handleCreateTask(data, { repo: "web", title: "Files", attachments });
+      expect(response.status).toBe(400);
+    }
+    expect(readRows()).toHaveLength(0);
+  });
+
+  test("passes dependencies and their mode through like worker add --after/--stack", () => {
+    writeWorkspace();
+    expect(handleCreateTask(data, { repo: "web", title: "Base" }).status).toBe(201);
+    const response = handleCreateTask(data, {
+      repo: "web",
+      title: "Follow-up",
+      after: ["local-base"],
+      dependencyMode: "stacked",
+    });
+    expect(response.status).toBe(201);
+    const row = readRows().find((task) => task.title === "Follow-up");
+    expect(row?.dependsOn).toEqual(["local-base"]);
+    expect(row?.dependencyMode).toBe("stacked");
+
+    const unknown = handleCreateTask(data, { repo: "web", title: "Orphan", after: ["local-x"] });
+    expect(unknown.status).toBe(400);
+    expect(
+      handleCreateTask(data, { repo: "web", title: "Bad mode", dependencyMode: "later" }).status,
+    ).toBe(400);
+  });
+
   test("accepts a body at exactly the cap", () => {
     writeWorkspace();
     const response = handleCreateTask(data, {
@@ -271,5 +419,26 @@ describe("parseDashboardTaskRequest", () => {
       ok: true,
       request: { repo: "web", title: "x", body: "" },
     });
+  });
+});
+
+describe("GET /api/tasks/options", () => {
+  test("lists registered harnesses, efforts, and attachment limits", () => {
+    const response = handleTaskOptions();
+    expect(response.status).toBe(200);
+    const body = response.body as DashboardTaskOptionsResponse;
+    expect(body.harnesses.map((harness) => harness.name)).toContain("claude-code");
+    expect(body.efforts).toEqual(["low", "medium", "high"]);
+    expect(body.limits.maxAttachments).toBe(MAX_INJECTED_ATTACHMENTS);
+    expect(typeof body.defaultHarness).toBe("string");
+  });
+});
+
+describe("sanitizeAttachmentName", () => {
+  test("drops directories, leading dots, and unsafe characters", () => {
+    expect(sanitizeAttachmentName("../../etc/passwd")).toBe("passwd");
+    expect(sanitizeAttachmentName("C:\\Users\\me\\shot 1.png")).toBe("shot_1.png");
+    expect(sanitizeAttachmentName(".env")).toBe("env");
+    expect(sanitizeAttachmentName("..")).toBe("attachment");
   });
 });

@@ -222,6 +222,28 @@ export function workspaceRunNowPath(workspaceDir: string = resolveWorkspaceDir()
   return join(workspaceDir, ".run-now");
 }
 
+/**
+ * Path of the `worker restart --when-idle` request. The CLI writes it; the
+ * running worker consumes it and deletes the file. A request from another pid
+ * is stale (a previous worker) and never triggers a restart.
+ */
+export function workspaceWorkerRestartRequestPath(
+  workspaceDir: string = resolveWorkspaceDir(),
+): string {
+  return join(workspaceDir, ".worker.restart-request.json");
+}
+
+/**
+ * Path of the running worker's answer to a restart request: whether it is
+ * waiting for running jobs, restarting, or released the hold. The CLI and the
+ * dashboard read it; `worker/restart-request.ts` owns the shape.
+ */
+export function workspaceWorkerRestartStatusPath(
+  workspaceDir: string = resolveWorkspaceDir(),
+): string {
+  return join(workspaceDir, ".worker.restart-status.json");
+}
+
 /** Directory holding the worker-managed bare clones (`repos/<name>.git`). */
 export function reposDir(workspaceDir: string = resolveWorkspaceDir()): string {
   return join(workspaceDir, "repos");

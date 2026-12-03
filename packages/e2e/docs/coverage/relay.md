@@ -43,24 +43,33 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern worker` surface
 - Status: `default`
 - Evidence: `tests/local/worker-relay-gitlab-events.test.ts` ("relayed v2 GitLab ci.changed runs CI repair once on a failed head; …"), same fixture as the row above with `[workspace].ci_failure_fix = true` and a `FakeGitlabCiFailure` on the MR head
-- Missing: a pipeline with several failed jobs or `allow_failure` jobs; CI-repair retry budget and escalation after a failed repair; real GitLab pipeline hooks into the hosted relay (live suite only).
-- Last reviewed: 2026-11-25
+- Missing: CI-repair retry budget and escalation after a failed repair; real GitLab pipeline hooks into the hosted relay (live suite only). Several failed jobs and `allow_failure` jobs are covered in the next row.
+- Last reviewed: 2026-12-02
+
+### Relay v2 GitLab `ci.changed` (offline): several failed jobs reach one repair; allow_failure jobs are ignored
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-relay-gitlab-ci-jobs.test.ts` ("relayed v2 GitLab ci.changed repairs several failed jobs in one run and ignores allow_failure and passing jobs" and "… runs nothing when the only failed job is allow_failure"); `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`. A failed pipeline with two failed required jobs, one failed `allow_failure` job, and one passing job runs exactly one CI repair whose prompt has both required jobs' names and traces and neither the `allow_failure` nor the passing job's name or trace, reads only the two required traces, and pushes one commit. A pipeline served as `failed` whose only failed job is `allow_failure` reads the pipeline and jobs, then runs nothing, pushes nothing, and makes no forge write.
+- Missing: more than five failed jobs (the repair reads at most five traces); `allow_failure` on external commit statuses (the fake serves none); CI-repair retry budget; real GitLab pipeline hooks into the hosted relay (live suite only).
+- Last reviewed: 2026-12-02
 
 ### Relay v2 GitLab `ci.changed` (offline): passing pipeline, stale head SHA, and redelivered `deliveryId` run nothing
 
 - Surface: `devintern worker` surface
 - Status: `default`
-- Evidence: `tests/local/worker-relay-gitlab-events.test.ts` (same test as the row above: a `success` pipeline, then a `ci.changed` for the pre-repair SHA, then a replay of the failed envelope's `deliveryId`)
-- Missing: a `running` pipeline (served by `FakeGitlabForge.setCiStatus` but not exercised); a stale SHA that still has a failed pipeline of its own. Note that the stale case passes because the worker always reads the MR's current head, not because it compares `ref.headSha`.
-- Last reviewed: 2026-11-25
+- Evidence: `tests/local/worker-relay-gitlab-events.test.ts` ("relayed v2 GitLab ci.changed runs CI repair once on a failed head; …": a `success` pipeline, then a `ci.changed` for the pre-repair SHA, then a replay of the failed envelope's `deliveryId`); `tests/local/worker-relay-gitlab-ci-jobs.test.ts` ("relayed v2 GitLab ci.changed waits out a running pipeline, then repairs once it fails": a `running` pipeline reads no trace and runs or pushes nothing, then the same SHA with a new `deliveryId` after the pipeline fails runs exactly one repair, so the running delivery consumed no dedupe key). `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`
+- Missing: a stale SHA that still has a failed pipeline of its own; a pipeline that stays `running` until the next poll tick. Note that the stale case passes because the worker always reads the MR's current head, not because it compares `ref.headSha`.
+- Last reviewed: 2026-12-02
 
-### Relay v2 GitLab `ref.headSha`-only envelopes (offline): `ci.changed` with no `change` or `branch` still runs CI repair
+### Relay v2 GitLab `ref.headSha`-only envelopes (offline): `ci.changed` and `change.changed` with no `change` or `branch` reconcile the registered MR
 
 - Surface: `devintern worker` surface
-- Status: `partial`
-- Evidence: `tests/local/worker-relay-gitlab-events.test.ts` ("relayed v2 GitLab ci.changed identified only by ref.headSha …"): an envelope carrying only the MR's current head SHA resolves registered MR !1 and runs one CI repair
-- Missing: Observed (unconfirmed intent), from `packages/code/src/lib/workspace/gitlab-fleet-events.ts` and not asserted: the relay matcher filters registered MRs by `change` and `branch` only and never compares `ref.headSha`, so a `headSha`-only envelope reconciles every open registered MR in the project, whatever SHA it names. `change.changed` with `headSha` only is not covered.
-- Last reviewed: 2026-11-25
+- Status: `default`
+- Evidence: `tests/local/worker-relay-gitlab-events.test.ts` ("relayed v2 GitLab ci.changed identified only by ref.headSha …"): an envelope carrying only the MR's current head SHA resolves registered MR !1 and runs one CI repair. `tests/local/worker-relay-gitlab-ci-jobs.test.ts` ("relayed v2 GitLab change.changed identified only by ref.headSha reconciles the registered MR, whatever SHA it names"): a `change.changed` carrying only the conflicting MR's current head runs conflict resolution once, the same effect as the `change`-addressed test (one push, the branch then merges cleanly). `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`
+- Observed (unconfirmed intent), asserted: after the target branch moves again so the MR conflicts anew, a `change.changed` carrying an unrelated random `headSha` also reconciles MR !1 and runs a second conflict resolution. The relay matcher in `packages/code/src/lib/workspace/gitlab-fleet-events.ts` filters registered MRs by `change` and `branch` only and never compares `ref.headSha`.
+- Missing: whether one `headSha`-only envelope reconciles every open registered MR in the project (the fake forge serves a single pre-registered MR, so a second one is not cheap to add); `ci.changed` with an unrelated `headSha`.
+- Last reviewed: 2026-12-02
 
 ### Relay tracker `task.changed` delivery: query gate, cursor resume, `deliveryId` dedupe, outage backoff, bearer auth
 
@@ -159,6 +168,45 @@ tick, so only a relay envelope can start a job. The test proves:
 
 Prerequisite: the built CLI only. No relay account, GitLab instance, or
 network access is needed.
+
+```sh
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test
+```
+
+### Relay v2 GitLab CI job shapes and `headSha`-only `change.changed` (offline)
+
+`tests/local/worker-relay-gitlab-ci-jobs.test.ts` uses the same fixture as the
+previous section, shared through `helpers/relay-gitlab-harness.ts`. The fake
+forge's `FakeGitlabCiFailure` takes `allowFailure` for its main job and
+`extraJobs` for more jobs in the same pipeline, each with its own status,
+`allow_failure` flag, and trace. Job names and traces carry unique
+`E2EPROMPTMARKER…` tokens, which the deterministic agent records when they
+reach its prompt. The test proves:
+
+- several failed jobs: two failed required jobs, one failed `allow_failure`
+  job, and one passing job lead to exactly one CI repair. Its prompt has both
+  required jobs' names and traces and nothing from the other two, only the two
+  required traces are read, and one commit is pushed;
+- `allow_failure` only: the pipeline is served as `failed` (GitLab itself
+  usually reports such a pipeline as `success`, so `failed` is the stricter
+  case: only a required failed job may start a repair). The worker reads the
+  pipeline and its jobs, then runs nothing, pushes nothing, and writes nothing
+  to the forge;
+- `running` pipeline: `FakeGitlabForge.setCiStatus("running")` reads no trace
+  and runs nothing. After it flips to `failed`, a new `deliveryId` for the same
+  SHA runs exactly one repair;
+- `change.changed` with only `ref.headSha` set to the conflicting MR's current
+  head runs conflict resolution once. After the target branch moves again, one
+  with an unrelated random `headSha` also runs it. This is observed behavior of
+  the relay matcher, not confirmed intent;
+- the relay stayed authorized, no relay or forge request went unrouted,
+  neither token appears in worker output or fixture files, and the worker's
+  `HTTP(S)_PROXY` (`helpers/recording-proxy.ts`, which refuses every request
+  and bypasses only loopback) recorded no request. The shared harness applies
+  that egress check to the tests in `worker-relay-gitlab-events.test.ts` too.
+
+Prerequisite: the built CLI only.
 
 ```sh
 bun run --filter @getdevintern/code build

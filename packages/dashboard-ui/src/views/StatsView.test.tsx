@@ -3,7 +3,13 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import type { RunOrigin, StatsResponse } from "@/lib/api";
-import { AutoMergeSummary, SummaryRow, rateCounts } from "@/views/StatsView";
+import {
+  AutoMergeSummary,
+  InterruptedSummary,
+  StatsContent,
+  SummaryRow,
+  rateCounts,
+} from "@/views/StatsView";
 
 type Stats = NonNullable<StatsResponse["stats"]>;
 
@@ -63,6 +69,89 @@ test("summary details use the non-auto-merge counts behind the rates", () => {
   expect(html).toContain("0 handed to a human");
 });
 
+test("summary shows the merged-PR count, or a dash when the worker omits it", () => {
+  const reported = renderToStaticMarkup(
+    createElement(SummaryRow, { stats: stats({ mergedPrs: 12 }) }),
+  );
+  expect(reported).toContain("PRs merged");
+  expect(reported).toContain(">12</div>");
+  const older = renderToStaticMarkup(createElement(SummaryRow, { stats: stats() }));
+  expect(older).toContain("PRs merged");
+  expect(older).toContain("–");
+});
+
+test("a window with merges but no run starts still shows the PRs merged metric", () => {
+  const mergedOnly = stats({
+    totals: {
+      runs: 0,
+      byStatus: {
+        in_progress: 0,
+        succeeded: 0,
+        failed: 0,
+        deferred: 0,
+        escalated: 0,
+        abandoned: 0,
+      },
+    },
+    successRate: null,
+    escalationRate: null,
+    rateBasis: { terminal: 0, succeeded: 0, escalated: 0 },
+    runsPerWeek: [],
+    mergedPrs: 1,
+    mergedPrsPerWeek: [{ weekStart: "2026-11-23", count: 1 }],
+  });
+  const html = renderToStaticMarkup(
+    createElement(StatsContent, {
+      data: { window: "7d", hostTimeZone: "UTC", stats: mergedOnly },
+      error: null,
+      stats: mergedOnly,
+      hostZone: "UTC",
+      viewerZone: "UTC",
+      zone: "worker",
+      onZoneChange: () => {},
+      window: "7d",
+      onWindowChange: () => {},
+    }),
+  );
+  expect(html).not.toContain("No runs in this window");
+  expect(html).toContain("PRs merged");
+  expect(html).toContain(">1</div>");
+  expect(html).toContain("Share");
+});
+
+test("the share button is hidden for an empty window", () => {
+  const empty = stats({
+    totals: {
+      runs: 0,
+      byStatus: {
+        in_progress: 0,
+        succeeded: 0,
+        failed: 0,
+        deferred: 0,
+        escalated: 0,
+        abandoned: 0,
+      },
+    },
+    runsPerWeek: [],
+    mergedPrs: 0,
+  });
+  const html = renderToStaticMarkup(
+    createElement(StatsContent, {
+      data: { window: "7d", hostTimeZone: "UTC", stats: empty },
+      error: null,
+      stats: empty,
+      hostZone: "UTC",
+      viewerZone: "UTC",
+      zone: "worker",
+      onZoneChange: () => {},
+      window: "7d",
+      onWindowChange: () => {},
+    }),
+  );
+  expect(html).toContain("No runs in this window");
+  expect(html).not.toContain(">Share<");
+});
+
 test("auto-merge summary shows merged and left-for-review counts", () => {
   const html = renderToStaticMarkup(createElement(AutoMergeSummary, { stats: stats() }));
   expect(html).toContain("Rates exclude auto-merge decisions");
@@ -78,6 +167,25 @@ test("auto-merge summary is omitted without auto-merge runs", () => {
     }),
   );
   expect(html).toBe("");
+});
+
+test("interrupted-by-stop line appears only when the count is above zero", () => {
+  const shown = renderToStaticMarkup(
+    createElement(InterruptedSummary, { stats: stats({ interruptedByStop: 3 }) }),
+  );
+  expect(shown).toContain('data-slot="stats-interrupted"');
+  expect(shown).toMatch(/>3<\/span> runs interrupted by a worker stop/);
+  const single = renderToStaticMarkup(
+    createElement(InterruptedSummary, { stats: stats({ interruptedByStop: 1 }) }),
+  );
+  expect(single).toMatch(/>1<\/span> run interrupted/);
+  expect(
+    renderToStaticMarkup(
+      createElement(InterruptedSummary, { stats: stats({ interruptedByStop: 0 }) }),
+    ),
+  ).toBe("");
+  // Older workers omit the field.
+  expect(renderToStaticMarkup(createElement(InterruptedSummary, { stats: stats() }))).toBe("");
 });
 
 test("rateCounts falls back to totals for older workers", () => {

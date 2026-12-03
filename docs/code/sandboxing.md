@@ -4,7 +4,7 @@ sidebarLabel: "Sandboxing"
 description: "Use when confining DevIntern Code agent runs with an OS-level sandbox (native, nono, or Docker Sandboxes), restricting writable paths or network domains, or troubleshooting a sandboxed run."
 section: "Automation Reference"
 order: 0.2
-dateModified: 2026-11-18
+dateModified: 2026-12-01
 ---
 
 # Sandboxing the Agent
@@ -27,10 +27,11 @@ A one-shot run picks up a changed `AGENT_SANDBOX` immediately. A running `devint
 | `AGENT_SANDBOX` | What it is                                                                                                                          | Works with                                   |
 | --------------- | ----------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
 | `none`          | No sandbox (default)                                                                                                                | all harnesses                                |
-| `auto`          | Best option per harness: `native` first, then `nono`. Runs unsandboxed with a warning if neither is available. Never picks `docker` | depends on pick                              |
+| `auto`          | Best option per harness: `native` first, then `nono`. Runs unsandboxed with a warning if neither is available. Never picks `docker` or `container` | depends on pick                              |
 | `native`        | The harness's built-in sandbox, configured by DevIntern. Nothing to install                                                         | `claude-code`, `codex`                       |
 | `nono`          | Kernel-enforced isolation of the whole agent process (Landlock on Linux, Seatbelt on macOS). See [nono.sh](https://nono.sh)         | all harnesses                                |
 | `docker`        | A [Docker Sandboxes](https://www.docker.com/products/docker-sandboxes) microVM, run through the `sbx` CLI                           | `claude-code`, `codex`, `cursor`, `opencode` |
+| `container`     | No per-run sandbox: the container or dedicated VM DevIntern runs in is the boundary. See [Container](#container)                 | all harnesses                                |
 
 If you name a provider that isn't installed or doesn't support your harness, the run fails with an error instead of running unsandboxed. In a failover chain, worker runs skip any fallback entry the provider can't wrap. Interactive and PR-review runs use only the first entry, so that one must work.
 
@@ -99,9 +100,9 @@ DevIntern's write permissions (working directory, output directory, state direct
 
 ## Provider notes
 
-**native.** For Claude Code, this is the sandboxed Bash tool: it confines shell commands and their child processes, but not the agent's built-in file tools. For Codex, it is `--sandbox workspace-write`. The agent understands its own sandbox errors and adapts. If you want a boundary around the whole process, use `nono`. Antigravity isn't supported in native mode; use `nono` with it.
+**native.** On Ubuntu 23.10 and later, see [below](#native-sandbox-on-ubuntu-2310-and-later). For Claude Code, this is the sandboxed Bash tool: it confines shell commands and their child processes, but not the agent's built-in file tools. For Codex, it is `--sandbox workspace-write`. The agent understands its own sandbox errors and adapts. If you want a boundary around the whole process, use `nono`. Antigravity isn't supported in native mode; use `nono` with it.
 
-**nono.** Wraps the whole agent process, so it works with every harness and with worktree-based flows such as `address-review`. On Linux it works without extra profile setup, and PTY tools such as lefthook work. On macOS, DevIntern turns off Codex's and Muse's inner sandbox to avoid nesting; nono is the boundary there.
+**nono.** Wraps the whole agent process, so it works with every harness and with worktree-based flows such as `address-review`. On Linux it works without extra profile setup, and PTY tools such as lefthook work. Codex's own sandbox can't start inside nono, so DevIntern turns it off under nono on macOS and Linux (and Muse's on macOS); nono is the boundary there. Codex's read-only runs (plans, clarity checks, estimates) stay read-only: nono grants their working directory read-only, unless it is under the temp directory, which nono keeps writable.
 
 **docker.** The agent runs in a Linux microVM with your project directory mounted. Paths under `/tmp` aren't mounted, so review worktree flows don't work; use `nono`, or move `DEVINTERN_OUTPUT_DIR` out of `/tmp`. DevIntern adds network rules for each run (open, or your `AGENT_SANDBOX_ALLOWED_DOMAINS`) and removes them afterwards, leaving your global `sbx` policy as it was.
 
@@ -118,7 +119,7 @@ DevIntern's write permissions (working directory, output directory, state direct
 }
 ```
 
-**Browser automation.** Playwright works under `nono` on Linux without changes. On macOS, Chromium needs extra Seatbelt permissions ([nono#1019](https://github.com/nolabs-ai/nono/issues/1019)). Select this profile with `AGENT_SANDBOX_NONO_PROFILE=claude-code-browser`, or use `docker` instead:
+**Browser automation.** Playwright works under `nono` on Linux without changes. On Linux DevIntern also sets the browser variables listed under [Browsers on Linux](#claude-code-native-sandbox-details), because nono's `no_new_privs` stops Chromium's own sandbox the same way. That's what lets agent-browser run under `nono`: it starts its browser with `--no-sandbox` and puts its daemon socket in a directory the sandbox can write. On macOS, Chromium needs extra Seatbelt permissions ([nono#1019](https://github.com/nolabs-ai/nono/issues/1019)). Select this profile with `AGENT_SANDBOX_NONO_PROFILE=claude-code-browser`, or use `docker` instead:
 
 ```json
 {
@@ -135,6 +136,33 @@ DevIntern's write permissions (working directory, output directory, state direct
 }
 ```
 
+### Native sandbox on Ubuntu 23.10 and later
+
+On Linux, both harnesses sandbox commands with bubblewrap (`bwrap`). Ubuntu 23.10 and later restrict unprivileged user namespaces through AppArmor, so a `bwrap` without an AppArmor profile fails every sandboxed command with `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted`. `devintern sandbox` detects this: it reports `native` as unavailable, and `auto` picks `nono`.
+
+The fix Codex recommends grants user namespaces to the system `bwrap` only:
+
+```bash
+sudo apt install bubblewrap apparmor-profiles
+sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
+sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+devintern sandbox   # native should now pass
+```
+
+The profile applies to `/usr/bin/bwrap`, which both harnesses prefer over a bundled copy. A `bwrap` copied to another path stays blocked. Avoid turning the restriction off for the whole host with `sysctl`.
+
+Without `sudo`, use `AGENT_SANDBOX=nono` instead: nono uses Landlock and needs no user namespaces. Install it and pull the agent's pack as shown in [Setup at a glance](#setup-at-a-glance).
+
+On a dedicated VM that holds nothing but DevIntern, you can also treat the VM itself as the boundary: set `AGENT_SANDBOX=container` and `DEVINTERN_IN_CONTAINER=1`. Nothing needs installing, but read-only runs and domain allowlists aren't enforced. See [Container](#container).
+
+### Container
+
+Use `AGENT_SANDBOX=container` when DevIntern itself runs inside a container, or on a dedicated VM that holds nothing else, and that environment is your boundary. Per-run sandboxes often can't start there: Docker's default seccomp profile blocks the user namespaces bubblewrap needs, so `native` fails inside most containers.
+
+In this mode DevIntern wraps nothing and turns Codex's own sandbox off. The agent can then write anywhere the container user can, so read-only runs (plans, clarity checks, estimates) and `AGENT_SANDBOX_ALLOWED_DOMAINS` are not enforced. Limit the container instead: mount only the workspace, run as a non-root user, and restrict egress with the container's network settings.
+
+DevIntern detects Docker, Podman, Kubernetes, and other container runtimes. On a dedicated VM, or a runtime it can't detect, set `DEVINTERN_IN_CONTAINER=1` to confirm the choice. Outside a container and without that setting, `AGENT_SANDBOX=container` fails instead of running unsandboxed. `auto` never picks it.
+
 ## Claude Code native sandbox details
 
 With `AGENT_SANDBOX=native` and `AGENT_HARNESS=claude-code`, DevIntern generates a settings file for each run and passes it with `--settings`:
@@ -150,6 +178,19 @@ With `AGENT_SANDBOX=native` and `AGENT_HARNESS=claude-code`, DevIntern generates
 | `sandbox.network.allowLocalBinding` | `true`                                                | Dev servers and browser automation need localhost                                                                             |
 | `sandbox.network.allowUnixSockets`  | Your `SSH_AUTH_SOCK`, if set                          | `git push` over SSH                                                                                                           |
 | `sandbox.excludedCommands`          | `["docker *", "gh *"]`                                | `docker` doesn't work in the sandbox, and `gh` fails TLS checks on macOS; both run outside it as they would without a sandbox |
+
+**Browsers on Linux.** Chromium can't set up its own sandbox inside this one, and aborts at launch with "The SUID sandbox helper binary was found, but is not configured correctly". DevIntern therefore starts browsers with `--no-sandbox` inside the agent sandbox, which stays the boundary. It sets these variables only when you haven't:
+
+| Variable                                   | Value                                                         | Used by                     |
+| ------------------------------------------ | ------------------------------------------------------------- | --------------------------- |
+| `AGENT_BROWSER_ARGS`                       | `--no-sandbox`, added to any args you set                     | agent-browser               |
+| `AGENT_BROWSER_SOCKET_DIR`                 | A private directory for this run                              | agent-browser's daemon      |
+| `PUPPETEER_EXECUTABLE_PATH`, `CHROME_PATH` | A launcher that runs your system Chromium with `--no-sandbox` | Puppeteer, Lighthouse       |
+| `DEVINTERN_CHROMIUM`                       | The same launcher                                             | Scripts that start Chromium |
+
+Playwright already launches Chromium with `--no-sandbox` and needs nothing.
+
+agent-browser still doesn't work under this sandbox on Linux. Its CLI talks to a background daemon over a Unix socket, and the sandbox blocks creating Unix sockets. Each command also runs in a fresh sandbox, so a daemon started by one command stops when that command ends. Use Playwright from a script, or run the repository under `AGENT_SANDBOX=nono`, where agent-browser works.
 
 If you don't want the `docker` and `gh` exceptions, use `nono`. Claude Code merges array settings from all scopes, so your project or user `.claude/settings.json` can add to the generated policy. Settings worth considering:
 

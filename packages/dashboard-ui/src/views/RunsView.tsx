@@ -22,7 +22,9 @@ import {
   OUTCOME_CLASSES,
   OUTCOME_CLASS_META,
   isUnsuccessfulRun,
+  outcomeReasonText,
   runCause,
+  succeededOutcome,
 } from "@/lib/run-outcome";
 import { runPrHref, runWorkLink } from "@/lib/run-work";
 import { cn, formatDuration, formatPastTime } from "@/lib/utils";
@@ -83,7 +85,7 @@ export function RunsView({
 
   return (
     <div className="space-y-4">
-      <div className="toolbar">
+      <div className="toolbar runs-toolbar">
         <FilterSelect
           label="Status"
           options={STATUS_FILTERS}
@@ -115,8 +117,8 @@ export function RunsView({
         />
         {data ? (
           <>
-            <span className="toolbar-spacer" />
-            <span className="subtle-text tabular">
+            <span className="toolbar-spacer runs-count" />
+            <span className="subtle-text tabular runs-count">
               {data.total} {data.total === 1 ? "run" : "runs"}
             </span>
           </>
@@ -137,7 +139,7 @@ export function RunsView({
       {data && data.runs.length > 0 ? <RunsTable runs={data.runs} onOpenRun={onOpenRun} /> : null}
 
       {data && data.total > PAGE_SIZE ? (
-        <div className="flex items-center justify-end gap-2 text-sm text-muted-foreground">
+        <div className="runs-pager flex items-center justify-end gap-2 text-sm text-muted-foreground">
           <span className="tabular">
             {page * PAGE_SIZE + 1}–{Math.min(data.total, (page + 1) * PAGE_SIZE)} of {data.total}
           </span>
@@ -181,6 +183,11 @@ const OUTCOME_TONE: Partial<Record<RunStatus, string>> = {
   escalated: "text-attention",
 };
 
+/** "Partly done: …" for a succeeded run that left part of its goal undone. */
+function partialText(run: RunRecord): string | undefined {
+  return succeededOutcome(run)?.kind === "partial" ? outcomeReasonText(run) : undefined;
+}
+
 function hasResultLink(run: RunRecord): boolean {
   return Boolean(run.ticketKey) || run.prNumber !== undefined || Boolean(runPrHref(run));
 }
@@ -215,7 +222,7 @@ function ClassifiedOutcome({
       {cause ? (
         <span
           className={cn(
-            "max-w-full min-w-0 text-[0.8125rem]",
+            "max-w-full min-w-0 text-[0.8125rem] [overflow-wrap:anywhere]",
             wrap ? "line-clamp-2" : "truncate",
             OUTCOME_TONE[run.status] ?? "text-muted-foreground",
           )}
@@ -237,8 +244,9 @@ function RunOutcome({ run, wrap = false }: { run: RunRecord; wrap?: boolean }) {
         ? `Step: ${run.step}`
         : undefined
       : run.status === "succeeded"
-        ? undefined
+        ? partialText(run)
         : run.outcomeReason;
+  const partial = run.status === "succeeded" && reason !== undefined;
   const link = hasResultLink(run);
   if (!reason && !link) return <span className="subtle-text">–</span>;
   return (
@@ -246,9 +254,9 @@ function RunOutcome({ run, wrap = false }: { run: RunRecord; wrap?: boolean }) {
       {reason ? (
         <span
           className={cn(
-            "min-w-0 text-[0.8125rem]",
+            "min-w-0 text-[0.8125rem] [overflow-wrap:anywhere]",
             wrap ? "line-clamp-2" : "truncate",
-            OUTCOME_TONE[run.status] ?? "text-muted-foreground",
+            partial ? "text-warning" : (OUTCOME_TONE[run.status] ?? "text-muted-foreground"),
           )}
           title={reason}
         >
@@ -320,7 +328,7 @@ function AttemptsToggle({
         event.stopPropagation();
         onToggle();
       }}
-      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-raised px-1.5 py-0.5 text-[0.6875rem] font-medium text-muted-foreground transition-colors hover:border-border-strong hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+      className="runs-attempts-toggle inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-raised px-1.5 py-0.5 text-[0.6875rem] font-medium text-muted-foreground transition-colors hover:border-border-strong hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
     >
       <ChevronDown
         aria-hidden="true"
@@ -365,6 +373,7 @@ export function RunsTable({
     <Button
       variant="ghost"
       size="icon-sm"
+      className="runs-open-btn"
       aria-label={`Open run ${label}`}
       onClick={(event) => {
         event.stopPropagation();
@@ -411,7 +420,7 @@ export function RunsTable({
                   <TableRow onClick={() => onOpenRun(run.id)} className="cursor-pointer">
                     <TableCell className="px-4 py-2.5">
                       <div className="flex items-start gap-2 font-medium" title={work.label}>
-                        <span className="line-clamp-2 min-w-0 whitespace-normal [overflow-wrap:anywhere] [&_.ref-link]:inline!">
+                        <span className="line-clamp-2 min-w-0 whitespace-normal [overflow-wrap:anywhere] [&_.ref-link]:inline! [&_.ref-link_svg]:ml-1 [&_.ref-link_svg]:inline [&_.ref-link_svg]:align-[-1px]">
                           <TicketKey label={work.label} href={work.href} />
                         </span>
                       </div>
@@ -502,7 +511,7 @@ export function RunsTable({
         </Table>
       </div>
 
-      <ul className="overflow-hidden rounded-lg border border-border bg-card md:hidden">
+      <ul className="runs-cards overflow-hidden rounded-lg border border-border bg-card md:hidden">
         {groups.map((group) => {
           const run = group.latest;
           const work = runWorkLink(run);
@@ -512,15 +521,17 @@ export function RunsTable({
             classifiedRun(run) ||
             (run.status === "in_progress"
               ? Boolean(run.step)
-              : run.status !== "succeeded" && Boolean(run.outcomeReason));
+              : run.status === "succeeded"
+                ? Boolean(partialText(run))
+                : Boolean(run.outcomeReason));
           return (
             <li key={group.key} className="border-b border-border last:border-b-0">
               <div
                 onClick={() => onOpenRun(run.id)}
-                className="flex cursor-pointer items-center gap-2 px-3 py-3 hover:bg-hover"
+                className="runs-card flex cursor-pointer items-center gap-2 py-3.5 pl-4 pr-2 hover:bg-hover"
               >
                 <div className="min-w-0 flex-1 space-y-1.5">
-                  <div className="line-clamp-2 break-words font-medium [&_.ref-link]:inline!">
+                  <div className="line-clamp-2 break-words font-medium [&_.ref-link]:inline! [&_.ref-link_svg]:ml-1 [&_.ref-link_svg]:inline [&_.ref-link_svg]:align-[-1px]">
                     <TicketKey label={work.label} href={work.href} />
                   </div>
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
@@ -543,7 +554,7 @@ export function RunsTable({
                     ) : null}
                   </div>
                   {showOutcome ? <RunOutcome run={run} wrap /> : null}
-                  <div className="truncate text-xs text-subtle-foreground">
+                  <div className="line-clamp-2 text-xs text-subtle-foreground [overflow-wrap:anywhere]">
                     {[runContext(run), run.harness].filter(Boolean).join(" · ")}
                   </div>
                 </div>
@@ -570,6 +581,7 @@ export function RunsTable({
                           </span>
                         </div>
                         {(attempt.status !== "succeeded" && attempt.outcomeReason) ||
+                        partialText(attempt) ||
                         classifiedRun(attempt) ? (
                           <RunOutcome run={attempt} wrap />
                         ) : null}

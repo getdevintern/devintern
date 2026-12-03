@@ -26,6 +26,7 @@ import {
 } from "@devintern/agent-harness";
 import { WorkspaceConfigError, parseWorkspaceConfig } from "../workspace/config";
 import { workerWorkspaceView } from "../workspace/manual-only";
+import { automationPromptFileChecks } from "../automation/prompt";
 import type { RepoConfig, TeamConfig, WorkspaceConfig } from "../workspace/config";
 import {
   buildRepoCredentialEnv,
@@ -34,12 +35,13 @@ import {
   parseEnvFile,
 } from "../workspace/env";
 import { resolveWorkspaceDir, workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
-import { defaultProbe } from "@devintern/task-trackers";
+import { defaultProbe, githubTokenGrantHint } from "@devintern/task-trackers";
 import { WORKER_PILOT_OFFER, signInCommand, workerLoginCommandFor } from "../account/worker-pilot";
 import { resolveDashboardPort } from "./dashboard-port";
 import { entitlementCheck } from "./worker-entitlement";
 import type { WorkerEntitlementLike } from "./worker-entitlement";
 import { defaultQueryZeroMatchHint } from "../trackers/capabilities";
+import { trackerRepoNotice } from "../trackers/github/tracker-repo-notice";
 import { createTrackerClient, trackerRequiredEnv } from "../trackers/manager";
 import { redactUrlCredentials } from "./dashboard-workspace";
 import {
@@ -47,7 +49,8 @@ import {
   hasConfiguredCredentialHelper,
   redactGitCredentials,
 } from "../utils/git-credentials";
-import { collectHarnessPreflight } from "../agent/sandbox";
+import { codexOwnSandboxNote, collectHarnessPreflight } from "../agent/sandbox";
+import { primaryHarnessName } from "../agent/selection";
 import { resolveWorkerStatus } from "./dashboard-api";
 import type { WorkerStatusView } from "./dashboard-api";
 import type { ReadinessCheck } from "./readiness";
@@ -55,12 +58,15 @@ import { defaultCheckHarness, harnessEnvScopes } from "./harness-readiness";
 import type { HarnessEnvScope } from "./harness-readiness";
 import { notificationDoctorCheck } from "../notifications/delivery/doctor";
 import { gitCommitIdentityCheck } from "./git-identity-readiness";
+import { isAutomationsOnly } from "../workspace/worker-mode";
+import { workSourcesCheck } from "./work-sources-readiness";
 import { relayReadinessCheck } from "./relay-readiness";
 import type { GitIdentityCheckInput } from "./git-identity-readiness";
 import { workerLivenessCheck } from "./worker-liveness-readiness";
 import { ciPermissionChecks } from "./ci-permission-readiness";
 import type { CiPermissionDoctorDeps } from "./ci-permission-readiness";
-import { PUSH_FIX, gitPushDryRun, readRepoPermissions } from "./repo-push-probe";
+import { gitPushDryRun, readRepoPermissions } from "./repo-push-probe";
+import { credentialFailure, repoFailureHint } from "./github-token-readiness";
 import type { PushProbeOutcome } from "./repo-push-probe";
 
 type Env = Record<string, string | undefined>;
@@ -367,7 +373,7 @@ export function createDefaultRepoAccessCheck(
 function gitRefusedReason(slug: string, gitReason: string, userHelper: boolean): string {
   const fix = userHelper
     ? "A git credential helper configured for github.com takes precedence over GITHUB_TOKEN: sign it in again (for example `gh auth login`), or remove it so DevIntern uses GITHUB_TOKEN"
-    : "Git used GITHUB_TOKEN and was refused: give the token Contents read and write access to the repository (fine-grained token) or the `repo` scope (classic token)";
+    : `Git used GITHUB_TOKEN and was refused. ${githubTokenGrantHint(slug)}`;
   return `GITHUB_TOKEN can read ${slug} through the API, but git cannot clone it (${gitReason}). ${fix}`;
 }
 
@@ -397,17 +403,44 @@ export async function defaultCheckSandbox(env: Env): Promise<ReadinessCheck> {
   const label = "Agent sandbox";
   const configured = env.AGENT_SANDBOX || "none";
   const hint =
-    "Set AGENT_SANDBOX in the workspace .env to none, auto, native, nono, or docker; run `devintern sandbox` for setup steps";
+    "Set AGENT_SANDBOX in the workspace .env to none, auto, native, nono, docker, or container; run `devintern sandbox` for setup steps";
   const removed = removedSandboxProviderMessage(configured);
   if (removed) {
     return { id: "sandbox", label, status: "fail", detail: `${configured}: ${removed}`, hint };
   }
+  const primaryHarness = primaryHarnessName(env.AGENT_HARNESS);
+  const codexHint =
+    "Load the bwrap AppArmor profile (https://devintern.com/docs/code/sandboxing#native-sandbox-on-ubuntu-2310-and-later) or set AGENT_SANDBOX=nono";
+  const codexCheck = async (
+    detections?: Awaited<ReturnType<typeof detectSandboxProviders>>,
+  ): Promise<ReadinessCheck | undefined> => {
+    if (process.platform !== "linux" || primaryHarness !== "codex") return undefined;
+    const note = codexOwnSandboxNote(
+      detections ?? (await detectSandboxProviders()),
+      configured,
+      primaryHarness,
+      process.platform,
+      activeSandboxName(),
+    );
+    if (!note?.fails) return undefined;
+    return {
+      id: "sandbox",
+      label,
+      status: "fail",
+      detail: `${configured}: ${note.message}`,
+      hint: codexHint,
+    };
+  };
   if (configured === "none") {
+    const codex = await codexCheck().catch(() => undefined);
+    if (codex) return codex;
     return { id: "sandbox", label, status: "ok", detail: "none (agents run unsandboxed)" };
   }
   try {
     const detections = await detectSandboxProviders();
     const activeSandbox = activeSandboxName();
+    const codex = await codexCheck(detections);
+    if (codex) return codex;
     if (configured !== "auto") {
       const chosen = detections.find((d) => d.provider.name === configured);
       if (!chosen) {
@@ -555,6 +588,8 @@ interface PolledSource {
   name: string;
   /** Where credentials should be added for this source. */
   credentialHint: string;
+  /** Where this source's credentials live, for a rejected-credential hint. */
+  credentialLocation: string;
 }
 
 /** Sources the daemon would poll, with credentials layered like the daemon does. */
@@ -563,17 +598,22 @@ function polledSources(
   workspaceDir: string,
   processEnv: Env,
 ): PolledSource[] {
+  if (isAutomationsOnly(config)) return [];
   if (config.teams.length > 0) {
-    return config.teams.map((team) => ({
-      tracker: team.tracker,
-      team,
-      query: team.taskQuery ?? "",
-      env: buildTeamEnv(team, workspaceDir),
-      name: `${team.tracker} (team "${team.name}")`,
-      credentialHint: team.envFile
-        ? `Add the missing variables to the workspace .env, ${team.envFile}, or [teams.env] for "${team.name}"`
-        : `Add the missing variables to the workspace .env, a team env_file, or [teams.env] for "${team.name}"`,
-    }));
+    return config.teams.map((team) => {
+      const location = team.envFile
+        ? `the workspace .env, ${team.envFile}, or [teams.env] for "${team.name}"`
+        : `the workspace .env, a team env_file, or [teams.env] for "${team.name}"`;
+      return {
+        tracker: team.tracker,
+        team,
+        query: team.taskQuery ?? "",
+        env: buildTeamEnv(team, workspaceDir),
+        name: `${team.tracker} (team "${team.name}")`,
+        credentialHint: `Add the missing variables to ${location}`,
+        credentialLocation: location,
+      };
+    });
   }
   if (!config.defaults.taskQuery || !config.defaults.tracker) return [];
   return [
@@ -585,40 +625,9 @@ function polledSources(
       env: { ...processEnv, ...parseEnvFile(workspaceEnvPath(workspaceDir)) },
       name: `${config.defaults.tracker} ([defaults])`,
       credentialHint: `Add the missing variables to ${workspaceEnvPath(workspaceDir)}`,
+      credentialLocation: workspaceEnvPath(workspaceDir),
     },
   ];
-}
-
-/** Report the empty work-source state instead of letting the worker idle silently. */
-function workSourcesCheck(config: WorkspaceConfig, manualOnlyRepos: string[] = []): ReadinessCheck {
-  const queries = config.teams.length > 0 ? config.teams.length : config.defaults.taskQuery ? 1 : 0;
-  const detail =
-    `${plural(queries, "tracker query", "tracker queries")}, ${plural(config.automations.length, "automation")}, ` +
-    `${plural(config.errorMonitors.length, "error monitor")}, ${plural(config.repos.length, "repo")}`;
-  if (config.repos.length === 0) {
-    return {
-      id: "work-sources",
-      label: "Work sources",
-      status: "warn",
-      detail,
-      hint:
-        manualOnlyRepos.length > 0
-          ? `${manualOnlyRepos.map((name) => `"${name}"`).join(", ")} ${manualOnlyRepos.length === 1 ? "is" : "are"} ` +
-            "manual-only (registered by `devintern init`); run `devintern worker add-repo` in its checkout " +
-            "so the worker uses it"
-          : "Add a repository with `devintern worker add-repo` (run inside its checkout)",
-    };
-  }
-  if (queries === 0 && config.automations.length === 0 && config.errorMonitors.length === 0) {
-    return {
-      id: "work-sources",
-      label: "Work sources",
-      status: "warn",
-      detail,
-      hint: "Set [defaults].task_query, add a [[teams]] entry, or add [[automations]] so the worker has work to acquire",
-    };
-  }
-  return { id: "work-sources", label: "Work sources", status: "ok", detail };
 }
 
 /** Checks that need a parsed config: work sources, credentials, queries, repos. */
@@ -636,10 +645,13 @@ async function collectConfigScopedChecks(
 ): Promise<void> {
   const { config, workspaceDir, processEnv, offline, timeoutMs, deps } = ctx;
   checks.push(workSourcesCheck(config, ctx.manualOnlyRepos));
+  checks.push(...automationPromptFileChecks(config.automations, workspaceDir));
   const sources = polledSources(config, workspaceDir, processEnv);
 
   // 2. Tracker credentials per source
   const credentialed: PolledSource[] = [];
+  // Sources whose credentials are present but were rejected by the probe.
+  const failedProbe = new Set<PolledSource>();
   const probeCredentials =
     deps.probeCredentials ??
     ((tracker: string, env: Env) =>
@@ -671,9 +683,9 @@ async function collectConfigScopedChecks(
           id: "credentials",
           label: "Tracker credentials",
           status: "fail",
-          detail: `${source.name}: ${errorMessage(error)}`,
-          hint: source.credentialHint,
+          ...credentialFailure(source, errorMessage(error)),
         });
+        failedProbe.add(source);
         continue;
       }
     }
@@ -683,6 +695,20 @@ async function collectConfigScopedChecks(
       label: "Tracker credentials",
       status: "ok",
       detail: source.name,
+    });
+  }
+
+  // 2a. GitHub Issues in a repository the worker does not open PRs in: legitimate, so info only.
+  const prRepos = config.repos.map((repo) => gitHubSlugFromRemote(repo.remote));
+  for (const source of sources) {
+    if (source.tracker !== "github") continue;
+    const notice = trackerRepoNotice(source.env.GITHUB_REPO, prRepos);
+    if (!notice) continue;
+    checks.push({
+      id: "tracker-repo",
+      label: "Tracker repository",
+      status: "ok",
+      detail: `${notice} (fine if intended; otherwise fix GITHUB_REPO)`,
     });
   }
 
@@ -700,12 +726,15 @@ async function collectConfigScopedChecks(
       continue;
     }
     if (!credentialed.includes(source)) {
+      const rejected = failedProbe.has(source);
       checks.push({
         id: "query",
         label: "Task query",
         status: "fail",
-        detail: `${source.name}: not run (missing tracker credentials)`,
-        hint: source.credentialHint,
+        detail: `${source.name}: not run (${rejected ? "tracker credential check failed" : "missing tracker credentials"})`,
+        hint: rejected
+          ? "Fix the Tracker credentials check above, then rerun `devintern worker doctor`"
+          : source.credentialHint,
       });
       continue;
     }
@@ -774,9 +803,7 @@ async function collectConfigScopedChecks(
               label: "Repository access",
               status: "fail",
               detail: `${name}: ${result.reason}`,
-              hint: result.reason.includes("cannot push")
-                ? PUSH_FIX
-                : `Check the remote URL for "${repo.name}" and that GITHUB_TOKEN (or your git credentials) can read it`,
+              hint: repoFailureHint(repo.name, result.reason),
             },
       );
     } catch (error) {
@@ -791,7 +818,9 @@ async function collectConfigScopedChecks(
   }
 
   // 4a. CI status access (auto-merge / CI fixes only)
-  checks.push(...(await ciPermissionChecks({ config, workspaceDir, offline, timeoutMs, deps })));
+  if (!isAutomationsOnly(config)) {
+    checks.push(...(await ciPermissionChecks({ config, workspaceDir, offline, timeoutMs, deps })));
+  }
 }
 
 /**

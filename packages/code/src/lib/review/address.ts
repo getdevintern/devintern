@@ -33,8 +33,12 @@ import { formatCiFixPrompt, formatReviewPrompt } from "./formatter";
 import type { CiFailureFeedback } from "./formatter";
 import type { MentionTrigger } from "./mention-trigger";
 import { GIT_CLEAN_ARGS, Utils } from "../utils";
-import { hasUncommittedWork } from "../utils/git-stage";
-import { WorktreeBusyError } from "../worker/usage-limit-protocol";
+import {
+  hasUncommittedWork,
+  realWorkHiddenFromGit,
+  switchBackKeepingWork,
+} from "../utils/git-stage";
+import { PrHeadMovedError, WorktreeBusyError } from "../worker/usage-limit-protocol";
 import { restoreWorktreeGitIdentity, setWorktreeGitIdentity } from "../utils/worktree-setup";
 import type { GitIdentityRestore } from "../utils/worktree-setup";
 import { isCommitAlreadyComplete, runAgentHarnessToFixGitHook } from "../agent/git-hook-fixer";
@@ -365,11 +369,7 @@ async function configureBotGitAuthor(
 }
 
 /** Switch back to the PR branch if the agent drifted off it, stashing if needed. */
-async function ensureOnPrBranch(
-  workDir: string,
-  prBranch: string,
-  verbose: boolean,
-): Promise<void> {
+async function ensureOnPrBranch(workDir: string, prBranch: string): Promise<void> {
   const currentBranch = await Utils.getCurrentBranch(workDir);
   if (!currentBranch || currentBranch === prBranch) {
     return;
@@ -377,27 +377,41 @@ async function ensureOnPrBranch(
   console.warn(
     `⚠️  Agent switched from '${prBranch}' to '${currentBranch}' during execution, switching back...`,
   );
-  const switchBack = await Utils.executeGitCommand(["checkout", prBranch], {
-    verbose,
-    cwd: workDir,
-  });
-  if (!switchBack.success) {
-    console.warn(`   Simple checkout failed, trying stash + checkout...`);
-    await Utils.executeGitCommand(["stash", "--include-untracked"], {
-      verbose: false,
-      cwd: workDir,
-    });
-    const switchAfterStash = await Utils.executeGitCommand(["checkout", prBranch], {
-      verbose,
-      cwd: workDir,
-    });
-    if (!switchAfterStash.success) {
-      console.error(`❌ Failed to switch back to branch '${prBranch}': ${switchAfterStash.error}`);
-      throw new Error(`Failed to switch back to branch '${prBranch}'`);
-    }
-    await Utils.executeGitCommand(["stash", "pop"], { verbose: false, cwd: workDir });
+  const switched = switchBackKeepingWork(workDir, prBranch);
+  if (switched.stashed && !switched.restored) {
+    console.warn(
+      `⚠️  Could not re-apply uncommitted work; it is still in 'git stash list': ${switched.error}`,
+    );
+  }
+  if (!switched.success) {
+    console.error(`❌ Failed to switch back to branch '${prBranch}': ${switched.error}`);
+    throw new Error(`Failed to switch back to branch '${prBranch}'`);
   }
   console.log(`✅ Switched back to '${prBranch}'`);
+}
+
+/**
+ * What DevIntern must commit itself after the agent ran.
+ *
+ * Normally only when the agent committed nothing. But the worktree's sandbox
+ * excludes file hides real new files at paths like `.claude/skills/` or
+ * `.mcp.json` from the agent's own `git add -A`, so even after the agent
+ * committed, any it left behind are committed (`hidden`).
+ *
+ * @param workDir - Review worktree
+ * @param hasUnpushed - The agent made commits of its own
+ * @param hasUncommitted - Real uncommitted work remains (`hasUncommittedWork`)
+ */
+export function leftoverToCommit(
+  workDir: string,
+  hasUnpushed: boolean,
+  hasUncommitted: boolean,
+): { kind: "none" } | { kind: "uncommitted" } | { kind: "hidden"; paths: string[] } {
+  if (!hasUncommitted) return { kind: "none" };
+  if (!hasUnpushed) return { kind: "uncommitted" };
+  const hidden = realWorkHiddenFromGit(workDir);
+  if (!hidden.success || hidden.paths.length === 0) return { kind: "none" };
+  return { kind: "hidden", paths: hidden.paths };
 }
 
 /** Commit uncommitted agent changes, retrying through fixable git-hook failures. */
@@ -437,8 +451,7 @@ async function commitWithHookRetry(params: {
         params.harness,
         params.executablePath,
         params.maxTurns,
-        params.workDir,
-        params.prBranch,
+        { cwd: params.workDir, expectedBranch: params.prBranch },
       );
       if (fixed) {
         if (await isCommitAlreadyComplete(params.workDir)) {
@@ -470,7 +483,8 @@ async function commitWithHookRetry(params: {
 }
 
 /** Push the branch, retrying through fixable pre-push hook failures. */
-async function pushWithHookRetry(params: {
+/** Push the review fix, letting the agent repair a failing pre-push hook. Exported for tests. */
+export async function pushWithHookRetry(params: {
   workDir: string;
   verbose: boolean;
   hookRetries: number;
@@ -505,8 +519,7 @@ async function pushWithHookRetry(params: {
         params.harness,
         params.executablePath,
         params.maxTurns,
-        params.workDir,
-        params.prBranch,
+        { cwd: params.workDir, expectedBranch: params.prBranch },
       );
       if (fixed) {
         console.log(
@@ -523,6 +536,10 @@ async function pushWithHookRetry(params: {
     }
     console.error(`\n❌ Failed to push changes: ${pushResult.message}`);
     const error = new Error(`Push failed: ${pushResult.message}`);
+    // A server-side refusal (token scope, branch protection) is the setup.
+    if (pushResult.remoteRejection) {
+      throw tagOutcomeClass(error, "environment", { definite: true });
+    }
     // `hookError` is set for every push failure but divergence; only a repo
     // with a pre-push hook can have had the hook (the agent's work) reject it.
     if (pushResult.hookError && (await Utils.hasPrePushHook(params.workDir))) {
@@ -588,10 +605,17 @@ function parseReviewIdentity(prUrl: string): ReviewIdentity {
   return identity;
 }
 
-/** Refuse stale CI feedback when the head moved since the job was queued. */
+/**
+ * Refuse stale CI feedback when the head moved since the job was queued.
+ *
+ * @throws {PrHeadMovedError} Before any run is opened, so the CLI exits
+ *   `PR_HEAD_MOVED_EXIT_CODE` and the worker treats the repair as superseded.
+ */
 function assertExpectedHead(actualSha: string, expected: string | undefined, label: string): void {
   if (expected && actualSha !== expected) {
-    throw new Error(`${label} head changed before CI repair started; refusing stale feedback.`);
+    throw new PrHeadMovedError(
+      `${label} head changed before CI repair started; refusing stale feedback.`,
+    );
   }
 }
 
@@ -821,13 +845,21 @@ export async function addressReview(
     const prBranch = pr.head.ref;
 
     // Verify Agent didn't switch branches during execution (e.g., checking out main for comparison)
-    await ensureOnPrBranch(workDir, prBranch, verbose);
+    await ensureOnPrBranch(workDir, prBranch);
 
     // Prefer Agent's commits, but handle uncommitted changes as fallback
     if (hasUnpushed) {
       console.log("\n✅ Changes committed by @devintern/code");
-    } else if (hasUncommitted) {
+    }
+    const leftover = leftoverToCommit(workDir, hasUnpushed, hasUncommitted);
+    if (leftover.kind === "hidden") {
+      console.log(
+        `\n📝 Agent's commit left out files git ignores in this worktree, committing now: ${leftover.paths.join(", ")}`,
+      );
+    } else if (leftover.kind === "uncommitted") {
       console.log("\n📝 Agent left changes uncommitted, committing now...");
+    }
+    if (leftover.kind !== "none") {
       await commitWithHookRetry({
         workDir,
         prNumber,

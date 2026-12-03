@@ -244,7 +244,11 @@ function IssueList({ items }: { items: Issue[] }) {
   );
 }
 
-function ReviewItemList({ items }: { items: ReviewItem[] }) {
+/**
+ * Review findings, one row each. `tag` marks every row (for example "left
+ * open" on the last self-review round, whose findings no fix pass addressed).
+ */
+export function ReviewItemList({ items, tag }: { items: ReviewItem[]; tag?: string }) {
   return (
     <FindingList>
       {items.map((item) => (
@@ -253,6 +257,11 @@ function ReviewItemList({ items }: { items: ReviewItem[] }) {
           badge={<Badge variant={PRIORITY_TONES[item.priority] ?? "info"}>{item.priority}</Badge>}
         >
           <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+            {tag ? (
+              <span className="rounded bg-warning-subtle px-1.5 py-0.5 text-[0.6875rem] font-medium text-warning">
+                {tag}
+              </span>
+            ) : null}
             {item.file ? (
               <code className="break-all font-mono text-xs text-foreground">
                 {item.file}

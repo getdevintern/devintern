@@ -4,7 +4,7 @@ sidebarLabel: "Dashboard"
 description: "Use when checking what the worker is doing, reading agent transcripts, diagnosing failed runs, retrying work, or delegating an ad-hoc task from the local dashboard."
 section: "Automation"
 order: 4
-dateModified: 2026-11-27
+dateModified: 2026-12-02
 ---
 
 # Worker Dashboard
@@ -17,9 +17,9 @@ The dashboard shows what the worker has been doing: current and past runs, agent
 | **Inbox**       | Notifications: what needs you, and what DevIntern changed outside itself. See [Inbox](#inbox).                 |
 | **Runs**        | Full run history, filterable by status, origin, and [outcome class](#why-a-run-did-not-succeed). Open a run to follow its stages, read each agent transcript, open the task or PR, retry, or report a problem. |
 | **Automations** | Recurring automations, estimations, and scheduled jobs, with **Run now**.                                      |
-| **Pull requests** | The agent's PRs, switchable between **Open** (awaiting review, oldest first) and **Merged** (up to the 50 most recently merged, newest first), each linked to its ticket. Merges are recorded when the worker sees them, so PRs merged before this feature and PRs closed without merging are not listed. |
+| **Pull requests** | The agent's PRs, switchable between **Open** (awaiting review, oldest first) and **Merged** (up to the 50 most recently merged, newest first), each linked to its ticket. Merges are recorded when the worker sees them, so PRs merged before this feature and PRs closed without merging are not listed. **Last activity** shows the worker's latest run on each PR (such as an auto-merge escalation or a CI fix), with its status and reason, and links to that run. |
 | **Workspace**   | A read-only view of `workspace.toml`: routing, repositories, automations, credentials (key names only), and policy. |
-| **Stats**       | Success rates, durations, and **When runs happen**, a weekday × hour heatmap. Use it to move automations into quiet hours. Success and escalation rates and the median duration exclude auto-merge decisions, which are shown on their own line. |
+| **Stats**       | Success rates, durations, **PRs merged** (agent PRs whose merge time falls in the window), and **When runs happen**, a weekday × hour heatmap. Use it to move automations into quiet hours, or [share your results](#share-your-results). Success and escalation rates and the median duration exclude auto-merge decisions and runs interrupted by a worker stop or restart (the work resumes in a new run); each is shown on its own line. |
 
 ## Check worker health
 
@@ -29,6 +29,7 @@ The dashboard shows what the worker has been doing: current and past runs, agent
 - **Active work**: runs in progress against `max_concurrency` and `max_concurrency_per_repo`. Every in-progress run counts, including PR review, CI fix, and conflict runs.
 - **Agent harnesses**: your `AGENT_HARNESS` failover chain, which one is active, and any usage-limit window with its end time. After a limit ends, a harness reads **quota unconfirmed** until a run on it succeeds.
 - **Tracker sources**: when each team's tracker was last polled. A source that missed more than three poll intervals is flagged.
+- **Restart pending**: while `devintern worker restart --when-idle` waits for running jobs, a banner says how many jobs are finishing and that new work is held. Queued work resumes after the restart.
 - **Automation source health**: when an error monitor such as Sentry cannot be read, the header shows **N sources need attention** with a link to the details. See [Sentry integration](./sentry-integration.md#source-health-in-the-dashboard).
 
 **Workspace** also says whether the running worker has applied the latest `workspace.toml`. A save that changes a restart-only setting (default tracker, a team's name, tracker, or env, error monitors, dashboard port, or working-hours schedule) is rejected as a whole, and the page shows why.
@@ -78,7 +79,7 @@ The banner also shows the work status: **Work saved on branch** (a retry continu
 
 ## Retry a failed run
 
-Fix the cause first (missing credentials, unclear task details, a temporary agent failure), then open the run and choose **Retry**. The worker queues a fresh attempt with the same routing and checks for queued retries every 5 seconds (`WORKER_RETRY_INTERVAL_SECONDS`). A run that already has an attempt queued or running cannot be retried again.
+Fix the cause first (missing credentials, unclear task details, a temporary agent failure), then open the run and choose **Retry**. The worker queues a fresh attempt with the same routing and checks for queued retries every 5 seconds (`WORKER_RETRY_INTERVAL_SECONDS`). A run that already has an attempt queued or running cannot be retried again. The run's **Retry history** links each retry to the run it started, with that run's status (for example deferred on a usage limit), or shows "no run recorded yet" until one begins. A retry that fails before its run starts stays that way: check the worker log.
 
 Ad-hoc tasks from `devintern worker add` show **Re-queue task** instead. It resumes the prior attempt on its existing branch rather than opening a second PR. It is also offered on a successful run that pushed its branch but failed to open the PR (for example on bad credentials); the re-queued run opens the PR from that branch. A fresh branch is used only when the old branch is gone or its PR was merged or closed. The worker also resumes an interrupted ad-hoc task once on its own at startup when there is work to resume. If a task cannot be re-queued, for example because its queue entry expired after 30 days, the run explains why; use `devintern worker add` to submit it again.
 
@@ -88,7 +89,7 @@ When a run fails in a way the output does not explain, or completes with the wro
 
 Missing credentials, usage limits, and failed verification checks are configuration issues, not DevIntern bugs. Fix those and retry. A run classed as a **DevIntern problem** shows **Report problem** on its banner instead, with the failing step and error already filled in.
 
-For a problem that is not tied to one run, choose **Report a bug** at the bottom of the sidebar. It sends your environment and recent worker logs, with no run attached. **Request a feature** opens a public GitHub issue form with your version filled in.
+For a problem that is not tied to one run, choose **Report a bug** at the bottom of the sidebar. It sends your environment, worker readiness, and recent worker logs, with no run attached. **Request a feature** opens a public GitHub issue form with your version filled in.
 
 ## Run an automation now
 
@@ -110,6 +111,18 @@ Choose **New task** in the header to hand the worker a one-off task, the dashboa
 
 The task is queued and the running worker picks it up on its next poll. Ad-hoc tasks ignore [working windows](worker.md#working-windows-quiet-hours) and use `[defaults].worker_task_args` (default `--create-pr`). The dialog shows the task key (`local-<slug>`) and links to the run once it starts. Submitting twice returns the task that is already queued instead of creating a duplicate.
 
+To give the agent screenshots, logs, or specs, choose **Attach files**, or paste a screenshot into the description. Up to 10 files, 10 MB each and 25 MB in total. The files are stored with the task in `~/.devintern/injected/` (not in the repository), and the agent gets their paths in an **Attachments** section of the task. They are deleted when the task is pruned.
+
+**Advanced options** sets per-task choices that otherwise come from the workspace:
+
+| Option           | Default                           | Effect                                                                                                                                                                  |
+| ---------------- | --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Agent harness    | The `AGENT_HARNESS` chain         | Runs the task on this harness only, with no failover. If that harness is usage-limited, the task waits for its reset. See [Agent harness](agent-harness.md)           |
+| Model            | The harness's default             | Passed to the harness as written. Without a harness, it applies to the primary harness only                                                                             |
+| Reasoning effort | The harness's default             | `low`, `medium`, or `high`; ignored by harnesses that do not support it                                                                                                |
+| Depends on       | None                              | Ad-hoc task keys in the same repository to wait for, like `--after`. See [Dependent tasks](delegation-dependencies.md)                                                  |
+| Dependency mode  | `[defaults].dependency_mode`      | **Stack on the unmerged branch** (`--stack`) or **Wait until merged** (`--wait-merge`); shown once a dependency is named                                                 |
+
 **New task** needs a workspace with at least one registered repository; add one with `devintern worker add-repo`.
 
 For scripts, use [`devintern worker add`](delegation.md). It needs no running dashboard and can wait for the result. To call the API directly, send an `Origin` header that matches the address you call (see [Local by design](#local-by-design)):
@@ -122,6 +135,34 @@ curl -s http://127.0.0.1:4400/api/tasks \
 ```
 
 The response matches `devintern worker add --json`: `{ id, taskKey, repo, status, deduplicated }`.
+
+## Share your results
+
+**Stats → Share** turns the selected window into an image for X, LinkedIn, or anywhere else. There are two cards:
+
+- **Shipped**: how many agent PRs merged, and how many merged on their own once checks passed, plus teammates' PRs DevIntern auto-merged and automations it ran.
+- **Agent time**: total agent hours, split into time while you were offline and time during your working hours. Set your working hours in the dialog; the browser remembers them.
+
+The dialog opens on whichever card tells the stronger story. Untick **Breakdown** or **Agent time** to leave those details off. The card shows totals only, never repository, ticket, or team names.
+
+| Button | What it does |
+| --- | --- |
+| **Share image** | Opens your system's share sheet with the image attached, so it goes into the post itself. Shown only where the browser can share files: phones and tablets, Safari on macOS, and Chrome or Edge on Windows and ChromeOS. |
+| **Post on X**, **LinkedIn** | Opens a post with a short devintern.com link whose preview is the card. To make the link, the dashboard sends the card's totals to devintern.com, which draws the same image from them; nothing else is sent. Offline, the post gets a longer link that carries the totals itself. |
+| **Copy image**, **Download** | The PNG, made in your browser, to attach anywhere. |
+
+The Overview also offers a card when there is something to share, with a preview of the image and a **Share** button:
+
+| Prompt     | Shows when                                                                                                                        | Opens            |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------- | ---------------- |
+| Milestone  | In the last 7 days, all-time merged agent PRs passed 10, 50, 100, 250, 500, or 1,000, or agent hours passed 100, 500, or 1,000 | Card for all time |
+| Best week  | Last week merged more agent PRs than any earlier week, with at least 4 earlier weeks of history                                   | Shipped, 7 days  |
+| Offline    | More than 60% of the last 7 days' agent time (at least 10 hours) fell outside your working hours                                  | Agent time, 7 days |
+| Your week  | The last 7 days merged at least 5 agent PRs or logged at least 10 agent hours                                                     | 7 days           |
+
+At most one prompt shows per week, in that order, and each milestone, best week, or offline week is offered once. Click **×** to hide the card until next week (weeks start on Monday). Working hours are the ones you set in the share dialog (default Monday to Friday, 09:00 to 18:00). The browser remembers what you dismissed.
+
+To link straight to a card, open `#/stats?share=<shipped|agent-time>&window=<7d|30d|90d|all>`, for example `http://localhost:4400/#/stats?share=shipped&window=7d`. Stats opens on that window with the share dialog showing that card. An invalid link opens Stats normally.
 
 ## View the dashboard without the worker
 
@@ -151,8 +192,8 @@ Every read-only dashboard view is also a `devintern worker` subcommand. These co
 | `devintern worker runs show <id>`         | One run with its stages, retry status, harness logs, and artifacts    |
 | `devintern worker runs logs <id> [name]`  | A run's agent transcripts, or the redacted tail of one                |
 | `devintern worker runs artifacts <id> [artifact-id]` | A run's artifacts, or one artifact's content               |
-| `devintern worker stats`                  | Success rates, durations, and activity by hour (`--window 7d\|30d\|90d\|all`, default `30d`; `--tz <zone>`). Rates and the median duration exclude auto-merge decisions, which are shown on their own line |
-| `devintern worker automations`            | Automations with next and last run                                    |
+| `devintern worker stats`                  | Success rates, durations, agent PRs merged in the window, the shipped total, and activity by hour (`--window 7d\|30d\|90d\|all`, default `30d`; `--tz <zone>`). Rates and the median duration exclude auto-merge decisions and runs interrupted by a worker stop or restart, each shown on its own line |
+| `devintern worker automations`            | Automations and estimation sweeps with next and last run. Read from `workspace.toml`, so it omits the **Conflicts** and **Auto-merge** entries a running worker's dashboard adds |
 | `devintern worker prs`                    | PRs and MRs opened by the agent: open (default) or recently merged (`--state open\|merged`; `--limit N`, 1..500, default 50) |
 | `devintern worker queue`                  | Queued work that has not started                                      |
 | `devintern worker status`                 | Worker liveness, relay identity, queue counts, poll cursors           |

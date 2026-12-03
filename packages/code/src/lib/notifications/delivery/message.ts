@@ -1,5 +1,6 @@
 /**
- * Channel-neutral delivery messages: a single notification, or a daily digest.
+ * Channel-neutral delivery messages: a single notification, a daily digest,
+ * or the weekly recap (built in `recap.ts`; totals only, nothing to redact).
  *
  * Everything that leaves the machine passes through the shared
  * `redactText` helper (title, body, link labels and URLs), so a token that
@@ -8,11 +9,12 @@
 
 import { redactText } from "@devintern/utils";
 
+import { resolveDashboardPort } from "../../observability/dashboard-port";
 import type { WorkspaceConfig } from "../../workspace/config-types";
 import type { Notification, NotificationKind } from "../types";
 import type { DeliveryCandidate } from "./policy";
+import type { WeeklyRecapMessage } from "./recap";
 
-const DEFAULT_DASHBOARD_PORT = 4400;
 const MAX_CAUSE_CHARS = 300;
 /** Items listed by name in a digest (the rest are only counted). */
 export const DIGEST_TOP_ITEMS = 5;
@@ -58,7 +60,7 @@ export interface DigestMessage {
   dashboardUrl: string;
 }
 
-export type DeliveryMessage = NotificationMessage | DigestMessage;
+export type DeliveryMessage = NotificationMessage | DigestMessage | WeeklyRecapMessage;
 
 /**
  * Base URL of the dashboard for links: `[notifications].dashboard_url`, else
@@ -72,10 +74,7 @@ export function resolveDashboardBaseUrl(
   if (config.notifications?.dashboardUrl) return config.notifications.dashboardUrl;
   const origin = config.dashboard.allowedOrigins.find((entry) => entry.source === "explicit");
   if (origin) return origin.origin;
-  const port =
-    config.workspace.dashboardPort ??
-    (Number.parseInt(env.DASHBOARD_PORT || "", 10) || DEFAULT_DASHBOARD_PORT);
-  return `http://localhost:${port}`;
+  return `http://localhost:${resolveDashboardPort(config.workspace.dashboardPort, env)}`;
 }
 
 /** Dashboard page for a notification: its run, else the inbox. */

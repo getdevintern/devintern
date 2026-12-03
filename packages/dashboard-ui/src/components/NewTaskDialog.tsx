@@ -1,8 +1,14 @@
 import { useRef, useState } from "react";
-import type { FormEvent, KeyboardEvent, Ref } from "react";
-import { CircleCheck, Info, Send, X } from "lucide-react";
+import type { ChangeEvent, ClipboardEvent, FormEvent, KeyboardEvent, Ref } from "react";
+import { CircleCheck, Info, Paperclip, Send, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import {
+  AdvancedTaskOptions,
+  hasAdvancedOptions,
+  parseAfterKeys,
+} from "@/components/NewTaskAdvancedOptions";
+import type { AdvancedTaskFields } from "@/components/NewTaskAdvancedOptions";
 import {
   Dialog,
   DialogContent,
@@ -22,8 +28,14 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { createTask, usePoll, WORKSPACE_URL } from "@/lib/api";
-import type { CreatedTask, RunsResponse } from "@/lib/api";
+import { createTask, TASK_OPTIONS_URL, usePoll, WORKSPACE_URL } from "@/lib/api";
+import type {
+  CreatedTask,
+  CreateTaskInput,
+  RunsResponse,
+  TaskAttachmentInput,
+  TaskOptionsResponse,
+} from "@/lib/api";
 import type { WorkspaceResponse, WorkspaceTeamView } from "@/lib/api-workspace";
 import { RUNS_HASH, runHash } from "@/lib/routes";
 import { cn } from "@/lib/utils";
@@ -31,14 +43,53 @@ import { cn } from "@/lib/utils";
 /** Mirrors the server's body cap (`MAX_INJECTED_BODY_CHARS`). */
 export const MAX_TASK_BODY_CHARS = 20_000;
 
+/** Mirror the server's attachment limits (`MAX_INJECTED_ATTACHMENTS*`). */
+export const MAX_TASK_ATTACHMENTS = 10;
+export const MAX_TASK_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+export const MAX_TASK_ATTACHMENTS_TOTAL_BYTES = 25 * 1024 * 1024;
+
+/** A file picked or pasted into the form; only `name`/`size` are read before submit. */
+export type DraftAttachment = Pick<File, "name" | "size"> & Partial<Pick<File, "arrayBuffer">>;
+
 /** The editable fields of the "New task" form. */
-export interface TaskDraft {
+export interface TaskDraft extends AdvancedTaskFields {
   repo: string;
   /** `[[teams]]` entry whose credentials the run uses; only asked for when the repo is fixed to several. */
   team?: string;
   title: string;
   body: string;
+  /** Files handed to the agent with the task. */
+  attachments?: readonly DraftAttachment[];
 }
+
+/** Human file size (`812 B`, `4.2 KB`, `3.1 MB`). */
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** Why the attachments cannot be sent, or null when they fit the limits. */
+export function attachmentsError(
+  attachments: readonly DraftAttachment[] | undefined,
+): string | null {
+  const files = attachments ?? [];
+  if (files.length > MAX_TASK_ATTACHMENTS) {
+    return `Attach at most ${MAX_TASK_ATTACHMENTS} files.`;
+  }
+  const large = files.find((file) => file.size > MAX_TASK_ATTACHMENT_BYTES);
+  if (large) {
+    return `${large.name} is larger than ${formatBytes(MAX_TASK_ATTACHMENT_BYTES)}.`;
+  }
+  const total = files.reduce((sum, file) => sum + file.size, 0);
+  if (total > MAX_TASK_ATTACHMENTS_TOTAL_BYTES) {
+    return `Attachments add up to more than ${formatBytes(MAX_TASK_ATTACHMENTS_TOTAL_BYTES)}.`;
+  }
+  return null;
+}
+
+/** Same grammar the server and the task-description `Model:` line accept. */
+const MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/:@#-]*$/;
 
 /** Teams fixed to each repo (`[[teams]] repo = ...`), keyed by repo name. */
 export type FixedTeams = ReadonlyMap<string, readonly string[]>;
@@ -67,9 +118,14 @@ export function emptyTaskDraft(repos: readonly string[]): TaskDraft {
   return { repo: repos.length === 1 ? (repos[0] ?? "") : "", title: "", body: "" };
 }
 
-/** Whether closing would throw away typed text (title or description). */
+/** Whether closing would throw away typed text, attached files, or chosen options. */
 export function isTaskDraftDirty(draft: TaskDraft): boolean {
-  return draft.title.trim() !== "" || draft.body.trim() !== "";
+  return (
+    draft.title.trim() !== "" ||
+    draft.body.trim() !== "" ||
+    (draft.attachments?.length ?? 0) > 0 ||
+    hasAdvancedOptions(draft)
+  );
 }
 
 /** Why the draft cannot be submitted yet, or null when it is ready. */
@@ -87,7 +143,58 @@ export function taskDraftError(
   if (draft.body.length > MAX_TASK_BODY_CHARS) {
     return `The description is ${draft.body.length - MAX_TASK_BODY_CHARS} characters over the limit.`;
   }
+  const attachments = attachmentsError(draft.attachments);
+  if (attachments) return attachments;
+  const model = draft.model?.trim();
+  if (model && !MODEL_PATTERN.test(model)) {
+    return "The model must be a single name or identifier, without spaces.";
+  }
   return null;
+}
+
+/** Base64 of a file's bytes, for the JSON request body. */
+async function fileToBase64(file: DraftAttachment): Promise<string> {
+  if (!file.arrayBuffer) throw new Error(`could not read ${file.name}`);
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = "";
+  const chunk = 0x8000;
+  for (let index = 0; index < bytes.length; index += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + chunk));
+  }
+  return btoa(binary);
+}
+
+/**
+ * The `POST /api/tasks` body for a draft: advanced options only when set, and
+ * a team only where the picker was shown (elsewhere the server picks).
+ */
+export async function buildCreateTaskInput(
+  draft: TaskDraft,
+  idempotencyKey: string,
+  fixedTeams?: FixedTeams,
+): Promise<CreateTaskInput> {
+  const pickedTeam = teamChoices(fixedTeams, draft.repo).length > 0 ? draft.team : undefined;
+  const after = parseAfterKeys(draft.after);
+  const model = draft.model?.trim();
+  const attachments: TaskAttachmentInput[] = await Promise.all(
+    (draft.attachments ?? []).map(async (file) => ({
+      name: file.name,
+      contentBase64: await fileToBase64(file),
+    })),
+  );
+  return {
+    repo: draft.repo,
+    ...(pickedTeam ? { team: pickedTeam } : {}),
+    title: draft.title,
+    body: draft.body,
+    idempotencyKey,
+    ...(draft.harness ? { harness: draft.harness } : {}),
+    ...(model ? { model } : {}),
+    ...(draft.effort ? { effort: draft.effort } : {}),
+    ...(after.length > 0 ? { after } : {}),
+    ...(after.length > 0 && draft.dependencyMode ? { dependencyMode: draft.dependencyMode } : {}),
+    ...(attachments.length > 0 ? { attachments } : {}),
+  };
 }
 
 /** Cmd+Enter (macOS) or Ctrl+Enter submits from the description. */
@@ -140,6 +247,8 @@ export interface NewTaskFormProps {
   /** Server/network failure from the last submit. */
   error: string | null;
   titleRef?: Ref<HTMLInputElement>;
+  /** Harness and effort choices; null while loading or when the server lacks them. */
+  taskOptions?: TaskOptionsResponse | null;
 }
 
 /** Presentational "New task" form (state lives in the dialog session). */
@@ -153,8 +262,53 @@ export function NewTaskForm({
   submitting,
   error,
   titleRef,
+  taskOptions,
 }: NewTaskFormProps) {
   const formRef = useRef<HTMLFormElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  // Stable React keys for attached files (the same file may be attached twice).
+  const fileKeys = useRef(new WeakMap<DraftAttachment, number>());
+  const nextFileKey = useRef(0);
+  const fileKey = (file: DraftAttachment) => {
+    let key = fileKeys.current.get(file);
+    if (key === undefined) {
+      key = ++nextFileKey.current;
+      fileKeys.current.set(file, key);
+    }
+    return key;
+  };
+  const attachments = draft.attachments ?? [];
+  const addFiles = (files: readonly File[]) => {
+    if (files.length === 0) return;
+    onDraftChange({ ...draft, attachments: [...attachments, ...files] });
+  };
+  const onFilesPicked = (event: ChangeEvent<HTMLInputElement>) => {
+    addFiles(Array.from(event.target.files ?? []));
+    // Allow picking the same file again after removing it.
+    event.target.value = "";
+  };
+  // A pasted screenshot becomes an attachment instead of being dropped.
+  const onBodyPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = Array.from(event.clipboardData.files);
+    if (files.length === 0) return;
+    event.preventDefault();
+    addFiles(
+      files.map((file, index) =>
+        file.name && file.name !== "image.png"
+          ? file
+          : new File(
+              [file],
+              `pasted-${Date.now()}-${index + 1}.${file.type.split("/")[1] || "png"}`,
+              {
+                type: file.type,
+              },
+            ),
+      ),
+    );
+  };
+  const removeAttachment = (index: number) =>
+    onDraftChange({ ...draft, attachments: attachments.filter((_, at) => at !== index) });
+  const attachmentProblem = attachmentsError(attachments);
   const invalid = taskDraftError(draft, repos, fixedTeams);
   const teams = teamChoices(fixedTeams, draft.repo);
   const overLimit = draft.body.length > MAX_TASK_BODY_CHARS;
@@ -185,7 +339,11 @@ export function NewTaskForm({
             onValueChange={(repo) => onDraftChange({ ...draft, repo, team: undefined })}
             disabled={submitting}
           >
-            <SelectTrigger id="new-task-repo" size="sm" className="w-full sm:max-w-xs">
+            <SelectTrigger
+              id="new-task-repo"
+              size="sm"
+              className="w-full data-[size=sm]:h-10 sm:max-w-xs sm:data-[size=sm]:h-8"
+            >
               <SelectValue placeholder="Choose a repository">{draft.repo || undefined}</SelectValue>
             </SelectTrigger>
             <SelectContent>
@@ -208,7 +366,11 @@ export function NewTaskForm({
               onValueChange={(team) => onDraftChange({ ...draft, team })}
               disabled={submitting}
             >
-              <SelectTrigger id="new-task-team" size="sm" className="w-full sm:max-w-xs">
+              <SelectTrigger
+                id="new-task-team"
+                size="sm"
+                className="w-full data-[size=sm]:h-10 sm:max-w-xs sm:data-[size=sm]:h-8"
+              >
                 <SelectValue placeholder="Choose a team">{draft.team || undefined}</SelectValue>
               </SelectTrigger>
               <SelectContent>
@@ -233,7 +395,7 @@ export function NewTaskForm({
           <Input
             id="new-task-title"
             ref={titleRef}
-            className="h-8"
+            className="h-10 sm:h-8"
             value={draft.title}
             onChange={(event) => onDraftChange({ ...draft, title: event.target.value })}
             onKeyDown={onTitleKeyDown}
@@ -264,10 +426,11 @@ export function NewTaskForm({
           </div>
           <Textarea
             id="new-task-body"
-            className="h-56 max-h-[40vh] resize-y overflow-y-auto font-mono [field-sizing:fixed]"
+            className="h-40 max-h-[40vh] sm:h-56 resize-y overflow-y-auto font-mono [field-sizing:fixed]"
             value={draft.body}
             onChange={(event) => onDraftChange({ ...draft, body: event.target.value })}
             onKeyDown={onBodyKeyDown}
+            onPaste={onBodyPaste}
             placeholder={
               "What should change and why, relevant files, acceptance criteria, and how to verify.\n" +
               "The worker sees only this text, so keep it self-contained. Never include credentials."
@@ -277,9 +440,88 @@ export function NewTaskForm({
             disabled={submitting}
           />
           <FieldDescription id="new-task-body-hint">
-            Press <kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Enter</kbd> to enqueue.
+            Press <kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Enter</kbd> to enqueue. Paste a screenshot to
+            attach it.
           </FieldDescription>
         </Field>
+
+        <Field
+          data-invalid={attachmentProblem ? true : undefined}
+          data-disabled={submitting || undefined}
+        >
+          <div className="flex items-baseline justify-between gap-3">
+            <FieldLabel htmlFor="new-task-files">Attachments</FieldLabel>
+            <span className="text-xs text-subtle-foreground tabular-nums">
+              {attachments.length} / {MAX_TASK_ATTACHMENTS}
+            </span>
+          </div>
+          <input
+            ref={fileInputRef}
+            id="new-task-files"
+            type="file"
+            multiple
+            className="sr-only"
+            onChange={onFilesPicked}
+            disabled={submitting}
+          />
+          {attachments.length > 0 ? (
+            <ul className="flex flex-col gap-1" aria-label="Attached files">
+              {attachments.map((file, index) => (
+                <li
+                  key={fileKey(file)}
+                  className="flex items-center gap-2 rounded-md border border-border px-2 py-1 text-xs"
+                >
+                  <Paperclip
+                    className="size-3.5 shrink-0 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  <span className="min-w-0 flex-1 truncate font-mono">{file.name}</span>
+                  <span className="shrink-0 text-subtle-foreground tabular-nums">
+                    {formatBytes(file.size)}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    className="size-6"
+                    onClick={() => removeAttachment(index)}
+                    disabled={submitting}
+                    aria-label={`Remove ${file.name}`}
+                  >
+                    <X aria-hidden="true" />
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          <div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={submitting || attachments.length >= MAX_TASK_ATTACHMENTS}
+            >
+              <Paperclip aria-hidden="true" />
+              Attach files
+            </Button>
+          </div>
+          <FieldDescription>
+            Screenshots, logs, or specs the agent should look at. They are saved with the task, not
+            committed. Up to {MAX_TASK_ATTACHMENTS} files, {formatBytes(MAX_TASK_ATTACHMENT_BYTES)}{" "}
+            each.
+          </FieldDescription>
+          {attachmentProblem ? (
+            <FieldError className="text-xs text-danger">{attachmentProblem}</FieldError>
+          ) : null}
+        </Field>
+
+        <AdvancedTaskOptions
+          draft={draft}
+          onDraftChange={onDraftChange}
+          submitting={submitting}
+          taskOptions={taskOptions ?? null}
+        />
       </FieldGroup>
 
       {error ? (
@@ -288,14 +530,27 @@ export function NewTaskForm({
         </FieldError>
       ) : null}
 
-      <DialogFooter className="items-center">
+      <DialogFooter className="sticky bottom-0 z-10 -mx-5 -mb-5 flex-row flex-wrap items-center gap-2 border-t border-border bg-popover px-5 py-3 sm:static sm:z-auto sm:mx-0 sm:mb-0 sm:border-t-0 sm:bg-transparent sm:p-0">
         {invalid && isTaskDraftDirty(draft) ? (
-          <span className="mr-auto text-xs text-subtle-foreground">{invalid}</span>
+          <span className="w-full text-xs text-subtle-foreground sm:mr-auto sm:w-auto">
+            {invalid}
+          </span>
         ) : null}
-        <Button type="button" variant="ghost" onClick={onCancel} disabled={submitting}>
+        <Button
+          type="button"
+          variant="ghost"
+          className="h-10 flex-1 sm:h-8 sm:flex-none"
+          onClick={onCancel}
+          disabled={submitting}
+        >
           Cancel
         </Button>
-        <Button type="submit" disabled={invalid !== null} aria-busy={submitting || undefined}>
+        <Button
+          type="submit"
+          className="h-10 flex-[2] sm:h-8 sm:flex-none"
+          disabled={invalid !== null}
+          aria-busy={submitting || undefined}
+        >
           <Send aria-hidden="true" />
           {submitting ? "Enqueuing…" : "Enqueue task"}
         </Button>
@@ -408,6 +663,7 @@ function workspaceProblem(
  */
 function NewTaskSession({ onClose }: { onClose: () => void }) {
   const workspace = usePoll<WorkspaceResponse>(WORKSPACE_URL, 30_000);
+  const taskOptions = usePoll<TaskOptionsResponse>(TASK_OPTIONS_URL, 5 * 60_000);
   const repos =
     workspace.data?.status === "ok" ? workspace.data.config.repos.map((repo) => repo.name) : [];
   const fixedTeams = fixedTeamsByRepo(
@@ -433,14 +689,13 @@ function NewTaskSession({ onClose }: { onClose: () => void }) {
   const submit = () => {
     setSubmitting(true);
     setError(null);
-    // Send a team only where the picker was shown; elsewhere the server picks.
-    const { team, ...rest } = current;
-    const pickedTeam = teamChoices(fixedTeams, current.repo).length > 0 ? team : undefined;
-    void createTask({ ...rest, ...(pickedTeam ? { team: pickedTeam } : {}), idempotencyKey })
+    void buildCreateTaskInput(current, idempotencyKey, fixedTeams)
+      .then((input) => createTask(input))
       .then((result) => {
         if (result.ok) setCreated(result.task);
         else setError(result.error);
       })
+      .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)))
       .finally(() => setSubmitting(false));
   };
 
@@ -469,7 +724,7 @@ function NewTaskSession({ onClose }: { onClose: () => void }) {
       <Button
         variant="ghost"
         size="icon-sm"
-        className="absolute top-3 right-3"
+        className="absolute top-2 right-2 size-10 sm:top-3 sm:right-3 sm:size-7"
         onClick={requestClose}
         disabled={submitting}
         aria-label="Close"
@@ -515,6 +770,7 @@ function NewTaskSession({ onClose }: { onClose: () => void }) {
           submitting={submitting}
           error={error}
           titleRef={titleRef}
+          taskOptions={taskOptions.data}
         />
       ) : (
         <div className="skeleton h-80 rounded-lg" />

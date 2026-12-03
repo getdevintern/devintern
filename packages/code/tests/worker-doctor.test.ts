@@ -15,6 +15,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 
 import type { ReadinessCheck } from "../src/lib/observability/readiness";
+import { buildWorkerDoctorReport } from "../src/lib/observability/readiness-json";
 import { renderReadinessReport } from "../src/lib/observability/readiness";
 import {
   collectWorkerDoctorChecks,
@@ -114,6 +115,27 @@ describe("collectWorkerDoctorChecks", () => {
     expect(config?.detail).toContain("1 repo, 1 team, 1 automation");
     expect(renderReadinessReport(checks).hasFailures).toBe(false);
     expect(checks.every((check) => check.status === "ok")).toBe(true);
+  });
+
+  test("GitHub Issues in another repo than the worker's repos is an ok info row", async () => {
+    const workspacePath = writeWorkspace(
+      '[defaults]\ntracker = "github"\ntask_query = "is:open"\n\n[[repos]]\nname = "app"\nremote = "git@github.com:acme/app.git"\n',
+      "GITHUB_TOKEN=ghp_x\nGITHUB_REPO=acme/no-access-issues\n",
+    );
+    const checks = await collectWorkerDoctorChecks({ workspacePath }, passingDeps());
+    const [notice] = byId(checks, "tracker-repo");
+    expect(notice?.status).toBe("ok");
+    expect(notice?.detail).toContain("Tickets come from acme/no-access-issues, PRs go to acme/app");
+    expect(renderReadinessReport(checks).hasFailures).toBe(false);
+  });
+
+  test("no tracker-repo row when GITHUB_REPO is one of the worker's repos", async () => {
+    const workspacePath = writeWorkspace(
+      '[defaults]\ntracker = "github"\ntask_query = "is:open"\n\n[[repos]]\nname = "app"\nremote = "git@github.com:acme/app.git"\n',
+      "GITHUB_TOKEN=ghp_x\nGITHUB_REPO=acme/app\n",
+    );
+    const checks = await collectWorkerDoctorChecks({ workspacePath }, passingDeps());
+    expect(byId(checks, "tracker-repo")).toEqual([]);
   });
 
   test("invalid workspace.toml lists every parse problem as a failing check", async () => {
@@ -298,6 +320,102 @@ repo = "backend"
     expect(queried).toBe(false);
   });
 
+  describe("GitHub token problems name the cause, not missing variables", () => {
+    const GITHUB_DEFAULTS = '[defaults]\ntracker = "github"\ntask_query = "label:devintern"\n';
+    const GITHUB_ENV = "GITHUB_TOKEN=ghp_bad\nGITHUB_REPO=acme/app\n";
+
+    async function credentialRow(message: string) {
+      const workspacePath = writeWorkspace(GITHUB_DEFAULTS, GITHUB_ENV);
+      const checks = await collectWorkerDoctorChecks(
+        { workspacePath },
+        passingDeps({
+          probeCredentials: async () => {
+            throw new Error(message);
+          },
+        }),
+      );
+      return { checks, credentials: byId(checks, "credentials")[0] };
+    }
+
+    test("an invalid token says so and how to create a new one", async () => {
+      const { checks, credentials } = await credentialRow(
+        'GitHub API error (401) checking acme/app: {"message":"Bad credentials"}',
+      );
+      expect(credentials?.detail).toContain("the token is invalid, expired, or revoked");
+      expect(credentials?.hint).not.toContain("missing variables");
+      expect(credentials?.hint).toContain("https://github.com/settings/personal-access-tokens/new");
+      expect(credentials?.hint).toContain("https://github.com/settings/tokens/new?scopes=repo");
+      expect(credentials?.hint).toContain(`replace GITHUB_TOKEN in ${join(workspaceDir, ".env")}`);
+      const query = byId(checks, "query")[0];
+      expect(query?.detail).toContain("tracker credential check failed");
+      expect(query?.hint).not.toContain("missing variables");
+    });
+
+    test("a token without the repository names the repository and the fix", async () => {
+      const { checks, credentials } = await credentialRow(
+        "GitHub token cannot access acme/app (HTTP 404): check GITHUB_REPO and that the token is granted this repository",
+      );
+      expect(credentials?.detail).toContain("GITHUB_TOKEN has no access to acme/app");
+      expect(credentials?.hint).not.toContain("missing variables");
+      expect(credentials?.hint).toContain("add it under Repository access");
+      // The non-interactive fix step carries the same wording.
+      const report = buildWorkerDoctorReport(checks, {
+        workspaceDir,
+        offline: false,
+        env: {},
+        home: workspaceDir,
+      });
+      const fix = report.nextSteps.find((step) => step.id === "fix-credentials");
+      expect(fix?.message).toContain("GITHUB_TOKEN has no access to acme/app");
+      expect(fix?.message).toContain("add it under Repository access");
+    });
+
+    test("a missing token still says to add the missing variable", async () => {
+      const workspacePath = writeWorkspace(GITHUB_DEFAULTS, "GITHUB_REPO=acme/app\n");
+      const checks = await collectWorkerDoctorChecks({ workspacePath }, passingDeps());
+      const credentials = byId(checks, "credentials")[0];
+      expect(credentials?.detail).toContain("missing GITHUB_TOKEN");
+      expect(credentials?.hint).toContain("Add the missing variables");
+    });
+  });
+
+  test("a repository the token cannot see hints the grant, and fix-repo-access repeats it once", async () => {
+    const workspacePath = writeWorkspace(TEAMS_CONFIG, `${JIRA_ENV}\nGITHUB_TOKEN=ghp_test\n`);
+    const checks = await collectWorkerDoctorChecks(
+      { workspacePath },
+      passingDeps({
+        checkRepoAccess: async () => ({
+          ok: false,
+          reason: "GitHub API 404 for acme/backend (missing or not visible to GITHUB_TOKEN)",
+        }),
+      }),
+    );
+    const repo = byId(checks, "repo")[0];
+    expect(repo?.hint).toContain('Check the remote URL for "backend"');
+    expect(repo?.hint).toContain("Give GITHUB_TOKEN access to acme/backend");
+    const report = buildWorkerDoctorReport(checks, {
+      workspaceDir,
+      offline: false,
+      env: {},
+      home: workspaceDir,
+    });
+    const fix = report.nextSteps.find((step) => step.id === "fix-repo-access");
+    expect(fix?.message.split("Contents, Pull requests, and Issues").length).toBe(2);
+  });
+
+  test("an invalid token in the repository check says how to create a new one", async () => {
+    const workspacePath = writeWorkspace(TEAMS_CONFIG, `${JIRA_ENV}\nGITHUB_TOKEN=ghp_bad\n`);
+    const checks = await collectWorkerDoctorChecks(
+      { workspacePath },
+      passingDeps({
+        checkRepoAccess: async () => ({ ok: false, reason: "GitHub API 401 for acme/backend" }),
+      }),
+    );
+    const repo = byId(checks, "repo")[0];
+    expect(repo?.hint).toContain("Create a new token");
+    expect(repo?.hint).toContain("replace GITHUB_TOKEN");
+  });
+
   test("--offline skips the credential probe", async () => {
     const workspacePath = writeWorkspace(TEAMS_CONFIG, JIRA_ENV);
     const checks = await collectWorkerDoctorChecks(
@@ -476,18 +594,21 @@ remote = "git@github.com:acme/backend.git"
       status: "action",
       detail: "Not started: sign in to begin your 14-day free Worker Pilot, no card required",
     });
-    // A non-default workspace: the command names it, with a method.
-    expect(entitlement?.hint).toContain(
-      `devintern worker login --workspace ${workspacePath} github`,
+    // A non-default workspace: the command names it. The interactive form
+    // leads (it asks for the method); the headless form names one.
+    expect(entitlement?.hint).toStartWith(
+      `Sign in to start your free 14-day Worker Pilot: \`devintern worker login --workspace ${workspacePath}\``,
     );
-    expect(entitlement?.hint).toContain("--no-wait");
+    expect(entitlement?.hint).toContain(
+      `\`devintern worker login --workspace ${workspacePath} github --no-wait\``,
+    );
     const report = renderReadinessReport(checks);
     expect(report).toMatchObject({ hasFailures: false, hasActions: true });
     expect(report.lines).toContain(
       "👉 Automation entitlement — Not started: sign in to begin your 14-day free Worker Pilot, no card required",
     );
     expect(workerDoctorClosingLine(checks, report)).toStartWith(
-      "👉 Setup is fine; one step left before the worker can start. Run `devintern worker login",
+      "👉 Setup is fine; one step left before the worker can start. Sign in to start your free 14-day Worker Pilot: `devintern worker login",
     );
   });
 

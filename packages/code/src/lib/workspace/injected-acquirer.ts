@@ -87,14 +87,16 @@ export interface InjectedTaskAcquirerOptions {
   /**
    * Global agent concurrency cap. Claim at most this many injected tasks at
    * once so this queue cannot start more work than the worker allows.
-   * Defaults to unbounded (tests and single-source callers).
+   * Defaults to unbounded (tests and single-source callers). The function form
+   * is read on every claim, so a reloaded `max_concurrency` applies live.
    */
-  maxConcurrency?: number;
+  maxConcurrency?: number | (() => number);
   /**
    * Per-repository agent concurrency cap. A task for a saturated repo stays
-   * pending while other repos can still start. Defaults to unbounded.
+   * pending while other repos can still start. Defaults to unbounded. The
+   * function form is read on every claim (live `max_concurrency_per_repo`).
    */
-  maxConcurrencyPerRepo?: number;
+  maxConcurrencyPerRepo?: number | (() => number);
   /**
    * Whether a graceful shutdown drain has begun. The pipeline reports a drain
    * abort as `"interrupted"`; this is the fallback for an executor that throws
@@ -110,6 +112,14 @@ export interface InjectedTaskAcquirerOptions {
    * Defaults to the process-wide worker failover state.
    */
   isPaused?: () => boolean;
+  /**
+   * Epoch ms until which `harness` is usage-limited, or `null` when it can
+   * run. A row pinned to a harness never fails over, so it is gated on this
+   * window instead of {@link isPaused}: it waits for the reset (without using
+   * its deferral budget) while limited, and still runs while the chain is
+   * exhausted but its harness is free. Defaults to the worker failover state.
+   */
+  harnessLimitedUntil?: (harness: string) => number | null;
   /** Consecutive-deferral budget (defaults to {@link MAX_INJECTED_DEFERRALS}). */
   maxDeferrals?: number;
   /** Backoff after a deferral (defaults to {@link injectedDeferBackoffMs}). */
@@ -133,6 +143,13 @@ export interface InjectedTaskAcquirerOptions {
    * recorded and the restack falls back to the merge base.
    */
   resolveBranchHead?: (repo: string, branch: string) => Promise<string | null>;
+  /**
+   * Set when the worker cannot honor dependencies (automations-only mode).
+   * A pending row with dependencies (e.g. enqueued before the mode changed)
+   * is then held `blocked` with this reason instead of gated, and no code-host
+   * lookup is made for it.
+   */
+  dependenciesUnsupported?: string;
   /** Per-lookup timeout (defaults to {@link MERGE_STATE_LOOKUP_TIMEOUT_MS}; tests). */
   mergeStateLookupTimeoutMs?: number;
   /** Clock for claims and backoff (tests). */
@@ -145,6 +162,12 @@ export interface InjectedTaskAcquirerOptions {
  * up quickly — ahead of the slower task/review pollers. Operator-initiated
  * work bypasses working windows, matching `worker run-now` and retries.
  */
+/** Current value of a static or live concurrency cap (unbounded when unset). */
+function resolveLimit(limit: number | (() => number) | undefined): number {
+  if (limit === undefined) return Number.POSITIVE_INFINITY;
+  return typeof limit === "function" ? limit() : limit;
+}
+
 export class InjectedTaskAcquirer implements Acquirer {
   readonly name = INJECTED_TASK_SOURCE;
   private options: InjectedTaskAcquirerOptions;
@@ -206,10 +229,12 @@ export class InjectedTaskAcquirer implements Acquirer {
     if (this.stopped || this.claiming || this.options.store.isClosed()) {
       return;
     }
-    // Exhausted harness chain: claim nothing and log nothing until the pause
-    // ends. The executor keeps its own pre-git guard for work that starts
+    // Exhausted harness chain: claim no unpinned row and log nothing until the
+    // pause ends. Rows pinned to a harness follow that harness's own window
+    // (below). The executor keeps its own pre-git guard for work that starts
     // between this check and the run.
-    if (this.isPaused()) {
+    const paused = this.isPaused();
+    if (paused && !this.options.store.hasPending({ pinnedOnly: true })) {
       return;
     }
     this.claiming = true;
@@ -222,7 +247,11 @@ export class InjectedTaskAcquirer implements Acquirer {
       // and never touch the deferral budget. The gate is synchronous: code-host
       // lookups it needs start in the background (collected in `lookups`) so
       // a slow or hung host never holds the claim section.
-      const ready = this.gatePendingDependencies(excluded, lookups);
+      // While paused only pinned rows are claimed; they are gated inline below
+      // so a paused drain makes no code-host lookups for rows it cannot run.
+      const ready = paused
+        ? new Map<number, DependencyGateDecision>()
+        : this.gatePendingDependencies(excluded, lookups);
       while (this.hasCapacity()) {
         // `stop()` closes the store immediately after returning, but in-flight
         // `execute` calls may resolve later; writing then would reopen the
@@ -231,12 +260,22 @@ export class InjectedTaskAcquirer implements Acquirer {
         if (this.options.store.isClosed()) {
           break;
         }
-        const task = this.options.store.claimNext(excluded, this.now());
+        const task = this.options.store.claimNext(excluded, this.now(), paused);
         if (!task) {
           break;
         }
         // Avoid re-claiming a row we requeue in this same drain.
         excluded.push(task.id);
+        const pinned = task.agent?.harness;
+        const limitedUntil = pinned ? this.harnessLimitedUntil(pinned) : null;
+        if (limitedUntil !== null) {
+          this.options.store.requeue(task.id, limitedUntil);
+          console.log(
+            `⏳ [${this.name}] ${task.taskKey} waits for ${pinned}'s usage limit to reset ` +
+              `(${new Date(limitedUntil).toISOString()})`,
+          );
+          continue;
+        }
         let decision = ready.get(task.id);
         if (task.dependsOn.length > 0 && !decision) {
           // Enqueued after the gate pass above: gate it now.
@@ -287,6 +326,14 @@ export class InjectedTaskAcquirer implements Acquirer {
 
   /** Evaluate one row's dependency gate from local facts. */
   private evaluateGate(task: InjectedTask): DependencyGateDecision {
+    const unsupported = this.options.dependenciesUnsupported;
+    if (unsupported && task.dependsOn.length > 0) {
+      return {
+        kind: "blocked",
+        reason: `depends on ${task.dependsOn.join(", ")}, but ${unsupported}`,
+        statuses: [],
+      };
+    }
     return evaluateDependencyGate(
       task.dependencyMode ?? "merged",
       this.options.store
@@ -499,17 +546,20 @@ export class InjectedTaskAcquirer implements Acquirer {
     return this.options.isPaused?.() ?? getWorkerFailover()?.allExhausted() ?? false;
   }
 
+  /** Window end for a pinned harness's usage limit, or `null` when it can run. */
+  private harnessLimitedUntil(harness: string): number | null {
+    const gate = this.options.harnessLimitedUntil;
+    return gate ? gate(harness) : (getWorkerFailover()?.limitedUntil(harness) ?? null);
+  }
+
   /** Whether another injected task may start globally right now. */
   private hasCapacity(): boolean {
-    return this.inFlight < (this.options.maxConcurrency ?? Number.POSITIVE_INFINITY);
+    return this.inFlight < resolveLimit(this.options.maxConcurrency);
   }
 
   /** Whether another injected task may start for this repository right now. */
   private hasRepoCapacity(repo: string): boolean {
-    return (
-      (this.inFlightByRepo.get(repo) ?? 0) <
-      (this.options.maxConcurrencyPerRepo ?? Number.POSITIVE_INFINITY)
-    );
+    return (this.inFlightByRepo.get(repo) ?? 0) < resolveLimit(this.options.maxConcurrencyPerRepo);
   }
 
   private reserveSlot(repo: string): void {

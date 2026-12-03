@@ -6,7 +6,7 @@ import { tmpdir } from "os";
 
 import { InjectedTaskStore } from "../src/lib/state/injected-tasks";
 import { RunStore } from "../src/lib/state/run-recorder";
-import { resetWorkerFailover } from "../src/lib/worker/failover";
+import { resetWorkerFailover, startWorkerFailover } from "../src/lib/worker/failover";
 import { createTaskSupervisor } from "../src/lib/worker/supervisor";
 import {
   InjectedTaskAcquirer,
@@ -213,6 +213,130 @@ describe("InjectedTaskAcquirer", () => {
       expect(calls).toEqual(["local-a"]);
       expect(store.hasPending()).toBe(false);
       expect(store.getById(1)?.status).toBe("done");
+    } finally {
+      logs.mockRestore();
+    }
+  });
+
+  test("stays idle while the chain is exhausted by a usage limit plus a start cooldown", async () => {
+    enqueue("local-a");
+    let now = Date.now();
+    const failover = await startWorkerFailover({
+      checkInstalled: false,
+      sandboxName: "none",
+      raw: "claude-code,opencode",
+      log: () => {},
+      now: () => now,
+    });
+    failover.reportFromHint({ untilMs: now + 3_600_000 }, "claude-code");
+    expect(failover.reportStartFailure("opencode").kind).toBe("exhausted");
+
+    const calls: string[] = [];
+    const logs = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      // No `isPaused` override: the drain reads the process-wide failover.
+      const acquirer = new InjectedTaskAcquirer({
+        store,
+        execute: async (task) => {
+          calls.push(task.taskKey);
+          return true;
+        },
+        intervalSeconds: 3600,
+        now: () => now,
+      });
+
+      for (let i = 0; i < 5; i++) await acquirer.tick();
+      expect(calls).toEqual([]);
+      const row = store.getByTaskKey("local-a");
+      expect(row?.status).toBe("pending");
+      expect(row?.deferCount ?? 0).toBe(0);
+
+      // Once opencode's one-minute cooldown is over, the row runs.
+      now += 61_000;
+      await acquirer.tick();
+      expect(calls).toEqual(["local-a"]);
+      expect(store.getByTaskKey("local-a")?.status).toBe("done");
+    } finally {
+      logs.mockRestore();
+    }
+  });
+
+  test("a task pinned to a limited harness waits for its reset without using deferrals", async () => {
+    let now = 1_000_000;
+    const resetAt = now + 3 * 24 * 3_600_000; // multi-day limit
+    store.enqueue({
+      taskKey: "local-pinned",
+      repo: "backend",
+      title: "pinned",
+      body: "",
+      taskFile: join(dir, "local-pinned.md"),
+      agent: { harness: "codex" },
+    });
+    enqueue("local-plain");
+
+    const calls: string[] = [];
+    let chainPaused = false;
+    const logs = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const acquirer = new InjectedTaskAcquirer({
+        store,
+        execute: async (task) => {
+          calls.push(task.taskKey);
+          return true;
+        },
+        isPaused: () => chainPaused,
+        harnessLimitedUntil: (harness) => (harness === "codex" && now < resetAt ? resetAt : null),
+        now: () => now,
+        intervalSeconds: 3600,
+      });
+
+      // Pinned harness limited, chain free: only the unpinned row runs.
+      for (let i = 0; i < 50; i++) await acquirer.tick();
+      expect(calls).toEqual(["local-plain"]);
+      const waiting = store.getByTaskKey("local-pinned");
+      expect(waiting?.status).toBe("pending");
+      expect(waiting?.notBefore).toBe(resetAt);
+      expect(waiting?.deferCount ?? 0).toBe(0);
+
+      // After the reset the pinned row runs, even though the chain is now
+      // exhausted: the pin never fails over, so the chain does not gate it.
+      now = resetAt + 1;
+      chainPaused = true;
+      await acquirer.tick();
+      expect(calls).toEqual(["local-plain", "local-pinned"]);
+      expect(store.getByTaskKey("local-pinned")?.status).toBe("done");
+    } finally {
+      logs.mockRestore();
+    }
+  });
+
+  test("a paused chain still leaves unpinned rows unclaimed", async () => {
+    enqueue("local-plain");
+    store.enqueue({
+      taskKey: "local-pinned",
+      repo: "backend",
+      title: "pinned",
+      body: "",
+      taskFile: join(dir, "local-pinned.md"),
+      agent: { harness: "claude" },
+    });
+    const calls: string[] = [];
+    const logs = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const acquirer = new InjectedTaskAcquirer({
+        store,
+        execute: async (task) => {
+          calls.push(task.taskKey);
+          return true;
+        },
+        isPaused: () => true,
+        harnessLimitedUntil: () => null,
+        intervalSeconds: 3600,
+      });
+      await acquirer.tick();
+      await acquirer.tick();
+      expect(calls).toEqual(["local-pinned"]);
+      expect(store.getByTaskKey("local-plain")?.status).toBe("pending");
     } finally {
       logs.mockRestore();
     }

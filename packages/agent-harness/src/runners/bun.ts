@@ -17,6 +17,8 @@ import { buildHarnessInvocation } from "../probe.js";
 import { buildPromptArgs } from "../prompt-args.js";
 import { spawnReapable, reapTree } from "../process-reaper.js";
 import { resolveExecutablePathWithRetry } from "../resolver.js";
+import { assertRunFeaturesSupported } from "../run-features.js";
+import { createAgentEventStream } from "../stream-events.js";
 import { assertStructuredOutputSupported, parseStructuredOutput } from "../structured-output.js";
 import type { AgentHarness, AgentRunOptions, AgentRunResult } from "../types.js";
 
@@ -35,6 +37,8 @@ import type { AgentHarness, AgentRunOptions, AgentRunResult } from "../types.js"
  * @throws {UnsupportedAgentModeError} when `options.mode` is not supported.
  * @throws {UnsupportedStructuredOutputError} when `options.structuredOutput`
  *   is requested from a harness whose CLI cannot emit JSON.
+ * @throws {UnsupportedHarnessFeatureError} when `streamEvents`,
+ *   `resumeSessionId` or `mcpServers` is requested without harness support.
  */
 export async function runAgentBun(
   harness: AgentHarness,
@@ -44,6 +48,7 @@ export async function runAgentBun(
 ): Promise<AgentRunResult> {
   assertModeSupported(harness, options.mode);
   assertStructuredOutputSupported(harness, options);
+  assertRunFeaturesSupported(harness, options);
 
   const inputMethod = options.inputMethod ?? "arg";
   const { prompt: effectivePrompt, imageArgs } = preparePromptWithAttachments(
@@ -71,11 +76,40 @@ export async function runAgentBun(
     console.log(`\n🤖 Running ${harness.displayName}...\n`);
   }
 
-  const proc = spawnReapable(resolvedPath, args, {
+  try {
+    return await spawnAndCollect(
+      harness,
+      { resolvedPath, args, prompt: effectivePrompt, env: invocation.env },
+      options,
+    );
+  } finally {
+    invocation.cleanup?.();
+  }
+}
+
+/** Fully prepared agent process: executable, final argv, prompt and env overlay. */
+interface AgentSpawnPlan {
+  resolvedPath: string;
+  args: string[];
+  /** Prompt text, written to stdin when `inputMethod` is `"stdin"`. */
+  prompt: string;
+  env?: Record<string, string>;
+}
+
+/** Spawn the agent, collect its output and map it to an {@link AgentRunResult}. */
+async function spawnAndCollect(
+  harness: AgentHarness,
+  plan: AgentSpawnPlan,
+  options: AgentRunOptions,
+): Promise<AgentRunResult> {
+  const inputMethod = options.inputMethod ?? "arg";
+  const effectivePrompt = plan.prompt;
+  const events = options.streamEvents ? createAgentEventStream(harness, options) : undefined;
+  const proc = spawnReapable(plan.resolvedPath, plan.args, {
     // Only pipe stdin when feeding the prompt that way. An open stdin pipe (even
     // unused) makes opencode block until EOF.
     stdio: [inputMethod === "stdin" ? "pipe" : "ignore", "pipe", "pipe"],
-    env: invocation.env ? { ...process.env, ...invocation.env } : undefined,
+    env: plan.env ? { ...process.env, ...plan.env } : undefined,
   });
 
   if (inputMethod === "stdin" && proc.stdin) {
@@ -98,6 +132,7 @@ export async function runAgentBun(
   };
   proc.stdout?.on("data", (chunk: Buffer) => {
     stdout += chunk.toString();
+    events?.write(chunk);
     stopOnUsageLimit();
   });
   proc.stderr?.on("data", (chunk: Buffer) => {
@@ -115,6 +150,7 @@ export async function runAgentBun(
   if (usageLimit?.limited) {
     throw new UsageLimitError(usageLimit.resetsAt, usageLimit.period);
   }
+  events?.finish(exitCode, stderr);
 
   const result: AgentRunResult = {
     stdout,

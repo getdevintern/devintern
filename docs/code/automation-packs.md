@@ -4,7 +4,7 @@ sidebarLabel: "Automation Packs"
 description: "Install ready-made recurring automations for your repositories, such as dependency security, CI fixes, flaky tests, and docs drift, with 'devintern automations add'."
 section: "Automation"
 order: 2.15
-dateModified: 2026-11-24
+dateModified: 2026-12-02
 ---
 
 # Automation Packs
@@ -17,7 +17,7 @@ devintern automations show dependency-security
 devintern automations add dependency-security --repo web-app
 ```
 
-`add` appends one `[[automations]]` entry to `workspace.toml`. A running worker picks it up without a restart.
+`add` writes the pack prompt to `~/.devintern/prompts/<id>.md` and appends one `[[automations]]` entry that points at it with `prompt_file`. A running worker picks it up without a restart.
 
 ## Bundled packs
 
@@ -45,7 +45,7 @@ Schedules use the worker host's timezone. The CI-based packs read run history th
 
 ## Customizing an installed pack
 
-The installed entry is an ordinary automation, so edit it in `workspace.toml` like any other: change `cron`, tighten the prompt with project-specific commands, or add `harness`, `model`, and `effort` to [choose the agent](./automations.md#choosing-the-agent-per-schedule).
+The installed entry is an ordinary automation. Edit it in `workspace.toml` to change `cron` or add `harness`, `model`, and `effort` to [choose the agent](./automations.md#choosing-the-agent-per-schedule), and edit `~/.devintern/prompts/<id>.md` to tighten the prompt with project-specific commands.
 
 ```toml
 # Installed from automation pack "dependency-security" (version 1). ...
@@ -56,12 +56,10 @@ cron = "0 8 * * 1"
 repo = "web-app"
 open_pr = true
 allow_no_changes = true
-prompt = """
-Fix known security vulnerabilities in this repository's dependencies. ...
-"""
+prompt_file = "prompts/dependency-security.md"
 ```
 
-Running `add` again for an unchanged entry does nothing. If the entry was edited, or a newer DevIntern release changed the pack (its version in the comment goes up), `add` refuses to overwrite it. Run `devintern automations show <pack>` to compare, then edit the entry by hand or install the new version under another `--id`.
+Running `add` again for an unchanged entry does nothing. If the entry or its prompt file was edited, or a newer DevIntern release changed the pack (its version in the comment goes up), `add` refuses to overwrite it. It also never replaces an existing `prompts/<id>.md` with different content. Run `devintern automations show <pack>` to compare, then edit the entry by hand or install the new version under another `--id`. Packs installed before `prompt_file` existed keep their inline `prompt` and still count as unchanged.
 
 ## Troubleshooting
 
@@ -70,5 +68,6 @@ Running `add` again for an unchanged entry does nothing. If the entry was edited
 | `This workspace has multiple repositories` | Pass `--repo <name>` with one of the listed `[[repos]]` names. |
 | `is manual_only` or `No repos configured for the worker` | The worker doesn't run automations on `manual_only` repos. Target a worker repo, or add one with `devintern worker add-repo` inside its checkout. |
 | `already exists with different settings` | Pick another `--id`, or remove or edit the existing entry. |
+| `Prompt file … already exists with different content` | Another automation or an earlier install uses `prompts/<id>.md`. Pick another `--id`, or move the file away. |
 | Every run fails with a `gh` or `glab` error | Install and sign in to the CLI for your code host on the worker host. |
 | `devintern doctor` reports the automation catalog as broken | Reinstall `@getdevintern/code`; the bundled catalog files are missing or damaged. |

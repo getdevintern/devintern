@@ -1,6 +1,190 @@
 # @devintern/code Changelog
 
-## [Unreleased]
+## [2.36.0] - 2026-12-02
+
+Operations and sharing release: per-day run caps, an explicit automations-only worker mode, `worker restart --when-idle`, automation prompts in files, automation occurrences that catch up after a usage limit, a `container` sandbox, opt-in automatic defect reports, and a Stats share card with a weekly recap. The worker also pauses when mixed usage limits and start cooldowns leave no harness usable, and deferred runs move their ticket back so they are picked up again.
+
+### Added
+
+- **Per-day run caps**: `[workspace.execution]` accepts `max_runs_per_day` and `max_agent_minutes_per_day` (unset by default, no cap). When a cap is reached the worker starts no new jobs until local midnight; running jobs continue. The dashboard status strip shows today's usage against the caps and an Overview banner says when the cap has paused the worker. See `docs/code/worker.md`
+- **Automations-only worker mode**: `[workspace] mode = "automations_only"` runs only scheduled automations, with no tracker polling, Sentry monitors, estimations, PR follow-ups, @mentions, CI fixes, conflict resolution or auto-merge, even when `GITHUB_TOKEN` is set. `[[automations]]` with `open_pr = true` fails validation, and `worker add` tasks commit to a local branch without pushing. The default `mode = "full"` keeps today's behavior
+- **`devintern worker restart --when-idle`**: restarts the worker on the current binary without interrupting running jobs. New work is held while running jobs finish (`--timeout`, default 3600s); on timeout the worker keeps running and the command exits `1`. The dashboard Overview shows a banner while the restart is pending
+- **Automation prompts in files**: `[[automations]]` entries accept `prompt_file`, a Markdown file read at the start of every occurrence, so prompt edits apply without a reload. `devintern automations add` writes pack prompts to `prompts/<id>.md`, `worker doctor` fails on a missing or empty prompt file, and the dashboard shows the file path and any read error
+- **Automation catch-up after a usage limit**: an occurrence blocked by a usage-limited harness, or stopped by one mid-run, runs once shortly after the limit resets instead of waiting for the next scheduled time. Occurrences missed during one limit become a single catch-up run
+- **`AGENT_SANDBOX=container`**: an explicit-only sandbox for workers running inside a container or a dedicated VM, where the container is the boundary. It refuses to run outside a detected container (set `DEVINTERN_IN_CONTAINER=1` for a dedicated VM) and turns off Codex's own nested sandbox. See `docs/code/sandboxing.md`
+- **Automatic defect reports (DEV-189)**: opt in with `[reporting] auto_report = true` in `workspace.toml`. Each failed task run is checked locally and reported only when the failure is a programming error in DevIntern's own code; tracker, network, credential, usage-limit and agent failures are never reported. The failed run gets a **DevIntern issue report** stage. The published CLI now ships a source map so stack traces point at DevIntern sources. See `docs/code/reporting-bugs.md#automatic-defect-reports`
+- **Readiness in bug reports**: `devintern report` and reports filed from the dashboard attach redacted `worker doctor --offline` results and the sandbox verdict when a workspace exists. Repository, team and work-source names are masked unless you pass `--share-identifiers`
+- **`worker doctor`: "What this worker will do"**: a new section lists which tracker pickup, GitHub and GitLab follow-ups, automations and limits are active, and which agent account type each harness uses
+- **Stats share card**: **Stats → Share** renders a shipped or agent-time card from the selected window, with totals only. Share the image through the OS share sheet, or post to X or LinkedIn with a short devintern.com link that previews the card. The Overview offers a weekly card and milestone prompts at most once per week
+- **Weekly recap notification**: set `weekly_recap = true` on a notification channel to get a Monday summary of the last 7 days (merged PRs, automation runs, agent time) with a link to the share card. Quiet weeks send nothing. See `docs/code/notifications.md`
+- **New task dialog options**: the dashboard **New task** dialog accepts attachments (including pasted screenshots), and an advanced section for harness, model, reasoning effort and "Depends on" task keys
+- **Automation descriptions in the dashboard**: the Automations list shows the first line of each prompt (or the tracker query for estimation sweeps) under the name
+- **Tracker repo mismatch recovery in `worker init`**: when the task query fails on credentials or repository access, the wizard offers to go back to the tracker step and re-enter settings. A `GITHUB_REPO` that matches none of the worker's repositories is reported as an info line in the wizard and in `worker doctor`
+- **Cloud VM guide**: new `docs/code/cloud-vm.md`, and the installer prints a note when AppArmor will block bwrap on Ubuntu 23.10+
+
+### Fixed
+
+- **Worker pauses when no harness is usable**: when one harness is usage-limited and another is cooling down after failing to start, the worker now pauses until the earliest one is usable instead of starting jobs that fail immediately
+- **Deferred runs move the ticket back**: a run deferred by a usage limit or an agent that couldn't start now moves the ticket from In Progress back to its earlier status (or To Do), so status-based task queries pick it up again
+- **False usage limit from JSON agent output**: agent output that merely mentioned `rate_limit` or `quota` inside JSON (such as a verification verdict) no longer kills the run and pauses the harness; only JSON error envelopes count
+- **Clearer agent start failures**: the startup failure reason names the CLI's own `Error: …` line instead of a nono capability row
+- **Reloaded concurrency limits apply to `worker add` tasks (DEV-213)**: a raised `max_concurrency` or `max_concurrency_per_repo` takes effect on the next claim after a reload instead of keeping the startup cap
+- **Branch and tag with the same name**: branch fetches use fully qualified refs, so a tag named like a branch no longer shadows it, and invalid branch names are refused before git runs
+- **Review worktrees in a private directory**: PR review worktrees are created under a per-user `0700` directory in the temp dir instead of a predictable `/tmp` path; a symlink or another user's directory at the path is refused
+- **Runs that change nothing**: the built-in goal-outcome prompt asks for `status=noop` (nothing to do) or `status=done` (goal met outside the repository), so such runs are no longer recorded as failed
+- **Stats ignore runs interrupted by a worker stop**: runs reaped after a clean stop or restart no longer lower success rates; `devintern worker stats` shows them on an **Interrupted** line
+- **`worker init` with markdown tasks**: the wizard and non-interactive setup create the default tasks folder instead of failing the query check
+- **Dashboard scroll jumps on mobile**: run details and other pages no longer jump to the top when the browser's address bar hides or reappears
+
+### Technical
+
+- Worker composition root split into a `WorkerRuntime` registry for reload and shutdown hooks; workspace config parser split into modules
+- Size and complexity lint ratchet for source files
+- Agent harness: streaming events, session resume and MCP config injection for the upcoming dashboard assistant, plus its chat drawer UI (shown only when the dashboard serves the assistant)
+- Offline e2e coverage for Sentry source health, GitLab relay CI events, notification daily digests, markdown Depends-on, `worker init` tracker probes, failover chains, and GitLab Issues estimation sweeps
+
+## [2.35.0] - 2026-12-01
+
+Reliability release: each worker job gets its own memory cap so one runaway job no longer takes down the others, sandbox detection on Linux checks that bwrap actually works and Codex runs inside nono, `LICENSE_KEY` validation falls back to devintern.com when Polar blocks the request, and the run timeline shows stages in start order with every self-review round.
+
+### Added
+
+- **Per-job memory cap**: each job the installed worker service runs (a task run, review fix, conflict resolution, CI fix, auto-merge, or scheduled automation) gets its own memory cap inside the service's memory budget. A runaway job is stopped at its own cap while the worker and other jobs keep running, and the run records `agent exceeded the job memory limit (<size>)`. Set it with `[workspace.execution].job_memory_max_percent` (default: half of `memory_max_percent`, always below `memory_high_percent`; `0` turns it off). Existing installs need one `devintern worker service install`. See `docs/code/worker.md#memory-limits`
+- **Run timeline in start order, with rounds**: the dashboard run timeline orders stages by when they started and shows each start time, numbers repeated stages ("Verification · round 1/2"), and shows the implementation stage's own duration instead of the whole run. Self-review lists every round with its verdict, findings, and fix report (collapsed by default), and marks the last round's unfixed findings as "left open"
+- **Shipped total in stats**: `devintern worker stats` shows a **Shipped** line that counts agent PRs merged, teammates' PRs merged by auto-merge, and automation runs that did work without a PR, each counted once. `GET /api/stats` and `devintern worker stats --json` include an optional `shipped` object with the breakdown and a weekly series
+
+### Fixed
+
+- **`LICENSE_KEY` validation from blocked networks**: when Polar refuses the validation request without an answer (such as a `403` from some cloud hosting IP ranges, a 5xx, or a network error), the key is checked through devintern.com instead, so the worker can start. A definitive answer from either service wins, and the 72-hour grace cache still applies when neither answers
+- **Native sandbox reported available when bwrap can't start on Linux**: `devintern sandbox` and the sandbox picker now run a quick bwrap probe for each harness (including Codex's bundled bwrap). On hosts such as Ubuntu 23.10+ where AppArmor blocks unprivileged user namespaces, native is reported unavailable with a hint to use `AGENT_SANDBOX=nono` or docker, `auto` falls through to nono, and an explicit `AGENT_SANDBOX=native` fails with the reason. See `docs/code/sandboxing.md`
+- **Codex under nono on Linux**: Codex's own sandbox can't start nested inside nono, so every `AGENT_SANDBOX=nono` Codex run on Linux failed. Codex now runs with its own sandbox off inside nono, as on macOS, and read-only Codex runs (plans, clarity checks, estimates) are kept read-only by nono. `devintern sandbox` and `worker doctor` report that Codex runs will fail when its bwrap probe failed and no sandbox replaces it
+
+### Technical
+
+- New Ubuntu 24.04 sandbox CI workflow covering bwrap, the AppArmor profile, and Codex inside nono
+- Offline e2e coverage for the native-sandbox bwrap failure in `worker doctor` and the devintern.com license fallback
+
+## [2.34.0] - 2026-11-30
+
+Review and delivery release: auto-review stops on non-converging loops, blocks only on issues the PR introduces, and lists open findings in the PR; PR bodies describe the final shipped state and end with an attribution footer you can turn off; auto-merged PRs get a label; and Stats counts merged agent PRs.
+
+### Added
+
+- **Label for auto-merged PRs**: PRs the worker merges are labeled with `auto_merge_merged_label` (default `auto-merged`), so you can filter for them, for example with `label:auto-merged` in GitHub search. Set it to `""` to turn the label off. See `docs/code/pr-follow-up.md`
+- **Attribution footer on DevIntern PRs**: PR and MR bodies end with a one-line footer, `🤖 Opened by DevIntern from TASK-123` (the `from` part only when the run has a task key). Turn it off for the whole workspace or one repository with `pr_attribution = false`; updating an existing body never duplicates the footer
+- **Merged agent PRs in Stats**: the dashboard Stats page and `devintern worker stats` show **PRs merged** (agent PRs whose merge time falls in the window) with a weekly series
+- **Auto-review stops when it isn't converging**: the loop ends before the cap when the number of important findings hasn't dropped for two reviews in a row while a finding repeats one it already tried to fix, or when most of a review's findings are repeats. A steady stream of new findings that each get fixed keeps it going. `stopReason` (`approved`, `no_blocking`, `cap`, `non_convergent`, `branch_mismatch`) is recorded in `auto-review-summary.json` and the run's `auto_review` stage, and a loop that ends with open findings adds an **Open review findings** section to the PR description
+- **Auto-review reviewer sees prior rounds**: each review gets the findings and fixes of earlier rounds, and only issues the PR's diff introduces or makes worse can block; pre-existing or adjacent problems are reported as `info`
+- **Run summary and PR body describe the final shipped state**: when verification repairs or `--auto-review` fix passes change the code, the PR body keeps the original summary and adds each later pass under "Changes after review" and "Verification after review". A check a later pass could not run, or a commit made with `--no-verify`, is listed at the top of Verification
+- **Verified commit recorded**: the run records the commit SHA that verification and each review checked, and the dashboard flags runs whose shipped head differs from the verified one (added commits, or history rewritten after verification)
+- **Clearer run outcome headline**: the dashboard shows a run that only hit a gate already failing on the base commit as complete, with the failing check on a separate "Known issue not caused by this change" line; a `partial` run that left part of the task undone is shown as "Partly done"
+- **Transcript labels**: harness transcripts are labelled by role and round (verify, verify fix, review, review fix, implementation retry), and the final report is captured from the agent's real final message. Pipeline plugins can pass `options.label` to `runAgentPrompt`
+
+### Fixed
+
+- **CI repairs skipped because the PR head moved no longer use up the retry budget**: when a CI fix waited behind another job on the same PR (such as a conflict resolution) that pushed a new head, the stale repair was refused and still counted as one of the `CI_FIX_MAX_ATTEMPTS` attempts, which could escalate a PR to a human without any repair of its current head. The worker now logs the repair as skipped and evaluates the new head with the full remaining budget. The same applies to GitLab MRs that moved or closed. `devintern address-review` with a stale `--expected-head` now exits with code 5 instead of 1 (same message)
+- **Auto-review never ends on an unreviewed fix**: the iteration cap counts fix cycles, and every fix gets a confirming review, so a cap of N runs at most N fixes and N+1 reviews (a cap of 1 still runs the fixer). If the last review still has important findings, the loop is marked incomplete and lists them under `unresolved` instead of applying an unchecked fix
+- **Contradictory auto-review approval**: a review that approves while reporting blocking findings is treated as not approved instead of failing the loop
+- **Sandbox placeholders in worktrees**: empty files and devices the agent sandbox leaves at protected config paths in a worktree are hidden from `git status` and never staged, so they no longer break knip or force `--no-verify` commits. Real files under those paths (such as a new `.claude/skills/...`) are still detected, stashed, and committed, so freeing a held worktree no longer discards them
+- **Large piped `--json` output no longer truncated**: worker and account commands wait for stdout to drain before exiting, so a big `--json` document piped into `jq` arrives whole
+- **Dashboard mobile header**: on narrow screens the header shows the notification bell and New task button; the help links moved to a footer
+- **Concurrent queue database creation**: CLI processes opening a fresh queue database at the same time no longer fail with "table agent_prs already exists"
+
+### Technical
+
+- Auto-review loop helpers split into smaller modules
+- Offline e2e coverage for notification kinds and filters, non-interactive `worker init` against fake trackers, and GitLab Issues post-PR status labels, PR-actioned dedupe, and code-host token scope via an offline GitLab forge
+
+## [2.33.0] - 2026-11-30
+
+Dashboard and review release: the Pull requests page shows the worker's latest run on each PR, every dashboard page works at phone widths, and the Logs page names the folders it searched. The merge-safety reviewer no longer hears that CI passed when the PR head has no passing check, and browsers start inside the Claude Code native sandbox on Linux.
+
+### Added
+
+- **Latest worker run on each PR**: the dashboard's Pull requests page has a **Last activity** column showing the worker's latest run on each PR (such as an auto-merge escalation or a CI fix), with its status and reason, and links to that run. `GET /api/agent-prs` and `devintern worker prs --json` include an optional `latestRun` object for each PR
+- **Dashboard on phones**: every page has a layout for 360–390px viewports: a one-row status strip, tables shown as cards, wrapping paths and branches, 40px touch targets, a heatmap that fits its card, and a New task dialog with a sticky footer. Desktop layouts are unchanged
+- **Readable nth-weekday schedules**: Automations and Workspace show cron schedules like `0 4 * * 1#1` as "First Monday monthly, 04:00", `5L` as "Last Friday monthly", and weekday ranges like `1-3` as "Mon–Wed"
+
+### Fixed
+
+- **Browsers start inside the Claude Code native sandbox on Linux**: Chromium can't build its own sandbox under Claude Code's Bash sandbox, so agent-browser, Puppeteer, and the system Chromium aborted at launch with a core dump ("The SUID sandbox helper binary was found, but is not configured correctly"). Native-sandbox runs now start Chromium with `--no-sandbox` inside the agent sandbox, through `AGENT_BROWSER_ARGS`, `PUPPETEER_EXECUTABLE_PATH`, `CHROME_PATH`, and a new `DEVINTERN_CHROMIUM` launcher; values you set are kept. See `docs/code/sandboxing.md#claude-code-native-sandbox-details`
+- **Merge-safety reviewer told the truth about CI**: the reviewer prompt no longer says CI passed when the PR head has no checks or only skipped or neutral ones. It also says the review checkout has no installed dependencies. The relaxed rubric treats dependency upgrades as typically safe only when a CI check passed on the head
+- **Dashboard Logs empty state**: when no worker logs are found, the page says the worker writes `worker.stdout.log` and `worker.stderr.log` into its workspace home however it was started, lists the folders it looked in, and points to `devintern worker service logs`
+- **Overview Active work rows at 1180–1400px**: rows in a narrow Active work panel now stack instead of cutting off titles, repo names, and harness names
+
+### Technical
+
+- Knip dead-code ratchet added to `bun run lint`
+- Small simplifications in the dashboard server and notification message formatting
+- Docker `worker init` e2e test updated for the current setup flow
+
+## [2.32.0] - 2026-11-29
+
+Multi-team reliability release: after a worker crash, orphaned tracker tickets in workspaces with `[[teams]]` are recovered through the tracker of the team that picked them up.
+
+### Fixed
+
+- **Orphaned tickets recovered in multi-team workspaces**: after a hard crash, each in-flight ticket in a workspace with `[[teams]]` is commented on and moved back to To Do (or resumed when its branch has commits) through its own team's tracker. Tickets of a team that was removed or can no longer connect are only marked failed, and retry state is kept per team, so two teams sharing a ticket key (for example GitHub issue `20` in two repositories) no longer share an attempt count
+
+### Technical
+
+- Removed the unused `lib/prompt/untrusted-content` and `types/index` re-export shims
+- Offline e2e coverage for post-PR tracker transitions and PR-actioned dedupe on Linear, Asana, Azure DevOps, and Trello via an offline GitLab forge, and faster notification-delivery e2e tests
+- `utils` auto-update tests no longer depend on an ambient `DEVINTERN_NO_UPDATE`
+- Agent instructions require updating and running the offline e2e tests when CLI output changes
+
+## [2.31.0] - 2026-11-28
+
+Onboarding and reliability release: `worker init` checks the host first, has one sign-in step, defaults the ready-tasks query to a `devintern` label, and ends with a sample first task; `devintern init` and `devintern doctor` lead to the worker flow; headless setup reaches a running worker with `--start`. The worker service gets memory limits, ad-hoc tasks survive a service restart, usage limits are tracked for pinned and CI-repair runs, and auto-merge can act on teammates' PRs. `AGENT_HARNESS=deepseek` now runs DeepSeek's official `dsh` harness.
+
+### Upgrade notes
+
+- **`AGENT_HARNESS=deepseek` now runs DeepSeek's official `dsh` harness** (experimental, DEV-188). The community Reasonix adapter moved to its own id: existing Reasonix configurations must switch to `AGENT_HARNESS=reasonix` (CLI `reasonix`); the CLI warns when `dsh` is missing but the Reasonix CLI is installed
+- **The worker's systemd service gets memory limits.** `devintern worker service install` now writes `MemoryHigh`, `MemoryMax`, and `MemorySwapMax` (default 50%, 65%, and 15% of host RAM) and a restart burst limit, and existing units are reported as out of date until you reinstall them. Tune them with `[workspace.execution].memory_high_percent`, `memory_max_percent`, and `memory_swap_max_percent`. See `docs/code/worker.md#memory-limits`
+- **Interactive `worker init` no longer asks "Use the recommended worker settings?"**: a new workspace gets the recommended settings; run `devintern worker init --customize` to choose them one by one
+
+### Added
+
+- **Official DeepSeek Harness (experimental, DEV-188)**: `AGENT_HARNESS=deepseek` now selects DeepSeek's official `dsh` CLI through its documented `dsh headless` task mode, with `--json` for structured output. The adapter is verified against `@deepseek-ai/dsh` 0.2.1-rc.2, labeled experimental in harness selection and setup docs, and documents installation, `DEEPSEEK_API_KEY` headless authentication (the headless profile ignores GUI-saved credentials), profile-based model/effort configuration, and known limitations. Unattended spawns map `skipPermissions` to `DSH_PERMISSION_MODE=danger-full-access` (unless the user already set that variable), because headless has no approval answerer and the profile's default `workspace-write`/`ask` pair fails closed on escalation. Missing installs, credential failures, and unsupported settings produce actionable guidance, and the sandbox grants `~/.dsh` (or `DSH_HOME`) state access
+- **One-line install script**: `curl -fsSL https://raw.githubusercontent.com/getdevintern/devintern/main/scripts/install.sh | sh` installs DevIntern Code without sudo, is safe to re-run, and probes for every supported agent CLI. See `docs/code/quick-start.md`
+- **`devintern init` and `devintern doctor` route to the worker flow**: interactive `init` first asks how tickets should run (worker or manual runs) and starts the worker wizard by default; `doctor` runs the `worker doctor` checklist in a worker repository
+- **Default ready-tasks query**: each tracker that can filter by label defaults to open tickets labeled `devintern`. Enter accepts it in the wizard, `--task-query` is optional for a new headless workspace, and on GitHub and GitLab setup can create a missing label after a yes or with `--create-label`
+- **Missing query labels are flagged**: after the dry run, `worker init` checks each `label:` term against the repository's labels; the wizard asks whether to fix the query, create the label, or continue, and headless setup warns with a `fix-query` next step
+- **Host checks first**: `worker init` reports a missing agent CLI or git before the first question, with the install command
+- **One sign-in step**: interactive `worker init` asks a single "Sign in with GitHub to start your 14-day Worker Pilot (also connects instant events)" question only when the license needs it, then pairs the relay and waits for the GitHub App install (Enter skips; `--no-relay` leaves pairing out). `worker init --non-interactive --start` installs and starts the service when checks pass, or after the `worker login` that finishes sign-in
+- **Sample first task**: once the worker is running, the wizard offers to create a sample ticket matching the saved query (a task file for Markdown, or a `devintern worker add` ad-hoc task), waits for the run to start, and prints its dashboard link; headless setup adds a `try-first-task` next step and creates nothing
+- **The GitHub CLI token is reused** when `GITHUB_TOKEN` is unset; if `gh` is missing, signed out, or declined, the wizard asks for a pasted token instead of stopping
+- **Interactive `worker init` asks for the PR base branch** when the checkout is on a non-default branch and saves it as `[[repos]].default_branch`
+- **`[[repos]].auto_merge_team_prs`** (default `false`, GitHub only): teammates' non-draft, non-fork PRs go through the same auto-merge gates and policy as the agent's own
+- **Dashboard dependency links**: each dependency of a queued task links to its current status with a Re-queue / Retry button when its latest run can be retried, and a run's page lists the queued tasks it **Blocks**
+- **Memory-aware admission**: while the host or the worker's cgroup is under memory pressure, queued jobs wait (`waitingOn: "memory"`) instead of starting; running jobs are never interrupted
+
+### Fixed
+
+- **No-op runs the agent reports as `status=noop` succeed**: an ad-hoc task (`devintern worker add`) or a PR-opening automation whose agent made no changes and reported `status=noop` (for example, because the work had already merged) failed with `Implementation was not committed` unless `allow_no_changes` was set. It is now recorded as succeeded with a reason starting `noop:`, and no branch or PR is created. A `status=blocked` report with no changes now escalates instead of failing at commit. Runs with no marker, and tracker-ticket runs, behave as before
+- **Deferred PR runs no longer wait forever**: a CI fix, conflict resolution, or auto-merge run deferred by a usage limit stayed under "Waiting to retry" on the dashboard after its PR merged or closed, or after CI went green, because nothing would ever retry it. Those runs are now marked abandoned with the reason they were superseded, and the worker settles existing ones on startup
+- **Usage-limit reset times**: a clock-time reset such as `resets 2am (Asia/Ho_Chi_Minh)` resolves to its next occurrence in the labelled zone instead of being dropped when already past today, and automations pinned with `harness = "…"` record their limit, so later occurrences are skipped and "Run now" is refused until it resets
+- **CI repair runs through harness failover**: a usage limit retries the next harness instead of relaunching the limited one, conflict and auto-merge runs record the harness that actually ran, and a pinned `conflict_resolution_harness` waits for its limit to reset
+- **Ad-hoc tasks stay resumable when the service stops the worker**: task children that exit on SIGTERM during a drain are recorded as interrupted and resumed on startup instead of failed
+- **Base sync no longer retries forever** when runs are orphaned by worker exits; orphaned attempts count toward the retry cap and back off from the worker exit
+- **Stacked runs open their PR when their base merges**: the rebase is skipped when the base merged with a merge commit, and a conflicting rebase after a squash or rebase merge opens the PR and leaves the conflict to conflict resolution instead of escalating with no PR
+- **A resumed run's rewritten branch is published with a lease** instead of failing as diverged, so the recovery after a `stack_base` conflict can complete
+- **Server-side push rejections stop the hook-fix loop**: a push refused for a token scope (for example, missing `workflow`) fails once with the cause instead of starting 10 `hook-fix-push` agent runs
+- **@mentions on closed or merged PRs get a reply** explaining that the PR can't be changed and how to file the request instead, and no run starts
+- **Clearer GitHub token errors**: a 401 says the token is invalid, expired, or revoked and how to create one; the prompt links both token types with the required permissions; a rejected token must be re-entered; a token without access names the repository. `worker doctor` and headless `worker init` use the same text
+- **The licence error leads with the Worker Pilot**: the worker, `worker doctor`, and `worker service` say "Sign in to start your free 14-day Worker Pilot: `devintern worker login`", with `LICENSE_KEY` as the alternative for an existing licence; an invalid key reads "LICENSE_KEY is invalid or revoked."
+- **Human next steps in text output**: `worker service install` without `--json` shows the commands a person runs instead of the agent-oriented `--no-wait --json` forms
+- **Headless and interactive `worker init` write the same `workspace.toml`** for the recommended policy; headless setup can no longer report success on a rejected token, and the token source is reported correctly
+- **Wizard prompts are bounded**: required-field, menu, yes/no, and query re-prompts stop after repeated empty answers instead of hanging scripted or non-TTY callers
+- **Worker init wording**: no duplicate abort messages, a cleaner repository prompt, "GitHub" capitalized, no red error from `worker queue` before the first start, and a hint for `devintern: command not found` in non-interactive shells
+
+### Technical
+
+- One step engine runs both interactive and non-interactive `worker init`, so the two modes can no longer drift
+- Workspace paths and env loading use the shared `@devintern/workspace` package (DEV-200)
+- Agent outcome instructions confirm a pre-existing gate failure without `git stash` or `git worktree`, which the sandbox blocks
+- The tracker probe honors the Azure DevOps e2e fake base URL only under the e2e flag and for loopback URLs
+- Tests stub service-manager CLIs and clear an ambient `LICENSE_KEY`, so they can't restart the live worker or fail inside worker runs
 
 ## [2.30.0] - 2026-11-27
 
@@ -381,7 +565,6 @@ Reliability release: OpenCode v2 is supported through version probing, sandbox r
 - **Verification failures are visible on the run and on the ticket**: verification recorded no stage, so the dashboard timeline jumped from implementation to outcome, and a halted run only carried a one-line reason ("Verification failed twice: …") with no findings. Verification now records a `verify` stage with the verdict summary and blocking findings, lists those findings in the halt/repair reason the tracker comment renders, and — when no verdict parses — saves `verify-prompt.txt` and `verify-output.txt` as run artifacts. A repeat-limit halt also carries the last verification findings instead of only naming the step that gave up
 - **Run harness logs are grouped by attempt**: the dashboard run-detail page annotates each transcript with the producing run's attempt and groups logs under `Attempt 1`, `Attempt 2`, … headers with the run id and log count once more than one attempt contributes, keeping the flat list for single-attempt runs and collecting logs without a run id under `Unattributed logs`
 - **Sandbox-aware harness readiness and deferred runs**: `devintern sandbox` now probes each harness chain entry through the configured sandbox and reports `OK`/`FAIL` with a suggested fix, startup detects mise shims and classifies startup failures (permission denials, missing binaries, nono grant errors, and fast exits with no assistant output), and failover marks an unavailable harness for a short process-only cooldown, tries the next entry, and defers the task when none can start — without posting a failure comment, writing retry state, or transitioning the ticket. Deferred fleet runs also check the chain before cloning, fetching, or creating a worktree, so a fully unavailable chain no longer leaks a disposable worktree on every poll
-- **Official DeepSeek Harness (experimental, DEV-188)**: `AGENT_HARNESS=deepseek` now selects DeepSeek's official `dsh` CLI through its documented `dsh headless` task mode, with `--json` for structured output. The adapter is verified against `@deepseek-ai/dsh` 0.2.1-rc.2, labeled experimental in harness selection and setup docs, and documents installation, `DEEPSEEK_API_KEY` headless authentication (the headless profile ignores GUI-saved credentials), profile-based model/effort configuration, and known limitations. Unattended spawns map `skipPermissions` to `DSH_PERMISSION_MODE=danger-full-access` (unless the user already set that variable), because headless has no approval answerer and the profile's default `workspace-write`/`ask` pair fails closed on escalation. Missing installs, credential failures, and unsupported settings produce actionable guidance, and the sandbox grants `~/.dsh` (or `DSH_HOME`) state access.
 
 ### Fixed
 
@@ -402,10 +585,6 @@ Reliability release: OpenCode v2 is supported through version probing, sandbox r
 - **Verification accepts approvals with advisory findings**: `validateReviewFeedback` hardcoded a medium threshold, so a verdict that approved the work while listing medium notes was rejected as self-contradictory — even though verification's default blocking threshold is `high`, where those findings are advisory. Verification now validates against its configured `minSeverity`, while the auto-review loop keeps the `medium` default
 - **Verdict JSON survives unescaped quotes in pasted code**: a verification verdict whose summary quoted `["headless", prompt]` terminated its string 40 bytes early, so no balanced object was found and the run failed verification twice with "no valid JSON object containing approved". The parser now escapes unescaped quotes using bracket depth inside the value, repairing that class of verdict without loosening the source/diff safeguards
 - **Large prompts no longer fail with `E2BIG`**: review, verification, fix, and implementation prompts are handed to the CLI as a single argv entry, and Linux rejects an argument at 128 KiB with `E2BIG: argument list too long` before the CLI starts — a 44-file diff plus the review template crossed it, which failed verification twice and posted an incomplete-implementation summary instead of reviewing the change. `buildPromptArgs` now writes prompts over `MAX_PROMPT_ARG_BYTES` to a private temp file and replaces them with a short pointer the agent reads first; the limit is measured in UTF-8 bytes, not characters
-
-### Changed
-
-- **Reasonix is now its own explicit harness**: the community DeepSeek-Reasonix adapter moved from harness id `deepseek` to `reasonix` (`AGENT_HARNESS=reasonix`, CLI `reasonix`). `deepseek` intentionally points at the official experimental harness, so existing Reasonix configurations must switch to `reasonix`; the CLI warns when `dsh` is missing but the Reasonix CLI is installed.
 
 ### Technical
 

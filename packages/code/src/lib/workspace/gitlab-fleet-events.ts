@@ -3,6 +3,8 @@ import type { Acquirer } from "../../worker";
 import { createGitLabCiProvider } from "../code-host/gitlab/ci-provider";
 import { JobNotStartedError } from "../worker/supervisor";
 import type { JobKind, TaskSupervisor } from "../worker/supervisor";
+import { RunStore } from "../state/run-recorder";
+import { settleInProgressCiFixRun } from "../state/orphaned-follow-ups";
 import type {
   AgentPr,
   AgentPrCloseReason,
@@ -14,6 +16,22 @@ import type { WorkspaceState } from "./state";
 import type { RepoManagerLike } from "./fleet-executor";
 import { buildFleetEventEnv } from "./env";
 import { PR_JOB_FETCH_TIMEOUT_MS, prJobEnv } from "./fleet-events";
+import type { WorkerReloadRegistry } from "./worker-runtime";
+
+/**
+ * Whether a queued GitLab CI repair is stale: the MR is no longer open or its
+ * head moved since the failure was seen. The watcher treats it as superseded,
+ * so it does not use up the MR's retry budget.
+ *
+ * @param current - The MR as GitLab reports it now
+ * @param expectedHeadSha - Head SHA the CI failure was seen on
+ */
+export function gitLabCiFixSuperseded(
+  current: { state: string; head: { sha: string } },
+  expectedHeadSha: string,
+): boolean {
+  return current.state !== "opened" || current.head.sha !== expectedHeadSha;
+}
 
 /**
  * Close the exact registered MR the GitLab CI watcher saw terminal, forwarding
@@ -58,12 +76,12 @@ export async function buildGitLabFleetAcquirers(options: {
   state: WorkspaceState;
   repoManager: RepoManagerLike;
   intervalSeconds: number;
-  intervalUpdaters: Array<(seconds: number) => void>;
+  /** Live-reload registry; the GitLab pollers follow `poll_interval` changes. */
+  runtime?: Pick<WorkerReloadRegistry, "onPollIntervalChange">;
   supervisor?: TaskSupervisor;
   verbose?: boolean;
 }) {
-  const { config, workspaceDir, state, repoManager, intervalSeconds, intervalUpdaters, verbose } =
-    options;
+  const { config, workspaceDir, state, repoManager, intervalSeconds, runtime, verbose } = options;
   const acquirers: Acquirer[] = [];
 
   async function runJob<T>(
@@ -130,7 +148,7 @@ export async function buildGitLabFleetAcquirers(options: {
       ) => Promise<void>)
     | undefined;
   if (hasGitLabProfile) {
-    const { CiFailureWatcherAcquirer, runCiFixViaCli } =
+    const { CiFailureWatcherAcquirer, CI_FIX_INCOMPLETE_REASON, runCiFixViaCli } =
       await import("../acquirers/ci-failure-watcher");
     const { GitLabReviewPollingAcquirer } = await import("../acquirers/gitlab-review-polling");
     const { GitLabReviewsClient } = await import("../code-host/gitlab/reviews");
@@ -220,9 +238,10 @@ export async function buildGitLabFleetAcquirers(options: {
         .filter(Boolean),
     });
     acquirers.push(gitlabPoller);
-    intervalUpdaters.push((seconds) => gitlabPoller.updateInterval(seconds));
+    runtime?.onPollIntervalChange((seconds) => gitlabPoller.updateInterval(seconds));
 
     const gitlabCiRows = new Map<string, Map<number, import("../state/worker-state").AgentPr>>();
+    const gitlabRunStore = new RunStore(state.dbPath);
     const ciKey = (mr: import("../state/worker-state").AgentPr) =>
       `${mr.instanceUrl}:${mr.projectPath}`;
     const ciRow = (key: string, number?: number) => {
@@ -261,11 +280,19 @@ export async function buildGitLabFleetAcquirers(options: {
           });
       },
       markClosed: gitLabCiMarkClosed(state.workerState, ciRow),
+      settleCiFixRun: (key, prNumber) => {
+        settleInProgressCiFixRun(
+          gitlabRunStore,
+          ciRow(key, prNumber)?.projectPath ?? key,
+          prNumber,
+          CI_FIX_INCOMPLETE_REASON,
+        );
+      },
       provider: createGitLabCiProvider(resolveCi),
       fixPr: async (key, n, feedbackPath, expectedHeadSha) => {
         const { mr, client } = resolveCi(key, n);
         const current = await client.getChangeRequest(mr.projectPath, mr.changeNumber);
-        if (current.state !== "opened" || current.head.sha !== expectedHeadSha) return false;
+        if (gitLabCiFixSuperseded(current, expectedHeadSha)) return "superseded";
         const repo = resolveGitLabRepo(mr);
         if (!repo) return false;
         const invoke = async (base: string, signal?: AbortSignal) => {
@@ -288,7 +315,7 @@ export async function buildGitLabFleetAcquirers(options: {
       verbose,
     });
     acquirers.push(gitlabCiWatcher);
-    intervalUpdaters.push((seconds) => gitlabCiWatcher.updateInterval(seconds));
+    runtime?.onPollIntervalChange((seconds) => gitlabCiWatcher.updateInterval(seconds));
 
     reconcileGitLabRelay = async (envelope) => {
       const { codeHost, ref } = envelope;

@@ -19,12 +19,72 @@
  * user enabled can be granted via `options.allowedTools`
  * (e.g. `mcp__notion`); see the caution on that option about write tools.
  *
+ * Assistant features (opt-in; worker runs without them keep the args above):
+ * - `streamEvents` → `--output-format stream-json --verbose
+ *   --include-partial-messages` (stream-json requires `--verbose` in print
+ *   mode); parsed by `stream-parsers/claude-stream-json.ts`.
+ * - `resumeSessionId` → `--resume <id>`.
+ * - `mcpServers` → `--mcp-config <temp file> --strict-mcp-config`, so only
+ *   the injected servers load (not the user's own MCP config).
+ *
+ * Readonly + injected MCP servers (verified live with Claude Code 2.1.334,
+ * 2026-12): plan mode is NOT used here, because it refuses MCP tools that
+ * lack a `readOnlyHint` annotation even when they are in `--allowedTools`
+ * ("Cannot call … while in plan mode"). Instead the run gets
+ * `--permission-mode dontAsk --tools "" --allowedTools <allowedTools>`:
+ * `--tools ""` removes every built-in tool (no Read/Edit/Write/Bash/Web*),
+ * `--strict-mcp-config` limits MCP servers to the injected ones, and
+ * `dontAsk` denies any tool not matched by `--allowedTools` (verified: a
+ * tool from a second injected server outside `mcp__devintern__*` is denied,
+ * an allowed one runs, no file is written).
+ *
  * @see https://docs.anthropic.com/en/docs/claude-code/cli
  * @see https://code.claude.com/docs/en/permission-modes
  */
 
 import { effectiveSkipPermissions, isConstrainedMode, assertModeSupported } from "../modes.js";
-import type { AgentHarness, AgentRunOptions } from "../types.js";
+import { createClaudeStreamParser } from "../stream-parsers/claude-stream-json.js";
+import type {
+  AgentHarness,
+  AgentRunOptions,
+  AgentStreamLineParser,
+  AgentStreamParserSink,
+  HarnessBuildContext,
+  HarnessProbe,
+  McpServerConfig,
+} from "../types.js";
+
+/**
+ * Permission args for constrained runs with injected MCP servers; see the
+ * module comment for why this replaces plan mode.
+ */
+function injectedMcpReadonlyArgs(allowedTools: readonly string[] | undefined): string[] {
+  const args = ["--permission-mode", "dontAsk", "--tools", ""];
+  if (allowedTools && allowedTools.length > 0) {
+    args.push("--allowedTools", allowedTools.join(","));
+  }
+  return args;
+}
+
+/** Args for the opt-in assistant features (stream events, resume, MCP config). */
+function assistantArgs(options: AgentRunOptions, context: HarnessBuildContext): string[] {
+  const args: string[] = [];
+  if (options.streamEvents) {
+    args.push("--output-format", "stream-json", "--verbose", "--include-partial-messages");
+  }
+  if (options.resumeSessionId !== undefined) {
+    args.push("--resume", options.resumeSessionId);
+  }
+  if (options.mcpServers) {
+    if (!context.mcpConfigPath) {
+      throw new Error(
+        "Claude Code mcpServers need a config file; build the invocation with buildHarnessInvocation.",
+      );
+    }
+    args.push("--mcp-config", context.mcpConfigPath, "--strict-mcp-config");
+  }
+  return args;
+}
 
 export class ClaudeCodeHarness implements AgentHarness {
   readonly name = "claude-code";
@@ -41,19 +101,46 @@ export class ClaudeCodeHarness implements AgentHarness {
    * clamped per model, so the shared `AgentEffort` union is always valid).
    */
   readonly supportsEffort = true;
+  readonly supportsStreamEvents = true;
+  readonly supportsResume = true;
+  readonly supportsMcpConfig = true;
+  /** See the module comment: dontAsk + `--tools ""` + strict MCP config. */
+  readonly readonlyModeAllowsInjectedMcpTools = true;
+
+  createStreamParser(sink: AgentStreamParserSink): AgentStreamLineParser {
+    return createClaudeStreamParser(sink);
+  }
+
+  /** `--mcp-config` file shape: `{ "mcpServers": { name: { type, command, args, env } } }`. */
+  renderMcpConfigFile(servers: Readonly<Record<string, McpServerConfig>>): string {
+    const mcpServers: Record<string, McpServerConfig & { type: "stdio" }> = {};
+    for (const [name, server] of Object.entries(servers)) {
+      mcpServers[name] = { type: "stdio", ...server };
+    }
+    return JSON.stringify({ mcpServers }, null, 2);
+  }
 
   /**
    * Build `claude` CLI flags for non-interactive (`-p`) execution.
    *
    * @param options - Supports `mode`, `skipPermissions`, `model`, `effort`,
-   *   `maxTurns`, and `structuredOutput`.
+   *   `maxTurns`, `structuredOutput`, `streamEvents`, `resumeSessionId` and
+   *   `mcpServers`.
+   * @param _probe - Unused; Claude Code flags are not version-dependent.
+   * @param context - Carries the MCP config file path when `mcpServers` is set.
    * @returns Args excluding the prompt (runner supplies `-p` via {@link promptFlag}).
    */
-  buildArgs(options: AgentRunOptions): string[] {
+  buildArgs(
+    options: AgentRunOptions,
+    _probe?: HarnessProbe,
+    context: HarnessBuildContext = {},
+  ): string[] {
     assertModeSupported(this, options.mode);
     const args: string[] = [];
 
-    if (isConstrainedMode(options.mode)) {
+    if (isConstrainedMode(options.mode) && options.mcpServers) {
+      args.push(...injectedMcpReadonlyArgs(options.allowedTools));
+    } else if (isConstrainedMode(options.mode)) {
       // Claude's plan permission mode is read-only for source edits.
       args.push("--permission-mode", "plan");
       // Web reads don't mutate the workspace; keep them available so plan
@@ -80,6 +167,7 @@ export class ClaudeCodeHarness implements AgentHarness {
       args.push("--output-format", "json");
     }
 
+    args.push(...assistantArgs(options, context));
     return args;
   }
 }

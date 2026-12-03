@@ -19,9 +19,9 @@
 
 DevIntern is a self-hosted worker that picks up ready tickets from Jira, Linear, GitHub Issues, or your other trackers, runs Claude Code, Codex, Cursor, or OpenCode, and opens pull requests. When reviewers request changes, it follows up on the same branch. Your team controls what gets picked up and what gets merged.
 
-![The local DevIntern dashboard showing one run: ticket PROJ-1842 passed the feasibility check, implementation, verification, and self-review, then opened pull request #4419.](assets/readme/dashboard-run-detail.png)
+![DevIntern share card for the last 7 days: the AI intern put in 108 hours of work, 64 of them while the maintainer was offline and 44 during work hours, got 141 pull requests merged, and ran 41 automations. A weekly heatmap shows the hours it worked, around the clock.](assets/readme/share-card-agent-time-7d.png)
 
-<p align="center"><em>One ticket, start to finish, in the worker's local dashboard. Example data.</em></p>
+<p align="center"><em>A week of the maintainer's worker, real numbers. Make your own with the dashboard's <a href="docs/code/dashboard.md#share-your-results">Share</a> button.</em></p>
 
 Interactive runs are free with no signup. Unattended automation starts with a 14-day Worker Pilot (sign-in required, no credit card or task-count limit), then requires a paid license. Your coding-agent usage costs are separate.
 
@@ -105,6 +105,10 @@ Prefer guided setup through your coding agent? Use the [DevIntern setup skill](d
 ![A tour of the local dashboard: the runs list, one run's timeline from feasibility check to opened pull request, the pull requests awaiting review, scheduled automations, and work routing across repositories.](assets/readme/dashboard-tour.gif)
 
 <p align="center"><em>The worker's local dashboard: runs, one run step by step, pull requests awaiting review, automations, and work routing. Example data.</em></p>
+
+![The local DevIntern dashboard showing one run: ticket PROJ-1842 passed the feasibility check, implementation, verification, and self-review, then opened pull request #4419.](assets/readme/dashboard-run-detail.png)
+
+<p align="center"><em>One ticket, start to finish, in the worker's local dashboard. Example data.</em></p>
 
 Want the real thing instead of example data? The [live dashboard demo](https://devintern.com/demo/dashboard/) is a read-only snapshot of the worker that builds DevIntern itself, refreshed weekly. Open any run to see what the agent did, step by step. Failed runs from work on the worker itself are left out.
 

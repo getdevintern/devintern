@@ -2,7 +2,7 @@
 
 Scope: sandbox providers (`nono`, `native`, `docker`, `auto`, removed `srt`/`smolvm`), workspace grants, the `--sandbox` flag, and the `devintern sandbox` doctor.
 
-Run: `bun run --filter @devintern/e2e test` (build the CLI first); the sandbox suites are `tests/local/sandbox.test.ts`, `tests/local/sandbox-workspace-grants.test.ts` and `tests/local/sandbox-workspace-grants-worker.test.ts`.
+Run: `bun run --filter @devintern/e2e test` (build the CLI first); the sandbox suites are `tests/local/sandbox.test.ts`, `tests/local/sandbox-harness-chain-worker.test.ts`, `tests/local/sandbox-auto-chain-worker.test.ts`, `tests/local/sandbox-auto-preferred-cannot-start.test.ts`, `tests/local/sandbox-workspace-grants.test.ts` and `tests/local/sandbox-workspace-grants-worker.test.ts`.
 
 Status values are defined in the [coverage index](../coverage-matrix.md#status-legend).
 
@@ -20,9 +20,9 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 
 - Surface: External dependency: sandboxing
 - Status: `partial`
-- Evidence: `tests/local/sandbox.test.ts`
-- Missing: Native harness path, fallback when the preferred provider exists but cannot start, and other harness chains.
-- Last reviewed: 2026-11-17
+- Evidence: `tests/local/sandbox.test.ts` (single harness: native for claude-code, nono for goose; `claude-code,opencode` chain: per-harness doctor decision, native for claude-code, nono for opencode when installed, unsandboxed warning for opencode when nono is off `PATH`, docker never picked even with a ready stub `sbx`); `tests/local/sandbox-auto-chain-worker.test.ts` (real `devintern worker`, `claude-code,opencode` chain: the usage-limited claude-code stub runs with native's `--settings` file, the worker fails over and opencode completes the task under nono when installed, or unsandboxed with the documented warning when nono is off `PATH`; the doctor in the same environment names the same decisions; the stub `sbx` only answers detection); `tests/local/sandbox-auto-preferred-cannot-start.test.ts` (a `nono` on `PATH` whose `run` always fails: doctor and one-shot run); run with `bun run --filter @devintern/e2e test`
+- Missing: Native harness path. A worker (rather than one-shot) run when the preferred provider cannot start. Observed (unconfirmed intent): when nono is on `PATH` but cannot start, `auto` still picks it (detection only checks `PATH`), `devintern sandbox` exits non-zero with nono's error in the harness preflight, and a one-shot run fails closed before the agent runs, with no fallback to another provider or to an unsandboxed run; it prints `🔒 Agent sandbox: nono (kernel sandbox)` before the start error. The docs do not say which outcome is intended, so the test asserts only that the agent never runs outside a sandbox without the unsandboxed warning and that the doctor's exit status matches the run. Observed (unconfirmed intent): in the worker chain the CLI's own `opencode --version` flag-detection probe runs outside nono (the readiness probe and the agent run are inside); the test leaves that probe unasserted.
+- Last reviewed: 2026-12-01
 
 ### `native` provider (claude-code, codex)
 
@@ -71,6 +71,22 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Evidence: `tests/local/sandbox.test.ts` (provider matrix, native auto, missing harness, invalid/unreachable, removed srt/smolvm)
 - Missing: —
 - Last reviewed: 2026-11-17
+
+### Explicit provider in a worker failover chain skips a fallback entry it cannot wrap
+
+- Surface: External dependency: sandboxing
+- Status: `default`
+- Evidence: `tests/local/sandbox-harness-chain-worker.test.ts` (real `devintern worker`, `AGENT_SANDBOX=native`, `AGENT_HARNESS=claude-code,opencode`, usage-limited claude-code stub, recording opencode stub); run with `bun run --filter @devintern/e2e test`
+- Missing: The same rule for `docker` and for a fallback that becomes unwrappable after startup. The worker spawns the primary stub once at startup as a readiness probe under the sandbox; the test only requires at least one primary spawn.
+- Last reviewed: 2026-11-27
+
+### One-shot task run with a chain uses only the first entry under an explicit provider
+
+- Surface: External dependency: sandboxing
+- Status: `default`
+- Evidence: `tests/local/sandbox.test.ts` ("a one-shot run with a chain fails closed on a first entry native cannot wrap"); run with `bun run --filter @devintern/e2e test`
+- Missing: PR-review and interactive runs with a chain. Observed (unconfirmed intent): before the sandbox check fails closed, the one-shot run executes the first entry's CLI once with `--version` (version detection) outside any sandbox. No agent argv reaches it, and the test leaves that probe unasserted.
+- Last reviewed: 2026-11-27
 
 ## Backlog
 
@@ -190,4 +206,47 @@ commit` works.
 ```sh
 bun run --filter @getdevintern/code build
 bun test packages/e2e/tests/local/sandbox-workspace-grants.test.ts packages/e2e/tests/local/sandbox-workspace-grants-worker.test.ts
+```
+
+### Sandbox providers across an `AGENT_HARNESS` failover chain
+
+These tests cover the documented chain rules: `auto` decides per harness, a
+worker skips a fallback the explicit provider cannot wrap, and interactive
+(one-shot) runs use only the first entry. Every harness CLI is a local stub, so
+no agent account or model call is involved.
+
+| Test                                                                                                | File                                                      | Proves                                                                                                                                                                                                                                                                                                                                                                                                                      | Prerequisite                                                       |
+| --------------------------------------------------------------------------------------------------- | --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| sandbox doctor decides auto per chain entry and warns when no provider wraps the fallback           | `tests/local/sandbox.test.ts`                             | With `AGENT_SANDBOX=auto`, `AGENT_HARNESS=claude-code,opencode` and nono removed from `PATH`, the doctor prints a per-harness "Next run": native for claude-code, an explicit unsandboxed warning for opencode. A ready stub `sbx` is never picked.                                                                                                                                                                         | built CLI only                                                     |
+| sandbox doctor picks native for claude-code and nono for opencode in an auto chain                  | `tests/local/sandbox.test.ts`                             | Same chain with nono installed: native for claude-code, nono for opencode, docker never picked.                                                                                                                                                                                                                                                                                                                             | nono on `PATH` (skips otherwise)                                   |
+| an explicit native provider skips an opencode fallback it cannot wrap in a worker chain             | `tests/local/sandbox-harness-chain-worker.test.ts`        | A real worker with `AGENT_SANDBOX=native` drops opencode at startup. When the claude-code stub hits a usage limit, the task is requeued with one `deferred` run, the claude-code window is persisted, nothing is pushed, and the opencode stub is never spawned (checked through its invocation log and the queue database).                                                                                                | built CLI only                                                     |
+| a one-shot run with a chain fails closed on a first entry native cannot wrap                        | `tests/local/sandbox.test.ts`                             | `devintern <task.md> --sandbox native` with `AGENT_HARNESS=opencode,claude-code` (no `--create-pr`) exits non-zero with the provider/harness error. The claude-code stub is never spawned, opencode never receives an agent argv, and the repo is unchanged.                                                                                                                                                                | built CLI only                                                     |
+| an auto worker chain runs claude-code under native and fails over to opencode under nono            | `tests/local/sandbox-auto-chain-worker.test.ts`           | A real worker with `AGENT_SANDBOX=auto`: the claude-code agent run carries native's `--settings` file with the sandbox enabled and hits a usage limit; the worker fails over and the opencode run (with `NONO_CAP_FILE` set) completes and pushes. The doctor in the same environment names native and nono.                                                                                                                | nono on `PATH` and able to start (skips with the reason otherwise) |
+| an auto worker chain runs opencode unsandboxed with a warning when nono is off PATH                 | `tests/local/sandbox-auto-chain-worker.test.ts`           | Same chain with nono filtered out of `PATH`: claude-code still runs under native; opencode completes without a nono marker and the worker log carries the documented `AGENT_SANDBOX=auto: no sandbox provider available ... running the agent unsandboxed` warning. The doctor reports the same unsandboxed decision.                                                                                                       | built CLI only                                                     |
+| auto with an installed nono that cannot start never runs the agent under a sandbox it did not apply | `tests/local/sandbox-auto-preferred-cannot-start.test.ts` | A `nono` stub that answers `--version` but fails every `nono run`, `AGENT_HARNESS=opencode`: the doctor still says auto picks nono and shows nono's start error in the harness preflight; the one-shot run never spawns the agent without the unsandboxed warning, and the doctor's exit status matches the run's. Today the run fails closed with nono's error and the repo is unchanged (see Observed in the `auto` row). | built CLI only                                                     |
+
+The one-shot test does not pass `--agent-path`, so each harness resolves its
+own recording stub through `<HARNESS>_CLI_PATH`. With `--agent-path` the probe
+agent would also answer the CLI's `--version` detection and edit the repo
+before the sandbox check runs.
+
+Both `auto` worker-chain tests reuse the worker fixture with a root outside
+the OS temp dir and stubs under `$HOME/bin`, since nono's policy only grants
+read on top-level `$HOME` entries. Each harness stub appends one line per spawn
+saying whether it was the `--version` probe, whether nono's `NONO_CAP_FILE`
+marker was set, and whether the argv carried a native `--settings` file with
+`sandbox.enabled`. A ready stub `sbx` logs every subcommand, and the test
+requires that only `ls`/`version` were called. A passing `bwrap` stub keeps
+native detection independent of the host's user namespaces. The nono variant
+skips with a named reason when nono is missing, when the test already runs
+inside a nono sandbox (`NONO_CAP_FILE` set, since nono cannot nest), when no
+fixture base outside the OS temp dir is writable, or when a `nono run -- true`
+probe with an isolated home fails (another outer sandbox).
+
+The cannot-start test shadows the real `nono` and `sbx` with stubs and does not
+pass `--agent-path`, so opencode resolves through `OPENCODE_CLI_PATH`.
+
+```sh
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test
 ```

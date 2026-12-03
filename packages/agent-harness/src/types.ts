@@ -95,10 +95,94 @@ export interface AgentRunOptions {
    * receiving the raw chunks.
    */
   structuredOutput?: boolean;
+  /**
+   * Parse the agent's output into normalized {@link AgentStreamEvent}s and
+   * deliver them through {@link onEvent} as they arrive. Opt-in: requires
+   * `AgentHarness.supportsStreamEvents`; runners fail closed with
+   * `UnsupportedHarnessFeatureError` otherwise. Mutually exclusive with
+   * {@link structuredOutput} (both select the CLI's output format).
+   */
+  streamEvents?: boolean;
+  /** Receives normalized events when {@link streamEvents} is set. */
+  onEvent?: (event: AgentStreamEvent) => void;
+  /**
+   * Continue an earlier agent session (the `sessionId` of a previous run's
+   * `session` event). Requires `AgentHarness.supportsResume`.
+   */
+  resumeSessionId?: string;
+  /**
+   * MCP servers to make available for this run only, keyed by server name
+   * (letters, digits, `_` and `-`). Requires `AgentHarness.supportsMcpConfig`.
+   * Where the CLI allows it, the user's own MCP servers are not loaded.
+   */
+  mcpServers?: Readonly<Record<string, McpServerConfig>>;
   /** Called with each stdout chunk as the agent runs (for live output streaming). */
   onStdout?: (chunk: string) => void;
   /** Called with each stderr chunk as the agent runs (for live status updates). */
   onStderr?: (chunk: string) => void;
+}
+
+/** A stdio MCP server injected into a single agent run. */
+export interface McpServerConfig {
+  command: string;
+  args: string[];
+  env?: Record<string, string>;
+}
+
+/** Token counts reported by the agent CLI at the end of a turn. */
+export interface AgentStreamUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  cachedInputTokens?: number;
+  reasoningTokens?: number;
+}
+
+/**
+ * Harness-independent event emitted while an agent runs with
+ * {@link AgentRunOptions.streamEvents}.
+ *
+ * Text and reasoning arrive as deltas grouped by `id`; an `*-end` event closes
+ * the part and is only sent after at least one delta for that `id`. A run
+ * ends with exactly one `done` or `error` event.
+ */
+export type AgentStreamEvent =
+  | { type: "session"; sessionId: string }
+  | { type: "text-delta"; id: string; delta: string }
+  | { type: "text-end"; id: string }
+  | { type: "reasoning-delta"; id: string; delta: string }
+  | { type: "reasoning-end"; id: string }
+  | { type: "tool-call"; toolCallId: string; toolName: string; input: unknown }
+  | { type: "tool-result"; toolCallId: string; output: unknown; isError: boolean }
+  | ({ type: "usage" } & AgentStreamUsage)
+  | { type: "done"; result?: string }
+  | { type: "error"; message: string };
+
+/** Callbacks a harness stream parser reports into. */
+export interface AgentStreamParserSink {
+  emit(event: AgentStreamEvent): void;
+  /** Diagnostic for ignored or unparseable lines (shown in verbose mode). */
+  log(message: string): void;
+}
+
+/** Turns one parsed stdout line (JSON value) into zero or more events. */
+export interface AgentStreamLineParser {
+  /** Handle one complete stdout line that parsed as JSON. */
+  line(value: unknown): void;
+  /**
+   * Called once after the last line, before the stream checks for a terminal
+   * event. A parser may emit a deferred `error` here; events after a
+   * terminal event are dropped.
+   */
+  end?(): void;
+}
+
+/** Extra inputs for {@link AgentHarness.buildArgs} prepared by the invocation builder. */
+export interface HarnessBuildContext {
+  /**
+   * Path of the MCP config file written for {@link AgentRunOptions.mcpServers}
+   * when the harness implements `renderMcpConfigFile`.
+   */
+  mcpConfigPath?: string;
 }
 
 export interface AgentRunResult {
@@ -153,6 +237,12 @@ export interface HarnessInvocation {
    * and `OPENCODE_*`). Absent when the harness needs no overrides.
    */
   env?: Record<string, string>;
+  /**
+   * Removes temporary files created for this invocation (e.g. an MCP config
+   * file). Present only when something was created; call it once the agent
+   * process has exited.
+   */
+  cleanup?: () => void;
 }
 
 /**
@@ -236,6 +326,37 @@ export interface AgentHarness {
    */
   readonly constrainedModeAllowsExternalTools?: boolean;
   /**
+   * Whether {@link AgentRunOptions.streamEvents} is supported: the CLI has a
+   * machine-readable event stream and the harness provides
+   * {@link createStreamParser}. Omitted / false fails closed.
+   */
+  readonly supportsStreamEvents?: boolean;
+  /** Whether {@link AgentRunOptions.resumeSessionId} is supported. */
+  readonly supportsResume?: boolean;
+  /** Whether {@link AgentRunOptions.mcpServers} is supported. */
+  readonly supportsMcpConfig?: boolean;
+  /**
+   * For CLIs that read injected MCP servers from a file: render the file
+   * contents. The invocation builder writes it to a private temp file, passes
+   * the path as {@link HarnessBuildContext.mcpConfigPath} and removes it via
+   * {@link HarnessInvocation.cleanup}.
+   */
+  renderMcpConfigFile?(servers: Readonly<Record<string, McpServerConfig>>): string;
+  /**
+   * Whether `readonly` mode combined with {@link AgentRunOptions.mcpServers}
+   * and {@link AgentRunOptions.allowedTools} lets the agent call exactly the
+   * allowed injected MCP tools while the CLI blocks file edits, shell
+   * commands and every other tool. Narrower than
+   * {@link constrainedModeAllowsExternalTools}, which is about network and
+   * the user's own MCP servers in plain constrained runs.
+   */
+  readonly readonlyModeAllowsInjectedMcpTools?: boolean;
+  /**
+   * Create a parser for one run's event stream. Required when
+   * {@link supportsStreamEvents} is true.
+   */
+  createStreamParser?(sink: AgentStreamParserSink): AgentStreamLineParser;
+  /**
    * Best-effort probe of the installed CLI (typically its version), run once
    * per executable before {@link buildArgs} so version-dependent flags can be
    * chosen. Implementations must not throw; return `{}` when the version is
@@ -260,9 +381,15 @@ export interface AgentHarness {
    * @param probe - Capability snapshot from {@link probe} when available. A
    *   harness with version-dependent flags uses this to pick the right shape;
    *   when omitted it must assume the baseline (pre-probe) CLI contract.
+   * @param context - Resources prepared by the invocation builder (e.g. the
+   *   MCP config file path).
    * @returns Argument vector passed to the agent executable before the prompt.
    */
-  buildArgs(options: AgentRunOptions, probe?: HarnessProbe): string[];
+  buildArgs(
+    options: AgentRunOptions,
+    probe?: HarnessProbe,
+    context?: HarnessBuildContext,
+  ): string[];
   /**
    * Environment overrides the CLI needs on top of the inherited environment.
    *

@@ -4,7 +4,7 @@ sidebarLabel: "Multiple Repositories"
 description: "Use when one worker should serve several repositories or tracker teams: workspace.toml, routing rules, and isolated per-task worktrees."
 section: "Automation"
 order: 3
-dateModified: 2026-11-18
+dateModified: 2026-11-28
 ---
 
 # Workspaces (Multi-Repo Fleet)
@@ -43,6 +43,7 @@ task_query = "sprint in openSprints() AND labels = devintern"
 worker_task_args = "--create-pr"  # flags for every task run
 poll_interval = 60                # seconds
 pr_labels = ["devintern"]         # GitHub only
+# pr_attribution = false          # omit the "Opened by DevIntern" PR/MR footer
 
 [[repos]]
 name = "backend"
@@ -79,6 +80,7 @@ Keys not shown here are documented on the page for their feature:
 | `[workspace].conflict_resolution*`, `auto_merge*`, `ci_failure_fix`; `[[repos]].sync_team_prs`, `auto_merge_team_prs`, `auto_merge_safe_paths`, `auto_merge_deny_paths`, `auto_merge_review_paths` | [PR Follow-up](./pr-follow-up.md) |
 | `[worker.schedule]`, `[worker].auto_update`, `[workspace].dashboard_port`                                | [Worker Daemon](./worker.md)                                                       |
 | `[dashboard].allowed_origins`, `tailscale_autodetect`                                                    | [Dashboard](./dashboard.md#allowed-origins)                                        |
+| `[reporting].auto_report`, `contact_email`                                                               | [Reporting Bugs](./reporting-bugs.md#automatic-defect-reports)                     |
 | `[workspace].git_author_name`, `git_author_email` (also per `[[repos]]`)                                 | [Configuration: Commit identity](./configuration.md#commit-identity)               |
 | `[defaults].dependency_mode`                                                                             | [Delegation: Dependent tasks](./delegation.md#dependent-tasks---after)             |
 | `[[teams]].dependency_mode`                                                                              | [Worker Daemon: Ticket dependencies](./worker.md#ticket-dependencies)              |
@@ -88,7 +90,26 @@ Notes on the keys above:
 
 - `[defaults].tracker` can be any tracker with polling support.
 - A repo's `pr_labels` replaces `[defaults].pr_labels`. For a manual-only repo, set `PR_LABELS` (comma-separated) in its env file.
+- `pr_attribution` is on by default and adds the one-line DevIntern footer to PR and MR bodies; set it to `false` in `[defaults]` or a `[[repos]]` entry, or set `PR_ATTRIBUTION=false` in a repo's env file. A repo's value replaces the default.
 - Repo names must be unique and filesystem-safe; they become directory names.
+
+## Automations-only mode
+
+Set `mode = "automations_only"` in `[workspace]` for a worker that only runs your [scheduled automations](./automations.md) and ad-hoc `devintern worker add` tasks. The default is `mode = "full"`.
+
+```toml
+[workspace]
+mode = "automations_only"
+```
+
+In this mode, whatever credentials are set (including `GITHUB_TOKEN` and a relay pairing):
+
+- Off: tracker polling, Sentry monitors, `[[estimations]]`, and relay events. `[defaults].tracker` is not required, and `task_query` or `[[teams]]` are ignored.
+- Off: PR review feedback, @mentions, CI fixes, conflict resolution, base sync, auto-merge, and stacked-PR maintenance, on GitHub and GitLab.
+- No task opens a PR. Every `[[automations]]` entry must have `open_pr = false`; one with `open_pr = true` fails config validation. PR flags in `[defaults].worker_task_args` (`--create-pr`, `--auto-review`) are dropped.
+- `devintern worker add` tasks still run, because each one is an explicit operator action. They commit to a local branch in their worktree and do not push or open a PR. Because no task opens a PR, `worker add --after` and `Depends on:` dependencies are rejected; enqueue a follow-up once the task it builds on has finished.
+
+`devintern worker doctor` shows the mode, and its "What this worker will do" section lists each handler as `off (automations-only mode)`. `devintern worker init` does not write this setting; add it to `workspace.toml` yourself.
 
 ## Routing tasks to repositories
 
@@ -168,6 +189,36 @@ Raising either limit above 1 requires `isolation = "best_effort_host"`. This is 
 
 The worker keeps idle PR worktrees for reuse, at most `max_concurrency_per_repo` (minimum 2) per repository, and removes any that have been unused for 24 hours. Worktrees of running jobs are never removed. Each repository gets its own worktree per branch, so repositories that use the same branch name never share one. Two open PRs from the same head branch in one repository do share a worktree. If both need work at the same moment, the second job is deferred without a PR comment and runs on a later pass.
 
+### Memory budget
+
+The generated systemd unit caps the worker's whole cgroup at a share of host RAM, so one heavy job or several concurrent ones cannot exhaust the machine. The defaults are 50% for `MemoryHigh` (throttling), 65% for `MemoryMax` (hard cap), and 15% for swap (0 disables swap):
+
+```toml
+[workspace.execution]
+memory_high_percent = 50
+memory_max_percent = 65
+memory_swap_max_percent = 15
+```
+
+The values are percentages of host RAM, resolved when the systemd unit is written. They cover the worker and every process its runs start in the worker's own cgroup. A run with `AGENT_SANDBOX=docker` is the exception: the agent runs in a guest microVM outside that cgroup, so the hard cap does not bound it, and only the host-level admission check reacts when the host runs low. Changing the percentages takes effect after `devintern worker service install` rewrites and restarts the service. `job_memory_max_percent` caps each job inside that budget (default: half of `memory_max_percent`, below `memory_high_percent`; `0` turns it off). See [Running as a service](./worker.md#memory-limits) for the behavior at the cap. macOS launchd agents have no equivalent limit.
+
+### Daily caps
+
+Caps how much agent work the worker starts per day, for example to keep an unattended subscription login (Codex with a ChatGPT account, Claude with a Pro or Max plan) inside a daily budget. Both are unset by default, meaning no cap:
+
+```toml
+[workspace.execution]
+max_runs_per_day = 20             # agent jobs started per day
+max_agent_minutes_per_day = 480   # total run time per day, in minutes
+```
+
+| Setting                     | What counts                                                                                                                                                                                                                                                   |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `max_runs_per_day`          | Every run the worker starts: task runs, ad-hoc tasks, PR jobs (review replies, mentions, conflict resolution, CI fixes, auto-merge checks), automations, and estimations. A task's verification and auto-review rounds are part of its run and count once. A run deferred by an agent usage limit counts once, when it runs again. |
+| `max_agent_minutes_per_day` | The wall-clock time of those runs, from start to finish, including running ones.                                                                                                                                                                              |
+
+The day is the worker host's local calendar day, and the counts come from the run history, so a restart keeps them. Runs you start by hand with `devintern <TASK>` on this machine count too. When a cap is reached, new jobs wait until local midnight; running jobs are never stopped, so the minutes cap can be exceeded by the jobs already running when it is reached. Raising or removing a cap applies as soon as the worker reloads `workspace.toml`. `devintern worker status` and the dashboard header show today's usage, and the dashboard Overview shows a banner while a cap holds new work.
+
 ## Environment
 
 Secrets live in one owner-only `~/.devintern/.env`: tracker credentials, `GITHUB_TOKEN`, and agent settings. Each repository can layer more on top, highest last:
@@ -189,12 +240,15 @@ Other trackers have no repo-to-project mapping, so set per-repo keys such as `JI
 
 The worker reloads `workspace.toml` a moment after you save it. Work already running finishes with the old config. Send `SIGHUP` to force a reload. A broken edit is logged and the last valid config keeps running.
 
-Most settings apply on reload, including repos, routing rules, queries, team `repo`, automations, estimations, pipelines, concurrency, PR follow-up settings, and [`[notifications]`](notifications.md). These need a restart:
+Most settings apply on reload, including repos, routing rules, queries, team `repo`, automations, estimations, pipelines, concurrency, daily caps, PR follow-up settings, and [`[notifications]`](notifications.md). These need a restart:
 
 - team `name`, `tracker`, `env_file`, and `[teams.env]`
 - `[[error_monitors]]`
 - `[defaults].tracker` and tracker credentials in the workspace `.env`
 - `[worker.schedule]`
 - `[workspace].dashboard` and `dashboard_port`
+- `[workspace].mode`
 
 A reload that changes a restart-only setting is rejected as a whole.
+
+The `memory_high_percent`, `memory_max_percent`, and `memory_swap_max_percent` settings in `[workspace.execution]` are accepted on reload but change nothing yet: only `devintern worker service install` rewrites the systemd unit with the new values (see [Memory limits](./worker.md#memory-limits)). The per-job cap (`job_memory_max_percent`) is resolved when the worker starts, so restart the worker to change it.

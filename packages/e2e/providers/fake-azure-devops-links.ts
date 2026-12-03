@@ -79,3 +79,46 @@ export function workItemTypeStates(statuses: WorkflowStates): {
   const value = [...states].map(([name, category]) => ({ name, category, color: "b2b2b2" }));
   return { count: value.length, value };
 }
+
+/** One `System.State` write the product sent through a work-item PATCH. */
+export interface FakeAzureDevOpsStateWrite {
+  key: string;
+  state: string;
+  /** 200 when applied; 400 when the work-item type has no such state. */
+  status: number;
+}
+
+/**
+ * Check the `System.State` operation of a work-item JSON patch against the
+ * work-item type's states (as {@link workItemTypeStates} serves them).
+ *
+ * Returns undefined when the patch writes no state. Otherwise returns the
+ * write to record and, for a state the type lacks, the 400 body the real
+ * service sends (a rule-validation error; no field is applied).
+ */
+export function checkStateWrite(
+  key: string,
+  operations: unknown[],
+  statuses: WorkflowStates,
+): { write: FakeAzureDevOpsStateWrite; rejection?: Record<string, unknown> } | undefined {
+  const operation = operations.find(
+    (entry): entry is { value?: unknown } =>
+      typeof entry === "object" &&
+      entry !== null &&
+      (entry as { path?: unknown }).path === "/fields/System.State",
+  );
+  if (!operation) return undefined;
+  const state = String(operation.value ?? "");
+  const applied = workItemTypeStates(statuses).value.some((entry) => entry.name === state);
+  const write = { key, state, status: applied ? 200 : 400 };
+  if (applied) return { write };
+  return {
+    write,
+    rejection: {
+      message:
+        "TF401320: Rule Error for field State. Error code: InvalidListValue, HasValues, LimitedToValues, AllowsOldValue, InvalidEmpty.",
+      typeKey: "RuleValidationException",
+      customProperties: { FieldReferenceName: "System.State" },
+    },
+  };
+}

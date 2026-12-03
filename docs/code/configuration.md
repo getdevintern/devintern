@@ -61,6 +61,10 @@ Status transitions and story-point fields go in `[trackers]` in `workspace.toml`
 
 Set `GITHUB_TOKEN` for CLI runs and for workspace automation. A workspace paired with the hosted [relay](./relay.md) receives events through the central [DevIntern AI App](https://github.com/apps/devintern-ai/installations/new); the token stays on your machine and you don't create a GitHub App yourself. Unattended runs also need the [Worker Pilot](./worker.md#worker-pilot-and-licenses) or a `LICENSE_KEY` ([pricing](https://devintern.com/pricing/)).
 
+If `GITHUB_TOKEN` is unset and the [GitHub CLI](https://cli.github.com) is signed in, `devintern init` and `devintern worker init` offer to use `gh auth token` instead of asking you to create a token; `worker init --non-interactive` uses it automatically. Setup validates it with the same repository-access probe as a pasted token and never saves one the probe rejects. For the GitHub tracker a rejected token stops non-interactive setup with the `fix-credentials` next step. For any other tracker it is only the optional PR token, so setup warns and continues — unless the repository check itself needs that token, such as a private HTTPS GitHub remote; then setup fails and restores the files it wrote. In the wizard it falls back to asking for a token, as it does when `gh` is missing or signed out. CI status access is checked separately by `worker doctor` when auto-merge or automatic CI fixes need it.
+
+The saved token is a copy for DevIntern alone. It does not change when `gh` re-authenticates or when you sign in to a different GitHub account. To update it, replace `GITHUB_TOKEN` in the workspace `.env` (`~/.devintern/.env`) or the repo's env file under `~/.devintern/env/`, or re-run setup with a fresh token in an env file passed with `--env-file`.
+
 | What you want                                                                     | Need                                                   |
 | --------------------------------------------------------------------------------- | ------------------------------------------------------ |
 | Implement tickets and open PRs from the CLI                                       | `GITHUB_TOKEN`                                         |
@@ -158,6 +162,8 @@ Run `devintern doctor` first: it checks the runtime, agent CLI, tracker credenti
 - **"Not in a git repository"**: run `git init`, or pass `--no-git`.
 - **`<Harness> CLI not found`**: install the agent CLI and put it on your `PATH`, or set `AGENT_CLI_PATH` / `--agent-path`.
 - **"Unknown agent harness"**: check how `AGENT_HARNESS` is spelled (kebab-case, for example `claude-code`, `deepseek`, `reasonix`). The error message lists every valid name.
+- **"GitHub rejected GITHUB_TOKEN (HTTP 401)"**: the token is mistyped, expired, or revoked. Create a new one (see [GitHub authentication](#github-authentication)) and replace `GITHUB_TOKEN`. In the setup wizard, **edit values** asks for a new token instead of offering to keep the rejected one.
+- **"GITHUB_TOKEN has no access to `owner/repo`"**: the token works but can't see that repository. Check `GITHUB_REPO`, then add the repository under the fine-grained token's **Repository access** (or use a classic token with the `repo` scope). An organization may need to approve the token first.
 - **Push fails with `403`**: your token needs `Contents: Read and write` (see [GitHub authentication](#github-authentication)).
 
 If something looks like a DevIntern bug rather than a configuration problem, file it with `devintern report` ([Reporting bugs](./reporting-bugs.md)).

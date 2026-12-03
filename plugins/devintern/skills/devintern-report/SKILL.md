@@ -81,6 +81,10 @@ Only use `--yes` after the user approved the preview. For scripts, add `--json`;
 
 If submission fails, the command saves the report locally and prints a `--from` retry path. Keep that path and tell the user; do not discard it. If the endpoint is unreachable and the user cannot wait, `--save` the payload and hand over the file instead.
 
+## Automatic defect reports
+
+`[reporting]` in `workspace.toml` controls automatic reports, which are off by default. With `auto_report = true`, DevIntern checks each failed task run and sends a report without a preview when it finds a defect in DevIntern's own code; `contact_email` is the address used while not signed in. The file is read on every failed run, so no restart is needed. Turning it on is consent to send reports, so set it only when the user explicitly asks, never as part of filing one report. See [Automatic defect reports](https://devintern.com/docs/code/reporting-bugs#automatic-defect-reports).
+
 ## Report the outcome
 
 Return the short report id from the command, what was attached, what was omitted, and whether the report is submitted or saved locally. Do not promise a fix or a timeline.

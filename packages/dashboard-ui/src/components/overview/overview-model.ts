@@ -10,7 +10,7 @@ import {
   formatPastTime,
   formatSpan,
 } from "@/lib/utils";
-import type { WorkerStatus } from "@/lib/api";
+import type { DailyCapStatus, WorkerStatus } from "@/lib/api";
 import type {
   OverviewHarnesses,
   OverviewResponse,
@@ -134,7 +134,12 @@ export function harnessSummary(harnesses: OverviewHarnesses): {
   tone: "neutral" | "warning";
 } {
   if (!harnesses.stateAvailable) return { label: "health unknown", tone: "neutral" };
-  if (harnesses.allExhausted) return { label: "all limited", tone: "warning" };
+  if (harnesses.allExhausted) {
+    return {
+      label: harnesses.startFailurePause ? "none available" : "all limited",
+      tone: "warning",
+    };
+  }
   const limited = harnesses.entries.filter((entry) => entry.state === "limited").length;
   if (limited > 0) {
     return { label: `${limited} of ${harnesses.entries.length} limited`, tone: "warning" };
@@ -183,14 +188,29 @@ export type OverviewAlert =
   | { kind: "config-missing"; path: string }
   | { kind: "config-invalid"; path: string; error?: string }
   | { kind: "worker-stopped"; pid?: number }
-  | { kind: "harnesses-exhausted"; resumesAt?: number; resumesWith?: string }
+  | {
+      kind: "harnesses-exhausted";
+      resumesAt?: number;
+      resumesWith?: string;
+      /** Some entry is blocked by a start-failure cooldown, not a usage limit. */
+      startFailurePause?: boolean;
+    }
+  | { kind: "daily-cap-reached"; reason: string; resetsAt: number }
+  | { kind: "restart-pending"; state: "waiting" | "restarting"; running: number }
   | { kind: "stale-polls"; sources: OverviewTrackerSource[] };
 
 /**
- * Derive the alert stack. Stale polls are only raised while the worker runs:
- * a stopped worker explains every stale cursor on its own.
+ * Derive the alert stack. Stale polls and the daily cap are only raised while
+ * the worker runs: a stopped worker explains every stale cursor and idle queue
+ * on its own.
+ *
+ * @param dailyCap - `/api/worker`'s `dailyCap`, absent when no cap is set
  */
-export function overviewAlerts(overview: OverviewResponse, now: number): OverviewAlert[] {
+export function overviewAlerts(
+  overview: OverviewResponse,
+  now: number,
+  dailyCap?: DailyCapStatus,
+): OverviewAlert[] {
   const alerts: OverviewAlert[] = [];
   if (overview.config.status === "missing") {
     alerts.push({ kind: "config-missing", path: overview.config.path });
@@ -208,7 +228,23 @@ export function overviewAlerts(overview: OverviewResponse, now: number): Overvie
     alerts.push({
       kind: "harnesses-exhausted",
       resumesAt: overview.harnesses.resumesAt,
-      resumesWith: resumingHarness(overview.harnesses),
+      ...(overview.harnesses.startFailurePause
+        ? { startFailurePause: true }
+        : { resumesWith: resumingHarness(overview.harnesses) }),
+    });
+  }
+  if (overview.worker.status === "running" && dailyCap?.reached) {
+    alerts.push({
+      kind: "daily-cap-reached",
+      reason: dailyCap.reached,
+      resetsAt: dailyCap.resetsAt,
+    });
+  }
+  if (overview.worker.status === "running" && overview.worker.restartPending) {
+    alerts.push({
+      kind: "restart-pending",
+      state: overview.worker.restartPending.state,
+      running: overview.worker.restartPending.running,
     });
   }
   if (overview.worker.status === "running") {

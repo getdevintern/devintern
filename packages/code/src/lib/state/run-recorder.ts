@@ -16,10 +16,14 @@ import { redactText } from "@devintern/utils";
 import { Database } from "bun:sqlite";
 import { mkdirSync, readdirSync } from "fs";
 import { dirname, join } from "path";
-import { computeRunActivity, hostTimeZone } from "./run-activity";
-import type { RunActivity } from "./run-activity";
+import { hostTimeZone } from "./run-activity";
+import { queryRunStats } from "./run-stats";
+import type { RunStats } from "./run-stats";
 import { configureSqliteConnection } from "./sqlite";
 import { initRunsSchema } from "./run-schema";
+import { listShippedRunCandidates } from "./run-shipped";
+import type { ShippedRunCandidates } from "./run-shipped";
+import { appendStageRow, replaceStageRows } from "./run-stage-rows";
 import { prepareQueueDbDirectory, resolveQueueDbPath } from "./webhook-queue";
 import { runOutputsDir, runOutputsPath } from "../workspace/paths";
 import {
@@ -31,6 +35,11 @@ import {
 } from "./run-outputs";
 import type { RunOutputRecord, StoredRunOutput } from "./run-outputs";
 import { notifyRunFinished } from "../notifications/run-rules";
+import {
+  notifyOrphanedBaseSyncExhausted,
+  ORPHANED_FOLLOW_UP_REASON,
+  settleOrphanedFollowUps,
+} from "./orphaned-follow-ups";
 import { isRunOutcomeClass, isRunWorkStatus } from "./run-outcome";
 import type { RunFailure, RunOutcomeClass, RunWork, RunWorkStatus } from "./run-outcome";
 import type { RunFinishRuleOptions } from "../notifications/run-rules";
@@ -44,6 +53,10 @@ export interface ReapOrphanedRunsOptions {
    * raise a false "will not be retried automatically" alarm.
    */
   notify?: boolean;
+  /** Retry ceiling for follow-up events; defaults to `WEBHOOK_MAX_RETRIES`. */
+  maxRetries?: number;
+  /** Clock override for the sweep and follow-up settlement (tests). */
+  now?: number;
 }
 
 export type RunOrigin =
@@ -72,7 +85,10 @@ export type RunStage =
   | "verify"
   | "auto_review"
   | "change_request"
-  | "outcome";
+  | "delivery"
+  | "outcome"
+  // Optional automatic DevIntern defect report for a failed run.
+  | "defect_report";
 
 export type StageStatus =
   | "succeeded"
@@ -166,10 +182,11 @@ export interface RunStageRecord {
   summary?: string;
   detail?: string; // JSON blob
   createdAt: number;
+  /** When the stage's work began; absent on records written before it was captured. */
+  startedAt?: number;
 }
 
-/** Cap persisted stage detail so a huge agent transcript cannot bloat the DB. */
-const MAX_DETAIL_LENGTH = 50_000;
+export { MAX_DETAIL_LENGTH } from "./run-stage-rows";
 
 export interface RunFilter {
   taskKey?: string;
@@ -177,88 +194,6 @@ export interface RunFilter {
   origin?: RunOrigin;
   automationId?: string;
   outcomeClass?: RunOutcomeClass;
-}
-
-export interface RunStatsWeek {
-  /** ISO date (Monday, UTC) of the week's start. */
-  weekStart: string;
-  count: number;
-}
-
-/** Terminal-status counts for one run origin. */
-export type RunStatsOutcomeCounts = Record<TerminalRunStatus, number>;
-
-/**
- * Run origin left out of the headline rates and the per-harness table. An
- * `auto_merge` run records the merge gate's verdict (escalated = PR left open
- * for a human), not agent quality; see `byOriginStatus.auto_merge`.
- */
-export const STATS_EXCLUDED_ORIGIN: RunOrigin = "auto_merge";
-
-export interface RunStatsHarness {
-  harness: string;
-  /** Runs of every origin except `auto_merge`. */
-  runs: number;
-  succeeded: number;
-  failed: number;
-  escalated: number;
-  /** Median duration of succeeded runs, or null when none finished. */
-  medianDurationMs: number | null;
-}
-
-export interface RunStats {
-  totals: { runs: number; byStatus: Record<RunStatus, number> };
-  /**
-   * Fraction of terminal runs that succeeded, counting every origin except
-   * `auto_merge` (gate verdicts, reported in `byOriginStatus.auto_merge`);
-   * null when there are no such terminal runs.
-   */
-  successRate: number | null;
-  /**
-   * Fraction of terminal runs that escalated, counting every origin except
-   * `auto_merge`; null when there are no such terminal runs.
-   */
-  escalationRate: number | null;
-  /** Counts behind `successRate` and `escalationRate` (terminal, non-`auto_merge` runs). */
-  rateBasis: { terminal: number; succeeded: number; escalated: number };
-  runsPerWeek: RunStatsWeek[];
-  /** Median duration of succeeded non-`auto_merge` runs with a PR; null when none. */
-  medianDurationMs: number | null;
-  byHarness: RunStatsHarness[];
-  byOrigin: Record<RunOrigin, number>;
-  /** Terminal-status counts per origin (all origins, including `auto_merge`). */
-  byOriginStatus: Record<RunOrigin, RunStatsOutcomeCounts>;
-  /** When runs happen: local weekday × hour buckets (starts and busy time) per origin. */
-  activity: RunActivity<RunOrigin>;
-}
-
-/** Statuses that no longer change (excluded: in_progress and deferred-for-retry). */
-const TERMINAL_STATUSES = ["succeeded", "failed", "escalated", "abandoned"] as const;
-type TerminalRunStatus = (typeof TERMINAL_STATUSES)[number];
-
-function isTerminalStatus(status: RunStatus): status is TerminalRunStatus {
-  return (TERMINAL_STATUSES as readonly RunStatus[]).includes(status);
-}
-
-/** ISO date (UTC) of the Monday starting the week that contains `epochMs`. */
-function weekStartIso(epochMs: number): string {
-  const date = new Date(epochMs);
-  // getUTCDay(): 0 = Sunday; shift so Monday starts the week.
-  const daysSinceMonday = (date.getUTCDay() + 6) % 7;
-  const monday = new Date(
-    Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() - daysSinceMonday),
-  );
-  return monday.toISOString().slice(0, 10);
-}
-
-/** Median of a numeric list, or null when empty. */
-function median(values: number[]): number | null {
-  if (values.length === 0) {
-    return null;
-  }
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
 /**
@@ -371,6 +306,7 @@ export class RunStore {
    * @param status - Stage outcome
    * @param summary - One-line human-readable summary
    * @param detail - Structured detail (JSON-stringified), truncated if huge
+   * @param startedAt - Epoch ms when the stage's work began, when known
    */
   addStage(
     runId: number,
@@ -378,19 +314,9 @@ export class RunStore {
     status: StageStatus,
     summary?: string,
     detail?: string,
+    startedAt?: number,
   ): void {
-    this.db.run(
-      `INSERT INTO run_stages (run_id, stage, status, summary, detail, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      [
-        runId,
-        stage,
-        status,
-        summary ?? null,
-        detail ? detail.slice(0, MAX_DETAIL_LENGTH) : null,
-        Date.now(),
-      ],
-    );
+    appendStageRow(this.db, runId, { stage, status, summary, detail, startedAt });
   }
 
   /**
@@ -400,13 +326,15 @@ export class RunStore {
    * fact that contradicts it (for example, finalize writes the incomplete
    * summary after the implementation stage already recorded success). Replacing
    * instead of appending keeps the stage timeline and the latest-stage lookup
-   * consistent: the corrected status is the only one a reader sees.
+   * consistent: the corrected status is the only one a reader sees. The row
+   * keeps the replaced row's start unless `startedAt` is given.
    *
    * @param runId - Run id
    * @param stage - Pipeline stage name
    * @param status - Corrected stage outcome
    * @param summary - One-line human-readable summary
    * @param detail - Structured detail (JSON-stringified), truncated if huge
+   * @param startedAt - Epoch ms when the stage's work began, when known
    */
   replaceStage(
     runId: number,
@@ -414,22 +342,9 @@ export class RunStore {
     status: StageStatus,
     summary?: string,
     detail?: string,
+    startedAt?: number,
   ): void {
-    this.db.transaction(() => {
-      this.db.run(`DELETE FROM run_stages WHERE run_id = ? AND stage = ?`, [runId, stage]);
-      this.db.run(
-        `INSERT INTO run_stages (run_id, stage, status, summary, detail, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-        [
-          runId,
-          stage,
-          status,
-          summary ?? null,
-          detail ? detail.slice(0, MAX_DETAIL_LENGTH) : null,
-          Date.now(),
-        ],
-      );
-    })();
+    replaceStageRows(this.db, runId, { stage, status, summary, detail, startedAt });
   }
 
   /**
@@ -642,8 +557,10 @@ export class RunStore {
           )
           .get(taskKey) as { id: number; status: string } | null;
         if (!latest || latest.status !== "deferred") return null;
+        // Keep the time the run deferred; the wait before the cancel is not agent time.
         this.db.run(
-          `UPDATE runs SET status = 'abandoned', outcome_reason = ?, finished_at = ?, step_active = 0
+          `UPDATE runs SET status = 'abandoned', outcome_reason = ?,
+             finished_at = COALESCE(finished_at, ?), step_active = 0
            WHERE id = ? AND status = 'deferred'`,
           [reason, Date.now(), latest.id],
         );
@@ -687,9 +604,9 @@ export class RunStore {
    * @returns Ids of the runs reaped by this call
    */
   reapOrphanedRunIds(options: ReapOrphanedRunsOptions = {}): number[] {
-    const reason = "orphaned: worker exited before the run finished";
-    const now = Date.now();
-    const reapedIds = this.db
+    const reason = ORPHANED_FOLLOW_UP_REASON;
+    const now = options.now ?? Date.now();
+    const { reapedIds, exhausted } = this.db
       .transaction(() => {
         // Select inside the immediate transaction and update per id so a
         // concurrent writer (an outlived subprocess committing `finishRun`)
@@ -718,9 +635,18 @@ export class RunStore {
             ids.push(orphan.id);
           }
         }
-        return ids;
+        // Settle the consumed attempt here so a crash cannot split the two.
+        const reapedRuns = ids.flatMap((id) => this.getRun(id) ?? []);
+        const settled = settleOrphanedFollowUps(this.db, reapedRuns, {
+          now,
+          notify: false,
+          ...(options.maxRetries === undefined ? {} : { maxRetries: options.maxRetries }),
+        });
+        return { reapedIds: ids, exhausted: settled };
       })
       .immediate();
+    // Notifications after the commit, so listeners never see uncommitted work.
+    notifyOrphanedBaseSyncExhausted(this.db, exhausted, now);
     // Reaped runs never reached `endRun`, so their outputs files are still on disk.
     this.ingestSettledRunOutputs();
     // A reaped run is a failed run nothing retried: evaluate the finish rules
@@ -848,14 +774,16 @@ export class RunStore {
   }
 
   /**
-   * Latest run per task key, using the same ordering as {@link listRuns}
-   * (started_at DESC, id DESC). One query for all keys instead of one per key.
+   * Latest run per task key or PR web URL, ordered like {@link listRuns}
+   * (started_at DESC, id DESC). One query for all values; `pr_url` has no
+   * index, which is fine at the run counts a worker keeps.
    *
-   * @param taskKeys - Task keys to look up; duplicates are ignored
+   * @param column - Run column to group by
+   * @param values - Values to look up; duplicates are ignored
    */
-  latestRunByTaskKey(taskKeys: string[]): Map<string, RunRecord> {
+  latestRunBy(column: "task_key" | "pr_url", values: string[]): Map<string, RunRecord> {
     const map = new Map<string, RunRecord>();
-    const keys = [...new Set(taskKeys)];
+    const keys = [...new Set(values)];
     if (keys.length === 0) {
       return map;
     }
@@ -864,17 +792,14 @@ export class RunStore {
       .query(
         `SELECT * FROM (
            SELECT *, ROW_NUMBER() OVER (
-             PARTITION BY task_key ORDER BY started_at DESC, id DESC
+             PARTITION BY ${column} ORDER BY started_at DESC, id DESC
            ) AS rn
-           FROM runs WHERE task_key IN (${placeholders})
+           FROM runs WHERE ${column} IN (${placeholders})
          ) WHERE rn = 1`,
       )
       .all(...keys) as Record<string, unknown>[];
     for (const row of rows) {
-      const run = this.rowToRun(row);
-      if (run.taskKey) {
-        map.set(run.taskKey, run);
-      }
+      map.set(row[column] as string, this.rowToRun(row));
     }
     return map;
   }
@@ -905,121 +830,12 @@ export class RunStore {
    * @param timeZone - IANA zone for the activity buckets (default: worker host zone)
    */
   getStats(windowMs: number | null, timeZone: string = hostTimeZone()): RunStats {
-    const now = Date.now();
-    const since = windowMs === null ? 0 : now - windowMs;
-    const rows = this.db
-      .query(
-        `SELECT origin, harness, status, pr_url, started_at, finished_at
-         FROM runs WHERE started_at >= ? ORDER BY started_at ASC`,
-      )
-      .all(since) as {
-      origin: RunOrigin;
-      harness: string | null;
-      status: RunStatus;
-      pr_url: string | null;
-      started_at: number;
-      finished_at: number | null;
-    }[];
+    return queryRunStats(this.db, windowMs, timeZone);
+  }
 
-    const byStatus: Record<RunStatus, number> = {
-      in_progress: 0,
-      succeeded: 0,
-      failed: 0,
-      deferred: 0,
-      escalated: 0,
-      abandoned: 0,
-    };
-    const byOrigin: Record<RunOrigin, number> = {
-      task: 0,
-      error_monitor: 0,
-      pr_mention: 0,
-      ci_fix: 0,
-      conflict_resolution: 0,
-      auto_merge: 0,
-      scheduled: 0,
-      estimate: 0,
-      manual: 0,
-      local: 0,
-    };
-    const byOriginStatus = Object.fromEntries(
-      Object.keys(byOrigin).map((origin) => [
-        origin,
-        { succeeded: 0, failed: 0, escalated: 0, abandoned: 0 },
-      ]),
-    ) as Record<RunOrigin, RunStatsOutcomeCounts>;
-    const rateBasis = { terminal: 0, succeeded: 0, escalated: 0 };
-    const weekCounts = new Map<string, number>();
-    const harnesses = new Map<
-      string,
-      { runs: number; byStatus: Map<RunStatus, number>; durations: number[] }
-    >();
-    const durations: number[] = [];
-
-    for (const row of rows) {
-      byStatus[row.status] += 1;
-      byOrigin[row.origin] = (byOrigin[row.origin] ?? 0) + 1;
-
-      const week = weekStartIso(row.started_at);
-      weekCounts.set(week, (weekCounts.get(week) ?? 0) + 1);
-
-      const counted = row.origin !== STATS_EXCLUDED_ORIGIN;
-      if (isTerminalStatus(row.status)) {
-        byOriginStatus[row.origin] ??= { succeeded: 0, failed: 0, escalated: 0, abandoned: 0 };
-        byOriginStatus[row.origin][row.status] += 1;
-        if (counted) {
-          rateBasis.terminal += 1;
-          if (row.status === "succeeded") rateBasis.succeeded += 1;
-          if (row.status === "escalated") rateBasis.escalated += 1;
-        }
-      }
-
-      // Median duration and per-harness rows describe agent work, so they skip
-      // auto-merge gate verdicts (which always carry the PR they checked).
-      if (!counted) continue;
-
-      if (row.status === "succeeded" && row.finished_at !== null && row.pr_url) {
-        durations.push(row.finished_at - row.started_at);
-      }
-
-      const harnessKey = row.harness ?? "unknown";
-      let harness = harnesses.get(harnessKey);
-      if (!harness) {
-        harness = { runs: 0, byStatus: new Map(), durations: [] };
-        harnesses.set(harnessKey, harness);
-      }
-      harness.runs += 1;
-      harness.byStatus.set(row.status, (harness.byStatus.get(row.status) ?? 0) + 1);
-
-      if (row.status === "succeeded" && row.finished_at !== null) {
-        harness.durations.push(row.finished_at - row.started_at);
-      }
-    }
-
-    const { terminal } = rateBasis;
-
-    return {
-      totals: { runs: rows.length, byStatus },
-      successRate: terminal > 0 ? rateBasis.succeeded / terminal : null,
-      escalationRate: terminal > 0 ? rateBasis.escalated / terminal : null,
-      rateBasis,
-      runsPerWeek: [...weekCounts.entries()]
-        .sort(([a], [b]) => a.localeCompare(b))
-        .map(([weekStart, count]) => ({ weekStart, count })),
-      medianDurationMs: median(durations),
-      byHarness: [...harnesses.entries()]
-        .sort(([, a], [, b]) => b.runs - a.runs)
-        .map(([harness, data]) => ({
-          harness,
-          runs: data.runs,
-          succeeded: data.byStatus.get("succeeded") ?? 0,
-          failed: data.byStatus.get("failed") ?? 0,
-          escalated: data.byStatus.get("escalated") ?? 0,
-          medianDurationMs: median(data.durations),
-        })),
-      byOrigin,
-      byOriginStatus,
-      activity: computeRunActivity(rows, timeZone, since, now),
-    };
+  /** Succeeded auto-merge and automation runs for the stats "shipped" metric. */
+  listShippedRunCandidates(since: number): ShippedRunCandidates {
+    return listShippedRunCandidates(this.db, since);
   }
 
   /**
@@ -1039,6 +855,7 @@ export class RunStore {
       summary: (row.summary as string | null) ?? undefined,
       detail: (row.detail as string | null) ?? undefined,
       createdAt: row.created_at as number,
+      ...(typeof row.started_at === "number" ? { startedAt: row.started_at } : {}),
     }));
   }
 
@@ -1209,22 +1026,42 @@ export function beginRunStep(step: string): () => void {
   }
 }
 
+/** Stage outcome, summary, detail, and when its work began (the dashboard orders by it). */
+interface RunStageInput {
+  status: StageStatus;
+  summary?: string;
+  detail?: unknown;
+  startedAt?: number;
+}
+
 /**
  * Record a pipeline stage for the current run (no-op when no run is active).
  *
  * @param stage - Pipeline stage name
  * @param data - Stage outcome, summary, and optional structured detail
  */
-export function recordRunStage(
-  stage: RunStage,
-  data: { status: StageStatus; summary?: string; detail?: unknown },
-): void {
-  if (currentStore === null || currentRunId === null) {
+export function recordRunStage(stage: RunStage, data: RunStageInput): void {
+  if (currentRunId !== null) {
+    recordStageForRun(currentRunId, stage, data);
+  }
+}
+
+/**
+ * Append a stage to a specific run, even one that ended: post-run consumers
+ * (automatic defect reports) run after {@link endRun}. No-op without a store.
+ *
+ * @param runId - Run id captured before the run ended
+ * @param stage - Pipeline stage name
+ * @param data - Stage outcome, summary, and optional structured detail
+ */
+export function recordStageForRun(runId: number, stage: RunStage, data: RunStageInput): void {
+  if (currentStore === null) {
     return;
   }
   try {
     const detail = data.detail === undefined ? undefined : JSON.stringify(data.detail);
-    currentStore.addStage(currentRunId, stage, data.status, data.summary, detail);
+    const { status, summary, startedAt } = data;
+    currentStore.addStage(runId, stage, status, summary, detail, startedAt);
   } catch (error) {
     warnOnce(`stage:${stage}`, error);
   }
@@ -1242,16 +1079,14 @@ export function recordRunStage(
  * @param stage - Pipeline stage name
  * @param data - Corrected stage outcome, summary, and optional structured detail
  */
-export function replaceRunStage(
-  stage: RunStage,
-  data: { status: StageStatus; summary?: string; detail?: unknown },
-): void {
+export function replaceRunStage(stage: RunStage, data: RunStageInput): void {
   if (currentStore === null || currentRunId === null) {
     return;
   }
   try {
     const detail = data.detail === undefined ? undefined : JSON.stringify(data.detail);
-    currentStore.replaceStage(currentRunId, stage, data.status, data.summary, detail);
+    const { status, summary, startedAt } = data;
+    currentStore.replaceStage(currentRunId, stage, status, summary, detail, startedAt);
   } catch (error) {
     warnOnce(`stage:${stage}`, error);
   }

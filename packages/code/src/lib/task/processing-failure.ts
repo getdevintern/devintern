@@ -1,5 +1,6 @@
 import { isMarkdownFilePath } from "@devintern/task-trackers";
 import { runContext } from "../cli/context";
+import type { ActiveTaskContext } from "../cli/context";
 import { getTodoStatusForProject, loadProjectSettings } from "../config/project-settings";
 import { RUN_ORIGIN_ENV } from "../observability/analytics";
 import { reportTaskFailure } from "./failure-feedback";
@@ -44,4 +45,45 @@ export async function reportProcessingFailure(taskKey: string, reason: string): 
     log: console.log,
     warn: console.warn,
   });
+}
+
+/**
+ * The status a run that did not complete hands its ticket back to: the
+ * status recorded before the In Progress transition (markdown files), else
+ * the project's configured To Do status.
+ */
+function readyStatusFor(context: ActiveTaskContext): string | undefined {
+  return (
+    context.restoreStatus?.trim() ||
+    getTodoStatusForProject(context.projectKey, loadProjectSettings())?.trim() ||
+    undefined
+  );
+}
+
+/**
+ * Hand a deferred ticket back to its ready status. A deferred run (usage
+ * limit, agent CLI that could not start) is retried by re-running the
+ * acquirer's query, so a ticket left In Progress would no longer match a
+ * status-based query and never be picked up again. No failure comment: a
+ * deferral is not a failed attempt. Best-effort and never throws.
+ */
+export async function returnDeferredTaskToReady(): Promise<void> {
+  const context = runContext.activeTaskContext;
+  if (!context) return;
+  if (!context.movedToInProgress && context.restoreStatus === undefined) return;
+  const { taskKey } = context;
+  // Ad-hoc `worker add` runs have no tracker ticket to move (see above).
+  if (process.env[RUN_ORIGIN_ENV] === "local") return;
+  try {
+    const status = readyStatusFor(context);
+    if (!status) return;
+    await context.tracker.transitionStatus(taskKey, status);
+    context.movedToInProgress = false;
+    context.restoreStatus = undefined;
+    console.log(`🔄 Moved ${taskKey} back to '${status}' so the deferred run is picked up again`);
+  } catch (error) {
+    console.warn(
+      `⚠️  Failed to move ${taskKey} back to its ready status: ${(error as Error).message}`,
+    );
+  }
 }

@@ -73,7 +73,9 @@ describe("devintern automations CLI", () => {
 
     const config = loadWorkspaceConfig(configPath);
     expect(config.automations.map((entry) => entry.id)).toEqual(["dependency-security"]);
-    expect(config.automations[0]?.prompt).toContain("\n");
+    expect(config.automations[0]?.promptFile).toBe("prompts/dependency-security.md");
+    expect(stdout).toContain(`Prompt: ${join(dir, "prompts", "dependency-security.md")}`);
+    expect(readFileSync(join(dir, "prompts", "dependency-security.md"), "utf8")).toContain("\n");
   });
 
   test("add installs into the exact config file named by --workspace", async () => {

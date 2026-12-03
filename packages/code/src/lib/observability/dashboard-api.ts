@@ -11,10 +11,10 @@
  * state instead of failing, so the dashboard always renders.
  */
 
+import { randomUUID } from "crypto";
 import { existsSync } from "fs";
 import { resolve } from "path";
 
-import { LockManager } from "../lock-manager";
 import type {
   AutomationScheduleStatus,
   DashboardAutomationActions,
@@ -24,15 +24,10 @@ import { RunStore } from "../state/run-recorder";
 import { RUN_OUTCOME_CLASSES, isRunOutcomeClass } from "../state/run-outcome";
 import type { RunOutcomeClass } from "../state/run-outcome";
 import { hostTimeZone, isValidTimeZone } from "../state/run-activity";
-import type {
-  RunOrigin,
-  RunRecord,
-  RunStageRecord,
-  RunStats,
-  RunStatus,
-} from "../state/run-recorder";
+import type { RunOrigin, RunRecord, RunStageRecord, RunStatus } from "../state/run-recorder";
 import { InjectedTaskStore } from "../state/injected-tasks";
 import { readRunLineage } from "../state/run-lineage";
+import { readTaskDependents } from "./task-links";
 import type { InjectedTask } from "../state/injected-tasks";
 import type { ScheduleSnapshot } from "../worker/schedule";
 import type { QueuedJobSnapshot } from "../worker/supervisor";
@@ -46,9 +41,10 @@ import type {
   RetryActor,
   RetryEligibility,
   RetryKind,
-  RunRetryAuditEntry,
   SpawnedRetryProcess,
 } from "../state/run-retry";
+import { resolveRetryResults } from "../state/run-retry-results";
+import type { RunRetryAuditEntryWithResult } from "../state/run-retry-results";
 import { readWorkerLogs } from "./worker-logs";
 import type { LogEntry, WorkerLogLevel, WorkerLogsResult } from "./worker-logs";
 import { harnessLogsDir, listHarnessLogs, readHarnessLogContent } from "./harness-logs";
@@ -62,8 +58,6 @@ import {
 } from "../workspace/injected-recovery";
 import { resolveWorkspaceDir } from "../workspace/paths";
 import { relayWorkerView } from "../relay/worker-identity";
-import { lastExitView, readWorkerLifecycle, stoppedWorkerExit } from "../worker/lifecycle";
-import type { WorkerLastExitView } from "../worker/lifecycle";
 import {
   readDashboardQueueStatuses,
   readDashboardRelayStats,
@@ -72,7 +66,7 @@ import {
 } from "./dashboard-db";
 import { WorkerState } from "../state/worker-state";
 import type { Cursor } from "../state/worker-state";
-import { DEFAULT_MERGED_PR_LIMIT, parseAgentPrsQuery, toAgentPrView } from "./dashboard-agent-prs";
+import { DEFAULT_MERGED_PR_LIMIT, parseAgentPrsQuery, toAgentPrViews } from "./dashboard-agent-prs";
 import type { AgentPrView } from "./dashboard-agent-prs";
 import { deriveTaskTitle } from "./task-title";
 import {
@@ -80,10 +74,16 @@ import {
   readConfiguredSourceHealth,
 } from "./dashboard-sources";
 import type { ConfiguredSource, DashboardSourcesResult } from "./dashboard-sources";
+import { readStats } from "./dashboard-stats";
+import type { DashboardStats } from "./dashboard-stats";
 import { scheduledJobRunFilter, toAutomationView } from "./dashboard-automation-view";
 import type { DashboardAutomationView } from "./dashboard-automation-view";
 import { RUN_ORIGINS, RUN_STATUSES } from "./dashboard-run-filters";
 import { withAgentStartFailures } from "./agent-start-health";
+import { withDailyCap } from "../worker/daily-cap";
+import { resolveWorkerStatus } from "./dashboard-worker-status";
+export { resolveWorkerStatus };
+export type { WorkerStatusView } from "./dashboard-worker-status";
 
 const STATS_WINDOWS: Record<string, number | null> = {
   "7d": 7 * 24 * 60 * 60 * 1000,
@@ -98,9 +98,6 @@ const MAX_LIMIT = 200;
 const LOG_LEVELS: (WorkerLogLevel | "all")[] = ["all", "info", "warn", "error"];
 const DEFAULT_LOG_LIMIT = 500;
 const MAX_LOG_LIMIT = 1000;
-
-/** Name of the worker daemon's lock file (see `startWorker`). */
-const WORKER_LOCK_FILE = ".worker.lock";
 
 export interface ApiResponse {
   status: number;
@@ -169,8 +166,11 @@ export interface RunRetryInfo {
    */
   kind?: RetryKind;
   reason?: string;
-  /** Recent dashboard retries of this run, most recent first. */
-  audit: RunRetryAuditEntry[];
+  /**
+   * Recent dashboard retries of this run, most recent first, each with the
+   * run it produced once that run has started.
+   */
+  audit: RunRetryAuditEntryWithResult[];
 }
 
 /** A log entry extended with the latest matching run, when one exists. */
@@ -201,20 +201,6 @@ export interface WorkerQueueStats {
   injected: QueueStatusCounts;
   /** Retries scheduled by the dashboard's Retry action. */
   retries: QueueStatusCounts;
-}
-
-/** Worker liveness as reported by `GET /api/worker`. */
-export type WorkerLiveness = "running" | "stopped" | "unknown";
-
-export interface WorkerStatusView {
-  status: WorkerLiveness;
-  pid?: number;
-  startedAt?: string;
-  /** Lock file the status was read from; absent when undeterminable. */
-  lockFile?: string;
-  reason?: "pid-namespace"; // `unknown` because the lock owner is in another PID namespace
-  /** Additive: how the last worker ended (clean stop or failed start), when stopped. */
-  lastExit?: WorkerLastExitView;
 }
 
 export type { AgentPrView, OpenAgentPrView } from "./dashboard-agent-prs";
@@ -449,15 +435,19 @@ export class DashboardData {
   /** Eligibility plus audit history for a run's retry action. */
   getRetryInfo(runId: number): RunRetryInfo | null {
     const detail = this.getRunDetail(runId);
-    if (!detail) {
-      return null;
-    }
-    const eligibility = resolveRetryEligibility(this, detail.run);
+    return detail ? this.retryInfoFor(detail.run) : null;
+  }
+
+  /** Retry info for a loaded run; each audit entry carries the run it produced. */
+  retryInfoFor(run: RunRecord): RunRetryInfo {
+    const eligibility = resolveRetryEligibility(this, run);
     return {
       eligible: eligibility.eligible,
       kind: eligibility.kind,
       reason: eligibility.reason,
-      audit: this.getRetryAuditStore().listForRun(runId),
+      audit: resolveRetryResults(run, this.getRetryAuditStore().listForRun(run.id), (filter) =>
+        this.read([], (stores) => stores.runs.listRuns(filter)),
+      ),
     };
   }
 
@@ -593,8 +583,8 @@ export class DashboardData {
     this.inflightAutomationRuns.delete(automationId);
   }
 
-  getStats(windowMs: number | null, timeZone?: string): RunStats | null {
-    return this.read(null, (stores) => stores.runs.getStats(windowMs, timeZone));
+  getStats(windowMs: number | null, timeZone?: string): DashboardStats | null {
+    return this.read(null, (stores) => readStats(stores.runs, stores.state, windowMs, timeZone));
   }
 
   getQueueStats(): WorkerQueueStats {
@@ -618,7 +608,7 @@ export class DashboardData {
    */
   getOpenAgentPrs(): AgentPrView[] {
     return this.read([], (stores) =>
-      stores.state.listOpenAgentChangeRequests().map((pr) => toAgentPrView(pr)),
+      toAgentPrViews(stores.state.listOpenAgentChangeRequests(), stores.runs),
     );
   }
 
@@ -631,7 +621,7 @@ export class DashboardData {
    */
   getMergedAgentPrs(limit: number = DEFAULT_MERGED_PR_LIMIT): AgentPrView[] {
     return this.read([], (stores) =>
-      stores.state.listMergedAgentChangeRequests(limit).map((pr) => toAgentPrView(pr)),
+      toAgentPrViews(stores.state.listMergedAgentChangeRequests(limit), stores.runs),
     );
   }
 
@@ -667,12 +657,12 @@ export class DashboardData {
     const keys = [
       ...new Set(result.entries.flatMap((entry) => (entry.taskKey ? [entry.taskKey] : []))),
     ];
-    // One batched lookup for all keys (see RunStore.latestRunByTaskKey) —
+    // One batched lookup for all keys (see RunStore.latestRunBy) —
     // per-key queries here would mean up to MAX_LOG_LIMIT queries per poll.
     const runsByKey = this.read<Map<string, { id: number; status: RunStatus | undefined }>>(
       new Map(),
       (stores) => {
-        const latest = stores.runs.latestRunByTaskKey(keys);
+        const latest = stores.runs.latestRunBy("task_key", keys);
         const trimmed = new Map<string, { id: number; status: RunStatus | undefined }>();
         for (const [key, run] of latest) {
           trimmed.set(key, { id: run.id, status: run.status });
@@ -887,12 +877,15 @@ export async function handleRetryRun(
 
   if (data.retryMode === "schedule") {
     const store = data.getScheduledRetryStore();
+    // Shared by the queued row and its audit entry, so the entry links to the run.
+    const queueClaim = randomUUID();
     const scheduled = store.schedule({
       taskKey,
       runId: id,
       team: run.team,
       repo: run.repo,
       actor: actorLabel,
+      queueClaim,
     });
     if (!scheduled.scheduled) {
       return conflict(`a retry of ${taskKey} is already scheduled or running`);
@@ -903,6 +896,7 @@ export async function handleRetryRun(
       actor: actorLabel,
       action: "scheduled",
       message: "queued for the worker",
+      queueClaim,
     });
     return {
       status: 202,
@@ -942,6 +936,7 @@ export async function handleRetryRun(
     action: "triggered",
     command: spawned.command,
     pid: spawned.pid,
+    ...(spawned.queueClaim ? { queueClaim: spawned.queueClaim } : {}),
   });
 
   return {
@@ -1250,13 +1245,7 @@ export function handleRunDetail(data: DashboardData, idParam: string): ApiRespon
   if (!detail) {
     return { status: 404, body: { error: `run ${id} not found` } };
   }
-  const eligibility = resolveRetryEligibility(data, detail.run);
-  const retry: RunRetryInfo = {
-    eligible: eligibility.eligible,
-    kind: eligibility.kind,
-    reason: eligibility.reason,
-    audit: data.getRetryAuditStore().listForRun(id),
-  };
+  const retry = data.retryInfoFor(detail.run);
   return {
     status: 200,
     body: {
@@ -1266,6 +1255,7 @@ export function handleRunDetail(data: DashboardData, idParam: string): ApiRespon
       harnessLogs: data.listRunHarnessLogs(id),
       artifacts: data.listRunArtifacts(id),
       lineage: readRunLineage(data.dbPath, data.queueDbPath, detail.run),
+      blocks: readTaskDependents(data.dbPath, data.queueDbPath, detail.run.taskKey),
     },
   };
 }
@@ -1377,38 +1367,6 @@ export function handleStats(data: DashboardData, params: URLSearchParams): ApiRe
 }
 
 /**
- * Resolve worker liveness from the workspace lock (`<workspace>/.worker.lock`).
- *
- * `stopped` when the lock's pid is dead. No readable lock means `unknown`, as
- * does a lock from another PID namespace with a fresh heartbeat (read inside a
- * sandbox), which also reports `reason: "pid-namespace"`. Without a lock, a
- * lifecycle record (clean stop, failed start) makes it `stopped` + `lastExit`.
- *
- * @param workspaceDir - Workspace home holding the worker lock
- */
-export function resolveWorkerStatus(
-  workspaceDir: string = resolveWorkspaceDir(),
-): WorkerStatusView {
-  const lock = LockManager.readLockStatus(workspaceDir, WORKER_LOCK_FILE);
-  const record = readWorkerLifecycle(workspaceDir);
-  if (!lock) {
-    if (!record) return { status: "unknown" };
-    const lastExit = lastExitView(record);
-    return { status: "stopped", ...(lastExit ? { lastExit } : {}) };
-  }
-  const unknown = lock.running === "unknown";
-  const lastExit = lock.running === false ? stoppedWorkerExit(record, lock.startedAt) : undefined;
-  return {
-    status: unknown ? "unknown" : lock.running ? "running" : "stopped",
-    pid: lock.pid,
-    startedAt: lock.startedAt,
-    lockFile: lock.path,
-    ...(unknown ? { reason: "pid-namespace" as const } : {}),
-    ...(lastExit ? { lastExit } : {}),
-  };
-}
-
-/**
  * `GET /api/worker` — worker liveness, queue counts, agent PRs, poll cursors,
  * and automation source health.
  *
@@ -1446,6 +1404,8 @@ export function handleWorkerStatus(data: DashboardData, serverPid?: number): Api
       ...(sources.error !== undefined ? { sourcesError: sources.error } : {}),
       // Additive, only when present: tasks whose agent CLI failed to start.
       ...withAgentStartFailures(data.dbPath),
+      // Additive, only when a per-day cap is configured: today's usage.
+      ...withDailyCap(data.workspaceDir, data.dbPath),
     },
   };
 }

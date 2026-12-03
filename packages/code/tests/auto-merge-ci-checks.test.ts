@@ -61,7 +61,7 @@ describe("evaluateCiChecks", () => {
       problem: "no-checks",
       message: NO_CI_CHECKS_MESSAGE,
     });
-    expect(evaluateCiChecks([], { requireSuccess: false })).toEqual({ ready: true });
+    expect(evaluateCiChecks([], { requireSuccess: false })).toEqual({ ready: true, passed: false });
   });
 
   test("failing beats pending, and pending beats a missing success", () => {
@@ -93,7 +93,11 @@ describe("evaluateCiChecks", () => {
         ],
         strict,
       ),
-    ).toEqual({ ready: true });
+    ).toEqual({ ready: true, passed: true });
+    expect(evaluateCiChecks([{ name: "n", state: "neutral" }], { requireSuccess: false })).toEqual({
+      ready: true,
+      passed: false,
+    });
   });
 });
 

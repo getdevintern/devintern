@@ -4,7 +4,11 @@ import { rmSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 
-import { CiFailureWatcherAcquirer, truncateCiLogs } from "../src/lib/acquirers/ci-failure-watcher";
+import {
+  CiFailureWatcherAcquirer,
+  CI_FIX_INCOMPLETE_REASON,
+  truncateCiLogs,
+} from "../src/lib/acquirers/ci-failure-watcher";
 import type {
   CiFailureWatcherGitHub,
   PolledCiPr,
@@ -16,6 +20,8 @@ import type { CiConditionalResult } from "../src/lib/code-host/ci-provider";
 import type { CiFixResult } from "../src/lib/acquirers/ci-failure-watcher";
 import { WebhookQueue } from "../src/lib/state/webhook-queue";
 import { WorkerState } from "../src/lib/state/worker-state";
+import { RunStore } from "../src/lib/state/run-recorder";
+import { settleInProgressCiFixRun } from "../src/lib/state/orphaned-follow-ups";
 
 describe("truncateCiLogs", () => {
   test("returns null for empty input", () => {
@@ -178,6 +184,7 @@ describe("CiFailureWatcherAcquirer", () => {
   ) {
     const fixed: string[] = [];
     const comments: string[] = [];
+    const settled: string[] = [];
     const base = makeGithub(gh);
     const github: CiFailureWatcherGitHub = {
       ...base,
@@ -194,6 +201,9 @@ describe("CiFailureWatcherAcquirer", () => {
         fixed.push(`${repo}#${n}`);
         return overrides.fixResults?.shift() ?? true;
       },
+      settleCiFixRun: (repo, n) => {
+        settled.push(`${repo}#${n}`);
+      },
       enabled: overrides.enabled,
       now: overrides.now,
       verbose: false,
@@ -202,7 +212,7 @@ describe("CiFailureWatcherAcquirer", () => {
       options.maxAttempts = overrides.maxAttempts;
     }
     const acquirer = new CiFailureWatcherAcquirer(options);
-    return { acquirer, fixed, comments };
+    return { acquirer, fixed, comments, settled };
   }
 
   const sha1 = "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111";
@@ -230,6 +240,39 @@ describe("CiFailureWatcherAcquirer", () => {
     // Same failure next tick is deduped.
     await acquirer.tick();
     expect(fixed).toEqual(["acme/widgets#42"]);
+  });
+
+  test("a failed fix settles the child's open run so a restart counts it once", async () => {
+    workerState.recordAgentPr({ repo: "acme/widgets", prNumber: 42 });
+    const runStore = new RunStore(dbPath);
+    const runId = runStore.createRun({ origin: "ci_fix", repo: "acme/widgets", prNumber: 42 });
+    const gh: FakeGitHubState = {
+      prState: "open",
+      headSha: sha1,
+      workflowRuns: [failingRun(101)],
+    };
+    const acquirer = new CiFailureWatcherAcquirer({
+      intervalSeconds: 60,
+      workerState,
+      queue,
+      provider: createGitHubCiProvider(makeGithub(gh)),
+      fixPr: async () => false,
+      settleCiFixRun: (repo, prNumber) => {
+        settleInProgressCiFixRun(runStore, repo, prNumber, CI_FIX_INCOMPLETE_REASON);
+      },
+    });
+
+    try {
+      await acquirer.tick();
+      expect(workerState.getCiFixState("acme/widgets", 42).consecutiveFailures).toBe(1);
+      expect(runStore.getRun(runId)?.status).toBe("failed");
+
+      // The restart reap has no orphan left, so the budget stays at one.
+      expect(runStore.reapOrphanedRunIds({ maxRetries: 3 })).toEqual([]);
+      expect(workerState.getCiFixState("acme/widgets", 42).consecutiveFailures).toBe(1);
+    } finally {
+      runStore.close();
+    }
   });
 
   test("a PR 404 keeps the CI watch when the credential loses access", async () => {
@@ -1182,6 +1225,106 @@ describe("CiFailureWatcherAcquirer", () => {
     expect(fixed).toHaveLength(2);
     expect(queue.hasProcessed("github:ci", `action:acme/widgets#42:${sha1}:825`)).toBe(true);
     expect(comments).toHaveLength(0);
+  });
+
+  async function captureLogs(run: () => Promise<void>): Promise<string[]> {
+    const lines: string[] = [];
+    const originalLog = console.log;
+    const originalWarn = console.warn;
+    console.log = (...args: unknown[]) => {
+      lines.push(args.join(" "));
+    };
+    console.warn = (...args: unknown[]) => {
+      lines.push(args.join(" "));
+    };
+    try {
+      await run();
+    } finally {
+      console.log = originalLog;
+      console.warn = originalWarn;
+    }
+    return lines;
+  }
+
+  test("a superseded repair keeps the budget, settles nothing, and logs a skip", async () => {
+    workerState.recordAgentPr({ repo: "acme/widgets", prNumber: 42 });
+    const gh: FakeGitHubState = {
+      prState: "open",
+      headSha: sha1,
+      workflowRuns: [failingRun(826)],
+    };
+    const { acquirer, fixed, comments, settled } = makeAcquirer(gh, {
+      fixResults: ["superseded"],
+    });
+
+    const lines = await captureLogs(() => acquirer.tick());
+    expect(fixed).toHaveLength(1);
+    expect(workerState.getCiFixState("acme/widgets", 42).consecutiveFailures).toBe(0);
+    expect(comments).toHaveLength(0);
+    expect(settled).toEqual([]);
+    expect(lines.some((line) => line.includes("did not complete"))).toBe(false);
+    expect(
+      lines.some((line) =>
+        line.includes(
+          `head moved since the CI failure on ${sha1.slice(0, 7)}; skipping the stale repair`,
+        ),
+      ),
+    ).toBe(true);
+    // The stale head's failure is not marked processed.
+    expect(queue.hasProcessed("github:ci", `action:acme/widgets#42:${sha1}:826`)).toBe(false);
+
+    // The new head's failure gets a repair with the full budget.
+    gh.headSha = sha2;
+    gh.workflowRuns = [failingRun(827)];
+    await captureLogs(() => acquirer.tick());
+    expect(fixed).toHaveLength(2);
+    expect(workerState.getCiFixState("acme/widgets", 42).consecutiveFailures).toBe(1);
+    expect(queue.hasProcessed("github:ci", `action:acme/widgets#42:${sha2}:827`)).toBe(true);
+  });
+
+  test("a superseded repair at maxAttempts - 1 does not escalate", async () => {
+    workerState.recordAgentPr({ repo: "acme/widgets", prNumber: 42 });
+    workerState.setCiFixState("acme/widgets", 42, { consecutiveFailures: 2 });
+    const gh: FakeGitHubState = {
+      prState: "open",
+      headSha: sha1,
+      workflowRuns: [failingRun(828)],
+    };
+    const { acquirer, fixed, comments, settled } = makeAcquirer(gh, {
+      maxAttempts: 3,
+      fixResults: ["superseded"],
+    });
+
+    await captureLogs(() => acquirer.tick());
+    expect(fixed).toHaveLength(1);
+    const state = workerState.getCiFixState("acme/widgets", 42);
+    expect(state.consecutiveFailures).toBe(2);
+    expect(state.escalatedSha).toBeUndefined();
+    expect(comments).toHaveLength(0);
+    expect(settled).toEqual([]);
+  });
+
+  test("a failed repair at maxAttempts - 1 still counts, settles, and escalates", async () => {
+    workerState.recordAgentPr({ repo: "acme/widgets", prNumber: 42 });
+    workerState.setCiFixState("acme/widgets", 42, { consecutiveFailures: 2 });
+    const gh: FakeGitHubState = {
+      prState: "open",
+      headSha: sha1,
+      workflowRuns: [failingRun(829)],
+    };
+    const { acquirer, fixed, comments, settled } = makeAcquirer(gh, {
+      maxAttempts: 3,
+      fixResults: [false],
+    });
+
+    const lines = await captureLogs(() => acquirer.tick());
+    expect(fixed).toHaveLength(1);
+    const state = workerState.getCiFixState("acme/widgets", 42);
+    expect(state.consecutiveFailures).toBe(3);
+    expect(state.escalatedSha).toBe(sha1);
+    expect(comments).toHaveLength(1);
+    expect(settled).toEqual(["acme/widgets#42"]);
+    expect(lines.some((line) => line.includes("did not complete"))).toBe(true);
   });
 
   test("a disabled watcher makes no GitHub requests", async () => {

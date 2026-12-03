@@ -7,7 +7,12 @@ import { GitLabMRClient } from "./gitlab/mr-client";
 import { buildPrBody, stackedOnFromDescription } from "./pr-body";
 import { parseGitLabHostAliases, parseGitRemoteUrl } from "./provider";
 import type { ChangeRequestIdentity, CodeHostRepository } from "./provider";
-import { isTransientPrFailure, parsePrLabels, resolveGitLabCodeHostConfig } from "./shared";
+import {
+  isTransientPrFailure,
+  parsePrAttribution,
+  parsePrLabels,
+  resolveGitLabCodeHostConfig,
+} from "./shared";
 import type { PRInfo, PRResult } from "./shared";
 import type { StackPrSnapshot } from "../dependencies/stack-maintainer";
 
@@ -78,8 +83,9 @@ export class PRManager {
    * @param options - PR metadata: `labels` (defaults to the comma-separated
    *   `PR_LABELS` environment variable), `targetBranchExplicit` (whether the
    *   user supplied --pr-target-branch), `requestedTargetBranch` (original
-   *   explicit target before Git fallback resolution), and `artifactComment`
-   *   (explicitly selected run artifacts published separately from the PR body)
+   *   explicit target before Git fallback resolution), `artifactComment`
+   *   (explicitly selected run artifacts published separately from the PR body),
+   *   and `openReviewFindings` (auto-review findings left open, shown in the body)
    */
   async createPullRequest(
     task: Task | JiraIssue,
@@ -91,6 +97,7 @@ export class PRManager {
       targetBranchExplicit?: boolean;
       requestedTargetBranch?: string;
       artifactComment?: string;
+      openReviewFindings?: string;
     } = {},
   ): Promise<PRResult> {
     const labels = options.labels ?? parsePrLabels(process.env.PR_LABELS);
@@ -111,7 +118,7 @@ export class PRManager {
 
     const prInfo: PRInfo = {
       title: this.createPRTitle(taskKey, taskSummary),
-      body: this.createPRBody(task, implementationSummary),
+      body: this.createPRBody(task, implementationSummary, options.openReviewFindings),
       sourceBranch,
       artifactComment: options.artifactComment,
       targetBranch:
@@ -364,7 +371,11 @@ export class PRManager {
   }
 
   /** Build the structured PR body template from task metadata and the summary. */
-  private createPRBody(task: Task | JiraIssue, implementationSummary?: string): string {
+  private createPRBody(
+    task: Task | JiraIssue,
+    implementationSummary?: string,
+    openReviewFindings?: string,
+  ): string {
     const key = (task as Task).key || (task as JiraIssue).key;
     const summary = (task as Task).summary || (task as JiraIssue).fields?.summary || "Unknown";
 
@@ -373,6 +384,8 @@ export class PRManager {
       taskSummary: summary,
       implementationSummary,
       stackedOn: stackedOnFromDescription((task as Task).description),
+      openReviewFindings,
+      attribution: parsePrAttribution(process.env.PR_ATTRIBUTION),
     });
   }
 }

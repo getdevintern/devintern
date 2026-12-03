@@ -3,6 +3,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import {
+  DailyCapItem,
   HarnessAlertPill,
   WorkerStatusIndicator,
   scheduleLabel,
@@ -10,7 +11,7 @@ import {
   queueTitle,
   showMissingDatabaseBanner,
 } from "@/components/StatusStrip";
-import type { WorkerResponse, WorkerStatus } from "@/lib/api";
+import type { DailyCapStatus, WorkerResponse, WorkerStatus } from "@/lib/api";
 
 function render(worker: WorkerStatus): string {
   return renderToStaticMarkup(createElement(WorkerStatusIndicator, { worker }));
@@ -27,7 +28,7 @@ const mixedQueue: WorkerResponse["queue"] = {
 test("a live worker lock shows running with its pid", () => {
   const html = render({ status: "running", pid: 4242 });
 
-  expect(html).toContain("worker running");
+  expect(html.replace(/<[^>]+>/g, "")).toContain("worker running");
   expect(html).toContain(" (pid 4242)");
   // The running state drives the green chip styling.
   expect(html).toContain('data-state="running"');
@@ -36,7 +37,7 @@ test("a live worker lock shows running with its pid", () => {
 test("a stale worker lock (dead pid) shows stopped", () => {
   const html = render({ status: "stopped", pid: 999999999 });
 
-  expect(html).toContain("worker stopped");
+  expect(html.replace(/<[^>]+>/g, "")).toContain("worker stopped");
   expect(html).toContain('data-state="stopped"');
 });
 
@@ -45,8 +46,8 @@ test("an undeterminable worker says unknown instead of claiming stopped", () => 
 
   // No lock file in any known location (different directory than the worker)
   // must not be reported as a stopped worker.
-  expect(html).toContain("worker status unknown");
-  expect(html).not.toContain("worker stopped");
+  expect(html.replace(/<[^>]+>/g, "")).toContain("worker status unknown");
+  expect(html.replace(/<[^>]+>/g, "")).not.toContain("worker stopped");
   expect(html).toContain("title=");
 });
 
@@ -59,7 +60,7 @@ test("an unverifiable pid-namespace lock says the lock exists, not that none was
   });
 
   expect(html).toContain('data-state="unknown"');
-  expect(html).toContain("worker status unknown");
+  expect(html.replace(/<[^>]+>/g, "")).toContain("worker status unknown");
   expect(html).toContain("(pid 4242)");
   expect(html).toContain("another PID namespace");
   expect(html).toContain("/home/u/.devintern/.worker.lock");
@@ -151,4 +152,48 @@ test("the window item is short enough for a one-row strip", () => {
   expect(scheduleLabel({ ...schedule, pickupAllowed: false }, now)).toBe(
     `paused · window opens ${clock}`,
   );
+});
+
+const CAP_NOW = new Date(2026, 10, 13, 12, 0, 0).getTime();
+const capBase: DailyCapStatus = {
+  runs: 12,
+  agentMinutes: 95,
+  dayStart: new Date(2026, 10, 13).getTime(),
+  resetsAt: new Date(2026, 10, 14).getTime(),
+};
+
+function renderCap(cap: DailyCapStatus): string {
+  return renderToStaticMarkup(createElement(DailyCapItem, { cap, now: CAP_NOW }));
+}
+
+test("without any cap set the daily cap item renders nothing", () => {
+  expect(renderCap(capBase)).toBe("");
+});
+
+test("a daily cap with room shows today's usage for each configured cap", () => {
+  const runsOnly = renderCap({ ...capBase, maxRunsPerDay: 20 });
+  expect(runsOnly).toContain("12/20 runs today");
+  expect(runsOnly).not.toContain("agent min");
+  expect(runsOnly).toContain("strip-item-shrink");
+  expect(runsOnly).toContain("max_runs_per_day");
+  expect(runsOnly).not.toContain("harness-pill");
+
+  const both = renderCap({ ...capBase, maxRunsPerDay: 20, maxAgentMinutesPerDay: 480 });
+  expect(both).toContain("12/20 runs · 95/480 agent min today");
+  expect(both).toContain("max_agent_minutes_per_day");
+});
+
+test("a reached daily cap is a warning pill with the reset time and reason", () => {
+  const html = renderCap({
+    ...capBase,
+    runs: 20,
+    maxRunsPerDay: 20,
+    reached: "daily cap reached: 20/20 runs (max_runs_per_day)",
+  });
+
+  expect(html).toContain("harness-pill");
+  expect(html).toContain('data-state="daily-cap"');
+  expect(html).toContain("daily cap reached · resumes ");
+  expect(html).toContain("20/20 runs (max_runs_per_day)");
+  expect(html).toContain("Running jobs continue");
 });

@@ -33,6 +33,10 @@ import {
 } from "fs";
 import { homedir as osHomedir, userInfo } from "os";
 import { dirname, join, resolve } from "path";
+import { hostTotalMemoryBytes } from "./host-memory";
+import { DELEGATED_CGROUP_ENV } from "./job-cgroup";
+import { DEFAULT_MEMORY_BUDGET, memoryBudgetBytes, validateMemoryBudget } from "./memory-budget";
+import type { MemoryBudgetPercentages } from "./memory-budget";
 import { WORKER_CONFIG_EXIT_CODE } from "./startup";
 
 export type RunCommandResult = {
@@ -302,7 +306,35 @@ export function commandDetail(result: RunCommandResult): string {
  * still SIGKILLed. `TimeoutStopSec=` leaves room for that bounded graceful
  * shutdown (`DEFAULT_SHUTDOWN_DEADLINE_MS`).
  *
- * @param options - Binary path, working directory, and whether to run the direct webhook service
+ * `MemoryHigh=` / `MemoryMax=` / `MemorySwapMax=` cap the whole service
+ * cgroup, including every run child, test runner, and browser an agent
+ * starts. That keeps a heavy run (a full test suite times several concurrent
+ * jobs) from exhausting the machine and making systemd-oomd kill the user's
+ * desktop. The limits are a share of host RAM, resolved when the unit is
+ * written: the same defaults fit a laptop and a 64 GB workstation. They are
+ * configurable through `[workspace.execution]`; see `memory-budget.ts`.
+ *
+ * `Delegate=yes` (with `DEVINTERN_DELEGATED_CGROUP=1`, which tells the daemon
+ * it may use it) hands the service cgroup to the daemon, which gives every
+ * subprocess job its own child cgroup with a per-job `memory.max` (see
+ * `job-cgroup.ts`). A runaway job is then OOM-killed inside its own cgroup
+ * while the budget above still caps all jobs together.
+ *
+ * `OOMPolicy=continue` keeps a kernel OOM kill inside the cgroup scoped to
+ * the process it picked (a runaway test runner or browser): systemd's default
+ * `stop` would tear down the whole unit, ending every concurrent job and
+ * counting as a unit failure. If the kernel picks the worker itself, the
+ * main process dies by SIGKILL and `Restart=on-failure` still applies.
+ *
+ * `StartLimitIntervalSec=` / `StartLimitBurst=` bound a crash loop: after six
+ * starts in 30 minutes systemd stops restarting the worker instead of
+ * recreating the same load every 30 seconds. The budget counts every start,
+ * including the initial one and the restart after an idle self-update (exit 1,
+ * see `worker-auto-update.ts`, at most once a day), so it leaves headroom for
+ * those. `devintern worker service restart` runs `reset-failed` first, which
+ * clears the counter. Fix the cause, then restart.
+ *
+ * @param options - Binary path, working directory, memory budget, and whether to run the direct webhook service
  */
 export function renderSystemdUnit(options: {
   execPath: string;
@@ -312,6 +344,10 @@ export function renderSystemdUnit(options: {
   /** Non-default workspace home, exported as `DEVINTERN_WORKSPACE_DIR`. */
   workspaceDirEnv?: string;
   listen?: boolean;
+  /** Host-memory percentages; defaults to {@link DEFAULT_MEMORY_BUDGET}. */
+  memory?: MemoryBudgetPercentages;
+  /** Host RAM in bytes (tests); defaults to `/proc/meminfo`. */
+  totalMemoryBytes?: number;
 }): string {
   const command = options.listen ? "webhook serve" : "worker";
   const quote = (value: string) =>
@@ -325,22 +361,39 @@ export function renderSystemdUnit(options: {
     (options.environmentPath ? `Environment=${quote(`PATH=${options.environmentPath}`)}\n` : "") +
     (options.workspaceDirEnv
       ? `Environment=${quote(`DEVINTERN_WORKSPACE_DIR=${options.workspaceDirEnv}`)}\n`
-      : "");
+      : "") +
+    `Environment=${DELEGATED_CGROUP_ENV}=1\n`;
+  // An invalid custom budget would make systemd reject the unit; fall back to
+  // the defaults rather than writing a service that cannot start.
+  const memory =
+    options.memory && validateMemoryBudget(options.memory) === null
+      ? options.memory
+      : DEFAULT_MEMORY_BUDGET;
+  const totalMemoryBytes = options.totalMemoryBytes ?? hostTotalMemoryBytes();
+  const limits =
+    totalMemoryBytes !== undefined ? memoryBudgetBytes(memory, totalMemoryBytes) : undefined;
+  const memoryLines = limits
+    ? `MemoryHigh=${limits.memoryHighBytes}\nMemoryMax=${limits.memoryMaxBytes}\nMemorySwapMax=${limits.memorySwapMaxBytes}\n`
+    : "";
   return `# ${SERVICE_MANAGED_MARKER}
 [Unit]
 Description=devintern ${options.listen ? "webhook server" : "worker"} (${options.projectDir})
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=1800
+StartLimitBurst=6
 
 [Service]
 Type=simple
 WorkingDirectory=${quote(options.projectDir)}
 ${environment}ExecStart=${executable} ${command}
-Restart=on-failure
+${memoryLines}Restart=on-failure
 RestartSec=30
 RestartPreventExitStatus=${WORKER_CONFIG_EXIT_CODE}
 KillMode=mixed
 TimeoutStopSec=120
+Delegate=yes
+OOMPolicy=continue
 
 [Install]
 WantedBy=default.target
@@ -606,6 +659,7 @@ async function installSystemd(
     execPath: string;
     runtimePath: string;
     environmentPath: string;
+    memory?: MemoryBudgetPercentages;
   },
   d: ReturnType<typeof resolveDeps>,
 ): Promise<ServiceInstallResult> {
@@ -630,12 +684,17 @@ async function installSystemd(
         runtimePath: options.runtimePath,
         environmentPath: options.environmentPath,
         workspaceDirEnv: nonDefaultWorkspace(d, options.workspaceDir),
+        ...(options.memory ? { memory: options.memory } : {}),
       }),
     );
     const reload = await d.run("systemctl", ["--user", "daemon-reload"]);
     if (reload.status !== 0) {
       throw new Error(`systemctl --user daemon-reload failed: ${commandDetail(reload)}`);
     }
+    // Rewriting a unit does not clear `start-limit-hit`, and reinstalling is
+    // the documented way out of a crash loop. Without this, the restart below
+    // would be refused and install would roll the new unit back.
+    await d.run("systemctl", ["--user", "reset-failed", "devintern-worker"]);
     const start = await d.run("systemctl", [
       "--user",
       ...(wasEnabled ? ["restart"] : ["enable", "--now"]),
@@ -777,6 +836,7 @@ export function workerServiceDefinitionCurrent(
     execPath: string;
     runtimePath?: string;
     environmentPath?: string;
+    memory?: MemoryBudgetPercentages;
   },
   deps: WorkerServiceDeps = {},
 ): boolean {
@@ -794,6 +854,7 @@ export function workerServiceDefinitionCurrent(
       runtimePath,
       environmentPath,
       workspaceDirEnv,
+      ...(options.memory ? { memory: options.memory } : {}),
     });
   } else if (d.platform === "darwin") {
     path = launchdAgentPath(d.homedir);
@@ -826,6 +887,8 @@ export async function installWorkerService(
     execPath: string;
     runtimePath?: string;
     environmentPath?: string;
+    /** Host-memory percentages written into the systemd unit (Linux only). */
+    memory?: MemoryBudgetPercentages;
   },
   deps: WorkerServiceDeps = {},
 ): Promise<ServiceInstallResult> {

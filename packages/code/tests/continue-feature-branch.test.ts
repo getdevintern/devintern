@@ -165,7 +165,7 @@ describe("continueFeatureBranch", () => {
 
     const original = Utils.executeGitCommand;
     Utils.executeGitCommand = async (args, options) => {
-      if (args[0] === "stash" && args[1] === "push") {
+      if (args.includes("stash") && args.includes("push")) {
         return { success: false, output: "", error: "stash failed" };
       }
       return original(args, options);

@@ -13,7 +13,7 @@ export function InfoHint({ label, text }: { label: string; text: string }) {
           <button
             type="button"
             aria-label={label}
-            className="inline-flex size-5 cursor-help items-center justify-center rounded-sm text-subtle-foreground transition-colors hover:text-foreground"
+            className="relative inline-flex size-5 cursor-help max-md:after:absolute max-md:after:-inset-2.5 max-md:after:content-[''] items-center justify-center rounded-sm text-subtle-foreground transition-colors hover:text-foreground"
           >
             <Info className="size-3.5" aria-hidden="true" />
           </button>

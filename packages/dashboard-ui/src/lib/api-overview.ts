@@ -70,10 +70,12 @@ export interface OverviewHarnesses {
   active: string | null;
   /** Active harness last persisted by the worker. */
   persistedActive?: string;
-  /** Every entry is limited; new agent work is paused. */
+  /** No entry can start a run (usage limits, start cooldowns); new agent work is paused. */
   allExhausted: boolean;
-  /** Earliest window end while exhausted (epoch ms). */
+  /** When the first entry becomes usable again while exhausted (epoch ms). */
   resumesAt?: number;
+  /** Set while exhausted when a start-failure cooldown blocks an entry without a usage window. */
+  startFailurePause?: boolean;
   /** False when persisted failover state could not be read. */
   stateAvailable: boolean;
 }

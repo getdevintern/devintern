@@ -164,6 +164,223 @@ export function rebaseTimestamps(value: unknown, shiftMs: number): unknown {
   return visit(value);
 }
 
+/** Window lengths the stats endpoint accepts, matching `STATS_WINDOWS` on the server. */
+const STATS_WINDOW_MS: Record<string, number | null> = {
+  "7d": 7 * DAY_MS,
+  "30d": 30 * DAY_MS,
+  "90d": 90 * DAY_MS,
+  all: null,
+};
+
+/** Monday-aligned week start (UTC) of an epoch-ms time, as stats buckets use. */
+function statsWeekStart(epochMs: number): string {
+  const date = new Date(epochMs);
+  const daysSinceMonday = (date.getUTCDay() + 6) % 7;
+  const monday = new Date(
+    Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() - daysSinceMonday),
+  );
+  return monday.toISOString().slice(0, 10);
+}
+
+/**
+ * Fill `mergedPrs` / `mergedPrsPerWeek` in a recorded `/api/stats` body that
+ * predates those fields, using the recorded merged-PR list. The demo can then
+ * show "PRs merged" even from an older snapshot. A recording that already
+ * carries the fields is returned unchanged.
+ *
+ * Undated merges (closed before merge times were recorded) count only for the
+ * `all` window, matching the server. Weekly counts cover the union of the
+ * recording's `runsPerWeek` week starts and the weeks merges landed in, sorted
+ * by week start, so a merge in a week with no run starts still appears and the
+ * series sums to `mergedPrs` for dated merges.
+ *
+ * @param statsBody - Recorded `/api/stats` response
+ * @param mergedPrs - `prs` from the recorded `/api/agent-prs?state=merged`
+ * @param recordedAt - Epoch ms the snapshot was recorded (the window's anchor)
+ */
+export function withDemoMergedPrs(
+  statsBody: unknown,
+  mergedPrs: readonly { mergedAt?: number }[],
+  recordedAt: number,
+): unknown {
+  if (statsBody === null || typeof statsBody !== "object") return statsBody;
+  const body = statsBody as { window?: unknown; stats?: unknown };
+  const stats = body.stats;
+  if (stats === null || typeof stats !== "object") return statsBody;
+  const record = stats as Record<string, unknown>;
+  if (typeof record.mergedPrs === "number" && Array.isArray(record.mergedPrsPerWeek)) {
+    return statsBody;
+  }
+  const window = typeof body.window === "string" ? body.window : null;
+  if (window === null || !(window in STATS_WINDOW_MS)) return statsBody;
+  const windowMs = STATS_WINDOW_MS[window] ?? null;
+  const since = windowMs === null ? 0 : recordedAt - windowMs;
+  const counts = new Map<string, number>();
+  let merged = 0;
+  for (const pr of mergedPrs) {
+    const mergedAt = pr?.mergedAt;
+    if (typeof mergedAt !== "number" || !Number.isFinite(mergedAt)) {
+      if (windowMs === null) merged += 1;
+      continue;
+    }
+    if (mergedAt < since) continue;
+    merged += 1;
+    const week = statsWeekStart(mergedAt);
+    counts.set(week, (counts.get(week) ?? 0) + 1);
+  }
+  const runsPerWeek = Array.isArray(record.runsPerWeek) ? record.runsPerWeek : [];
+  const weeks = new Set<string>();
+  for (const entry of runsPerWeek) {
+    if (entry === null || typeof entry !== "object") continue;
+    const { weekStart } = entry as { weekStart?: unknown };
+    if (typeof weekStart === "string") weeks.add(weekStart);
+  }
+  // A merge can land in a week with no run starts. Emit those weeks too, or
+  // the weekly series would silently sum to less than `mergedPrs`.
+  for (const weekStart of counts.keys()) weeks.add(weekStart);
+  const mergedPrsPerWeek = [...weeks]
+    .sort((a, b) => a.localeCompare(b))
+    .map((weekStart) => ({ weekStart, count: counts.get(weekStart) ?? 0 }));
+  return { ...body, stats: { ...record, mergedPrs: merged, mergedPrsPerWeek } };
+}
+
+/** The recorded run fields {@linkcode withDemoShipped} reads. */
+type ShippedDemoRun = Pick<
+  RunRecord,
+  | "origin"
+  | "status"
+  | "repo"
+  | "prNumber"
+  | "prUrl"
+  | "automationId"
+  | "outcomeReason"
+  | "startedAt"
+>;
+
+/** Count one item in its week bucket. */
+function bump(weeks: Map<string, number>, epochMs: number): void {
+  const week = statsWeekStart(epochMs);
+  weeks.set(week, (weeks.get(week) ?? 0) + 1);
+}
+
+/** Dedupe key for a run's PR (repo case-insensitive), or null without one. */
+function demoPrKey(run: ShippedDemoRun): string | null {
+  return run.repo && typeof run.prNumber === "number"
+    ? `${run.repo.toLowerCase()}#${run.prNumber}`
+    : null;
+}
+
+/**
+ * Auto-merged PRs in the window, deduped by PR and placed by the first
+ * successful auto-merge run. A PR an agent run opened is the agent's own
+ * (`autoMerged`); every other one is a teammate's.
+ */
+function demoAutoMerges(runs: readonly ShippedDemoRun[], since: number) {
+  const agentKeys = new Set<string>();
+  const firstAutoMerge = new Map<string, number>();
+  for (const run of runs) {
+    const prKey = demoPrKey(run);
+    if (prKey === null) continue;
+    if (run.origin !== "auto_merge") {
+      agentKeys.add(prKey);
+    } else if (run.status === "succeeded") {
+      const prior = firstAutoMerge.get(prKey);
+      if (prior === undefined || run.startedAt < prior) firstAutoMerge.set(prKey, run.startedAt);
+    }
+  }
+  const team = new Map<string, number>();
+  let autoMerged = 0;
+  for (const [prKey, startedAt] of firstAutoMerge) {
+    if (startedAt < since) continue;
+    if (agentKeys.has(prKey)) autoMerged += 1;
+    else bump(team, startedAt);
+  }
+  return { autoMerged, team };
+}
+
+/** Whether a run is a succeeded automation run that opened no PR and was not a no-op. */
+function isShippedAutomationRun(run: ShippedDemoRun): boolean {
+  return (
+    run.status === "succeeded" &&
+    Boolean(run.automationId) &&
+    (run.origin === "scheduled" || run.origin === "manual") &&
+    run.prNumber === undefined &&
+    !run.prUrl &&
+    !run.outcomeReason?.startsWith("noop: ")
+  );
+}
+
+/** `mergedPrsPerWeek` from a stats body as a week → count map. */
+function mergedWeeks(record: Record<string, unknown>): Map<string, number> {
+  const merged = new Map<string, number>();
+  if (!Array.isArray(record.mergedPrsPerWeek)) return merged;
+  for (const entry of record.mergedPrsPerWeek as { weekStart?: unknown; count?: unknown }[]) {
+    if (typeof entry?.weekStart === "string" && typeof entry.count === "number") {
+      merged.set(entry.weekStart, entry.count);
+    }
+  }
+  return merged;
+}
+
+/** Sum of a week → count map. */
+function total(weeks: Map<string, number>): number {
+  return [...weeks.values()].reduce((sum, count) => sum + count, 0);
+}
+
+/**
+ * Fill `shipped` in a recorded `/api/stats` body that predates it, from the
+ * recorded run list, following the server's rules: auto-merge runs deduped
+ * by (repo, PR number) and placed by their first success, PRs that an agent
+ * run opened count as the agent's own (only `autoMerged`), and automation
+ * runs count when they succeeded without a PR or an agent-reported no-op.
+ * Run `withDemoMergedPrs` first: `mergedPrs` and its weekly series come from
+ * the body. A recording that already carries `shipped` is returned unchanged.
+ *
+ * @param statsBody - Recorded `/api/stats` response (with merged-PR fields)
+ * @param runs - Every recorded run
+ * @param recordedAt - Epoch ms the snapshot was recorded (the window's anchor)
+ */
+export function withDemoShipped(
+  statsBody: unknown,
+  runs: readonly ShippedDemoRun[],
+  recordedAt: number,
+): unknown {
+  if (statsBody === null || typeof statsBody !== "object") return statsBody;
+  const body = statsBody as { window?: unknown; stats?: unknown };
+  const stats = body.stats;
+  if (stats === null || typeof stats !== "object") return statsBody;
+  const record = stats as Record<string, unknown>;
+  if (record.shipped !== undefined) return statsBody;
+  const window = typeof body.window === "string" ? body.window : null;
+  if (window === null || !(window in STATS_WINDOW_MS)) return statsBody;
+  const windowMs = STATS_WINDOW_MS[window] ?? null;
+  const since = windowMs === null ? 0 : recordedAt - windowMs;
+  const mergedPrs = typeof record.mergedPrs === "number" ? record.mergedPrs : 0;
+  const merged = mergedWeeks(record);
+  const { autoMerged, team } = demoAutoMerges(runs, since);
+  const automation = new Map<string, number>();
+  for (const run of runs) {
+    if (run.startedAt >= since && isShippedAutomationRun(run)) bump(automation, run.startedAt);
+  }
+  const weeks = new Set([...merged.keys(), ...team.keys(), ...automation.keys()]);
+  const shipped = {
+    total: mergedPrs + total(team) + total(automation),
+    mergedPrs,
+    autoMerged: Math.min(autoMerged, mergedPrs),
+    teamPrsAutoMerged: total(team),
+    automationRuns: total(automation),
+    perWeek: [...weeks]
+      .sort((a, b) => a.localeCompare(b))
+      .map((weekStart) => ({
+        weekStart,
+        mergedPrs: merged.get(weekStart) ?? 0,
+        teamPrsAutoMerged: team.get(weekStart) ?? 0,
+        automationRuns: automation.get(weekStart) ?? 0,
+      })),
+  };
+  return { ...body, stats: { ...record, shipped } };
+}
+
 /** Parse `data/meta.json`, or null when it is missing a recording time. */
 export function parseSnapshotMeta(value: unknown): DemoSnapshotMeta | null {
   if (value === null || typeof value !== "object") return null;

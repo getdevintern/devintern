@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execSync } from "child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
@@ -8,6 +8,7 @@ import {
   hasStagedChanges,
   hasUncommittedWork,
   stageWorkTreeChanges,
+  switchBackKeepingWork,
 } from "../src/lib/utils/git-stage";
 
 function git(cwd: string, cmd: string): string {
@@ -196,5 +197,125 @@ describe("hasUncommittedWork", () => {
     } finally {
       rmSync(outside, { recursive: true, force: true });
     }
+  });
+});
+
+describe("switchBackKeepingWork", () => {
+  let dir: string;
+  const commit = (msg: string) => git(dir, `-c user.email=t@t.co -c user.name=T commit -qm ${msg}`);
+  const skill = () => join(dir, ".claude", "skills", "foo", "SKILL.md");
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "devintern-switch-back-"));
+    git(dir, "init -q -b pr");
+    writeFileSync(join(dir, "a.txt"), "base\n");
+    writeFileSync(join(dir, "b.txt"), "1\n2\n3\n4\n5\n");
+    git(dir, "add .");
+    commit("init");
+    // `other` tracks a file at a path the sandbox excludes file hides.
+    git(dir, "checkout -q -b other");
+    mkdirSync(join(dir, ".claude", "skills", "foo"), { recursive: true });
+    writeFileSync(skill(), "tracked\n");
+    writeFileSync(join(dir, "a.txt"), "other\n");
+    git(dir, "add .");
+    commit("other");
+    git(dir, "checkout -q pr");
+    // What worktree setup does: a per-worktree excludes file hiding the path.
+    writeFileSync(join(dir, ".git", "sandbox-exclude"), "/.claude/skills\n");
+    git(dir, "config extensions.worktreeConfig true");
+    git(dir, `config --worktree core.excludesFile ${join(dir, ".git", "sandbox-exclude")}`);
+  });
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("never overwrites a real file the sandbox excludes file hides", () => {
+    // The agent drifted to `pr` (wrong branch) and wrote a real skill there;
+    // switching "back" to `other`, which tracks that path, must not clobber it.
+    mkdirSync(join(dir, ".claude", "skills", "foo"), { recursive: true });
+    writeFileSync(skill(), "REAL\n");
+
+    const result = switchBackKeepingWork(dir, "other");
+
+    expect(result.success).toBe(true);
+    expect(result.stashed).toBe(true);
+    // The pop cannot land over the tracked file, so the work stays stashed.
+    expect(result.restored).toBe(false);
+    expect(git(dir, "branch --show-current").trim()).toBe("other");
+    expect(git(dir, "show stash@{0}^3:.claude/skills/foo/SKILL.md")).toBe("REAL\n");
+  });
+
+  test("stashes and re-applies real work when the plain checkout is refused", () => {
+    git(dir, "checkout -q other");
+    rmSync(join(dir, ".claude"), { recursive: true });
+    git(dir, "checkout -q -b drift");
+    git(dir, "rm -q -r --cached .claude");
+    writeFileSync(join(dir, "b.txt"), "one\n2\n3\n4\n5\n");
+    git(dir, "add b.txt");
+    commit("drift");
+    // A real hidden file plus a tracked edit that blocks the checkout (b.txt
+    // differs between the branches) but re-applies cleanly on `pr`.
+    mkdirSync(join(dir, ".claude", "skills", "bar"), { recursive: true });
+    writeFileSync(join(dir, ".claude", "skills", "bar", "SKILL.md"), "NEW\n");
+    writeFileSync(join(dir, "b.txt"), "one\n2\n3\n4\nfive\n");
+
+    const result = switchBackKeepingWork(dir, "pr");
+
+    expect(result).toEqual({ success: true, stashed: true, restored: true, error: undefined });
+    expect(git(dir, "branch --show-current").trim()).toBe("pr");
+    expect(readFileSync(join(dir, ".claude", "skills", "bar", "SKILL.md"), "utf8")).toBe("NEW\n");
+    expect(readFileSync(join(dir, "b.txt"), "utf8")).toBe("1\n2\n3\n4\nfive\n");
+    expect(git(dir, "stash list")).toBe("");
+  });
+
+  test("reports work left in the stash when the retry fails and the pop back fails", () => {
+    // A git shim whose `stash pop` fails: the only way to reach this path,
+    // since nothing changes between the push and the pop.
+    const shimDir = mkdtempSync(join(tmpdir(), "devintern-git-shim-"));
+    const realGit = execSync("command -v git", { encoding: "utf8", shell: "/bin/sh" }).trim();
+    writeFileSync(
+      join(shimDir, "git"),
+      `#!/bin/sh\nfor a in "$@"; do [ "$a" = pop ] && { echo "pop refused" >&2; exit 1; }; done\nexec ${realGit} "$@"\n`,
+      { mode: 0o755 },
+    );
+    const savedPath = process.env.PATH;
+    writeFileSync(join(dir, "a.txt"), "work\n");
+    try {
+      process.env.PATH = `${shimDir}:${savedPath}`;
+      const result = switchBackKeepingWork(dir, "missing-branch");
+      expect(result.success).toBe(false);
+      expect(result.stashed).toBe(true);
+      expect(result.restored).toBe(false);
+      expect(result.error).toContain("pop refused");
+    } finally {
+      process.env.PATH = savedPath;
+      rmSync(shimDir, { recursive: true, force: true });
+    }
+    expect(git(dir, "stash list")).toContain("devintern: switch back to missing-branch");
+  });
+
+  test("restores work when the retry fails and the pop back succeeds", () => {
+    writeFileSync(join(dir, "a.txt"), "work\n");
+
+    const result = switchBackKeepingWork(dir, "missing-branch");
+
+    expect(result.success).toBe(false);
+    expect(result.stashed).toBe(true);
+    expect(result.restored).toBe(true);
+    expect(readFileSync(join(dir, "a.txt"), "utf8")).toBe("work\n");
+    expect(git(dir, "stash list")).toBe("");
+  });
+
+  test("leaves an older unrelated stash alone when there is nothing to stash", () => {
+    writeFileSync(join(dir, "a.txt"), "old work\n");
+    git(dir, "stash -q");
+
+    const result = switchBackKeepingWork(dir, "missing-branch");
+
+    expect(result.success).toBe(false);
+    expect(result.stashed).toBe(false);
+    expect(git(dir, "stash list").trim().split("\n")).toHaveLength(1);
+    expect(readFileSync(join(dir, "a.txt"), "utf8")).toBe("base\n");
   });
 });

@@ -1,6 +1,6 @@
 ---
 name: devintern-workspace
-description: Inspect or configure an existing DevIntern worker workspace, including repositories, teams, routing, recurring automations, estimations, Sentry monitors, pipelines, and runtime policies. Use for ongoing workspace.toml changes and reloads. First-time installation, account connections, and worker activation belong to devintern-setup; task dispatch and DevIntern PM setup are separate workflows.
+description: Inspect or configure an existing DevIntern worker workspace, including repositories, teams, routing, recurring automations, estimations, Sentry monitors, pipelines, auto-merge, budgets and usage limits, run-mode and PR policies, notifications, and dashboard access, and diagnose why the worker did or did not pick up or finish work. Use for ongoing workspace.toml changes, reloads, and worker-behavior questions. First-time installation, account connections, and worker activation belong to devintern-setup; task dispatch and DevIntern PM setup are separate workflows.
 ---
 
 # Configure a DevIntern workspace
@@ -23,6 +23,9 @@ To see what the worker has done, read its state with the read-only `devintern wo
 - `devintern worker stats --window 7d|30d|90d|all`, `automations` (`nextDueAt`, `lastRun`), `prs`, `queue`, `status`, `overview`, and `logs --lines N --level warn` cover the other views.
 - Pass `--workspace` for a nondefault workspace. A non-zero exit means the database is missing or unreadable, or the request was invalid. Report that error. Do not treat it as "no runs".
 - If `devintern worker --help` does not list these commands, the installed CLI predates them. Say so and suggest upgrading `@getdevintern/code`. Do not fall back to writing to `state/queue.db`.
+- `worker automations` reads the config file, so it lists automations and estimations but not the **Auto-merge** and **Conflicts** entries a running worker's dashboard adds.
+
+To answer why a task was not picked up or why a run escalated, read [Diagnose worker behavior](references/troubleshooting.md).
 
 When an automation prompt needs run history (a retro, an outcome watcher, a log triage), point it at these commands rather than at `http://localhost:4400`. Sandboxed agent runs usually cannot reach the host's localhost.
 
@@ -51,9 +54,14 @@ For custom workspace locations, inspect the installed setup commands' help. If t
 Read the relevant guide rather than enabling these as incidental setup:
 
 - **Scheduled estimation:** `[[estimations]]` contains a query, explicit enabled state, stable ID, and exactly one cron/interval schedule. It has no `repo` key and uses `[defaults].tracker` with the shared env, unless it sets `team = "<team name>"`, which runs it against that `[[teams]]` entry's tracker and env (the team tracker must support estimation, and a team's fixed `repo` is ignored); it is separate from recurring implementation prompts. Check tracker estimation support in the [estimation guide](https://devintern.com/docs/code/story-points-estimation#scheduled-estimation-with-the-worker).
-- **Sentry monitors:** `[[error_monitors]]` maps each source to its owning repo and optional team with source-specific credentials and thresholds. Use `devintern-setup` when available for initial connection/token validation, or follow the [Sentry guide](https://devintern.com/docs/code/sentry-integration), including `worker connect sentry`. It is direct polling, not relay delivery.
+- **Sentry monitors:** `[[error_monitors]]` maps each source to its owning repo and optional team with source-specific credentials and thresholds. Use `devintern-setup` when available for initial connection/token validation, or follow the [Sentry guide](https://devintern.com/docs/code/sentry-integration), including `worker connect sentry`. It is direct polling, not relay delivery. Tuning keys per entry: `query`, `poll_interval` (seconds), `min_occurrences` (default 5), `max_per_tick` (default 3), `comment_on_action` (default `false`; comments on the Sentry issue), and `base_url` for self-hosted Sentry. Changes to `[[error_monitors]]` need a restart.
+- **Tracker statuses:** `[trackers.<tracker>.projects.<key>]` sets `pr_status`, `in_progress_status`, `todo_status`, and `story_points_field` for one tracker project (Jira key, Linear team, `"owner/repo"`, and so on). Use the tracker's exact status names. Each task reads the section when it starts. See [tracker status settings](https://devintern.com/docs/code/advanced-settings#tracker-status-settings).
 - **Pipelines:** use repo `pipeline_file`, workspace defaults `pipeline_file`, then the built-in pipeline in that precedence order. A `pipeline` block in a repository's `.devintern-code/settings.json` is not read. Definitions replace one another; step arrays are not merged. Relative workspace pipeline paths resolve against the workspace home. Validate referenced files using the [pipeline guide](https://devintern.com/docs/code/pipelines).
-- **Operating policies:** task pickup windows, scheduled/disabled conflict resolution, and opt-in `ci_failure_fix` are independent controls. Pickup windows do not pause reviews, mentions, or recurring automations. Check the [worker guide](https://devintern.com/docs/code/worker) before changing a policy that starts agent runs or pushes commits. Preserve existing concurrency unless its change is requested.
+- **Operating policies:** task pickup windows, scheduled/disabled conflict resolution, and opt-in `ci_failure_fix` are independent controls. Pickup windows do not pause reviews, mentions, or recurring automations. Check the [worker guide](https://devintern.com/docs/code/worker) before changing a policy that starts agent runs or pushes commits. Preserve existing concurrency unless its change is requested. For `mode = "automations_only"`, `manual_only` repos, `dependency_mode`, `[worker.schedule]`, conflict resolution, `ci_failure_fix`, and `sync_team_prs`, read [Run-mode and PR follow-up policies](references/run-policies.md).
+- **Auto-merge:** before enabling or changing any `auto_merge*` key or `auto_merge_team_prs`, read [Configure auto-merge](references/auto-merge.md). It merges PRs without a human, so enable it only on request and with a conservative policy.
+- **Budgets and agent limits:** for concurrency, daily caps, memory limits, the `AGENT_HARNESS` failover chain, usage-limit deferral, or a per-job `harness`/`model`/`effort`, read [Budgets, capacity, and agent limits](references/budgets-and-limits.md).
+- **PR identity and dashboard access:** for `git_author_name`/`git_author_email`, `pr_labels`, `pr_attribution`, `dashboard_port`, and `[dashboard]` origins, read [PR identity and dashboard access](references/pr-identity-and-dashboard.md).
+- **Notifications:** for desktop, Slack, or webhook delivery in `[notifications]`, read [Configure notifications](references/notifications.md).
 
 ## Keep environment scopes correct
 
@@ -69,8 +77,8 @@ Check TOML syntax and the relevant schema constraints before applying the change
 
 For a running worker, distinguish:
 
-- **Live changes:** repositories, routing, defaults/team queries, team `repo`, task args, pipeline references, automations, estimations, polling, retention, execution limits, conflict policy, and auto-update policy apply to subsequent work. Existing runs keep their original configuration.
-- **Restart required:** shared tracker credentials, `[defaults].tracker`, team identity/tracker/credentials, error-monitor configuration, `[worker.schedule]`, dashboard settings and port. A reload containing startup-only changes is rejected in full.
+- **Live changes:** repositories, routing, defaults/team queries, team `repo`, task args, pipeline references, automations, estimations, polling, retention, execution limits and daily caps, conflict policy, auto-merge, PR labels and identity, notifications, and auto-update policy apply to subsequent work. Existing runs keep their original configuration.
+- **Restart required:** shared tracker credentials and other shared `.env` values, `[defaults].tracker`, team identity/tracker/credentials, error-monitor configuration, `[worker.schedule]`, `[workspace].mode`, `[workspace].dashboard`/`dashboard_port`, and `[dashboard]`. A reload containing startup-only changes is rejected in full. `job_memory_max_percent` is accepted on reload but takes effect at the next start; the `memory_*_percent` keys need `devintern worker service install`.
 
 A broken reload leaves the last valid configuration serving. A saved file alone is not proof of activation: inspect the worker's existing logs (`devintern worker logs`) for successful reload or explain the required restart. Restart a service only when covered by the request; do not launch a second daemon alongside one already running. User-level systemd or launchd service setup is described in the [worker guide](https://devintern.com/docs/code/worker#running-as-a-service).
 

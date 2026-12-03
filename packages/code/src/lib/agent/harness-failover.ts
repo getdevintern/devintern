@@ -34,7 +34,10 @@ export type FailoverOutcome =
     }
   | {
       kind: "exhausted";
-      /** Every chain entry is limited; the caller must pause the queue. */
+      /**
+       * No chain entry is usable (each is usage-limited or cooling down after
+       * a startup failure); the caller must pause until this time.
+       */
       untilMs: number;
     };
 
@@ -249,11 +252,8 @@ export class HarnessFailover {
 
     const target = this.selectAvailable();
     if (!target) {
-      const untilMs = this.earliestResetMs() ?? resetUntilMs;
-      this.log(
-        `⛔ All harnesses in the chain are usage-limited (${this.describeChain()}); ` +
-          `resuming when the earliest window ends at ${new Date(untilMs).toISOString()}.`,
-      );
+      const untilMs = this.availableAtMs() ?? resetUntilMs;
+      this.log(this.describeExhausted(untilMs));
       return { kind: "exhausted", untilMs };
     }
 
@@ -295,14 +295,8 @@ export class HarnessFailover {
 
     const target = this.selectAvailable();
     if (!target) {
-      const retryMs = Math.min(
-        ...[...this.unavailable.values()].filter((until) => until > this.now()),
-      );
-      const resumeAt = Number.isFinite(retryMs) ? retryMs : untilMs;
-      this.log(
-        `⛔ Every harness in the chain failed to start (${this.describeChain()}); ` +
-          `deferring tasks until ${new Date(resumeAt).toISOString()}.`,
-      );
+      const resumeAt = this.availableAtMs() ?? untilMs;
+      this.log(this.describeExhausted(resumeAt));
       return { kind: "exhausted", untilMs: resumeAt };
     }
 
@@ -356,12 +350,28 @@ export class HarnessFailover {
   }
 
   /**
-   * Epoch ms when the earliest open window ends (null when none open).
+   * Epoch ms when the earliest open window of a chain entry ends (null when
+   * none open): when the chain can run again, so the exhausted pause reports
+   * it. Windows {@link recordWindow} keeps for harnesses outside the chain are
+   * ignored; they say nothing about when the chain resumes.
    *
    * Always in the future when non-null; expired-but-uncleaned windows are
-   * ignored. The host arms its resume/failback timer at this instant.
+   * ignored.
    */
   earliestResetMs(): number | null {
+    const nowMs = this.now();
+    const open = this.entries
+      .map((entry) => this.limited.get(entry.name))
+      .filter((until): until is number => until !== undefined && until > nowMs);
+    return open.length > 0 ? Math.min(...open) : null;
+  }
+
+  /**
+   * Epoch ms when the earliest open window of any harness ends, including
+   * harnesses outside the chain (null when none open). The host arms its
+   * expiry timer here so out-of-chain windows are cleared when they end.
+   */
+  earliestWindowEndMs(): number | null {
     const nowMs = this.now();
     const open = [...this.limited.values()].filter((until) => until > nowMs);
     return open.length > 0 ? Math.min(...open) : null;
@@ -372,9 +382,99 @@ export class HarnessFailover {
     return this.entries.every((e) => this.isLimited(e.name));
   }
 
+  /**
+   * Whether no chain entry can start a run right now: each one is either
+   * usage-limited or in a startup-failure cooldown (any mix of the two).
+   * Callers that must not spawn a child gate on this rather than on
+   * {@link allLimited} or {@link allUnavailable}, which only cover a chain
+   * blocked entirely by one kind of window.
+   */
+  noneAvailable(): boolean {
+    return this.selectAvailable() === null;
+  }
+
+  /**
+   * Epoch ms when the first chain entry becomes usable again, or null when
+   * one is usable now. An entry that is both usage-limited and cooling down
+   * becomes usable when the later of its two windows ends.
+   */
+  availableAtMs(): number | null {
+    if (!this.noneAvailable()) return null;
+    const nowMs = this.now();
+    const usableAt = this.entries.map((entry) => {
+      const limit = this.limited.get(entry.name) ?? 0;
+      const cooldown = this.unavailable.get(entry.name) ?? 0;
+      return Math.max(limit, cooldown, nowMs);
+    });
+    return Math.min(...usableAt);
+  }
+
+  /**
+   * Epoch ms when each chain entry's startup-failure cooldown ends, for
+   * entries still cooling down. In-memory only, like the cooldowns.
+   */
+  startCooldowns(): Record<string, number> {
+    const result: Record<string, number> = {};
+    for (const entry of this.entries) {
+      if (this.isUnavailable(entry.name)) result[entry.name] = this.unavailable.get(entry.name)!;
+    }
+    return result;
+  }
+
+  /** Epoch ms when the earliest open startup-failure cooldown ends (null when none). */
+  earliestCooldownEndMs(): number | null {
+    const nowMs = this.now();
+    const open = [...this.unavailable.values()].filter((until) => until > nowMs);
+    return open.length > 0 ? Math.min(...open) : null;
+  }
+
+  /** Log line for a chain with no usable entry, worded for what blocks it. */
+  private describeExhausted(untilMs: number): string {
+    const at = new Date(untilMs).toISOString();
+    if (this.allLimited()) {
+      return (
+        `⛔ All harnesses in the chain are usage-limited (${this.describeChain()}); ` +
+        `resuming when the earliest window ends at ${at}.`
+      );
+    }
+    if (this.allUnavailable()) {
+      return (
+        `⛔ Every harness in the chain failed to start (${this.describeChain()}); ` +
+        `deferring tasks until ${at}.`
+      );
+    }
+    return (
+      `⛔ No harness in the chain is usable (${this.describeChain()}): each is usage-limited ` +
+      `or cooling down after failing to start; deferring tasks until ${at}.`
+    );
+  }
+
   /** Highest-priority entry that is neither limited nor unavailable. */
   private selectAvailable(): HarnessChainEntry | null {
     return this.entries.find((e) => !this.isLimited(e.name) && !this.isUnavailable(e.name)) ?? null;
+  }
+
+  /**
+   * Record a usage-limit window for `harness` without failing over or
+   * changing the active entry. For runs pinned to a harness outside the
+   * failover decision (an automation's `harness`), so other jobs and later
+   * pinned runs can see the limit.
+   *
+   * Windows for chain entries are persisted like {@link reportUsageLimit}'s.
+   * A harness outside the chain is tracked in memory only: {@link restore}
+   * drops windows for harnesses that are not in the chain.
+   *
+   * @param harness - Harness the limited child ran on.
+   * @param untilMs - Epoch ms when its window ends.
+   * @returns The window now stored for `harness` (the furthest reset).
+   */
+  recordWindow(harness: string, untilMs: number): number {
+    if (this.entries.some((entry) => entry.name === harness)) {
+      this.setWindow(harness, untilMs);
+    } else {
+      this.limited.set(harness, Math.max(this.limited.get(harness) ?? 0, untilMs));
+    }
+    return this.limited.get(harness) as number;
   }
 
   /** Store a window, keeping the furthest reset when one is already open. */

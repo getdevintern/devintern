@@ -34,7 +34,11 @@ import { handleOverview } from "./lib/observability/dashboard-overview";
 import { DashboardNotifications } from "./lib/observability/dashboard-notifications";
 import { handleSources } from "./lib/observability/dashboard-sources";
 import { handleQueuedWork } from "./lib/observability/queued-work";
-import { handleCancelTask, handleCreateTask } from "./lib/observability/dashboard-tasks";
+import {
+  handleCancelTask,
+  handleCreateTask,
+  handleTaskOptions,
+} from "./lib/observability/dashboard-tasks";
 import { VERSION } from "./lib/cli/bootstrap";
 import { DashboardReports } from "./lib/observability/dashboard-report";
 import type { DashboardReportDeps } from "./lib/observability/dashboard-report";
@@ -53,11 +57,10 @@ import {
   parseDashboardAllowedOriginsEnv,
 } from "./lib/observability/dashboard-origins";
 import type { DashboardAllowedOrigin } from "./lib/observability/dashboard-origins";
-import { DEFAULT_DASHBOARD_PORT } from "./lib/observability/dashboard-port";
+import { resolveDashboardPort } from "./lib/observability/dashboard-port";
 import { TailscaleOriginDetector } from "./lib/observability/dashboard-tailscale";
 import type { TailscaleStatusProbe } from "./lib/observability/dashboard-tailscale";
 
-export { DEFAULT_DASHBOARD_PORT };
 export { isLoopbackDashboardHost };
 
 /** Why {@link checkDashboardRequest} refused a request. */
@@ -309,8 +312,7 @@ const MISSING_UI_PAGE =
 export function startDashboardServer(
   options: DashboardServerOptions = {},
 ): ReturnType<typeof Bun.serve> {
-  const port =
-    options.port ?? parseInt(process.env.DASHBOARD_PORT || String(DEFAULT_DASHBOARD_PORT), 10);
+  const port = resolveDashboardPort(options.port);
   const host = options.host ?? "127.0.0.1";
   if (!isLoopbackDashboardHost(host)) {
     throw new Error(
@@ -499,6 +501,9 @@ export function startDashboardServer(
         }
         if (pathname === "/api/workspace") {
           return json(handleWorkspace(data));
+        }
+        if (pathname === "/api/tasks/options") {
+          return json(handleTaskOptions());
         }
         if (pathname === "/api/agent-prs") {
           return json(handleAgentPrs(data, url.searchParams));

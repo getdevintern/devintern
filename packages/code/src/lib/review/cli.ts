@@ -5,6 +5,8 @@ import { endRun } from "../state/run-recorder";
 import { failureFromError } from "../state/run-outcome";
 import {
   exitIfWorkerUsageLimit,
+  PR_HEAD_MOVED_EXIT_CODE,
+  PrHeadMovedError,
   WORKTREE_BUSY_EXIT_CODE,
   WorktreeBusyError,
 } from "../worker/usage-limit-protocol";
@@ -13,6 +15,7 @@ import { ensureWorkspaceCodeState, resolveWorkspaceDir, workspaceDbPath } from "
 import { resolveRulesFilePath } from "./merge-safety-rules";
 import { parseMentionArg } from "./mention-trigger";
 import type { MentionTrigger } from "./mention-trigger";
+import type { ResolveConflictsResult } from "./conflict-resolver";
 
 /** Use a registered repo's workspace layers for manual PR commands. */
 async function loadReviewEnvironment(changeUrl: string): Promise<void> {
@@ -26,6 +29,51 @@ async function loadReviewEnvironment(changeUrl: string): Promise<void> {
     process.env.WEBHOOK_QUEUE_DB ||= workspaceDbPath(workspaceDir);
   }
   loadEnvironment(undefined, { skipProjectEnv: Boolean(credentials) });
+}
+
+/**
+ * A successful manual resolve-conflicts proves the earlier worker-restart
+ * exhaustion row for that PR is stale. The automatic path resolves it through
+ * its recorded run; this CLI path does not create one, so clear it directly.
+ */
+async function clearBaseSyncExhaustion(prUrl: string): Promise<void> {
+  try {
+    const { parseChangeRequestUrl } = await import("../code-host/index");
+    const identity = parseChangeRequestUrl(prUrl, {
+      gitlabBaseUrl: process.env.GITLAB_CODE_HOST_URL,
+    });
+    if (!identity) return;
+    const { resolveQueueDbPath, WebhookQueue } = await import("../state/webhook-queue");
+    const queue = new WebhookQueue({ dbPath: resolveQueueDbPath() });
+    try {
+      queue.resolveBaseSyncExhausted(identity.projectPath, identity.number);
+    } finally {
+      queue.close();
+    }
+  } catch (error) {
+    console.warn(`⚠️  Could not clear the base-sync notification: ${(error as Error).message}`);
+  }
+}
+
+/**
+ * Whether a manual `resolve-conflicts` result proves the remote branch no
+ * longer needs the paused automatic base sync, so the stale restart-exhaustion
+ * row can be cleared.
+ *
+ * A `resolved`/`clean` result only changed the remote when it was pushed:
+ * with `--no-push` the merge is local, so the PR may still conflict. A
+ * `skipped` result is benign (already up to date, closed, or a fork) and never
+ * leaves a conflict behind.
+ *
+ * @param result - Resolver outcome and message
+ * @param noPush - Whether `--no-push` kept the merge local
+ */
+export function shouldClearBaseSyncExhaustion(
+  result: Pick<ResolveConflictsResult, "outcome">,
+  noPush: boolean,
+): boolean {
+  if (result.outcome === "skipped") return true;
+  return !noPush && (result.outcome === "clean" || result.outcome === "resolved");
 }
 
 /** `devintern address-review <pr-url>` — manually address PR/MR review feedback. */
@@ -129,6 +177,13 @@ export async function runAddressReviewCommand(args: string[]): Promise<void> {
       console.warn(`⏳ ${message}`);
       process.exit(WORKTREE_BUSY_EXIT_CODE);
     }
+    if (error instanceof PrHeadMovedError) {
+      // `--expected-head` is stale: refused before any run opened, the agent
+      // ran, or anything was pushed. Not a failure, so no error report; the
+      // worker maps this exit code to "superseded" and keeps its retry budget.
+      console.error(`❌ Error: ${message}`);
+      process.exit(PR_HEAD_MOVED_EXIT_CODE);
+    }
     // Close any run record addressReview opened before it failed (no-op
     // when none is active — addressReview also ends runs it completes).
     endRun("failed", message, { failure: failureFromError(error, "address_review") });
@@ -197,6 +252,9 @@ export async function runResolveConflictsCommand(args: string[]): Promise<void> 
       expectedHeadSha,
       expectedBaseSha,
     });
+    if (shouldClearBaseSyncExhaustion(result, noPush)) {
+      await clearBaseSyncExhaustion(prUrl);
+    }
     const resultFd = Number(process.env.DEVINTERN_RESULT_FD);
     if (Number.isInteger(resultFd) && resultFd >= 3) {
       const { writeSync } = await import("fs");
@@ -245,7 +303,7 @@ interface AutoMergeCommandArgs {
   policy: import("./auto-merge").AutoMergePolicy;
 }
 
-function printAutoMergeHelp(defaultLabel: string): void {
+function printAutoMergeHelp(defaultLabel: string, defaultMergedLabel: string): void {
   console.log("Usage: devintern auto-merge <pr-url> [options]");
   console.log("");
   console.log("Merge a GitHub pull request when it is green, conflict-free, and safe:");
@@ -279,6 +337,10 @@ function printAutoMergeHelp(defaultLabel: string): void {
     `  --review-label <name>  Label for PRs left open for a human (default: ${defaultLabel})`,
   );
   console.log("  --no-review-label      Don't label PRs left open");
+  console.log(
+    `  --merged-label <name>  Label for PRs auto-merge merged (default: ${defaultMergedLabel})`,
+  );
+  console.log("  --no-merged-label      Don't label merged PRs");
   console.log(
     "  --dry-run              Evaluate every gate, including the review, but don't merge",
   );
@@ -352,6 +414,17 @@ function requirementFlag(arg: string): "requireChecks" | "requireApproval" | und
   return undefined;
 }
 
+/** The policy label a `--review-label` / `--merged-label` flag (or its `--no-` form) sets. */
+function labelFlag(
+  arg: string,
+): { key: "reviewLabel" | "mergedLabel"; disable: boolean } | undefined {
+  const disable = arg.startsWith("--no-");
+  const name = disable ? arg.slice("--no-".length) : arg.slice("--".length);
+  if (name === "review-label") return { key: "reviewLabel", disable };
+  if (name === "merged-label") return { key: "mergedLabel", disable };
+  return undefined;
+}
+
 function parseAutoMergeFlags(
   args: string[],
   gate: MergeGateModule,
@@ -368,6 +441,7 @@ function parseAutoMergeFlags(
       review: true,
       method: "squash",
       reviewLabel: gate.DEFAULT_AUTO_MERGE_REVIEW_LABEL,
+      mergedLabel: gate.DEFAULT_AUTO_MERGE_MERGED_LABEL,
       reviewPolicy: gate.DEFAULT_MERGE_SAFETY_POLICY,
     },
   };
@@ -376,15 +450,19 @@ function parseAutoMergeFlags(
     const arg = args[i] as string;
     const pathList = pathListFlag(arg, policy);
     const requirement = requirementFlag(arg);
+    const labelOption = labelFlag(arg);
     if (pathList) {
       const value = takeFlagValue(arg, args[++i]);
       if (value === undefined) return undefined;
       pathList.push(value);
-    } else if (arg === "--expected-head" || arg === "--review-label") {
+    } else if (labelOption) {
+      const value = labelOption.disable ? "" : takeFlagValue(arg, args[++i]);
+      if (value === undefined) return undefined;
+      policy[labelOption.key] = value;
+    } else if (arg === "--expected-head") {
       const value = takeFlagValue(arg, args[++i]);
       if (value === undefined) return undefined;
-      if (arg === "--review-label") policy.reviewLabel = value;
-      else parsed.expectedHeadSha = value;
+      parsed.expectedHeadSha = value;
     } else if (arg === "--method") {
       const value = takeFlagValue(arg, args[++i], gate.AUTO_MERGE_METHODS);
       if (value === undefined) return undefined;
@@ -419,8 +497,6 @@ function parseAutoMergeFlags(
       policy.recheckOnPush = false;
     } else if (requirement) {
       policy[requirement] = true;
-    } else if (arg === "--no-review-label") {
-      policy.reviewLabel = "";
     } else if (arg === "--dry-run") {
       parsed.dryRun = true;
     } else if (arg.startsWith("--ci-wait-posted=")) {
@@ -432,7 +508,10 @@ function parseAutoMergeFlags(
     } else if (arg === "-v" || arg === "--verbose") {
       parsed.verbose = true;
     } else if (arg === "--help" || arg === "-h") {
-      printAutoMergeHelp(gate.DEFAULT_AUTO_MERGE_REVIEW_LABEL);
+      printAutoMergeHelp(
+        gate.DEFAULT_AUTO_MERGE_REVIEW_LABEL,
+        gate.DEFAULT_AUTO_MERGE_MERGED_LABEL,
+      );
       process.exit(0);
     } else if (!arg.startsWith("-")) {
       parsed.prUrl = arg;

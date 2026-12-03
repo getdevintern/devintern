@@ -69,8 +69,9 @@ import { spawnSync } from "child_process";
 import { existsSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "fs";
 import type { Dirent } from "fs";
 import { tmpdir } from "os";
-import { join, relative } from "path";
+import { dirname, isAbsolute, join, relative } from "path";
 import { findInPath } from "../../resolver.js";
+import { chromiumSandboxEnv } from "../browser-env.js";
 import { bunSandboxOverlay, trySandboxBunEnv } from "../bun-env.js";
 import type { BunSandboxEnv } from "../bun-env.js";
 import {
@@ -347,6 +348,32 @@ function bunEnvForGrants(
 }
 
 /**
+ * Linux: Chromium aborts under nono's no_new_privs unless started with
+ * --no-sandbox, and agent-browser needs a writable socket directory (see
+ * browser-env.ts). Both live in a per-run directory, granted explicitly
+ * rather than relying on the policy to cover the temp directory.
+ *
+ * @returns The grants and env to add (both empty when nothing applies).
+ */
+function browserOverlay(policy: SandboxPolicy): {
+  grants: NonoGrant[];
+  env: Record<string, string>;
+} {
+  if (process.platform !== "linux") return { grants: [], env: {} };
+  const dir = mkdtempSync(join(tmpdir(), "devintern-nono-browser-"));
+  const env = chromiumSandboxEnv(dir, policy.env ?? process.env);
+  return env ? { grants: [{ flag: "--allow", path: dir }], env } : { grants: [], env: {} };
+}
+
+/** Merge env overlays; undefined when none adds anything. */
+function mergeEnv(
+  ...overlays: (Record<string, string> | undefined)[]
+): Record<string, string> | undefined {
+  const merged = Object.assign({}, ...overlays) as Record<string, string>;
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+
+/**
  * Linux: nono's default profile blocks system reads (/etc, /sys, /run),
  * which breaks the v1 "reads stay open" policy in practice — ssh cannot
  * resolve uids without /etc/passwd, and Chromium needs /etc/fonts + sysfs.
@@ -410,6 +437,47 @@ function preflightLandlockGrants(
   }
   preflightCache.set(key, current);
   return current;
+}
+
+/**
+ * Grants for the policy's working set: everything writable, or for a read-only
+ * run the working directory read-only plus the temp directory.
+ *
+ * @param policy - The run's sandbox policy.
+ * @param bunCache - Bun's per-workspace cache, when the overlay applies.
+ */
+function workingGrants(policy: SandboxPolicy, bunCache: string | undefined): NonoGrant[] {
+  const writable = policy.readOnlyWorkingDir
+    ? readOnlyRunWritable(policy.workingDir)
+    : new Set([policy.workingDir, ...policy.writablePaths, ...(bunCache ? [bunCache] : [])]);
+  const grants: NonoGrant[] = [...writable]
+    .filter((p) => existsSync(p))
+    .map((path) => ({ flag: "--allow" as const, path }));
+  if (policy.readOnlyWorkingDir && existsSync(policy.workingDir)) {
+    grants.push({ flag: "--read", path: policy.workingDir });
+  }
+  return grants;
+}
+
+/**
+ * Writable paths for a read-only run: the temp directory only, and not even
+ * that when the working directory lives inside it.
+ *
+ * @param workingDir - The run's working directory.
+ */
+function readOnlyRunWritable(workingDir: string): Set<string> {
+  const temp = process.platform === "darwin" ? dirname(tmpdir()) : tmpdir();
+  const rel = relative(temp, workingDir);
+  const insideTemp = rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+  if (insideTemp) {
+    // The base profiles keep the temp directory writable, and nono cannot deny
+    // inside an allowed path, so this run is not read-only.
+    console.warn(
+      `⚠️  ${workingDir} is inside the temp directory, which nono keeps writable: ` +
+        "this read-only run can still write to it.",
+    );
+  }
+  return new Set(insideTemp ? [] : [temp]);
 }
 
 export class NonoSandboxProvider implements SandboxProvider {
@@ -488,12 +556,14 @@ export class NonoSandboxProvider implements SandboxProvider {
     // from starting.
     const bun = trySandboxBunEnv(undefined, policy.workingDir);
 
-    // Read+write: the policy's writable set.
-    const writable = new Set([policy.workingDir, ...policy.writablePaths]);
-    if (bun) writable.add(bun.writablePath);
-    for (const p of writable) {
-      if (existsSync(p)) grants.push({ flag: "--allow", path: p });
-    }
+    // Read+write: the policy's writable set. A read-only run keeps only the
+    // temp directory (unless it contains the working directory); the working
+    // directory itself is readable, not writable.
+    grants.push(...workingGrants(policy, bun?.writablePath));
+
+    // Browser launch support: --no-sandbox Chromium and agent-browser's socket.
+    const browser = browserOverlay(policy);
+    grants.push(...browser.grants);
 
     // Read+write: the harness's own state (session files, settings). Without
     // this the agent exits at startup (observed with claude-code, which also
@@ -564,7 +634,7 @@ export class NonoSandboxProvider implements SandboxProvider {
     return {
       path: "nono",
       args: [...nonoArgs, ...flattenGrants(refined), ...suffix, "--", path, ...args],
-      env: bunEnv,
+      env: mergeEnv(bunEnv, browser.env),
     };
   }
 }

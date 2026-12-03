@@ -91,6 +91,7 @@ describe("detectInstallKind", () => {
         scriptPath: `${home}/.bun/install/global/node_modules/@getdevintern/code/dist/index.js`,
         packageName: "@getdevintern/code",
         homeDir: home,
+        env: {},
       }),
     ).toBe("bun-global");
 
@@ -99,6 +100,7 @@ describe("detectInstallKind", () => {
         scriptPath: "/usr/local/lib/node_modules/@getdevintern/pm/dist/index.js",
         packageName: "@getdevintern/pm",
         homeDir: home,
+        env: {},
       }),
     ).toBe("npm-global");
 
@@ -107,6 +109,7 @@ describe("detectInstallKind", () => {
         scriptPath: "/Users/test/Documents/Projects/personal/devintern/packages/code/src/index.ts",
         packageName: "@getdevintern/code",
         homeDir: home,
+        env: {},
       }),
     ).toBe("local");
 
@@ -115,6 +118,7 @@ describe("detectInstallKind", () => {
         scriptPath: "/Users/test/my-app/node_modules/@getdevintern/code/dist/index.js",
         packageName: "@getdevintern/code",
         homeDir: home,
+        env: {},
       }),
     ).toBe("local");
   });
@@ -207,6 +211,7 @@ describe("maybeOfferCliUpdate", () => {
         fetched = true;
         return new Response("{}", { status: 200 });
       },
+      env: {},
       cachePath: join(tempDir(), "cache.json"),
     });
     expect(result).toBe("skipped");
@@ -226,6 +231,7 @@ describe("maybeOfferCliUpdate", () => {
       currentVersion: "1.0.0",
       isInteractive: true,
       installKind: "npm-global",
+      env: {},
       cachePath,
       checkIntervalMs: 0,
       confirm: async () => true,
@@ -260,6 +266,7 @@ describe("maybeOfferCliUpdate", () => {
       currentVersion: "2.0.0",
       isInteractive: true,
       installKind: "bun-global" as const,
+      env: {},
       cachePath,
       checkIntervalMs: 0,
       confirm: async () => {
@@ -295,6 +302,7 @@ describe("maybeOfferCliUpdate", () => {
       currentVersion: "1.0.0",
       isInteractive: false,
       installKind: "npm-global" as const,
+      env: {},
       cachePath,
       checkIntervalMs: 0,
       fetchFn: async () => new Response(JSON.stringify({ version: "1.2.0" }), { status: 200 }),
@@ -354,6 +362,7 @@ describe("maybeOfferCliUpdate", () => {
       isInteractive: false,
       autoInstall: true,
       installKind: "bun-global",
+      env: {},
       cachePath: join(tempDir(), "cache.json"),
       checkIntervalMs: 0,
       fetchFn: async () => new Response(JSON.stringify({ version: "1.4.0" }), { status: 200 }),
@@ -420,6 +429,7 @@ describe("maybeOfferCliUpdate", () => {
       currentVersion: "1.0.0",
       isInteractive: true,
       installKind: "npm-global",
+      env: {},
       cachePath,
       checkIntervalMs: 60_000,
       now: () => 1_000 + 30_000,
@@ -441,6 +451,7 @@ describe("maybeOfferCliUpdate", () => {
       currentVersion: "0.0.0",
       isInteractive: true,
       installKind: "npm-global",
+      env: {},
       cachePath: join(tempDir(), "cache.json"),
       fetchFn: async () => new Response(JSON.stringify({ version: "9.0.0" }), { status: 200 }),
     });

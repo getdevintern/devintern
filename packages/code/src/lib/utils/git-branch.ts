@@ -1,3 +1,4 @@
+import { branchNameError, remoteBranchRefspec } from "./branch-name";
 import { Utils } from "./registry";
 
 /**
@@ -142,22 +143,18 @@ export async function fetchRemoteBranch(
   branch: string,
   options?: { verbose?: boolean; cwd?: string },
 ): Promise<{ success: boolean; error?: string }> {
+  const invalid = branchNameError(branch);
+  if (invalid) return { success: false, error: `Invalid branch name: ${invalid}` };
   const gitOptions = options?.cwd ? { cwd: options.cwd, verbose: options?.verbose } : options;
 
-  const targetedFetch = await Utils.executeGitCommand(
-    ["fetch", "origin", `${branch}:refs/remotes/origin/${branch}`],
+  // Fully qualified and forced, like git's default fetch refspec: a tag with
+  // the same name cannot be picked instead, and a force-pushed branch still
+  // updates the remote-tracking ref.
+  const fetch = await Utils.executeGitCommand(
+    ["fetch", "origin", remoteBranchRefspec(branch)],
     gitOptions,
   );
-  if (targetedFetch.success) {
-    return { success: true };
-  }
-
-  const branchFetch = await Utils.executeGitCommand(["fetch", "origin", branch], gitOptions);
-  if (branchFetch.success) {
-    return { success: true };
-  }
-
-  return { success: false, error: branchFetch.error ?? targetedFetch.error };
+  return fetch.success ? { success: true } : { success: false, error: fetch.error };
 }
 
 /**
@@ -203,6 +200,9 @@ export async function pullLatestChanges(
     if (verbose && branch !== requestedBranch) {
       console.log(`⚠️  Branch '${requestedBranch}' not found, trying '${branch}'...`);
     }
+
+    const invalid = branchNameError(branch);
+    if (invalid) return { success: false, message: `Invalid branch name: ${invalid}` };
 
     const currentBranch = await Utils.getCurrentBranch(cwd);
 
@@ -265,7 +265,7 @@ export async function pullLatestChanges(
     }
 
     // Pull latest changes
-    const pullResult = await Utils.executeGitCommand(["pull", "origin", branch], {
+    const pullResult = await Utils.executeGitCommand(["pull", "origin", `refs/heads/${branch}`], {
       verbose,
       cwd,
     });

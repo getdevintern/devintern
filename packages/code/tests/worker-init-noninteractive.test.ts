@@ -23,15 +23,19 @@ import {
   resultFor,
   runNonInteractiveWorkerInit,
 } from "../src/lib/init/worker-init-noninteractive";
+import { sampleTaskAddCommand } from "../src/lib/init/worker-init-first-task";
 import { renderNonInteractiveReport } from "../src/lib/init/worker-init-noninteractive-text";
 import type {
   NonInteractiveInitArgs,
   NonInteractiveInitDeps,
 } from "../src/lib/init/worker-init-noninteractive";
+import { runWorkerSignInFollowUp } from "../src/lib/init/worker-sign-in-followup";
 import { gitCommitIdentityCheck } from "../src/lib/observability/git-identity-readiness";
 import type { WorkerDoctorDeps } from "../src/lib/observability/worker-readiness";
 import { loadWorkspaceConfig } from "../src/lib/workspace/config";
 import { workspaceCodeStateDir } from "../src/lib/workspace/paths";
+import type { ServiceCommandReport } from "../src/lib/worker/service-command";
+import { loadWorkerStartIntent, workerStartIntentPath } from "../src/lib/worker/start-intent";
 
 const JIRA_ENV = {
   JIRA_BASE_URL: "https://acme.atlassian.net",
@@ -99,6 +103,20 @@ describe("parseNonInteractiveInitArgs", () => {
         expect(parsed.error).not.toContain("abc");
       }
     }
+  });
+
+  test("--start, --no-relay, and --no-service", () => {
+    expect(parseNonInteractiveInitArgs(["--start", "--no-relay"])).toMatchObject({
+      ok: true,
+      args: { start: true, noRelay: true },
+    });
+    expect(parseNonInteractiveInitArgs(["--no-service"])).toEqual({
+      ok: true,
+      args: { repoFromCwd: false, json: false, yes: false },
+    });
+    const both = parseNonInteractiveInitArgs(["--start", "--no-service", "--json"]);
+    expect(both).toMatchObject({ ok: false, json: true });
+    if (!both.ok) expect(both.error).toContain("--start and --no-service cannot be combined");
   });
 
   test("requires values for value flags", () => {
@@ -172,6 +190,7 @@ describe("runNonInteractiveWorkerInit", () => {
         processEnv: {},
         probe: async () => {},
         probeTimeoutMs: 2_000,
+        githubCliToken: () => null,
         doctor: doctorStubs(doctorOverrides),
         ...rest,
       },
@@ -214,10 +233,19 @@ describe("runNonInteractiveWorkerInit", () => {
     expect(env).toContain("JIRA_API_TOKEN=ATATT-very-secret-token");
     expect(statSync(join(workspaceDir, ".env")).mode & 0o777).toBe(0o600);
     // The background service comes first; nothing blocks an agent waiting for a browser.
-    expect(report.nextSteps.map((step) => step.id)).toEqual(["service", "connect"]);
+    expect(report.nextSteps.map((step) => step.id)).toEqual([
+      "service",
+      "connect",
+      "try-first-task",
+    ]);
+    // Optional and runnable; nothing is created in flags mode.
+    const firstTask = report.nextSteps.find((step) => step.id === "try-first-task")!;
+    expect(firstTask.message).toStartWith("Optional:");
+    expect(firstTask.command).toContain("devintern worker add --repo app --title ");
     expect(report.nextSteps.map((step) => step.command)).toEqual([
       `DEVINTERN_WORKSPACE_DIR=${workspaceDir} devintern worker service install --json`,
       `devintern worker connect github --no-wait --json --workspace ${join(workspaceDir, "workspace.toml")}`,
+      sampleTaskAddCommand(workspaceDir, "app"),
     ]);
     expect(report.changed).toBe(true);
     expect(report.persisted).toBe(true);
@@ -362,8 +390,81 @@ describe("runNonInteractiveWorkerInit", () => {
     );
     expect(queriedDir).toBe(absolute);
     expect(logs).toContain(`ℹ️  MARKDOWN_TASKS_DIR=./tasks saved as the absolute path ${absolute}`);
-    // The folder itself is not created.
-    expect(existsSync(absolute)).toBe(false);
+    // The missing folder is created, and the report says so.
+    expect(statSync(absolute).isDirectory()).toBe(true);
+    expect(report.warnings).toContain(
+      `Created the markdown tasks folder ${absolute} (MARKDOWN_TASKS_DIR); add your task files there.`,
+    );
+  });
+
+  /** A markdown dry run that fails like the real client when the folder is missing. */
+  const markdownDryRun = async (_tracker: string, env: Record<string, string | undefined>) => {
+    const dir = env.MARKDOWN_TASKS_DIR ?? "";
+    if (!existsSync(dir)) throw new Error(`Markdown tasks directory not found: ${dir}`);
+    return 0;
+  };
+
+  test("a missing MARKDOWN_TASKS_DIR is created before the checks, and a re-run is unchanged", async () => {
+    const tasksDir = join(root, "nested", "tasks");
+    const envFile = join(root, "creds.env");
+    writeFileSync(envFile, `MARKDOWN_TASKS_DIR=${tasksDir}\n`, { mode: 0o600 });
+    const args = { tracker: "markdown", taskQuery: "status=todo", envFile };
+    const deps = { doctorOverrides: { dryRunQuery: markdownDryRun } };
+
+    const first = await run(args, deps);
+    expect(first.result).not.toBe("failure");
+    expect(first.checks.find((check) => check.name === "query")?.status).toBe("warn");
+    expect(statSync(tasksDir).isDirectory()).toBe(true);
+    expect(
+      first.warnings.some((w) => w.startsWith(`Created the markdown tasks folder ${tasksDir}`)),
+    ).toBe(true);
+
+    const second = await run(args, deps);
+    expect(second.result).toBe("unchanged");
+    expect(second.warnings.some((w) => w.startsWith("Created the markdown tasks folder"))).toBe(
+      false,
+    );
+  });
+
+  test("a failed run removes the tasks folder it created", async () => {
+    const tasksDir = join(root, "nested", "tasks");
+    const report = await run(
+      { tracker: "markdown", taskQuery: "status=todo" },
+      {
+        processEnv: { MARKDOWN_TASKS_DIR: tasksDir },
+        doctorOverrides: {
+          dryRunQuery: async () => {
+            throw new Error("Invalid markdown query: unknown field 'bogus'");
+          },
+        },
+      },
+    );
+    expect(report.result).toBe("failure");
+    expect(existsSync(tasksDir)).toBe(false);
+    // Parents it created go too; the ones that were there stay.
+    expect(existsSync(join(root, "nested"))).toBe(false);
+    expect(existsSync(root)).toBe(true);
+    expect(report.warnings.some((w) => w.startsWith("Created the markdown tasks folder"))).toBe(
+      false,
+    );
+  });
+
+  test("a failed run keeps a tasks folder that already existed", async () => {
+    const tasksDir = join(root, "tasks");
+    mkdirSync(tasksDir);
+    const report = await run(
+      { tracker: "markdown", taskQuery: "status=todo" },
+      {
+        processEnv: { MARKDOWN_TASKS_DIR: tasksDir },
+        doctorOverrides: {
+          dryRunQuery: async () => {
+            throw new Error("Invalid markdown query");
+          },
+        },
+      },
+    );
+    expect(report.result).toBe("failure");
+    expect(existsSync(tasksDir)).toBe(true);
   });
 
   test("a relative MARKDOWN_TASKS_DIR from --env-file is saved as an absolute path", async () => {
@@ -423,6 +524,39 @@ describe("runNonInteractiveWorkerInit", () => {
     expect(queried).toBe(false);
     const rendered = JSON.stringify(report) + renderNonInteractiveReport(report).join("\n");
     expect(rendered).not.toContain(JIRA_ENV.JIRA_API_TOKEN);
+  });
+
+  test.each([
+    [
+      "an invalid GitHub token",
+      'GitHub API error (401) checking acme/app: {"message":"Bad credentials"}',
+      "the token is invalid, expired, or revoked",
+      "https://github.com/settings/personal-access-tokens/new",
+    ],
+    [
+      "a GitHub token without the repository",
+      "GitHub token cannot access acme/app (HTTP 404): check GITHUB_REPO and that the token is granted this repository",
+      "GITHUB_TOKEN has no access to acme/app",
+      "add it under Repository access",
+    ],
+  ])("%s gets the wizard's wording in the row and fix-credentials", async (_, error, text, fix) => {
+    const report = await run(
+      { tracker: "github", taskQuery: "label:devintern" },
+      {
+        processEnv: { GITHUB_TOKEN: "ghp_bad", GITHUB_REPO: "acme/app" },
+        probe: async () => {
+          throw new Error(error);
+        },
+      },
+    );
+    expect(report.result).toBe("failure");
+    const auth = report.checks.find((check) => check.name === "tracker-auth");
+    expect(auth?.status).toBe("fail");
+    expect(auth?.message).toContain(text);
+    expect(auth?.hint).toContain(fix);
+    const step = report.nextSteps.find((next) => next.id === "fix-credentials");
+    expect(step?.message).toContain(text);
+    expect(step?.message).toContain(fix);
   });
 
   test("an invalid query fails with the tracker's message", async () => {
@@ -492,11 +626,13 @@ describe("runNonInteractiveWorkerInit", () => {
       expect(report.result).toBe("action_required");
       expect(initExitCode(report.result)).toBe(2);
       expect(report.filesWritten).toContain(join(workspaceDir, "workspace.toml"));
-      expect(report.checks.find((check) => check.name === "entitlement")).toMatchObject({
+      const entitlement = report.checks.find((check) => check.name === "entitlement");
+      expect(entitlement).toMatchObject({
         status: "action",
         message: "Not started: sign in to begin your 14-day free Worker Pilot, no card required",
-        hint: expect.stringContaining("devintern worker login"),
       });
+      // Not an asymmetric matcher: bun's toMatchObject writes it back into the report.
+      expect(entitlement?.hint).toContain("devintern worker login");
       expect(report.checks.some((check) => check.status === "fail")).toBe(false);
       const signIn = report.nextSteps[0];
       expect(signIn.id).toBe("sign-in");
@@ -513,6 +649,13 @@ describe("runNonInteractiveWorkerInit", () => {
       );
       expect(text).not.toContain("re-run with --yes");
       expect(text).not.toContain("❌");
+      // A person in a terminal gets the interactive sign-in, never the agent flags.
+      expect(text).not.toContain("--no-wait");
+      expect(text).not.toContain("--json");
+      expect(text).toContain(
+        `devintern worker login --workspace ${join(workspaceDir, "workspace.toml")}\n`,
+      );
+      expect(text).toContain("opens your browser");
     });
 
     test("sign-in missing plus a warning is still action_required", async () => {
@@ -626,6 +769,320 @@ describe("runNonInteractiveWorkerInit", () => {
       expect(text).toContain("https://example.supabase.co/auth/v1/authorize?provider=github");
       expect(text).toContain(complete);
       expect(text).toContain("open the address above, then run");
+    });
+
+    describe("--start and --no-relay", () => {
+      const serviceReport = (result: string): ServiceCommandReport => ({
+        schema: "devintern.worker-service",
+        version: 1,
+        action: "install",
+        result,
+        workspaceDir,
+        warnings: [],
+        nextSteps:
+          result === "starting"
+            ? [
+                {
+                  id: "check-start",
+                  message: "Check",
+                  command: "devintern worker service status --json",
+                },
+              ]
+            : [],
+        ...(result === "error" ? { error: "systemctl failed", code: "install_failed" } : {}),
+      });
+
+      test("checks pass: installs and starts the service and drops the service step", async () => {
+        const installs: string[] = [];
+        const report = await run(
+          { tracker: "jira", taskQuery: "project = APP", start: true },
+          {
+            processEnv: { ...JIRA_ENV },
+            installService: async (dir) => {
+              installs.push(dir);
+              return serviceReport("running");
+            },
+          },
+        );
+        expect(installs).toEqual([workspaceDir]);
+        expect(report.result).toBe("success");
+        expect(report.start).toEqual({ result: "installed" });
+        expect(report.service?.result).toBe("running");
+        expect(report.nextSteps.some((step) => step.id === "service")).toBe(false);
+        expect(existsSync(workerStartIntentPath(workspaceDir))).toBe(false);
+        expect(renderNonInteractiveReport(report).join("\n")).toContain(
+          "The worker is running as a background service.",
+        );
+      });
+
+      test("a still-starting worker keeps the service's own check step", async () => {
+        const report = await run(
+          { tracker: "jira", taskQuery: "project = APP", start: true },
+          { processEnv: { ...JIRA_ENV }, installService: async () => serviceReport("starting") },
+        );
+        expect(report.start).toEqual({ result: "installed" });
+        expect(report.nextSteps.map((step) => step.id)).toContain("check-start");
+      });
+
+      test("a failed install is a failed service check (exit 1)", async () => {
+        const report = await run(
+          { tracker: "jira", taskQuery: "project = APP", start: true },
+          { processEnv: { ...JIRA_ENV }, installService: async () => serviceReport("error") },
+        );
+        expect(report.start).toEqual({ result: "failed" });
+        expect(report.result).toBe("failure");
+        expect(report.code).toBe("service_start_failed");
+        expect(report.checks.find((check) => check.name === "service")?.message).toContain(
+          "systemctl failed",
+        );
+        const fix = report.nextSteps.find((step) => step.id === "fix-service");
+        expect(fix?.command).toContain("devintern worker service install --json");
+      });
+
+      test("a failed check installs nothing", async () => {
+        let installs = 0;
+        const report = await run(
+          { tracker: "jira", taskQuery: "project = APP", start: true },
+          {
+            processEnv: { ...JIRA_ENV },
+            doctorOverrides: { dryRunQuery: async () => Promise.reject(new Error("bad JQL")) },
+            installService: async () => {
+              installs += 1;
+              return serviceReport("running");
+            },
+          },
+        );
+        expect(installs).toBe(0);
+        expect(report.start).toEqual({ result: "not_ready" });
+        expect(existsSync(workerStartIntentPath(workspaceDir))).toBe(false);
+      });
+
+      test("the re-run commands of a failed --start --no-relay run keep both flags", async () => {
+        const report = await run(
+          { tracker: "jira", taskQuery: "project = APP", start: true, noRelay: true },
+          {
+            processEnv: { ...JIRA_ENV },
+            doctorOverrides: { dryRunQuery: async () => Promise.reject(new Error("bad JQL")) },
+            installService: async () => serviceReport("running"),
+          },
+        );
+        // `add-repo` registers another checkout; it is not a re-run of this command.
+        const rerunSteps = report.nextSteps.filter(
+          (step) =>
+            step.id !== "add-repo" &&
+            step.command?.includes("devintern worker init --non-interactive"),
+        );
+        expect(rerunSteps.map((step) => step.id)).toContain("fix-query");
+        expect(rerunSteps.length).toBeGreaterThan(0);
+        for (const step of rerunSteps) {
+          expect(step.command).toContain(" --start");
+          expect(step.command).toContain(" --no-relay");
+        }
+      });
+
+      test("only sign-in left: the intent is recorded for worker login, no service or connect step", async () => {
+        let installs = 0;
+        const report = await run(
+          {
+            tracker: "jira",
+            taskQuery: "project = APP",
+            repoFromCwd: true,
+            signIn: { method: "github" },
+            start: true,
+          },
+          {
+            processEnv: { ...JIRA_ENV },
+            doctorOverrides: { checkEntitlement: notSignedIn },
+            startSignIn: fakeStart([]),
+            installService: async () => {
+              installs += 1;
+              return serviceReport("running");
+            },
+          },
+        );
+        expect(installs).toBe(0);
+        expect(report.result).toBe("action_required");
+        expect(report.start).toEqual({ result: "after_sign_in" });
+        expect(loadWorkerStartIntent(workspaceDir)).toMatchObject({ relay: true });
+        // The headless happy path: one step, the sign-in completion.
+        expect(report.nextSteps.map((step) => step.id)).toEqual(["complete-sign-in"]);
+        expect(report.nextSteps[0].message).toContain(
+          "It also pairs the relay and installs and starts the worker service",
+        );
+        const text = renderNonInteractiveReport(report).join("\n");
+        expect(text).toContain("that also installs and starts the worker service");
+        // The person-facing message keeps the relay and service note.
+        expect(text).toContain(
+          "into this command on this host. It also pairs the relay and installs and starts the worker service",
+        );
+      });
+
+      test("--start without --sign-in still defers the service and omits the redundant connect step", async () => {
+        const report = await run(
+          { tracker: "jira", taskQuery: "project = APP", repoFromCwd: true, start: true },
+          {
+            processEnv: { ...JIRA_ENV },
+            doctorOverrides: { checkEntitlement: notSignedIn },
+          },
+        );
+        expect(report.result).toBe("action_required");
+        expect(report.start).toEqual({ result: "after_sign_in" });
+        expect(loadWorkerStartIntent(workspaceDir)).toMatchObject({ relay: true });
+        // Signing in with the reported command pairs the relay and starts the
+        // service, so neither is a separate next step.
+        expect(report.nextSteps.map((step) => step.id)).toEqual(["sign-in"]);
+      });
+
+      test("a later run without --start, or one that is not ready, forgets the recorded start", async () => {
+        const signInLeft = {
+          processEnv: { ...JIRA_ENV },
+          doctorOverrides: { checkEntitlement: notSignedIn },
+        };
+        const first = await run(
+          { tracker: "jira", taskQuery: "project = APP", repoFromCwd: true, start: true },
+          signInLeft,
+        );
+        expect(first.start).toEqual({ result: "after_sign_in" });
+        expect(loadWorkerStartIntent(workspaceDir)).not.toBeNull();
+        const withoutStart = await run(
+          { tracker: "jira", taskQuery: "project = APP", repoFromCwd: true },
+          signInLeft,
+        );
+        expect(withoutStart.start).toBeUndefined();
+        expect(existsSync(workerStartIntentPath(workspaceDir))).toBe(false);
+
+        await run(
+          { tracker: "jira", taskQuery: "project = APP", repoFromCwd: true, start: true },
+          signInLeft,
+        );
+        expect(loadWorkerStartIntent(workspaceDir)).not.toBeNull();
+        const notReady = await run(
+          { tracker: "jira", taskQuery: "project = APP", repoFromCwd: true, start: true },
+          {
+            ...signInLeft,
+            doctorOverrides: {
+              checkEntitlement: notSignedIn,
+              dryRunQuery: async () => Promise.reject(new Error("bad JQL")),
+            },
+          },
+        );
+        expect(notReady.start).toEqual({ result: "not_ready" });
+        expect(existsSync(workerStartIntentPath(workspaceDir))).toBe(false);
+      });
+
+      test("--no-relay drops the connect step and tells worker login to skip pairing", async () => {
+        const report = await run(
+          {
+            tracker: "jira",
+            taskQuery: "project = APP",
+            signIn: { method: "github" },
+            start: true,
+            noRelay: true,
+          },
+          {
+            processEnv: { ...JIRA_ENV },
+            doctorOverrides: { checkEntitlement: notSignedIn },
+            startSignIn: fakeStart([]),
+          },
+        );
+        expect(report.signIn?.complete).toEndWith("--complete '<address>' --no-relay");
+        expect(loadWorkerStartIntent(workspaceDir)).toMatchObject({ relay: false });
+        expect(report.nextSteps[0].message).not.toContain("pairs the relay");
+
+        const entitled = await run(
+          { tracker: "jira", taskQuery: "project = APP", noRelay: true },
+          { processEnv: { ...JIRA_ENV } },
+        );
+        expect(entitled.nextSteps.some((step) => step.id === "connect")).toBe(false);
+        expect(entitled.nextSteps.some((step) => step.id === "service")).toBe(true);
+      });
+
+      test("--no-relay without --start carries the choice into the sign-in step and the completion", async () => {
+        const report = await run(
+          { tracker: "jira", taskQuery: "project = APP", repoFromCwd: true, noRelay: true },
+          {
+            processEnv: { ...JIRA_ENV },
+            doctorOverrides: { checkEntitlement: notSignedIn },
+          },
+        );
+        expect(report.start).toBeUndefined();
+        const signIn = report.nextSteps.find((step) => step.id === "sign-in");
+        expect(signIn?.command).toEndWith("github --no-wait --json --no-relay");
+        expect(loadWorkerStartIntent(workspaceDir)).toMatchObject({ relay: false, start: false });
+
+        // What runs after the generated `--complete` must not pair the relay.
+        const connects: string[][] = [];
+        const followUp = await runWorkerSignInFollowUp(
+          {
+            workspaceDir,
+            configPath: join(workspaceDir, "workspace.toml"),
+            json: true,
+            noRelay: false,
+            signedIn: true,
+          },
+          {
+            connect: async (args) => {
+              connects.push(args);
+              return 0;
+            },
+            installService: async () => {
+              throw new Error("a relay-only intent must not install the service");
+            },
+          },
+        );
+        expect(connects).toEqual([]);
+        expect(followUp.relay).toMatchObject({ result: "skipped", code: "no_relay" });
+        expect(followUp.service).toBeUndefined();
+      });
+
+      test("a passing --no-relay run leaves no intent, so a later login still pairs", async () => {
+        const report = await run(
+          { tracker: "jira", taskQuery: "project = APP", repoFromCwd: true, noRelay: true },
+          { processEnv: { ...JIRA_ENV } },
+        );
+        expect(report.result).toBe("success");
+        expect(report.nextSteps.some((step) => step.id === "sign-in")).toBe(false);
+        expect(existsSync(workerStartIntentPath(workspaceDir))).toBe(false);
+
+        const connects: string[][] = [];
+        const followUp = await runWorkerSignInFollowUp(
+          {
+            workspaceDir,
+            configPath: join(workspaceDir, "workspace.toml"),
+            json: true,
+            noRelay: false,
+            signedIn: true,
+          },
+          {
+            connect: async (args) => {
+              connects.push(args);
+              return 0;
+            },
+          },
+        );
+        expect(connects).toEqual([["--no-wait", "--json"]]);
+        // Pairing ran; the stub reported nothing, so it is not a --no-relay skip.
+        expect((followUp.relay as { result: string }).result).not.toBe("skipped");
+      });
+
+      test("a pending sign-in without --start pairs the relay itself: no connect step", async () => {
+        const report = await run(
+          {
+            tracker: "jira",
+            taskQuery: "project = APP",
+            signIn: { method: "github" },
+            repoFromCwd: true,
+          },
+          {
+            processEnv: { ...JIRA_ENV },
+            doctorOverrides: { checkEntitlement: notSignedIn },
+            startSignIn: fakeStart([]),
+          },
+        );
+        expect(report.start).toBeUndefined();
+        expect(report.nextSteps.map((step) => step.id)).toEqual(["complete-sign-in", "service"]);
+        expect(report.nextSteps[0].message).toContain("It also pairs the relay");
+      });
     });
 
     test("--sign-in does nothing when the workspace is already entitled", async () => {
@@ -810,6 +1267,27 @@ describe("runNonInteractiveWorkerInit", () => {
     expect(config.repos.map((repo) => repo.remote)).toEqual(["https://gitlab.com/acme/app.git"]);
   });
 
+  test("a GitHub tracker repo other than the checkout is an info check, not a failure", async () => {
+    const report = await run(
+      { tracker: "github", taskQuery: "is:open label:ai", repoFromCwd: true },
+      { processEnv: { GITHUB_TOKEN: "ghp_x", GITHUB_REPO: "acme/issues" } },
+    );
+    expect(report.error).toBeUndefined();
+    expect(report.result).toBe("success");
+    const notice = report.checks.find((check) => check.name === "tracker-repo");
+    expect(notice?.status).toBe("pass");
+    expect(notice?.message).toContain("Tickets come from acme/issues, PRs go to acme/app");
+  });
+
+  test("a GitHub tracker repo that is the checkout adds no tracker-repo check", async () => {
+    const report = await run(
+      { tracker: "github", taskQuery: "is:open label:ai", repoFromCwd: true },
+      { processEnv: { GITHUB_TOKEN: "ghp_x", GITHUB_REPO: "Acme/App" } },
+    );
+    expect(report.error).toBeUndefined();
+    expect(report.checks.some((check) => check.name === "tracker-repo")).toBe(false);
+  });
+
   test("--repo-from-cwd with a non-GitHub origin does not invent GITHUB_REPO", async () => {
     git(repoDir, "remote set-url origin https://gitlab.com/acme/app.git");
     const report = await run(
@@ -847,6 +1325,9 @@ describe("runNonInteractiveWorkerInit", () => {
     expect(config.defaults.pollIntervalSeconds).toBe(123);
     expect(config.workspace.ciFailureFix).toBe(true);
     expect(config.repos.map((repo) => repo.name)).toEqual(["other", "app"]);
+    // Two repos: `worker add` requires --repo, so the sample names the one just registered.
+    const firstTask = updated.nextSteps.find((step) => step.id === "try-first-task");
+    expect(firstTask?.command).toBe(sampleTaskAddCommand(workspaceDir, "app"));
   });
 
   test("a concurrent run fails with 'workspace is being modified' and leaves the file intact", async () => {

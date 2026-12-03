@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { ActivityHeatmap } from "@/components/ActivityHeatmap";
+import { ShareCardButton, ShareCardDialog } from "@/components/ShareCardDialog";
 import { EmptyState, FilterGroup } from "@/components/shared";
 import {
   Table,
@@ -14,6 +15,7 @@ import { usePoll } from "@/lib/api";
 import type { RunOrigin, RunStatus, StatsResponse } from "@/lib/api";
 import { browserTimeZone, sameClock } from "@/lib/run-activity";
 import { formatRunOrigin } from "@/lib/run-origin";
+import type { ShareLink } from "@/lib/routes";
 import { cn, formatDuration, formatRate } from "@/lib/utils";
 
 const WINDOWS = ["7d", "30d", "90d", "all"] as const;
@@ -302,6 +304,19 @@ export function AutoMergeSummary({ stats }: { stats: Stats }) {
   );
 }
 
+/** Runs a worker stop interrupted; omitted when there are none (or an older worker). */
+export function InterruptedSummary({ stats }: { stats: Stats }) {
+  const count = stats.interruptedByStop ?? 0;
+  if (count === 0) return null;
+  return (
+    <p data-slot="stats-interrupted" className="subtle-text mt-2 text-xs">
+      <span className="font-medium text-foreground tabular-nums">{count}</span>{" "}
+      {count === 1 ? "run" : "runs"} interrupted by a worker stop (resumed separately), excluded
+      from rates.
+    </p>
+  );
+}
+
 export function SummaryRow({ stats }: { stats: Stats }) {
   const { byStatus } = stats.totals;
   const basis = rateCounts(stats);
@@ -309,12 +324,17 @@ export function SummaryRow({ stats }: { stats: Stats }) {
   return (
     <div
       data-slot="stats-summary"
-      className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-border bg-border lg:grid-cols-4 [&>div]:bg-card"
+      className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-border bg-border lg:grid-cols-5 [&>div]:bg-card"
     >
       <Metric
         label="Runs"
         value={String(stats.totals.runs)}
         detail={`${weeks} week${weeks === 1 ? "" : "s"} · ${byStatus.in_progress} in progress`}
+      />
+      <Metric
+        label="PRs merged"
+        value={stats.mergedPrs === undefined ? "–" : String(stats.mergedPrs)}
+        detail="agent PRs merged"
       />
       <Metric
         label="Success rate"
@@ -338,7 +358,7 @@ export function SummaryRow({ stats }: { stats: Stats }) {
 function HarnessTable({ rows }: { rows: Stats["byHarness"] }) {
   const num = "px-2 text-right tabular-nums sm:px-4";
   return (
-    <div className="overflow-hidden rounded-lg border border-border bg-card">
+    <div className="overflow-x-auto rounded-lg border border-border bg-card">
       <Table>
         <TableHeader>
           <TableRow>
@@ -407,94 +427,174 @@ function StatsSkeleton() {
   );
 }
 
-/** Aggregate stats over a selectable window. */
-export function StatsView() {
-  const [window, setWindow] = useState<(typeof WINDOWS)[number]>("30d");
-  // Default to the worker host zone: cron automations fire there, so that is
-  // the clock to rebalance them on.
-  const [zone, setZone] = useState<"worker" | "browser">("worker");
-  const viewerZone = browserTimeZone();
-  const tzParam = zone === "browser" && viewerZone ? `&tz=${encodeURIComponent(viewerZone)}` : "";
-  const { data, error } = usePoll<StatsResponse>(`/api/stats?window=${window}${tzParam}`);
-  const stats = data?.stats ?? null;
-  const hostZone = data?.hostTimeZone;
+interface StatsContentProps {
+  data: StatsResponse | null;
+  error: string | null;
+  stats: Stats | null;
+  hostZone: string | undefined;
+  viewerZone: string | null | undefined;
+  zone: "worker" | "browser";
+  onZoneChange: (zone: "worker" | "browser") => void;
+  window: (typeof WINDOWS)[number];
+  onWindowChange: (window: (typeof WINDOWS)[number]) => void;
+}
+
+/**
+ * Stats page body without polling, so tests can render a chosen response.
+ * A window with no run starts still shows the summary when it has merges.
+ */
+export function StatsContent({
+  data,
+  error,
+  stats,
+  hostZone,
+  viewerZone,
+  zone,
+  onZoneChange,
+  window,
+  onWindowChange,
+}: StatsContentProps) {
+  const hasRuns = (stats?.totals.runs ?? 0) > 0;
+  const hasMerges = (stats?.mergedPrs ?? 0) > 0;
   const zoneControl =
     hostZone && viewerZone && !sameClock(hostZone, viewerZone) ? (
       <FilterGroup
         options={["worker", "browser"] as const}
         value={zone}
-        onChange={setZone}
+        onChange={onZoneChange}
         formatLabel={(option) =>
           option === "worker" ? `Worker · ${hostZone}` : `Yours · ${viewerZone}`
         }
       />
     ) : null;
-
   return (
     <div className="space-y-4">
-      <div>
+      <div className="stats-window flex flex-wrap items-center justify-between gap-2">
         <FilterGroup
           options={WINDOWS}
           value={window}
-          onChange={setWindow}
+          onChange={onWindowChange}
           formatLabel={(option) => WINDOW_LABELS[option]}
         />
+        {stats && (hasRuns || hasMerges) ? <ShareCardButton window={window} /> : null}
       </div>
 
       {error ? <EmptyState title="Could not load stats" body={error} /> : null}
 
       {!data && !error ? <StatsSkeleton /> : null}
 
-      {data && (!stats || stats.totals.runs === 0) ? (
+      {data && (!stats || (!hasRuns && !hasMerges)) ? (
         <EmptyState
           title="No runs in this window"
           body="Stats appear after the worker records its first runs. Try a wider range."
         />
       ) : null}
 
-      {stats && stats.totals.runs > 0 ? (
+      {stats && (hasRuns || hasMerges) ? (
         <>
           <div>
             <SummaryRow stats={stats} />
             <AutoMergeSummary stats={stats} />
+            <InterruptedSummary stats={stats} />
           </div>
 
-          <div className="grid gap-4 lg:grid-cols-3">
-            <section className="flex min-w-0 flex-col rounded-lg border border-border bg-card p-4 lg:col-span-2">
-              <h2 className="section-title">Runs per week</h2>
-              <WeeklyChart weeks={padWeeks(stats.runsPerWeek, window)} />
-            </section>
-            <section className="space-y-5 rounded-lg border border-border bg-card p-4">
-              <div>
-                <h2 className="section-title mb-3">Outcomes</h2>
-                <OutcomeBreakdown byStatus={stats.totals.byStatus} total={stats.totals.runs} />
+          {hasRuns ? (
+            <>
+              <div className="grid gap-4 lg:grid-cols-3">
+                <section className="flex min-w-0 flex-col rounded-lg border border-border bg-card p-4 lg:col-span-2">
+                  <h2 className="section-title">Runs per week</h2>
+                  <WeeklyChart weeks={padWeeks(stats.runsPerWeek, window)} />
+                </section>
+                <section className="space-y-5 rounded-lg border border-border bg-card p-4">
+                  <div>
+                    <h2 className="section-title mb-3">Outcomes</h2>
+                    <OutcomeBreakdown byStatus={stats.totals.byStatus} total={stats.totals.runs} />
+                  </div>
+                  <div>
+                    <h2 className="section-title mb-3">Run origin</h2>
+                    <OriginList byOrigin={stats.byOrigin} />
+                  </div>
+                </section>
               </div>
-              <div>
-                <h2 className="section-title mb-3">Run origin</h2>
-                <OriginList byOrigin={stats.byOrigin} />
-              </div>
-            </section>
-          </div>
 
-          {stats.activity ? (
-            <section className="rounded-lg border border-border bg-card p-4">
-              <h2 className="section-title">When runs happen</h2>
-              <p className="subtle-text mt-1 mb-3 text-xs">
-                Pickups and agent time by weekday and hour. Schedule new automations into quiet
-                hours to spread load.
-              </p>
-              <ActivityHeatmap activity={stats.activity} timeZoneControl={zoneControl} />
-            </section>
-          ) : null}
+              {stats.activity ? (
+                <section className="rounded-lg border border-border bg-card p-4">
+                  <h2 className="section-title">When runs happen</h2>
+                  <p className="subtle-text mt-1 mb-3 text-xs">
+                    Pickups and agent time by weekday and hour. Schedule new automations into quiet
+                    hours to spread load.
+                  </p>
+                  <ActivityHeatmap activity={stats.activity} timeZoneControl={zoneControl} />
+                </section>
+              ) : null}
 
-          {stats.byHarness.length > 0 ? (
-            <section>
-              <h2 className="section-title mb-2">By harness</h2>
-              <HarnessTable rows={stats.byHarness} />
-            </section>
+              {stats.byHarness.length > 0 ? (
+                <section>
+                  <h2 className="section-title mb-2">By harness</h2>
+                  <HarnessTable rows={stats.byHarness} />
+                </section>
+              ) : null}
+            </>
           ) : null}
         </>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * Aggregate stats over a selectable window. `share` (from a
+ * `#/stats?share=…&window=…` link) opens the share dialog on that card.
+ */
+export function StatsView({ share }: { share?: ShareLink }) {
+  const [window, setWindow] = useState<(typeof WINDOWS)[number]>(share?.window ?? "30d");
+  const [shareLink, setShareLink] = useState<ShareLink | null>(share ?? null);
+  // A new link while Stats is open (the hash changed) opens the dialog again.
+  const [linkSeen, setLinkSeen] = useState(share);
+  if (share !== linkSeen) {
+    setLinkSeen(share);
+    if (share) {
+      setWindow(share.window);
+      setShareLink(share);
+    }
+  }
+  const closeShareLink = (open: boolean) => {
+    if (open) return;
+    setShareLink(null);
+    // Drop the query so a reload shows plain Stats; replaceState fires no hashchange.
+    try {
+      globalThis.history?.replaceState(null, "", "#/stats");
+    } catch {
+      // Cosmetic only.
+    }
+  };
+  // Default to the worker host zone: cron automations fire there, so that is
+  // the clock to rebalance them on.
+  const [zone, setZone] = useState<"worker" | "browser">("worker");
+  const viewerZone = browserTimeZone();
+  const tzParam = zone === "browser" && viewerZone ? `&tz=${encodeURIComponent(viewerZone)}` : "";
+  const { data, error } = usePoll<StatsResponse>(`/api/stats?window=${window}${tzParam}`);
+  return (
+    <>
+      <StatsContent
+        data={data}
+        error={error}
+        stats={data?.stats ?? null}
+        hostZone={data?.hostTimeZone}
+        viewerZone={viewerZone}
+        zone={zone}
+        onZoneChange={setZone}
+        window={window}
+        onWindowChange={setWindow}
+      />
+      {shareLink ? (
+        <ShareCardDialog
+          open
+          onOpenChange={closeShareLink}
+          window={shareLink.window}
+          initialKind={shareLink.kind}
+        />
+      ) : null}
+    </>
   );
 }

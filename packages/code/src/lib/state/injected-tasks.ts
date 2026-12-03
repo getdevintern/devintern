@@ -19,7 +19,7 @@
  */
 
 import { Database } from "bun:sqlite";
-import { existsSync, unlinkSync } from "fs";
+import { existsSync, rmSync, unlinkSync } from "fs";
 
 import { readLocalDependencyFacts } from "../dependencies/local-facts";
 import type { DependencyFacts, DependencyMode } from "../dependencies/gate";
@@ -27,10 +27,12 @@ import { isDependencyMode } from "../dependencies/gate";
 import { orderStackLinks } from "../dependencies/stack-maintainer";
 import type { StackLink } from "../dependencies/stack-maintainer";
 import { initInjectedTaskSchema } from "./injected-tasks-schema";
+import { decodeAgentSelection, injectedAttachmentsDir } from "./injected-task-files";
 import { prepareQueueDbDirectory } from "./webhook-queue";
 import { configureSqliteConnection } from "./sqlite";
 import { notifyDelegatedTaskAdded, notifyInjectedTaskExhausted } from "../notifications/run-rules";
 import type { RunRecord } from "./run-recorder";
+import type { AgentSelection } from "../agent/selection";
 export {
   addAutoResumeColumn,
   addChildPidColumn,
@@ -144,6 +146,8 @@ export interface InjectedTask {
   dependencyState?: InjectedDependencyState;
   /** Human reason for {@link dependencyState}, naming the dependency. */
   dependencyReason?: string;
+  /** Dependency the latest claim stacked this row's branch on, when stacked. */
+  stackedOn?: string;
   createdAt: number;
   startedAt?: number;
   /** When the row settled; for a `cancelled` row, the cancel time. */
@@ -154,6 +158,11 @@ export interface InjectedTask {
   cancelReason?: string;
   /** Agent run that delegated this task (run lineage), when known. */
   parentRunId?: number;
+  /**
+   * Harness, model, and effort chosen for this task's runs. A harness pins the
+   * run to that agent (no failover); absent fields keep the workspace agent.
+   */
+  agent?: AgentSelection;
 }
 
 interface InjectedTaskRow {
@@ -177,9 +186,13 @@ interface InjectedTaskRow {
   dependency_mode?: string | null;
   dependency_state?: string | null;
   dependency_reason?: string | null;
+  stacked_on?: string | null;
   cancelled_by?: string | null;
   cancel_reason?: string | null;
   parent_run_id?: number | null;
+  agent_harness?: string | null;
+  agent_model?: string | null;
+  agent_effort?: string | null;
   created_at: number;
   started_at: number | null;
   finished_at: number | null;
@@ -223,6 +236,7 @@ function rowToInjectedTask(row: InjectedTaskRow): InjectedTask {
         ? row.dependency_state
         : undefined,
     dependencyReason: row.dependency_reason ?? undefined,
+    ...(row.stacked_on ? { stackedOn: row.stacked_on } : {}),
     createdAt: row.created_at,
     startedAt: row.started_at ?? undefined,
     finishedAt: row.finished_at ?? undefined,
@@ -230,6 +244,7 @@ function rowToInjectedTask(row: InjectedTaskRow): InjectedTask {
       row.cancelled_by === "cli" || row.cancelled_by === "dashboard" ? row.cancelled_by : undefined,
     cancelReason: row.cancel_reason ?? undefined,
     parentRunId: typeof row.parent_run_id === "number" ? row.parent_run_id : undefined,
+    ...decodeAgentSelection(row.agent_harness, row.agent_model, row.agent_effort),
   };
 }
 
@@ -263,6 +278,8 @@ export interface EnqueueInjectedTaskInput {
   dependencyReason?: string;
   /** Agent run that delegated this task; stored only on a new row. */
   parentRunId?: number;
+  /** Validated harness/model/effort for this task's runs. */
+  agent?: AgentSelection;
 }
 
 export interface EnqueueInjectedTaskResult {
@@ -359,8 +376,9 @@ export class InjectedTaskStore {
       db.query(
         `INSERT INTO injected_tasks
            (task_key, repo, team, title, body, task_file, idempotency_key, actor, status, created_at,
-            depends_on, dependency_mode, dependency_state, dependency_reason, parent_run_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)`,
+            depends_on, dependency_mode, dependency_state, dependency_reason, parent_run_id,
+            agent_harness, agent_model, agent_effort)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         input.taskKey,
         input.repo,
@@ -376,6 +394,9 @@ export class InjectedTaskStore {
         dependsOn ? (input.dependencyState ?? null) : null,
         dependsOn ? (input.dependencyReason ?? null) : null,
         input.parentRunId ?? null,
+        input.agent?.harness ?? null,
+        input.agent?.model ?? null,
+        input.agent?.effort ?? null,
       );
     } catch (error) {
       // A concurrent caller claimed the same idempotency key between the read
@@ -457,12 +478,13 @@ export class InjectedTaskStore {
    *   is requeued but must not be re-claimed immediately, or it would starve
    *   newer pending tasks for other repos; callers pass the ids already seen.
    * @param now Claim time; rows backing off until after it are skipped.
+   * @param pinnedOnly Claim only harness-pinned rows (the chain is paused).
    */
-  claimNext(excludeIds: readonly number[] = [], now: number = Date.now()): InjectedTask | null {
+  claimNext(excludeIds: readonly number[] = [], now = Date.now(), pinnedOnly = false) {
     const params: number[] = [now, now];
-    let exclusion = "";
+    let exclusion = pinnedOnly ? " AND agent_harness IS NOT NULL" : "";
     if (excludeIds.length > 0) {
-      exclusion = ` AND id NOT IN (${excludeIds.map(() => "?").join(", ")})`;
+      exclusion += ` AND id NOT IN (${excludeIds.map(() => "?").join(", ")})`;
       params.push(...excludeIds);
     }
     const row = this.ensureDb()
@@ -555,13 +577,17 @@ export class InjectedTaskStore {
     );
   }
 
-  /** Return a claimed task to the queue (the repo was busy; try next tick). */
-  requeue(id: number): void {
+  /**
+   * Return a claimed task to the queue (busy repo: next tick). `notBefore` (a pinned
+   * harness's limit reset) holds it until then without using its deferral budget.
+   */
+  requeue(id: number, notBefore?: number): void {
     this.ensureDb().run(
       `UPDATE injected_tasks
-       SET status = 'pending', started_at = NULL, child_pid = NULL, child_started_at = NULL
+       SET status = 'pending', started_at = NULL, child_pid = NULL, child_started_at = NULL,
+           not_before = COALESCE(?, not_before)
        WHERE id = ? AND status = 'running'`,
-      [id],
+      [notBefore ?? null, id],
     );
   }
 
@@ -885,10 +911,11 @@ export class InjectedTaskStore {
     return rows.map(rowToInjectedTask);
   }
 
-  /** Whether any pending task exists (worker startup diagnostics). */
-  hasPending(): boolean {
+  /** Whether any pending task (or, with `pinnedOnly`, any harness-pinned one) exists. */
+  hasPending(options: { pinnedOnly?: boolean } = {}): boolean {
+    const pinned = options.pinnedOnly ? " AND agent_harness IS NOT NULL" : "";
     const row = this.ensureDb()
-      .query("SELECT 1 AS one FROM injected_tasks WHERE status = 'pending' LIMIT 1")
+      .query(`SELECT 1 AS one FROM injected_tasks WHERE status = 'pending'${pinned} LIMIT 1`)
       .get() as { one: number } | null;
     return row !== null;
   }
@@ -951,6 +978,8 @@ export class InjectedTaskStore {
       } catch {
         // Best-effort: a missing or already-removed file is not an error.
       }
+      // Files attached from the dashboard live next to the prompt.
+      rmSync(injectedAttachmentsDir(task_file), { recursive: true, force: true });
     }
     return Number(result.changes ?? 0);
   }

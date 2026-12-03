@@ -7,6 +7,7 @@ import {
   agentPrKey,
   agentPrStateCursorSource,
   applyAgentPrFetch,
+  backfillAgentPrCloseReasons,
   reconcileOpenAgentPrs,
   resetUnusableStateWarnings,
 } from "../src/lib/review/agent-pr-reconciler";
@@ -503,5 +504,69 @@ describe("agent PR reconciler", () => {
     expect(sources).toContain("jira");
     expect(sources).toContain("github:mention:prcomments:acme/widgets");
     expect(sources).toContain("worker:relay");
+  });
+
+  describe("backfillAgentPrCloseReasons", () => {
+    /** A row closed before close reasons were recorded. */
+    function legacyClosed(prNumber: number): void {
+      workerState.recordAgentPr({ repo: "acme/widgets", prNumber });
+      workerState.markAgentPrClosed("acme/widgets", prNumber);
+    }
+
+    test("records merges with GitHub's merge time and plain closes", async () => {
+      legacyClosed(1);
+      legacyClosed(2);
+      legacyClosed(3);
+      expect(workerState.listMergedAgentPrMerges()).toEqual([]);
+      const mergedAt = "2026-11-10T01:05:16Z";
+      const payloads: Record<number, PolledPr> = {
+        1: { state: "closed", merged: true, merged_at: mergedAt },
+        2: { state: "closed", merged: false, merged_at: null },
+      };
+
+      const recorded = await backfillAgentPrCloseReasons({
+        workerState,
+        github: {
+          async fetchPr(_repo, prNumber) {
+            if (prNumber === 3) throw new Error("network");
+            return { data: payloads[prNumber] ?? null, notModified: false };
+          },
+        },
+      });
+
+      expect(recorded).toBe(2);
+      expect(workerState.listMergedAgentPrMerges()).toEqual([
+        { repo: "acme/widgets", prNumber: 1, mergedAt: Date.parse(mergedAt) },
+      ]);
+      // The unreachable row is left for the next start.
+      expect(workerState.listAgentPrsMissingCloseReason()).toEqual([
+        { repo: "acme/widgets", prNumber: 3 },
+      ]);
+    });
+
+    test("skips open rows, recorded reasons, foreign repos, and unusable state", async () => {
+      workerState.recordAgentPr({ repo: "acme/widgets", prNumber: 4 });
+      workerState.recordAgentPr({ repo: "acme/widgets", prNumber: 5 });
+      workerState.markAgentPrClosed("acme/widgets", 5, "closed");
+      legacyClosed(6);
+      workerState.recordAgentPr({ repo: "other/repo", prNumber: 7 });
+      workerState.markAgentPrClosed("other/repo", 7);
+      const fetched: number[] = [];
+
+      const recorded = await backfillAgentPrCloseReasons({
+        workerState,
+        allowedRepos: ["acme/widgets"],
+        github: {
+          async fetchPr(_repo, prNumber) {
+            fetched.push(prNumber);
+            return { data: { state: null }, notModified: false };
+          },
+        },
+      });
+
+      expect(fetched).toEqual([6]);
+      expect(recorded).toBe(0);
+      expect(workerState.listOpenAgentPrs().map((pr) => pr.prNumber)).toEqual([4]);
+    });
   });
 });

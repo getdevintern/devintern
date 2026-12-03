@@ -4,6 +4,7 @@ import {
   CircleHelp,
   CirclePause,
   Clock,
+  Gauge,
   GitPullRequest,
   Inbox,
   TriangleAlert,
@@ -20,7 +21,13 @@ import type { HarnessAlert } from "@/components/overview/overview-model";
 import { useNow } from "@/components/overview/use-now";
 import { useOverviewPoll } from "@/components/overview/overview-store";
 import { QUEUE_CHANGED_EVENT, usePoll } from "@/lib/api";
-import type { ScheduleSnapshot, SourceHealth, WorkerResponse, WorkerStatus } from "@/lib/api";
+import type {
+  DailyCapStatus,
+  ScheduleSnapshot,
+  SourceHealth,
+  WorkerResponse,
+  WorkerStatus,
+} from "@/lib/api";
 import { parseHash } from "@/lib/routes";
 import {
   SOURCE_HEALTH_HASH,
@@ -45,6 +52,63 @@ export function scheduleTitle(schedule: ScheduleSnapshot): string {
   return `Working window ${windowSpec(schedule)}${
     schedule.pickupAllowed ? "" : ": new work is picked up only inside the window"
   }`;
+}
+
+/**
+ * Today's usage against each configured daily cap ("12/20 runs · 95/480 agent
+ * min today"), or the paused state once a cap is reached. Null when no cap is set.
+ */
+export function dailyCapLabel(cap: DailyCapStatus, now: number = Date.now()): string | null {
+  if (cap.reached) return `daily cap reached · resumes ${formatClock(cap.resetsAt, now)}`;
+  const parts: string[] = [];
+  if (cap.maxRunsPerDay !== undefined) parts.push(`${cap.runs}/${cap.maxRunsPerDay} runs`);
+  if (cap.maxAgentMinutesPerDay !== undefined) {
+    parts.push(`${cap.agentMinutes}/${cap.maxAgentMinutesPerDay} agent min`);
+  }
+  return parts.length > 0 ? `${parts.join(" · ")} today` : null;
+}
+
+export function dailyCapTitle(cap: DailyCapStatus, now: number = Date.now()): string {
+  const resets = formatClock(cap.resetsAt, now);
+  if (cap.reached) {
+    return `New work is paused: ${cap.reached}. Running jobs continue; new jobs start again at ${resets}.`;
+  }
+  const parts: string[] = [];
+  if (cap.maxRunsPerDay !== undefined) {
+    parts.push(`${cap.runs} of ${cap.maxRunsPerDay} runs (max_runs_per_day)`);
+  }
+  if (cap.maxAgentMinutesPerDay !== undefined) {
+    parts.push(
+      `${cap.agentMinutes} of ${cap.maxAgentMinutesPerDay} agent minutes (max_agent_minutes_per_day)`,
+    );
+  }
+  return `Daily cap usage today: ${parts.join(", ")}. Counts reset at ${resets}.`;
+}
+
+/**
+ * Header item for the per-day run caps: quiet usage while there is room, a
+ * warning pill linking to the overview banner once a cap pauses new work.
+ */
+export function DailyCapItem({ cap, now }: { cap: DailyCapStatus; now: number }) {
+  const label = dailyCapLabel(cap, now);
+  if (!label) return null;
+  const title = dailyCapTitle(cap, now);
+  if (cap.reached) {
+    return (
+      <a href="#/" className="harness-pill" data-state="daily-cap" title={title}>
+        <CirclePause className="size-3.5" aria-hidden="true" />
+        <span className="strip-label">{label}</span>
+      </a>
+    );
+  }
+  return (
+    <Item
+      icon={<Gauge className="size-4" />}
+      label={label}
+      title={title}
+      className="strip-item-shrink"
+    />
+  );
 }
 
 function pluralize(count: number, singular: string, plural: string): string {
@@ -141,6 +205,7 @@ function WorkerChip({
         aria-hidden="true"
       />
       <span>
+        <span className="worker-chip-prefix">worker </span>
         {label}
         {detail ? (
           <span className="worker-chip-detail font-normal text-subtle-foreground">{detail}</span>
@@ -161,20 +226,20 @@ export function WorkerStatusIndicator({ worker }: { worker: WorkerStatus }) {
     return (
       <WorkerChip
         state="running"
-        label="worker running"
+        label="running"
         detail={` (pid ${worker.pid ?? "?"})`}
         title={`Worker running as pid ${worker.pid ?? "?"}`}
       />
     );
   }
   if (worker.status === "stopped") {
-    return <WorkerChip state="stopped" label="worker stopped" />;
+    return <WorkerChip state="stopped" label="stopped" />;
   }
   if (worker.reason === "pid-namespace") {
     return (
       <WorkerChip
         state="unknown"
-        label="worker status unknown"
+        label="status unknown"
         detail={worker.pid !== undefined ? ` (pid ${worker.pid})` : undefined}
         title={`A worker lock exists${worker.lockFile ? ` at ${worker.lockFile}` : ""}${
           worker.pid !== undefined ? ` for pid ${worker.pid}` : ""
@@ -185,7 +250,7 @@ export function WorkerStatusIndicator({ worker }: { worker: WorkerStatus }) {
   return (
     <WorkerChip
       state="unknown"
-      label="worker status unknown"
+      label="status unknown"
       title="No worker lock file was found in this project or the workspace home, so liveness cannot be determined. The worker may be running from a different directory, or it has never run here."
     />
   );
@@ -372,6 +437,7 @@ export function StatusStrip() {
           className="strip-item-shrink"
         />
       ) : null}
+      {data.dailyCap ? <DailyCapItem cap={data.dailyCap} now={Date.now()} /> : null}
       <Item
         icon={<Inbox className="size-4" />}
         label={queueLabelText}

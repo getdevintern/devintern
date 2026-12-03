@@ -18,6 +18,7 @@
 
 import { dirname, resolve } from "path";
 import { parseArgs } from "util";
+import { writeStderr, writeStdout } from "../cli/stdio";
 
 import { loadWorkspaceAutomationActions } from "../automation/workspace-dashboard";
 import type { RelayWorkerView } from "../relay/worker-identity";
@@ -45,6 +46,7 @@ import type {
   WorkerQueueStats,
   WorkerStatusView,
 } from "../observability/dashboard-api";
+import type { StatsMergedPrs, StatsShipped } from "../observability/dashboard-stats";
 import { resolveWorkspaceArgPath } from "../observability/dashboard-db";
 import { handleOverview } from "../observability/dashboard-overview";
 import type { OverviewResponse } from "../observability/dashboard-overview";
@@ -55,11 +57,20 @@ import type { QueuedWorkResponse } from "../observability/queued-work";
 import type { TaskArtifactContent, TaskArtifactFile } from "../observability/task-artifacts";
 import type { HarnessLogContent } from "../observability/harness-logs";
 import { hourProfile, quietestWindow } from "../state/run-activity";
-import type { RunRecord, RunStageRecord, RunStats } from "../state/run-recorder";
+import type { RunRecord, RunStageRecord } from "../state/run-recorder";
+import type { RunStats } from "../state/run-stats";
 import type { WorkerLogsResult } from "../observability/worker-logs";
 import { resolveWorkspaceDir, workspaceDbPath } from "../workspace/paths";
 import { probeDatabase } from "./database-probe";
 import { summarizeStartupFailure } from "./lifecycle";
+import {
+  formatBytes,
+  formatDuration,
+  formatPercent,
+  formatTime,
+  table,
+} from "./dashboard-read-format";
+import type { DailyCapStatus } from "./daily-cap";
 
 /** Top-level `devintern worker` subcommands handled here. */
 export const WORKER_READ_COMMANDS = [
@@ -87,8 +98,8 @@ export interface WorkerReadIo {
 }
 
 const PROCESS_IO: WorkerReadIo = {
-  stdout: (text) => process.stdout.write(text),
-  stderr: (text) => process.stderr.write(text),
+  stdout: writeStdout,
+  stderr: writeStderr,
 };
 
 type OptionSpec = { type: "string" | "boolean"; short?: string };
@@ -517,48 +528,6 @@ function errorMessage(response: ApiResponse): string {
 // Human-readable renderers. Compact by design; `--json` is the stable contract.
 // ---------------------------------------------------------------------------
 
-function formatTime(epochMs: number | null | undefined): string {
-  if (epochMs === null || epochMs === undefined) return "-";
-  const date = new Date(epochMs);
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return (
-    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ` +
-    `${pad(date.getHours())}:${pad(date.getMinutes())}`
-  );
-}
-
-function formatDuration(ms: number | null | undefined): string {
-  if (ms === null || ms === undefined || ms < 0) return "-";
-  const seconds = Math.round(ms / 1000);
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m${String(seconds % 60).padStart(2, "0")}s`;
-  return `${Math.floor(minutes / 60)}h${String(minutes % 60).padStart(2, "0")}m`;
-}
-
-function formatPercent(fraction: number | null): string {
-  return fraction === null ? "-" : `${Math.round(fraction * 100)}%`;
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-}
-
-/** Left-aligned table; the last column is not padded. */
-function table(headers: string[], rows: string[][]): string {
-  const widths = headers.map((header, column) =>
-    Math.max(header.length, ...rows.map((row) => (row[column] ?? "").length)),
-  );
-  const line = (cells: string[]) =>
-    cells
-      .map((cell, column) => (column === cells.length - 1 ? cell : cell.padEnd(widths[column])))
-      .join("  ")
-      .trimEnd();
-  return [line(headers), ...rows.map(line)].join("\n");
-}
-
 function runSubject(run: RunRecord): string {
   return run.taskKey ?? run.automationId ?? (run.prNumber ? `PR #${run.prNumber}` : "-");
 }
@@ -701,7 +670,26 @@ function autoMergeLine(stats: RunStats): string | null {
   return `Auto-merge:       ${parts.join(", ")}`;
 }
 
-export function renderStats(body: { window: string; stats: RunStats | null }): string {
+/**
+ * One line for the deduplicated shipped metric, e.g.
+ * `Shipped: 30 (23 PRs merged, 4 teammate PRs auto-merged, 3 automation runs)`.
+ * `autoMerged` (a subset of the merged PRs) is left to `--json`.
+ */
+function shippedLine(shipped: StatsShipped): string {
+  const plural = (count: number, one: string, many: string) =>
+    `${count} ${count === 1 ? one : many}`;
+  const parts = [
+    `${plural(shipped.mergedPrs, "PR", "PRs")} merged`,
+    `${plural(shipped.teamPrsAutoMerged, "teammate PR", "teammate PRs")} auto-merged`,
+    plural(shipped.automationRuns, "automation run", "automation runs"),
+  ];
+  return `Shipped:          ${shipped.total} (${parts.join(", ")})`;
+}
+
+export function renderStats(body: {
+  window: string;
+  stats: (RunStats & Partial<StatsMergedPrs> & { shipped?: StatsShipped }) | null;
+}): string {
   const { stats } = body;
   if (!stats) return `No run statistics (window ${body.window}).`;
   const byStatus = Object.entries(stats.totals.byStatus)
@@ -715,11 +703,21 @@ export function renderStats(body: { window: string; stats: RunStats | null }): s
   const lines = [
     `Window:           ${body.window}`,
     `Runs:             ${stats.totals.runs}${byStatus ? ` (${byStatus})` : ""}`,
+    `PRs merged:       ${stats.mergedPrs ?? 0}`,
+  ];
+  if (stats.shipped) lines.push(shippedLine(stats.shipped));
+  lines.push(
     `Success rate:     ${formatPercent(stats.successRate)} (excludes auto-merge)`,
     `Escalation rate:  ${formatPercent(stats.escalationRate)} (excludes auto-merge)`,
-  ];
+  );
   const autoMerge = autoMergeLine(stats);
   if (autoMerge) lines.push(autoMerge);
+  const interrupted = stats.interruptedByStop ?? 0;
+  if (interrupted > 0) {
+    lines.push(
+      `Interrupted:      ${interrupted} ${interrupted === 1 ? "run" : "runs"} by a worker stop (resumed separately, excluded from rates)`,
+    );
+  }
   lines.push(
     `Median duration:  ${formatDuration(stats.medianDurationMs)} (succeeded runs with a PR, excludes auto-merge)`,
   );
@@ -890,6 +888,7 @@ function renderStatus(body: {
   dbMissing: boolean;
   relay?: RelayWorkerView | null;
   agentStartFailures?: AgentStartFailureView[];
+  dailyCap?: DailyCapStatus;
 }): string {
   const { queue } = body;
   const lines = [
@@ -900,6 +899,7 @@ function renderStatus(body: {
     `Ad-hoc:     ${queue.injected.pending} pending, ${queue.injected.running} running`,
     `Retries:    ${queue.retries.pending} pending, ${queue.retries.running} running`,
     `Agent PRs:  ${body.agentPrs.open} open, ${body.agentPrs.closed} closed`,
+    ...dailyCapLines(body.dailyCap),
     ...agentStartSection(body.agentStartFailures),
   ];
   if (body.cursors.length > 0) {
@@ -909,6 +909,18 @@ function renderStatus(body: {
     }
   }
   return lines.join("\n");
+}
+
+/** `Daily cap:` line for `worker status`, when a per-day cap is configured. */
+function dailyCapLines(cap: DailyCapStatus | undefined): string[] {
+  if (!cap) return [];
+  const parts: string[] = [];
+  if (cap.maxRunsPerDay !== undefined) parts.push(`${cap.runs}/${cap.maxRunsPerDay} runs`);
+  if (cap.maxAgentMinutesPerDay !== undefined) {
+    parts.push(`${cap.agentMinutes}/${cap.maxAgentMinutesPerDay} agent minutes`);
+  }
+  const line = `Daily cap:  ${parts.join(", ")} today`;
+  return cap.reached ? [line, `            ⏸️  ${cap.reached}`] : [line];
 }
 
 /** `Relay:` line (and conflict lines) for `worker status`. */

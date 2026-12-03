@@ -529,13 +529,3 @@ export function collectIssues(config: WorkspaceConfigView, flow: WorkspaceFlow):
   }
   return issues;
 }
-
-/** First non-empty prompt line as plain text (markdown markers stripped) for a one-line preview. */
-export function promptPreview(prompt: string): string {
-  const line = prompt.split("\n").find((candidate) => candidate.trim()) ?? "";
-  return line
-    .trim()
-    .replace(/^(#{1,6}\s+|[-*+]\s+|\d+\.\s+|>\s*)/, "")
-    .replace(/[`*_]+/g, "")
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1");
-}

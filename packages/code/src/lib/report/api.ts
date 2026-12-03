@@ -12,6 +12,7 @@ import { collectDiagnostics } from "./collect";
 import { resolveReportConfigDir } from "./paths";
 import { DEFAULT_REPORT_ENDPOINT, postReport } from "./client";
 import { buildFingerprint } from "./fingerprint";
+import { buildReportReadiness } from "./readiness";
 import { redactReportText } from "./redact";
 import type { ReportRedactionOptions } from "./redact";
 import type {
@@ -20,8 +21,10 @@ import type {
   BugReporter,
   BugReporterOptions,
   PreparedReport,
+  ReportContext,
   ReportEvidence,
   ReportLogAttachment,
+  ReportReadiness,
   RunDiagnostics,
   SubmittedReport,
 } from "./types";
@@ -72,6 +75,9 @@ function fitPayload(payload: BugReportPayload): void {
     }
     if (evidence.length === 0 && payload.context) delete payload.context.evidence;
   }
+  if (byteSize() > MAX_PAYLOAD_BYTES && payload.readiness) {
+    payload.readiness = { error: "omitted: payload over the size limit" };
+  }
   if (byteSize() > MAX_PAYLOAD_BYTES) {
     throw new Error(
       `Report payload exceeds the ${Math.floor(MAX_PAYLOAD_BYTES / 1024)} KB limit. ` +
@@ -94,6 +100,16 @@ function prepareEvidence(
       : {}),
     text: redactReportText(item.text, { ...redaction, maxChars: MAX_EVIDENCE_CHARS }),
   }));
+}
+
+/** The readiness section, when a source is configured and diagnostics are on. */
+async function prepareReadiness(
+  options: BugReporterOptions,
+  draft: BugReportDraft,
+  redaction: ReportRedactionOptions,
+): Promise<ReportReadiness | undefined> {
+  if (!options.readiness || draft.diagnostics === false) return undefined;
+  return buildReportReadiness(options.readiness, redaction, options.readinessTimeoutMs);
 }
 
 /** Redaction options shared by every field in one report. */
@@ -149,14 +165,21 @@ export function createBugReporter(options: BugReporterOptions = {}): BugReporter
     const redaction = redactionFor(draft, collected, cwd);
     const contactEmail = (draft.contactEmail ?? options.contactEmail)?.trim();
     const signedIn = options.signedIn ?? false;
-    const context = collected.context ? { ...collected.context } : undefined;
     const evidence = prepareEvidence(draft.evidence, redaction);
+    // Caller evidence is kept even without diagnostics (automatic reports
+    // send environment + evidence only).
+    const context: ReportContext | undefined = collected.context
+      ? { ...collected.context }
+      : evidence
+        ? {}
+        : undefined;
     if (context && evidence) context.evidence = evidence;
     const logs: ReportLogAttachment[] | undefined = context?.logs?.map((log) => ({
       ...log,
       text: redactReportText(log.text, { ...redaction, maxChars: 64 * 1024 }),
     }));
     if (context && logs) context.logs = logs;
+    const readiness = await prepareReadiness(options, draft, redaction);
 
     const payload: BugReportPayload = {
       schema: 1,
@@ -178,6 +201,7 @@ export function createBugReporter(options: BugReporterOptions = {}): BugReporter
         : {}),
       environment: collected.environment,
       ...(context && Object.keys(context).length > 0 ? { context } : {}),
+      ...(readiness ? { readiness } : {}),
       fingerprint: buildFingerprint({
         title,
         failedStep: context?.run?.failedStep,
@@ -263,7 +287,12 @@ export type {
   ReportEnvironment,
   ReportEvidence,
   ReportLogAttachment,
+  ReportReadiness,
+  ReportReadinessCheck,
+  ReportReadinessInput,
+  ReportReadinessSource,
   ReportRunSummary,
+  ReportSandboxVerdict,
   ReportSource,
   RunDiagnostics,
   SubmittedReport,

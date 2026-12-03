@@ -167,6 +167,32 @@ describe("detectHarnessStartupFailure", () => {
     ).toBeNull();
   });
 
+  test("names the CLI error instead of a nono capability row mentioning sandboxes", () => {
+    // OpenCode under nono hit a transient HTTP 500; the reason used to be the
+    // banner row `r /home/user/.config/sandboxes (dir)`, pointing at the sandbox.
+    const stderr = [
+      "  nono v0.69.0",
+      "  Capabilities:",
+      "   r+w  /home/user/.config/opencode (dir)",
+      "    r   /home/user/.config/sandboxes (dir)",
+      "    r   /home/user/.local/share/sandboxes (dir)",
+      "   r+w  /dev/ptmx (file)",
+      "   net  proxy",
+      "  Applying sandbox...",
+      "Error: UnexpectedStatus: 500",
+      "Command exited with code 1.",
+      "No path denials were observed during this session.",
+    ].join("\n");
+    const result = detectHarnessStartupFailure({
+      exitCode: 1,
+      stdout: "",
+      stderr,
+      durationMs: 1_287,
+    });
+    expect(result?.unavailable).toBe(true);
+    expect(result?.reason).toBe("Error: UnexpectedStatus: 500");
+  });
+
   test("still classifies a fast non-zero exit with no output", () => {
     expect(
       detectHarnessStartupFailure({ exitCode: 2, stdout: "", stderr: "", durationMs: 500 }),

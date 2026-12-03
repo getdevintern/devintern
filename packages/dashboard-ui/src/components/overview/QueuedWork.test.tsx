@@ -55,6 +55,47 @@ test("shows the ad-hoc prompt above the Cancel control", () => {
   expect(html.indexOf("aq-prompt")).toBeLessThan(html.indexOf("Cancel task"));
 });
 
+test("shows the detailed host-memory reason for a PR job held by memory pressure", () => {
+  const html = render({
+    items: [
+      {
+        id: "pr-job:held",
+        kind: "pr-job",
+        title: "CI fix on acme/web#13",
+        repo: "web",
+        createdAt: NOW - 1_000,
+        waitingOn: "memory",
+        message: "Waiting for the host to have enough free memory",
+        blockReason: "only 0.4 GB of host memory is available (need 3.2 GB)",
+      },
+    ],
+  });
+  expect(html).toContain("Waiting for the host to have enough free memory");
+  expect(html).toContain("only 0.4 GB of host memory is available (need 3.2 GB)");
+  expect(html).toContain("<dt>Memory</dt>");
+});
+
+test("shows which daily cap holds a PR job back", () => {
+  const html = render({
+    items: [
+      {
+        id: "pr-job:capped",
+        kind: "pr-job",
+        title: "Review feedback on acme/web#14",
+        repo: "web",
+        createdAt: NOW - 1_000,
+        waitingOn: "daily-cap",
+        message: "Waiting for the daily cap to reset at local midnight",
+        blockReason:
+          "daily cap reached: 20/20 runs (max_runs_per_day); new jobs wait until 00:00 local time",
+      },
+    ],
+  });
+  expect(html).toContain("Daily cap reached");
+  expect(html).toContain("20/20 runs (max_runs_per_day)");
+  expect(html).toContain("<dt>Daily cap</dt>");
+});
+
 test("renders nothing, and no Cancel control, when nothing is queued or cancelled", () => {
   expect(render({ items: [] })).toBe("");
 });
@@ -117,4 +158,63 @@ test("cancelTask posts same-origin JSON and maps outcomes", async () => {
     outcome: "already_started",
     error: "local-a already started; it was not cancelled",
   });
+});
+
+const blocked: QueuedWorkItem = {
+  id: "ad-hoc:9",
+  kind: "ad-hoc",
+  title: "Recover from a tracker repo mismatch",
+  taskKey: "local-onboarding-recover",
+  repo: "backend",
+  createdAt: NOW - 60_000,
+  dependsOn: ["local-github-token-errors", "local-docs", "local-pruned"],
+  dependencyMode: "stacked",
+  dependencyState: "blocked",
+  dependencyReason: "local-github-token-errors failed",
+  stackedOn: "local-docs",
+  dependencyLinks: [
+    {
+      key: "local-github-token-errors",
+      status: "failed",
+      latestRunId: 41,
+      latestRunStatus: "abandoned",
+      retryKind: "injected",
+    },
+    { key: "local-docs", status: "pending", queuedItemId: "ad-hoc:7" },
+    { key: "local-pruned", status: "unknown" },
+  ],
+};
+
+test("links each dependency to its latest run or queued row, with its status", () => {
+  const html = render({ items: [blocked] });
+  expect(html).toContain('href="#/runs/41"');
+  expect(html).toMatch(/href="#\/runs\/41"[^>]*><code[^>]*>local-github-token-errors<\/code>/);
+  expect(html).toMatch(
+    />local-github-token-errors<\/code><\/a><span class="[^"]*text-danger">failed</,
+  );
+  expect(html).toMatch(/title="Show local-docs in the queue"><code[^>]*>local-docs</);
+  expect(html).toContain(">stack base<");
+  expect(html).toContain('id="aq-item-ad-hoc:9"');
+  // The reason text stays for screen readers and older layouts.
+  expect(html).toContain("Blocked: local-github-token-errors failed");
+});
+
+test("an unresolved dependency key shows as plain text marked unknown", () => {
+  const html = render({ items: [blocked] });
+  expect(html).toMatch(/<span><code[^>]*>local-pruned<\/code><\/span><span[^>]*>unknown</);
+  expect(html).not.toMatch(/<a[^>]*><code[^>]*>local-pruned</);
+});
+
+test("offers the inline retry only for a dependency whose run can be retried", () => {
+  const html = render({ items: [blocked] });
+  expect(html.match(/data-dependency-retry=/g)).toHaveLength(1);
+  expect(html).toContain('data-dependency-retry="local-github-token-errors"');
+  expect(html).toContain(">Re-queue<");
+});
+
+test("falls back to plain dependency keys when the server sends no links", () => {
+  const { dependencyLinks: _links, ...older } = blocked;
+  const html = render({ items: [older] });
+  expect(html).toContain("local-github-token-errors, local-docs, local-pruned (stacked)");
+  expect(html).not.toContain("data-dependency-retry");
 });
