@@ -435,6 +435,8 @@ describe("runWorkerAdd", () => {
       taskKey: "local-wait-json",
       status: "done",
       deduplicated: false,
+      // No run was recorded: the result still names the outcome.
+      result: { outcome: "no_changes", verification: [] },
     });
     expect(JSON.parse(cap.out[0]!)).not.toHaveProperty("error");
   });
@@ -482,6 +484,7 @@ describe("runWorkerAdd", () => {
       status: "failed",
       error: "verification failed",
       deduplicated: false,
+      result: { outcome: "failed", error: "verification failed" },
     });
   });
 

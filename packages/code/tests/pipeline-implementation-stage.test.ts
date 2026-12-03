@@ -19,6 +19,8 @@ import {
 } from "../src/lib/state/run-recorder";
 import type { RunStageRecord } from "../src/lib/state/run-recorder";
 import { recordImplementationStage } from "../src/lib/task/implementation-stage";
+import { DeliveryBriefing } from "../src/lib/agent/delivery-summary";
+import { buildDelegatedTaskResult } from "../src/lib/workspace/task-result";
 
 let taskDir: string;
 let activeRun = false;
@@ -131,5 +133,53 @@ describe("recordImplementationStage", () => {
     const stages = implementationStages(runId);
     expect(stages).toHaveLength(1);
     expect(stages[0]?.status).toBe("succeeded");
+  });
+
+  test("a delivered task's result reports the verification of auto-review fix passes", () => {
+    beginRun({ origin: "task", taskKey: "PROJ-STAGE-5" });
+    activeRun = true;
+    const runId = getActiveRunContext()!.id;
+    const startedAt = Date.now() - 10_000;
+    const original = [
+      "<!-- devintern:summary:start -->",
+      "## Why",
+      "SSO login broke.",
+      "## What changed",
+      "Fixed the callback.",
+      "## Verification",
+      "- knip could not run in the sandbox",
+      "<!-- devintern:summary:end -->",
+    ].join("\n");
+    writeFileSync(join(taskDir, "implementation-summary.md"), original, "utf8");
+    // The harness writes the stage before commit/verify/auto-review run.
+    recordRunStage("implementation", {
+      startedAt,
+      status: "succeeded",
+      summary: "implemented early",
+      detail: { harness: "Test Harness", durationMs: 1, report: original },
+    });
+    // Auto-review fix passes rewrite the summary file with the merged briefing.
+    const briefing = new DeliveryBriefing(original, taskDir);
+    briefing.record(
+      "Auto-review fix",
+      [
+        "<!-- devintern:summary:start -->",
+        "## What changed",
+        "Renamed a helper.",
+        "## Verification",
+        "- knip passes",
+        "- typecheck could not run offline",
+        "<!-- devintern:summary:end -->",
+      ].join("\n"),
+    );
+
+    // The pipeline's pass after the harness returns (pipeline.ts) re-records the stage.
+    recordImplementationStage(taskDir, startedAt, "Test Harness");
+
+    const stages = implementationStages(runId);
+    expect(stages).toHaveLength(1);
+    const result = buildDelegatedTaskResult({ task: { status: "done" }, stages });
+    expect(result.verification).toEqual(["Auto-review fix 1: typecheck could not run offline"]);
+    expect(result.summary).toContain("Fixed the callback.");
   });
 });
