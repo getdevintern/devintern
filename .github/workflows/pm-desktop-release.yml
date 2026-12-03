@@ -94,6 +94,52 @@ jobs:
       - name: Verify update metadata matches packaged artifacts
         run: bun run --filter @devintern/pm-desktop verify:update-artifacts -- release
 
+      # Launch smoke: start the packaged app with --smoke-test, wait for the
+      # React root to render, and require PM_DESKTOP_SMOKE_OK + exit 0. The app
+      # uses a temp userData dir and skips updates/telemetry in this mode.
+      - name: Smoke-launch packaged app (Linux)
+        if: runner.os == 'Linux'
+        working-directory: packages/pm-desktop
+        timeout-minutes: 5
+        run: |
+          shopt -s nullglob
+          appimages=(release/*.AppImage)
+          if [ "${#appimages[@]}" -ne 1 ]; then
+            echo "Expected exactly one AppImage, found ${#appimages[@]}." >&2
+            exit 1
+          fi
+          if ! command -v xvfb-run >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y xvfb
+          fi
+          # Extract instead of mounting: the runner has no FUSE 2.
+          appimage="$PWD/${appimages[0]}"
+          extract_dir="$RUNNER_TEMP/pm-desktop-appimage"
+          rm -rf "$extract_dir"
+          mkdir -p "$extract_dir"
+          (cd "$extract_dir" && "$appimage" --appimage-extract >/dev/null)
+          # --no-sandbox: the extracted chrome-sandbox is not setuid root, and
+          # Ubuntu 24.04 restricts unprivileged user namespaces.
+          bun run scripts/smoke-launch.ts --timeout-seconds 120 -- \
+            xvfb-run --auto-servernum "$extract_dir/squashfs-root/AppRun" --no-sandbox --smoke-test
+
+      - name: Smoke-launch packaged app (macOS)
+        if: runner.os == 'macOS'
+        working-directory: packages/pm-desktop
+        timeout-minutes: 5
+        run: |
+          case "$(uname -m)" in
+            arm64) app_dir="release/mac-arm64" ;;
+            x86_64) app_dir="release/mac" ;;
+            *) echo "Unsupported runner arch $(uname -m)." >&2; exit 1 ;;
+          esac
+          executable="$app_dir/DevIntern PM.app/Contents/MacOS/DevIntern PM"
+          if [ ! -x "$executable" ]; then
+            echo "Missing native app executable: $executable" >&2
+            exit 1
+          fi
+          bun run scripts/smoke-launch.ts --timeout-seconds 120 -- "$executable" --smoke-test
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -104,7 +150,8 @@ jobs:
   release:
     needs: package
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/')
+    # Only a pushed pm-desktop-v* tag publishes; workflow_dispatch never does.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/pm-desktop-v')
     steps:
       - name: Download all artifacts
         uses: actions/download-artifact@v4
@@ -112,11 +159,49 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # Upload as a draft first so a missing asset blocks publishing.
       - name: Create draft release
+        id: draft
         uses: softprops/action-gh-release@v2
         with:
           draft: true
+          prerelease: false
           generate_release_notes: true
           files: dist/**
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ steps.draft.outputs.id }}
+        run: |
+          version="${GITHUB_REF_NAME#pm-desktop-v}"
+          assets="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq '.assets[].name')"
+          echo "Release assets:"
+          echo "$assets"
+          missing=()
+          required=(latest-mac.yml latest-linux.yml)
+          for arch in x64 arm64; do
+            for ext in dmg zip; do
+              required+=("DevIntern-PM-$version-mac-$arch.$ext" "DevIntern-PM-$version-mac-$arch.$ext.blockmap")
+            done
+          done
+          for name in "${required[@]}"; do
+            grep -qxF "$name" <<<"$assets" || missing+=("$name")
+          done
+          grep -qx "DevIntern-PM-$version-linux-.*\.AppImage" <<<"$assets" ||
+            missing+=("DevIntern-PM-$version-linux-*.AppImage")
+          if [ "${#missing[@]}" -gt 0 ]; then
+            printf 'Missing release asset: %s\n' "${missing[@]}" >&2
+            echo "Leaving the release as a draft." >&2
+            exit 1
+          fi
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ steps.draft.outputs.id }}
+        run: |
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" \
+            -F draft=false -F prerelease=false --jq '.html_url'

@@ -22,6 +22,8 @@ Electron app built with electron-vite; React + shadcn/ui renderer. It is the des
 
 - Binaries ship as **published** GitHub Releases on this repo (`pm-desktop-v*`) with installers + `latest-mac.yml` / `latest-linux.yml`. Source sync via the monorepo allowlist is separate from the binary feed
 - Auto-update uses `electron-updater` against those published Releases (packaged builds only; no-op in dev)
+- Releases are fully automatic: a `pm-desktop-v*` tag → `.github/workflows/pm-desktop-release.yml` packages, verifies signing and update metadata, smoke-launches the packaged app on Linux and macOS, uploads a draft, asserts the expected assets, then publishes. Any failure leaves nothing published; `workflow_dispatch` never publishes. Details in `RELEASE.md`
+- Launch smoke mode (`--smoke-test` or `PM_DESKTOP_SMOKE_TEST=1`; `src/main/smoke-test.ts` + `smoke-run.ts`) prints `PM_DESKTOP_SMOKE_OK <version>` once the React root renders, or `PM_DESKTOP_SMOKE_FAIL <reason>` with exit 1. It uses a temp `userData`, skips the single-instance lock, auto-update, telemetry, and Quick Capture. Startup side effects added to `src/main/index.ts` must be skipped in smoke mode too. The renderer's error-boundary screen carries `data-error-boundary`, which the smoke probe checks
 
 ## Architecture
 
