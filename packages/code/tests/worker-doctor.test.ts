@@ -15,7 +15,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 
 import type { ReadinessCheck } from "../src/lib/observability/readiness";
-import { buildWorkerDoctorReport } from "../src/lib/observability/readiness-json";
+import { buildWorkerDoctorReport, setupStateFor } from "../src/lib/observability/readiness-json";
 import { renderReadinessReport } from "../src/lib/observability/readiness";
 import {
   collectWorkerDoctorChecks,
@@ -793,6 +793,12 @@ remote = "git@github.com:acme/backend.git"
     expect(closing).not.toContain("start it with");
     expect(closing).not.toContain("start the worker");
     expect(closing).not.toContain("stopped");
+    // The `Setup:` line agrees with the closing line: no "start the worker".
+    const { setup, summary } = setupStateFor(checks);
+    expect(setup).toBe("ready");
+    expect(summary).not.toContain("start the worker");
+    expect(summary).toContain("could not be verified here");
+    expect(summary).toContain("devintern worker status");
   });
 
   test.each([
