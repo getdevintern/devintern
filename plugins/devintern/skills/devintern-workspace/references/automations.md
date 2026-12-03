@@ -6,7 +6,7 @@ Read the [recurring automation guide](https://devintern.com/docs/code/automation
 
 ## Start from a bundled pack when one fits
 
-For common repository maintenance (CI fixes on the default branch, dependency security or freshness, flaky or slow tests, docs drift), check `devintern automations list` first. When a pack matches the request, install it with `devintern automations add <pack> --repo <name>` (`--id` for a second copy, `--disabled` for a paused draft), then edit the installed entry for the requested schedule, and its prompt file (`prompts/<id>.md` in the workspace home) for project-specific commands. See the [automation packs guide](https://devintern.com/docs/code/automation-packs). Write a prompt from scratch only when no pack fits.
+For common repository maintenance (CI fixes on the default branch, dependency security or freshness, flaky or slow tests, docs drift, recurring review feedback turned into agent instructions), check `devintern automations list` first. When a pack matches the request, install it with `devintern automations add <pack> --repo <name>` (`--id` for a second copy, `--disabled` for a paused draft), then edit the installed entry for the requested schedule, and its prompt file (`prompts/<id>.md` in the workspace home) for project-specific commands. See the [automation packs guide](https://devintern.com/docs/code/automation-packs). Write a prompt from scratch only when no pack fits.
 
 ## Translate the request into an entry
 

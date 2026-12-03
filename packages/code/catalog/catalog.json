@@ -6,6 +6,7 @@
     "dependency-freshness",
     "flaky-test-finder",
     "slow-test-optimizer",
-    "docs-drift"
+    "docs-drift",
+    "review-lessons"
   ]
 }
