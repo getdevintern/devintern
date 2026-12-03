@@ -82,6 +82,27 @@ explicitly. Tasks are attributed to the `local:add` source in worker logs, run
 records, and the [dashboard](dashboard.md), and start on a `feature/local-<slug>` branch (the
 `local-` prefix cannot collide with a tracker key).
 
+## Adjust after dispatch
+
+A dispatched task is a durable row. Correct it, stop it, inspect it, or clear a
+false usage-limit window without cancelling and re-queueing:
+
+```bash
+devintern worker task update local-fix-checkout-retry --after local-bump-lockfile --json
+devintern worker cancel local-fix-checkout-retry --reason "wrong approach" --json
+devintern worker task show local-fix-checkout-retry --json
+devintern worker harness clear-limit claude-code --json
+```
+
+| Action | Command | Main options |
+| --- | --- | --- |
+| Edit a pending task | `worker task update <key>` | `--title`, `--body-file`, `--after`, `--remove-after`, `--clear-after`, `--stack`/`--wait-merge`, `--harness`, `--model`, `--effort` |
+| Cancel pending or running | `worker cancel <key>` | `--reason`, `--timeout`, `--no-wait` |
+| Read the full task | `worker task show <key>` | Full `body`, `edits`, `dependsOn`, `agent`, `runs`, and `resumable` |
+| Clear a recorded limit | `worker harness clear-limit <harness>` | `--until <iso>` to set a window instead |
+
+All accept `--json`. See [Adjust and Inspect Delegated Tasks](./delegation-control.md) for outcomes, timeouts, and dashboard actions.
+
 ## Options
 
 | Option                     | Description                                                                                                                     |
@@ -96,7 +117,7 @@ records, and the [dashboard](dashboard.md), and start on a `feature/local-<slug>
 | `--stack`                  | Dependency mode `stacked`: start on an unmerged dependency's branch once it succeeded (overrides `[defaults].dependency_mode`) |
 | `--wait-merge`             | Dependency mode `merged`: wait until every dependency's PR merged (overrides `[defaults].dependency_mode`)                      |
 | `--parent-run <runId>`     | Record the run that delegated this task (default: `DEVINTERN_RUN_ID`; see [Run lineage](#run-lineage)) |
-| `--resume <taskKey>`       | Re-queue a settled ad-hoc task under its existing key; it continues the prior branch unless that branch is gone or its PR was merged or closed |
+| `--resume <taskKey>`       | Re-queue a settled or running-cancelled ad-hoc task under its existing key; it continues the prior branch unless that branch is gone or its PR was merged or closed |
 | `--wait`                   | Block until the run finishes; exit `0` on success, `1` on failure, `3` if the task was [cancelled](#cancel-a-pending-task) first |
 | `--wait-timeout <seconds>` | Give up waiting after this long (default 21600 = 6h; `0` waits without a limit)                                                 |
 | `--json`                   | Emit a single `{ id, taskKey, repo, status, deduplicated }` object on stdout (failed `--wait` runs add an `error` field; see [JSON output](#json-output) for `harnessPausedUntil` and the dependency fields) |
@@ -155,7 +176,10 @@ unchanged and `harnessPausedUntil` is absent. Startup-failure cooldowns are not
 persisted and are not considered.
 
 Delegating agents should report a task with `harnessPausedUntil` as queued
-behind a usage limit until that time, not as about to start.
+behind a usage limit until that time, not as about to start. If the reset time
+is wrong (the quota came back early, or the limit was detected by mistake),
+clear it without a restart with `devintern worker harness clear-limit <harness>`;
+see [Clear a harness usage limit](./delegation-control.md#clear-a-harness-usage-limit).
 
 Check the exit code as well as the object; validation failures may produce no
 result object. The enqueue response does not include a PR URL. Confirm a PR from
@@ -188,33 +212,18 @@ Without `--wait`, success means the task was durably enqueued, not implemented. 
 
 ## Cancel a pending task
 
-Withdraw a task that has not started yet, for example one with the wrong repo,
-a bad brief, or a duplicate:
+Withdraw a task that has not started yet:
 
 ```bash
 devintern worker cancel local-fix-flaky-checkout-test --reason "wrong repo"
 ```
 
-The task never runs: no branch, run, or PR is created for it. The dashboard's
-**Cancel task** action in the Overview's **Queued** list does the same. Only
-`pending` tasks can be cancelled, including ones held back by a usage-limit
-pause or a dependency; a task the worker already started keeps running.
+The task never runs: no branch, run, or PR is created for it. `cancel` also stops
+a **running** task, whose branch is kept for `--resume`; see [Cancel a running
+task](./delegation-control.md#cancel-a-running-task). A cancelled pending task
+frees its `--idempotency-key`, and a task that depends on a cancelled one stays
+blocked.
 
-| Outcome (`--json` `outcome`) | Exit | Meaning                                                       |
-| ---------------------------- | ---- | ------------------------------------------------------------- |
-| `cancelled`                  | `0`  | Printed as `Cancelled <taskKey>`                              |
-| `already_cancelled`          | `0`  | Cancelled earlier; the first cancel's time and actor are kept |
-| `already_started`            | `1`  | The worker claimed it first; nothing changed                  |
-| `already_finished`           | `1`  | It already settled `done` or `failed`; nothing changed        |
-| `not_found`                  | `1`  | No ad-hoc task with that key in this workspace                |
-
-`--json` prints one `{ taskKey, outcome, message }` object. `--reason <text>`
-(up to 500 characters) is recorded with the cancel time and who cancelled it
-(`cli` or `dashboard`); `devintern worker queue` and the dashboard list
-recently cancelled tasks with those details. A cancelled task frees its
-`--idempotency-key` for a new task, cannot be restarted with `--resume` (enqueue
-it again instead), and is pruned with other settled tasks after the retention
-window. A task that depends on a cancelled one stays blocked.
 
 ## Resuming and interrupted tasks (`--resume`)
 

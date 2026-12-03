@@ -196,12 +196,15 @@ describe("devintern mcp", () => {
     rmSync(fixture.workspaceDir, { recursive: true, force: true });
   });
 
-  test("lists every read, workspace, and proposal tool", async () => {
+  test("lists every read, workspace, proposal, and queue-control tool", async () => {
     const { tools } = await client.listTools();
     expect(tools.map((tool) => tool.name).sort()).toEqual(
       [
+        "cancel_task",
+        "clear_harness_limit",
         "get_env_status",
         "get_overview",
+        "get_task",
         "get_queue",
         "get_run",
         "get_stats",
@@ -217,6 +220,7 @@ describe("devintern mcp", () => {
         "read_run_artifact",
         "read_run_log",
         "read_worker_logs",
+        "update_task",
         "validate_workspace_config",
       ].sort(),
     );
@@ -491,6 +495,87 @@ describe("devintern mcp over stdio", () => {
     const init = messages.find((message) => message.id === 1);
     expect(init?.result.serverInfo).toMatchObject({ name: "devintern" });
     const list = messages.find((message) => message.id === 2);
-    expect(list?.result.tools).toHaveLength(18);
+    expect(list?.result.tools).toHaveLength(22);
+  });
+});
+
+describe("devintern mcp queue-control tools", () => {
+  let fixture: ReturnType<typeof createFixtureWorkspace>;
+  let client: Client;
+
+  beforeEach(async () => {
+    fixture = createFixtureWorkspace();
+    client = await connect(fixture.workspaceDir);
+  });
+
+  afterEach(async () => {
+    await client.close();
+    rmSync(fixture.workspaceDir, { recursive: true, force: true });
+  });
+
+  test("get_task, update_task, and cancel_task wrap the CLI actions", async () => {
+    const details = await call(client, "get_task", { taskKey: "local-queued" });
+    expect(details.isError).toBeFalsy();
+    expect(details.structuredContent).toMatchObject({
+      taskKey: "local-queued",
+      status: "pending",
+      body: "Do it",
+      editCount: 0,
+    });
+
+    const updated = await call(client, "update_task", {
+      taskKey: "local-queued",
+      title: "Sharper title",
+      expectedEditCount: 0,
+    });
+    expect(updated.isError, textOf(updated)).toBeFalsy();
+    expect(updated.structuredContent).toMatchObject({ outcome: "updated", editCount: 1 });
+
+    // A second edit computed from the old revision must not overwrite it.
+    const stale = await call(client, "update_task", {
+      taskKey: "local-queued",
+      title: "Stale title",
+      expectedEditCount: 0,
+    });
+    expect(stale.isError).toBe(true);
+    expect(textOf(stale)).toContain("changed while it was being edited");
+
+    const cancelled = await call(client, "cancel_task", {
+      taskKey: "local-queued",
+      reason: "superseded",
+    });
+    expect(cancelled.isError, textOf(cancelled)).toBeFalsy();
+    expect(cancelled.structuredContent).toMatchObject({ outcome: "cancelled" });
+    const store = new InjectedTaskStore(workspaceDbPath(fixture.workspaceDir));
+    try {
+      expect(store.getByTaskKey("local-queued")).toMatchObject({
+        status: "cancelled",
+        title: "Sharper title",
+        cancelReason: "superseded",
+      });
+    } finally {
+      store.close();
+    }
+
+    const missing = await call(client, "get_task", { taskKey: "local-missing" });
+    expect(missing.isError).toBe(true);
+  });
+
+  test("clear_harness_limit clears a persisted window with no worker running", async () => {
+    const cleared = await call(client, "clear_harness_limit", { harness: "codex" });
+    expect(cleared.isError, textOf(cleared)).toBeFalsy();
+    expect(cleared.structuredContent).toMatchObject({
+      harness: "codex",
+      cleared: true,
+      workerRunning: false,
+    });
+    const queue = new WebhookQueue({ dbPath: workspaceDbPath(fixture.workspaceDir) });
+    try {
+      expect(queue.getAllRateLimits().codex).toBeUndefined();
+    } finally {
+      queue.close();
+    }
+    const unknown = await call(client, "clear_harness_limit", { harness: "nope" });
+    expect(unknown.isError).toBe(true);
   });
 });

@@ -87,7 +87,7 @@ The skills operate DevIntern Code. DevIntern PM and PM Desktop setup use their o
 
 ## Use DevIntern from your coding agent (MCP)
 
-`devintern mcp` runs a [Model Context Protocol](https://modelcontextprotocol.io/) server, so your coding agent can read the worker's runs, queue, logs, and configuration directly, and propose changes. The agent never changes anything itself: a config edit, a new task, or an automation run is stored as a proposal that you review and apply.
+`devintern mcp` runs a [Model Context Protocol](https://modelcontextprotocol.io/) server, so your coding agent can read the worker's runs, queue, logs, and configuration directly, and propose changes. A config edit, a new task, or an automation run is stored as a proposal that you review and apply. The queue-control tools act directly, like the matching CLI commands: they edit or cancel an ad-hoc task that is already queued, or clear a harness usage limit.
 
 Add it to Claude Code:
 
@@ -114,6 +114,7 @@ The server reads the default workspace (`~/.devintern`, or `DEVINTERN_WORKSPACE_
 | `get_usage_status`                                                                                                                                | Whether an agent harness is paused by a usage limit and until when, and the daily caps left                                       |
 | `validate_workspace_config`                                                                                                                       | Checks a full `workspace.toml` the way a live reload would, without saving it                                                     |
 | `propose_workspace_change`, `propose_task`, `propose_run_automation`                                                                              | Store a proposal: a validated config edit with its diff, a one-off task, or a manual automation run                               |
+| `get_task`, `update_task`, `cancel_task`, `clear_harness_limit`                                                                                   | Same as `devintern worker task show\|update`, `worker cancel`, and `worker harness clear-limit` (see [Delegation](delegation.md)) |
 
 Review and apply proposals from the worker host:
 

@@ -36,6 +36,8 @@ const WRITE_ROUTES: Array<{ path: string; level: DashboardAccessLevel }> = [
   { path: "/api/notifications/1/resolve", level: "act" },
   { path: "/api/tasks", level: "act" },
   { path: "/api/tasks/local-x/cancel", level: "act" },
+  { path: "/api/tasks/local-x/resume", level: "act" },
+  { path: "/api/harnesses/claude/clear-limit", level: "act" },
   { path: "/api/runs/1/retry", level: "act" },
   { path: "/api/automations/nightly/run", level: "act" },
   { path: "/api/runs/1/report/preview", level: "act" },
@@ -62,8 +64,12 @@ describe("required levels", () => {
 
   test("an undeclared write route is admin-only", () => {
     expect(requiredDashboardLevel("POST", "/api/assistant/proposals/1/apply")).toBe("admin");
-    expect(requiredDashboardLevel("PATCH", "/api/tasks/local-x")).toBe("admin");
+    expect(requiredDashboardLevel("PATCH", "/api/automations/nightly")).toBe("admin");
     expect(requiredDashboardLevel("DELETE", "/api/tasks/local-x")).toBe("admin");
+  });
+
+  test("editing a pending task needs act", () => {
+    expect(requiredDashboardLevel("PATCH", "/api/tasks/local-x")).toBe("act");
   });
 
   test("PATCH and DELETE routes can declare their level, matched by method", () => {
@@ -330,7 +336,8 @@ describe("permission matrix over the server", () => {
       // Undeclared PATCH and DELETE routes are admin-only, checked before dispatch.
       for (const method of ["PATCH", "DELETE"]) {
         for (const [token, level] of Object.entries(tokens)) {
-          const response = await fetch(`${base}/api/tasks/local-x`, {
+          const path = method === "PATCH" ? "/api/automations/nightly" : "/api/tasks/local-x";
+          const response = await fetch(`${base}${path}`, {
             method,
             headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
             body: "{}",

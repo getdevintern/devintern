@@ -66,7 +66,7 @@ Allowed origins do not authenticate anyone. Who can reach the address is still u
 | Level   | Allows                                                                                       |
 | ------- | -------------------------------------------------------------------------------------------- |
 | `read`  | Every page, plus marking Inbox notifications read                                            |
-| `act`   | Also: new tasks, retries, cancelling queued tasks, **Run now**, resolving and muting notifications (muting also stops their Slack and email delivery), bug reports |
+| `act`   | Also: new tasks, retries, editing, cancelling, and resuming queued tasks, clearing a harness usage limit, **Run now**, resolving and muting notifications (muting also stops their Slack and email delivery), bug reports |
 | `admin` | Also: changes to the worker's configuration (for example, assistant config proposals)        |
 
 ### Who gets which level

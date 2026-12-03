@@ -335,13 +335,14 @@ export function renderQueue(body: QueuedWorkResponse): string {
   if (body.items.length === 0) return ["Nothing queued.", ...cancelled].join("\n");
   return [
     table(
-      ["KIND", "SUBJECT", "REPO", "QUEUED", "TITLE", "DEPENDENCIES"],
+      ["KIND", "SUBJECT", "REPO", "QUEUED", "TITLE", "EDITS", "DEPENDENCIES"],
       body.items.map((item) => [
         item.kind,
         item.taskKey ?? item.automationId ?? (item.prNumber ? `PR #${item.prNumber}` : "-"),
         item.repo ?? "-",
         formatTime(item.createdAt),
         item.title,
+        item.editCount ? `edited ${item.editCount}x` : "-",
         queuedDependencyStatus(item) ?? "-",
       ]),
     ),
@@ -359,13 +360,14 @@ function renderCancelled(body: QueuedWorkResponse): string[] {
     "",
     "Recently cancelled:",
     table(
-      ["TASK", "REPO", "CANCELLED", "BY", "TITLE", "REASON"],
+      ["TASK", "REPO", "CANCELLED", "BY", "TITLE", "EDITS", "REASON"],
       cancelled.map((item) => [
         item.taskKey,
         item.repo,
         item.cancelledAt !== undefined ? formatTime(item.cancelledAt) : "-",
         item.cancelledBy ?? "-",
         item.title,
+        item.editCount ? `edited ${item.editCount}x` : "-",
         item.cancelReason ?? "-",
       ]),
     ),

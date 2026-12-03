@@ -17,8 +17,11 @@ import { classifyDependency } from "../src/lib/dependencies/gate";
 import { readLocalDependencyFacts } from "../src/lib/dependencies/local-facts";
 import { runWorkerAdd, WAIT_CANCELLED_EXIT_CODE } from "../src/lib/workspace/add-command";
 import { parseWorkerCancelArgs, runWorkerCancel } from "../src/lib/workspace/cancel-command";
+import { cancelTaskAction } from "../src/lib/workspace/cancel-task";
 import { cancelInjectedTask } from "../src/lib/workspace/injected-cancel";
 import { InjectedTaskAcquirer } from "../src/lib/workspace/injected-acquirer";
+import { startWorkerControlWatcher } from "../src/lib/worker/control-watcher";
+import { listWorkerControlRequests } from "../src/lib/worker/control-request";
 import { workspaceConfigPath, workspaceDbPath } from "../src/lib/workspace/paths";
 import type { TaskExecutionResult } from "../src/lib/acquirers/task-polling";
 
@@ -89,8 +92,9 @@ function capture() {
 
 function cancelCli(...args: string[]) {
   const cap = capture();
-  const code = runWorkerCancel(["--workspace", workspaceConfigPath(dir), ...args], cap.options);
-  return { code, ...cap };
+  return runWorkerCancel(["--workspace", workspaceConfigPath(dir), ...args], cap.options).then(
+    (code) => ({ code, ...cap }),
+  );
 }
 
 describe("InjectedTaskStore.cancel", () => {
@@ -384,6 +388,12 @@ describe("devintern worker cancel", () => {
       reason: "dup",
       json: true,
       workspacePath: undefined,
+      wait: true,
+      timeoutSeconds: 60,
+    });
+    expect(parseWorkerCancelArgs(["local-a", "--no-wait", "--timeout", "5"])).toMatchObject({
+      wait: false,
+      timeoutSeconds: 5,
     });
     expect(parseWorkerCancelArgs(["--help"]).kind).toBe("help");
     expect(parseWorkerCancelArgs([]).kind).toBe("error");
@@ -391,9 +401,9 @@ describe("devintern worker cancel", () => {
     expect(parseWorkerCancelArgs(["a", "--bogus"]).kind).toBe("error");
   });
 
-  test("cancels a pending task and prints Cancelled <taskKey>", () => {
+  test("cancels a pending task and prints Cancelled <taskKey>", async () => {
     seed("local-a");
-    const result = cancelCli("local-a", "--reason", "bad prompt");
+    const result = await cancelCli("local-a", "--reason", "bad prompt");
     expect(result.code).toBe(0);
     expect(result.out).toEqual(["Cancelled local-a"]);
     expect(withStore((store) => store.getByTaskKey("local-a"))).toMatchObject({
@@ -403,45 +413,100 @@ describe("devintern worker cancel", () => {
     });
   });
 
-  test("repeat cancel reports already cancelled and exits 0", () => {
+  test("repeat cancel reports already cancelled and exits 0", async () => {
     seed("local-a");
-    cancelCli("local-a");
-    const again = cancelCli("local-a");
+    await cancelCli("local-a");
+    const again = await cancelCli("local-a");
     expect(again.code).toBe(0);
     expect(again.out.join("\n")).toContain("already cancelled by cli at ");
   });
 
-  test("unknown, running, and finished rows exit non-zero", () => {
+  test("unknown, running, and finished rows exit non-zero", async () => {
     seed("local-run");
     seed("local-done", { createdAt: Date.now() + 1 });
     withStore((store) => {
       store.claimNext();
       store.finish(store.claimNext()!.id, "done");
     });
-    const missing = cancelCli("local-nope");
+    const missing = await cancelCli("local-nope");
     expect(missing.code).toBe(1);
     expect(missing.err.join("\n")).toContain("not found");
-    const running = cancelCli("local-run");
-    expect(running.code).toBe(1);
-    expect(running.err.join("\n")).toContain("already started");
-    const done = cancelCli("local-done");
+    // No live worker: a stale running row is settled directly as cancelled.
+    const running = await cancelCli("local-run");
+    expect(running.code).toBe(0);
+    expect(withStore((store) => store.getByTaskKey("local-run")!.status)).toBe("cancelled");
+    const done = await cancelCli("local-done");
     expect(done.code).toBe(1);
     expect(done.err.join("\n")).toContain("already finished (done)");
   });
 
-  test("--json prints one object with taskKey, outcome, and message", () => {
+  test("--json prints one object with taskKey, outcome, and message", async () => {
     seed("local-a");
-    const first = cancelCli("local-a", "--json");
+    const first = await cancelCli("local-a", "--json");
     expect(first.out).toHaveLength(1);
     expect(JSON.parse(first.out[0]!)).toEqual({
       taskKey: "local-a",
       outcome: "cancelled",
       message: "Cancelled local-a",
     });
-    expect(JSON.parse(cancelCli("local-a", "--json").out[0]!).outcome).toBe("already_cancelled");
-    const missing = cancelCli("local-zzz", "--json");
+    expect(JSON.parse((await cancelCli("local-a", "--json")).out[0]!).outcome).toBe(
+      "already_cancelled",
+    );
+    const missing = await cancelCli("local-zzz", "--json");
     expect(missing.code).toBe(1);
     expect(JSON.parse(missing.out[0]!)).toMatchObject({ outcome: "not_found" });
+  });
+
+  test("a cancel that races completion reports the terminal outcome instead of timing out", async () => {
+    seed("local-a");
+    withStore((store) => {
+      store.claimNext();
+    });
+    writeFileSync(
+      join(dir, ".worker.lock"),
+      JSON.stringify({ pid: process.pid, timestamp: new Date().toISOString() }),
+    );
+    const store = new InjectedTaskStore(dbPath);
+    const watcher = startWorkerControlWatcher({
+      workspaceDir: dir,
+      pid: process.pid,
+      intervalMs: 3_600_000,
+      handler: {
+        dbPath,
+        store,
+        requestCancel: () => false,
+        failover: () => null,
+        clearPersistedLimit: () => undefined,
+        persistLimit: () => undefined,
+        log: () => undefined,
+      },
+    });
+    try {
+      const started = Date.now();
+      const pending = cancelTaskAction({
+        store,
+        workspaceDir: dir,
+        taskKey: "local-a",
+        actor: "cli",
+        waitMs: 5_000,
+        pollIntervalMs: 10,
+      });
+      for (let attempt = 0; attempt < 200; attempt++) {
+        if (listWorkerControlRequests(dir).length > 0) break;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      // The run finishes while the request is in flight: the worker answers
+      // `already_finished` instead of the CLI waiting out its timeout.
+      store.finish(store.getByTaskKey("local-a")!.id, "done");
+      await watcher.check();
+      const report = await pending;
+      expect(Date.now() - started).toBeLessThan(1_000);
+      expect(report.outcome).toBe("already_finished");
+      expect(report.message).toContain("already finished");
+    } finally {
+      watcher.stop();
+      store.close();
+    }
   });
 });
 
@@ -554,17 +619,17 @@ describe("dashboard cancel", () => {
     data.close();
   });
 
-  test("cancels by task key or row id and records the dashboard actor", () => {
+  test("cancels by task key or row id and records the dashboard actor", async () => {
     seed("local-a");
     const b = seed("local-b", { createdAt: Date.now() + 1 });
-    const byKey = handleCancelTask(data, "local-a", { reason: "dup" });
+    const byKey = await handleCancelTask(data, "local-a", { reason: "dup" });
     expect(byKey.status).toBe(200);
     expect(byKey.body as DashboardCancelTaskResponse).toEqual({
       taskKey: "local-a",
       outcome: "cancelled",
       message: "Cancelled local-a",
     });
-    const byId = handleCancelTask(data, String(b.id), undefined);
+    const byId = await handleCancelTask(data, String(b.id), undefined);
     expect(byId.status).toBe(200);
     expect((byId.body as DashboardCancelTaskResponse).taskKey).toBe("local-b");
     expect(withStore((store) => store.getByTaskKey("local-a"))).toMatchObject({
@@ -579,41 +644,50 @@ describe("dashboard cancel", () => {
     try {
       const runId = runs.createRun({ origin: "local", taskKey: "local-a" });
       runs.finishRun(runId, "deferred", "usage limit");
-      expect(handleCancelTask(data, "local-a", undefined).status).toBe(200);
+      expect((await handleCancelTask(data, "local-a", undefined)).status).toBe(200);
       expect(runs.getRun(runId)).toMatchObject({ status: "abandoned" });
       expect(runs.getRun(runId)!.outcomeReason).toMatch(/^cancelled by dashboard at /);
-      // A manual Retry of the settled run is refused, not silently re-queued.
+      // A cancelled task with a recorded attempt keeps its branch: retrying it
+      // re-queues the same row (the resume path), rather than starting over.
       const retry = await handleRetryRun(data, String(runId));
-      expect(retry.status).toBe(409);
-      expect(JSON.stringify(retry.body)).toContain("was cancelled");
-      // The run-detail GET must not offer a Retry button the POST would refuse.
-      const retryInfo = data.getRetryInfo(runId);
-      expect(retryInfo?.eligible).toBe(false);
-      expect(retryInfo?.reason).toContain("was cancelled");
+      expect(retry.status).toBe(202);
+      expect(withStore((store) => store.getByTaskKey("local-a")!.status)).toBe("pending");
     } finally {
       runs.close();
     }
   });
 
-  test("a row claimed after the list loaded reports already started, unchanged", () => {
+  test("a running row without a live worker settles cancelled directly", async () => {
     seed("local-a");
     withStore((store) => store.claimNext());
-    const response = handleCancelTask(data, "local-a", undefined);
-    expect(response.status).toBe(409);
-    expect((response.body as DashboardCancelTaskResponse).outcome).toBe("already_started");
-    expect(withStore((store) => store.getByTaskKey("local-a")!.status)).toBe("running");
-    expect(handleCancelTask(data, "local-missing", undefined).status).toBe(404);
-    expect(handleCancelTask(data, "local-a", { reason: 5 }).status).toBe(400);
+    const response = await handleCancelTask(data, "local-a", undefined);
+    expect(response.status).toBe(200);
+    expect((response.body as DashboardCancelTaskResponse).outcome).toBe("cancelled");
+    expect(withStore((store) => store.getByTaskKey("local-a")!.status)).toBe("cancelled");
+    expect((await handleCancelTask(data, "local-missing", undefined)).status).toBe(404);
+    expect((await handleCancelTask(data, "local-a", { reason: 5 })).status).toBe(400);
   });
 
-  test("the queue drops the cancelled row and lists it as recently cancelled", () => {
+  test("the queue shows a running task whose cancellation is in flight", () => {
+    seed("local-a");
+    withStore((store) => {
+      store.claimNext();
+      store.markCancelRequested("local-a", "dashboard");
+    });
+    const queue = handleQueuedWork(data).body as QueuedWorkResponse;
+    expect(queue.items).toEqual([
+      expect.objectContaining({ taskKey: "local-a", cancelling: true }),
+    ]);
+  });
+
+  test("the queue drops the cancelled row and lists it as recently cancelled", async () => {
     seed("local-a");
     seed("local-b", { createdAt: Date.now() + 1 });
     const before = handleQueuedWork(data).body as QueuedWorkResponse;
     expect(before.items.map((item) => item.taskKey)).toEqual(["local-a", "local-b"]);
     expect(before.cancelled).toEqual([]);
 
-    handleCancelTask(data, "local-a", { reason: "dup" });
+    await handleCancelTask(data, "local-a", { reason: "dup" });
     const after = handleQueuedWork(data).body as QueuedWorkResponse;
     expect(after.items.map((item) => item.taskKey)).toEqual(["local-b"]);
     expect(after.total).toBe(before.total - 1);

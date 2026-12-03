@@ -317,6 +317,22 @@ export function rewriteInjectedTaskFile(
   );
 }
 
+/**
+ * Why a dependency set cannot be stored, or `undefined` when it can. Shared by
+ * `worker add` and `worker task update` so an edit cannot add a dependency the
+ * enqueue path refuses (for example in an automations-only workspace).
+ *
+ * @param dependsOn - Final dependency keys for the row
+ * @param dependenciesUnsupported - Workspace reason dependencies are refused
+ */
+export function dependencySupportError(
+  dependsOn: readonly string[],
+  dependenciesUnsupported: string | undefined,
+): string | undefined {
+  if (dependsOn.length === 0 || !dependenciesUnsupported) return undefined;
+  return `cannot depend on ${dependsOn.join(", ")}: ${dependenciesUnsupported}`;
+}
+
 /** {@link enqueueInjectedTask} result. */
 export interface EnqueueInjectedTaskOutcome extends EnqueueInjectedTaskResult {
   /** Body `Depends on:` keys skipped because no ad-hoc task has them. */
@@ -351,9 +367,8 @@ export function enqueueInjectedTask(
     request.body,
   );
   if (dependsOn.length > 0 && request.dependenciesUnsupported) {
-    throw new InjectedTaskDependencyError(
-      `cannot depend on ${dependsOn.join(", ")}: ${request.dependenciesUnsupported}`,
-    );
+    const unsupported = dependencySupportError(dependsOn, request.dependenciesUnsupported)!;
+    throw new InjectedTaskDependencyError(unsupported);
   }
   // Callers resolve the mode per repo (`resolveDependencyMode`); without one,
   // fall back to the mode that needs no stacked-PR maintenance.

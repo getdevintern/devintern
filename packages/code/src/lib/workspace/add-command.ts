@@ -30,6 +30,7 @@ import { injectedDependenciesUnsupported } from "./worker-mode";
 import { InjectedTaskStore } from "../state/injected-tasks";
 import { appendRunOutput, parseRunId, RUN_ID_ENV, RUN_OUTPUTS_ENV } from "../state/run-outputs";
 import type { InjectedTask } from "../state/injected-tasks";
+import { injectedTaskHasRun } from "./injected-task-runs";
 import { applyWorkspaceProcessEnv, repoGitHubSlug } from "./env";
 import {
   enqueueInjectedTask,
@@ -707,14 +708,18 @@ async function resumeTask(
     }
     return await waitForTask(task.id, { ...ctx, ...paused, deduplicated: true, taskKey }, task);
   }
-  // A cancelled row was withdrawn on purpose; restarting it is not supported.
+  // A cancelled row was withdrawn on purpose. A pending cancel produced no
+  // work, so it cannot be resumed; a running cancel preserved the attempt's
+  // branch and run, so `--resume` continues that work.
   if (task.status === "cancelled") {
     const detail = describeCancellation(task);
-    ctx.error(
-      `❌ ${taskKey} was cancelled${detail ? ` ${detail}` : ""}; a cancelled task cannot be resumed.`,
-    );
-    ctx.error("   Enqueue it again with `devintern worker add --title ...`.");
-    return 1;
+    if (!injectedTaskHasRun(workspaceDbPath(ctx.selectedDir), task)) {
+      ctx.error(
+        `❌ ${taskKey} was cancelled${detail ? ` ${detail}` : ""}; a cancelled task cannot be resumed.`,
+      );
+      ctx.error("   Enqueue it again with `devintern worker add --title ...`.");
+      return 1;
+    }
   }
 
   // A hard-killed worker's detached child may still be running this attempt in
@@ -725,7 +730,7 @@ async function resumeTask(
     return 1;
   }
 
-  const revived = store.requeueSettled(taskKey);
+  const revived = store.requeueSettled(taskKey, { includeCancelled: true });
   if (!revived) {
     ctx.error(`❌ ${taskKey} could not be re-queued; it moved on. Reload and try again.`);
     return 1;

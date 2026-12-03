@@ -13,7 +13,8 @@ export type NotificationKind =
   | "pr_opened"
   | "pr_auto_merged"
   | "source_unhealthy"
-  | "internal_error";
+  | "internal_error"
+  | "harness_limit_cleared";
 
 export type NotificationSeverity = "high" | "normal";
 

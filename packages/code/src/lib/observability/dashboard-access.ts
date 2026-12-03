@@ -163,6 +163,9 @@ export const DASHBOARD_ROUTE_LEVELS: readonly DashboardRouteLevel[] = [
   // Work: queue, retry, cancel, run now, report problems.
   { method: "POST", pattern: /^\/api\/tasks$/, level: "act" },
   { method: "POST", pattern: /^\/api\/tasks\/[^/]+\/cancel$/, level: "act" },
+  { method: "PATCH", pattern: /^\/api\/tasks\/[^/]+$/, level: "act" },
+  { method: "POST", pattern: /^\/api\/tasks\/[^/]+\/resume$/, level: "act" },
+  { method: "POST", pattern: /^\/api\/harnesses\/[^/]+\/clear-limit$/, level: "act" },
   { method: "POST", pattern: /^\/api\/runs\/[^/]+\/retry$/, level: "act" },
   { method: "POST", pattern: /^\/api\/automations\/[^/]+\/run$/, level: "act" },
   { method: "POST", pattern: /^\/api\/runs\/[^/]+\/report\/preview$/, level: "act" },

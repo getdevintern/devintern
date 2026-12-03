@@ -1,6 +1,7 @@
 import {
   Bug,
   CircleAlert,
+  Gauge,
   GitMerge,
   GitPullRequest,
   PlugZap,
@@ -29,6 +30,7 @@ export const KIND_META: Record<NotificationKind, KindMeta> = {
   pr_opened: { label: "PR opened", icon: GitPullRequest, tone: "success" },
   pr_auto_merged: { label: "PR auto-merged", icon: GitMerge, tone: "success" },
   internal_error: { label: "DevIntern problem", icon: Bug, tone: "danger" },
+  harness_limit_cleared: { label: "Harness limit", icon: Gauge, tone: "warning" },
 };
 
 export const TONE_ICON_CLASS: Record<StatusTone, string> = {

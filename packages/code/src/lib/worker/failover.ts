@@ -429,6 +429,48 @@ export class WorkerFailover {
     );
   }
 
+  /**
+   * Clear one harness's usage-limit window and reselect the active entry by
+   * priority, exactly like a window elapsing naturally.
+   *
+   * The in-memory window is authoritative for this process while it runs; the
+   * caller also clears the persisted `rate_limit:<harness>` row so a restart
+   * does not restore it. When clearing the last open window of a paused chain,
+   * the pause callbacks fire so queued work resumes immediately.
+   *
+   * @param harness - Canonical harness name
+   * @returns The active harness after the clear
+   */
+  clearLimit(harness: string): string {
+    this.manager.windowElapsed(harness);
+    if (this.paused && !this.manager.allLimited()) {
+      this.paused = false;
+      this.onResume?.();
+    }
+    this.armTimers();
+    return this.manager.activeName;
+  }
+
+  /**
+   * Record a manual usage-limit window for one harness, then reselect the
+   * active entry. Used by `harness clear-limit --until`: the operator can stop
+   * new work on a harness without waiting for a real limit report.
+   *
+   * @param harness - Canonical harness name
+   * @param untilMs - Epoch ms when the harness may run again
+   * @returns The active harness after the change
+   */
+  setLimit(harness: string, untilMs: number): string {
+    this.manager.recordWindow(harness, untilMs);
+    this.manager.ensureAvailableActive();
+    if (this.manager.allLimited() && !this.paused) {
+      this.paused = true;
+      this.onPause?.({ untilMs: this.manager.earliestResetMs() ?? untilMs, harness });
+    }
+    this.armTimers();
+    return this.manager.activeName;
+  }
+
   stop(): void {
     if (this.timer) {
       clearTimeout(this.timer);

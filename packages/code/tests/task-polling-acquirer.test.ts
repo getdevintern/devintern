@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdirSync, rmSync, utimesSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 
@@ -11,6 +11,7 @@ import {
 } from "../src/lib/acquirers/task-polling";
 import type { ReadyTask, TaskExecutionResult } from "../src/lib/acquirers/task-polling";
 import type { PickupGate } from "../src/lib/worker/schedule";
+import { processGroupAlive } from "../src/lib/worker/process-group";
 import { TASK_POLL_LAST_DRAIN_KEY, WorkerState } from "../src/lib/state/worker-state";
 import { WebhookQueue } from "../src/lib/state/webhook-queue";
 import {
@@ -78,6 +79,99 @@ describe("runTaskViaCli", () => {
       expect(result).toBe("interrupted");
     } finally {
       process.argv[1] = originalArgv1;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a cancelled child that ignores SIGTERM is SIGKILLed after the requested grace", async () => {
+    const dir = uniqueDir("task-via-cli-stubborn");
+    mkdirSync(dir, { recursive: true });
+    const script = join(dir, "fake-stubborn.ts");
+    writeFileSync(script, "process.on('SIGTERM', () => {});\nsetInterval(() => {}, 1000);\n");
+    const originalArgv1 = process.argv[1];
+    const controller = new AbortController();
+    let pid: number | undefined;
+    const started = Date.now();
+    try {
+      process.argv[1] = script;
+      const result = await runTaskViaCli("local-stubborn", [], {
+        env: { ...process.env },
+        signal: controller.signal,
+        onChildSpawn: (childPid) => {
+          pid = childPid;
+          setTimeout(() => controller.abort({ cancelGraceMs: 300 }), 50);
+        },
+      });
+      const elapsed = Date.now() - started;
+      expect(result).toBe("interrupted");
+      expect(elapsed).toBeGreaterThanOrEqual(250);
+      expect(pid).toBeGreaterThan(0);
+      expect(processGroupAlive(pid!)).toBe(false);
+    } finally {
+      process.argv[1] = originalArgv1;
+      if (pid !== undefined) {
+        try {
+          process.kill(-pid, "SIGKILL");
+        } catch {
+          // Already gone.
+        }
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a cancel also stops a harness group the child started in its own session", async () => {
+    // The harness is spawned with `spawnReapable` (setsid), so it is outside
+    // the child's process group; here it also ignores SIGTERM.
+    const dir = uniqueDir("task-via-cli-setsid");
+    mkdirSync(dir, { recursive: true });
+    const script = join(dir, "fake-harness-parent.ts");
+    const pidFile = join(dir, "grandchild.pid");
+    writeFileSync(
+      script,
+      [
+        'import { spawn } from "node:child_process";',
+        "const grandchild = spawn(",
+        '  "sh",',
+        `  ["-c", ${JSON.stringify(`trap '' TERM; echo $$ > '${pidFile}'; while :; do sleep 0.1; done`)}],`,
+        '  { detached: true, stdio: "ignore" },',
+        ");",
+        "grandchild.unref();",
+        "setInterval(() => {}, 1000);",
+        "",
+      ].join("\n"),
+    );
+    const originalArgv1 = process.argv[1];
+    const controller = new AbortController();
+    let grandchild: number | undefined;
+    try {
+      process.argv[1] = script;
+      const result = await runTaskViaCli("local-setsid", [], {
+        env: { ...process.env },
+        signal: controller.signal,
+        onChildSpawn: () => {
+          const poll = setInterval(() => {
+            if (!existsSync(pidFile)) return;
+            const pid = Number(readFileSync(pidFile, "utf8").trim());
+            if (!pid) return;
+            clearInterval(poll);
+            grandchild = pid;
+            controller.abort({ cancelGraceMs: 300 });
+          }, 20);
+        },
+      });
+      expect(result).toBe("interrupted");
+      expect(grandchild).toBeGreaterThan(0);
+      expect(processGroupAlive(grandchild!)).toBe(false);
+    } finally {
+      process.argv[1] = originalArgv1;
+      if (grandchild !== undefined) {
+        try {
+          process.kill(-grandchild, "SIGKILL");
+        } catch {
+          // Already gone.
+        }
+      }
       rmSync(dir, { recursive: true, force: true });
     }
   });

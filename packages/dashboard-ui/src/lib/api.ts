@@ -512,16 +512,20 @@ export async function createTask(input: CreateTaskInput): Promise<CreateTaskResu
 /** Outcome of `POST /api/tasks/:id/cancel` (same values as `worker cancel --json`). */
 export type CancelTaskOutcome =
   | "cancelled"
+  | "cancelling"
   | "already_cancelled"
   | "already_started"
   | "already_finished"
+  | "not_running"
   | "not_found";
 
 const CANCEL_OUTCOMES: readonly CancelTaskOutcome[] = [
   "cancelled",
+  "cancelling",
   "already_cancelled",
   "already_started",
   "already_finished",
+  "not_running",
   "not_found",
 ];
 
@@ -532,6 +536,47 @@ export type CancelTaskResult =
 /** URL of the cancel action for one ad-hoc task key. */
 export function cancelTaskUrl(taskKey: string): string {
   return `${TASKS_URL}/${encodeURIComponent(taskKey)}/cancel`;
+}
+
+/** `POST /api/harnesses/:name/clear-limit` body. */
+export interface ClearHarnessLimitResult {
+  harness: string;
+  cleared: boolean;
+  untilMs?: number;
+  workerRunning: boolean;
+  activeHarness?: string;
+  message: string;
+}
+
+/**
+ * Clear (or set) one harness usage-limit window. The server routes the request
+ * through the running worker when one holds the lock; otherwise only the
+ * persisted window changes.
+ */
+export async function clearHarnessLimit(
+  harness: string,
+  options: { until?: string } = {},
+): Promise<{ ok: true; result: ClearHarnessLimitResult } | { ok: false; error: string }> {
+  let response: Response;
+  try {
+    response = await fetch(`/api/harnesses/${encodeURIComponent(harness)}/clear-limit`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(options.until ? { until: options.until } : {}),
+    });
+  } catch (cause) {
+    return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+  }
+  const body: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    const error =
+      typeof body === "object" && body !== null && "error" in body && typeof body.error === "string"
+        ? body.error
+        : `HTTP ${response.status}`;
+    return { ok: false, error };
+  }
+  return { ok: true, result: body as ClearHarnessLimitResult };
 }
 
 /**
@@ -751,6 +796,10 @@ export interface QueuedWorkItem {
   notBefore?: number;
   deferCount?: number;
   message?: string;
+  /** Ad-hoc: accepted edits while the task was pending. */
+  editCount?: number;
+  /** Ad-hoc: a running task has a cancellation in flight. */
+  cancelling?: boolean;
   /** Ad-hoc prompt body, clipped server-side. */
   body?: string;
   bodyTruncated?: boolean;
@@ -798,6 +847,8 @@ export interface CancelledTaskItem {
   /** `cli` (`devintern worker cancel`) or `dashboard`. */
   cancelledBy?: "cli" | "dashboard";
   cancelReason?: string;
+  /** Edits accepted while the task was pending. */
+  editCount?: number;
 }
 
 export interface QueuedWorkResponse {

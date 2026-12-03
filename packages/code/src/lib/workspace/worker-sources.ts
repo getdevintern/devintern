@@ -83,7 +83,7 @@ export function buildInjectedTaskAcquirer(
             remoteHead(deps.config, deps.repoManager, repo, branch),
         }),
     runDbPath: workspaceDbPath(deps.workspaceDir),
-    execute: async (task, queueClaim) => {
+    execute: async (task, queueClaim, options) => {
       // Async so a team the live config no longer resolves rejects the run.
       const credentialTeam = requireInjectedTaskTeam(deps.config, task.repo, task.team);
       return createFleetTaskExecutor(deps, {
@@ -99,6 +99,8 @@ export function buildInjectedTaskAcquirer(
         taskRef: task.taskFile,
         // Harness/model/effort picked for this task (dashboard advanced options).
         ...(task.agent ? { agentSelection: task.agent } : {}),
+        // A cancellation request aborts this run's child from the acquirer.
+        ...(options?.signal ? { signal: options.signal } : {}),
         // Persist the detached child pid for hard-kill startup recovery.
         onChildSpawn: (pid) => {
           if (!store.isClosed()) store.setChildPid(task.id, pid);
