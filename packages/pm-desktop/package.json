@@ -27,7 +27,8 @@
     "lint": "oxlint .",
     "typecheck": "bun run tsc --noEmit",
     "test": "bun test",
-    "verify:update-artifacts": "bun run scripts/verify-update-artifacts.ts"
+    "verify:update-artifacts": "bun run scripts/verify-update-artifacts.ts",
+    "smoke:launch": "bun run scripts/smoke-launch.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.7.0",

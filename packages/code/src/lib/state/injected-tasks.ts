@@ -28,11 +28,22 @@ import { orderStackLinks } from "../dependencies/stack-maintainer";
 import type { StackLink } from "../dependencies/stack-maintainer";
 import { initInjectedTaskSchema } from "./injected-tasks-schema";
 import { decodeAgentSelection, injectedAttachmentsDir } from "./injected-task-files";
+import { InjectedTaskControls } from "./injected-task-controls";
 import { prepareQueueDbDirectory } from "./webhook-queue";
 import { configureSqliteConnection } from "./sqlite";
-import { notifyDelegatedTaskAdded, notifyInjectedTaskExhausted } from "../notifications/run-rules";
+import { notifyDelegatedTaskAdded } from "../notifications/run-rules";
 import type { RunRecord } from "./run-recorder";
 import type { AgentSelection } from "../agent/selection";
+import type {
+  DeferInjectedTaskOptions,
+  InjectedCancelOptions,
+  InjectedCancelResult,
+  InjectedRunningCancelResult,
+  InjectedTaskEdit,
+  InjectedTaskUpdateInput,
+  InjectedTaskUpdateResult,
+} from "./injected-task-controls";
+
 export {
   addAutoResumeColumn,
   addChildPidColumn,
@@ -58,12 +69,16 @@ export type InjectedCancelOutcome =
   | "already_finished"
   | "not_found";
 
-export interface InjectedCancelResult {
-  outcome: InjectedCancelOutcome;
-  /** The row after the attempt; unset for `not_found`. */
-  task?: InjectedTask;
-}
-
+export type {
+  DeferInjectedTaskOptions,
+  InjectedCancelOptions,
+  InjectedCancelResult,
+  InjectedRunningCancelResult,
+  InjectedTaskEdit,
+  InjectedTaskUpdateInput,
+  InjectedTaskUpdateOutcome,
+  InjectedTaskUpdateResult,
+} from "./injected-task-controls";
 /**
  * Why a pending task with dependencies cannot be claimed yet: `waiting` for a
  * dependency to progress, or `blocked` by one that failed or whose PR closed
@@ -156,6 +171,16 @@ export interface InjectedTask {
   cancelledBy?: InjectedCancelActor;
   /** Optional operator reason given with the cancel. */
   cancelReason?: string;
+  /** When a cancellation was requested for the running row (epoch ms). */
+  cancelRequestedAt?: number;
+  /** Who requested the running cancellation (`cli` or `dashboard`). */
+  cancelRequestedBy?: InjectedCancelActor;
+  /** Number of accepted edits while the row was pending. */
+  editCount: number;
+  /** Who produced the most recent edit. */
+  lastEditedBy?: string;
+  /** When the most recent edit was accepted (epoch ms). */
+  lastEditedAt?: number;
   /** Agent run that delegated this task (run lineage), when known. */
   parentRunId?: number;
   /**
@@ -189,6 +214,11 @@ interface InjectedTaskRow {
   stacked_on?: string | null;
   cancelled_by?: string | null;
   cancel_reason?: string | null;
+  cancel_requested_at?: number | null;
+  cancel_requested_by?: string | null;
+  edit_count?: number | null;
+  last_edited_by?: string | null;
+  last_edited_at?: number | null;
   parent_run_id?: number | null;
   agent_harness?: string | null;
   agent_model?: string | null;
@@ -211,52 +241,52 @@ function parseDependsOn(raw: string | null | undefined): string[] {
   }
 }
 
+/** null → undefined (kept out of the row mapper so its complexity stays low). */
+const defined = <T>(value: T | null): T | undefined => value ?? undefined;
+
 function rowToInjectedTask(row: InjectedTaskRow): InjectedTask {
   return {
     id: row.id,
     taskKey: row.task_key,
     repo: row.repo,
-    team: row.team ?? undefined,
+    team: defined(row.team),
     title: row.title,
     body: row.body,
     taskFile: row.task_file,
-    idempotencyKey: row.idempotency_key ?? undefined,
+    idempotencyKey: defined(row.idempotency_key),
     actor: row.actor,
     status: row.status as InjectedTaskStatus,
-    message: row.message ?? undefined,
+    message: defined(row.message),
     autoResumeCount: row.auto_resume_count ?? 0,
-    childPid: row.child_pid ?? undefined,
-    childStartedAt: row.child_started_at ?? undefined,
+    childPid: defined(row.child_pid),
+    childStartedAt: defined(row.child_started_at),
     deferCount: row.defer_count ?? 0,
-    notBefore: row.not_before ?? undefined,
+    notBefore: defined(row.not_before),
     dependsOn: parseDependsOn(row.depends_on),
     dependencyMode: isDependencyMode(row.dependency_mode) ? row.dependency_mode : undefined,
     dependencyState:
       row.dependency_state === "waiting" || row.dependency_state === "blocked"
         ? row.dependency_state
         : undefined,
-    dependencyReason: row.dependency_reason ?? undefined,
+    dependencyReason: defined(row.dependency_reason),
     ...(row.stacked_on ? { stackedOn: row.stacked_on } : {}),
     createdAt: row.created_at,
-    startedAt: row.started_at ?? undefined,
-    finishedAt: row.finished_at ?? undefined,
+    startedAt: defined(row.started_at),
+    finishedAt: defined(row.finished_at),
     cancelledBy:
       row.cancelled_by === "cli" || row.cancelled_by === "dashboard" ? row.cancelled_by : undefined,
-    cancelReason: row.cancel_reason ?? undefined,
+    cancelReason: defined(row.cancel_reason),
+    cancelRequestedAt: defined(row.cancel_requested_at),
+    cancelRequestedBy:
+      row.cancel_requested_by === "cli" || row.cancel_requested_by === "dashboard"
+        ? row.cancel_requested_by
+        : undefined,
+    editCount: row.edit_count ?? 0,
+    lastEditedBy: defined(row.last_edited_by),
+    lastEditedAt: defined(row.last_edited_at),
     parentRunId: typeof row.parent_run_id === "number" ? row.parent_run_id : undefined,
     ...decodeAgentSelection(row.agent_harness, row.agent_model, row.agent_effort),
   };
-}
-
-/** Deferral budget and backoff applied by {@link InjectedTaskStore.defer}. */
-export interface DeferInjectedTaskOptions {
-  /** Settle the row `failed` once this many consecutive deferrals happened. */
-  maxDeferrals: number;
-  /** Delay before the row may be claimed again, given the new defer count. */
-  backoffMs: (deferCount: number) => number;
-  /** Message stored on a row that ran out of deferrals. */
-  exhaustedMessage: string;
-  now?: number;
 }
 
 export interface EnqueueInjectedTaskInput {
@@ -459,7 +489,7 @@ export class InjectedTaskStore {
       status: SettledInjectedTaskStatus;
       message: string | null;
     } | null;
-    return row ? { repo: row.repo, status: row.status, message: row.message ?? undefined } : null;
+    return row ? { repo: row.repo, status: row.status, message: defined(row.message) } : null;
   }
 
   /** Load a task by its unique key (dashboard retry, `worker add --resume`). */
@@ -502,55 +532,46 @@ export class InjectedTaskStore {
     return row ? rowToInjectedTask(row) : null;
   }
 
+  /** Run `fn` in one `BEGIN IMMEDIATE` transaction (its reads cannot go stale). */
+  immediateTransaction<T>(fn: () => T): T {
+    return this.ensureDb().transaction(fn).immediate();
+  }
+
+  private controls(): InjectedTaskControls {
+    return new InjectedTaskControls(this.ensureDb(), rowToInjectedTask as never);
+  }
+
   /**
-   * Withdraw a `pending` row before the worker claims it.
-   *
-   * One guarded `UPDATE … WHERE status = 'pending'`, so it composes with
-   * {@link claimNext}: whichever statement commits first wins, and the loser
-   * matches no row. A cancelled row is terminal; it is never claimed, and
-   * {@link requeueSettled} refuses it. A repeated cancel keeps the first cancel
-   * time, actor, and reason. The prompt file stays until {@link pruneSettled}.
-   *
-   * @param taskKey - Ad-hoc key (`local-…`) naming the row
-   * @param options - Audit actor, optional free-text reason, and clock (tests)
+   * Withdraw a `pending` row before the worker claims it (see
+   * `injected-task-controls.ts` for the guarded transition).
    */
-  cancel(
+  cancel(taskKey: string, options: InjectedCancelOptions): InjectedCancelResult {
+    return this.controls().cancel(taskKey, options);
+  }
+
+  updatePending(taskKey: string, input: InjectedTaskUpdateInput): InjectedTaskUpdateResult {
+    return this.controls().updatePending(taskKey, input);
+  }
+
+  listEdits(taskKey: string, limit = 50): InjectedTaskEdit[] {
+    return this.controls().listEdits(taskKey, limit);
+  }
+
+  markCancelRequested(
     taskKey: string,
-    options: { actor: InjectedCancelActor; reason?: string; now?: number },
-  ): InjectedCancelResult {
-    const db = this.ensureDb();
-    const reason = options.reason?.trim() ? options.reason.trim() : null;
-    // `.immediate()` takes the write lock at BEGIN, so no claim, requeue, or
-    // recovery in another process can change the row between the guarded
-    // UPDATE and the read that explains why it did not match. A row read back
-    // as `pending` is therefore impossible, and the outcome is never wrong.
-    return db
-      .transaction((): InjectedCancelResult => {
-        const cancelled = db
-          .query(
-            `UPDATE injected_tasks
-             SET status = 'cancelled', finished_at = ?, cancelled_by = ?, cancel_reason = ?,
-                 child_pid = NULL, child_started_at = NULL
-             WHERE task_key = ? AND status = 'pending'
-             RETURNING *`,
-          )
-          .get(options.now ?? Date.now(), options.actor, reason, taskKey) as InjectedTaskRow | null;
-        if (cancelled) return { outcome: "cancelled", task: rowToInjectedTask(cancelled) };
-        const current = this.getByTaskKey(taskKey);
-        if (!current) return { outcome: "not_found" };
-        switch (current.status) {
-          case "cancelled":
-            return { outcome: "already_cancelled", task: current };
-          case "pending":
-          case "running":
-            // `pending` cannot be read here (see above); treat it like a claim
-            // rather than report a cancel that did not happen.
-            return { outcome: "already_started", task: current };
-          default:
-            return { outcome: "already_finished", task: current };
-        }
-      })
-      .immediate();
+    actor: InjectedCancelActor,
+    now: number = Date.now(),
+    reason?: string,
+  ): InjectedTask | null {
+    return this.controls().markCancelRequested(taskKey, actor, now, reason);
+  }
+
+  finishCancelled(id: number, options: InjectedCancelOptions): InjectedTask | null {
+    return this.controls().finishCancelled(id, options);
+  }
+
+  cancelRunning(taskKey: string, options: InjectedCancelOptions): InjectedRunningCancelResult {
+    return this.controls().cancelRunning(taskKey, options);
   }
 
   /**
@@ -571,7 +592,8 @@ export class InjectedTaskStore {
   finish(id: number, outcome: "done" | "failed", message?: string): void {
     this.ensureDb().run(
       `UPDATE injected_tasks
-       SET status = ?, message = ?, finished_at = ?, child_pid = NULL, child_started_at = NULL
+       SET status = ?, message = ?, finished_at = ?, child_pid = NULL, child_started_at = NULL,
+           cancel_requested_at = NULL, cancel_requested_by = NULL, cancel_reason = NULL
        WHERE id = ? AND status = 'running'`,
       [outcome, message ?? null, Date.now(), id],
     );
@@ -606,43 +628,7 @@ export class InjectedTaskStore {
     id: number,
     options: DeferInjectedTaskOptions,
   ): { task: InjectedTask; requeued: boolean } | null {
-    const db = this.ensureDb();
-    const now = options.now ?? Date.now();
-    const row = db
-      .query("SELECT * FROM injected_tasks WHERE id = ?")
-      .get(id) as InjectedTaskRow | null;
-    if (!row || row.status !== "running") return null;
-
-    const deferCount = (row.defer_count ?? 0) + 1;
-    if (deferCount >= options.maxDeferrals) {
-      const failed = db
-        .query(
-          `UPDATE injected_tasks
-           SET status = 'failed', message = ?, finished_at = ?, defer_count = ?,
-               not_before = NULL, child_pid = NULL, child_started_at = NULL
-           WHERE id = ? AND status = 'running'
-           RETURNING *`,
-        )
-        .get(options.exhaustedMessage, now, deferCount, id) as InjectedTaskRow | null;
-      if (!failed) return null;
-      notifyInjectedTaskExhausted(db, failed.task_key, options.exhaustedMessage);
-      return { task: rowToInjectedTask(failed), requeued: false };
-    }
-
-    const requeued = db
-      .query(
-        `UPDATE injected_tasks
-         SET status = 'pending', started_at = NULL, defer_count = ?, not_before = ?,
-             child_pid = NULL, child_started_at = NULL
-         WHERE id = ? AND status = 'running'
-         RETURNING *`,
-      )
-      .get(
-        deferCount,
-        now + Math.max(0, options.backoffMs(deferCount)),
-        id,
-      ) as InjectedTaskRow | null;
-    return requeued ? { task: rowToInjectedTask(requeued), requeued: true } : null;
+    return this.controls().defer(id, options);
   }
 
   /**
@@ -665,13 +651,21 @@ export class InjectedTaskStore {
    * re-queue that passes the liveness check overwrites both fields when the next
    * child spawns.
    */
-  requeueSettled(taskKey: string): InjectedTask | null {
+  requeueSettled(
+    taskKey: string,
+    options: { includeCancelled?: boolean } = {},
+  ): InjectedTask | null {
+    const statuses = options.includeCancelled
+      ? "'done', 'failed', 'cancelled'"
+      : "'done', 'failed'";
     const row = this.ensureDb()
       .query(
         `UPDATE injected_tasks
          SET status = 'pending', started_at = NULL, finished_at = NULL, message = NULL,
-             auto_resume_count = 0, defer_count = 0, not_before = NULL
-         WHERE task_key = ? AND status IN ('done', 'failed')
+             auto_resume_count = 0, defer_count = 0, not_before = NULL,
+             cancelled_by = NULL, cancel_reason = NULL, cancel_requested_at = NULL,
+             cancel_requested_by = NULL
+         WHERE task_key = ? AND status IN (${statuses})
          RETURNING *`,
       )
       .get(taskKey) as InjectedTaskRow | null;
@@ -896,6 +890,8 @@ export class InjectedTaskStore {
     return rows.map(rowToInjectedTask);
   }
 
+  listCancelling = (limit = 50): InjectedTask[] => this.controls().listCancelling(limit);
+
   /**
    * Most recently cancelled rows (dashboard and `worker queue` audit view).
    *
@@ -945,13 +941,14 @@ export class InjectedTaskStore {
     const { settled, result } = db.transaction(() => {
       const settled = db
         .query(
-          `SELECT id, repo, status, COALESCE(message, cancel_reason) AS message, task_file
+          `SELECT id, task_key, repo, status, COALESCE(message, cancel_reason) AS message, task_file
            FROM injected_tasks
            WHERE status IN ('done', 'failed', 'cancelled')
              AND COALESCE(finished_at, created_at) < ?`,
         )
         .all(cutoff) as Array<{
         id: number;
+        task_key: string;
         repo: string;
         status: string;
         message: string | null;
@@ -963,7 +960,10 @@ export class InjectedTaskStore {
       const save = db.query(
         "INSERT OR REPLACE INTO pruned_injected_task_outcomes (task_id, repo, status, message, archived_at) VALUES (?, ?, ?, ?, ?)",
       );
-      for (const row of settled) save.run(row.id, row.repo, row.status, row.message, now);
+      for (const row of settled) {
+        save.run(row.id, row.repo, row.status, row.message, now);
+        db.run("DELETE FROM injected_task_edits WHERE task_key = ?", [row.task_key]);
+      }
       const result = db.run(
         `DELETE FROM injected_tasks
          WHERE status IN ('done', 'failed', 'cancelled')

@@ -26,6 +26,7 @@ import type { CreatedTask, LabelListResult, TaskBackend } from "../backends/inde
 import type { Config } from "../config.js";
 import { recordCreatedTicket } from "../run-outputs.js";
 import type { RecordTicketDeps } from "../run-outputs.js";
+import { describeAgentFailure } from "./agent-failure.js";
 import { extractJsonPayload } from "./json.js";
 import { defaultPromptsDir, loadPrompt } from "./prompts.js";
 import { EngineError } from "./types.js";
@@ -527,10 +528,7 @@ export async function createEngine(
           error: new EngineError(
             "agent-failed",
             messages.failure,
-            result.stderr.trim() ||
-              (result.maxTurnsReached === true
-                ? "Agent hit max-turns limit"
-                : "Unknown agent error"),
+            describeAgentFailure(result),
             dumpFile ?? undefined,
           ),
         };

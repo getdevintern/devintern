@@ -38,9 +38,22 @@ import {
   MAX_INJECTED_BODY_CHARS,
 } from "../workspace/injected-enqueue";
 import type { InjectedAttachment } from "../workspace/injected-enqueue";
-import { cancelInjectedTask, cancelSucceeded } from "../workspace/injected-cancel";
-import type { InjectedCancelOutcome } from "../state/injected-tasks";
+import { cancelTaskAction } from "../workspace/cancel-task";
+import {
+  injectedChildStillRunningMessage,
+  interruptedChildStillRunning,
+} from "../workspace/injected-recovery";
+import type { CancelTaskOutcome } from "../workspace/cancel-task";
+import {
+  InjectedTaskEditError,
+  parseDashboardTaskPatch,
+  parseExpectedEditCount,
+  updateInjectedTask,
+} from "../workspace/task-update";
+import type { InjectedTaskUpdateReport } from "../workspace/task-update";
+import { collectInjectedTaskDetails } from "../workspace/task-show";
 import { repoGitHubSlug } from "../workspace/env";
+import { injectedTaskHasRun } from "../workspace/injected-task-runs";
 import { workspaceConfigPath } from "../workspace/paths";
 import type { ApiResponse, DashboardData } from "./dashboard-api";
 import { loadDashboardWorkspaceConfig } from "./dashboard-workspace";
@@ -422,37 +435,102 @@ export function handleCreateTask(
   }
 }
 
+/**
+ * Re-queue one settled ad-hoc task (`POST /api/tasks/:key/resume`).
+ *
+ * This is the "Resume" action for a task whose branch still has work: it reuses
+ * `requeueSettled` under the same key, so session pickup continues the branch.
+ * A running task keeps running; the operator must cancel it first. A task
+ * cancelled before its first run has nothing to continue, so it is refused
+ * exactly like `worker add --resume` and the dashboard retry action.
+ */
+export function handleResumeTask(data: DashboardData, rawId: string): ApiResponse {
+  let taskKey: string;
+  try {
+    taskKey = decodeURIComponent(rawId).trim();
+  } catch {
+    return { status: 400, body: { error: "invalid task id" } };
+  }
+  if (!taskKey) return { status: 400, body: { error: "task id is required" } };
+  try {
+    const store = data.getInjectedTaskStore();
+    const key = /^[1-9][0-9]*$/.test(taskKey)
+      ? (store.getById(Number(taskKey))?.taskKey ?? taskKey)
+      : taskKey;
+    const task = store.getByTaskKey(key);
+    if (!task) return { status: 404, body: { error: `${taskKey} not found` } };
+    if (task.status === "pending" || task.status === "running") {
+      return {
+        status: 409,
+        body: { error: `${key} is already ${task.status}; nothing to resume` },
+      };
+    }
+    if (task.status === "cancelled") {
+      // A pending cancel left no branch or run to continue. The same rule
+      // guards `worker add --resume` and the dashboard's retry action.
+      if (!injectedTaskHasRun(data.dbPath, task)) {
+        return {
+          status: 409,
+          body: {
+            error: `${key} was cancelled before it ran; enqueue it again instead of resuming`,
+          },
+        };
+      }
+    }
+    if (interruptedChildStillRunning(task)) {
+      return {
+        status: 409,
+        body: { error: injectedChildStillRunningMessage(key, task.childPid!) },
+      };
+    }
+    const revived = store.requeueSettled(key, { includeCancelled: true });
+    if (!revived) {
+      return { status: 409, body: { error: `${key} moved on; reload and try again` } };
+    }
+    return { status: 202, body: { taskKey: key, status: revived.status } };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { status: 500, body: { error: `could not resume the task: ${message}` } };
+  }
+}
+
 /** `POST /api/tasks/:id/cancel` body (same shape as `worker cancel --json`). */
 export interface DashboardCancelTaskResponse {
   taskKey: string;
-  outcome: InjectedCancelOutcome;
+  outcome: CancelTaskOutcome;
   message: string;
 }
 
 /** Upper bound on a dashboard cancel reason (matches `worker cancel --reason`). */
 const MAX_CANCEL_REASON_CHARS = 500;
 
-const CANCEL_STATUS: Record<InjectedCancelOutcome, number> = {
+const CANCEL_STATUS: Record<CancelTaskOutcome, number> = {
   cancelled: 200,
+  cancelling: 202,
   already_cancelled: 200,
   already_started: 409,
   already_finished: 409,
+  not_running: 409,
   not_found: 404,
 };
 
 /**
- * Cancel a pending ad-hoc task (`POST /api/tasks/:id/cancel`).
+ * Cancel an ad-hoc task (`POST /api/tasks/:id/cancel`), pending or running.
  *
- * `:id` is the task key (`local-…`) or the numeric queue row id. The guarded
- * store transition only changes a still-pending row, so a row the worker
- * claimed after the list loaded reports `already_started` (409) unchanged.
- * The Origin/Content-Type write guard already ran in the server.
+ * `:id` is the task key (`local-…`) or the numeric queue row id. A running row
+ * is stopped through the worker's control mailbox; the response returns 202
+ * with `cancelling` when the child is still stopping, and 200 once the row is
+ * cancelled. The Origin/Content-Type write guard already ran in the server.
  *
  * @param data - Dashboard data source (owns the writable queue store)
  * @param rawId - Path segment naming the task
  * @param raw - Decoded JSON body (`{ reason?: string }`), or undefined
  */
-export function handleCancelTask(data: DashboardData, rawId: string, raw: unknown): ApiResponse {
+export async function handleCancelTask(
+  data: DashboardData,
+  rawId: string,
+  raw: unknown,
+): Promise<ApiResponse> {
   let id: string;
   try {
     id = decodeURIComponent(rawId).trim();
@@ -476,18 +554,141 @@ export function handleCancelTask(data: DashboardData, rawId: string, raw: unknow
   try {
     const store = data.getInjectedTaskStore();
     const taskKey = /^[1-9][0-9]*$/.test(id) ? (store.getById(Number(id))?.taskKey ?? id) : id;
-    const report = cancelInjectedTask(store, taskKey, { actor: "dashboard", reason });
+    const report = await cancelTaskAction({
+      store,
+      workspaceDir: data.workspaceDir,
+      taskKey,
+      actor: "dashboard",
+      ...(reason ? { reason } : {}),
+      wait: true,
+      // A dashboard request must answer promptly; a long graceful stop (up to
+      // the worker's 30 s kill grace) is reported as 202 `cancelling`.
+      waitMs: 5_000,
+    });
     const body: DashboardCancelTaskResponse = {
       taskKey: report.taskKey,
       outcome: report.outcome,
       message: report.message,
     };
-    return {
-      status: cancelSucceeded(report.outcome) ? 200 : CANCEL_STATUS[report.outcome],
-      body,
-    };
+    return { status: CANCEL_STATUS[report.outcome], body };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return { status: 500, body: { error: `could not cancel the task: ${message}` } };
+  }
+}
+
+/** `PATCH /api/tasks/:key` response (same fields as `worker task update --json`). */
+export interface DashboardUpdateTaskResponse {
+  taskKey: string;
+  outcome: string;
+  message: string;
+  warning?: string;
+  editCount?: number;
+  dependsOn?: string[];
+  dependencyState?: string;
+  dependencyReason?: string;
+}
+
+/** The `PATCH /api/tasks/:key` 200 body for an accepted edit. */
+function updateResponseBody(report: InjectedTaskUpdateReport): DashboardUpdateTaskResponse {
+  const task = report.task;
+  return {
+    taskKey: report.taskKey,
+    outcome: report.outcome,
+    message: report.message,
+    ...(report.warning ? { warning: report.warning } : {}),
+    ...(task
+      ? {
+          editCount: task.editCount,
+          ...(task.dependsOn.length > 0
+            ? {
+                dependsOn: task.dependsOn,
+                ...(task.dependencyState ? { dependencyState: task.dependencyState } : {}),
+                ...(task.dependencyReason ? { dependencyReason: task.dependencyReason } : {}),
+              }
+            : {}),
+        }
+      : {}),
+  };
+}
+
+/**
+ * Edit a pending ad-hoc task (`PATCH /api/tasks/:key`).
+ *
+ * The body accepts `title`, `body`, `after`, `removeAfter`, `clearAfter`,
+ * `dependencyMode`, `harness`, `model`, and `effort` — the same fields as
+ * `worker task update` — plus an optional `expectedEditCount` (the revision
+ * the form was loaded at). A row the worker claimed meanwhile, or one edited
+ * since `expectedEditCount`, returns 409.
+ */
+export function handleUpdateTask(data: DashboardData, rawId: string, raw: unknown): ApiResponse {
+  let taskKey: string;
+  try {
+    taskKey = decodeURIComponent(rawId).trim();
+  } catch {
+    return { status: 400, body: { error: "invalid task id" } };
+  }
+  if (!taskKey) return { status: 400, body: { error: "task id is required" } };
+  const parsed = parseDashboardTaskPatch(raw);
+  if (!parsed.ok) return { status: 400, body: { error: parsed.error } };
+  const expectedEditCount = parseExpectedEditCount(raw);
+  if (expectedEditCount === null) {
+    return { status: 400, body: { error: "expectedEditCount must be a non-negative integer" } };
+  }
+  try {
+    const store = data.getInjectedTaskStore();
+    const key = /^[1-9][0-9]*$/.test(taskKey)
+      ? (store.getById(Number(taskKey))?.taskKey ?? taskKey)
+      : taskKey;
+    // Same dependency rule as `worker add`: an automations-only workspace
+    // cannot gain a dependency the enqueue path would refuse.
+    const loaded = loadDashboardWorkspaceConfig(workspaceConfigPath(data.workspaceDir));
+    const dependenciesUnsupported =
+      loaded.status === "ok" ? injectedDependenciesUnsupported(loaded.config) : undefined;
+    const report = updateInjectedTask(store, key, parsed.fields, {
+      actor: DASHBOARD_TASK_ACTOR,
+      ...(dependenciesUnsupported !== undefined ? { dependenciesUnsupported } : {}),
+      ...(expectedEditCount !== undefined ? { expectedEditCount } : {}),
+    });
+    if (report.outcome === "not_found") {
+      return { status: 404, body: { error: report.message } };
+    }
+    if (report.outcome !== "updated") {
+      return { status: 409, body: { error: report.message, outcome: report.outcome } };
+    }
+    const body = updateResponseBody(report);
+    return { status: 200, body };
+  } catch (error) {
+    if (error instanceof InjectedTaskEditError) {
+      return { status: 400, body: { error: error.message } };
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    return { status: 500, body: { error: `could not update the task: ${message}` } };
+  }
+}
+
+/**
+ * Full details of one ad-hoc task (`GET /api/tasks/:key`): the complete body,
+ * edit history, dependency states, pinned agent, recent runs, and `resumable`.
+ */
+export async function handleGetTask(data: DashboardData, rawId: string): Promise<ApiResponse> {
+  let taskKey: string;
+  try {
+    taskKey = decodeURIComponent(rawId).trim();
+  } catch {
+    return { status: 400, body: { error: "invalid task id" } };
+  }
+  if (!taskKey) return { status: 400, body: { error: "task id is required" } };
+  try {
+    const store = data.getInjectedTaskReadStore();
+    const key = /^[1-9][0-9]*$/.test(taskKey)
+      ? (store.getById(Number(taskKey))?.taskKey ?? taskKey)
+      : taskKey;
+    const details = await collectInjectedTaskDetails(store, data.workspaceDir, key);
+    if (!details) return { status: 404, body: { error: `${taskKey} not found` } };
+    return { status: 200, body: details };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { status: 500, body: { error: `could not read the task: ${message}` } };
   }
 }

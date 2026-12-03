@@ -771,12 +771,6 @@ function resolveRetryEligibility(data: DashboardData, run: RunRecord): RetryElig
       reason: `ad-hoc task ${run.taskKey} is already ${task.status} (task #${task.id})`,
     };
   }
-  if (task.status === "cancelled") {
-    return {
-      eligible: false,
-      reason: `ad-hoc task ${run.taskKey} was cancelled; a cancelled task cannot be re-queued, enqueue it again instead`,
-    };
-  }
   return eligibility;
 }
 
@@ -984,15 +978,20 @@ function retryInjectedRun(
     return conflict(`ad-hoc task ${taskKey} is already ${task.status} (task #${task.id})`);
   }
   if (task.status === "cancelled") {
-    return conflict(
-      `ad-hoc task ${taskKey} was cancelled; a cancelled task cannot be re-queued, enqueue it again instead`,
-    );
+    // A pending cancel left no work to continue; a running cancel preserved
+    // the attempt's run and branch and may be resumed.
+    const hasRun = data.listRuns({ taskKey, limit: 1, offset: 0 }).runs.length > 0;
+    if (!hasRun) {
+      return conflict(
+        `ad-hoc task ${taskKey} was cancelled before it ran; enqueue it again instead of resuming`,
+      );
+    }
   }
   // Re-queueing force-removes the worktree the surviving child is working in.
   if (interruptedChildStillRunning(task)) {
     return conflict(injectedChildStillRunningMessage(taskKey, task.childPid!));
   }
-  const revived = store.requeueSettled(taskKey);
+  const revived = store.requeueSettled(taskKey, { includeCancelled: true });
   if (!revived) {
     return conflict(`ad-hoc task ${taskKey} moved on; reload the run and try again`);
   }

@@ -105,8 +105,10 @@ and exits `3`, so scripts can tell a withdrawn task from a failed run (`1`).
   commits, or its PR was merged or closed. Checking whether a PR is still open
   works on GitHub; on other code hosts, or when the check fails (for example an
   expired token or a rate limit), a recorded PR starts a fresh attempt. A
-  task that never started is still `pending` and needs no resume. A
-  [cancelled](./delegation.md#cancel-a-pending-task) task cannot be resumed.
+  task that never started is still `pending` and needs no resume. A task
+  cancelled while still pending cannot be resumed; one cancelled while running
+  keeps its branch and run, so `--resume` continues that work (see
+  [Cancel a running task](./delegation-control.md#cancel-a-running-task)).
 - **Unfinished work is saved.** When a worker run fails for any reason
   (including failed verification or a crash mid-edit) or is handed back
   (`escalated`) after the agent started implementing, uncommitted changes are

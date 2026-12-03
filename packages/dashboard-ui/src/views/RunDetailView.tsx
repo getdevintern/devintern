@@ -21,6 +21,7 @@ import type { StatusTone } from "@/components/shared";
 import { TicketKey } from "@/components/TicketKey";
 import { Button } from "@/components/ui/button";
 import { triggerRunRetry, usePoll } from "@/lib/api";
+import { fetchTaskDetails, resumeTask } from "@/lib/api-tasks";
 import { isDemoMode } from "@/lib/demo";
 import { Markdown } from "@/lib/markdown";
 import { automationHash } from "@/lib/routes";
@@ -502,15 +503,50 @@ function useRetry(data: RunDetailResponse | null | undefined, refresh: () => voi
 
 type RetryState = ReturnType<typeof useRetry>;
 
+/** Re-queue a resumable ad-hoc task when the generic retry action is not offered. */
+function ResumeTaskButton({
+  taskKey,
+  onResumed,
+  setFeedback,
+}: {
+  taskKey: string;
+  onResumed: () => void;
+  setFeedback: (value: { kind: "success" | "error"; message: string } | null) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const resume = async () => {
+    setBusy(true);
+    const result = await resumeTask(taskKey);
+    setBusy(false);
+    if (result.ok) {
+      setFeedback({ kind: "success", message: "Re-queued; the worker resumes this branch." });
+      onResumed();
+    } else {
+      setFeedback({ kind: "error", message: result.error ?? "Could not resume the task." });
+    }
+  };
+  return (
+    <Button onClick={() => void resume()} disabled={busy}>
+      <RefreshCcw />
+      {busy ? "Re-queuing…" : "Resume task"}
+    </Button>
+  );
+}
+
 /** Answer-first header: identity, outcome and why, what to do next. */
 export function RunHeader({
   data,
   retry,
   report,
+  resumable,
+  onResumed,
 }: {
   data: RunDetailResponse;
   retry: RetryState;
   report?: RunReport;
+  /** Settled ad-hoc task whose branch still has work to continue. */
+  resumable?: { reason: string };
+  onResumed?: () => void;
 }) {
   const { confirming, setConfirming, setFeedback } = retry;
   const act = useAccessGate("act");
@@ -548,6 +584,11 @@ export function RunHeader({
             ) : (
               <StatusBadge status={run.status} />
             )}
+            {resumable ? (
+              <span title={resumable.reason}>
+                <StatusPill tone="info">Resumable</StatusPill>
+              </span>
+            ) : null}
           </div>
           {title ? (
             <p className="mt-1.5 max-w-[72ch] text-[0.9375rem] text-muted-foreground">{title}</p>
@@ -570,6 +611,13 @@ export function RunHeader({
                   ? "Re-queue task"
                   : "Retry this run"}
             </Button>
+          ) : null}
+          {resumable && !data.retry.eligible && run.taskKey ? (
+            <ResumeTaskButton
+              taskKey={run.taskKey}
+              onResumed={onResumed ?? (() => {})}
+              setFeedback={setFeedback}
+            />
           ) : null}
           {prHref ? (
             <Button variant="outline" asChild>
@@ -599,10 +647,32 @@ export function RunHeader({
   );
 }
 
+/** Fetch a local ad-hoc task's resumable flag for this run (best-effort). */
+function useTaskResumable(data: RunDetailResponse | null): { reason: string } | null {
+  const [resumable, setResumable] = useState<{ reason: string } | null>(null);
+  const key = data?.run.origin === "local" ? data.run.taskKey : undefined;
+  const runId = data?.run.id;
+  useEffect(() => {
+    if (!key) {
+      setResumable(null);
+      return;
+    }
+    let active = true;
+    void fetchTaskDetails(key).then((details) => {
+      if (active) setResumable(details?.resumable ? { reason: details.resumableReason } : null);
+    });
+    return () => {
+      active = false;
+    };
+  }, [key, runId]);
+  return resumable;
+}
+
 /** One run: answer-first header, stage timeline, and reference tabs. */
 export function RunDetailView({ runId }: { runId: number; onBack?: () => void }) {
   const { data, error, loading, refresh } = usePoll<RunDetailResponse>(`/api/runs/${runId}`);
   const retry = useRetry(data, refresh);
+  const resumable = useTaskResumable(data);
 
   const run = data?.run;
   const logs = data?.harnessLogs ?? [];
@@ -639,7 +709,13 @@ export function RunDetailView({ runId }: { runId: number; onBack?: () => void })
 
       {data && run ? (
         <>
-          <RunHeader data={data} retry={retry} report={report} />
+          <RunHeader
+            data={data}
+            retry={retry}
+            report={report}
+            resumable={resumable ?? undefined}
+            onResumed={refresh}
+          />
 
           <div className="rd-grid" data-report={report ? "" : undefined}>
             <div className="rd-main-area min-w-0 space-y-6">

@@ -52,3 +52,8 @@ export function cleanExitFailureReason(
   if (run?.status !== "failed") return undefined;
   return run.outcomeReason ?? FALLBACK_REASON;
 }
+
+/** Whether this queue execution's run was recorded `succeeded`. */
+export function queueClaimSucceeded(dbPath: string | undefined, queueClaim: string): boolean {
+  return readQueueClaimRun(dbPath, queueClaim)?.status === "succeeded";
+}

@@ -1,0 +1,147 @@
+/**
+ * MCP tools describing the workspace configuration, its environment, and
+ * the worker's usage limits. Read-only; secrets are never returned.
+ */
+
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+
+import { buildWorkspaceResponse } from "../observability/dashboard-workspace";
+import { buildEnvStatus } from "../observability/env-status";
+import { buildUsageStatus } from "../observability/usage-status";
+import { readWorkspaceText, redactWorkspaceText, SecretMap } from "../proposals/workspace-text";
+import { createWorkerDashboardData } from "../worker/dashboard-read-cli";
+import { readAppliedConfigRecord } from "../workspace/config-reload";
+import { workspaceConfigPath, workspaceDbPath } from "../workspace/paths";
+import { jsonResult, READ_ONLY } from "./tool-result";
+import type { McpContext } from "./tool-result";
+
+const Reload = z.object({ at: z.string(), contentHash: z.string(), isCurrentFile: z.boolean() });
+
+const WorkspaceConfigOutput = z.looseObject({
+  configPath: z.string(),
+  exists: z.boolean(),
+  text: z.string().nullable(),
+  baseHash: z.string().nullable(),
+  redactedSecrets: z.number(),
+  summary: z.looseObject({ status: z.enum(["ok", "missing", "invalid"]) }),
+  lastApplied: Reload.nullable(),
+  lastRejected: Reload.extend({ reason: z.string() }).nullable(),
+});
+
+const EnvStatusOutput = z.looseObject({
+  scopes: z.array(z.looseObject({ scope: z.string(), keys: z.array(z.string()) })),
+  credentials: z.array(
+    z.looseObject({
+      kind: z.enum(["tracker", "code_host", "error_monitor"]),
+      subject: z.string(),
+      requires: z.enum(["all", "any"]),
+      keys: z.array(z.object({ name: z.string(), set: z.boolean() })),
+      satisfied: z.boolean(),
+    }),
+  ),
+  note: z.string(),
+});
+
+const UsageStatusOutput = z.looseObject({
+  checkedAt: z.string(),
+  chain: z.array(z.string()),
+  harnesses: z.array(
+    z.looseObject({ name: z.string(), limited: z.boolean(), limitedUntil: z.string().optional() }),
+  ),
+  allPaused: z.boolean(),
+  pausedUntil: z.string().optional(),
+  dailyCap: z
+    .looseObject({ runs: z.number(), agentMinutes: z.number(), resetsAt: z.string() })
+    .nullable(),
+});
+
+const TEXT_NOTE =
+  'Inline secrets are shown as "__DEVINTERN_SECRET_<n>__" placeholders; keep them unchanged in proposals and they are restored.';
+
+/** `get_workspace_config` document. */
+export function buildWorkspaceConfigDocument(workspaceDir: string): Record<string, unknown> {
+  const configPath = workspaceConfigPath(workspaceDir);
+  const current = readWorkspaceText(configPath);
+  const redacted = current ? redactWorkspaceText(current.text) : null;
+  const map = current ? new SecretMap().learn(current.text) : new SecretMap();
+  const data = createWorkerDashboardData(workspaceDir);
+  let summary;
+  try {
+    summary = buildWorkspaceResponse(data);
+  } finally {
+    data.close();
+  }
+  const record = readAppliedConfigRecord(workspaceDir);
+  const rejection = record?.rejection;
+  return {
+    configPath,
+    exists: current !== null,
+    text: redacted?.text ?? null,
+    baseHash: redacted?.baseHash ?? null,
+    redactedSecrets: redacted?.redactedSecrets ?? 0,
+    ...(redacted && redacted.text === null
+      ? { textNote: "The text is withheld: it holds secrets in a form that cannot be redacted." }
+      : { textNote: TEXT_NOTE }),
+    summary,
+    lastApplied: record
+      ? {
+          at: new Date(record.appliedAt).toISOString(),
+          contentHash: record.contentHash,
+          isCurrentFile: record.contentHash === current?.hash,
+        }
+      : null,
+    lastRejected: rejection
+      ? {
+          at: new Date(rejection.at).toISOString(),
+          contentHash: rejection.contentHash,
+          isCurrentFile: rejection.contentHash === current?.hash,
+          reason: map.redactMessage(rejection.reason),
+        }
+      : null,
+  };
+}
+
+/** Register the workspace, env, and usage tools. */
+export function registerWorkspaceTools(server: McpServer, ctx: McpContext): void {
+  server.registerTool(
+    "get_workspace_config",
+    {
+      title: "Get workspace config",
+      description:
+        "The raw workspace.toml text (inline secrets replaced by placeholders), its baseHash for " +
+        "propose_workspace_change, the parsed and validated summary, and the last applied and " +
+        "rejected reload of the running worker.",
+      inputSchema: {},
+      outputSchema: WorkspaceConfigOutput,
+      annotations: READ_ONLY,
+    },
+    () => jsonResult(buildWorkspaceConfigDocument(ctx.workspaceDir)),
+  );
+  server.registerTool(
+    "get_env_status",
+    {
+      title: "Get env status",
+      description:
+        "Names of the env keys set in each scope (shared .env, env_file, inline env) and whether " +
+        "the credentials each tracker, code host, and error monitor needs are set. Never returns values.",
+      inputSchema: {},
+      outputSchema: EnvStatusOutput,
+      annotations: READ_ONLY,
+    },
+    () => jsonResult(buildEnvStatus(ctx.workspaceDir)),
+  );
+  server.registerTool(
+    "get_usage_status",
+    {
+      title: "Get usage status",
+      description:
+        "Whether each agent harness is paused by a usage limit and until when, whether the whole " +
+        "chain is paused, and the remaining daily caps. Works while the worker runs elsewhere.",
+      inputSchema: {},
+      outputSchema: UsageStatusOutput,
+      annotations: READ_ONLY,
+    },
+    () => jsonResult(buildUsageStatus(ctx.workspaceDir, workspaceDbPath(ctx.workspaceDir))),
+  );
+}

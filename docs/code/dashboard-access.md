@@ -15,11 +15,11 @@ The dashboard knows who is calling it and allows each caller one of three levels
 
 Keep the dashboard on loopback and put something that authenticates in front of it. Run transcripts, logs, and artifacts can contain credentials or customer data, so do not expose the port without a login.
 
-| Option                        | Best for                               | Setup                                                                                                   |
-| ----------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| SSH tunnel                    | Another computer                       | `ssh -N -L 4400:127.0.0.1:4400 you@worker-host`, then open `http://localhost:4400`. Any local port works. |
-| Tailscale Serve               | Phone and multiple devices             | `tailscale serve --bg 4400`, then open the `https://<machine>.<tailnet>.ts.net/` URL it prints.          |
-| Reverse proxy with a login    | A fixed address on an internal network | Proxy to `127.0.0.1:4400` with authentication, add the proxy's address to [`allowed_origins`](#allowed-origins), and follow the [reverse proxy requirements](#reverse-proxy-requirements). |
+| Option                     | Best for                               | Setup                                                                                                                                                                                      |
+| -------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| SSH tunnel                 | Another computer                       | `ssh -N -L 4400:127.0.0.1:4400 you@worker-host`, then open `http://localhost:4400`. Any local port works.                                                                                  |
+| Tailscale Serve            | Phone and multiple devices             | `tailscale serve --bg 4400`, then open the `https://<machine>.<tailnet>.ts.net/` URL it prints.                                                                                            |
+| Reverse proxy with a login | A fixed address on an internal network | Proxy to `127.0.0.1:4400` with authentication, add the proxy's address to [`allowed_origins`](#allowed-origins), and follow the [reverse proxy requirements](#reverse-proxy-requirements). |
 
 Tailscale Serve origins are detected and trusted automatically. Limit who can reach the machine with [Tailscale ACLs](https://tailscale.com/kb/1018/acls). Do not use `tailscale funnel`, which publishes the dashboard on the public internet; the dashboard refuses Funnel requests with 403.
 
@@ -49,11 +49,11 @@ Plain HTTP sends the password and data unencrypted, so use it only on a trusted 
 
 An allowed origin is a full `scheme://host[:port]` the dashboard trusts in addition to loopback, such as a reverse proxy address or a Tailscale name that was not detected. Matching is exact, with no wildcards. Set it in any of these places; the lists are merged:
 
-| Source                                                     | Example                                                                         |
-| ---------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| `workspace.toml` (worker and `devintern dashboard --workspace`) | `[dashboard]` `allowed_origins = ["http://192.168.1.50:8088"]`             |
-| Environment variable (comma-separated)                     | `DASHBOARD_ALLOWED_ORIGINS=https://dash.example.internal,http://192.168.1.50:8088` |
-| `devintern dashboard` flag (repeatable)                    | `--allow-origin https://dash.example.internal`                                  |
+| Source                                                          | Example                                                                            |
+| --------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `workspace.toml` (worker and `devintern dashboard --workspace`) | `[dashboard]` `allowed_origins = ["http://192.168.1.50:8088"]`                     |
+| Environment variable (comma-separated)                          | `DASHBOARD_ALLOWED_ORIGINS=https://dash.example.internal,http://192.168.1.50:8088` |
+| `devintern dashboard` flag (repeatable)                         | `--allow-origin https://dash.example.internal`                                     |
 
 Restart the worker after changing `allowed_origins` or `tailscale_autodetect` (`[dashboard.access]` applies live). A malformed entry stops startup with an error that names it.
 
@@ -63,20 +63,20 @@ Allowed origins do not authenticate anyone. Who can reach the address is still u
 
 ## Access levels
 
-| Level   | Allows                                                                                       |
-| ------- | -------------------------------------------------------------------------------------------- |
-| `read`  | Every page, plus marking Inbox notifications read                                            |
-| `act`   | Also: new tasks, retries, cancelling queued tasks, **Run now**, resolving and muting notifications (muting also stops their Slack and email delivery), bug reports |
-| `admin` | Also: the dashboard assistant and changes to the worker's configuration                      |
+| Level   | Allows                                                                                                                                                                                                                    |
+| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `read`  | Every page, plus marking Inbox notifications read                                                                                                                                                                         |
+| `act`   | Also: new tasks, retries, editing, cancelling, and resuming queued tasks, clearing a harness usage limit, **Run now**, resolving and muting notifications (muting also stops their Slack and email delivery), bug reports |
+| `admin` | Also: the dashboard assistant and changes to the worker's configuration (for example, assistant config proposals)                                                                                                         |
 
 ### Who gets which level
 
-| Caller                                        | Level                                                                 |
-| --------------------------------------------- | --------------------------------------------------------------------- |
-| A browser on the worker machine (`localhost`) | Always `admin`                                                        |
-| Tailscale Serve, signed-in user               | The highest level whose list names the user's Tailscale login or `"*"` |
-| Tailscale Serve from a tagged device, a reverse proxy, or an SSH tunnel with forwarding headers | The highest level whose list contains `"*"` |
-| A script with an access token                 | The level the token was created with                                  |
+| Caller                                                                                          | Level                                                                  |
+| ----------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| A browser on the worker machine (`localhost`)                                                   | Always `admin`                                                         |
+| Tailscale Serve, signed-in user                                                                 | The highest level whose list names the user's Tailscale login or `"*"` |
+| Tailscale Serve from a tagged device, a reverse proxy, or an SSH tunnel with forwarding headers | The highest level whose list contains `"*"`                            |
+| A script with an access token                                                                   | The level the token was created with                                   |
 
 A reverse proxy is only treated as another device if it meets the [reverse proxy requirements](#reverse-proxy-requirements). A Tailscale name you also list in `allowed_origins` keeps its per-login levels.
 
@@ -103,11 +103,11 @@ Create a token with the level the script needs. The value is printed once; store
 devintern worker access token create --level read --label "status page" --expires 90d
 ```
 
-| Command                                    | What it does                                                    |
-| ------------------------------------------ | --------------------------------------------------------------- |
-| `access token create --level <read\|act\|admin> --label <text> [--expires <30m\|12h\|30d\|4w>]` | Creates a token and prints it once. No `--expires` means it never expires. |
-| `access token list`                        | Lists tokens with level, status, and created, last-used, and expiry times, never their values |
-| `access token revoke <id>`                 | Revokes a token immediately                                     |
+| Command                                                                                         | What it does                                                                                  |
+| ----------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `access token create --level <read\|act\|admin> --label <text> [--expires <30m\|12h\|30d\|4w>]` | Creates a token and prints it once. No `--expires` means it never expires.                    |
+| `access token list`                                                                             | Lists tokens with level, status, and created, last-used, and expiry times, never their values |
+| `access token revoke <id>`                                                                      | Revokes a token immediately                                                                   |
 
 Every command takes `--json` and `--workspace <path>`, and is run as `devintern worker access token ...`.
 
