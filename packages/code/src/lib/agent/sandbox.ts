@@ -113,19 +113,25 @@ function evictOnWrapFailure(resolved: ResolvedSandbox, key: string): ResolvedSan
  * is reset (worker failover restart, `--sandbox` override, process restart).
  *
  * @param harnessName - The harness being wrapped, for compatibility filtering.
+ * @param sandboxName - Provider to resolve instead of the configured one
+ *   (the dashboard assistant asks for `nono` explicitly under `auto`).
  * @returns The resolved sandbox, or `null` to spawn the agent directly.
  */
-export function getSandbox(harnessName: string): Promise<ResolvedSandbox | null> {
-  const key = `${cliOverride ?? ""}\0${harnessName}`;
+export function getSandbox(
+  harnessName: string,
+  sandboxName?: string,
+): Promise<ResolvedSandbox | null> {
+  const requested = sandboxName ?? cliOverride;
+  const key = `${requested ?? ""}\0${harnessName}`;
   let cached = cachedSandboxes.get(key);
   if (!cached) {
     const fresh = detectionStale;
     detectionStale = false;
     const resolution = fresh
       ? detectSandboxProviders({ fresh: true }).then((detections) =>
-          resolveSandbox({ sandboxName: cliOverride, harnessName, detections }),
+          resolveSandbox({ sandboxName: requested, harnessName, detections }),
         )
-      : resolveSandbox({ sandboxName: cliOverride, harnessName });
+      : resolveSandbox({ sandboxName: requested, harnessName });
     cached = resolution.then(
       (resolved) => {
         if (resolved && !announcedProviders.has(resolved.provider.name)) {
@@ -142,6 +148,14 @@ export function getSandbox(harnessName: string): Promise<ResolvedSandbox | null>
     cachedSandboxes.set(key, cached);
   }
   return cached;
+}
+
+/**
+ * The effective sandbox setting: `--sandbox` flag, then `AGENT_SANDBOX`,
+ * then `none` (the same precedence {@link getSandbox} resolves).
+ */
+export function configuredSandboxName(): string {
+  return cliOverride || process.env.AGENT_SANDBOX || "none";
 }
 
 /**

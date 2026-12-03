@@ -387,6 +387,47 @@ test.skipIf(!builtCli || !hasIpv6Loopback())(
 );
 
 test.skipIf(!builtCli)(
+  "GET /api/assistant/status reports the harness and refuses turns without a confining sandbox",
+  async () => {
+    const worker = new WorkerFixture({ env: { AGENT_SANDBOX: "none" } });
+    let dashboard: DashboardFixture | undefined;
+    try {
+      await worker.prepare();
+      dashboard = await DashboardFixture.start(worker);
+      const status = await readJson<{
+        enabled: boolean;
+        harness?: string;
+        supportedHarnesses: string[];
+        reason?: string;
+        sandbox: string;
+        confined: string;
+        limitedUntil?: number;
+      }>(await fetch(`${dashboard.baseUrl}/api/assistant/status`));
+      expect(status).toEqual({
+        enabled: false,
+        harness: "claude-code",
+        reason: expect.stringContaining("allow_unsandboxed"),
+        supportedHarnesses: ["claude-code", "codex"],
+        sandbox: "none",
+        confined: "none",
+      });
+
+      expect(
+        await readJson<{ chats: unknown[] }>(
+          await fetch(`${dashboard.baseUrl}/api/assistant/chats`),
+        ),
+      ).toEqual({ chats: [] });
+      const stream = await fetch(`${dashboard.baseUrl}/api/assistant/chat/none/stream`);
+      expect(stream.status).toBe(204);
+    } finally {
+      await dashboard?.stop().catch(() => undefined);
+      await worker.dispose();
+    }
+  },
+  45_000,
+);
+
+test.skipIf(!builtCli)(
   "devintern dashboard refuses a non-loopback host before it listens",
   async () => {
     const root = mkdtempSync(join(tmpdir(), "devintern-e2e-dashboard-guard-"));

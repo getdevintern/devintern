@@ -84,6 +84,48 @@ describe("NativeSandboxProvider", () => {
     expect(settings.sandbox.network.allowLocalBinding).toBe(true);
   });
 
+  test("claude-code: worker runs get no permission rules", () => {
+    const wrapped = new NativeSandboxProvider().wrapCommand("/usr/bin/claude", ["-p", "x"], policy());
+    const settingsFile = wrapped.args[wrapped.args.indexOf("--settings") + 1] as string;
+    const settings = JSON.parse(readFileSync(settingsFile, "utf8"));
+    expect(settings.permissions).toBeUndefined();
+    expect(settings.sandbox.filesystem.denyRead).toBeUndefined();
+  });
+
+  test("claude-code: fileToolWritablePaths confines Edit/Write and denies secret reads", () => {
+    const wrapped = new NativeSandboxProvider().wrapCommand(
+      "/usr/bin/claude",
+      ["--permission-mode", "dontAsk", "-p", "x"],
+      policy({
+        workingDir: "/ws/assistant/chats/c1",
+        writablePaths: ["/ws/assistant/chats/c1", "/home/u/.claude"],
+        fileToolWritablePaths: ["/ws/assistant/chats/c1/"],
+        denyReadPaths: ["/ws/.env", "/ws/env"],
+      }),
+    );
+    const settingsFile = wrapped.args[wrapped.args.indexOf("--settings") + 1] as string;
+    const settings = JSON.parse(readFileSync(settingsFile, "utf8"));
+    // dontAsk denies a tool no rule allows instead of prompting (-p cannot).
+    expect(settings.permissions.defaultMode).toBe("dontAsk");
+    const allow: string[] = settings.permissions.allow;
+    expect(allow).toContain("Edit(//ws/assistant/chats/c1/**)");
+    expect(allow).toContain("Write(//ws/assistant/chats/c1/**)");
+    // No unscoped Edit/Write, and nothing for the other writable paths.
+    expect(allow.filter((rule) => /^(Edit|Write|NotebookEdit)\b/.test(rule))).toEqual([
+      "Edit(//ws/assistant/chats/c1/**)",
+      "Write(//ws/assistant/chats/c1/**)",
+    ]);
+    expect(settings.permissions.deny).toEqual([
+      "Read(//ws/.env)",
+      "Read(//ws/.env/**)",
+      "Read(//ws/env)",
+      "Read(//ws/env/**)",
+    ]);
+    expect(settings.sandbox.filesystem.denyRead).toEqual(["/ws/.env", "/ws/env"]);
+    // Every shell command stays inside the sandbox.
+    expect(settings.sandbox.excludedCommands).toEqual([]);
+  });
+
   test("claude-code: cleanup removes the generated settings dir", async () => {
     const wrapped = new NativeSandboxProvider().wrapCommand("/usr/bin/claude", ["-p", "x"], policy());
     const settingsDir = dirname(wrapped.args[wrapped.args.indexOf("--settings") + 1] as string);

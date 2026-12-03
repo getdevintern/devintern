@@ -62,6 +62,21 @@ describe("required levels", () => {
     expect(requiredDashboardLevel("GET", "/api/access/me")).toBe("public");
   });
 
+  test("every assistant route needs admin, GETs included", () => {
+    for (const path of [
+      "/api/assistant/status",
+      "/api/assistant/chats",
+      "/api/assistant/chats/c1",
+      "/api/assistant/chat/c1/stream",
+    ]) {
+      expect([path, requiredDashboardLevel("GET", path)]).toEqual([path, "admin"]);
+      expect([path, requiredDashboardLevel("HEAD", path)]).toEqual([path, "admin"]);
+    }
+    for (const path of ["/api/assistant/chat", "/api/assistant/chat/c1/stop"]) {
+      expect([path, requiredDashboardLevel("POST", path)]).toEqual([path, "admin"]);
+    }
+  });
+
   test("an undeclared write route is admin-only", () => {
     expect(requiredDashboardLevel("POST", "/api/assistant/proposals/1/apply")).toBe("admin");
     expect(requiredDashboardLevel("PATCH", "/api/automations/nightly")).toBe("admin");

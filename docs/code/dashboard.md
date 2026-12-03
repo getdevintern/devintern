@@ -164,6 +164,10 @@ At most one prompt shows per week, in that order, and each milestone, best week,
 
 To link straight to a card, open `#/stats?share=<shipped|agent-time>&window=<7d|30d|90d|all>`, for example `http://localhost:4400/#/stats?share=shipped&window=7d`. Stats opens on that window with the share dialog showing that card. An invalid link opens Stats normally.
 
+## Dashboard assistant
+
+Chat with an agent in the dashboard about your workspace configuration and automations, or to ask about runs and PRs. It runs on your Claude Code or Codex subscription inside the agent sandbox and pauses while that agent is usage-limited. See [Dashboard assistant](./dashboard-assistant.md).
+
 ## View the dashboard without the worker
 
 ```bash

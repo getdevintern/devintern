@@ -29,7 +29,8 @@
  *   TOML). Server `env` is rejected by `assertRunFeaturesSupported`: as a
  *   `-c` override its values (often tokens) would show in the process list.
  *
- * No assistant capability (`readonlyModeAllowsInjectedMcpTools` unset):
+ * `readonlyModeAllowsInjectedMcpTools` is unset (it is not needed for the
+ * dashboard assistant, which runs in the default mode inside the agent sandbox):
  * Codex cannot limit a readonly run to one MCP server's tools. The
  * read-only sandbox blocks file writes but still lets the agent run (read-only)
  * shell commands, MCP servers from the user's `config.toml` still load

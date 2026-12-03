@@ -351,28 +351,25 @@ describe("capability checks", () => {
     ).toThrow(InvalidRunOptionsError);
   });
 
-  test("claude-code supports the assistant; codex does not (no single-server tool restriction)", () => {
+  test("claude-code and codex support the assistant", () => {
     expect(supportsAssistant(claude)).toBe(true);
-    expect(codex.supportsStreamEvents && codex.supportsResume && codex.supportsMcpConfig).toBe(
-      true,
-    );
-    expect(supportsAssistant(codex)).toBe(false);
-    expect(listAssistantHarnessNames(builtIns)).toEqual(["claude-code"]);
+    expect(supportsAssistant(codex)).toBe(true);
+    expect(listAssistantHarnessNames(builtIns)).toEqual(["claude-code", "codex"]);
   });
 
-  test("supportsAssistant requires readonly mode", () => {
+  test("supportsAssistant does not require readonly mode", () => {
     const fake: AgentHarness = {
       name: "fake",
       displayName: "Fake",
       defaultPath: "fake",
-      supportedModes: ["plan"],
       supportsStreamEvents: true,
       supportsResume: true,
       supportsMcpConfig: true,
-      readonlyModeAllowsInjectedMcpTools: true,
       buildArgs: () => [],
     };
-    expect(supportsAssistant(fake)).toBe(false);
-    expect(supportsAssistant({ ...fake, supportedModes: ["readonly"] })).toBe(true);
+    expect(supportsAssistant(fake)).toBe(true);
+    expect(supportsAssistant({ ...fake, supportsResume: false })).toBe(false);
+    expect(supportsAssistant({ ...fake, supportsMcpConfig: false })).toBe(false);
+    expect(supportsAssistant({ ...fake, supportsStreamEvents: false })).toBe(false);
   });
 });
