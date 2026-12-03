@@ -36,6 +36,16 @@ export interface SandboxPolicy {
    */
   denyReadPaths?: string[];
   /**
+   * Paths the harness's own file-edit tools may write, for providers whose
+   * boundary covers only the shell (`native` with Claude Code). When set,
+   * such a provider also restricts the built-in file tools: edits and writes
+   * are allowed only under these paths, reads of {@link denyReadPaths} are
+   * denied, and any tool call not allowed is denied without a prompt
+   * (a `-p` run cannot answer one). Providers that confine the whole process
+   * (nono, docker) already enforce `writablePaths` on every tool and ignore it.
+   */
+  fileToolWritablePaths?: string[];
+  /**
    * Network policy. "open" keeps egress unrestricted — the agent needs LLM
    * APIs, git push, and package registries, so this is the default. Domain
    * allowlists are enforced by providers that support them (nono's proxy

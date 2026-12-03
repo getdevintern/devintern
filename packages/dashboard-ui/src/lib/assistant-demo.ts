@@ -220,7 +220,13 @@ export async function demoAssistantFetch(
   const path = requestUrl(input).pathname;
   const method = (init?.method ?? "GET").toUpperCase();
   if (path === "/api/assistant/status") {
-    return json(200, { enabled: true, harness: "claude", supportedHarnesses: ["claude", "codex"] });
+    return json(200, {
+      enabled: true,
+      harness: "claude",
+      supportedHarnesses: ["claude", "codex"],
+      sandbox: "nono",
+      confined: "process",
+    });
   }
   if (path === "/api/assistant/chat" && method === "POST") return chatResponse(init);
   if (/^\/api\/assistant\/chat\/[^/]+\/stream$/.test(path))

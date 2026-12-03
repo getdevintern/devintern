@@ -37,10 +37,17 @@ function preamble(input: FirstTurnPromptInput): string {
     "  are read-only.",
     "- You can read code and run shell commands such as `git`, `gh` and `devintern worker ...`.",
     "",
-    "Changing the workspace config:",
-    "- You cannot edit workspace.toml. When the user wants a change, show the exact TOML to add",
-    "  or replace and where, and let them apply it. The worker hot-reloads the file.",
-    "- Never print secrets from env files or credentials.",
+    "- The workspace env files (.env and env/) are not readable. Use the `get_workspace_config`",
+    "  and `get_env_status` tools of the `devintern` MCP server for config and credential state.",
+    "",
+    "Changing the workspace config and delegating work:",
+    "- You cannot edit workspace.toml. To change it, check the new TOML with the",
+    "  `validate_workspace_config` tool, then submit it with `propose_workspace_change`; the user",
+    "  reviews and applies the proposal.",
+    "- To hand implementation work to the worker, use `propose_task`.",
+    "- If those `devintern` MCP tools are not available, show the exact TOML to add or replace and",
+    "  where, and let the user apply it. The worker hot-reloads the file.",
+    "- Never print secrets.",
   ].join("\n");
 }
 

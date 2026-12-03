@@ -14,12 +14,16 @@ import { mkdirSync } from "fs";
 import { join } from "path";
 
 import { listAssistantHarnessNames, UsageLimitError } from "@devintern/agent-harness";
-import type { AgentHarness, AgentStreamEvent } from "@devintern/agent-harness";
+import type { AgentHarness, AgentStreamEvent, SandboxPolicy } from "@devintern/agent-harness";
 
 import { workspaceConfigPath } from "../workspace/paths";
 import { ActiveTurn, refusalResponse } from "./active-turn";
 import { assistantSandboxStatus, launchHarnessTurn } from "./harness-turn";
-import type { AssistantSandboxCheck, AssistantTurnLauncher } from "./harness-turn";
+import type {
+  AssistantConfinement,
+  AssistantSandboxCheck,
+  AssistantTurnLauncher,
+} from "./harness-turn";
 import { buildFirstTurnPrompt, buildResumedTurnPrompt } from "./prompt";
 import { selectAssistantHarness, workerHarnessChain, workspaceFileView } from "./selection";
 import type { AssistantWorkspaceView } from "./selection";
@@ -31,7 +35,7 @@ import type { ToolCallMapper } from "./ui-stream";
 import { workerUsageLimits } from "./usage-limits";
 import type { AssistantUsageLimits } from "./usage-limits";
 
-/** `GET /api/assistant/status` body (shared contract; `sandbox` is additive). */
+/** `GET /api/assistant/status` body (shared contract; `sandbox`/`confined` are additive). */
 export interface AssistantStatus {
   enabled: boolean;
   harness?: string;
@@ -42,11 +46,12 @@ export interface AssistantStatus {
   /** Agent sandbox turns run in, or `none` when no sandbox is usable. */
   sandbox: string;
   /**
-   * Whether that sandbox confines the whole agent process (nono, docker).
-   * When false, turns are refused (`enabled: false` with a `reason`) unless
+   * What that sandbox confines: the whole agent process, the shell plus
+   * file-tool permission rules (native Claude Code), or nothing. With
+   * `none`, turns are refused (`enabled: false` with a `reason`) unless
    * `[assistant] allow_unsandboxed` is set.
    */
-  sandboxConfined: boolean;
+  confined: AssistantConfinement;
 }
 
 /** Collaborators; everything but the paths has a production default. */
@@ -54,7 +59,7 @@ export interface AssistantServiceOptions {
   workspaceDir: string;
   /** Workspace DB holding the chats and the usage-limit windows. */
   queueDbPath: string;
-  /** Live workspace view (the embedded worker passes its reloaded config). */
+  /** Workspace view (tests); defaults to re-reading `workspace.toml` when it changes. */
   workspace?: () => AssistantWorkspaceView;
   /** Worker harness chain, priority first. */
   harnessChain?: () => string[];
@@ -121,12 +126,12 @@ export class AssistantService {
         reason: selection.reason,
         supportedHarnesses,
         sandbox: "none",
-        sandboxConfined: false,
+        confined: "none",
       };
     }
     const name = selection.harness.name;
     const sandbox = await this.sandboxStatus(name, settings.allowUnsandboxed === true);
-    const sandboxFields = { sandbox: sandbox.name, sandboxConfined: sandbox.confined };
+    const sandboxFields = { sandbox: sandbox.name, confined: sandbox.confined };
     if (sandbox.refusal) {
       return {
         enabled: false,
@@ -320,13 +325,7 @@ export class AssistantService {
       ...(input.resumeSessionId ? { resumeSessionId: input.resumeSessionId } : {}),
       ...(view.settings.model ? { model: view.settings.model } : {}),
       ...(view.settings.effort ? { effort: view.settings.effort } : {}),
-      // workspace.toml is not writable: the worker hot-reloads it, and its
-      // repo `env` can switch later worker runs to AGENT_SANDBOX=none, so a
-      // turn must not be able to widen access beyond its own lifetime.
-      policy: {
-        writablePaths: [this.chatDir(turn.chatId)],
-        readablePaths: [this.options.workspaceDir, ...view.checkoutPaths],
-      },
+      policy: assistantPolicy(this.options.workspaceDir, this.chatDir(turn.chatId), view),
       allowUnsandboxed: view.settings.allowUnsandboxed === true,
       onEvent,
     });
@@ -367,6 +366,29 @@ export class AssistantService {
     }
     turn.end();
   }
+}
+
+/**
+ * Sandbox grants of a turn. Only the chat directory is writable (the merged
+ * default policy still adds the harness state, temp and browser caches, and
+ * `AGENT_SANDBOX_WRITABLE_PATHS`). workspace.toml stays read-only: the worker
+ * hot-reloads it, and its repo `env` can switch later worker runs to
+ * AGENT_SANDBOX=none, so a turn must not widen access beyond its own
+ * lifetime; config changes go through the `devintern` MCP proposal tools.
+ * The workspace env files are unreadable: the masked MCP tools report
+ * credential state instead.
+ */
+function assistantPolicy(
+  workspaceDir: string,
+  chatDir: string,
+  view: AssistantWorkspaceView,
+): Partial<SandboxPolicy> {
+  return {
+    writablePaths: [chatDir],
+    fileToolWritablePaths: [chatDir],
+    readablePaths: [workspaceDir, ...view.checkoutPaths],
+    denyReadPaths: [join(workspaceDir, ".env"), join(workspaceDir, "env")],
+  };
 }
 
 function pausedMessage(harness: AgentHarness, untilMs: number): string {

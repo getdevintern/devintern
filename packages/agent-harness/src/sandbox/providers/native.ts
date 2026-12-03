@@ -58,6 +58,60 @@ import type { SandboxDetection, SandboxPolicy, SandboxProvider, WrappedCommand }
 /** Harnesses with a usable built-in OS sandbox. */
 const NATIVE_CAPABLE = ["claude-code", "codex"];
 
+/**
+ * Built-in Claude Code tools a file-rule-confined run may use without a
+ * prompt. Bash is confined by the sandbox itself; Edit and Write get
+ * path-scoped rules; anything else (NotebookEdit, MCP tools not listed) is
+ * denied by `dontAsk`.
+ */
+const CLAUDE_READ_TOOLS = [
+  "Read",
+  "Glob",
+  "Grep",
+  "LS",
+  "Bash",
+  "WebFetch",
+  "WebSearch",
+  "TodoWrite",
+];
+
+/** Claude Code permission rule for an absolute path (`//abs/path`). */
+function claudePathRule(tool: string, path: string, subtree: boolean): string {
+  const absolute = `/${path.replace(/\/+$/, "")}`;
+  return `${tool}(${absolute}${subtree ? "/**" : ""})`;
+}
+
+/**
+ * `permissions` settings that confine Claude Code's own file tools to
+ * {@link SandboxPolicy.fileToolWritablePaths}, or undefined when the policy
+ * does not ask for it.
+ *
+ * `defaultMode: "dontAsk"` denies every tool call no allow rule matches
+ * (instead of prompting, which a `-p` run cannot answer), so Edit and Write
+ * work only under the listed paths. Deny rules win over allow rules, so
+ * reads of `denyReadPaths` are refused even though Read is allowed. The run
+ * must not also pass `--dangerously-skip-permissions`, which bypasses these
+ * rules' mode.
+ */
+function claudeFileToolPermissions(
+  policy: SandboxPolicy,
+): { defaultMode: "dontAsk"; allow: string[]; deny: string[] } | undefined {
+  const writable = policy.fileToolWritablePaths;
+  if (!writable) return undefined;
+  const allow = [
+    ...CLAUDE_READ_TOOLS,
+    ...writable.flatMap((path) => [
+      claudePathRule("Edit", path, true),
+      claudePathRule("Write", path, true),
+    ]),
+  ];
+  const deny = (policy.denyReadPaths ?? []).flatMap((path) => [
+    claudePathRule("Read", path, false),
+    claudePathRule("Read", path, true),
+  ]);
+  return { defaultMode: "dontAsk", allow, deny };
+}
+
 export class NativeSandboxProvider implements SandboxProvider {
   readonly name = "native";
   readonly displayName = "Harness native sandbox";
@@ -150,15 +204,21 @@ export class NativeSandboxProvider implements SandboxProvider {
     if (overlay?.usesCache && !isPathWithin(overlay.writablePath, allowWrite)) {
       allowWrite.push(overlay.writablePath);
     }
+    const fileRules = claudeFileToolPermissions(policy);
+    const denyRead = policy.denyReadPaths ?? [];
     const settings = {
+      ...(fileRules ? { permissions: fileRules } : {}),
       sandbox: {
         enabled: true,
         autoAllowBashIfSandboxed: true,
         allowUnsandboxedCommands: false,
         failIfUnavailable: true,
-        excludedCommands: ["docker *", "gh *"],
+        // With file-tool rules every command stays inside the sandbox: an
+        // excluded `gh` could run shell aliases outside it.
+        excludedCommands: fileRules ? [] : ["docker *", "gh *"],
         filesystem: {
           allowWrite,
+          ...(denyRead.length > 0 ? { denyRead } : {}),
         },
         network: {
           allowedDomains: policy.network === "open" ? ["*"] : policy.network.allowedDomains,

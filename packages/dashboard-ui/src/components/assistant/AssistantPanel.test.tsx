@@ -74,6 +74,13 @@ test("a paused assistant disables the input and says when the limit resets", asy
   expect(harness.button(STARTER_PROMPTS[0])?.disabled).toBe(true);
 });
 
+test("the drawer shows the sandbox the assistant runs in", async () => {
+  const harness = await open({ ...ENABLED, sandbox: "native", confined: "shell+file-rules" });
+  expect(harness.body.querySelector("[data-testid=assistant-sandbox]")?.textContent).toBe(
+    "Sandboxed: native (shell + file rules)",
+  );
+});
+
 test("a limit that already reset does not pause the input", async () => {
   const harness = await open({ ...ENABLED, limitedUntil: Date.now() - 1000 });
   expect((harness.body.querySelector("textarea") as HTMLTextAreaElement).disabled).toBe(false);

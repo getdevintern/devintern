@@ -7,6 +7,7 @@ import {
   isPaused,
   parseAssistantStatus,
   parseChatHistory,
+  sandboxLabel,
   parseProposalOutcome,
   proposalUrl,
 } from "@/lib/assistant-api";
@@ -33,8 +34,31 @@ test("status parses the contract shape and drops junk", () => {
     supportedHarnesses: [],
     limitedUntil: 5,
   });
+  expect(
+    parseAssistantStatus({
+      enabled: true,
+      supportedHarnesses: [],
+      sandbox: "native",
+      confined: "shell+file-rules",
+    }),
+  ).toEqual({
+    enabled: true,
+    supportedHarnesses: [],
+    sandbox: { name: "native", confined: "shell+file-rules" },
+  });
+  expect(
+    parseAssistantStatus({ enabled: true, sandbox: "nono", confined: true })?.sandbox,
+  ).toBeUndefined();
   expect(parseAssistantStatus({ enabled: "yes" })).toBeNull();
   expect(parseAssistantStatus(null)).toBeNull();
+});
+
+test("sandbox labels say what confines the assistant", () => {
+  expect(sandboxLabel({ name: "nono", confined: "process" })).toBe("Sandboxed: nono");
+  expect(sandboxLabel({ name: "native", confined: "shell+file-rules" })).toBe(
+    "Sandboxed: native (shell + file rules)",
+  );
+  expect(sandboxLabel({ name: "none", confined: "none" })).toBe("Unsandboxed");
 });
 
 test("paused only while the limit lies in the future", () => {

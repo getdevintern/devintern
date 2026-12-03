@@ -4,7 +4,7 @@ sidebarLabel: "Dashboard assistant"
 description: "Use when you want to chat with an agent in the worker dashboard to configure the workspace and automations or ask about runs and PRs, or when the assistant is disabled or paused."
 section: "Automation"
 order: 4.1
-dateModified: 2026-12-02
+dateModified: 2026-12-03
 ---
 
 # Dashboard Assistant
@@ -13,18 +13,27 @@ The [dashboard](./dashboard.md) includes a chat assistant. Ask it how to change 
 
 ## What it can do
 
-The assistant is one of your installed agent CLIs, running on the worker machine inside the same [agent sandbox](./sandboxing.md) as worker runs. It runs without permission prompts, so in that sandbox it can:
+The assistant is one of your installed agent CLIs, running on the worker machine inside an [agent sandbox](./sandboxing.md). It runs without permission prompts. In the sandbox it can:
 
 - read your workspace and the registered repository checkouts (under `docker`, only its chat directory), and run commands such as `git`, `gh`, and `devintern worker runs`;
-- write only its own chat directory.
+- write its own chat directory. Like worker runs, it can also write the agent's own state (such as `~/.claude`), the temp directory, browser caches, and any `AGENT_SANDBOX_WRITABLE_PATHS`.
 
-It cannot edit `~/.devintern/workspace.toml`. Ask it for a configuration change and it shows the TOML to add or replace; you apply it, and the worker reloads the file automatically.
+It cannot read `~/.devintern/.env` or `~/.devintern/env/`, and it cannot edit `~/.devintern/workspace.toml`. Ask it for a configuration change and it shows the TOML to add or replace; you apply it, and the worker reloads the file automatically.
 
-### Sandbox requirement
+### Sandbox
 
-Because the assistant skips permission prompts, it only runs under a sandbox that confines the whole agent process: `AGENT_SANDBOX=nono` or `AGENT_SANDBOX=docker` (or `auto` when it picks one of them). With `native`, `container`, or no sandbox, the assistant is disabled and the dashboard says why. The `native` sandbox confines only shell commands, not the agent's own file edits.
+With `AGENT_SANDBOX=auto`, the assistant uses nono whenever it is installed, even when worker runs use `native`. Otherwise it uses the sandbox you configured:
 
-To run it anyway, set `allow_unsandboxed = true` (see [Settings](#settings)). The agent can then read and write anything your user can on the worker machine, including credentials. `GET /api/assistant/status` reports the sandbox in use (`sandbox`, or `none`) and whether it confines the agent (`sandboxConfined`).
+| Sandbox             | What it confines                                                                                                                   |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `nono`, `docker`    | The whole agent process.                                                                                                           |
+| `native` (Codex)    | The whole agent process (`--sandbox workspace-write`). Codex can still read the env files.                                         |
+| `native` (Claude)   | Shell commands, plus permission rules that let its file tools edit only the chat directory and deny everything not allowed.         |
+| `container`, `none` | Nothing. The assistant is disabled unless you set `allow_unsandboxed = true`.                                                       |
+
+When the assistant is disabled for lack of a sandbox, [install nono](./sandboxing.md#providers), [fix bubblewrap](./sandboxing.md#native-sandbox-on-ubuntu-2310-and-later) so `native` works, or opt in with `allow_unsandboxed = true` (see [Settings](#settings)). Unsandboxed, the agent can read and write anything your user can on the worker machine, including credentials.
+
+The drawer shows the sandbox in use. `GET /api/assistant/status` reports it as `sandbox` (provider name, or `none`) and `confined` (`process`, `shell+file-rules`, or `none`).
 
 ## Supported agents
 
@@ -54,4 +63,4 @@ harness = "claude-code"
 
 Changes apply to the next message without restarting the worker.
 
-Chatting gives the agent a shell on the worker machine, so anyone who can reach the dashboard can use it. Keep the dashboard [local](./dashboard.md#local-by-design).
+Chatting gives the agent a shell on the worker machine, so the assistant needs [`admin` access](./dashboard-access.md#who-gets-which-level): by default, only a browser on the worker machine can use it.

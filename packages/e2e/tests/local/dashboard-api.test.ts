@@ -400,7 +400,7 @@ test.skipIf(!builtCli)(
         supportedHarnesses: string[];
         reason?: string;
         sandbox: string;
-        sandboxConfined: boolean;
+        confined: string;
         limitedUntil?: number;
       }>(await fetch(`${dashboard.baseUrl}/api/assistant/status`));
       expect(status).toEqual({
@@ -409,7 +409,7 @@ test.skipIf(!builtCli)(
         reason: expect.stringContaining("allow_unsandboxed"),
         supportedHarnesses: ["claude-code", "codex"],
         sandbox: "none",
-        sandboxConfined: false,
+        confined: "none",
       });
 
       expect(

@@ -47,8 +47,22 @@ export async function assistantFetch(
   return demoAssistantFetch(input, init);
 }
 
+/** How far the assistant's agent sandbox confines it. */
+export type AssistantConfinement = "process" | "shell+file-rules" | "none";
+
+/** The agent sandbox assistant turns run in. */
+export interface AssistantSandbox {
+  /** Provider name (`nono`, `native`, …) or `none`. */
+  name: string;
+  confined: AssistantConfinement;
+}
+
+const CONFINEMENTS: ReadonlySet<string> = new Set(["process", "shell+file-rules", "none"]);
+
 /** `GET /api/assistant/status`. */
 export interface AssistantStatus {
+  /** The sandbox turns run in, when the server reports it. */
+  sandbox?: AssistantSandbox;
   enabled: boolean;
   harness?: string;
   /** Why the assistant is disabled, when it is. */
@@ -77,13 +91,32 @@ export function parseAssistantStatus(body: unknown): AssistantStatus | null {
     typeof body.limitedUntil === "number" && Number.isFinite(body.limitedUntil)
       ? body.limitedUntil
       : undefined;
+  const sandbox =
+    optionalString(body.sandbox) &&
+    typeof body.confined === "string" &&
+    CONFINEMENTS.has(body.confined)
+      ? { name: body.sandbox as string, confined: body.confined as AssistantConfinement }
+      : undefined;
   return {
     enabled: body.enabled,
     supportedHarnesses: supported,
+    ...(sandbox ? { sandbox } : {}),
     ...(optionalString(body.harness) ? { harness: optionalString(body.harness) } : {}),
     ...(optionalString(body.reason) ? { reason: optionalString(body.reason) } : {}),
     ...(limitedUntil !== undefined ? { limitedUntil } : {}),
   };
+}
+
+/** Short drawer label for the sandbox turns run in. */
+export function sandboxLabel(sandbox: AssistantSandbox): string {
+  switch (sandbox.confined) {
+    case "process":
+      return `Sandboxed: ${sandbox.name}`;
+    case "shell+file-rules":
+      return `Sandboxed: ${sandbox.name} (shell + file rules)`;
+    case "none":
+      return "Unsandboxed";
+  }
 }
 
 /** Whether the status says chat turns are refused right now. */

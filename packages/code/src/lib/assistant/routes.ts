@@ -1,18 +1,15 @@
 /**
- * Dashboard assistant API.
+ * Dashboard assistant API. Every route needs `admin`: the dashboard server
+ * enforces that through `DASHBOARD_ROUTE_LEVELS` before routing here.
  *
- * | Method | Path                              | Access | Purpose                                         |
- * | ------ | --------------------------------- | ------ | ----------------------------------------------- |
- * | GET    | `/api/assistant/status`           | read   | enabled, harness, reason, supported, paused     |
- * | GET    | `/api/assistant/chats`            | read   | `{ chats }`, most recent first                  |
- * | GET    | `/api/assistant/chats/:id`        | read   | `{ chat, messages }` (stored `UIMessage[]`)     |
- * | POST   | `/api/assistant/chat`             | admin  | start a turn; AI SDK UI message stream (SSE)    |
- * | GET    | `/api/assistant/chat/:id/stream`  | admin  | replay + follow the running reply, or 204       |
- * | POST   | `/api/assistant/chat/:id/stop`    | admin  | kill the running turn, `{ stopped }`            |
- *
- * Chatting runs a harness that can use a shell on the worker host, so the
- * chat, stream and stop routes need `admin`; the dashboard server enforces
- * that through `DASHBOARD_ROUTE_LEVELS` before routing here.
+ * | Method | Path                              | Purpose                                         |
+ * | ------ | --------------------------------- | ----------------------------------------------- |
+ * | GET    | `/api/assistant/status`           | enabled, harness, reason, paused, sandbox       |
+ * | GET    | `/api/assistant/chats`            | `{ chats }`, most recent first                  |
+ * | GET    | `/api/assistant/chats/:id`        | `{ chat, messages }` (stored `UIMessage[]`)     |
+ * | POST   | `/api/assistant/chat`             | start a turn; AI SDK UI message stream (SSE)    |
+ * | GET    | `/api/assistant/chat/:id/stream`  | replay + follow the running reply, or 204       |
+ * | POST   | `/api/assistant/chat/:id/stop`    | kill the running turn, `{ stopped }`            |
  */
 
 import type { ApiResponse } from "../observability/dashboard-api";
@@ -20,13 +17,9 @@ import type { AssistantService } from "./service";
 import type { AssistantChat } from "./store";
 import { isAssistantId, parseChatRequest } from "./ui-message";
 
-/** Dashboard access a route needs. */
-type AccessLevel = "read" | "admin";
-
 interface AssistantRoute {
   method: "GET" | "POST";
   pattern: RegExp;
-  level: AccessLevel;
   handle: (match: RegExpMatchArray, request: Request) => Promise<Response> | Response;
 }
 
@@ -48,15 +41,6 @@ function json(payload: ApiResponse): Response {
   });
 }
 
-/**
- * Access check for a route. The dashboard server already enforced these
- * levels through `DASHBOARD_ROUTE_LEVELS` (POSTs default to admin; the
- * stream GET is listed there) before routing here.
- */
-function authorize(_level: AccessLevel, _request: Request): Response | null {
-  return null;
-}
-
 /** Routes `/api/assistant/*` requests to an {@link AssistantService}. */
 export class AssistantRoutes {
   private readonly routes: AssistantRoute[];
@@ -67,17 +51,15 @@ export class AssistantRoutes {
 
   /**
    * Handle an `/api/assistant/*` request that already passed the dashboard
-   * request guard; null when the path is not an assistant route.
+   * request guard and its `admin` level check; null when the path is not an
+   * assistant route.
    */
   async route(request: Request, pathname: string): Promise<Response | null> {
     if (!pathname.startsWith("/api/assistant/")) return null;
     const sameMethod = this.routes.filter((route) => route.method === request.method);
     for (const route of sameMethod) {
       const match = pathname.match(route.pattern);
-      if (!match) continue;
-      const denied = authorize(route.level, request);
-      if (denied) return denied;
-      return route.handle(match, request);
+      if (match) return route.handle(match, request);
     }
     if (this.routes.some((route) => route.pattern.test(pathname))) {
       return json({ status: 405, body: { error: "method not allowed" } });
@@ -136,42 +118,36 @@ export class AssistantRoutes {
   }
 }
 
-/** Route table: the single place assistant access levels are declared. */
+/** Route table (access levels live in `DASHBOARD_ROUTE_LEVELS`). */
 const ASSISTANT_ROUTES = (routes: AssistantRoutes): AssistantRoute[] => [
   {
     method: "GET",
     pattern: /^\/api\/assistant\/status$/,
-    level: "read",
     handle: () => routes.status(),
   },
   {
     method: "GET",
     pattern: /^\/api\/assistant\/chats$/,
-    level: "read",
     handle: () => routes.listChats(),
   },
   {
     method: "GET",
     pattern: /^\/api\/assistant\/chats\/([^/]+)$/,
-    level: "read",
     handle: (match) => routes.getChat(match[1]),
   },
   {
     method: "POST",
     pattern: /^\/api\/assistant\/chat$/,
-    level: "admin",
     handle: (_match, request) => routes.chat(request),
   },
   {
     method: "GET",
     pattern: /^\/api\/assistant\/chat\/([^/]+)\/stream$/,
-    level: "admin",
     handle: (match) => routes.stream(match[1]),
   },
   {
     method: "POST",
     pattern: /^\/api\/assistant\/chat\/([^/]+)\/stop$/,
-    level: "admin",
     handle: (match) => routes.stop(match[1]),
   },
 ];

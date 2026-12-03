@@ -146,10 +146,6 @@ export interface DashboardRouteLevel {
  * `read`; POST, PATCH, and DELETE routes not listed need `admin`, so a write
  * route added without an entry is locked to the worker owner instead of
  * opened to everyone.
- *
- * Routes added later declare their level here, for example the assistant's
- * `POST /api/assistant/chat` and `/stop` (`act`) and
- * `POST /api/assistant/proposals/:id/apply` (`admin`).
  */
 export const DASHBOARD_ROUTE_LEVELS: readonly DashboardRouteLevel[] = [
   // The UI asks who it is talking to before it knows its level.
@@ -167,10 +163,12 @@ export const DASHBOARD_ROUTE_LEVELS: readonly DashboardRouteLevel[] = [
   { method: "POST", pattern: /^\/api\/automations\/[^/]+\/run$/, level: "act" },
   { method: "POST", pattern: /^\/api\/runs\/[^/]+\/report\/preview$/, level: "act" },
   { method: "POST", pattern: /^\/api\/reports(\/preview)?$/, level: "act" },
-  // Assistant: chatting runs a harness with a shell on the worker host, so
-  // following a running reply needs admin like the chat and stop POSTs
-  // (which fall through to the write default).
-  { method: "GET", pattern: /^\/api\/assistant\/chat\/[^/]+\/stream$/, level: "admin" },
+  // Assistant: chatting runs a harness with a shell on the worker host, and
+  // the chats can hold workspace details, so every assistant route (status,
+  // chat list and history, reply stream, chat, stop) needs admin. Listed
+  // explicitly so no GET falls through to the `read` default.
+  { method: "GET", pattern: /^\/api\/assistant\//, level: "admin" },
+  { method: "POST", pattern: /^\/api\/assistant\//, level: "admin" },
 ];
 
 /**

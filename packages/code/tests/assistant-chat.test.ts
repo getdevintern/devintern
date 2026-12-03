@@ -11,7 +11,12 @@ import {
 import { tmpdir } from "os";
 import { join } from "path";
 
-import { getHarness, UsageLimitError } from "@devintern/agent-harness";
+import {
+  getHarness,
+  NativeSandboxProvider,
+  spawnAgent,
+  UsageLimitError,
+} from "@devintern/agent-harness";
 import type {
   AgentStreamEvent,
   ResolvedSandbox,
@@ -23,6 +28,7 @@ import {
   checkAssistantSandbox,
   createHarnessTurnLauncher,
   launchHarnessTurn,
+  resolveAssistantSandbox,
 } from "../src/lib/assistant/harness-turn";
 import type { AssistantTurnLauncher, AssistantTurnSpec } from "../src/lib/assistant/harness-turn";
 import { AssistantService } from "../src/lib/assistant/service";
@@ -130,7 +136,7 @@ function service(
     }),
     harnessChain: () => ["claude-code"],
     supportedHarnesses: () => ["claude-code", "codex"],
-    sandboxStatus: async () => ({ name: "nono", confined: true }),
+    sandboxStatus: async () => ({ name: "nono", confined: "process" }),
     usageLimits: { limitedUntil: () => null, record: () => Date.now() },
     launcher: fake.launcher,
     ...overrides,
@@ -179,7 +185,7 @@ describe("assistant chat over HTTP", () => {
           checkoutPaths: [],
         }),
         harnessChain: () => ["claude-code"],
-        sandboxStatus: async () => ({ name: "nono", confined: true }),
+        sandboxStatus: async () => ({ name: "nono", confined: "process" }),
         usageLimits: { limitedUntil: () => null, record: () => Date.now() },
         launcher: fake.launcher,
       },
@@ -227,6 +233,7 @@ describe("assistant chat over HTTP", () => {
       expect(first.prompt).toContain("Hi there");
       expect(first.policy.writablePaths).toEqual([first.cwd]);
       expect(first.policy.readablePaths).toEqual([dir]);
+      expect(first.policy.denyReadPaths).toEqual([join(dir, ".env"), join(dir, "env")]);
       expect(first.allowUnsandboxed).toBe(false);
 
       const detail = await fetch(`${base}/api/assistant/chats/chat1`);
@@ -268,7 +275,7 @@ describe("assistant chat over HTTP", () => {
         harness: "claude-code",
         supportedHarnesses: ["claude-code", "codex"],
         sandbox: "nono",
-        sandboxConfined: true,
+        confined: "process",
       });
       expect((await post("/api/assistant/chat", { id: "../x", messages: [] })).status).toBe(400);
     } finally {
@@ -321,14 +328,22 @@ describe("assistant service", () => {
     expect(assistant.stop("c1")).toBe(false);
   });
 
-  test("a turn may write only its chat directory, not workspace.toml", async () => {
+  test("a turn may write only its chat directory and cannot read the env files", async () => {
     const fake = fakeHarness([{ events: [{ type: "done" }] }]);
     const assistant = service(fake);
     await frames(assistant.startTurn(request("c1", "hi")));
     const spec = fake.calls[0];
-    expect(spec.policy.writablePaths).toEqual([join(dir, "assistant", "chats", "c1")]);
+    const chatDir = join(dir, "assistant", "chats", "c1");
+    expect(spec.policy.writablePaths).toEqual([chatDir]);
+    expect(spec.policy.fileToolWritablePaths).toEqual([chatDir]);
+    expect(spec.policy.denyReadPaths).toEqual([join(dir, ".env"), join(dir, "env")]);
     expect(spec.prompt).toContain("You cannot edit workspace.toml");
-    expect(spec.prompt).not.toContain("propose_");
+    expect(spec.prompt).toContain("`validate_workspace_config`");
+    expect(spec.prompt).toContain("`propose_workspace_change`");
+    expect(spec.prompt).toContain("`propose_task`");
+    expect(spec.prompt).toContain("`get_env_status`");
+    // Fallback until the MCP server is injected.
+    expect(spec.prompt).toContain("show the exact TOML");
   });
 
   test("status disables the assistant when the sandbox does not confine the agent", async () => {
@@ -336,16 +351,18 @@ describe("assistant service", () => {
     const seen: boolean[] = [];
     const sandboxStatus = async (_harness: string, allow: boolean) => {
       seen.push(allow);
-      return checkAssistantSandbox(null, allow);
+      return checkAssistantSandbox(null, "claude-code", allow);
     };
     const refused = await service(fake, { sandboxStatus }).status();
     expect(refused).toMatchObject({
       enabled: false,
       harness: "claude-code",
       sandbox: "none",
-      sandboxConfined: false,
+      confined: "none",
     });
     expect(refused.reason).toContain("allow_unsandboxed");
+    expect(refused.reason).toContain("Install nono");
+    expect(refused.reason).toContain("sandboxing#native-sandbox-on-ubuntu-2310-and-later");
     const optedIn = await service(fake, {
       sandboxStatus,
       workspace: () => ({
@@ -353,7 +370,7 @@ describe("assistant service", () => {
         checkoutPaths: [],
       }),
     }).status();
-    expect(optedIn).toMatchObject({ enabled: true, sandbox: "none", sandboxConfined: false });
+    expect(optedIn).toMatchObject({ enabled: true, sandbox: "none", confined: "none" });
     expect(seen).toEqual([false, true]);
   });
 
@@ -559,6 +576,7 @@ describe("harness launcher", () => {
   beforeEach(() => {
     saved = {
       CLAUDE_CODE_CLI_PATH: process.env.CLAUDE_CODE_CLI_PATH,
+      CODEX_CLI_PATH: process.env.CODEX_CLI_PATH,
       AGENT_SANDBOX: process.env.AGENT_SANDBOX,
     };
     process.env.AGENT_SANDBOX = "none";
@@ -623,6 +641,75 @@ describe("harness launcher", () => {
     expect(events).toEqual([]);
   });
 
+  describe("launcher failures end the turn and free the slot", () => {
+    function failingService(launcher: AssistantTurnLauncher): AssistantService {
+      return service(fakeHarness([]), {
+        launcher,
+        workspace: () => ({
+          settings: { enabled: true, maxConcurrentTurns: 1, allowUnsandboxed: true },
+          checkoutPaths: [],
+        }),
+      });
+    }
+
+    async function expectFailedTurn(
+      assistant: AssistantService,
+      chatId: string,
+    ): Promise<string[]> {
+      const chunks = await frames(assistant.startTurn(request(chatId, "hi")));
+      await Bun.sleep(10);
+      expect(assistant.isActive(chatId)).toBe(false);
+      expect(assistant.store.getChat(chatId)?.activeTurnId).toBeNull();
+      return errorTexts(chunks);
+    }
+
+    test("a timeout kills the CLI and ends the stream with an error part", async () => {
+      stubCli("sleep 30");
+      const assistant = failingService(
+        createHarnessTurnLauncher({
+          getSandbox: async () => null,
+          configuredSandbox: () => "none",
+          spawnAgent,
+          timeoutMs: () => 300,
+        }),
+      );
+      expect(await expectFailedTurn(assistant, "c1")).toEqual([
+        "Claude Code timed out after 1 second",
+      ]);
+    });
+
+    test("a spawn that throws ends the stream with an error part", async () => {
+      stubCli("exit 0");
+      const assistant = failingService(
+        createHarnessTurnLauncher({
+          getSandbox: async () => null,
+          configuredSandbox: () => "none",
+          spawnAgent: async () => {
+            throw new Error("sandbox wrap failed");
+          },
+        }),
+      );
+      expect(await expectFailedTurn(assistant, "c1")).toEqual(["sandbox wrap failed"]);
+      // The single global slot is free again.
+      expect(await expectFailedTurn(assistant, "c2")).toEqual(["sandbox wrap failed"]);
+    });
+
+    test("a process that fails to start ends the stream with an error part", async () => {
+      stubCli("exit 0");
+      const assistant = failingService(
+        createHarnessTurnLauncher({
+          getSandbox: async () => null,
+          configuredSandbox: () => "none",
+          spawnAgent: (options) =>
+            spawnAgent({ ...options, resolvedPath: join(dir, "missing-cli") }),
+        }),
+      );
+      const [error] = await expectFailedTurn(assistant, "c1");
+      expect(error).toStartWith("Failed to run Claude Code:");
+      expect(error).toContain("ENOENT");
+    });
+  });
+
   describe("sandbox gate", () => {
     function fakeSandbox(name: string): ResolvedSandbox {
       return {
@@ -635,18 +722,21 @@ describe("harness launcher", () => {
     async function launch(
       sandbox: ResolvedSandbox | null,
       allowUnsandboxed: boolean,
+      harnessName = "claude-code",
     ): Promise<{ spawned?: SpawnAgentOptions; error: Error }> {
       stubCli("exit 0");
+      process.env.CODEX_CLI_PATH = join(dir, "claude-stub.sh");
       let spawned: SpawnAgentOptions | undefined;
       const launcher = createHarnessTurnLauncher({
         getSandbox: async () => sandbox,
+        configuredSandbox: () => sandbox?.provider.name ?? "none",
         spawnAgent: async (options) => {
           spawned = options;
           throw new Error("spawn stub");
         },
       });
       const error = await launcher({
-        harness: getHarness("claude-code")!,
+        harness: getHarness(harnessName)!,
         prompt: "hi",
         cwd: dir,
         policy: { writablePaths: [join(dir, "chat")], readablePaths: [dir] },
@@ -674,12 +764,38 @@ describe("harness launcher", () => {
       });
     }
 
-    for (const sandbox of [null, fakeSandbox("native"), fakeSandbox("container")]) {
+    test("native Codex runs without prompts (workspace-write confines the process)", async () => {
+      const sandbox = fakeSandbox("native");
+      const { spawned, error } = await launch(sandbox, false, "codex");
+      expect(error.message).toBe("spawn stub");
+      expect(spawned?.sandbox).toBe(sandbox);
+      expect(checkAssistantSandbox(sandbox, "codex", false)).toEqual({
+        name: "native",
+        confined: "process",
+      });
+    });
+
+    test("native Claude Code denies unlisted tools instead of skipping permissions", async () => {
+      const sandbox = fakeSandbox("native");
+      const { spawned, error } = await launch(sandbox, false);
+      expect(error.message).toBe("spawn stub");
+      expect(spawned?.sandbox).toBe(sandbox);
+      expect(spawned?.args).not.toContain("--dangerously-skip-permissions");
+      const mode = spawned!.args.indexOf("--permission-mode");
+      expect(spawned!.args[mode + 1]).toBe("dontAsk");
+      expect(checkAssistantSandbox(sandbox, "claude-code", false)).toEqual({
+        name: "native",
+        confined: "shell+file-rules",
+      });
+    });
+
+    for (const sandbox of [null, fakeSandbox("container")]) {
       const name = sandbox?.provider.name ?? "none";
       test(`${name} is refused without allow_unsandboxed and never spawns`, async () => {
         const { spawned, error } = await launch(sandbox, false);
         expect(spawned).toBeUndefined();
         expect(error.message).toContain("allow_unsandboxed");
+        expect(error.message).toContain("Install nono");
       });
 
       test(`${name} runs with allow_unsandboxed`, async () => {
@@ -688,5 +804,83 @@ describe("harness launcher", () => {
         expect(spawned?.sandbox).toBe(sandbox);
       });
     }
+
+    test("auto prefers nono when it is available", async () => {
+      const nono = fakeSandbox("nono");
+      const native = fakeSandbox("native");
+      const requested: Array<string | undefined> = [];
+      const resolver = async (_harness: string, name?: string) => {
+        requested.push(name);
+        return name === "nono" ? nono : native;
+      };
+      expect(await resolveAssistantSandbox("claude-code", resolver, "auto")).toBe(nono);
+      expect(requested).toEqual(["nono"]);
+    });
+
+    test("auto falls back to its own pick when nono is unavailable", async () => {
+      const native = fakeSandbox("native");
+      const resolver = async (_harness: string, name?: string) => {
+        if (name === "nono") throw new Error("nono is not installed");
+        return native;
+      };
+      expect(await resolveAssistantSandbox("claude-code", resolver, "auto")).toBe(native);
+    });
+
+    test("an explicit provider is used as configured", async () => {
+      const requested: Array<string | undefined> = [];
+      const resolver = async (_harness: string, name?: string) => {
+        requested.push(name);
+        return fakeSandbox("native");
+      };
+      await resolveAssistantSandbox("claude-code", resolver, "native");
+      expect(requested).toEqual([undefined]);
+    });
+
+    test("a native Claude turn's settings deny Edit/Write outside the chat directory", async () => {
+      // Real spawn and native provider; the stub CLI keeps a copy of its
+      // generated settings file (removed once the turn exits).
+      const chatDir = join(dir, "assistant", "chats", "c1");
+      mkdirSync(chatDir, { recursive: true });
+      const copy = join(dir, "settings-copy.json");
+      const argvFile = join(dir, "argv.txt");
+      stubCli(
+        `printf '%s\\n' "$@" > "${argvFile}"\n` +
+          `while [ $# -gt 0 ]; do [ "$1" = "--settings" ] && cp "$2" "${copy}"; shift; done`,
+      );
+      const launcher = createHarnessTurnLauncher({
+        getSandbox: async () => ({
+          provider: new NativeSandboxProvider(),
+          detection: { available: true },
+          harnessName: "claude-code",
+        }),
+        configuredSandbox: () => "native",
+        spawnAgent,
+      });
+      const running = await launcher({
+        harness: getHarness("claude-code")!,
+        prompt: "hi",
+        cwd: chatDir,
+        policy: {
+          writablePaths: [chatDir],
+          fileToolWritablePaths: [chatDir],
+          readablePaths: [dir],
+          denyReadPaths: [join(dir, ".env"), join(dir, "env")],
+        },
+        allowUnsandboxed: false,
+        onEvent: () => {},
+      });
+      await running.done;
+      const argv = readFileSync(argvFile, "utf8").split("\n");
+      expect(argv).not.toContain("--dangerously-skip-permissions");
+      expect(argv[argv.indexOf("--permission-mode") + 1]).toBe("dontAsk");
+      const settings = JSON.parse(readFileSync(copy, "utf8"));
+      expect(settings.permissions.defaultMode).toBe("dontAsk");
+      const fileRules = (settings.permissions.allow as string[]).filter((rule) =>
+        /^(Edit|Write|NotebookEdit|MultiEdit)\b/.test(rule),
+      );
+      expect(fileRules).toEqual([`Edit(/${chatDir}/**)`, `Write(/${chatDir}/**)`]);
+      expect(settings.permissions.deny).toContain(`Read(/${join(dir, ".env")})`);
+      expect(settings.permissions.deny).toContain(`Read(/${join(dir, "env")}/**)`);
+    });
   });
 });

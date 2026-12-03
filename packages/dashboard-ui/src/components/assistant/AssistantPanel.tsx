@@ -15,7 +15,7 @@ import type { UIMessage } from "ai";
 import { Loader2, SquarePen, XIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { fetchChatHistory, isPaused, pausedMessage } from "@/lib/assistant-api";
+import { fetchChatHistory, isPaused, pausedMessage, sandboxLabel } from "@/lib/assistant-api";
 import type { AssistantStatus } from "@/lib/assistant-api";
 import type { AssistantContext } from "@/lib/assistant-context";
 
@@ -141,14 +141,24 @@ export function AssistantPanelBody({
   }
   if (!status.enabled) return <AssistantDisabled status={status} />;
   return (
-    <ChatSession
-      key={chatId}
-      chatId={chatId}
-      status={status}
-      context={context}
-      onClearContext={onClearContext}
-      open={open}
-    />
+    <>
+      {status.sandbox ? (
+        <p
+          className="border-b border-border px-4 py-1.5 text-xs text-muted-foreground"
+          data-testid="assistant-sandbox"
+        >
+          {sandboxLabel(status.sandbox)}
+        </p>
+      ) : null}
+      <ChatSession
+        key={chatId}
+        chatId={chatId}
+        status={status}
+        context={context}
+        onClearContext={onClearContext}
+        open={open}
+      />
+    </>
   );
 }
 
