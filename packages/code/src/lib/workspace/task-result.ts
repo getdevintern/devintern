@@ -93,7 +93,12 @@ interface ImplementationDetail {
   model?: string;
 }
 
-/** The latest implementation stage's report and model. */
+/**
+ * The latest implementation stage's report and model. On a delivered run the
+ * report is the merged briefing, auto-review fix passes included: the harness
+ * writes the stage before auto-review, and the pipeline re-records it from
+ * `implementation-summary.md` after delivery (`recordImplementationStage`).
+ */
 function implementationDetail(stages: readonly RunStageRecord[]): ImplementationDetail {
   for (let i = stages.length - 1; i >= 0; i--) {
     const stage = stages[i];
