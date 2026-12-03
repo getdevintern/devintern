@@ -1,6 +1,15 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "fs";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "fs";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 
@@ -133,6 +142,33 @@ describe("worker proposals on a read-only queue.db", () => {
     const list = await cli(["list", "--json"]);
     expect(list.code).toBe(0);
     expect(JSON.parse(list.stdout).proposals).toMatchObject([{ id: "p_old" }]);
+  });
+
+  test("refuses to read a leftover WAL without its shm instead of hiding its rows", async () => {
+    // Copy queue.db and its -wal while the writer still holds them open, as a
+    // crashed writer or a backup without the -shm would leave them.
+    const scratchDir = mkdtempSync(join(tmpdir(), "proposals-wal-"));
+    const scratchDb = join(scratchDir, "queue.db");
+    const store = new ProposalStore(scratchDb);
+    try {
+      store.create({ kind: "run_automation", payload: { automationId: "nightly" } });
+      mkdirSync(dirname(dbPath), { recursive: true });
+      copyFileSync(scratchDb, dbPath);
+      copyFileSync(`${scratchDb}-wal`, `${dbPath}-wal`);
+    } finally {
+      store.close();
+      rmSync(scratchDir, { recursive: true, force: true });
+    }
+    expect(existsSync(`${dbPath}-shm`)).toBe(false);
+    makeReadonly();
+
+    const list = await cli(["list", "--json"]);
+    expect(list.code).toBe(1);
+    expect(list.stdout).toBe("");
+    expect(list.stderr).toMatch(
+      /^❌ Could not read proposals in .+-wal has un-checkpointed changes/,
+    );
+    expect((await cli(["show", "p_any"])).code).toBe(1);
   });
 
   test("apply and discard fail with a one-line error", async () => {

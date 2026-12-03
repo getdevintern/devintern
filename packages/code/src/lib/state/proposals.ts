@@ -18,7 +18,7 @@
 
 import { constants, Database } from "bun:sqlite";
 import { randomBytes } from "crypto";
-import { existsSync } from "fs";
+import { existsSync, statSync } from "fs";
 import { z } from "zod";
 
 import {
@@ -191,6 +191,12 @@ function newProposalId(): string {
 /** Error codes from opening a WAL database whose `-shm` file cannot be created. */
 const READONLY_OPEN_CODES = new Set(["SQLITE_READONLY_DIRECTORY", "SQLITE_CANTOPEN"]);
 
+/** Whether `<db>-wal` exists with content an immutable open would ignore. */
+function hasPendingWal(dbPath: string): boolean {
+  const size = statSync(`${dbPath}-wal`, { throwIfNoEntry: false })?.size ?? 0;
+  return size > 0;
+}
+
 function hasProposalsTable(db: Database): boolean {
   return (
     db
@@ -204,6 +210,9 @@ function hasProposalsTable(db: Database): boolean {
  * read-only directory with no live writer has no `-shm` file and SQLite
  * cannot create one, so the plain readonly open fails; that case falls back
  * to an `immutable` open (no locking, safe because nothing is writing).
+ * An immutable open ignores the `-wal` file, so the fallback is refused when
+ * a non-empty `-wal` exists (for example left by a crashed writer): its
+ * un-checkpointed commits would silently read as missing rows.
  * Returns the connection and whether the proposals table exists.
  */
 function openReadonly(dbPath: string): { db: Database; hasTable: boolean } {
@@ -215,6 +224,10 @@ function openReadonly(dbPath: string): { db: Database; hasTable: boolean } {
     db.close();
     if (!READONLY_OPEN_CODES.has((error as { code?: string }).code ?? "")) throw error;
   }
+  if (hasPendingWal(dbPath))
+    throw new Error(
+      `${dbPath}-wal has un-checkpointed changes and the directory is read-only; open queue.db once with write access to checkpoint it`,
+    );
   const immutable = new Database(
     `file:${encodeURI(dbPath)}?immutable=1`,
     constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_URI,
