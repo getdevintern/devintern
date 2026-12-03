@@ -9,14 +9,26 @@ import { createElement } from "react";
 import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import { AskButton, SubjectChatList } from "@/components/assistant/AskAssistant";
+import {
+  AskButton,
+  SubjectChatList,
+  SubjectChats,
+  usePrChats,
+} from "@/components/assistant/AskAssistant";
 import { AssistantPanelBody, displayedChatKind } from "@/components/assistant/AssistantPanel";
 import { ChatRows } from "@/components/assistant/ChatList";
 import { AccessProvider } from "@/lib/access";
 import type { AccessMe } from "@/lib/access";
 import type { AgentPrRecord } from "@/lib/agent-prs";
 import type { RunDetailResponse } from "@/lib/api";
-import { chatsUrl, parseChatList, parseProposalOutcome } from "@/lib/assistant-api";
+import {
+  chatsUrl,
+  groupPrChats,
+  parseChatList,
+  parseProposalOutcome,
+  PR_CHATS_URL,
+  prChatKey,
+} from "@/lib/assistant-api";
 import type { ChatSummary } from "@/lib/assistant-api";
 import { onOpenAssistant } from "@/lib/assistant-bus";
 import type { AssistantOpenRequest } from "@/lib/assistant-bus";
@@ -332,4 +344,65 @@ test("PR feedback proposals parse into a card, and posted outcomes carry the URL
     status: "posted",
     message: "",
   });
+});
+
+/** A PR list as the view renders it: one chat fetch for every row. */
+function PrListWithChats({ prs }: { prs: AgentPrRecord[] }) {
+  return createElement(AgentPrsTable, { prs, now: 2, chats: usePrChats() });
+}
+
+test("a PR list fetches its chats once and shows them on the matching rows", async () => {
+  const other: AgentPrRecord = { ...PR, prNumber: 43, prUrl: `${PR.prUrl.slice(0, -2)}43` };
+  page = new AssistantHarness(() =>
+    Response.json({
+      chats: [
+        {
+          id: "c9",
+          title: "Review this PR",
+          updatedAt: 1,
+          kind: "page",
+          subject: { type: "pr", repo: "widgets", number: 42, slug: "acme/widgets" },
+        },
+      ],
+    }),
+  );
+  await page.render(withAccess(ACT, createElement(PrListWithChats, { prs: [PR, other] })));
+  expect(page.calls.map((call) => call.url)).toEqual([PR_CHATS_URL]);
+  const lists = page.body.querySelectorAll("[data-testid=subject-chats]");
+  expect(lists).toHaveLength(1);
+  expect(lists[0]?.textContent).toContain("1 chat");
+});
+
+test("below act, no chat list is fetched (the server would refuse it)", async () => {
+  page = new AssistantHarness(() => Response.json({ chats: [] }));
+  await page.render(
+    withAccess(
+      READ,
+      createElement("div", null, [
+        createElement(PrListWithChats, { key: "prs", prs: [PR] }),
+        createElement(SubjectChats, { key: "run", context: { kind: "run", runId: 1 } }),
+      ]),
+    ),
+  );
+  expect(page.calls).toEqual([]);
+});
+
+test("PR chats group by the repo's GitHub slug, or its name without one", () => {
+  const chat = (id: string, subject: ChatSummary["subject"]): ChatSummary => ({
+    id,
+    title: id,
+    updatedAt: 1,
+    active: false,
+    kind: "page",
+    subject,
+  });
+  const groups = groupPrChats([
+    chat("a", { type: "pr", repo: "widgets", number: 42, slug: "Acme/Widgets" }),
+    chat("b", { type: "pr", repo: "widgets", number: 42, slug: "acme/widgets" }),
+    chat("c", { type: "pr", repo: "gl-repo", number: 1 }),
+    chat("d", { type: "run", runId: 5 }),
+  ]);
+  expect(groups.get(prChatKey("acme/widgets", 42))?.map((entry) => entry.id)).toEqual(["a", "b"]);
+  expect(groups.get(prChatKey("gl-repo", 1))?.map((entry) => entry.id)).toEqual(["c"]);
+  expect(groups.size).toBe(2);
 });

@@ -2,11 +2,13 @@ import { Check, Copy, ExternalLink } from "lucide-react";
 import { useState } from "react";
 import type { ReactNode } from "react";
 
-import { AskButton, SubjectChats } from "@/components/assistant/AskAssistant";
+import { AskButton, SubjectChatList, usePrChats } from "@/components/assistant/AskAssistant";
 import { EmptyState, FilterGroup, StatusBadge } from "@/components/shared";
 import { TicketKey } from "@/components/TicketKey";
 import { usePoll } from "@/lib/api";
 import type { AgentPrLatestRun, AgentPrRecord, AgentPrsResponse } from "@/lib/agent-prs";
+import { prChatKey } from "@/lib/assistant-api";
+import type { ChatSummary } from "@/lib/assistant-api";
 import type { SubjectContext } from "@/lib/assistant-context";
 import { runHash } from "@/lib/routes";
 import { formatRunOrigin } from "@/lib/run-origin";
@@ -96,7 +98,12 @@ export function prAskContext(pr: Pick<AgentPrRecord, "repo" | "prNumber">): Subj
   return { kind: "pr", repo: pr.repo, number: pr.prNumber };
 }
 
-function PrCells({ pr }: { pr: AgentPrRecord }) {
+/** The assistant chats about each PR, by `prChatKey`; fetched once per list. */
+type PrChats = ReadonlyMap<string, ChatSummary[]>;
+
+const NO_CHATS: PrChats = new Map();
+
+function PrCells({ pr, chats }: { pr: AgentPrRecord; chats: PrChats }) {
   const askContext = prAskContext(pr);
   return (
     <>
@@ -109,7 +116,11 @@ function PrCells({ pr }: { pr: AgentPrRecord }) {
           </a>
           <AskButton context={askContext} compact />
         </span>
-        <SubjectChats context={askContext} compact />
+        <SubjectChatList
+          context={askContext}
+          chats={chats.get(prChatKey(pr.repo, pr.prNumber)) ?? []}
+          compact
+        />
       </span>
       <span role="cell" className="prs-ticket">
         <TicketKey label={pr.taskKey} href={pr.ticketUrl} />
@@ -159,11 +170,14 @@ export function AgentPrsTable({
   prs,
   now = Date.now(),
   controls,
+  chats = NO_CHATS,
 }: {
   prs: AgentPrRecord[];
   now?: number;
   /** Rendered at the start of the toolbar (the Open/Merged switch). */
   controls?: ReactNode;
+  /** Assistant chats about the listed PRs (see `usePrChats`). */
+  chats?: PrChats;
 }) {
   const sorted = sortOldestFirst(prs);
   const staleCount = sorted.filter((pr) => now - pr.createdAt > STALE_AFTER_MS).length;
@@ -190,7 +204,7 @@ export function AgentPrsTable({
           const stale = waitingMs > STALE_AFTER_MS;
           return (
             <div role="row" key={`${pr.provider ?? ""}:${pr.prUrl}`} className="prs-row prs-item">
-              <PrCells pr={pr} />
+              <PrCells pr={pr} chats={chats} />
               <span
                 role="cell"
                 className={cn("prs-age", stale ? "text-attention" : "muted-text")}
@@ -215,11 +229,14 @@ export function MergedAgentPrsTable({
   prs,
   now = Date.now(),
   controls,
+  chats = NO_CHATS,
 }: {
   prs: AgentPrRecord[];
   now?: number;
   /** Rendered at the start of the toolbar (the Open/Merged switch). */
   controls?: ReactNode;
+  /** Assistant chats about the listed PRs (see `usePrChats`). */
+  chats?: PrChats;
 }) {
   const sorted = sortRecentlyMergedFirst(prs);
   return (
@@ -235,7 +252,7 @@ export function MergedAgentPrsTable({
         <PrHead ageLabel="Merged" />
         {sorted.map((pr) => (
           <div role="row" key={`${pr.provider ?? ""}:${pr.prUrl}`} className="prs-row prs-item">
-            <PrCells pr={pr} />
+            <PrCells pr={pr} chats={chats} />
             <span
               role="cell"
               className="prs-age muted-text"
@@ -256,7 +273,10 @@ export function MergedAgentPrsTable({
 
 function OpenAgentPrs({ controls }: { controls: ReactNode }) {
   const { data, error } = usePoll<AgentPrsResponse>("/api/agent-prs");
-  if (data && data.prs.length > 0) return <AgentPrsTable prs={data.prs} controls={controls} />;
+  const chats = usePrChats();
+  if (data && data.prs.length > 0) {
+    return <AgentPrsTable prs={data.prs} controls={controls} chats={chats} />;
+  }
   return (
     <>
       <div className="toolbar">{controls}</div>
@@ -273,8 +293,9 @@ function OpenAgentPrs({ controls }: { controls: ReactNode }) {
 
 function MergedAgentPrs({ controls }: { controls: ReactNode }) {
   const { data, error } = usePoll<AgentPrsResponse>("/api/agent-prs?state=merged", 30_000);
+  const chats = usePrChats();
   if (data && data.prs.length > 0) {
-    return <MergedAgentPrsTable prs={data.prs} controls={controls} />;
+    return <MergedAgentPrsTable prs={data.prs} controls={controls} chats={chats} />;
   }
   return (
     <>

@@ -144,6 +144,14 @@ export function chatTitle(text: string): string {
 }
 
 /** Assistant chat persistence over one database file. */
+/** {@link AssistantChatStore.beginTurn} found the chat already stored with another kind. */
+export class ChatKindConflictError extends Error {
+  constructor(chatId: string) {
+    super(`Chat ${chatId} already exists as a different kind of chat.`);
+    this.name = "ChatKindConflictError";
+  }
+}
+
 export class AssistantChatStore {
   constructor(
     readonly dbPath: string,
@@ -154,7 +162,14 @@ export class AssistantChatStore {
    * Chats, most recently updated first: all of them, only those about one
    * subject, or only some kinds.
    */
-  listChats(filter: { subject?: ChatSubject; kinds?: readonly ChatKind[] } = {}): AssistantChat[] {
+  listChats(
+    filter: {
+      subject?: ChatSubject;
+      /** Only page chats about this type of subject (a run, PR or automation). */
+      subjectType?: ChatSubject["type"];
+      kinds?: readonly ChatKind[];
+    } = {},
+  ): AssistantChat[] {
     return this.read([], (db) => {
       const columns = new Set(
         (db.query("PRAGMA table_info(assistant_chats)").all() as { name: string }[]).map(
@@ -162,12 +177,16 @@ export class AssistantChatStore {
         ),
       );
       const hasKinds = columns.has("subject_key");
-      if (filter.subject && !hasKinds) return [];
+      if ((filter.subject || filter.subjectType) && !hasKinds) return [];
       const where: string[] = [];
       const params: string[] = [];
       if (filter.subject) {
         where.push("subject_key = ?");
         params.push(subjectKey(filter.subject));
+      }
+      if (filter.subjectType) {
+        where.push("subject_key LIKE ?");
+        params.push(`${filter.subjectType}:%`);
       }
       if (filter.kinds) {
         if (filter.kinds.length === 0) return [];
@@ -224,6 +243,15 @@ export class AssistantChatStore {
     return this.write((db) => {
       const now = this.now();
       db.transaction(() => {
+        // The caller's access was checked against the kind it saw; a chat
+        // created by someone else in between must not be continued under it.
+        const existing = db
+          .query("SELECT kind FROM assistant_chats WHERE id = ?")
+          .get(input.chatId);
+        const existingKind = (existing as { kind?: unknown } | null)?.kind;
+        if (existingKind !== undefined && existingKind !== kind) {
+          throw new ChatKindConflictError(input.chatId);
+        }
         db.run(
           `INSERT INTO assistant_chats
              (id, title, cwd, created_at, updated_at, active_turn_id, kind, subject, subject_key)

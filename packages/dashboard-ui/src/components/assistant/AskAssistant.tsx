@@ -5,7 +5,7 @@
  * through `openAssistant`, so they never load the drawer's code.
  *
  * Page chats need `act`: below it the Ask button is hidden, and the chat
- * list (which the server refuses) shows nothing.
+ * lists (which the server refuses) are neither fetched nor shown.
  */
 
 import { useEffect, useRef, useState } from "react";
@@ -13,7 +13,7 @@ import { MessageSquare, Sparkles } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { useAccessGate } from "@/lib/access";
-import { fetchChats } from "@/lib/assistant-api";
+import { fetchChats, fetchPrChats, groupPrChats } from "@/lib/assistant-api";
 import type { ChatSummary } from "@/lib/assistant-api";
 import { openAssistant } from "@/lib/assistant-bus";
 import { contextLabel, subjectQuery } from "@/lib/assistant-context";
@@ -63,14 +63,16 @@ function subjectNoun(context: SubjectContext): string {
   }
 }
 
-/** Chats about `context`, loaded once; [] when none or not allowed. */
+/** Chats about `context`, loaded once; [] when none, and not fetched below `act`. */
 function useSubjectChats(context: SubjectContext): ChatSummary[] {
+  const { allowed } = useAccessGate("act");
   const [chats, setChats] = useState<ChatSummary[]>([]);
   const latest = useRef(context);
   latest.current = context;
   // Refetch only when the subject changes, not on every new context object.
   const key = subjectQuery(context);
   useEffect(() => {
+    if (!allowed) return;
     let cancelled = false;
     fetchChats(latest.current)
       .then((list) => !cancelled && setChats(list))
@@ -78,9 +80,31 @@ function useSubjectChats(context: SubjectContext): ChatSummary[] {
     return () => {
       cancelled = true;
     };
-  }, [key]);
-  return chats;
+  }, [key, allowed]);
+  return allowed ? chats : [];
 }
+
+/**
+ * Every PR chat, fetched once for a whole PR list and grouped per PR (see
+ * `prChatKey`), instead of one request per row. Not fetched below `act`.
+ */
+export function usePrChats(): Map<string, ChatSummary[]> {
+  const { allowed } = useAccessGate("act");
+  const [groups, setGroups] = useState<Map<string, ChatSummary[]>>(() => new Map());
+  useEffect(() => {
+    if (!allowed) return;
+    let cancelled = false;
+    fetchPrChats()
+      .then((list) => !cancelled && setGroups(groupPrChats(list)))
+      .catch(() => !cancelled && setGroups(new Map()));
+    return () => {
+      cancelled = true;
+    };
+  }, [allowed]);
+  return allowed ? groups : EMPTY_GROUPS;
+}
+
+const EMPTY_GROUPS = new Map<string, ChatSummary[]>();
 
 /** "2 chats about this run" with a link to reopen each (also used by tests with fixed data). */
 export function SubjectChatList({

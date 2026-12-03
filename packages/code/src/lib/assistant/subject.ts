@@ -15,6 +15,7 @@ import { existsSync } from "fs";
 
 import { loadWorkspaceConfig } from "../workspace/config";
 import type { RepoConfig, WorkspaceConfig } from "../workspace/config";
+import { repoGitHubSlug } from "../workspace/env";
 import { workspaceConfigPath } from "../workspace/paths";
 import { baseWorktreePath } from "../workspace/worker-startup-recovery";
 import { findRegisteredRepo } from "../proposals/pr-feedback";
@@ -132,6 +133,24 @@ export function subjectLabel(subject: ChatSubject): string {
     case "automation":
       return `automation ${subject.automationId}`;
   }
+}
+
+/**
+ * GitHub `owner/name` of each registered repo, by lower-cased `[[repos]]
+ * name`, so a list of PR chats can be matched to PR rows (which show the
+ * slug). Empty when the config cannot be loaded.
+ */
+export function repoSlugsByName(workspaceDir: string): Map<string, string> {
+  const slugs = new Map<string, string>();
+  try {
+    for (const repo of loadWorkspaceConfig(workspaceConfigPath(workspaceDir)).repos) {
+      const slug = repoGitHubSlug(repo);
+      if (slug) slugs.set(repo.name.toLowerCase(), slug);
+    }
+  } catch {
+    // An unreadable config only drops the slugs; the chats are still listed.
+  }
+  return slugs;
 }
 
 /** A validated subject and the checkout of its repo, when it has one. */

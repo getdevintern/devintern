@@ -295,6 +295,14 @@ export class ProposalStore {
     );
   }
 
+  /** Replace a claimed proposal's payload (a person's edits made when applying it). */
+  updateClaimedPayload(id: string, payload: PrFeedbackProposalPayload): void {
+    this.ensureDb().run(
+      `UPDATE assistant_proposals SET payload = ? WHERE id = ? AND status = 'applying'`,
+      [JSON.stringify(payload), id],
+    );
+  }
+
   /** Return a claimed proposal to `pending` after an apply that changed nothing. */
   release(id: string, error: string, now: number = Date.now()): void {
     this.ensureDb().run(

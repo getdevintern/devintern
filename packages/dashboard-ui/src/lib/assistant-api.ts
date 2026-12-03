@@ -33,6 +33,9 @@ export function chatsUrl(subject?: SubjectContext): string {
     : "/api/assistant/chats";
 }
 
+/** Every PR chat the caller may open, in one request (the PR list groups them per row). */
+export const PR_CHATS_URL = "/api/assistant/chats?subjectType=pr";
+
 export function chatStopUrl(chatId: string): string {
   return `${ASSISTANT_CHAT_URL}/${encodeURIComponent(chatId)}/stop`;
 }
@@ -175,7 +178,13 @@ export function parseChatHistory(body: unknown): UIMessage[] {
 /** What a page chat is about, as the server stored it (repo is the `[[repos]] name`). */
 export type ChatSubject =
   | { type: "run"; runId: number; pr?: { repo: string; number: number } }
-  | { type: "pr"; repo: string; number: number }
+  | {
+      type: "pr";
+      repo: string;
+      number: number;
+      /** GitHub `owner/name` of the repo, when the server knows it (in the chat list). */
+      slug?: string;
+    }
   | { type: "automation"; automationId: string };
 
 /** Kind of a chat: the workspace assistant, or a page chat about one subject. */
@@ -201,7 +210,8 @@ function parseSubject(value: unknown): ChatSubject | null {
     return { type: "run", runId: value.runId, ...(pr ? { pr } : {}) };
   }
   if (value.type === "pr" && typeof value.repo === "string" && typeof value.number === "number") {
-    return { type: "pr", repo: value.repo, number: value.number };
+    const slug = typeof value.slug === "string" && value.slug ? value.slug : null;
+    return { type: "pr", repo: value.repo, number: value.number, ...(slug ? { slug } : {}) };
   }
   if (value.type === "automation" && typeof value.automationId === "string") {
     return { type: "automation", automationId: value.automationId };
@@ -246,6 +256,32 @@ export async function fetchChats(subject?: SubjectContext): Promise<ChatSummary[
   const response = await assistantFetch(chatsUrl(subject));
   if (!response.ok) throw new Error(`Could not load chats (HTTP ${response.status})`);
   return parseChatList(await response.json());
+}
+
+/** All PR chats the caller may open, for grouping per PR row. */
+export async function fetchPrChats(): Promise<ChatSummary[]> {
+  const response = await assistantFetch(PR_CHATS_URL);
+  if (!response.ok) throw new Error(`Could not load chats (HTTP ${response.status})`);
+  return parseChatList(await response.json());
+}
+
+/**
+ * Key matching a PR chat to a PR row: the row's `owner/name` (or the chat's
+ * repo name when the server sent no slug) and number, case-insensitive.
+ */
+export function prChatKey(repo: string, number: number): string {
+  return `${repo.toLowerCase()}#${number}`;
+}
+
+/** PR chats grouped by {@link prChatKey}, most recent first within each PR. */
+export function groupPrChats(chats: ChatSummary[]): Map<string, ChatSummary[]> {
+  const groups = new Map<string, ChatSummary[]>();
+  for (const chat of chats) {
+    if (chat.subject?.type !== "pr") continue;
+    const key = prChatKey(chat.subject.slug ?? chat.subject.repo, chat.subject.number);
+    groups.set(key, [...(groups.get(key) ?? []), chat]);
+  }
+  return groups;
 }
 
 /** A stored chat: its messages and summary (null for a chat not started yet). */

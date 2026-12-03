@@ -145,9 +145,9 @@ function pagePreamble(input: FirstTurnPromptInput, subject: ChatSubject): string
         ]
       : []),
     "- You can read code and run read-only commands such as `git` and `gh pr view/diff/checks`.",
-    "- The workspace config and env files are not readable. Read runs, PRs, tasks and",
-    "  automations with the `devintern` MCP tools (get_run, read_run_log, read_run_artifact,",
-    "  list_agent_prs, get_task, list_runs, list_automations).",
+    "- Nothing else in the DevIntern workspace home (config, env files, state) is readable.",
+    "  Read runs, PRs, tasks and automations with the `devintern` MCP tools (get_run,",
+    "  read_run_log, read_run_artifact, list_agent_prs, get_task, list_runs, list_automations).",
     ...skillsSection(input.skills ?? []),
     "",
     "Dashboard rules (these override the guides):",

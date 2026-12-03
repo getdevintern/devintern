@@ -15,15 +15,15 @@ The [dashboard](./dashboard.md) includes a chat assistant. Ask it how to change 
 
 An empty chat offers a few starter prompts. Some practical requests:
 
-| Goal                      | Example                                                                                  |
-| ------------------------- | ---------------------------------------------------------------------------------------- |
-| Suggest automations       | "Suggest automations for my repositories."                                               |
-| Add an automation         | "Add a weekly dependency-update automation for web-app, Mondays at 09:00."               |
-| Add a repository          | "Add github.com/acme/api to my workspace."                                               |
-| Connect a task tracker    | "Connect our Linear team ENG and route its tickets to the api repo."                     |
-| Change routing            | "Route frontend tickets to the web-app repo."                                            |
-| Troubleshoot              | "Why wasn't my last task picked up?" or "Why did run #42 fail?"                          |
-| Hand off work             | "Create a task to fix the flaky checkout test in web-app."                               |
+| Goal                   | Example                                                                    |
+| ---------------------- | -------------------------------------------------------------------------- |
+| Suggest automations    | "Suggest automations for my repositories."                                 |
+| Add an automation      | "Add a weekly dependency-update automation for web-app, Mondays at 09:00." |
+| Add a repository       | "Add github.com/acme/api to my workspace."                                 |
+| Connect a task tracker | "Connect our Linear team ENG and route its tickets to the api repo."       |
+| Change routing         | "Route frontend tickets to the web-app repo."                              |
+| Troubleshoot           | "Why wasn't my last task picked up?" or "Why did run #42 fail?"            |
+| Hand off work          | "Create a task to fix the flaky checkout test in web-app."                 |
 
 The assistant proposes configuration changes and tasks as cards you review and apply. It never needs your tokens: when a tracker or repository needs credentials, it tells you which credentials are missing and points you to `devintern worker connect`.
 
@@ -40,12 +40,12 @@ It cannot read `~/.devintern/.env` or `~/.devintern/env/`, and it cannot edit `~
 
 The assistant changes nothing by itself. It proposes, and you decide in the chat:
 
-| Proposal              | What it can change                                                                                       | Button                | Result shown on the card                                   |
-| --------------------- | -------------------------------------------------------------------------------------------------------- | --------------------- | ---------------------------------------------------------- |
-| Configuration change  | Anything in `workspace.toml`: repositories, teams, routing, automations, schedules, policies, `[assistant]` | **Apply**             | Applied, rejected by the worker's reload (with the reason), or conflict |
-| Task                  | A one-off task for a registered repository, like `devintern worker add`. Edit the title and description first if you like. | **Delegate**          | The queued task key                                        |
-| Automation run        | One manual run of a configured automation, like **Run now**                                              | **Run now**           | Started                                                    |
-| PR change request     | A comment asking DevIntern to change one of its open PRs ([chats about a page](#discuss-a-run-or-pr) only). Edit the text first if you like. | **Post comment**      | Posted, with a link to the comment                         |
+| Proposal             | What it can change                                                                                                                           | Button           | Result shown on the card                                                |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- | ----------------------------------------------------------------------- |
+| Configuration change | Anything in `workspace.toml`: repositories, teams, routing, automations, schedules, policies, `[assistant]`                                  | **Apply**        | Applied, rejected by the worker's reload (with the reason), or conflict |
+| Task                 | A one-off task for a registered repository, like `devintern worker add`. Edit the title and description first if you like.                   | **Delegate**     | The queued task key                                                     |
+| Automation run       | One manual run of a configured automation, like **Run now**                                                                                  | **Run now**      | Started                                                                 |
+| PR change request    | A comment asking DevIntern to change one of its open PRs ([chats about a page](#discuss-a-run-or-pr) only). Edit the text first if you like. | **Post comment** | Posted, with a link to the comment                                      |
 
 Every configuration proposal is validated like a live reload before you see it, and the card shows the diff with secrets hidden. Apply checks the proposal again and writes the file only if it has not changed since the assistant read it; otherwise the card reports a conflict and you ask for a new proposal. If Apply fails for another reason (for example the change no longer validates), the card shows why and keeps **Apply** available. Each proposal is applied at most once, and you can also act on it from the command line with `devintern worker proposals`.
 
@@ -55,13 +55,13 @@ For example, ask "add a weekly automation that updates dependencies in `web` eve
 
 With `AGENT_SANDBOX=auto`, the assistant uses nono whenever it is installed, even when worker runs use `native`. Otherwise it uses the sandbox you configured:
 
-| Sandbox             | What it confines                                                                                                                   |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `nono`              | The whole agent process.                                                                                                           |
-| `native` (Codex)    | The whole agent process (`--sandbox workspace-write`). Codex can still read the env files.                                         |
-| `native` (Claude)   | Shell commands, plus permission rules that let its file tools edit only the chat directory and deny everything not allowed.         |
-| `container`, `none` | Nothing. The assistant is disabled unless you set `allow_unsandboxed = true`.                                                       |
-| `docker`            | Not supported. The Docker sandbox VM cannot reach the assistant's `devintern mcp` tools, so the assistant is disabled.             |
+| Sandbox             | What it confines                                                                                                            |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `nono`              | The whole agent process.                                                                                                    |
+| `native` (Codex)    | The whole agent process (`--sandbox workspace-write`). Codex can still read the env files.                                  |
+| `native` (Claude)   | Shell commands, plus permission rules that let its file tools edit only the chat directory and deny everything not allowed. |
+| `container`, `none` | Nothing. The assistant is disabled unless you set `allow_unsandboxed = true`.                                               |
+| `docker`            | Not supported. The Docker sandbox VM cannot reach the assistant's `devintern mcp` tools, so the assistant is disabled.      |
 
 When the assistant is disabled for lack of a sandbox, [install nono](./sandboxing.md#providers), [fix bubblewrap](./sandboxing.md#native-sandbox-on-ubuntu-2310-and-later) so `native` works, or opt in with `allow_unsandboxed = true` (see [Settings](#settings)). Unsandboxed, the agent can read and write anything your user can on the worker machine, including credentials.
 
@@ -71,16 +71,16 @@ The drawer shows the sandbox in use. `GET /api/assistant/status` reports it as `
 
 Every chat has a kind, fixed when it starts:
 
-| Chat              | Started from                                                                  | What it does                                                                                                   | Needs   |
-| ----------------- | ----------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | ------- |
-| Workspace chat    | The sidebar **Assistant** button, `Ctrl+I`/`⌘I`, or **New chat**              | Configuration, automations, tasks, and questions about the whole workspace                                    | `admin` |
-| Chat about a page | **Ask** on a run page, a row of the PRs page, or an automation page           | Explains a run, reviews a PR and its risk, proposes follow-up tasks and PR changes. It cannot change the config | `act`   |
+| Chat              | Started from                                                        | What it does                                                                                                    | Needs   |
+| ----------------- | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- | ------- |
+| Workspace chat    | The sidebar **Assistant** button, `Ctrl+I`/`⌘I`, or **New chat**    | Configuration, automations, tasks, and questions about the whole workspace                                      | `admin` |
+| Chat about a page | **Ask** on a run page, a row of the PRs page, or an automation page | Explains a run, reviews a PR and its risk, proposes follow-up tasks and PR changes. It cannot change the config | `act`   |
 
-An empty page chat offers starter prompts such as "Why did this fail?" (failed runs), "Review this PR", "What's risky here?", or "What did the last run find?". The assistant reads the run's logs and artifacts, and reads the PR with `gh pr view`, `gh pr diff` and `gh pr checks`. It can read the subject repository's checkout but not `workspace.toml` or the env files. Asked for a configuration change, it sends you to the workspace assistant (the **Open workspace assistant** link in the chat).
+An empty page chat offers starter prompts such as "Why did this fail?" (failed runs), "Review this PR", "What's risky here?", or "What did the last run find?". The assistant reads the run's logs and artifacts, and reads the PR with `gh pr view`, `gh pr diff` and `gh pr checks`. It can read the subject repository's checkout, but nothing else in the workspace home: not `workspace.toml`, the env files, or the worker's state. Asked for a configuration change, it sends you to the workspace assistant (the **Open workspace assistant** link in the chat).
 
 Each run, PR row, and automation page lists its earlier chats ("2 chats about this run"), and **Chats** in the drawer lists all of them, each with a badge naming its run, PR or automation.
 
-**Ask DevIntern for changes.** On an agent PR, ask the assistant to have DevIntern change it, for example "Ask DevIntern to split the migration into its own commit". It drafts the request as a card. Edit the text if you like, then click **Post comment**: the comment goes on the PR with a mention of the DevIntern bot and a "Requested from the DevIntern dashboard by …" footer, and DevIntern addresses it like any review comment. Only open PRs that DevIntern opened in a registered GitHub repository are accepted, and each card posts once.
+**Ask DevIntern for changes.** On an agent PR, ask the assistant to have DevIntern change it, for example "Ask DevIntern to split the migration into its own commit". It drafts the request as a card. Edit the text if you like, then click **Post comment**: the comment goes on the PR with a mention of the DevIntern bot and a "Requested from the DevIntern dashboard by …" footer, and DevIntern addresses it like any review comment. The comment is posted as you, with the repository's `GITHUB_TOKEN`: DevIntern ignores comments from its own bot account, so posting fails when only GitHub App credentials are set or the token belongs to the bot. Only open PRs that DevIntern opened in a registered GitHub repository are accepted, and each card posts once.
 
 Page chats and their **Delegate** and **Post comment** buttons need `act`; a workspace chat needs `admin`, and a device below `admin` cannot open one. Below `act`, the **Ask** buttons are hidden. See [Dashboard access](./dashboard-access.md#access-levels).
 
@@ -101,14 +101,14 @@ All settings are optional:
 harness = "claude-code"
 ```
 
-| Setting                | Default                      | Effect                                                         |
-| ---------------------- | ---------------------------- | -------------------------------------------------------------- |
-| `enabled`              | `true`                       | Set `false` to turn the assistant off.                         |
-| `harness`              | first supported in the chain | Agent the assistant uses: `claude-code` or `codex`.            |
-| `model`                | the agent's default          | Model for assistant replies.                                   |
-| `effort`               | the agent's default          | Reasoning effort: `low`, `medium`, or `high`.                  |
-| `max_concurrent_turns` | `2`                          | Replies that may run at once across all chats (1 to 16).       |
-| `allow_unsandboxed`    | `false`                      | Run the assistant without a confining sandbox (see above).     |
+| Setting                | Default                      | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ---------------------- | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`              | `true`                       | Set `false` to turn the assistant off.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `harness`              | first supported in the chain | Agent the assistant uses: `claude-code` or `codex`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `model`                | the agent's default          | Model for assistant replies.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `effort`               | the agent's default          | Reasoning effort: `low`, `medium`, or `high`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `max_concurrent_turns` | `2`                          | Replies that may run at once across all chats (1 to 16).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `allow_unsandboxed`    | `false`                      | Run the assistant without a confining sandbox (see above).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `auto_apply`           | `false`                      | Apply configuration proposals as soon as they are validated, with the same checks as **Apply**. The card shows the result and that it was applied automatically. Only changes to tracker queries, teams, repository branches, `[[routing]]`, `[[automations]]`, `[worker.schedule]`, `worktrees_ttl_days` and `max_concurrency` apply on their own. Any other setting (remotes, paths, `pipeline_file`, `env`, `[notifications]`, auto-merge, `[assistant]`, `[dashboard]`) waits for a click, because text the assistant reads (code, PRs, run logs) could steer it. Task and automation proposals also wait for a click. |
 
 Changes apply to the next message without restarting the worker.

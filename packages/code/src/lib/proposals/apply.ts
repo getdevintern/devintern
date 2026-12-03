@@ -22,6 +22,7 @@ import { workspaceConfigPath } from "../workspace/paths";
 import { applyWorkspaceConfigProposal } from "./apply-config";
 import type { ApplyStepResult, ConfigApplyOptions } from "./apply-config";
 import { MAX_PR_FEEDBACK_CHARS, postPrFeedback } from "./pr-feedback";
+import type { PostPrFeedbackRequest } from "./pr-feedback";
 import { triggerAutomationViaWorkerDashboard } from "./worker-dashboard-trigger";
 import type { AutomationTriggerOutcome } from "./worker-dashboard-trigger";
 
@@ -46,7 +47,7 @@ export interface ApplyDeps {
   postPrFeedback?: (
     workspaceDir: string,
     payload: PrFeedbackProposalPayload,
-    actor?: string,
+    request: PostPrFeedbackRequest,
   ) => Promise<ApplyStepResult>;
 }
 
@@ -193,7 +194,14 @@ function applyStep(
     case "pr_feedback": {
       const payload = editedFeedbackPayload(proposal.payload, request.commentEdits);
       if ("error" in payload) return Promise.resolve({ ok: false, error: payload.error });
-      return (deps.postPrFeedback ?? postPrFeedback)(deps.workspaceDir, payload, request.actor);
+      // Keep the text that is about to be posted, so the card, `proposals show`
+      // and a retry after an interrupted apply all see the edited comment.
+      if (payload !== proposal.payload) deps.store.updateClaimedPayload(proposal.id, payload);
+      return (deps.postPrFeedback ?? postPrFeedback)(deps.workspaceDir, payload, {
+        proposalId: proposal.id,
+        ...(request.actor ? { actor: request.actor } : {}),
+        retry: proposal.status === "applying",
+      });
     }
   }
 }
@@ -219,7 +227,8 @@ function notPending(proposal: Proposal): ApplyOutcome {
  * it pending (with the error recorded); a second apply of an applied one is
  * refused. A proposal stuck `applying` by an interrupted apply is retried
  * once its claim is stale: a config proposal whose text is already on disk is
- * recorded as applied, a task is deduplicated by its idempotency key.
+ * recorded as applied, a task is deduplicated by its idempotency key, and PR
+ * feedback reuses the comment carrying the proposal's marker.
  */
 export async function applyProposal(
   deps: ApplyDeps,

@@ -9,7 +9,7 @@
  * | Method | Path                              | Purpose                                         |
  * | ------ | --------------------------------- | ----------------------------------------------- |
  * | GET    | `/api/assistant/status`           | enabled, harness, reason, paused, sandbox       |
- * | GET    | `/api/assistant/chats`            | `{ chats }`, most recent first (`?subject=`)    |
+ * | GET    | `/api/assistant/chats`            | `{ chats }`, most recent first (`?subject=`, `?subjectType=`) |
  * | GET    | `/api/assistant/chats/:id`        | `{ chat, messages }` (stored `UIMessage[]`)     |
  * | POST   | `/api/assistant/chat`             | start a turn; AI SDK UI message stream (SSE)    |
  * | GET    | `/api/assistant/chat/:id/stream`  | replay + follow the running reply, or 204       |
@@ -24,7 +24,7 @@ import type { DashboardAccessLevel, DashboardCaller } from "../observability/das
 import { parseApplyEdits } from "./proposal-actions";
 import type { AssistantService } from "./service";
 import type { AssistantChat } from "./store";
-import { parseWireContext } from "./subject";
+import { parseWireContext, repoSlugsByName } from "./subject";
 import type { ChatKind, ChatSubject } from "./subject";
 import { isAssistantId, parseChatRequest } from "./ui-message";
 
@@ -89,9 +89,14 @@ interface ChatSummary {
   active: boolean;
   /** `workspace`, or `page` for a chat about one run, PR or automation. */
   kind: ChatKind;
-  /** What a page chat is about; null for workspace chats. */
-  subject: ChatSubject | null;
+  /**
+   * What a page chat is about; null for workspace chats. In the list, a PR
+   * subject also carries its repo's GitHub `slug` (`owner/name`).
+   */
+  subject: (ChatSubject & { slug?: string }) | null;
 }
+
+const SUBJECT_TYPES: readonly ChatSubject["type"][] = ["run", "pr", "automation"];
 
 function json(payload: ApiResponse): Response {
   return new Response(JSON.stringify(payload.body), {
@@ -143,6 +148,10 @@ export class AssistantRoutes {
     access: AssistantRequestAccess = LOCAL_ACCESS,
   ): Response {
     const kinds = allowedKinds(access);
+    const subjectType = params.get("subjectType");
+    if (subjectType !== null && !SUBJECT_TYPES.includes(subjectType as ChatSubject["type"])) {
+      return json({ status: 400, body: { error: "subjectType must be run, pr or automation" } });
+    }
     const rawSubject = params.get("subject");
     let subject: ChatSubject | undefined;
     if (rawSubject !== null) {
@@ -152,9 +161,16 @@ export class AssistantRoutes {
       if (!resolved) return json({ status: 200, body: { chats: [] } });
       subject = resolved;
     }
-    const chats = this.service.store
-      .listChats({ kinds, ...(subject ? { subject } : {}) })
-      .map((chat) => this.summary(chat));
+    const listed = this.service.store.listChats({
+      kinds,
+      ...(subject ? { subject } : {}),
+      ...(subjectType ? { subjectType: subjectType as ChatSubject["type"] } : {}),
+    });
+    // One config read for the whole list, only when it has PR chats.
+    const slugs = listed.some((chat) => chat.subject?.type === "pr")
+      ? repoSlugsByName(this.service.workspaceDir)
+      : undefined;
+    const chats = listed.map((chat) => this.summary(chat, slugs));
     return json({ status: 200, body: { chats } });
   }
 
@@ -246,7 +262,9 @@ export class AssistantRoutes {
     return json({ status: 200, body: { stopped: this.service.stop(chatId) } });
   }
 
-  private summary(chat: AssistantChat): ChatSummary {
+  private summary(chat: AssistantChat, slugs?: Map<string, string>): ChatSummary {
+    const slug =
+      chat.subject?.type === "pr" ? slugs?.get(chat.subject.repo.toLowerCase()) : undefined;
     return {
       id: chat.id,
       title: chat.title,
@@ -255,7 +273,7 @@ export class AssistantRoutes {
       updatedAt: chat.updatedAt,
       active: this.service.isActive(chat.id),
       kind: chat.kind,
-      subject: chat.subject,
+      subject: chat.subject && slug ? { ...chat.subject, slug } : chat.subject,
     };
   }
 }
