@@ -41,7 +41,10 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
       return this.props.children;
     }
     return (
-      <div className="flex h-screen flex-col items-center justify-center gap-4 p-8 text-center">
+      <div
+        data-error-boundary="crashed"
+        className="flex h-screen flex-col items-center justify-center gap-4 p-8 text-center"
+      >
         <h1 className="text-lg font-semibold">Something went wrong</h1>
         <p className="max-w-xl text-sm text-muted-foreground">
           The app hit an unexpected error and cannot continue rendering. Reloading usually fixes

@@ -8,6 +8,8 @@ Product source and the binary update feed are both maintained in `getdevintern/d
 
 Public macOS artifacts are Developer ID signed and notarized. The release job verifies the signature, stapled notarization ticket, and Gatekeeper acceptance for both Apple silicon and Intel before it uploads artifacts.
 
+Releases publish themselves: pushing a `pm-desktop-v*` tag runs CI, which packages, verifies, smoke-launches the packaged app on Linux and macOS, and then publishes the GitHub Release. If any step fails, the release is never published (at most a draft is left behind). No manual undraft step is needed.
+
 | Expectation     | Detail                                                                                                                                                                                  |
 | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Linux**       | AppImage / `.deb`; platform signing is not required                                                                                                                                     |
@@ -36,17 +38,16 @@ Local packaging can still run without Apple credentials for contributor testing,
    bun run --filter @devintern/pm-desktop package:mac
    ```
 
-5. **CI packaging** (`.github/workflows/pm-desktop-release.yml` on `pm-desktop-v*` tags):
-   - Builds installers on Linux / macOS and uploads artifacts (including `latest-mac.yml` / `latest-linux.yml` and `*.blockmap`).
-   - Verifies every artifact URL in `latest-*.yml` has an exact filename match before uploading. This catches GitHub filename normalization mismatches that would break auto-update downloads.
-   - Creates a draft GitHub Release in this repository for inspection before publishing.
+5. **CI packaging, smoke, and publish** (`.github/workflows/pm-desktop-release.yml` on `pm-desktop-v*` tags):
+   - Builds installers on Linux / macOS (including `latest-mac.yml` / `latest-linux.yml` and `*.blockmap`).
    - The macOS job requires signing and notarization credentials, then verifies both app bundles with `codesign`, `stapler`, and `spctl`.
-6. **Smoke-test** one artifact per platform before going live (see [Smoke checks](#smoke-checks)).
-7. **Publish the public feed** (undraft the release on `getdevintern/devintern`):
-   - Open https://github.com/getdevintern/devintern/releases
-   - Find the matching `pm-desktop-v*` **draft**, verify artifacts + yml/blockmap files, then **Publish release** (not prerelease).
-   - Draft and prerelease tags are invisible to `electron-updater`'s "latest" channel.
-   - Confirm the release body identifies the macOS artifacts as Developer ID signed and notarized.
+   - Verifies every artifact URL in `latest-*.yml` has an exact filename match. This catches GitHub filename normalization mismatches that would break auto-update downloads.
+   - **Launch smoke:** starts the packaged app in smoke mode (see [Launch smoke](#launch-smoke)): the extracted AppImage under `xvfb-run` on Linux, and the runner's native-arch `DevIntern PM.app` on macOS. Each run has a hard timeout.
+   - Uploads artifacts, creates the GitHub Release as a draft, and checks that the expected assets are attached: `latest-mac.yml`, `latest-linux.yml`, a Linux `.AppImage`, and a `.dmg` + `.zip` with matching `.blockmap` per mac arch (x64, arm64). Asset names must carry the tag's version, so a tag that does not match `package.json` fails here.
+   - **Publishes** the release (not draft, not prerelease) so `electron-updater` sees it.
+   - `workflow_dispatch` runs package and smoke-test only; they never create or publish a release.
+6. **If CI fails**, nothing is published. Fix the cause, bump the version, and push a new tag (or delete and re-push the same tag if nothing shipped). A leftover draft from a failed asset check can be deleted on the releases page.
+7. **Optional spot checks** after publishing: see [Smoke checks](#smoke-checks).
 
 ## Auto-update (electron-updater)
 
@@ -61,7 +62,7 @@ Windows packaging / auto-update is out of scope for now.
 
 Settings (`userData/settings.json`: last project, recent PM-ready projects, analytics opt-out, snooze) live **outside** the app bundle and survive updates. Choosing **Later** snoozes prompts for that version for 24 hours; a mid-agent-run restart asks for confirmation first.
 
-**Signing vs public feed:** Local packaging can emit update metadata without certificates, but release CI requires and verifies macOS signing/notarization before creating the public draft.
+**Signing vs public feed:** Local packaging can emit update metadata without certificates, but release CI requires and verifies macOS signing/notarization before publishing.
 
 ## What gets produced
 
@@ -72,15 +73,30 @@ Settings (`userData/settings.json`: last project, recent PM-ready projects, anal
 
 Local builds work without signing secrets. Release CI fails closed when macOS signing or notarization credentials are missing. Windows packaging is out of scope for now.
 
+## Launch smoke
+
+Run the app with `--smoke-test` (or `PM_DESKTOP_SMOKE_TEST=1`). It starts normally, waits for the main window's React root to render, prints `PM_DESKTOP_SMOKE_OK <version>`, and exits 0. A load failure, renderer crash, error-boundary screen, uncaught main-process error, or 60 s timeout prints `PM_DESKTOP_SMOKE_FAIL <reason>` and exits 1. Smoke mode uses a throwaway temp settings directory and skips auto-update, analytics, error reporting, and Quick Capture, so it is safe to run on a machine with a real install.
+
+To reproduce the CI check locally on Linux:
+
+```bash
+bun run --filter @devintern/pm-desktop package:linux
+cd packages/pm-desktop
+(mkdir -p /tmp/pm-smoke && cd /tmp/pm-smoke && "$OLDPWD"/release/DevIntern-PM-*-linux-x86_64.AppImage --appimage-extract >/dev/null)
+bun run smoke:launch -- xvfb-run --auto-servernum /tmp/pm-smoke/squashfs-root/AppRun --no-sandbox --smoke-test
+```
+
+Without `xvfb-run`, append `--ozone-platform=headless` to the app's flags instead. On macOS, run `release/mac-arm64/DevIntern\ PM.app/Contents/MacOS/DevIntern\ PM --smoke-test`.
+
 ## Smoke checks
 
-Before publishing a public release:
+Optional manual spot checks after CI has published a release. They are not a release gate; run them when a change touches installers, signing, or auto-update.
 
-1. **Linux install:** Download AppImage (or `.deb`) from the **published** `getdevintern/devintern` release → run / install → app launches.
+1. **Linux install:** Download AppImage (or `.deb`) from the published `getdevintern/devintern` release → run / install → app launches.
 2. **macOS install:** Download the DMG from the same release → install → confirm it opens normally under Gatekeeper → app launches.
 3. **Update discovery (when N+1 exists):**
    - Install packaged build **N** from a previous published release.
-   - Publish **N+1** on the public repo (same feed).
+   - Tag **N+1** and let CI publish it on the public repo (same feed).
    - Launch N → wait for background check or use About → **Check for updates** → status should show the newer version (download / ready-to-install depending on platform).
    - **Linux AppImage:** confirm Restart & install (or quit + relaunch) lands on N+1; Settings survive.
    - **macOS:** confirm Restart & install (or quit + relaunch) lands on N+1 and Settings survive.
@@ -124,15 +140,14 @@ No signing secrets required.
 ## Release readiness checklist
 
 1. [ ] All macOS signing/notarization secrets are configured
-2. [ ] Tag `pm-desktop-vX.Y.Z`; CI package matrix is green
-3. [ ] CI verifies both macOS architectures with `codesign`, `stapler`, and `spctl`
-4. [ ] Public draft has Linux + macOS installers, `latest-mac.yml` / `latest-linux.yml`, and blockmaps
-5. [ ] Smoke-test fresh installs from the draft assets
-6. [ ] **Publish** the public release (not draft / not prerelease)
-7. [ ] For N+1, confirm in-app update → download → restart keeps Settings
+2. [ ] `package.json` version matches the tag `pm-desktop-vX.Y.Z`
+3. [ ] CI package matrix is green, including both launch smoke steps
+4. [ ] The release job published the release with Linux + macOS installers, `latest-mac.yml` / `latest-linux.yml`, and blockmaps
+5. [ ] Optional: [smoke checks](#smoke-checks) on fresh installs, and for N+1 an in-app update → download → restart that keeps Settings
 
 ## Related
 
 - Packaging scripts & env reference: [README.md](./README.md)
 - Config: `electron-builder.yml`, `build/notarize.cjs`, `scripts/signing-env.ts`
+- Smoke mode: `src/main/smoke-test.ts`, `src/main/smoke-run.ts`, `scripts/smoke-launch.ts`
 - Workflow: `../../.github/workflows/pm-desktop-release.yml`
