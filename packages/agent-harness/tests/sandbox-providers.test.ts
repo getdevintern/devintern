@@ -126,8 +126,11 @@ describe("NonoSandboxProvider.wrapCommand", () => {
   });
 
   test("read-only run: working directory readable, not writable; only temp stays writable", () => {
-    // A real directory outside the temp dir (the package itself).
-    const workDir = join(import.meta.dir, "..");
+    // A real directory outside the temp dir: the package itself, unless the
+    // checkout lives under the temp dir (e.g. a /tmp worktree), then $HOME.
+    const packageDir = join(import.meta.dir, "..");
+    const temp = process.platform === "darwin" ? dirname(tmpdir()) : tmpdir();
+    const workDir = isPathWithin(packageDir, [temp]) ? homedir() : packageDir;
     const extra = mkdtempSync(join(tmpdir(), "nono-ro-extra-"));
     try {
       const wrapped = new NonoSandboxProvider(process.env).wrapCommand(
@@ -449,7 +452,11 @@ describe("NonoSandboxProvider.wrapCommand", () => {
   });
 
   test("cleanup removes a generated Linux composite profile dir", async () => {
-    const wrapped = new NonoSandboxProvider(process.env).wrapCommand("/usr/bin/claude", [], policy());
+    const wrapped = new NonoSandboxProvider(process.env).wrapCommand(
+      "/usr/bin/claude",
+      [],
+      policy(),
+    );
     if (process.platform !== "linux") {
       // macOS passes the pack profile by name: nothing on disk to remove.
       expect(wrapped.cleanup).toBeUndefined();
@@ -461,6 +468,20 @@ describe("NonoSandboxProvider.wrapCommand", () => {
     expect(wrapped.cleanup).toBeDefined();
     await wrapped.cleanup?.();
     expect(existsSync(profileDir)).toBe(false);
+  });
+
+  test("cleanup removes the per-run browser dir on Linux", async () => {
+    if (process.platform !== "linux") return;
+    const wrapped = new NonoSandboxProvider(process.env).wrapCommand(
+      "/usr/bin/claude",
+      [],
+      policy(),
+    );
+    const browserDir = wrapped.args.find((a) => a.includes("devintern-nono-browser-"));
+    if (!browserDir) return; // no browser overlay applies in this environment
+    expect(existsSync(browserDir)).toBe(true);
+    await wrapped.cleanup?.();
+    expect(existsSync(browserDir)).toBe(false);
   });
 
   test("leaves a user-supplied AGENT_SANDBOX_NONO_PROFILE file untouched", async () => {
@@ -475,7 +496,8 @@ describe("NonoSandboxProvider.wrapCommand", () => {
         policy(),
       );
       expect(wrapped.args.slice(0, 3)).toEqual(["run", "--profile", file]);
-      expect(wrapped.cleanup).toBeUndefined();
+      // Linux still has a per-run browser dir to remove; the user's file stays.
+      await wrapped.cleanup?.();
       expect(existsSync(file)).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -541,6 +563,26 @@ describe("NonoSandboxProvider.wrapCommand", () => {
     }
     expect(allowFiles).toContain("/dev/ptmx");
   });
+
+  test.if(process.platform === "linux")(
+    "starts browsers with --no-sandbox and gives agent-browser a granted socket dir",
+    () => {
+      const wrapped = new NonoSandboxProvider(process.env).wrapCommand(
+        "/usr/bin/claude",
+        [],
+        policy({ env: {} }),
+      );
+      expect(wrapped.env?.AGENT_BROWSER_ARGS).toBe("--no-sandbox");
+      const socketDir = wrapped.env?.AGENT_BROWSER_SOCKET_DIR as string;
+      expect(socketDir).toBeDefined();
+      const sep = wrapped.args.indexOf("--");
+      const allows: string[] = [];
+      for (let i = 0; i < sep; i++) {
+        if (wrapped.args[i] === "--allow") allows.push(wrapped.args[i + 1] as string);
+      }
+      expect(allows).toContain(dirname(socketDir));
+    },
+  );
 });
 
 describe("sandboxBunEnv", () => {

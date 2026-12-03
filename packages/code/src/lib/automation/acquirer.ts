@@ -216,8 +216,7 @@ export function defaultHarnessBlockedUntil(automation: AutomationConfig): number
     return failover.limitedUntil(automation.harness);
   }
   if (!failover.allExhausted()) return null;
-  const now = Date.now();
-  return failover.earliestChainResetMs(now) ?? now;
+  return failover.chainUsableAtMs() ?? Date.now();
 }
 
 /** Calculate the first future occurrence after `afterMs` (cron uses host timezone). */

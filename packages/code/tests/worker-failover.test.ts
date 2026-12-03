@@ -627,6 +627,110 @@ describe("harness start failures", () => {
   });
 });
 
+describe("mixed exhaustion (usage limit + start-failure cooldown)", () => {
+  const MINUTE = 60_000;
+
+  function mixedChain(logs: string[] = []) {
+    const clock = { now: Date.now() };
+    const failover = new WorkerFailover({
+      checkInstalled: false,
+      raw: "claude-code,opencode",
+      log: (message) => logs.push(message),
+      now: () => clock.now,
+    });
+    failover.reportFromHint({ untilMs: clock.now + 20 * MINUTE }, "claude-code");
+    const outcome = failover.reportStartFailure("opencode");
+    return { failover, clock, outcome };
+  }
+
+  test("counts a usage window plus a start cooldown as exhausted until the cooldown elapses", () => {
+    const logs: string[] = [];
+    const { failover, clock, outcome } = mixedChain(logs);
+    try {
+      expect(outcome).toEqual({ kind: "exhausted", untilMs: clock.now + MINUTE });
+      expect(failover.allLimited()).toBe(false);
+      expect(failover.manager.allUnavailable()).toBe(false);
+      expect(failover.allExhausted()).toBe(true);
+      expect(failover.exhaustionCause()).toBe("mixed");
+      expect(failover.chainUsableAtMs()).toBe(clock.now + MINUTE);
+      expect(harnessChainBlockedUntil(failover, clock.now)).toBe(clock.now + MINUTE);
+      expect(harnessBlockedReason(clock.now + MINUTE, failover)).toBe(
+        `no agent harness is available until ${new Date(clock.now + MINUTE).toISOString()} ` +
+          "(usage limits and agent start failures)",
+      );
+      expect(logs.at(-1)).toContain(
+        "⛔ No harness in the chain is usable (claude-code → opencode)",
+      );
+
+      clock.now += MINUTE + 1;
+      expect(failover.allExhausted()).toBe(false);
+      expect(failover.chainUsableAtMs()).toBeUndefined();
+      expect(harnessChainBlockedUntil(failover, clock.now)).toBeUndefined();
+      expect(failover.manager.ensureAvailableActive().name).toBe("opencode");
+    } finally {
+      failover.stop();
+    }
+  });
+
+  test("is no longer exhausted once the usage window elapses first", () => {
+    const { failover, clock } = mixedChain();
+    try {
+      // Push opencode's cooldown (capped at 30m) past claude-code's window.
+      for (let i = 0; i < 6; i++) failover.reportStartFailure("opencode");
+      expect(failover.chainUsableAtMs()).toBe(clock.now + 20 * MINUTE);
+      clock.now += 20 * MINUTE + 1;
+      expect(failover.allExhausted()).toBe(false);
+      expect(failover.manager.ensureAvailableActive().name).toBe("claude-code");
+    } finally {
+      failover.stop();
+    }
+  });
+
+  test("a usage limit landing on a cooling-down chain reports the earliest usable time", () => {
+    const clock = { now: Date.now() };
+    const pauses: number[] = [];
+    const failover = new WorkerFailover({
+      checkInstalled: false,
+      raw: "claude-code,opencode",
+      log: () => {},
+      now: () => clock.now,
+      onPause: ({ untilMs }) => pauses.push(untilMs),
+    });
+    try {
+      failover.reportStartFailure("opencode");
+      const outcome = failover.reportFromHint({ untilMs: clock.now + 60 * MINUTE }, "claude-code");
+      expect(outcome).toEqual({ kind: "exhausted", untilMs: clock.now + MINUTE });
+      expect(pauses).toEqual([clock.now + MINUTE]);
+    } finally {
+      failover.stop();
+    }
+  });
+
+  test("runWithFailover defers without spawning while the chain is mixed-exhausted", async () => {
+    const clock = { now: Date.now() };
+    const failover = await startWorkerFailover({
+      checkInstalled: false,
+      sandboxName: "none",
+      raw: "claude-code,opencode",
+      log: () => {},
+      now: () => clock.now,
+    });
+    try {
+      failover.reportFromHint({ untilMs: clock.now + 60 * MINUTE }, "claude-code");
+      failover.reportStartFailure("opencode");
+      let spawns = 0;
+      const result = await runWithFailover(async () => {
+        spawns++;
+        return 0;
+      });
+      expect(result).toBe("deferred");
+      expect(spawns).toBe(0);
+    } finally {
+      resetWorkerFailover();
+    }
+  });
+});
+
 describe("startWorkerFailover restore", () => {
   let dir: string | null = null;
   afterEach(() => {
@@ -684,6 +788,7 @@ describe("harnessChainBlockedUntil", () => {
     // Real `earliestChainResetMs` over a fake chain whose entries are the window keys.
     return Object.assign(Object.create(WorkerFailover.prototype), {
       allLimited: () => allLimited,
+      allExhausted: () => allLimited,
       now: () => 0,
       manager: { windows: () => windows },
       chain: { entries: Object.keys(windows).map((name) => ({ name })) },

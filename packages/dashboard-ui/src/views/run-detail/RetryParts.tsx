@@ -1,9 +1,64 @@
+import { StatusBadge } from "@/components/shared";
 import { Button } from "@/components/ui/button";
-import type { RetryAuditEntry } from "@/lib/api";
+import type { RetryAuditEntry, RetryResultRun } from "@/lib/api";
+import { runHash } from "@/lib/routes";
 import { cn, formatTime } from "@/lib/utils";
 
-/** Outcome banner after a retry attempt (success and failure are terminal). */
-export function RetryFeedback({ kind, message }: { kind: "success" | "error"; message: string }) {
+/** First line of a result run's outcome reason, shown for runs that did not succeed. */
+export function resultReasonLine(result: RetryResultRun): string | undefined {
+  if (result.status === "succeeded" || !result.outcomeReason) {
+    return undefined;
+  }
+  const line = result.outcomeReason.split("\n", 1)[0]?.trim();
+  return line || undefined;
+}
+
+/** Link to the run a retry produced, with its status and (when not succeeded) why. */
+export function RetryResultLink({ result }: { result: RetryResultRun }) {
+  const reason = resultReasonLine(result);
+  return (
+    <span className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1">
+      <a href={runHash(result.id)} className="ref-link font-medium" title="Open the resulting run">
+        Run #{result.id}
+      </a>
+      <StatusBadge status={result.status} />
+      {reason ? (
+        <span className="min-w-0 break-words text-xs text-muted-foreground">{reason}</span>
+      ) : null}
+    </span>
+  );
+}
+
+/**
+ * The run produced by the retry that added the newest audit entry, once it has
+ * started. `baselineAuditId` is the newest entry id before the click (-1 when
+ * there was none); until the refreshed trail has a newer entry, nothing links.
+ */
+export function newRetryResult(
+  audit: RetryAuditEntry[],
+  baselineAuditId: number | undefined,
+): RetryResultRun | undefined {
+  const latest = audit[0];
+  if (baselineAuditId === undefined || !latest || latest.id === baselineAuditId) {
+    return undefined;
+  }
+  return latest.resultRun;
+}
+
+/**
+ * Outcome banner after a retry attempt (success and failure are terminal).
+ * Once the refreshed audit trail resolves the run the retry produced, a
+ * successful banner links to it instead of pointing at the run list.
+ */
+export function RetryFeedback({
+  kind,
+  message,
+  resultRun,
+}: {
+  kind: "success" | "error";
+  message: string;
+  resultRun?: RetryResultRun;
+}) {
   return (
     <div
       role="status"
@@ -14,7 +69,14 @@ export function RetryFeedback({ kind, message }: { kind: "success" | "error"; me
           : "border-danger-border bg-danger-subtle text-danger",
       )}
     >
-      {message}
+      {kind === "success" && resultRun ? (
+        <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span>Retry started</span>
+          <RetryResultLink result={resultRun} />
+        </span>
+      ) : (
+        message
+      )}
     </div>
   );
 }
@@ -102,6 +164,15 @@ export function RetryAuditList({ entries }: { entries: RetryAuditEntry[] }) {
             {entry.message ? (
               <p className="mt-0.5 text-xs text-muted-foreground">{entry.message}</p>
             ) : null}
+            {entry.action === "failed" ? null : (
+              <div className="mt-1 text-xs" data-retry-result="">
+                {entry.resultRun ? (
+                  <RetryResultLink result={entry.resultRun} />
+                ) : (
+                  <span className="text-subtle-foreground">no run recorded yet</span>
+                )}
+              </div>
+            )}
           </li>
         ))}
       </ul>
