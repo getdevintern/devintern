@@ -155,7 +155,11 @@ describe("NonoSandboxProvider.wrapCommand", () => {
       expect(pairs.has(`--read ${workDir}`)).toBe(true);
       expect(pairs.has(`--allow ${workDir}`)).toBe(false);
       expect(pairs.has(`--allow ${extra}`)).toBe(false);
-      expect(pairs.has(`--allow ${tmpdir()}`)).toBe(true);
+      // A checkout under the temp dir (e.g. a /tmp worktree) gets no temp
+      // grant: nono keeps temp writable anyway, so the run warns instead.
+      const temp = process.platform === "darwin" ? dirname(tmpdir()) : tmpdir();
+      const workDirInTemp = isPathWithin(workDir, [temp]);
+      expect(pairs.has(`--allow ${temp}`)).toBe(!workDirInTemp);
     } finally {
       rmSync(extra, { recursive: true, force: true });
     }
