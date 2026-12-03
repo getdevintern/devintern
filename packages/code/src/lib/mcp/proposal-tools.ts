@@ -1,0 +1,185 @@
+/**
+ * Validation and proposal MCP tools. Proposals are stored pending; nothing
+ * is applied here (a person runs `devintern worker proposals apply <id>`).
+ */
+
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+
+import {
+  proposeRunAutomation,
+  proposeTask,
+  proposeWorkspaceChange,
+  validateWorkspaceConfigText,
+} from "../proposals/propose";
+import type { ProposeOutcome } from "../proposals/propose";
+import { toProposalView } from "../proposals/view";
+import { ProposalStore } from "../state/proposals";
+import type { Proposal } from "../state/proposals";
+import { MAX_INJECTED_BODY_CHARS } from "../workspace/injected-enqueue";
+import { workspaceDbPath } from "../workspace/paths";
+import { jsonResult, PROPOSES, READ_ONLY } from "./tool-result";
+import type { McpContext } from "./tool-result";
+
+const ProposalOutput = z.looseObject({
+  ok: z.boolean(),
+  errors: z.array(z.string()).optional(),
+  proposalId: z.string().optional(),
+  proposal: z.looseObject({ id: z.string(), kind: z.string(), status: z.string() }).optional(),
+  next: z.string().optional(),
+});
+
+const Rationale = z
+  .string()
+  .max(4000)
+  .describe("Why this change, in one or two sentences for the reviewer");
+
+const NEXT_STEP = "A person reviews and applies it with `devintern worker proposals apply <id>`.";
+
+function proposalDocument(
+  outcome: ProposeOutcome<{ proposal: Proposal }>,
+  extra: Record<string, unknown> = {},
+) {
+  if (!outcome.ok) return jsonResult({ ok: false, errors: outcome.errors });
+  return jsonResult({
+    ok: true,
+    proposalId: outcome.proposal.id,
+    proposal: toProposalView(outcome.proposal),
+    ...extra,
+    next: NEXT_STEP.replace("<id>", outcome.proposal.id),
+  });
+}
+
+/** Run `fn` with a proposal store on the workspace DB, closing it after. */
+function withStore<T>(ctx: McpContext, fn: (store: ProposalStore) => T): T {
+  const store = new ProposalStore(workspaceDbPath(ctx.workspaceDir));
+  try {
+    return fn(store);
+  } finally {
+    store.close();
+  }
+}
+
+function registerValidate(server: McpServer, ctx: McpContext): void {
+  server.registerTool(
+    "validate_workspace_config",
+    {
+      title: "Validate workspace config",
+      description:
+        "Run the same parsing and semantic validation as a live reload on a full workspace.toml " +
+        "text. Writes nothing. Returns ok, or the list of errors; restartRequired lists " +
+        "startup-only settings the change touches.",
+      inputSchema: { toml: z.string().describe("Full workspace.toml text") },
+      outputSchema: z.looseObject({
+        ok: z.boolean(),
+        errors: z.array(z.string()).optional(),
+        restartRequired: z.array(z.string()).optional(),
+        counts: z.record(z.string(), z.number()).optional(),
+      }),
+      annotations: READ_ONLY,
+    },
+    ({ toml }) => jsonResult(validateWorkspaceConfigText(ctx.workspaceDir, toml)),
+  );
+}
+
+function registerProposeWorkspaceChange(server: McpServer, ctx: McpContext): void {
+  server.registerTool(
+    "propose_workspace_change",
+    {
+      title: "Propose workspace change",
+      description:
+        "Propose a full replacement workspace.toml. It is validated first (invalid configs are " +
+        "rejected with the errors) and stored as a pending proposal with a unified diff; nothing " +
+        "is applied. baseHash must be the one get_workspace_config returned.",
+      inputSchema: {
+        toml: z.string().describe("Full new workspace.toml text, secret placeholders unchanged"),
+        baseHash: z
+          .string()
+          .regex(/^[0-9a-f]{64}$/)
+          .describe("baseHash from get_workspace_config"),
+        rationale: Rationale,
+      },
+      outputSchema: ProposalOutput.extend({
+        diff: z.string().optional(),
+        restartRequired: z.array(z.string()).optional(),
+      }),
+      annotations: PROPOSES,
+    },
+    ({ toml, baseHash, rationale }) =>
+      withStore(ctx, (store) => {
+        const outcome = proposeWorkspaceChange(
+          { workspaceDir: ctx.workspaceDir, store },
+          { toml, baseHash, rationale },
+        );
+        return proposalDocument(
+          outcome,
+          outcome.ok
+            ? {
+                diff:
+                  outcome.proposal.kind === "workspace_config"
+                    ? outcome.proposal.payload.diff
+                    : undefined,
+                restartRequired: outcome.restartRequired,
+              }
+            : {},
+        );
+      }),
+  );
+}
+
+function registerProposeTask(server: McpServer, ctx: McpContext): void {
+  server.registerTool(
+    "propose_task",
+    {
+      title: "Propose task",
+      description:
+        "Propose a one-off task for a workspace repo (what `devintern worker add` enqueues). " +
+        "The repo is checked against [[repos]]; nothing is enqueued until a person applies it.",
+      inputSchema: {
+        repo: z.string().min(1).describe("[[repos]] name"),
+        title: z.string().min(1).max(200),
+        body: z
+          .string()
+          .describe(`Task description (at most ${MAX_INJECTED_BODY_CHARS} characters)`),
+        idempotencyKey: z.string().min(1).max(200).optional(),
+        rationale: Rationale.optional(),
+      },
+      outputSchema: ProposalOutput,
+      annotations: PROPOSES,
+    },
+    (input) =>
+      withStore(ctx, (store) =>
+        proposalDocument(proposeTask({ workspaceDir: ctx.workspaceDir, store }, input)),
+      ),
+  );
+}
+
+function registerProposeRunAutomation(server: McpServer, ctx: McpContext): void {
+  server.registerTool(
+    "propose_run_automation",
+    {
+      title: "Propose automation run",
+      description:
+        "Propose one manual run of a configured automation (the dashboard's Run now). The id is " +
+        "checked against list_automations; nothing runs until a person applies it.",
+      inputSchema: {
+        automationId: z.string().min(1).describe("Automation id from list_automations"),
+        rationale: Rationale.optional(),
+      },
+      outputSchema: ProposalOutput,
+      annotations: PROPOSES,
+    },
+    (input) =>
+      withStore(ctx, (store) =>
+        proposalDocument(proposeRunAutomation({ workspaceDir: ctx.workspaceDir, store }, input)),
+      ),
+  );
+}
+
+/** Register the validation and proposal tools. */
+export function registerProposalTools(server: McpServer, ctx: McpContext): void {
+  registerValidate(server, ctx);
+  registerProposeWorkspaceChange(server, ctx);
+  registerProposeTask(server, ctx);
+  registerProposeRunAutomation(server, ctx);
+}

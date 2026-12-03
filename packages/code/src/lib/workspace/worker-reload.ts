@@ -9,7 +9,7 @@ import { warnUninstalledHarnessPins } from "../agent/selection";
 import { harnessPinnedJobs, loadWorkerWorkspaceConfig } from "./config";
 import type { WorkspaceConfig } from "./config";
 import { appliedConfigRecorder, WorkspaceConfigReloader } from "./config-reload";
-import { assertTeamPrSyncSandbox } from "./team-pr-sync";
+import { teamPrSyncSandboxError } from "./team-pr-sync";
 import { isAutomationsOnly } from "./worker-mode";
 import type { WorkerRuntime } from "./worker-runtime";
 
@@ -112,6 +112,44 @@ export const STARTUP_ONLY_SETTINGS: readonly StartupOnlySetting[] = [
   },
 ];
 
+/** What a reload from `current` to `next` would run into. */
+export interface ReloadProblems {
+  /** Problems that make the worker reject the reload. */
+  errors: string[];
+  /** Startup-only settings the reload changes; the worker refuses them live. */
+  restartRequired: string[];
+}
+
+/**
+ * Every check a live reload applies, collected rather than thrown, so a
+ * proposed config can be judged by the same rules before it is written
+ * (`proposals/validate-config.ts`). Startup-only changes are listed apart:
+ * the file is valid, the running worker just needs a restart to use it.
+ */
+export function workspaceReloadProblems(
+  next: WorkspaceConfig,
+  current: WorkspaceConfig,
+  context: ReloadValidationContext,
+): ReloadProblems {
+  const errors = [...resolveFleetAutomations(next).problems];
+  const restartRequired = STARTUP_ONLY_SETTINGS.filter(
+    (setting) =>
+      JSON.stringify(setting.snapshot(next)) !== JSON.stringify(setting.snapshot(current)),
+  ).map((setting) => setting.message);
+  const pollsTracker = !context.multiTeam && !isAutomationsOnly(next);
+  if (pollsTracker && next.defaults.taskQuery && context.sourceCount === 0) {
+    errors.push(
+      `task_query cannot be enabled live because the ${current.defaults.tracker} change detector ` +
+        "could not be initialized; fix its required workspace .env settings and restart the worker.",
+    );
+  }
+  // A reload enabling `sync_team_prs` (or dropping a repo's sandbox) must
+  // meet the same bar as startup.
+  const sandbox = teamPrSyncSandboxError(next, context.workspaceDir);
+  if (sandbox !== null) errors.push(sandbox);
+  return { errors, restartRequired };
+}
+
 /**
  * The production reload gate the workspace worker installs on its reloader:
  * rejects runtime-incompatible edits before the shared config instance is
@@ -127,21 +165,10 @@ export function validateReloadedWorkspaceConfig(
   const fleet = resolveFleetAutomations(next);
   if (fleet.problems.length > 0) throw new Error(fleet.problems.join("\n- "));
   warnUninstalledHarnessPins(harnessPinnedJobs(next));
-  for (const setting of STARTUP_ONLY_SETTINGS) {
-    if (JSON.stringify(setting.snapshot(next)) !== JSON.stringify(setting.snapshot(current))) {
-      throw new Error(setting.message);
-    }
-  }
-  const pollsTracker = !context.multiTeam && !isAutomationsOnly(next);
-  if (pollsTracker && next.defaults.taskQuery && context.sourceCount === 0) {
-    throw new Error(
-      `task_query cannot be enabled live because the ${current.defaults.tracker} change detector ` +
-        "could not be initialized; fix its required workspace .env settings and restart the worker.",
-    );
-  }
-  // A reload enabling `sync_team_prs` (or dropping a repo's sandbox) must
-  // meet the same bar as startup.
-  assertTeamPrSyncSandbox(next, context.workspaceDir);
+  const { errors, restartRequired } = workspaceReloadProblems(next, current, context);
+  // A startup-only change is reported first, as before.
+  const first = restartRequired[0] ?? errors[0];
+  if (first !== undefined) throw new Error(first);
 }
 
 /** Running worker reloader; the applied-config record waits for the worker lock. */

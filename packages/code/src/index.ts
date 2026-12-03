@@ -94,6 +94,13 @@ function buildCliRunProps(tracker: string): Record<string, AnalyticsPropValue | 
 // Shared entry-point init (worker/webhook standalone reuse this too); call sites
 // pass the release so standalone entries stay attributed to the CLI version.
 
+// `devintern mcp` speaks JSON-RPC on stdout, so it starts before the legacy
+// migration and the update check below, which can print. It never returns.
+if (process.argv[2] === "mcp") {
+  const { runMcpCommand } = await import("./lib/mcp/cli");
+  await runMcpCommand(process.argv.slice(3));
+}
+
 // Migrate legacy config directory on startup
 migrateLegacyConfigDir();
 moveLegacyCheckoutState();
