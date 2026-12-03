@@ -1,6 +1,6 @@
 ---
 name: devintern-delegate
-description: Delegate agreed implementation work to a DevIntern worker as ad-hoc tasks for registered repositories. Use when asked to enqueue work, hand independent follow-ups to DevIntern, or dispatch implementation without creating tracker tickets.
+description: Delegate agreed implementation work to a DevIntern worker, which runs it in the background as ad-hoc tasks for registered repositories and returns pull requests. Use when asked to hand work to DevIntern, run implementation in the background, delegate follow-ups, work on several tasks in parallel while the conversation continues, enqueue work, or dispatch implementation without creating tracker tickets.
 ---
 
 # Delegate work to DevIntern
@@ -22,7 +22,7 @@ When the `devintern` MCP server is connected (`devintern mcp`; its tools include
 - Pass the brief as `body`; no temporary file is needed. Read repo names with `get_workspace_config`.
 - When `delegate_task` fails because direct delegation is off (`[mcp] allow_direct_delegation = false`), call `propose_task` with the same repo, title, and brief, and tell the user to apply it with `devintern worker proposals apply <id>`. Do not change that setting yourself.
 - `wait_for_tasks` waits at most 10 minutes per call. A result with `timedOut: true` is not a failure: tell the user the task is still running, or call it again if the next step needs the outcome.
-- The MCP server runs where your agent runs. For a remote worker (next section), use the CLI over SSH.
+- The MCP server runs where it was started. For a remote worker (next section), use the CLI over SSH unless the server was added as `ssh <host> devintern mcp`.
 - Without the MCP server, or when a tool is missing from it (older CLI), use the CLI commands below.
 
 ## Local or remote worker

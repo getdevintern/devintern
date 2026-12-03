@@ -28,7 +28,7 @@ Prefer to set up from a chat? Install the [devintern-setup skill](agent-skills.m
 Install DevIntern Code with one command:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/getdevintern/devintern/main/scripts/install.sh | sh
+curl -fsSL https://devintern.com/install.sh | sh
 ```
 
 The script installs [Bun](https://bun.sh) if it is missing, installs `@getdevintern/code` globally, adds `~/.bun/bin` to your shell profile, and prints the installed version. It is safe to re-run and upgrades DevIntern to the latest version. As root it installs missing system packages such as `unzip`; otherwise it prints the `sudo` command and stops. It never runs `sudo` itself. Set `DEVINTERN_VERSION` to install a specific version, or `DEVINTERN_NO_MODIFY_PATH=1` to leave your shell profile alone.
