@@ -2,7 +2,7 @@
  * Tiny JSON settings store at `<userData>/settings.json`.
  */
 
-import { readFile, writeFile, mkdir } from "node:fs/promises";
+import { readFile, writeFile, mkdir, rename } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { ProjectBinding } from "../shared/project-binding.ts";
 
@@ -92,7 +92,11 @@ export async function updateSettings(
         : { ...current, ...patchOrUpdater };
     const path = await settingsPath();
     await mkdir(dirname(path), { recursive: true });
-    await writeFile(path, JSON.stringify(next, null, 2), "utf8");
+    // Write a sibling temp file and rename it over the original so a concurrent
+    // readSettings() never sees a truncated file (which would parse as {}).
+    const tmpPath = `${path}.${process.pid}.tmp`;
+    await writeFile(tmpPath, JSON.stringify(next, null, 2), "utf8");
+    await rename(tmpPath, path);
   };
 
   // Chain regardless of prior failure so one bad write does not stall later updates.

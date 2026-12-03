@@ -170,6 +170,38 @@ export function proposeWorkspaceChange(
   return { ok: true, proposal, restartRequired: result.restartRequired };
 }
 
+/**
+ * Check a stored config proposal again right before it is written: the text
+ * must still pass validation and secret placement against the current file,
+ * and must produce the same redacted diff the proposal card showed. Returns
+ * why it cannot be applied, or null. A stored payload that was changed after
+ * it was proposed (its text no longer matches its diff) is refused.
+ */
+export function storedConfigProposalError(
+  workspaceDir: string,
+  payload: { text: string; diff: string },
+  currentText: string,
+): string | null {
+  const map = new SecretMap();
+  map.learn(currentText);
+  const misplaced = misplacedSecretError(map, payload.text);
+  if (misplaced) return misplaced;
+  map.learn(payload.text);
+  if (redactedDiff(map, currentText, payload.text) !== payload.diff) {
+    return (
+      "The stored proposal no longer matches the diff it was proposed with, so it was not " +
+      "applied. Discard it and ask for a new proposal."
+    );
+  }
+  const validation = validateWorkspaceText(payload.text, workspaceDir, currentText);
+  if (!validation.ok) {
+    return `The proposed config no longer validates: ${validation.errors
+      .map((error) => map.redactMessage(error))
+      .join("; ")}`;
+  }
+  return null;
+}
+
 /** `propose_task`: validate the repo and body, then store a pending task proposal. */
 export function proposeTask(
   ctx: ProposalContext,

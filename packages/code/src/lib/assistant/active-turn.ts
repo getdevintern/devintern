@@ -14,7 +14,8 @@ import {
   UI_MESSAGE_STREAM_HEADERS,
   UIMessageBuilder,
 } from "./ui-stream";
-import type { ToolCallMapper } from "./ui-stream";
+import type { ToolPartMapper } from "./ui-stream";
+import type { MappedProposalPart } from "./proposal-parts";
 import type { UIMessageChunk } from "./ui-message";
 
 type Subscriber = (frame: string | null) => void;
@@ -28,7 +29,7 @@ const KEEPALIVE_MS = 5_000;
 
 /** State of one reply while it runs. */
 export class ActiveTurn {
-  readonly adapter: AgentEventAdapter;
+  readonly adapter: AgentEventAdapter<MappedProposalPart>;
   readonly builder: UIMessageBuilder;
   /** Process handle once the harness has started. */
   running: RunningAssistantTurn | null = null;
@@ -43,9 +44,9 @@ export class ActiveTurn {
     readonly chatId: string,
     readonly messageId: string,
     readonly harness: AgentHarness,
-    mapToolCall?: ToolCallMapper,
+    mapper?: ToolPartMapper<MappedProposalPart>,
   ) {
-    this.adapter = new AgentEventAdapter(mapToolCall);
+    this.adapter = new AgentEventAdapter(mapper);
     this.builder = new UIMessageBuilder(messageId);
   }
 

@@ -25,10 +25,14 @@ import { AssistantMessage } from "./MessageParts";
 import { appliedFollowUp, outcomesFromMessages, ProposalStoreContext } from "./proposal-store";
 import type { ProposalStore } from "./proposal-store";
 
+/** Chips on an empty chat: common workspace setup, automation and troubleshooting asks. */
 export const STARTER_PROMPTS = [
   "Add a weekly dependency-update automation",
-  "Why wasn't my last task picked up?",
+  "Suggest automations for my repositories",
+  "Add a new repository to my workspace",
+  "Connect another task tracker",
   "Route frontend tickets to a different repo",
+  "Why wasn't my last task picked up?",
 ] as const;
 
 export interface AssistantChatProps {
@@ -181,7 +185,14 @@ export function AssistantChat({
           >
             <p>Something went wrong: {error.message || "the reply failed."}</p>
             <div className="flex gap-2">
-              <Button type="button" size="xs" variant="outline" onClick={() => void regenerate()}>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={paused}
+                title={pausedNotice ?? undefined}
+                onClick={() => void regenerate()}
+              >
                 Retry
               </Button>
               <Button type="button" size="xs" variant="ghost" onClick={clearError}>

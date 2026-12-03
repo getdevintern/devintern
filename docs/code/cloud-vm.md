@@ -20,7 +20,7 @@ Create a regular user for the worker (not `root`), install `git`, `unzip`, and `
 
 ```bash
 sudo apt-get update && sudo apt-get install -y git unzip curl
-curl -fsSL https://raw.githubusercontent.com/getdevintern/devintern/main/scripts/install.sh | sh
+curl -fsSL https://devintern.com/install.sh | sh
 ```
 
 The installer never runs `sudo`. On Ubuntu 23.10 and later it also prints a note when agent sandboxes that use bubblewrap can't start yet; see [Choose a sandbox](#3-choose-a-sandbox).
@@ -106,7 +106,7 @@ runcmd:
   - install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
   - apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
   - loginctl enable-linger devintern
-  - su - devintern -c 'curl -fsSL https://raw.githubusercontent.com/getdevintern/devintern/main/scripts/install.sh | sh'
+  - su - devintern -c 'curl -fsSL https://devintern.com/install.sh | sh'
 ```
 
 On Ubuntu 22.04 and Debian 12, leave out the two AppArmor lines: the restriction doesn't exist there. Then SSH in as `devintern` and continue from [step 2](#2-sign-in-to-the-agent-on-a-headless-host). Agent sign-in and worker setup need your credentials, so keep them out of user data, which the provider stores and shows in its console.

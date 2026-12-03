@@ -19,6 +19,7 @@ const ASSISTANT_KEYS = new Set([
   "effort",
   "max_concurrent_turns",
   "allow_unsandboxed",
+  "auto_apply",
 ]);
 
 /** Parse the optional `[assistant]` table; every key is optional. */
@@ -63,5 +64,6 @@ export function parseAssistantSection(
     maxConcurrentTurns: maxConcurrentTurns ?? DEFAULT_ASSISTANT_MAX_CONCURRENT_TURNS,
     allowUnsandboxed:
       readOptionalBoolean(table, "allow_unsandboxed", "[assistant]", errors) ?? false,
+    autoApply: readOptionalBoolean(table, "auto_apply", "[assistant]", errors) ?? false,
   };
 }

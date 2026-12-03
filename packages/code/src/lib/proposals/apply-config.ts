@@ -11,6 +11,7 @@ import type { ProposalResult, WorkspaceConfigProposalPayload } from "../state/pr
 import { readAppliedConfigRecord } from "../workspace/config-reload";
 import { workspaceConfigPath } from "../workspace/paths";
 import { STARTUP_ONLY_SETTINGS } from "../workspace/worker-reload";
+import { storedConfigProposalError } from "./propose";
 import { readWorkspaceText } from "./workspace-text";
 
 /** How long to wait for the worker's reload record after writing. */
@@ -131,6 +132,8 @@ function writeIfUnchanged(
           "Discard it and ask for a new proposal against the current file.",
       };
     }
+    const invalid = storedConfigProposalError(workspaceDir, payload, current.text);
+    if (invalid) return { ok: false, error: invalid };
     writeFileAtomic(configPath, payload.text);
     return { ok: true, written: true };
   } finally {

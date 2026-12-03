@@ -68,10 +68,12 @@ import { AssistantService } from "./lib/assistant/service";
 import type { AssistantServiceOptions } from "./lib/assistant/service";
 import { dashboardCallerActor } from "./lib/observability/dashboard-access";
 import type {
+  DashboardAccessLevel,
   DashboardAccessMeResponse,
   DashboardAccessSettings,
   DashboardCaller,
 } from "./lib/observability/dashboard-access";
+import type { AutomationTriggerOutcome } from "./lib/proposals/worker-dashboard-trigger";
 import { DashboardAccessControl } from "./lib/observability/dashboard-access-control";
 import {
   FUNNEL_REFUSAL,
@@ -241,6 +243,22 @@ const MISSING_UI_PAGE =
   "If you are running from source, build the UI first:\n" +
   "  bun run --filter @devintern/dashboard-ui build\n";
 
+/** Start a proposed automation run through the dashboard's own Run now handler. */
+async function runAutomationForProposal(
+  data: DashboardData,
+  automationId: string,
+  deps: AutomationRunDeps | undefined,
+  actor: string | undefined,
+): Promise<AutomationTriggerOutcome> {
+  const result = await handleRunAutomation(data, encodeURIComponent(automationId), deps, actor);
+  if (result.status < 300) return { ok: true, status: result.status, body: result.body };
+  const body = result.body as { error?: unknown } | undefined;
+  return {
+    ok: false,
+    error: typeof body?.error === "string" ? body.error : `HTTP ${result.status}`,
+  };
+}
+
 /** `GET /api/tasks/options` and `GET /api/tasks/:key` (kept out of the server's route body). */
 async function readTaskRoute(data: DashboardData, pathname: string): Promise<ApiResponse | null> {
   if (pathname === "/api/tasks/options") return handleTaskOptions();
@@ -285,6 +303,12 @@ export function startDashboardServer(
   const notifications = new DashboardNotifications(data.queueDbPath);
   const assistant = new AssistantService({
     ...options.assistant,
+    // Proposed automation runs start in this process, like the Run now button.
+    applyDeps: {
+      runAutomation: (automationId, actor) =>
+        runAutomationForProposal(data, automationId, options.automationDeps, actor),
+      ...options.assistant?.applyDeps,
+    },
     workspaceDir: data.workspaceDir,
     queueDbPath: data.queueDbPath,
   });
@@ -341,8 +365,9 @@ export function startDashboardServer(
   const routeWrite = async (
     request: Request,
     pathname: string,
-    caller: DashboardCaller,
+    access: { caller: DashboardCaller; level: DashboardAccessLevel | null },
   ): Promise<ApiResponse | Response> => {
+    const { caller } = access;
     if (request.method === "PATCH") {
       const taskUpdate = pathname.match(taskDetailPattern);
       if (taskUpdate) {
@@ -353,7 +378,7 @@ export function startDashboardServer(
     if (request.method !== "POST") {
       return { status: 405, body: { error: "method not allowed" } };
     }
-    const assistantWrite = await assistantRoutes.route(request, pathname);
+    const assistantWrite = await assistantRoutes.route(request, pathname, access);
     if (assistantWrite) {
       return assistantWrite;
     }
@@ -416,12 +441,13 @@ export function startDashboardServer(
     request: Request,
     pathname: string,
     params: URLSearchParams,
+    access: { caller: DashboardCaller; level: DashboardAccessLevel | null },
   ): Promise<Response | null> => {
     const notificationRead = notifications.routeGet(pathname, params);
     if (notificationRead) {
       return json(notificationRead);
     }
-    return assistantRoutes.route(request, pathname);
+    return assistantRoutes.route(request, pathname, access);
   };
 
   /**
@@ -431,7 +457,7 @@ export function startDashboardServer(
   const gateApi = async (
     request: Request,
     pathname: string,
-  ): Promise<Response | { caller: DashboardCaller }> => {
+  ): Promise<Response | { caller: DashboardCaller; level: DashboardAccessLevel | null }> => {
     let auth = authorize(request, pathname);
     if (!auth.ok && auth.reason === "host" && tailscale) {
       // An unknown Host may be a `tailscale serve` added after startup:
@@ -444,7 +470,7 @@ export function startDashboardServer(
       const body: DashboardAccessMeResponse = { caller: auth.caller, level: auth.level };
       return json({ status: 200, body });
     }
-    return { caller: auth.caller };
+    return { caller: auth.caller, level: auth.level };
   };
 
   const server = Bun.serve({
@@ -462,7 +488,7 @@ export function startDashboardServer(
         const auth = await gateApi(request, pathname);
         if (auth instanceof Response) return auth;
         if (request.method !== "GET") {
-          return toResponse(await routeWrite(request, pathname, auth.caller));
+          return toResponse(await routeWrite(request, pathname, auth));
         }
         if (pathname === "/api/health") {
           return json({ status: 200, body: { status: "ok", version: VERSION } });
@@ -527,7 +553,7 @@ export function startDashboardServer(
         if (pathname === "/api/agent-prs") {
           return json(handleAgentPrs(data, url.searchParams));
         }
-        const moduleRead = await routeModuleGet(request, pathname, url.searchParams);
+        const moduleRead = await routeModuleGet(request, pathname, url.searchParams, auth);
         if (moduleRead) {
           return moduleRead;
         }
