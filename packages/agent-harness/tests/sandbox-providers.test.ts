@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -60,6 +61,11 @@ const {
   refineGrantsAgainstDenies,
   resetNonoPackState,
 } = await import("../src/sandbox/providers/nono.js");
+
+/** Names of the nono browser dirs currently in the temp directory. */
+function nonoBrowserDirs(): Set<string> {
+  return new Set(readdirSync(tmpdir()).filter((n) => n.startsWith("devintern-nono-browser-")));
+}
 
 function policy(overrides: Partial<SandboxPolicy> = {}): SandboxPolicy {
   return {
@@ -470,21 +476,27 @@ describe("NonoSandboxProvider.wrapCommand", () => {
     expect(existsSync(profileDir)).toBe(false);
   });
 
-  test("cleanup removes the per-run browser dir on Linux", async () => {
-    if (process.platform !== "linux") return;
+  test("cleanup leaves no devintern-nono-browser-* dir behind", async () => {
+    const before = nonoBrowserDirs();
+    // An empty child env always gets the browser overlay on Linux.
     const wrapped = new NonoSandboxProvider(process.env).wrapCommand(
       "/usr/bin/claude",
       [],
-      policy(),
+      policy({ env: {} }),
     );
-    const browserDir = wrapped.args.find((a) => a.includes("devintern-nono-browser-"));
-    if (!browserDir) return; // no browser overlay applies in this environment
-    expect(existsSync(browserDir)).toBe(true);
+    const created = [...nonoBrowserDirs()].filter((d) => !before.has(d));
+    if (process.platform === "linux") {
+      expect(created).toHaveLength(1);
+      expect(wrapped.cleanup).toBeDefined();
+    } else {
+      expect(created).toHaveLength(0);
+    }
     await wrapped.cleanup?.();
-    expect(existsSync(browserDir)).toBe(false);
+    expect([...nonoBrowserDirs()].filter((d) => !before.has(d))).toEqual([]);
   });
 
   test("leaves a user-supplied AGENT_SANDBOX_NONO_PROFILE file untouched", async () => {
+    const before = nonoBrowserDirs();
     const dir = mkdtempSync(join(tmpdir(), "nono-user-profile-"));
     try {
       const file = join(dir, "profile.jsonc");
@@ -493,12 +505,13 @@ describe("NonoSandboxProvider.wrapCommand", () => {
       const wrapped = new NonoSandboxProvider(process.env).wrapCommand(
         "/usr/bin/claude",
         [],
-        policy(),
+        policy({ env: {} }),
       );
       expect(wrapped.args.slice(0, 3)).toEqual(["run", "--profile", file]);
       // Linux still has a per-run browser dir to remove; the user's file stays.
       await wrapped.cleanup?.();
       expect(existsSync(file)).toBe(true);
+      expect([...nonoBrowserDirs()].filter((d) => !before.has(d))).toEqual([]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

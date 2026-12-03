@@ -654,8 +654,11 @@ async function runWorkerDaemon(args: string[]): Promise<void> {
     process.env.DEVINTERN_WORKER_TRIAL = "1";
   }
 
-  pruneStaleTempDirs();
   const { runWorkspaceWorker } = await import("../workspace/workspace-worker");
+  // Sweep once the daemon is under way: on a host with thousands of stale dirs
+  // the synchronous removal would otherwise hold up startup. Only dirs older
+  // than a day are touched, so it cannot race the runs the daemon starts.
+  setImmediate(pruneStaleTempDirs);
   try {
     await startWorkspaceDaemon(runWorkspaceWorker, {
       workspacePath,
