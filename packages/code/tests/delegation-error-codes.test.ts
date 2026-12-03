@@ -110,6 +110,51 @@ describe("delegation command failures under --json", () => {
     expect(cap.err.join("\n")).toContain("Valid repos: backend, web");
   });
 
+  test("worker add: no retry command repeats a brief read from stdin", async () => {
+    for (const repoArgs of [["--repo", "bakend"], []]) {
+      const cap = capture();
+      let stdinReads = 0;
+      const args = [
+        "--workspace",
+        configPath,
+        ...repoArgs,
+        "--title",
+        "Fix it",
+        "--body-file",
+        "-",
+        "--json",
+      ];
+      const options = {
+        ...cap.options,
+        readStdin: () => {
+          stdinReads += 1;
+          return "brief";
+        },
+      };
+      expect(await runWorkerAdd(args, options)).toBe(1);
+      const document = cap.json();
+      expect(document.errorCode).toBe(repoArgs.length > 0 ? "unknown_repo" : "invalid_arguments");
+      // Run as written, `--body-file -` would hang on stdin or enqueue an empty brief.
+      expect(document.nextSteps.filter((step) => step.command.includes("--body-file -"))).toEqual(
+        [],
+      );
+      expect(document.nextSteps).toEqual([]);
+      expect(cap.err.join("\n")).toContain("Valid repos: backend, web");
+      expect(stdinReads).toBe(0);
+    }
+  });
+
+  test("worker add: a retry keeps a brief read from a file", async () => {
+    const cap = capture();
+    const briefPath = join(dir, "brief.md");
+    writeFileSync(briefPath, "brief");
+    const args = ["--workspace", configPath, "--repo", "bakend", "--title", "Fix it"];
+    expect(await runWorkerAdd([...args, "--body-file", briefPath, "--json"], cap.options)).toBe(1);
+    expect(cap.json().nextSteps[0]?.command).toBe(
+      `devintern worker add --workspace ${configPath} --repo backend --title 'Fix it' --body-file ${briefPath} --json`,
+    );
+  });
+
   test("worker add: invalid flags, an oversized body, and --wait without a worker", async () => {
     const badFlag = capture();
     expect(await runWorkerAdd(["--bogus", "--json"], badFlag.options)).toBe(1);

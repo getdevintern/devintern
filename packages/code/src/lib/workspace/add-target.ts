@@ -79,8 +79,17 @@ function capitalize(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-/** One retry step per repo, closest to the requested name first. */
-function repoSteps(args: readonly string[], names: readonly string[], requested?: string) {
+/**
+ * One retry step per repo, closest to the requested name first. None when the
+ * call cannot be repeated as a command (`args` undefined): the hints still
+ * list the valid names.
+ */
+function repoSteps(
+  args: readonly string[] | undefined,
+  names: readonly string[],
+  requested?: string,
+): NextStep[] {
+  if (!args) return [];
   const ordered = requested ? byClosestMatch(requested, names) : [...names];
   return ordered.map((name, index): NextStep => ({
     id: index === 0 ? "retry-repo" : `retry-repo-${name}`,
@@ -96,7 +105,7 @@ function repoSteps(args: readonly string[], names: readonly string[], requested?
 function resolveTargetRepo(
   config: WorkspaceConfig,
   requested: string | undefined,
-  args: readonly string[],
+  args: readonly string[] | undefined,
 ): Resolution<RepoConfig> {
   const names = config.repos.map((repo) => repo.name);
   if (requested) {
@@ -130,7 +139,7 @@ function resolveTeam(
   config: WorkspaceConfig,
   repo: string,
   add: AddOptions,
-  args: readonly string[],
+  args: readonly string[] | undefined,
 ): Resolution<string | undefined> {
   const result = resolveCredentialTeam(config, repo, add.team);
   if (result.ok) return { ok: true, value: result.team?.name };
@@ -147,11 +156,13 @@ function resolveTeam(
       ...(ambiguous
         ? { hints: ["   Pick whose credentials the task uses with --team <name>."] }
         : {}),
-      nextSteps: ordered.map((name, index) => ({
-        id: index === 0 ? "retry-team" : `retry-team-${name}`,
-        message: `Use team "${name}"'s credentials.`,
-        command: commandWithFlag(ADD_COMMAND, args, "--team", name),
-      })),
+      nextSteps: args
+        ? ordered.map((name, index) => ({
+            id: index === 0 ? "retry-team" : `retry-team-${name}`,
+            message: `Use team "${name}"'s credentials.`,
+            command: commandWithFlag(ADD_COMMAND, args, "--team", name),
+          }))
+        : [],
     },
   };
 }
@@ -227,6 +238,20 @@ export function loadAddWorkspace(configPath: string): Resolution<WorkspaceConfig
 }
 
 /**
+ * The arguments a retry command may repeat, or undefined when repeating them
+ * would not reproduce the call: a brief read from stdin (`--body-file -`, the
+ * MCP `delegate_task` path) is gone, so the command would hang or enqueue an
+ * empty brief, and a pinned agent is not a CLI flag.
+ */
+function retryableArgs(
+  add: AddOptions,
+  args: readonly string[],
+  agent: AgentSelection | undefined,
+): readonly string[] | undefined {
+  return add.bodyFile === "-" || agent ? undefined : args;
+}
+
+/**
  * Validate a new task's repo, team, and body. Validated before enqueue so a
  * typo or an ambiguous fixed-team setup fails here, not later in the worker.
  *
@@ -241,9 +266,10 @@ export function resolveAddTarget(
   args: readonly string[],
   context: { readStdin: () => string; env: NodeJS.ProcessEnv; agent?: AgentSelection },
 ): Resolution<AddTarget> {
-  const repo = resolveTargetRepo(config, add.repo, args);
+  const retryArgs = retryableArgs(add, args, context.agent);
+  const repo = resolveTargetRepo(config, add.repo, retryArgs);
   if (!repo.ok) return repo;
-  const team = resolveTeam(config, repo.value.name, add, args);
+  const team = resolveTeam(config, repo.value.name, add, retryArgs);
   if (!team.ok) return team;
   const body = resolveInjectedBody(add, context.readStdin);
   if (!body.ok) return body;

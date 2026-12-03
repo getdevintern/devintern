@@ -35,6 +35,8 @@ This applies to `worker add`, `worker wait`, `worker task show|update`, `worker 
 }
 ```
 
+When the brief came from stdin (`--body-file -`), a repo or team failure has no retry command, because running it again would not pass the brief. Pick a name from the valid ones listed in the error and send the brief again.
+
 The [`devintern mcp`](./agent-skills.md#use-devintern-from-your-coding-agent-mcp) tools return the same `{ errorCode, message, nextSteps }` as `structuredContent` on a failed call (`isError: true`), next to the message as text.
 
 ## Error codes

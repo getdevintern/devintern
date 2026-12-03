@@ -234,11 +234,11 @@ describe("delegate_task", () => {
       errorCode: "unknown_repo",
       message: expect.stringContaining('Unknown repo "mobile"'),
     });
-    const steps = unknownRepo.structuredContent?.nextSteps as { id: string; command: string }[];
-    expect(steps.map((step) => step.command)).toEqual([
-      expect.stringMatching(/^devintern worker add --workspace \S+ --repo web --title X /),
-      expect.stringMatching(/^devintern worker add --workspace \S+ --repo backend --title X /),
-    ]);
+    // No shell retry: the brief went in on stdin and the agent choice is not a
+    // flag, so `worker add ... --body-file -` would hang or enqueue an empty
+    // brief. The message lists the valid repos to retry delegate_task with.
+    expect(unknownRepo.structuredContent?.nextSteps).toEqual([]);
+    expect(textOf(unknownRepo)).toContain("Valid repos: backend, web");
     const tooLong = await call(client, "delegate_task", {
       repo: "backend",
       title: "X",
