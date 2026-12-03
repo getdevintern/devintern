@@ -4,13 +4,15 @@ sidebarLabel: "Agent Skills"
 description: "Use when you want Codex or Claude Code to set up a DevIntern worker, configure a workspace, delegate tasks, file a bug report, or inspect the worker through MCP."
 section: "Automation"
 order: 1
-dateModified: 2026-12-02
+dateModified: 2026-12-03
 tags: ["skills", "codex", "claude-code", "worker", "mcp"]
 ---
 
 # DevIntern Agent Skills
 
 DevIntern ships four skills that teach your coding agent how to operate a DevIntern worker. Use them to set up DevIntern from a chat, maintain a workspace, hand agreed implementation work to a worker that can return a pull request, or file a useful bug report.
+
+To use the worker as a background teammate for your coding session, start with [Hand Work Off from Your Coding Agent](agent-handoff.md).
 
 ## Install
 
@@ -86,6 +88,8 @@ Installing a skill gives your agent instructions. It does not install DevIntern,
 The skills operate DevIntern Code. DevIntern PM and PM Desktop setup use their own [quick start](../pm/quick-start.md).
 
 ## Use DevIntern from your coding agent (MCP)
+
+This server is optional: the skills work through the `devintern` CLI without it. See [when the MCP server helps](agent-handoff.md#optional-mcp-server).
 
 `devintern mcp` runs a [Model Context Protocol](https://modelcontextprotocol.io/) server, so your coding agent can read the worker's runs, queue, logs, and configuration directly, propose changes, and delegate tasks. A config edit, a task proposal, or an automation run is stored as a proposal that you review and apply. The delegation and queue-control tools act directly, like the matching CLI commands: they enqueue an ad-hoc task, wait for it, edit or cancel one that is already queued, or clear a harness usage limit.
 

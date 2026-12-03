@@ -25,7 +25,7 @@ Pair with **[`@getdevintern/pm`](https://www.npmjs.com/package/@getdevintern/pm)
 On Linux and macOS, one command installs [Bun](https://bun.sh) if it is missing, then DevIntern ([details](https://devintern.com/docs/code/quick-start#1-install)):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/getdevintern/devintern/main/scripts/install.sh | sh
+curl -fsSL https://devintern.com/install.sh | sh
 ```
 
 Or, with Bun or npm already installed:
