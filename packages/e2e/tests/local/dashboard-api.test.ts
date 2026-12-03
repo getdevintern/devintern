@@ -419,6 +419,21 @@ test.skipIf(!builtCli)(
       ).toEqual({ chats: [] });
       const stream = await fetch(`${dashboard.baseUrl}/api/assistant/chat/none/stream`);
       expect(stream.status).toBe(204);
+
+      // Proposal actions: an unknown id is 404 with an error, a malformed one 400.
+      const unknown = await fetch(
+        `${dashboard.baseUrl}/api/assistant/proposals/p_0000000000/apply`,
+        { method: "POST", headers: dashboardWriteHeaders(dashboard.baseUrl) },
+      );
+      expect(unknown.status).toBe(404);
+      expect(await unknown.json()).toEqual({
+        error: "No proposal p_0000000000.",
+      });
+      const malformed = await fetch(
+        `${dashboard.baseUrl}/api/assistant/proposals/not-an-id/discard`,
+        { method: "POST", headers: dashboardWriteHeaders(dashboard.baseUrl) },
+      );
+      expect(malformed.status).toBe(400);
     } finally {
       await dashboard?.stop().catch(() => undefined);
       await worker.dispose();

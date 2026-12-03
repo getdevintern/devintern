@@ -185,7 +185,14 @@ export function AssistantChat({
           >
             <p>Something went wrong: {error.message || "the reply failed."}</p>
             <div className="flex gap-2">
-              <Button type="button" size="xs" variant="outline" onClick={() => void regenerate()}>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={paused}
+                title={pausedNotice ?? undefined}
+                onClick={() => void regenerate()}
+              >
                 Retry
               </Button>
               <Button type="button" size="xs" variant="ghost" onClick={clearError}>

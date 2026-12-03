@@ -7,7 +7,8 @@
  * - `act`: queue, retry, and cancel work, run automations, report problems,
  *   resolve and mute notifications (a muted group stops Slack/email delivery
  *   for everyone, not just this inbox);
- * - `admin`: change the worker's configuration (assistant config proposals).
+ * - `admin`: change the worker's configuration (assistant config proposals)
+ *   and use the assistant itself.
  *
  * Grants come from `[dashboard.access]` (see {@link DashboardAccessSettings}):
  * a local caller is always admin, a token has the level it was created with,
@@ -166,10 +167,19 @@ export const DASHBOARD_ROUTE_LEVELS: readonly DashboardRouteLevel[] = [
   { method: "POST", pattern: /^\/api\/automations\/[^/]+\/run$/, level: "act" },
   { method: "POST", pattern: /^\/api\/runs\/[^/]+\/report\/preview$/, level: "act" },
   { method: "POST", pattern: /^\/api\/reports(\/preview)?$/, level: "act" },
+  // Assistant proposals: delegating a proposed task or running a proposed
+  // automation is `act`, like the same buttons elsewhere. Applying or
+  // discarding a config proposal needs admin, checked in the handler once
+  // the proposal's kind is known.
+  {
+    method: "POST",
+    pattern: /^\/api\/assistant\/proposals\/[^/]+\/(apply|discard)$/,
+    level: "act",
+  },
   // Assistant: chatting runs a harness with a shell on the worker host, and
-  // the chats can hold workspace details, so every assistant route (status,
-  // chat list and history, reply stream, chat, stop) needs admin. Listed
-  // explicitly so no GET falls through to the `read` default.
+  // the chats can hold workspace details, so every other assistant route
+  // (status, chat list and history, reply stream and its replay, chat, stop)
+  // needs admin. Listed explicitly so no GET falls through to the `read` default.
   { method: "GET", pattern: /^\/api\/assistant\//, level: "admin" },
   { method: "POST", pattern: /^\/api\/assistant\//, level: "admin" },
 ];

@@ -393,6 +393,13 @@ export interface AssistantSettings {
    * (`allow_unsandboxed`, default false). Turns skip permission prompts.
    */
   allowUnsandboxed?: boolean;
+  /**
+   * Apply the assistant's workspace config proposals as soon as they are
+   * validated and stored, with the same checks as the Apply button
+   * (`auto_apply`, default false). Task and automation proposals still wait
+   * for a click.
+   */
+  autoApply?: boolean;
 }
 
 /** Parsed and validated `workspace.toml`. */

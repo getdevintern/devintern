@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import {
   chmodSync,
   mkdtempSync,
@@ -362,6 +363,31 @@ describe("applying a config proposal", () => {
       status: "pending",
       lastError: expect.stringContaining("Conflict"),
     });
+  });
+
+  test("refuses a stored proposal whose text was changed after it was proposed", async () => {
+    const id = proposeTtlChange();
+    const db = new Database(workspaceDbPath(workspaceDir));
+    try {
+      const row = db
+        .query<{ payload: string }, [string]>(
+          "SELECT payload FROM assistant_proposals WHERE id = ?",
+        )
+        .get(id)!;
+      const payload = JSON.parse(row.payload) as { text: string };
+      payload.text = payload.text.replace("worktrees_ttl_days = 5", "worktrees_ttl_days = 1");
+      db.query("UPDATE assistant_proposals SET payload = ? WHERE id = ?").run(
+        JSON.stringify(payload),
+        id,
+      );
+    } finally {
+      db.close();
+    }
+    const outcome = await applyProposal({ workspaceDir, store }, id);
+    expect(outcome).toMatchObject({ ok: false, code: "failed" });
+    if (!outcome.ok) expect(outcome.error).toContain("no longer matches the diff");
+    expect(readFileSync(configPath, "utf8")).toBe(WORKSPACE_TOML);
+    expect(store.get(id)?.status).toBe("pending");
   });
 
   test("writes atomically with the file's permissions, and a second apply is refused", async () => {

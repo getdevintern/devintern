@@ -2,18 +2,15 @@
  * Usage-limit gate for assistant turns. The assistant shares the worker's
  * subscription, so it reads and records the same per-harness pause the
  * worker uses: the in-process `WorkerFailover` when the dashboard runs inside
- * the worker, and the `rate_limit:<harness>` windows in the workspace DB
- * otherwise (and in addition, for limits another process recorded).
- *
- * TODO(local-add-devintern-mcp-server-for-configuring): once the `devintern
- * mcp` task lands its persisted usage state for `get_usage_status`, read it
- * here instead of the raw `rate_limit:*` rows.
+ * the worker, and the shared usage status (`buildUsageStatus`, the same
+ * state the `get_usage_status` MCP tool and `worker add` read) otherwise,
+ * and in addition, for limits another process recorded.
  */
 
 import { resetHintToMs } from "@devintern/agent-harness";
 import type { UsageLimitError } from "@devintern/agent-harness";
 
-import { readDashboardFailoverState } from "../observability/dashboard-db";
+import { buildUsageStatus } from "../observability/usage-status";
 import { WebhookQueue } from "../state/webhook-queue";
 import { getWorkerFailover } from "../worker/failover";
 import { usageLimitRetryAt } from "../worker/usage-limit-protocol";
@@ -37,12 +34,14 @@ function hintFrom(error: UsageLimitError, now: number): UsageLimitHint {
 }
 
 /**
- * The worker's usage-limit state for the workspace DB at `queueDbPath`.
+ * The worker's usage-limit state for a workspace.
  *
- * @param queueDbPath - Workspace DB holding the `rate_limit:*` windows
+ * @param workspaceDir - Workspace home (its harness chain)
+ * @param queueDbPath - Workspace DB holding the usage-limit windows
  * @param now - Clock (tests)
  */
 export function workerUsageLimits(
+  workspaceDir: string,
   queueDbPath: string,
   now: () => number = Date.now,
 ): AssistantUsageLimits {
@@ -50,8 +49,11 @@ export function workerUsageLimits(
     limitedUntil(harness) {
       const current = now();
       const inProcess = getWorkerFailover()?.limitedUntil(harness) ?? null;
-      const persisted = readDashboardFailoverState(queueDbPath)?.rateLimits[harness];
-      const until = Math.max(inProcess ?? 0, persisted ?? 0);
+      const shared = buildUsageStatus(workspaceDir, queueDbPath, current).harnesses.find(
+        (entry) => entry.name === harness,
+      )?.limitedUntil;
+      const persisted = shared ? Date.parse(shared) : 0;
+      const until = Math.max(inProcess ?? 0, Number.isFinite(persisted) ? persisted : 0);
       return until > current ? until : null;
     },
     record(harness, error) {

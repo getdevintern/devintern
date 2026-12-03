@@ -11,6 +11,7 @@
 
 import { isStaleApplying, STALE_APPLY_MS } from "../state/proposals";
 import type { Proposal, ProposalStore, TaskProposalPayload } from "../state/proposals";
+import { MAX_INJECTED_BODY_CHARS } from "../workspace/injected-enqueue";
 import { workspaceConfigPath } from "../workspace/paths";
 import { applyWorkspaceConfigProposal } from "./apply-config";
 import type { ApplyStepResult, ConfigApplyOptions } from "./apply-config";
@@ -25,14 +26,23 @@ export interface ApplyDeps {
     workspaceDir: string,
     payload: TaskProposalPayload,
     proposalId: string,
+    actor?: string,
   ) => Promise<ApplyStepResult>;
   /**
    * Start an automation like the dashboard's Run now. Defaults to the
    * running worker's dashboard route; the dashboard itself passes
    * `handleRunAutomation` with its own data.
    */
-  runAutomation?: (automationId: string) => Promise<AutomationTriggerOutcome>;
+  runAutomation?: (automationId: string, actor?: string) => Promise<AutomationTriggerOutcome>;
   config?: ConfigApplyOptions;
+}
+
+/** Who applies, and a person's edits to a task proposal before it is delegated. */
+export interface ApplyRequest {
+  /** Recorded on the proposal and on the task it queues (default `cli`). */
+  actor?: string;
+  /** Replacement title and body for a `task` proposal (ignored for other kinds). */
+  taskEdits?: { title: string; body: string };
 }
 
 export type ApplyOutcome =
@@ -47,6 +57,7 @@ export async function enqueueTaskLikeWorkerAdd(
   workspaceDir: string,
   payload: TaskProposalPayload,
   proposalId: string,
+  actor?: string,
 ): Promise<ApplyStepResult> {
   const { runWorkerAdd } = await import("../workspace/add-command");
   const stdout: string[] = [];
@@ -67,6 +78,7 @@ export async function enqueueTaskLikeWorkerAdd(
     ],
     {
       readStdin: () => payload.body,
+      ...(actor ? { actor } : {}),
       log: (message) => stdout.push(message),
       error: (message) => stderr.push(message),
     },
@@ -91,11 +103,15 @@ export async function enqueueTaskLikeWorkerAdd(
   return { ok: true, result: { summary, detail } };
 }
 
-async function runAutomationStep(deps: ApplyDeps, automationId: string): Promise<ApplyStepResult> {
+async function runAutomationStep(
+  deps: ApplyDeps,
+  automationId: string,
+  actor: string | undefined,
+): Promise<ApplyStepResult> {
   const trigger =
     deps.runAutomation ??
     ((id: string) => triggerAutomationViaWorkerDashboard(deps.workspaceDir, id));
-  const outcome = await trigger(automationId);
+  const outcome = await trigger(automationId, actor);
   if (!outcome.ok) return { ok: false, error: outcome.error };
   return {
     ok: true,
@@ -106,18 +122,43 @@ async function runAutomationStep(deps: ApplyDeps, automationId: string): Promise
   };
 }
 
-function applyStep(deps: ApplyDeps, proposal: Proposal): Promise<ApplyStepResult> {
+/** The task payload with a person's edits applied, or why the edits are invalid. */
+function editedTaskPayload(
+  payload: TaskProposalPayload,
+  edits: ApplyRequest["taskEdits"],
+): TaskProposalPayload | { error: string } {
+  if (!edits) return payload;
+  const title = edits.title.trim();
+  if (!title) return { error: "The task title must not be empty." };
+  if (title.length > 200) return { error: "The task title must be at most 200 characters." };
+  if (edits.body.length > MAX_INJECTED_BODY_CHARS) {
+    return {
+      error: `The task description is too large (${edits.body.length} chars; maximum ${MAX_INJECTED_BODY_CHARS}).`,
+    };
+  }
+  return { ...payload, title, body: edits.body };
+}
+
+function applyStep(
+  deps: ApplyDeps,
+  proposal: Proposal,
+  request: ApplyRequest,
+): Promise<ApplyStepResult> {
   switch (proposal.kind) {
     case "workspace_config":
       return applyWorkspaceConfigProposal(deps.workspaceDir, proposal.payload, deps.config);
-    case "task":
+    case "task": {
+      const payload = editedTaskPayload(proposal.payload, request.taskEdits);
+      if ("error" in payload) return Promise.resolve({ ok: false, error: payload.error });
       return (deps.enqueueTask ?? enqueueTaskLikeWorkerAdd)(
         deps.workspaceDir,
-        proposal.payload,
+        payload,
         proposal.id,
+        request.actor,
       );
+    }
     case "run_automation":
-      return runAutomationStep(deps, proposal.payload.automationId);
+      return runAutomationStep(deps, proposal.payload.automationId, request.actor);
   }
 }
 
@@ -144,14 +185,18 @@ function notPending(proposal: Proposal): ApplyOutcome {
  * once its claim is stale: a config proposal whose text is already on disk is
  * recorded as applied, a task is deduplicated by its idempotency key.
  */
-export async function applyProposal(deps: ApplyDeps, id: string): Promise<ApplyOutcome> {
+export async function applyProposal(
+  deps: ApplyDeps,
+  id: string,
+  request: ApplyRequest = {},
+): Promise<ApplyOutcome> {
   const proposal = deps.store.get(id);
   if (!proposal) return { ok: false, code: "not_found", error: `No proposal ${id}.` };
   const claimable = proposal.status === "pending" || isStaleApplying(proposal);
   if (!claimable || !deps.store.claim(id)) return notPending(deps.store.get(id) ?? proposal);
   let step: ApplyStepResult;
   try {
-    step = await applyStep(deps, proposal);
+    step = await applyStep(deps, proposal, request);
   } catch (error) {
     step = { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
@@ -159,7 +204,7 @@ export async function applyProposal(deps: ApplyDeps, id: string): Promise<ApplyO
     deps.store.release(id, step.error);
     return { ok: false, code: step.conflict ? "conflict" : "failed", error: step.error };
   }
-  deps.store.markApplied(id, step.result);
+  deps.store.markApplied(id, step.result, Date.now(), request.actor ?? "cli");
   const applied = deps.store.get(id);
   return applied
     ? { ok: true, proposal: applied }
@@ -167,10 +212,14 @@ export async function applyProposal(deps: ApplyDeps, id: string): Promise<ApplyO
 }
 
 /** Discard a pending proposal (kept as history). */
-export function discardProposal(store: ProposalStore, id: string): ApplyOutcome {
+export function discardProposal(
+  store: ProposalStore,
+  id: string,
+  actor: string = "cli",
+): ApplyOutcome {
   const proposal = store.get(id);
   if (!proposal) return { ok: false, code: "not_found", error: `No proposal ${id}.` };
-  if (!store.discard(id)) {
+  if (!store.discard(id, Date.now(), actor)) {
     return {
       ok: false,
       code: "not_pending",

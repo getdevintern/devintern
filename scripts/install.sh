@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install DevIntern Code (`devintern`) on Linux or macOS.
 #
-#   curl -fsSL https://raw.githubusercontent.com/getdevintern/devintern/main/scripts/install.sh | sh
+#   curl -fsSL https://devintern.com/install.sh | sh
 #
 # Installs Bun when it is missing, installs @getdevintern/code globally with
 # Bun, and puts Bun's global bin directory on PATH for future shells. Safe to

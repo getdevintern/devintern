@@ -72,12 +72,29 @@ Interactive runs are free with no signup. Unattended automation starts with a 14
   <img src="https://cdn.simpleicons.org/opencode/000000/ffffff" height="22" alt="OpenCode" title="OpenCode" />
 </p>
 
+## Hand work off from your coding agent
+
+DevIntern is also a background worker for your Claude Code, Codex, or Cursor session. When you agree on a follow-up, your agent hands it to the worker and keeps going with you. The worker implements it in its own checkout, opens a pull request, and reports back with the PR link, a summary, and any checks it could not run. Once your worker is [set up](#set-up-your-worker), install the skills in Claude Code with one command:
+
+```bash
+claude plugin marketplace add getdevintern/devintern && claude plugin install devintern@devintern
+```
+
+```text
+You:    Hand the retry fix to DevIntern and keep going on the parser.
+Claude: Queued local-fix-checkout-retry on backend. Back to the parser…
+You:    Is the retry fix done?
+Claude: Yes: PR https://github.com/acme/backend/pull/482 is open. No verification caveats.
+```
+
+[Hand work off from your coding agent](docs/code/agent-handoff.md) covers when to delegate, Codex setup, parallel tasks, and the optional MCP server.
+
 ## Set up your worker
 
 Start in a Git repository on the machine that will run the worker. You need access to your tracker and source-control host. Install DevIntern (and [Bun](https://bun.sh), if it is missing) with one command, or follow the [manual steps](docs/code/quick-start.md#install-manually):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/getdevintern/devintern/main/scripts/install.sh | sh
+curl -fsSL https://devintern.com/install.sh | sh
 ```
 
 Then install a coding agent and run the guided setup:
