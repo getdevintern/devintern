@@ -11,6 +11,22 @@ dateModified: 2026-12-03
 
 The [dashboard](./dashboard.md) includes a chat assistant. Ask it how to change your workspace configuration or automations, explain why a run failed, or summarize the agent's open PRs. Chats are saved in the workspace database, and a reply keeps running if you reload the page.
 
+## What to ask
+
+An empty chat offers a few starter prompts. Some practical requests:
+
+| Goal                      | Example                                                                                  |
+| ------------------------- | ---------------------------------------------------------------------------------------- |
+| Suggest automations       | "Suggest automations for my repositories."                                               |
+| Add an automation         | "Add a weekly dependency-update automation for web-app, Mondays at 09:00."               |
+| Add a repository          | "Add github.com/acme/api to my workspace."                                               |
+| Connect a task tracker    | "Connect our Linear team ENG and route its tickets to the api repo."                     |
+| Change routing            | "Route frontend tickets to the web-app repo."                                            |
+| Troubleshoot              | "Why wasn't my last task picked up?" or "Why did run #42 fail?"                          |
+| Hand off work             | "Create a task to fix the flaky checkout test in web-app."                               |
+
+The assistant proposes configuration changes and tasks as cards you review and apply. It never needs your tokens: when a tracker or repository needs credentials, it tells you which variables to set in `~/.devintern/.env`.
+
 ## What it can do
 
 The assistant is one of your installed agent CLIs, running on the worker machine inside an [agent sandbox](./sandboxing.md). It runs without permission prompts. In the sandbox it can:

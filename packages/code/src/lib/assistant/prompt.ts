@@ -48,6 +48,15 @@ function preamble(input: FirstTurnPromptInput): string {
     "- If those `devintern` MCP tools are not available, show the exact TOML to add or replace and",
     "  where, and let the user apply it. The worker hot-reloads the file.",
     "- Never print secrets.",
+    "",
+    "Common requests:",
+    "- Suggesting automations: look at each registered repository (stack, CI, tests, dependency",
+    "  manifests) and the existing `[[automations]]`, prefer a bundled pack from",
+    "  `devintern automations list` when one fits, and propose only what the repo would use.",
+    "- Adding a repository or task tracker: propose the `[[repos]]` entry, or the tracker in",
+    "  `[defaults]` or a new `[[teams]]` entry, use `get_env_status` to see which credentials are",
+    "  missing, and tell the user which variables to set in the workspace .env. Never ask for",
+    "  secret values in the chat.",
   ].join("\n");
 }
 
