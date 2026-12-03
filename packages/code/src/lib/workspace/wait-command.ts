@@ -221,6 +221,77 @@ function resolveTasks(
   return { tasks, unknown };
 }
 
+/** The `worker wait --json` body. */
+interface WorkerWaitDocument {
+  tasks: WaitedTask[];
+  timedOut: boolean;
+}
+
+/** Settings of {@link waitForTaskKeys}. */
+interface WaitForTaskKeysSettings {
+  mode: "all" | "any";
+  /** Deadline in seconds; `0` = no limit, undefined = the default. */
+  timeoutSeconds?: number;
+  /** Flag named in the timeout hint. */
+  timeoutFlag: string;
+  /** Progress sink. */
+  status: (message: string) => void;
+  restartGraceMs?: number;
+  pollIntervalMs?: number;
+  /** Stop waiting early (an MCP request cancelled by its client). */
+  signal?: AbortSignal;
+}
+
+/** How {@link waitForTaskKeys} ended. */
+type WaitForTaskKeysOutcome =
+  | { kind: "unknown"; unknown: string[]; message: string }
+  | { kind: "waited"; document: WorkerWaitDocument; reports: TaskReport[]; exitCode: number };
+
+/**
+ * Wait on ad-hoc tasks by key and build the `worker wait --json` body. Shared
+ * by `worker wait` and the MCP `wait_for_tasks` tool. Unknown keys are
+ * reported together before any waiting.
+ *
+ * @param store - Workspace queue store
+ * @param workspaceDir - Workspace home
+ * @param taskKeys - Keys to wait on, de-duplicated by the caller
+ * @param settings - Mode, deadline, and sinks
+ */
+export async function waitForTaskKeys(
+  store: InjectedTaskStore,
+  workspaceDir: string,
+  taskKeys: readonly string[],
+  settings: WaitForTaskKeysSettings,
+): Promise<WaitForTaskKeysOutcome> {
+  const { tasks, unknown } = resolveTasks(store, taskKeys);
+  if (unknown.length > 0) {
+    const message = `Unknown ad-hoc task key${unknown.length > 1 ? "s" : ""}: ${unknown.join(", ")}`;
+    return { kind: "unknown", unknown, message };
+  }
+  settings.status(
+    `⏳ Waiting for ${tasks.length === 1 ? tasks[0].taskKey : `${tasks.length} tasks`}` +
+      `${settings.mode === "any" && tasks.length > 1 ? " (any)" : ""} (Ctrl-C to detach)...`,
+  );
+  const ends = await waitForTasks(
+    tasks.map((task) => ({ id: task.id, taskKey: task.taskKey, repo: task.repo })),
+    {
+      store,
+      selectedDir: workspaceDir,
+      status: settings.status,
+      timeoutSeconds: settings.timeoutSeconds,
+      timeoutFlag: settings.timeoutFlag,
+      mode: settings.mode,
+      restartGraceMs: settings.restartGraceMs,
+      pollIntervalMs: settings.pollIntervalMs,
+      signal: settings.signal,
+    },
+  );
+  return {
+    kind: "waited",
+    ...summarize(tasks, ends, { mode: settings.mode, workspaceDir, store }),
+  };
+}
+
 /** Run `worker wait`. Returns the process exit code. */
 export async function runWorkerWait(
   args: string[],
@@ -252,49 +323,42 @@ export async function runWorkerWait(
   }
   const store = new InjectedTaskStore(workspaceDbPath(workspaceDir));
   try {
-    const { tasks, unknown } = resolveTasks(store, wait.taskKeys);
-    if (unknown.length > 0) {
-      const message = `Unknown ad-hoc task key${unknown.length > 1 ? "s" : ""}: ${unknown.join(", ")}`;
-      error(`❌ ${message}.`);
+    const outcome = await waitForTaskKeys(store, workspaceDir, wait.taskKeys, {
+      mode: wait.mode,
+      timeoutSeconds: wait.timeoutSeconds,
+      timeoutFlag: "--timeout",
+      status,
+      restartGraceMs: options.restartGraceMs,
+      pollIntervalMs: options.waitPollIntervalMs,
+    });
+    if (outcome.kind === "unknown") {
+      error(`❌ ${outcome.message}.`);
       error("   List queued tasks with `devintern worker queue`.");
-      if (wait.json) log(JSON.stringify({ tasks: [], timedOut: false, unknown, error: message }));
+      if (wait.json) {
+        log(
+          JSON.stringify({
+            tasks: [],
+            timedOut: false,
+            unknown: outcome.unknown,
+            error: outcome.message,
+          }),
+        );
+      }
       return WAIT_USAGE_EXIT_CODE;
     }
-    status(
-      `⏳ Waiting for ${tasks.length === 1 ? tasks[0].taskKey : `${tasks.length} tasks`}` +
-        `${wait.mode === "any" && tasks.length > 1 ? " (any)" : ""} (Ctrl-C to detach)...`,
-    );
-    const ends = await waitForTasks(
-      tasks.map((task) => ({ id: task.id, taskKey: task.taskKey, repo: task.repo })),
-      {
-        store,
-        selectedDir: workspaceDir,
-        status,
-        timeoutSeconds: wait.timeoutSeconds,
-        timeoutFlag: "--timeout",
-        mode: wait.mode,
-        restartGraceMs: options.restartGraceMs,
-        pollIntervalMs: options.waitPollIntervalMs,
-      },
-    );
-    return report(tasks, ends, { wait, workspaceDir, store, log, error });
+    printWaitOutcome(outcome.document, outcome.reports, { json: wait.json, log, error });
+    return outcome.exitCode;
   } finally {
     store.close();
   }
 }
 
-/** Print the outcome of the wait and return its exit code. */
-function report(
+/** Decide each task's report, the `--json` body, and the exit code. */
+function summarize(
   tasks: readonly InjectedTask[],
   ends: Map<number, TaskWaitEnd>,
-  ctx: {
-    wait: WaitArgs;
-    workspaceDir: string;
-    store: InjectedTaskStore;
-    log: (message: string) => void;
-    error: (message: string) => void;
-  },
-): number {
+  ctx: { mode: "all" | "any"; workspaceDir: string; store: InjectedTaskStore },
+): { document: WorkerWaitDocument; reports: TaskReport[]; exitCode: number } {
   const reports: TaskReport[] = [];
   const entries: WaitedTask[] = [];
   for (const task of tasks) {
@@ -304,28 +368,33 @@ function report(
       reports.push(taskReport);
       entries.push(taskReport.entry);
     } else {
-      // `--any`: a task still in flight is listed with its current status.
+      // `--any` (or a cancelled wait): a task still in flight is listed with its current status.
       const current = ctx.store.getById(task.id) ?? task;
       entries.push({ taskKey: task.taskKey, status: current.status });
     }
   }
-  const exitCode =
-    ctx.wait.mode === "any" ? (reports[0]?.exitCode ?? 1) : combinedExitCode(reports);
+  const exitCode = ctx.mode === "any" ? (reports[0]?.exitCode ?? 1) : combinedExitCode(reports);
   const timedOut = reports.some((taskReport) => taskReport.timedOut);
-  if (ctx.wait.json) {
-    ctx.log(JSON.stringify({ tasks: entries, timedOut }));
-  } else {
-    for (const taskReport of reports) {
-      const sink = taskReport.exitCode === 0 ? ctx.log : ctx.error;
-      for (const line of taskReport.lines) sink(line);
-    }
-  }
-  if (ctx.wait.json) {
+  return { document: { tasks: entries, timedOut }, reports, exitCode };
+}
+
+/** Print the outcome of the wait. */
+function printWaitOutcome(
+  document: WorkerWaitDocument,
+  reports: readonly TaskReport[],
+  ctx: { json: boolean; log: (message: string) => void; error: (message: string) => void },
+): void {
+  if (ctx.json) {
+    ctx.log(JSON.stringify(document));
     for (const taskReport of reports) {
       if (taskReport.timedOut || taskReport.entry.status === "failed") {
         for (const line of taskReport.lines) ctx.error(line);
       }
     }
+    return;
   }
-  return exitCode;
+  for (const taskReport of reports) {
+    const sink = taskReport.exitCode === 0 ? ctx.log : ctx.error;
+    for (const line of taskReport.lines) sink(line);
+  }
 }

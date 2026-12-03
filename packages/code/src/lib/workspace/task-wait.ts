@@ -83,6 +83,8 @@ export interface TaskWaitSettings {
   pollIntervalMs?: number;
   /** `any` returns once one task ends; `all` (default) waits for every task. */
   mode?: "all" | "any";
+  /** Stop early: the tasks that ended so far are returned (possibly none). */
+  signal?: AbortSignal;
 }
 
 /**
@@ -271,7 +273,7 @@ function pollOnce(
  * @param targets - Tasks to wait on, in the caller's order
  * @param settings - Store, workspace, sinks, deadline, and mode
  * @returns Each target's end, keyed by row id; with `any`, only the tasks that
- *   ended (at least one)
+ *   ended (at least one). After `signal` aborts, only the tasks that ended.
  */
 export async function waitForTasks(
   targets: readonly WaitTarget[],
@@ -285,7 +287,7 @@ export async function waitForTasks(
     pollOnce(states, settings, deadline);
     const ended = states.filter((state) => state.end);
     const done = settings.mode === "any" ? ended.length > 0 : ended.length === states.length;
-    if (done) {
+    if (done || settings.signal?.aborted) {
       return new Map(ended.map((state) => [state.target.id, state.end!]));
     }
     await new Promise((resolveWait) => setTimeout(resolveWait, pollIntervalMs));

@@ -6,6 +6,10 @@ import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/
 export interface McpContext {
   /** Workspace home (`--workspace`, `DEVINTERN_WORKSPACE_DIR`, or `~/.devintern`). */
   workspaceDir: string;
+  /** Environment read for `DEVINTERN_RUN_ID` (default: `process.env`); injectable for tests. */
+  env?: NodeJS.ProcessEnv;
+  /** How often `wait_for_tasks` re-reads task rows (default 1 s); injectable for tests. */
+  waitPollIntervalMs?: number;
 }
 
 /** Tools that only read state. */
