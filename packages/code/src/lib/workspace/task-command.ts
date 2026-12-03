@@ -21,6 +21,8 @@ import { formatTaskResultLines } from "./task-result";
 import { InjectedTaskEditError, parseAgentEdit, updateInjectedTask } from "./task-update";
 import { loadWorkspaceConfig } from "./config";
 import { injectedDependenciesUnsupported } from "./worker-mode";
+import { mergeUnobservableRepos } from "./dependency-hosts";
+import type { InjectedTaskEditOptions } from "./task-update";
 import { resolveWorkspaceDir, workspaceConfigPath, workspaceDbPath } from "./paths";
 
 export interface WorkerTaskCommandOptions {
@@ -48,10 +50,10 @@ export function workerTaskUsage(): string {
     "  --title <text>         New title",
     "  --body <text>          New description",
     "  --body-file <path>     Read the description from a file ('-' for stdin)",
-    "  --after <taskKey>      Add a dependency (same repo); repeatable",
+    "  --after <taskKey>      Add a dependency (any repo in the workspace); repeatable",
     "  --remove-after <key>   Remove a dependency; repeatable",
     "  --clear-after          Remove every dependency",
-    "  --stack                Stack on an unmerged dependency's branch",
+    "  --stack                Stack on an unmerged same-repo dependency's branch",
     "  --wait-merge           Wait until every dependency's PR merged",
     "  --harness <name>       Pin the task (and later resumes) to this agent",
     "  --model <model>        Model for the pinned harness",
@@ -195,13 +197,18 @@ function resolveSelectedWorkspace(
   return { dir, configPath };
 }
 
-/** Why dependencies are refused in this workspace, or undefined when allowed. */
-function dependenciesUnsupportedFor(configPath: string): string | undefined {
+/** Workspace facts that refuse some dependencies (automations-only mode, unobservable merges). */
+function dependencyPolicyFor(configPath: string): InjectedTaskEditOptions {
   try {
-    return injectedDependenciesUnsupported(loadWorkspaceConfig(configPath));
+    const config = loadWorkspaceConfig(configPath);
+    const unsupported = injectedDependenciesUnsupported(config);
+    return {
+      ...(unsupported !== undefined ? { dependenciesUnsupported: unsupported } : {}),
+      mergeUnobservable: mergeUnobservableRepos(config),
+    };
   } catch {
     // The row can still be edited; an unreadable config is reported elsewhere.
-    return undefined;
+    return {};
   }
 }
 
@@ -232,7 +239,7 @@ export async function runWorkerTaskCommand(
           store,
           log,
           error,
-          dependenciesUnsupported: dependenciesUnsupportedFor(workspace.configPath),
+          dependencyPolicy: dependencyPolicyFor(workspace.configPath),
         });
   } finally {
     store.close();
@@ -327,10 +334,10 @@ function runTaskUpdate(
     store: InjectedTaskStore;
     log: (message: string) => void;
     error: (message: string) => void;
-    dependenciesUnsupported: string | undefined;
+    dependencyPolicy: InjectedTaskEditOptions;
   },
 ): number {
-  const { store, log, error, dependenciesUnsupported } = context;
+  const { store, log, error, dependencyPolicy } = context;
   const fields = parsed.fields;
   const body = resolveUpdateBody(fields, options, error);
   if (!body) return 1;
@@ -351,7 +358,7 @@ function runTaskUpdate(
       },
       {
         actor: "cli",
-        ...(dependenciesUnsupported !== undefined ? { dependenciesUnsupported } : {}),
+        ...dependencyPolicy,
       },
     );
     const payload = reportPayload(report);
@@ -403,7 +410,13 @@ export function formatTaskDetails(details: InjectedTaskDetails): string {
   if (details.dependsOn.length > 0) {
     lines.push(
       `Depends on (${details.dependencyMode ?? "merged"}): ` +
-        details.dependsOn.map((dep) => `${dep.key} (${dep.state})`).join(", "),
+        details.dependsOn
+          .map((dep) =>
+            dep.crossRepo
+              ? `${dep.crossRepo}:${dep.key} (${dep.state}, waits for merge)`
+              : `${dep.key} (${dep.state})`,
+          )
+          .join(", "),
     );
   }
   if (details.edits.length > 0) {

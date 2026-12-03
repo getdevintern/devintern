@@ -23,6 +23,7 @@ import { existsSync, rmSync, unlinkSync } from "fs";
 
 import { readLocalDependencyFacts } from "../dependencies/local-facts";
 import type { DependencyFacts, DependencyMode } from "../dependencies/gate";
+import { markCrossRepoFacts } from "../dependencies/gate";
 import { orderStackLinks } from "../dependencies/stack-maintainer";
 import type { StackLink } from "../dependencies/stack-maintainer";
 import { initInjectedTaskSchema } from "./injected-tasks-schema";
@@ -538,10 +539,12 @@ export class InjectedTaskStore {
 
   /**
    * Local facts about dependency keys (task row, latest run, agent PR), read
-   * from this workspace DB. See `readLocalDependencyFacts`.
+   * from this workspace DB. See `readLocalDependencyFacts`. With
+   * `dependentRepo`, dependencies in another repo are marked `crossRepo`.
    */
-  dependencyFacts(taskKeys: readonly string[]): DependencyFacts[] {
-    return readLocalDependencyFacts(this.ensureDb(), taskKeys);
+  dependencyFacts(taskKeys: readonly string[], dependentRepo?: string): DependencyFacts[] {
+    const facts = readLocalDependencyFacts(this.ensureDb(), taskKeys);
+    return dependentRepo === undefined ? facts : markCrossRepoFacts(facts, dependentRepo);
   }
 
   /**

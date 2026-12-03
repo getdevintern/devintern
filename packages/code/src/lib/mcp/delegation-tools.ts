@@ -75,7 +75,8 @@ const DELEGATE_DESCRIPTION = [
   `The body is limited to ${MAX_INJECTED_BODY_CHARS} characters.`,
   "Pass a stable idempotencyKey so a retry returns the same task (deduplicated: true) instead of",
   "a second one. For dependent work, enqueue each step now with after: [earlier taskKey]",
-  "(same repo) instead of waiting. Success means queued, not implemented: follow up with",
+  "(any repo in the workspace; a step in another repo waits for that PR to merge) instead of",
+  "waiting. Success means queued, not implemented: follow up with",
   "wait_for_tasks or get_task. When this is refused because direct delegation is off, use",
   "propose_task.",
 ].join(" ");
@@ -169,12 +170,15 @@ function registerDelegateTask(server: McpServer, ctx: McpContext): void {
           .array(flagValue("after"))
           .max(20)
           .optional()
-          .describe("Task keys (same repo) this task starts after"),
+          .describe(
+            "Task keys (any repo in the workspace) this task starts after; one in another " +
+              "repo always waits for its PR to merge",
+          ),
         dependencyMode: z
           .enum(["merged", "stacked"])
           .optional()
           .describe(
-            "stacked: branch from a dependency once it succeeded; merged: wait for its PR to " +
+            "stacked: branch from a same-repo dependency once it succeeded; merged: wait for its PR to " +
               "merge. Default: the workspace's [defaults].dependency_mode",
           ),
         harness: z.string().optional().describe("Pin the run to this agent harness"),

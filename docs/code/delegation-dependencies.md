@@ -4,7 +4,7 @@ sidebarLabel: "Dependent Tasks"
 description: "Use when one delegated task must wait for another: queue it with `devintern worker add --after`, choose merged or stacked mode, and read waiting and blocked states."
 section: "Automation"
 order: 1.6
-dateModified: 2026-11-20
+dateModified: 2026-12-03
 tags: ["worker", "delegation", "worker-add", "dependencies", "stacked-prs"]
 ---
 
@@ -39,9 +39,33 @@ a `Depends on:` line, so prose such as `Depends on: the orders API being
 deployed` declares nothing. Every `--after` key must name an existing ad-hoc
 task (any status); a `Depends on:` key that names no ad-hoc task (for example a
 tracker ticket mentioned for context) is ignored, and `worker add` prints a
-warning. Dependencies must be **in the same repo** and must not form a cycle;
-otherwise the command fails with an error and enqueues nothing. Cross-repo
-dependencies are not supported.
+warning. Dependencies can be in any repo of the workspace but must not form a
+cycle; otherwise the command fails with an error and enqueues nothing.
+
+### Across repositories
+
+A task can wait on an ad-hoc task in another registered repo, for example a
+website change that needs a library change first:
+
+```bash
+devintern worker add --repo library --title 'Add the date helper' --json
+# → { "taskKey": "local-add-the-date-helper", ... }
+devintern worker add --repo website --title 'Use the date helper' \
+  --after local-add-the-date-helper
+```
+
+A dependency in another repo always **waits for its PR to merge**, whatever the
+task's mode: a branch cannot be stacked on another repo's branch. A stacked task
+with one same-repo and one cross-repo dependency waits for the cross-repo merge,
+then stacks on the same-repo branch. The worker checks the dependency's PR with
+that repo's own credentials: for a GitHub repo it asks GitHub directly, and for
+a GitLab repo it learns of the merge when it sees that merge request merge. The worker cannot see a Bitbucket PR merge yet (see
+[Waiting and blocked](#waiting-and-blocked)), so `worker add`, `worker task update`,
+the dashboard, and MCP refuse a dependency on a Bitbucket task from another repo. Reasons name its repo, for example
+`waiting for library:local-add-the-date-helper PR #812 to merge`. If the
+dependency's repo is removed from the workspace, the dependent task is blocked.
+Updating submodules or vendored copies after the merge is up to the dependent
+task's brief.
 
 ## Modes: merged and stacked
 
@@ -150,6 +174,8 @@ mode the dependent task starts.
 `devintern worker queue` (and `--json`, `GET /api/queue`, and the dashboard's
 Queued list) shows each dependent task's dependencies, mode, and reason, for
 example `waiting: local-foo PR #12 not merged` or `blocked: local-foo escalated`.
+`worker task show --json` and the queue's dependency links also give each
+dependency's effective `mode` (`merged` for one in another repo).
 In the dashboard, each dependency links to its latest run with its current
 status, a failed one has an inline **Re-queue** button, and a run's page lists
 the queued tasks it **Blocks**.

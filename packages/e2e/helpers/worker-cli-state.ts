@@ -22,6 +22,8 @@ export interface CliQueuedItem {
   dependencyMode?: "merged" | "stacked";
   dependencyState?: "waiting" | "blocked";
   dependencyReason?: string;
+  /** Each dependency resolved, with its repo and the mode it is evaluated in. */
+  dependencyLinks?: Array<{ key: string; status: string; repo?: string; mode?: string }>;
 }
 
 /** One recently cancelled ad-hoc task from `worker queue --json`. */

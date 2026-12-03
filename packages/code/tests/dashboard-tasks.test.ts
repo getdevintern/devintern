@@ -306,6 +306,21 @@ remote = "git@github.com:acme/web.git"
     ).toBe(400);
   });
 
+  test("accepts a dependency in another registered repo", () => {
+    writeWorkspace();
+    expect(handleCreateTask(data, { repo: "backend", title: "Library" }).status).toBe(201);
+    const response = handleCreateTask(data, {
+      repo: "web",
+      title: "Uses library",
+      after: ["local-library"],
+      dependencyMode: "stacked",
+    });
+    expect(response.status).toBe(201);
+    const row = readRows().find((task) => task.title === "Uses library");
+    expect(row?.repo).toBe("web");
+    expect(row?.dependsOn).toEqual(["local-library"]);
+  });
+
   test("accepts a body at exactly the cap", () => {
     writeWorkspace();
     const response = handleCreateTask(data, {

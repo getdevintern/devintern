@@ -28,6 +28,7 @@ import { loadSupabaseConfig } from "../cli/bootstrap";
 import type { RepoConfig, WorkspaceConfig } from "./config";
 import { loadWorkerWorkspaceConfig, resolveCredentialTeam } from "./config";
 import { injectedDependenciesUnsupported } from "./worker-mode";
+import { mergeUnobservableRepos } from "./dependency-hosts";
 import { InjectedTaskStore } from "../state/injected-tasks";
 import { appendRunOutput, parseRunId, RUN_ID_ENV, RUN_OUTPUTS_ENV } from "../state/run-outputs";
 import type { InjectedTask } from "../state/injected-tasks";
@@ -341,6 +342,7 @@ export async function runWorkerAdd(
       waitPollIntervalMs: options.waitPollIntervalMs,
       dependencyModeDefault: config.defaults.dependencyMode,
       dependenciesUnsupported: injectedDependenciesUnsupported(config),
+      mergeUnobservable: mergeUnobservableRepos(config),
       ...(options.actor ? { actor: options.actor } : {}),
     };
     if (add.resume) {
@@ -413,6 +415,8 @@ interface TaskContext {
   actor?: string;
   /** Set in automations-only mode: dependencies are rejected with this reason. */
   dependenciesUnsupported?: string;
+  /** Repos whose PR merges cannot be observed; a cross-repo dependency on one is rejected. */
+  mergeUnobservable?: ReadonlyMap<string, string>;
   /**
    * ISO-8601 end of the earliest usage-limit window when every harness in the
    * worker's chain is limited (set once the task row is known to be pending).
@@ -458,6 +462,7 @@ async function enqueueNewTask(
       ...(ctx.dependenciesUnsupported
         ? { dependenciesUnsupported: ctx.dependenciesUnsupported }
         : {}),
+      ...(ctx.mergeUnobservable ? { mergeUnobservable: ctx.mergeUnobservable } : {}),
     });
   } catch (dependencyError) {
     if (!(dependencyError instanceof InjectedTaskDependencyError)) throw dependencyError;

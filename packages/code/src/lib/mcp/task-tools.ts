@@ -26,6 +26,8 @@ import {
   updateInjectedTask,
 } from "../workspace/task-update";
 import { injectedDependenciesUnsupported } from "../workspace/worker-mode";
+import { mergeUnobservableRepos } from "../workspace/dependency-hosts";
+import type { InjectedTaskEditOptions } from "../workspace/task-update";
 import { errorResult, jsonResult, READ_ONLY } from "./tool-result";
 import type { McpContext } from "./tool-result";
 
@@ -52,13 +54,16 @@ function withTaskStore<T>(ctx: McpContext, fn: (store: InjectedTaskStore) => T):
 }
 
 /** Why dependencies are refused in this workspace, or undefined when allowed. */
-function dependenciesUnsupported(ctx: McpContext): string | undefined {
+function dependencyPolicy(ctx: McpContext): InjectedTaskEditOptions {
   try {
-    return injectedDependenciesUnsupported(
-      loadWorkspaceConfig(workspaceConfigPath(ctx.workspaceDir)),
-    );
+    const config = loadWorkspaceConfig(workspaceConfigPath(ctx.workspaceDir));
+    const unsupported = injectedDependenciesUnsupported(config);
+    return {
+      ...(unsupported !== undefined ? { dependenciesUnsupported: unsupported } : {}),
+      mergeUnobservable: mergeUnobservableRepos(config),
+    };
   } catch {
-    return undefined;
+    return {};
   }
 }
 
@@ -119,12 +124,12 @@ function registerUpdateTask(server: McpServer, ctx: McpContext): void {
     ({ taskKey, expectedEditCount, ...patch }) => {
       const parsed = parseDashboardTaskPatch(patch);
       if (!parsed.ok) return errorResult(parsed.error);
-      const unsupported = dependenciesUnsupported(ctx);
+      const policy = dependencyPolicy(ctx);
       try {
         return withTaskStore(ctx, (store) => {
           const report = updateInjectedTask(store, taskKey, parsed.fields, {
             actor: "cli",
-            ...(unsupported !== undefined ? { dependenciesUnsupported: unsupported } : {}),
+            ...policy,
             ...(expectedEditCount !== undefined ? { expectedEditCount } : {}),
           });
           if (report.outcome !== "updated") return errorResult(report.message);
