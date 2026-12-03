@@ -7,6 +7,7 @@
  * ad-hoc task can be cancelled from its row before the worker claims it.
  */
 
+import { useAccessGate } from "@/lib/access";
 import { ArrowRight, ChevronRight } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
@@ -88,6 +89,7 @@ function CancelTaskControl({
   item: QueuedWorkItem;
   onCancelled: (id: string) => void;
 }) {
+  const act = useAccessGate("act");
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -140,7 +142,8 @@ function CancelTaskControl({
         variant="destructive"
         size="sm"
         aria-busy={busy || undefined}
-        disabled={busy}
+        disabled={busy || !act.allowed}
+        title={act.hint}
         onClick={() => setConfirming(true)}
       >
         {busy ? "Cancelling…" : "Cancel task"}

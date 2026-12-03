@@ -187,7 +187,7 @@ test.skipIf(!builtCli)(
         {
           run_id: failedRun.id,
           task_key: task.task_key,
-          actor: "local-dashboard",
+          actor: "dashboard:local",
           action: "scheduled",
           message: SCHEDULED_MESSAGE,
         },
@@ -207,7 +207,7 @@ test.skipIf(!builtCli)(
         expect.objectContaining({
           runId: failedRun.id,
           taskKey: task.task_key,
-          actor: "local-dashboard",
+          actor: "dashboard:local",
           action: "scheduled",
           message: SCHEDULED_MESSAGE,
         }),

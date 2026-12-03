@@ -55,7 +55,10 @@ import { workspaceConfigPath } from "../workspace/paths";
 import type { ApiResponse, DashboardData } from "./dashboard-api";
 import { loadDashboardWorkspaceConfig } from "./dashboard-workspace";
 
-/** Audit identity recorded on rows enqueued from the dashboard. */
+/**
+ * Default audit identity for rows enqueued from the dashboard; the server
+ * passes the caller's (`dashboard:<login>`, see `dashboardCallerActor`).
+ */
 export const DASHBOARD_TASK_ACTOR = "local:dashboard";
 
 /** Upper bound on a client-supplied idempotency key. */
@@ -349,7 +352,11 @@ function formatMegabytes(bytes: number): string {
  * @param data - Dashboard data source (owns the workspace dir and queue store)
  * @param raw - Decoded JSON request body
  */
-export function handleCreateTask(data: DashboardData, raw: unknown): ApiResponse {
+export function handleCreateTask(
+  data: DashboardData,
+  raw: unknown,
+  actor: string = DASHBOARD_TASK_ACTOR,
+): ApiResponse {
   const load = loadDashboardWorkspaceConfig(workspaceConfigPath(data.workspaceDir));
   if (load.status === "missing") {
     return {
@@ -399,7 +406,7 @@ export function handleCreateTask(data: DashboardData, raw: unknown): ApiResponse
       data.workspaceDir,
       {
         ...request,
-        actor: DASHBOARD_TASK_ACTOR,
+        actor,
         dependencyMode: resolveDependencyMode({
           override: request.dependencyMode,
           configured: load.config.defaults.dependencyMode,

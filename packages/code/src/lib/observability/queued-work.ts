@@ -530,7 +530,12 @@ export function waitingAutomationToQueuedItem(
     kind: "automation",
     title: automation.title ?? automation.id,
     repo: automation.repo,
-    actor: activity.trigger === "manual" ? "Run now" : "schedule",
+    actor:
+      activity.trigger !== "manual"
+        ? "schedule"
+        : activity.actor
+          ? `Run now (${activity.actor})`
+          : "Run now",
     createdAt: activity.since,
     message: activity.reason,
     automationId: automation.id,

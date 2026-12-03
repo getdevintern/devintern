@@ -475,30 +475,36 @@ describe("RelayAcquirer", () => {
 
     acquirer.start();
     try {
-      await waitFor(() => attempts === 1);
+      await waitFor(() => attempts === 1 && log.tasks.length === 1);
     } finally {
       await acquirer.stop();
     }
 
     // A shutdown drain stopped the run; its outcome is unknown, so the
-    // delivery must not be recorded handled and the cursor must not advance.
+    // delivery must not be recorded handled and the cursor must not advance
+    // past it, even though the envelope after it already ran.
     expect(queue.hasProcessed("relay", "github:interrupted-review")).toBe(false);
     expect(queue.isInFlight("relay", "github:interrupted-review")).toBe(false);
     expect(workerState.getCursor(`relay:${RELAY_URL}`)?.cursorValue ?? "0").toBe("0");
-    expect(log.tasks).toEqual([]);
+    expect(log.tasks).toEqual([["NEXT-1", "jira"]]);
 
-    // The relay redelivers after restart and the retry runs normally.
+    // The relay redelivers after restart: the review retries and the already
+    // handled envelope after it is skipped.
     const { acquirer: retry } = makeAcquirer([{ events: [review, following], cursor: 2 }], {
       agentPrs: [["acme/webapp", 5]],
     });
     retry.start();
     try {
-      await waitFor(() => log.tasks.length === 1);
+      await waitFor(() => workerState.getCursor(`relay:${RELAY_URL}`)?.cursorValue === "2");
     } finally {
       await retry.stop();
     }
     expect(queue.hasProcessed("relay", "github:interrupted-review")).toBe(true);
-    expect(workerState.getCursor(`relay:${RELAY_URL}`)?.cursorValue).toBe("2");
+    expect(log.addressed).toEqual([
+      ["acme/webapp", 5],
+      ["acme/webapp", 5],
+    ]);
+    expect(log.tasks).toEqual([["NEXT-1", "jira"]]);
   });
 
   for (const outcome of ["interrupted", "deferred"] as const) {
@@ -580,15 +586,15 @@ describe("RelayAcquirer", () => {
       });
       first.acquirer.start();
       try {
-        await waitFor(() => attempts === 1);
+        await waitFor(() => attempts === 1 && log.tasks.length === 1);
       } finally {
         await first.acquirer.stop();
       }
       // First failure is retryable: the delivery is not handled and the
-      // following envelope stays blocked behind the same cursor.
+      // cursor holds before it. The following envelope is not blocked.
       expect(cappedQueue.hasProcessed("relay", "github:capped-review")).toBe(false);
       expect(workerState.getCursor(`relay:${RELAY_URL}`)?.cursorValue ?? "0").toBe("0");
-      expect(log.tasks).toEqual([]);
+      expect(log.tasks).toEqual([["NEXT-1", "jira"]]);
 
       const second = makeAcquirer([{ events: [review, following], cursor: 2 }], {
         agentPrs: [["acme/webapp", 5]],
@@ -597,12 +603,12 @@ describe("RelayAcquirer", () => {
       });
       second.acquirer.start();
       try {
-        await waitFor(() => log.tasks.length === 1);
+        await waitFor(() => workerState.getCursor(`relay:${RELAY_URL}`)?.cursorValue === "2");
       } finally {
         await second.acquirer.stop();
       }
       // Second failure exhausts the budget: acknowledge it so it stops
-      // pinning the cursor, then dispatch later envelopes.
+      // pinning the cursor; the handled envelope after it is not rerun.
       expect(attempts).toBe(2);
       expect(cappedQueue.hasProcessed("relay", "github:capped-review")).toBe(true);
       expect(log.tasks).toEqual([["NEXT-1", "jira"]]);
@@ -613,7 +619,7 @@ describe("RelayAcquirer", () => {
   });
 
   for (const outcome of ["deferred", "rate-limit"] as const) {
-    test(`review outcome ${outcome} stays retryable and blocks later envelopes`, async () => {
+    test(`review outcome ${outcome} stays retryable without blocking later envelopes`, async () => {
       const review = envelope({ ref: { pr: 5 }, deliveryId: "retry-review" });
       const following = envelope({
         seq: 2,
@@ -635,14 +641,14 @@ describe("RelayAcquirer", () => {
       const { acquirer } = makeAcquirer([{ events: [review, following], cursor: 2 }], options);
       acquirer.start();
       try {
-        await waitFor(() => attempts === 1);
+        await waitFor(() => attempts === 1 && log.tasks.length === 1);
       } finally {
         await acquirer.stop();
       }
       expect(queue.hasProcessed("relay", "github:retry-review")).toBe(false);
       expect(queue.isInFlight("relay", "github:retry-review")).toBe(false);
       expect(workerState.getCursor(`relay:${RELAY_URL}`)?.cursorValue ?? "0").toBe("0");
-      expect(log.tasks).toEqual([]);
+      expect(log.tasks).toEqual([["NEXT-1", "jira"]]);
 
       const { acquirer: retry, requests } = makeAcquirer(
         [{ events: [review, following], cursor: 2 }],
@@ -650,11 +656,12 @@ describe("RelayAcquirer", () => {
       );
       retry.start();
       try {
-        await waitFor(() => log.tasks.length === 1);
+        await waitFor(() => workerState.getCursor(`relay:${RELAY_URL}`)?.cursorValue === "2");
       } finally {
         await retry.stop();
       }
       expect(new URL(requests[0]).searchParams.get("cursor")).toBe("0");
+      expect(log.tasks).toEqual([["NEXT-1", "jira"]]);
       expect(attempts).toBe(2);
       expect(queue.hasProcessed("relay", "github:retry-review")).toBe(true);
       expect(workerState.getCursor(`relay:${RELAY_URL}`)?.cursorValue).toBe("2");
@@ -669,7 +676,7 @@ describe("RelayAcquirer", () => {
     });
     acquirer.start();
     try {
-      await waitFor(() => requests.length === 1);
+      await waitFor(() => requests.length >= 2);
     } finally {
       await acquirer.stop();
     }
@@ -687,6 +694,116 @@ describe("RelayAcquirer", () => {
       await retry.stop();
     }
     expect(log.addressed).toEqual([]);
+  });
+
+  test("a long run on one PR does not hold a mention on another PR", async () => {
+    let releaseSlow: () => void = () => {};
+    const slowRun = new Promise<void>((resolve) => {
+      releaseSlow = resolve;
+    });
+    const started: number[] = [];
+    const finished: number[] = [];
+    const { acquirer } = makeAcquirer(
+      [
+        {
+          events: [
+            envelope({
+              seq: 1,
+              eventType: "pr.comment_created",
+              ref: { pr: 797, commentId: 1 },
+              deliveryId: "slow",
+            }),
+          ],
+          cursor: 1,
+        },
+        {
+          events: [
+            envelope({
+              seq: 2,
+              eventType: "pr.comment_created",
+              ref: { pr: 670, commentId: 2 },
+              deliveryId: "fast",
+            }),
+          ],
+          cursor: 2,
+        },
+      ],
+      {
+        handlePrComment: async (_repo, pr) => {
+          started.push(pr);
+          if (pr === 797) await slowRun;
+          finished.push(pr);
+          return true;
+        },
+      },
+    );
+
+    acquirer.start();
+    try {
+      await waitFor(() => finished.includes(670));
+      expect(started).toEqual([797, 670]);
+      // The slow envelope came first, so the cursor waits for it.
+      expect(queue.hasProcessed("relay", "github:fast")).toBe(true);
+      expect(workerState.getCursor(`relay:${RELAY_URL}`)?.cursorValue ?? "0").toBe("0");
+
+      releaseSlow();
+      await waitFor(() => workerState.getCursor(`relay:${RELAY_URL}`)?.cursorValue === "2");
+    } finally {
+      releaseSlow();
+      await acquirer.stop();
+    }
+    expect(finished).toEqual([670, 797]);
+  });
+
+  test("envelopes about the same PR run one after another in arrival order", async () => {
+    let releaseFirst: () => void = () => {};
+    const firstRun = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const events: string[] = [];
+    const { acquirer } = makeAcquirer(
+      [
+        {
+          events: [
+            envelope({
+              seq: 1,
+              eventType: "pr.comment_created",
+              ref: { pr: 5, commentId: 1 },
+              deliveryId: "first",
+            }),
+            envelope({
+              seq: 2,
+              eventType: "pr.comment_created",
+              ref: { pr: 5, commentId: 2 },
+              deliveryId: "second",
+            }),
+          ],
+          cursor: 2,
+        },
+      ],
+      {
+        handlePrComment: async (_repo, _pr, commentId) => {
+          events.push(`start:${commentId}`);
+          if (commentId === 1) await firstRun;
+          events.push(`end:${commentId}`);
+          return true;
+        },
+      },
+    );
+
+    acquirer.start();
+    try {
+      await waitFor(() => events.length === 1);
+      // Give the second envelope a chance to (wrongly) start.
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(events).toEqual(["start:1"]);
+      releaseFirst();
+      await waitFor(() => workerState.getCursor(`relay:${RELAY_URL}`)?.cursorValue === "2");
+    } finally {
+      releaseFirst();
+      await acquirer.stop();
+    }
+    expect(events).toEqual(["start:1", "end:1", "start:2", "end:2"]);
   });
 
   test("permanent handler failures are acked and the loop continues", async () => {

@@ -43,7 +43,7 @@
  * `AGENT_SANDBOX=native` fails with the reason instead of every command failing.
  */
 
-import { mkdtempSync, writeFileSync } from "fs";
+import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { applyCodexNetworkArgs } from "../../harnesses/codex.js";
@@ -176,7 +176,16 @@ export class NativeSandboxProvider implements SandboxProvider {
     const browserEnv = chromiumSandboxEnv(settingsDir, policy.env ?? process.env);
     const env = overlay?.env || browserEnv ? { ...overlay?.env, ...browserEnv } : undefined;
 
-    return { path, args: [...args, "--settings", settingsFile], env };
+    return {
+      path,
+      args: [...args, "--settings", settingsFile],
+      env,
+      // The settings dir is per run; remove it once the child has exited so
+      // every sandboxed spawn does not leave a directory behind in tmpdir.
+      cleanup: async () => {
+        rmSync(settingsDir, { recursive: true, force: true });
+      },
+    };
   }
 
   /**

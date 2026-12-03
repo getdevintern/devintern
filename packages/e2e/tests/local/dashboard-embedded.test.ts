@@ -357,7 +357,9 @@ test.skipIf(!builtCli)(
       const messages = logs.entries.map((entry) => entry.message);
       expect(messages).toContainEqual(expect.stringContaining("Starting devintern worker"));
       expect(messages).toContainEqual(
-        expect.stringContaining(`[automation:${AUTOMATION_ID}] starting manual run (dashboard)`),
+        expect.stringContaining(
+          `[automation:${AUTOMATION_ID}] starting manual run (dashboard:local)`,
+        ),
       );
 
       // A rejected live reload echoes the offending value into the worker's
@@ -546,7 +548,13 @@ test.skipIf(!builtCli)(
         dashboard.stderr,
       ).toEqual([201, 201, 201]);
       expect(worker.injectedRows().map((row) => [row.title, row.actor, row.status])).toEqual(
-        accepted.map((item) => [item.title, "local:dashboard", "pending"]),
+        // Requests through an allowed (proxy) origin are remote callers; the
+        // loopback one is this machine.
+        accepted.map((item) => [
+          item.title,
+          item.title === loopbackTitle ? "dashboard:local" : "dashboard:remote",
+          "pending",
+        ]),
       );
 
       // --- "New task" advanced options -------------------------------------

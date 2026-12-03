@@ -25,7 +25,10 @@
  *    the branch meanwhile, the push is rejected rather than clobbering.
  *
  * Comment ids dedupe via `processed_events`; cursors start at worker start
- * (old mentions are not dug up) and persist across restarts.
+ * (old mentions are not dug up) and persist across restarts. A mention the
+ * relay is still running is left alone: the sweep holds its cursor before the
+ * comment and looks again next tick, instead of waiting on that run (which
+ * would hold every later mention in the feed behind it).
  *
  * Retry semantics: a run interrupted by a shutdown drain or deferred because
  * every harness is usage-limited releases its dedupe claim, holds the cursor
@@ -313,6 +316,32 @@ export class MentionSweepAcquirer implements Acquirer {
     return this.botName;
   }
 
+  /**
+   * Claim one mention for this sweep.
+   *
+   * @returns The PR number to run it on; `"skip"` when it is already handled
+   *          or not on a PR; `"hold"` when the relay is running it, so the
+   *          cursor must stay before it.
+   */
+  private claimMention(comment: SweptComment, externalId: string): number | "skip" | "hold" {
+    const { queue } = this.options;
+    if (queue.hasProcessed(SOURCE, externalId)) {
+      return "skip";
+    }
+    if (queue.isInFlight(SOURCE, externalId)) {
+      return "hold";
+    }
+    queue.markProcessed(SOURCE, externalId);
+    const prNumber = extractPrNumber(comment);
+    if (prNumber === null) {
+      if (this.options.verbose) {
+        console.log(`   [${this.name}] mention ${comment.id} is not on a PR; skipping`);
+      }
+      return "skip";
+    }
+    return prNumber;
+  }
+
   /** Sweep one comment feed since its cursor and handle new mentions. */
   private async sweepFeed(
     cursorSource: string,
@@ -320,7 +349,7 @@ export class MentionSweepAcquirer implements Acquirer {
     botNames: string[],
     kind: MentionKind,
   ): Promise<void> {
-    const { workerState, queue, github, handleMention, verbose } = this.options;
+    const { workerState, queue, github, handleMention } = this.options;
     const maxAttempts = feedbackMaxAttempts(this.options.feedbackMaxAttempts);
 
     const cursor = workerState.getCursor(cursorSource);
@@ -357,18 +386,14 @@ export class MentionSweepAcquirer implements Acquirer {
       }
 
       const externalId = mentionDedupeId(kind, comment.id);
-      if (queue.hasProcessed(SOURCE, externalId)) {
+      const claim = this.claimMention(comment, externalId);
+      if (claim === "hold") {
+        holdCursor = earlierIso(holdCursor, retryCursor);
+      }
+      if (typeof claim !== "number") {
         continue;
       }
-      queue.markProcessed(SOURCE, externalId);
-
-      const prNumber = extractPrNumber(comment);
-      if (prNumber === null) {
-        if (verbose) {
-          console.log(`   [${this.name}] mention ${comment.id} is not on a PR; skipping`);
-        }
-        continue;
-      }
+      const prNumber = claim;
 
       try {
         // Confirm it's a PR (plain issues reject here) and apply the fork
