@@ -71,6 +71,7 @@ import type { Dirent } from "fs";
 import { tmpdir } from "os";
 import { dirname, isAbsolute, join, relative } from "path";
 import { findInPath } from "../../resolver.js";
+import { chromiumSandboxEnv } from "../browser-env.js";
 import { bunSandboxOverlay, trySandboxBunEnv } from "../bun-env.js";
 import type { BunSandboxEnv } from "../bun-env.js";
 import {
@@ -347,6 +348,32 @@ function bunEnvForGrants(
 }
 
 /**
+ * Linux: Chromium aborts under nono's no_new_privs unless started with
+ * --no-sandbox, and agent-browser needs a writable socket directory (see
+ * browser-env.ts). Both live in a per-run directory, granted explicitly
+ * rather than relying on the policy to cover the temp directory.
+ *
+ * @returns The grants and env to add (both empty when nothing applies).
+ */
+function browserOverlay(policy: SandboxPolicy): {
+  grants: NonoGrant[];
+  env: Record<string, string>;
+} {
+  if (process.platform !== "linux") return { grants: [], env: {} };
+  const dir = mkdtempSync(join(tmpdir(), "devintern-nono-browser-"));
+  const env = chromiumSandboxEnv(dir, policy.env ?? process.env);
+  return env ? { grants: [{ flag: "--allow", path: dir }], env } : { grants: [], env: {} };
+}
+
+/** Merge env overlays; undefined when none adds anything. */
+function mergeEnv(
+  ...overlays: (Record<string, string> | undefined)[]
+): Record<string, string> | undefined {
+  const merged = Object.assign({}, ...overlays) as Record<string, string>;
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+
+/**
  * Linux: nono's default profile blocks system reads (/etc, /sys, /run),
  * which breaks the v1 "reads stay open" policy in practice — ssh cannot
  * resolve uids without /etc/passwd, and Chromium needs /etc/fonts + sysfs.
@@ -534,6 +561,10 @@ export class NonoSandboxProvider implements SandboxProvider {
     // directory itself is readable, not writable.
     grants.push(...workingGrants(policy, bun?.writablePath));
 
+    // Browser launch support: --no-sandbox Chromium and agent-browser's socket.
+    const browser = browserOverlay(policy);
+    grants.push(...browser.grants);
+
     // Read+write: the harness's own state (session files, settings). Without
     // this the agent exits at startup (observed with claude-code, which also
     // writes ~/.claude/projects during a run). A trusted custom DSH_HOME is
@@ -603,7 +634,7 @@ export class NonoSandboxProvider implements SandboxProvider {
     return {
       path: "nono",
       args: [...nonoArgs, ...flattenGrants(refined), ...suffix, "--", path, ...args],
-      env: bunEnv,
+      env: mergeEnv(bunEnv, browser.env),
     };
   }
 }

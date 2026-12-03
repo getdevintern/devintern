@@ -119,7 +119,7 @@ DevIntern's write permissions (working directory, output directory, state direct
 }
 ```
 
-**Browser automation.** Playwright works under `nono` on Linux without changes. On macOS, Chromium needs extra Seatbelt permissions ([nono#1019](https://github.com/nolabs-ai/nono/issues/1019)). Select this profile with `AGENT_SANDBOX_NONO_PROFILE=claude-code-browser`, or use `docker` instead:
+**Browser automation.** Playwright works under `nono` on Linux without changes. On Linux DevIntern also sets the browser variables listed under [Browsers on Linux](#claude-code-native-sandbox-details), because nono's `no_new_privs` stops Chromium's own sandbox the same way. That's what lets agent-browser run under `nono`: it starts its browser with `--no-sandbox` and puts its daemon socket in a directory the sandbox can write. On macOS, Chromium needs extra Seatbelt permissions ([nono#1019](https://github.com/nolabs-ai/nono/issues/1019)). Select this profile with `AGENT_SANDBOX_NONO_PROFILE=claude-code-browser`, or use `docker` instead:
 
 ```json
 {
@@ -184,10 +184,13 @@ With `AGENT_SANDBOX=native` and `AGENT_HARNESS=claude-code`, DevIntern generates
 | Variable                                   | Value                                                         | Used by                     |
 | ------------------------------------------ | ------------------------------------------------------------- | --------------------------- |
 | `AGENT_BROWSER_ARGS`                       | `--no-sandbox`, added to any args you set                     | agent-browser               |
+| `AGENT_BROWSER_SOCKET_DIR`                 | A private directory for this run                              | agent-browser's daemon      |
 | `PUPPETEER_EXECUTABLE_PATH`, `CHROME_PATH` | A launcher that runs your system Chromium with `--no-sandbox` | Puppeteer, Lighthouse       |
 | `DEVINTERN_CHROMIUM`                       | The same launcher                                             | Scripts that start Chromium |
 
 Playwright already launches Chromium with `--no-sandbox` and needs nothing.
+
+agent-browser still doesn't work under this sandbox on Linux. Its CLI talks to a background daemon over a Unix socket, and the sandbox blocks creating Unix sockets. Each command also runs in a fresh sandbox, so a daemon started by one command stops when that command ends. Use Playwright from a script, or run the repository under `AGENT_SANDBOX=nono`, where agent-browser works.
 
 If you don't want the `docker` and `gh` exceptions, use `nono`. Claude Code merges array settings from all scopes, so your project or user `.claude/settings.json` can add to the generated policy. Settings worth considering:
 
