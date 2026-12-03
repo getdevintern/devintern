@@ -1,0 +1,122 @@
+/**
+ * Who this browser is to the dashboard (`GET /api/access/me`) and what it may
+ * do. Read once per page load; the server enforces every level regardless, so
+ * an unknown answer (older server, demo) leaves controls enabled.
+ */
+
+import { createContext, useContext } from "react";
+
+export type AccessLevel = "read" | "act" | "admin";
+
+const LEVELS: readonly AccessLevel[] = ["read", "act", "admin"];
+
+export type AccessCaller =
+  | { kind: "local" }
+  | { kind: "tailscale"; login: string; name: string }
+  | { kind: "token"; tokenId: string; label: string; level: AccessLevel }
+  | { kind: "remote-anonymous"; origin: string };
+
+/** `GET /api/access/me` body. */
+export interface AccessMe {
+  caller: AccessCaller;
+  level: AccessLevel | null;
+}
+
+/** Tooltip on controls above the caller's level. */
+export const READ_ONLY_HINT =
+  "Read-only from this device: ask the worker owner to add your Tailscale login to [dashboard.access]";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseLevel(value: unknown): AccessLevel | null {
+  return LEVELS.find((level) => level === value) ?? null;
+}
+
+function parseCaller(value: unknown): AccessCaller | null {
+  if (!isRecord(value)) return null;
+  switch (value.kind) {
+    case "local":
+      return { kind: "local" };
+    case "tailscale":
+      return typeof value.login === "string"
+        ? {
+            kind: "tailscale",
+            login: value.login,
+            name: typeof value.name === "string" ? value.name : value.login,
+          }
+        : null;
+    case "token": {
+      const level = parseLevel(value.level);
+      return typeof value.label === "string" && typeof value.tokenId === "string" && level
+        ? { kind: "token", tokenId: value.tokenId, label: value.label, level }
+        : null;
+    }
+    case "remote-anonymous":
+      return {
+        kind: "remote-anonymous",
+        origin: typeof value.origin === "string" ? value.origin : "",
+      };
+    default:
+      return null;
+  }
+}
+
+/** Parse the `/api/access/me` body; null when it is not one. */
+export function parseAccessMe(value: unknown): AccessMe | null {
+  if (!isRecord(value)) return null;
+  const caller = parseCaller(value.caller);
+  if (!caller) return null;
+  return { caller, level: parseLevel(value.level) };
+}
+
+/** Fetch `/api/access/me`; null when the server does not answer it. */
+export async function fetchAccessMe(): Promise<AccessMe | null> {
+  try {
+    const response = await fetch("/api/access/me");
+    if (!response.ok) return null;
+    return parseAccessMe(await response.json());
+  } catch {
+    return null;
+  }
+}
+
+const AccessContext = createContext<AccessMe | null>(null);
+
+/** Provides the page's `AccessMe` (null until loaded or when unknown). */
+export const AccessProvider = AccessContext.Provider;
+
+/** The page's caller, or null while unknown. */
+export function useAccess(): AccessMe | null {
+  return useContext(AccessContext);
+}
+
+/** Whether `me` may use a control that needs `level` (unknown callers may). */
+export function accessAllows(me: AccessMe | null, level: AccessLevel): boolean {
+  if (!me) return true;
+  return me.level !== null && LEVELS.indexOf(me.level) >= LEVELS.indexOf(level);
+}
+
+/**
+ * Gate for a control that needs `level`: `allowed`, and the tooltip to show
+ * when it is not.
+ */
+export function useAccessGate(level: AccessLevel): { allowed: boolean; hint?: string } {
+  const me = useAccess();
+  return accessAllows(me, level) ? { allowed: true } : { allowed: false, hint: READ_ONLY_HINT };
+}
+
+/** Short label for the sidebar identity indicator. */
+export function callerLabel(caller: AccessCaller): string {
+  switch (caller.kind) {
+    case "local":
+      return "this machine";
+    case "tailscale":
+      return caller.login;
+    case "token":
+      return `token: ${caller.label}`;
+    case "remote-anonymous":
+      return "remote device";
+  }
+}

@@ -1,3 +1,4 @@
+import { useAccessGate } from "@/lib/access";
 import { useEffect, useRef, useState } from "react";
 import {
   Check,
@@ -512,6 +513,7 @@ export function RunHeader({
   report?: RunReport;
 }) {
   const { confirming, setConfirming, setFeedback } = retry;
+  const act = useAccessGate("act");
   const run = data.run;
   const work = runWorkLink(run);
   const rawTitle = runTitle(run);
@@ -554,6 +556,8 @@ export function RunHeader({
         <div className="flex flex-wrap items-center gap-2 max-sm:[&_a]:min-h-10 max-sm:[&_button]:min-h-10">
           {data.retry.eligible && !confirming && !isDemoMode() ? (
             <Button
+              disabled={!act.allowed}
+              title={act.hint}
               onClick={() => {
                 setFeedback(null);
                 setConfirming(true);

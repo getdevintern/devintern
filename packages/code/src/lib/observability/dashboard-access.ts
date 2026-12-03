@@ -1,0 +1,213 @@
+/**
+ * Dashboard access control: who a request comes from ({@link DashboardCaller})
+ * and what it may do ({@link DashboardAccessLevel}).
+ *
+ * Levels are ordered `read < act < admin`:
+ * - `read`: every GET, plus marking notifications read;
+ * - `act`: queue, retry, and cancel work, run automations, report problems,
+ *   resolve and mute notifications (a muted group stops Slack/email delivery
+ *   for everyone, not just this inbox);
+ * - `admin`: change the worker's configuration (assistant config proposals).
+ *
+ * Grants come from `[dashboard.access]` (see {@link DashboardAccessSettings}):
+ * a local caller is always admin, a token has the level it was created with,
+ * a Tailscale caller gets the highest level whose list names its login or
+ * `"*"`, and an anonymous remote caller only levels that list `"*"`.
+ *
+ * Every route's required level is declared once, in
+ * {@link DASHBOARD_ROUTE_LEVELS}; the server checks it before dispatching.
+ */
+
+/** Permission levels, lowest first. */
+export const DASHBOARD_ACCESS_LEVELS = ["read", "act", "admin"] as const;
+
+export type DashboardAccessLevel = (typeof DASHBOARD_ACCESS_LEVELS)[number];
+
+/** Type guard for a level name. */
+export function isDashboardAccessLevel(value: unknown): value is DashboardAccessLevel {
+  return (
+    typeof value === "string" && (DASHBOARD_ACCESS_LEVELS as readonly string[]).includes(value)
+  );
+}
+
+/** The caller a dashboard request resolved to. */
+export type DashboardCaller =
+  | { kind: "local" }
+  | { kind: "tailscale"; login: string; name: string }
+  | { kind: "token"; tokenId: string; label: string; level: DashboardAccessLevel }
+  | { kind: "remote-anonymous"; origin: string };
+
+/**
+ * `[dashboard.access]`: who gets each level. Entries are Tailscale logins
+ * (matched case-insensitively) or `"*"` for anyone the Host/Origin checks let
+ * through. Loopback callers are always admin and need no entry.
+ */
+export interface DashboardAccessSettings {
+  read: string[];
+  act: string[];
+  admin: string[];
+}
+
+/** Defaults: today's behavior for `read` and `act`; admin stays loopback-only. */
+export function defaultDashboardAccessSettings(): DashboardAccessSettings {
+  return { read: ["*"], act: ["*"], admin: [] };
+}
+
+function rank(level: DashboardAccessLevel): number {
+  return DASHBOARD_ACCESS_LEVELS.indexOf(level);
+}
+
+/** Whether `granted` covers `required`. A missing grant covers nothing. */
+export function levelSatisfies(
+  granted: DashboardAccessLevel | null,
+  required: DashboardAccessLevel,
+): boolean {
+  return granted !== null && rank(granted) >= rank(required);
+}
+
+function listGrants(entries: readonly string[], login: string | null): boolean {
+  return entries.some(
+    (entry) => entry === "*" || (login !== null && entry.toLowerCase() === login.toLowerCase()),
+  );
+}
+
+/**
+ * The level a caller holds under the given settings, or null for no access.
+ *
+ * @param caller - Resolved caller
+ * @param settings - `[dashboard.access]` (live; re-read per request)
+ */
+export function dashboardAccessLevel(
+  caller: DashboardCaller,
+  settings: DashboardAccessSettings,
+): DashboardAccessLevel | null {
+  if (caller.kind === "local") return "admin";
+  if (caller.kind === "token") return caller.level;
+  const login = caller.kind === "tailscale" ? caller.login : null;
+  for (const level of [...DASHBOARD_ACCESS_LEVELS].reverse()) {
+    if (listGrants(settings[level], login)) return level;
+  }
+  return null;
+}
+
+/** 403 body for a caller below a route's level. */
+export interface DashboardAccessDenied {
+  status: 403;
+  body: { error: string; requiredLevel: DashboardAccessLevel };
+}
+
+/** Hint shown to remote callers that lack a level. */
+export const DASHBOARD_ACCESS_HINT =
+  "ask the worker owner to add your Tailscale login to [dashboard.access]";
+
+/**
+ * Check a caller against the level a route needs. Routes added later (the
+ * assistant, `/mcp`) declare their level in {@link DASHBOARD_ROUTE_LEVELS};
+ * call this directly only for a check inside a handler.
+ *
+ * @param caller - Resolved caller
+ * @param required - The level needed
+ * @param settings - Live `[dashboard.access]` (defaults when omitted)
+ * @returns null when allowed, else the 403 response to send
+ */
+export function requireLevel(
+  caller: DashboardCaller,
+  required: DashboardAccessLevel,
+  settings: DashboardAccessSettings = defaultDashboardAccessSettings(),
+): DashboardAccessDenied | null {
+  if (levelSatisfies(dashboardAccessLevel(caller, settings), required)) return null;
+  const hint =
+    caller.kind === "token"
+      ? "create a token with a higher --level"
+      : caller.kind === "tailscale"
+        ? DASHBOARD_ACCESS_HINT
+        : "open the dashboard on the worker's machine, use an access token, or sign in through Tailscale Serve";
+  return {
+    status: 403,
+    body: {
+      error: `forbidden: this action needs ${required} access (${hint})`,
+      requiredLevel: required,
+    },
+  };
+}
+
+/** HTTP methods a route level can be declared for (HEAD is checked as GET). */
+export type DashboardRouteMethod = "GET" | "POST" | "PATCH" | "DELETE";
+
+/** Required level of one route; `public` routes skip the level check. */
+export interface DashboardRouteLevel {
+  method: DashboardRouteMethod;
+  pattern: RegExp;
+  level: DashboardAccessLevel | "public";
+}
+
+/**
+ * Every route's required level, in one place. GET routes not listed need
+ * `read`; POST, PATCH, and DELETE routes not listed need `admin`, so a write
+ * route added without an entry is locked to the worker owner instead of
+ * opened to everyone.
+ *
+ * Routes added later declare their level here, for example the assistant's
+ * `POST /api/assistant/chat` and `/stop` (`act`) and
+ * `POST /api/assistant/proposals/:id/apply` (`admin`).
+ */
+export const DASHBOARD_ROUTE_LEVELS: readonly DashboardRouteLevel[] = [
+  // The UI asks who it is talking to before it knows its level.
+  { method: "GET", pattern: /^\/api\/access\/me$/, level: "public" },
+  // Notifications: marking read only changes this inbox's unread state.
+  { method: "POST", pattern: /^\/api\/notifications\/[^/]+\/read$/, level: "read" },
+  { method: "POST", pattern: /^\/api\/notifications\/read-all$/, level: "read" },
+  // Muting stops the group's external delivery (Slack, email) for everyone.
+  { method: "POST", pattern: /^\/api\/notifications\/(mute|unmute)$/, level: "act" },
+  { method: "POST", pattern: /^\/api\/notifications\/[^/]+\/resolve$/, level: "act" },
+  // Work: queue, retry, cancel, run now, report problems.
+  { method: "POST", pattern: /^\/api\/tasks$/, level: "act" },
+  { method: "POST", pattern: /^\/api\/tasks\/[^/]+\/cancel$/, level: "act" },
+  { method: "POST", pattern: /^\/api\/runs\/[^/]+\/retry$/, level: "act" },
+  { method: "POST", pattern: /^\/api\/automations\/[^/]+\/run$/, level: "act" },
+  { method: "POST", pattern: /^\/api\/runs\/[^/]+\/report\/preview$/, level: "act" },
+  { method: "POST", pattern: /^\/api\/reports(\/preview)?$/, level: "act" },
+];
+
+/**
+ * The level a request needs (see {@link DASHBOARD_ROUTE_LEVELS}).
+ *
+ * @param method - HTTP method
+ * @param pathname - URL path under `/api`
+ * @param routes - Route table (tests pass their own)
+ */
+export function requiredDashboardLevel(
+  method: string,
+  pathname: string,
+  routes: readonly DashboardRouteLevel[] = DASHBOARD_ROUTE_LEVELS,
+): DashboardAccessLevel | "public" {
+  const upper = method.toUpperCase();
+  const normalized = upper === "HEAD" ? "GET" : upper;
+  const entry = routes.find((route) => route.method === normalized && route.pattern.test(pathname));
+  if (entry) return entry.level;
+  return normalized === "GET" ? "read" : "admin";
+}
+
+/**
+ * Audit label for actions a caller takes, stored in existing `actor` fields:
+ * `dashboard:local`, `dashboard:<login>`, `dashboard:token:<label>`, or
+ * `dashboard:remote`.
+ */
+export function dashboardCallerActor(caller: DashboardCaller): string {
+  switch (caller.kind) {
+    case "local":
+      return "dashboard:local";
+    case "tailscale":
+      return `dashboard:${caller.login}`;
+    case "token":
+      return `dashboard:token:${caller.label}`;
+    case "remote-anonymous":
+      return "dashboard:remote";
+  }
+}
+
+/** `GET /api/access/me` body. */
+export interface DashboardAccessMeResponse {
+  caller: DashboardCaller;
+  level: DashboardAccessLevel | null;
+}

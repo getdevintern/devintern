@@ -1,3 +1,4 @@
+import { useAccessGate } from "@/lib/access";
 import { useReducer, useState } from "react";
 import type { Dispatch, ReactNode } from "react";
 import { Bug, CircleCheck, ExternalLink, Info, Save, Send, TriangleAlert, X } from "lucide-react";
@@ -631,6 +632,7 @@ export function ReportProblem({
   label?: string;
 }) {
   const [open, setOpen] = useState(false);
+  const act = useAccessGate("act");
   if (run.status === "in_progress") return null;
   const failed = FAILED_STATUSES.includes(run.status);
   return (
@@ -638,7 +640,8 @@ export function ReportProblem({
       <Button
         variant={failed ? "outline" : "ghost"}
         onClick={() => setOpen(true)}
-        title={failed ? undefined : "Report incorrect behavior in this run"}
+        disabled={!act.allowed}
+        title={act.hint ?? (failed ? undefined : "Report incorrect behavior in this run")}
         aria-label={label}
         className="max-sm:px-2.5"
       >

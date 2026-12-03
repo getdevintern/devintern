@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
-import { BookOpen, Bug, Lightbulb } from "lucide-react";
+import { BookOpen, Bug, Lightbulb, UserRound } from "lucide-react";
+
+import { callerLabel, useAccess, useAccessGate } from "@/lib/access";
 
 import { isDemoMode } from "@/lib/demo";
 import { DOCS_URL, newIssueUrl, parseHealthVersion } from "@/lib/feedback-links";
@@ -33,6 +35,8 @@ export function SidebarHelp() {
   const [reportOpen, setReportOpen] = useState(false);
   const version = useWorkerVersion();
   const demo = isDemoMode();
+  const me = useAccess();
+  const report = useAccessGate("act");
   return (
     <div className="dashboard-help" role="group" aria-label="Help and feedback">
       {demo ? null : (
@@ -41,7 +45,8 @@ export function SidebarHelp() {
             type="button"
             className="dashboard-help-link"
             onClick={() => setReportOpen(true)}
-            title="Send a private, redacted bug report"
+            disabled={!report.allowed}
+            title={report.hint ?? "Send a private, redacted bug report"}
           >
             <Bug size={16} aria-hidden="true" />
             <span>Report a bug</span>
@@ -63,6 +68,18 @@ export function SidebarHelp() {
         <BookOpen size={16} aria-hidden="true" />
         <span>Docs</span>
       </a>
+      {me && !demo ? (
+        <p
+          className="dashboard-help-version dashboard-help-identity"
+          title={me.level ? `Access level: ${me.level}` : "No access level"}
+        >
+          <UserRound size={14} aria-hidden="true" />
+          <span>
+            {callerLabel(me.caller)}
+            {me.level && me.level !== "admin" ? ` · ${me.level}` : ""}
+          </span>
+        </p>
+      ) : null}
       {version ? <p className="dashboard-help-version">devintern {version}</p> : null}
     </div>
   );

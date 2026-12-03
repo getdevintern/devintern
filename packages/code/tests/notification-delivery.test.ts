@@ -279,7 +279,11 @@ describe("delivery policy", () => {
 describe("messages", () => {
   test("dashboard base: explicit setting, then allowed origin, then localhost port", () => {
     const workspace = { dashboardPort: 4555 } as never;
-    const noOrigins = { allowedOrigins: [], tailscaleAutodetect: true };
+    const noOrigins = {
+      allowedOrigins: [],
+      tailscaleAutodetect: true,
+      access: { read: ["*"], act: ["*"], admin: [] },
+    };
     expect(resolveDashboardBaseUrl({ workspace, dashboard: noOrigins }, {})).toBe(
       "http://localhost:4555",
     );
@@ -297,6 +301,7 @@ describe("messages", () => {
               },
             ],
             tailscaleAutodetect: true,
+            access: { read: ["*"], act: ["*"], admin: [] },
           },
         },
         {},
@@ -514,7 +519,11 @@ describe("NotificationDispatcher", () => {
 
   const config = () => ({
     workspace: { dashboardPort: 4400 } as never,
-    dashboard: { allowedOrigins: [], tailscaleAutodetect: true },
+    dashboard: {
+      allowedOrigins: [],
+      tailscaleAutodetect: true,
+      access: { read: ["*"], act: ["*"], admin: [] },
+    },
     notifications: settings,
   });
 
@@ -1042,7 +1051,11 @@ describe("runCommand", () => {
 describe("worker doctor notification check", () => {
   const base = {
     workspace: { dashboardPort: 4400 } as never,
-    dashboard: { allowedOrigins: [], tailscaleAutodetect: true },
+    dashboard: {
+      allowedOrigins: [],
+      tailscaleAutodetect: true,
+      access: { read: ["*"], act: ["*"], admin: [] },
+    },
   };
 
   test("no channels is ok", async () => {

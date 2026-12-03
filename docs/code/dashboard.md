@@ -4,7 +4,7 @@ sidebarLabel: "Dashboard"
 description: "Use when checking what the worker is doing, reading agent transcripts, diagnosing failed runs, retrying work, or delegating an ad-hoc task from the local dashboard."
 section: "Automation"
 order: 4
-dateModified: 2026-12-02
+dateModified: 2026-12-03
 ---
 
 # Worker Dashboard
@@ -60,7 +60,7 @@ Repeats of the same event share one row with a count such as **×88**, and the r
 
 - **Mark read** clears the unread state. **Mark all read** does it for every row.
 - **Resolve** closes a row you have dealt with. Rows also resolve on their own when the problem goes away, for example when a later run of the same task succeeds. Turn on **Show resolved** to see them again.
-- **Mute** hides this row and every future notification from the same cause. Use it for a known, noisy problem you do not want to hear about. Muted groups are listed at the bottom of the inbox with **Unmute**.
+- **Mute** hides this row and every future notification from the same cause, and stops their Slack and email delivery. Use it for a known, noisy problem you do not want to hear about. Muted groups are listed at the bottom of the inbox with **Unmute**.
 
 To get these on your desktop, in Slack, or at a webhook without keeping the dashboard open, see [Notifications](notifications.md).
 
@@ -177,7 +177,7 @@ This shows existing run history while the worker is stopped. Only explicit actio
 | `--port <number>`           | `4400`      | Listen on another port (env: `DASHBOARD_PORT`).                                            |
 | `--host <host>`             | `127.0.0.1` | Loopback address to bind: `127.0.0.1`, `localhost`, or `::1`.                              |
 | `--workspace <path>`        | `~/.devintern` | Pass the same `workspace.toml` (or its directory) you gave the worker, so queue counts, automations, and transcripts follow it. |
-| `--allow-origin <origin>`   |             | Trust an extra origin; repeatable. See [Allowed origins](#allowed-origins).                |
+| `--allow-origin <origin>`   |             | Trust an extra origin; repeatable. See [Allowed origins](./dashboard-access.md#allowed-origins).                |
 | `--no-tailscale-autodetect` |             | Do not trust Tailscale Serve origins automatically.                                        |
 
 Starting a standalone dashboard requires an active Worker Pilot or automation license. The dashboard inside the worker stays available when an expired Worker Pilot pauses new work.
@@ -210,9 +210,9 @@ The commands use the workspace from `--workspace`, then `DEVINTERN_WORKSPACE_DIR
 
 ## Local by design
 
-The dashboard listens only on a loopback address and cannot be bound to another one. It has no login of its own, and its actions retry runs, trigger automations, enqueue and cancel tasks, and send bug reports with your credentials.
+The dashboard listens only on a loopback address and cannot be bound to another one. It has no login of its own, and its actions retry runs, trigger automations, enqueue and cancel tasks, and send bug reports with your credentials. [Access levels](./dashboard-access.md) limit what other devices can do.
 
-To protect it from other websites open in your browser, the API accepts requests only for `localhost`, `127.0.0.1`, `[::1]` (any port), or an [allowed origin](#allowed-origins). Actions must come from the same origin as the dashboard page and send `Content-Type: application/json`.
+To protect it from other websites open in your browser, the API accepts requests only for `localhost`, `127.0.0.1`, `[::1]` (any port), or an [allowed origin](./dashboard-access.md#allowed-origins). Actions must come from the same origin as the dashboard page and send `Content-Type: application/json`.
 
 To disable the dashboard or change its port:
 
@@ -224,44 +224,9 @@ dashboard = false
 
 ## Access the dashboard from another device
 
-Keep the dashboard on loopback and put something that authenticates in front of it. Run transcripts, logs, and artifacts can contain credentials or customer data, so do not expose the port without a login.
+Keep the dashboard on loopback and put something that authenticates in front of it: an SSH tunnel, Tailscale Serve, or a reverse proxy with a login. Do not use `tailscale funnel`; the dashboard refuses requests from the public internet. By default other devices can read and act (queue tasks, retry, **Run now**), and configuration changes are allowed only from the worker machine.
 
-| Option                        | Best for                               | Setup                                                                                                   |
-| ----------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| SSH tunnel                    | Another computer                       | `ssh -N -L 4400:127.0.0.1:4400 you@worker-host`, then open `http://localhost:4400`. Any local port works. |
-| Tailscale Serve               | Phone and multiple devices             | `tailscale serve --bg 4400`, then open the `https://<machine>.<tailnet>.ts.net/` URL it prints.          |
-| Reverse proxy with a login    | A fixed address on an internal network | Proxy to `127.0.0.1:4400` with authentication, and add the proxy's address to `allowed_origins`.         |
-
-Tailscale Serve origins are detected and trusted automatically. Limit who can reach the machine with [Tailscale ACLs](https://tailscale.com/kb/1018/acls). Do not use `tailscale funnel`, which publishes the dashboard on the public internet with no login.
-
-A reverse proxy example with Caddy basic auth (generate the hash with `caddy hash-password`):
-
-```caddyfile
-http://192.168.1.50:8088 {
-	basic_auth {
-		you $2a$14$REPLACE_WITH_OUTPUT_OF_CADDY_HASH_PASSWORD
-	}
-	reverse_proxy 127.0.0.1:4400
-}
-```
-
-Plain HTTP sends the password and data unencrypted, so use it only on a trusted network, or add `tls internal` with an `https://` address.
-
-### Allowed origins
-
-An allowed origin is a full `scheme://host[:port]` the dashboard trusts in addition to loopback, such as a reverse proxy address or a Tailscale name that was not detected. Matching is exact, with no wildcards. Set it in any of these places; the lists are merged:
-
-| Source                                                     | Example                                                                         |
-| ---------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| `workspace.toml` (worker and `devintern dashboard --workspace`) | `[dashboard]` `allowed_origins = ["http://192.168.1.50:8088"]`             |
-| Environment variable (comma-separated)                     | `DASHBOARD_ALLOWED_ORIGINS=https://dash.example.internal,http://192.168.1.50:8088` |
-| `devintern dashboard` flag (repeatable)                    | `--allow-origin https://dash.example.internal`                                  |
-
-Restart the worker after changing `[dashboard]`. A malformed entry stops startup with an error that names it.
-
-To turn off Tailscale detection, set `[dashboard].tailscale_autodetect = false` or `DASHBOARD_TAILSCALE_AUTODETECT=0`, or pass `--no-tailscale-autodetect`.
-
-Allowed origins do not authenticate anyone. Who can reach the address is still up to your SSH access, Tailscale ACLs, or proxy login.
+Setup for each option, [allowed origins](./dashboard-access.md#allowed-origins), per-person access levels, and access tokens for scripts are in [Dashboard Access Levels and Tokens](./dashboard-access.md).
 
 ## Artifacts
 

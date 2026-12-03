@@ -99,9 +99,11 @@ export const STARTUP_ONLY_SETTINGS: readonly StartupOnlySetting[] = [
       "[workspace].dashboard and dashboard_port are startup-only; restart the worker to change them.",
   },
   {
+    // `[dashboard.access]` is read per request and applies live.
     section: "[dashboard]",
-    snapshot: (config) => config.dashboard,
-    message: "[dashboard] is startup-only; restart the worker to change it.",
+    snapshot: ({ dashboard }) => [dashboard.allowedOrigins, dashboard.tailscaleAutodetect],
+    message:
+      "[dashboard] allowed_origins and tailscale_autodetect are startup-only; restart the worker to change them ([dashboard.access] applies live).",
   },
   {
     section: "[worker.schedule]",
