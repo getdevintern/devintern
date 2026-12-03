@@ -144,6 +144,8 @@ final one. Successful results have no `error`. A task cancelled while you wait
 reports `status: "cancelled"` with a `message` (and no `error`). Without `--json`, diagnostics and
 the result line print to stdout as usual.
 
+A failed command adds a stable `errorCode` and runnable `nextSteps` to that object; see [Delegation Errors and Exit Codes](./delegation-errors.md).
+
 
 A task with dependencies also carries `dependsOn` (the stored keys) and
 `dependencyMode` (`merged` or `stacked`, after `--stack` / `--wait-merge` and

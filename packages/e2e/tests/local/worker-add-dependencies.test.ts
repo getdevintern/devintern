@@ -227,7 +227,13 @@ cliTest(
       ]);
       expect(unknown.exitCode).not.toBe(0);
       expect(unknown.stderr).toContain("unknown dependency local-does-not-exist");
-      expect(unknown.stdout.trim()).toBe("");
+      expect(JSON.parse(unknown.stdout)).toMatchObject({
+        error: expect.stringContaining("unknown dependency local-does-not-exist"),
+        errorCode: "unknown_dependency",
+        nextSteps: [
+          expect.objectContaining({ command: expect.stringContaining("worker queue --json") }),
+        ],
+      });
 
       const after = (await cliQueue(worker)).items.map((item) => item.taskKey).sort();
       expect(after).toEqual(before);
@@ -346,7 +352,7 @@ cliTest(
       expect(refused.exitCode).not.toBe(0);
       expect(refused.stderr).toContain(`cannot depend on ${foreign.taskKey} (repo other)`);
       expect(refused.stderr).toContain("cannot see Bitbucket PRs merge");
-      expect(refused.stdout.trim()).toBe("");
+      expect(JSON.parse(refused.stdout)).toMatchObject({ errorCode: "dependency_rejected" });
 
       // Same-repo dependencies on the Bitbucket repo still work.
       const sameRepo = await add(worker, [

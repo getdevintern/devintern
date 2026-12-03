@@ -229,6 +229,16 @@ describe("delegate_task", () => {
     });
     expect(unknownRepo.isError).toBe(true);
     expect(textOf(unknownRepo)).toContain('Unknown repo "mobile"');
+    // The same code and next steps as `worker add --json`, as structured content.
+    expect(unknownRepo.structuredContent).toMatchObject({
+      errorCode: "unknown_repo",
+      message: expect.stringContaining('Unknown repo "mobile"'),
+    });
+    const steps = unknownRepo.structuredContent?.nextSteps as { id: string; command: string }[];
+    expect(steps.map((step) => step.command)).toEqual([
+      expect.stringMatching(/^devintern worker add --workspace \S+ --repo web --title X /),
+      expect.stringMatching(/^devintern worker add --workspace \S+ --repo backend --title X /),
+    ]);
     const tooLong = await call(client, "delegate_task", {
       repo: "backend",
       title: "X",
@@ -236,6 +246,7 @@ describe("delegate_task", () => {
     });
     expect(tooLong.isError).toBe(true);
     expect(textOf(tooLong)).toContain("Body is too large");
+    expect(tooLong.structuredContent?.errorCode).toBe("body_too_large");
     const badHarness = await call(client, "delegate_task", {
       repo: "backend",
       title: "X",
@@ -244,6 +255,7 @@ describe("delegate_task", () => {
     });
     expect(badHarness.isError).toBe(true);
     expect(textOf(badHarness)).toContain('Unknown harness "nope"');
+    expect(badHarness.structuredContent?.errorCode).toBe("invalid_arguments");
     const unknownAfter = await call(client, "delegate_task", {
       repo: "backend",
       title: "X",
@@ -252,6 +264,7 @@ describe("delegate_task", () => {
     });
     expect(unknownAfter.isError).toBe(true);
     expect(textOf(unknownAfter)).toContain("unknown dependency local-missing");
+    expect(unknownAfter.structuredContent?.errorCode).toBe("unknown_dependency");
     expect(rows(dir)).toHaveLength(0);
   });
 
@@ -303,6 +316,7 @@ describe("delegate_task", () => {
     });
     expect(result.isError).toBe(true);
     expect(textOf(result)).toContain("propose_task");
+    expect(result.structuredContent?.errorCode).toBe("delegation_disabled");
     expect(rows(dir)).toHaveLength(0);
     // propose_task still works.
     const proposal = await call(client, "propose_task", {

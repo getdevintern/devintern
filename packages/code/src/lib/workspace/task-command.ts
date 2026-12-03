@@ -9,21 +9,29 @@
  */
 
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 import type { AgentSelection } from "../agent/selection";
+import { rawWorkspaceFlag, reportCommandFailure, stepContextFor } from "../cli/command-failure";
+import type { CommandFailure, FailureSinks } from "../cli/command-failure";
+import { dependencyErrorCode } from "../cli/error-codes";
+import type { StepContext } from "../cli/error-codes";
 import type { DependencyMode } from "../dependencies/gate";
 import { InjectedTaskStore } from "../state/injected-tasks";
 import { collectInjectedTaskDetails } from "./task-show";
 import type { InjectedTaskDetails } from "./task-show";
 import { formatTaskResultLines } from "./task-result";
-import { InjectedTaskEditError, parseAgentEdit, updateInjectedTask } from "./task-update";
+import {
+  InjectedTaskEditError,
+  parseAgentEdit,
+  updateFailureDetails,
+  updateInjectedTask,
+} from "./task-update";
 import { loadWorkspaceConfig } from "./config";
 import { injectedDependenciesUnsupported } from "./worker-mode";
 import { mergeUnobservableRepos } from "./dependency-hosts";
 import type { InjectedTaskEditOptions } from "./task-update";
-import { resolveWorkspaceDir, workspaceConfigPath, workspaceDbPath } from "./paths";
+import { workspaceDbPath } from "./paths";
 
 export interface WorkerTaskCommandOptions {
   log?: (message: string) => void;
@@ -183,20 +191,6 @@ function resolveBodyFile(path: string, options: WorkerTaskCommandOptions): strin
     : readFileSync(path, "utf8");
 }
 
-/** Resolve the selected workspace and reject a missing workspace.toml. */
-function resolveSelectedWorkspace(
-  workspacePath: string | undefined,
-  error: (message: string) => void,
-): { dir: string; configPath: string } | null {
-  const dir = workspacePath ? dirname(resolve(workspacePath)) : resolveWorkspaceDir();
-  const configPath = workspacePath ? resolve(workspacePath) : workspaceConfigPath(dir);
-  if (!existsSync(configPath)) {
-    error(`❌ No workspace.toml at ${configPath}.`);
-    return null;
-  }
-  return { dir, configPath };
-}
-
 /** Workspace facts that refuse some dependencies (automations-only mode, unobservable merges). */
 function dependencyPolicyFor(configPath: string): InjectedTaskEditOptions {
   try {
@@ -225,21 +219,38 @@ export async function runWorkerTaskCommand(
     return 0;
   }
   if (parsed.kind === "error") {
-    error(`❌ ${parsed.message}`);
-    error("   Run `devintern worker task --help` for usage.");
-    return 1;
+    return reportCommandFailure(
+      {
+        code: "invalid_arguments",
+        message: parsed.message,
+        hints: ["   Run `devintern worker task --help` for usage."],
+        subject: { command: "worker task" },
+      },
+      { json: args.includes("--json"), log, error },
+      stepContextFor(rawWorkspaceFlag(args)),
+    );
   }
-  const workspace = resolveSelectedWorkspace(parsed.workspacePath, error);
-  if (!workspace) return 1;
-  const store = new InjectedTaskStore(workspaceDbPath(workspace.dir));
+  const steps = stepContextFor(parsed.workspacePath);
+  const sinks: FailureSinks = { json: parsed.json, log, error };
+  if (!existsSync(steps.configPath)) {
+    return reportCommandFailure(
+      { code: "no_workspace", message: `No workspace.toml at ${steps.configPath}.` },
+      sinks,
+      steps,
+    );
+  }
+  const fail = (failure: CommandFailure) => reportCommandFailure(failure, sinks, steps);
+  const store = new InjectedTaskStore(workspaceDbPath(steps.workspaceDir));
   try {
     return parsed.kind === "show"
-      ? await runTaskShow(store, workspace.dir, parsed, log, error)
+      ? await runTaskShow(store, parsed, { log, fail, steps })
       : runTaskUpdate(parsed, options, {
           store,
           log,
           error,
-          dependencyPolicy: dependencyPolicyFor(workspace.configPath),
+          fail,
+          steps,
+          dependencyPolicy: dependencyPolicyFor(steps.configPath),
         });
   } finally {
     store.close();
@@ -248,45 +259,56 @@ export async function runWorkerTaskCommand(
 
 async function runTaskShow(
   store: InjectedTaskStore,
-  workspaceDir: string,
   parsed: Extract<ParsedTaskArgs, { kind: "show" }>,
-  log: (message: string) => void,
-  error: (message: string) => void,
+  io: {
+    log: (message: string) => void;
+    fail: (failure: CommandFailure) => number;
+    steps: StepContext;
+  },
 ): Promise<number> {
   try {
-    const details = await collectInjectedTaskDetails(store, workspaceDir, parsed.taskKey);
+    const details = await collectInjectedTaskDetails(store, io.steps.workspaceDir, parsed.taskKey);
     if (!details) {
-      error(`❌ No ad-hoc task "${parsed.taskKey}" in this workspace.`);
-      return 1;
+      return io.fail({
+        code: "not_found",
+        message: `No ad-hoc task "${parsed.taskKey}" in this workspace.`,
+      });
     }
-    log(parsed.json ? JSON.stringify(details) : formatTaskDetails(details));
+    io.log(parsed.json ? JSON.stringify(details) : formatTaskDetails(details));
     return 0;
   } catch (cause) {
-    error(`❌ Could not read ${parsed.taskKey}: ${(cause as Error).message}`);
-    return 1;
+    return io.fail({
+      code: "unexpected_error",
+      message: `Could not read ${parsed.taskKey}: ${(cause as Error).message}`,
+    });
   }
 }
 
 function resolveUpdateBody(
   fields: UpdateFields,
   options: WorkerTaskCommandOptions,
-  error: (message: string) => void,
-): { body?: string } | null {
+): { ok: true; body?: string } | { ok: false; failure: CommandFailure } {
   if (fields.bodyFile === undefined) {
-    return fields.body !== undefined ? { body: fields.body } : {};
+    return fields.body !== undefined ? { ok: true, body: fields.body } : { ok: true };
   }
   try {
-    return { body: resolveBodyFile(fields.bodyFile, options) };
+    return { ok: true, body: resolveBodyFile(fields.bodyFile, options) };
   } catch (cause) {
-    error(`❌ Could not read --body-file ${fields.bodyFile}: ${(cause as Error).message}`);
-    return null;
+    return {
+      ok: false,
+      failure: {
+        code: "invalid_arguments",
+        message: `Could not read --body-file ${fields.bodyFile}: ${(cause as Error).message}`,
+        nextSteps: [],
+      },
+    };
   }
 }
 
 function readAgentSelection(
   fields: UpdateFields,
-  error: (message: string) => void,
-): AgentSelection | undefined | null {
+  fail: (failure: CommandFailure) => number,
+): AgentSelection | undefined | number {
   const agentErrors: string[] = [];
   const agent = parseAgentEdit(
     {
@@ -297,17 +319,23 @@ function readAgentSelection(
     (message) => agentErrors.push(message),
   );
   if (agent === false) {
-    error(`❌ ${agentErrors[0] ?? "invalid agent options"}`);
-    return null;
+    return fail({
+      code: "invalid_arguments",
+      message: agentErrors[0] ?? "invalid agent options",
+      subject: { command: "worker task update" },
+    });
   }
   return agent;
 }
 
-function reportPayload(report: ReturnType<typeof updateInjectedTask>) {
+function reportPayload(report: ReturnType<typeof updateInjectedTask>, steps: StepContext) {
   return {
     taskKey: report.taskKey,
     outcome: report.outcome,
     message: report.message,
+    ...(report.outcome !== "updated"
+      ? updateFailureDetails(report.outcome, report.taskKey, steps)
+      : {}),
     ...(report.warning ? { warning: report.warning } : {}),
     ...(report.task
       ? {
@@ -334,15 +362,17 @@ function runTaskUpdate(
     store: InjectedTaskStore;
     log: (message: string) => void;
     error: (message: string) => void;
+    fail: (failure: CommandFailure) => number;
+    steps: StepContext;
     dependencyPolicy: InjectedTaskEditOptions;
   },
 ): number {
-  const { store, log, error, dependencyPolicy } = context;
+  const { store, log, error, fail, dependencyPolicy } = context;
   const fields = parsed.fields;
-  const body = resolveUpdateBody(fields, options, error);
-  if (!body) return 1;
-  const agent = readAgentSelection(fields, error);
-  if (agent === null) return 1;
+  const body = resolveUpdateBody(fields, options);
+  if (!body.ok) return fail(body.failure);
+  const agent = readAgentSelection(fields, fail);
+  if (typeof agent === "number") return agent;
   try {
     const report = updateInjectedTask(
       store,
@@ -361,7 +391,7 @@ function runTaskUpdate(
         ...dependencyPolicy,
       },
     );
-    const payload = reportPayload(report);
+    const payload = reportPayload(report, context.steps);
     if (report.warning) {
       (parsed.json ? error : log)(`⚠️  ${report.warning}`);
     }
@@ -373,12 +403,14 @@ function runTaskUpdate(
     error(`❌ ${report.message}`);
     return 1;
   } catch (cause) {
-    error(
+    return fail(
       cause instanceof InjectedTaskEditError
-        ? `❌ ${cause.message}`
-        : `❌ Could not update ${parsed.taskKey}: ${(cause as Error).message}`,
+        ? { code: dependencyErrorCode(cause.message), message: cause.message }
+        : {
+            code: "unexpected_error",
+            message: `Could not update ${parsed.taskKey}: ${(cause as Error).message}`,
+          },
     );
-    return 1;
   }
 }
 

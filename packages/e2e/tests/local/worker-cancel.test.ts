@@ -330,7 +330,7 @@ cliTest(
         expect(resumed.exitCode).not.toBe(0);
         expect(resumed.stderr).toContain(`${key} was cancelled`);
         expect(resumed.stderr).toContain("a cancelled task cannot be resumed");
-        expect(resumed.stdout.trim()).toBe("");
+        expect(JSON.parse(resumed.stdout)).toMatchObject({ errorCode: "not_resumable" });
       }
       const afterResume = await cliQueue(worker);
       expect(afterResume.items.map((item) => item.taskKey)).not.toContain(waitedKey);

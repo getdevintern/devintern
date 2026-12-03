@@ -15,7 +15,11 @@
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { RequestHandlerExtra } from "@modelcontextprotocol/sdk/shared/protocol.js";
-import type { ServerNotification, ServerRequest } from "@modelcontextprotocol/sdk/types.js";
+import type {
+  CallToolResult,
+  ServerNotification,
+  ServerRequest,
+} from "@modelcontextprotocol/sdk/types.js";
 import { existsSync } from "fs";
 import { z } from "zod";
 
@@ -29,7 +33,9 @@ import { loadWorkspaceMcpSettings } from "../workspace/mcp-settings";
 import { workspaceConfigPath, workspaceDbPath } from "../workspace/paths";
 import { parseAgentEdit } from "../workspace/task-update";
 import { waitForTaskKeys } from "../workspace/wait-command";
-import { errorResult, jsonResult, READ_ONLY } from "./tool-result";
+import { ERROR_CODES } from "../cli/error-codes";
+import type { ErrorDetails } from "../cli/error-codes";
+import { codedError, errorResult, jsonResult, READ_ONLY, withToolError } from "./tool-result";
 import type { McpContext } from "./tool-result";
 
 type ToolExtra = RequestHandlerExtra<ServerRequest, ServerNotification>;
@@ -131,10 +137,38 @@ function workerAddArgs(
 }
 
 /** Why delegation is refused here, or undefined when `delegate_task` may enqueue. */
-function delegationRefusal(ctx: McpContext): string | undefined {
+function delegationRefusal(ctx: McpContext): CallToolResult | undefined {
   const policy = loadWorkspaceMcpSettings(ctx.workspaceDir);
-  if (!policy.ok) return `${policy.error}\nFix the [mcp] table, or use propose_task meanwhile.`;
-  return policy.settings.allowDirectDelegation ? undefined : DIRECT_DELEGATION_OFF;
+  if (!policy.ok) {
+    return codedError(
+      ctx,
+      "workspace_invalid",
+      `${policy.error}\nFix the [mcp] table, or use propose_task meanwhile.`,
+    );
+  }
+  return policy.settings.allowDirectDelegation
+    ? undefined
+    : codedError(ctx, "delegation_disabled", DIRECT_DELEGATION_OFF);
+}
+
+/**
+ * The `errorCode`/`nextSteps` `worker add --json` printed with its failure
+ * object, or undefined when its last stdout line is not one.
+ */
+function addFailureDetails(stdout: readonly string[]): ErrorDetails | undefined {
+  try {
+    const document = JSON.parse(stdout.at(-1) ?? "") as Partial<ErrorDetails> | null;
+    if (
+      typeof document?.errorCode === "string" &&
+      Object.hasOwn(ERROR_CODES, document.errorCode) &&
+      Array.isArray(document.nextSteps)
+    ) {
+      return { errorCode: document.errorCode, nextSteps: document.nextSteps };
+    }
+  } catch {
+    // Not JSON: fall through to the generic code.
+  }
+  return undefined;
 }
 
 /** Validated harness/model/effort, or the validation error. */
@@ -185,19 +219,21 @@ function registerDelegateTask(server: McpServer, ctx: McpContext): void {
         model: z.string().optional(),
         effort: z.string().optional().describe("Reasoning effort: low, medium, or high"),
       },
-      outputSchema: z.looseObject({
-        id: z.number(),
-        taskKey: z.string(),
-        repo: z.string(),
-        status: z.string(),
-        deduplicated: z.boolean(),
-        harnessPausedUntil: z.string().optional(),
-        dependsOn: z.array(z.string()).optional(),
-        dependencyMode: z.string().optional(),
-        dependencyState: z.string().optional(),
-        dependencyReason: z.string().optional(),
-        warnings: z.array(z.string()).optional(),
-      }),
+      outputSchema: withToolError(
+        z.looseObject({
+          id: z.number(),
+          taskKey: z.string(),
+          repo: z.string(),
+          status: z.string(),
+          deduplicated: z.boolean(),
+          harnessPausedUntil: z.string().optional(),
+          dependsOn: z.array(z.string()).optional(),
+          dependencyMode: z.string().optional(),
+          dependencyState: z.string().optional(),
+          dependencyReason: z.string().optional(),
+          warnings: z.array(z.string()).optional(),
+        }),
+      ),
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -207,9 +243,9 @@ function registerDelegateTask(server: McpServer, ctx: McpContext): void {
     },
     async ({ body, harness, model, effort, ...input }) => {
       const refusal = delegationRefusal(ctx);
-      if (refusal) return errorResult(refusal);
+      if (refusal) return refusal;
       const selection = agentSelection({ harness, model, effort });
-      if (!selection.ok) return errorResult(selection.error);
+      if (!selection.ok) return codedError(ctx, "invalid_arguments", selection.error);
       // Lazy: `worker add` pulls in the license check and harness registry.
       const { runWorkerAdd } = await import("../workspace/add-command");
       const stdout: string[] = [];
@@ -222,7 +258,11 @@ function registerDelegateTask(server: McpServer, ctx: McpContext): void {
         ...(selection.agent ? { agent: selection.agent } : {}),
       });
       if (code !== 0) {
-        return errorResult(stderr.join("\n").trim() || `devintern worker add exited ${code}`);
+        const message = stderr.join("\n").trim() || `devintern worker add exited ${code}`;
+        const details = addFailureDetails(stdout);
+        return details
+          ? errorResult(message, details)
+          : codedError(ctx, "unexpected_error", message);
       }
       const document = JSON.parse(stdout.at(-1) ?? "{}") as Record<string, unknown>;
       const warnings = stderr.filter((line) => line.startsWith("⚠️"));
@@ -263,11 +303,13 @@ function registerWaitForTasks(server: McpServer, ctx: McpContext): void {
           .min(1)
           .describe(`Seconds to wait; capped at ${MAX_MCP_WAIT_SECONDS}`),
       },
-      outputSchema: z.looseObject({
-        tasks: z.array(z.looseObject({ taskKey: z.string(), status: z.string() })),
-        timedOut: z.boolean(),
-        timeoutSeconds: z.number(),
-      }),
+      outputSchema: withToolError(
+        z.looseObject({
+          tasks: z.array(z.looseObject({ taskKey: z.string(), status: z.string() })),
+          timedOut: z.boolean(),
+          timeoutSeconds: z.number(),
+        }),
+      ),
       annotations: READ_ONLY,
     },
     async ({ taskKeys, mode, timeoutSeconds }, extra) => {
@@ -286,7 +328,11 @@ function registerWaitForTasks(server: McpServer, ctx: McpContext): void {
             : {}),
         });
         if (outcome.kind === "unknown") {
-          return errorResult(`${outcome.message}. List your tasks with list_my_tasks.`);
+          return codedError(
+            ctx,
+            "not_found",
+            `${outcome.message}. List your tasks with list_my_tasks.`,
+          );
         }
         return jsonResult({ ...outcome.document, timeoutSeconds: effective });
       } finally {
@@ -333,9 +379,11 @@ function registerListMyTasks(server: McpServer, ctx: McpContext): void {
           .optional(),
         limit: z.number().int().min(1).max(MAX_LISTED_TASKS).default(20),
       },
-      outputSchema: z.looseObject({
-        tasks: z.array(z.looseObject({ taskKey: z.string(), status: z.string() })),
-      }),
+      outputSchema: withToolError(
+        z.looseObject({
+          tasks: z.array(z.looseObject({ taskKey: z.string(), status: z.string() })),
+        }),
+      ),
       annotations: READ_ONLY,
     },
     ({ limit, ...input }) => {
