@@ -304,12 +304,10 @@ export interface PostPrFeedbackDeps {
   channel?: (workspaceDir: string, slug: string) => Promise<PrCommentChannel>;
 }
 
-/** Who applies, which proposal, and whether a stale, interrupted apply is being retried. */
+/** Who applies and which proposal. */
 export interface PostPrFeedbackRequest {
   proposalId: string;
   actor?: string;
-  /** The proposal was stuck `applying`: look for an already posted comment first. */
-  retry?: boolean;
 }
 
 /**
@@ -393,15 +391,17 @@ export async function postPrFeedback(
   const rejection = prFeedbackRejection(comment, author, login);
   if (rejection) return { ok: false, error: rejection };
   const [owner, name] = target.slug.split("/") as [string, string];
-  if (request.retry) {
-    const existing = await channel.client.findIssueCommentUrl(
-      owner,
-      name,
-      payload.prNumber,
-      prFeedbackMarker(request.proposalId),
-    );
-    if (existing) return postedResult(target.slug, target.repo.name, payload, existing, true);
-  }
+  // Every apply looks for the proposal's marker first, not only a stale
+  // `applying` retry: a POST GitHub accepted but whose response was lost
+  // (timeout, 5xx) releases the proposal to pending, and the next click must
+  // not post the comment, and start a change request, a second time.
+  const existing = await channel.client.findIssueCommentUrl(
+    owner,
+    name,
+    payload.prNumber,
+    prFeedbackMarker(request.proposalId),
+  );
+  if (existing) return postedResult(target.slug, target.repo.name, payload, existing, true);
   const url =
     (await channel.client.createPullRequestComment(owner, name, payload.prNumber, comment)) ??
     target.pr.webUrl;

@@ -93,6 +93,8 @@ admin = ["alice@example.com"]     # default: [] (only the worker machine)
 
 Entries are Tailscale logins (matched without regard to case) or `"*"`. A level you leave out keeps its default. To make other devices read-only, set `act = []`; to let only named people in, set `read` to their logins.
 
+The default `act = ["*"]` lets every device that can reach the dashboard start [assistant chats about a run or PR](./dashboard-assistant.md#discuss-a-run-or-pr), which run your agent on the worker machine and your subscription, and post PR change requests as you with the repository's `GITHUB_TOKEN`. If that is more than other devices should do, set `act` to named logins or `[]`.
+
 A control above your level is disabled, with the tooltip "Read-only from this device". The sidebar footer shows who the dashboard thinks you are: **this machine**, your Tailscale login, or **remote device**. A request above your level gets HTTP 403 with `{ "error": "...", "requiredLevel": "act" }`.
 
 ## Access tokens for scripts

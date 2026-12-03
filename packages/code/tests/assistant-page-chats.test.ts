@@ -380,12 +380,23 @@ describe("page chat turns", () => {
     expect(page?.policy.writablePaths).toEqual([chatDir]);
     expect(page?.policy.writablePaths).not.toContain(checkout);
     const stateDir = join(workspaceDir, "state");
-    expect(page?.policy.denyReadPaths).toEqual([
-      join(workspaceDir, ".env"),
-      join(workspaceDir, "env"),
-      workspaceConfigPath(workspaceDir),
-      stateDir,
-    ]);
+    expect(page?.policy.denyReadPaths).toEqual(
+      expect.arrayContaining([
+        join(workspaceDir, ".env"),
+        join(workspaceDir, "env"),
+        workspaceConfigPath(workspaceDir),
+        stateDir,
+      ]),
+    );
+    // Everything else in the workspace home is denied too (other chats, repos,
+    // worktrees), except this chat's directory and the subject checkout.
+    for (const kept of [chatDir, checkout]) {
+      expect(page?.policy.denyReadPaths?.some((deny) => `${kept}/`.startsWith(`${deny}/`))).toBe(
+        false,
+      );
+    }
+    expect(page?.pageChat).toBe(true);
+    expect(workspace?.pageChat).toBe(false);
     for (const secret of [
       join(stateDir, "code", "relay.json"),
       join(stateDir, "code", ".auth-session.json"),
@@ -758,6 +769,42 @@ describe("propose_pr_feedback", () => {
     expect(retried.ok && retried.proposal.result?.detail).toMatchObject({
       url: "https://github.com/acme/web/pull/787#issuecomment-1",
     });
+    expect(fake.posted).toHaveLength(1);
+  });
+
+  test("a post whose response was lost is found on the next apply, not posted again", async () => {
+    const fake = fakeChannel();
+    const channel = await fake.channel();
+    let lose = true;
+    const lossy: PrCommentChannel = {
+      ...channel,
+      client: {
+        ...channel.client,
+        createPullRequestComment: async (...args) => {
+          const url = await channel.client.createPullRequestComment(...args);
+          if (lose) throw new Error("GitHub API 502");
+          return url;
+        },
+      },
+    };
+    const deps = {
+      workspaceDir,
+      store,
+      postPrFeedback: (
+        dir: string,
+        payload: PrFeedbackProposalPayload,
+        request: PostPrFeedbackRequest,
+      ) => postPrFeedback(dir, payload, request, { channel: async () => lossy }),
+    };
+    const proposal = propose();
+    const failed = await applyProposal(deps, proposal.id, { actor: "cli" });
+    expect(failed.ok).toBe(false);
+    // Released to pending (not a stale `applying` claim), with the comment on GitHub.
+    expect(store.get(proposal.id)?.status).toBe("pending");
+    expect(fake.posted).toHaveLength(1);
+    lose = false;
+    const again = await applyProposal(deps, proposal.id, { actor: "cli" });
+    expect(again.ok && again.proposal.result?.summary).toContain("already posted");
     expect(fake.posted).toHaveLength(1);
   });
 

@@ -14,12 +14,7 @@ import { mkdirSync } from "fs";
 import { join } from "path";
 
 import { listAssistantHarnessNames, UsageLimitError } from "@devintern/agent-harness";
-import type {
-  AgentHarness,
-  AgentStreamEvent,
-  McpServerConfig,
-  SandboxPolicy,
-} from "@devintern/agent-harness";
+import type { AgentHarness, AgentStreamEvent, McpServerConfig } from "@devintern/agent-harness";
 
 import type { ApplyDeps } from "../proposals/apply";
 import { autoApplyHoldReason } from "../proposals/sensitive-config";
@@ -27,7 +22,7 @@ import { devinternSession, startMcpBridge } from "../mcp/bridge";
 import type { McpBridge } from "../mcp/bridge";
 import type { McpToolProfile } from "../mcp/tool-result";
 import { ProposalStore } from "../state/proposals";
-import { workspaceConfigPath, workspaceDbPath, workspaceStateDir } from "../workspace/paths";
+import { workspaceConfigPath, workspaceDbPath } from "../workspace/paths";
 import { ActiveTurn, refusalResponse } from "./active-turn";
 import { assistantSandboxStatus, launchHarnessTurn } from "./harness-turn";
 import type {
@@ -44,6 +39,7 @@ import type { AssistantWorkspaceView } from "./selection";
 import { AssistantChatStore, ChatKindConflictError, chatTitle } from "./store";
 import type { AssistantChat, NewChatKind } from "./store";
 import { workspaceSubjectResolver } from "./subject";
+import { assistantPolicy } from "./turn-policy";
 import type { ChatSubject, SubjectResolver } from "./subject";
 import { messageText } from "./ui-message";
 import type { ChatRequest, UIMessage } from "./ui-message";
@@ -565,6 +561,7 @@ export class AssistantService {
         },
         mcpServers: { [DEVINTERN_MCP_SERVER]: devinternMcpServer(bridge) },
         allowUnsandboxed: view.settings.allowUnsandboxed === true,
+        pageChat: context.target.kind === "page",
         onEvent,
       });
       turn.running = running;
@@ -623,55 +620,6 @@ interface TurnContext {
 /** The real bridge: the DevIntern MCP server with the profile's tools, in this process. */
 function defaultMcpBridge(workspaceDir: string, profile: McpToolProfile): Promise<McpBridge> {
   return startMcpBridge(workspaceDir, devinternSession(workspaceDir, profile));
-}
-
-/**
- * Sandbox grants of a turn. Only the chat directory is writable (the merged
- * default policy still adds the harness state, temp and browser caches, and
- * `AGENT_SANDBOX_WRITABLE_PATHS`). workspace.toml stays read-only: the worker
- * hot-reloads it, and its repo `env` can switch later worker runs to
- * AGENT_SANDBOX=none, so a turn must not widen access beyond its own
- * lifetime; config changes go through the `devintern` MCP proposal tools.
- * The workspace DB is not writable either: the MCP server runs in the
- * dashboard process behind a socket. The workspace env files are unreadable:
- * the masked MCP tools report credential state instead. workspace.toml stays
- * readable because the `devintern worker ...` status commands the agent may
- * run load it.
- *
- * A page chat (which an `act` caller may use) reads only its chat directory
- * and its subject repo's checkout. The rest of the workspace home holds
- * admin-only data: workspace.toml (inline env secrets) and its backups, the
- * relay token and auth session under `state/`, the queue DB with the
- * workspace chats' transcripts, and the other chats' directories. A page chat
- * reads runs and PRs through the MCP tools instead, which run in the
- * dashboard process. The deny list repeats those paths so a sandbox that
- * widens reads (for example the harness defaults) still refuses them.
- */
-function assistantPolicy(
-  workspaceDir: string,
-  chatDir: string,
-  view: AssistantWorkspaceView,
-  target: Pick<ChatTarget, "kind" | "checkoutPath">,
-): Partial<SandboxPolicy> {
-  const envDenies = [join(workspaceDir, ".env"), join(workspaceDir, "env")];
-  const writable = { writablePaths: [chatDir], fileToolWritablePaths: [chatDir] };
-  if (target.kind === "page") {
-    return {
-      ...writable,
-      readablePaths: [chatDir, ...(target.checkoutPath ? [target.checkoutPath] : [])],
-      denyReadPaths: [...envDenies, ...pageChatDeniedPaths(workspaceDir)],
-    };
-  }
-  return {
-    ...writable,
-    readablePaths: [workspaceDir, ...view.checkoutPaths],
-    denyReadPaths: envDenies,
-  };
-}
-
-/** Admin-only parts of the workspace home a page chat must never read. */
-function pageChatDeniedPaths(workspaceDir: string): string[] {
-  return [workspaceConfigPath(workspaceDir), workspaceStateDir(workspaceDir)];
 }
 
 function pausedMessage(harness: AgentHarness, untilMs: number): string {

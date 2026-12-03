@@ -158,7 +158,9 @@ function logAllowedOrigins(origins: readonly DashboardAllowedOrigin[], label: st
   console.log(`   ${label}: ${origins.map((entry) => entry.origin).join(", ")}`);
   console.warn(
     "   ⚠️  Anyone who can reach these addresses gets the [dashboard.access] read and act levels " +
-      "(by default: everyone), including retries and automation runs.",
+      "(by default: everyone), including retries, automation runs, assistant chats about a run " +
+      "or PR (which run an agent on this machine), and asking for PR changes, which posts a " +
+      "PR comment with the repo's GITHUB_TOKEN. Narrow `act` in [dashboard.access] to limit this.",
   );
   const funnel = origins.filter((entry) => entry.source === "tailscale-funnel");
   if (funnel.length > 0) {

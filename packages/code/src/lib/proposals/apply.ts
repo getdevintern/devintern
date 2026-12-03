@@ -200,7 +200,6 @@ function applyStep(
       return (deps.postPrFeedback ?? postPrFeedback)(deps.workspaceDir, payload, {
         proposalId: proposal.id,
         ...(request.actor ? { actor: request.actor } : {}),
-        retry: proposal.status === "applying",
       });
     }
   }
@@ -228,7 +227,8 @@ function notPending(proposal: Proposal): ApplyOutcome {
  * refused. A proposal stuck `applying` by an interrupted apply is retried
  * once its claim is stale: a config proposal whose text is already on disk is
  * recorded as applied, a task is deduplicated by its idempotency key, and PR
- * feedback reuses the comment carrying the proposal's marker.
+ * feedback reuses the comment carrying the proposal's marker (looked up on
+ * every apply, so a post whose response was lost is not repeated either).
  */
 export async function applyProposal(
   deps: ApplyDeps,
