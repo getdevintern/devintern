@@ -175,6 +175,26 @@ describe("probeHarnessUnderSandbox", () => {
     }
   });
 
+  test("runs the wrapped command's cleanup once the probe settles", async () => {
+    resetHarnessSandboxProbeCache();
+    const calls: string[] = [];
+    for (const [name, script] of [
+      ["probe-cleanup-ok", 'console.log("1")'],
+      ["probe-cleanup-fail", "process.exit(3)"],
+    ] as const) {
+      const provider = fakeProvider(name, script);
+      const originalWrap = provider.wrapCommand.bind(provider);
+      provider.wrapCommand = async (path, args, policy) => ({
+        ...(await originalWrap(path, args, policy)),
+        cleanup: async () => {
+          calls.push(name);
+        },
+      });
+      await probeHarnessUnderSandbox({ path: "/fake/cleanup-harness", provider, useCache: false });
+    }
+    expect(calls).toEqual(["probe-cleanup-ok", "probe-cleanup-fail"]);
+  });
+
   test("threads the caller's env into the sandbox policy", async () => {
     resetHarnessSandboxProbeCache();
     let seenEnv: NodeJS.ProcessEnv | undefined;

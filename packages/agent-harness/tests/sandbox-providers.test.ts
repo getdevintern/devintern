@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -60,6 +61,11 @@ const {
   refineGrantsAgainstDenies,
   resetNonoPackState,
 } = await import("../src/sandbox/providers/nono.js");
+
+/** Names of the nono browser dirs currently in the temp directory. */
+function nonoBrowserDirs(): Set<string> {
+  return new Set(readdirSync(tmpdir()).filter((n) => n.startsWith("devintern-nono-browser-")));
+}
 
 function policy(overrides: Partial<SandboxPolicy> = {}): SandboxPolicy {
   return {
@@ -126,8 +132,11 @@ describe("NonoSandboxProvider.wrapCommand", () => {
   });
 
   test("read-only run: working directory readable, not writable; only temp stays writable", () => {
-    // A real directory outside the temp dir (the package itself).
-    const workDir = join(import.meta.dir, "..");
+    // A real directory outside the temp dir: the package itself, unless the
+    // checkout lives under the temp dir (e.g. a /tmp worktree), then $HOME.
+    const packageDir = join(import.meta.dir, "..");
+    const temp = process.platform === "darwin" ? dirname(tmpdir()) : tmpdir();
+    const workDir = isPathWithin(packageDir, [temp]) ? homedir() : packageDir;
     const extra = mkdtempSync(join(tmpdir(), "nono-ro-extra-"));
     try {
       const wrapped = new NonoSandboxProvider(process.env).wrapCommand(
@@ -446,6 +455,66 @@ describe("NonoSandboxProvider.wrapCommand", () => {
     expect(wrapped.args.slice(0, 3)).toEqual(["run", "--profile", "devintern"]);
     const sep = wrapped.args.indexOf("--");
     expect(wrapped.args.slice(sep + 1)).toEqual(["/usr/bin/claude", "-p", "hi"]);
+  });
+
+  test("cleanup removes a generated Linux composite profile dir", async () => {
+    const wrapped = new NonoSandboxProvider(process.env).wrapCommand(
+      "/usr/bin/claude",
+      [],
+      policy(),
+    );
+    if (process.platform !== "linux") {
+      // macOS passes the pack profile by name: nothing on disk to remove.
+      expect(wrapped.cleanup).toBeUndefined();
+      return;
+    }
+    const profileIdx = wrapped.args.indexOf("--profile");
+    const profileDir = dirname(wrapped.args[profileIdx + 1] as string);
+    expect(existsSync(profileDir)).toBe(true);
+    expect(wrapped.cleanup).toBeDefined();
+    await wrapped.cleanup?.();
+    expect(existsSync(profileDir)).toBe(false);
+  });
+
+  test("cleanup leaves no devintern-nono-browser-* dir behind", async () => {
+    const before = nonoBrowserDirs();
+    // An empty child env always gets the browser overlay on Linux.
+    const wrapped = new NonoSandboxProvider(process.env).wrapCommand(
+      "/usr/bin/claude",
+      [],
+      policy({ env: {} }),
+    );
+    const created = [...nonoBrowserDirs()].filter((d) => !before.has(d));
+    if (process.platform === "linux") {
+      expect(created).toHaveLength(1);
+      expect(wrapped.cleanup).toBeDefined();
+    } else {
+      expect(created).toHaveLength(0);
+    }
+    await wrapped.cleanup?.();
+    expect([...nonoBrowserDirs()].filter((d) => !before.has(d))).toEqual([]);
+  });
+
+  test("leaves a user-supplied AGENT_SANDBOX_NONO_PROFILE file untouched", async () => {
+    const before = nonoBrowserDirs();
+    const dir = mkdtempSync(join(tmpdir(), "nono-user-profile-"));
+    try {
+      const file = join(dir, "profile.jsonc");
+      writeFileSync(file, "{}");
+      process.env.AGENT_SANDBOX_NONO_PROFILE = file;
+      const wrapped = new NonoSandboxProvider(process.env).wrapCommand(
+        "/usr/bin/claude",
+        [],
+        policy({ env: {} }),
+      );
+      expect(wrapped.args.slice(0, 3)).toEqual(["run", "--profile", file]);
+      // Linux still has a per-run browser dir to remove; the user's file stays.
+      await wrapped.cleanup?.();
+      expect(existsSync(file)).toBe(true);
+      expect([...nonoBrowserDirs()].filter((d) => !before.has(d))).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("maps a domain allowlist to repeated --allow-domain flags", () => {

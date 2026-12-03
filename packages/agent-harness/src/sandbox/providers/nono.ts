@@ -66,7 +66,7 @@
  */
 
 import { spawnSync } from "child_process";
-import { existsSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "fs";
 import type { Dirent } from "fs";
 import { tmpdir } from "os";
 import { dirname, isAbsolute, join, relative } from "path";
@@ -353,16 +353,22 @@ function bunEnvForGrants(
  * browser-env.ts). Both live in a per-run directory, granted explicitly
  * rather than relying on the policy to cover the temp directory.
  *
- * @returns The grants and env to add (both empty when nothing applies).
+ * @returns The grants and env to add (both empty when nothing applies), and
+ *   the per-run directory for the run's cleanup to remove.
  */
 function browserOverlay(policy: SandboxPolicy): {
   grants: NonoGrant[];
   env: Record<string, string>;
+  dir?: string;
 } {
   if (process.platform !== "linux") return { grants: [], env: {} };
   const dir = mkdtempSync(join(tmpdir(), "devintern-nono-browser-"));
   const env = chromiumSandboxEnv(dir, policy.env ?? process.env);
-  return env ? { grants: [{ flag: "--allow", path: dir }], env } : { grants: [], env: {} };
+  if (!env) {
+    rmSync(dir, { recursive: true, force: true });
+    return { grants: [], env: {} };
+  }
+  return { grants: [{ flag: "--allow", path: dir }], env, dir };
 }
 
 /** Merge env overlays; undefined when none adds anything. */
@@ -385,7 +391,7 @@ function mergeEnv(
  * harness-specific settings win. /etc is granted here too: no built-in
  * group covers it (system_read_linux is libraries and locale data only).
  */
-function linuxCompositeProfile(packProfile: string | undefined): string {
+function linuxCompositeProfile(packProfile: string | undefined): { file: string; dir: string } {
   const dir = mkdtempSync(join(tmpdir(), "devintern-nono-"));
   const file = join(dir, "profile.jsonc");
   const profile = {
@@ -397,7 +403,37 @@ function linuxCompositeProfile(packProfile: string | undefined): string {
     filesystem: { read: ["/etc"] },
   };
   writeFileSync(file, JSON.stringify(profile, null, 2));
-  return file;
+  return { file, dir };
+}
+
+/**
+ * Pick the `--profile` for a run and the teardown for any profile generated
+ * for it.
+ *
+ * An explicit AGENT_SANDBOX_NONO_PROFILE is respected verbatim (users can
+ * multi-extend in their own profile file) and never removed; otherwise Linux
+ * composes the host-compat and pack profiles into a per-run temp dir that the
+ * returned `cleanup` removes, and macOS uses the pack profile directly.
+ */
+function selectNonoProfile(harnessName: string): {
+  profile: string | undefined;
+  cleanup?: () => Promise<void>;
+} {
+  const envProfile = process.env.AGENT_SANDBOX_NONO_PROFILE;
+  if (envProfile) return { profile: envProfile };
+  const packProfile = builtinProfileFor(harnessName);
+  // An explicit AGENT_SANDBOX_NONO_PROFILE replaces the pack, so the
+  // missing-pack note would be misleading — only warn when nono is left to
+  // pick the profile itself.
+  if (!packProfile) warnMissingPackOnce(harnessName);
+  if (process.platform !== "linux") return { profile: packProfile };
+  const composite = linuxCompositeProfile(packProfile);
+  return {
+    profile: composite.file,
+    cleanup: async () => {
+      rmSync(composite.dir, { recursive: true, force: true });
+    },
+  };
 }
 
 const preflightCache = new Map<string, NonoGrant[]>();
@@ -524,25 +560,9 @@ export class NonoSandboxProvider implements SandboxProvider {
   }
 
   wrapCommand(path: string, args: readonly string[], policy: SandboxPolicy): WrappedCommand {
-    const nonoArgs = ["run"];
     const harnessName = policy.harnessName ?? "claude-code";
-    // An explicit AGENT_SANDBOX_NONO_PROFILE is respected verbatim (users can
-    // multi-extend in their own profile file); otherwise Linux composes the
-    // host-compat and pack profiles, macOS uses the pack profile directly.
-    const envProfile = process.env.AGENT_SANDBOX_NONO_PROFILE;
-    const packProfile = builtinProfileFor(harnessName);
-    // An explicit AGENT_SANDBOX_NONO_PROFILE replaces the pack, so the
-    // missing-pack note would be misleading — only warn when nono is left to
-    // pick the profile itself.
-    if (!envProfile && !packProfile) {
-      warnMissingPackOnce(harnessName);
-    }
-    const profile =
-      envProfile ??
-      (process.platform === "linux" ? linuxCompositeProfile(packProfile) : packProfile);
-    if (profile) {
-      nonoArgs.push("--profile", profile);
-    }
+    const { profile, cleanup } = selectNonoProfile(harnessName);
+    const nonoArgs = profile ? ["run", "--profile", profile] : ["run"];
 
     const home = resolveHomeDir();
     const grants: NonoGrant[] = [];
@@ -631,10 +651,19 @@ export class NonoSandboxProvider implements SandboxProvider {
       suffix,
     );
     const bunEnv = bunEnvForGrants(bun, refined, policy.env ?? process.env);
+    const browserDir = browser.dir;
+    const runCleanup =
+      cleanup || browserDir
+        ? async () => {
+            await cleanup?.();
+            if (browserDir) rmSync(browserDir, { recursive: true, force: true });
+          }
+        : undefined;
     return {
       path: "nono",
       args: [...nonoArgs, ...flattenGrants(refined), ...suffix, "--", path, ...args],
       env: mergeEnv(bunEnv, browser.env),
+      ...(runCleanup ? { cleanup: runCleanup } : {}),
     };
   }
 }

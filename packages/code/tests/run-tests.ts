@@ -10,10 +10,17 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 
+import { sweepStaleDevinternTempDirs } from "../src/lib/utils/temp-cleanup";
 import { GUARD_FILES } from "./setup/guard-files";
 import { mutatingServiceCalls, SERVICE_MANAGER_COMMANDS } from "./setup/service-stubs";
 import { normalizeTestArgs } from "./setup/test-args";
 import { stripWorkerInjectedEnv } from "./setup/worker-env";
+
+// Test temp dirs are removed on process exit, which a SIGKILLed or timed-out
+// run never reaches. Prune what earlier runs abandoned (older than a day) so
+// repeated runs cannot fill tmpfs inodes. This uses tmpdir(), so a run inside
+// an agent sandbox with its own TMPDIR prunes that directory too.
+sweepStaleDevinternTempDirs();
 
 const existingCeilings = process.env.GIT_CEILING_DIRECTORIES;
 const gitCeilingDirectories = [resolve(tmpdir()), existingCeilings]
