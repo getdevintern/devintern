@@ -126,7 +126,7 @@ Options:
   --help, -h           Show this help message
 
 Environment variables (set in .env):
-  TASK_TRACKER        Task tracker to use: jira | linear | trello | azure-devops | asana | github | markdown (default: jira)
+  TASK_TRACKER        Task tracker to use: jira | linear | trello | azure-devops | asana | github | gitlab | markdown (default: jira)
   MARKDOWN_TASKS_DIR  Directory for markdown tasks (default: .devintern-pm/tasks)
   JIRA_BASE_URL       Your JIRA instance URL (e.g., https://your-org.atlassian.net)
   JIRA_EMAIL          Your Jira email
@@ -145,6 +145,9 @@ Environment variables (set in .env):
   ASANA_DEFAULT_PROJECT_GID Default Asana project GID (optional)
   GITHUB_TOKEN        Your GitHub Personal Access Token
   GITHUB_REPO         Target repository as owner/repo (e.g. acme/my-app)
+  GITLAB_TOKEN        Your GitLab Personal Access Token
+  GITLAB_PROJECT      Target project path (e.g. group/sub/repo) or numeric project ID
+  GITLAB_BASE_URL     GitLab instance URL for self-hosted (default: https://gitlab.com)
   AGENT_HARNESS       Default AI agent harness (overridden by --harness)
   AGENT_MODEL         Default agent model (overridden by --model)
   AGENT_EFFORT        Reasoning effort for agent runs: low | medium | high (overridden by --effort)
