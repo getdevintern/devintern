@@ -213,6 +213,12 @@ export interface InjectedTaskRequest {
    * resolves to any dependency is then rejected with this reason.
    */
   dependenciesUnsupported?: string;
+  /**
+   * Repos whose PR merges the worker cannot observe (see
+   * `mergeUnobservableRepos`), with the reason. A dependency in one of them
+   * from a task in another repo is rejected, since it could never be released.
+   */
+  mergeUnobservable?: ReadonlyMap<string, string>;
   /** Validated harness/model/effort for the task's runs (dashboard advanced options). */
   agent?: AgentSelection;
   /**
@@ -249,7 +255,8 @@ export interface ResolvedInjectedDependencies {
  * body is free-form markdown written by people and agents, so a `Depends on:`
  * key that matches no ad-hoc task is dropped (reported in `ignored`) rather
  * than rejecting the whole enqueue. A dependency may be in any repo of the
- * workspace; one in another repo always waits for its PR to merge.
+ * workspace; one in another repo always waits for its PR to merge (see
+ * {@link crossRepoDependencyError} for repos whose merges cannot be observed).
  *
  * @throws {InjectedTaskDependencyError} unknown `--after` key
  */
@@ -325,6 +332,39 @@ export function dependencySupportError(
   return `cannot depend on ${dependsOn.join(", ")}: ${dependenciesUnsupported}`;
 }
 
+/**
+ * Why a dependency set includes a cross-repo dependency whose merge the worker
+ * cannot observe, or `undefined` when there is none. Shared by `worker add`
+ * and `worker task update`.
+ *
+ * @param store - Queue store (dependency key → repo)
+ * @param repo - The dependent task's repo
+ * @param dependsOn - Final dependency keys for the row
+ * @param mergeUnobservable - Repo → reason its merges cannot be observed
+ */
+export function crossRepoDependencyError(
+  store: Pick<InjectedTaskStore, "reposByTaskKey">,
+  repo: string,
+  dependsOn: readonly string[],
+  mergeUnobservable: ReadonlyMap<string, string> | undefined,
+): string | undefined {
+  if (dependsOn.length === 0 || !mergeUnobservable || mergeUnobservable.size === 0) {
+    return undefined;
+  }
+  const repos = store.reposByTaskKey(dependsOn);
+  for (const key of dependsOn) {
+    const depRepo = repos.get(key);
+    if (depRepo === undefined || depRepo === repo) continue;
+    const reason = mergeUnobservable.get(depRepo);
+    if (reason === undefined) continue;
+    return (
+      `cannot depend on ${key} (repo ${depRepo}): a task in another repo waits for its PR to merge, ` +
+      `and ${reason}. Enqueue the task once ${key}'s PR has merged, or put both tasks in the same repo.`
+    );
+  }
+  return undefined;
+}
+
 /** {@link enqueueInjectedTask} result. */
 export interface EnqueueInjectedTaskOutcome extends EnqueueInjectedTaskResult {
   /** Body `Depends on:` keys skipped because no ad-hoc task has them. */
@@ -357,6 +397,13 @@ export function enqueueInjectedTask(
     const unsupported = dependencySupportError(dependsOn, request.dependenciesUnsupported)!;
     throw new InjectedTaskDependencyError(unsupported);
   }
+  const crossRepo = crossRepoDependencyError(
+    store,
+    request.repo,
+    dependsOn,
+    request.mergeUnobservable,
+  );
+  if (crossRepo) throw new InjectedTaskDependencyError(crossRepo);
   // Callers resolve the mode per repo (`resolveDependencyMode`); without one,
   // fall back to the mode that needs no stacked-PR maintenance.
   const dependencyMode = request.dependencyMode ?? "merged";

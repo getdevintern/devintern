@@ -25,6 +25,7 @@ import { parseWorkspaceConfig } from "../src/lib/workspace/config";
 import { createDependencyMergeStateResolver } from "../src/lib/workspace/fleet-event-acquirers";
 import { InjectedTaskAcquirer } from "../src/lib/workspace/injected-acquirer";
 import type { UnknownMergeStateLookup } from "../src/lib/workspace/injected-acquirer";
+import { mergeUnobservableRepos } from "../src/lib/workspace/dependency-hosts";
 import { enqueueInjectedTask } from "../src/lib/workspace/injected-enqueue";
 import { collectInjectedTaskDetails } from "../src/lib/workspace/task-show";
 import { updateInjectedTask } from "../src/lib/workspace/task-update";
@@ -113,7 +114,12 @@ describe("cross-repo ad-hoc dependencies", () => {
 
   function add(
     title: string,
-    options: { repo?: string; after?: string[]; mode?: "merged" | "stacked" } = {},
+    options: {
+      repo?: string;
+      after?: string[];
+      mode?: "merged" | "stacked";
+      mergeUnobservable?: ReadonlyMap<string, string>;
+    } = {},
   ): InjectedTask {
     return enqueueInjectedTask(store, dir, {
       repo: options.repo ?? "app",
@@ -121,6 +127,7 @@ describe("cross-repo ad-hoc dependencies", () => {
       body: "",
       after: options.after,
       dependencyMode: options.mode ?? "merged",
+      ...(options.mergeUnobservable ? { mergeUnobservable: options.mergeUnobservable } : {}),
     }).task;
   }
 
@@ -211,6 +218,29 @@ describe("cross-repo ad-hoc dependencies", () => {
       );
       expect(removed.task?.dependsOn).toEqual([]);
       expect(removed.task?.dependencyState).toBeUndefined();
+    });
+
+    test("rejects a cross-repo dependency on a repo whose merges cannot be observed", () => {
+      const mergeUnobservable = mergeUnobservableRepos(BITBUCKET_LIB_CONFIG);
+      add("Lib", { repo: "lib" });
+      expect(() => add("App", { after: ["local-lib"], mergeUnobservable })).toThrow(
+        /cannot depend on local-lib \(repo lib\).*cannot see Bitbucket PRs merge/,
+      );
+      expect(store.list().map((task) => task.taskKey)).toEqual(["local-lib"]);
+      // A same-repo dependency on the Bitbucket repo is still accepted.
+      expect(
+        add("Lib follow-up", { repo: "lib", after: ["local-lib"], mergeUnobservable }).dependsOn,
+      ).toEqual(["local-lib"]);
+      add("App");
+      expect(() =>
+        updateInjectedTask(
+          store,
+          "local-app",
+          { addAfter: ["local-lib"] },
+          { actor: "cli", mergeUnobservable },
+        ),
+      ).toThrow(/cannot depend on local-lib \(repo lib\)/);
+      expect(store.getByTaskKey("local-app")?.dependsOn).toEqual([]);
     });
 
     test("--resume keeps cross-repo dependencies", () => {
@@ -366,6 +396,45 @@ describe("cross-repo ad-hoc dependencies", () => {
         { key: "local-base", repo: "app", mode: "stacked" },
       ]);
     });
+  });
+});
+
+const BITBUCKET_LIB_CONFIG = parseWorkspaceConfig(`
+[defaults]
+tracker = "jira"
+task_query = "status = 'To Do'"
+
+[[repos]]
+name = "app"
+remote = "git@github.com:acme/app.git"
+
+[[repos]]
+name = "lib"
+remote = "git@bitbucket.org:acme/lib.git"
+`);
+
+describe("repos whose merges cannot be observed", () => {
+  test("only Bitbucket repos are listed, matching what the merge resolver can ask", async () => {
+    expect([...mergeUnobservableRepos(BITBUCKET_LIB_CONFIG).keys()]).toEqual(["lib"]);
+    const dir = join(tmpdir(), `cross-repo-bb-${Date.now()}-${Math.random()}`);
+    mkdirSync(dir, { recursive: true });
+    const state = new WorkerState(join(dir, "queue.db"));
+    const fetchSpy = spyOn(globalThis, "fetch");
+    try {
+      const resolve = createDependencyMergeStateResolver({
+        config: BITBUCKET_LIB_CONFIG,
+        workspaceDir: dir,
+        workerState: state,
+      });
+      // The resolver cannot answer for the Bitbucket repo, so a dependent
+      // would wait forever: that is why enqueue refuses it.
+      expect(await resolve({ repo: "lib", pr: { number: 3 } })).toBeNull();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+      state.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

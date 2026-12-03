@@ -8,7 +8,8 @@
  */
 
 import { expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { CleanupFailure } from "../../helpers/cleanup";
 import { throwCleanupFailures } from "../../helpers/cleanup";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
@@ -309,6 +310,68 @@ cliTest(
       expect(strayItem).toBeDefined();
       expect(strayItem!.dependsOn).toBeUndefined();
       expect(strayItem!.dependencyState).toBeUndefined();
+    } finally {
+      await cleanup([["worker fixture", () => worker.dispose()]]);
+    }
+  },
+  120_000,
+);
+
+cliTest(
+  "worker add and task update refuse a cross-repo dependency on a Bitbucket repo",
+  async () => {
+    const worker = fixture({ repos: ["fixture", "other"] });
+    try {
+      await worker.prepare();
+      // The worker cannot see a Bitbucket PR merge, so a task in another repo
+      // could never be released; point "other" at Bitbucket.
+      const configPath = join(worker.workspaceDir, "workspace.toml");
+      writeFileSync(
+        configPath,
+        readFileSync(configPath, "utf8").replace(
+          `remote = "${worker.remoteFor("other")}"`,
+          'remote = "git@bitbucket.org:acme/other.git"',
+        ),
+      );
+      const foreign = await add(worker, ["--repo", "other", "--title", "Bitbucket root"]);
+      const refused = await worker.runAdd([
+        "--repo",
+        "fixture",
+        "--title",
+        "After a Bitbucket task",
+        "--after",
+        foreign.taskKey,
+        "--json",
+      ]);
+      expect(refused.exitCode).not.toBe(0);
+      expect(refused.stderr).toContain(`cannot depend on ${foreign.taskKey} (repo other)`);
+      expect(refused.stderr).toContain("cannot see Bitbucket PRs merge");
+      expect(refused.stdout.trim()).toBe("");
+
+      // Same-repo dependencies on the Bitbucket repo still work.
+      const sameRepo = await add(worker, [
+        "--repo",
+        "other",
+        "--title",
+        "Bitbucket follow-up",
+        "--after",
+        foreign.taskKey,
+      ]);
+      expect(sameRepo.dependsOn).toEqual([foreign.taskKey]);
+
+      const local = await add(worker, ["--repo", "fixture", "--title", "Local task"]);
+      const update = await worker.runCli([
+        "worker",
+        "task",
+        "update",
+        local.taskKey,
+        "--after",
+        foreign.taskKey,
+        "--json",
+      ]);
+      expect(update.exitCode).toBe(1);
+      expect(update.stdout + update.stderr).toContain(`cannot depend on ${foreign.taskKey}`);
+      expect((await queuedItem(worker, local.taskKey))?.dependsOn).toBeUndefined();
     } finally {
       await cleanup([["worker fixture", () => worker.dispose()]]);
     }

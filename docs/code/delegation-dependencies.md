@@ -59,9 +59,9 @@ task's mode: a branch cannot be stacked on another repo's branch. A stacked task
 with one same-repo and one cross-repo dependency waits for the cross-repo merge,
 then stacks on the same-repo branch. The worker checks the dependency's PR with
 that repo's own credentials: for a GitHub repo it asks GitHub directly, and for
-a GitLab repo it learns of the merge when it sees that merge request merge. A Bitbucket dependency's merge is not seen yet (see
-[Waiting and blocked](#waiting-and-blocked)), so don't make a task in another
-repo depend on a Bitbucket task. Reasons name its repo, for example
+a GitLab repo it learns of the merge when it sees that merge request merge. The worker cannot see a Bitbucket PR merge yet (see
+[Waiting and blocked](#waiting-and-blocked)), so `worker add`, `worker task update`,
+the dashboard, and MCP refuse a dependency on a Bitbucket task from another repo. Reasons name its repo, for example
 `waiting for library:local-add-the-date-helper PR #812 to merge`. If the
 dependency's repo is removed from the workspace, the dependent task is blocked.
 Updating submodules or vendored copies after the merge is up to the dependent

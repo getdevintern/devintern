@@ -32,6 +32,7 @@ import type {
 } from "../state/injected-tasks";
 import { extractDependsOn } from "../utils/general";
 import {
+  crossRepoDependencyError,
   dependencySupportError,
   MAX_INJECTED_BODY_CHARS,
   rewriteInjectedTaskFile,
@@ -77,6 +78,8 @@ export interface ResolvedInjectedTaskEdit {
 export interface InjectedTaskEditOptions {
   /** Set in automations-only mode: adding a dependency is refused with this reason. */
   dependenciesUnsupported?: string;
+  /** Repos whose PR merges cannot be observed; a cross-repo dependency on one is refused. */
+  mergeUnobservable?: ReadonlyMap<string, string>;
 }
 
 export type EditResolution =
@@ -154,6 +157,7 @@ function resolveDependencies(
     body: string | undefined;
     mode: DependencyMode | undefined;
     dependenciesUnsupported: string | undefined;
+    mergeUnobservable: ReadonlyMap<string, string> | undefined;
   },
 ): EditResolution {
   const { additions, removals, clear, body, mode, dependenciesUnsupported } = input;
@@ -196,6 +200,8 @@ function resolveDependencies(
   if (cycle) return { ok: false, error: `dependency cycle: ${cycle.join(" → ")}` };
   const unsupported = dependencySupportError(dependsOn, dependenciesUnsupported);
   if (unsupported) return { ok: false, error: unsupported };
+  const crossRepo = crossRepoDependencyError(store, task.repo, dependsOn, input.mergeUnobservable);
+  if (crossRepo) return { ok: false, error: crossRepo };
   return {
     ok: true,
     edit: {
@@ -239,6 +245,7 @@ export function resolveInjectedTaskEdit(
     body: fields.body,
     mode: fields.dependencyMode,
     dependenciesUnsupported: options.dependenciesUnsupported,
+    mergeUnobservable: options.mergeUnobservable,
   });
   if (!dependencies.ok) return dependencies;
   const dependent = (dependencies.edit.dependsOn ?? task.dependsOn).length > 0;
@@ -315,6 +322,7 @@ export function updateInjectedTask(
     actor: string;
     now?: number;
     dependenciesUnsupported?: string;
+    mergeUnobservable?: ReadonlyMap<string, string>;
     expectedEditCount?: number;
   },
 ): InjectedTaskUpdateReport {
@@ -353,6 +361,7 @@ function applyEdit(
   }
   const resolved = resolveInjectedTaskEdit(store, task, fields, {
     dependenciesUnsupported: options.dependenciesUnsupported,
+    mergeUnobservable: options.mergeUnobservable,
   });
   if (!resolved.ok) throw new InjectedTaskEditError(resolved.error);
   const edit = resolved.edit;
