@@ -200,10 +200,31 @@ export async function runWorkerProposals(
     io.stderr(`❌ ${workspace.error}\n`);
     return 1;
   }
-  const store = new ProposalStore(workspaceDbPath(workspace.dir));
+  const dbPath = workspaceDbPath(workspace.dir);
+  // list and show only read: open without schema setup so they work where
+  // queue.db or its directory is not writable (assistant sandbox, read-only mounts).
+  const readonly = parsed.action === "list" || parsed.action === "show";
+  const store = new ProposalStore(dbPath, { readonly });
   try {
     return await runAction(parsed, { workspaceDir: workspace.dir, store, deps, io });
+  } catch (error) {
+    return reportStoreError(parsed, dbPath, error, io);
   } finally {
     store.close();
   }
+}
+
+/** One-line error for a proposals database that cannot be read or written. */
+function reportStoreError(
+  parsed: ParsedProposalArgs,
+  dbPath: string,
+  error: unknown,
+  io: ProposalsCliIo,
+): number {
+  const reason = (error instanceof Error ? error.message : String(error)).split("\n")[0];
+  const message = `Could not ${parsed.action === "list" || parsed.action === "show" ? "read" : "update"} proposals in ${dbPath}: ${reason}`;
+  if (parsed.json && (parsed.action === "apply" || parsed.action === "discard"))
+    io.stdout(`${JSON.stringify({ ok: false, code: "store_error", error: message })}\n`);
+  else io.stderr(`❌ ${message}\n`);
+  return 1;
 }
