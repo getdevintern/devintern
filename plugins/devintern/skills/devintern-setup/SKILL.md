@@ -169,6 +169,8 @@ Run `devintern worker doctor --json` and read `setup`, the done signal:
 | `action_required` | `action_required` (2) | Nothing is broken; a person still has to sign in (step 4) |
 | `not_ready` | `failure` (1) | A check failed; follow its next step |
 
+A `Worker` check with status `warn` ("cannot verify from this sandbox") means you cannot see the worker from where you run: `nextSteps` then has `check-worker` instead of `service`, so ask the user or run `devintern worker status` on the host, and do not install the service.
+
 Quote `summary` to the user as is. The text form of `worker doctor` ends with the same line: `Setup: <setup> — <summary>`. `devintern worker status --json` and `devintern worker overview --json` carry `schema`, `version`, and `result` too.
 
 For a running worker, `devintern worker overview --json` shows harness and tracker health, `devintern worker logs --level warn` shows recent problems, and `devintern worker runs --json` and `devintern worker prs --json` show the first task and its PR.
