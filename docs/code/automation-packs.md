@@ -35,7 +35,7 @@ All packs open a pull request, and a run that finds nothing to do succeeds witho
 
 Schedules use the worker host's timezone. The CI-based packs read run history through `gh` (GitHub) or `glab` (GitLab), so install and sign in to the matching CLI on the worker host. `review-lessons` reads review comments the same way.
 
-`review-lessons` pull requests edit the instruction files your coding agents follow. Keep those files under `CODEOWNERS` or on your auto-merge deny list so a human reviews every change to them.
+`review-lessons` counts only feedback from reviewers with write access to the repository, and it skips lessons that add undocumented commands, network calls, or secrets, or that loosen a check; it lists those in its report instead. Its pull requests edit the instruction files your coding agents follow. Keep those files under `CODEOWNERS` or on your auto-merge deny list so a human reviews every change to them.
 
 ## `add` options
 
