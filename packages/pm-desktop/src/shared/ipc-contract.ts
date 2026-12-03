@@ -34,7 +34,7 @@ export type {
 } from "@getdevintern/pm/engine";
 
 export type { ConfiguredTracker } from "@devintern/task-trackers";
-export type { ExistingTrackerConfig, PmInitContext, PmTrackerInfo } from "@getdevintern/pm/init";
+export type { PmInitContext, PmTrackerInfo } from "@getdevintern/pm/init";
 export type { UpdatePhase, UpdateStatus, UpdateDownloadProgress } from "./auto-update.ts";
 export {
   UPDATE_SNOOZE_MS,
