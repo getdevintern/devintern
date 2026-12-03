@@ -1,11 +1,11 @@
 ---
 title: "Wait for and Resume Delegated Tasks"
 sidebarLabel: "Delegated Task Runs"
-description: "Use when a script waits on a delegated task with `--wait`, re-queues one with `--resume`, or needs to know how the worker runs, retries, and recovers delegated tasks."
+description: "Use when a script waits on delegated tasks with `--wait` or `worker wait`, reads their result, re-queues one with `--resume`, or needs to know how the worker runs, retries, and recovers delegated tasks."
 section: "Automation"
 order: 1.8
-dateModified: 2026-11-20
-tags: ["worker", "delegation", "worker-add", "wait", "resume"]
+dateModified: 2026-12-03
+tags: ["worker", "delegation", "worker-add", "wait", "resume", "result"]
 ---
 
 # Wait for and Resume Delegated Tasks
@@ -61,6 +61,60 @@ work.
 If the task is [cancelled](./delegation.md#cancel-a-pending-task) while you wait, `--wait`
 returns within one poll (about a second), prints that the task was cancelled,
 and exits `3`, so scripts can tell a withdrawn task from a failed run (`1`).
+
+## The task result (`result`)
+
+Once a task settles, `worker add --wait --json`, `worker wait --json`,
+`worker task show --json`, and `GET /api/tasks/:key` include a `result` object
+built from what the worker recorded. Reading it makes no network call, so use it
+instead of looking the PR up separately. Every field except `outcome` and
+`verification` is omitted when unknown.
+
+| Field                                            | Meaning                                                                                                                       |
+| ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| `outcome`                                        | `pr_opened`, `pr_updated`, `branch_pushed` (pushed, no PR, e.g. no code host configured), `no_changes`, `failed`, `cancelled` |
+| `prUrl`, `prNumber`                              | The PR the run opened or updated                                                                                              |
+| `prState`                                        | `open`, `merged`, or `closed`, as the worker last recorded it                                                                 |
+| `branch`, `baseBranch`                           | Task branch, and the branch it targets (the stacked-on task's branch or the repo's `default_branch`)                          |
+| `summary`, `summaryTruncated`                    | The PR briefing's "Why" and "What changed", at most 2,000 characters; `summaryTruncated` is `true` when cut                   |
+| `verification`                                   | Checks the agent reported it could not run or bypassed (for example `--no-verify`); empty when none                           |
+| `runId`, `startedAt`, `finishedAt`, `durationMs` | The run of the task's latest attempt (epoch milliseconds)                                                                     |
+| `harness`, `model`                               | Agent harness and model the run used                                                                                          |
+| `dashboardUrl`                                   | The run's dashboard page, when the dashboard is enabled                                                                       |
+| `error`                                          | Why the task failed; the same text as the top-level `error`                                                                   |
+
+Without `--json`, `--wait`, `worker wait`, and `task show` print the same facts
+as a short block: the outcome, the PR link, any verification caveats, and the
+duration. Cost and token usage are not recorded yet, so they are not reported.
+
+## Waiting on several tasks (`worker wait`)
+
+`devintern worker wait <taskKey>... [--any|--all] [--timeout <s>] [--json]`
+waits on tasks that are already queued, so an agent can delegate several tasks
+with `worker add`, keep working, and collect the results later. It uses the same
+worker liveness, restart grace, and sandbox handling as `--wait`.
+
+```bash
+devintern worker wait local-fix-login local-bump-deps --any --json
+```
+
+`--all` (the default) waits for every task; `--any` returns as soon as one
+settles. `--timeout` defaults to 6 hours, and `0` waits without a limit. Unknown
+keys fail before waiting and are listed together. With `--json`, stdout carries
+exactly one object, `{ "tasks": [{ "taskKey", "status", "result", "error" }], "timedOut" }`,
+and progress goes to stderr; with `--any`, tasks still in flight are listed with
+their current status and no `result`.
+
+| Exit code | Meaning                                                              |
+| --------- | -------------------------------------------------------------------- |
+| `0`       | Every awaited task succeeded (with `--any`, the first one to settle) |
+| `1`       | A task failed, or the worker stopped before it finished              |
+| `2`       | Invalid arguments or unknown task keys                               |
+| `3`       | A task was cancelled                                                 |
+| `4`       | `--timeout` elapsed before the tasks settled                         |
+
+With several outcomes under `--all`, `1` wins over `4`, which wins over `3`.
+`worker add --wait` keeps its own exit codes: a timeout there still exits `1`.
 
 ## Resuming and interrupted tasks (`--resume`)
 

@@ -17,6 +17,7 @@ import type { DependencyMode } from "../dependencies/gate";
 import { InjectedTaskStore } from "../state/injected-tasks";
 import { collectInjectedTaskDetails } from "./task-show";
 import type { InjectedTaskDetails } from "./task-show";
+import { formatTaskResultLines } from "./task-result";
 import { InjectedTaskEditError, parseAgentEdit, updateInjectedTask } from "./task-update";
 import { loadWorkspaceConfig } from "./config";
 import { injectedDependenciesUnsupported } from "./worker-mode";
@@ -36,7 +37,8 @@ export function workerTaskUsage(): string {
     "",
     "update  Change a pending ad-hoc task (from `worker add`) in place.",
     "show    Print the full brief, edit history, dependencies, pinned agent,",
-    "        recent runs, and whether the task can be resumed.",
+    "        recent runs, whether the task can be resumed, and the result",
+    "        (outcome, PR, verification caveats) once it settled.",
     "",
     "Only pending ad-hoc tasks can be edited. A running task is cancelled with",
     "`devintern worker cancel <taskKey>`; tracker tasks, reviews, and automations",
@@ -388,6 +390,9 @@ export function formatTaskDetails(details: InjectedTaskDetails): string {
     `Edits: ${details.editCount}`,
   ];
   if (details.message) lines.push(`Message: ${details.message}`);
+  if (details.result) {
+    lines.push("Result:", ...formatTaskResultLines(details.result));
+  }
   if (details.cancelledBy) {
     lines.push(
       `Cancelled by ${details.cancelledBy} at ${

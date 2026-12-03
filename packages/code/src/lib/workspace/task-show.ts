@@ -18,6 +18,8 @@ import { RunStore } from "../state/run-recorder";
 import { resolveSessionPickup } from "../state/session-pickup";
 import { createInjectedBranchExistsProbe, createInjectedCommitProbe } from "./injected-recovery";
 import { workspaceDbPath } from "./paths";
+import { readDelegatedTaskResult, taskResultOptions } from "./task-result";
+import type { DelegatedTaskResult } from "./task-result";
 
 /** A run shown in the detail view. */
 export interface TaskRunSummary {
@@ -65,6 +67,8 @@ export interface InjectedTaskDetails {
   runs: TaskRunSummary[];
   resumable: boolean;
   resumableReason: string;
+  /** Structured result of the latest settled run; set once the task settled. */
+  result?: DelegatedTaskResult;
 }
 
 function runSummary(run: RunRecord): TaskRunSummary {
@@ -182,6 +186,7 @@ export async function collectInjectedTaskDetails(
         ? store.dependencyFacts(task.dependsOn).map((facts) => classifyDependency(facts))
         : [];
     const resumable = await resolveResumable(task, runStore, workspaceDir, runs);
+    const settled = task.status !== "pending" && task.status !== "running";
     return {
       id: task.id,
       taskKey: task.taskKey,
@@ -208,6 +213,15 @@ export async function collectInjectedTaskDetails(
       runs: runs.map(runSummary),
       resumable: resumable.resumable,
       resumableReason: resumable.reason,
+      ...(settled
+        ? {
+            result: readDelegatedTaskResult(
+              workspaceDbPath(workspaceDir),
+              task,
+              taskResultOptions(workspaceDir, task.repo),
+            ),
+          }
+        : {}),
     };
   } finally {
     ownedRunStore?.close();

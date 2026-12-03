@@ -430,6 +430,46 @@ describe("worker task show", () => {
     ]);
   });
 
+  test("a settled task carries the result of its latest run", async () => {
+    seed("local-done");
+    withStore((store) => {
+      const claimed = store.claimNext()!;
+      const runs = new RunStore(dbPath);
+      try {
+        const runId = runs.createRun({
+          origin: "local",
+          tracker: "local",
+          repo: "backend",
+          taskKey: "local-done",
+          branch: "feature/local-done",
+        });
+        runs.setRunPr(runId, { url: "https://github.com/acme/backend/pull/5", prNumber: 5 });
+        runs.finishRun(runId, "succeeded");
+      } finally {
+        runs.close();
+      }
+      store.finish(claimed.id, "done");
+    });
+    const result = await show("local-done");
+    expect(result.code, result.err.join("\n")).toBe(0);
+    expect(result.body?.result).toMatchObject({
+      outcome: "pr_opened",
+      prUrl: "https://github.com/acme/backend/pull/5",
+      prNumber: 5,
+      branch: "feature/local-done",
+      verification: [],
+    });
+
+    const pending = await show("local-done-missing");
+    expect(pending.code).toBe(1);
+  });
+
+  test("a pending task has no result", async () => {
+    seed("local-waiting");
+    const result = await show("local-waiting");
+    expect(result.body).not.toHaveProperty("result");
+  });
+
   test("unknown keys exit non-zero", async () => {
     const result = await show("local-nope");
     expect(result.code).toBe(1);

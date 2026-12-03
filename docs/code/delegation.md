@@ -98,7 +98,8 @@ devintern worker harness clear-limit claude-code --json
 | --- | --- | --- |
 | Edit a pending task | `worker task update <key>` | `--title`, `--body-file`, `--after`, `--remove-after`, `--clear-after`, `--stack`/`--wait-merge`, `--harness`, `--model`, `--effort` |
 | Cancel pending or running | `worker cancel <key>` | `--reason`, `--timeout`, `--no-wait` |
-| Read the full task | `worker task show <key>` | Full `body`, `edits`, `dependsOn`, `agent`, `runs`, and `resumable` |
+| Read the full task | `worker task show <key>` | Full `body`, `edits`, `dependsOn`, `agent`, `runs`, `resumable`, and `result` once settled |
+| Wait for several tasks | `worker wait <key>...` | `--any`, `--all`, `--timeout`; see [Waiting on several tasks](./delegation-runs.md#waiting-on-several-tasks-worker-wait) |
 | Clear a recorded limit | `worker harness clear-limit <harness>` | `--until <iso>` to set a window instead |
 
 All accept `--json`. See [Adjust and Inspect Delegated Tasks](./delegation-control.md) for outcomes, timeouts, and dashboard actions.
@@ -208,7 +209,7 @@ first.
 
 ## Waiting for the result (`--wait`)
 
-Without `--wait`, success means the task was durably enqueued, not implemented. Wait only when the next step needs the result, and bound it, for example `--wait --wait-timeout 600`. See [Waiting for the result](./delegation-runs.md#waiting-for-the-result---wait).
+Without `--wait`, success means the task was durably enqueued, not implemented. Wait only when the next step needs the result, and bound it, for example `--wait --wait-timeout 600`. See [Waiting for the result](./delegation-runs.md#waiting-for-the-result---wait). A settled task's `result` carries the outcome, PR, and verification caveats; see [The task result](./delegation-runs.md#the-task-result-result).
 
 ## Cancel a pending task
 

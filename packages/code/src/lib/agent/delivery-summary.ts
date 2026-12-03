@@ -317,6 +317,46 @@ function renderPassFindings(pass: ParsedPass): string {
   return `**${pass.label}:**\n${pass.openReviewFindings}`;
 }
 
+/** Heading of the caveats {@link composeDeliverySummary} lifts to the top of Verification. */
+const LIFTED_CAVEATS_HEADING =
+  "**Checks a later pass could not run or bypassed (no later pass reports them):**";
+
+/** Heading that starts the later passes' verification notes. */
+const VERIFICATION_AFTER_REVIEW_HEADING = "### Verification after review";
+
+/**
+ * The caveats a delivered summary's Verification section carries: the checks
+ * that did not run or were bypassed ("could not run", `--no-verify`), one
+ * line each. Lifted caveats from later passes are kept as composed ("Label:
+ * line"); a caveat of the original implementation is dropped once a later
+ * pass reports that check again, matching how passes' own caveats are lifted.
+ *
+ * @param verification - The Verification section of an implementation summary
+ * @returns Caveat lines, empty when none
+ */
+export function deliveredVerificationCaveats(verification: string | undefined): string[] {
+  if (!verification?.trim()) return [];
+  const afterIndex = verification.indexOf(VERIFICATION_AFTER_REVIEW_HEADING);
+  const head = afterIndex === -1 ? verification : verification.slice(0, afterIndex);
+  const later = afterIndex === -1 ? [] : [verification.slice(afterIndex)];
+  let base = head.trimStart();
+  const lifted: string[] = [];
+  if (base.startsWith(LIFTED_CAVEATS_HEADING)) {
+    const rest = base.slice(LIFTED_CAVEATS_HEADING.length);
+    const end = rest.search(/\n\s*\n/);
+    const block = end === -1 ? rest : rest.slice(0, end);
+    base = end === -1 ? "" : rest.slice(end);
+    for (const line of block.split("\n")) {
+      const item = line.replace(/^\s*[-*+]\s+/, "").trim();
+      if (item && !lifted.includes(item)) lifted.push(item);
+    }
+  }
+  const baseCaveats = caveatLines(base).filter(
+    (line) => !lifted.includes(line) && !mentionedLater(line, later),
+  );
+  return [...lifted, ...baseCaveats];
+}
+
 /**
  * Merge the original implementation summary with every later pass.
  *
@@ -352,11 +392,9 @@ export function composeDeliverySummary(base: string, passes: readonly DeliveryPa
       .map((caveat) => `- ${caveat.label}: ${caveat.line}`);
   });
   const verification = [
-    caveats.length > 0
-      ? `**Checks a later pass could not run or bypassed (no later pass reports them):**\n${caveats.join("\n")}`
-      : "",
+    caveats.length > 0 ? `${LIFTED_CAVEATS_HEADING}\n${caveats.join("\n")}` : "",
     sections.verification ?? "",
-    "### Verification after review",
+    VERIFICATION_AFTER_REVIEW_HEADING,
     "Later entries supersede earlier results for the same check.",
     ...parsedPasses.map(renderPassVerification),
   ]

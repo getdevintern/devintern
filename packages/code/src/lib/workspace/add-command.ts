@@ -20,7 +20,7 @@ import { listHarnesses } from "@devintern/agent-harness";
 import { checkLicense } from "@devintern/license-check";
 
 import { LockManager } from "../lock-manager";
-import type { LockProbes, PidLiveness } from "../lock-manager";
+import type { PidLiveness } from "../lock-manager";
 import { readWorkerHarnessPause } from "../observability/harness-pause";
 import type { WorkerHarnessPause } from "../observability/harness-pause";
 import { loadSupabaseConfig } from "../cli/bootstrap";
@@ -52,45 +52,17 @@ import {
   workspaceDbPath,
   workspaceEnvPath,
   workspaceStateDir,
-  readWorkerStartMarker,
 } from "./paths";
-import type { WorkerStartMarker } from "./paths";
 import { parseWorkerAddArgs, workerAddUsage } from "./add-args";
+import { DEFAULT_WAIT_TIMEOUT_SECONDS, WAIT_CANCELLED_EXIT_CODE, waitForTasks } from "./task-wait";
+import type { SettledTaskRow } from "./task-wait";
+import { formatTaskResultLines, readDelegatedTaskResult, taskResultOptions } from "./task-result";
 import type { AddOptions } from "./add-args";
 
 export { parseWorkerAddArgs } from "./add-args";
 export type { AddOptions, ParsedAddArgs } from "./add-args";
 
-/**
- * Exit code of `worker add --wait` when the task was cancelled before it ran
- * (`worker cancel` or the dashboard), distinct from a pipeline failure (1).
- */
-export const WAIT_CANCELLED_EXIT_CODE = 3;
-
-/** How often `--wait` re-reads the task row. */
-const WAIT_POLL_INTERVAL_MS = 1_000;
-
-/**
- * Default `--wait` deadline (`--wait-timeout`), in seconds.
- *
- * A settled row and a disappeared worker are the fast exits, but a live worker
- * can keep deferring a row forever — a usage-limit pause or a permanently
- * saturated repo requeues the task every tick without progress. The deadline
- * bounds `--wait` so it cannot hang indefinitely; `--wait-timeout 0` opts back
- * into waiting without a limit.
- */
-export const DEFAULT_WAIT_TIMEOUT_SECONDS = 6 * 60 * 60;
-
-/**
- * How long `--wait` tolerates a missing worker for an already-claimed task.
- *
- * A claimed (`running`) row is mid-run, so the worker may have just been
- * restarted and startup recovery can auto-resume it. A worker that never
- * returns (crash without a restart, or a permanently stopped daemon) must
- * still fail in bounded time instead of waiting out the six-hour overall
- * deadline.
- */
-export const WORKER_RESTART_GRACE_MS = 5 * 60 * 1_000;
+export { isReplacementWorkerStarting, WAIT_CANCELLED_EXIT_CODE } from "./task-wait";
 
 /** Printed instead of "No worker is running" when the worker lock cannot be verified. */
 const UNVERIFIED_WORKER_NOTICE =
@@ -103,7 +75,7 @@ export interface WorkerAddOptions {
   error?: (message: string) => void;
   /** Reads stdin for `--body-file -`; injectable for tests. */
   readStdin?: () => string;
-  /** Override {@link WORKER_RESTART_GRACE_MS}; injectable for tests. */
+  /** Override the restart grace (`WORKER_RESTART_GRACE_MS`); injectable for tests. */
   restartGraceMs?: number;
   /** Override how often `--wait` re-reads the task row; injectable for tests. */
   waitPollIntervalMs?: number;
@@ -618,22 +590,24 @@ function warnHarnessPause(
 }
 
 /**
- * Emit the single result for a settled task: the JSON object under `--json`,
- * otherwise a human success/failure line. Returns the process exit code.
+ * Emit the single result for a settled task: the JSON object (with its
+ * structured `result`) under `--json`, otherwise a human success/failure line
+ * followed by a short result block. Returns the process exit code.
  */
-function emitSettled(
-  task: Pick<InjectedTask, "id" | "taskKey" | "repo" | "status" | "message"> &
-    Partial<Pick<InjectedTask, "cancelledBy" | "cancelReason" | "finishedAt">>,
-  deduplicated: boolean,
-  ctx: TaskContext,
-): number {
+function emitSettled(task: SettledTaskRow, deduplicated: boolean, ctx: TaskContext): number {
+  const result = readDelegatedTaskResult(
+    workspaceDbPath(ctx.selectedDir),
+    task,
+    taskResultOptions(ctx.selectedDir, task.repo),
+  );
   if (task.status === "cancelled") {
     const detail = describeCancellation(task);
     const message = `${task.taskKey} was cancelled${detail ? ` ${detail}` : ""} before it ran`;
     if (ctx.json) {
-      ctx.log(JSON.stringify({ ...serialize(task), deduplicated, message }));
+      ctx.log(JSON.stringify({ ...serialize(task), deduplicated, message, result }));
     } else {
       ctx.error(`⛔ ${message}`);
+      for (const line of formatTaskResultLines(result)) ctx.error(line);
     }
     return WAIT_CANCELLED_EXIT_CODE;
   }
@@ -645,12 +619,15 @@ function emitSettled(
         ...(task.status === "failed"
           ? { error: task.message ?? "task pipeline did not complete cleanly" }
           : {}),
+        result,
       }),
     );
   } else if (task.status === "failed") {
     ctx.error(`❌ ${task.taskKey} failed${task.message ? `: ${task.message}` : ""}`);
+    for (const line of formatTaskResultLines(result)) ctx.error(line);
   } else {
     ctx.log(`✅ ${task.taskKey} finished.`);
+    for (const line of formatTaskResultLines(result)) ctx.log(line);
   }
   return task.status === "failed" ? 1 : 0;
 }
@@ -793,28 +770,6 @@ function failWait(
 }
 
 /**
- * Whether the `.worker.starting` marker proves a replacement worker is
- * starting. Only a marker written after the task was claimed can belong to the
- * replacement (an older one is the dead worker's, and its pid may be recycled).
- * The pid is probed namespace-aware via {@link LockManager.probeLiveness}: a
- * marker from another PID namespace cannot be probed (its pid may collide with
- * an unrelated local process), so it counts only while `startedAt` is within
- * `LOCK_HEARTBEAT_STALE_MS`. The marker is never refreshed, so after that
- * window the normal restart grace takes over and still bounds `--wait`.
- */
-export function isReplacementWorkerStarting(
-  marker: WorkerStartMarker | null,
-  taskStartedAt: number | undefined,
-  probes: LockProbes = {},
-): boolean {
-  if (marker === null) return false;
-  if (taskStartedAt !== undefined && marker.startedAt < taskStartedAt) return false;
-  return (
-    LockManager.probeLiveness(marker.pid, marker.pidNamespace, marker.startedAt, probes) !== false
-  );
-}
-
-/**
  * Poll a task row until it settles and emit exactly one result. Fails fast when
  * the worker disappears, and again when the `--wait-timeout` deadline elapses
  * with the row still unsettled, so `--wait` cannot hang forever. The interim
@@ -828,124 +783,29 @@ async function waitForTask(
   initialTask: InjectedTask,
 ): Promise<number> {
   ctx.status(`⏳ Waiting for task #${id} to finish (Ctrl-C to detach)...`);
-  const timeoutSeconds = ctx.waitTimeoutSeconds ?? DEFAULT_WAIT_TIMEOUT_SECONDS;
-  const deadline = timeoutSeconds > 0 ? Date.now() + timeoutSeconds * 1_000 : Infinity;
-  const restartGraceMs = ctx.restartGraceMs ?? WORKER_RESTART_GRACE_MS;
-  const pollIntervalMs = ctx.waitPollIntervalMs ?? WAIT_POLL_INTERVAL_MS;
-  let workerGapSince: number | null = null;
-  for (;;) {
-    const task = ctx.store.getById(id);
-    if (!task) {
-      return reportPrunedTask(id, ctx, initialTask.repo);
-    }
-    if (task.status === "done" || task.status === "failed" || task.status === "cancelled") {
-      return emitSettled(task, ctx.deduplicated, ctx);
-    }
-    if (Date.now() >= deadline) {
-      return failWait(
-        ctx,
-        {
-          id,
-          repo: task.repo,
-          error: `Timed out after ${timeoutSeconds}s waiting for task #${id} (still ${task.status}).`,
-        },
-        [
-          `❌ Timed out after ${timeoutSeconds}s waiting for task #${id} (still ${task.status}).`,
-          "   It remains queued/running; check the worker dashboard, or raise --wait-timeout (0 disables it).",
-        ],
-      );
-    }
-    // An unverifiable lock (another PID namespace, i.e. this waiter runs in a
-    // sandbox) counts as alive: giving up would abandon a live worker's task.
-    // It stays "unknown" only while the worker refreshes its lock heartbeat; a
-    // dead worker's lock turns `false` after LOCK_HEARTBEAT_STALE_MS, so the
-    // restart-grace failure below still fires.
-    const workerRunning =
-      LockManager.readLockStatus(ctx.selectedDir, ".worker.lock")?.running ?? false;
-    if (workerRunning !== false) {
-      // A replacement worker came back within the grace: a later restart gets
-      // its own grace window rather than inheriting an old one.
-      workerGapSince = null;
-    } else {
-      const now = Date.now();
-      // The replacement worker writes this marker before its slow pre-lock
-      // startup (orphan recovery, worktree sweep, push probes), so a live
-      // replacement is evidence the worker is coming back even while the lock
-      // is still absent. Only a marker written after this task was claimed can
-      // belong to the replacement; an older marker is from the dead worker and
-      // a recycled pid must not be mistaken for a new process.
-      const startingMarker = readWorkerStartMarker(ctx.selectedDir);
-      const replacementStarting = isReplacementWorkerStarting(startingMarker, task.startedAt);
-      if (replacementStarting) {
-        // Restart grace measures from evidence of a new worker, not from the
-        // lock disappearing while that process is still in startup.
-        workerGapSince = now;
-      } else if (workerGapSince === null) {
-        workerGapSince = now;
-        if (task.status === "running") {
-          ctx.status(
-            `ℹ️  No worker is running; task #${id} is still running and may auto-resume when ` +
-              "the worker restarts. Still waiting within the restart grace period.",
-          );
-        }
-      }
-      if (!replacementStarting && now - workerGapSince >= restartGraceMs) {
-        const graceSeconds = Math.max(1, Math.round(restartGraceMs / 1_000));
-        const error =
-          `The worker stopped and did not restart within ${graceSeconds}s while task #${id} ` +
-          "was running.";
-        return failWait(ctx, { id, repo: task.repo, error }, [
-          `❌ ${error}`,
-          "   Start the worker again to auto-resume the task, or inspect the dashboard run history.",
-        ]);
-      }
-      if (task.status !== "running" && !replacementStarting) {
-        // A `pending` row has nobody to claim it, so fail fast as before. While
-        // a replacement is starting it will be claimed, so it waits through the
-        // same bounded grace instead of reporting a transient restart failure.
-        return failWait(
-          ctx,
-          { id, repo: task.repo, error: "The worker stopped before the task finished." },
-          [
-            "❌ The worker stopped before the task finished; it remains queued/failed.",
-            "   Start the worker again and inspect the dashboard run history.",
-          ],
-        );
-      }
-    }
-    await new Promise((resolveWait) => setTimeout(resolveWait, pollIntervalMs));
+  const ends = await waitForTasks([{ id, taskKey: ctx.taskKey, repo: initialTask.repo }], {
+    store: ctx.store,
+    selectedDir: ctx.selectedDir,
+    status: ctx.status,
+    timeoutSeconds: ctx.waitTimeoutSeconds,
+    timeoutFlag: "--wait-timeout",
+    restartGraceMs: ctx.restartGraceMs,
+    pollIntervalMs: ctx.waitPollIntervalMs,
+  });
+  const end = ends.get(id);
+  if (!end) {
+    return failWait(ctx, { id, error: `Injected task #${id} disappeared while waiting.` }, []);
   }
-}
-
-/**
- * Report a task whose injected row was pruned by the worker's retention sweep
- * before `--wait` observed its terminal status.
- *
- * `pruneSettled` retains each row's outcome under its immutable queue ID.
- * This also keeps a later task with the same key from changing this result.
- */
-function reportPrunedTask(
-  id: number,
-  ctx: TaskContext & { deduplicated: boolean; taskKey: string },
-  repo: string,
-): number {
-  const outcome = ctx.store.getPrunedOutcome(id);
-  if (!outcome || outcome.repo !== repo) {
-    return failWait(ctx, { id, error: `Injected task #${id} disappeared while waiting.` }, [
-      `❌ Injected task #${id} disappeared while waiting.`,
-    ]);
+  if (end.kind === "settled") return emitSettled(end.task, ctx.deduplicated, ctx);
+  if (end.kind === "pruned") {
+    // `pruneSettled` retains each row's outcome under its immutable queue ID,
+    // so a later task with the same key cannot change this result.
+    if (!ctx.json) {
+      ctx.status(`ℹ️  Injected task #${id} was pruned after it settled; reporting its outcome.`);
+    }
+    return emitSettled({ ...end.task, taskKey: ctx.taskKey }, ctx.deduplicated, ctx);
   }
-  const settled = {
-    id,
-    taskKey: ctx.taskKey,
-    repo: outcome.repo,
-    status: outcome.status,
-    message: outcome.message,
-  };
-  if (!ctx.json) {
-    ctx.status(`ℹ️  Injected task #${id} was pruned after it settled; reporting its outcome.`);
-  }
-  return emitSettled(settled, ctx.deduplicated, ctx);
+  return failWait(ctx, { id, repo: end.repo, error: end.error }, end.lines);
 }
 
 /** Read all of stdin (used by `--body-file -`). */
