@@ -283,13 +283,21 @@ async function waitForPollTicks(harness: Harness, count: number, label: string):
   );
 }
 
-/** Wait until the worker long-polls the relay from `seq` (its dispatch has settled). */
+/**
+ * Wait until the worker long-polls the relay from `seq` and has durably
+ * committed it. The poll runs ahead of the durable cursor while a dispatch is
+ * in flight, so the committed cursor is what shows the dispatch settled.
+ */
 function waitForCursor(harness: Harness, seq: number, label: string, timeoutMs = 30_000) {
   const relay = harness.relay;
   if (!relay) throw new Error("this harness has no relay");
   return harness.worker.waitFor(
     label,
-    () => (relay.requests.some((request) => request.cursor === String(seq)) ? true : undefined),
+    () =>
+      relay.requests.some((request) => request.cursor === String(seq)) &&
+      Number(harness.worker.pollCursor(`relay:${relay.url}`) ?? 0) >= seq
+        ? true
+        : undefined,
     timeoutMs,
   );
 }
