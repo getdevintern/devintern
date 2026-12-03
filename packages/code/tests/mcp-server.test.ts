@@ -196,12 +196,13 @@ describe("devintern mcp", () => {
     rmSync(fixture.workspaceDir, { recursive: true, force: true });
   });
 
-  test("lists every read, workspace, proposal, and queue-control tool", async () => {
+  test("lists every read, workspace, proposal, queue-control, and delegation tool", async () => {
     const { tools } = await client.listTools();
     expect(tools.map((tool) => tool.name).sort()).toEqual(
       [
         "cancel_task",
         "clear_harness_limit",
+        "delegate_task",
         "get_env_status",
         "get_overview",
         "get_task",
@@ -213,6 +214,7 @@ describe("devintern mcp", () => {
         "get_workspace_config",
         "list_agent_prs",
         "list_automations",
+        "list_my_tasks",
         "list_runs",
         "propose_run_automation",
         "propose_task",
@@ -222,6 +224,7 @@ describe("devintern mcp", () => {
         "read_worker_logs",
         "update_task",
         "validate_workspace_config",
+        "wait_for_tasks",
       ].sort(),
     );
     for (const tool of tools) {
@@ -495,7 +498,7 @@ describe("devintern mcp over stdio", () => {
     const init = messages.find((message) => message.id === 1);
     expect(init?.result.serverInfo).toMatchObject({ name: "devintern" });
     const list = messages.find((message) => message.id === 2);
-    expect(list?.result.tools).toHaveLength(22);
+    expect(list?.result.tools).toHaveLength(25);
   });
 });
 

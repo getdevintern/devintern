@@ -87,7 +87,7 @@ The skills operate DevIntern Code. DevIntern PM and PM Desktop setup use their o
 
 ## Use DevIntern from your coding agent (MCP)
 
-`devintern mcp` runs a [Model Context Protocol](https://modelcontextprotocol.io/) server, so your coding agent can read the worker's runs, queue, logs, and configuration directly, and propose changes. A config edit, a new task, or an automation run is stored as a proposal that you review and apply. The queue-control tools act directly, like the matching CLI commands: they edit or cancel an ad-hoc task that is already queued, or clear a harness usage limit.
+`devintern mcp` runs a [Model Context Protocol](https://modelcontextprotocol.io/) server, so your coding agent can read the worker's runs, queue, logs, and configuration directly, propose changes, and delegate tasks. A config edit, a task proposal, or an automation run is stored as a proposal that you review and apply. The delegation and queue-control tools act directly, like the matching CLI commands: they enqueue an ad-hoc task, wait for it, edit or cancel one that is already queued, or clear a harness usage limit.
 
 Add it to Claude Code:
 
@@ -115,6 +115,28 @@ The server reads the default workspace (`~/.devintern`, or `DEVINTERN_WORKSPACE_
 | `validate_workspace_config`                                                                                                                       | Checks a full `workspace.toml` the way a live reload would, without saving it                                                     |
 | `propose_workspace_change`, `propose_task`, `propose_run_automation`                                                                              | Store a proposal: a validated config edit with its diff, a one-off task, or a manual automation run                               |
 | `get_task`, `update_task`, `cancel_task`, `clear_harness_limit`                                                                                   | Same as `devintern worker task show\|update`, `worker cancel`, and `worker harness clear-limit` (see [Delegation](delegation.md)) |
+
+### Delegate tasks through MCP
+
+A coding agent can hand agreed work to the worker without shelling out to `devintern worker add`. Your agent's own tool-approval prompt is the confirmation step: approve `delegate_task` only for work you agreed to hand off.
+
+| Tool             | What it does                                                                                                                                                                       |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `delegate_task`  | Enqueues an ad-hoc task, like `devintern worker add --json`: same checks, 20,000-character brief limit, and idempotency key. Accepts dependencies and a pinned harness, model, or effort |
+| `wait_for_tasks` | Waits for tasks to finish, like `devintern worker wait --json`, and returns each task's result (PR link, verification caveats, error). Each call waits at most 10 minutes; on timeout it returns the current states |
+| `list_my_tasks`  | Lists earlier delegated tasks with their status and a short result, filtered by the delegating run, an idempotency-key prefix, or age                                             |
+| `get_task`       | The full brief, state, and result of one task                                                                                                                                      |
+
+When the agent runs inside a DevIntern task, the tasks it delegates are recorded under that run, as with `worker add`.
+
+To make every task wait for your review instead, turn off direct delegation in `workspace.toml`. The agent then gets an error that points it to `propose_task`:
+
+```toml
+[mcp]
+allow_direct_delegation = false # default: true
+```
+
+The server reads this setting on every call, so the change applies without restarting the agent or the worker. The dashboard assistant always proposes tasks and is not affected by it.
 
 Review and apply proposals from the worker host:
 

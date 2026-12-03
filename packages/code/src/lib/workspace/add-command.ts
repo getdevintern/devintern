@@ -19,6 +19,7 @@ import { dirname, resolve } from "path";
 import { listHarnesses } from "@devintern/agent-harness";
 import { checkLicense } from "@devintern/license-check";
 
+import type { AgentSelection } from "../agent/selection";
 import { LockManager } from "../lock-manager";
 import type { PidLiveness } from "../lock-manager";
 import { readWorkerHarnessPause } from "../observability/harness-pause";
@@ -81,6 +82,11 @@ export interface WorkerAddOptions {
   waitPollIntervalMs?: number;
   /** Environment read for `DEVINTERN_RUN_ID` / `DEVINTERN_RUN_OUTPUTS`; injectable for tests. */
   env?: NodeJS.ProcessEnv;
+  /**
+   * Validated harness/model/effort pinned on a new task (the MCP `delegate_task`
+   * tool; validate with `parseAgentEdit`). Not a CLI flag.
+   */
+  agent?: AgentSelection;
 }
 
 /** Where a new task's lineage is recorded: its parent run and that run's outputs file. */
@@ -277,6 +283,7 @@ export async function runWorkerAdd(
     body: string;
     credentialTeam?: string;
     lineage: TaskLineage;
+    agent?: AgentSelection;
   } | null = null;
   if (!add.resume) {
     const repoResult = resolveTargetRepo(config, add.repo, error);
@@ -299,6 +306,7 @@ export async function runWorkerAdd(
       repo: repoResult.repo,
       body: bodyResult.body,
       lineage: resolveTaskLineage(add, options.env ?? process.env),
+      agent: options.agent,
       ...(teamResult.team ? { credentialTeam: teamResult.team.name } : {}),
     };
   }
@@ -410,7 +418,13 @@ interface TaskContext {
 /** Create the markdown file + durable row, then optionally wait. */
 async function enqueueNewTask(
   add: AddOptions,
-  target: { repo: RepoConfig; body: string; credentialTeam?: string; lineage: TaskLineage },
+  target: {
+    repo: RepoConfig;
+    body: string;
+    credentialTeam?: string;
+    lineage: TaskLineage;
+    agent?: AgentSelection;
+  },
   ctx: TaskContext & { workerRunning: PidLiveness },
 ): Promise<number> {
   const { repo, body } = target;
@@ -430,6 +444,7 @@ async function enqueueNewTask(
         ? { parentRunId: target.lineage.parentRunId }
         : {}),
       after: add.after,
+      agent: target.agent,
       dependencyMode: resolveDependencyMode({
         override: add.dependencyMode,
         configured: ctx.dependencyModeDefault,
