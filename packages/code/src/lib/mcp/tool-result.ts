@@ -2,10 +2,20 @@
 
 import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 
+/**
+ * Which tools the server exposes: `workspace` (every tool; `devintern mcp`
+ * and the workspace assistant) or `page` (a dashboard chat about one run, PR
+ * or automation: read tools, `get_task`, `propose_task` and
+ * `propose_pr_feedback`; nothing that changes the config or acts directly).
+ */
+export type McpToolProfile = "workspace" | "page";
+
 /** What every tool works against. */
 export interface McpContext {
   /** Workspace home (`--workspace`, `DEVINTERN_WORKSPACE_DIR`, or `~/.devintern`). */
   workspaceDir: string;
+  /** Tool set to register (default `workspace`). */
+  profile?: McpToolProfile;
   /** Environment read for `DEVINTERN_RUN_ID` (default: `process.env`); injectable for tests. */
   env?: NodeJS.ProcessEnv;
   /** How often `wait_for_tasks` re-reads task rows (default 1 s); injectable for tests. */

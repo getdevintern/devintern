@@ -13,6 +13,7 @@ import {
   validateWorkspaceConfigText,
 } from "../proposals/propose";
 import type { ProposeOutcome } from "../proposals/propose";
+import { MAX_PR_FEEDBACK_CHARS, proposePrFeedback } from "../proposals/pr-feedback";
 import { toProposalView } from "../proposals/view";
 import { ProposalStore } from "../state/proposals";
 import type { Proposal } from "../state/proposals";
@@ -174,6 +175,44 @@ function registerProposeRunAutomation(server: McpServer, ctx: McpContext): void 
         proposalDocument(proposeRunAutomation({ workspaceDir: ctx.workspaceDir, store }, input)),
       ),
   );
+}
+
+function registerProposePrFeedback(server: McpServer, ctx: McpContext): void {
+  server.registerTool(
+    "propose_pr_feedback",
+    {
+      title: "Propose PR feedback",
+      description:
+        "Propose a comment asking DevIntern to change one of its open PRs. Applying it posts the " +
+        "comment on the PR with a mention of the DevIntern bot, which starts DevIntern's change " +
+        "request pass. Only open agent PRs (list_agent_prs) of registered repos are accepted. " +
+        "Nothing is posted until a person reviews (and may edit) the comment and applies it.",
+      inputSchema: {
+        repo: z.string().min(1).describe("[[repos]] name, or the PR's owner/name"),
+        prNumber: z.number().int().positive().describe("PR number"),
+        body: z
+          .string()
+          .min(1)
+          .max(MAX_PR_FEEDBACK_CHARS)
+          .describe(
+            "What DevIntern should change, written as a review comment (no bot mention; it is added)",
+          ),
+        rationale: Rationale,
+      },
+      outputSchema: ProposalOutput,
+      annotations: PROPOSES,
+    },
+    (input) =>
+      withStore(ctx, (store) =>
+        proposalDocument(proposePrFeedback({ workspaceDir: ctx.workspaceDir, store }, input)),
+      ),
+  );
+}
+
+/** Register the proposal tools of the page-chat profile: tasks and PR feedback. */
+export function registerPageProposalTools(server: McpServer, ctx: McpContext): void {
+  registerProposeTask(server, ctx);
+  registerProposePrFeedback(server, ctx);
 }
 
 /** Register the validation and proposal tools. */

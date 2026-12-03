@@ -2,10 +2,12 @@ import { Check, Copy, ExternalLink } from "lucide-react";
 import { useState } from "react";
 import type { ReactNode } from "react";
 
+import { AskButton, SubjectChats } from "@/components/assistant/AskAssistant";
 import { EmptyState, FilterGroup, StatusBadge } from "@/components/shared";
 import { TicketKey } from "@/components/TicketKey";
 import { usePoll } from "@/lib/api";
 import type { AgentPrLatestRun, AgentPrRecord, AgentPrsResponse } from "@/lib/agent-prs";
+import type { SubjectContext } from "@/lib/assistant-context";
 import { runHash } from "@/lib/routes";
 import { formatRunOrigin } from "@/lib/run-origin";
 import { outcomeReasonText } from "@/lib/run-outcome";
@@ -89,15 +91,25 @@ function LatestRunLink({ run }: { run: AgentPrLatestRun }) {
   );
 }
 
+/** The assistant subject of an agent PR row (the server maps `owner/name` to its repo). */
+export function prAskContext(pr: Pick<AgentPrRecord, "repo" | "prNumber">): SubjectContext {
+  return { kind: "pr", repo: pr.repo, number: pr.prNumber };
+}
+
 function PrCells({ pr }: { pr: AgentPrRecord }) {
+  const askContext = prAskContext(pr);
   return (
     <>
       <span role="cell" className="prs-pr">
-        <a href={pr.prUrl} target="_blank" rel="noreferrer" className="prs-pr-link">
-          <span className="subtle-text">{pr.repo}</span>
-          <span className="prs-num">#{pr.prNumber}</span>
-          <ExternalLink className="prs-ext size-3" aria-hidden="true" />
-        </a>
+        <span className="prs-pr-line">
+          <a href={pr.prUrl} target="_blank" rel="noreferrer" className="prs-pr-link">
+            <span className="subtle-text">{pr.repo}</span>
+            <span className="prs-num">#{pr.prNumber}</span>
+            <ExternalLink className="prs-ext size-3" aria-hidden="true" />
+          </a>
+          <AskButton context={askContext} compact />
+        </span>
+        <SubjectChats context={askContext} compact />
       </span>
       <span role="cell" className="prs-ticket">
         <TicketKey label={pr.taskKey} href={pr.ticketUrl} />

@@ -6,21 +6,30 @@
  * It reads the assistant status first: disabled shows an explanation instead
  * of the chat, paused disables the input. The current chat's id is kept in
  * localStorage and its stored messages are loaded before the chat mounts.
+ *
+ * A chat is a workspace chat (needs admin) or a page chat about one run, PR
+ * or automation (needs act), fixed by its first message: an Ask button opens
+ * a new chat whose chip is its subject. "Chats" lists earlier chats with a
+ * subject badge.
  */
 
 import { useCallback, useEffect, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import type { UIMessage } from "ai";
-import { Loader2, SquarePen, XIcon } from "lucide-react";
+import { History, Loader2, SquarePen, XIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { fetchChatHistory, isPaused, pausedMessage, sandboxLabel } from "@/lib/assistant-api";
-import type { AssistantStatus } from "@/lib/assistant-api";
+import { accessAllows, useAccess } from "@/lib/access";
+import { fetchChat, isPaused, pausedMessage, sandboxLabel } from "@/lib/assistant-api";
+import type { AssistantStatus, ChatKind, ChatSummary } from "@/lib/assistant-api";
+import type { ChatSelection } from "@/lib/assistant-bus";
+import { isSubjectContext } from "@/lib/assistant-context";
 import type { AssistantContext } from "@/lib/assistant-context";
 
 import { AssistantChat } from "./AssistantChat";
-import { AssistantDisabled, AssistantUnavailable } from "./AssistantGate";
+import { AssistantDisabled, AssistantUnavailable, WorkspaceNeedsAdmin } from "./AssistantGate";
+import { ChatList } from "./ChatList";
 import { useAssistantStatus } from "./use-assistant-status";
 
 const CHAT_ID_KEY = "devintern.assistant.chatId";
@@ -49,7 +58,7 @@ function storeChatId(id: string): void {
 
 type History =
   | { state: "loading" }
-  | { state: "ready"; messages: UIMessage[] }
+  | { state: "ready"; messages: UIMessage[]; chat: ChatSummary | null }
   | { state: "error"; error: string };
 
 function useChatHistory(chatId: string): [History, () => void] {
@@ -58,8 +67,8 @@ function useChatHistory(chatId: string): [History, () => void] {
   useEffect(() => {
     let cancelled = false;
     setHistory({ state: "loading" });
-    fetchChatHistory(chatId)
-      .then((messages) => !cancelled && setHistory({ state: "ready", messages }))
+    fetchChat(chatId)
+      .then(({ messages, chat }) => !cancelled && setHistory({ state: "ready", messages, chat }))
       .catch(
         (cause: unknown) =>
           !cancelled &&
@@ -91,22 +100,49 @@ interface ChatSessionProps {
   chatId: string;
   status: AssistantStatus;
   context: AssistantContext | null;
+  /** The chip is the subject of a new page chat (an Ask button opened the drawer). */
+  asSubject: boolean;
   onClearContext: () => void;
   open: boolean;
 }
 
-function ChatSession({ chatId, status, context, onClearContext, open }: ChatSessionProps) {
+/**
+ * The kind of the chat on screen: the stored one, else what its first
+ * message will make it (a subject chip from an Ask button: a page chat).
+ */
+export function displayedChatKind(
+  stored: ChatSummary | null,
+  context: AssistantContext | null,
+  asSubject: boolean,
+): ChatKind {
+  if (stored) return stored.kind;
+  return asSubject && isSubjectContext(context) ? "page" : "workspace";
+}
+
+function ChatSession({
+  chatId,
+  status,
+  context,
+  asSubject,
+  onClearContext,
+  open,
+}: ChatSessionProps) {
   const [history, retry] = useChatHistory(chatId);
   const pausedNotice = usePausedNotice(status);
+  const me = useAccess();
   if (history.state === "loading") return <PanelLoading />;
   if (history.state === "error")
     return <AssistantUnavailable error={history.error} onRetry={retry} />;
+  const kind = displayedChatKind(history.chat, context, asSubject);
+  if (kind === "workspace" && !accessAllows(me, "admin")) return <WorkspaceNeedsAdmin />;
   return (
     <AssistantChat
       chatId={chatId}
       initialMessages={history.messages}
       pausedNotice={pausedNotice}
       context={context}
+      asSubject={asSubject && !history.chat}
+      kind={kind}
       onClearContext={onClearContext}
       autoFocus={open}
     />
@@ -126,15 +162,20 @@ export interface AssistantPanelProps {
   open: boolean;
   onClose: () => void;
   context: AssistantContext | null;
+  /** The chip is the subject of a new page chat (set by an Ask button). */
+  asSubject?: boolean;
+  /** A chat to switch to, requested by an Ask button or a chat link. */
+  selection?: ChatSelection | null;
   onClearContext: () => void;
 }
 
 export function AssistantPanelBody({
   open,
   context,
+  asSubject = false,
   onClearContext,
   chatId,
-}: Omit<AssistantPanelProps, "onClose"> & { chatId: string }) {
+}: Omit<AssistantPanelProps, "onClose" | "selection"> & { chatId: string }) {
   const { status, error, refresh } = useAssistantStatus(open);
   if (!status) {
     return error ? <AssistantUnavailable error={error} onRetry={refresh} /> : <PanelLoading />;
@@ -155,6 +196,7 @@ export function AssistantPanelBody({
         chatId={chatId}
         status={status}
         context={context}
+        asSubject={asSubject}
         onClearContext={onClearContext}
         open={open}
       />
@@ -166,13 +208,32 @@ export default function AssistantPanel({
   open,
   onClose,
   context,
+  asSubject = false,
+  selection = null,
   onClearContext,
 }: AssistantPanelProps) {
   const [chatId, setChatId] = useState(storedChatId);
+  const [listing, setListing] = useState(false);
 
   useEffect(() => storeChatId(chatId), [chatId]);
 
-  const startNewChat = useCallback(() => setChatId(newChatId()), []);
+  // An Ask button starts a new chat; a chat link reopens a stored one.
+  const selectionSeq = selection?.seq;
+  const selectedChat = selection?.chatId;
+  useEffect(() => {
+    if (selectionSeq === undefined) return;
+    setChatId(selectedChat ?? newChatId());
+    setListing(false);
+  }, [selectionSeq, selectedChat]);
+
+  const startNewChat = useCallback(() => {
+    setChatId(newChatId());
+    setListing(false);
+  }, []);
+  const pickChat = useCallback((id: string) => {
+    setChatId(id);
+    setListing(false);
+  }, []);
 
   // Escape closes the panel when focus is inside it.
   const onKeyDown = (event: KeyboardEvent) => {
@@ -197,6 +258,17 @@ export default function AssistantPanel({
           type="button"
           variant="ghost"
           size="sm"
+          aria-pressed={listing}
+          onClick={() => setListing((current) => !current)}
+          title="Earlier chats"
+        >
+          <History aria-hidden="true" />
+          Chats
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
           onClick={startNewChat}
           title="Start a new chat"
         >
@@ -213,12 +285,17 @@ export default function AssistantPanel({
           <XIcon />
         </Button>
       </header>
-      <AssistantPanelBody
-        open={open}
-        context={context}
-        onClearContext={onClearContext}
-        chatId={chatId}
-      />
+      {listing ? (
+        <ChatList currentId={chatId} onPick={pickChat} />
+      ) : (
+        <AssistantPanelBody
+          open={open}
+          context={context}
+          asSubject={asSubject}
+          onClearContext={onClearContext}
+          chatId={chatId}
+        />
+      )}
     </aside>,
     document.body,
   );

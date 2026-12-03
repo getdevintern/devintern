@@ -66,8 +66,8 @@ Allowed origins do not authenticate anyone. Who can reach the address is still u
 | Level   | Allows                                                                                                                                                                                                                    |
 | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `read`  | Every page, plus marking Inbox notifications read                                                                                                                                                                         |
-| `act`   | Also: new tasks, retries, editing, cancelling, and resuming queued tasks, clearing a harness usage limit, **Run now**, resolving and muting notifications (muting also stops their Slack and email delivery), bug reports |
-| `admin` | Also: the dashboard assistant and changes to the worker's configuration (for example, assistant config proposals)                                                                                                         |
+| `act`   | Also: new tasks, retries, editing, cancelling, and resuming queued tasks, clearing a harness usage limit, **Run now**, resolving and muting notifications (muting also stops their Slack and email delivery), bug reports, and [assistant chats about a run, PR or automation](./dashboard-assistant.md#discuss-a-run-or-pr) |
+| `admin` | Also: the workspace assistant and changes to the worker's configuration (for example, assistant config proposals)                                                                                                         |
 
 ### Who gets which level
 

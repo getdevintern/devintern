@@ -34,6 +34,8 @@ function detailsOf(proposal: Proposal): Record<string, unknown> {
       return { ...proposal.payload };
     case "run_automation":
       return { ...proposal.payload };
+    case "pr_feedback":
+      return { ...proposal.payload };
   }
 }
 
@@ -46,6 +48,8 @@ export function describeProposal(proposal: Proposal): string {
       return `Add task "${proposal.payload.title}" for repo "${proposal.payload.repo}"`;
     case "run_automation":
       return `Run automation "${proposal.payload.automationId}" now`;
+    case "pr_feedback":
+      return `Ask DevIntern for changes on ${proposal.payload.slug}#${proposal.payload.prNumber}`;
   }
 }
 

@@ -75,6 +75,13 @@
   font-variant-numeric: tabular-nums;
 }
 
+.prs-pr-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 .prs-num {
   color: var(--foreground);
   font-weight: 600;

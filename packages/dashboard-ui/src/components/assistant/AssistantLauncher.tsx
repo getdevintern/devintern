@@ -1,13 +1,17 @@
 /**
- * Entry point to the assistant: the sidebar button and the Ctrl/Cmd+I
- * shortcut. The panel module (chat, markdown, AI SDK) loads only on first
- * open, so it does not weigh on the dashboard's initial load.
+ * Entry point to the assistant: the sidebar button, the Ctrl/Cmd+I
+ * shortcut, and the Ask buttons and chat links on run, PR and automation
+ * pages (through `openAssistant`). The panel module (chat, markdown, AI SDK)
+ * loads only on first open, so it does not weigh on the dashboard's initial
+ * load.
  */
 
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { Sparkles } from "lucide-react";
 
 import { ASSISTANT_STATUS_URL, assistantFetch } from "@/lib/assistant-api";
+import { onOpenAssistant } from "@/lib/assistant-bus";
+import type { ChatSelection } from "@/lib/assistant-bus";
 import { contextFromRoute } from "@/lib/assistant-context";
 import type { AssistantContext } from "@/lib/assistant-context";
 import type { Route } from "@/lib/routes";
@@ -63,13 +67,34 @@ function AssistantEntry({ route }: { route: Route }) {
   const [open, setOpen] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [context, setContext] = useState<AssistantContext | null>(null);
+  // Set by an Ask button: the chip is the subject of a new page chat.
+  const [asSubject, setAsSubject] = useState(false);
+  const [selection, setSelection] = useState<ChatSelection | null>(null);
 
   const toggle = useCallback(() => {
     // Opening from a run, automation, or the workspace pre-fills its chip.
-    if (!open) setContext(contextFromRoute(route));
+    if (!open) {
+      setContext(contextFromRoute(route));
+      setAsSubject(false);
+    }
     setOpen(!open);
     setLoaded(true);
   }, [open, route]);
+
+  useEffect(
+    () =>
+      onOpenAssistant((request) => {
+        setSelection((current) => ({
+          seq: (current?.seq ?? 0) + 1,
+          ...(request.kind === "chat" ? { chatId: request.chatId } : {}),
+        }));
+        setContext(request.kind === "ask" ? request.context : null);
+        setAsSubject(request.kind === "ask");
+        setOpen(true);
+        setLoaded(true);
+      }),
+    [],
+  );
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -102,6 +127,8 @@ function AssistantEntry({ route }: { route: Route }) {
             open={open}
             onClose={() => setOpen(false)}
             context={context}
+            asSubject={asSubject}
+            selection={selection}
             onClearContext={() => setContext(null)}
           />
         </Suspense>

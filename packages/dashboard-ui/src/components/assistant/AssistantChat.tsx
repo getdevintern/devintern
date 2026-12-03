@@ -2,21 +2,32 @@
  * The chat itself: `useChat` over `DefaultChatTransport` at
  * `/api/assistant/chat`, resuming an in-flight reply on mount, with starter
  * prompts, the context chip, stop, the error state, and proposal follow-ups.
+ *
+ * A page chat (about one run, PR or automation) shows its subject's starter
+ * prompts under the chip while it is empty, and a link to the workspace
+ * assistant, which is where config changes happen.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport } from "ai";
 import type { UIMessage } from "ai";
-import { Sparkles } from "lucide-react";
+import { Settings2, Sparkles } from "lucide-react";
 
 import { Conversation, ConversationEmptyState } from "@/components/ai/conversation";
 import { PromptInput } from "@/components/ai/prompt-input";
 import { Suggestion, Suggestions } from "@/components/ai/suggestion";
 import { Button } from "@/components/ui/button";
+import { useAccessGate } from "@/lib/access";
 import { ASSISTANT_CHAT_URL, assistantFetch, stopChatTurn } from "@/lib/assistant-api";
-import type { ProposalOutcome } from "@/lib/assistant-api";
-import { contextLabel, contextMetadata } from "@/lib/assistant-context";
+import type { ChatKind, ProposalOutcome } from "@/lib/assistant-api";
+import { openAssistant } from "@/lib/assistant-bus";
+import {
+  contextLabel,
+  contextMetadata,
+  isSubjectContext,
+  subjectStarterPrompts,
+} from "@/lib/assistant-context";
 import type { AssistantContext } from "@/lib/assistant-context";
 import type { Proposal } from "@/lib/assistant-proposals";
 
@@ -42,6 +53,10 @@ export interface AssistantChatProps {
   pausedNotice: string | null;
   /** The page chip to attach to the next message, if any. */
   context: AssistantContext | null;
+  /** The chip is the subject of this new page chat (an Ask button opened it). */
+  asSubject?: boolean;
+  /** Workspace chat, or a page chat about one run, PR or automation. */
+  kind?: ChatKind;
   onClearContext: () => void;
   /** Focus the input when this changes to true. */
   autoFocus?: boolean;
@@ -98,11 +113,59 @@ function useProposalFollowUps(
   );
 }
 
+/** "Open workspace assistant": config changes are not made in a page chat. */
+function OpenWorkspaceLink() {
+  const admin = useAccessGate("admin");
+  if (!admin.allowed) return null;
+  return (
+    <button
+      type="button"
+      className="inline-flex items-center gap-1 text-xs text-primary underline-offset-2 hover:underline"
+      onClick={() => openAssistant({ kind: "workspace" })}
+      data-testid="open-workspace-assistant"
+    >
+      <Settings2 className="size-3.5" aria-hidden="true" />
+      Open workspace assistant
+    </button>
+  );
+}
+
+/** The input header: the chip, and an empty page chat's starter prompts under it. */
+function ChipHeader({
+  context,
+  starters,
+  disabled,
+  onPick,
+  onRemove,
+}: {
+  context: AssistantContext | null;
+  starters: readonly string[];
+  disabled: boolean;
+  onPick: (text: string) => void;
+  onRemove: () => void;
+}) {
+  if (!context) return null;
+  return (
+    <div className="space-y-2">
+      <ContextChip label={contextLabel(context)} onRemove={onRemove} />
+      {starters.length > 0 ? (
+        <Suggestions className="justify-start" data-testid="subject-starters">
+          {starters.map((prompt) => (
+            <Suggestion key={prompt} suggestion={prompt} disabled={disabled} onPick={onPick} />
+          ))}
+        </Suggestions>
+      ) : null}
+    </div>
+  );
+}
+
 export function AssistantChat({
   chatId,
   initialMessages,
   pausedNotice,
   context,
+  asSubject = false,
+  kind = "workspace",
   onClearContext,
   autoFocus = false,
 }: AssistantChatProps) {
@@ -126,15 +189,23 @@ export function AssistantChat({
   const paused = pausedNotice !== null;
   const contextRef = useRef(context);
   contextRef.current = context;
+  const asSubjectRef = useRef(asSubject);
+  asSubjectRef.current = asSubject;
 
   const send = useCallback(
     (text: string) => {
       const chip = contextRef.current;
-      void sendMessage({ text, ...(chip ? { metadata: contextMetadata(chip) } : {}) });
+      const metadata = chip ? contextMetadata(chip, { asSubject: asSubjectRef.current }) : null;
+      void sendMessage({ text, ...(metadata ? { metadata } : {}) });
       if (chip) onClearContext();
     },
     [sendMessage, onClearContext],
   );
+  const pageChat = kind === "page";
+  const starters =
+    pageChat && messages.length === 0 && isSubjectContext(context)
+      ? subjectStarterPrompts(context)
+      : [];
   const store = useProposalFollowUps(messages, send, status === "ready" && !paused);
 
   const onStop = () => {
@@ -150,7 +221,18 @@ export function AssistantChat({
   return (
     <ProposalStoreContext.Provider value={store}>
       <Conversation contentKey={contentSize(messages)}>
-        {messages.length === 0 ? (
+        {messages.length === 0 && pageChat ? (
+          <ConversationEmptyState>
+            <Sparkles className="size-5 text-primary" aria-hidden="true" />
+            <p className="text-sm font-semibold text-foreground">
+              {context ? `Ask about ${contextLabel(context)}` : "Ask about this page"}
+            </p>
+            <p className="max-w-[34ch] text-xs text-muted-foreground">
+              The assistant reads the run, its logs and the pull request, and proposes tasks or PR
+              changes for you to send.
+            </p>
+          </ConversationEmptyState>
+        ) : messages.length === 0 ? (
           <ConversationEmptyState>
             <Sparkles className="size-5 text-primary" aria-hidden="true" />
             <p className="text-sm font-semibold text-foreground">Ask about your workspace</p>
@@ -202,7 +284,8 @@ export function AssistantChat({
           </div>
         ) : null}
       </Conversation>
-      <div ref={formRef} className="border-t border-border p-3">
+      <div ref={formRef} className="space-y-2 border-t border-border p-3">
+        {pageChat ? <OpenWorkspaceLink /> : null}
         <PromptInput
           value={input}
           onChange={setInput}
@@ -215,7 +298,13 @@ export function AssistantChat({
           disabled={paused}
           disabledNotice={pausedNotice}
           header={
-            context ? <ContextChip label={contextLabel(context)} onRemove={onClearContext} /> : null
+            <ChipHeader
+              context={context}
+              starters={starters}
+              disabled={paused}
+              onPick={send}
+              onRemove={onClearContext}
+            />
           }
         />
       </div>

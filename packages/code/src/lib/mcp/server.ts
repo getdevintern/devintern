@@ -12,9 +12,9 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { VERSION } from "../cli/bootstrap";
 import { registerDelegationTools } from "./delegation-tools";
-import { registerProposalTools } from "./proposal-tools";
+import { registerPageProposalTools, registerProposalTools } from "./proposal-tools";
 import { registerReadTools } from "./read-tools";
-import { registerTaskTools } from "./task-tools";
+import { registerTaskReadTools, registerTaskTools } from "./task-tools";
 import type { McpContext } from "./tool-result";
 import { registerWorkspaceTools } from "./workspace-tools";
 
@@ -33,13 +33,30 @@ const INSTRUCTIONS = [
   "Call get_usage_status before long work: when allPaused is true the agent subscription is rate-limited.",
 ].join(" ");
 
-/** Build the server with every tool registered (not yet connected to a transport). */
+const PAGE_INSTRUCTIONS = [
+  "Tools for discussing one DevIntern run, pull request or automation from the dashboard.",
+  "Read state with the list_/get_/read_ tools (get_run, read_run_log, read_run_artifact,",
+  "list_agent_prs, get_task). Propose follow-up work with propose_task, and ask DevIntern to change",
+  "one of its open PRs with propose_pr_feedback. A person reviews and applies every proposal.",
+  "Workspace configuration is not available here: the Workspace assistant changes it.",
+].join(" ");
+
+/**
+ * Build the server for `ctx.profile` (default: every tool), not yet
+ * connected to a transport.
+ */
 export function createDevinternMcpServer(ctx: McpContext): McpServer {
+  const page = ctx.profile === "page";
   const server = new McpServer(
     { name: "devintern", version: VERSION },
-    { instructions: INSTRUCTIONS },
+    { instructions: page ? PAGE_INSTRUCTIONS : INSTRUCTIONS },
   );
   registerReadTools(server, ctx);
+  if (page) {
+    registerTaskReadTools(server, ctx);
+    registerPageProposalTools(server, ctx);
+    return server;
+  }
   registerWorkspaceTools(server, ctx);
   registerProposalTools(server, ctx);
   registerTaskTools(server, ctx);

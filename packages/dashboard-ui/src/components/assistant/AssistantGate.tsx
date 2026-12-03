@@ -1,6 +1,7 @@
 /**
  * What the drawer shows instead of the chat when the assistant cannot run:
- * disabled (no supported harness), or its status could not be read.
+ * disabled (no supported harness), its status could not be read, or this
+ * device may not use a workspace chat.
  */
 
 import { BookOpen, Bot } from "lucide-react";
@@ -65,6 +66,23 @@ export function AssistantUnavailable({ error, onRetry }: { error: string; onRetr
       >
         Try again
       </button>
+    </div>
+  );
+}
+
+/**
+ * Shown to a device below admin in place of a workspace chat: the workspace
+ * assistant changes the configuration, so it needs admin; chats about a run,
+ * PR or automation need only act.
+ */
+export function WorkspaceNeedsAdmin() {
+  return (
+    <div className="flex flex-col gap-2 p-4 text-[0.8125rem]" data-testid="assistant-needs-admin">
+      <p className="font-semibold text-foreground">The workspace assistant needs admin access</p>
+      <p className="leading-relaxed text-muted-foreground">
+        To discuss a run, a pull request or an automation, use its Ask button; those chats are open
+        to this device. Earlier chats are under Chats.
+      </p>
     </div>
   );
 }

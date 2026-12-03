@@ -62,19 +62,21 @@ describe("required levels", () => {
     expect(requiredDashboardLevel("GET", "/api/access/me")).toBe("public");
   });
 
-  test("every assistant route needs admin, GETs included", () => {
+  test("assistant chat routes need act (the chat kind's level is checked in the handler)", () => {
     for (const path of [
       "/api/assistant/status",
       "/api/assistant/chats",
       "/api/assistant/chats/c1",
       "/api/assistant/chat/c1/stream",
     ]) {
-      expect([path, requiredDashboardLevel("GET", path)]).toEqual([path, "admin"]);
-      expect([path, requiredDashboardLevel("HEAD", path)]).toEqual([path, "admin"]);
+      expect([path, requiredDashboardLevel("GET", path)]).toEqual([path, "act"]);
+      expect([path, requiredDashboardLevel("HEAD", path)]).toEqual([path, "act"]);
     }
     for (const path of ["/api/assistant/chat", "/api/assistant/chat/c1/stop"]) {
-      expect([path, requiredDashboardLevel("POST", path)]).toEqual([path, "admin"]);
+      expect([path, requiredDashboardLevel("POST", path)]).toEqual([path, "act"]);
     }
+    // Any other assistant path, GETs included, stays admin-only.
+    expect(requiredDashboardLevel("GET", "/api/assistant/other")).toBe("admin");
   });
 
   test("assistant proposal actions need act (config proposals check admin in the handler)", () => {
@@ -424,7 +426,7 @@ describe("permission matrix over the server", () => {
       expect(run.status).toBe(202);
       expect(triggers).toEqual([{ id: "nightly", actor: "dashboard:alice@example.com" }]);
       // Admin stays loopback-only by default.
-      const admin = await fetch(`${base}/api/assistant/chat/c1/stop`, {
+      const admin = await fetch(`${base}/api/assistant/anything`, {
         method: "POST",
         headers: tailnet,
       });

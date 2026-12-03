@@ -125,9 +125,11 @@ test("a demo turn streams text, reasoning, a tool and all three proposal cards",
   expect(post?.url).toBe("/api/assistant/chat");
   const body = post?.body as { id: string; messages: Array<{ metadata?: unknown }> };
   expect(body.id).toBe("chat-demo");
-  // The context chip rides on the first message's metadata.
+  // The chip rides on the first message's metadata. Opened with the global
+  // button (not Ask), a run chip is only the page being looked at, so the
+  // chat stays a workspace chat.
   expect(body.messages[0]?.metadata).toEqual({
-    context: { kind: "run", runId: 42 },
+    pageContext: { kind: "run", runId: 42 },
     contextPrefix: "[Context: run 42]",
   });
   expect(cleared).toEqual(["cleared"]);
