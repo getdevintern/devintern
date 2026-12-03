@@ -34,36 +34,52 @@ export interface MappedToolCall {
   dynamic: boolean;
 }
 
-/**
- * Mapping hook for agent tool calls. The default keeps every call a dynamic
- * tool. TODO(local-assistant-mcp-proposals): map
- * `mcp__devintern__propose_*` calls to the typed `tool-propose*` parts here.
- */
-export type ToolCallMapper = (call: {
+/** An agent tool call as the harness reported it. */
+export interface ToolCall {
   toolCallId: string;
   toolName: string;
   input: unknown;
-}) => MappedToolCall;
+}
 
-/** Default {@link ToolCallMapper}: every agent tool call is a `dynamic-tool` part. */
-export const dynamicToolCall: ToolCallMapper = ({ toolName, input }) => ({
-  toolName,
-  input,
-  dynamic: true,
-});
+/**
+ * Decides which UI part each agent tool call becomes. A call can be shown
+ * at once ({@link call} returns its mapping) or held back until its result
+ * ({@link call} returns null, then {@link result} maps it), for parts whose
+ * input depends on the outcome, like the proposal cards.
+ */
+export interface ToolPartMapper<M extends MappedToolCall = MappedToolCall> {
+  call(call: ToolCall): M | null;
+  result(call: ToolCall, output: unknown, isError: boolean): M;
+}
+
+function dynamicPart({ toolName, input }: ToolCall): MappedToolCall {
+  return { toolName, input, dynamic: true };
+}
+
+/** Default {@link ToolPartMapper}: every agent tool call is a `dynamic-tool` part, at once. */
+export const dynamicToolParts: ToolPartMapper = { call: dynamicPart, result: dynamicPart };
+
+/** A tool result mapped to chunks, with the mapping of a call held back until now. */
+export interface MappedToolResult<M extends MappedToolCall> {
+  chunks: UIMessageChunk[];
+  /** Set when the call was deferred and is announced together with its result. */
+  deferred?: M;
+}
 
 /**
  * Stateful adapter for one assistant reply. Opens text and reasoning parts
  * on their first delta, remembers how each tool call was mapped so its
  * result uses the same part, and closes whatever is open when the reply ends.
  */
-export class AgentEventAdapter {
+export class AgentEventAdapter<M extends MappedToolCall = MappedToolCall> {
   private readonly openText = new Set<string>();
   private readonly openReasoning = new Set<string>();
   private readonly tools = new Map<string, boolean>();
+  /** Calls held back until their result (see {@link ToolPartMapper}). */
+  private readonly deferred = new Map<string, ToolCall>();
   private sessionId: string | undefined;
 
-  constructor(private readonly mapToolCall: ToolCallMapper = dynamicToolCall) {}
+  constructor(private readonly mapper: ToolPartMapper<M> = dynamicToolParts as ToolPartMapper<M>) {}
 
   /** Session id reported by the harness, once seen. */
   get session(): string | undefined {
@@ -100,7 +116,7 @@ export class AgentEventAdapter {
       case "tool-call":
         return this.toolCall(event.toolCallId, event.toolName, event.input);
       case "tool-result":
-        return this.toolResult(event.toolCallId, event.output, event.isError);
+        return this.mapToolResult(event).chunks;
       case "error":
         return [...this.closeOpenParts(), { type: "error", errorText: event.message }];
       case "usage":
@@ -149,8 +165,41 @@ export class AgentEventAdapter {
     return [{ type: `${kind}-end`, id }];
   }
 
+  /**
+   * Chunks for a tool result. A deferred call is mapped now and announced
+   * together with its result; the mapping is returned so the caller can act
+   * on it (the auto-apply of a config proposal).
+   */
+  mapToolResult(event: Extract<AgentStreamEvent, { type: "tool-result" }>): MappedToolResult<M> {
+    const call = this.deferred.get(event.toolCallId);
+    if (!call) return { chunks: this.toolOutput(event.toolCallId, event.output, event.isError) };
+    this.deferred.delete(event.toolCallId);
+    const mapped = this.mapper.result(call, event.output, event.isError);
+    return {
+      chunks: [
+        ...this.announce(call.toolCallId, mapped),
+        ...this.toolOutput(event.toolCallId, event.output, event.isError),
+      ],
+      deferred: mapped,
+    };
+  }
+
+  /** Output chunk for an announced call (also used to replace a proposal's output). */
+  toolOutputChunk(toolCallId: string, output: unknown): UIMessageChunk[] {
+    return this.toolOutput(toolCallId, output, false);
+  }
+
   private toolCall(toolCallId: string, toolName: string, input: unknown): UIMessageChunk[] {
-    const mapped = this.mapToolCall({ toolCallId, toolName, input });
+    const call = { toolCallId, toolName, input };
+    const mapped = this.mapper.call(call);
+    if (!mapped) {
+      this.deferred.set(toolCallId, call);
+      return [];
+    }
+    return this.announce(toolCallId, mapped);
+  }
+
+  private announce(toolCallId: string, mapped: MappedToolCall): UIMessageChunk[] {
     this.tools.set(toolCallId, mapped.dynamic);
     return [
       {
@@ -164,7 +213,7 @@ export class AgentEventAdapter {
     ];
   }
 
-  private toolResult(toolCallId: string, output: unknown, isError: boolean): UIMessageChunk[] {
+  private toolOutput(toolCallId: string, output: unknown, isError: boolean): UIMessageChunk[] {
     const dynamic = this.tools.get(toolCallId);
     // A result for a call never announced has no part to attach to.
     if (dynamic === undefined) return [];
@@ -179,7 +228,12 @@ export class AgentEventAdapter {
   }
 
   private closeOpenParts(): UIMessageChunk[] {
-    const chunks: UIMessageChunk[] = [];
+    // A call still waiting for its result when the reply ends is shown as
+    // the generic tool call it is.
+    const chunks: UIMessageChunk[] = [...this.deferred.values()].flatMap((call) =>
+      this.announce(call.toolCallId, dynamicPart(call)),
+    );
+    this.deferred.clear();
     for (const id of this.openText) chunks.push({ type: "text-end", id });
     for (const id of this.openReasoning) chunks.push({ type: "reasoning-end", id });
     this.openText.clear();

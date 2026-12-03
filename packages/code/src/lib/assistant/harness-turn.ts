@@ -28,6 +28,7 @@ import type {
   AgentHarness,
   AgentRunOptions,
   AgentStreamEvent,
+  McpServerConfig,
   ResolvedSandbox,
   SandboxPolicy,
 } from "@devintern/agent-harness";
@@ -51,6 +52,20 @@ export interface AssistantTurnSpec {
   effort?: AgentEffort;
   /** Sandbox grants on top of the default agent policy. */
   policy: Partial<SandboxPolicy>;
+  /**
+   * MCP servers for this turn only (the `devintern` server). Their tools are
+   * allowed without a prompt; with native Claude Code the turn's `dontAsk`
+   * permission rules would otherwise deny them.
+   */
+  mcpServers?: Readonly<Record<string, McpServerConfig>>;
+  /**
+   * Files the injected MCP servers write (the workspace DB holding the
+   * proposals). Granted only by wrapper sandboxes (nono, docker), whose
+   * confinement covers the MCP servers the harness starts; a native sandbox
+   * confines the agent's tools but not its MCP servers, so the agent gets no
+   * such grant there.
+   */
+  mcpWritablePaths?: readonly string[];
   /** `[assistant] allow_unsandboxed`: run even when no confining sandbox resolves. */
   allowUnsandboxed: boolean;
   /** Receives every normalized event as it arrives. */
@@ -202,6 +217,34 @@ export interface HarnessTurnDeps {
  */
 const DENY_UNLISTED_TOOLS_ARGS = ["--permission-mode", "dontAsk"];
 
+/**
+ * Claude Code args that allow every tool of the injected MCP servers
+ * (`mcp__<server>` matches all of a server's tools), so `dontAsk` does not
+ * deny them. Exported for tests.
+ */
+export function allowMcpServerToolsArgs(
+  servers: Readonly<Record<string, McpServerConfig>> | undefined,
+): string[] {
+  const names = Object.keys(servers ?? {});
+  return names.length > 0 ? ["--allowedTools", names.map((name) => `mcp__${name}`).join(",")] : [];
+}
+
+/** Policy of a turn: the spec's grants, plus the MCP servers' files when they run inside the sandbox. */
+export function turnPolicy(
+  spec: Pick<AssistantTurnSpec, "policy" | "cwd" | "mcpWritablePaths">,
+  check: Pick<AssistantSandboxCheck, "name" | "confined">,
+): Partial<SandboxPolicy> {
+  const wrapped = check.confined === "process" && check.name !== "native";
+  const mcpPaths = wrapped ? (spec.mcpWritablePaths ?? []) : [];
+  return {
+    ...spec.policy,
+    ...(mcpPaths.length > 0
+      ? { writablePaths: [...(spec.policy.writablePaths ?? []), ...mcpPaths] }
+      : {}),
+    workingDir: spec.cwd,
+  };
+}
+
 /** Real launcher: spawn the harness CLI under the agent sandbox. */
 export function createHarnessTurnLauncher(
   deps: HarnessTurnDeps = { getSandbox, spawnAgent },
@@ -233,6 +276,7 @@ async function launchTurn(
     ...(spec.resumeSessionId ? { resumeSessionId: spec.resumeSessionId } : {}),
     ...(spec.model ? { model: spec.model } : {}),
     ...(spec.effort ? { effort: spec.effort } : {}),
+    ...(spec.mcpServers ? { mcpServers: spec.mcpServers } : {}),
   };
   const resolvedPath = await resolveExecutablePathWithRetry(getHarnessCliCommand(harness), {
     cwd: spec.cwd,
@@ -240,7 +284,14 @@ async function launchTurn(
   });
   const built = await buildHeadlessAgentInvocation(harness, resolvedPath, spec.prompt, options);
   const invocation = fileRules
-    ? { ...built, args: [...DENY_UNLISTED_TOOLS_ARGS, ...built.args] }
+    ? {
+        ...built,
+        args: [
+          ...DENY_UNLISTED_TOOLS_ARGS,
+          ...allowMcpServerToolsArgs(spec.mcpServers),
+          ...built.args,
+        ],
+      }
     : built;
   const events = createAgentEventStream(harness, options);
   let spawned: Awaited<ReturnType<typeof spawnAgent>>;
@@ -254,7 +305,7 @@ async function launchTurn(
         env: harnessSpawnEnv(invocation.env),
       },
       sandbox,
-      policy: { ...spec.policy, workingDir: spec.cwd },
+      policy: turnPolicy(spec, check),
       sink: createHarnessLogSink({
         harness,
         label: "assistant",

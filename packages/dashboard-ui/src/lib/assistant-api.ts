@@ -5,12 +5,11 @@
  * into the UI. Requests go through {@link assistantFetch}, which serves the
  * scripted fake backend in demo mode (see `assistant-demo.ts`).
  *
- * The server must treat apply and discard as idempotent per `proposalId`:
- * a repeated request returns the first outcome instead of acting again. The
- * drawer settles cards from the chat history (see `outcomesFromMessages`),
- * but that cannot cover a request whose answer never reached the browser.
- * The server should also write each outcome as the proposal tool part's
- * output, since a discard leaves no follow-up message in the history.
+ * The server treats apply and discard as idempotent per `proposalId`: a
+ * repeated request returns the first outcome instead of acting again. It
+ * also writes each outcome as the proposal tool part's output, so the drawer
+ * settles cards from the chat history (see `outcomesFromMessages`), including
+ * a discard, which leaves no follow-up message.
  */
 
 import type { UIMessage } from "ai";
@@ -181,7 +180,13 @@ export type ProposalStatus = "applied" | "rejected" | "conflict" | "enqueued" | 
 
 /** What acting on a proposal card led to, shown inline on the card. */
 export type ProposalOutcome =
-  | { status: ProposalStatus; message: string; detail?: unknown }
+  | {
+      status: ProposalStatus;
+      message: string;
+      detail?: unknown;
+      /** Applied by `[assistant] auto_apply` right after the assistant proposed it. */
+      autoApplied?: boolean;
+    }
   | { status: "discarded"; message?: string }
   | { status: "error"; message: string };
 
@@ -202,6 +207,7 @@ export function parseProposalOutcome(body: unknown): ProposalOutcome | null {
     status: body.status as ProposalStatus,
     message: typeof body.message === "string" ? body.message : "",
     ...(body.detail !== undefined ? { detail: body.detail } : {}),
+    ...(body.autoApplied === true ? { autoApplied: true } : {}),
   };
 }
 

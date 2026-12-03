@@ -337,13 +337,53 @@ describe("assistant service", () => {
     expect(spec.policy.writablePaths).toEqual([chatDir]);
     expect(spec.policy.fileToolWritablePaths).toEqual([chatDir]);
     expect(spec.policy.denyReadPaths).toEqual([join(dir, ".env"), join(dir, "env")]);
-    expect(spec.prompt).toContain("You cannot edit workspace.toml");
+    // workspace.toml is never writable, by the agent or through the MCP grants.
+    const configPath = join(dir, "workspace.toml");
+    expect(spec.policy.writablePaths).not.toContain(configPath);
+    expect(spec.policy.fileToolWritablePaths).not.toContain(configPath);
+    expect(spec.mcpWritablePaths).not.toContain(configPath);
+    expect(spec.mcpWritablePaths).toEqual([
+      join(dir, "state", "queue.db"),
+      join(dir, "state", "queue.db-wal"),
+      join(dir, "state", "queue.db-shm"),
+    ]);
     expect(spec.prompt).toContain("`validate_workspace_config`");
     expect(spec.prompt).toContain("`propose_workspace_change`");
     expect(spec.prompt).toContain("`propose_task`");
+    expect(spec.prompt).toContain("`propose_run_automation`");
     expect(spec.prompt).toContain("`get_env_status`");
-    // Fallback until the MCP server is injected.
-    expect(spec.prompt).toContain("show the exact TOML");
+    expect(spec.prompt).toContain("devintern worker connect");
+    expect(spec.prompt).not.toContain("show the exact TOML");
+  });
+
+  test("every turn gets the devintern MCP server for its workspace", async () => {
+    const fake = fakeHarness([{ events: [{ type: "done" }] }]);
+    const assistant = service(fake, { mcpServer: undefined });
+    await frames(assistant.startTurn(request("c1", "hi")));
+    expect(fake.calls[0]?.mcpServers).toEqual({
+      devintern: {
+        command: process.execPath,
+        args: [process.argv[1]!, "mcp", "--workspace", dir],
+      },
+    });
+  });
+
+  test("the first turn copies the DevIntern skills into the chat and lists them", async () => {
+    const fake = fakeHarness([{ events: [{ type: "done" }] }]);
+    const assistant = service(fake, { skillsDir: undefined });
+    await frames(assistant.startTurn(request("c1", "hi")));
+    const chatDir = join(dir, "assistant", "chats", "c1");
+    for (const name of ["devintern-workspace", "devintern-delegate", "devintern-report"]) {
+      const skill = join(chatDir, ".claude", "skills", name, "SKILL.md");
+      expect(readFileSync(skill, "utf8")).toContain(`name: ${name}`);
+      expect(fake.calls[0]?.prompt).toContain(skill);
+    }
+    expect(
+      readFileSync(
+        join(chatDir, ".claude", "skills", "devintern-workspace", "references", "automations.md"),
+        "utf8",
+      ).length,
+    ).toBeGreaterThan(0);
   });
 
   test("status disables the assistant when the sandbox does not confine the agent", async () => {
@@ -469,7 +509,7 @@ describe("assistant service", () => {
         reject: new UsageLimitError(),
       },
     ]);
-    const assistant = service(fake, { usageLimits: workerUsageLimits(dbPath) });
+    const assistant = service(fake, { usageLimits: workerUsageLimits(dir, dbPath) });
     const chunks = await frames(assistant.startTurn(request("c1", "hi")));
     const [error] = errorTexts(chunks);
     expect(error).toContain("Claude Code hit its usage limit. The assistant is paused until ");
@@ -536,12 +576,13 @@ describe("[assistant] settings", () => {
       enabled: true,
       maxConcurrentTurns: 2,
       allowUnsandboxed: false,
+      autoApply: false,
     });
   });
 
   test("parses every key and canonicalizes the harness", () => {
     const config = parseWorkspaceConfig(
-      `${base}[assistant]\nharness = "claude"\nenabled = false\nmodel = "opus"\neffort = "high"\nmax_concurrent_turns = 3\nallow_unsandboxed = true\n`,
+      `${base}[assistant]\nharness = "claude"\nenabled = false\nmodel = "opus"\neffort = "high"\nmax_concurrent_turns = 3\nallow_unsandboxed = true\nauto_apply = true\n`,
     );
     expect(config.assistant).toEqual({
       enabled: false,
@@ -550,6 +591,7 @@ describe("[assistant] settings", () => {
       effort: "high",
       maxConcurrentTurns: 3,
       allowUnsandboxed: true,
+      autoApply: true,
     });
   });
 
@@ -711,6 +753,16 @@ describe("harness launcher", () => {
   });
 
   describe("sandbox gate", () => {
+    const MCP_SERVERS = {
+      devintern: { command: "/usr/bin/devintern", args: ["mcp", "--workspace", "/ws"] },
+    };
+
+    /** The `--mcp-config` file contents, read while the stub spawn still holds it. */
+    function mcpConfigOf(args: readonly string[]): unknown {
+      const index = args.indexOf("--mcp-config");
+      return index >= 0 ? JSON.parse(readFileSync(args[index + 1]!, "utf8")) : undefined;
+    }
+
     function fakeSandbox(name: string): ResolvedSandbox {
       return {
         provider: { name } as ResolvedSandbox["provider"],
@@ -723,15 +775,17 @@ describe("harness launcher", () => {
       sandbox: ResolvedSandbox | null,
       allowUnsandboxed: boolean,
       harnessName = "claude-code",
-    ): Promise<{ spawned?: SpawnAgentOptions; error: Error }> {
+    ): Promise<{ spawned?: SpawnAgentOptions; error: Error; mcpConfig?: unknown }> {
       stubCli("exit 0");
       process.env.CODEX_CLI_PATH = join(dir, "claude-stub.sh");
       let spawned: SpawnAgentOptions | undefined;
+      let mcpConfig: unknown;
       const launcher = createHarnessTurnLauncher({
         getSandbox: async () => sandbox,
         configuredSandbox: () => sandbox?.provider.name ?? "none",
         spawnAgent: async (options) => {
           spawned = options;
+          mcpConfig = mcpConfigOf(options.args);
           throw new Error("spawn stub");
         },
       });
@@ -740,13 +794,15 @@ describe("harness launcher", () => {
         prompt: "hi",
         cwd: dir,
         policy: { writablePaths: [join(dir, "chat")], readablePaths: [dir] },
+        mcpServers: MCP_SERVERS,
+        mcpWritablePaths: [join(dir, "state", "queue.db")],
         allowUnsandboxed,
         onEvent: () => {},
       }).then(
         () => new Error("launch did not fail"),
         (e: Error) => e,
       );
-      return { spawned, error };
+      return { spawned, error, mcpConfig };
     }
 
     for (const name of ["nono", "docker"]) {
@@ -755,8 +811,9 @@ describe("harness launcher", () => {
         const { spawned, error } = await launch(sandbox, false);
         expect(error.message).toBe("spawn stub");
         expect(spawned?.sandbox).toBe(sandbox);
+        // The MCP server runs inside the wrapper, so it gets the DB file grant.
         expect(spawned?.policy).toEqual({
-          writablePaths: [join(dir, "chat")],
+          writablePaths: [join(dir, "chat"), join(dir, "state", "queue.db")],
           readablePaths: [dir],
           workingDir: dir,
         });
@@ -764,11 +821,30 @@ describe("harness launcher", () => {
       });
     }
 
+    test("the turn's argument list injects only the devintern MCP server", async () => {
+      const { spawned, mcpConfig } = await launch(fakeSandbox("nono"), false);
+      const args = spawned!.args;
+      expect(args).toContain("--strict-mcp-config");
+      expect(mcpConfig).toEqual({
+        mcpServers: {
+          devintern: {
+            type: "stdio",
+            command: "/usr/bin/devintern",
+            args: ["mcp", "--workspace", "/ws"],
+          },
+        },
+      });
+      // Not readonly: the sandbox, not the mode, is the boundary.
+      expect(args).not.toContain("plan");
+      expect(args).not.toContain("--tools");
+    });
+
     test("native Codex runs without prompts (workspace-write confines the process)", async () => {
       const sandbox = fakeSandbox("native");
       const { spawned, error } = await launch(sandbox, false, "codex");
       expect(error.message).toBe("spawn stub");
       expect(spawned?.sandbox).toBe(sandbox);
+      expect(spawned?.policy?.writablePaths).toEqual([join(dir, "chat")]);
       expect(checkAssistantSandbox(sandbox, "codex", false)).toEqual({
         name: "native",
         confined: "process",
@@ -783,6 +859,12 @@ describe("harness launcher", () => {
       expect(spawned?.args).not.toContain("--dangerously-skip-permissions");
       const mode = spawned!.args.indexOf("--permission-mode");
       expect(spawned!.args[mode + 1]).toBe("dontAsk");
+      // dontAsk would deny the MCP tools without this allow rule.
+      const allowed = spawned!.args.indexOf("--allowedTools");
+      expect(spawned!.args[allowed + 1]).toBe("mcp__devintern");
+      expect(spawned!.args).toContain("--strict-mcp-config");
+      // The MCP server runs outside the shell sandbox: the agent gets no DB grant.
+      expect(spawned?.policy?.writablePaths).toEqual([join(dir, "chat")]);
       expect(checkAssistantSandbox(sandbox, "claude-code", false)).toEqual({
         name: "native",
         confined: "shell+file-rules",

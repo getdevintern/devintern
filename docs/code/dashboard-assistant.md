@@ -18,7 +18,21 @@ The assistant is one of your installed agent CLIs, running on the worker machine
 - read your workspace and the registered repository checkouts (under `docker`, only its chat directory), and run commands such as `git`, `gh`, and `devintern worker runs`;
 - write its own chat directory. Like worker runs, it can also write the agent's own state (such as `~/.claude`), the temp directory, browser caches, and any `AGENT_SANDBOX_WRITABLE_PATHS`.
 
-It cannot read `~/.devintern/.env` or `~/.devintern/env/`, and it cannot edit `~/.devintern/workspace.toml`. Ask it for a configuration change and it shows the TOML to add or replace; you apply it, and the worker reloads the file automatically.
+It cannot read `~/.devintern/.env` or `~/.devintern/env/`, and it cannot edit `~/.devintern/workspace.toml`. It reads your configuration and which credentials are set through the [`devintern mcp`](./agent-skills.md#use-devintern-from-your-coding-agent-mcp) tools, which never return secret values, and it follows the DevIntern workspace, delegate, and report guides. For credentials it points you to `devintern worker connect` instead of asking for them.
+
+## Proposals and Apply
+
+The assistant changes nothing by itself. It proposes, and you decide in the chat:
+
+| Proposal              | What it can change                                                                                       | Button                | Result shown on the card                                   |
+| --------------------- | -------------------------------------------------------------------------------------------------------- | --------------------- | ---------------------------------------------------------- |
+| Configuration change  | Anything in `workspace.toml`: repositories, teams, routing, automations, schedules, policies, `[assistant]` | **Apply**             | Applied, rejected by the worker's reload (with the reason), or conflict |
+| Task                  | A one-off task for a registered repository, like `devintern worker add`. Edit the title and description first if you like. | **Delegate**          | The queued task key                                        |
+| Automation run        | One manual run of a configured automation, like **Run now**                                              | **Run now**           | Started                                                    |
+
+Every configuration proposal is validated like a live reload before you see it, and the card shows the diff with secrets hidden. Apply writes the file only if it has not changed since the assistant read it; otherwise the card reports a conflict and you ask for a new proposal. Each proposal is applied at most once, and you can also act on it from the command line with `devintern worker proposals`.
+
+For example, ask "add a weekly automation that updates dependencies in `web` every Monday at 3:00". The assistant validates a new `[[automations]]` entry and shows it as a diff card. Click **Apply**, and the card reports that the running worker applied the new configuration.
 
 ### Sandbox
 
@@ -60,7 +74,8 @@ harness = "claude-code"
 | `effort`               | the agent's default          | Reasoning effort: `low`, `medium`, or `high`.                  |
 | `max_concurrent_turns` | `2`                          | Replies that may run at once across all chats (1 to 16).       |
 | `allow_unsandboxed`    | `false`                      | Run the assistant without a confining sandbox (see above).     |
+| `auto_apply`           | `false`                      | Apply configuration proposals as soon as they are validated, with the same checks as **Apply**. The card shows the result and that it was applied automatically. Task and automation proposals still wait for a click. |
 
 Changes apply to the next message without restarting the worker.
 
-Chatting gives the agent a shell on the worker machine, so the assistant needs [`admin` access](./dashboard-access.md#who-gets-which-level): by default, only a browser on the worker machine can use it.
+Chatting gives the agent a shell on the worker machine, so the assistant needs [`admin` access](./dashboard-access.md#who-gets-which-level): by default, only a browser on the worker machine can use it. Applying or discarding a configuration proposal also needs `admin`; delegating a proposed task or starting a proposed run needs `act`. The dashboard records who applied each proposal and who queued each task.

@@ -5,6 +5,7 @@
  */
 
 import { untrustedContentBlock } from "../prompts/untrusted-content";
+import type { InstalledSkill } from "./skills";
 import { messageText } from "./ui-message";
 import type { UIMessage } from "./ui-message";
 
@@ -21,6 +22,36 @@ export interface FirstTurnPromptInput {
   pageContext?: string;
   /** Earlier messages of the chat, when a lost session is being replaced. */
   history?: readonly UIMessage[];
+  /** DevIntern skills copied into the chat directory. */
+  skills?: readonly InstalledSkill[];
+  /** `[assistant] auto_apply`: config proposals are applied as soon as they are stored. */
+  autoApply?: boolean;
+}
+
+function skillsSection(skills: readonly InstalledSkill[]): string[] {
+  if (skills.length === 0) return [];
+  return [
+    "",
+    "DevIntern guides (agent skills; read the one that fits before you answer or propose, and the",
+    "reference files it links to):",
+    ...skills.map((skill) => `- ${skill.name} (${skill.path}): ${skill.description}`),
+    "Where a guide says to edit workspace.toml, run `devintern worker add`, reload the worker or set",
+    "credentials yourself, follow the dashboard rules below instead.",
+  ];
+}
+
+function applySection(autoApply: boolean): string[] {
+  return autoApply
+    ? [
+        "- Auto-apply is on ([assistant] auto_apply = true): a stored config proposal is applied",
+        "  right away, and the chat shows the result on its card. Check the outcome with",
+        "  `get_workspace_config` (lastApplied / lastRejected) before you report it. Task and",
+        "  automation proposals still wait for the user's click.",
+      ]
+    : [
+        "- Each proposal appears in the chat as a card; the user reviews it and clicks Apply",
+        "  (Delegate for tasks, Run now for automations). Nothing changes until then.",
+      ];
 }
 
 function preamble(input: FirstTurnPromptInput): string {
@@ -35,19 +66,23 @@ function preamble(input: FirstTurnPromptInput): string {
     `- You may write only this chat directory. The rest of ${input.workspaceDir}, including the`,
     `  workspace config (${input.workspaceConfigPath}), and the registered repository checkouts`,
     "  are read-only.",
-    "- You can read code and run shell commands such as `git`, `gh` and `devintern worker ...`.",
+    "- You can read code and run read-only shell commands such as `git`, `gh` and",
+    "  `devintern worker ...` status commands.",
+    "- The workspace env files (.env and env/) are not readable. Learn config and credential",
+    "  state only from the `get_workspace_config` and `get_env_status` tools of the `devintern`",
+    "  MCP server, never by reading files.",
+    ...skillsSection(input.skills ?? []),
     "",
-    "- The workspace env files (.env and env/) are not readable. Use the `get_workspace_config`",
-    "  and `get_env_status` tools of the `devintern` MCP server for config and credential state.",
-    "",
-    "Changing the workspace config and delegating work:",
-    "- You cannot edit workspace.toml. To change it, check the new TOML with the",
-    "  `validate_workspace_config` tool, then submit it with `propose_workspace_change`; the user",
-    "  reviews and applies the proposal.",
-    "- To hand implementation work to the worker, use `propose_task`.",
-    "- If those `devintern` MCP tools are not available, show the exact TOML to add or replace and",
-    "  where, and let the user apply it. The worker hot-reloads the file.",
-    "- Never print secrets.",
+    "Dashboard rules (these override the guides):",
+    "- Change the workspace config only through the `devintern` MCP tools: read it with",
+    "  `get_workspace_config`, edit the full text (keep `__DEVINTERN_SECRET_<n>__` placeholders as",
+    "  they are), check it with `validate_workspace_config`, then submit it with",
+    "  `propose_workspace_change` and the baseHash. Fix and resubmit when a tool returns errors.",
+    "- Delegate implementation work only with `propose_task`, and start an automation run only",
+    "  with `propose_run_automation`. Never run `devintern worker add` or edit files to do either.",
+    ...applySection(input.autoApply === true),
+    "- Never ask for, print or store secret values (tokens, API keys, passwords). For credentials,",
+    "  send the user to `devintern worker connect` or the setup guide and let them run it.",
   ].join("\n");
 }
 

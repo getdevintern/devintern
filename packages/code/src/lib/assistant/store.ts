@@ -199,6 +199,42 @@ export class AssistantChatStore {
     });
   }
 
+  /**
+   * Write a proposal's apply or discard outcome as the output of its tool
+   * part (`input.proposalId`), in whichever stored message holds it. A reply
+   * still streaming is saved later from memory without it; the UI keeps the
+   * outcome it received meanwhile.
+   */
+  recordProposalOutcome(proposalId: string, outcome: unknown): void {
+    if (!existsSync(this.dbPath)) return;
+    this.write((db) => {
+      const rows = db
+        .query("SELECT chat_id, id, parts FROM assistant_messages WHERE parts LIKE ? ESCAPE '\\'")
+        .all(`%${likePattern(JSON.stringify(proposalId))}%`) as {
+        chat_id: string;
+        id: string;
+        parts: string;
+      }[];
+      for (const row of rows) {
+        let changed = false;
+        const parts = parseStoredParts(row.parts).map((part) => {
+          if (!("toolCallId" in part) || part.type === "dynamic-tool") return part;
+          const input = part.input as { proposalId?: unknown } | undefined;
+          if (input?.proposalId !== proposalId) return part;
+          changed = true;
+          return { ...part, state: "output-available" as const, output: outcome };
+        });
+        if (changed) {
+          db.run("UPDATE assistant_messages SET parts = ? WHERE chat_id = ? AND id = ?", [
+            JSON.stringify(parts),
+            row.chat_id,
+            row.id,
+          ]);
+        }
+      }
+    });
+  }
+
   /** Forget the session (it could not be resumed); the next turn starts fresh. */
   clearSession(chatId: string): void {
     this.write((db) => {
@@ -241,4 +277,9 @@ function upsertMessage(db: Database, chatId: string, message: UIMessage, now: nu
      ON CONFLICT(chat_id, id) DO UPDATE SET role = excluded.role, parts = excluded.parts`,
     [chatId, message.id, message.role, JSON.stringify(message.parts), now],
   );
+}
+
+/** Escape `%`, `_` and the escape character for a `LIKE … ESCAPE '\'` pattern. */
+function likePattern(text: string): string {
+  return text.replace(/[\\%_]/g, (char) => `\\${char}`);
 }

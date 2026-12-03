@@ -109,6 +109,8 @@ export interface WorkerAddOptions {
   waitPollIntervalMs?: number;
   /** Environment read for `DEVINTERN_RUN_ID` / `DEVINTERN_RUN_OUTPUTS`; injectable for tests. */
   env?: NodeJS.ProcessEnv;
+  /** Audit actor recorded on the task (default `local:add`; the dashboard passes its caller). */
+  actor?: string;
 }
 
 /** Where a new task's lineage is recorded: its parent run and that run's outputs file. */
@@ -359,6 +361,7 @@ export async function runWorkerAdd(
       waitPollIntervalMs: options.waitPollIntervalMs,
       dependencyModeDefault: config.defaults.dependencyMode,
       dependenciesUnsupported: injectedDependenciesUnsupported(config),
+      ...(options.actor ? { actor: options.actor } : {}),
     };
     if (add.resume) {
       return await resumeTask(add.resume, context);
@@ -426,6 +429,8 @@ interface TaskContext {
   selectedDir: string;
   /** `[defaults].dependency_mode` of the selected workspace. */
   dependencyModeDefault?: DependencyMode;
+  /** Audit actor recorded on a new task. */
+  actor?: string;
   /** Set in automations-only mode: dependencies are rejected with this reason. */
   dependenciesUnsupported?: string;
   /**
@@ -453,7 +458,7 @@ async function enqueueNewTask(
       title: add.title,
       body,
       idempotencyKey: add.idempotencyKey,
-      actor: "local:add",
+      actor: ctx.actor ?? "local:add",
       ...(target.lineage.parentRunId !== undefined
         ? { parentRunId: target.lineage.parentRunId }
         : {}),

@@ -14,6 +14,8 @@ import {
   ProposalStoreContext,
 } from "@/components/assistant/proposal-store";
 import type { ProposalStore } from "@/components/assistant/proposal-store";
+import { AccessProvider, READ_ONLY_HINT } from "@/lib/access";
+import type { AccessLevel } from "@/lib/access";
 import type { ProposalOutcome } from "@/lib/assistant-api";
 import { parseProposalPart } from "@/lib/assistant-proposals";
 import type { Proposal } from "@/lib/assistant-proposals";
@@ -194,4 +196,49 @@ test("every follow-up the drawer sends parses back to the outcome it reports", (
   }
   expect(parseAppliedFollowUp("Applied proposal x: maybe")).toBeNull();
   expect(parseAppliedFollowUp("please apply proposal x")).toBeNull();
+});
+
+function withAccess(level: AccessLevel, card: Proposal) {
+  return createElement(
+    AccessProvider,
+    { value: { caller: { kind: "tailscale", login: "alice@example.com", name: "Alice" }, level } },
+    createElement(ProposalCard, { proposal: card }),
+  );
+}
+
+test("below admin, a config card's Apply is disabled with the read-only tooltip", async () => {
+  page = new AssistantHarness(() => Response.json({ status: "applied", message: "" }));
+  await page.render(withAccess("act", CONFIG));
+  const apply = page.button("Apply") as HTMLButtonElement;
+  expect(apply.disabled).toBe(true);
+  expect(apply.title).toBe(READ_ONLY_HINT);
+  expect((page.button("Discard") as HTMLButtonElement).disabled).toBe(true);
+});
+
+test("act may still delegate a task proposal", async () => {
+  page = new AssistantHarness(() => Response.json({ status: "enqueued", message: "" }));
+  await page.render(withAccess("act", TASK));
+  expect((page.button("Delegate") as HTMLButtonElement).disabled).toBe(false);
+});
+
+test("an auto-applied outcome says so on the card", async () => {
+  page = new AssistantHarness(() => Response.json({}));
+  const store: ProposalStore = {
+    outcomes: {
+      "cfg-1": { status: "applied", message: "the worker applied it", autoApplied: true },
+    },
+    record: () => {},
+    onApplied: () => {},
+  };
+  await page.render(
+    createElement(
+      ProposalStoreContext.Provider,
+      { value: store },
+      createElement(ProposalCard, { proposal: CONFIG }),
+    ),
+  );
+  expect(page.body.querySelector("[data-auto-applied]")?.textContent).toContain(
+    "Applied automatically",
+  );
+  expect(page.button("Apply")).toBeNull();
 });

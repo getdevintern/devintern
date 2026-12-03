@@ -14,9 +14,16 @@ import { mkdirSync } from "fs";
 import { join } from "path";
 
 import { listAssistantHarnessNames, UsageLimitError } from "@devintern/agent-harness";
-import type { AgentHarness, AgentStreamEvent, SandboxPolicy } from "@devintern/agent-harness";
+import type {
+  AgentHarness,
+  AgentStreamEvent,
+  McpServerConfig,
+  SandboxPolicy,
+} from "@devintern/agent-harness";
 
-import { workspaceConfigPath } from "../workspace/paths";
+import type { ApplyDeps } from "../proposals/apply";
+import { ProposalStore } from "../state/proposals";
+import { workspaceConfigPath, workspaceDbPath } from "../workspace/paths";
 import { ActiveTurn, refusalResponse } from "./active-turn";
 import { assistantSandboxStatus, launchHarnessTurn } from "./harness-turn";
 import type {
@@ -25,13 +32,15 @@ import type {
   AssistantTurnLauncher,
 } from "./harness-turn";
 import { buildFirstTurnPrompt, buildResumedTurnPrompt } from "./prompt";
+import { AssistantProposals } from "./proposal-actions";
+import { createProposalPartMapper, DEVINTERN_MCP_SERVER } from "./proposal-parts";
+import { installAssistantSkills } from "./skills";
 import { selectAssistantHarness, workerHarnessChain, workspaceFileView } from "./selection";
 import type { AssistantWorkspaceView } from "./selection";
 import { AssistantChatStore, chatTitle } from "./store";
 import type { AssistantChat } from "./store";
 import { messageText } from "./ui-message";
 import type { ChatRequest, UIMessage } from "./ui-message";
-import type { ToolCallMapper } from "./ui-stream";
 import { workerUsageLimits } from "./usage-limits";
 import type { AssistantUsageLimits } from "./usage-limits";
 
@@ -68,9 +77,34 @@ export interface AssistantServiceOptions {
   launcher?: AssistantTurnLauncher;
   usageLimits?: AssistantUsageLimits;
   sandboxStatus?: (harness: string, allowUnsandboxed: boolean) => Promise<AssistantSandboxCheck>;
-  /** Hook that turns `propose_*` tool calls into typed parts (later task). */
-  mapToolCall?: ToolCallMapper;
+  /** The `devintern mcp` server injected into every turn (defaults to this executable). */
+  mcpServer?: (workspaceDir: string) => McpServerConfig;
+  /** Bundled skills directory; null skips copying skills into chats (tests). */
+  skillsDir?: string | null;
+  /** Apply collaborators (the dashboard passes its in-process automation trigger). */
+  applyDeps?: Omit<ApplyDeps, "workspaceDir" | "store">;
   now?: () => number;
+}
+
+/**
+ * The `devintern mcp` server of this executable for `workspaceDir`: the
+ * same runtime and entry script (`dist/index.js`, or `src/index.ts` from
+ * source), so the agent talks to the installed version.
+ */
+export function devinternMcpServer(
+  workspaceDir: string,
+  runtime: string = process.execPath,
+  entry: string | undefined = process.argv[1],
+): McpServerConfig {
+  return {
+    command: runtime,
+    args: [...(entry ? [entry] : []), "mcp", "--workspace", workspaceDir],
+  };
+}
+
+/** Who started a turn, recorded on a proposal it auto-applies. */
+export interface TurnCaller {
+  actor: string;
 }
 
 /** Harness messages that mean the session to resume does not exist. */
@@ -87,6 +121,7 @@ type AttemptOutcome = "finished" | "resume-failed" | "stopped";
 /** The assistant behind the `/api/assistant/*` routes. */
 export class AssistantService {
   readonly store: AssistantChatStore;
+  readonly proposals: AssistantProposals;
   private readonly turns = new Map<string, ActiveTurn>();
   private readonly workspace: () => AssistantWorkspaceView;
   private readonly harnessChain: () => string[];
@@ -106,8 +141,15 @@ export class AssistantService {
     this.harnessChain = options.harnessChain ?? (() => workerHarnessChain(options.workspaceDir));
     this.supportedHarnesses = options.supportedHarnesses ?? (() => listAssistantHarnessNames());
     this.launcher = options.launcher ?? launchHarnessTurn;
-    this.usageLimits = options.usageLimits ?? workerUsageLimits(options.queueDbPath, this.now);
+    this.usageLimits =
+      options.usageLimits ?? workerUsageLimits(options.workspaceDir, options.queueDbPath, this.now);
     this.sandboxStatus = options.sandboxStatus ?? assistantSandboxStatus;
+    this.proposals = new AssistantProposals({
+      workspaceDir: options.workspaceDir,
+      queueDbPath: workspaceDbPath(options.workspaceDir),
+      chats: this.store,
+      ...(options.applyDeps ? { applyDeps: options.applyDeps } : {}),
+    });
   }
 
   /** Whether a reply is running in `chatId`. */
@@ -156,7 +198,7 @@ export class AssistantService {
    * (disabled, paused, busy) are a complete stream with one error part; no
    * harness is started for them.
    */
-  startTurn(request: ChatRequest): Response {
+  startTurn(request: ChatRequest, caller: TurnCaller = { actor: "dashboard:local" }): Response {
     const messageId = randomUUID();
     const view = this.workspace();
     const selection = selectAssistantHarness(
@@ -186,12 +228,15 @@ export class AssistantService {
           `([assistant] max_concurrent_turns = ${view.settings.maxConcurrentTurns}). Try again shortly.`,
       );
     }
+    // Held open for the turn: proposal lookups, and the open connection keeps
+    // the DB's WAL files in place for an MCP server confined to those files.
+    const proposalStore = new ProposalStore(workspaceDbPath(this.options.workspaceDir));
     const turn = new ActiveTurn(
       randomUUID(),
       request.chatId,
       messageId,
       harness,
-      this.options.mapToolCall,
+      createProposalPartMapper((id) => proposalStore.get(id)),
     );
     const chatDir = this.chatDir(request.chatId);
     let chat: AssistantChat;
@@ -204,13 +249,15 @@ export class AssistantService {
         turnId: turn.id,
         message: request.message,
       });
+      proposalStore.list({ limit: 1 });
     } catch (error) {
+      proposalStore.close();
       return refusalResponse(messageId, `Could not save the chat: ${(error as Error).message}`);
     }
     this.turns.set(request.chatId, turn);
     turn.emit(turn.adapter.start(messageId));
     const response = turn.response();
-    void this.runTurn(turn, chat, request, view);
+    void this.runTurn(turn, chat, request, { view, caller }).finally(() => proposalStore.close());
     return response;
   }
 
@@ -251,8 +298,9 @@ export class AssistantService {
     turn: ActiveTurn,
     chat: AssistantChat,
     request: ChatRequest,
-    view: AssistantWorkspaceView,
+    context: TurnContext,
   ): Promise<void> {
+    const { view } = context;
     const userText = messageText(request.message);
     const resumable = chat.sessionId && chat.harness === turn.harness.name ? chat.sessionId : null;
     const firstPrompt = (history?: UIMessage[]): string =>
@@ -261,13 +309,15 @@ export class AssistantService {
         workspaceDir: this.options.workspaceDir,
         workspaceConfigPath: workspaceConfigPath(this.options.workspaceDir),
         chatDir: chat.cwd,
+        skills: this.installSkills(chat.cwd),
+        autoApply: view.settings.autoApply === true,
         ...(request.pageContext ? { pageContext: request.pageContext } : {}),
         ...(history && history.length > 0 ? { history } : {}),
       });
     try {
       let outcome: AttemptOutcome;
       if (resumable) {
-        outcome = await this.attempt(turn, view, {
+        outcome = await this.attempt(turn, context, {
           prompt: buildResumedTurnPrompt(userText, request.pageContext),
           resumeSessionId: resumable,
         });
@@ -277,7 +327,7 @@ export class AssistantService {
           const history = this.store
             .listMessages(chat.id)
             .filter((message) => message.id !== request.message.id);
-          outcome = await this.attempt(turn, view, { prompt: firstPrompt(history) });
+          outcome = await this.attempt(turn, context, { prompt: firstPrompt(history) });
         }
       } else {
         // A chat whose session belongs to another harness starts over with
@@ -285,7 +335,7 @@ export class AssistantService {
         const history = chat.sessionId
           ? this.store.listMessages(chat.id).filter((m) => m.id !== request.message.id)
           : undefined;
-        outcome = await this.attempt(turn, view, { prompt: firstPrompt(history) });
+        outcome = await this.attempt(turn, context, { prompt: firstPrompt(history) });
       }
       if (outcome === "finished") turn.emit(turn.adapter.finish());
     } catch (error) {
@@ -297,13 +347,49 @@ export class AssistantService {
     }
   }
 
+  private installSkills(chatDir: string) {
+    if (this.options.skillsDir === null) return [];
+    return installAssistantSkills(chatDir, this.options.skillsDir);
+  }
+
+  /**
+   * Emit the chunks of one agent event. A config proposal under `[assistant]
+   * auto_apply` is applied first, and its card carries the apply outcome as
+   * the tool output.
+   */
+  private async handleEvent(
+    turn: ActiveTurn,
+    context: TurnContext,
+    event: AgentStreamEvent,
+  ): Promise<void> {
+    if (event.type !== "tool-result") {
+      turn.emit(turn.adapter.map(event));
+      return;
+    }
+    const mapped = turn.adapter.mapToolResult(event);
+    const proposal = mapped.deferred?.proposal;
+    if (!proposal || proposal.kind !== "workspace_config" || !context.view.settings.autoApply) {
+      turn.emit(mapped.chunks);
+      return;
+    }
+    turn.emit(mapped.chunks.filter((chunk) => chunk.type === "tool-input-available"));
+    const applied = await this.proposals.apply(proposal.id, {
+      actor: `${context.caller.actor} (auto-apply)`,
+      autoApplied: true,
+    });
+    turn.emit(turn.adapter.toolOutputChunk(event.toolCallId, applied.body));
+  }
+
   /** Run the harness once; rejects like the launcher (usage limit, timeout, spawn error). */
   private async attempt(
     turn: ActiveTurn,
-    view: AssistantWorkspaceView,
+    context: TurnContext,
     input: { prompt: string; resumeSessionId?: string },
   ): Promise<AttemptOutcome> {
+    const { view } = context;
     let resumeFailed = false;
+    // Events are handled in order; an auto-apply holds back later events.
+    let pending: Promise<void> = Promise.resolve();
     const onEvent = (event: AgentStreamEvent): void => {
       if (turn.stopped || resumeFailed) return;
       if (
@@ -316,7 +402,11 @@ export class AssistantService {
         resumeFailed = true;
         return;
       }
-      turn.emit(turn.adapter.map(event));
+      pending = pending
+        .then(() => (turn.stopped ? undefined : this.handleEvent(turn, context, event)))
+        .catch((error: unknown) => {
+          console.warn(`⚠️  Assistant event handling failed: ${(error as Error).message}`);
+        });
     };
     const running = await this.launcher({
       harness: turn.harness,
@@ -326,12 +416,22 @@ export class AssistantService {
       ...(view.settings.model ? { model: view.settings.model } : {}),
       ...(view.settings.effort ? { effort: view.settings.effort } : {}),
       policy: assistantPolicy(this.options.workspaceDir, this.chatDir(turn.chatId), view),
+      mcpServers: {
+        [DEVINTERN_MCP_SERVER]: (this.options.mcpServer ?? devinternMcpServer)(
+          this.options.workspaceDir,
+        ),
+      },
+      mcpWritablePaths: workspaceDbFiles(this.options.workspaceDir),
       allowUnsandboxed: view.settings.allowUnsandboxed === true,
       onEvent,
     });
     turn.running = running;
     if (turn.stopped) running.kill();
-    await running.done;
+    try {
+      await running.done;
+    } finally {
+      await pending;
+    }
     if (turn.stopped) return "stopped";
     return resumeFailed ? "resume-failed" : "finished";
   }
@@ -366,6 +466,22 @@ export class AssistantService {
     }
     turn.end();
   }
+}
+
+/** What a turn was started with. */
+interface TurnContext {
+  view: AssistantWorkspaceView;
+  caller: TurnCaller;
+}
+
+/**
+ * The workspace DB and its WAL files, which the `devintern` MCP server writes
+ * when it stores a proposal (granted only where the MCP server runs inside
+ * the sandbox; see `AssistantTurnSpec.mcpWritablePaths`).
+ */
+function workspaceDbFiles(workspaceDir: string): string[] {
+  const db = workspaceDbPath(workspaceDir);
+  return [db, `${db}-wal`, `${db}-shm`];
 }
 
 /**

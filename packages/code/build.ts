@@ -74,4 +74,11 @@ cpSync("prompts", "dist/prompts", { recursive: true });
 rmSync("dist/catalog", { recursive: true, force: true });
 cpSync("catalog", "dist/catalog", { recursive: true });
 
+// Ship the DevIntern agent skills the dashboard assistant follows; each chat
+// gets a copy in its directory (see src/lib/assistant/skills.ts).
+rmSync("dist/skills", { recursive: true, force: true });
+cpSync(join(import.meta.dir, "..", "..", "plugins", "devintern", "skills"), "dist/skills", {
+  recursive: true,
+});
+
 console.log(`Built devintern v${pkg.version} (with dashboard UI)`);
