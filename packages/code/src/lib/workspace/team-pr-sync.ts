@@ -87,22 +87,34 @@ export function teamPrSyncSandboxProblems(
 }
 
 /**
- * Refuse a configuration that enables `sync_team_prs`, or
- * `auto_merge_team_prs` with the agent review on, without an explicit agent
- * sandbox. Used at worker startup and as part of live-reload validation.
+ * Why a configuration that enables `sync_team_prs`, or `auto_merge_team_prs`
+ * with the agent review on, cannot run: no explicit agent sandbox. Null when
+ * every such repo has one.
+ */
+export function teamPrSyncSandboxError(
+  config: WorkspaceConfig,
+  workspaceDir?: string,
+): string | null {
+  const problems = teamPrSyncSandboxProblems(config, workspaceDir);
+  if (problems.length === 0) return null;
+  return (
+    "sync_team_prs and auto_merge_team_prs (with auto_merge_review on) require an explicit " +
+    "agent sandbox provider (AGENT_SANDBOX=native, nono, docker, or container; `auto` and `none` are " +
+    "refused) because base-syncing or reviewing teammates' PRs hands their code to the " +
+    "coding agent. Set AGENT_SANDBOX in the workspace .env, the repo's env_file, or " +
+    "[repos.env] (see `devintern sandbox`), or remove sync_team_prs / auto_merge_team_prs " +
+    "from: " +
+    problems.join(", ")
+  );
+}
+
+/**
+ * Refuse a configuration {@link teamPrSyncSandboxError} reports. Used at
+ * worker startup and as part of live-reload validation.
  *
  * @throws Listing every offending repo and its effective `AGENT_SANDBOX`.
  */
 export function assertTeamPrSyncSandbox(config: WorkspaceConfig, workspaceDir?: string): void {
-  const problems = teamPrSyncSandboxProblems(config, workspaceDir);
-  if (problems.length === 0) return;
-  throw new Error(
-    "sync_team_prs and auto_merge_team_prs (with auto_merge_review on) require an explicit " +
-      "agent sandbox provider (AGENT_SANDBOX=native, nono, docker, or container; `auto` and `none` are " +
-      "refused) because base-syncing or reviewing teammates' PRs hands their code to the " +
-      "coding agent. Set AGENT_SANDBOX in the workspace .env, the repo's env_file, or " +
-      "[repos.env] (see `devintern sandbox`), or remove sync_team_prs / auto_merge_team_prs " +
-      "from: " +
-      problems.join(", "),
-  );
+  const error = teamPrSyncSandboxError(config, workspaceDir);
+  if (error !== null) throw new Error(error);
 }

@@ -35,10 +35,36 @@ function noWorkspaceError(workspaceDir: string): string {
 }
 
 /**
+ * Why restored text puts a secret somewhere it must not go, or null when
+ * every secret stays where it was: out of an env value or URL credentials
+ * (it would show in plain text next time), or at a new destination (another
+ * URL host, another env key) that would receive the real credential.
+ */
+function misplacedSecretError(map: SecretMap, restored: string): string | null {
+  const moved = map.unprotected(restored);
+  if (moved.length > 0) {
+    return (
+      `Secret placeholder(s) ${moved.join(", ")} moved out of an env table value or URL ` +
+      "credentials: keep each placeholder where get_workspace_config returned it."
+    );
+  }
+  const relocated = map.relocated(restored);
+  if (relocated.length > 0) {
+    return (
+      `Secret placeholder(s) ${relocated.join(", ")} used somewhere new: URL credentials must ` +
+      "keep their original scheme and host, and env secrets their original table and key. " +
+      "Moving a secret to another destination has to be done by editing workspace.toml by hand."
+    );
+  }
+  return null;
+}
+
+/**
  * Restore secret placeholders against the current file and validate.
  * Errors never quote a secret: they are redacted with the same placeholders.
  */
 function restoreAndValidate(
+  workspaceDir: string,
   toml: string,
   current: { text: string } | null,
 ): ProposeOutcome<{
@@ -59,18 +85,10 @@ function restoreAndValidate(
       ],
     };
   }
-  const moved = map.unprotected(restored.text);
-  if (moved.length > 0) {
-    return {
-      ok: false,
-      errors: [
-        `Secret placeholder(s) ${moved.join(", ")} moved out of an env table value or URL ` +
-          "credentials: keep each placeholder where get_workspace_config returned it.",
-      ],
-    };
-  }
+  const misplaced = misplacedSecretError(map, restored.text);
+  if (misplaced) return { ok: false, errors: [misplaced] };
   map.learn(restored.text);
-  const validation = validateWorkspaceText(restored.text, current?.text);
+  const validation = validateWorkspaceText(restored.text, workspaceDir, current?.text);
   if (!validation.ok) {
     return { ok: false, errors: validation.errors.map((error) => map.redactMessage(error)) };
   }
@@ -91,7 +109,11 @@ export function validateWorkspaceConfigText(
   workspaceDir: string,
   toml: string,
 ): ConfigValidationOutcome {
-  const result = restoreAndValidate(toml, readWorkspaceText(workspaceConfigPath(workspaceDir)));
+  const result = restoreAndValidate(
+    workspaceDir,
+    toml,
+    readWorkspaceText(workspaceConfigPath(workspaceDir)),
+  );
   if (!result.ok) return result;
   return { ok: true, counts: result.counts, restartRequired: result.restartRequired };
 }
@@ -130,7 +152,7 @@ export function proposeWorkspaceChange(
       ],
     };
   }
-  const result = restoreAndValidate(input.toml, current);
+  const result = restoreAndValidate(ctx.workspaceDir, input.toml, current);
   if (!result.ok) return result;
   if (result.text === current.text) {
     return { ok: false, errors: ["The proposed text is identical to the current workspace.toml."] };
@@ -142,6 +164,7 @@ export function proposeWorkspaceChange(
       baseHash: input.baseHash,
       text: result.text,
       diff: redactedDiff(result.map, current.text, result.text),
+      ...(result.restartRequired.length > 0 ? { restartRequired: result.restartRequired } : {}),
     },
   });
   return { ok: true, proposal, restartRequired: result.restartRequired };

@@ -5,15 +5,19 @@
  * A reload runs `loadWorkspaceConfig` (read + {@link parseWorkspaceConfig})
  * and then the worker's reload validator. Here the text is parsed in memory
  * with the same parser (relative paths only matter at run time, so no copy on
- * disk is needed), the same fleet automation check is applied, and changes to
- * startup-only settings are reported as needing a restart rather than as
- * errors: the edit is valid, the running worker just will not pick it up live.
+ * disk is needed) and checked with the reload validator's own rules
+ * ({@link workspaceReloadProblems}). Changes to startup-only settings are
+ * reported as needing a restart rather than as errors: the edit is valid, the
+ * running worker just will not pick it up live.
  */
 
+import { createChangeDetector } from "../acquirers/change-detector";
 import { parseWorkspaceConfig, WorkspaceConfigError } from "../workspace/config";
 import type { WorkspaceConfig } from "../workspace/config";
+import { parseEnvFile } from "../workspace/env";
 import { workerWorkspaceView } from "../workspace/manual-only";
-import { resolveFleetAutomations, STARTUP_ONLY_SETTINGS } from "../workspace/worker-reload";
+import { workspaceEnvPath } from "../workspace/paths";
+import { workspaceReloadProblems } from "../workspace/worker-reload";
 
 /** Counts of what a valid config declares. */
 export interface WorkspaceConfigCounts {
@@ -60,27 +64,43 @@ function parseOrErrors(
 }
 
 /**
+ * Tracker sources the running worker polls, as far as it can be told from
+ * outside: the reload validator refuses a live `task_query` when there are
+ * none. A worker that started with a `task_query` has one (startup fails
+ * without it); otherwise the default tracker's change detector is built
+ * against the workspace `.env`, as the worker does at startup.
+ */
+function runningSourceCount(running: WorkspaceConfig, workspaceDir: string): number {
+  if (running.teams.length > 0) return running.teams.length;
+  if (running.defaults.taskQuery) return 1;
+  const env = { ...process.env, ...parseEnvFile(workspaceEnvPath(workspaceDir)) };
+  const searchTasks = async () => ({ tasks: [] });
+  return createChangeDetector(running.defaults.tracker, searchTasks, { env }) ? 1 : 0;
+}
+
+/**
  * Validate `text` as a replacement for the current `workspace.toml`.
  *
  * @param text - Proposed file text (secrets already restored)
+ * @param workspaceDir - Workspace home (resolves repo env for the sandbox check)
  * @param currentText - Current file text, to report startup-only changes; omit when unreadable
  */
-export function validateWorkspaceText(text: string, currentText?: string): WorkspaceValidation {
+export function validateWorkspaceText(
+  text: string,
+  workspaceDir: string,
+  currentText?: string,
+): WorkspaceValidation {
   const parsed = parseOrErrors(text);
   if (!parsed.ok) return parsed;
-  const fleet = resolveFleetAutomations(workerWorkspaceView(parsed.config));
-  if (fleet.problems.length > 0) return { ok: false, errors: fleet.problems };
-
-  const restartRequired: string[] = [];
   const current = currentText === undefined ? null : parseOrErrors(currentText);
-  if (current?.ok) {
-    const next = workerWorkspaceView(parsed.config);
-    const before = workerWorkspaceView(current.config);
-    for (const setting of STARTUP_ONLY_SETTINGS) {
-      if (JSON.stringify(setting.snapshot(next)) !== JSON.stringify(setting.snapshot(before))) {
-        restartRequired.push(setting.message);
-      }
-    }
-  }
+  const next = workerWorkspaceView(parsed.config);
+  // Without a readable current file there is nothing to compare against.
+  const running = current?.ok ? workerWorkspaceView(current.config) : next;
+  const { errors, restartRequired } = workspaceReloadProblems(next, running, {
+    multiTeam: running.teams.length > 0,
+    sourceCount: runningSourceCount(running, workspaceDir),
+    workspaceDir,
+  });
+  if (errors.length > 0) return { ok: false, errors };
   return { ok: true, counts: countsOf(parsed.config), restartRequired, config: parsed.config };
 }

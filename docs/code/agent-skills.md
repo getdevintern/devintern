@@ -123,7 +123,9 @@ devintern worker proposals show <id>    # diff or task details
 devintern worker proposals apply <id>   # or: discard <id>
 ```
 
-Applying a config proposal refuses when `workspace.toml` changed since the agent read it; ask the agent for a new proposal. When a worker is running, `apply` reports whether it applied the new config live or rejected it. A task proposal is enqueued like `devintern worker add`. An automation proposal starts through the running worker's dashboard, so it needs the worker running with `[workspace].dashboard` on. Each proposal can be applied once. If an `apply` is interrupted (Ctrl-C, a crash), the proposal shows as interrupted in the list; after 10 minutes you can run `apply` or `discard` on it again.
+The agent never sees inline secrets, and a config proposal must keep each secret where it was: URL credentials on the same host, env values under the same key. A proposal that sends a secret to another host or key is refused; make that change by hand.
+
+Applying a config proposal refuses when `workspace.toml` changed since the agent read it; ask the agent for a new proposal. When a worker is running, `apply` reports whether it applied the new config live or rejected it. If the change touches startup-only settings, the file is written and `apply` tells you to restart the worker with `devintern worker restart --when-idle`. A task proposal is enqueued like `devintern worker add`. An automation proposal starts through the running worker's dashboard, so it needs the worker running with `[workspace].dashboard` on. Each proposal can be applied once. If an `apply` is interrupted (Ctrl-C, a crash), the proposal shows as interrupted in the list; after 10 minutes you can run `apply` or `discard` on it again.
 
 ## Keep skills current
 

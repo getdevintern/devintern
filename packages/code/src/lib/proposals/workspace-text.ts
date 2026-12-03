@@ -43,6 +43,12 @@ interface SecretEntry {
   quoted: boolean;
   /** The decoded secret value, for the leak check. */
   value: string;
+  /**
+   * Where the secret is used: `env:<table path>.<key>` for an env value,
+   * `url:<scheme>//<host>` for URL credentials. A restored edit may not use
+   * the secret anywhere else (see {@link SecretMap.relocated}).
+   */
+  locations: Set<string>;
 }
 
 /** Numbered secret occurrences shared by every text redacted with it. */
@@ -51,19 +57,37 @@ export class SecretMap {
 
   /** Learn the secrets in `text` (env table values and URL credentials). */
   learn(text: string): this {
-    for (const value of envValues(text)) {
+    for (const { value, location } of envValues(text)) {
       for (const raw of quotedForms(value)) {
-        if (text.includes(raw)) this.add(raw, value, true);
+        if (text.includes(raw)) this.add(raw, value, true, location);
       }
     }
-    for (const userinfo of urlUserinfo(text)) this.add(userinfo, userinfo, false);
+    for (const { userinfo, location } of urlUserinfo(text)) {
+      this.add(userinfo, userinfo, false, location);
+    }
     return this;
   }
 
-  private add(raw: string, value: string, quoted: boolean): void {
-    if (this.entries.some((entry) => entry.raw === raw)) return;
+  private add(raw: string, value: string, quoted: boolean, location: string): void {
+    const existing = this.entries.find((entry) => entry.raw === raw);
+    if (existing) {
+      existing.locations.add(location);
+      return;
+    }
     const name = `__DEVINTERN_SECRET_${this.entries.length + 1}__`;
-    this.entries.push({ raw, value, quoted, placeholder: quoted ? `"${name}"` : name });
+    const placeholder = quoted ? `"${name}"` : name;
+    this.entries.push({ raw, value, quoted, placeholder, locations: new Set([location]) });
+  }
+
+  /** Every location a secret value is used at, across its occurrence forms. */
+  private locationsByValue(): Map<string, Set<string>> {
+    const byValue = new Map<string, Set<string>>();
+    for (const entry of this.entries) {
+      const locations = byValue.get(entry.value) ?? new Set<string>();
+      for (const location of entry.locations) locations.add(location);
+      byValue.set(entry.value, locations);
+    }
+    return byValue;
   }
 
   /**
@@ -123,29 +147,62 @@ export class SecretMap {
       .filter((entry) => text.includes(entry.raw) && !known.has(entry.raw))
       .map((entry) => entry.placeholder);
   }
+
+  /**
+   * Placeholders whose secret `text` uses somewhere it was not used before:
+   * URL credentials on another host (or scheme), or an env secret under
+   * another key or table. Restoring such an edit would hand the real
+   * credential to a destination nobody chose, for example pushing with a
+   * GitHub token to another host, so it must be refused.
+   */
+  relocated(text: string): string[] {
+    const before = this.locationsByValue();
+    const after = new SecretMap().learn(text).locationsByValue();
+    const moved = new Set<string>();
+    for (const [value, locations] of after) {
+      const allowed = before.get(value);
+      if (!allowed || [...locations].every((location) => allowed.has(location))) continue;
+      for (const entry of this.entries) if (entry.value === value) moved.add(entry.placeholder);
+    }
+    return [...moved];
+  }
 }
 
-/** String values of every `env` table anywhere in the document. */
-function envValues(text: string): string[] {
+/** Path label of an array item: its `name` or `id` when it has one, else its index. */
+function itemLabel(item: unknown, index: number): string {
+  if (item !== null && typeof item === "object" && !Array.isArray(item)) {
+    const { name, id } = item as Record<string, unknown>;
+    if (typeof name === "string") return `[name=${name}]`;
+    if (typeof id === "string") return `[id=${id}]`;
+  }
+  return `[${index}]`;
+}
+
+/** String values of every `env` table anywhere in the document, with their key path. */
+function envValues(text: string): { value: string; location: string }[] {
   let document: Record<string, unknown>;
   try {
     document = parseToml(text);
   } catch {
     return [];
   }
-  const values: string[] = [];
-  const walk = (node: unknown, inEnv: boolean): void => {
+  const values: { value: string; location: string }[] = [];
+  const walk = (node: unknown, path: string, inEnv: boolean): void => {
     if (Array.isArray(node)) {
-      for (const item of node) walk(item, inEnv);
+      node.forEach((item, index) => walk(item, `${path}${itemLabel(item, index)}`, inEnv));
       return;
     }
     if (node === null || typeof node !== "object") {
-      if (inEnv && typeof node === "string" && node !== "") values.push(node);
+      if (inEnv && typeof node === "string" && node !== "") {
+        values.push({ value: node, location: `env:${path}` });
+      }
       return;
     }
-    for (const [key, child] of Object.entries(node)) walk(child, inEnv || key === "env");
+    for (const [key, child] of Object.entries(node)) {
+      walk(child, path ? `${path}.${key}` : key, inEnv || key === "env");
+    }
   };
-  walk(document, false);
+  walk(document, "", false);
   return values;
 }
 
@@ -157,11 +214,13 @@ function quotedForms(value: string): string[] {
 }
 
 /** Credential-bearing URL userinfo (`user:password@`, any userinfo on http(s)). */
-function urlUserinfo(text: string): string[] {
-  const found: string[] = [];
-  for (const match of text.matchAll(/([a-z][a-z0-9+.-]*:\/\/)([^/@\s"']+)@/gi)) {
-    const [, scheme = "", userinfo = ""] = match;
-    if (userinfo.includes(":") || /^https?:/i.test(scheme)) found.push(userinfo);
+function urlUserinfo(text: string): { userinfo: string; location: string }[] {
+  const found: { userinfo: string; location: string }[] = [];
+  for (const match of text.matchAll(/([a-z][a-z0-9+.-]*:\/\/)([^/@\s"']+)@([^/\s"'?#]*)/gi)) {
+    const [, scheme = "", userinfo = "", host = ""] = match;
+    if (userinfo.includes(":") || /^https?:/i.test(scheme)) {
+      found.push({ userinfo, location: `url:${scheme.toLowerCase()}${host.toLowerCase()}` });
+    }
   }
   return found;
 }

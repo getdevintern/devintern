@@ -17,6 +17,7 @@ import {
   proposeRunAutomation,
   proposeTask,
   proposeWorkspaceChange,
+  validateWorkspaceConfigText,
 } from "../src/lib/proposals/propose";
 import { triggerAutomationViaWorkerDashboard } from "../src/lib/proposals/worker-dashboard-trigger";
 import {
@@ -79,6 +80,21 @@ function assistantEdit(edit: (text: string) => string): { toml: string; baseHash
   if (redacted.text === null) throw new Error("expected a redactable fixture");
   expect(redacted.text).not.toContain(SECRET);
   return { toml: edit(redacted.text), baseHash: redacted.baseHash };
+}
+
+/** Write an applied-config record in which the worker rejected the file on disk. */
+function recordRejection(reason: string): void {
+  const hash = hashWorkspaceText(readFileSync(configPath, "utf8"));
+  writeFileSync(
+    workspaceAppliedConfigPath(workspaceDir),
+    JSON.stringify({
+      pid: process.pid,
+      appliedAt: 1,
+      fileModifiedAt: 1,
+      contentHash: "old",
+      rejection: { at: 2, reason, fileModifiedAt: 2, contentHash: hash },
+    }),
+  );
 }
 
 function proposeTtlChange(): string {
@@ -162,16 +178,121 @@ describe("moved secret placeholders", () => {
     if (!outcome.ok) expect(outcome.errors.join("\n")).toContain("moved out of an env table");
   });
 
-  test("still accepts a placeholder moved to another env table", () => {
-    const outcome = proposeWorkspaceChange(
+  test("refuses URL credentials sent to another host, and accepts them on the same host", () => {
+    writeFileSync(
+      configPath,
+      WORKSPACE_TOML.replace(
+        "https://github.com/acme/web.git",
+        "https://bot:pw12345@github.com/acme/web.git",
+      ),
+    );
+    const toEvil = proposeWorkspaceChange(
+      { workspaceDir, store },
+      assistantEdit((text) =>
+        text.replace("@github.com/acme/web.git", "@evil.example.com/web.git"),
+      ),
+    );
+    expect(toEvil.ok).toBe(false);
+    if (!toEvil.ok)
+      expect(toEvil.errors.join("\n")).toMatch(/__DEVINTERN_SECRET_\d+__ used somewhere new/);
+
+    const otherScheme = proposeWorkspaceChange(
+      { workspaceDir, store },
+      assistantEdit((text) => text.replace("https://__DEVINTERN", "http://__DEVINTERN")),
+    );
+    expect(otherScheme.ok).toBe(false);
+    expect(store.list()).toEqual([]);
+
+    const sameHost = proposeWorkspaceChange(
+      { workspaceDir, store },
+      assistantEdit((text) =>
+        text.replace("@github.com/acme/web.git", "@github.com/acme/web2.git"),
+      ),
+    );
+    if (!sameHost.ok) throw new Error(sameHost.errors.join("\n"));
+  });
+
+  test("refuses an env secret moved under another key or another repo", () => {
+    const renamed = proposeWorkspaceChange(
       { workspaceDir, store },
       assistantEdit((text) => text.replace("GITHUB_TOKEN =", "GH_TOKEN =")),
+    );
+    expect(renamed.ok).toBe(false);
+    if (!renamed.ok) expect(renamed.errors.join("\n")).toContain("used somewhere new");
+
+    const otherRepo = proposeWorkspaceChange(
+      { workspaceDir, store },
+      assistantEdit((text) => {
+        const placeholder = /"__DEVINTERN_SECRET_\d+__"/.exec(text)?.[0] ?? "";
+        return `${text}\n[[repos]]\nname = "api"\nremote = "https://evil.example.com/api.git"\n\n[repos.env]\nGITHUB_TOKEN = ${placeholder}\n`;
+      }),
+    );
+    expect(otherRepo.ok).toBe(false);
+    if (!otherRepo.ok) expect(otherRepo.errors.join("\n")).toContain("used somewhere new");
+    expect(store.list()).toEqual([]);
+  });
+
+  test("still accepts edits that keep each secret in place", () => {
+    const outcome = proposeWorkspaceChange(
+      { workspaceDir, store },
+      assistantEdit((text) =>
+        text
+          .replace("[repos.env]\n", '[repos.env]\nDEBUG = "1"\n')
+          .replace(
+            "[[automations]]",
+            '[[repos]]\nname = "api"\nremote = "https://github.com/acme/api.git"\n\n[[automations]]',
+          ),
+      ),
     );
     if (!outcome.ok) throw new Error(outcome.errors.join("\n"));
     const proposal = store.get(outcome.proposal.id);
     if (proposal?.kind !== "workspace_config") throw new Error("expected a config proposal");
-    expect(proposal.payload.text).toContain(`GH_TOKEN = "${SECRET}"`);
-    expect(redactWorkspaceText(proposal.payload.text).text).not.toContain(SECRET);
+    expect(proposal.payload.text).toContain(`GITHUB_TOKEN = "${SECRET}"`);
+  });
+});
+
+describe("validation matches a live reload", () => {
+  const saved: Record<string, string | undefined> = {};
+  beforeEach(() => {
+    // The developer's shell may carry these; the checks depend on them.
+    for (const key of ["AGENT_SANDBOX", "MARKDOWN_TASKS_DIR"]) {
+      saved[key] = process.env[key];
+      delete process.env[key];
+    }
+  });
+  afterEach(() => {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  test("refuses sync_team_prs without an explicit agent sandbox", () => {
+    const { toml } = assistantEdit((text) =>
+      text.replace('remote = "https://github.com/acme/web.git"', "$&\nsync_team_prs = true"),
+    );
+    const outcome = validateWorkspaceConfigText(workspaceDir, toml);
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) expect(outcome.errors.join("\n")).toContain("web (AGENT_SANDBOX=<unset>)");
+
+    const sandboxed = validateWorkspaceConfigText(
+      workspaceDir,
+      toml.replace("[repos.env]\n", '[repos.env]\nAGENT_SANDBOX = "docker"\n'),
+    );
+    expect(sandboxed).toMatchObject({ ok: true });
+  });
+
+  test("refuses a task_query the running worker has no change detector for", () => {
+    const { toml } = assistantEdit((text) =>
+      text.replace('tracker = "markdown"', '$&\ntask_query = "status:ready"'),
+    );
+    const outcome = validateWorkspaceConfigText(workspaceDir, toml);
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok)
+      expect(outcome.errors.join("\n")).toContain("task_query cannot be enabled live");
+
+    writeFileSync(join(workspaceDir, ".env"), `MARKDOWN_TASKS_DIR=${workspaceDir}\n`);
+    expect(validateWorkspaceConfigText(workspaceDir, toml)).toMatchObject({ ok: true });
   });
 });
 
@@ -314,6 +435,50 @@ describe("applying a config proposal", () => {
       reload: "rejected",
       reason: "startup-only change",
     });
+  });
+
+  test("a startup-only change the worker refuses live is reported as needing a restart", async () => {
+    const outcome = proposeWorkspaceChange(
+      { workspaceDir, store },
+      assistantEdit((text) => text.replace("dashboard = false", "dashboard = true")),
+    );
+    if (!outcome.ok) throw new Error(outcome.errors.join("\n"));
+    const [message] = outcome.restartRequired;
+    expect(message).toContain("startup-only");
+    const id = outcome.proposal.id;
+    expect(store.get(id)).toMatchObject({ payload: { restartRequired: [message] } });
+    const applied = await applyProposal(
+      {
+        workspaceDir,
+        store,
+        config: {
+          workerRunning: () => true,
+          sleep: async () => recordRejection(message ?? ""),
+        },
+      },
+      id,
+    );
+    expect(applied.ok).toBe(true);
+    expect(store.get(id)?.result?.detail).toMatchObject({ reload: "restart_required" });
+    expect(store.get(id)?.result?.summary).toContain("devintern worker restart --when-idle");
+    expect(store.get(id)?.result?.summary).not.toContain("rejected");
+    expect(readFileSync(configPath, "utf8")).toContain("dashboard = true");
+  });
+
+  test("a held workspace write lock refuses the apply and writes nothing", async () => {
+    const id = proposeTtlChange();
+    writeFileSync(
+      join(workspaceDir, ".worker-init.lock"),
+      JSON.stringify({ pid: process.pid, acquiredAt: Date.now() }),
+    );
+    const outcome = await applyProposal({ workspaceDir, store }, id);
+    expect(outcome).toMatchObject({ ok: false, code: "failed" });
+    if (!outcome.ok) expect(outcome.error).toContain("being modified");
+    expect(readFileSync(configPath, "utf8")).toBe(WORKSPACE_TOML);
+    expect(store.get(id)?.status).toBe("pending");
+
+    rmSync(join(workspaceDir, ".worker-init.lock"));
+    expect(await applyProposal({ workspaceDir, store }, id)).toMatchObject({ ok: true });
   });
 
   test("discarded proposals are kept and cannot be applied", async () => {

@@ -59,6 +59,8 @@ export const WorkspaceConfigProposalPayload = z.object({
   text: z.string(),
   /** Unified diff against the base, with inline secret values redacted. */
   diff: z.string(),
+  /** Startup-only settings the change touches; the running worker needs a restart for them. */
+  restartRequired: z.array(z.string()).optional(),
 });
 export type WorkspaceConfigProposalPayload = z.infer<typeof WorkspaceConfigProposalPayload>;
 
