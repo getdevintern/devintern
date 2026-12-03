@@ -71,6 +71,17 @@ const TaskKeys = z
   .max(50)
   .describe("Ad-hoc task keys (`local-…`) returned by delegate_task or list_my_tasks");
 
+/** `dependencyMode` input shared by delegate_task and update_task. */
+export const DependencyMode = z
+  .enum(["merged", "stacked"])
+  .optional()
+  .describe(
+    "stacked: once a same-repo dependency succeeded, branch from its branch and open this PR " +
+      "against it; the worker retargets and rebases the PR after the dependency merges. " +
+      "merged: wait for the dependency's PR to merge. Default: the workspace's " +
+      "[defaults].dependency_mode",
+  );
+
 const DELEGATE_DESCRIPTION = [
   "Enqueue an ad-hoc task for a workspace repo, exactly like `devintern worker add --json`:",
   "a DevIntern worker implements it in its own checkout and usually opens a PR.",
@@ -82,7 +93,10 @@ const DELEGATE_DESCRIPTION = [
   "Pass a stable idempotencyKey so a retry returns the same task (deduplicated: true) instead of",
   "a second one. For dependent work, enqueue each step now with after: [earlier taskKey]",
   "(any repo in the workspace; a step in another repo waits for that PR to merge) instead of",
-  "waiting. Success means queued, not implemented: follow up with",
+  "waiting. Each task opens its own PR from its own branch; it cannot push to an existing PR.",
+  "To branch from an existing remote branch and open the PR into it, put a",
+  "`Target branch: <branch>` line in the body (it overrides stacking).",
+  "Success means queued, not implemented: follow up with",
   "wait_for_tasks or get_task. When this is refused because direct delegation is off, use",
   "propose_task.",
 ].join(" ");
@@ -208,13 +222,7 @@ function registerDelegateTask(server: McpServer, ctx: McpContext): void {
             "Task keys (any repo in the workspace) this task starts after; one in another " +
               "repo always waits for its PR to merge",
           ),
-        dependencyMode: z
-          .enum(["merged", "stacked"])
-          .optional()
-          .describe(
-            "stacked: branch from a same-repo dependency once it succeeded; merged: wait for its PR to " +
-              "merge. Default: the workspace's [defaults].dependency_mode",
-          ),
+        dependencyMode: DependencyMode,
         harness: z.string().optional().describe("Pin the run to this agent harness"),
         model: z.string().optional(),
         effort: z.string().optional().describe("Reasoning effort: low, medium, or high"),

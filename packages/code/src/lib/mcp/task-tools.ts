@@ -42,6 +42,7 @@ import {
   READ_ONLY,
   withToolError,
 } from "./tool-result";
+import { DependencyMode } from "./delegation-tools";
 import type { McpContext } from "./tool-result";
 
 /** Tools that change queue or worker state directly. */
@@ -125,7 +126,7 @@ function registerUpdateTask(server: McpServer, ctx: McpContext): void {
         after: z.array(z.string()).optional().describe("Task keys to add as dependencies"),
         removeAfter: z.array(z.string()).optional().describe("Dependencies to remove"),
         clearAfter: z.boolean().optional().describe("Drop every dependency first"),
-        dependencyMode: z.enum(["merged", "stacked"]).optional(),
+        dependencyMode: DependencyMode,
         harness: z.string().optional(),
         model: z.string().optional(),
         effort: z.string().optional(),
