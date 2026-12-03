@@ -91,7 +91,14 @@ test("proposal outcomes parse every contract status", () => {
     detail: { a: 1 },
   });
   expect(parseProposalOutcome({ status: "weird" })).toBeNull();
-  expect(parseProposalOutcome({ error: "x" })).toBeNull();
+  // An error body is a refused apply; the card stays usable.
+  expect(parseProposalOutcome({ error: "x" })).toEqual({ status: "failed", message: "x" });
+  expect(parseProposalOutcome({ error: "x", autoApplied: true })).toEqual({
+    status: "failed",
+    message: "x",
+    autoApplied: true,
+  });
+  expect(parseProposalOutcome({ nothing: true })).toBeNull();
 });
 
 test("URLs encode ids", () => {

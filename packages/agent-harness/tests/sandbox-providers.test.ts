@@ -557,6 +557,18 @@ describe("NonoSandboxProvider.wrapCommand", () => {
     expect(domains).toEqual(["api.anthropic.com", "github.com"]);
   });
 
+  test("maps the policy's unix sockets to --allow-unix-socket flags", () => {
+    const wrapped = new NonoSandboxProvider(process.env).wrapCommand(
+      "/usr/bin/claude",
+      [],
+      policy({ unixSockets: ["/tmp/dvi-mcp-x/mcp.sock"] }),
+    );
+    const sockets = wrapped.args
+      .map((a, i) => (a === "--allow-unix-socket" ? wrapped.args[i + 1] : null))
+      .filter(Boolean);
+    expect(sockets).toContain("/tmp/dvi-mcp-x/mcp.sock");
+  });
+
   test("grants cursor-agent write access to ~/.config/cursor", () => {
     const home = process.env.HOME ?? "";
     const cursorConfig = join(home, ".config/cursor");

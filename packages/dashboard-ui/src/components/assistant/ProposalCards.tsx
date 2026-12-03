@@ -12,6 +12,8 @@ import { FileDiff, ListPlus, Play } from "lucide-react";
 import { DiffBlock } from "@/components/ai/code-block";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { useAccessGate } from "@/lib/access";
+import type { AccessLevel } from "@/lib/access";
 import { applyProposal, discardProposal } from "@/lib/assistant-api";
 import type { ProposalOutcome, TaskProposalEdits } from "@/lib/assistant-api";
 import type {
@@ -75,6 +77,13 @@ function outcomeText(outcome: ProposalOutcome): { text: string; tone: string } {
       return { text: `Conflict: ${CONFLICT_TEXT}`, tone: "warning" };
     case "discarded":
       return { text: "Discarded", tone: "neutral" };
+    case "failed":
+      return {
+        text: outcome.autoApplied
+          ? `Auto-apply failed: ${outcome.message}`
+          : withMessage("Could not apply", outcome.message),
+        tone: "danger",
+      };
     case "error":
       return { text: `Could not reach the dashboard: ${outcome.message}`, tone: "danger" };
   }
@@ -91,15 +100,22 @@ const TONE_CLASS: Record<string, string> = {
   neutral: "border-neutral-border bg-neutral-subtle text-neutral",
 };
 
+const AUTO_APPLIED_NOTE = "Applied automatically ([assistant] auto_apply is on).";
+
 function OutcomeNotice({ outcome }: { outcome: ProposalOutcome }) {
   const { text, tone } = outcomeText(outcome);
+  // A failed auto-apply says so in its own text.
+  const auto =
+    outcome.status !== "failed" && "autoApplied" in outcome && outcome.autoApplied === true;
   return (
     <p
       role="status"
       data-outcome={outcome.status}
+      data-auto-applied={auto ? "true" : undefined}
       className={cn("rounded-md border px-2.5 py-1.5 text-xs", TONE_CLASS[tone])}
     >
       {text}
+      {auto ? <span className="mt-1 block opacity-80">{AUTO_APPLIED_NOTE}</span> : null}
     </p>
   );
 }
@@ -138,23 +154,31 @@ function ProposalFrame({ icon, title, proposal, children, outcome, actions, sett
   );
 }
 
+/**
+ * Apply and discard buttons, disabled with the read-only tooltip when this
+ * device lacks `level` (admin for config changes, act for tasks and runs).
+ */
 function ActionButtons({
   primary,
   secondary,
   pending,
   onAct,
+  level,
 }: {
   primary: string;
   secondary: string;
   pending: Action | null;
   onAct: (action: Action) => void;
+  level: AccessLevel;
 }) {
+  const gate = useAccessGate(level);
   return (
     <>
       <Button
         type="button"
         size="sm"
-        disabled={pending !== null}
+        disabled={pending !== null || !gate.allowed}
+        title={gate.hint}
         aria-busy={pending === "apply"}
         onClick={() => onAct("apply")}
       >
@@ -164,7 +188,8 @@ function ActionButtons({
         type="button"
         size="sm"
         variant="ghost"
-        disabled={pending !== null}
+        disabled={pending !== null || !gate.allowed}
+        title={gate.hint}
         aria-busy={pending === "discard"}
         onClick={() => onAct("discard")}
       >
@@ -187,6 +212,7 @@ export function ConfigChangeCard({ proposal }: { proposal: ConfigChangeProposal 
         <ActionButtons
           primary="Apply"
           secondary="Discard"
+          level="admin"
           pending={pending}
           onAct={(action) => void act(action)}
         />
@@ -214,6 +240,7 @@ export function TaskProposalCard({ proposal }: { proposal: TaskProposal }) {
         <ActionButtons
           primary="Delegate"
           secondary="Discard"
+          level="act"
           pending={pending}
           onAct={(action) => void act(action, action === "apply" ? { title, body } : undefined)}
         />
@@ -261,6 +288,7 @@ export function RunAutomationCard({ proposal }: { proposal: RunAutomationProposa
         <ActionButtons
           primary="Run now"
           secondary="Dismiss"
+          level="act"
           pending={pending}
           onAct={(action) => void act(action)}
         />

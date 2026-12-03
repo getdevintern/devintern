@@ -650,6 +650,9 @@ export class NonoSandboxProvider implements SandboxProvider {
     if (sshAgentSocket) {
       suffix.push("--allow-unix-socket", sshAgentSocket);
     }
+    for (const socket of policy.unixSockets ?? []) {
+      suffix.push("--allow-unix-socket", socket);
+    }
 
     // Network: open by default in nono; a policy allowlist maps to the proxy
     // filter. (Programs that ignore proxy env vars lose connectivity when an

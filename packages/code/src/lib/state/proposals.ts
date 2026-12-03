@@ -95,6 +95,11 @@ interface ProposalBase {
   /** Why the last apply attempt failed (the proposal stayed pending). */
   lastError?: string;
   result?: ProposalResult;
+  /**
+   * Who applied or discarded it: a dashboard caller (`dashboard:local`,
+   * `dashboard:<login>`, …) or `cli` for `devintern worker proposals`.
+   */
+  actor?: string;
 }
 
 export type Proposal =
@@ -128,6 +133,12 @@ CREATE INDEX IF NOT EXISTS idx_assistant_proposals_created ON assistant_proposal
 /** Create the proposals table (idempotent; safe for concurrent first openers). */
 export function initProposalSchema(db: Database): void {
   db.run(SCHEMA);
+  // Added after the first release; a concurrent opener may have added it.
+  try {
+    db.run("ALTER TABLE assistant_proposals ADD COLUMN actor TEXT");
+  } catch (error) {
+    if (!/duplicate column name/i.test((error as Error).message)) throw error;
+  }
 }
 
 const ROW_CONTEXT = "assistant_proposals row";
@@ -154,6 +165,7 @@ function parseProposalRow(value: unknown): Proposal {
     appliedAt: optionalNumber(row, "applied_at", ROW_CONTEXT),
     discardedAt: optionalNumber(row, "discarded_at", ROW_CONTEXT),
     lastError: optionalString(row, "last_error", ROW_CONTEXT),
+    actor: optionalString(row, "actor", ROW_CONTEXT),
     result:
       resultText === undefined
         ? undefined
@@ -242,13 +254,19 @@ export class ProposalStore {
     return result.changes === 1;
   }
 
-  /** Record a successful apply of a claimed proposal. */
-  markApplied(id: string, result: ProposalResult, now: number = Date.now()): void {
+  /** Record a successful apply of a claimed proposal, and who applied it. */
+  markApplied(
+    id: string,
+    result: ProposalResult,
+    now: number = Date.now(),
+    actor: string | null = null,
+  ): void {
     this.ensureDb().run(
       `UPDATE assistant_proposals
-       SET status = 'applied', applied_at = ?, updated_at = ?, result = ?, last_error = NULL
+       SET status = 'applied', applied_at = ?, updated_at = ?, result = ?, last_error = NULL,
+           actor = ?
        WHERE id = ? AND status = 'applying'`,
-      [now, now, JSON.stringify(result), id],
+      [now, now, JSON.stringify(result), actor, id],
     );
   }
 
@@ -262,11 +280,12 @@ export class ProposalStore {
   }
 
   /** Discard a pending proposal (or one under a stale claim); false otherwise. */
-  discard(id: string, now: number = Date.now()): boolean {
+  discard(id: string, now: number = Date.now(), actor: string | null = null): boolean {
     const result = this.ensureDb().run(
-      `UPDATE assistant_proposals SET status = 'discarded', discarded_at = ?, updated_at = ?
+      `UPDATE assistant_proposals SET status = 'discarded', discarded_at = ?, updated_at = ?,
+         actor = ?
        WHERE id = ? AND ${CLAIMABLE}`,
-      [now, now, id, now - STALE_APPLY_MS],
+      [now, now, actor, id, now - STALE_APPLY_MS],
     );
     return result.changes === 1;
   }

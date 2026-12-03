@@ -5,11 +5,12 @@
  * sandbox, chosen by {@link resolveAssistantSandbox}: under
  * `AGENT_SANDBOX=auto` nono is preferred whenever it is available, otherwise
  * the configured provider is used. A turn never prompts, so the sandbox is the
- * boundary (see {@link checkAssistantSandbox}): nono, docker and native Codex
+ * boundary (see {@link checkAssistantSandbox}): nono and native Codex
  * confine the whole process; native Claude Code confines Bash, and the turn
  * adds permission rules that keep its file tools in the chat directory. With
  * no sandbox or `container`, turns are refused unless the user opted in with
- * `[assistant] allow_unsandboxed = true`. The process handle is kept so a stop
+ * `[assistant] allow_unsandboxed = true`. Docker is always refused: its microVM
+ * cannot reach the dashboard's devintern MCP bridge. The process handle is kept so a stop
  * or a dashboard shutdown can kill it, which the shared runners
  * (`runAgentNode`) do not allow.
  */
@@ -28,6 +29,7 @@ import type {
   AgentHarness,
   AgentRunOptions,
   AgentStreamEvent,
+  McpServerConfig,
   ResolvedSandbox,
   SandboxPolicy,
 } from "@devintern/agent-harness";
@@ -51,6 +53,12 @@ export interface AssistantTurnSpec {
   effort?: AgentEffort;
   /** Sandbox grants on top of the default agent policy. */
   policy: Partial<SandboxPolicy>;
+  /**
+   * MCP servers for this turn only (the `devintern` server). Their tools are
+   * allowed without a prompt; with native Claude Code the turn's `dontAsk`
+   * permission rules would otherwise deny them.
+   */
+  mcpServers?: Readonly<Record<string, McpServerConfig>>;
   /** `[assistant] allow_unsandboxed`: run even when no confining sandbox resolves. */
   allowUnsandboxed: boolean;
   /** Receives every normalized event as it arrives. */
@@ -103,6 +111,18 @@ export interface AssistantSandboxCheck {
 
 const SANDBOX_DOCS = "https://devintern.com/docs/code/sandboxing";
 
+/**
+ * Docker runs the agent in an `sbx` microVM that mounts only the working dir:
+ * the dashboard's MCP bridge (the host devintern executable and its unix
+ * socket) does not exist in the guest, so the agent could neither read config
+ * nor propose changes. Refused even with `allow_unsandboxed`, which does not
+ * change where the agent runs.
+ */
+const DOCKER_REFUSAL =
+  "The assistant cannot run in the docker sandbox: its devintern tools run in the dashboard " +
+  "and are not reachable from the Docker sandbox VM. " +
+  `Install nono (${SANDBOX_DOCS}#providers) and set AGENT_SANDBOX=auto or nono, or use the native sandbox.`;
+
 /** Confinement a resolved sandbox gives a turn of `harnessName`. */
 export function assistantConfinement(
   sandbox: ResolvedSandbox | null,
@@ -127,6 +147,7 @@ export function checkAssistantSandbox(
 ): AssistantSandboxCheck {
   const name = sandbox?.provider.name ?? "none";
   const confined = assistantConfinement(sandbox, harnessName);
+  if (name === "docker") return { name, confined, refusal: DOCKER_REFUSAL };
   if (confined !== "none" || allowUnsandboxed) return { name, confined };
   const current =
     name === "none"
@@ -202,6 +223,18 @@ export interface HarnessTurnDeps {
  */
 const DENY_UNLISTED_TOOLS_ARGS = ["--permission-mode", "dontAsk"];
 
+/**
+ * Claude Code args that allow every tool of the injected MCP servers
+ * (`mcp__<server>` matches all of a server's tools), so `dontAsk` does not
+ * deny them. Exported for tests.
+ */
+export function allowMcpServerToolsArgs(
+  servers: Readonly<Record<string, McpServerConfig>> | undefined,
+): string[] {
+  const names = Object.keys(servers ?? {});
+  return names.length > 0 ? ["--allowedTools", names.map((name) => `mcp__${name}`).join(",")] : [];
+}
+
 /** Real launcher: spawn the harness CLI under the agent sandbox. */
 export function createHarnessTurnLauncher(
   deps: HarnessTurnDeps = { getSandbox, spawnAgent },
@@ -233,6 +266,7 @@ async function launchTurn(
     ...(spec.resumeSessionId ? { resumeSessionId: spec.resumeSessionId } : {}),
     ...(spec.model ? { model: spec.model } : {}),
     ...(spec.effort ? { effort: spec.effort } : {}),
+    ...(spec.mcpServers ? { mcpServers: spec.mcpServers } : {}),
   };
   const resolvedPath = await resolveExecutablePathWithRetry(getHarnessCliCommand(harness), {
     cwd: spec.cwd,
@@ -240,7 +274,14 @@ async function launchTurn(
   });
   const built = await buildHeadlessAgentInvocation(harness, resolvedPath, spec.prompt, options);
   const invocation = fileRules
-    ? { ...built, args: [...DENY_UNLISTED_TOOLS_ARGS, ...built.args] }
+    ? {
+        ...built,
+        args: [
+          ...DENY_UNLISTED_TOOLS_ARGS,
+          ...allowMcpServerToolsArgs(spec.mcpServers),
+          ...built.args,
+        ],
+      }
     : built;
   const events = createAgentEventStream(harness, options);
   let spawned: Awaited<ReturnType<typeof spawnAgent>>;

@@ -15,10 +15,24 @@ The [dashboard](./dashboard.md) includes a chat assistant. Ask it how to change 
 
 The assistant is one of your installed agent CLIs, running on the worker machine inside an [agent sandbox](./sandboxing.md). It runs without permission prompts. In the sandbox it can:
 
-- read your workspace and the registered repository checkouts (under `docker`, only its chat directory), and run commands such as `git`, `gh`, and `devintern worker runs`;
+- read your workspace and the registered repository checkouts, and run commands such as `git`, `gh`, and `devintern worker runs`;
 - write its own chat directory. Like worker runs, it can also write the agent's own state (such as `~/.claude`), the temp directory, browser caches, and any `AGENT_SANDBOX_WRITABLE_PATHS`.
 
-It cannot read `~/.devintern/.env` or `~/.devintern/env/`, and it cannot edit `~/.devintern/workspace.toml`. Ask it for a configuration change and it shows the TOML to add or replace; you apply it, and the worker reloads the file automatically.
+It cannot read `~/.devintern/.env` or `~/.devintern/env/`, and it cannot edit `~/.devintern/workspace.toml` or the worker's state database (the `devintern mcp` server it talks to runs in the dashboard, outside the sandbox). It reads your configuration and which credentials are set through the [`devintern mcp`](./agent-skills.md#use-devintern-from-your-coding-agent-mcp) tools, which never return secret values, and it follows the DevIntern workspace, delegate, and report guides. For credentials it points you to `devintern worker connect` instead of asking for them.
+
+## Proposals and Apply
+
+The assistant changes nothing by itself. It proposes, and you decide in the chat:
+
+| Proposal              | What it can change                                                                                       | Button                | Result shown on the card                                   |
+| --------------------- | -------------------------------------------------------------------------------------------------------- | --------------------- | ---------------------------------------------------------- |
+| Configuration change  | Anything in `workspace.toml`: repositories, teams, routing, automations, schedules, policies, `[assistant]` | **Apply**             | Applied, rejected by the worker's reload (with the reason), or conflict |
+| Task                  | A one-off task for a registered repository, like `devintern worker add`. Edit the title and description first if you like. | **Delegate**          | The queued task key                                        |
+| Automation run        | One manual run of a configured automation, like **Run now**                                              | **Run now**           | Started                                                    |
+
+Every configuration proposal is validated like a live reload before you see it, and the card shows the diff with secrets hidden. Apply checks the proposal again and writes the file only if it has not changed since the assistant read it; otherwise the card reports a conflict and you ask for a new proposal. If Apply fails for another reason (for example the change no longer validates), the card shows why and keeps **Apply** available. Each proposal is applied at most once, and you can also act on it from the command line with `devintern worker proposals`.
+
+For example, ask "add a weekly automation that updates dependencies in `web` every Monday at 3:00". The assistant validates a new `[[automations]]` entry and shows it as a diff card. Click **Apply**, and the card reports that the running worker applied the new configuration.
 
 ### Sandbox
 
@@ -26,10 +40,11 @@ With `AGENT_SANDBOX=auto`, the assistant uses nono whenever it is installed, eve
 
 | Sandbox             | What it confines                                                                                                                   |
 | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `nono`, `docker`    | The whole agent process.                                                                                                           |
+| `nono`              | The whole agent process.                                                                                                           |
 | `native` (Codex)    | The whole agent process (`--sandbox workspace-write`). Codex can still read the env files.                                         |
 | `native` (Claude)   | Shell commands, plus permission rules that let its file tools edit only the chat directory and deny everything not allowed.         |
 | `container`, `none` | Nothing. The assistant is disabled unless you set `allow_unsandboxed = true`.                                                       |
+| `docker`            | Not supported. The Docker sandbox VM cannot reach the assistant's `devintern mcp` tools, so the assistant is disabled.             |
 
 When the assistant is disabled for lack of a sandbox, [install nono](./sandboxing.md#providers), [fix bubblewrap](./sandboxing.md#native-sandbox-on-ubuntu-2310-and-later) so `native` works, or opt in with `allow_unsandboxed = true` (see [Settings](#settings)). Unsandboxed, the agent can read and write anything your user can on the worker machine, including credentials.
 
@@ -60,7 +75,8 @@ harness = "claude-code"
 | `effort`               | the agent's default          | Reasoning effort: `low`, `medium`, or `high`.                  |
 | `max_concurrent_turns` | `2`                          | Replies that may run at once across all chats (1 to 16).       |
 | `allow_unsandboxed`    | `false`                      | Run the assistant without a confining sandbox (see above).     |
+| `auto_apply`           | `false`                      | Apply configuration proposals as soon as they are validated, with the same checks as **Apply**. The card shows the result and that it was applied automatically. Only changes to tracker queries, teams, repository branches, `[[routing]]`, `[[automations]]`, `[worker.schedule]`, `worktrees_ttl_days` and `max_concurrency` apply on their own. Any other setting (remotes, paths, `pipeline_file`, `env`, `[notifications]`, auto-merge, `[assistant]`, `[dashboard]`) waits for a click, because text the assistant reads (code, PRs, run logs) could steer it. Task and automation proposals also wait for a click. |
 
 Changes apply to the next message without restarting the worker.
 
-Chatting gives the agent a shell on the worker machine, so the assistant needs [`admin` access](./dashboard-access.md#who-gets-which-level): by default, only a browser on the worker machine can use it.
+Chatting gives the agent a shell on the worker machine, so the assistant needs [`admin` access](./dashboard-access.md#who-gets-which-level): by default, only a browser on the worker machine can use it. Applying or discarding a configuration proposal also needs `admin`; delegating a proposed task or starting a proposed run needs `act`. The dashboard records who applied each proposal and who queued each task.

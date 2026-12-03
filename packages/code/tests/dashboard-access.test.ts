@@ -77,8 +77,14 @@ describe("required levels", () => {
     }
   });
 
+  test("assistant proposal actions need act (config proposals check admin in the handler)", () => {
+    expect(requiredDashboardLevel("POST", "/api/assistant/proposals/p_1/apply")).toBe("act");
+    expect(requiredDashboardLevel("POST", "/api/assistant/proposals/p_1/discard")).toBe("act");
+    expect(requiredDashboardLevel("POST", "/api/assistant/proposals/p_1/other")).toBe("admin");
+  });
+
   test("an undeclared write route is admin-only", () => {
-    expect(requiredDashboardLevel("POST", "/api/assistant/proposals/1/apply")).toBe("admin");
+    expect(requiredDashboardLevel("POST", "/api/assistant/anything")).toBe("admin");
     expect(requiredDashboardLevel("PATCH", "/api/automations/nightly")).toBe("admin");
     expect(requiredDashboardLevel("DELETE", "/api/tasks/local-x")).toBe("admin");
   });
@@ -418,16 +424,16 @@ describe("permission matrix over the server", () => {
       expect(run.status).toBe(202);
       expect(triggers).toEqual([{ id: "nightly", actor: "dashboard:alice@example.com" }]);
       // Admin stays loopback-only by default.
-      const admin = await fetch(`${base}/api/assistant/proposals/1/apply`, {
+      const admin = await fetch(`${base}/api/assistant/chat/c1/stop`, {
         method: "POST",
         headers: tailnet,
       });
       expect(admin.status).toBe(403);
-      const local = await fetch(`${base}/api/assistant/proposals/1/apply`, {
+      const local = await fetch(`${base}/api/assistant/chat/c1/stop`, {
         method: "POST",
         headers: { Origin: base, "Content-Type": "application/json" },
       });
-      expect(local.status).toBe(405);
+      expect(local.status).toBe(200);
     } finally {
       instance.stop(true);
       log.mockRestore();

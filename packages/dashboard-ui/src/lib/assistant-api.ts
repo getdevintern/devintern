@@ -5,12 +5,11 @@
  * into the UI. Requests go through {@link assistantFetch}, which serves the
  * scripted fake backend in demo mode (see `assistant-demo.ts`).
  *
- * The server must treat apply and discard as idempotent per `proposalId`:
- * a repeated request returns the first outcome instead of acting again. The
- * drawer settles cards from the chat history (see `outcomesFromMessages`),
- * but that cannot cover a request whose answer never reached the browser.
- * The server should also write each outcome as the proposal tool part's
- * output, since a discard leaves no follow-up message in the history.
+ * The server treats apply and discard as idempotent per `proposalId`: a
+ * repeated request returns the first outcome instead of acting again. It
+ * also writes each outcome as the proposal tool part's output, so the drawer
+ * settles cards from the chat history (see `outcomesFromMessages`), including
+ * a discard, which leaves no follow-up message.
  */
 
 import type { UIMessage } from "ai";
@@ -181,8 +180,20 @@ export type ProposalStatus = "applied" | "rejected" | "conflict" | "enqueued" | 
 
 /** What acting on a proposal card led to, shown inline on the card. */
 export type ProposalOutcome =
-  | { status: ProposalStatus; message: string; detail?: unknown }
+  | {
+      status: ProposalStatus;
+      message: string;
+      detail?: unknown;
+      /** Applied by `[assistant] auto_apply` right after the assistant proposed it. */
+      autoApplied?: boolean;
+    }
   | { status: "discarded"; message?: string }
+  /**
+   * The server refused to act (the step failed, or the proposal is no longer
+   * pending); the card stays usable. `autoApplied` marks a failed auto-apply.
+   */
+  | { status: "failed"; message: string; autoApplied?: boolean }
+  /** The request did not reach the server. */
   | { status: "error"; message: string };
 
 const APPLY_STATUSES: ReadonlySet<string> = new Set([
@@ -193,15 +204,27 @@ const APPLY_STATUSES: ReadonlySet<string> = new Set([
   "started",
 ]);
 
-/** An apply or discard response body, or null when it is neither. */
+/**
+ * An apply or discard response body, or null when it is neither. An error
+ * body (`{ error }`) is a `failed` outcome.
+ */
 export function parseProposalOutcome(body: unknown): ProposalOutcome | null {
-  if (!isRecord(body) || typeof body.status !== "string") return null;
+  if (!isRecord(body)) return null;
+  if (body.status === undefined && typeof body.error === "string") {
+    return {
+      status: "failed",
+      message: body.error,
+      ...(body.autoApplied === true ? { autoApplied: true } : {}),
+    };
+  }
+  if (typeof body.status !== "string") return null;
   if (body.status === "discarded") return { status: "discarded" };
   if (!APPLY_STATUSES.has(body.status)) return null;
   return {
     status: body.status as ProposalStatus,
     message: typeof body.message === "string" ? body.message : "",
     ...(body.detail !== undefined ? { detail: body.detail } : {}),
+    ...(body.autoApplied === true ? { autoApplied: true } : {}),
   };
 }
 
@@ -225,8 +248,7 @@ async function postProposal(url: string, payload?: object): Promise<ProposalOutc
     const body = (await response.json().catch(() => null)) as unknown;
     const outcome = parseProposalOutcome(body);
     if (outcome) return outcome;
-    const error = isRecord(body) ? optionalString(body.error) : undefined;
-    return { status: "error", message: error ?? `Request failed (HTTP ${response.status})` };
+    return { status: "error", message: `Request failed (HTTP ${response.status})` };
   } catch (cause) {
     return { status: "error", message: cause instanceof Error ? cause.message : String(cause) };
   }
