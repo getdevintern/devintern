@@ -134,9 +134,9 @@ describe("parseRunSuggestions", () => {
 
   test("tolerates a JSON code fence wrapped around the array inside the markers", () => {
     const output = `${summary()}\n${SUGGESTIONS_START}\n\`\`\`json\n${JSON.stringify([item()])}\n\`\`\`\n${SUGGESTIONS_END}`;
-    // The fence lines make the markers sit inside what looks like a fence only
-    // when the fence opens before them; here the markers come first.
-    expect(parse(output).suggestions.length).toBeLessThanOrEqual(1);
+    const { suggestions } = parse(output);
+    expect(suggestions).toHaveLength(1);
+    expect(suggestions[0]?.title).toBe(item().title);
   });
 });
 

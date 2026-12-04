@@ -227,6 +227,45 @@ describe("run suggestions API", () => {
       store.close();
     }
   });
+  test("applying a chat task proposal refuses a config-kind or dismissed suggestion", async () => {
+    const store = new ProposalStore(join(dir, "proposals.db"));
+    try {
+      handleSuggestionStatus(data, String(runId), `${runId}-0`, "dismiss", "dashboard:x");
+      for (const suggestionId of [`${runId}-0`, `${runId}-1`, `${runId}-9`]) {
+        const proposed = proposeTask(
+          { workspaceDir: dir, store },
+          {
+            repo: "backend",
+            title: `T ${suggestionId}`,
+            body: "b",
+            parentRunId: runId,
+            suggestionId,
+          },
+        );
+        if (!proposed.ok) throw new Error(proposed.errors.join());
+        let enqueued = false;
+        const outcome = await applyProposal(
+          {
+            workspaceDir: dir,
+            store,
+            historyDbPath: dbPath,
+            enqueueTask: async () => {
+              enqueued = true;
+              return { ok: true, result: { summary: "q", detail: { taskKey: "k" } } };
+            },
+          },
+          proposed.proposal.id,
+          { actor: "dashboard:alice" },
+        );
+        expect(outcome.ok).toBe(false);
+        expect(enqueued).toBe(false);
+      }
+      expect(readRunSuggestions(dbPath, runId).map((s) => s.status)).toEqual(["dismissed", "open"]);
+    } finally {
+      store.close();
+    }
+  });
+
   test("an idempotent retry of a delegate is deduplicated instead of a 409", () => {
     const delegate = () =>
       handleCreateTask(data, {

@@ -18,6 +18,7 @@ import type {
   TaskProposalPayload,
 } from "../state/proposals";
 import { resolveDashboardHistoryDbPath } from "../observability/dashboard-db";
+import { delegationConflict } from "../observability/dashboard-run-suggestions";
 import { markSuggestionDelegated } from "../state/run-suggestions";
 import { MAX_INJECTED_BODY_CHARS } from "../workspace/injected-enqueue";
 import { workspaceConfigPath } from "../workspace/paths";
@@ -186,6 +187,22 @@ async function enqueueAndMarkSuggestion(
   proposalId: string,
   actor: string | undefined,
 ): Promise<ApplyStepResult> {
+  // Same gate as `POST /api/tasks`: a missing, non-task, dismissed, or already
+  // delegated suggestion must not be enqueued and then marked delegated.
+  if (payload.parentRunId !== undefined && payload.suggestionId) {
+    const conflict = delegationConflict(
+      deps.historyDbPath ?? resolveDashboardHistoryDbPath(),
+      payload.parentRunId,
+      payload.suggestionId,
+    );
+    if (conflict) {
+      const message = (conflict.body as { error?: unknown }).error;
+      return {
+        ok: false,
+        error: typeof message === "string" ? message : "suggestion cannot be delegated",
+      };
+    }
+  }
   const step = await (deps.enqueueTask ?? enqueueTaskLikeWorkerAdd)(
     deps.workspaceDir,
     payload,
