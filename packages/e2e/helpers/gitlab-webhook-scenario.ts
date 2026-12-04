@@ -161,7 +161,7 @@ function shQuote(value: string): string {
  * applies `insteadOf` too, so the wrapper drops the rewrite for that one call.
  * Same technique as `worker-conflict-failover.test.ts`.
  */
-function gitRewriteEnv(
+export function gitRewriteEnv(
   root: string,
   gitBin: string,
   remote: string,
@@ -291,7 +291,7 @@ export function mergesCleanly(gitBin: string, gitDir: string, base: string, head
 }
 
 /** Seed a bare remote with the base branch and two agent branches. */
-async function seedRepository(
+export async function seedRepository(
   root: string,
   env: Record<string, string>,
   baseChange: ScenarioOptions["baseChange"],

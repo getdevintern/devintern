@@ -157,6 +157,18 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
     return undefined;
   }
 
+  /**
+   * Serve a pull request that already exists on the bare remote (a standalone
+   * `address-review` / `resolve-conflicts` run) instead of waiting for a
+   * worker's `POST /pulls`.
+   */
+  servePull(head: string, base: string): void {
+    this.created = { title: "Existing pull request", body: "", head, base };
+    this.pr.headRef = head;
+    this.pr.baseRef = base;
+    this.refreshFromRemote();
+  }
+
   private createPull(body: unknown): Response {
     const {
       title,
