@@ -20,7 +20,7 @@ export const MCP_PROFILE_ENV = "DEVINTERN_MCP_PROFILE";
  * The `delegate` tool set. The plan tools are included because handing off
  * dependent work (`propose_plan` / `enqueue_plan`, tracked with `get_plan`,
  * `list_plans`, `cancel_plan`) is part of the same hand-off flow as
- * `delegate_task`. `get_proposal` is not registered on this branch yet.
+ * `delegate_task`. `get_proposal` / `list_proposals` follow up on `propose_task`.
  */
 const DELEGATE_TOOLS: ReadonlySet<string> = new Set([
   "delegate_task",
@@ -31,6 +31,8 @@ const DELEGATE_TOOLS: ReadonlySet<string> = new Set([
   "cancel_task",
   "get_overview",
   "propose_task",
+  "get_proposal",
+  "list_proposals",
   "propose_plan",
   "enqueue_plan",
   "get_plan",
