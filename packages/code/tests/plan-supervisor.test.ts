@@ -170,7 +170,13 @@ describe("rules layer", () => {
 // ---- the supervisor, on a real queue -----------------------------------------
 
 function settings(overrides: Partial<OrchestratorSettings> = {}): OrchestratorSettings {
-  return { maxSupervisorTurns: 10, maxTurnsPerTask: 3, maxAutoRetries: 2, ...overrides };
+  return {
+    conformanceReview: false,
+    maxSupervisorTurns: 10,
+    maxTurnsPerTask: 3,
+    maxAutoRetries: 2,
+    ...overrides,
+  };
 }
 
 const usageLimits: AssistantUsageLimits = {

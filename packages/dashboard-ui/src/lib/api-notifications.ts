@@ -16,7 +16,8 @@ export type NotificationKind =
   | "internal_error"
   | "harness_limit_cleared"
   | "plan_question"
-  | "plan_blocked";
+  | "plan_blocked"
+  | "plan_report";
 
 export type NotificationSeverity = "high" | "normal";
 

@@ -66,6 +66,7 @@ export function createSupervisorMcpServer(ctx: McpContext, toolbox: SupervisorTo
       return view ? jsonResult(view) : toResult({ ok: false, error: `plan ${planId} not found` });
     },
   );
+  if (toolbox.readOnly) return server;
   for (const name of Object.keys(SUPERVISOR_TOOL_SCHEMAS) as SupervisorToolName[]) {
     server.registerTool(
       name,

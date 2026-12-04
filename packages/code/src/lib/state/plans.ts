@@ -129,6 +129,14 @@ export function initPlanSchema(db: Database): void {
       detail TEXT NOT NULL DEFAULT '{}'
     )
   `);
+  db.run(`
+    CREATE TABLE IF NOT EXISTS plan_reports (
+      plan_id TEXT PRIMARY KEY,
+      markdown TEXT NOT NULL,
+      outcome TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    )
+  `);
   db.run("CREATE INDEX IF NOT EXISTS idx_plans_status ON plans(status)");
   db.run("CREATE INDEX IF NOT EXISTS idx_plan_tasks_key ON plan_tasks(task_key)");
   initSupervisionSchema(db);
@@ -204,6 +212,18 @@ function parseEventRow(value: unknown): PlanEvent {
     actor: requireString(row, "actor", EVENT_CONTEXT),
     detail,
   };
+}
+
+/** How a plan ended, as its final report states it. */
+export const PLAN_REPORT_OUTCOMES = ["completed", "blocked", "cancelled"] as const;
+export type PlanReportOutcome = (typeof PLAN_REPORT_OUTCOMES)[number];
+
+/** A plan's final report. */
+export interface PlanReport {
+  planId: string;
+  markdown: string;
+  outcome: PlanReportOutcome;
+  createdAt: number;
 }
 
 /** Short, unguessable plan id (`plan_` + 10 hex chars). */
@@ -446,6 +466,47 @@ export class PlanStore {
       )
       .all(planId, limit);
     return (rows ?? []).map(parseEventRow);
+  }
+
+  /** Every event of one kind, oldest first (conformance verdicts, for example). */
+  eventsOfKind(planId: string, kind: string): PlanEvent[] {
+    const rows = this.readDb()
+      ?.query("SELECT * FROM plan_events WHERE plan_id = ? AND kind = ? ORDER BY id")
+      .all(planId, kind);
+    return (rows ?? []).map(parseEventRow);
+  }
+
+  /** The plan's final report, or null while there is none. */
+  report(planId: string): PlanReport | null {
+    const db = this.readDb();
+    if (!db) return null;
+    const table = db.query("SELECT 1 FROM sqlite_master WHERE name = 'plan_reports'").get();
+    if (!table) return null;
+    const row = db.query("SELECT * FROM plan_reports WHERE plan_id = ?").get(planId) as Record<
+      string,
+      unknown
+    > | null;
+    if (!row) return null;
+    return {
+      planId,
+      markdown: String(row.markdown),
+      outcome: requireEnum(PLAN_REPORT_OUTCOMES, row.outcome, "outcome", "plan_reports row"),
+      createdAt: Number(row.created_at),
+    };
+  }
+
+  /** Store the final report (once: a plan keeps its first report). Returns false when one exists. */
+  setReport(
+    planId: string,
+    markdown: string,
+    outcome: PlanReportOutcome,
+    now: number = Date.now(),
+  ): boolean {
+    const result = this.writeDb().run(
+      "INSERT OR IGNORE INTO plan_reports (plan_id, markdown, outcome, created_at) VALUES (?, ?, ?, ?)",
+      [planId, markdown, outcome, now],
+    );
+    return result.changes > 0;
   }
 
   /** The first event of one kind (the `proposed` event holds the proposal's warnings). */

@@ -1,6 +1,7 @@
 /** Read `[orchestrator]` for views that show the supervisor's limits. */
 
 import {
+  DEFAULT_CONFORMANCE_REVIEW,
   DEFAULT_MAX_AUTO_RETRIES,
   DEFAULT_MAX_SUPERVISOR_TURNS,
   DEFAULT_MAX_TURNS_PER_TASK,
@@ -15,6 +16,7 @@ export function readOrchestratorSettings(workspaceDir: string): OrchestratorSett
     return loadWorkspaceConfig(workspaceConfigPath(workspaceDir)).orchestrator;
   } catch {
     return {
+      conformanceReview: DEFAULT_CONFORMANCE_REVIEW,
       maxSupervisorTurns: DEFAULT_MAX_SUPERVISOR_TURNS,
       maxTurnsPerTask: DEFAULT_MAX_TURNS_PER_TASK,
       maxAutoRetries: DEFAULT_MAX_AUTO_RETRIES,

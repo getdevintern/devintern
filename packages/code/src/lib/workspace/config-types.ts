@@ -404,6 +404,8 @@ export interface AssistantSettings {
 
 /** Plan supervisor settings from the optional `[orchestrator]` table. */
 export interface OrchestratorSettings {
+  /** Check each finished plan task against its brief and the contract (`conformance_review`, default true). */
+  conformanceReview: boolean;
   /** Supervisor turns one plan may use before it asks a person (`max_supervisor_turns`, default 10). */
   maxSupervisorTurns: number;
   /** Supervisor turns one plan task may use (`max_turns_per_task`, default 3). */

@@ -31,6 +31,14 @@ import type { Plan, PlanEvent, PlanTask } from "../state/plans";
 import type { OrchestratorSettings } from "../workspace/config-types";
 import { dashboardUrlFor } from "../worker/service-report";
 import { workspaceDbPath } from "../workspace/paths";
+import {
+  CONFORMANCE_GAPS_TRIGGER,
+  CONFORMANCE_REVIEW_TRIGGER,
+  fetchPrDiffWithGh,
+} from "./conformance";
+import type { DiffFetcher } from "./conformance";
+import { runConformanceReviews } from "./conformance-review";
+import { publishPlanReport } from "./plan-report";
 import { gatherBriefing } from "./supervisor-briefing";
 import {
   notifyPlanBlocked,
@@ -38,8 +46,8 @@ import {
   resolvePlanBlockedNotification,
   resolvePlanQuestionNotification,
 } from "./plan-notifications";
-import { decideForEvent } from "./plan-rules";
-import type { RuleDecision, TaskEventFacts } from "./plan-rules";
+import { decideForEvent, taskEventFacts } from "./plan-rules";
+import type { RuleDecision } from "./plan-rules";
 import { readTaskRunFacts } from "./supervisor-facts";
 import { selectSupervisorHarness } from "./supervisor-harness";
 import type { SupervisorHarnessSelection } from "./supervisor-harness";
@@ -62,24 +70,23 @@ export interface PlanSupervisorOptions {
   usageLimits?: AssistantUsageLimits;
   launcher?: SupervisorTurnLauncher;
   startBridge?: SupervisorBridgeStarter;
-  /** Called once for each plan this supervisor sees complete (the final report hooks in here). */
+  /** Reads a pull request's diff for conformance reviews (default: `gh pr diff`). */
+  fetchDiff?: DiffFetcher;
+  /** Called once for each plan this supervisor sees complete, after its report is written. */
   onPlanCompleted?: (planId: string) => void;
   now?: () => number;
   log?: (message: string) => void;
 }
 
 /** Turn-failure kinds the supervisor is called for and must never leave unanswered. */
-const ACTIONABLE = new Set(["failure", "blocked", "partial", "verify_rejected", "escalated"]);
-
-/** The rules' view of a task event. */
-function eventFacts(event: PlanEvent): TaskEventFacts {
-  const { message, until } = event.detail;
-  return {
-    kind: event.kind,
-    ...(typeof message === "string" ? { message } : {}),
-    ...(typeof until === "number" ? { until } : {}),
-  };
-}
+const ACTIONABLE = new Set([
+  "failure",
+  "blocked",
+  "partial",
+  "verify_rejected",
+  "escalated",
+  CONFORMANCE_GAPS_TRIGGER,
+]);
 
 /** Actor recorded on rules-layer events. */
 const RULES_ACTOR = "rules";
@@ -182,6 +189,11 @@ export class PlanSupervisor {
     this.log(`✅ [plans] plan ${planId} completed`);
     context.queue.immediateTransactionOn((db) => resolvePlanBlockedNotification(db, planId));
     try {
+      publishPlanReport(this.options.workspaceDir, planId, { now: () => this.now() });
+    } catch (error) {
+      this.log(`⚠️  [plans] ${planId}: writing the report failed: ${(error as Error).message}`);
+    }
+    try {
       this.options.onPlanCompleted?.(planId);
     } catch (error) {
       this.log(`⚠️  [plans] completion hook failed: ${(error as Error).message}`);
@@ -266,7 +278,7 @@ export class PlanSupervisor {
         : undefined;
     const dependents = this.openDependents(tasks, task.localId, queue);
     const decision = decideForEvent(
-      eventFacts(event),
+      taskEventFacts(event),
       {
         localId: task.localId,
         title: task.title,
@@ -281,27 +293,47 @@ export class PlanSupervisor {
         limitedUntil: (harness) => this.limitedUntil(harness),
       },
     );
-    if (event.kind === "task_succeeded" && run?.prUrl) {
-      plans.appendEvent(
-        plan.id,
-        "task_pr_opened",
-        RULES_ACTOR,
-        { taskKey, localId: task.localId, prUrl: run.prUrl },
-        this.now(),
-      );
-    }
-    this.applyDecision(context, plan, { task, taskKey, dependents }, decision);
+    const prUrl = event.kind === "task_succeeded" ? run?.prUrl : undefined;
+    this.applyDecision(context, plan, { task, taskKey, dependents, prUrl }, decision);
+  }
+
+  /** Ask for a conformance review of a finished task's pull request (when the setting is on). */
+  private requestConformance(
+    context: PassContext,
+    plan: Plan,
+    task: PlanTask,
+    taskKey: string,
+    prUrl: string,
+  ): void {
+    if (!this.options.settings().conformanceReview) return;
+    context.plans.supervision().addTrigger(
+      {
+        planId: plan.id,
+        kind: CONFORMANCE_REVIEW_TRIGGER,
+        taskKey,
+        detail: `Review ${task.localId} against its brief: ${prUrl}`,
+      },
+      this.now(),
+    );
   }
 
   private applyDecision(
     context: PassContext,
     plan: Plan,
-    target: { task: PlanTask; taskKey: string; dependents: readonly PlanTask[] },
+    target: {
+      task: PlanTask;
+      taskKey: string;
+      dependents: readonly PlanTask[];
+      /** The PR a succeeded task opened. */
+      prUrl: string | undefined;
+    },
     decision: RuleDecision,
   ): void {
     const { plans, queue } = context;
-    const { task, taskKey, dependents } = target;
+    const { task, taskKey, dependents, prUrl } = target;
     const base = { taskKey, localId: task.localId };
+    if (prUrl)
+      plans.appendEvent(plan.id, "task_pr_opened", RULES_ACTOR, { ...base, prUrl }, this.now());
     if (decision.note) {
       plans.appendEvent(
         plan.id,
@@ -353,6 +385,7 @@ export class PlanSupervisor {
         this.now(),
       );
     }
+    if (prUrl && !decision.trigger) this.requestConformance(context, plan, task, taskKey, prUrl);
   }
 
   /** Dependents can no longer start: record it, raise a question, notify. */
@@ -468,9 +501,19 @@ export class PlanSupervisor {
   private maybeStartTurn(context: PassContext, plan: Plan): void {
     const { plans } = context;
     const supervision = plans.supervision();
-    const triggers = supervision.pendingTriggers(plan.id);
-    if (triggers.length === 0) return;
+    const pending = supervision.pendingTriggers(plan.id);
     const settings = this.options.settings();
+    let reviews = pending.filter((trigger) => trigger.kind === CONFORMANCE_REVIEW_TRIGGER);
+    if (reviews.length > 0 && !settings.conformanceReview) {
+      // Turned off since the task finished: nothing to review.
+      supervision.markTriggersHandled(
+        reviews.map((trigger) => trigger.id),
+        this.now(),
+      );
+      reviews = [];
+    }
+    const triggers = pending.filter((trigger) => trigger.kind !== CONFORMANCE_REVIEW_TRIGGER);
+    if (triggers.length === 0 && reviews.length === 0) return;
     const selection = this.selection();
     if (!selection.enabled) {
       this.askQuestion(context, plan, {
@@ -478,7 +521,7 @@ export class PlanSupervisor {
         askedBy: RULES_ACTOR,
       });
       supervision.markTriggersHandled(
-        triggers.map((trigger) => trigger.id),
+        [...reviews, ...triggers].map((trigger) => trigger.id),
         this.now(),
       );
       return;
@@ -502,11 +545,13 @@ export class PlanSupervisor {
       return;
     }
     this.limitLogged.delete(plan.id);
-    const runnable = this.applyCaps(context, plan, triggers, settings);
-    if (runnable.length === 0) return;
+    // Reviews go first: their verdicts may add triggers the next turn handles.
+    const runnable = reviews.length > 0 ? [] : this.applyCaps(context, plan, triggers, settings);
+    if (reviews.length === 0 && runnable.length === 0) return;
     const turn = (async () => {
       try {
-        await this.executeTurn(plan, runnable, selection);
+        if (reviews.length > 0) await this.executeReviews(plan, reviews, selection);
+        else await this.executeTurn(plan, runnable, selection);
       } catch (error) {
         this.log(`⚠️  [plans] ${plan.id}: supervisor turn failed: ${(error as Error).message}`);
       } finally {
@@ -563,6 +608,29 @@ export class PlanSupervisor {
       supervision.markTriggersHandled([trigger.id], this.now());
     }
     return keep;
+  }
+
+  private async executeReviews(
+    plan: Plan,
+    reviews: readonly PlanTrigger[],
+    selection: Extract<SupervisorHarnessSelection, { enabled: true }>,
+  ): Promise<void> {
+    const view = this.assistantView();
+    await runConformanceReviews({
+      workspaceDir: this.options.workspaceDir,
+      plan,
+      triggers: reviews,
+      harness: selection.harness,
+      ownHarness: selection.ownHarness,
+      assistant: view,
+      fetchDiff: this.options.fetchDiff ?? fetchPrDiffWithGh,
+      ...(this.options.launcher ? { launcher: this.options.launcher } : {}),
+      ...(this.options.startBridge ? { startBridge: this.options.startBridge } : {}),
+      signal: this.abort.signal,
+      now: () => this.now(),
+      onUsageLimit: (error) => this.recordLimit(selection.harness.name, error),
+      log: (message) => this.log(message),
+    });
   }
 
   private async executeTurn(

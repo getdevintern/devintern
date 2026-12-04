@@ -1,6 +1,6 @@
 import { StatusPill } from "@/components/shared";
 import type { StatusTone } from "@/components/shared";
-import type { PlanStatus, PlanTaskStatus } from "@/lib/plans";
+import type { ConformanceVerdictKind, PlanStatus, PlanTaskStatus } from "@/lib/plans";
 
 const PLAN_TONES: Record<PlanStatus, StatusTone> = {
   draft: "neutral",
@@ -48,4 +48,20 @@ export function PlanTaskStatusPill({ status }: { status: PlanTaskStatus }) {
 /** "3/7 done" for a plan's progress. */
 export function progressLabel(progress: { total: number; done: number }): string {
   return `${progress.done}/${progress.total} done`;
+}
+
+const VERDICT_TONES: Record<ConformanceVerdictKind, StatusTone> = {
+  conforms: "success",
+  gaps: "warning",
+  violates_contract: "danger",
+};
+
+const VERDICT_LABELS: Record<ConformanceVerdictKind, string> = {
+  conforms: "conforms to brief",
+  gaps: "gaps against brief",
+  violates_contract: "violates contract",
+};
+
+export function ConformancePill({ verdict }: { verdict: ConformanceVerdictKind }) {
+  return <StatusPill tone={VERDICT_TONES[verdict]}>{VERDICT_LABELS[verdict]}</StatusPill>;
 }

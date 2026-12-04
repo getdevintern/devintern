@@ -332,7 +332,12 @@ describe("plan status", () => {
     if (!outcome.ok) throw new Error(outcome.error);
     const supervisor = new PlanSupervisor({
       workspaceDir: dir,
-      settings: () => ({ maxSupervisorTurns: 10, maxTurnsPerTask: 3, maxAutoRetries: 2 }),
+      settings: () => ({
+        conformanceReview: true,
+        maxSupervisorTurns: 10,
+        maxTurnsPerTask: 3,
+        maxAutoRetries: 2,
+      }),
       log: () => {},
     });
     const store = queueRows();
@@ -357,10 +362,12 @@ describe("plan status", () => {
     }
     const view = readPlanView(dir, plan.id)!;
     expect(view.status).toBe("completed");
-    expect(view.events.at(-1)).toMatchObject({
-      kind: "completed",
+    expect(view.events.find((event) => event.kind === "completed")).toMatchObject({
       detail: { done: 1, cancelled: 1 },
     });
+    // Completing the plan also wrote its final report.
+    expect(view.events.at(-1)).toMatchObject({ kind: "report_written" });
+    expect(view.report?.outcome).toBe("blocked");
   });
 
   test("unknown plan reads as null and a missing database as no plans", () => {
@@ -387,10 +394,10 @@ describe("cancel_plan", () => {
     expect(cancelled.plan.status).toBe("cancelled");
     const view = readPlanView(dir, plan.id)!;
     expect(view.tasks.map((task) => task.status)).toEqual(["running", "cancelled"]);
-    expect(view.events.at(-1)).toMatchObject({
-      kind: "cancelled",
+    expect(view.events.find((event) => event.kind === "cancelled")).toMatchObject({
       detail: { reason: "scope changed" },
     });
+    expect(view.report).toMatchObject({ outcome: "cancelled" });
     // Cancelling again changes nothing.
     const again = cancelPlan(dir, plan.id, "cli");
     expect(again).toMatchObject({ ok: true, alreadyCancelled: true });

@@ -12,6 +12,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { VERSION } from "../cli/bootstrap";
 import { registerDelegationTools } from "./delegation-tools";
+import { registerPlanQuestionTools } from "./plan-question-tools";
 import { registerPlanTools } from "./plan-tools";
 import { registerProposalTools } from "./proposal-tools";
 import { registerReadTools } from "./read-tools";
@@ -35,7 +36,11 @@ const INSTRUCTIONS = [
   "tasks with briefs and dependsOn); a person enqueues it from the dashboard, or enqueue_plan does",
   "once they agree. Track it with get_plan, list_plans, and cancel_plan. A supervisor keeps an",
   "enqueued plan moving (retries, blocked dependents, judgment calls) and asks the person when",
-  "unsure; pause_plan and resume_plan stop and restart it.",
+  "unsure; pause_plan and resume_plan stop and restart it. Each finished task is checked against its",
+  "brief (conformance review) and a final report closes the plan; get_plan returns both. Stay attached",
+  "with wait_for_plan (bounded waits): it returns on completion, on a new question, or on timeout;",
+  "relay open questions to the person (list_plan_questions) and pass their answer to",
+  "answer_plan_question.",
   "Call get_usage_status before long work: when allPaused is true the agent subscription is rate-limited.",
 ].join(" ");
 
@@ -51,5 +56,6 @@ export function createDevinternMcpServer(ctx: McpContext): McpServer {
   registerTaskTools(server, ctx);
   registerDelegationTools(server, ctx);
   registerPlanTools(server, ctx);
+  registerPlanQuestionTools(server, ctx);
   return server;
 }

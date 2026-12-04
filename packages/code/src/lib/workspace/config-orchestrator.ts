@@ -6,7 +6,7 @@
 
 import { getHarness } from "@devintern/agent-harness";
 
-import { asTable, readOptionalInteger, readString } from "./config-readers";
+import { asTable, readOptionalBoolean, readOptionalInteger, readString } from "./config-readers";
 import type { OrchestratorSettings } from "./config-types";
 
 /** Default supervisor turns one plan may use. */
@@ -16,11 +16,15 @@ export const DEFAULT_MAX_TURNS_PER_TASK = 3;
 /** Default automatic retries of one task after a temporary failure. */
 export const DEFAULT_MAX_AUTO_RETRIES = 2;
 
+/** Whether each finished plan task is checked against its brief by default. */
+export const DEFAULT_CONFORMANCE_REVIEW = true;
+
 const ORCHESTRATOR_KEYS = new Set([
   "max_supervisor_turns",
   "max_turns_per_task",
   "max_auto_retries",
   "harness",
+  "conformance_review",
 ]);
 
 /** Parse the optional `[orchestrator]` table; every key is optional. */
@@ -47,7 +51,14 @@ export function parseOrchestratorSection(
     errors.push(`[orchestrator].harness "${harness}" is not a known agent harness.`);
   }
   const canonicalHarness = harness === undefined ? undefined : getHarness(harness)?.name;
+  const conformanceReview = readOptionalBoolean(
+    table,
+    "conformance_review",
+    "[orchestrator]",
+    errors,
+  );
   return {
+    conformanceReview: conformanceReview ?? DEFAULT_CONFORMANCE_REVIEW,
     maxSupervisorTurns: integer("max_supervisor_turns", 1000) ?? DEFAULT_MAX_SUPERVISOR_TURNS,
     maxTurnsPerTask: integer("max_turns_per_task", 100) ?? DEFAULT_MAX_TURNS_PER_TASK,
     maxAutoRetries: integer("max_auto_retries", 20) ?? DEFAULT_MAX_AUTO_RETRIES,
