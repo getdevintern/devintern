@@ -58,7 +58,10 @@ export function canOpenBrowser(
   platform: NodeJS.Platform = process.platform,
 ): boolean {
   if (isRemoteCliSession(env)) return false;
-  if (platform === "linux") return Boolean(env.DISPLAY || env.WAYLAND_DISPLAY);
+  if (platform === "linux") {
+    // WSL has no display variables but wslu's xdg-open reaches the Windows browser.
+    return Boolean(env.DISPLAY || env.WAYLAND_DISPLAY || env.WSL_DISTRO_NAME || env.WSL_INTEROP);
+  }
   return true;
 }
 
