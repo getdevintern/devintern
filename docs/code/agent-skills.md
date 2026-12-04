@@ -109,6 +109,23 @@ args = ["mcp"]
 
 The server reads the default workspace (`~/.devintern`, or `DEVINTERN_WORKSPACE_DIR`). For another one, add `--workspace <path to workspace.toml or its directory>` after `mcp`. The worker does not need to be running for the read tools.
 
+### Choose a tool profile
+
+By default the server registers every tool (`--profile full`). A coding agent that only hands work to the worker needs far fewer, and a shorter tool list keeps it from picking the wrong one. Use `--profile delegate` for Claude Code, Codex, and Cursor; keep `full` for inspecting the worker or changing its configuration.
+
+| Profile    | Tools                                                                                                                                                                  |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `full`     | Everything in the table below. The default.                                                                                                                            |
+| `delegate` | `delegate_task`, `wait_for_tasks`, `get_task`, `list_my_tasks`, `update_task`, `cancel_task`, `get_overview`, `propose_task`, and the plan tools (`propose_plan`, `enqueue_plan`, `get_plan`, `list_plans`, `cancel_plan`) |
+
+Set the profile with the flag or with `DEVINTERN_MCP_PROFILE`, so a client config can pick it without changing its arguments. An unknown name fails with `errorCode: "invalid_arguments"` and the valid profiles in `nextSteps`.
+
+```bash
+claude mcp add --scope user devintern -- devintern mcp --profile delegate
+```
+
+The dashboard assistant always uses `full`.
+
 | Tool                                                                                                                                              | What it does                                                                                                                      |
 | ------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | `list_runs`, `get_run`, `read_run_log`, `read_run_artifact`                                                                                       | Run history, one run's stages and retry eligibility, its agent transcripts and artifacts                                          |
