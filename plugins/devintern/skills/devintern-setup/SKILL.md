@@ -102,11 +102,12 @@ Stdout is `schema` `devintern.worker-init`, `version` 1. Read:
 | `retry` | init | Nothing was saved; re-run setup after the fixes above it |
 | `update` | init | With `code` `workspace_exists`: the exact re-run with `--yes` |
 | `service` | init, doctor | Install and start the background service (step 5) |
+| `run-foreground` | init, doctor, `service install` | No background service can run on this host (no systemd user session, as in most containers, CI runners and WSL without systemd); it replaces `service`. Do not run it yourself (the foreground worker blocks and is the user's to start): give the user `command` (`devintern worker`) with the `message` (tmux or screen, or `sudo loginctl enable-linger $USER` where a systemd user session is the fix), and do not run `service install` |
 | `check-worker` | doctor | This process cannot see the worker (sandbox or another PID namespace); run `command` on the host or ask the user, and do not install the service |
 | `connect` | init | Optional relay pairing (step 6); only when already signed in and not paired |
 | `try-first-task` | init, doctor | Optional, last: queues a small docs-only sample task with `worker add` so the user can watch a first run. It opens a PR, so ask the user before running it |
 
-`service`, `check-worker` and `connect` are withheld while a check fails. Doctor gives `check-worker` in place of `service` when the `Worker` check warns. `service` is left out once `--start` installed the service or deferred it to the sign-in, and `connect` while a sign-in is pending (completing it pairs the relay).
+`service`, `run-foreground`, `check-worker` and `connect` are withheld while a check fails. Doctor gives `check-worker` in place of `service` when the `Worker` check warns, and `run-foreground` when the host has no service manager. `service` is left out once `--start` installed the service or deferred it to the sign-in, and `connect` while a sign-in is pending (completing it pairs the relay).
 
 **Re-runs.** Rerunning with the same flags is safe: it returns `unchanged`, or `action_required` again while sign-in is pending. Once a run reports `envFileRemoved: true`, drop `--env-file` and `--remove-env-file` from every re-run: the values are in the workspace `.env` now, and naming the deleted file fails with `code` `env_file_unreadable`. Different flags on an existing workspace return `failure` with `code` `workspace_exists` and an `update` next step; confirm with the user before running it, because `--yes` updates the tracker, query, and repository entries (other settings are kept). The same applies to any next-step command containing `--yes` (`fix-credentials`, `fix-query`, `add-repo`) when the workspace existed before this session.
 
@@ -144,6 +145,7 @@ The 14-day free Worker Pilot (no card required) belongs to the user's DevIntern 
    | `action_required` | 2 | Refused: only sign-in is left. Do step 4, then install again |
    | `refused` | 1 | Refused: `checks` lists the failures; fix them and install again |
    | `failed` | 1 | Started but the worker exited: `start.reason` and `start.logLines` say why. `start.permanent` means it stopped retrying; fix it, then `devintern worker service restart --json` |
+   | `unavailable` | 1 | `code` `service_unavailable`: no service manager on this host (same `result` as `service status`). Do not retry; hand the `run-foreground` next step to the user |
    | `starting` | 3 | Not up yet; check again with `devintern worker service status --json` |
 
    Report `failed` and `starting` as not running. Use `--force` only when the user accepts a worker that cannot start yet. Relay every entry of `warnings`, notably the linger warning: the user runs `sudo loginctl enable-linger <user>` once, or the worker stops at logout. Running `install` again on an unchanged, running service returns `running` with `unchanged: true` and does not restart the worker; check status with `service status --json`.
@@ -165,7 +167,7 @@ Run `devintern worker doctor --json` and read `setup`, the done signal:
 | `setup` | `result` (exit) | Meaning |
 | --- | --- | --- |
 | `complete` | `success` (0) | Every check passed and a worker is running. Setup is done |
-| `ready` | `success` (0) | Every check passed; only starting the service is left. Done when the user chose not to start it |
+| `ready` | `success` (0) | Every check passed; only starting the worker is left (the `service` step, or `run-foreground` on a host without a service manager). Done when the user chose not to start it |
 | `action_required` | `action_required` (2) | Nothing is broken; a person still has to sign in (step 4) |
 | `not_ready` | `failure` (1) | A check failed; follow its next step |
 

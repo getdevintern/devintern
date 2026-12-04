@@ -87,7 +87,7 @@ If you skipped the wizard's last step, install the service now:
 devintern worker service install
 ```
 
-It runs the [`worker doctor`](./worker.md#checking-readiness-worker-doctor) checks, installs a systemd user service (Linux) or launchd agent (macOS), starts it, and waits until the worker is running. It then prints the dashboard address. If a check fails, it lists the fix and installs nothing.
+It runs the [`worker doctor`](./worker.md#checking-readiness-worker-doctor) checks, installs a systemd user service (Linux) or launchd agent (macOS), starts it, and waits until the worker is running. It then prints the dashboard address. On a host without a background service (most containers and WSL without systemd) it says so and exits 1; run `devintern worker` in `tmux` or `screen` instead. If a check fails, it lists the fix and installs nothing.
 
 From then on the worker polls your tracker every 60 seconds for tickets that match your query. On Linux, run `sudo loginctl enable-linger $USER` once so the worker keeps running after you log out and starts at boot; `service install` warns you when this is needed.
 
