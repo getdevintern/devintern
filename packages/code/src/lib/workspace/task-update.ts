@@ -14,6 +14,8 @@
  * and a harness/model/effort pin is checked against the harness registry.
  */
 
+import { cancelTaskStep, errorDetails, resumeTaskStep, showTaskStep } from "../cli/error-codes";
+import type { ErrorDetails, StepContext } from "../cli/error-codes";
 import {
   AGENT_EFFORTS,
   getHarness,
@@ -265,6 +267,28 @@ export function resolveInjectedTaskEdit(
       ...(warning ? { warning } : {}),
     },
   };
+}
+
+/** Code and next steps of an edit that was not saved. */
+export function updateFailureDetails(
+  outcome: Exclude<InjectedTaskUpdateOutcome, "updated">,
+  taskKey: string,
+  steps: StepContext,
+): ErrorDetails {
+  switch (outcome) {
+    case "not_found":
+      return errorDetails("not_found", steps);
+    case "changed":
+      return errorDetails("conflict", steps, { taskKey });
+    case "claimed_elsewhere":
+      return errorDetails("not_pending", steps, {
+        nextSteps: [cancelTaskStep(steps, taskKey), showTaskStep(steps, taskKey)],
+      });
+    case "already_finished":
+      return errorDetails("not_pending", steps, {
+        nextSteps: [resumeTaskStep(steps, taskKey), showTaskStep(steps, taskKey)],
+      });
+  }
 }
 
 /** Outcome of applying an edit, shared by the CLI and the dashboard API. */

@@ -382,8 +382,7 @@
     "complexity": 1
   },
   "packages/code/src/lib/workspace/add-command.ts": {
-    "complexity": 2,
-    "max-lines": 1
+    "complexity": 2
   },
   "packages/code/src/lib/workspace/config-error-monitors.ts": {
     "complexity": 1

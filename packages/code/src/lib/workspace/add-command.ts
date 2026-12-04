@@ -13,32 +13,28 @@
  * single machine-readable object on stdout (human diagnostics go to stderr).
  */
 
-import { existsSync, readFileSync } from "fs";
-import { dirname, resolve } from "path";
+import { readFileSync } from "fs";
 
 import { listHarnesses } from "@devintern/agent-harness";
 import { checkLicense } from "@devintern/license-check";
 
 import type { AgentSelection } from "../agent/selection";
+import { rawWorkspaceFlag, reportCommandFailure, stepContextFor } from "../cli/command-failure";
+import type { CommandFailure } from "../cli/command-failure";
+import { dependencyErrorCode, errorDetails, showTaskStep } from "../cli/error-codes";
+import type { ErrorDetails, StepContext } from "../cli/error-codes";
 import { LockManager } from "../lock-manager";
 import type { PidLiveness } from "../lock-manager";
 import { readWorkerHarnessPause } from "../observability/harness-pause";
 import type { WorkerHarnessPause } from "../observability/harness-pause";
 import { loadSupabaseConfig } from "../cli/bootstrap";
-import type { RepoConfig, WorkspaceConfig } from "./config";
-import { loadWorkerWorkspaceConfig, resolveCredentialTeam } from "./config";
 import { injectedDependenciesUnsupported } from "./worker-mode";
 import { mergeUnobservableRepos } from "./dependency-hosts";
 import { InjectedTaskStore } from "../state/injected-tasks";
-import { appendRunOutput, parseRunId, RUN_ID_ENV, RUN_OUTPUTS_ENV } from "../state/run-outputs";
 import type { InjectedTask } from "../state/injected-tasks";
 import { injectedTaskHasRun } from "./injected-task-runs";
 import { applyWorkspaceProcessEnv, repoGitHubSlug } from "./env";
-import {
-  enqueueInjectedTask,
-  InjectedTaskDependencyError,
-  MAX_INJECTED_BODY_CHARS,
-} from "./injected-enqueue";
+import { enqueueInjectedTask, InjectedTaskDependencyError } from "./injected-enqueue";
 import { resolveDependencyMode } from "../dependencies/gate";
 import type { DependencyMode } from "../dependencies/gate";
 import { describeCancellation } from "./injected-cancel";
@@ -48,15 +44,20 @@ import {
 } from "./injected-recovery";
 import {
   injectedTasksDir,
-  resolveWorkspaceDir,
   workspaceCodeStateDir,
-  workspaceConfigPath,
   workspaceDbPath,
   workspaceEnvPath,
   workspaceStateDir,
 } from "./paths";
+import { loadAddWorkspace, recordTaskOutput, resolveAddTarget } from "./add-target";
+import type { AddTarget } from "./add-target";
 import { parseWorkerAddArgs, workerAddUsage } from "./add-args";
-import { DEFAULT_WAIT_TIMEOUT_SECONDS, WAIT_CANCELLED_EXIT_CODE, waitForTasks } from "./task-wait";
+import {
+  DEFAULT_WAIT_TIMEOUT_SECONDS,
+  WAIT_CANCELLED_EXIT_CODE,
+  waitEndDetails,
+  waitForTasks,
+} from "./task-wait";
 import type { SettledTaskRow } from "./task-wait";
 import { formatTaskResultLines, readDelegatedTaskResult, taskResultOptions } from "./task-result";
 import type { AddOptions } from "./add-args";
@@ -92,116 +93,21 @@ export interface WorkerAddOptions {
   agent?: AgentSelection;
 }
 
-/** Where a new task's lineage is recorded: its parent run and that run's outputs file. */
-interface TaskLineage {
-  parentRunId?: number;
-  /** Outputs file of {@link parentRunId}; set only when the env names that same run. */
-  outputsFile?: string;
-}
-
-/**
- * Resolve the delegating run: `--parent-run` wins over `DEVINTERN_RUN_ID`. The
- * outputs file is used only when it belongs to the chosen parent, so an
- * explicit `--parent-run` never credits the surrounding run with the task.
- */
-function resolveTaskLineage(add: AddOptions, env: NodeJS.ProcessEnv): TaskLineage {
-  const envRunId = parseRunId(env[RUN_ID_ENV]);
-  const parentRunId = add.parentRunId ?? envRunId;
-  const outputs = env[RUN_OUTPUTS_ENV]?.trim();
-  return {
-    ...(parentRunId !== undefined ? { parentRunId } : {}),
-    ...(outputs && parentRunId !== undefined && parentRunId === envRunId
-      ? { outputsFile: outputs }
-      : {}),
-  };
-}
-
-/** Append the new task to its parent run's outputs file; failures only warn. */
-function recordTaskOutput(task: InjectedTask, lineage: TaskLineage, status: (m: string) => void) {
-  if (!lineage.outputsFile) return;
-  try {
-    appendRunOutput(lineage.outputsFile, {
-      kind: "injected_task",
-      id: task.id,
-      taskKey: task.taskKey,
-      title: task.title,
-      repo: task.repo,
-    });
-  } catch (cause) {
-    status(`⚠️  Could not record the task in the run outputs: ${(cause as Error).message}`);
-  }
-}
-
-function capitalize(text: string): string {
-  return text.charAt(0).toUpperCase() + text.slice(1);
-}
-
 function displayPath(path: string): string {
   const home = process.env.HOME;
   return home && path.startsWith(home) ? `~${path.slice(home.length)}` : path;
 }
 
-type BodyResolution = { ok: true; body: string } | { ok: false };
-type RepoResolution = { ok: true; repo: RepoConfig } | { ok: false; code: number };
-
-/** Resolve the target repo, or explain how to fix an unknown/ambiguous name. */
-function resolveTargetRepo(
-  config: WorkspaceConfig,
-  requested: string | undefined,
-  error: (message: string) => void,
-): RepoResolution {
-  const names = config.repos.map((repo) => repo.name);
-  if (requested) {
-    const repo = config.repos.find((candidate) => candidate.name === requested);
-    if (repo) return { ok: true, repo };
-    error(`❌ Unknown repo "${requested}".`);
-    error(`   Valid repos: ${names.join(", ")}`);
-    return { ok: false, code: 1 };
-  }
-  const [onlyRepo] = config.repos;
-  if (config.repos.length === 1 && onlyRepo) {
-    return { ok: true, repo: onlyRepo };
-  }
-  error("❌ --repo is required because this workspace has multiple repos.");
-  error(`   Valid repos: ${names.join(", ")}`);
-  return { ok: false, code: 1 };
-}
-
-/** Read and validate the task body (inline, file, or stdin). */
-function resolveInjectedBody(
-  add: AddOptions,
-  options: WorkerAddOptions,
-  error: (message: string) => void,
-): BodyResolution {
-  let body = add.body ?? "";
-  if (add.bodyFile !== undefined) {
-    try {
-      body =
-        add.bodyFile === "-"
-          ? (options.readStdin ?? readStdin)()
-          : readFileSync(add.bodyFile, "utf8");
-    } catch (readError) {
-      error(`❌ Could not read --body-file ${add.bodyFile}: ${(readError as Error).message}`);
-      return { ok: false };
-    }
-  }
-  if (body.length > MAX_INJECTED_BODY_CHARS) {
-    error(`❌ Body is too large (${body.length} chars; maximum ${MAX_INJECTED_BODY_CHARS}).`);
-    error("   Move long context into the repo or link it from the title.");
-    return { ok: false };
-  }
-  return { ok: true, body };
-}
-
 /**
  * Enforce the same automation entitlement the worker daemon requires, and
  * report the outcome with the daemon's wording.
+ *
+ * @returns The refusal, or null when automation is allowed
  */
 async function checkAutomationAccess(
   selectedDir: string,
   log: (message: string) => void,
-  error: (message: string) => void,
-): Promise<boolean> {
+): Promise<CommandFailure | null> {
   applyWorkspaceProcessEnv(selectedDir);
   const licenseResult = await checkLicense({
     productKey: "devintern/code",
@@ -210,16 +116,18 @@ async function checkAutomationAccess(
     allowTrial: true,
   });
   if (!licenseResult.valid) {
-    error("❌ License check failed");
-    error(`   ${licenseResult.message}`);
-    return false;
+    return {
+      code: "not_entitled",
+      message: "License check failed",
+      hints: [`   ${licenseResult.message}`],
+    };
   }
   if (licenseResult.source === "grace") log(`⚠️  ${licenseResult.message}`);
   else if (licenseResult.source === "trial") log(`⏳ ${licenseResult.message}`);
   else if (licenseResult.source === "license-key" || licenseResult.source === "entitlement") {
     log(`✅ ${licenseResult.message}`);
   }
-  return true;
+  return null;
 }
 
 /**
@@ -240,9 +148,16 @@ export async function runWorkerAdd(
     return 0;
   }
   if (parsed.kind === "error") {
-    error(`❌ ${parsed.message}`);
-    error("   Run `devintern worker add --help` for usage.");
-    return 1;
+    return reportCommandFailure(
+      {
+        code: "invalid_arguments",
+        message: parsed.message,
+        hints: ["   Run `devintern worker add --help` for usage."],
+        subject: { command: "worker add" },
+      },
+      { json: args.includes("--json"), log, error },
+      stepContextFor(rawWorkspaceFlag(args)),
+    );
   }
   const { options: add } = parsed;
 
@@ -250,80 +165,41 @@ export async function runWorkerAdd(
   // human/status diagnostic (license line, "Enqueued…", the `--wait` spinner)
   // to stderr so `devintern worker add … --json | jq .` parses cleanly.
   const status = add.json ? error : log;
+  const steps = stepContextFor(add.workspacePath);
+  const fail = (failure: CommandFailure) =>
+    reportCommandFailure(failure, { json: add.json, log, error }, steps);
+  const selectedDir = steps.workspaceDir;
 
-  const selectedDir = add.workspacePath
-    ? dirname(resolve(add.workspacePath))
-    : resolveWorkspaceDir();
-  const configPath = add.workspacePath
-    ? resolve(add.workspacePath)
-    : workspaceConfigPath(selectedDir);
-  if (!existsSync(configPath)) {
-    error(`❌ No workspace.toml at ${configPath}.`);
-    error("   Run `devintern worker scaffold` first, then `devintern worker add-repo`.");
-    return 1;
-  }
-
-  let config: WorkspaceConfig;
-  try {
-    // Ad-hoc tasks run in the worker, so manual_only repos are not targets.
-    config = loadWorkerWorkspaceConfig(configPath);
-  } catch (loadError) {
-    error(`❌ Could not read ${configPath}: ${(loadError as Error).message}`);
-    return 1;
-  }
-  if (config.repos.length === 0) {
-    error(
-      `❌ No repos configured for the worker in ${configPath} (manual_only repos are skipped).`,
-    );
-    error("   Run `devintern worker add-repo` inside a checkout first.");
-    return 1;
-  }
+  const loaded = loadAddWorkspace(steps.configPath);
+  if (!loaded.ok) return fail(loaded.failure);
+  const config = loaded.value;
 
   // `--resume` re-queues an existing row, so title/body/repo resolution (and
   // their validation) apply only to a new enqueue.
-  let target: {
-    repo: RepoConfig;
-    body: string;
-    credentialTeam?: string;
-    lineage: TaskLineage;
-    agent?: AgentSelection;
-  } | null = null;
+  let target: AddTarget | null = null;
   if (!add.resume) {
-    const repoResult = resolveTargetRepo(config, add.repo, error);
-    if (!repoResult.ok) return repoResult.code;
-
-    // Validated now so a typo or an ambiguous fixed-team setup fails here, not
-    // later in the worker after the task was queued.
-    const teamResult = resolveCredentialTeam(config, repoResult.repo.name, add.team);
-    if (!teamResult.ok) {
-      error(`❌ ${capitalize(teamResult.error)}.`);
-      if (teamResult.reason === "ambiguous") {
-        error("   Pick whose credentials the task uses with --team <name>.");
-      }
-      return 1;
-    }
-
-    const bodyResult = resolveInjectedBody(add, options, error);
-    if (!bodyResult.ok) return 1;
-    target = {
-      repo: repoResult.repo,
-      body: bodyResult.body,
-      lineage: resolveTaskLineage(add, options.env ?? process.env),
-      agent: options.agent,
-      ...(teamResult.team ? { credentialTeam: teamResult.team.name } : {}),
-    };
+    const resolved = resolveAddTarget(config, add, args, {
+      readStdin: options.readStdin ?? readStdin,
+      env: options.env ?? process.env,
+      ...(options.agent ? { agent: options.agent } : {}),
+    });
+    if (!resolved.ok) return fail(resolved.failure);
+    target = resolved.value;
   }
 
-  if (!(await checkAutomationAccess(selectedDir, status, error))) return 1;
+  const denied = await checkAutomationAccess(selectedDir, status);
+  if (denied) return fail(denied);
 
   // `"unknown"`: the lock was taken in another PID namespace (this command runs
   // inside a PID-isolated sandbox), so a live worker cannot be ruled out.
   const workerRunning: PidLiveness =
     LockManager.readLockStatus(selectedDir, ".worker.lock")?.running ?? false;
   if (workerRunning === false && add.wait) {
-    error("❌ --wait needs a running worker, but none is active for this workspace.");
-    error("   Start it with `devintern worker`, or drop --wait to enqueue durably.");
-    return 1;
+    return fail({
+      code: "no_worker",
+      message: "--wait needs a running worker, but none is active for this workspace.",
+      hints: ["   Start it with `devintern worker`, or drop --wait to enqueue durably."],
+    });
   }
 
   const store = new InjectedTaskStore(workspaceDbPath(selectedDir));
@@ -331,6 +207,8 @@ export async function runWorkerAdd(
     const context: TaskContext & { workerRunning: PidLiveness } = {
       store,
       selectedDir,
+      steps,
+      fail,
       workerRunning,
       log,
       error,
@@ -349,8 +227,10 @@ export async function runWorkerAdd(
       return await resumeTask(add.resume, context);
     }
     if (!target) {
-      error("❌ Could not resolve the task's repo and body.");
-      return 1;
+      return fail({
+        code: "unexpected_error",
+        message: "Could not resolve the task's repo and body.",
+      });
     }
     // `await` is load-bearing: without it the surrounding `finally` would
     // `store.close()` while `reportTask`/`waitForTask` is still polling.
@@ -359,7 +239,7 @@ export async function runWorkerAdd(
     // Filesystem/DB failures (including a sandbox denying writes to the
     // workspace state) must not escape as a minified stack trace: agents parse
     // stderr and the exit code, and the raw Node error is not actionable.
-    return reportEnqueueFailure(enqueueError, selectedDir, error);
+    return fail(enqueueFailure(enqueueError, selectedDir));
   } finally {
     store.close();
   }
@@ -371,26 +251,25 @@ export async function runWorkerAdd(
  *
  * @param cause - Error thrown while writing the prompt file or queue row.
  * @param workspaceDir - Workspace home, for the paths an operator must grant.
- * @param error - Failure sink.
- * @returns Exit code 1.
  */
-function reportEnqueueFailure(
-  cause: unknown,
-  workspaceDir: string,
-  error: (message: string) => void,
-): number {
+function enqueueFailure(cause: unknown, workspaceDir: string): CommandFailure {
   const detail = cause instanceof Error ? cause.message : String(cause);
   const code = (cause as NodeJS.ErrnoException | undefined)?.code;
-  error(`❌ Could not enqueue the task: ${detail}`);
-  if (code === "EACCES" || code === "EPERM" || code === "EROFS") {
-    error("   The workspace state must be writable by this process.");
-    error(
-      `   Grant write access to ${displayPath(injectedTasksDir(workspaceDir))} and ` +
-        `${displayPath(workspaceStateDir(workspaceDir))}`,
-    );
-    error("   (under a sandbox, add them to AGENT_SANDBOX_WRITABLE_PATHS).");
-  }
-  return 1;
+  const denied = code === "EACCES" || code === "EPERM" || code === "EROFS";
+  return {
+    code: denied ? "write_failed" : "unexpected_error",
+    message: `Could not enqueue the task: ${detail}`,
+    ...(denied
+      ? {
+          hints: [
+            "   The workspace state must be writable by this process.",
+            `   Grant write access to ${displayPath(injectedTasksDir(workspaceDir))} and ` +
+              `${displayPath(workspaceStateDir(workspaceDir))}`,
+            "   (under a sandbox, add them to AGENT_SANDBOX_WRITABLE_PATHS).",
+          ],
+        }
+      : {}),
+  };
 }
 
 /** Shared sinks + task state threaded through the enqueue/report/wait paths. */
@@ -409,6 +288,10 @@ interface TaskContext {
   waitPollIntervalMs?: number;
   store: InjectedTaskStore;
   selectedDir: string;
+  /** Workspace the next steps of a failure name. */
+  steps: StepContext;
+  /** Report a failure (stderr, plus the `--json` error object) and return its exit code. */
+  fail: (failure: CommandFailure) => number;
   /** `[defaults].dependency_mode` of the selected workspace. */
   dependencyModeDefault?: DependencyMode;
   /** Audit actor recorded on a new task. */
@@ -427,13 +310,7 @@ interface TaskContext {
 /** Create the markdown file + durable row, then optionally wait. */
 async function enqueueNewTask(
   add: AddOptions,
-  target: {
-    repo: RepoConfig;
-    body: string;
-    credentialTeam?: string;
-    lineage: TaskLineage;
-    agent?: AgentSelection;
-  },
+  target: AddTarget,
   ctx: TaskContext & { workerRunning: PidLiveness },
 ): Promise<number> {
   const { repo, body } = target;
@@ -466,9 +343,11 @@ async function enqueueNewTask(
     });
   } catch (dependencyError) {
     if (!(dependencyError instanceof InjectedTaskDependencyError)) throw dependencyError;
-    ctx.error(`❌ ${dependencyError.message}`);
-    ctx.error("   No task was enqueued.");
-    return 1;
+    return ctx.fail({
+      code: dependencyErrorCode(dependencyError.message),
+      message: dependencyError.message,
+      hints: ["   No task was enqueued."],
+    });
   }
   const { task, deduplicated, ignoredDependencies } = enqueued;
   if (deduplicated) {
@@ -629,7 +508,15 @@ function emitSettled(task: SettledTaskRow, deduplicated: boolean, ctx: TaskConte
     const detail = describeCancellation(task);
     const message = `${task.taskKey} was cancelled${detail ? ` ${detail}` : ""} before it ran`;
     if (ctx.json) {
-      ctx.log(JSON.stringify({ ...serialize(task), deduplicated, message, result }));
+      ctx.log(
+        JSON.stringify({
+          ...serialize(task),
+          deduplicated,
+          message,
+          result,
+          ...errorDetails("task_cancelled", ctx.steps, { taskKey: task.taskKey }),
+        }),
+      );
     } else {
       ctx.error(`⛔ ${message}`);
       for (const line of formatTaskResultLines(result)) ctx.error(line);
@@ -645,6 +532,9 @@ function emitSettled(task: SettledTaskRow, deduplicated: boolean, ctx: TaskConte
           ? { error: task.message ?? "task pipeline did not complete cleanly" }
           : {}),
         result,
+        ...(task.status === "failed"
+          ? errorDetails("task_failed", ctx.steps, { taskKey: task.taskKey })
+          : {}),
       }),
     );
   } else if (task.status === "failed") {
@@ -696,9 +586,11 @@ async function resumeTask(
   const { store, workerRunning } = ctx;
   const task = store.getByTaskKey(taskKey);
   if (!task) {
-    ctx.error(`❌ No ad-hoc task "${taskKey}" in this workspace.`);
-    ctx.error("   Enqueue it with `devintern worker add --title ...`.");
-    return 1;
+    return ctx.fail({
+      code: "not_found",
+      message: `No ad-hoc task "${taskKey}" in this workspace.`,
+      hints: ["   Enqueue it with `devintern worker add --title ...`."],
+    });
   }
   if (task.status === "pending" || task.status === "running") {
     ctx.status(`ℹ️  ${taskKey} is already ${task.status} (task #${task.id}); not re-queued.`);
@@ -716,11 +608,12 @@ async function resumeTask(
   if (task.status === "cancelled") {
     const detail = describeCancellation(task);
     if (!injectedTaskHasRun(workspaceDbPath(ctx.selectedDir), task)) {
-      ctx.error(
-        `❌ ${taskKey} was cancelled${detail ? ` ${detail}` : ""}; a cancelled task cannot be resumed.`,
-      );
-      ctx.error("   Enqueue it again with `devintern worker add --title ...`.");
-      return 1;
+      return ctx.fail({
+        code: "not_resumable",
+        message: `${taskKey} was cancelled${detail ? ` ${detail}` : ""}; a cancelled task cannot be resumed.`,
+        hints: ["   Enqueue it again with `devintern worker add --title ...`."],
+        nextSteps: [showTaskStep(ctx.steps, taskKey)],
+      });
     }
   }
 
@@ -728,14 +621,20 @@ async function resumeTask(
   // the same worktree. Re-queueing would force-remove that worktree underneath
   // it, so refuse until the operator confirms the process is gone.
   if (interruptedChildStillRunning(task)) {
-    ctx.error(`❌ ${injectedChildStillRunningMessage(taskKey, task.childPid!)}`);
-    return 1;
+    return ctx.fail({
+      code: "not_resumable",
+      message: injectedChildStillRunningMessage(taskKey, task.childPid!),
+      nextSteps: [showTaskStep(ctx.steps, taskKey)],
+    });
   }
 
   const revived = store.requeueSettled(taskKey, { includeCancelled: true });
   if (!revived) {
-    ctx.error(`❌ ${taskKey} could not be re-queued; it moved on. Reload and try again.`);
-    return 1;
+    return ctx.fail({
+      code: "conflict",
+      message: `${taskKey} could not be re-queued; it moved on. Reload and try again.`,
+      subject: { taskKey },
+    });
   }
   const pause = readHarnessPause(ctx.selectedDir);
   if (!ctx.json) {
@@ -772,7 +671,7 @@ async function resumeTask(
  */
 function failWait(
   ctx: TaskContext & { deduplicated: boolean; taskKey: string },
-  result: { id: number; repo?: string; error: string },
+  result: { id: number; repo?: string; error: string; details: ErrorDetails },
   errorLines: readonly string[],
 ): number {
   for (const line of errorLines) {
@@ -788,6 +687,7 @@ function failWait(
         deduplicated: ctx.deduplicated,
         error: result.error,
         ...(ctx.harnessPausedUntil ? { harnessPausedUntil: ctx.harnessPausedUntil } : {}),
+        ...result.details,
       }),
     );
   }
@@ -819,7 +719,9 @@ async function waitForTask(
   });
   const end = ends.get(id);
   if (!end) {
-    return failWait(ctx, { id, error: `Injected task #${id} disappeared while waiting.` }, []);
+    const error = `Injected task #${id} disappeared while waiting.`;
+    const details = errorDetails("not_found", ctx.steps, { taskKey: ctx.taskKey });
+    return failWait(ctx, { id, error, details }, []);
   }
   if (end.kind === "settled") return emitSettled(end.task, ctx.deduplicated, ctx);
   if (end.kind === "pruned") {
@@ -830,7 +732,8 @@ async function waitForTask(
     }
     return emitSettled({ ...end.task, taskKey: ctx.taskKey }, ctx.deduplicated, ctx);
   }
-  return failWait(ctx, { id, repo: end.repo, error: end.error }, end.lines);
+  const details = waitEndDetails(end, ctx.steps, [ctx.taskKey], readHarnessPause(ctx.selectedDir));
+  return failWait(ctx, { id, repo: end.repo, error: end.error, details }, end.lines);
 }
 
 /** Read all of stdin (used by `--body-file -`). */

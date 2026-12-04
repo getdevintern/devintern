@@ -16,12 +16,12 @@
 
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
+import { rawWorkspaceFlag, reportCommandFailure, stepContextFor } from "../cli/command-failure";
 import { InjectedTaskStore } from "../state/injected-tasks";
-import { cancelOutcomeSucceeded, cancelTaskAction } from "./cancel-task";
-import { resolveWorkspaceDir, workspaceConfigPath, workspaceDbPath } from "./paths";
+import { cancelFailureDetails, cancelOutcomeSucceeded, cancelTaskAction } from "./cancel-task";
+import { workspaceDbPath } from "./paths";
 
 /** Upper bound on a `--reason`, so the audit column stays a short note. */
 export const MAX_CANCEL_REASON_CHARS = 500;
@@ -166,20 +166,26 @@ export async function runWorkerCancel(
     return 0;
   }
   if (parsed.kind === "error") {
-    error(`❌ ${parsed.message}`);
-    error("   Run `devintern worker cancel --help` for usage.");
-    return 1;
+    return reportCommandFailure(
+      {
+        code: "invalid_arguments",
+        message: parsed.message,
+        hints: ["   Run `devintern worker cancel --help` for usage."],
+        subject: { command: "worker cancel" },
+      },
+      { json: args.includes("--json"), log, error },
+      stepContextFor(rawWorkspaceFlag(args)),
+    );
   }
 
-  const selectedDir = parsed.workspacePath
-    ? dirname(resolve(parsed.workspacePath))
-    : resolveWorkspaceDir();
-  const configPath = parsed.workspacePath
-    ? resolve(parsed.workspacePath)
-    : workspaceConfigPath(selectedDir);
+  const steps = stepContextFor(parsed.workspacePath);
+  const { workspaceDir: selectedDir, configPath } = steps;
   if (!existsSync(configPath)) {
-    error(`❌ No workspace.toml at ${configPath}.`);
-    return 1;
+    return reportCommandFailure(
+      { code: "no_workspace", message: `No workspace.toml at ${configPath}.` },
+      { json: parsed.json, log, error },
+      steps,
+    );
   }
 
   const status = (message: string) => (parsed.json ? error(message) : log(message));
@@ -205,6 +211,7 @@ export async function runWorkerCancel(
           taskKey: report.taskKey,
           outcome: report.outcome,
           message: report.message,
+          ...(ok ? {} : cancelFailureDetails(report, steps)),
         }),
       );
       if (!ok) error(`❌ ${report.message}`);
@@ -221,8 +228,14 @@ export async function runWorkerCancel(
     }
     return ok ? 0 : 1;
   } catch (cause) {
-    error(`❌ Could not cancel ${parsed.taskKey}: ${(cause as Error).message}`);
-    return 1;
+    return reportCommandFailure(
+      {
+        code: "request_failed",
+        message: `Could not cancel ${parsed.taskKey}: ${(cause as Error).message}`,
+      },
+      { json: parsed.json, log, error },
+      steps,
+    );
   } finally {
     store.close();
   }

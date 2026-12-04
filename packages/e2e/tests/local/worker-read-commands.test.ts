@@ -427,10 +427,22 @@ test.skipIf(!builtCli)(
       const badLevel = await worker.runCli(["worker", "logs", "--level", "debug", "--json"]);
       expect(badLevel.exitCode).toBe(1);
       expect(badLevel.stderr).toContain("level must be one of: all, info, warn, error");
-      const unknownRun = await worker.runCli(["worker", "runs", "show", "999999", "--json"]);
-      expect(unknownRun.exitCode).toBe(1);
-      expect(unknownRun.stdout).toBe("");
-      expect(unknownRun.stderr).toContain("run 999999 not found");
+      for (const sub of ["show", "logs", "artifacts"]) {
+        const unknownRun = await worker.runCli(["worker", "runs", sub, "999999", "--json"]);
+        expect({ sub, exitCode: unknownRun.exitCode }).toEqual({ sub, exitCode: 1 });
+        expect(unknownRun.stderr).toContain("run 999999 not found");
+        expect(JSON.parse(unknownRun.stdout)).toEqual({
+          error: "run 999999 not found",
+          errorCode: "not_found",
+          nextSteps: [expect.objectContaining({ id: "list-runs" })],
+        });
+        const textRun = await worker.runCli(["worker", "runs", sub, "999999"]);
+        expect({ sub, exitCode: textRun.exitCode, stdout: textRun.stdout }).toEqual({
+          sub,
+          exitCode: 1,
+          stdout: "",
+        });
+      }
 
       expect(proxy.requests()).toEqual([]);
     } finally {

@@ -536,8 +536,35 @@ describe("devintern worker read-only dashboard commands", () => {
     ] as [WorkerReadCommand, string[], string][]) {
       const result = run(command, [...args, "--json"]);
       expect(result.code).toBe(1);
-      expect(result.stdout).toBe("");
       expect(result.stderr).toContain(message);
+      if (command === "runs" && args[0] === "show") {
+        // Run-detail reads print one machine-readable failure object.
+        expect(JSON.parse(result.stdout)).toMatchObject({
+          error: expect.stringContaining(message),
+          errorCode: expect.any(String),
+          nextSteps: expect.any(Array),
+        });
+      } else {
+        expect(result.stdout).toBe("");
+      }
+    }
+  });
+
+  test("runs show|logs|artifacts of an unknown run fail with not_found, with and without --json", () => {
+    for (const sub of ["show", "logs", "artifacts"]) {
+      const text = run("runs", [sub, "99999"]);
+      expect({ sub, code: text.code, stdout: text.stdout }).toEqual({ sub, code: 1, stdout: "" });
+      expect(text.stderr).toContain("run 99999 not found");
+      const json = run("runs", [sub, "99999", "--json"]);
+      expect(json.code).toBe(1);
+      const document = JSON.parse(json.stdout) as {
+        error: string;
+        errorCode: string;
+        nextSteps: { id: string; command: string }[];
+      };
+      expect(document.error).toBe("run 99999 not found");
+      expect(document.errorCode).toBe("not_found");
+      expect(document.nextSteps[0]?.command).toStartWith("devintern worker runs --json");
     }
   });
 

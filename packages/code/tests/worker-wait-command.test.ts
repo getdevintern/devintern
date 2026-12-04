@@ -166,6 +166,17 @@ describe("runWorkerWait", () => {
         { taskKey: "local-b", status: "pending" },
       ],
       timedOut: false,
+      errorCode: "task_failed",
+      nextSteps: [
+        expect.objectContaining({
+          id: "show-task",
+          command: expect.stringMatching(/^devintern worker task show local-a --json --workspace /),
+        }),
+        expect.objectContaining({
+          id: "resume-task",
+          command: expect.stringMatching(/^devintern worker add --resume local-a --json/),
+        }),
+      ],
     });
   });
 
@@ -182,6 +193,13 @@ describe("runWorkerWait", () => {
         },
       ],
       timedOut: true,
+      errorCode: "wait_timeout",
+      nextSteps: [
+        expect.objectContaining({
+          id: "wait",
+          command: expect.stringMatching(/^devintern worker wait local-slow --json --workspace /),
+        }),
+      ],
     });
     expect(result.err.join("\n")).toContain("raise --timeout");
   });
@@ -191,7 +209,18 @@ describe("runWorkerWait", () => {
     const result = await wait(["local-a", "local-nope", "local-gone", "--json"]);
     expect(result.code).toBe(WAIT_USAGE_EXIT_CODE);
     expect(result.err[0]).toContain("Unknown ad-hoc task keys: local-nope, local-gone");
-    expect(JSON.parse(result.out[0]!)).toMatchObject({ unknown: ["local-nope", "local-gone"] });
+    expect(JSON.parse(result.out[0]!)).toMatchObject({
+      tasks: [],
+      timedOut: false,
+      unknown: ["local-nope", "local-gone"],
+      error: "Unknown ad-hoc task keys: local-nope, local-gone",
+      errorCode: "not_found",
+      nextSteps: [
+        expect.objectContaining({
+          command: expect.stringContaining("devintern worker queue --json"),
+        }),
+      ],
+    });
   });
 
   test("mixed outcomes: a failure wins over a cancellation; cancelled alone exits 3", async () => {

@@ -6,11 +6,11 @@
  */
 
 import { existsSync } from "node:fs";
-import { dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
-import { clearHarnessLimitAction } from "../worker/harness-limit";
-import { resolveWorkspaceDir, workspaceConfigPath, workspaceDbPath } from "./paths";
+import { rawWorkspaceFlag, reportCommandFailure, stepContextFor } from "../cli/command-failure";
+import { clearHarnessLimitAction, clearLimitFailureDetails } from "../worker/harness-limit";
+import { workspaceDbPath } from "./paths";
 
 export interface WorkerHarnessCommandOptions {
   log?: (message: string) => void;
@@ -109,19 +109,25 @@ export async function runWorkerHarnessCommand(
     return 0;
   }
   if (parsed.kind === "error") {
-    error(`❌ ${parsed.message}`);
-    error("   Run `devintern worker harness clear-limit --help` for usage.");
-    return 1;
+    return reportCommandFailure(
+      {
+        code: "invalid_arguments",
+        message: parsed.message,
+        hints: ["   Run `devintern worker harness clear-limit --help` for usage."],
+        subject: { command: "worker harness clear-limit" },
+      },
+      { json: args.includes("--json"), log, error },
+      stepContextFor(rawWorkspaceFlag(args)),
+    );
   }
-  const selectedDir = parsed.workspacePath
-    ? dirname(resolve(parsed.workspacePath))
-    : resolveWorkspaceDir();
-  const configPath = parsed.workspacePath
-    ? resolve(parsed.workspacePath)
-    : workspaceConfigPath(selectedDir);
-  if (!existsSync(configPath)) {
-    error(`❌ No workspace.toml at ${configPath}.`);
-    return 1;
+  const steps = stepContextFor(parsed.workspacePath);
+  const selectedDir = steps.workspaceDir;
+  if (!existsSync(steps.configPath)) {
+    return reportCommandFailure(
+      { code: "no_workspace", message: `No workspace.toml at ${steps.configPath}.` },
+      { json: parsed.json, log, error },
+      steps,
+    );
   }
   const outcome = await clearHarnessLimitAction({
     workspaceDir: selectedDir,
@@ -132,8 +138,16 @@ export async function runWorkerHarnessCommand(
     ...(options.waitMs !== undefined ? { waitMs: options.waitMs } : {}),
   });
   if (!outcome.ok) {
-    if (parsed.json)
-      log(JSON.stringify({ harness: parsed.harness, cleared: false, error: outcome.error }));
+    if (parsed.json) {
+      log(
+        JSON.stringify({
+          harness: parsed.harness,
+          cleared: false,
+          error: outcome.error,
+          ...clearLimitFailureDetails(outcome, parsed.harness, steps),
+        }),
+      );
+    }
     error(`❌ ${outcome.error}`);
     return 1;
   }

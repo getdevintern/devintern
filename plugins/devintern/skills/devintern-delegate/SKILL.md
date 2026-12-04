@@ -25,6 +25,16 @@ When the `devintern` MCP server is connected (`devintern mcp`; its tools include
 - The MCP server runs where it was started. For a remote worker (next section), use the CLI over SSH unless the server was added as `ssh <host> devintern mcp`.
 - Without the MCP server, or when a tool is missing from it (older CLI), use the CLI commands below.
 
+## When a command or tool fails
+
+Before reporting a blocker, read the failure's `errorCode` and `nextSteps`. With `--json`, every failing delegation or queue command (`worker add`, `wait`, `task show|update`, `cancel`, `harness clear-limit`, `runs show|logs|artifacts`) still prints one JSON object on stdout with those two fields; a failed MCP tool call returns `{ errorCode, message, nextSteps }` as `structuredContent`.
+
+- Branch on `errorCode`, not on the message text. The codes and exit codes are listed in [Delegation Errors and Exit Codes](https://devintern.com/docs/code/delegation-errors).
+- Follow `nextSteps` in order. Each `command` runs as written on the worker host (over SSH for a remote worker). Run it yourself when it only reads state or retries the same request with a fix the step names, such as the closest repo for `unknown_repo` or `--team` for `unknown_team`. Ask the user first when the step changes something they did not ask for: starting or installing the worker service (`no_worker`), signing in (`not_entitled`), clearing a usage limit (`harness_paused`), cancelling a task, or resuming one.
+- A step with a `url` needs a person in a browser: give the user the link instead of opening it.
+- Report a blocker only when no step applies or the steps did not fix it; then name the `errorCode` and what you ran.
+- Older CLIs print no `errorCode`; fall back to stderr and the exit code.
+
 ## Local or remote worker
 
 `devintern worker add` must run on the machine that runs the worker. The worker is remote when the user names an SSH host for it, or when `DEVINTERN_WORKER_SSH` is set in your environment (a skill convention; the CLI does not read it). In that case run every step below on that host: `ssh <host> '<command>'` for each `devintern` command and each workspace read, with paths such as `~/.devintern/workspace.toml` and `--workspace` resolved on the host. Do not look for a local install or local workspace in remote mode, and do not install DevIntern locally to work around a remote problem.
@@ -61,7 +71,7 @@ devintern worker add --repo backend \
 
 Replace the example repo, file, title, and key with the actual task values. Add `--workspace /absolute/path/to/workspace.toml` when using a nondefault workspace. `--body-file -` reads the brief from stdin. Use a stable idempotency key for retries of the same intended dispatch, and different keys for distinct work.
 
-- `--json` reserves stdout for one result object with `id`, `taskKey`, `repo`, `status`, and `deduplicated`; human diagnostics go to stderr. When every harness in the worker's `AGENT_HARNESS` chain is usage-limited, the object also has `harnessPausedUntil` (ISO-8601): the task is queued but cannot start before that time. Check the exit code as well as the result. Validation failures may have no result object.
+- `--json` reserves stdout for one result object with `id`, `taskKey`, `repo`, `status`, and `deduplicated`; human diagnostics go to stderr. When every harness in the worker's `AGENT_HARNESS` chain is usage-limited, the object also has `harnessPausedUntil` (ISO-8601): the task is queued but cannot start before that time. Check the exit code as well as the result. A validation failure prints `{ error, errorCode, nextSteps }` instead (see "When a command or tool fails").
 - Without `--wait`, success means the task was durably enqueued, not implemented. It remains queued if the daemon is stopped. Do not start a daemon implicitly just because a task is pending.
 - Deduplication applies only while the matching task is pending or running. Reusing a key after settlement creates another occurrence. It is not permanent exactly-once delivery; do not blindly resubmit after an ambiguous response.
 - Injected tasks bypass quiet hours. They inherit `[defaults].worker_task_args`, whose default is `--create-pr`; dispatch can therefore start work immediately and open a PR. They use the worker's automation entitlement.
