@@ -36,6 +36,7 @@ import type {
 } from "./harness-turn";
 import { buildFirstTurnPrompt, buildResumedTurnPrompt } from "./prompt";
 import { AssistantProposals } from "./proposal-actions";
+import { readPlanView } from "../plans/plan-view";
 import { createProposalPartMapper, DEVINTERN_MCP_SERVER } from "./proposal-parts";
 import { installAssistantSkills } from "./skills";
 import { selectAssistantHarness, workerHarnessChain, workspaceFileView } from "./selection";
@@ -248,7 +249,10 @@ export class AssistantService {
       request.chatId,
       messageId,
       harness,
-      createProposalPartMapper((id) => proposalStore.get(id)),
+      createProposalPartMapper(
+        (id) => proposalStore.get(id),
+        (id) => readPlanView(this.options.workspaceDir, id),
+      ),
     );
     const chatDir = this.chatDir(request.chatId);
     let chat: AssistantChat;

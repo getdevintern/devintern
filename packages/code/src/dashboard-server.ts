@@ -31,6 +31,7 @@ import {
   handleWorkerStatus,
 } from "./lib/observability/dashboard-api";
 import { handleOverview } from "./lib/observability/dashboard-overview";
+import { DashboardPlans } from "./lib/observability/dashboard-plans";
 import { DashboardNotifications } from "./lib/observability/dashboard-notifications";
 import { handleSources } from "./lib/observability/dashboard-sources";
 import { handleQueuedWork } from "./lib/observability/queued-work";
@@ -301,6 +302,7 @@ export function startDashboardServer(
   // Notifications live in the durable queue DB, which is the workspace DB a
   // `--workspace` worker writes to; run history and the queue can differ.
   const notifications = new DashboardNotifications(data.queueDbPath);
+  const plans = new DashboardPlans(data.workspaceDir);
   const assistant = new AssistantService({
     ...options.assistant,
     // Proposed automation runs start in this process, like the Run now button.
@@ -383,6 +385,10 @@ export function startDashboardServer(
       return assistantWrite;
     }
     const actor = dashboardCallerActor(caller);
+    const planWrite = await plans.routeWrite(pathname, actor, () => readJsonBody(request));
+    if (planWrite) {
+      return planWrite;
+    }
     const retry = pathname.match(runRetryPattern);
     if (retry) {
       return handleRetryRun(data, retry[1], options.retryDeps, actor);
@@ -446,6 +452,10 @@ export function startDashboardServer(
     const notificationRead = notifications.routeGet(pathname, params);
     if (notificationRead) {
       return json(notificationRead);
+    }
+    const planRead = plans.routeGet(pathname, params);
+    if (planRead) {
+      return json(planRead);
     }
     return assistantRoutes.route(request, pathname, access);
   };

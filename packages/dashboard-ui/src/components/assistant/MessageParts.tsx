@@ -12,9 +12,15 @@ import { Response } from "@/components/ai/response";
 import { Tool } from "@/components/ai/tool";
 import type { ToolState } from "@/components/ai/tool";
 import { contextLabel, messageContext } from "@/lib/assistant-context";
-import { isProposalPartType, parseProposalPart } from "@/lib/assistant-proposals";
+import {
+  isPlanPartType,
+  isProposalPartType,
+  parsePlanPart,
+  parseProposalPart,
+} from "@/lib/assistant-proposals";
 
 import { ContextChip } from "./ContextChip";
+import { PlanCard } from "./PlanCard";
 import { ProposalCard } from "./ProposalCards";
 
 type Part = UIMessage["parts"][number];
@@ -36,6 +42,15 @@ function PartView({ part, role, streaming }: { part: Part; role: string; streami
         output={part.state === "output-available" ? part.output : undefined}
         errorText={part.state === "output-error" ? part.errorText : undefined}
       />
+    );
+  }
+  if (isPlanPartType(part.type)) {
+    const plan = parsePlanPart(part);
+    if (plan) return <PlanCard plan={plan} />;
+    return (
+      <p className="text-xs text-subtle-foreground" aria-live="polite">
+        Preparing a plan…
+      </p>
     );
   }
   if (isProposalPartType(part.type)) {

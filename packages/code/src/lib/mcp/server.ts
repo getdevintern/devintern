@@ -12,6 +12,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { VERSION } from "../cli/bootstrap";
 import { registerDelegationTools } from "./delegation-tools";
+import { registerPlanTools } from "./plan-tools";
 import { registerProposalTools } from "./proposal-tools";
 import { registerReadTools } from "./read-tools";
 import { registerTaskTools } from "./task-tools";
@@ -30,6 +31,9 @@ const INSTRUCTIONS = [
   "Existing ad-hoc tasks are controlled directly: get_task for the full brief, update_task to adjust",
   "a pending task (pass expectedEditCount from get_task), cancel_task to stop one, and",
   "clear_harness_limit when a harness is wrongly marked usage-limited.",
+  "For multi-task work with dependencies, propose_plan stores a draft plan (goal, shared contract,",
+  "tasks with briefs and dependsOn); a person enqueues it from the dashboard, or enqueue_plan does",
+  "once they agree. Track it with get_plan, list_plans, and cancel_plan.",
   "Call get_usage_status before long work: when allPaused is true the agent subscription is rate-limited.",
 ].join(" ");
 
@@ -44,5 +48,6 @@ export function createDevinternMcpServer(ctx: McpContext): McpServer {
   registerProposalTools(server, ctx);
   registerTaskTools(server, ctx);
   registerDelegationTools(server, ctx);
+  registerPlanTools(server, ctx);
   return server;
 }

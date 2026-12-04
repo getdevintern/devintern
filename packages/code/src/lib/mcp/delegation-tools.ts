@@ -151,7 +151,7 @@ function workerAddArgs(
 }
 
 /** Why delegation is refused here, or undefined when `delegate_task` may enqueue. */
-function delegationRefusal(ctx: McpContext): CallToolResult | undefined {
+export function delegationRefusal(ctx: McpContext): CallToolResult | undefined {
   const policy = loadWorkspaceMcpSettings(ctx.workspaceDir);
   if (!policy.ok) {
     return codedError(

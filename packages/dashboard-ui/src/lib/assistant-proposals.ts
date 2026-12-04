@@ -90,3 +90,73 @@ export function parseProposalPart(part: unknown): Proposal | null {
       return null;
   }
 }
+
+/** Tool part type of the plan card (`propose_plan`). */
+export const PLAN_PART_TYPE = "tool-proposePlan";
+
+/** One task of a proposed plan, as the card lists it. */
+export interface PlanProposalTask {
+  localId: string;
+  title: string;
+  repo: string;
+  dependsOn: string[];
+  dependencyMode?: string;
+}
+
+/** A plan the assistant proposed; the card enqueues it by id. */
+export interface PlanProposal {
+  planId: string;
+  title: string;
+  goal: string;
+  contract: string;
+  warnings: string[];
+  tasks: PlanProposalTask[];
+  /** Tool call id, stable across re-renders of the streaming message. */
+  toolCallId: string;
+}
+
+/** Whether a part type is the plan tool. */
+export function isPlanPartType(type: string): boolean {
+  return type === PLAN_PART_TYPE;
+}
+
+function stringList(value: unknown): string[] | null {
+  return Array.isArray(value) && value.every((item) => typeof item === "string")
+    ? (value as string[])
+    : null;
+}
+
+function parsePlanTask(value: unknown): PlanProposalTask | null {
+  if (!isRecord(value)) return null;
+  const fields = strings(value, ["localId", "title", "repo"]);
+  const dependsOn = stringList(value.dependsOn);
+  if (!fields || !dependsOn) return null;
+  return {
+    ...fields,
+    dependsOn,
+    ...(typeof value.dependencyMode === "string" ? { dependencyMode: value.dependencyMode } : {}),
+  };
+}
+
+/**
+ * The plan a `tool-proposePlan` part carries, or null while its input is
+ * still streaming or when it is malformed.
+ *
+ * @param part - A `UIMessage` part (any shape)
+ */
+export function parsePlanPart(part: unknown): PlanProposal | null {
+  if (!isRecord(part) || part.type !== PLAN_PART_TYPE) return null;
+  if (part.state === "input-streaming" || !isRecord(part.input)) return null;
+  const fields = strings(part.input, ["planId", "title", "goal", "contract"]);
+  const warnings = stringList(part.input.warnings);
+  const rawTasks = part.input.tasks;
+  if (!fields || fields.planId === "" || !warnings || !Array.isArray(rawTasks)) return null;
+  const tasks = rawTasks.map(parsePlanTask);
+  if (tasks.some((task) => task === null)) return null;
+  return {
+    ...fields,
+    warnings,
+    tasks: tasks as PlanProposalTask[],
+    toolCallId: typeof part.toolCallId === "string" ? part.toolCallId : "",
+  };
+}
