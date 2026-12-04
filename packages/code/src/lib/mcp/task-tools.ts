@@ -118,7 +118,7 @@ function registerUpdateTask(server: McpServer, ctx: McpContext): void {
         "made meanwhile is not overwritten. Same as `devintern worker task update`.",
       inputSchema: {
         taskKey: TaskKey,
-        title: z.string().max(200).optional(),
+        title: z.string().max(200).optional().describe("New task title (at most 200 characters)"),
         body: z
           .string()
           .optional()
@@ -127,10 +127,15 @@ function registerUpdateTask(server: McpServer, ctx: McpContext): void {
         removeAfter: z.array(z.string()).optional().describe("Dependencies to remove"),
         clearAfter: z.boolean().optional().describe("Drop every dependency first"),
         dependencyMode: DependencyMode,
-        harness: z.string().optional(),
-        model: z.string().optional(),
-        effort: z.string().optional(),
-        expectedEditCount: z.number().int().min(0).optional(),
+        harness: z.string().optional().describe("Pin the task to this agent harness"),
+        model: z.string().optional().describe("Pin the task to this model"),
+        effort: z.string().optional().describe("Reasoning effort: low, medium, or high"),
+        expectedEditCount: z
+          .number()
+          .int()
+          .min(0)
+          .optional()
+          .describe("editCount from get_task; the edit is refused if the task changed since"),
       },
       outputSchema: withToolError(z.looseObject({ taskKey: z.string(), outcome: z.string() })),
       annotations: ACTS,

@@ -85,7 +85,9 @@ export const DependencyMode = z
 const DELEGATE_DESCRIPTION = [
   "Enqueue an ad-hoc task for a workspace repo, exactly like `devintern worker add --json`:",
   "a DevIntern worker implements it in its own checkout and usually opens a PR.",
-  "Use it only for work the user agreed to hand off, preferably independent pieces that can be",
+  "Choose it over propose_task (and propose_plan) when `[mcp].allow_direct_delegation` is on and",
+  "you are a coding agent handing off work the user agreed to; when a human must approve first,",
+  "use propose_task instead. Prefer independent pieces that can be",
   "reviewed separately. The brief must be self-contained: the worker does not see this chat,",
   "uncommitted edits, or local-only files, so include the goal, relevant files, acceptance",
   "criteria, scope limits, and verification commands, and push commits it depends on.",
@@ -224,7 +226,7 @@ function registerDelegateTask(server: McpServer, ctx: McpContext): void {
           ),
         dependencyMode: DependencyMode,
         harness: z.string().optional().describe("Pin the run to this agent harness"),
-        model: z.string().optional(),
+        model: z.string().optional().describe("Pin the run to this model"),
         effort: z.string().optional().describe("Reasoning effort: low, medium, or high"),
       },
       outputSchema: withToolError(
@@ -304,7 +306,10 @@ function registerWaitForTasks(server: McpServer, ctx: McpContext): void {
       description: WAIT_DESCRIPTION,
       inputSchema: {
         taskKeys: TaskKeys,
-        mode: z.enum(["all", "any"]).default("all"),
+        mode: z
+          .enum(["all", "any"])
+          .default("all")
+          .describe("all returns when every task has settled; any as soon as one has"),
         timeoutSeconds: z
           .number()
           .int()
@@ -377,15 +382,32 @@ function registerListMyTasks(server: McpServer, ctx: McpContext): void {
       title: "List my delegated tasks",
       description: LIST_DESCRIPTION,
       inputSchema: {
-        parentRunId: z.number().int().positive().optional(),
-        idempotencyKeyPrefix: z.string().min(1).max(200).optional(),
+        parentRunId: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe("Only tasks delegated by this DevIntern run id"),
+        idempotencyKeyPrefix: z
+          .string()
+          .min(1)
+          .max(200)
+          .optional()
+          .describe("Only tasks whose idempotencyKey starts with this prefix"),
         sinceMinutes: z
           .number()
           .int()
           .positive()
           .max(60 * 24 * 90)
-          .optional(),
-        limit: z.number().int().min(1).max(MAX_LISTED_TASKS).default(20),
+          .optional()
+          .describe("Only tasks created in the last this many minutes (at most 90 days)"),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(MAX_LISTED_TASKS)
+          .default(20)
+          .describe("Maximum tasks to return (default 20)"),
       },
       outputSchema: withToolError(
         z.looseObject({

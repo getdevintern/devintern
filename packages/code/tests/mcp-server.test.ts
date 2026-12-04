@@ -196,6 +196,22 @@ describe("devintern mcp", () => {
     rmSync(fixture.workspaceDir, { recursive: true, force: true });
   });
 
+  test("every tool and every input property has a description", async () => {
+    const { tools } = await client.listTools();
+    const missing: string[] = [];
+    for (const tool of tools) {
+      if (!tool.description?.trim()) missing.push(tool.name);
+      const properties = (tool.inputSchema.properties ?? {}) as Record<
+        string,
+        { description?: string }
+      >;
+      for (const [name, schema] of Object.entries(properties)) {
+        if (!schema.description?.trim()) missing.push(`${tool.name}.${name}`);
+      }
+    }
+    expect(missing).toEqual([]);
+  });
+
   test("lists every read, workspace, proposal, queue-control, and delegation tool", async () => {
     const { tools } = await client.listTools();
     expect(tools.map((tool) => tool.name).sort()).toEqual(
