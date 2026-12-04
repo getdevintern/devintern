@@ -12,11 +12,7 @@ import { PROBE_TIMEOUT_MS, defaultProbe, withTimeout } from "@devintern/task-tra
 import { upsertEnvVars } from "@devintern/utils";
 
 import { redactUrlCredentials } from "../observability/dashboard-workspace";
-import {
-  DEVINTERN_LABEL,
-  defaultTaskQuery,
-  trackersSupportingPolling,
-} from "../trackers/capabilities";
+import { DEVINTERN_LABEL, defaultTaskQuery } from "../trackers/capabilities";
 import { trackerRequiredEnv } from "../trackers/manager";
 import { Utils } from "../utils";
 import { detectCheckoutBranches } from "../workspace/checkout-branches";
@@ -356,30 +352,8 @@ export interface PlanDraft {
   configSnapshot: string | null;
   existing?: WorkspaceConfig;
   repo?: Plan["repo"];
-}
-
-/** Tracker step: check `--tracker` and read `--env-file`. Touches nothing on disk. */
-export function planTracker(
-  args: NonInteractiveInitArgs,
-  cwd: string,
-): { ok: true; draft: PlanDraft } | PlanFailure {
-  const supported = trackersSupportingPolling();
-  const flagTracker = args.tracker?.trim().toLowerCase();
-  if (flagTracker && !supported.includes(flagTracker)) {
-    return {
-      ok: false,
-      code: "unsupported_tracker",
-      error: `Unsupported --tracker "${args.tracker}". Supported trackers: ${supported.join(", ")}.`,
-    };
-  }
-  const draft: PlanDraft = { flagTracker, envFileValues: {}, configSnapshot: null };
-  if (args.envFile) {
-    draft.envFilePath = resolve(cwd, args.envFile);
-    const read = readEnvFile(draft.envFilePath);
-    if (!read.ok) return { ...read, code: "env_file_unreadable" };
-    draft.envFileValues = read.values;
-  }
-  return { ok: true, draft };
+  /** `--tracker try`: the Markdown tasks folder the suggested tasks go to. */
+  trial?: { tasksDir: string };
 }
 
 /** Workspace step: read the existing workspace.toml and resolve `--repo-from-cwd`. */

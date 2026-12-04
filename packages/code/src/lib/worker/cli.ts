@@ -313,7 +313,7 @@ const WORKER_INIT_USAGE = [
   "Non-interactive mode (coding agents, scripts, SSH without a TTY):",
   "  --non-interactive   Set up from flags; never prompts (signs in only with --sign-in,",
   "                      installs the service only with --start)",
-  "  --tracker <id>      Tracker the worker polls (jira, linear, github, ...)",
+  "  --tracker <id>      Tracker the worker polls (jira, linear, github, ...), or `try` for\n                      Markdown tasks the agent suggests for this repo (see docs)",
   "  --task-query <q>    Ready-tasks query, written to [defaults].task_query; a new",
   "                      workspace defaults to open tickets labeled devintern (every",
   "                      tracker except asana and markdown)",
@@ -383,8 +383,10 @@ async function runWorkerInitNonInteractive(args: string[]): Promise<never> {
     // Load .env before any analytics call so its telemetry opt-out applies.
     loadEnvironment();
     trackWorkerInitStarted("non_interactive");
+    const { runReadOnlyScan } = await import("../init/try-runtime");
     report = await runNonInteractiveWorkerInit(parsed.args, {
       log: json ? undefined : (message) => console.log(message),
+      tryMode: { scan: runReadOnlyScan },
     });
   } catch (error) {
     // Still emit a (redacted) failure document so --json stdout stays parseable.
@@ -466,6 +468,7 @@ export async function runInteractiveWorkerInit(args: string[]): Promise<number> 
   const { defaultDevinternLabelOps } = await import("../init/worker-init-label");
   const { defaultSampleTicketOps } = await import("../init/worker-init-first-task");
   const { isInteractive } = await import("../init/wizard");
+  const { defaultTryDeps } = await import("../init/try-runtime");
   if (!isInteractive(args, process.stdin)) {
     console.log("❌ 'devintern worker init' needs a terminal for its prompts.");
     console.log("   Without one, use the flag-driven mode, for example:");
@@ -489,6 +492,7 @@ export async function runInteractiveWorkerInit(args: string[]): Promise<number> 
       },
       devinternLabelOps: defaultDevinternLabelOps,
       firstTask: { sampleTicketOps: defaultSampleTicketOps },
+      tryMode: defaultTryDeps(),
       dryRunQuery: async (query) => {
         // A fresh client each time: going back to the tracker step can change the credentials.
         trackerManager.reset();

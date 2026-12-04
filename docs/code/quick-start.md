@@ -69,7 +69,7 @@ devintern init
 
 In a checkout that is not set up yet, it first asks how you want to run tickets. Choose **1) Automatically with a worker** (the default) to start the worker setup; `devintern worker init` opens the same wizard directly. If you already set the repository up for manual runs, run `devintern worker init` here instead: it reuses the tracker settings it saved and turns the manual-only entry into a worker repository. The wizard first checks this machine: the agent CLI from step 1, git, and whether a background service can be installed. If the agent CLI or git is missing, it tells you right away how to install it, and you can continue anyway or stop. When you have not set `AGENT_HARNESS` and Claude Code is missing or signed out, but Codex, OpenCode, or Cursor is installed and signed in, it offers the first of them (in that order) (`Use Codex (signed in) as the agent? [Y/n]`) and saves `AGENT_HARNESS` to `~/.devintern/.env` when you accept. `worker init --non-interactive` makes the same choice on its own only when exactly one such agent is ready, and lists it in the `agent-selected` check of the `--json` report. DevIntern never installs an agent or signs you in to one. It then asks for:
 
-1. Your tracker and its token. Press Enter to take the default shown in the prompt: GitHub Issues when `origin` is on GitHub and a `GITHUB_TOKEN` or signed-in `gh` is available, GitLab when `origin` is on GitLab and `GITLAB_TOKEN` is set, otherwise Markdown files. It links to the page where you create the token and checks the connection.
+1. Your tracker and its token. Press Enter to take the default shown in the prompt: GitHub Issues when `origin` is on GitHub and a `GITHUB_TOKEN` or signed-in `gh` is available, GitLab when `origin` is on GitLab and `GITLAB_TOKEN` is set, otherwise **Try it on this repo first (no tracker needed)** (see below). It links to the page where you create the token and checks the connection.
 2. The ready-tasks query: which tickets the worker picks up. Press Enter to pick up open tickets labeled `devintern` (for example `is:open label:devintern` on GitHub Issues; `status=todo` for Markdown files), or type your own query; keep it narrow at first. On GitHub and GitLab it offers to create the `devintern` label if it is missing.
 3. Nothing about worker settings: a new workspace gets the recommended ones (no CI repair, automatic conflict resolution, task pickup at any hour, no Sentry project). Change them in `~/.devintern/workspace.toml`, or run `devintern worker init --customize` to choose each one and add a Sentry project.
 4. "Sign in with GitHub to start your 14-day Worker Pilot": one question that starts the [14-day free Worker Pilot](./worker.md#worker-pilot-and-licenses) (no card required) and pairs the [relay](./relay.md), so PR reviews reach the worker in seconds. For a GitHub repository it opens the DevIntern AI App install page (on a machine with no display, or over SSH, it prints the address instead) and waits for you to approve it. Press Enter during either wait to skip; `devintern worker login github` signs you in later, and `devintern worker connect github --status` finishes an App approval you gave after skipping. To sign in with Google, X or email instead, skip the step and run `devintern worker login <method>`. You are not asked when you are already signed in or have a `LICENSE_KEY`. Add `--no-relay` to keep polling only.
@@ -77,7 +77,17 @@ In a checkout that is not set up yet, it first asks how you want to run tickets.
 
 Your answers are saved in `~/.devintern/`; nothing is written into your checkout. Re-run `devintern worker init` at any time: it keeps your answers as defaults and finishes a setup that stopped partway, including one you stopped with Ctrl+C.
 
-No tracker account yet? Choose **Markdown files**. Tasks are read from a folder and need no credentials; setup creates the folder if it does not exist yet. See [Markdown File Tasks](./markdown-tasks.md).
+### Try it on this repo first (no tracker needed)
+
+No tracker token? Press Enter on **Try it on this repo first**. It needs no account and no sign-in for the first run:
+
+1. Your agent reads the repository once, read-only, and proposes three small tasks (a TODO worth doing, a missing test, a lint warning, a stale doc reference). They are written as Markdown task files under `~/.devintern/try/<repo>/tasks`, never in your checkout. If the scan fails or finds nothing, you get a small docs-only sample (a note in `CONTRIBUTING.md`) instead.
+2. Enter runs the first task now, in your terminal, like `devintern <task> --create-pr`. Interactive runs are free. Without a GitHub token the branch stays in your checkout and the output says how to push it.
+3. Afterwards: "Let the worker do the other 2 in the background? [Y/n]". Yes continues with the single sign-in for the [14-day Worker Pilot](./worker.md#worker-pilot-and-licenses) and the service install, and the worker picks up the remaining tasks. No stops and prints `devintern worker init` to continue later.
+
+Agents and scripts use `devintern worker init --non-interactive --tracker try --repo-from-cwd --json`: it writes the suggested tasks, lists them in the `trial` field and a `run-first-task` next step, and never runs them. Run the next step in a terminal.
+
+Prefer plain files? Choose **Markdown files** instead: tasks are read from a folder you pick and need no credentials. See [Markdown File Tasks](./markdown-tasks.md).
 
 ## 3. Start the worker in the background
 
@@ -93,7 +103,7 @@ From then on the worker polls your tracker every 60 seconds for tickets that mat
 
 ## 4. Watch the first task run
 
-When the wizard has started the worker, it ends with one more question: "Create a sample ticket so you can watch the first run? [Y/n]". The sample is a small docs-only task (add a short note to `CONTRIBUTING.md`) whose title says it is a DevIntern sample:
+After "Try it on this repo first" you already watched a run, so the wizard skips this question. Otherwise, when the wizard has started the worker, it ends with one more question: "Create a sample ticket so you can watch the first run? [Y/n]". The sample is a small docs-only task (add a short note to `CONTRIBUTING.md`) whose title says it is a DevIntern sample:
 
 | Tracker           | What the wizard creates                                                                                     |
 | ----------------- | ----------------------------------------------------------------------------------------------------------- |

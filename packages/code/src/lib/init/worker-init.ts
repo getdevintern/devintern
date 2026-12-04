@@ -30,6 +30,7 @@ import { trackWorkerInitCompleted, trackWorkerInitStarted } from "../observabili
 import { SERVICE_RESTART_COMMAND, dashboardUrlFor } from "../worker/service-report";
 import { workspaceConfigPath } from "../workspace/paths";
 import { offerFirstTask, sampleTaskAddCommand } from "./worker-init-first-task";
+import { REAL_TRACKER_HINT } from "./worker-init-try";
 import { emptyOutcome } from "./worker-init-run";
 import type { PromptRun, WorkerInitDeps, WorkerInitResult } from "./worker-init-run";
 import { runWorkerInitSteps } from "./worker-init-steps";
@@ -197,10 +198,25 @@ export async function runWorkerInit(deps: WorkerInitDeps = {}): Promise<WorkerIn
     log("👷 Setting up the unattended devintern worker.");
     trackWorkerInitStarted();
     if (!(await runWorkerInitSteps(run))) return { ok: false, ready: false };
+    if (run.finished) {
+      trackWorkerInitCompleted({
+        tracker: run.trackerType,
+        relayConnect: run.outcome.relayConnect,
+        serviceInstall: run.outcome.service.serviceInstall,
+        githubApp: run.outcome.githubApp,
+      });
+      return { ok: true, ready: true };
+    }
 
     logWorkerNextSteps(run);
+    if (run.trial) log(`\nℹ️  ${REAL_TRACKER_HINT}`);
     const { outcome } = run;
-    if (deps.firstTask && outcome.service.serviceRunning && outcome.blockers.length === 0) {
+    if (
+      deps.firstTask &&
+      !run.trial &&
+      outcome.service.serviceRunning &&
+      outcome.blockers.length === 0
+    ) {
       await offerFirstTask({
         trackerType: run.trackerType,
         trackerName: run.trackerName,

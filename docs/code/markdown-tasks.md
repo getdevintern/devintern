@@ -43,6 +43,10 @@ devintern --query 'status="In Progress" type=bug login' --create-pr
 
 `--query` takes space-separated `key=value` frontmatter filters (case-insensitive; quote values with spaces), plus optional free text matched against titles. Files without frontmatter only match queries with no filters. For the worker, put the filter in `[defaults].task_query`.
 
+## Try mode folder
+
+"Try it on this repo first" in `devintern worker init` uses this tracker with the folder `~/.devintern/try/<repo>/tasks`, so nothing is added to your checkout. Its files carry `status: todo`, and the worker's query is `status=todo`. See [Quick Start](./quick-start.md#try-it-on-this-repo-first-no-tracker-needed).
+
 ## File format
 
 The whole file is passed to the agent. Frontmatter is optional:

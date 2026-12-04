@@ -317,13 +317,9 @@ describe("worker init onboarding", () => {
       const stop = async (): Promise<string> => {
         throw new Error("tracker prompt reached");
       };
-      const tracker = await defaultEnsureTracker(
-        checkout,
-        stop,
-        stop,
-        (m) => logs.push(m),
-        () => null,
-      );
+      const tracker = await defaultEnsureTracker(checkout, stop, stop, (m) => logs.push(m), {
+        githubCliToken: () => null,
+      });
       expect(tracker).toBe("github");
       const all = logs.join("\n");
       expect(all).toContain(`from ${path.join(workspaceDir, "env", "app.env")}`);
@@ -341,13 +337,9 @@ describe("worker init onboarding", () => {
         throw new Error("tracker prompt reached");
       };
       await expect(
-        defaultEnsureTracker(
-          checkout,
-          stop,
-          stop,
-          (m) => logs.push(m),
-          () => null,
-        ),
+        defaultEnsureTracker(checkout, stop, stop, (m) => logs.push(m), {
+          githubCliToken: () => null,
+        }),
       ).rejects.toThrow("tracker prompt reached");
       expect(logs.join("\n")).toContain("No tracker config yet");
     });
