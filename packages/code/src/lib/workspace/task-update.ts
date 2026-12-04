@@ -9,11 +9,13 @@
  * this module only validates the requested changes and refreshes the derived
  * dependency verdict and markdown prompt.
  *
- * Validation mirrors `devintern worker add`: `--after` keys must exist in the
- * same repo, the graph must stay acyclic, a body is capped at the same size,
+ * Validation mirrors `devintern worker add`: `--after` keys must name an
+ * ad-hoc task in the workspace (any repo), the graph must stay acyclic, a body is capped at the same size,
  * and a harness/model/effort pin is checked against the harness registry.
  */
 
+import { cancelTaskStep, errorDetails, resumeTaskStep, showTaskStep } from "../cli/error-codes";
+import type { ErrorDetails, StepContext } from "../cli/error-codes";
 import {
   AGENT_EFFORTS,
   getHarness,
@@ -32,6 +34,7 @@ import type {
 } from "../state/injected-tasks";
 import { extractDependsOn } from "../utils/general";
 import {
+  crossRepoDependencyError,
   dependencySupportError,
   MAX_INJECTED_BODY_CHARS,
   rewriteInjectedTaskFile,
@@ -77,6 +80,8 @@ export interface ResolvedInjectedTaskEdit {
 export interface InjectedTaskEditOptions {
   /** Set in automations-only mode: adding a dependency is refused with this reason. */
   dependenciesUnsupported?: string;
+  /** Repos whose PR merges cannot be observed; a cross-repo dependency on one is refused. */
+  mergeUnobservable?: ReadonlyMap<string, string>;
 }
 
 export type EditResolution =
@@ -154,6 +159,7 @@ function resolveDependencies(
     body: string | undefined;
     mode: DependencyMode | undefined;
     dependenciesUnsupported: string | undefined;
+    mergeUnobservable: ReadonlyMap<string, string> | undefined;
   },
 ): EditResolution {
   const { additions, removals, clear, body, mode, dependenciesUnsupported } = input;
@@ -188,16 +194,6 @@ function resolveDependencies(
         "(check `devintern worker queue`)",
     };
   }
-  const foreign = explicit.filter((key) => repos.get(key) !== task.repo);
-  if (foreign.length > 0) {
-    return {
-      ok: false,
-      error:
-        `cross-repo dependencies are not supported: ` +
-        foreign.map((key) => `${key} (repo "${repos.get(key)}")`).join(", ") +
-        ` is not in repo "${task.repo}"`,
-    };
-  }
   const ignored = bodyKeys.filter((key) => !repos.has(key) && key !== task.taskKey);
   const dependsOn = [
     ...new Set([...explicit, ...bodyKeys.filter((key) => repos.has(key) && key !== task.taskKey)]),
@@ -206,6 +202,8 @@ function resolveDependencies(
   if (cycle) return { ok: false, error: `dependency cycle: ${cycle.join(" → ")}` };
   const unsupported = dependencySupportError(dependsOn, dependenciesUnsupported);
   if (unsupported) return { ok: false, error: unsupported };
+  const crossRepo = crossRepoDependencyError(store, task.repo, dependsOn, input.mergeUnobservable);
+  if (crossRepo) return { ok: false, error: crossRepo };
   return {
     ok: true,
     edit: {
@@ -249,6 +247,7 @@ export function resolveInjectedTaskEdit(
     body: fields.body,
     mode: fields.dependencyMode,
     dependenciesUnsupported: options.dependenciesUnsupported,
+    mergeUnobservable: options.mergeUnobservable,
   });
   if (!dependencies.ok) return dependencies;
   const dependent = (dependencies.edit.dependsOn ?? task.dependsOn).length > 0;
@@ -268,6 +267,28 @@ export function resolveInjectedTaskEdit(
       ...(warning ? { warning } : {}),
     },
   };
+}
+
+/** Code and next steps of an edit that was not saved. */
+export function updateFailureDetails(
+  outcome: Exclude<InjectedTaskUpdateOutcome, "updated">,
+  taskKey: string,
+  steps: StepContext,
+): ErrorDetails {
+  switch (outcome) {
+    case "not_found":
+      return errorDetails("not_found", steps);
+    case "changed":
+      return errorDetails("conflict", steps, { taskKey });
+    case "claimed_elsewhere":
+      return errorDetails("not_pending", steps, {
+        nextSteps: [cancelTaskStep(steps, taskKey), showTaskStep(steps, taskKey)],
+      });
+    case "already_finished":
+      return errorDetails("not_pending", steps, {
+        nextSteps: [resumeTaskStep(steps, taskKey), showTaskStep(steps, taskKey)],
+      });
+  }
 }
 
 /** Outcome of applying an edit, shared by the CLI and the dashboard API. */
@@ -325,6 +346,7 @@ export function updateInjectedTask(
     actor: string;
     now?: number;
     dependenciesUnsupported?: string;
+    mergeUnobservable?: ReadonlyMap<string, string>;
     expectedEditCount?: number;
   },
 ): InjectedTaskUpdateReport {
@@ -363,11 +385,13 @@ function applyEdit(
   }
   const resolved = resolveInjectedTaskEdit(store, task, fields, {
     dependenciesUnsupported: options.dependenciesUnsupported,
+    mergeUnobservable: options.mergeUnobservable,
   });
   if (!resolved.ok) throw new InjectedTaskEditError(resolved.error);
   const edit = resolved.edit;
   // Re-evaluate immediately so `queue --json` reports the post-edit verdict.
-  const dependencyState = edit.dependsOn !== undefined ? gateState(store, edit) : undefined;
+  const dependencyState =
+    edit.dependsOn !== undefined ? gateState(store, task.repo, edit) : undefined;
   const result = store.updatePending(taskKey, {
     ...edit,
     ...(dependencyState !== null && dependencyState !== undefined
@@ -398,12 +422,13 @@ export class InjectedTaskEditError extends Error {
 
 function gateState(
   store: InjectedTaskStore,
+  repo: string,
   edit: ResolvedInjectedTaskEdit,
 ): { state: "waiting" | "blocked"; reason: string } | null {
   if (!edit.dependsOn || edit.dependsOn.length === 0) return null;
   const decision = evaluateDependencyGate(
     edit.dependencyMode ?? "merged",
-    store.dependencyFacts(edit.dependsOn),
+    store.dependencyFacts(edit.dependsOn, repo),
   );
   return decision.kind === "ready" ? null : { state: decision.kind, reason: decision.reason };
 }

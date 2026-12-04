@@ -3,8 +3,9 @@
  * `DASHBOARD_ROUTE_LEVELS` before routing here: every assistant route needs
  * `act`. One URL serves both chat kinds, so the kind's own level is checked
  * here once the chat is known: a workspace chat (create, read, stream, stop)
- * needs `admin`, a page chat `act`. Applying or discarding a config proposal
- * needs `admin` too; task and PR feedback proposals need `act`.
+ * needs `admin`, a page chat `[dashboard.access] page_chat_level` (`admin` by
+ * default). Applying or discarding a config proposal needs `admin` too; task
+ * and PR feedback proposals need the page-chat level.
  *
  * | Method | Path                              | Purpose                                         |
  * | ------ | --------------------------------- | ----------------------------------------------- |
@@ -20,7 +21,11 @@
 
 import type { ApiResponse } from "../observability/dashboard-api";
 import { dashboardCallerActor, levelSatisfies } from "../observability/dashboard-access";
-import type { DashboardAccessLevel, DashboardCaller } from "../observability/dashboard-access";
+import type {
+  DashboardAccessLevel,
+  DashboardCaller,
+  DashboardPageChatLevel,
+} from "../observability/dashboard-access";
 import { parseApplyEdits } from "./proposal-actions";
 import type { AssistantService } from "./service";
 import type { AssistantChat } from "./store";
@@ -32,10 +37,16 @@ import { isAssistantId, parseChatRequest } from "./ui-message";
 export interface AssistantRequestAccess {
   caller: DashboardCaller;
   level: DashboardAccessLevel | null;
+  /** Level page chats need (`[dashboard.access] page_chat_level`). */
+  pageChatLevel: DashboardPageChatLevel;
 }
 
 /** Loopback caller (tests, and callers that skip the gate). */
-const LOCAL_ACCESS: AssistantRequestAccess = { caller: { kind: "local" }, level: "admin" };
+const LOCAL_ACCESS: AssistantRequestAccess = {
+  caller: { kind: "local" },
+  level: "admin",
+  pageChatLevel: "admin",
+};
 
 interface AssistantRoute {
   method: "GET" | "POST";
@@ -47,22 +58,26 @@ interface AssistantRoute {
   ) => Promise<Response> | Response;
 }
 
-/** The level a chat kind needs: workspace chats are admin-only, page chats `act`. */
-export const CHAT_KIND_LEVELS: Readonly<Record<ChatKind, DashboardAccessLevel>> = {
-  workspace: "admin",
-  page: "act",
-};
+/** The level a chat kind needs: workspace chats are admin-only, page chats `page_chat_level`. */
+export function chatKindLevel(
+  kind: ChatKind,
+  access: AssistantRequestAccess,
+): DashboardAccessLevel {
+  return kind === "workspace" ? "admin" : access.pageChatLevel;
+}
+
+function mayUseKind(kind: ChatKind, access: AssistantRequestAccess): boolean {
+  return levelSatisfies(access.level, chatKindLevel(kind, access));
+}
 
 /** The chat kinds a caller may use. */
 function allowedKinds(access: AssistantRequestAccess): ChatKind[] {
-  return (Object.keys(CHAT_KIND_LEVELS) as ChatKind[]).filter((kind) =>
-    levelSatisfies(access.level, CHAT_KIND_LEVELS[kind]),
-  );
+  return (["workspace", "page"] as const).filter((kind) => mayUseKind(kind, access));
 }
 
 /** 403 for a caller below a chat kind's level. */
-function kindForbidden(kind: ChatKind): Response {
-  const level = CHAT_KIND_LEVELS[kind];
+function kindForbidden(kind: ChatKind, access: AssistantRequestAccess): Response {
+  const level = chatKindLevel(kind, access);
   return json({
     status: 403,
     body: {
@@ -178,7 +193,7 @@ export class AssistantRoutes {
     if (!isAssistantId(chatId)) return json({ status: 400, body: { error: "invalid chat id" } });
     const chat = this.service.store.getChat(chatId);
     if (!chat) return json({ status: 404, body: { error: "chat not found" } });
-    if (!levelSatisfies(access.level, CHAT_KIND_LEVELS[chat.kind])) return kindForbidden(chat.kind);
+    if (!mayUseKind(chat.kind, access)) return kindForbidden(chat.kind, access);
     const messages = this.service.store.listMessages(chatId);
     return json({ status: 200, body: { chat: this.summary(chat), messages } });
   }
@@ -192,10 +207,12 @@ export class AssistantRoutes {
     }
     const parsed = parseChatRequest(body);
     if (!parsed.ok) return json({ status: 400, body: { error: parsed.error } });
+    // A caller who may use no chat kind learns nothing about runs or PRs.
+    if (allowedKinds(access).length === 0) return kindForbidden("page", access);
     const target = this.service.chatTarget(parsed.value);
     if (!target.ok) return json({ status: 400, body: { error: target.error } });
     const { kind } = target.target;
-    if (!levelSatisfies(access.level, CHAT_KIND_LEVELS[kind])) return kindForbidden(kind);
+    if (!mayUseKind(kind, access)) return kindForbidden(kind, access);
     return this.service.startTurn(
       parsed.value,
       { actor: dashboardCallerActor(access.caller) },
@@ -209,8 +226,8 @@ export class AssistantRoutes {
    */
   private chatAccess(chatId: string, access: AssistantRequestAccess): Response | null {
     const chat = this.service.store.getChat(chatId);
-    if (!chat || levelSatisfies(access.level, CHAT_KIND_LEVELS[chat.kind])) return null;
-    return kindForbidden(chat.kind);
+    if (!chat || mayUseKind(chat.kind, access)) return null;
+    return kindForbidden(chat.kind, access);
   }
 
   /**
@@ -234,6 +251,17 @@ export class AssistantRoutes {
         body: {
           error: "forbidden: changing the workspace config needs admin access",
           requiredLevel: "admin",
+        },
+      });
+    }
+    // Task, automation and PR-feedback proposals come out of chats, so they
+    // need the level page chats do (`act` only when the owner lowered it).
+    if (!levelSatisfies(access.level, access.pageChatLevel)) {
+      return json({
+        status: 403,
+        body: {
+          error: `forbidden: applying assistant proposals needs ${access.pageChatLevel} access`,
+          requiredLevel: access.pageChatLevel,
         },
       });
     }

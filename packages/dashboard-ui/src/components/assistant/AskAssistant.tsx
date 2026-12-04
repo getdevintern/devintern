@@ -4,7 +4,8 @@
  * chats already about it, each reopening in the drawer. Both only dispatch
  * through `openAssistant`, so they never load the drawer's code.
  *
- * Page chats need `act`: below it the Ask button is hidden, and the chat
+ * Page chats need the worker's page-chat level (`admin` unless
+ * `page_chat_level = "act"`): below it the Ask button is hidden, and the chat
  * lists (which the server refuses) are neither fetched nor shown.
  */
 
@@ -12,7 +13,7 @@ import { useEffect, useRef, useState } from "react";
 import { MessageSquare, Sparkles } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { useAccessGate } from "@/lib/access";
+import { usePageChatAllowed } from "@/lib/access";
 import { fetchChats, fetchPrChats, groupPrChats } from "@/lib/assistant-api";
 import type { ChatSummary } from "@/lib/assistant-api";
 import { openAssistant } from "@/lib/assistant-bus";
@@ -20,7 +21,7 @@ import { contextLabel, subjectQuery } from "@/lib/assistant-context";
 import type { SubjectContext } from "@/lib/assistant-context";
 import { formatAge } from "@/lib/utils";
 
-/** Opens a new assistant chat about `context`; hidden below `act`. */
+/** Opens a new assistant chat about `context`; hidden below the page-chat level. */
 export function AskButton({
   context,
   className,
@@ -31,8 +32,7 @@ export function AskButton({
   /** Icon-sized, for table rows. */
   compact?: boolean;
 }) {
-  const act = useAccessGate("act");
-  if (!act.allowed) return null;
+  if (!usePageChatAllowed()) return null;
   const label = `Ask the assistant about ${contextLabel(context)}`;
   return (
     <Button
@@ -63,9 +63,9 @@ function subjectNoun(context: SubjectContext): string {
   }
 }
 
-/** Chats about `context`, loaded once; [] when none, and not fetched below `act`. */
+/** Chats about `context`, loaded once; [] when none, and not fetched below the page-chat level. */
 function useSubjectChats(context: SubjectContext): ChatSummary[] {
-  const { allowed } = useAccessGate("act");
+  const allowed = usePageChatAllowed();
   const [chats, setChats] = useState<ChatSummary[]>([]);
   const latest = useRef(context);
   latest.current = context;
@@ -89,7 +89,7 @@ function useSubjectChats(context: SubjectContext): ChatSummary[] {
  * `prChatKey`), instead of one request per row. Not fetched below `act`.
  */
 export function usePrChats(): Map<string, ChatSummary[]> {
-  const { allowed } = useAccessGate("act");
+  const allowed = usePageChatAllowed();
   const [groups, setGroups] = useState<Map<string, ChatSummary[]>>(() => new Map());
   useEffect(() => {
     if (!allowed) return;

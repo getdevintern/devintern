@@ -10,8 +10,8 @@
  */
 
 import type { AgentSelection } from "../agent/selection";
-import { classifyDependency } from "../dependencies/gate";
-import type { DependencyStatus } from "../dependencies/gate";
+import { classifyDependency, effectiveDependencyMode } from "../dependencies/gate";
+import type { DependencyMode, DependencyStatus } from "../dependencies/gate";
 import type { InjectedTask, InjectedTaskEdit, InjectedTaskStore } from "../state/injected-tasks";
 import type { RunRecord, RunStatus } from "../state/run-recorder";
 import { RunStore } from "../state/run-recorder";
@@ -33,8 +33,12 @@ export interface TaskRunSummary {
   outcomeReason?: string;
 }
 
-/** One dependency with its current gate state. */
-export type TaskDependencyDetail = DependencyStatus;
+/**
+ * One dependency with its current gate state, and the mode it is evaluated
+ * in (`merged` for a dependency in another repo, else the task's mode).
+ * `crossRepo` names the dependency's repo when it is not the task's.
+ */
+export type TaskDependencyDetail = DependencyStatus & { mode: DependencyMode };
 
 /** Everything `worker task show` reports. */
 export interface InjectedTaskDetails {
@@ -186,7 +190,10 @@ export async function collectInjectedTaskDetails(
     const runs = runStore.listRuns({ taskKey, limit: 50, offset: 0 });
     const dependencies =
       task.dependsOn.length > 0
-        ? store.dependencyFacts(task.dependsOn).map((facts) => classifyDependency(facts))
+        ? store.dependencyFacts(task.dependsOn, task.repo).map((facts) => ({
+            ...classifyDependency(facts),
+            mode: effectiveDependencyMode(task.dependencyMode ?? "merged", facts),
+          }))
         : [];
     const resumable = await resolveResumable(task, runStore, workspaceDir, runs);
     const settled = task.status !== "pending" && task.status !== "running";

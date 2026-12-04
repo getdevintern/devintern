@@ -418,7 +418,7 @@ export interface CreateTaskInput {
   model?: string;
   /** Reasoning effort, applied when the harness supports it. */
   effort?: string;
-  /** Ad-hoc task keys (same repo) this task waits on, like `worker add --after`. */
+  /** Ad-hoc task keys (any repo in the workspace) this task waits on, like `worker add --after`. */
   after?: string[];
   /** `stacked` (`--stack`) or `merged` (`--wait-merge`); omitted uses `[defaults]`. */
   dependencyMode?: "stacked" | "merged";
@@ -773,6 +773,10 @@ export type TaskLinkStatus = "pending" | "running" | "done" | "failed" | "cancel
 export interface TaskLink {
   key: string;
   status: TaskLinkStatus;
+  /** Repo of the dependency's ad-hoc task, when it is one. */
+  repo?: string;
+  /** Queue only: the mode the dependent evaluates it in (`merged` across repos). */
+  mode?: "merged" | "stacked";
   latestRunId?: number;
   latestRunStatus?: RunStatus;
   /** Queued-work item id while the dependency itself waits in the queue. */

@@ -23,6 +23,7 @@ import { existsSync, rmSync, unlinkSync } from "fs";
 
 import { readLocalDependencyFacts } from "../dependencies/local-facts";
 import type { DependencyFacts, DependencyMode } from "../dependencies/gate";
+import { markCrossRepoFacts } from "../dependencies/gate";
 import { orderStackLinks } from "../dependencies/stack-maintainer";
 import type { StackLink } from "../dependencies/stack-maintainer";
 import { initInjectedTaskSchema } from "./injected-tasks-schema";
@@ -37,6 +38,7 @@ import type {
 } from "./injected-task-row";
 import { prepareQueueDbDirectory } from "./webhook-queue";
 import { configureSqliteConnection } from "./sqlite";
+import { completeSettledPlans } from "./plans";
 import { notifyDelegatedTaskAdded } from "../notifications/run-rules";
 import type { RunRecord } from "./run-recorder";
 import type { AgentSelection } from "../agent/selection";
@@ -363,6 +365,21 @@ export class InjectedTaskStore {
     return this.ensureDb().transaction(fn).immediate();
   }
 
+  /**
+   * Run `fn` in one `BEGIN IMMEDIATE` transaction and hand it the connection,
+   * so another store on the same file (plans) can write in that transaction.
+   * Everything `fn` wrote rolls back when it throws.
+   */
+  immediateTransactionOn<T>(fn: (db: Database) => T): T {
+    const db = this.ensureDb();
+    return db.transaction(() => fn(db)).immediate();
+  }
+
+  /** Mark plans whose tasks have all settled `completed` (see `completeSettledPlans`). */
+  completeSettledPlans(): string[] {
+    return completeSettledPlans(this.ensureDb());
+  }
+
   private controls(): InjectedTaskControls {
     return new InjectedTaskControls(this.ensureDb(), rowToInjectedTask as never);
   }
@@ -538,10 +555,12 @@ export class InjectedTaskStore {
 
   /**
    * Local facts about dependency keys (task row, latest run, agent PR), read
-   * from this workspace DB. See `readLocalDependencyFacts`.
+   * from this workspace DB. See `readLocalDependencyFacts`. With
+   * `dependentRepo`, dependencies in another repo are marked `crossRepo`.
    */
-  dependencyFacts(taskKeys: readonly string[]): DependencyFacts[] {
-    return readLocalDependencyFacts(this.ensureDb(), taskKeys);
+  dependencyFacts(taskKeys: readonly string[], dependentRepo?: string): DependencyFacts[] {
+    const facts = readLocalDependencyFacts(this.ensureDb(), taskKeys);
+    return dependentRepo === undefined ? facts : markCrossRepoFacts(facts, dependentRepo);
   }
 
   /**

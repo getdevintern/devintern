@@ -282,7 +282,7 @@ describe("messages", () => {
     const noOrigins = {
       allowedOrigins: [],
       tailscaleAutodetect: true,
-      access: { read: ["*"], act: ["*"], admin: [] },
+      access: { read: ["*"], act: ["*"], admin: [], pageChatLevel: "admin" as const },
     };
     expect(resolveDashboardBaseUrl({ workspace, dashboard: noOrigins }, {})).toBe(
       "http://localhost:4555",
@@ -301,7 +301,7 @@ describe("messages", () => {
               },
             ],
             tailscaleAutodetect: true,
-            access: { read: ["*"], act: ["*"], admin: [] },
+            access: { read: ["*"], act: ["*"], admin: [], pageChatLevel: "admin" as const },
           },
         },
         {},
@@ -522,7 +522,7 @@ describe("NotificationDispatcher", () => {
     dashboard: {
       allowedOrigins: [],
       tailscaleAutodetect: true,
-      access: { read: ["*"], act: ["*"], admin: [] },
+      access: { read: ["*"], act: ["*"], admin: [], pageChatLevel: "admin" as const },
     },
     notifications: settings,
   });
@@ -1054,7 +1054,7 @@ describe("worker doctor notification check", () => {
     dashboard: {
       allowedOrigins: [],
       tailscaleAutodetect: true,
-      access: { read: ["*"], act: ["*"], admin: [] },
+      access: { read: ["*"], act: ["*"], admin: [], pageChatLevel: "admin" as const },
     },
   };
 

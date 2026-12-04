@@ -18,13 +18,13 @@ import type { InjectedCancelActor, InjectedTask, InjectedTaskStore } from "../st
 import type { TaskExecutionResult } from "../acquirers/task-polling";
 import { randomUUID } from "crypto";
 import type {
-  DependencyFacts,
   DependencyGateDecision,
   DependencyPr,
   MergeStateAnswer,
   StackBase,
 } from "../dependencies/gate";
 import { evaluateDependencyGate } from "../dependencies/gate";
+import { overlayObservedPrState, prLookupKey } from "../dependencies/observed-pr-state";
 import { applyStackBase } from "../dependencies/stacked-base";
 import { getWorkerFailover } from "../worker/failover";
 import { rewriteInjectedTaskFile } from "./injected-enqueue";
@@ -48,7 +48,11 @@ export const MERGE_STATE_LOOKUP_TIMEOUT_MS = 30_000;
 
 /** A dependency PR whose merge state must be asked of the code host. */
 export interface UnknownMergeStateLookup {
-  /** Repo of the dependent (and dependency) task. */
+  /**
+   * Repo the dependency PR lives in: the dependency's own repo, which is the
+   * dependent's repo except for a cross-repo dependency. Its credentials
+   * (team/env) are the ones the lookup must use.
+   */
   repo: string;
   taskKey: string;
   pr: DependencyPr;
@@ -156,6 +160,12 @@ export interface InjectedTaskAcquirerOptions {
    * lookup is made for it.
    */
   dependenciesUnsupported?: string;
+  /**
+   * Whether a repo is still registered in the live workspace config. A
+   * cross-repo dependency whose repo was removed can never be tracked, so an
+   * unsatisfied one blocks its dependent. Unset: every repo counts as registered.
+   */
+  isRepoRegistered?: (repo: string) => boolean;
   /** Per-lookup timeout (defaults to {@link MERGE_STATE_LOOKUP_TIMEOUT_MS}; tests). */
   mergeStateLookupTimeoutMs?: number;
   /** Clock for claims and backoff (tests). */
@@ -304,6 +314,7 @@ export class InjectedTaskAcquirer implements Acquirer {
     if (this.stopped || this.claiming || this.options.store.isClosed()) {
       return;
     }
+    this.completeSettledPlans();
     // Exhausted harness chain: claim no unpinned row and log nothing until the
     // pause ends. Rows pinned to a harness follow that harness's own window
     // (below). The executor keeps its own pre-git guard for work that starts
@@ -406,6 +417,17 @@ export class InjectedTaskAcquirer implements Acquirer {
    */
   private readonly observedPrStates = new Map<string, MergeStateAnswer>();
 
+  /** Close orchestrator plans whose tasks have all settled; never blocks a drain. */
+  private completeSettledPlans(): void {
+    try {
+      for (const planId of this.options.store.completeSettledPlans()) {
+        console.log(`✅ [${this.name}] plan ${planId} completed`);
+      }
+    } catch (error) {
+      console.warn(`⚠️  [${this.name}] plan completion check failed: ${(error as Error).message}`);
+    }
+  }
+
   /** Evaluate one row's dependency gate from local facts. */
   private evaluateGate(task: InjectedTask): DependencyGateDecision {
     const unsupported = this.options.dependenciesUnsupported;
@@ -416,57 +438,19 @@ export class InjectedTaskAcquirer implements Acquirer {
         statuses: [],
       };
     }
+    const registered = this.options.isRepoRegistered;
     return evaluateDependencyGate(
       task.dependencyMode ?? "merged",
-      this.options.store
-        .dependencyFacts(task.dependsOn)
-        .map((facts) => this.withObservedPrState(task.repo, facts)),
+      this.options.store.dependencyFacts(task.dependsOn, task.repo).map((facts) => {
+        const observed = overlayObservedPrState(task.repo, facts, this.observedPrStates, (key) => {
+          this.observedPrStates.delete(key);
+          this.mergeLookups.delete(key);
+        });
+        return facts.crossRepo && facts.repo && registered && !registered(facts.repo)
+          ? { ...observed, repoUnavailable: true }
+          : observed;
+      }),
     );
-  }
-
-  /**
-   * Apply a code-host answer to a dependency the registry still sees as
-   * unsettled. `merged` is terminal and always applies; `closed` applies only
-   * where the registry has no settled row for it (see the body).
-   */
-  private withObservedPrState(repo: string, facts: DependencyFacts): DependencyFacts {
-    if (facts.stackBase) {
-      facts = { ...facts, stackBase: this.withObservedPrState(repo, facts.stackBase) };
-    }
-    const number = facts.pr?.number ?? facts.latestRun?.prNumber;
-    if (number === undefined) return facts;
-    const lookupKey = `${repo}#${number}`;
-    const observed = this.observedPrStates.get(lookupKey);
-    if (!observed) return facts;
-    // `closed` is not terminal: the PR can be reopened and the dependency
-    // re-queued. Forget it once the dependency runs again, and never let it
-    // override a registry row, which the resolver already wrote the answer to
-    // (an `open` row there means something re-registered the PR since).
-    if (observed.state === "closed") {
-      if (facts.work === "queued" || facts.work === "running") {
-        this.observedPrStates.delete(lookupKey);
-        this.mergeLookups.delete(lookupKey);
-        return facts;
-      }
-      if (facts.pr && facts.pr.state !== "closed-unknown") return facts;
-    }
-    if (facts.pr && facts.pr.state !== "open" && facts.pr.state !== "closed-unknown") return facts;
-    return {
-      ...facts,
-      pr: {
-        number,
-        url: facts.pr?.url ?? facts.latestRun?.prUrl,
-        branch: facts.pr?.branch ?? facts.latestRun?.branch,
-        state: observed.state,
-        ...(observed.state === "merged"
-          ? {
-              mergedAt: observed.mergedAt ?? facts.pr?.mergedAt,
-              mergedInto: observed.mergedInto ?? facts.pr?.mergedInto,
-              mergedIntoDefault: observed.mergedIntoDefault ?? facts.pr?.mergedIntoDefault,
-            }
-          : {}),
-      },
-    };
   }
 
   /**
@@ -511,13 +495,16 @@ export class InjectedTaskAcquirer implements Acquirer {
     const resolve = this.options.resolveMergeState;
     if (!resolve) return [];
     const started: Promise<boolean>[] = [];
-    for (const { key, pr } of decision.mergeStateLookups) {
-      const lookupKey = `${task.repo}#${pr.number}`;
+    for (const { key, pr, repo: dependencyRepo } of decision.mergeStateLookups) {
+      // A cross-repo dependency's PR is asked of its own repo, with that
+      // repo's credentials.
+      const repo = dependencyRepo ?? task.repo;
+      const lookupKey = prLookupKey(repo, pr.number);
       const last = this.mergeLookups.get(lookupKey);
       if (last !== undefined && this.now() - last < MERGE_STATE_LOOKUP_COOLDOWN_MS) continue;
       this.mergeLookups.set(lookupKey, this.now());
       started.push(
-        this.withLookupTimeout(resolve({ repo: task.repo, taskKey: key, pr })).then(
+        this.withLookupTimeout(resolve({ repo, taskKey: key, pr })).then(
           (answer) => {
             if (!answer) return false;
             this.observedPrStates.set(lookupKey, answer);
@@ -525,7 +512,8 @@ export class InjectedTaskAcquirer implements Acquirer {
           },
           (error: unknown) => {
             console.warn(
-              `⚠️  [${this.name}] could not check whether ${key} PR #${pr.number} merged: ` +
+              `⚠️  [${this.name}] could not check whether ` +
+                `${repo === task.repo ? key : `${repo}:${key}`} PR #${pr.number} merged: ` +
                 `${(error as Error).message}`,
             );
             return false;

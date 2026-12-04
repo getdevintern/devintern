@@ -115,6 +115,8 @@ their current status and no `result`.
 
 With several outcomes under `--all`, `1` wins over `4`, which wins over `3`.
 `worker add --wait` keeps its own exit codes: a timeout there still exits `1`.
+Under `--json`, a wait that did not succeed adds `errorCode` and `nextSteps`; see
+[Delegation Errors and Exit Codes](./delegation-errors.md).
 
 ## Resuming and interrupted tasks (`--resume`)
 

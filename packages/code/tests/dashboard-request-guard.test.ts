@@ -246,7 +246,7 @@ describe("allowed origin parsing", () => {
     expect(parseWorkspaceConfig(base).dashboard).toEqual({
       allowedOrigins: [],
       tailscaleAutodetect: true,
-      access: { read: ["*"], act: ["*"], admin: [] },
+      access: { read: ["*"], act: ["*"], admin: [], pageChatLevel: "admin" },
     });
     const config = parseWorkspaceConfig(
       `${base}[dashboard]\nallowed_origins = ["https://box.ts.net/"]\ntailscale_autodetect = false\n`,

@@ -14,8 +14,12 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
 import { InjectedTaskStore } from "../state/injected-tasks";
-import { clearHarnessLimitAction } from "../worker/harness-limit";
-import { cancelOutcomeSucceeded, cancelTaskAction } from "../workspace/cancel-task";
+import { clearHarnessLimitAction, clearLimitFailureDetails } from "../worker/harness-limit";
+import {
+  cancelFailureDetails,
+  cancelOutcomeSucceeded,
+  cancelTaskAction,
+} from "../workspace/cancel-task";
 import { loadWorkspaceConfig } from "../workspace/config";
 import { MAX_INJECTED_BODY_CHARS } from "../workspace/injected-enqueue";
 import { workspaceConfigPath, workspaceDbPath } from "../workspace/paths";
@@ -23,10 +27,22 @@ import { collectInjectedTaskDetails } from "../workspace/task-show";
 import {
   InjectedTaskEditError,
   parseDashboardTaskPatch,
+  updateFailureDetails,
   updateInjectedTask,
 } from "../workspace/task-update";
 import { injectedDependenciesUnsupported } from "../workspace/worker-mode";
-import { errorResult, jsonResult, READ_ONLY } from "./tool-result";
+import { mergeUnobservableRepos } from "../workspace/dependency-hosts";
+import type { InjectedTaskEditOptions } from "../workspace/task-update";
+import { dependencyErrorCode } from "../cli/error-codes";
+import {
+  codedError,
+  errorResult,
+  jsonResult,
+  mcpSteps,
+  READ_ONLY,
+  withToolError,
+} from "./tool-result";
+import { DependencyMode } from "./delegation-tools";
 import type { McpContext } from "./tool-result";
 
 /** Tools that change queue or worker state directly. */
@@ -52,13 +68,16 @@ function withTaskStore<T>(ctx: McpContext, fn: (store: InjectedTaskStore) => T):
 }
 
 /** Why dependencies are refused in this workspace, or undefined when allowed. */
-function dependenciesUnsupported(ctx: McpContext): string | undefined {
+function dependencyPolicy(ctx: McpContext): InjectedTaskEditOptions {
   try {
-    return injectedDependenciesUnsupported(
-      loadWorkspaceConfig(workspaceConfigPath(ctx.workspaceDir)),
-    );
+    const config = loadWorkspaceConfig(workspaceConfigPath(ctx.workspaceDir));
+    const unsupported = injectedDependenciesUnsupported(config);
+    return {
+      ...(unsupported !== undefined ? { dependenciesUnsupported: unsupported } : {}),
+      mergeUnobservable: mergeUnobservableRepos(config),
+    };
   } catch {
-    return undefined;
+    return {};
   }
 }
 
@@ -72,14 +91,14 @@ function registerGetTask(server: McpServer, ctx: McpContext): void {
         "pinned agent, recent runs, and whether its branch can be resumed. Same data as " +
         "`devintern worker task show <key> --json`.",
       inputSchema: { taskKey: TaskKey },
-      outputSchema: z.looseObject({ taskKey: z.string(), status: z.string() }),
+      outputSchema: withToolError(z.looseObject({ taskKey: z.string(), status: z.string() })),
       annotations: READ_ONLY,
     },
     async ({ taskKey }) => {
       const store = new InjectedTaskStore(workspaceDbPath(ctx.workspaceDir), { readonly: true });
       try {
         const details = await collectInjectedTaskDetails(store, ctx.workspaceDir, taskKey);
-        return details ? jsonResult(details) : errorResult(`${taskKey} not found`);
+        return details ? jsonResult(details) : codedError(ctx, "not_found", `${taskKey} not found`);
       } finally {
         store.close();
       }
@@ -107,27 +126,32 @@ function registerUpdateTask(server: McpServer, ctx: McpContext): void {
         after: z.array(z.string()).optional().describe("Task keys to add as dependencies"),
         removeAfter: z.array(z.string()).optional().describe("Dependencies to remove"),
         clearAfter: z.boolean().optional().describe("Drop every dependency first"),
-        dependencyMode: z.enum(["merged", "stacked"]).optional(),
+        dependencyMode: DependencyMode,
         harness: z.string().optional(),
         model: z.string().optional(),
         effort: z.string().optional(),
         expectedEditCount: z.number().int().min(0).optional(),
       },
-      outputSchema: z.looseObject({ taskKey: z.string(), outcome: z.string() }),
+      outputSchema: withToolError(z.looseObject({ taskKey: z.string(), outcome: z.string() })),
       annotations: ACTS,
     },
     ({ taskKey, expectedEditCount, ...patch }) => {
       const parsed = parseDashboardTaskPatch(patch);
-      if (!parsed.ok) return errorResult(parsed.error);
-      const unsupported = dependenciesUnsupported(ctx);
+      if (!parsed.ok) return codedError(ctx, "invalid_arguments", parsed.error);
+      const policy = dependencyPolicy(ctx);
       try {
         return withTaskStore(ctx, (store) => {
           const report = updateInjectedTask(store, taskKey, parsed.fields, {
             actor: "cli",
-            ...(unsupported !== undefined ? { dependenciesUnsupported: unsupported } : {}),
+            ...policy,
             ...(expectedEditCount !== undefined ? { expectedEditCount } : {}),
           });
-          if (report.outcome !== "updated") return errorResult(report.message);
+          if (report.outcome !== "updated") {
+            return errorResult(
+              report.message,
+              updateFailureDetails(report.outcome, taskKey, mcpSteps(ctx)),
+            );
+          }
           return jsonResult({
             taskKey: report.taskKey,
             outcome: report.outcome,
@@ -146,7 +170,9 @@ function registerUpdateTask(server: McpServer, ctx: McpContext): void {
           });
         });
       } catch (error) {
-        if (error instanceof InjectedTaskEditError) return errorResult(error.message);
+        if (error instanceof InjectedTaskEditError) {
+          return codedError(ctx, dependencyErrorCode(error.message), error.message);
+        }
         throw error;
       }
     },
@@ -167,11 +193,13 @@ function registerCancelTask(server: McpServer, ctx: McpContext): void {
         taskKey: TaskKey,
         reason: z.string().max(500).optional().describe("Why, recorded on the task"),
       },
-      outputSchema: z.looseObject({
-        taskKey: z.string(),
-        outcome: z.string(),
-        message: z.string(),
-      }),
+      outputSchema: withToolError(
+        z.looseObject({
+          taskKey: z.string(),
+          outcome: z.string(),
+          message: z.string(),
+        }),
+      ),
       annotations: { ...ACTS, destructiveHint: true },
     },
     async ({ taskKey, reason }) => {
@@ -187,7 +215,7 @@ function registerCancelTask(server: McpServer, ctx: McpContext): void {
         });
         return cancelOutcomeSucceeded(report.outcome)
           ? jsonResult(report)
-          : errorResult(report.message);
+          : errorResult(report.message, cancelFailureDetails(report, mcpSteps(ctx)));
       } finally {
         store.close();
       }
@@ -211,12 +239,14 @@ function registerClearHarnessLimit(server: McpServer, ctx: McpContext): void {
           .optional()
           .describe("Set a window ending at this ISO-8601 time instead of clearing"),
       },
-      outputSchema: z.looseObject({
-        harness: z.string(),
-        cleared: z.boolean(),
-        workerRunning: z.boolean(),
-        message: z.string(),
-      }),
+      outputSchema: withToolError(
+        z.looseObject({
+          harness: z.string(),
+          cleared: z.boolean(),
+          workerRunning: z.boolean(),
+          message: z.string(),
+        }),
+      ),
       annotations: ACTS,
     },
     async ({ harness, until }) => {
@@ -227,7 +257,9 @@ function registerClearHarnessLimit(server: McpServer, ctx: McpContext): void {
         actor: "cli",
         ...(until !== undefined ? { untilMs: Date.parse(until) } : {}),
       });
-      return outcome.ok ? jsonResult(outcome.result) : errorResult(outcome.error);
+      return outcome.ok
+        ? jsonResult(outcome.result)
+        : errorResult(outcome.error, clearLimitFailureDetails(outcome, harness, mcpSteps(ctx)));
     },
   );
 }

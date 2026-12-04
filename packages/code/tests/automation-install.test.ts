@@ -192,6 +192,18 @@ remote = "git@github.com:acme/frontend.git"
     installCatalogPack({ workspaceDir, pack, repo: "backend" });
     const config = loadWorkspaceConfig(workspaceConfigPath(workspaceDir));
     expect(config.automations[0]?.repo).toBe("backend");
+
+    const lessons = loadCatalogPack("review-lessons");
+    expect(installCatalogPack({ workspaceDir, pack: lessons, repo: "frontend" }).added).toBe(true);
+    const updated = loadWorkspaceConfig(workspaceConfigPath(workspaceDir));
+    const installed = updated.automations.find((entry) => entry.id === "review-lessons");
+    expect(installed?.repo).toBe("frontend");
+    expect(installed?.cron).toBe("0 7 * * 4");
+    expect(installed?.openPr).toBe(true);
+    expect(installed?.allowNoChanges).toBe(true);
+    expect(readFileSync(join(workspaceDir, "prompts", "review-lessons.md"), "utf8")).toBe(
+      lessons.prompt,
+    );
   });
 
   describe("manual_only repos", () => {

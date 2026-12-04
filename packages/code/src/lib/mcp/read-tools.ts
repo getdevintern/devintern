@@ -13,7 +13,7 @@ import { z } from "zod";
 import { RUN_ORIGINS, RUN_STATUSES } from "../observability/dashboard-run-filters";
 import { readWorkerDocument } from "../worker/dashboard-read-cli";
 import type { WorkerReadKey, WorkerReadValues } from "../worker/dashboard-read-cli";
-import { errorResult, jsonResult, READ_ONLY } from "./tool-result";
+import { codedError, jsonResult, READ_ONLY, withToolError } from "./tool-result";
 import type { McpContext } from "./tool-result";
 
 const RunSchema = z.looseObject({
@@ -262,7 +262,7 @@ export function registerReadTools(server: McpServer, ctx: McpContext): void {
         title: tool.title,
         description: tool.description,
         inputSchema: tool.input,
-        outputSchema: tool.output,
+        outputSchema: withToolError(tool.output),
         annotations: READ_ONLY,
       },
       (args: unknown) => {
@@ -273,7 +273,9 @@ export function registerReadTools(server: McpServer, ctx: McpContext): void {
           query.values,
           query.positionals,
         );
-        return outcome.ok ? jsonResult(outcome.document) : errorResult(outcome.error);
+        return outcome.ok
+          ? jsonResult(outcome.document)
+          : codedError(ctx, outcome.code, outcome.error, { missing: "run" });
       },
     );
   }

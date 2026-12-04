@@ -200,11 +200,14 @@ describe("devintern mcp", () => {
     const { tools } = await client.listTools();
     expect(tools.map((tool) => tool.name).sort()).toEqual(
       [
+        "cancel_plan",
         "cancel_task",
         "clear_harness_limit",
         "delegate_task",
+        "enqueue_plan",
         "get_env_status",
         "get_overview",
+        "get_plan",
         "get_task",
         "get_queue",
         "get_run",
@@ -216,7 +219,9 @@ describe("devintern mcp", () => {
         "list_agent_prs",
         "list_automations",
         "list_my_tasks",
+        "list_plans",
         "list_runs",
+        "propose_plan",
         "propose_run_automation",
         "propose_task",
         "propose_workspace_change",
@@ -500,7 +505,7 @@ describe("devintern mcp over stdio", () => {
     const init = messages.find((message) => message.id === 1);
     expect(init?.result.serverInfo).toMatchObject({ name: "devintern" });
     const list = messages.find((message) => message.id === 2);
-    expect(list?.result.tools).toHaveLength(26);
+    expect(list?.result.tools).toHaveLength(31);
   });
 });
 

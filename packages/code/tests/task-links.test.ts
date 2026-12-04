@@ -91,6 +91,7 @@ describe("task dependency links", () => {
     expect(links.get("local-failed")).toEqual({
       key: "local-failed",
       status: "failed",
+      repo: "backend",
       latestRunId: newest,
       latestRunStatus: "abandoned",
       retryKind: "injected",
@@ -98,12 +99,14 @@ describe("task dependency links", () => {
     expect(links.get("local-running")).toEqual({
       key: "local-running",
       status: "running",
+      repo: "backend",
       latestRunId: running,
       latestRunStatus: "in_progress",
     });
     expect(links.get("local-pending")).toEqual({
       key: "local-pending",
       status: "pending",
+      repo: "backend",
       queuedItemId: `ad-hoc:${pendingId}`,
     });
     expect(links.get("PROJ-7")).toMatchObject({ status: "failed", retryKind: "task" });
@@ -169,12 +172,14 @@ describe("task dependency links", () => {
       {
         key: "local-base",
         status: "failed",
+        repo: "backend",
+        mode: "merged",
         latestRunId: baseRun,
         latestRunStatus: "failed",
         retryKind: "injected",
       },
-      { key: "local-pruned", status: "unknown" },
-      { key: "local-other", status: "unknown" },
+      { key: "local-pruned", status: "unknown", mode: "merged" },
+      { key: "local-other", status: "unknown", mode: "merged" },
     ]);
   });
 

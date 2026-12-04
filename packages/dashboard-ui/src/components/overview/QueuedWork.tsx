@@ -209,7 +209,12 @@ function QueuedDetails({
         ) : null}
         {item.dependencyLinks?.length ? (
           <Fact label={`Depends on (${item.dependencyMode ?? "merged"})`}>
-            <DependencyList links={item.dependencyLinks} stackedOn={item.stackedOn} />
+            <DependencyList
+              links={item.dependencyLinks}
+              stackedOn={item.stackedOn}
+              repo={item.repo}
+              crossRepoAware={item.kind === "ad-hoc"}
+            />
           </Fact>
         ) : item.dependsOn?.length ? (
           <Fact label="Depends on">

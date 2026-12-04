@@ -110,7 +110,10 @@ export function failureCodeFor(
  * when the step needs a person in a browser (then `url` repeats it).
  */
 export interface NextStep {
-  /** Stable step id (e.g. `sign-in`, `install-agent`, `fix-query`, `service`). */
+  /**
+   * Stable step id (e.g. `sign-in`, `install-agent`, `fix-query`, `service`,
+   * `check-worker`).
+   */
   id: string;
   /** What to do and why, in one sentence or two. */
   message: string;
@@ -250,6 +253,27 @@ export function serviceStep(workspaceDir: string, home?: string): NextStep {
       "readiness first and waits until the worker is running. To run it in the foreground " +
       "instead (blocks this terminal): devintern worker",
     command: serviceInstallCommand(workspaceDir, home),
+  };
+}
+
+/** `devintern worker status --json` for a workspace. */
+export function workerStatusCommand(workspaceDir: string, home?: string): string {
+  return `devintern worker status --json${workspaceFlagFor(workspaceConfigPath(workspaceDir), home)}`;
+}
+
+/**
+ * The step when this process cannot see the worker (a sandbox or another PID
+ * namespace): check on the host instead of installing a service that may
+ * already run.
+ */
+export function checkWorkerStep(workspaceDir: string, home?: string): NextStep {
+  return {
+    id: "check-worker",
+    message:
+      "Could not tell from here whether a worker is running (sandbox or separate PID " +
+      "namespace). Run this on the host, or ask the user; install the background service " +
+      "only if no worker is running there",
+    command: workerStatusCommand(workspaceDir, home),
   };
 }
 
@@ -393,7 +417,8 @@ export function blockerNextSteps(
 /**
  * Where setup stands, the explicit done signal: `complete` (every check
  * passed and a worker is running), `ready` (every check passed; start the
- * worker), `action_required` (only a step for a person is left), or
+ * worker, or check on the host whether one runs when this process cannot see
+ * it), `action_required` (only a step for a person is left), or
  * `not_ready` (a check failed).
  */
 export type SetupState = "complete" | "ready" | "action_required" | "not_ready";
@@ -424,6 +449,14 @@ export function setupStateFor(checks: readonly ReadinessCheck[]): {
     return {
       setup: "complete",
       summary: `every check passed${withWarnings} and the worker is ${worker.detail ?? "running"}.`,
+    };
+  }
+  if (worker?.status === "warn") {
+    return {
+      setup: "ready",
+      summary:
+        `every check passed${withWarnings}, but the worker's state could not be verified here; ` +
+        "check with `devintern worker status` on the host and start the service only if no worker is running there.",
     };
   }
   return {
@@ -459,7 +492,8 @@ export interface WorkerDoctorReport {
 /**
  * Build the `worker doctor --json` document. Exit code: `readinessExitCode(result)`.
  * Nothing starts or installs: `service` is offered only when no check blocks
- * and no worker is already running.
+ * and no worker is running; when the worker row could not be verified (`warn`),
+ * `check-worker` asks for `worker status` on the host instead.
  */
 export function buildWorkerDoctorReport(
   checks: readonly ReadinessCheck[],
@@ -475,8 +509,10 @@ export function buildWorkerDoctorReport(
   const reportChecks = checks.map(toReportCheck);
   const result = resultFor(reportChecks);
   const nextSteps = blockerNextSteps(checks, options);
-  const running = checks.some((check) => check.id === "worker" && check.status === "ok");
-  if (result === "success" && !running) {
+  const worker = checks.find((check) => check.id === "worker");
+  if (result === "success" && worker?.status === "warn") {
+    nextSteps.push(checkWorkerStep(options.workspaceDir, options.home));
+  } else if (result === "success" && worker?.status !== "ok") {
     nextSteps.push(serviceStep(options.workspaceDir, options.home));
   }
   const code = failureCodeFor(reportChecks);

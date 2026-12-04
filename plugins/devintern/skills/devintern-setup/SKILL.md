@@ -35,9 +35,8 @@ Ask once, up front, and record the answers:
 ### 1. Prerequisites on the worker host
 
 1. Check `bun --version`, `git --version`, `command -v devintern`, and the agent CLI (`command -v claude`, `codex`, …).
-2. Missing Bun or DevIntern: `curl -fsSL https://devintern.com/install.sh | sh` installs both, then prints `devintern --version`. When it stops on a missing system package such as `unzip`, it prints the `sudo` command; ask the user to run it, then re-run the script. The script only edits shell profiles, so in the same non-interactive shell run `export PATH="$HOME/.bun/bin:$PATH"` afterwards.
-3. Manual fallback, if you cannot use the script: install Bun with `curl -fsSL https://bun.sh/install | bash` (on Debian/Ubuntu it needs `unzip`; ask the user to install it if `apt-get` needs sudo), export the same `PATH`, then `bun install -g @getdevintern/code`.
-4. Missing agent CLI: run the `install-agent` next step's `command` from step 3 or 5 (for Claude Code on a host without npm, `curl -fsSL https://claude.ai/install.sh | bash`). Finding the executable does not prove it is signed in. Hand-off: ask the user to run the agent once on the worker host and sign in (for Claude Code, `claude` then `/login`), because you cannot do it for them.
+2. Missing Bun or DevIntern: don't install it yourself. Send the user to the [install instructions](https://devintern.com/docs/code/quick-start#1-install) (or [manual install](https://devintern.com/docs/code/quick-start#install-manually) when the script can't be used) and wait until they confirm. Then check `devintern --version` again. In a non-interactive shell, run `export PATH="$HOME/.bun/bin:$PATH"` first, because the installer only edits shell profiles.
+3. Missing agent CLI: send the user to that agent's own install instructions (for Claude Code, [Set up Claude Code](https://code.claude.com/docs/en/setup)). The `install-agent` next step from step 3 or 5 names the agent; pass its `command` to the user rather than running it. Finding the executable does not prove it is signed in. Hand-off: ask the user to run the agent once on the worker host and sign in (for Claude Code, `claude` then `/login`), because you cannot do it for them.
 
 ### 2. Checkout and credentials
 
@@ -93,7 +92,7 @@ Stdout is `schema` `devintern.worker-init`, `version` 1. Read:
 | --- | --- | --- |
 | `complete-sign-in` | init | Finish the sign-in that `--sign-in` started (step 4) |
 | `sign-in` | init, doctor | Start a sign-in with `worker login github --no-wait --json`; replace `github` with the method from step 0.5 before running it (step 4) |
-| `install-agent` | init, doctor | The agent CLI is missing; install it (step 1.4), sign it in, then run the doctor command it names |
+| `install-agent` | init, doctor | The agent CLI is missing; the user installs it (step 1.3) and signs it in, then run the doctor command it names |
 | `fix-credentials` | init, doctor | Tracker or code-host credentials were rejected; the user corrects the env file and you run `command` with `<path>` replaced by that file |
 | `fix-query` | init, doctor | The tracker rejected the query, or it is in the wrong language; agree a new query with the user and run `command` with it in place of `<query>` |
 | `fix-repo-access` | init, doctor | The token cannot reach or push to the repository; `message` names the permissions to grant, `url` the token settings |
@@ -103,10 +102,11 @@ Stdout is `schema` `devintern.worker-init`, `version` 1. Read:
 | `retry` | init | Nothing was saved; re-run setup after the fixes above it |
 | `update` | init | With `code` `workspace_exists`: the exact re-run with `--yes` |
 | `service` | init, doctor | Install and start the background service (step 5) |
+| `check-worker` | doctor | This process cannot see the worker (sandbox or another PID namespace); run `command` on the host or ask the user, and do not install the service |
 | `connect` | init | Optional relay pairing (step 6); only when already signed in and not paired |
 | `try-first-task` | init | Optional, last: queues a small docs-only sample task with `worker add` so the user can watch a first run. It opens a PR, so ask the user before running it |
 
-`service` and `connect` are withheld while a check fails. `service` is left out once `--start` installed the service or deferred it to the sign-in, and `connect` while a sign-in is pending (completing it pairs the relay).
+`service`, `check-worker` and `connect` are withheld while a check fails. Doctor gives `check-worker` in place of `service` when the `Worker` check warns. `service` is left out once `--start` installed the service or deferred it to the sign-in, and `connect` while a sign-in is pending (completing it pairs the relay).
 
 **Re-runs.** Rerunning with the same flags is safe: it returns `unchanged`, or `action_required` again while sign-in is pending. Once a run reports `envFileRemoved: true`, drop `--env-file` and `--remove-env-file` from every re-run: the values are in the workspace `.env` now, and naming the deleted file fails with `code` `env_file_unreadable`. Different flags on an existing workspace return `failure` with `code` `workspace_exists` and an `update` next step; confirm with the user before running it, because `--yes` updates the tracker, query, and repository entries (other settings are kept). The same applies to any next-step command containing `--yes` (`fix-credentials`, `fix-query`, `add-repo`) when the workspace existed before this session.
 
@@ -168,6 +168,8 @@ Run `devintern worker doctor --json` and read `setup`, the done signal:
 | `ready` | `success` (0) | Every check passed; only starting the service is left. Done when the user chose not to start it |
 | `action_required` | `action_required` (2) | Nothing is broken; a person still has to sign in (step 4) |
 | `not_ready` | `failure` (1) | A check failed; follow its next step |
+
+A `Worker` check with status `warn` ("cannot verify from this sandbox") means you cannot see the worker from where you run: `nextSteps` then has `check-worker` instead of `service`, so ask the user or run `devintern worker status` on the host, and do not install the service.
 
 Quote `summary` to the user as is. The text form of `worker doctor` ends with the same line: `Setup: <setup> — <summary>`. `devintern worker status --json` and `devintern worker overview --json` carry `schema`, `version`, and `result` too.
 

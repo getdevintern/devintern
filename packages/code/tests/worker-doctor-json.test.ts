@@ -48,6 +48,75 @@ describe("buildWorkerDoctorReport", () => {
     expect(report.summary).toBe("every check passed and the worker is running (pid 42).");
   });
 
+  test("an unverifiable worker (sandbox) gets check-worker, not the service step", () => {
+    const worker: ReadinessCheck = {
+      id: "worker",
+      label: "Worker",
+      status: "warn",
+      detail: "unknown (cannot verify from this sandbox)",
+      hint: "Run `devintern worker status` on the host to see whether a worker is running",
+    };
+    const report = buildWorkerDoctorReport([ok("repo"), worker], options);
+    expect(report.result).toBe("success");
+    expect(report.setup).toBe("ready");
+    expect(report.summary).not.toContain("start the worker");
+    expect(report.summary).toContain("every check passed (1 warning)");
+    expect(report.summary).toContain("devintern worker status");
+    expect(report.nextSteps.map((step) => step.id)).toEqual(["check-worker"]);
+    expect(report.nextSteps[0]).toEqual({
+      id: "check-worker",
+      message: expect.stringContaining("only if no worker is running there"),
+      command: "devintern worker status --json",
+    });
+    const custom = buildWorkerDoctorReport([worker], { ...options, workspaceDir: "/srv/ws" });
+    expect(custom.nextSteps).toEqual([
+      expect.objectContaining({
+        id: "check-worker",
+        command: "devintern worker status --json --workspace /srv/ws/workspace.toml",
+      }),
+    ]);
+  });
+
+  test("no worker row: the service step and a start-the-worker summary remain", () => {
+    const report = buildWorkerDoctorReport([ok("repo")], options);
+    expect(report.nextSteps.map((step) => step.id)).toEqual(["service"]);
+    expect(report.summary).toBe(
+      "every check passed; start the worker (background service) to finish setup.",
+    );
+  });
+
+  test("an unverifiable worker alongside a blocking check gets neither check-worker nor service", () => {
+    const worker: ReadinessCheck = {
+      id: "worker",
+      label: "Worker",
+      status: "warn",
+      detail: "unknown (cannot verify from this sandbox)",
+    };
+    const failing = buildWorkerDoctorReport(
+      [{ id: "query", label: "Task query", status: "fail", detail: "bad JQL" }, worker],
+      options,
+    );
+    expect(failing.result).toBe("failure");
+    const failingIds = failing.nextSteps.map((step) => step.id);
+    expect(failingIds).not.toContain("check-worker");
+    expect(failingIds).not.toContain("service");
+
+    const signIn = buildWorkerDoctorReport(
+      [
+        {
+          id: "entitlement",
+          label: "Automation entitlement",
+          status: "action",
+          detail: "Not started",
+        },
+        worker,
+      ],
+      options,
+    );
+    expect(signIn.result).toBe("action_required");
+    expect(signIn.nextSteps.map((step) => step.id)).toEqual(["sign-in"]);
+  });
+
   test("only sign-in left: action_required, exit 2, runnable sign-in command", () => {
     const report = buildWorkerDoctorReport(
       [

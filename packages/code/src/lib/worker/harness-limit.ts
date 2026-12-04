@@ -8,6 +8,9 @@
  * `HarnessFailover.restore` applies the same priority rules.
  */
 
+import { shellQuote } from "../account/worker-pilot";
+import { byClosestMatch, errorDetails, workerCommand } from "../cli/error-codes";
+import type { ErrorDetails, StepContext } from "../cli/error-codes";
 import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { getHarness, listHarnesses } from "@devintern/agent-harness";
@@ -36,7 +39,42 @@ export interface ClearHarnessLimitResult {
 
 export type ClearHarnessLimitOutcome =
   | { ok: true; result: ClearHarnessLimitResult }
-  | { ok: false; error: string };
+  | {
+      ok: false;
+      /** Stable code (see `cli/error-codes.ts`). */
+      code: "unknown_harness" | "invalid_arguments" | "write_failed" | "request_failed";
+      error: string;
+      /** Registered harnesses, with `unknown_harness`. */
+      available?: string[];
+    };
+
+/**
+ * The `errorCode`/`nextSteps` of a refused clear: for an unknown name, the
+ * same command with the closest registered harness.
+ *
+ * @param failure - The refusal
+ * @param requested - The harness name the caller gave
+ * @param steps - Workspace the next steps name
+ */
+export function clearLimitFailureDetails(
+  failure: Extract<ClearHarnessLimitOutcome, { ok: false }>,
+  requested: string,
+  steps: StepContext,
+): ErrorDetails {
+  if (failure.code !== "unknown_harness") return errorDetails(failure.code, steps);
+  const [closest] = byClosestMatch(requested, failure.available ?? []);
+  return errorDetails("unknown_harness", steps, {
+    nextSteps: closest
+      ? [
+          {
+            id: "retry-harness",
+            message: `Retry with "${closest}", the closest registered harness.`,
+            command: workerCommand(steps, `harness clear-limit ${shellQuote(closest)} --json`),
+          },
+        ]
+      : [],
+  });
+}
 
 export interface ClearHarnessLimitOptions {
   workspaceDir: string;
@@ -148,6 +186,7 @@ async function awaitWorkerAnswer(
       clearWorkerControlStatus(workspaceDir, request.id);
       return {
         ok: false,
+        code: "request_failed",
         error: status.message ?? `the worker could not clear ${harness}'s limit`,
       };
     }
@@ -178,20 +217,23 @@ export async function clearHarnessLimitAction(
 ): Promise<ClearHarnessLimitOutcome> {
   const harness = canonicalHarness(options.harness);
   if (!harness) {
+    const available = listHarnesses().map((entry) => entry.name);
     return {
       ok: false,
-      error:
-        `unknown harness "${options.harness}"; available harnesses: ` +
-        listHarnesses()
-          .map((entry) => entry.name)
-          .join(", "),
+      code: "unknown_harness",
+      error: `unknown harness "${options.harness}"; available harnesses: ${available.join(", ")}`,
+      available,
     };
   }
   if (options.untilMs !== undefined && !Number.isFinite(options.untilMs)) {
-    return { ok: false, error: "--until must be an ISO-8601 timestamp." };
+    return {
+      ok: false,
+      code: "invalid_arguments",
+      error: "--until must be an ISO-8601 timestamp.",
+    };
   }
   const persistError = persistWindow(options.dbPath, harness, options.untilMs);
-  if (persistError) return { ok: false, error: persistError };
+  if (persistError) return { ok: false, code: "write_failed", error: persistError };
 
   const lock = LockManager.readLockStatus(options.workspaceDir, ".worker.lock");
   if (lock?.pid === undefined || lock.running === false) {
@@ -207,7 +249,11 @@ export async function clearHarnessLimitAction(
     ...(options.untilMs !== undefined ? { untilMs: options.untilMs } : {}),
   };
   if (!writeWorkerControlRequest(options.workspaceDir, request)) {
-    return { ok: false, error: "could not write the harness-limit request to the workspace" };
+    return {
+      ok: false,
+      code: "write_failed",
+      error: "could not write the harness-limit request to the workspace",
+    };
   }
   return awaitWorkerAnswer(
     options.workspaceDir,

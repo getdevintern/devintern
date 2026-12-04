@@ -40,7 +40,9 @@ import { resolveWorkspaceArgPath } from "../observability/dashboard-db";
 import { handleOverview } from "../observability/dashboard-overview";
 import { handleRunSuggestions } from "../observability/dashboard-run-suggestions";
 import { handleQueuedWork } from "../observability/queued-work";
-import { resolveWorkspaceDir, workspaceDbPath } from "../workspace/paths";
+import { errorDetails } from "../cli/error-codes";
+import type { ErrorCode, StepContext } from "../cli/error-codes";
+import { resolveWorkspaceDir, workspaceConfigPath, workspaceDbPath } from "../workspace/paths";
 import { probeDatabase } from "./database-probe";
 import {
   renderArtifact,
@@ -414,6 +416,35 @@ function selectSpec(command: WorkerReadCommand, args: string[]): { key: string; 
 }
 
 /**
+ * Commands whose `--json` failures print one `{ error, errorCode, nextSteps }`
+ * object on stdout (the run-detail reads a delegating agent follows up with).
+ */
+const JSON_ERROR_KEYS: ReadonlySet<string> = new Set(["runs show", "runs logs", "runs artifacts"]);
+
+/** Where a read command's failure next steps point. */
+function readStepContext(workspaceDir: string): StepContext {
+  return { workspaceDir, configPath: workspaceConfigPath(workspaceDir) };
+}
+
+/** Print a read failure (stderr, plus the JSON error object where defined) and return 1. */
+function failRead(
+  io: WorkerReadIo,
+  target: { key: string; json: boolean; workspaceDir: string },
+  failure: { code: ErrorCode; message: string; hints?: string[] },
+): number {
+  io.stderr(`❌ ${failure.message}\n`);
+  for (const hint of failure.hints ?? []) io.stderr(`${hint}\n`);
+  if (target.json && JSON_ERROR_KEYS.has(target.key)) {
+    const details = errorDetails(failure.code, readStepContext(target.workspaceDir), {
+      missing: "run",
+      command: `worker ${target.key}`,
+    });
+    io.stdout(`${JSON.stringify({ error: failure.message, ...details })}\n`);
+  }
+  return 1;
+}
+
+/**
  * Run one read-only dashboard command.
  *
  * @param command - Top-level worker subcommand (`runs`, `stats`, ...)
@@ -432,6 +463,7 @@ export function runWorkerReadCommand(
     io.stderr(`❌ Unknown command: devintern worker ${key}\n`);
     return 1;
   }
+  const target = { key, json: rest.includes("--json"), workspaceDir: resolveWorkspaceDir() };
   let values: ParsedValues;
   let positionals: string[];
   try {
@@ -444,24 +476,29 @@ export function runWorkerReadCommand(
     values = parsed.values as ParsedValues;
     positionals = parsed.positionals;
   } catch (error) {
-    io.stderr(`❌ ${error instanceof Error ? error.message : String(error)}\n`);
-    io.stderr(`   Run \`devintern worker ${key} --help\` for usage.\n`);
-    return 1;
+    return failRead(io, target, {
+      code: "invalid_arguments",
+      message: error instanceof Error ? error.message : String(error),
+      hints: [`   Run \`devintern worker ${key} --help\` for usage.`],
+    });
   }
   if (values.help) {
     io.stdout(commandHelp(spec));
     return 0;
   }
   if (positionals.length < spec.positionals.min || positionals.length > spec.positionals.max) {
-    io.stderr(`❌ Usage: devintern worker ${spec.usage}\n`);
-    return 1;
+    return failRead(io, target, {
+      code: "invalid_arguments",
+      message: `Usage: devintern worker ${spec.usage}`,
+    });
   }
 
   const workspace = resolveSelectedWorkspace(values.workspace as string | undefined);
   if (!workspace.ok) {
-    io.stderr(`❌ ${workspace.error}\n`);
-    return 1;
+    const [message = workspace.error, ...hints] = workspace.error.split("\n");
+    return failRead(io, target, { code: "no_workspace", message, hints });
   }
+  target.workspaceDir = workspace.dir;
   const outcome = readWorkerDocument(workspace.dir, key, values, positionals);
   if (!outcome.ok) {
     // `queue` is a common first command: an empty queue before the worker has
@@ -478,8 +515,7 @@ export function runWorkerReadCommand(
       );
       return 0;
     }
-    io.stderr(`❌ ${outcome.error}\n`);
-    return 1;
+    return failRead(io, target, { code: outcome.code, message: outcome.error });
   }
   if (values.json) {
     io.stdout(`${JSON.stringify(outcome.document)}\n`);
@@ -517,6 +553,8 @@ export type WorkerReadOutcome =
   | {
       ok: false;
       error: string;
+      /** Stable code: `not_found`, `invalid_arguments`, `database_unavailable`, ... */
+      code: ErrorCode;
       /** The workspace database does not exist yet (the worker never started). */
       dbMissing: boolean;
     };
@@ -538,19 +576,36 @@ export function readWorkerDocument(
   positionals: string[] = [],
 ): WorkerReadOutcome {
   const spec = SPECS[key];
-  if (!spec) return { ok: false, error: `unknown read command: ${key}`, dbMissing: false };
+  if (!spec) {
+    return {
+      ok: false,
+      error: `unknown read command: ${key}`,
+      code: "invalid_arguments",
+      dbMissing: false,
+    };
+  }
   const dbProbe = probeDatabase(workspaceDbPath(workspaceDir));
   // `status` still answers before the first successful start: a worker that
   // failed its license check never created the database, and saying why it
   // is stopped matters more than empty queue counts.
   if (dbProbe.kind !== "ok" && !(dbProbe.kind === "missing" && key === "status")) {
-    return { ok: false, error: dbProbe.message, dbMissing: dbProbe.kind === "missing" };
+    return {
+      ok: false,
+      error: dbProbe.message,
+      code: "database_unavailable",
+      dbMissing: dbProbe.kind === "missing",
+    };
   }
   const data = createWorkerDashboardData(workspaceDir);
   try {
     const { response, render } = spec.run(data, values, positionals);
     if (response.status < 200 || response.status >= 300) {
-      return { ok: false, error: errorMessage(response), dbMissing: false };
+      return {
+        ok: false,
+        error: errorMessage(response),
+        code: statusErrorCode(response.status),
+        dbMissing: false,
+      };
     }
     return {
       ok: true,
@@ -580,6 +635,13 @@ function versionedDocument(key: string, body: unknown): unknown {
   const worker = (body as { worker?: { status?: unknown } }).worker;
   const result = typeof worker?.status === "string" ? worker.status : "unknown";
   return { schema, version: 1, result, ...body };
+}
+
+/** Error code of a non-2xx handler response. */
+function statusErrorCode(status: number): ErrorCode {
+  if (status === 404) return "not_found";
+  if (status === 400) return "invalid_arguments";
+  return "unexpected_error";
 }
 
 function errorMessage(response: ApiResponse): string {

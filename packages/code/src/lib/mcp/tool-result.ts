@@ -1,6 +1,11 @@
 /** Shared MCP tool result helpers and the server context. */
 
 import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
+
+import { errorDetails } from "../cli/error-codes";
+import type { ErrorCode, ErrorDetails, StepContext, StepSubject } from "../cli/error-codes";
+import { workspaceConfigPath } from "../workspace/paths";
 
 /**
  * Which tools the server exposes: `workspace` (every tool; `devintern mcp`
@@ -59,7 +64,71 @@ export function jsonResult(document: unknown): CallToolResult {
   };
 }
 
-/** A tool-level failure the assistant should read and react to. */
-export function errorResult(message: string): CallToolResult {
-  return { isError: true, content: [{ type: "text", text: message }] };
+/** `structuredContent` of a failed tool call. */
+const ToolErrorSchema = z.looseObject({
+  errorCode: z.string(),
+  message: z.string(),
+  nextSteps: z.array(
+    z.looseObject({
+      id: z.string(),
+      message: z.string(),
+      command: z.string(),
+      url: z.string().optional(),
+    }),
+  ),
+});
+
+/**
+ * A tool's output schema that also admits its error document. MCP clients
+ * validate `structuredContent` against the output schema even on `isError`
+ * results, so a success-only schema would turn every coded failure into a
+ * client-side validation error. Published as the success fields (optional)
+ * plus `errorCode`/`message`/`nextSteps`; a success document is still checked
+ * against the full success schema.
+ *
+ * @param success - The tool's success schema
+ */
+export function withToolError(success: z.ZodObject) {
+  return success
+    .partial()
+    .extend({
+      errorCode: z.string().optional().describe("Set on failure: stable error code"),
+      message: z.string().optional(),
+      nextSteps: ToolErrorSchema.shape.nextSteps
+        .optional()
+        .describe("Set on failure: steps to run next (`command` runs on the worker host)"),
+    })
+    .superRefine((value, ctx) => {
+      const result = success.safeParse(value);
+      if (result.success || ToolErrorSchema.safeParse(value).success) return;
+      ctx.addIssue({ code: "custom", message: result.error.message });
+    });
+}
+
+/** The workspace an MCP tool's next steps name. */
+export function mcpSteps(ctx: McpContext): StepContext {
+  return { workspaceDir: ctx.workspaceDir, configPath: workspaceConfigPath(ctx.workspaceDir) };
+}
+
+/**
+ * A tool-level failure the assistant should read and react to: the message as
+ * text, and `{ errorCode, message, nextSteps }` as `structuredContent`, built
+ * from the same registry as the CLI's `--json` failures.
+ */
+export function errorResult(message: string, details: ErrorDetails): CallToolResult {
+  return {
+    isError: true,
+    content: [{ type: "text", text: message }],
+    structuredContent: { errorCode: details.errorCode, message, nextSteps: details.nextSteps },
+  };
+}
+
+/** {@link errorResult} with the code's default next steps. */
+export function codedError(
+  ctx: McpContext,
+  code: ErrorCode,
+  message: string,
+  subject: StepSubject = {},
+): CallToolResult {
+  return errorResult(message, errorDetails(code, mcpSteps(ctx), subject));
 }

@@ -8,7 +8,7 @@
  * localStorage and its stored messages are loaded before the chat mounts.
  *
  * A chat is a workspace chat (needs admin) or a page chat about one run, PR
- * or automation (needs act), fixed by its first message: an Ask button opens
+ * or automation (needs the page-chat level), fixed by its first message: an Ask button opens
  * a new chat whose chip is its subject. "Chats" lists earlier chats with a
  * subject badge.
  */
@@ -20,7 +20,7 @@ import type { UIMessage } from "ai";
 import { History, Loader2, SquarePen, XIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { accessAllows, useAccess } from "@/lib/access";
+import { accessAllows, pageChatLevelOf, useAccess } from "@/lib/access";
 import { fetchChat, isPaused, pausedMessage, sandboxLabel } from "@/lib/assistant-api";
 import type { AssistantStatus, ChatKind, ChatSummary } from "@/lib/assistant-api";
 import type { ChatSelection, ComposerDraft } from "@/lib/assistant-bus";
@@ -28,7 +28,12 @@ import { isSubjectContext } from "@/lib/assistant-context";
 import type { AssistantContext } from "@/lib/assistant-context";
 
 import { AssistantChat } from "./AssistantChat";
-import { AssistantDisabled, AssistantUnavailable, WorkspaceNeedsAdmin } from "./AssistantGate";
+import {
+  AssistantDisabled,
+  AssistantUnavailable,
+  PageChatNeedsAccess,
+  WorkspaceNeedsAdmin,
+} from "./AssistantGate";
 import { ChatList } from "./ChatList";
 import { useAssistantStatus } from "./use-assistant-status";
 
@@ -138,6 +143,7 @@ function ChatSession({
     return <AssistantUnavailable error={history.error} onRetry={retry} />;
   const kind = displayedChatKind(history.chat, context, asSubject);
   if (kind === "workspace" && !accessAllows(me, "admin")) return <WorkspaceNeedsAdmin />;
+  if (kind === "page" && !accessAllows(me, pageChatLevelOf(me))) return <PageChatNeedsAccess />;
   return (
     <AssistantChat
       chatId={chatId}

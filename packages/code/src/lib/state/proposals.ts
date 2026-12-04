@@ -16,8 +16,9 @@
  * again or discarded, so an interrupted apply never strands a proposal.
  */
 
-import { Database } from "bun:sqlite";
+import { constants, Database } from "bun:sqlite";
 import { randomBytes } from "crypto";
+import { existsSync, statSync } from "fs";
 import { z } from "zod";
 
 import {
@@ -216,20 +217,96 @@ function newProposalId(): string {
   return `p_${randomBytes(5).toString("hex")}`;
 }
 
+/** Error codes from opening a WAL database whose `-shm` file cannot be created. */
+const READONLY_OPEN_CODES = new Set(["SQLITE_READONLY_DIRECTORY", "SQLITE_CANTOPEN"]);
+
+/** Whether `<db>-wal` exists with content an immutable open would ignore. */
+function hasPendingWal(dbPath: string): boolean {
+  const size = statSync(`${dbPath}-wal`, { throwIfNoEntry: false })?.size ?? 0;
+  return size > 0;
+}
+
+function hasProposalsTable(db: Database): boolean {
+  return (
+    db
+      .query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'assistant_proposals'")
+      .get() !== null
+  );
+}
+
+/**
+ * Open `queue.db` for reading only, without DDL. A WAL database in a
+ * read-only directory with no live writer has no `-shm` file and SQLite
+ * cannot create one, so the plain readonly open fails; that case falls back
+ * to an `immutable` open (no locking, safe because nothing is writing).
+ * An immutable open ignores the `-wal` file, so the fallback is refused when
+ * a non-empty `-wal` exists (for example left by a crashed writer): its
+ * un-checkpointed commits would silently read as missing rows.
+ * Returns the connection and whether the proposals table exists.
+ */
+function openReadonly(dbPath: string): { db: Database; hasTable: boolean } {
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    configureSqliteConnection(db, { readonly: true });
+    return { db, hasTable: hasProposalsTable(db) };
+  } catch (error) {
+    db.close();
+    if (!READONLY_OPEN_CODES.has((error as { code?: string }).code ?? "")) throw error;
+  }
+  if (hasPendingWal(dbPath))
+    throw new Error(
+      `${dbPath}-wal has un-checkpointed changes and the directory is read-only; open queue.db once with write access to checkpoint it`,
+    );
+  const immutable = new Database(
+    `file:${encodeURI(dbPath)}?immutable=1`,
+    constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_URI,
+  );
+  try {
+    return { db: immutable, hasTable: hasProposalsTable(immutable) };
+  } catch (error) {
+    immutable.close();
+    throw error;
+  }
+}
+
 /** SQLite-backed proposal store in the workspace database. */
 export class ProposalStore {
   private db: Database | null = null;
+  /** Readonly mode: whether the opened `queue.db` has the proposals table. */
+  private readonlyHasTable = false;
 
-  /** @param dbPath - Workspace `queue.db` */
-  constructor(private readonly dbPath: string) {}
+  /**
+   * @param dbPath - Workspace `queue.db`
+   * @param options - `readonly` opens the DB without creating dirs, tables, or
+   *                  columns, for listing where `~/.devintern` is not
+   *                  writable; a missing file or table reads as no proposals,
+   *                  and writes throw
+   */
+  constructor(
+    private readonly dbPath: string,
+    private readonly options: { readonly?: boolean } = {},
+  ) {}
 
   private ensureDb(): Database {
     if (this.db) return this.db;
+    if (this.options.readonly) throw new Error("ProposalStore was opened readonly");
     prepareQueueDbDirectory(this.dbPath);
     this.db = new Database(this.dbPath);
     configureSqliteConnection(this.db);
     initProposalSchema(this.db);
     return this.db;
+  }
+
+  /** The connection to read from, or null when there is nothing to read. */
+  private readDb(): Database | null {
+    if (!this.options.readonly) return this.ensureDb();
+    if (!this.db) {
+      if (!existsSync(this.dbPath)) return null;
+      const opened = openReadonly(this.dbPath);
+      this.db = opened.db;
+      this.readonlyHasTable = opened.hasTable;
+    }
+    return this.readonlyHasTable ? this.db : null;
   }
 
   /** Store a new pending proposal. */
@@ -248,7 +325,9 @@ export class ProposalStore {
 
   /** One proposal, or null when the id is unknown. */
   get(id: string): Proposal | null {
-    const row = this.ensureDb().query("SELECT * FROM assistant_proposals WHERE id = ?").get(id);
+    const db = this.readDb();
+    if (!db) return null;
+    const row = db.query("SELECT * FROM assistant_proposals WHERE id = ?").get(id);
     return row ? parseProposalRow(row) : null;
   }
 
@@ -258,14 +337,16 @@ export class ProposalStore {
   ): Proposal[] {
     const limit = options.limit ?? 100;
     const statuses = options.status === undefined ? [] : [options.status].flat();
+    const db = this.readDb();
+    if (!db) return [];
     const rows = statuses.length
-      ? this.ensureDb()
+      ? db
           .query(
             `SELECT * FROM assistant_proposals WHERE status IN (${statuses.map(() => "?").join(", ")})
              ORDER BY created_at DESC, id LIMIT ?`,
           )
           .all(...statuses, limit)
-      : this.ensureDb()
+      : db
           .query("SELECT * FROM assistant_proposals ORDER BY created_at DESC, id LIMIT ?")
           .all(limit);
     return rows.map(parseProposalRow);

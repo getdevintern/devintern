@@ -422,10 +422,15 @@ describe("assistant turns stream proposal parts", () => {
 });
 
 describe("proposal apply and discard endpoints", () => {
-  const admin: AssistantRequestAccess = { caller: { kind: "local" }, level: "admin" };
+  const admin: AssistantRequestAccess = {
+    caller: { kind: "local" },
+    level: "admin",
+    pageChatLevel: "admin",
+  };
   const actor: AssistantRequestAccess = {
     caller: { kind: "tailscale", login: "alice@example.com", name: "Alice" },
     level: "act",
+    pageChatLevel: "act",
   };
 
   function routes(overrides: Partial<AssistantServiceOptions> = {}) {

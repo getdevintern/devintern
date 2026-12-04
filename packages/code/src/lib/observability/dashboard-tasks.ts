@@ -29,6 +29,7 @@ import { isDependencyMode, resolveDependencyMode } from "../dependencies/gate";
 import type { DependencyMode } from "../dependencies/gate";
 import { resolveCredentialTeam } from "../workspace/config";
 import { injectedDependenciesUnsupported } from "../workspace/worker-mode";
+import { mergeUnobservableRepos } from "../workspace/dependency-hosts";
 import {
   enqueueInjectedTask,
   InjectedTaskDependencyError,
@@ -469,6 +470,7 @@ export function handleCreateTask(
           stackMaintained: repoConfig !== undefined && repoGitHubSlug(repoConfig) !== undefined,
         }),
         dependenciesUnsupported: injectedDependenciesUnsupported(load.config),
+        mergeUnobservable: mergeUnobservableRepos(load.config),
       },
     );
     const suggestion =
@@ -712,6 +714,9 @@ export function handleUpdateTask(data: DashboardData, rawId: string, raw: unknow
     const report = updateInjectedTask(store, key, parsed.fields, {
       actor: DASHBOARD_TASK_ACTOR,
       ...(dependenciesUnsupported !== undefined ? { dependenciesUnsupported } : {}),
+      ...(loaded.status === "ok"
+        ? { mergeUnobservable: mergeUnobservableRepos(loaded.config) }
+        : {}),
       ...(expectedEditCount !== undefined ? { expectedEditCount } : {}),
     });
     if (report.outcome === "not_found") {

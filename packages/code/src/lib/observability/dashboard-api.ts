@@ -1280,6 +1280,7 @@ export function handleRunHarnessLogs(data: DashboardData, idParam: string): ApiR
   if (!Number.isFinite(id) || String(id) !== idParam) {
     return badRequest("run id must be an integer");
   }
+  if (!data.getRunDetail(id)) return { status: 404, body: { error: `run ${id} not found` } };
   return { status: 200, body: { harnessLogs: data.listRunHarnessLogs(id) } };
 }
 
@@ -1323,7 +1324,7 @@ export function handleRunArtifacts(data: DashboardData, idParam: string): ApiRes
   if (!Number.isFinite(id) || String(id) !== idParam) {
     return badRequest("run id must be an integer");
   }
-  if (!data.getRunDetail(id)) return { status: 404, body: { error: "run not found" } };
+  if (!data.getRunDetail(id)) return { status: 404, body: { error: `run ${id} not found` } };
   return { status: 200, body: { artifacts: data.listRunArtifacts(id) } };
 }
 

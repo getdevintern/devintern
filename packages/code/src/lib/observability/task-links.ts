@@ -15,6 +15,7 @@ import { Database } from "bun:sqlite";
 import { existsSync } from "fs";
 import { resolve } from "path";
 
+import type { DependencyMode } from "../dependencies/gate";
 import type { RunRecord, RunStatus } from "../state/run-recorder";
 import { isRunRetriable } from "../state/run-retry";
 import type { RetryKind } from "../state/run-retry";
@@ -29,6 +30,13 @@ export interface TaskLink {
   key: string;
   /** `unknown` when no queue row or run is recorded (e.g. a pruned task). */
   status: TaskLinkStatus;
+  /** Repo of the key's ad-hoc task, when it is one. */
+  repo?: string;
+  /**
+   * Queue view only: the mode the dependent evaluates this dependency in.
+   * `merged` for a dependency in another repo, else the dependent's mode.
+   */
+  mode?: DependencyMode;
   /** The key's newest run, when it has one. */
   latestRunId?: number;
   latestRunStatus?: RunStatus;
@@ -118,6 +126,7 @@ function placeholders(keys: readonly string[]): string {
 interface QueueRow {
   id: number;
   status: TaskLinkStatus;
+  repo?: string;
 }
 
 function readQueueRows(db: Database | null, keys: readonly string[]): Map<string, QueueRow> {
@@ -125,14 +134,15 @@ function readQueueRows(db: Database | null, keys: readonly string[]): Map<string
   if (!db || columns(db, "injected_tasks").size === 0) return map;
   const rows = db
     .query(
-      `SELECT id, task_key, status FROM injected_tasks WHERE task_key IN (${placeholders(keys)})`,
+      `SELECT id, task_key, repo, status FROM injected_tasks WHERE task_key IN (${placeholders(keys)})`,
     )
     .all(...keys) as Array<Record<string, unknown>>;
   for (const row of rows) {
     const key = text(row.task_key);
     const id = integer(row.id);
     const status = QUEUE_STATUSES.find((candidate) => candidate === row.status);
-    if (key && id !== undefined && status) map.set(key, { id, status });
+    const repo = text(row.repo);
+    if (key && id !== undefined && status) map.set(key, { id, status, ...(repo ? { repo } : {}) });
   }
   return map;
 }
@@ -266,6 +276,7 @@ export function resolveTaskLinks(
     links.set(key, {
       key,
       status,
+      ...(row?.repo ? { repo: row.repo } : {}),
       ...(run ? { latestRunId: run.id, latestRunStatus: run.status } : {}),
       ...(queuedItemId ? { queuedItemId } : {}),
       ...(retryKind ? { retryKind } : {}),

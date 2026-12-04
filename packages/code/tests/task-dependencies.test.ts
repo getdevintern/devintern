@@ -517,14 +517,6 @@ describe("ad-hoc task dependencies", () => {
       expect(add("Third", { body: "Depends on: PROJ-99" }).dependsOn).toEqual([]);
     });
 
-    test("rejects a cross-repo key", () => {
-      add("First", { repo: "web" });
-      expect(() => add("Second", { after: ["local-first"] })).toThrow(
-        /cross-repo dependencies are not supported: local-first \(repo "web"\)/,
-      );
-      expect(store.list()).toHaveLength(1);
-    });
-
     test("rejects a cycle", () => {
       // A pruned task's key can be derived again; the new task would then
       // depend on a task that already depends on its key.

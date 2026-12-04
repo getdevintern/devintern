@@ -11,6 +11,7 @@
  * the agent sees the error and fixes the proposal.
  */
 
+import type { PlanView } from "../plans/plan-view";
 import type { Proposal } from "../state/proposals";
 import type { MappedToolCall, ToolCall, ToolPartMapper } from "./ui-stream";
 
@@ -33,9 +34,40 @@ export const PROPOSAL_PART_TOOL_NAMES: Readonly<Record<Proposal["kind"], string>
   pr_feedback: "proposePrFeedback",
 };
 
+/** The `devintern` MCP tool that stores a plan; its call becomes a `tool-proposePlan` part. */
+const PROPOSE_PLAN_TOOL = `mcp__${DEVINTERN_MCP_SERVER}__propose_plan`;
+
+/** UI tool name (`tool-proposePlan` part) of the plan card. */
+export const PLAN_PART_TOOL_NAME = "proposePlan";
+
 /** Whether `toolName` is one of the `devintern` MCP proposal tools. */
 export function isProposalTool(toolName: string): boolean {
-  return Object.hasOwn(PROPOSAL_TOOLS, toolName);
+  return Object.hasOwn(PROPOSAL_TOOLS, toolName) || toolName === PROPOSE_PLAN_TOOL;
+}
+
+/** The plan id of a successful `propose_plan` result, or null. */
+function planIdFromToolOutput(output: unknown): string | null {
+  const document = proposalToolDocument(output);
+  if (!document || document.ok !== true) return null;
+  return typeof document.planId === "string" && document.planId !== "" ? document.planId : null;
+}
+
+/** Contract input of a plan's typed part: what the card renders before it fetches live state. */
+export function planPartInput(plan: PlanView): Record<string, unknown> {
+  return {
+    planId: plan.id,
+    title: plan.title,
+    goal: plan.goal,
+    contract: plan.contract,
+    warnings: plan.warnings,
+    tasks: plan.tasks.map((task) => ({
+      localId: task.localId,
+      title: task.title,
+      repo: task.repo,
+      dependsOn: task.dependsOn,
+      ...(task.dependencyMode ? { dependencyMode: task.dependencyMode } : {}),
+    })),
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -123,9 +155,11 @@ export interface MappedProposalPart extends MappedToolCall {
  * tool part.
  *
  * @param lookup - Reads a stored proposal by id (null when unknown)
+ * @param lookupPlan - Reads a stored plan by id (null when unknown)
  */
 export function createProposalPartMapper(
   lookup: (proposalId: string) => Proposal | null,
+  lookupPlan: (planId: string) => PlanView | null = () => null,
 ): ToolPartMapper<MappedProposalPart> {
   const generic = (call: ToolCall): MappedProposalPart => ({
     toolName: call.toolName,
@@ -135,6 +169,18 @@ export function createProposalPartMapper(
   return {
     call: (call) => (isProposalTool(call.toolName) ? null : generic(call)),
     result: (call, output, isError) => {
+      if (call.toolName === PROPOSE_PLAN_TOOL) {
+        const planId = isError ? null : planIdFromToolOutput(output);
+        let plan: PlanView | null = null;
+        try {
+          plan = planId ? lookupPlan(planId) : null;
+        } catch {
+          plan = null;
+        }
+        return plan
+          ? { toolName: PLAN_PART_TOOL_NAME, input: planPartInput(plan), dynamic: false }
+          : generic(call);
+      }
       const kind = PROPOSAL_TOOLS[call.toolName];
       const proposalId = isError ? null : proposalIdFromToolOutput(output);
       if (!kind || !proposalId) return generic(call);

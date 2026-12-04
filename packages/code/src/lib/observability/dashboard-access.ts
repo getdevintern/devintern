@@ -8,8 +8,9 @@
  *   resolve and mute notifications (a muted group stops Slack/email delivery
  *   for everyone, not just this inbox);
  * - `admin`: change the worker's configuration (assistant config proposals)
- *   and use the workspace assistant. `act` may use assistant chats about one
- *   run, PR or automation (page chats), checked per chat in the assistant routes.
+ *   and use the workspace assistant. Assistant chats about one run, PR or
+ *   automation (page chats) need `admin` too, unless `page_chat_level = "act"`
+ *   lowers them (checked per chat in the assistant routes).
  *
  * Grants come from `[dashboard.access]` (see {@link DashboardAccessSettings}):
  * a local caller is always admin, a token has the level it was created with,
@@ -48,11 +49,18 @@ export interface DashboardAccessSettings {
   read: string[];
   act: string[];
   admin: string[];
+  /** Level page chats need (`page_chat_level`); `admin` unless the owner opts down. */
+  pageChatLevel: DashboardPageChatLevel;
 }
 
-/** Defaults: today's behavior for `read` and `act`; admin stays loopback-only. */
+/** Levels `page_chat_level` accepts. */
+export const DASHBOARD_PAGE_CHAT_LEVELS = ["admin", "act"] as const;
+
+export type DashboardPageChatLevel = (typeof DASHBOARD_PAGE_CHAT_LEVELS)[number];
+
+/** Defaults: `read` and `act` open to everyone; admin and page chats stay loopback-only. */
 export function defaultDashboardAccessSettings(): DashboardAccessSettings {
-  return { read: ["*"], act: ["*"], admin: [] };
+  return { read: ["*"], act: ["*"], admin: [], pageChatLevel: "admin" };
 }
 
 function rank(level: DashboardAccessLevel): number {
@@ -175,6 +183,9 @@ export const DASHBOARD_ROUTE_LEVELS: readonly DashboardRouteLevel[] = [
   { method: "POST", pattern: /^\/api\/automations\/[^/]+\/run$/, level: "act" },
   { method: "POST", pattern: /^\/api\/runs\/[^/]+\/report\/preview$/, level: "act" },
   { method: "POST", pattern: /^\/api\/reports(\/preview)?$/, level: "act" },
+  // Plans: enqueueing a plan delegates its tasks and cancelling withdraws them,
+  // both `act` like the task buttons; reading a plan needs only `read`.
+  { method: "POST", pattern: /^\/api\/plans\/[^/]+\/(enqueue|cancel)$/, level: "act" },
   // Assistant proposals: delegating a proposed task or running a proposed
   // automation is `act`, like the same buttons elsewhere. Applying or
   // discarding a config proposal needs admin, checked in the handler once
@@ -185,7 +196,7 @@ export const DASHBOARD_ROUTE_LEVELS: readonly DashboardRouteLevel[] = [
     level: "act",
   },
   // Assistant: chatting runs a harness with a shell on the worker host. Page
-  // chats (about one run, PR or automation) need act, workspace chats admin;
+  // chats (about one run, PR or automation) need `page_chat_level` (admin by default), workspace chats admin;
   // one URL serves both kinds, so the assistant routes check the chat's own
   // level once the chat is known, and list only the chats a caller may open.
   {
@@ -240,4 +251,6 @@ export function dashboardCallerActor(caller: DashboardCaller): string {
 export interface DashboardAccessMeResponse {
   caller: DashboardCaller;
   level: DashboardAccessLevel | null;
+  /** Level page chats need on this worker (the UI hides Ask below it). */
+  pageChatLevel: DashboardPageChatLevel;
 }

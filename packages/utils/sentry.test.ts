@@ -102,6 +102,24 @@ describe("initErrorTracking", () => {
     expect(sentryCalls.captured).toHaveLength(0);
   });
 
+  test("skips errors that opt out with reportToErrorTracking = false", () => {
+    initErrorTracking({});
+    const notFound = Object.assign(new Error("JIRA API Error: 404 Not Found"), {
+      reportToErrorTracking: false,
+    });
+
+    captureError(notFound);
+    captureError(new Error("Failed to fetch issue", { cause: notFound }));
+    expect(sentryCalls.captured).toHaveLength(0);
+
+    const defect = Object.assign(new Error("JIRA API Error: 400 Bad Request"), {
+      reportToErrorTracking: true,
+    });
+    captureError(defect);
+    expect(sentryCalls.captured).toHaveLength(1);
+    expect(sentryCalls.captured[0]?.error).toBe(defect);
+  });
+
   test("redacts secrets from events via beforeSend", () => {
     initErrorTracking({});
 

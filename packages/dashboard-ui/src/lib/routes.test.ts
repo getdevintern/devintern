@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { parseHash, redirectHash, RUNS_HASH, runHash, shareHash } from "@/lib/routes";
+import { parseHash, planHash, redirectHash, RUNS_HASH, runHash, shareHash } from "@/lib/routes";
 
 test("the landing hash is the overview", () => {
   expect(parseHash("")).toEqual({ view: "overview" });
@@ -56,4 +56,10 @@ test("invalid share params fall back to the plain Stats view", () => {
   expect(parseHash("#/stats?share=shipped&window=1y")).toEqual({ view: "stats" });
   expect(parseHash("#/stats?share=shipped")).toEqual({ view: "stats" });
   expect(parseHash("#/stats?")).toEqual({ view: "stats" });
+});
+
+test("plan hashes round-trip", () => {
+  expect(parseHash("#/plans")).toEqual({ view: "plans" });
+  expect(parseHash(planHash("plan_0123abcd"))).toEqual({ view: "plan", id: "plan_0123abcd" });
+  expect(parseHash("#/plans/%E0%A4%A")).toEqual({ view: "plans" });
 });

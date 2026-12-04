@@ -162,15 +162,24 @@ function chatBody(chatId: string, text: string, context?: unknown, messageId = "
   };
 }
 
-const LOCAL: AssistantRequestAccess = { caller: { kind: "local" }, level: "admin" };
+const LOCAL: AssistantRequestAccess = {
+  caller: { kind: "local" },
+  level: "admin",
+  pageChatLevel: "admin",
+};
 const ACT: AssistantRequestAccess = {
   caller: { kind: "tailscale", login: "alice@example.com", name: "Alice" },
   level: "act",
+  pageChatLevel: "admin",
 };
+/** The same caller on a worker that set `page_chat_level = "act"`. */
+const ACT_OPEN: AssistantRequestAccess = { ...ACT, pageChatLevel: "act" };
 const READ: AssistantRequestAccess = {
   caller: { kind: "tailscale", login: "bob@example.com", name: "Bob" },
   level: "read",
+  pageChatLevel: "admin",
 };
+const READ_OPEN: AssistantRequestAccess = { ...READ, pageChatLevel: "act" };
 
 async function call(
   routes: AssistantRoutes,
@@ -319,7 +328,7 @@ describe("chat kind and subject in the store", () => {
     expect(bad.status).toBe(400);
     // One request lists every PR chat, with the repo's slug for matching PR rows.
     const prChats = (await (
-      await call(routes, "GET", "/api/assistant/chats?subjectType=pr", ACT)
+      await call(routes, "GET", "/api/assistant/chats?subjectType=pr", ACT_OPEN)
     ).json()) as { chats: Array<{ id: string; subject: unknown }> };
     expect(prChats.chats).toEqual([
       expect.objectContaining({
@@ -447,42 +456,83 @@ describe("page chat turns", () => {
 });
 
 describe("access per chat kind", () => {
-  test("an act caller can use page chats and gets 403 on workspace chats", async () => {
+  test("by default an act caller gets 403 on every page chat route", async () => {
+    const runId = createRun();
+    const routes = new AssistantRoutes(service({ calls: [], profiles: [] }));
+    await (
+      await call(
+        routes,
+        "POST",
+        "/api/assistant/chat",
+        LOCAL,
+        chatBody("p1", "hi", { kind: "run", runId }),
+      )
+    ).text();
+    const denied = [
+      await call(
+        routes,
+        "POST",
+        "/api/assistant/chat",
+        ACT,
+        chatBody("p2", "hi", { kind: "run", runId }),
+      ),
+      await call(routes, "GET", "/api/assistant/chats/p1", ACT),
+      await call(routes, "GET", "/api/assistant/chat/p1/stream", ACT),
+      await call(routes, "POST", "/api/assistant/chat/p1/stop", ACT),
+    ];
+    expect(denied.map((response) => response.status)).toEqual([403, 403, 403, 403]);
+    expect(await denied[0]!.json()).toMatchObject({ requiredLevel: "admin" });
+    expect(new AssistantChatStore(dbPath).getChat("p2")).toBeNull();
+    const listed = (await (await call(routes, "GET", "/api/assistant/chats", ACT)).json()) as {
+      chats: unknown[];
+    };
+    expect(listed.chats).toEqual([]);
+    // The owner still can.
+    expect((await call(routes, "GET", "/api/assistant/chats/p1", LOCAL)).status).toBe(200);
+  });
+
+  test("with page_chat_level = act, an act caller can use page chats but not workspace chats", async () => {
     const runId = createRun();
     const routes = new AssistantRoutes(service({ calls: [], profiles: [] }));
     const page = await call(
       routes,
       "POST",
       "/api/assistant/chat",
-      ACT,
+      ACT_OPEN,
       chatBody("p1", "hi", { kind: "run", runId }),
     );
     expect(page.status).toBe(200);
     await page.text();
     await (await call(routes, "POST", "/api/assistant/chat", LOCAL, chatBody("w1", "hi"))).text();
 
-    expect((await call(routes, "GET", "/api/assistant/chats/p1", ACT)).status).toBe(200);
-    expect((await call(routes, "GET", "/api/assistant/chat/p1/stream", ACT)).status).toBe(204);
-    expect((await call(routes, "POST", "/api/assistant/chat/p1/stop", ACT)).status).toBe(200);
-    const listed = (await (await call(routes, "GET", "/api/assistant/chats", ACT)).json()) as {
+    expect((await call(routes, "GET", "/api/assistant/chats/p1", ACT_OPEN)).status).toBe(200);
+    expect((await call(routes, "GET", "/api/assistant/chat/p1/stream", ACT_OPEN)).status).toBe(204);
+    expect((await call(routes, "POST", "/api/assistant/chat/p1/stop", ACT_OPEN)).status).toBe(200);
+    const listed = (await (await call(routes, "GET", "/api/assistant/chats", ACT_OPEN)).json()) as {
       chats: Array<{ id: string }>;
     };
     expect(listed.chats.map((chat) => chat.id)).toEqual(["p1"]);
 
     const forbidden = [
-      await call(routes, "POST", "/api/assistant/chat", ACT, chatBody("w2", "hi")),
-      await call(routes, "POST", "/api/assistant/chat", ACT, chatBody("w1", "hi", undefined, "m2")),
+      await call(routes, "POST", "/api/assistant/chat", ACT_OPEN, chatBody("w2", "hi")),
+      await call(
+        routes,
+        "POST",
+        "/api/assistant/chat",
+        ACT_OPEN,
+        chatBody("w1", "hi", undefined, "m2"),
+      ),
       // A page context on an existing workspace chat does not change its kind.
       await call(
         routes,
         "POST",
         "/api/assistant/chat",
-        ACT,
+        ACT_OPEN,
         chatBody("w1", "hi", { kind: "run", runId }, "m3"),
       ),
-      await call(routes, "GET", "/api/assistant/chats/w1", ACT),
-      await call(routes, "GET", "/api/assistant/chat/w1/stream", ACT),
-      await call(routes, "POST", "/api/assistant/chat/w1/stop", ACT),
+      await call(routes, "GET", "/api/assistant/chats/w1", ACT_OPEN),
+      await call(routes, "GET", "/api/assistant/chat/w1/stream", ACT_OPEN),
+      await call(routes, "POST", "/api/assistant/chat/w1/stop", ACT_OPEN),
     ];
     expect(forbidden.map((response) => response.status)).toEqual([403, 403, 403, 403, 403, 403]);
     expect(new AssistantChatStore(dbPath).getChat("w2")).toBeNull();
@@ -541,13 +591,14 @@ describe("access per chat kind", () => {
         routes,
         "POST",
         "/api/assistant/chat",
-        READ,
+        READ_OPEN,
         chatBody("p2", "hi", { kind: "run", runId }),
       ),
       await call(routes, "POST", "/api/assistant/chat", READ, chatBody("w1", "hi")),
       await call(routes, "GET", "/api/assistant/chats/p1", READ),
+      await call(routes, "GET", "/api/assistant/chats/p1", READ_OPEN),
     ].map((response) => response.status);
-    expect(statuses).toEqual([403, 403, 403]);
+    expect(statuses).toEqual([403, 403, 403, 403]);
     const listed = (await (await call(routes, "GET", "/api/assistant/chats", READ)).json()) as {
       chats: unknown[];
     };
@@ -702,7 +753,11 @@ describe("propose_pr_feedback", () => {
     );
     const proposal = propose();
     const path = `/api/assistant/proposals/${proposal.id}/apply`;
-    const first = await call(routes, "POST", path, ACT, { body: "Split the migration in two." });
+    expect((await call(routes, "POST", path, ACT, { body: "x" })).status).toBe(403);
+    expect((await call(routes, "POST", path, ACT)).status).toBe(403);
+    const first = await call(routes, "POST", path, ACT_OPEN, {
+      body: "Split the migration in two.",
+    });
     const firstBody = (await first.json()) as Record<string, unknown>;
     expect(first.status).toBe(200);
     expect(firstBody).toMatchObject({
@@ -727,7 +782,7 @@ describe("propose_pr_feedback", () => {
       "Split the migration in two.",
     );
 
-    const second = await call(routes, "POST", path, ACT, { body: "Something else" });
+    const second = await call(routes, "POST", path, ACT_OPEN, { body: "Something else" });
     expect(await second.json()).toEqual(firstBody);
     expect(fake.posted).toHaveLength(1);
   });

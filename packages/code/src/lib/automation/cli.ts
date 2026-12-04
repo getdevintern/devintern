@@ -18,9 +18,10 @@ import { resolveWorkspaceDir, workspaceConfigPath } from "../workspace/paths";
 const HELP = `Usage: devintern automations <command> [options]
 
 Bundled maintenance recipes for your repositories (dependency upkeep, CI
-health, flaky and slow tests, docs drift). Installing a pack writes its prompt
-to prompts/<id>.md in the workspace home and one [[automations]] entry into
-workspace.toml that points at it; edit both like any other automation.
+health, flaky and slow tests, docs drift, review lessons). Installing a pack
+writes its prompt to prompts/<id>.md in the workspace home and one
+[[automations]] entry into workspace.toml that points at it; edit both like
+any other automation.
 
 Commands:
   list                 List bundled packs (id, schedule, opens PR)

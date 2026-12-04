@@ -252,9 +252,14 @@ describe("runWorkerAdd", () => {
         cap.options,
       );
       expect(code).toBe(1);
-      // --json keeps stdout for a result object; a failure before enqueue has
-      // none, and the actionable diagnostics go to stderr instead of a stack.
-      expect(cap.out).toHaveLength(0);
+      // --json keeps stdout to one machine-readable failure object; the
+      // actionable diagnostics go to stderr instead of a stack.
+      expect(cap.out).toHaveLength(1);
+      expect(JSON.parse(cap.out[0]!)).toMatchObject({
+        error: expect.stringContaining("Could not enqueue the task"),
+        errorCode: "write_failed",
+        nextSteps: [expect.objectContaining({ id: "doctor" })],
+      });
       const diagnostics = cap.err.join("\n");
       expect(diagnostics).toContain("Could not enqueue the task");
       expect(diagnostics).toContain("AGENT_SANDBOX_WRITABLE_PATHS");

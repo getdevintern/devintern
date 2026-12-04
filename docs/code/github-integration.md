@@ -4,7 +4,7 @@ description: "Advanced: deploy a repo-local GitHub webhook listener (`devintern 
 section: "Automation"
 order: 4
 sidebarHidden: true
-dateModified: 2026-11-26
+dateModified: 2026-12-03
 ---
 
 # GitHub Webhooks and PR Automation
@@ -31,7 +31,7 @@ On a merged or closed PR, a mention in a review body or top-level comment starts
 
 - A **customer-owned GitHub App** (`GITHUB_APP_ID` + private key). It supplies the bot identity used for `@mention` matching and `slug[bot]` commits. See [Advanced: customer-owned GitHub App](./configuration.md#advanced-customer-owned-github-app).
 - A **webhook secret** you generate yourself (`openssl rand -hex 32`). Put the same value in the App's webhook **Secret** field and in `WEBHOOK_SECRET`.
-- An **automation license** (Supporter, Team, or Business) in `LICENSE_KEY`. The listener runs unattended, so it fails the license check without one.
+- An **automation license** (Solo, Team, or Business) in `LICENSE_KEY`. The listener runs unattended, so it fails the license check without one.
 - Your coding agent CLI installed, and Git credentials that can push to the target repositories.
 
 ## Update App permissions
@@ -148,4 +148,4 @@ Check logs with `journalctl --user -u devintern-webhooks -f`, the health endpoin
 | 530 from the public URL    | The tunnel's DNS record is missing or points at an old tunnel; re-run `route dns --overwrite-dns`      |
 | `Tunnel not found` in logs | The tunnel was deleted or belongs to another account; recreate it with `cloudflared tunnel create`     |
 | `bun: command not found`   | Pin `PATH` in the service unit to include the directory that contains `bun`                            |
-| License check failed       | Set `LICENSE_KEY` to a Supporter, Team, or Business automation key                                     |
+| License check failed       | Set `LICENSE_KEY` to a Solo, Team, or Business automation key                                     |
