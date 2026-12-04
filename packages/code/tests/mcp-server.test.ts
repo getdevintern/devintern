@@ -468,6 +468,25 @@ describe("devintern mcp", () => {
       Date.now(),
       "cli",
     );
+    const cfg = store.create({
+      kind: "workspace_config",
+      payload: { baseHash: "a".repeat(64), text: "x", diff: "d" },
+    });
+    store.claim(cfg.id);
+    store.markApplied(
+      cfg.id,
+      { summary: "Applied", detail: { hash: "h".repeat(64), reload: "applied" } },
+      Date.now(),
+      "cli",
+    );
+    const run = store.create({ kind: "run_automation", payload: { automationId: "nightly" } });
+    store.claim(run.id);
+    store.markApplied(
+      run.id,
+      { summary: "Started a manual run", detail: { automationId: "nightly", runId: 7 } },
+      Date.now(),
+      "cli",
+    );
     const discarded = task("discarded");
     store.discard(discarded.id);
     const failed = store.create({
@@ -496,6 +515,12 @@ describe("devintern mcp", () => {
       taskKey: "adhoc-1",
       decidedBy: "cli",
     });
+    expect((await get(cfg.id)).outcome).toMatchObject({
+      state: "applied",
+      configHash: "h".repeat(64),
+      reload: "applied",
+    });
+    expect((await get(run.id)).outcome).toMatchObject({ state: "applied", runId: 7 });
     expect((await get(discarded.id)).outcome.state).toBe("discarded");
     const failedView = await get(failed.id);
     expect(failedView.status).toBe("pending");
@@ -512,13 +537,13 @@ describe("devintern mcp", () => {
 
     const all = ((await call(client, "list_proposals")).structuredContent as { proposals: View[] })
       .proposals;
-    expect(all.length).toBeGreaterThanOrEqual(6);
+    expect(all.length).toBeGreaterThanOrEqual(8);
     const onlyApplied = (
       (await call(client, "list_proposals", { status: "applied" })).structuredContent as {
         proposals: View[];
       }
     ).proposals;
-    expect(onlyApplied.map((p) => p.id)).toEqual([applied.id]);
+    expect(onlyApplied.map((p) => p.id).sort()).toEqual([applied.id, cfg.id, run.id].sort());
     const limited = (
       (await call(client, "list_proposals", { limit: 2 })).structuredContent as {
         proposals: View[];
