@@ -39,6 +39,8 @@ The worker does not inherit your chat, your uncommitted edits, or local-only fil
 - accessible issue or PR URLs and revisions when they matter;
 - any local findings the worker needs, copied into the brief itself.
 
+Each task works on its own `feature/local-<slug>` branch and opens its own PR; it cannot add commits to an existing PR or someone else's branch (only `--resume` and the worker's own review, CI-fix, and conflict runs continue a task's earlier PR). To have the task branch from an existing remote branch and open its PR into it, put `Target branch: <branch>` on its own line in the body ([Target branch from the task](./usage.md#target-branch-from-the-task)); it overrides [stacking](./delegation-dependencies.md#modes-merged-and-stacked).
+
 Never include credentials. The body is limited to 20,000 characters. Prefer writing the brief to a unique temporary file and passing it with `--body-file` over interpolating a long prompt into a shell command; remove the file after `worker add` returns.
 
 ## When not to delegate

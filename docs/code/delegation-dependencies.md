@@ -91,7 +91,8 @@ on GitHub. The resolved mode is stored on the task.
   cannot have two bases, so the task waits until at most one remains unmerged.
   With all of them merged, it behaves like merged mode.
 - An explicit `Target branch:` line in the body wins over the stacked base; the
-  worker logs a warning.
+  worker logs a warning. Either way the task opens its own PR; see
+  [Write a self-contained brief](./delegation.md#write-a-self-contained-brief).
 - A stacked PR that merges into its base's branch does not put its work on the
   default branch. Tasks that depend on it count it as merged only once its base
   has merged too. Until then, merged mode waits on the base's PR, and stacked
