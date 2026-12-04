@@ -38,6 +38,21 @@ describe("buildWorkerDoctorReport", () => {
     ]);
   });
 
+  test("no service manager: run-foreground replaces service and the summary says so", () => {
+    const report = buildWorkerDoctorReport([ok("repo")], {
+      ...options,
+      serviceUnavailable: "no systemd user session is running (x)",
+    });
+    expect(report.setup).toBe("ready");
+    expect(report.summary).not.toContain("background service)");
+    expect(report.summary).toContain("foreground");
+    expect(report.nextSteps.map((step) => step.id)).toEqual(["run-foreground"]);
+    expect(report.nextSteps[0]).toMatchObject({
+      command: "devintern worker",
+      message: expect.stringContaining("no systemd user session is running (x)"),
+    });
+  });
+
   test("a running worker gets no start step and setup: complete", () => {
     const report = buildWorkerDoctorReport(
       [{ ...ok("worker", "Worker"), detail: "running (pid 42)" }],

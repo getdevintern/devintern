@@ -24,9 +24,11 @@ import {
   failureCodeFor,
   readinessExitCode,
   resultFor,
+  runForegroundStep,
   serviceStep,
 } from "../observability/readiness-json";
 import type { ReadinessResult } from "../observability/readiness-json";
+import { checkServiceManager } from "../worker/service";
 import { parseEnvFile } from "../workspace/env";
 import { resolveWorkspaceDir, workspaceEnvPath } from "../workspace/paths";
 import { sampleTaskAddCommand } from "./worker-init-first-task";
@@ -294,7 +296,7 @@ export async function runNonInteractiveWorkerInit(
     outcome: emptyOutcome(),
   };
   try {
-    if (await runWorkerInitSteps(run)) finishReport(run);
+    if (await runWorkerInitSteps(run)) await finishReport(run);
     return redactReport(run.report, run.secrets);
   } catch (error) {
     // `--json` consumers need a document even when something unexpected throws.
@@ -320,7 +322,7 @@ const INPUT_CHECKS = new Set([
 ]);
 
 /** After every step ran: rollback, next steps, the `--env-file`, and the result. */
-function finishReport(run: FlagsRun): void {
+async function finishReport(run: FlagsRun): Promise<void> {
   const { args, report, workspaceDir } = run;
   const plan = run.plan!;
   const result = resultFor(report.checks);
@@ -332,7 +334,9 @@ function finishReport(run: FlagsRun): void {
     restoreWrites(run);
   }
 
+  const manager = await (run.deps.checkServiceManager ?? (() => checkServiceManager()))();
   report.nextSteps = nextStepsFor({
+    serviceUnavailable: manager.available ? undefined : manager.reason,
     args,
     cwd: run.cwd,
     workspaceDir,
@@ -444,6 +448,8 @@ function nextStepsFor(options: {
   envFilePath?: string;
   home?: string;
   which?: (command: string) => string | null;
+  /** Why no background service can run here: `run-foreground` replaces `service`. */
+  serviceUnavailable?: string;
 }): InitNextStep[] {
   const { args, workspaceDir, home } = options;
   const ctx = { cwd: options.cwd, workspaceDir, envFilePath: options.envFilePath, home };
@@ -473,22 +479,26 @@ function nextStepsFor(options: {
       (check) => !(options.signIn && check.name === "entitlement" && check.status === "action"),
     )
     .map(asReadinessCheck);
+  const blockerSteps = blockerNextSteps(blockers, {
+    workspaceDir,
+    env: options.env,
+    home,
+    which: options.which,
+    noRelay: args.noRelay,
+    fixes: {
+      credentials: initRerunCommand(args, ctx, {
+        envFile: options.envFilePath ?? "<path>",
+      }),
+      query: initRerunCommand(args, ctx, { taskQuery: "<query>" }),
+      // Nothing was saved: re-run setup, not doctor.
+      ...(options.persisted ? {} : { recheck: rerun }),
+    },
+  });
+  // Retrying `service install` cannot work without a service manager.
   steps.push(
-    ...blockerNextSteps(blockers, {
-      workspaceDir,
-      env: options.env,
-      home,
-      which: options.which,
-      noRelay: args.noRelay,
-      fixes: {
-        credentials: initRerunCommand(args, ctx, {
-          envFile: options.envFilePath ?? "<path>",
-        }),
-        query: initRerunCommand(args, ctx, { taskQuery: "<query>" }),
-        // Nothing was saved: re-run setup, not doctor.
-        ...(options.persisted ? {} : { recheck: rerun }),
-      },
-    }),
+    ...blockerSteps.filter(
+      (step) => options.serviceUnavailable === undefined || step.id !== "fix-service",
+    ),
   );
   // A non-GitHub tracker still runs without the optional PR token, so the
   // warning comes with the same fix step a required credential failure uses.
@@ -537,7 +547,13 @@ function nextStepsFor(options: {
     return steps;
   }
   if (options.start === "installed") steps.push(...options.serviceSteps);
-  else if (options.start !== "after_sign_in") steps.push(serviceStep(workspaceDir, home));
+  else if (options.start !== "after_sign_in") {
+    steps.push(
+      options.serviceUnavailable !== undefined
+        ? runForegroundStep(options.serviceUnavailable)
+        : serviceStep(workspaceDir, home),
+    );
+  }
   // A pending sign-in pairs the relay when it completes; --no-relay leaves it
   // out. That holds whether this run started the sign-in or only reported it
   // as the remaining step, because `worker login` always pairs after sign-in.

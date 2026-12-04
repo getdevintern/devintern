@@ -67,6 +67,28 @@ function expectInputError(
 }
 
 cliTest(
+  "worker init --non-interactive: a host without a systemd user bus gets run-foreground, not service",
+  async () => {
+    await withFixture(async (fixture) => {
+      const result = await fixture.init(["--json"], {
+        env: {
+          XDG_RUNTIME_DIR: "/nonexistent-devintern-e2e",
+          DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent-devintern-e2e/bus",
+        },
+      });
+      expect(result.exitCode, result.stderr).toBe(0);
+      const report = parseReport(result.stdout);
+      const ids = report.nextSteps.map((step) => step.id);
+      expect(ids).toContain("run-foreground");
+      expect(ids).not.toContain("service");
+      expect(report.nextSteps.find((step) => step.id === "run-foreground")?.command).toBe(
+        "devintern worker",
+      );
+    });
+  },
+);
+
+cliTest(
   "worker init --non-interactive: markdown happy path writes the workspace and doctor agrees",
   async () => {
     await withFixture(async (fixture) => {
@@ -94,8 +116,10 @@ cliTest(
       expect(checks.repo!.message).toContain("remote reachable");
       expect(checks.harness).toMatchObject({ status: "pass" });
       expect(report.checks.filter((check) => check.status === "fail")).toEqual([]);
-      // Never started here: the background service stays a next step.
-      expect(report.nextSteps.map((step) => step.id)).toContain("service");
+      // Never started here: starting the worker stays a next step (the service,
+      // or the foreground worker on a host without a systemd user session).
+      const ids = report.nextSteps.map((step) => step.id);
+      expect(ids.includes("service") || ids.includes("run-foreground")).toBe(true);
 
       expect(statSync(fixture.envPath).mode & 0o777).toBe(0o600);
       expect(readFileSync(fixture.envPath, "utf8")).toContain(
