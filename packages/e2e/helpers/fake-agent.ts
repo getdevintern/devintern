@@ -1,6 +1,11 @@
 #!/usr/bin/env bun
 import { appendFileSync, existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 
+// `claude auth status` is the onboarding wizard's sign-in probe, not an agent
+// run. Answer it without recording an invocation or touching the worktree, and
+// without a verdict (no output), which the probe treats as "no clear answer".
+if (process.argv[2] === "auth" && process.argv[3] === "status") process.exit(0);
+
 // A one-shot fixture run can pin its mode explicitly. A long-lived worker
 // cannot: the same daemon runs implementation, review, CI-repair and conflict
 // jobs, so those tests identify the prompt by a seeded marker instead.

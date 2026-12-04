@@ -347,6 +347,43 @@ describe("tracker dependency gate", () => {
     }
   }
 
+  test("an unchanged blocker read error warns once, then again every 10 minutes", async () => {
+    let clock = 1_000_000;
+    const evaluate = gate(
+      async () => {
+        throw new Error("tracker down");
+      },
+      { now: () => clock },
+    );
+    const warnings = () =>
+      warnSpy.mock.calls.filter((call) => String(call[0]).includes("PROJ-20 waiting")).length;
+
+    expect((await evaluate("PROJ-20", "backend")).kind).toBe("waiting");
+    expect(warnings()).toBe(1);
+    clock += 60_000;
+    await evaluate("PROJ-20", "backend");
+    expect(warnings()).toBe(1);
+    clock += 9 * 60_000;
+    await evaluate("PROJ-20", "backend");
+    expect(warnings()).toBe(2);
+  });
+
+  test("a changed blocker read error warns immediately", async () => {
+    let message = "tracker down";
+    const evaluate = gate(
+      async () => {
+        throw new Error(message);
+      },
+      { now: () => 1_000_000 },
+    );
+    await evaluate("PROJ-20", "backend");
+    await evaluate("PROJ-20", "backend");
+    expect(warnSpy.mock.calls.length).toBe(1);
+    message = "rate limited";
+    await evaluate("PROJ-20", "backend");
+    expect(warnSpy.mock.calls.length).toBe(2);
+  });
+
   test("a ticket without blockers is ready", async () => {
     expect(await gate([])("PROJ-20", "backend")).toEqual({ kind: "ready" });
   });

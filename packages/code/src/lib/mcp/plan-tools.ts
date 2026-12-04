@@ -40,6 +40,8 @@ const PROPOSE_DESCRIPTION = [
   "appended) reject the plan; warnings (thin briefs, no acceptance section, tasks that name the",
   "same files without a dependency) do not, but fix them when you can. Show the warnings to the",
   "person. A person confirms in the dashboard (Enqueue), or you call enqueue_plan once they agree.",
+  "Use it for several tasks with dependencies; for a single task use delegate_task (a coding agent",
+  "handing off agreed work, when `[mcp].allow_direct_delegation` is on) or propose_task (a human approves).",
 ].join(" ");
 
 const ENQUEUE_DESCRIPTION = [

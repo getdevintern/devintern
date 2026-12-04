@@ -11,7 +11,11 @@
  */
 
 import type { NextStep } from "../observability/readiness-json";
-import { serviceInstallCommand } from "../observability/readiness-json";
+import {
+  sampleRepoFor,
+  serviceInstallCommand,
+  tryFirstTaskStep,
+} from "../observability/readiness-json";
 import { loadWorkspaceConfig } from "../workspace/config";
 import type { ServiceCommandReport } from "../worker/service-command";
 import { clearWorkerStartIntent, loadWorkerStartIntent } from "../worker/start-intent";
@@ -98,8 +102,24 @@ export async function runWorkerSignInFollowUp(
   }
   const relaySteps = relay.result === "skipped" ? [] : (relay.nextSteps ?? []);
   const nextSteps = [...relaySteps, ...(followUp.service?.nextSteps ?? [])];
+  if (nextSteps.length === 0) nextSteps.push(...firstTaskSteps(options));
   if (nextSteps.length > 0) followUp.nextSteps = nextSteps;
   return followUp;
+}
+
+/** Nothing else left: the sign-in finished setup, so offer the optional first task. */
+function firstTaskSteps(options: WorkerSignInFollowUpOptions): NextStep[] {
+  const repos = repoNames(options.configPath);
+  return repos.length > 0 ? [tryFirstTaskStep(options.workspaceDir, sampleRepoFor(repos))] : [];
+}
+
+/** Names of the workspace's `[[repos]]` (none when the file cannot be read). */
+function repoNames(configPath: string): string[] {
+  try {
+    return loadWorkspaceConfig(configPath).repos.map((repo) => repo.name);
+  } catch {
+    return [];
+  }
 }
 
 /**

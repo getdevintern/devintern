@@ -63,7 +63,7 @@ import type { ReadinessCheck } from "../observability/readiness";
 import { describeGitHubCliToken, readGitHubCliToken } from "./github-cli-token";
 import { defaultTrackerChoice } from "./default-tracker";
 import { TRY_TRACKER_ID, TRY_TRACKER_LABEL } from "./try-mode";
-import { createMarkdownTasksDir } from "./markdown-tasks-dir";
+import { DEFAULT_MARKDOWN_TASKS_DIR, createMarkdownTasksDir } from "./markdown-tasks-dir";
 import type { GitHubCliToken } from "./github-cli-token";
 import { TRACKER_CAPABILITIES } from "../trackers/capabilities";
 import { gitHubSlugFromRemote } from "../workspace/env";
@@ -298,7 +298,7 @@ export async function runInitWizard(deps: InitWizardDeps = {}): Promise<void> {
     log("\n🎉 Project initialized successfully!");
     log("\n📝 Next steps:");
     if (result.trackerId === "markdown") {
-      const tasksDir = result.values.MARKDOWN_TASKS_DIR ?? "./tasks";
+      const tasksDir = result.values.MARKDOWN_TASKS_DIR ?? DEFAULT_MARKDOWN_TASKS_DIR;
       log(`   1. Add a task file to ${tasksDir}, e.g. TASK-1.md`);
       log("   2. Run 'devintern TASK-1' to start working on it");
     } else {

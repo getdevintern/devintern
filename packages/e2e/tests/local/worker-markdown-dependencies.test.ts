@@ -575,3 +575,31 @@ test.skipIf(!existsSync(cliPath))(
   },
   240_000,
 );
+
+/** Maps the sanitized workflow key (`task-1`) to the real mixed-case file (`TASK-1.md`). */
+class UppercaseFileWorker extends MarkdownDependencyWorker {
+  override taskPath(key: string): string {
+    return join(this.tasksDir, key === "task-1" ? "TASK-1.md" : `${key}.md`);
+  }
+}
+
+test.skipIf(!existsSync(cliPath))(
+  "Markdown task file with an uppercase name is picked up, runs, and is marked done in place",
+  async () => {
+    const marker = `E2E_DESCRIPTION_MARKER_${crypto.randomUUID()}`;
+    const worker = new UppercaseFileWorker(marker, "devintern-e2e-worker-markdown-upper-");
+    await withOwnedWorker(worker, async () => {
+      // The quick start names the first task `TASK-1.md`; its workflow key is `task-1`.
+      dependentTask(worker, "task-1", marker, []);
+
+      await startWorker(worker);
+      await assertRunsOnce(worker, "task-1");
+
+      const detail = diagnostics(worker);
+      expect(existsSync(join(worker.tasksDir, "TASK-1.md")), detail).toBe(true);
+      expect(existsSync(join(worker.tasksDir, "task-1.md")), detail).toBe(false);
+      expect(worker.agentInvocations(), detail).toEqual([{ mode: "implement" }]);
+    });
+  },
+  240_000,
+);
