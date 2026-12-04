@@ -16,13 +16,19 @@ import type {
   DashboardAccessLevel,
   DashboardAccessSettings,
   DashboardCaller,
+  DashboardPageChatLevel,
 } from "./dashboard-access";
 import { resolveDashboardCaller } from "./dashboard-access-identity";
 import type { DashboardCallerResult, DashboardTokenVerifier } from "./dashboard-access-identity";
 import type { DashboardAllowedOrigin } from "./dashboard-origins";
 
 export type DashboardAuthorization =
-  | { ok: true; caller: DashboardCaller; level: DashboardAccessLevel | null }
+  | {
+      ok: true;
+      caller: DashboardCaller;
+      level: DashboardAccessLevel | null;
+      pageChatLevel: DashboardPageChatLevel;
+    }
   | {
       ok: false;
       /** `host`: an unknown Host (worth a Tailscale re-detection before refusing). */
@@ -117,6 +123,6 @@ export class DashboardAccessControl {
       const denied = requireLevel(resolved.caller, required, settings);
       if (denied) return { ok: false, reason: "level", ...denied };
     }
-    return { ok: true, caller: resolved.caller, level };
+    return { ok: true, caller: resolved.caller, level, pageChatLevel: settings.pageChatLevel };
   }
 }

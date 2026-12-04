@@ -46,9 +46,19 @@ afterEach(async () => {
   page = undefined;
 });
 
-const ADMIN: AccessMe = { caller: { kind: "local" }, level: "admin" };
-const ACT: AccessMe = { caller: { kind: "tailscale", login: "a@x.io", name: "A" }, level: "act" };
-const READ: AccessMe = { caller: { kind: "tailscale", login: "r@x.io", name: "R" }, level: "read" };
+const ADMIN: AccessMe = { caller: { kind: "local" }, level: "admin", pageChatLevel: "act" };
+const ACT: AccessMe = {
+  caller: { kind: "tailscale", login: "a@x.io", name: "A" },
+  level: "act",
+  pageChatLevel: "act",
+};
+const READ: AccessMe = {
+  caller: { kind: "tailscale", login: "r@x.io", name: "R" },
+  level: "read",
+  pageChatLevel: "act",
+};
+
+const ACT_DEFAULT: AccessMe = { ...ACT, pageChatLevel: "admin" };
 
 function withAccess(me: AccessMe, element: ReactElement): ReactElement {
   return createElement(AccessProvider, { value: me }, element);
@@ -191,6 +201,30 @@ test("an empty page chat shows its starters under the chip; a click sends with t
     repo: "acme/widgets",
     number: 42,
   });
+});
+
+test("by default an act device sees neither Ask nor a page chat", async () => {
+  page = new AssistantHarness(backend);
+  await page.render(
+    withAccess(ACT_DEFAULT, createElement(AskButton, { context: { kind: "run", runId: 3 } })),
+  );
+  await page.settle();
+  expect(page.body.querySelector("button")).toBeNull();
+  await page.render(
+    withAccess(
+      ACT_DEFAULT,
+      createElement(AssistantPanelBody, {
+        open: true,
+        chatId: "p-1",
+        context: { kind: "run", runId: 3 },
+        asSubject: true,
+        onClearContext: () => {},
+      }),
+    ),
+  );
+  await page.settle();
+  expect(page.body.querySelector("[data-testid=assistant-needs-access]")).not.toBeNull();
+  expect(page.body.querySelector("textarea")).toBeNull();
 });
 
 test("below admin, a workspace chat is replaced by a notice; a page chat opens", async () => {
