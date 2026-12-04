@@ -56,8 +56,7 @@ import { repoGitHubSlug } from "../workspace/env";
 import { injectedTaskHasRun } from "../workspace/injected-task-runs";
 import { workspaceConfigPath } from "../workspace/paths";
 import type { ApiResponse, DashboardData } from "./dashboard-api";
-import { delegationConflict } from "./dashboard-run-suggestions";
-import { markSuggestionDelegated } from "../state/run-suggestions";
+import { checkLineage, markDelegatedSuggestion } from "./dashboard-run-suggestions";
 import type { StoredRunSuggestion } from "../state/run-suggestions";
 import { loadDashboardWorkspaceConfig } from "./dashboard-workspace";
 
@@ -391,39 +390,6 @@ function formatMegabytes(bytes: number): string {
   return `${Math.round(bytes / (1024 * 1024))} MB`;
 }
 
-/** The parent run must exist and the suggestion must be delegable; null when both hold. */
-function checkLineage(
-  data: DashboardData,
-  parentRunId: number | undefined,
-  suggestionId: string | undefined,
-): ApiResponse | null {
-  if (parentRunId === undefined) return null;
-  if (!data.getRunDetail(parentRunId)) {
-    return { status: 404, body: { error: `run ${parentRunId} not found` } };
-  }
-  return suggestionId === undefined
-    ? null
-    : delegationConflict(data.dbPath, parentRunId, suggestionId);
-}
-
-/** Mark the suggestion delegated; the task already exists, so a failure here is only logged. */
-function markDelegatedSuggestion(
-  dbPath: string,
-  runId: number,
-  suggestionId: string,
-  taskKey: string,
-  actor: string,
-): StoredRunSuggestion | undefined {
-  try {
-    return markSuggestionDelegated(dbPath, { runId, suggestionId, taskKey, actor }) ?? undefined;
-  } catch (error) {
-    console.warn(
-      `⚠️  Could not mark suggestion ${suggestionId} delegated: ${(error as Error).message}`,
-    );
-    return undefined;
-  }
-}
-
 /**
  * Enqueue an ad-hoc task for a workspace repo.
  *
@@ -467,7 +433,12 @@ export function handleCreateTask(
     return { status: 400, body: { error: parsed.error } };
   }
   const { suggestionId, ...request } = parsed.request;
-  const lineageProblem = checkLineage(data, request.parentRunId, suggestionId);
+  const lineageProblem = checkLineage(
+    data,
+    request.parentRunId,
+    suggestionId,
+    request.idempotencyKey,
+  );
   if (lineageProblem) return lineageProblem;
   if (!repos.includes(request.repo)) {
     return {

@@ -98,6 +98,9 @@ describe("lineage components", () => {
     expect(html).toContain('href="#/runs/880"');
     expect(html).toContain("Fix onboarding copy");
     expect(html).toContain('href="https://github.com/acme/web/pull/261"');
+    expect(html).toContain("local-fix-copy");
+    expect(html).toContain("succeeded");
+    expect(html).toContain("PR #261");
     expect(html).toContain("Queued");
     expect(html).toContain('href="https://acme.atlassian.net/browse/DEV-210"');
     expect(html).toContain("DEV-211");

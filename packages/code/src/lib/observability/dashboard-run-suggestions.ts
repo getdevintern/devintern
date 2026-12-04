@@ -8,6 +8,7 @@ import type { ApiResponse, DashboardData } from "./dashboard-api";
 import {
   actOnRunSuggestion,
   getRunSuggestion,
+  markSuggestionDelegated,
   readRunSuggestions,
   withWritableRunsDb,
 } from "../state/run-suggestions";
@@ -115,4 +116,58 @@ export function routeRunSuggestions(
     action as "dismiss" | "reopen",
     actor,
   );
+}
+
+/** True when the suggestion was delegated as the still-active task that owns this key. */
+export function isRetryOfDelegation(
+  data: DashboardData,
+  runId: number,
+  suggestionId: string,
+  idempotencyKey: string,
+): boolean {
+  const current = readRunSuggestions(data.dbPath, runId).find((item) => item.id === suggestionId);
+  if (current?.status !== "delegated" || !current.taskKey) return false;
+  const active = data.getInjectedTaskStore().findActiveByIdempotencyKey(idempotencyKey);
+  return active?.taskKey === current.taskKey;
+}
+
+/** The parent run must exist and the suggestion must be delegable; null when both hold. */
+export function checkLineage(
+  data: DashboardData,
+  parentRunId: number | undefined,
+  suggestionId: string | undefined,
+  idempotencyKey?: string,
+): ApiResponse | null {
+  if (parentRunId === undefined) return null;
+  if (!data.getRunDetail(parentRunId)) {
+    return { status: 404, body: { error: `run ${parentRunId} not found` } };
+  }
+  if (suggestionId === undefined) return null;
+  // A retried request (same idempotency key, task still active) is not a conflict:
+  // the enqueue deduplicates and the suggestion stays marked delegated.
+  if (
+    idempotencyKey !== undefined &&
+    isRetryOfDelegation(data, parentRunId, suggestionId, idempotencyKey)
+  ) {
+    return null;
+  }
+  return delegationConflict(data.dbPath, parentRunId, suggestionId);
+}
+
+/** Mark the suggestion delegated; the task already exists, so a failure here is only logged. */
+export function markDelegatedSuggestion(
+  dbPath: string,
+  runId: number,
+  suggestionId: string,
+  taskKey: string,
+  actor: string,
+): StoredRunSuggestion | undefined {
+  try {
+    return markSuggestionDelegated(dbPath, { runId, suggestionId, taskKey, actor }) ?? undefined;
+  } catch (error) {
+    console.warn(
+      `⚠️  Could not mark suggestion ${suggestionId} delegated: ${(error as Error).message}`,
+    );
+    return undefined;
+  }
 }

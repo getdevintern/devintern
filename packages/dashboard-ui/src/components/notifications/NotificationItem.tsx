@@ -22,7 +22,7 @@ import "./notifications.css";
 
 /**
  * Children of a `work_spawned` row with their live status, from the parent
- * run's lineage (the same data the run detail page's "Spawned work" shows).
+ * run's lineage (the same data the run detail page's "Follow-ups" shows).
  */
 export function SpawnedWorkLive({ runId, idPrefix }: { runId: number; idPrefix: string }) {
   const { data, error } = usePoll<RunDetailResponse>(`/api/runs/${runId}`);
