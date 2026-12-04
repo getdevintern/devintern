@@ -1,3 +1,4 @@
+import { forkHeadRepoName } from "../review/fork-head";
 import type { GitHubReviewsClient } from "../code-host/github/reviews";
 import { AuthorGate, isBotLogin } from "../review/author-gate";
 import type { PullRequestReviewEvent } from "../../types/github-webhooks";
@@ -14,14 +15,11 @@ export async function refuseForkReview(
   const [owner, repo] = event.repository.full_name.split("/");
   const prNumber = event.pull_request.number;
   const branch = event.pull_request.head.ref;
-  const headRepoName = event.pull_request.head.repo?.full_name;
-  if (
-    headRepoName !== undefined &&
-    headRepoName.toLowerCase() === event.pull_request.base.repo.full_name.toLowerCase()
-  ) {
-    return false;
-  }
-  const where = headRepoName ?? "an unavailable fork";
+  const where = forkHeadRepoName(
+    event.pull_request.head.repo,
+    event.pull_request.base.repo?.full_name ?? event.repository.full_name,
+  );
+  if (where === undefined) return false;
   console.warn(
     `⛔ Refusing review on ${owner}/${repo}#${prNumber}: its branch '${branch}' lives in ${where}, ` +
       "not in this repository",

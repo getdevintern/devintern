@@ -214,7 +214,7 @@ function lifecycleMergeDetails(payload: Record<string, unknown>): AgentPrMergeDe
  * outsider is logged and ignored, with no comment or reaction. A failed lookup
  * throws (fail closed): the delivery stays retryable and is evaluated again.
  */
-async function noteAuthorMayTrigger(
+export async function noteAuthorMayTrigger(
   payload: Record<string, unknown>,
   target: AgentPr,
 ): Promise<boolean> {

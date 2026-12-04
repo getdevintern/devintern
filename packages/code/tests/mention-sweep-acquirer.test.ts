@@ -340,16 +340,17 @@ describe("MentionSweepAcquirer", () => {
     expect(replies[0]).toContain("already merged");
   });
 
-  test("fork PRs without maintainer_can_modify are skipped with a comment", async () => {
+  test("fork PRs are skipped with exactly one comment across ticks", async () => {
     const { acquirer, handled, posted } = makeAcquirer({
       issueComments: [comment({})],
       pr: { headRepoFullName: "contributor/widgets", maintainerCanModify: false },
     });
 
     await acquirer.tick();
+    await acquirer.tick();
     expect(handled).toEqual([]);
     expect(posted).toHaveLength(1);
-    expect(posted[0]).toContain("Allow edits by maintainers");
+    expect(posted[0]).toContain("on the fork yourself");
   });
 
   test("an outsider mentioning the bot on a no-edit fork PR gets no reply", async () => {
@@ -364,14 +365,14 @@ describe("MentionSweepAcquirer", () => {
     expect(posted).toEqual([]);
   });
 
-  test("fork PRs with maintainer_can_modify are handled", async () => {
+  test("fork PRs with maintainer_can_modify are still skipped", async () => {
     const { acquirer, handled } = makeAcquirer({
       issueComments: [comment({})],
       pr: { headRepoFullName: "contributor/widgets", maintainerCanModify: true },
     });
 
     await acquirer.tick();
-    expect(handled).toEqual([{ id: 1, prNumber: 5 }]);
+    expect(handled).toEqual([]);
   });
 
   test("sweep is dormant when no bot username is resolvable", async () => {

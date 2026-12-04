@@ -14,8 +14,8 @@
  * Guardrails, in order:
  * 1. Bot identity required — without a resolvable bot username there is
  *    nothing to match, and the sweep stays dormant.
- * 2. Open fork PRs are skipped (with an explanatory comment) unless
- *    `maintainer_can_modify` allows pushing to the contributor's branch.
+ * 2. Open fork PRs are always skipped (one explanatory comment, only to
+ *    someone who could have triggered a run).
  *    Mentions on closed or merged PRs are handed to the handler, which
  *    replies once on the PR instead of starting a run.
  * 3. The permission gate (write/maintain/admin; API errors are retried, never
@@ -410,10 +410,10 @@ export class MentionSweepAcquirer implements Acquirer {
         const pr = await github.getPr(prNumber);
         const isFork =
           pr.headRepoFullName !== undefined && pr.headRepoFullName !== this.options.repo;
-        if (pr.state === "open" && isFork && !pr.maintainerCanModify) {
+        if (pr.state === "open" && isFork) {
           console.log(
             `⛔ [${this.name}] skipping mention on fork PR #${prNumber} ` +
-              `(maintainer edits not allowed)`,
+              `(the agent never runs on fork branches)`,
           );
           // Reply only to someone who could have triggered a run anyway.
           const mayTrigger = github.userHasPushAccess
@@ -423,9 +423,8 @@ export class MentionSweepAcquirer implements Acquirer {
           await github
             .postComment(
               prNumber,
-              "This PR's branch lives on a fork that does not allow maintainer edits, " +
-                'so the agent cannot push fixes here. Enable "Allow edits by maintainers" ' +
-                "on the PR and mention the bot again.",
+              "This PR's branch lives on a fork, and the agent only pushes to branches of " +
+                "this repository, so it does not run here. Please apply the change on the fork yourself.",
             )
             .catch(() => {});
           continue;

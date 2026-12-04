@@ -1,3 +1,4 @@
+import { forkHeadRepoName } from "../../review/fork-head";
 import type { ChangeRequestIdentity } from "../index";
 import type { ReviewAdapter } from "../review-provider";
 import { WorkerState } from "../../state/worker-state";
@@ -591,12 +592,7 @@ export async function createGitHubReviewAdapter(
   let processedReviewBodyIds: number[] = [];
   // `repo` is null for a deleted fork and absent in minimal payloads.
   const headRepo = pr.head.repo;
-  const forkHeadRepo =
-    headRepo === null
-      ? "an unavailable fork"
-      : headRepo && headRepo.full_name.toLowerCase() !== repoSlug.toLowerCase()
-        ? headRepo.full_name
-        : undefined;
+  const forkHeadRepo = forkHeadRepoName(headRepo, repoSlug);
   return {
     change: pr,
     gitAuthor,
