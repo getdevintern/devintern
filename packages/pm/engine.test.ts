@@ -328,7 +328,7 @@ describe("createEngine", () => {
         backend: stubBackend(),
         runAgent: agentReturning({
           exitCode: 1,
-          stdout: "\nNot logged in · Please run /login\n\n",
+          stdout: "\nSomething went sideways\n\n",
           stderr: "",
         }),
       },
@@ -345,7 +345,7 @@ describe("createEngine", () => {
     }
     expect(caught).toBeInstanceOf(EngineError);
     expect((caught as EngineError).code).toBe("agent-failed");
-    expect((caught as EngineError).detail).toBe("Not logged in · Please run /login");
+    expect((caught as EngineError).detail).toBe("Something went sideways");
   });
 
   test("generateStory caps the stdout tail used as failure detail", async () => {

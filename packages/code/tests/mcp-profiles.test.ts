@@ -1,0 +1,90 @@
+import { describe, expect, test } from "bun:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { mkdtempSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
+
+import { createDevinternMcpServer } from "../src/lib/mcp/server";
+import { MCP_PROFILES } from "../src/lib/mcp/profiles";
+import type { McpProfile } from "../src/lib/mcp/profiles";
+import { runMcpCommand } from "../src/lib/mcp/cli";
+
+const DELEGATE = [
+  "cancel_plan",
+  "cancel_task",
+  "delegate_task",
+  "enqueue_plan",
+  "get_overview",
+  "get_plan",
+  "get_task",
+  "list_my_tasks",
+  "list_plans",
+  "propose_plan",
+  "propose_task",
+  "update_task",
+  "wait_for_tasks",
+];
+
+async function connect(profile?: McpProfile): Promise<Client> {
+  const dir = mkdtempSync(join(tmpdir(), "mcp-profile-"));
+  const server = createDevinternMcpServer({ workspaceDir: dir }, profile);
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "test", version: "1.0.0" });
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  client.onclose = () => rmSync(dir, { recursive: true, force: true });
+  return client;
+}
+
+async function toolNames(client: Client): Promise<string[]> {
+  return (await client.listTools()).tools.map((tool) => tool.name).sort();
+}
+
+describe("MCP profiles", () => {
+  test("the default is full and equals an explicit full", async () => {
+    const [implicit, explicit] = await Promise.all([connect(), connect("full")]);
+    const names = await toolNames(implicit);
+    expect(names).toEqual(await toolNames(explicit));
+    expect(names.length).toBeGreaterThan(DELEGATE.length);
+    for (const name of DELEGATE) expect(names).toContain(name);
+  });
+
+  test("delegate registers exactly its tool set", async () => {
+    const client = await connect("delegate");
+    expect(await toolNames(client)).toEqual(DELEGATE);
+  });
+
+  test("delegate instructions only name registered tools", async () => {
+    const full = await toolNames(await connect("full"));
+    const client = await connect("delegate");
+    const instructions = client.getInstructions() ?? "";
+    for (const name of full.filter((tool) => !DELEGATE.includes(tool))) {
+      expect(instructions).not.toContain(name);
+    }
+    expect(instructions).toContain("delegate_task");
+  });
+
+  test("an unknown profile exits with errorCode and the valid profiles", async () => {
+    const writes: string[] = [];
+    const realWrite = process.stderr.write;
+    const realExit = process.exit;
+    process.stderr.write = ((chunk: string) => {
+      writes.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write;
+    process.exit = ((code?: number) => {
+      throw new Error(`exit ${code}`);
+    }) as typeof process.exit;
+    try {
+      await expect(runMcpCommand(["--profile", "bogus"])).rejects.toThrow("exit 1");
+    } finally {
+      process.stderr.write = realWrite;
+      process.exit = realExit;
+    }
+    const body = JSON.parse(writes.join(""));
+    expect(body.errorCode).toBe("invalid_arguments");
+    expect(body.nextSteps.map((step: { command: string }) => step.command)).toEqual(
+      MCP_PROFILES.map((name) => `devintern mcp --profile ${name}`),
+    );
+  });
+});

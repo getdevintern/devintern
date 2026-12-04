@@ -338,7 +338,7 @@ function mergeSlices(slices: RawEntry[][]): RawEntry[] {
 
 /**
  * Read the tail of each worker capture file across `dirs` and return the most
- * recent `limit` entries after level filtering, oldest first.
+ * recent `limit` entries (level filtering applies within them), oldest first.
  */
 export function readWorkerLogs(options: ReadWorkerLogsOptions = {}): WorkerLogsResult {
   const limit = options.limit ?? DEFAULT_LIMIT;
