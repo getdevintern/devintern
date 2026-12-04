@@ -183,8 +183,9 @@ const READ_TOOLS: ReadTool[] = [
     name: "get_stats",
     title: "Get stats",
     description: [
-      "Summarize run statistics (counts and outcomes) over a time window, as `devintern worker stats --json`.",
-      "Use it for trends; use list_runs for individual runs and get_overview for current health.",
+      "How did runs go over a time window? Summarizes run counts and outcomes, as `devintern worker stats --json`.",
+      "Use it for throughput and trends; use list_runs for individual runs, get_overview for current",
+      "health, and get_usage_status for agent rate limits.",
     ].join(" "),
     input: {
       window: z
@@ -227,9 +228,9 @@ const READ_TOOLS: ReadTool[] = [
     name: "get_queue",
     title: "Get queue",
     description: [
-      "List work queued but not started: ad-hoc tasks, retries, webhooks, and due automations.",
-      "Use it to see what is waiting; use get_worker_status for queue counts only, list_runs for",
-      "work already started, and get_task for one delegated task.",
+      "What is waiting to run? Lists work queued but not started: ad-hoc tasks, retries, webhooks,",
+      "and due automations. Use get_worker_status for queue counts only, list_runs for work already",
+      "started, and get_task for one delegated task.",
     ].join(" "),
     input: {},
     output: z.looseObject({
@@ -242,9 +243,9 @@ const READ_TOOLS: ReadTool[] = [
     name: "get_worker_status",
     title: "Get worker status",
     description: [
-      "Get whether the worker is running, with durable queue counts, agent PR counts, poll cursors,",
-      "and daily caps. Use it as a quick liveness check; use get_overview for harness and config",
-      "health, get_queue for the queued items, and read_worker_logs when the worker misbehaves.",
+      "Is the worker process alive? Returns whether it is running, with durable queue counts, agent PR",
+      "counts, poll cursors, and daily caps. Use get_overview for harness and config health,",
+      "get_queue for the queued items, and read_worker_logs when the worker misbehaves.",
     ].join(" "),
     input: {},
     output: z.looseObject({ ...ENVELOPE, worker: z.looseObject({ status: z.string() }) }),
@@ -254,9 +255,11 @@ const READ_TOOLS: ReadTool[] = [
     name: "get_overview",
     title: "Get overview",
     description: [
-      "Get capacity, harness chain health, config status, and tracker poll freshness.",
-      "Use it to judge whether the worker can take work; use get_worker_status for liveness and",
-      "counts, get_stats for historical numbers, and get_usage_status for subscription limits.",
+      "How is the worker doing? Start here: returns capacity, harness chain health, config status,",
+      "and tracker poll freshness in one call. Then call a narrower tool for detail: get_queue for",
+      "queue contents, get_worker_status for daemon and process health, get_stats for throughput and",
+      "cost over time, get_env_status for missing credentials or tools, get_usage_status for agent",
+      "rate limits.",
     ].join(" "),
     input: {},
     output: z.looseObject({

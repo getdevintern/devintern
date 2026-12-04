@@ -134,7 +134,10 @@ function registerProposeTask(server: McpServer, ctx: McpContext): void {
       title: "Propose task",
       description:
         "Propose a one-off task for a workspace repo (what `devintern worker add` enqueues). " +
-        "The repo is checked against [[repos]]; nothing is enqueued until a person applies it.",
+        "The repo is checked against [[repos]]; nothing is enqueued until a person applies it. " +
+        "Use it when a human should approve the task first: direct delegation is off " +
+        "(`[mcp].allow_direct_delegation = false`) or you are not a coding agent handing off agreed " +
+        "work. Otherwise a coding agent calls delegate_task, which enqueues immediately.",
       inputSchema: {
         repo: z.string().min(1).describe("[[repos]] name"),
         title: z.string().min(1).max(200).describe("Short task title (at most 200 characters)"),

@@ -120,6 +120,10 @@ The server reads the default workspace (`~/.devintern`, or `DEVINTERN_WORKSPACE_
 | `propose_workspace_change`, `propose_task`, `propose_run_automation`                                                                              | Store a proposal: a validated config edit with its diff, a one-off task, or a manual automation run                               |
 | `get_task`, `update_task`, `cancel_task`, `clear_harness_limit`                                                                                   | Same as `devintern worker task show\|update`, `worker cancel`, and `worker harness clear-limit` (see [Delegation](delegation.md)) |
 
+To answer "how is the worker doing?", call `get_overview` first. It covers capacity, harness health, config status, and tracker polling. Then go narrower: `get_queue` for what is waiting, `get_worker_status` for whether the daemon is alive, `get_stats` for throughput and cost over time, `get_env_status` for missing credentials, and `get_usage_status` for agent rate limits.
+
+To queue a task, a coding agent handing off agreed work calls `delegate_task` when direct delegation is allowed (`[mcp] allow_direct_delegation`, on by default). When a person must approve first, the agent calls `propose_task` (or `propose_plan` for several dependent tasks) instead, and the person applies it.
+
 ### Delegate tasks through MCP
 
 A coding agent can hand agreed work to the worker without shelling out to `devintern worker add`. Your agent's own tool-approval prompt is the confirmation step: approve `delegate_task` only for work you agreed to hand off.
