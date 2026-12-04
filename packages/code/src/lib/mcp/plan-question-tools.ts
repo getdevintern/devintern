@@ -59,7 +59,10 @@ function registerListQuestions(server: McpServer, ctx: McpContext): void {
         "answer_plan_question.",
       inputSchema: {
         planId: PlanId,
-        status: z.enum(["open", "answered", "all"]).default("open"),
+        status: z
+          .enum(["open", "answered", "all"])
+          .default("open")
+          .describe("Which questions to list: open (default), answered, or all"),
       },
       outputSchema: withToolError(
         z.looseObject({ planId: z.string(), questions: z.array(z.looseObject({})) }),
@@ -92,8 +95,12 @@ function registerAnswerQuestion(server: McpServer, ctx: McpContext): void {
         "including the dashboard. Only answer with what the user said; ask them when unsure.",
       inputSchema: {
         planId: PlanId,
-        questionId: z.number().int().positive(),
-        answer: z.string().min(1).max(2000),
+        questionId: z.number().int().positive().describe("Id of the open question to answer"),
+        answer: z
+          .string()
+          .min(1)
+          .max(2000)
+          .describe("What the user decided: one of the question options, or their own words"),
       },
       outputSchema: withToolError(
         z.looseObject({ planId: z.string(), questionId: z.number(), status: z.string() }),
@@ -151,7 +158,12 @@ function registerWaitForPlan(server: McpServer, ctx: McpContext): void {
           .int()
           .min(1)
           .describe(`Seconds to wait; capped at ${MAX_MCP_WAIT_SECONDS}`),
-        afterQuestionId: z.number().int().min(0).optional(),
+        afterQuestionId: z
+          .number()
+          .int()
+          .min(0)
+          .optional()
+          .describe("Ignore questions up to this id, so already-relayed ones do not end the wait"),
       },
       outputSchema: withToolError(
         z.looseObject({

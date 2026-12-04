@@ -20,6 +20,7 @@ When the `devintern` MCP server is connected (`devintern mcp`; its tools include
 | Edit or cancel | `update_task`, `cancel_task` | `devintern worker task update`, `devintern worker cancel` |
 
 - Pass the brief as `body`; no temporary file is needed. Read repo names with `get_workspace_config`.
+- Routing: `delegate_task` is for a coding agent handing off work the user agreed to, while `[mcp] allow_direct_delegation` is on (the default). `propose_task` (or `propose_plan` for dependent tasks) is for when a person must approve first. For "how is the worker doing?", call `get_overview` first, then `get_queue`, `get_worker_status`, `get_stats`, `get_env_status`, or `get_usage_status` for detail.
 - When `delegate_task` fails because direct delegation is off (`[mcp] allow_direct_delegation = false`), call `propose_task` with the same repo, title, and brief, and tell the user to apply it with `devintern worker proposals apply <id>`. Do not change that setting yourself.
 - `wait_for_tasks` waits at most 10 minutes per call. A result with `timedOut: true` is not a failure: tell the user the task is still running, or call it again if the next step needs the outcome.
 - The MCP server runs where it was started. For a remote worker (next section), use the CLI over SSH unless the server was added as `ssh <host> devintern mcp`.

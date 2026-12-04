@@ -24,6 +24,13 @@
           "name": "DEVINTERN_WORKSPACE_DIR",
           "description": "DevIntern workspace directory. Defaults to ~/.devintern.",
           "isRequired": false
+        },
+        {
+          "name": "DEVINTERN_MCP_PROFILE",
+          "description": "Tool set to register: full (default, every tool) or delegate (only the tools a coding agent needs to hand work to the worker).",
+          "isRequired": false,
+          "default": "full",
+          "choices": ["full", "delegate"]
         }
       ]
     }

@@ -109,6 +109,23 @@ args = ["mcp"]
 
 The server reads the default workspace (`~/.devintern`, or `DEVINTERN_WORKSPACE_DIR`). For another one, add `--workspace <path to workspace.toml or its directory>` after `mcp`. The worker does not need to be running for the read tools.
 
+### Choose a tool profile
+
+By default the server registers every tool (`--profile full`). A coding agent that only hands work to the worker needs far fewer, and a shorter tool list keeps it from picking the wrong one. Use `--profile delegate` for Claude Code, Codex, and Cursor; keep `full` for inspecting the worker or changing its configuration.
+
+| Profile    | Tools                                                                                                                                                                  |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `full`     | Everything in the table below. The default.                                                                                                                            |
+| `delegate` | `delegate_task`, `wait_for_tasks`, `get_task`, `list_my_tasks`, `update_task`, `cancel_task`, `get_overview`, `propose_task`, and the plan tools (`propose_plan`, `enqueue_plan`, `get_plan`, `list_plans`, `cancel_plan`) |
+
+Set the profile with the flag or with `DEVINTERN_MCP_PROFILE`, so a client config can pick it without changing its arguments. An unknown name fails with `errorCode: "invalid_arguments"` and the valid profiles in `nextSteps`.
+
+```bash
+claude mcp add --scope user devintern -- devintern mcp --profile delegate
+```
+
+The dashboard assistant always uses `full`.
+
 | Tool                                                                                                                                              | What it does                                                                                                                      |
 | ------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | `list_runs`, `get_run`, `read_run_log`, `read_run_artifact`                                                                                       | Run history, one run's stages and retry eligibility, its agent transcripts and artifacts                                          |
@@ -119,6 +136,10 @@ The server reads the default workspace (`~/.devintern`, or `DEVINTERN_WORKSPACE_
 | `validate_workspace_config`                                                                                                                       | Checks a full `workspace.toml` the way a live reload would, without saving it                                                     |
 | `propose_workspace_change`, `propose_task`, `propose_run_automation`                                                                              | Store a proposal: a validated config edit with its diff, a one-off task, or a manual automation run                               |
 | `get_task`, `update_task`, `cancel_task`, `clear_harness_limit`                                                                                   | Same as `devintern worker task show\|update`, `worker cancel`, and `worker harness clear-limit` (see [Delegation](delegation.md)) |
+
+To answer "how is the worker doing?", call `get_overview` first. It covers capacity, harness health, config status, and tracker polling. Then go narrower: `get_queue` for what is waiting, `get_worker_status` for whether the daemon is alive, `get_stats` for throughput and cost over time, `get_env_status` for missing credentials, and `get_usage_status` for agent rate limits.
+
+To queue a task, a coding agent handing off agreed work calls `delegate_task` when direct delegation is allowed (`[mcp] allow_direct_delegation`, on by default). When a person must approve first, the agent calls `propose_task` (or `propose_plan` for several dependent tasks) instead, and the person applies it.
 
 ### Delegate tasks through MCP
 

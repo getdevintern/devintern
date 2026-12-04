@@ -40,6 +40,8 @@ const PROPOSE_DESCRIPTION = [
   "appended) reject the plan; warnings (thin briefs, no acceptance section, tasks that name the",
   "same files without a dependency) do not, but fix them when you can. Show the warnings to the",
   "person. A person confirms in the dashboard (Enqueue), or you call enqueue_plan once they agree.",
+  "Use it for several tasks with dependencies; for a single task use delegate_task (a coding agent",
+  "handing off agreed work, when `[mcp].allow_direct_delegation` is on) or propose_task (a human approves).",
 ].join(" ");
 
 const ENQUEUE_DESCRIPTION = [
@@ -165,8 +167,17 @@ function registerListPlans(server: McpServer, ctx: McpContext): void {
       title: "List plans",
       description: "Plans, newest first, with status and progress. Optionally only one status.",
       inputSchema: {
-        status: z.enum(PLAN_STATUSES).optional(),
-        limit: z.number().int().min(1).max(100).default(20),
+        status: z
+          .enum(PLAN_STATUSES)
+          .optional()
+          .describe("Only plans in this status (default: any)"),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(100)
+          .default(20)
+          .describe("Maximum plans to return (default 20)"),
       },
       outputSchema: withToolError(z.looseObject({ plans: z.array(z.looseObject({})) })),
       annotations: READ_ONLY,
@@ -185,7 +196,14 @@ function registerCancelPlan(server: McpServer, ctx: McpContext): void {
       description:
         "Cancel a plan: its pending tasks are withdrawn, running tasks are left alone (stop one " +
         "with cancel_task), and the plan is marked cancelled.",
-      inputSchema: { planId: PlanId, reason: z.string().max(500).optional() },
+      inputSchema: {
+        planId: PlanId,
+        reason: z
+          .string()
+          .max(500)
+          .optional()
+          .describe("Why it was cancelled, recorded on the plan"),
+      },
       outputSchema: withToolError(
         z.looseObject({
           planId: z.string(),
