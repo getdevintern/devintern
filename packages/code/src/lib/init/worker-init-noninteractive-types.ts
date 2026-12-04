@@ -12,6 +12,7 @@ import type { WorkerDoctorDeps, WorkerEntitlementLike } from "../observability/w
 import type { GitHubCliToken, GitHubTokenSource } from "./github-cli-token";
 import type { DevinternLabelOpsFactory } from "./worker-init-label";
 import type { ServiceCommandReport } from "../worker/service-command";
+import type { ServiceManagerAvailability } from "../worker/service";
 
 /** `schema` value of the `--json` document. Bump `version` on breaking changes. */
 export const WORKER_INIT_JSON_SCHEMA = "devintern.worker-init";
@@ -162,6 +163,8 @@ export interface NonInteractiveInitDeps {
   which?: (command: string) => string | null;
   /** Looks up and creates the `devintern` label (tests); defaults to the tracker API. */
   devinternLabelOps?: DevinternLabelOpsFactory;
+  /** Service-manager check (tests); defaults to the real systemd/launchd probe. */
+  checkServiceManager?: () => Promise<ServiceManagerAvailability>;
   /** `--start`: installs and starts the service (tests); defaults to `worker service install`. */
   installService?: (workspaceDir: string) => Promise<ServiceCommandReport>;
 }

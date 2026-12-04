@@ -168,6 +168,26 @@ test.skipIf(!builtCli)(
         limits: { maxConcurrency: 1, quietHours: null, usageLimits: "detected-and-waited-out" },
       });
 
+      // No systemd user bus (a container): the foreground step replaces `service`.
+      const noBus = await doctor(["--json"], {
+        XDG_RUNTIME_DIR: "/nonexistent-devintern-e2e",
+        DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent-devintern-e2e/bus",
+      });
+      expect(noBus.exitCode).toBe(0);
+      const noBusDocument = JSON.parse(noBus.stdout);
+      expect(noBusDocument.setup).toBe("ready");
+      expect(noBusDocument.summary).not.toContain("background service)");
+      expect(noBusDocument.nextSteps.map((step: { id: string }) => step.id)).toEqual([
+        "run-foreground",
+      ]);
+      expect(noBusDocument.nextSteps[0]).toMatchObject({ command: "devintern worker" });
+      expect(noBusDocument.nextSteps[0].message).toContain("not available on this host");
+      const noBusText = await doctor([], {
+        XDG_RUNTIME_DIR: "/nonexistent-devintern-e2e",
+        DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent-devintern-e2e/bus",
+      });
+      expect(noBusText.stdout).toContain("run the worker in the foreground");
+
       // A busy dashboard port is a warning only.
       blocker = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("busy") });
       const original = readFileSync(configPath, "utf8");

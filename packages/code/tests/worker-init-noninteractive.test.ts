@@ -191,11 +191,30 @@ describe("runNonInteractiveWorkerInit", () => {
         probe: async () => {},
         probeTimeoutMs: 2_000,
         githubCliToken: () => null,
+        checkServiceManager: async () => ({ available: true }),
         doctor: doctorStubs(doctorOverrides),
         ...rest,
       },
     );
   }
+
+  test("no service manager: run-foreground replaces the service step", async () => {
+    const report = await run(
+      { tracker: "jira", yes: true, repoFromCwd: true, json: true },
+      {
+        processEnv: { ...JIRA_ENV },
+        checkServiceManager: async () => ({
+          available: false,
+          reason: "no systemd user session is running (boom)",
+        }),
+      },
+    );
+    const ids = report.nextSteps.map((step) => step.id);
+    expect(ids).not.toContain("service");
+    const step = report.nextSteps.find((s) => s.id === "run-foreground");
+    expect(step?.command).toBe("devintern worker");
+    expect(step?.message).toContain("no systemd user session is running (boom)");
+  });
 
   test("happy path: writes tracker, task_query, and repo, and every check passes", async () => {
     const report = await run(
