@@ -55,7 +55,9 @@ export interface FakeGitHubPullsRequest {
   body?: unknown;
 }
 
-const LOGIN = "e2e-bot";
+/** Login of the token's own user (`GET /user`). */
+export const FAKE_GITHUB_LOGIN = "e2e-bot";
+const LOGIN = FAKE_GITHUB_LOGIN;
 
 /** Repository-scoped fake GitHub pull-request API on `127.0.0.1:0`. */
 export class FakeGitHubPulls {
@@ -68,7 +70,7 @@ export class FakeGitHubPulls {
   labels: string[] = [];
   comments: Array<{ id: number; body: string }> = [];
   merged = false;
-  private nextCommentId = 1;
+  protected nextCommentId = 1;
   private readonly server: ReturnType<typeof Bun.serve>;
 
   constructor(public pr: FakePullRequestState) {
@@ -136,6 +138,8 @@ export class FakeGitHubPulls {
     const prefix = `/repos/${this.slug}`;
     if (!pathname.startsWith(prefix)) return notFound();
     const rest = pathname.slice(prefix.length);
+    const extra = this.extraRoute(request, rest, body);
+    if (extra) return extra;
     const pull = `/pulls/${this.number}`;
     const issue = `/issues/${this.number}`;
     const commit = `/commits/${this.pr.headSha}`;
@@ -173,6 +177,15 @@ export class FakeGitHubPulls {
       return Response.json(this.labels.map((label) => ({ name: label })));
     }
     return notFound();
+  }
+
+  /**
+   * Hook for subclasses: answer a repository-scoped request (`rest` is the
+   * path after `/repos/:owner/:repo`) before the built-in routes, or return
+   * `undefined` to fall through.
+   */
+  protected extraRoute(_request: Request, _rest: string, _body: unknown): Response | undefined {
+    return undefined;
   }
 
   private merge(body: unknown): Response {
