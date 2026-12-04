@@ -1,11 +1,11 @@
 ---
 title: "Plans: Orchestrate Dependent Tasks"
 sidebarLabel: "Plans"
-description: "Use when a piece of work needs several dependent DevIntern tasks. An agent proposes a plan with a goal, a shared contract, and tasks; you enqueue it in one step and follow it in the dashboard."
+description: "Use when a piece of work needs several dependent DevIntern tasks. An agent proposes a plan with a goal, a shared contract, and tasks; you enqueue it in one step, a supervisor keeps it moving, and you follow it in the dashboard."
 section: "Automation"
 order: 1.6
 dateModified: 2026-12-04
-tags: ["plans", "orchestrator", "delegation", "dashboard", "mcp", "dependencies"]
+tags: ["plans", "orchestrator", "supervisor", "delegation", "dashboard", "mcp", "dependencies"]
 ---
 
 # Plans: Orchestrate Dependent Tasks
@@ -42,8 +42,63 @@ Open **Plans** in the dashboard for each plan's progress (for example "3/7 done"
 
 | Tool          | Purpose                                                                                   |
 | ------------- | ----------------------------------------------------------------------------------------- |
-| `get_plan`    | The plan, its tasks with live status, results, and PRs, and recent events.                |
+| `get_plan`    | The plan, its tasks with live status, results, and PRs, recent events, open questions, and whether the supervisor is paused. |
 | `list_plans`  | Plans, newest first, optionally of one status (`draft`, `active`, `completed`, `cancelled`). |
 | `cancel_plan` | Withdraws pending tasks and leaves running ones alone; stop one with `cancel_task`.       |
+| `pause_plan`, `resume_plan` | Stop and restart the supervisor (see below).                                |
 
-A plan is **completed** once every task has settled, whether it succeeded, failed, or was cancelled.
+A plan is **completed** once every task has settled, whether it succeeded, failed, or was cancelled, and nothing is waiting for an answer.
+
+## The supervisor
+
+Once a plan is enqueued, a supervisor in the worker keeps it moving without you watching. It reacts when a plan task starts, finishes, fails, is deferred, or is blocked. Every action it takes appears in the plan's timeline with its reason.
+
+**What it does on its own**
+
+| Situation                                                                 | Action                                                                                         |
+| ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| Temporary failure: the harness would not start, a network or 5xx error, a worker restart | Retries after a growing wait (1 min, 2 min, …), up to `max_auto_retries` times.   |
+| Usage limit                                                               | Waits for the limit to reset, then retries. This does not use up the retries.                  |
+| A task fails or is cancelled while others depend on it                    | Marks the dependents blocked and asks you what to do.                                          |
+| A real failure, a rejected verify, an escalated review, or a task that reports `blocked` or `partial` | Starts a **supervisor turn**: one agent run that sees the plan, its contract, the task's brief and result, and the end of its log. |
+| Every task settled                                                        | Completes the plan.                                                                            |
+
+In a turn the supervisor can retry a failed task, rewrite the brief of a pending task, add a dependency, append one small fix-up task (at most five per plan), and amend the contract, which is re-appended to every pending task's brief. It runs in the same sandbox as the dashboard assistant, so it needs the same setup ([sandboxing](sandboxing.md)).
+
+**What it asks you about.** It never cancels a running task, changes config, closes or merges PRs, or touches tasks outside the plan. For those, and whenever it is unsure, it records a question on the plan. A request for something it may not do becomes a question too.
+
+## Questions
+
+Open questions show on the plan page as cards with answer buttons, or a free-text box (needs `act` access). Your answer goes to the next supervisor turn, which starts right away. An open question also appears in the dashboard [inbox](notifications.md), and reaches Slack, email, or a webhook if you configured them. A plan stays open while a question waits.
+
+## Pause, resume, and limits
+
+**Pause supervisor** on the plan page (or `pause_plan`) stops retries and turns for that plan until you resume it. Tasks already queued keep running. The supervisor also pauses while its harness is usage-limited, and it never runs two turns on one plan at once.
+
+A plan may use `max_supervisor_turns` turns, and one task `max_turns_per_task`. Past a cap the supervisor asks you instead of acting. The plan page shows the turns used.
+
+## Settings
+
+All keys are optional and apply on the next worker reload.
+
+```toml
+[orchestrator]
+max_supervisor_turns = 10
+max_turns_per_task = 3
+max_auto_retries = 2
+```
+
+| Key                    | Default                       | What it does                                                                                  |
+| ---------------------- | ----------------------------- | --------------------------------------------------------------------------------------------- |
+| `max_supervisor_turns` | `10`                          | Supervisor turns one plan may use. `0` makes it always ask.                                    |
+| `max_turns_per_task`   | `3`                           | Supervisor turns one task may use.                                                            |
+| `max_auto_retries`     | `2`                           | Automatic retries after a temporary failure. `0` turns them off.                              |
+| `harness`              | the dashboard assistant's one | Agent that runs supervisor turns: **Claude Code** or **Codex**. Defaults to `[assistant] harness`, then your `AGENT_HARNESS` chain. |
+
+## Troubleshooting
+
+| Symptom                                           | Fix                                                                                                         |
+| ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| A question says a supervisor turn could not run   | The agent sandbox is missing. Set one up, or `[assistant] allow_unsandboxed = true` ([assistant setup](dashboard-assistant.md)). |
+| The plan does not move and shows "paused"         | Press **Resume supervisor**.                                                                                |
+| The plan stays active though every task finished  | It waits for an open question; answer it.                                                                   |

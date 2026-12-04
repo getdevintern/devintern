@@ -8,8 +8,8 @@
  * standalone: no chat or session owns one; they refer to a plan by id.
  *
  * Rows live in the workspace `queue.db`. `plan_events` is an append-only log
- * of what happened to a plan (proposed, enqueued, cancelled, completed) that
- * later orchestration steps extend.
+ * of what happened to a plan (proposed, enqueued, cancelled, completed, task
+ * state changes, supervisor actions with their reasons).
  */
 
 import { Database } from "bun:sqlite";
@@ -24,6 +24,7 @@ import {
   requireNumber,
   requireString,
 } from "./row-parse";
+import { initSupervisionSchema, PlanSupervisionStore } from "./plan-supervision";
 import { configureSqliteConnection } from "./sqlite";
 import { prepareQueueDbDirectory } from "./webhook-queue";
 
@@ -129,6 +130,8 @@ export function initPlanSchema(db: Database): void {
     )
   `);
   db.run("CREATE INDEX IF NOT EXISTS idx_plans_status ON plans(status)");
+  db.run("CREATE INDEX IF NOT EXISTS idx_plan_tasks_key ON plan_tasks(task_key)");
+  initSupervisionSchema(db);
   db.run("CREATE INDEX IF NOT EXISTS idx_plan_events_plan ON plan_events(plan_id, id)");
 }
 
@@ -340,6 +343,100 @@ export class PlanStore {
     return row?.plan_id ?? null;
   }
 
+  /** Pause state, counters, questions and triggers of plans. */
+  supervision(): PlanSupervisionStore {
+    return new PlanSupervisionStore(
+      () => this.readDb(),
+      () => this.writeDb(),
+    );
+  }
+
+  /** Events of a plan after `afterId`, oldest first. */
+  eventsAfter(planId: string, afterId: number, limit = 200): PlanEvent[] {
+    const rows = this.readDb()
+      ?.query("SELECT * FROM plan_events WHERE plan_id = ? AND id > ? ORDER BY id LIMIT ?")
+      .all(planId, afterId, limit);
+    return (rows ?? []).map(parseEventRow);
+  }
+
+  /**
+   * How many events of `kind` a plan has, optionally only those whose detail
+   * names `taskKey` (supervisor retries and turns are counted this way).
+   */
+  countEvents(planId: string, kind: string, taskKey?: string): number {
+    const db = this.readDb();
+    if (!db) return 0;
+    const row = (
+      taskKey === undefined
+        ? db
+            .query("SELECT COUNT(*) AS n FROM plan_events WHERE plan_id = ? AND kind = ?")
+            .get(planId, kind)
+        : db
+            .query(
+              `SELECT COUNT(*) AS n FROM plan_events
+               WHERE plan_id = ? AND kind = ? AND json_extract(detail, '$.taskKey') = ?`,
+            )
+            .get(planId, kind, taskKey)
+    ) as { n: number } | null;
+    return row?.n ?? 0;
+  }
+
+  /** Append a task to an existing plan (the supervisor's fix-up tasks). */
+  addTask(planId: string, task: NewPlanTask & { taskKey: string }): void {
+    const db = this.writeDb();
+    const next = db
+      .query("SELECT COALESCE(MAX(position), -1) + 1 AS position FROM plan_tasks WHERE plan_id = ?")
+      .get(planId) as { position: number };
+    db.run(
+      `INSERT INTO plan_tasks
+         (plan_id, local_id, position, title, brief, repo, depends_on, dependency_mode,
+          harness, model, effort, review_policy, task_key)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        planId,
+        task.localId,
+        next.position,
+        task.title,
+        task.brief,
+        task.repo,
+        JSON.stringify(task.dependsOn),
+        task.dependencyMode ?? null,
+        task.harness ?? null,
+        task.model ?? null,
+        task.effort ?? null,
+        task.reviewPolicy ?? null,
+        task.taskKey,
+      ],
+    );
+  }
+
+  /** Replace a task's own brief (the contract is appended separately). */
+  setBrief(planId: string, localId: string, brief: string): void {
+    this.writeDb().run("UPDATE plan_tasks SET brief = ? WHERE plan_id = ? AND local_id = ?", [
+      brief,
+      planId,
+      localId,
+    ]);
+  }
+
+  /** Replace a task's dependencies. */
+  setDependsOn(planId: string, localId: string, dependsOn: readonly string[]): void {
+    this.writeDb().run("UPDATE plan_tasks SET depends_on = ? WHERE plan_id = ? AND local_id = ?", [
+      JSON.stringify(dependsOn),
+      planId,
+      localId,
+    ]);
+  }
+
+  /** Replace the plan's shared contract. */
+  setContract(planId: string, contract: string, now: number = Date.now()): void {
+    this.writeDb().run("UPDATE plans SET contract = ?, updated_at = ? WHERE id = ?", [
+      contract,
+      now,
+      planId,
+    ]);
+  }
+
   /** The newest events of a plan, oldest first. */
   events(planId: string, limit = 50): PlanEvent[] {
     const rows = this.readDb()
@@ -412,22 +509,43 @@ export const PLAN_COMPLETED_EVENT = "completed";
 /**
  * Mark every `active` plan `completed` whose tasks have all settled (`done`,
  * `failed`, or `cancelled`; a row the queue already pruned counts as settled),
- * recording a `completed` event with the outcome counts. Step 4's final report
- * hooks in here.
+ * recording a `completed` event with the outcome counts. The plan supervisor
+ * calls this (and the final report hooks in via its `onPlanCompleted`); a plan
+ * stays open while the supervisor owes it work: an open question, a pending
+ * turn, or task events it has not handled yet.
  *
  * @returns Ids of the plans completed by this call
  */
 export function completeSettledPlans(db: Database, now: number = Date.now()): string[] {
   const hasPlans = db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'plans'");
   if (!hasPlans.get()) return [];
+  const hasSupervision = db
+    .query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'plan_supervisor'")
+    .get();
+  if (!hasSupervision) initSupervisionSchema(db);
+  // A plan stays open while the supervisor still owes it work: a question
+  // waiting for a person, a turn not yet run, or task events not yet handled
+  // (a failure it may retry, a dependency it must block).
   const settled = db
     .query(
       `SELECT p.id FROM plans p
-       WHERE p.status = 'active' AND NOT EXISTS (
-         SELECT 1 FROM plan_tasks pt
-         LEFT JOIN injected_tasks it ON it.task_key = pt.task_key
-         WHERE pt.plan_id = p.id AND (pt.task_key IS NULL OR it.status IN ('pending', 'running'))
-       )`,
+       WHERE p.status = 'active'
+         AND NOT EXISTS (
+           SELECT 1 FROM plan_tasks pt
+           LEFT JOIN injected_tasks it ON it.task_key = pt.task_key
+           WHERE pt.plan_id = p.id AND (pt.task_key IS NULL OR it.status IN ('pending', 'running'))
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM plan_questions q WHERE q.plan_id = p.id AND q.status = 'open'
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM plan_triggers t WHERE t.plan_id = p.id AND t.handled_at IS NULL
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM plan_events e
+           WHERE e.plan_id = p.id AND substr(e.kind, 1, 5) = 'task_'
+             AND e.id > COALESCE((SELECT event_cursor FROM plan_supervisor s WHERE s.plan_id = p.id), 0)
+         )`,
     )
     .all() as Array<{ id: string }>;
   const completed: string[] = [];

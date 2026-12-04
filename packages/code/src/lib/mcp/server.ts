@@ -33,7 +33,9 @@ const INSTRUCTIONS = [
   "clear_harness_limit when a harness is wrongly marked usage-limited.",
   "For multi-task work with dependencies, propose_plan stores a draft plan (goal, shared contract,",
   "tasks with briefs and dependsOn); a person enqueues it from the dashboard, or enqueue_plan does",
-  "once they agree. Track it with get_plan, list_plans, and cancel_plan.",
+  "once they agree. Track it with get_plan, list_plans, and cancel_plan. A supervisor keeps an",
+  "enqueued plan moving (retries, blocked dependents, judgment calls) and asks the person when",
+  "unsure; pause_plan and resume_plan stop and restart it.",
   "Call get_usage_status before long work: when allPaused is true the agent subscription is rate-limited.",
 ].join(" ");
 

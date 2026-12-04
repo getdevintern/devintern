@@ -219,6 +219,7 @@ describe("devintern mcp", () => {
         "list_automations",
         "list_my_tasks",
         "list_plans",
+        "pause_plan",
         "list_runs",
         "propose_plan",
         "propose_run_automation",
@@ -227,6 +228,7 @@ describe("devintern mcp", () => {
         "read_run_artifact",
         "read_run_log",
         "read_worker_logs",
+        "resume_plan",
         "update_task",
         "validate_workspace_config",
         "wait_for_tasks",
@@ -503,7 +505,7 @@ describe("devintern mcp over stdio", () => {
     const init = messages.find((message) => message.id === 1);
     expect(init?.result.serverInfo).toMatchObject({ name: "devintern" });
     const list = messages.find((message) => message.id === 2);
-    expect(list?.result.tools).toHaveLength(30);
+    expect(list?.result.tools).toHaveLength(32);
   });
 });
 

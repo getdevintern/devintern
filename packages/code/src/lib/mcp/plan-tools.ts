@@ -1,6 +1,6 @@
 /**
  * Orchestrator plan MCP tools: `propose_plan`, `enqueue_plan`, `get_plan`,
- * `list_plans`, and `cancel_plan`.
+ * `list_plans`, `cancel_plan`, `pause_plan` and `resume_plan`.
  *
  * `propose_plan` only stores a draft. `enqueue_plan` is the confirmation step:
  * it enqueues every task atomically behind the host's own tool approval (like
@@ -14,10 +14,10 @@ import { z } from "zod";
 
 import { cancelPlan } from "../plans/cancel-plan";
 import { enqueuePlan } from "../plans/enqueue-plan";
+import { setPlanPaused } from "../plans/plan-controls";
 import { ProposePlanInput } from "../plans/plan-input";
 import { listPlanSummaries, readPlanView } from "../plans/plan-view";
 import { proposePlan } from "../plans/propose-plan";
-import { settleFinishedPlans } from "../plans/settle-plans";
 import { PLAN_STATUSES } from "../state/plans";
 import { parseRunId, RUN_ID_ENV } from "../state/run-outputs";
 import { delegationRefusal } from "./delegation-tools";
@@ -141,8 +141,10 @@ function registerGetPlan(server: McpServer, ctx: McpContext): void {
       title: "Get plan",
       description:
         "A plan with its goal, contract, and tasks with live status (pending/running/done/failed/" +
-        "cancelled), waiting reason, result, PR, and dependency state, plus recent events. " +
-        "A plan completes once every task settled.",
+        "cancelled), waiting reason, result, PR, and dependency state, plus recent events (the " +
+        "supervisor's actions carry their reasons), open questions for the person, and whether " +
+        "the supervisor is paused. A plan completes once every task settled and nothing awaits " +
+        "an answer.",
       inputSchema: { planId: PlanId },
       outputSchema: withToolError(
         z.looseObject({ id: z.string(), status: z.string(), tasks: z.array(z.looseObject({})) }),
@@ -150,7 +152,6 @@ function registerGetPlan(server: McpServer, ctx: McpContext): void {
       annotations: READ_ONLY,
     },
     ({ planId }) => {
-      settleFinishedPlans(ctx.workspaceDir);
       const view = readPlanView(ctx.workspaceDir, planId);
       return view ? jsonResult(view) : codedError(ctx, "not_found", `plan ${planId} not found`);
     },
@@ -171,7 +172,6 @@ function registerListPlans(server: McpServer, ctx: McpContext): void {
       annotations: READ_ONLY,
     },
     ({ status, limit }) => {
-      settleFinishedPlans(ctx.workspaceDir);
       return jsonResult({ plans: listPlanSummaries(ctx.workspaceDir, status, limit) });
     },
   );
@@ -215,6 +215,37 @@ function registerCancelPlan(server: McpServer, ctx: McpContext): void {
   );
 }
 
+function registerPauseResume(server: McpServer, ctx: McpContext): void {
+  for (const paused of [true, false]) {
+    server.registerTool(
+      paused ? "pause_plan" : "resume_plan",
+      {
+        title: paused ? "Pause plan" : "Resume plan",
+        description: paused
+          ? "Pause an active plan's supervisor: no automatic retries and no supervisor turns until " +
+            "resumed. Tasks already queued keep running; pending ones still start."
+          : "Resume a paused plan's supervisor; it handles what happened while paused.",
+        inputSchema: { planId: PlanId },
+        outputSchema: withToolError(
+          z.looseObject({ planId: z.string(), paused: z.boolean(), changed: z.boolean() }),
+        ),
+        annotations: { ...PROPOSES, idempotentHint: true },
+      },
+      ({ planId }) => {
+        const outcome = setPlanPaused(ctx.workspaceDir, planId, paused, MCP_ACTOR);
+        if (!outcome.ok) {
+          return codedError(
+            ctx,
+            outcome.code === "not_found" ? "not_found" : "invalid_arguments",
+            outcome.error,
+          );
+        }
+        return jsonResult({ planId, paused, changed: outcome.changed });
+      },
+    );
+  }
+}
+
 /** Register the plan tools. */
 export function registerPlanTools(server: McpServer, ctx: McpContext): void {
   registerProposePlan(server, ctx);
@@ -222,4 +253,5 @@ export function registerPlanTools(server: McpServer, ctx: McpContext): void {
   registerGetPlan(server, ctx);
   registerListPlans(server, ctx);
   registerCancelPlan(server, ctx);
+  registerPauseResume(server, ctx);
 }

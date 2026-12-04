@@ -314,7 +314,6 @@ export class InjectedTaskAcquirer implements Acquirer {
     if (this.stopped || this.claiming || this.options.store.isClosed()) {
       return;
     }
-    this.completeSettledPlans();
     // Exhausted harness chain: claim no unpinned row and log nothing until the
     // pause ends. Rows pinned to a harness follow that harness's own window
     // (below). The executor keeps its own pre-git guard for work that starts
@@ -416,17 +415,6 @@ export class InjectedTaskAcquirer implements Acquirer {
    * it (e.g. a run reported a PR the registry never saw).
    */
   private readonly observedPrStates = new Map<string, MergeStateAnswer>();
-
-  /** Close orchestrator plans whose tasks have all settled; never blocks a drain. */
-  private completeSettledPlans(): void {
-    try {
-      for (const planId of this.options.store.completeSettledPlans()) {
-        console.log(`✅ [${this.name}] plan ${planId} completed`);
-      }
-    } catch (error) {
-      console.warn(`⚠️  [${this.name}] plan completion check failed: ${(error as Error).message}`);
-    }
-  }
 
   /** Evaluate one row's dependency gate from local facts. */
   private evaluateGate(task: InjectedTask): DependencyGateDecision {

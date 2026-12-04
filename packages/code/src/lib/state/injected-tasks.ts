@@ -39,6 +39,7 @@ import type {
 import { prepareQueueDbDirectory } from "./webhook-queue";
 import { configureSqliteConnection } from "./sqlite";
 import { completeSettledPlans } from "./plans";
+import { recordPlanTaskEvent } from "./plan-task-events";
 import { notifyDelegatedTaskAdded } from "../notifications/run-rules";
 import type { RunRecord } from "./run-recorder";
 import type { AgentSelection } from "../agent/selection";
@@ -357,6 +358,7 @@ export class InjectedTaskStore {
          RETURNING *`,
       )
       .get(...params) as InjectedTaskRow | null;
+    if (row) recordPlanTaskEvent(this.ensureDb(), row.task_key, "task_started");
     return row ? rowToInjectedTask(row) : null;
   }
 
@@ -389,7 +391,16 @@ export class InjectedTaskStore {
    * `injected-task-controls.ts` for the guarded transition).
    */
   cancel(taskKey: string, options: InjectedCancelOptions): InjectedCancelResult {
-    return this.controls().cancel(taskKey, options);
+    const result = this.controls().cancel(taskKey, options);
+    if (result.outcome === "cancelled") {
+      recordPlanTaskEvent(
+        this.ensureDb(),
+        taskKey,
+        "task_cancelled",
+        options.reason ? { reason: options.reason } : {},
+      );
+    }
+    return result;
   }
 
   updatePending(taskKey: string, input: InjectedTaskUpdateInput): InjectedTaskUpdateResult {
@@ -410,7 +421,16 @@ export class InjectedTaskStore {
   }
 
   finishCancelled(id: number, options: InjectedCancelOptions): InjectedTask | null {
-    return this.controls().finishCancelled(id, options);
+    const task = this.controls().finishCancelled(id, options);
+    if (task) {
+      recordPlanTaskEvent(
+        this.ensureDb(),
+        task.taskKey,
+        "task_cancelled",
+        options.reason ? { reason: options.reason } : {},
+      );
+    }
+    return task;
   }
 
   cancelRunning(taskKey: string, options: InjectedCancelOptions): InjectedRunningCancelResult {
@@ -433,13 +453,24 @@ export class InjectedTaskStore {
 
   /** Mark a claimed task finished (`done` or `failed` with an optional message). */
   finish(id: number, outcome: "done" | "failed", message?: string): void {
-    this.ensureDb().run(
-      `UPDATE injected_tasks
-       SET status = ?, message = ?, finished_at = ?, child_pid = NULL, child_started_at = NULL,
-           cancel_requested_at = NULL, cancel_requested_by = NULL, cancel_reason = NULL
-       WHERE id = ? AND status = 'running'`,
-      [outcome, message ?? null, Date.now(), id],
-    );
+    const db = this.ensureDb();
+    const row = db
+      .query(
+        `UPDATE injected_tasks
+         SET status = ?, message = ?, finished_at = ?, child_pid = NULL, child_started_at = NULL,
+             cancel_requested_at = NULL, cancel_requested_by = NULL, cancel_reason = NULL
+         WHERE id = ? AND status = 'running'
+         RETURNING task_key`,
+      )
+      .get(outcome, message ?? null, Date.now(), id) as { task_key: string } | null;
+    if (row) {
+      recordPlanTaskEvent(
+        db,
+        row.task_key,
+        outcome === "done" ? "task_succeeded" : "task_failed",
+        message ? { message } : {},
+      );
+    }
   }
 
   /**
@@ -447,13 +478,19 @@ export class InjectedTaskStore {
    * harness's limit reset) holds it until then without using its deferral budget.
    */
   requeue(id: number, notBefore?: number): void {
-    this.ensureDb().run(
-      `UPDATE injected_tasks
-       SET status = 'pending', started_at = NULL, child_pid = NULL, child_started_at = NULL,
-           not_before = COALESCE(?, not_before)
-       WHERE id = ? AND status = 'running'`,
-      [notBefore ?? null, id],
-    );
+    const db = this.ensureDb();
+    const row = db
+      .query(
+        `UPDATE injected_tasks
+         SET status = 'pending', started_at = NULL, child_pid = NULL, child_started_at = NULL,
+             not_before = COALESCE(?, not_before)
+         WHERE id = ? AND status = 'running'
+         RETURNING task_key`,
+      )
+      .get(notBefore ?? null, id) as { task_key: string } | null;
+    if (row && notBefore !== undefined) {
+      recordPlanTaskEvent(db, row.task_key, "task_usage_limited", { until: notBefore });
+    }
   }
 
   /**
@@ -471,7 +508,21 @@ export class InjectedTaskStore {
     id: number,
     options: DeferInjectedTaskOptions,
   ): { task: InjectedTask; requeued: boolean } | null {
-    return this.controls().defer(id, options);
+    const outcome = this.controls().defer(id, options);
+    if (outcome) {
+      const { task } = outcome;
+      recordPlanTaskEvent(
+        this.ensureDb(),
+        task.taskKey,
+        outcome.requeued ? "task_deferred" : "task_failed",
+        {
+          deferCount: task.deferCount,
+          ...(task.message ? { message: task.message } : {}),
+          ...(task.notBefore !== undefined ? { until: task.notBefore } : {}),
+        },
+      );
+    }
+    return outcome;
   }
 
   /**
@@ -483,6 +534,8 @@ export class InjectedTaskStore {
    * attempt's branch and implementation report. A row that is already
    * pending/running (or disappeared) is left alone: `null` tells the caller the
    * retry did not start.
+   *
+   * `notBefore` holds the retry until then (a backoff or a usage-limit window).
    *
    * An explicit retry also resets the automatic-resume and deferral budgets:
    * the operator has intervened, so a later interruption may be resumed (or a
@@ -496,7 +549,7 @@ export class InjectedTaskStore {
    */
   requeueSettled(
     taskKey: string,
-    options: { includeCancelled?: boolean } = {},
+    options: { includeCancelled?: boolean; notBefore?: number } = {},
   ): InjectedTask | null {
     const statuses = options.includeCancelled
       ? "'done', 'failed', 'cancelled'"
@@ -505,13 +558,13 @@ export class InjectedTaskStore {
       .query(
         `UPDATE injected_tasks
          SET status = 'pending', started_at = NULL, finished_at = NULL, message = NULL,
-             auto_resume_count = 0, defer_count = 0, not_before = NULL,
+             auto_resume_count = 0, defer_count = 0, not_before = ?,
              cancelled_by = NULL, cancel_reason = NULL, cancel_requested_at = NULL,
              cancel_requested_by = NULL
          WHERE task_key = ? AND status IN (${statuses})
          RETURNING *`,
       )
-      .get(taskKey) as InjectedTaskRow | null;
+      .get(options.notBefore ?? null, taskKey) as InjectedTaskRow | null;
     return row ? rowToInjectedTask(row) : null;
   }
 
@@ -574,14 +627,20 @@ export class InjectedTaskStore {
     state: InjectedDependencyState | null,
     reason: string | null,
   ): boolean {
-    const result = this.ensureDb().run(
-      `UPDATE injected_tasks SET dependency_state = ?, dependency_reason = ?
-       WHERE id = ? AND status = 'pending'
-         AND (COALESCE(dependency_state, '') != COALESCE(?, '')
-           OR COALESCE(dependency_reason, '') != COALESCE(?, ''))`,
-      [state, reason, id, state, reason],
-    );
-    return Number(result.changes ?? 0) > 0;
+    const db = this.ensureDb();
+    const row = db
+      .query(
+        `UPDATE injected_tasks SET dependency_state = ?, dependency_reason = ?
+         WHERE id = ? AND status = 'pending'
+           AND (COALESCE(dependency_state, '') != COALESCE(?, '')
+             OR COALESCE(dependency_reason, '') != COALESCE(?, ''))
+         RETURNING task_key`,
+      )
+      .get(state, reason, id, state, reason) as { task_key: string } | null;
+    if (row && state === "blocked") {
+      recordPlanTaskEvent(db, row.task_key, "task_blocked", reason ? { message: reason } : {});
+    }
+    return row !== null;
   }
 
   /**
@@ -683,6 +742,11 @@ export class InjectedTaskStore {
            RETURNING *`,
         )
         .get(options.exhaustedMessage, now, id) as InjectedTaskRow | null;
+      if (failed) {
+        recordPlanTaskEvent(db, failed.task_key, "task_failed", {
+          message: options.exhaustedMessage,
+        });
+      }
       return failed ? { task: rowToInjectedTask(failed), resumed: false } : null;
     }
 
@@ -695,6 +759,11 @@ export class InjectedTaskStore {
          RETURNING *`,
       )
       .get(id) as InjectedTaskRow | null;
+    if (resumed) {
+      recordPlanTaskEvent(db, resumed.task_key, "task_interrupted", {
+        autoResumeCount: resumed.auto_resume_count ?? 0,
+      });
+    }
     return resumed ? { task: rowToInjectedTask(resumed), resumed: true } : null;
   }
 
@@ -716,6 +785,9 @@ export class InjectedTaskStore {
          RETURNING *`,
       )
       .all(message, Date.now()) as InjectedTaskRow[];
+    for (const row of rows) {
+      recordPlanTaskEvent(this.ensureDb(), row.task_key, "task_failed", { message });
+    }
     return rows.map(rowToInjectedTask);
   }
 
