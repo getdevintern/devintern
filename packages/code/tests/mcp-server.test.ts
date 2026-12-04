@@ -18,6 +18,7 @@ import { join } from "path";
 import { ArtifactStore } from "../src/lib/artifacts/store";
 import { createDevinternMcpServer } from "../src/lib/mcp/server";
 import { harnessLogFileName, harnessLogsDir } from "../src/lib/observability/harness-logs";
+import { ProposalStore } from "../src/lib/state/proposals";
 import { InjectedTaskStore } from "../src/lib/state/injected-tasks";
 import { RunStore } from "../src/lib/state/run-recorder";
 import { WorkerState } from "../src/lib/state/worker-state";
@@ -224,6 +225,7 @@ describe("devintern mcp", () => {
         "get_env_status",
         "get_overview",
         "get_plan",
+        "get_proposal",
         "get_task",
         "get_queue",
         "get_run",
@@ -236,6 +238,7 @@ describe("devintern mcp", () => {
         "list_my_tasks",
         "list_plans",
         "pause_plan",
+        "list_proposals",
         "list_runs",
         "propose_plan",
         "propose_run_automation",
@@ -472,6 +475,109 @@ describe("devintern mcp", () => {
     });
     expect((automation.structuredContent as { ok: boolean; proposalId: string }).ok).toBe(true);
   });
+
+  test("get_proposal and list_proposals report each proposal's outcome", async () => {
+    const store = new ProposalStore(workspaceDbPath(fixture.workspaceDir));
+    const task = (title: string) =>
+      store.create({ kind: "task", payload: { repo: "web", title, body: "B" } });
+    const pending = task("pending");
+    const applied = task("applied");
+    store.claim(applied.id);
+    store.markApplied(
+      applied.id,
+      { summary: "Enqueued T-1", detail: { taskKey: "adhoc-1" } },
+      Date.now(),
+      "cli",
+    );
+    const cfg = store.create({
+      kind: "workspace_config",
+      payload: { baseHash: "a".repeat(64), text: "x", diff: "d" },
+    });
+    store.claim(cfg.id);
+    store.markApplied(
+      cfg.id,
+      { summary: "Applied", detail: { hash: "h".repeat(64), reload: "applied" } },
+      Date.now(),
+      "cli",
+    );
+    const run = store.create({ kind: "run_automation", payload: { automationId: "nightly" } });
+    store.claim(run.id);
+    store.markApplied(
+      run.id,
+      { summary: "Started a manual run", detail: { automationId: "nightly", runId: 7 } },
+      Date.now(),
+      "cli",
+    );
+    const discarded = task("discarded");
+    store.discard(discarded.id);
+    const failed = store.create({
+      kind: "workspace_config",
+      payload: { baseHash: "a".repeat(64), text: "x", diff: "d" },
+    });
+    store.claim(failed.id);
+    store.release(failed.id, "Conflict: workspace.toml changed");
+    const stale = task("stale");
+    store.claim(stale.id, Date.now() - 11 * 60_000);
+    const applying = task("applying");
+    store.claim(applying.id);
+    store.close();
+
+    type View = { id: string; status: string; outcome: Record<string, unknown> };
+    const get = async (id: string) =>
+      (
+        (await call(client, "get_proposal", { proposalId: id })).structuredContent as {
+          proposal: View;
+        }
+      ).proposal;
+    expect((await get(pending.id)).outcome).toEqual({ state: "pending" });
+    const appliedView = await get(applied.id);
+    expect(appliedView.outcome).toMatchObject({
+      state: "applied",
+      taskKey: "adhoc-1",
+      decidedBy: "cli",
+    });
+    expect((await get(cfg.id)).outcome).toMatchObject({
+      state: "applied",
+      configHash: "h".repeat(64),
+      reload: "applied",
+    });
+    expect((await get(run.id)).outcome).toMatchObject({ state: "applied", runId: 7 });
+    expect((await get(discarded.id)).outcome.state).toBe("discarded");
+    const failedView = await get(failed.id);
+    expect(failedView.status).toBe("pending");
+    expect(failedView.outcome).toMatchObject({
+      state: "failed",
+      error: "Conflict: workspace.toml changed",
+    });
+    expect((await get(stale.id)).outcome.state).toBe("stale");
+    expect((await get(applying.id)).outcome.state).toBe("applying");
+
+    const missing = await call(client, "get_proposal", { proposalId: "p_nope" });
+    expect(missing.isError).toBe(true);
+    expect((missing.structuredContent as { errorCode: string }).errorCode).toBe("not_found");
+
+    const all = ((await call(client, "list_proposals")).structuredContent as { proposals: View[] })
+      .proposals;
+    expect(all.length).toBeGreaterThanOrEqual(8);
+    const onlyApplied = (
+      (await call(client, "list_proposals", { status: "applied" })).structuredContent as {
+        proposals: View[];
+      }
+    ).proposals;
+    expect(onlyApplied.map((p) => p.id).sort()).toEqual([applied.id, cfg.id, run.id].sort());
+    const limited = (
+      (await call(client, "list_proposals", { limit: 2 })).structuredContent as {
+        proposals: View[];
+      }
+    ).proposals;
+    expect(limited).toHaveLength(2);
+    const tools = (await client.listTools()).tools.filter((t) =>
+      ["get_proposal", "list_proposals"].includes(t.name),
+    );
+    for (const tool of tools) {
+      expect(tool.annotations).toMatchObject({ readOnlyHint: true, idempotentHint: true });
+    }
+  });
 });
 
 describe("devintern mcp over stdio", () => {
@@ -524,7 +630,7 @@ describe("devintern mcp over stdio", () => {
     const init = messages.find((message) => message.id === 1);
     expect(init?.result.serverInfo).toMatchObject({ name: "devintern" });
     const list = messages.find((message) => message.id === 2);
-    expect(list?.result.tools).toHaveLength(35);
+    expect(list?.result.tools).toHaveLength(37);
   });
 });
 
