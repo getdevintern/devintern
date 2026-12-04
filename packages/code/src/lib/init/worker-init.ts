@@ -19,6 +19,7 @@ import { findProjectRoot } from "@devintern/utils";
 
 import { WORKER_PILOT_OFFER } from "../account/worker-pilot";
 import {
+  abandonReasonFor,
   isPromptAbort,
   isPromptAbortReported,
   markPromptAbortReported,
@@ -26,7 +27,12 @@ import {
 } from "../cli/prompt-abort";
 import { resolveWizardPrompts } from "../cli/prompt-session";
 import { GITHUB_APP_INSTALL_URL } from "../code-host/github/app-setup";
-import { trackWorkerInitCompleted, trackWorkerInitStarted } from "../observability/analytics";
+import {
+  trackSetupAbandoned,
+  trackWorkerInitCompleted,
+  trackWorkerInitStarted,
+} from "../observability/analytics";
+import { beginSetupFunnel, endSetupFunnel } from "../observability/setup-funnel";
 import { SERVICE_RESTART_COMMAND, dashboardUrlFor } from "../worker/service-report";
 import { workspaceConfigPath } from "../workspace/paths";
 import { offerFirstTask, sampleTaskAddCommand } from "./worker-init-first-task";
@@ -196,6 +202,8 @@ export async function runWorkerInit(deps: WorkerInitDeps = {}): Promise<WorkerIn
     outcome: emptyOutcome(),
   };
 
+  // Joins the `devintern init` funnel when it opened one; otherwise this run owns it.
+  const ownsFunnel = beginSetupFunnel();
   try {
     log("👷 Setting up the unattended devintern worker.");
     trackWorkerInitStarted();
@@ -243,6 +251,8 @@ export async function runWorkerInit(deps: WorkerInitDeps = {}): Promise<WorkerIn
         outcome.blockers.length > 0 && outcome.blockers.every((blocker) => blocker.action),
     };
   } catch (error) {
+    const abandoned = abandonReasonFor(error);
+    if (ownsFunnel && abandoned) await trackSetupAbandoned(abandoned);
     if (isPromptAbort(error) && run.workspaceDir) {
       log(
         `\n⏸️  Setup paused. Your answers so far are saved in ${workspaceConfigPath(run.workspaceDir)}; ` +
@@ -253,6 +263,7 @@ export async function runWorkerInit(deps: WorkerInitDeps = {}): Promise<WorkerIn
     throw error;
   } finally {
     session.close();
+    if (ownsFunnel) endSetupFunnel();
   }
 }
 

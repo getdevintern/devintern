@@ -6,6 +6,7 @@ import { isFinalPrDeliveryAttempt, MAX_PR_DELIVERY_ATTEMPTS } from "../task/acti
 import { loadProjectSettings } from "../config/project-settings";
 import { applyActionedTransition } from "../task/actioned-transition";
 import { recordRunPr, recordRunPrFailure } from "../state/run-recorder";
+import { markPullRequestOpened } from "../observability/setup-funnel";
 import { parseGitHubPrUrl, recordAgentPrFromUrl } from "../state/worker-state";
 import type { TaskTrackerClient } from "../trackers/client";
 import type { Task } from "../../types/task-tracker";
@@ -411,6 +412,7 @@ export function createGitHelpers(ctx: FinalizeContext) {
 
         // Register the PR so worker review-polling watches it automatically.
         if (prResult.url) {
+          markPullRequestOpened();
           recordAgentPrFromUrl(prResult.url, branchForPr, taskKey, prResult.changeRequest);
           const runChange = prResult.changeRequest
             ? {

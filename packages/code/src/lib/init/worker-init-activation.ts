@@ -54,6 +54,7 @@ import type { ServiceState, WorkerServiceDeps } from "../worker/service";
 import { DEFAULT_START_TIMEOUT_MS, installAndStartWorkerService } from "../worker/service-control";
 import type { ServiceCommandReport } from "../worker/service-command";
 import { clearWorkerStartIntent, saveWorkerStartIntent } from "../worker/start-intent";
+import { trackFunnelStep } from "../observability/analytics";
 import { serviceInstallCommand } from "../observability/readiness-json";
 import { renderStartCheck } from "../worker/service-report";
 import { workspaceCodeStateDir, workspaceConfigPath } from "../workspace/paths";
@@ -334,20 +335,27 @@ function workerSignInCommand(workspaceDir?: string): string {
  */
 async function signInOnce(ctx: PromptRun, workspaceDir: string): Promise<InitUserLike | null> {
   const signIn = ctx.deps.signIn ?? defaultSignIn;
+  void trackFunnelStep("sign_in", { result: "started" });
   try {
     const user = await ctx.guard(signIn(ctx.projectRoot, workspaceDir));
     if (user) {
       ctx.user = user;
       ctx.log(`✅ Signed in as ${user.email || user.id}.`);
-    } else ctx.signInDeclined = true;
+      void trackFunnelStep("sign_in", { result: "passed", signedIn: "success" });
+    } else {
+      ctx.signInDeclined = true;
+      void trackFunnelStep("sign_in", { result: "skipped", signedIn: "skipped" });
+    }
     return user;
   } catch (error) {
     if (isPromptAbort(error)) throw error;
     ctx.signInDeclined = true;
     if (isLoginSkipped(error)) {
       ctx.log(`⏭️  Sign-in skipped. Sign in later with \`${workerSignInCommand(workspaceDir)}\`.`);
+      void trackFunnelStep("sign_in", { result: "skipped", signedIn: "skipped" });
     } else {
       ctx.log(`⚠️  Sign-in failed: ${(error as Error).message}`);
+      void trackFunnelStep("sign_in", { result: "failed", signedIn: "failed" });
     }
     return null;
   }
@@ -655,6 +663,16 @@ export async function serviceStep(run: SetupRun): Promise<boolean> {
     // The wizard decides about the service itself: an older `--start` request is void.
     clearWorkerStartIntent(run.workspaceDir);
     run.outcome.service = await offerService(run);
+    const install = run.outcome.service.serviceInstall;
+    void trackFunnelStep("service_install", {
+      result:
+        install === "installed" || install === "updated" || install === "existing"
+          ? "passed"
+          : install === "failed"
+            ? "failed"
+            : "skipped",
+      serviceInstall: install,
+    });
   } else if (run.args.start) {
     await flagsStartService(run);
   } else {

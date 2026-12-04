@@ -1583,8 +1583,12 @@ describe("runWorkerInit", () => {
     );
     expect(result.ok).toBe(false);
     await Promise.resolve();
-    expect(recorded.map((e) => e.event)).toEqual(["worker_init_started", "worker_init_failed"]);
-    expect(recorded[1]?.properties).toMatchObject({ reason: "workspace_error" });
+    expect(recorded.map((e) => e.event)).toEqual([
+      "worker_init_started",
+      "setup_step",
+      "worker_init_failed",
+    ]);
+    expect(recorded[2]?.properties).toMatchObject({ reason: "workspace_error" });
   });
 
   test("emits started and completed events with per-step outcomes", async () => {
@@ -1592,8 +1596,13 @@ describe("runWorkerInit", () => {
     const result = await runWorkerInit(deps(["status=todo"]));
     expect(result.ok).toBe(true);
     await Promise.resolve();
-    expect(recorded.map((e) => e.event)).toEqual(["worker_init_started", "worker_init_completed"]);
-    expect(recorded[1]?.properties).toMatchObject({
+    expect(recorded.map((e) => e.event)).toEqual([
+      "worker_init_started",
+      "setup_step",
+      "setup_step",
+      "worker_init_completed",
+    ]);
+    expect(recorded[3]?.properties).toMatchObject({
       tracker: "markdown",
       relay_connect: "skipped",
       service_install: "declined",

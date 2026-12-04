@@ -12,6 +12,7 @@ import { isPromptAbort } from "../cli/prompt-abort";
 import { exitAfterFlush, writeStdout } from "../cli/stdio";
 import { flushAnalytics, trackWorkerConnect } from "../observability/analytics";
 import { initSentryOnce } from "../observability/sentry-init";
+import { beginSetupFunnel } from "../observability/setup-funnel";
 import { TaskTrackerManager } from "../trackers/manager";
 import { applyWorkspaceProcessEnv } from "../workspace/env";
 import {
@@ -385,6 +386,7 @@ async function runWorkerInitNonInteractive(args: string[]): Promise<never> {
   try {
     // Load .env before any analytics call so its telemetry opt-out applies.
     loadEnvironment();
+    beginSetupFunnel();
     trackWorkerInitStarted("non_interactive");
     const { runReadOnlyScan } = await import("../init/try-runtime");
     report = await runNonInteractiveWorkerInit(parsed.args, {
@@ -395,8 +397,9 @@ async function runWorkerInitNonInteractive(args: string[]): Promise<never> {
     // Still emit a (redacted) failure document so --json stdout stays parseable.
     report = unexpectedFailureReport(resolveWorkspaceDir(), error);
   }
-  if (report.error) trackWorkerInitFailed("non_interactive_input", "non_interactive");
-  else
+  if (report.error) {
+    trackWorkerInitFailed("non_interactive_input", "non_interactive", report.code);
+  } else
     trackWorkerInitCompleted({
       tracker: report.tracker ?? "unknown",
       relayConnect: "skipped",

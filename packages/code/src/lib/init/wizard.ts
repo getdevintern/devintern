@@ -46,6 +46,7 @@ import type { PromptSession } from "../cli/prompt-session";
 import { resolveProjectConfigDir } from "../config/config-dir";
 import type { SetupSignInStatus, SetupSource } from "../observability/analytics";
 import {
+  trackFunnelStep,
   trackSetupCompleted,
   trackSetupFailed,
   trackSetupStarted,
@@ -169,6 +170,7 @@ async function runPostSetup(
     user = null;
   }
   let signedIn: SetupSignInStatus = "skipped";
+  if (user) void trackFunnelStep("sign_in", { result: "passed", signedIn: "success" });
   const later = signInCommand(
     target.workspaceDir
       ? workerLoginCommandFor(workspaceConfigPath(target.workspaceDir))
@@ -178,7 +180,10 @@ async function runPostSetup(
     const answer = await prompt(
       "\nSign in to DevIntern now? Enables worker connect and license entitlements. [Y/n] ",
     );
-    if (answer.trim().toLowerCase() !== "n") {
+    if (answer.trim().toLowerCase() === "n") {
+      void trackFunnelStep("sign_in", { result: "skipped", signedIn: "skipped" });
+    } else {
+      void trackFunnelStep("sign_in", { result: "started" });
       const signIn =
         deps.signIn ??
         (async () => {
@@ -190,8 +195,10 @@ async function runPostSetup(
         if (signedUp) {
           log(`✅ Signed in as ${signedUp.email || signedUp.id}`);
           signedIn = "success";
+          void trackFunnelStep("sign_in", { result: "passed", signedIn });
         } else {
           signedIn = "failed";
+          void trackFunnelStep("sign_in", { result: "failed", signedIn });
           log(`⚠️  Sign-in did not complete — run \`${later}\` before using those features.`);
         }
       } catch (error) {
@@ -205,8 +212,10 @@ async function runPostSetup(
         }
         if (isLoginSkipped(error)) {
           log(`⏭️  Sign-in skipped. Sign in later with \`${later}\`.`);
+          void trackFunnelStep("sign_in", { result: "skipped", signedIn });
         } else {
           signedIn = "failed";
+          void trackFunnelStep("sign_in", { result: "failed", signedIn });
           log(
             `⚠️  Sign-in failed: ${error instanceof Error ? error.message : error}\n` +
               `   Run \`${later}\` before using worker connect or licensed features.`,
@@ -488,7 +497,7 @@ async function promptGitHubPrToken(options: {
 export async function runTrackerSetup(
   prompt: PromptFn,
   log: LogFn,
-  probe: ProbeFn,
+  rawProbe: ProbeFn,
   cwd: string,
   options: {
     /** Write the collected env content; returns the written path, or null to refuse. */
@@ -525,6 +534,16 @@ export async function runTrackerSetup(
   const readGh = options.githubCliToken ?? readGitHubCliToken;
   const values: Record<string, string> = {};
   let trackerId: string | undefined;
+  // Every credential check below reports pass/fail to the setup funnel (no values).
+  const probe: ProbeFn = async (id, env) => {
+    try {
+      await rawProbe(id, env);
+    } catch (error) {
+      void trackFunnelStep("credentials_checked", { result: "failed", tracker: id });
+      throw error;
+    }
+    void trackFunnelStep("credentials_checked", { result: "passed", tracker: id });
+  };
 
   // Fast track: reuse tracker credentials from an existing @devintern/pm
   // config in the same project (env var names are shared).
@@ -546,12 +565,13 @@ export async function runTrackerSetup(
   }
 
   const reusedExisting = trackerId !== undefined;
+  let defaultTracker: string | undefined;
   if (trackerId === undefined) {
     // Zero-account path first: markdown needs no credentials, so evaluators
     // can reach a first successful run in minutes.
     const otherIds = Object.keys(TRACKER_SETUP).filter((id) => id !== "markdown");
     const originRemote = await readOriginRemote(cwd);
-    const defaultTracker = defaultTrackerChoice({
+    defaultTracker = defaultTrackerChoice({
       originRemote,
       hasGitHubToken: Boolean(process.env.GITHUB_TOKEN || readGh()),
       hasGitLabToken: Boolean(process.env.GITLAB_TOKEN),
@@ -585,6 +605,12 @@ export async function runTrackerSetup(
     );
   }
   const trial = trackerId === TRY_TRACKER_ID && options.tryMode !== undefined;
+  void trackFunnelStep("tracker_chosen", {
+    result: "passed",
+    tracker: trial ? "markdown" : trackerId,
+    tryMode: trial,
+    ...(reusedExisting ? { reusedConfig: true } : { defaultChoice: trackerId === defaultTracker }),
+  });
   if (trial) {
     // A Markdown tracker with a workspace folder: nothing to ask or validate.
     trackerId = "markdown";

@@ -31,6 +31,8 @@ import {
   HEADLESS_AGENT_STDIO,
 } from "../agent/spawn";
 import { isAutomatedEnvironment } from "../config/env-detector";
+import { SETUP_ID_ENV } from "../observability/analytics";
+import { funnelProps } from "../observability/setup-funnel";
 import { gitStatusPorcelain } from "./try-git";
 import type { TryDeps } from "./try-mode";
 
@@ -89,13 +91,19 @@ export async function runReadOnlyScan(input: {
   return stdout;
 }
 
+/** The environment for the run, plus the setup id so its outcome event joins the funnel. */
+function childEnv(): NodeJS.ProcessEnv {
+  const setupId = funnelProps("first_task_started").setup_id;
+  return setupId ? { ...process.env, [SETUP_ID_ENV]: setupId } : process.env;
+}
+
 /** Spawn this CLI on one task file with the terminal attached; resolves to its exit code. */
 export function runForegroundTask(input: { cwd: string; taskPath: string }): Promise<number> {
   return new Promise((resolve, reject) => {
     const child = spawn(
       process.execPath,
       [...process.execArgv, process.argv[1] as string, input.taskPath, "--create-pr"],
-      { cwd: input.cwd, stdio: "inherit", env: process.env },
+      { cwd: input.cwd, stdio: "inherit", env: childEnv() },
     );
     child.on("error", reject);
     child.on("close", (code) => resolve(code ?? 1));
