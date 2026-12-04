@@ -21,8 +21,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: sandboxing
 - Status: `partial`
 - Evidence: `tests/local/sandbox.test.ts` (single harness: native for claude-code, nono for goose; `claude-code,opencode` chain: per-harness doctor decision, native for claude-code, nono for opencode when installed, unsandboxed warning for opencode when nono is off `PATH`, docker never picked even with a ready stub `sbx`); `tests/local/sandbox-auto-chain-worker.test.ts` (real `devintern worker`, `claude-code,opencode` chain: the usage-limited claude-code stub runs with native's `--settings` file, the worker fails over and opencode completes the task under nono when installed, or unsandboxed with the documented warning when nono is off `PATH`; the doctor in the same environment names the same decisions; the stub `sbx` only answers detection); `tests/local/sandbox-auto-preferred-cannot-start.test.ts` (a `nono` on `PATH` whose `run` always fails: doctor and one-shot run); run with `bun run --filter @devintern/e2e test`
-- Missing: Native harness path. A worker (rather than one-shot) run when the preferred provider cannot start. Observed (unconfirmed intent): when nono is on `PATH` but cannot start, `auto` still picks it (detection only checks `PATH`), `devintern sandbox` exits non-zero with nono's error in the harness preflight, and a one-shot run fails closed before the agent runs, with no fallback to another provider or to an unsandboxed run; it prints `🔒 Agent sandbox: nono (kernel sandbox)` before the start error. The docs do not say which outcome is intended, so the test asserts only that the agent never runs outside a sandbox without the unsandboxed warning and that the doctor's exit status matches the run. Observed (unconfirmed intent): in the worker chain the CLI's own `opencode --version` flag-detection probe runs outside nono (the readiness probe and the agent run are inside); the test leaves that probe unasserted.
-- Last reviewed: 2026-12-01
+- Missing: Native harness path. The worker case is covered by its own row at the end of this file. Observed (unconfirmed intent): when nono is on `PATH` but cannot start, `auto` still picks it (detection only checks `PATH`), `devintern sandbox` exits non-zero with nono's error in the harness preflight, and a one-shot run fails closed before the agent runs, with no fallback to another provider or to an unsandboxed run; it prints `🔒 Agent sandbox: nono (kernel sandbox)` before the start error. The docs do not say which outcome is intended, so the test asserts only that the agent never runs outside a sandbox without the unsandboxed warning and that the doctor's exit status matches the run. Observed (unconfirmed intent): in the worker chain the CLI's own `opencode --version` flag-detection probe runs outside nono (the readiness probe and the agent run are inside); the test leaves that probe unasserted.
+- Last reviewed: 2026-12-04
 
 ### `native` provider (claude-code, codex)
 
@@ -77,8 +77,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: sandboxing
 - Status: `default`
 - Evidence: `tests/local/sandbox-harness-chain-worker.test.ts` (real `devintern worker`, `AGENT_SANDBOX=native`, `AGENT_HARNESS=claude-code,opencode`, usage-limited claude-code stub, recording opencode stub); run with `bun run --filter @devintern/e2e test`
-- Missing: The same rule for `docker` and for a fallback that becomes unwrappable after startup. The worker spawns the primary stub once at startup as a readiness probe under the sandbox; the test only requires at least one primary spawn.
-- Last reviewed: 2026-11-27
+- Missing: A fallback that becomes unwrappable after startup. `docker` is covered by the row at the end of this file (fallback `goose`, which sbx cannot wrap). The worker spawns the primary stub once at startup as a readiness probe under the sandbox; the test only requires at least one primary spawn.
+- Last reviewed: 2026-12-04
 
 ### One-shot task run with a chain uses only the first entry under an explicit provider
 
@@ -87,6 +87,22 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Evidence: `tests/local/sandbox.test.ts` ("a one-shot run with a chain fails closed on a first entry native cannot wrap"); run with `bun run --filter @devintern/e2e test`
 - Missing: PR-review and interactive runs with a chain. Observed (unconfirmed intent): before the sandbox check fails closed, the one-shot run executes the first entry's CLI once with `--version` (version detection) outside any sandbox. No agent argv reaches it, and the test leaves that probe unasserted.
 - Last reviewed: 2026-11-27
+
+### Worker run with AGENT_SANDBOX=auto when the preferred provider cannot start
+
+- Surface: External dependency: sandboxing
+- Status: `default`
+- Evidence: `tests/local/sandbox-auto-preferred-cannot-start-worker.test.ts` (real `devintern worker`, `AGENT_HARNESS=opencode`, a `nono` stub that answers `--version` but fails every `run`, recording opencode stub); run with `bun run --filter @devintern/e2e test`
+- Missing: Whether a notification is raised for the repeated start failure (not asserted). Observed (unconfirmed intent): the worker fails closed. The agent never runs, the run is recorded as `deferred` (not failed) with nono's start error as its reason, the task row returns to `pending`, nothing is pushed, and the daemon stays up. Later polls retry the task (the log shows start attempt 2/5, then a 2 minute cooldown for the harness). The docs do not say whether a deferral or a failure is intended for a broken provider.
+- Last reviewed: 2026-12-04
+
+### Explicit `docker` provider in a worker failover chain skips a fallback it cannot wrap
+
+- Surface: External dependency: sandboxing
+- Status: `default`
+- Evidence: `tests/local/sandbox-docker-chain-worker.test.ts` (real `devintern worker`, `AGENT_SANDBOX=docker`, `AGENT_HARNESS=claude-code,goose`, stub `sbx` whose `exec` prints a usage limit, recording goose stub); run with `bun run --filter @devintern/e2e test`
+- Missing: A fallback that becomes unwrappable after startup. docker wraps only claude-code, codex, cursor, gemini, and opencode, so `goose` is the unwrappable entry. The task is requeued with a `deferred` run, goose never spawns, and nothing is pushed.
+- Last reviewed: 2026-12-04
 
 ## Backlog
 
@@ -250,3 +266,7 @@ pass `--agent-path`, so opencode resolves through `OPENCODE_CLI_PATH`.
 bun run --filter @getdevintern/code build
 bun run --filter @devintern/e2e test
 ```
+
+### Worker sandbox fail-closed tests
+
+- `tests/local/sandbox-auto-preferred-cannot-start-worker.test.ts` and `tests/local/sandbox-docker-chain-worker.test.ts`: run with `bun run --filter @devintern/e2e test` after `bun run --filter @getdevintern/code build`. They start the real built worker with stub `nono`, `sbx`, `bwrap`, and harness CLIs on `PATH`; no real sandbox binary, agent account, or network is needed. The docker test keeps its fixture root outside the OS temp dir because docker refuses `/tmp` worktrees.
