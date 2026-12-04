@@ -328,8 +328,13 @@ test.skipIf(!builtCli)(
         nextSteps: Array<{ id: string; command: string }>;
       };
       expect(document.setup).toBe("ready");
-      expect(document.nextSteps.map((step) => step.id)).toEqual(["service", "try-first-task"]);
-      const command = document.nextSteps[1]!.command;
+      // The first step depends on the host: `service` with a systemd user bus,
+      // `run-foreground` without one (containers, sandboxes).
+      const ids = document.nextSteps.map((step) => step.id);
+      expect(["service", "run-foreground"]).toContain(ids[0]);
+      expect(ids).toHaveLength(2);
+      expect(ids[1]).toBe("try-first-task");
+      const command = document.nextSteps.find((step) => step.id === "try-first-task")!.command;
       expect(command).toContain("devintern worker add --title ");
 
       // Run the command as written: `devintern` is a shim for the built CLI.
