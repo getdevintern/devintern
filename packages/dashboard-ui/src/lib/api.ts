@@ -8,6 +8,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AutomationActivity, AutomationDeferral } from "@/lib/api-automations";
 import type { RunActivity, StatsShipped } from "@/lib/api-stats";
+import type { RunSuggestion } from "./api-suggestions";
 
 export type { RunActivity } from "@/lib/api-stats";
 
@@ -150,6 +151,8 @@ export interface RunDetailResponse {
   lineage?: RunLineage;
   /** Queued tasks waiting on this run's task (absent from older servers). */
   blocks?: TaskDependent[];
+  /** Follow-ups the run's agent suggested (absent from older servers or when it gave none). */
+  suggestions?: RunSuggestion[];
 }
 
 /** How a run relates to the run it was sourced from. */
@@ -421,6 +424,10 @@ export interface CreateTaskInput {
   dependencyMode?: "stacked" | "merged";
   /** Files handed to the agent with the task. */
   attachments?: TaskAttachmentInput[];
+  /** Run this task follows up on; the task is listed under that run's follow-ups. */
+  parentRunId?: number;
+  /** Suggestion of {@link parentRunId} this task delegates (marked delegated by the server). */
+  suggestionId?: string;
 }
 
 /** One attached file, base64-encoded for the JSON body. */

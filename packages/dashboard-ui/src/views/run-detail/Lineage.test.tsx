@@ -94,7 +94,7 @@ describe("lineage components", () => {
 
   test("SpawnedWorkSection lists tasks, tickets, and follow-ups", () => {
     const html = renderToStaticMarkup(createElement(SpawnedWorkSection, { spawned: SPAWNED }));
-    expect(html).toContain("Spawned work");
+    expect(html).toContain("Follow-ups");
     expect(html).toContain('href="#/runs/880"');
     expect(html).toContain("Fix onboarding copy");
     expect(html).toContain('href="https://github.com/acme/web/pull/261"');

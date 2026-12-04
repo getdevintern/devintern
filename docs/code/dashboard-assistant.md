@@ -82,6 +82,8 @@ Each run, PR row, and automation page lists its earlier chats ("2 chats about th
 
 **Ask DevIntern for changes.** On an agent PR, ask the assistant to have DevIntern change it, for example "Ask DevIntern to split the migration into its own commit". It drafts the request as a card. Edit the text if you like, then click **Post comment**: the comment goes on the PR with a mention of the DevIntern bot and a "Requested from the DevIntern dashboard by …" footer, and DevIntern addresses it like any review comment. The comment is posted as you, with the repository's `GITHUB_TOKEN`: DevIntern ignores comments from its own bot account, so posting fails when only GitHub App credentials are set or the token belongs to the bot. Only open PRs that DevIntern opened in a registered GitHub repository are accepted, and each card posts once.
 
+On a run with [suggestions](./automations.md#suggestions-from-automation-runs), the page chat can read them and turn them into task cards; applying a card marks the suggestion delegated and links the task to the run. Tasks proposed in any run page chat are linked to that run.
+
 Page chats and their **Delegate** and **Post comment** buttons need `act`; a workspace chat needs `admin`, and a device below `admin` cannot open one. Below `act`, the **Ask** buttons are hidden. By default every device that can reach the dashboard gets `act`, so it can run the agent on your subscription and post PR comments with your `GITHUB_TOKEN`. To limit that, narrow `act` (see [Dashboard access](./dashboard-access.md#who-gets-which-level)).
 
 ## Supported agents

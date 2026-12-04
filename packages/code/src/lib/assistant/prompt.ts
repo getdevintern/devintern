@@ -111,6 +111,11 @@ function subjectHints(subject: ChatSubject): string[] {
       return [
         "- For a run, start with `get_run` and `read_run_log` (and `read_run_artifact` for its",
         "  outputs). Explain why it failed or what it did in plain terms before going into detail.",
+        "- `get_run_suggestions` lists the follow-ups the run reported (a suggestions block in its",
+        "  report). To turn them into tasks, call `propose_task` once per `task` suggestion with",
+        "  `suggestionId` set (the task is linked to this run and the suggestion is marked delegated",
+        "  when applied). Without a block, read the report, pick the follow-ups yourself and propose",
+        "  them the same way, without `suggestionId`. `config` and `note` suggestions are discussed here.",
         ...(subject.pr
           ? ["- The run produced a PR; read it with `gh pr view`, `gh pr diff` and `gh pr checks`."]
           : []),

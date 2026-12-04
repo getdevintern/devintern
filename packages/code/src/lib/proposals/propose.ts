@@ -205,9 +205,20 @@ export function storedConfigProposalError(
 /** `propose_task`: validate the repo and body, then store a pending task proposal. */
 export function proposeTask(
   ctx: ProposalContext,
-  input: { repo: string; title: string; body: string; idempotencyKey?: string; rationale?: string },
+  input: {
+    repo: string;
+    title: string;
+    body: string;
+    idempotencyKey?: string;
+    parentRunId?: number;
+    suggestionId?: string;
+    rationale?: string;
+  },
 ): ProposeOutcome<{ proposal: Proposal }> {
   const errors: string[] = [];
+  if (input.suggestionId !== undefined && input.parentRunId === undefined) {
+    errors.push("suggestionId needs parentRunId.");
+  }
   const title = input.title.trim();
   if (!title) errors.push("title must not be empty.");
   if (input.body.length > MAX_INJECTED_BODY_CHARS) {
@@ -240,6 +251,8 @@ export function proposeTask(
       title,
       body: input.body,
       ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
+      ...(input.parentRunId === undefined ? {} : { parentRunId: input.parentRunId }),
+      ...(input.suggestionId === undefined ? {} : { suggestionId: input.suggestionId }),
     },
   });
   return { ok: true, proposal };

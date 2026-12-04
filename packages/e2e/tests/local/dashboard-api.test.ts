@@ -222,6 +222,21 @@ test.skipIf(!builtCli)(
       expect(detail.retry.eligible).toBe(false);
       expect(detail.harnessLogs).toBeArray();
       expect(detail.artifacts).toBeArray();
+      // A run whose agent suggested nothing carries an empty list, and the
+      // sibling route and the dismiss action answer for it.
+      expect((detail as { suggestions?: unknown }).suggestions).toEqual([]);
+      const siblingList = await readJson<{ suggestions: unknown[] }>(
+        await fetch(`${baseUrl}/api/runs/${run.id}/suggestions`),
+      );
+      expect(siblingList.suggestions).toEqual([]);
+      const dismissMissing = await fetch(
+        `${baseUrl}/api/runs/${run.id}/suggestions/${run.id}-0/dismiss`,
+        {
+          method: "POST",
+          headers: dashboardWriteHeaders(baseUrl),
+        },
+      );
+      expect(dismissMissing.status).toBe(404);
 
       const harnessLogs = await readJson<{ harnessLogs: unknown[] }>(
         await fetch(`${baseUrl}/api/runs/${run.id}/harness-logs`),

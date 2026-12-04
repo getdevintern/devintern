@@ -208,6 +208,7 @@ describe("devintern mcp", () => {
         "get_task",
         "get_queue",
         "get_run",
+        "get_run_suggestions",
         "get_stats",
         "get_usage_status",
         "get_worker_status",
@@ -260,6 +261,7 @@ describe("devintern mcp", () => {
           ],
         ],
         ["get_run", { runId }, "runs", ["show", String(runId)]],
+        ["get_run_suggestions", { runId }, "runs", ["suggestions", String(runId)]],
         ["read_run_log", { runId, name: logName }, "runs", ["logs", String(runId), logName]],
         [
           "read_run_artifact",
@@ -498,7 +500,7 @@ describe("devintern mcp over stdio", () => {
     const init = messages.find((message) => message.id === 1);
     expect(init?.result.serverInfo).toMatchObject({ name: "devintern" });
     const list = messages.find((message) => message.id === 2);
-    expect(list?.result.tools).toHaveLength(25);
+    expect(list?.result.tools).toHaveLength(26);
   });
 });
 

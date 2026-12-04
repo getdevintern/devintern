@@ -5,13 +5,21 @@
  * pages only dispatch, so they never import the lazily loaded drawer.
  */
 
-import type { SubjectContext } from "./assistant-context";
+import type { AssistantContext, SubjectContext } from "./assistant-context";
 
 /** What to open: a new chat about a subject, a stored chat, or a new workspace chat. */
 export type AssistantOpenRequest =
-  | { kind: "ask"; context: SubjectContext }
+  /** `draft` pre-fills the composer (for example a quoted suggestion). */
+  | { kind: "ask"; context: SubjectContext; draft?: string }
   | { kind: "chat"; chatId: string }
-  | { kind: "workspace" };
+  /** `pageContext` is the page the workspace chat is about (shown as its chip). */
+  | { kind: "workspace"; pageContext?: AssistantContext; draft?: string };
+
+/** Text to put in the composer of the chat the drawer opens (`seq` re-triggers it). */
+export interface ComposerDraft {
+  seq: number;
+  text: string;
+}
 
 /** Which chat the drawer should show after an Ask or a chat link (`seq` re-triggers it). */
 export interface ChatSelection {

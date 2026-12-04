@@ -83,7 +83,11 @@ export interface AssistantServiceOptions {
    * Starts the per-turn MCP bridge with the chat kind's tool set (defaults to
    * the real `devintern mcp` server in this process).
    */
-  mcpBridge?: (workspaceDir: string, profile: McpToolProfile) => Promise<McpBridge>;
+  mcpBridge?: (
+    workspaceDir: string,
+    profile: McpToolProfile,
+    pageRunId?: number,
+  ) => Promise<McpBridge>;
   /** Validates page-chat subjects (defaults to the workspace config and run store). */
   subjects?: SubjectResolver;
   /** Bundled skills directory; null skips copying skills into chats (tests). */
@@ -541,6 +545,9 @@ export class AssistantService {
     const bridge = await (this.options.mcpBridge ?? defaultMcpBridge)(
       this.options.workspaceDir,
       profile,
+      context.target.kind === "page" && context.target.subject?.type === "run"
+        ? context.target.subject.runId
+        : undefined,
     );
     try {
       const running = await this.launcher({
@@ -618,8 +625,12 @@ interface TurnContext {
 }
 
 /** The real bridge: the DevIntern MCP server with the profile's tools, in this process. */
-function defaultMcpBridge(workspaceDir: string, profile: McpToolProfile): Promise<McpBridge> {
-  return startMcpBridge(workspaceDir, devinternSession(workspaceDir, profile));
+function defaultMcpBridge(
+  workspaceDir: string,
+  profile: McpToolProfile,
+  pageRunId?: number,
+): Promise<McpBridge> {
+  return startMcpBridge(workspaceDir, devinternSession(workspaceDir, profile, pageRunId));
 }
 
 function pausedMessage(harness: AgentHarness, untilMs: number): string {

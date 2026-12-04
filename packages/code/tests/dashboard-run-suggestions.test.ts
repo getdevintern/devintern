@@ -1,0 +1,225 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
+
+import { applyProposal } from "../src/lib/proposals/apply";
+import { proposeTask } from "../src/lib/proposals/propose";
+import { DashboardData, handleRunDetail } from "../src/lib/observability/dashboard-api";
+import {
+  handleRunSuggestions,
+  handleSuggestionStatus,
+} from "../src/lib/observability/dashboard-run-suggestions";
+import { handleCreateTask } from "../src/lib/observability/dashboard-tasks";
+import type { DashboardTaskResponse } from "../src/lib/observability/dashboard-tasks";
+import { InjectedTaskStore } from "../src/lib/state/injected-tasks";
+import { ProposalStore } from "../src/lib/state/proposals";
+import { RunStore } from "../src/lib/state/run-recorder";
+import { readRunSuggestions } from "../src/lib/state/run-suggestions";
+import { workspaceConfigPath } from "../src/lib/workspace/paths";
+
+const WORKSPACE_TOML = `[workspace]
+dashboard = false
+
+[defaults]
+tracker = "markdown"
+
+[[repos]]
+name = "backend"
+remote = "git@github.com:acme/backend.git"
+`;
+
+describe("run suggestions API", () => {
+  let dir: string;
+  let dbPath: string;
+  let data: DashboardData;
+  let runId: number;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "run-suggestions-api-"));
+    dbPath = join(dir, "queue.db");
+    writeFileSync(workspaceConfigPath(dir), WORKSPACE_TOML);
+    const runs = new RunStore(dbPath);
+    runId = runs.createRun({ origin: "scheduled", automationId: "audit" });
+    runs.saveSuggestions(runId, [
+      {
+        id: `${runId}-0`,
+        kind: "task",
+        title: "Fix flake",
+        body: "Run it 20 times.",
+        repo: "backend",
+      },
+      { id: `${runId}-1`, kind: "config", title: "Tighten policy", body: "Evidence." },
+    ]);
+    runs.close();
+    data = new DashboardData({ dbPath, workingDir: dir, workspaceDir: dir, logDirs: [] });
+  });
+
+  afterEach(() => {
+    data.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const parentOf = (taskKey: string) => {
+    const store = new InjectedTaskStore(dbPath);
+    try {
+      return store.list().find((row) => row.taskKey === taskKey)?.parentRunId;
+    } finally {
+      store.close();
+    }
+  };
+
+  test("run detail and the sibling route list the suggestions", () => {
+    const detail = handleRunDetail(data, String(runId)).body as { suggestions: { id: string }[] };
+    expect(detail.suggestions.map((s) => s.id)).toEqual([`${runId}-0`, `${runId}-1`]);
+    const sibling = handleRunSuggestions(data, String(runId)).body as { suggestions: unknown[] };
+    expect(sibling.suggestions).toHaveLength(2);
+    expect(handleRunSuggestions(data, "999").status).toBe(404);
+    expect(handleRunSuggestions(data, "x").status).toBe(400);
+  });
+
+  test("delegating enqueues with parent_run_id and marks the suggestion delegated", () => {
+    const response = handleCreateTask(
+      data,
+      {
+        repo: "backend",
+        title: "Fix flake",
+        body: "Run it 20 times.",
+        parentRunId: runId,
+        suggestionId: `${runId}-0`,
+      },
+      "dashboard:alice",
+    );
+    expect(response.status).toBe(201);
+    const body = response.body as DashboardTaskResponse;
+    expect(parentOf(body.taskKey)).toBe(runId);
+    expect(body.suggestion).toMatchObject({
+      status: "delegated",
+      taskKey: body.taskKey,
+      actedBy: "dashboard:alice",
+    });
+    expect(readRunSuggestions(dbPath, runId)[0]).toMatchObject({
+      status: "delegated",
+      taskKey: body.taskKey,
+    });
+  });
+
+  test("a delegated task shows up as spawned work of the run", () => {
+    const { taskKey } = handleCreateTask(data, {
+      repo: "backend",
+      title: "Fix flake",
+      body: "b",
+      parentRunId: runId,
+      suggestionId: `${runId}-0`,
+    }).body as DashboardTaskResponse;
+    const detail = handleRunDetail(data, String(runId)).body as {
+      lineage: { spawned: Array<{ kind: string; taskKey?: string }> };
+    };
+    expect(detail.lineage.spawned).toContainEqual(
+      expect.objectContaining({ kind: "delegated_task", taskKey }),
+    );
+  });
+
+  test("refuses to delegate twice, a non-task, a dismissed or an unknown suggestion", () => {
+    const delegate = (suggestionId: string, title = "Fix flake") =>
+      handleCreateTask(data, {
+        repo: "backend",
+        title,
+        body: "b",
+        parentRunId: runId,
+        suggestionId,
+      });
+    expect(delegate(`${runId}-0`).status).toBe(201);
+    expect(delegate(`${runId}-0`, "Again").status).toBe(409);
+    expect(delegate(`${runId}-1`).status).toBe(400);
+    expect(delegate(`${runId}-9`).status).toBe(404);
+    handleSuggestionStatus(data, String(runId), `${runId}-1`, "dismiss", "dashboard:x");
+    expect(
+      handleCreateTask(data, { repo: "backend", title: "t", body: "b", parentRunId: 999 }).status,
+    ).toBe(404);
+  });
+
+  test("a task with only parentRunId links to the run without touching suggestions", () => {
+    const { taskKey } = handleCreateTask(data, {
+      repo: "backend",
+      title: "Chat follow-up",
+      body: "b",
+      parentRunId: runId,
+    }).body as DashboardTaskResponse;
+    expect(parentOf(taskKey)).toBe(runId);
+    expect(readRunSuggestions(dbPath, runId).every((s) => s.status === "open")).toBe(true);
+    expect(
+      handleCreateTask(data, { repo: "backend", title: "x", body: "b", suggestionId: "1-0" })
+        .status,
+    ).toBe(400);
+  });
+
+  test("dismiss and reopen set the status and record the actor", () => {
+    const id = `${runId}-1`;
+    const dismissed = handleSuggestionStatus(data, String(runId), id, "dismiss", "dashboard:bob");
+    expect(dismissed.status).toBe(200);
+    expect(readRunSuggestions(dbPath, runId)[1]).toMatchObject({
+      status: "dismissed",
+      actedBy: "dashboard:bob",
+    });
+    handleSuggestionStatus(data, String(runId), id, "reopen", "dashboard:bob");
+    expect(readRunSuggestions(dbPath, runId)[1]?.status).toBe("open");
+    expect(handleSuggestionStatus(data, String(runId), "nope", "dismiss", "x").status).toBe(404);
+  });
+
+  test("a delegated suggestion cannot be dismissed", () => {
+    handleCreateTask(data, {
+      repo: "backend",
+      title: "Fix flake",
+      body: "b",
+      parentRunId: runId,
+      suggestionId: `${runId}-0`,
+    });
+    expect(handleSuggestionStatus(data, String(runId), `${runId}-0`, "dismiss", "x").status).toBe(
+      409,
+    );
+  });
+
+  test("applying a chat task proposal links the run and marks its suggestion", async () => {
+    const store = new ProposalStore(join(dir, "proposals.db"));
+    try {
+      const proposed = proposeTask(
+        { workspaceDir: dir, store },
+        {
+          repo: "backend",
+          title: "From chat",
+          body: "b",
+          parentRunId: runId,
+          suggestionId: `${runId}-0`,
+        },
+      );
+      if (!proposed.ok) throw new Error(proposed.errors.join());
+      const calls: string[][] = [];
+      const outcome = await applyProposal(
+        {
+          workspaceDir: dir,
+          store,
+          historyDbPath: dbPath,
+          enqueueTask: async (_dir, payload) => {
+            calls.push([String(payload.parentRunId), String(payload.suggestionId)]);
+            return {
+              ok: true,
+              result: { summary: "queued", detail: { taskKey: "local-from-chat" } },
+            };
+          },
+        },
+        proposed.proposal.id,
+        { actor: "dashboard:alice" },
+      );
+      expect(outcome.ok).toBe(true);
+      expect(calls).toEqual([[String(runId), `${runId}-0`]]);
+      expect(readRunSuggestions(dbPath, runId)[0]).toMatchObject({
+        status: "delegated",
+        taskKey: "local-from-chat",
+        actedBy: "dashboard:alice",
+      });
+    } finally {
+      store.close();
+    }
+  });
+});

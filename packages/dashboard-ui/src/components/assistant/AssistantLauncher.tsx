@@ -11,7 +11,7 @@ import { Sparkles } from "lucide-react";
 
 import { ASSISTANT_STATUS_URL, assistantFetch } from "@/lib/assistant-api";
 import { onOpenAssistant } from "@/lib/assistant-bus";
-import type { ChatSelection } from "@/lib/assistant-bus";
+import type { ChatSelection, ComposerDraft } from "@/lib/assistant-bus";
 import { contextFromRoute } from "@/lib/assistant-context";
 import type { AssistantContext } from "@/lib/assistant-context";
 import type { Route } from "@/lib/routes";
@@ -70,6 +70,7 @@ function AssistantEntry({ route }: { route: Route }) {
   // Set by an Ask button: the chip is the subject of a new page chat.
   const [asSubject, setAsSubject] = useState(false);
   const [selection, setSelection] = useState<ChatSelection | null>(null);
+  const [draft, setDraft] = useState<ComposerDraft | null>(null);
 
   const toggle = useCallback(() => {
     // Opening from a run, automation, or the workspace pre-fills its chip.
@@ -88,8 +89,16 @@ function AssistantEntry({ route }: { route: Route }) {
           seq: (current?.seq ?? 0) + 1,
           ...(request.kind === "chat" ? { chatId: request.chatId } : {}),
         }));
-        setContext(request.kind === "ask" ? request.context : null);
+        setContext(
+          request.kind === "ask"
+            ? request.context
+            : request.kind === "workspace"
+              ? (request.pageContext ?? null)
+              : null,
+        );
         setAsSubject(request.kind === "ask");
+        const text = request.kind === "chat" ? undefined : request.draft;
+        setDraft(text ? (current) => ({ seq: (current?.seq ?? 0) + 1, text }) : null);
         setOpen(true);
         setLoaded(true);
       }),
@@ -129,6 +138,7 @@ function AssistantEntry({ route }: { route: Route }) {
             context={context}
             asSubject={asSubject}
             selection={selection}
+            draft={draft}
             onClearContext={() => setContext(null)}
           />
         </Suspense>

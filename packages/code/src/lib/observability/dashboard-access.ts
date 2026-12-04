@@ -165,6 +165,13 @@ export const DASHBOARD_ROUTE_LEVELS: readonly DashboardRouteLevel[] = [
   { method: "POST", pattern: /^\/api\/tasks\/[^/]+\/resume$/, level: "act" },
   { method: "POST", pattern: /^\/api\/harnesses\/[^/]+\/clear-limit$/, level: "act" },
   { method: "POST", pattern: /^\/api\/runs\/[^/]+\/retry$/, level: "act" },
+  // Run suggestions: dismissing or reopening one is `act`, like delegating it
+  // (POST /api/tasks). Reading them is the default `read`.
+  {
+    method: "POST",
+    pattern: /^\/api\/runs\/[^/]+\/suggestions\/[^/]+\/(dismiss|reopen)$/,
+    level: "act",
+  },
   { method: "POST", pattern: /^\/api\/automations\/[^/]+\/run$/, level: "act" },
   { method: "POST", pattern: /^\/api\/runs\/[^/]+\/report\/preview$/, level: "act" },
   { method: "POST", pattern: /^\/api\/reports(\/preview)?$/, level: "act" },

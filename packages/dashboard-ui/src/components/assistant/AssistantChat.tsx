@@ -22,6 +22,7 @@ import { useAccessGate } from "@/lib/access";
 import { ASSISTANT_CHAT_URL, assistantFetch, stopChatTurn } from "@/lib/assistant-api";
 import type { ChatKind, ProposalOutcome } from "@/lib/assistant-api";
 import { openAssistant } from "@/lib/assistant-bus";
+import type { ComposerDraft } from "@/lib/assistant-bus";
 import {
   contextLabel,
   contextMetadata,
@@ -60,6 +61,8 @@ export interface AssistantChatProps {
   onClearContext: () => void;
   /** Focus the input when this changes to true. */
   autoFocus?: boolean;
+  /** Put this text in the composer when its `seq` changes (a Discuss button). */
+  draft?: ComposerDraft | null;
 }
 
 /** Grows whenever the visible conversation does, to keep it scrolled down. */
@@ -159,6 +162,18 @@ function ChipHeader({
   );
 }
 
+/** Put a Discuss button's text in the composer whenever a new draft arrives. */
+function useComposerDraft(
+  draft: ComposerDraft | null | undefined,
+  setInput: (text: string) => void,
+): void {
+  const seq = draft?.seq;
+  const text = draft?.text;
+  useEffect(() => {
+    if (seq !== undefined && text) setInput(text);
+  }, [seq, text, setInput]);
+}
+
 export function AssistantChat({
   chatId,
   initialMessages,
@@ -168,6 +183,7 @@ export function AssistantChat({
   kind = "workspace",
   onClearContext,
   autoFocus = false,
+  draft,
 }: AssistantChatProps) {
   const transport = useMemo(
     () =>
@@ -185,6 +201,7 @@ export function AssistantChat({
     resume: true,
   });
   const [input, setInput] = useState("");
+  useComposerDraft(draft, setInput);
   const busy = status === "submitted" || status === "streaming";
   const paused = pausedNotice !== null;
   const contextRef = useRef(context);

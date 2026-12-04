@@ -27,6 +27,7 @@ import { hostTimeZone, isValidTimeZone } from "../state/run-activity";
 import type { RunOrigin, RunRecord, RunStageRecord, RunStatus } from "../state/run-recorder";
 import { InjectedTaskStore } from "../state/injected-tasks";
 import { readRunLineage } from "../state/run-lineage";
+import { readRunSuggestions } from "../state/run-suggestions";
 import { readTaskDependents } from "./task-links";
 import type { InjectedTask } from "../state/injected-tasks";
 import type { ScheduleSnapshot } from "../worker/schedule";
@@ -1261,6 +1262,7 @@ export function handleRunDetail(data: DashboardData, idParam: string): ApiRespon
       harnessLogs: data.listRunHarnessLogs(id),
       artifacts: data.listRunArtifacts(id),
       lineage: readRunLineage(data.dbPath, data.queueDbPath, detail.run),
+      suggestions: readRunSuggestions(data.dbPath, id),
       blocks: readTaskDependents(data.dbPath, data.queueDbPath, detail.run.taskKey),
     },
   };

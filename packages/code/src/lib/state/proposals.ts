@@ -75,6 +75,10 @@ export const TaskProposalPayload = z.object({
   title: z.string(),
   body: z.string(),
   idempotencyKey: z.string().optional(),
+  /** Run the task follows up on (becomes the task's `parent_run_id`). */
+  parentRunId: z.number().int().positive().optional(),
+  /** Suggestion of {@link parentRunId} the task delegates; marked `delegated` when applied. */
+  suggestionId: z.string().optional(),
 });
 export type TaskProposalPayload = z.infer<typeof TaskProposalPayload>;
 

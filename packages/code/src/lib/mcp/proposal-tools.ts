@@ -143,6 +143,22 @@ function registerProposeTask(server: McpServer, ctx: McpContext): void {
           .string()
           .describe(`Task description (at most ${MAX_INJECTED_BODY_CHARS} characters)`),
         idempotencyKey: z.string().min(1).max(200).optional(),
+        parentRunId: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe(
+            "Run this task follows up on (the run being discussed), recorded as its source",
+          ),
+        suggestionId: z
+          .string()
+          .min(1)
+          .max(50)
+          .optional()
+          .describe(
+            "id from get_run_suggestions when the task delegates one of that run's suggestions (needs parentRunId); applying marks it delegated",
+          ),
         rationale: Rationale.optional(),
       },
       outputSchema: ProposalOutput,
@@ -150,7 +166,17 @@ function registerProposeTask(server: McpServer, ctx: McpContext): void {
     },
     (input) =>
       withStore(ctx, (store) =>
-        proposalDocument(proposeTask({ workspaceDir: ctx.workspaceDir, store }, input)),
+        proposalDocument(
+          proposeTask(
+            { workspaceDir: ctx.workspaceDir, store },
+            {
+              ...input,
+              ...(input.parentRunId === undefined && ctx.pageRunId !== undefined
+                ? { parentRunId: ctx.pageRunId }
+                : {}),
+            },
+          ),
+        ),
       ),
   );
 }

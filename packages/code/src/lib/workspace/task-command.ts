@@ -389,6 +389,7 @@ export function formatTaskDetails(details: InjectedTaskDetails): string {
     `Agent: ${formatAgent(details.agent)}`,
     `Edits: ${details.editCount}`,
   ];
+  if (details.parentRunId !== undefined) lines.push(`From run: #${details.parentRunId}`);
   if (details.message) lines.push(`Message: ${details.message}`);
   if (details.result) {
     lines.push("Result:", ...formatTaskResultLines(details.result));
