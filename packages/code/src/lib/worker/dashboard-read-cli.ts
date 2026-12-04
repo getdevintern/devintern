@@ -103,6 +103,8 @@ interface CommandSpec {
   options: Record<string, OptionSpec>;
   optionHelp: string[];
   positionals: { min: number; max: number };
+  /** Flag → API query param, for rewriting handler 400 messages to flag names. */
+  flagParams?: Record<string, string>;
   /** Handler call; returns the response and the human renderer for its body. */
   run: (
     data: DashboardData,
@@ -134,6 +136,19 @@ function queryParams(values: ParsedValues, mapping: Record<string, string>): URL
   return params;
 }
 
+const RUNS_FLAG_PARAMS = {
+  automation: "automationId",
+  origin: "origin",
+  status: "status",
+  "task-key": "taskKey",
+  limit: "limit",
+  offset: "offset",
+};
+
+const STATS_FLAG_PARAMS = { window: "window", tz: "tz" };
+const PRS_FLAG_PARAMS = { state: "state", limit: "limit" };
+const LOGS_FLAG_PARAMS = { lines: "limit", level: "level" };
+
 const RUNS_SPEC: CommandSpec = {
   usage:
     "runs [--automation <id>] [--origin <origin>] [--status <status>] [--task-key <key>] [--limit N] [--offset N]",
@@ -157,18 +172,9 @@ const RUNS_SPEC: CommandSpec = {
     "  --offset N          Rows to skip (default 0)",
   ],
   positionals: { min: 0, max: 0 },
+  flagParams: RUNS_FLAG_PARAMS,
   run: (data, values) => ({
-    response: handleRuns(
-      data,
-      queryParams(values, {
-        automation: "automationId",
-        origin: "origin",
-        status: "status",
-        "task-key": "taskKey",
-        limit: "limit",
-        offset: "offset",
-      }),
-    ),
+    response: handleRuns(data, queryParams(values, RUNS_FLAG_PARAMS)),
     render: renderRuns,
   }),
 };
@@ -235,8 +241,9 @@ const SPECS: Record<string, CommandSpec> = {
       "  --tz <zone>         IANA timezone for hour-of-day activity (default: worker host zone)",
     ],
     positionals: { min: 0, max: 0 },
+    flagParams: STATS_FLAG_PARAMS,
     run: (data, values) => ({
-      response: handleStats(data, queryParams(values, { window: "window", tz: "tz" })),
+      response: handleStats(data, queryParams(values, STATS_FLAG_PARAMS)),
       render: renderStats,
     }),
   },
@@ -259,8 +266,9 @@ const SPECS: Record<string, CommandSpec> = {
       "  --limit N           Merged PRs to return, 1..500 (default 50)",
     ],
     positionals: { min: 0, max: 0 },
+    flagParams: PRS_FLAG_PARAMS,
     run: (data, values) => ({
-      response: handleAgentPrs(data, queryParams(values, { state: "state", limit: "limit" })),
+      response: handleAgentPrs(data, queryParams(values, PRS_FLAG_PARAMS)),
       render: values.state === "merged" ? renderMergedPrs : renderPrs,
     }),
   },
@@ -301,8 +309,9 @@ const SPECS: Record<string, CommandSpec> = {
       "  --level <level>     all | info | warn | error (default all)",
     ],
     positionals: { min: 0, max: 0 },
+    flagParams: LOGS_FLAG_PARAMS,
     run: (data, values) => ({
-      response: handleLogs(data, queryParams(values, { lines: "limit", level: "level" })),
+      response: handleLogs(data, queryParams(values, LOGS_FLAG_PARAMS)),
       render: renderLogs,
     }),
   },
@@ -497,6 +506,13 @@ export function runWorkerReadCommand(
       );
       return 0;
     }
+    if (outcome.code === "invalid_arguments") {
+      return failRead(io, target, {
+        code: outcome.code,
+        message: flagNamedMessage(outcome.error, spec.flagParams),
+        hints: [`   Run \`devintern worker ${key} --help\` for usage.`],
+      });
+    }
     return failRead(io, target, { code: outcome.code, message: outcome.error });
   }
   if (values.json) {
@@ -505,6 +521,25 @@ export function runWorkerReadCommand(
     io.stdout(`${(outcome.render as (body: unknown) => string)(outcome.body)}\n`);
   }
   return 0;
+}
+
+/**
+ * Rewrite a handler 400 message that starts with an API param name
+ * (`limit must be ...`) to name the CLI flag instead (`--lines must be ...`).
+ * Messages whose leading word is not a mapped param are returned unchanged.
+ *
+ * @param message - The handler's error message
+ * @param flagParams - The command's flag → param mapping
+ */
+export function flagNamedMessage(
+  message: string,
+  flagParams: Readonly<Record<string, string>> = {},
+): string {
+  const space = message.indexOf(" ");
+  if (space <= 0) return message;
+  const param = message.slice(0, space);
+  const flag = Object.keys(flagParams).find((name) => flagParams[name] === param);
+  return flag === undefined ? message : `--${flag}${message.slice(space)}`;
 }
 
 /** Read-only command keys: the top-level commands plus `runs show|logs|artifacts`. */
