@@ -63,11 +63,11 @@ Allowed origins do not authenticate anyone. Who can reach the address is still u
 
 ## Access levels
 
-| Level   | Allows                                                                                                                                                                                                                                                                                                                       |
-| ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `read`  | Every page, plus marking Inbox notifications read                                                                                                                                                                                                                                                                            |
-| `act`   | Also: new tasks, retries, editing, cancelling, and resuming queued tasks, clearing a harness usage limit, **Run now**, resolving and muting notifications (muting also stops their Slack and email delivery), bug reports, and [assistant chats about a run, PR or automation](./dashboard-assistant.md#discuss-a-run-or-pr) |
-| `admin` | Also: the workspace assistant and changes to the worker's configuration (for example, assistant config proposals)                                                                                                                                                                                                            |
+| Level   | Allows                                                                                                                                                                                                                                                            |
+| ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `read`  | Every page, plus marking Inbox notifications read                                                                                                                                                                                                                 |
+| `act`   | Also: new tasks, retries, editing, cancelling, and resuming queued tasks, clearing a harness usage limit, **Run now**, resolving and muting notifications (muting also stops their Slack and email delivery), and bug reports                                     |
+| `admin` | Also: the workspace assistant, [assistant chats about a run, PR or automation](./dashboard-assistant.md#discuss-a-run-or-pr) (unless `page_chat_level` lowers them to `act`), and changes to the worker's configuration (for example, assistant config proposals) |
 
 ### Who gets which level
 
@@ -89,11 +89,12 @@ Set the lists in `workspace.toml`. Edits apply without a restart. `devintern das
 read = ["*"]                      # default: everyone the Host/Origin checks let through
 act = ["*"]                       # default: everyone
 admin = ["alice@example.com"]     # default: [] (only the worker machine)
+page_chat_level = "admin"         # "admin" (default) or "act": who may use page chats
 ```
 
 Entries are Tailscale logins (matched without regard to case) or `"*"`. A level you leave out keeps its default. To make other devices read-only, set `act = []`; to let only named people in, set `read` to their logins.
 
-The default `act = ["*"]` lets every device that can reach the dashboard start [assistant chats about a run or PR](./dashboard-assistant.md#discuss-a-run-or-pr), which run your agent on the worker machine and your subscription, and post PR change requests as you with the repository's `GITHUB_TOKEN`. If that is more than other devices should do, set `act` to named logins or `[]`.
+Assistant chats about a run, PR or automation (page chats) run your agent with shell access on the worker machine, on your subscription, with the worker's `GITHUB_TOKEN`, so they need `admin` like the workspace assistant. `page_chat_level = "act"` opens them to every caller with `act`, which by default is every device that can reach the dashboard; the dashboard prints a warning at startup when it is set. Any other value is rejected. A device below the page-chat level gets 403 on the chat routes, and the **Ask** buttons and starter prompts are hidden.
 
 A control above your level is disabled, with the tooltip "Read-only from this device". The sidebar footer shows who the dashboard thinks you are: **this machine**, your Tailscale login, or **remote device**. A request above your level gets HTTP 403 with `{ "error": "...", "requiredLevel": "act" }`.
 
