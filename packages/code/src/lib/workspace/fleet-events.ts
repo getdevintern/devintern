@@ -612,8 +612,10 @@ export interface DashboardFeedbackDispatcherOptions {
  * supervisor's concurrency limits, failover, the PR serialization), so the
  * request only differs in having no GitHub comment. The call returns once the
  * request is queued; a run that is deferred (usage limit, no capacity) is
- * retried until it starts, like other worker runs. A proposal dispatches at
- * most once per worker process.
+ * retried until it starts, like other worker runs. The request is held in
+ * memory only, so a worker restart loses it. A proposal dispatches at most
+ * once per worker process while its run is pending or has succeeded; a run
+ * that failed or was dropped releases the proposal so it can be sent again.
  */
 export function createDashboardFeedbackDispatcher(
   addressPr: AddressPr,
@@ -629,16 +631,20 @@ export function createDashboardFeedbackDispatcher(
   const run = async ({ slug, prNumber, trigger }: DashboardFeedbackDispatchRequest) => {
     const label = `${slug}#${prNumber}`;
     const deadline = now() + maxWaitMs;
+    // A request that never ran is released so the same proposal can be re-sent.
+    const release = () => dispatched.delete(trigger.proposalId);
     try {
       for (;;) {
         const outcome = await addressPr(slug, prNumber, trigger);
         if (outcome === false) {
           console.warn(`⚠️  [fleet] Dashboard feedback run for ${label} did not complete.`);
+          release();
           return;
         }
         if (outcome !== "deferred") return;
         if (now() >= deadline) {
           console.warn(`⚠️  [fleet] Dashboard feedback for ${label} never got capacity; dropped.`);
+          release();
           return;
         }
         const until = blockedUntil();
@@ -654,6 +660,7 @@ export function createDashboardFeedbackDispatcher(
       console.error(
         `❌ [fleet] Dashboard feedback run for ${label} failed: ${(error as Error).message}`,
       );
+      release();
     }
   };
 

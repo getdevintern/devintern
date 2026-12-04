@@ -122,6 +122,48 @@ describe("dashboard dispatcher", () => {
   });
 });
 
+describe("dashboard dispatcher failures", () => {
+  test.each([
+    ["a run that did not complete", [false] as Array<boolean | "deferred">],
+    ["a run that throws", ["throw"] as unknown as Array<boolean | "deferred">],
+  ])("%s releases the proposal so it can be re-sent", async (_name, outcomes) => {
+    let calls = 0;
+    const addressPr: AddressPr = async () => {
+      calls++;
+      const outcome = outcomes.shift();
+      if ((outcome as unknown) === "throw") throw new Error("boom");
+      return outcome ?? true;
+    };
+    const dispatch = createDashboardFeedbackDispatcher(addressPr, {
+      blockedUntil: () => undefined,
+      sleep: async () => {},
+      now: () => 1_000,
+    });
+    const request = { slug: "acme/web", prNumber: 787, trigger: TRIGGER };
+    await dispatch(request);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect((await dispatch(request)).message).toContain("Queued");
+    expect(calls).toBeGreaterThanOrEqual(2);
+  });
+
+  test("a request dropped after the deadline is released", async () => {
+    let t = 0;
+    const addressPr: AddressPr = async () => "deferred";
+    const dispatch = createDashboardFeedbackDispatcher(addressPr, {
+      blockedUntil: () => undefined,
+      sleep: async () => {
+        t += 100;
+      },
+      now: () => t,
+      maxWaitMs: 150,
+    });
+    const request = { slug: "acme/web", prNumber: 787, trigger: TRIGGER };
+    await dispatch(request);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect((await dispatch(request)).message).toContain("Queued");
+  });
+});
+
 describe("run lineage", () => {
   let dir: string;
   beforeEach(() => {
