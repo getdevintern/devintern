@@ -256,7 +256,7 @@ Source is under the [Functional Source License, Version 1.1, ALv2 Future License
 
 - **Interactive use** → free forever
 - **Worker Pilot** → 14 days with no task-count limit, no card required; sign-in with `devintern worker login` required
-- **Worker (unattended)** → Solo ($19/month or $190/year for one person's own repos and freelance client work, not an employer's repos) or a Team/Business subscription
+- **Worker (unattended)** → Solo (for one person's own repos and freelance client work, not an employer's repos) or a Team/Business subscription
 
 Details: [devintern.com/pricing](https://devintern.com/pricing/)
 
