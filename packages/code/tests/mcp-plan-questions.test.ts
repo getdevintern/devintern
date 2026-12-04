@@ -160,6 +160,14 @@ describe("wait_for_plan", () => {
     expect(String(result.structuredContent!.report)).toContain("# Plan report: Retries");
   });
 
+  test("returns the report even when the plan completed before it was written", async () => {
+    const planId = activePlan();
+    finish(planId);
+    const result = await call("wait_for_plan", { planId, timeoutSeconds: 5 });
+    expect(result.structuredContent).toMatchObject({ reason: "completed", status: "completed" });
+    expect(String(result.structuredContent!.report)).toContain("# Plan report: Retries");
+  });
+
   test("returns timedOut on timeout", async () => {
     const planId = activePlan();
     const started = Date.now();

@@ -8,6 +8,7 @@ import { PlanStore } from "../state/plans";
 import type { PlanStatus } from "../state/plans";
 import type { PlanQuestion } from "../state/plan-supervision";
 import { workspaceDbPath } from "../workspace/paths";
+import { publishPlanReport } from "./plan-report";
 
 /** Why a wait returned. */
 export type PlanWaitReason = "completed" | "cancelled" | "question" | "timeout";
@@ -83,6 +84,9 @@ export async function waitForPlan(
     });
     if (current.open.length > 0) return done("question");
     if (current.status === "completed" || current.status === "cancelled") {
+      // The supervisor writes the report after it completes the plan; publish
+      // it here (idempotent) so a poll in that window still returns it.
+      publishPlanReport(workspaceDir, planId);
       return done(current.status);
     }
     const left = deadline - Date.now();
