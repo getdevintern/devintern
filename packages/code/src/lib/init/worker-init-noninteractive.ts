@@ -33,7 +33,6 @@ import { parseGitLabHostAliases, parseGitRemoteUrl } from "../code-host/index";
 import { checkServiceManager } from "../worker/service";
 import { parseEnvFile } from "../workspace/env";
 import { resolveWorkspaceDir, workspaceEnvPath } from "../workspace/paths";
-import { sampleTaskAddCommand } from "./worker-init-first-task";
 import { addRunFirstTask, removeFlagsTryTasks } from "./worker-init-try";
 import { errorMessage } from "./worker-init-fs";
 import { CREATED_TASKS_DIR_WARNING, removeCreatedTasksDirs } from "./markdown-tasks-dir";

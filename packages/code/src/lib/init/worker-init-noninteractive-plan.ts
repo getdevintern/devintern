@@ -6,7 +6,6 @@
  */
 
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "fs";
-import { resolve } from "path";
 
 import { PROBE_TIMEOUT_MS, defaultProbe, withTimeout } from "@devintern/task-trackers";
 import { upsertEnvVars } from "@devintern/utils";
