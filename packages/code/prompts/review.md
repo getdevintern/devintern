@@ -103,4 +103,4 @@ Get each fact as far down that ladder as is cheap, and say where it stopped. A f
 7. Be constructive and specific in your feedback.
 8. Focus on actionable improvements. Never invent a caller, a consumer, or an API.
 
-**IMPORTANT**: Return only the valid JSON object. Do not include Markdown fences or explanatory text.
+**IMPORTANT**: Return only the valid JSON object. Do not include Markdown fences or explanatory text. The JSON object must be the final text of your response. Do not report findings through any tool (such as `ReportFindings`): tool-based reports are never read and count as no verdict.

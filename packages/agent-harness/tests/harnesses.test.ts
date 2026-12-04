@@ -1058,3 +1058,15 @@ describe("DeepSeekHarness (official dsh, experimental)", () => {
     expect(DEEPSEEK_HEADLESS_PROFILE_PATH).toContain("profiles/headless/cordis.patch.yml");
   });
 });
+
+describe("ClaudeCodeHarness disallowedTools", () => {
+  test("emits --disallowedTools only when requested", () => {
+    const h = new ClaudeCodeHarness();
+    expect(h.buildArgs({ disallowedTools: ["ReportFindings"] })).toEqual([
+      "--disallowedTools",
+      "ReportFindings",
+    ]);
+    expect(h.buildArgs({ skipPermissions: true })).not.toContain("--disallowedTools");
+    expect(h.buildArgs({ disallowedTools: [] })).toEqual([]);
+  });
+});

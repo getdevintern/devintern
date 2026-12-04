@@ -62,6 +62,14 @@ export interface AgentRunOptions {
    * MCP-side effects. Prefer per-tool entries where possible.
    */
   allowedTools?: readonly string[];
+  /**
+   * Tools to turn off for this run, using the harness's own tool naming.
+   * Honored by harnesses with a native deny flag (currently claude-code
+   * `--disallowedTools`); others ignore it. Used for turns whose answer must
+   * arrive as final-message text, e.g. review verdicts that must not go through
+   * a tool-based reporter such as `ReportFindings`.
+   */
+  disallowedTools?: readonly string[];
   /** Suppress non-essential console output. */
   silent?: boolean;
   /** Enable verbose logging. */
