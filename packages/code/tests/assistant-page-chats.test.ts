@@ -24,16 +24,18 @@ import { requiredDashboardLevel } from "../src/lib/observability/dashboard-acces
 import { botMentionCandidates, mentionsAnyBot } from "../src/lib/acquirers/mention-sweep";
 import { applyProposal } from "../src/lib/proposals/apply";
 import {
-  postPrFeedback,
+  dispatchPrFeedback,
   prFeedbackComment,
   prFeedbackMarker,
-  prFeedbackRejection,
   proposePrFeedback,
 } from "../src/lib/proposals/pr-feedback";
-import type { PostPrFeedbackRequest, PrCommentChannel } from "../src/lib/proposals/pr-feedback";
-import { isBotAuthored } from "../src/lib/review/mention-trigger";
+import type { DispatchPrFeedbackRequest, PrCommentChannel } from "../src/lib/proposals/pr-feedback";
+import type {
+  DashboardFeedbackDispatchRequest,
+  DashboardFeedbackDispatcher,
+} from "../src/lib/review/dashboard-feedback";
 import { RELAY_BOT_LOGIN } from "../src/lib/relay/state";
-import { ProposalStore, STALE_APPLY_MS } from "../src/lib/state/proposals";
+import { ProposalStore } from "../src/lib/state/proposals";
 import type { PrFeedbackProposalPayload, Proposal } from "../src/lib/state/proposals";
 import { RunStore } from "../src/lib/state/run-recorder";
 import { WorkerState } from "../src/lib/state/worker-state";
@@ -571,16 +573,14 @@ describe("propose_pr_feedback", () => {
     return outcome.proposal;
   }
 
-  const USER = { login: "alice", type: "User" };
-
   function fakeChannel(
     login: string | null = RELAY_BOT_LOGIN,
-    author: { login: string; type: string } | null = USER,
+    prState: { state: string; merged?: boolean } = { state: "open" },
   ) {
     const posted: Array<{ owner: string; repo: string; prNumber: number; body: string }> = [];
     const channel: PrCommentChannel = {
       mentionLogin: async () => login,
-      author: async () => author,
+      prState: async () => prState,
       client: {
         createPullRequestComment: async (owner, repo, prNumber, body) => {
           posted.push({ owner, repo, prNumber, body });
@@ -597,9 +597,31 @@ describe("propose_pr_feedback", () => {
     return { posted, channel: async () => channel };
   }
 
+  /** A fake worker dispatcher; `events` records the order of comments and dispatches. */
+  function fakeDispatcher(events: string[] = []) {
+    const dispatched: DashboardFeedbackDispatchRequest[] = [];
+    const dispatch: DashboardFeedbackDispatcher = async (request) => {
+      dispatched.push(request);
+      events.push("dispatch");
+      return { message: "Queued; the run starts as soon as the worker has capacity." };
+    };
+    return { dispatched, dispatch };
+  }
+
   function feedbackPayload(proposal: Proposal) {
     if (proposal.kind !== "pr_feedback") throw new Error("not a pr_feedback proposal");
     return proposal.payload;
+  }
+
+  /** Apply deps wiring the real step to a fake channel and dispatcher. */
+  function step(fake: ReturnType<typeof fakeChannel>, dispatch?: DashboardFeedbackDispatcher) {
+    return {
+      prFeedbackStep: (
+        dir: string,
+        payload: PrFeedbackProposalPayload,
+        request: DispatchPrFeedbackRequest,
+      ) => dispatchPrFeedback(dir, payload, request, { channel: fake.channel, dispatch }),
+    };
   }
 
   test("only open agent PRs of registered repos are accepted, with a reason", () => {
@@ -627,7 +649,7 @@ describe("propose_pr_feedback", () => {
     });
   });
 
-  test("the card part shows the comment from the stored proposal", () => {
+  test("the card part shows the request from the stored proposal", () => {
     const proposal = propose();
     const mapper = createProposalPartMapper((id) => store.get(id));
     const call = {
@@ -650,185 +672,219 @@ describe("propose_pr_feedback", () => {
     });
   });
 
-  test("the comment starts with the bot mention and ends with the caller", () => {
-    const comment = prFeedbackComment(
-      "devintern-ai[bot]",
-      " Split it. ",
-      "dashboard:alice@x.io",
-      "p_1",
-    );
-    expect(comment.startsWith("@devintern-ai Split it.")).toBe(true);
-    expect(comment).toContain("Requested from the DevIntern dashboard by alice@x.io.");
-    expect(comment).toContain(prFeedbackMarker("p_1"));
-    // The mention gate accepts it from a person, and skips nothing for the marker.
-    expect(isBotAuthored({ user: USER, body: comment }, ["devintern-ai[bot]"])).toBe(false);
-    expect(mentionsAnyBot(comment, botMentionCandidates("devintern-ai[bot]"))).toBe(true);
-    expect(prFeedbackRejection(comment, USER, "devintern-ai[bot]")).toBeNull();
-  });
-
-  test("apply refuses to post as the bot, whose comments DevIntern ignores", async () => {
-    const proposal = propose();
-    for (const [author, login, reason] of [
-      [{ login: "acme-app[bot]", type: "Bot" }, "acme-app[bot]", "treats as its own bot"],
-      [{ login: "devintern-machine", type: "User" }, "devintern-machine", "treats as its own bot"],
-      [null, "acme-app[bot]", "set GITHUB_TOKEN to a personal token"],
-    ] as const) {
-      const fake = fakeChannel(login, author);
-      const outcome = await postPrFeedback(
-        workspaceDir,
-        feedbackPayload(proposal),
-        { proposalId: proposal.id, actor: "cli" },
-        { channel: fake.channel },
-      );
-      expect(outcome.ok).toBe(false);
-      expect(!outcome.ok && outcome.error).toContain(reason);
-      expect(fake.posted).toHaveLength(0);
-    }
-  });
-
-  test("apply needs act, posts once with the edited text, and a second apply returns the result", async () => {
+  test("apply needs act, dispatches one run with the text, and a second apply does not dispatch", async () => {
     expect(requiredDashboardLevel("POST", "/api/assistant/proposals/p_1/apply")).toBe("act");
     const fake = fakeChannel();
+    const worker = fakeDispatcher();
     const routes = new AssistantRoutes(
-      service(
-        { calls: [], profiles: [] },
-        {
-          applyDeps: {
-            postPrFeedback: (dir, payload, request) =>
-              postPrFeedback(dir, payload, request, { channel: fake.channel }),
-          },
-        },
-      ),
+      service({ calls: [], profiles: [] }, { applyDeps: step(fake, worker.dispatch) }),
     );
     const proposal = propose();
     const path = `/api/assistant/proposals/${proposal.id}/apply`;
     const first = await call(routes, "POST", path, ACT, { body: "Split the migration in two." });
     const firstBody = (await first.json()) as Record<string, unknown>;
     expect(first.status).toBe(200);
-    expect(firstBody).toMatchObject({
-      status: "posted",
-      url: "https://github.com/acme/web/pull/787#issuecomment-1",
+    expect(firstBody).toMatchObject({ status: "dispatched" });
+    expect(String(firstBody.message)).toContain("Queued");
+    expect(worker.dispatched).toHaveLength(1);
+    expect(worker.dispatched[0]).toMatchObject({
+      slug: "acme/web",
+      prNumber: 787,
+      trigger: {
+        kind: "dashboard",
+        proposalId: proposal.id,
+        body: "Split the migration in two.",
+        actor: "dashboard:alice@example.com",
+      },
     });
-    expect(fake.posted).toHaveLength(1);
-    expect(fake.posted[0]).toMatchObject({ owner: "acme", repo: "web", prNumber: 787 });
-    expect(fake.posted[0]?.body.startsWith(`@${RELAY_BOT_LOGIN} Split the migration in two.`)).toBe(
-      true,
-    );
-    expect(fake.posted[0]?.body).toContain(
-      "Requested from the DevIntern dashboard by alice@example.com",
-    );
-    // The posted comment passes the same gate the webhook and pollers run.
-    expect(isBotAuthored({ user: USER, body: fake.posted[0]?.body }, [RELAY_BOT_LOGIN])).toBe(
-      false,
-    );
+    // No comment unless asked for: nothing for the mention pipeline to see.
+    expect(fake.posted).toHaveLength(0);
     expect(store.get(proposal.id)?.actor).toBe("dashboard:alice@example.com");
-    // The edited text is what the proposal now shows.
     expect(feedbackPayload(store.get(proposal.id) as Proposal).body).toBe(
       "Split the migration in two.",
     );
 
     const second = await call(routes, "POST", path, ACT, { body: "Something else" });
     expect(await second.json()).toEqual(firstBody);
-    expect(fake.posted).toHaveLength(1);
+    expect(worker.dispatched).toHaveLength(1);
   });
 
-  test("a retried apply after a crash past the post finds the comment instead of reposting", async () => {
-    const fake = fakeChannel();
-    let crash = true;
-    const deps = {
-      workspaceDir,
-      store,
-      postPrFeedback: async (
-        dir: string,
-        payload: PrFeedbackProposalPayload,
-        request: PostPrFeedbackRequest,
-      ) => {
-        const outcome = await postPrFeedback(dir, payload, request, { channel: fake.channel });
-        if (crash) throw new Error("process died before markApplied");
-        return outcome;
-      },
-    };
+  test("a read caller cannot apply", async () => {
+    const worker = fakeDispatcher();
+    const routes = new AssistantRoutes(
+      service({ calls: [], profiles: [] }, { applyDeps: step(fakeChannel(), worker.dispatch) }),
+    );
     const proposal = propose();
-    // Simulate the crash: the claim stays `applying` with the comment posted.
-    const interrupted = await (async () => {
-      store.claim(proposal.id, Date.now() - STALE_APPLY_MS - 1);
-      try {
-        return await deps.postPrFeedback(workspaceDir, feedbackPayload(proposal), {
-          proposalId: proposal.id,
-        });
-      } catch {
-        return null;
-      }
-    })();
-    expect(interrupted).toBeNull();
+    const response = await call(
+      routes,
+      "POST",
+      `/api/assistant/proposals/${proposal.id}/apply`,
+      READ,
+      { body: "x" },
+    );
+    expect(response.status).toBe(403);
+    expect(worker.dispatched).toHaveLength(0);
+  });
+
+  test("also posting the text posts a plain comment first, with no bot mention", async () => {
+    const events: string[] = [];
+    const fake = fakeChannel("devintern-ai[bot]");
+    const original = (await fake.channel()).client.createPullRequestComment;
+    const channel = await fake.channel();
+    channel.client.createPullRequestComment = async (...args) => {
+      events.push("comment");
+      return original(...args);
+    };
+    const worker = fakeDispatcher(events);
+    const proposal = propose();
+    const outcome = await applyProposal(
+      {
+        workspaceDir,
+        store,
+        prFeedbackStep: (dir, payload, request) =>
+          dispatchPrFeedback(dir, payload, request, {
+            channel: async () => channel,
+            dispatch: worker.dispatch,
+          }),
+      },
+      proposal.id,
+      {
+        actor: "dashboard:alice@example.com",
+        commentEdits: {
+          body: "Ask @devintern-ai to split it, and @DevIntern-AI[bot] too.",
+          alsoPostComment: true,
+        },
+      },
+    );
+    expect(outcome.ok).toBe(true);
+    expect(events).toEqual(["comment", "dispatch"]);
     expect(fake.posted).toHaveLength(1);
-    crash = false;
-    const retried = await applyProposal(deps, proposal.id, { actor: "cli" });
-    expect(retried.ok).toBe(true);
-    expect(retried.ok && retried.proposal.result?.summary).toContain("already posted");
-    expect(retried.ok && retried.proposal.result?.detail).toMatchObject({
+    const body = fake.posted[0]?.body ?? "";
+    expect(body).toContain("Requested from the DevIntern dashboard by alice@example.com");
+    expect(body).toContain(prFeedbackMarker(proposal.id));
+    // The mention scanner ignores it, whatever the text said.
+    expect(mentionsAnyBot(body, botMentionCandidates("devintern-ai[bot]"))).toBe(false);
+    expect(body.toLowerCase()).not.toContain("@devintern-ai");
+    expect(outcome.ok && outcome.proposal.result?.detail).toMatchObject({
+      status: "dispatched",
       url: "https://github.com/acme/web/pull/787#issuecomment-1",
     });
-    expect(fake.posted).toHaveLength(1);
   });
 
-  test("a post whose response was lost is found on the next apply, not posted again", async () => {
+  test("the plain comment never contains a bot mention, even without a resolved login", () => {
+    const comment = prFeedbackComment("Ping @devintern please", "devintern[bot]", "cli", "p_1");
+    expect(mentionsAnyBot(comment, botMentionCandidates("devintern[bot]"))).toBe(false);
+    expect(comment).toContain("Ping");
+  });
+
+  test("a retried apply after a lost comment response finds the comment and dispatches once", async () => {
     const fake = fakeChannel();
     const channel = await fake.channel();
     let lose = true;
-    const lossy: PrCommentChannel = {
-      ...channel,
-      client: {
-        ...channel.client,
-        createPullRequestComment: async (...args) => {
-          const url = await channel.client.createPullRequestComment(...args);
-          if (lose) throw new Error("GitHub API 502");
-          return url;
-        },
-      },
+    const original = channel.client.createPullRequestComment;
+    channel.client.createPullRequestComment = async (...args) => {
+      const url = await original(...args);
+      if (lose) throw new Error("GitHub API 502");
+      return url;
     };
+    const worker = fakeDispatcher();
     const deps = {
       workspaceDir,
       store,
-      postPrFeedback: (
+      prFeedbackStep: (
         dir: string,
         payload: PrFeedbackProposalPayload,
-        request: PostPrFeedbackRequest,
-      ) => postPrFeedback(dir, payload, request, { channel: async () => lossy }),
+        request: DispatchPrFeedbackRequest,
+      ) =>
+        dispatchPrFeedback(dir, payload, request, {
+          channel: async () => channel,
+          dispatch: worker.dispatch,
+        }),
     };
     const proposal = propose();
-    const failed = await applyProposal(deps, proposal.id, { actor: "cli" });
+    const edits = { commentEdits: { body: "Split it.", alsoPostComment: true } };
+    const failed = await applyProposal(deps, proposal.id, { actor: "cli", ...edits });
     expect(failed.ok).toBe(false);
-    // Released to pending (not a stale `applying` claim), with the comment on GitHub.
+    // Released to pending, with the comment on GitHub and nothing dispatched.
     expect(store.get(proposal.id)?.status).toBe("pending");
     expect(fake.posted).toHaveLength(1);
+    expect(worker.dispatched).toHaveLength(0);
     lose = false;
-    const again = await applyProposal(deps, proposal.id, { actor: "cli" });
-    expect(again.ok && again.proposal.result?.summary).toContain("already posted");
+    const again = await applyProposal(deps, proposal.id, { actor: "cli", ...edits });
+    expect(again.ok).toBe(true);
     expect(fake.posted).toHaveLength(1);
+    expect(worker.dispatched).toHaveLength(1);
   });
 
-  test("apply re-checks the PR and refuses when no bot login is known", async () => {
-    const noLogin = fakeChannel(null);
+  test("a closed or merged PR is refused with a clear error", async () => {
     const proposal = propose();
-    const refused = await postPrFeedback(
-      workspaceDir,
-      feedbackPayload(proposal),
-      { proposalId: proposal.id, actor: "cli" },
-      { channel: noLogin.channel },
-    );
-    expect(refused.ok).toBe(false);
-    expect(noLogin.posted).toHaveLength(0);
-    const state = new WorkerState(dbPath);
-    state.markAgentPrClosed("acme/web", 787, "merged");
-    state.close();
-    const closed = await postPrFeedback(
+    for (const [prState, word] of [
+      [{ state: "closed", merged: true }, "merged"],
+      [{ state: "closed", merged: false }, "closed"],
+    ] as const) {
+      const worker = fakeDispatcher();
+      const fake = fakeChannel(RELAY_BOT_LOGIN, prState);
+      const refused = await dispatchPrFeedback(
+        workspaceDir,
+        { ...feedbackPayload(proposal), alsoPostComment: true },
+        { proposalId: proposal.id, actor: "cli" },
+        { channel: fake.channel, dispatch: worker.dispatch },
+      );
+      expect(refused.ok).toBe(false);
+      expect(!refused.ok && refused.error).toContain(`already ${word}`);
+      expect(worker.dispatched).toHaveLength(0);
+      expect(fake.posted).toHaveLength(0);
+    }
+  });
+
+  test("apply re-checks the registry, and needs a worker to dispatch to", async () => {
+    const proposal = propose();
+    const noWorker = await dispatchPrFeedback(
       workspaceDir,
       feedbackPayload(proposal),
       { proposalId: proposal.id, actor: "cli" },
       { channel: fakeChannel().channel },
     );
+    expect(noWorker.ok).toBe(false);
+    expect(!noWorker.ok && noWorker.error).toContain("running worker");
+    const state = new WorkerState(dbPath);
+    state.markAgentPrClosed("acme/web", 787, "merged");
+    state.close();
+    const worker = fakeDispatcher();
+    const closed = await dispatchPrFeedback(
+      workspaceDir,
+      feedbackPayload(proposal),
+      { proposalId: proposal.id, actor: "cli" },
+      { channel: fakeChannel().channel, dispatch: worker.dispatch },
+    );
     expect(closed.ok).toBe(false);
     expect(!closed.ok && closed.error).toContain("not an open DevIntern PR");
+    expect(worker.dispatched).toHaveLength(0);
+  });
+
+  test("the run's chat is recorded from the stored chat that holds the proposal", async () => {
+    const proposal = propose();
+    const chats = new AssistantChatStore(dbPath);
+    chats.beginTurn({
+      chatId: "page-1",
+      cwd: workspaceDir,
+      title: "About the run",
+      turnId: "t1",
+      message: {
+        id: "m1",
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-proposePrFeedback",
+            toolCallId: "c1",
+            state: "input-available",
+            input: { proposalId: proposal.id },
+          },
+        ],
+      } as never,
+      create: { kind: "page", subject: { type: "run", runId: createRun(787) } },
+    });
+    expect(chats.findChatIdForProposal(proposal.id)).toBe("page-1");
+    expect(chats.findChatIdForProposal("p_none")).toBeNull();
   });
 });

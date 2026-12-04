@@ -13,24 +13,74 @@ export type MentionKind = "issue_comment" | "review_comment" | "review";
 
 export const MENTION_KINDS: readonly MentionKind[] = ["issue_comment", "review_comment", "review"];
 
-export interface MentionTrigger {
+/** A GitHub comment or review that @mentioned the bot. */
+export interface CommentMentionTrigger {
   kind: MentionKind;
   /** Issue comment, review comment, or review id (per `kind`). */
   id: number;
 }
 
-/** `--mention` argument value for a trigger (`<kind>:<id>`). */
-export function formatMentionArg(trigger: MentionTrigger): string {
-  return `${trigger.kind}:${trigger.id}`;
+/**
+ * Feedback typed in the dashboard (an applied `propose_pr_feedback`
+ * proposal). It has no GitHub comment: the text travels with the trigger.
+ */
+export interface DashboardFeedbackTrigger {
+  kind: "dashboard";
+  /** The proposal the feedback came from; also its idempotency key. */
+  proposalId: string;
+  /** The feedback text. */
+  body: string;
+  /** Dashboard caller who applied it (`dashboard:<login>`). */
+  actor?: string;
+  /** Page chat the proposal was made in, when known. */
+  chatId?: string;
 }
 
-/** Parse a `--mention` argument value; `undefined` when malformed. */
-export function parseMentionArg(value: string): MentionTrigger | undefined {
+export type MentionTrigger = CommentMentionTrigger | DashboardFeedbackTrigger;
+
+/** Env var carrying a {@link DashboardFeedbackTrigger} as JSON into the subprocess (never argv). */
+export const DASHBOARD_FEEDBACK_ENV = "DEVINTERN_DASHBOARD_FEEDBACK";
+
+/** `--mention` argument value for a trigger (`<kind>:<id>`, `dashboard:<proposalId>`). */
+export function formatMentionArg(trigger: MentionTrigger): string {
+  return trigger.kind === "dashboard"
+    ? `dashboard:${trigger.proposalId}`
+    : `${trigger.kind}:${trigger.id}`;
+}
+
+/** Parse a GitHub `--mention` argument value; `undefined` when malformed. */
+export function parseMentionArg(value: string): CommentMentionTrigger | undefined {
   const match = /^(issue_comment|review_comment|review):(\d+)$/.exec(value.trim());
   if (!match) return undefined;
   const id = Number(match[2]);
   if (!Number.isSafeInteger(id) || id <= 0) return undefined;
   return { kind: match[1] as MentionKind, id };
+}
+
+/**
+ * Read the dashboard trigger a `--mention dashboard:<proposalId>` run belongs
+ * to from its env JSON; `undefined` when absent, malformed or for another proposal.
+ */
+export function readDashboardFeedback(
+  value: string,
+  env: Record<string, string | undefined> = process.env,
+): DashboardFeedbackTrigger | undefined {
+  const proposalId = /^dashboard:(.+)$/.exec(value.trim())?.[1];
+  const raw = env[DASHBOARD_FEEDBACK_ENV];
+  if (!proposalId || !raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as Partial<DashboardFeedbackTrigger>;
+    if (parsed.proposalId !== proposalId || typeof parsed.body !== "string") return undefined;
+    return {
+      kind: "dashboard",
+      proposalId,
+      body: parsed.body,
+      ...(typeof parsed.actor === "string" ? { actor: parsed.actor } : {}),
+      ...(typeof parsed.chatId === "string" ? { chatId: parsed.chatId } : {}),
+    };
+  } catch {
+    return undefined;
+  }
 }
 
 /** Stable key for deduping triggers (`<kind>:<id>`). */

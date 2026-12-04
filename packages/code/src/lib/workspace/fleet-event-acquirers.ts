@@ -48,6 +48,8 @@ export interface FleetEventControls {
   autoMergeStatus(): AutoMergeWatcherStatus | null;
   /** Dashboard "Run now": check every watched PR for auto-merge immediately. */
   runAutoMergeNow(): AutoMergeRunNowOutcome;
+  /** Send PR feedback typed in the dashboard through the mention pipeline. */
+  dispatchDashboardFeedback: import("../review/dashboard-feedback").DashboardFeedbackDispatcher;
 }
 
 /** One tracker source served by the workspace worker. */
@@ -466,6 +468,7 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
     coalescePrFeedbackRuns,
     createFleetResolveConflicts,
     createFleetMentionHandler,
+    createDashboardFeedbackDispatcher,
     createFleetRelayTaskDispatcher,
     createFleetTaskEvaluator,
     fleetGitHubSlugs,
@@ -750,6 +753,7 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
       openConflictWindowNow: () => reviewAcquirer.openConflictWindowNow(),
       autoMergeStatus: () => autoMergeWatcher.status(),
       runAutoMergeNow: () => autoMergeWatcher.runNow(),
+      dispatchDashboardFeedback: createDashboardFeedbackDispatcher(fleetAddressPr),
     };
   } else if (verbose) {
     console.log(

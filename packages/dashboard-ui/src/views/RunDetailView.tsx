@@ -16,6 +16,7 @@ import {
 import type { LucideIcon } from "lucide-react";
 
 import { AskButton, SubjectChats } from "@/components/assistant/AskAssistant";
+import { openAssistant } from "@/lib/assistant-bus";
 import { RunResult } from "@/components/RunResult";
 import { EmptyState, StatusBadge, StatusPill } from "@/components/shared";
 import type { StatusTone } from "@/components/shared";
@@ -376,6 +377,28 @@ function Fact({ label, children }: { label: string; children: React.ReactNode })
   );
 }
 
+/** "Dashboard chat <id>" for a run started from a PR feedback card; the chat reopens in the drawer. */
+function DashboardRequest({ run }: { run: RunRecord }) {
+  const caller = run.dashboardActor?.replace(/^dashboard:/, "");
+  return (
+    <>
+      {run.dashboardChatId ? (
+        <button
+          type="button"
+          className="text-primary underline-offset-2 hover:underline"
+          data-testid="run-dashboard-chat"
+          onClick={() => openAssistant({ kind: "chat", chatId: run.dashboardChatId as string })}
+        >
+          dashboard chat {run.dashboardChatId.slice(0, 8)}
+        </button>
+      ) : (
+        "the dashboard"
+      )}
+      {caller ? <span className="text-muted-foreground"> by {caller}</span> : null}
+    </>
+  );
+}
+
 function Facts({
   run,
   attempt,
@@ -391,6 +414,11 @@ function Facts({
   return (
     <dl className="grid grid-cols-2 gap-x-4 gap-y-3 lg:grid-cols-1 lg:gap-y-2.5">
       <Fact label="Origin">{formatRunOrigin(run.origin)}</Fact>
+      {run.dashboardProposalId ? (
+        <Fact label="Requested from">
+          <DashboardRequest run={run} />
+        </Fact>
+      ) : null}
       {parent ? (
         <Fact label="Sourced from">
           <SourcedFrom parent={parent} />

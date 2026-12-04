@@ -214,8 +214,8 @@ export class AssistantRoutes {
   }
 
   /**
-   * Apply or discard a proposal. Task and automation proposals need `act`
-   * (checked by the route table); config proposals need `admin`.
+   * Apply or discard a proposal. Every kind needs `act`; config proposals
+   * need `admin`.
    */
   async proposalAction(
     proposalId: string,
@@ -228,6 +228,14 @@ export class AssistantRoutes {
     }
     const proposal = this.service.proposals.get(proposalId);
     if (!proposal) return json({ status: 404, body: { error: `No proposal ${proposalId}.` } });
+    // The route table already stops read callers; asking again keeps a proposal
+    // (a PR change request sent to the worker, say) from depending on it.
+    if (!levelSatisfies(access.level, "act")) {
+      return json({
+        status: 403,
+        body: { error: "forbidden: applying a proposal needs act access", requiredLevel: "act" },
+      });
+    }
     if (proposal.kind === "workspace_config" && !levelSatisfies(access.level, "admin")) {
       return json({
         status: 403,

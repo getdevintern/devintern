@@ -155,7 +155,7 @@ function pagePreamble(input: FirstTurnPromptInput, subject: ChatSubject): string
     "  `devintern worker add` or delegate directly.",
     "- To have DevIntern change one of its own open PRs, use `propose_pr_feedback` with a clear,",
     "  self-contained review comment (what to change and why). The user reviews, may edit, and",
-    "  posts it; DevIntern then addresses it like any review. If the tool refuses a PR, explain why.",
+    "  sends it; the worker then addresses it like any review. If the tool refuses a PR, explain why.",
     "- Each proposal appears as a card; nothing happens until the user applies it.",
     "- You cannot change the workspace configuration (repos, trackers, automations, schedules,",
     "  credentials) in this chat. If asked to, say that the Workspace assistant does that and",

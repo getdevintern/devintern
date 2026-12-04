@@ -339,6 +339,7 @@ export class DashboardData {
     origin?: RunOrigin;
     automationId?: string;
     outcomeClass?: RunOutcomeClass;
+    proposalId?: string;
     limit: number;
     offset: number;
   }): { runs: RunRecord[]; total: number } {
@@ -1191,12 +1192,21 @@ export async function handleRunAutomation(
   };
 }
 
+/** `{ [name]: value }` when the query parameter is present and non-empty, else `{}`. */
+function optionalParam<K extends string>(
+  params: URLSearchParams,
+  name: K,
+): Partial<Record<K, string>> {
+  const value = params.get(name);
+  return value ? ({ [name]: value } as Record<K, string>) : {};
+}
+
 /**
  * `GET /api/runs` — paginated run list with optional filters.
  *
  * @param data - Dashboard data source
  * @param params - Query params: `limit`, `offset`, `status`, `origin`, `taskKey`,
- *   `automationId`, `outcomeClass`
+ *   `automationId`, `outcomeClass`, `proposalId`
  */
 export function handleRuns(data: DashboardData, params: URLSearchParams): ApiResponse {
   const rawLimit = params.get("limit");
@@ -1229,6 +1239,7 @@ export function handleRuns(data: DashboardData, params: URLSearchParams): ApiRes
     origin: origin as RunOrigin | undefined,
     ...(outcomeClass ? { outcomeClass } : {}),
     automationId: params.get("automationId") ?? undefined,
+    ...optionalParam(params, "proposalId"),
     limit,
     offset,
   });

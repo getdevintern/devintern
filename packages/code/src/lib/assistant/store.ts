@@ -304,6 +304,27 @@ export class AssistantChatStore {
     });
   }
 
+  /** The chat whose stored message holds the proposal's tool part, or null. */
+  findChatIdForProposal(proposalId: string): string | null {
+    if (!existsSync(this.dbPath)) return null;
+    return this.write((db) => {
+      const rows = db
+        .query("SELECT chat_id, parts FROM assistant_messages WHERE parts LIKE ? ESCAPE '\\'")
+        .all(`%${likePattern(JSON.stringify(proposalId))}%`) as {
+        chat_id: string;
+        parts: string;
+      }[];
+      for (const row of rows) {
+        const found = parseStoredParts(row.parts).some((part) => {
+          if (!("toolCallId" in part) || part.type === "dynamic-tool") return false;
+          return (part.input as { proposalId?: unknown } | undefined)?.proposalId === proposalId;
+        });
+        if (found) return row.chat_id;
+      }
+      return null;
+    });
+  }
+
   /**
    * Write a proposal's apply or discard outcome as the output of its tool
    * part (`input.proposalId`), in whichever stored message holds it. A reply
