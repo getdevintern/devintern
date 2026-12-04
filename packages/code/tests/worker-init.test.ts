@@ -577,12 +577,22 @@ describe("runWorkerInit", () => {
       expect(questions.some((q) => q.startsWith("Create the devintern label"))).toBe(false);
     });
 
-    test("markdown keeps its example and has no default", async () => {
-      const result = await runWorkerInit(deps(["status=todo"]));
+    test("markdown offers status=todo as the Enter default", async () => {
+      const questions: string[] = [];
+      const result = await runWorkerInit(
+        deps([], {
+          prompt: async (question: string) => {
+            questions.push(question);
+            if (question.startsWith(RECOMMENDED_QUESTION)) return "y";
+            return question.startsWith("Ready-tasks query") ? "" : "n";
+          },
+        }),
+      );
       expect(result.ok).toBe(true);
       const output = logs.join("\n");
-      expect(output).toContain("Example: status=todo");
+      expect(output).toContain("Press Enter to use status=todo");
       expect(output).not.toContain("labeled devintern");
+      expect(questions.some((q) => q === "Ready-tasks query [status=todo]: ")).toBe(true);
     });
   });
 
@@ -924,7 +934,7 @@ describe("runWorkerInit", () => {
   test("failing dry run offers a retry then accepts the corrected query", async () => {
     let calls = 0;
     const result = await runWorkerInit(
-      deps(["", "bad query", "y", "status=todo"], {
+      deps(["bad query", "y", "status=todo"], {
         dryRunQuery: async (q) => {
           calls++;
           if (q === "bad query") throw new Error("syntax error");

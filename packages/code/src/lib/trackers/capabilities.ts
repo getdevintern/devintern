@@ -17,6 +17,11 @@ export interface TrackerCapabilities {
   /** Example query shown in error/help text when relevant. */
   queryExample?: string;
   /**
+   * Ready-tasks query the interactive wizard's Enter selects when the tracker
+   * has no {@link defaultQuery}. Not a default for non-interactive setup.
+   */
+  enterQuery?: string;
+  /**
    * Ready-tasks query `worker init` uses when none is given: open tickets
    * carrying the {@link DEVINTERN_LABEL} label (or the tracker's equivalent).
    * Undefined when the query language has no label filter (Asana) or when the
@@ -126,6 +131,7 @@ export const TRACKER_CAPABILITIES: Record<string, TrackerCapabilities> = {
     requiredEnv: ["MARKDOWN_TASKS_DIR"],
     query: true,
     queryExample: "status=todo",
+    enterQuery: "status=todo",
     estimate: false,
     poll: true,
     dependencies: true,

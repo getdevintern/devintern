@@ -3,6 +3,7 @@
  * `--json` document (schema `devintern.worker-init`).
  */
 
+import type { AgentReuseDeps } from "./agent-reuse";
 import type { ResolvedLogin, StartedPendingLogin } from "@devintern/auth";
 import type { LicenseCheckOptions } from "@devintern/license-check";
 
@@ -136,6 +137,8 @@ export interface InitRepo {
 }
 
 export interface NonInteractiveInitDeps {
+  /** Process access for the agent sign-in checks (tests). */
+  agentReuse?: AgentReuseDeps;
   /** Working directory for `--repo-from-cwd` and relative `--env-file`. */
   cwd?: string;
   /** Process environment; defaults to `process.env`. */

@@ -49,6 +49,20 @@ export function isRemoteCliSession(env: NodeJS.ProcessEnv = process.env): boolea
 }
 
 /**
+ * True when a local browser can plausibly be launched: not an SSH-style
+ * session, and on Linux a display server is available. Headless hosts have no
+ * `xdg-open` to run, so callers print the address instead of trying.
+ */
+export function canOpenBrowser(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (isRemoteCliSession(env)) return false;
+  if (platform === "linux") return Boolean(env.DISPLAY || env.WAYLAND_DISPLAY);
+  return true;
+}
+
+/**
  * Resolve the localhost port for the OAuth/magic-link callback server.
  *
  * Prefer `DEVINTERN_AUTH_CALLBACK_PORT` when set; otherwise use a stable port
@@ -82,6 +96,9 @@ export function resolveAuthCallbackPort(
  */
 export async function openBrowser(url: string): Promise<void> {
   const platform = process.platform;
+  if (!canOpenBrowser(process.env, platform)) {
+    throw new Error("no display available");
+  }
   const [command, ...args] =
     platform === "darwin"
       ? ["open", "-u", url]

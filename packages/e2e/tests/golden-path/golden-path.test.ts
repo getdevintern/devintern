@@ -651,7 +651,7 @@ describe.skipIf(!enabled)("onboarding golden path", () => {
    */
   async function runWizard(): Promise<{ exitCode: number; output: string; seen: string[] }> {
     const rules: Array<[id: string, prompt: RegExp, keys: string]> = [
-      ["tracker", /Enter a number \(1-\d+\) or tracker id: $/, "markdown\r"],
+      ["tracker", /Enter a number \(1-\d+\) or tracker id( \[\d+\])?: $/, "markdown\r"],
       [
         "tasks-dir",
         /Directory containing markdown task files[^\n]*: $/,

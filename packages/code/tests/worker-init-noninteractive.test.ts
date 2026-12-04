@@ -197,6 +197,60 @@ describe("runNonInteractiveWorkerInit", () => {
     );
   }
 
+  test("no connect step when the repository is not on GitHub or GitLab", async () => {
+    git(repoDir, "remote set-url origin git@git.example.test:acme/app.git");
+    const report = await run(
+      { tracker: "jira", taskQuery: "project = APP", repoFromCwd: true },
+      { processEnv: { ...JIRA_ENV } },
+    );
+    expect(report.result).toBe("success");
+    const ids = report.nextSteps.map((step) => step.id);
+    expect(ids).toContain("service");
+    expect(ids).not.toContain("connect");
+  });
+
+  describe("agent reuse", () => {
+    const signedInCodex = {
+      which: (command: string) => (command === "codex" ? "/bin/codex" : null),
+      run: () => ({ status: 0, output: "Logged in using ChatGPT" }),
+    };
+
+    test("picks the only installed, signed-in agent when none is configured", async () => {
+      const report = await run(
+        { tracker: "jira", taskQuery: "project = APP", repoFromCwd: true },
+        { processEnv: { ...JIRA_ENV }, agentReuse: signedInCodex },
+      );
+      expect(report.error).toBeUndefined();
+      expect(readFileSync(join(workspaceDir, ".env"), "utf8")).toContain("AGENT_HARNESS=codex");
+      const picked = report.checks.find((check) => check.name === "agent-selected");
+      expect(picked).toMatchObject({ status: "pass" });
+      expect(picked?.message).toContain("AGENT_HARNESS=codex");
+    });
+
+    test("an explicit AGENT_HARNESS or several ready agents keep today's behaviour", async () => {
+      const explicit = await run(
+        { tracker: "jira", taskQuery: "project = APP", repoFromCwd: true },
+        { processEnv: { ...JIRA_ENV, AGENT_HARNESS: "claude-code" }, agentReuse: signedInCodex },
+      );
+      expect(explicit.checks.some((check) => check.name === "agent-selected")).toBe(false);
+      expect(readFileSync(join(workspaceDir, ".env"), "utf8")).not.toContain("AGENT_HARNESS=codex");
+    });
+
+    test("two ready agents are not guessed between", async () => {
+      const report = await run(
+        { tracker: "jira", taskQuery: "project = APP", repoFromCwd: true },
+        {
+          processEnv: { ...JIRA_ENV, OPENAI_API_KEY: "sk-x", CURSOR_API_KEY: "ck-x" },
+          agentReuse: {
+            which: (command) => (["codex", "cursor-agent"].includes(command) ? command : null),
+          },
+        },
+      );
+      expect(report.checks.some((check) => check.name === "agent-selected")).toBe(false);
+      expect(readFileSync(join(workspaceDir, ".env"), "utf8")).not.toContain("AGENT_HARNESS");
+    });
+  });
+
   test("happy path: writes tracker, task_query, and repo, and every check passes", async () => {
     const report = await run(
       { tracker: "jira", taskQuery: "project = APP AND labels = ai", repoFromCwd: true },
