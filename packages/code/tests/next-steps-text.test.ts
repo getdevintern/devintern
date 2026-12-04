@@ -103,7 +103,7 @@ describe("humanNextStep", () => {
     const hint = humanText(signInHint(workerLoginCommandFor(configPath)));
     expect(hint).toBe(
       `Sign in to start your free 14-day Worker Pilot: \`devintern worker login --workspace ${configPath}\` ` +
-        "(no card required). Already have a Supporter, Team, or Business license? Set LICENSE_KEY " +
+        "(no card required). Already have a Solo, Team, or Business license? Set LICENSE_KEY " +
         "in the workspace .env instead. See https://devintern.com/docs/code/worker#worker-pilot-and-licenses.",
     );
   });

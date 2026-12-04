@@ -1,5 +1,52 @@
 # @devintern/code Changelog
 
+## [2.39.0] - 2026-12-04
+
+Delegation errors release: delegation, queue and `devintern mcp` failures now carry a stable error code and runnable next steps so scripts and coding agents can recover on their own, the MCP delegation tools explain how branches and existing PRs are handled, and `devintern mcp` is listed in the official MCP Registry.
+
+### Added
+
+- **Machine-readable delegation errors**: with `--json`, `worker add`, `worker wait`, `worker task show|update`, `worker cancel`, `worker harness clear-limit` and `worker runs show|logs|artifacts` add a stable `errorCode` and `nextSteps` (each with a runnable `command`) to their failure output, and `devintern mcp` tools return the same fields as `structuredContent` on a failed call. An unknown repo suggests the closest match. See `docs/code/delegation-errors.md`
+- **Branch targeting in the delegation tools**: `delegate_task` and `update_task` explain that each task opens its own PR from its own branch, that a `Target branch: <branch>` line in the body branches from and targets an existing remote branch (overriding stacking), and what `dependencyMode` `stacked` and `merged` do. See `docs/code/delegation.md#write-a-self-contained-brief`
+- **`devintern mcp` in the MCP Registry**: each release publishes the stdio server as `io.github.getdevintern/devintern`, so MCP clients can discover and install it from the official registry
+
+### Fixed
+
+- **Subcommands no longer need the agent CLI**: `devintern auto-merge --no-review`, `whoami` and other subcommands no longer exit `1` on a machine without Claude Code or another agent CLI installed; only task processing resolves the agent harness
+
+### Technical
+
+- Split agent process handling and session halts out of the run harness, and worker state rows, poll cursors and schema out of the worker state module, to meet the size ratchet
+
+## [2.38.0] - 2026-12-03
+
+Assistant and delegation release: the dashboard assistant now chats through a sandboxed Claude Code or Codex turn and proposes configuration changes, tasks and automation runs you apply from the chat, a new `devintern mcp` server lets coding agents inspect the worker, propose changes and delegate tasks, and dashboard requests are checked against per-caller access levels. Delegated tasks gain cross-repo dependencies, a structured result, `worker wait`, and edit, cancel and harness-limit controls.
+
+### Added
+
+- **Dashboard assistant chat backend**: the assistant runs each turn through Claude Code or Codex inside the agent sandbox, resumes the harness session between turns, keeps streaming a reply across page reloads, and refuses new turns while its harness is usage-limited. Configure it under `[assistant]` (`harness`, `enabled`, `model`, `effort`, `max_concurrent_turns`, default 2). See `docs/code/dashboard-assistant.md`
+- **Assistant proposals with Apply**: the assistant reads config and credentials only through masked `devintern mcp` tools and proposes workspace changes, tasks and automation runs as cards you apply or discard in the chat; `[assistant] auto_apply` applies config proposals straight away. The empty chat offers more starter prompts (suggest automations, add a repository, connect a tracker)
+- **`devintern mcp` server**: a stdio MCP server for Claude Code, Codex or the assistant to read runs, logs, queue, stats, worker status, the masked `workspace.toml`, credential and usage-limit status, and to validate and propose config changes, tasks and automation runs. Review and apply proposals with `devintern worker proposals [list|show|apply|discard]`. See `docs/code/agent-skills.md#use-devintern-from-your-coding-agent-mcp`
+- **MCP delegation tools**: `delegate_task`, `wait_for_tasks` and `list_my_tasks` let a coding agent enqueue, wait on and find its delegated tasks through tool calls. Set `[mcp] allow_direct_delegation = false` to require proposals instead. See `docs/code/agent-skills.md#delegate-tasks-through-mcp`
+- **Dashboard access levels and tokens**: every dashboard request is tied to a caller (local, Tailscale identity, token or anonymous remote) and checked against `read`, `act` or `admin`; config changes are allowed only from the worker's own machine unless `[dashboard.access]` opts others in, and Tailscale Funnel requests are refused. Scripts can use bearer tokens from `devintern worker access token create|list|revoke`. See `docs/code/dashboard-access.md`
+- **Cross-repo dependencies for ad-hoc tasks**: `worker add --after` and `worker task update --after` accept tasks in any workspace repo. A cross-repo dependency waits for its PR to merge, and reasons name the repo (for example `waiting for lib:local-lib PR #12 to merge`); a dependency whose repo was removed blocks the dependent with a clear reason. See `docs/code/delegation-dependencies.md#across-repositories`
+- **Delegation results and `worker wait`**: a settled delegated task carries a `result` object (outcome, PR, branch, checks that did not run, duration) in `worker add --wait --json` and `worker task show`, and `devintern worker wait <taskKey>... [--any|--all] [--timeout <s>] [--json]` waits on tasks that are already queued. See `docs/code/delegation-runs.md`
+- **Queue control actions**: edit a pending task's title, brief, dependencies and agent pins with `worker task update` (or the dashboard), cancel a running task with `worker cancel`, clear a harness usage limit with `worker harness clear-limit <harness>`, and read the full task with edit history and a Resume action in `worker task show` and the dashboard. See `docs/code/delegation-control.md`
+- **`review-lessons` automation pack**: runs weekly, reads the last 14 days of review feedback and opens a PR adding rules to the repository's agent instructions for lessons that came up in more than one PR. See `docs/code/automation-packs.md`
+
+### Fixed
+
+- **@mentions no longer wait behind another PR's run**: relay envelopes are dispatched in the background, so a run on one PR no longer delays mentions on other PRs, and the fallback mention sweep no longer re-claims a mention whose run is still going
+- **`worker proposals` on a read-only `queue.db`**: `list` and `show` open the database read-only and work inside sandboxes and read-only mounts instead of crashing with `SQLITE_READONLY`; `apply` and `discard` report a one-line error (`store_error` with `--json`)
+- **`worker doctor` in a sandbox**: when the worker process cannot be verified, the `Setup:` summary and `--json` steps no longer suggest installing the background service
+- **Jira "issue does not exist" is not reported as a crash**: a Jira 404 for a mistyped or hidden issue key is still printed and exits `1`, but is no longer sent to error tracking
+
+### Technical
+
+- Skipped Sentry's ESM loader hook so runs under Node.js 26+ no longer print a `DEP0205` deprecation warning
+- Split PR review polling into base-sync and conflict-window modules to meet the size ratchet
+- Offline e2e coverage for `devintern mcp` delegation and proposals, auto-merge gates against a GitHub PR fake, Markdown Depends-on blockers waiting for a GitLab MR, and GitLab follow-up opt-outs
+
 ## [2.37.0] - 2026-12-03
 
 Worker hygiene and dashboard release: abandoned DevIntern temp directories are swept so they can no longer exhaust `/tmp` inodes, agent-browser and Chromium run under nono on Linux, a stalled GitHub request no longer freezes task pickup, and the run detail shows the live step of an in-progress run and links each retry to the run it produced.

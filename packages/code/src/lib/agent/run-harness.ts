@@ -7,20 +7,13 @@ import {
   detectIncompleteImplementation,
   detectMaxTurnsReached,
   detectOpenQuestions,
-  detectUsageLimit,
   findMaxTurnsReachedLine,
-  reapTree,
   resolveExecutablePathWithRetry,
-  spawnAgent,
   UsageLimitError,
 } from "@devintern/agent-harness";
 import type { AgentHarness } from "@devintern/agent-harness";
 import { resolveOutputDir } from "../config/output-dir";
-import {
-  getTodoStatusForProject,
-  loadProjectSettings,
-  resolveProjectKey,
-} from "../config/project-settings";
+import { loadProjectSettings } from "../config/project-settings";
 import { DEFAULT_AUTO_REVIEW_ITERATIONS } from "../review/auto-review-config";
 import { createHarnessLogSink } from "../observability/harness-logs";
 import { resolvePipelineSteps } from "../task/pipeline-config";
@@ -31,13 +24,15 @@ import {
 } from "../task/pipeline-selection";
 import { loadArtifactUploader } from "../artifacts/upload";
 import type { LoadedArtifactUploader } from "../artifacts/upload";
-import type { PipelineConfig } from "../../types/settings";
+import type { PipelineConfig, ProjectSettings } from "../../types/settings";
 import type { Task } from "../../types/task-tracker";
 import { WORKSPACE_REPO_ENV } from "../workspace/env";
+import { agentTimeoutMinutes, runAgentProcess } from "./agent-process";
+import type { AgentProcessExit } from "./agent-process";
+import { postIncompleteAttempt, returnTaskToTodo } from "./session-halt";
 import { finalizeAgentRun } from "./run-harness-finalize";
 import { readHeadCommit, readPublishedBranch } from "./run-harness-git";
 import type { FinalizeContext } from "./run-harness-git";
-import { recordIncompleteAttempt } from "../state/retry-state";
 import { tagOutcomeClass } from "../state/run-outcome";
 import {
   hasRunStage,
@@ -101,6 +96,29 @@ export type AgentSessionResult =
   | { kind: "complete"; context: Omit<FinalizeContext, "resolve" | "reject" | "pipelineDir"> };
 
 /**
+ * Fill the defaults a session and its delivery share, so both read one
+ * normalized option set.
+ *
+ * @param input - Implementation run inputs as the caller passed them
+ */
+function withSessionDefaults(input: RunAgentHarnessOptions) {
+  return {
+    ...input,
+    maxTurns: input.maxTurns ?? 500,
+    enableGit: input.enableGit ?? true,
+    createPr: input.createPr ?? false,
+    allowNoChanges: input.allowNoChanges ?? false,
+    prTargetBranch: input.prTargetBranch ?? "main",
+    skipComments: input.skipComments ?? false,
+    hookRetries: input.hookRetries ?? 10,
+    autoReview: input.autoReview ?? false,
+    autoReviewIterations: input.autoReviewIterations ?? DEFAULT_AUTO_REVIEW_ITERATIONS,
+    isPlanRetry: input.isPlanRetry ?? false,
+    prTargetBranchExplicit: input.prTargetBranchExplicit ?? false,
+  };
+}
+
+/**
  * Run the main agent harness implementation session for a formatted task.
  *
  * @param input - Implementation run inputs
@@ -110,28 +128,20 @@ export async function runAgentSession(
   promptOverride?: string,
   label = "implementation",
 ): Promise<AgentSessionResult> {
+  const options = withSessionDefaults(input);
   const {
     taskFile,
     harness,
     executablePath,
-    maxTurns = 500,
+    maxTurns,
     taskKey,
     taskSummary,
-    enableGit = true,
+    enableGit,
     task,
-    createPr = false,
-    allowNoChanges = false,
-    prTargetBranch = "main",
     tracker,
-    skipComments = false,
-    hookRetries = 10,
+    skipComments,
     gitAuthor,
-    autoReview = false,
-    autoReviewIterations = DEFAULT_AUTO_REVIEW_ITERATIONS,
-    isPlanRetry = false,
-    prTargetBranchExplicit = false,
-    requestedPrTargetBranch,
-  } = input;
+  } = options;
   // Wait out any in-progress CLI auto-update swap before spawning, so a
   // transient `spawn ENOENT` doesn't abort the run.
   const resolvedPath = await resolveExecutablePathWithRetry(executablePath, {
@@ -141,444 +151,331 @@ export async function runAgentSession(
   // (`utils/git-identity.ts`), for commits they make themselves.
   if (enableGit && !gitAuthor) await primeAgentCommitIdentity(process.cwd());
 
-  return new Promise<AgentSessionResult>((resolve, reject) => {
-    (async () => {
-      // Check if task file exists
-      if (!existsSync(taskFile)) {
-        reject(new Error(`Task file not found: ${taskFile}`));
-        return;
-      }
+  // Check if task file exists
+  if (!existsSync(taskFile)) {
+    throw new Error(`Task file not found: ${taskFile}`);
+  }
 
-      // Load project settings
-      const projectSettings = loadProjectSettings();
+  // Load project settings
+  const projectSettings = loadProjectSettings();
 
-      // Read the task content
-      const taskContent = readFileSync(taskFile, "utf8");
+  // Read the task content
+  const taskContent = readFileSync(taskFile, "utf8");
 
-      const timeoutMinutes = parseInt(process.env.AGENT_HARNESS_TIMEOUT_MINUTES || "60", 10);
+  const timeoutMinutes = agentTimeoutMinutes();
 
-      const { args: agentArgs, env: agentEnv } = await buildHarnessInvocation(
-        harness,
-        resolvedPath,
-        {
-          maxTurns,
-          skipPermissions: true,
-          workingDir: process.cwd(),
-          model: resolveAgentModel(harness.name),
-          effort: resolveAgentEffort(),
-        },
-      );
-      console.log(`🚀 Launching ${harness.displayName}...`);
-      console.log(`   Command: ${executablePath} ${agentArgs.join(" ")}`);
-      console.log(`   Input: ${taskFile}`);
-      console.log(`   Timeout: ${timeoutMinutes} minutes`);
-      console.log(
-        `   Output: All ${harness.displayName} output will be displayed below in real-time`,
-      );
-      console.log("\n" + "=".repeat(60));
-
-      // Capture stderr to detect max turns error and stdout for JIRA comment
-      let stderrOutput = "";
-      let stdoutOutput = "";
-      let timedOut = false;
-      let usageLimit: ReturnType<typeof detectUsageLimit> | undefined;
-
-      // Capture the starting HEAD before the agent runs. Delivery uses it to
-      // tell "the agent committed its own work" (HEAD moved) apart from "the
-      // agent only wrote a plan" (HEAD unchanged, clean tree).
-      const headBeforeRun = await readHeadCommit();
-      // Record the branch the run starts on without any network probe, so the
-      // publish guard still refuses to push a stray branch when `ls-remote`
-      // fails or origin has moved.
-      const startedBranch = enableGit ? ((await Utils.getCurrentBranch()) ?? undefined) : undefined;
-      // Record what origin already has for this run's branch (resumed runs
-      // check out an existing remote branch). Publishing may rewrite exactly
-      // this branch and commit with a lease if the agent rebases or amends it.
-      const publishedBeforeRun = enableGit ? await readPublishedBranch() : undefined;
-      // Count earlier OOM kills in this job's cgroup so only this run's are blamed on it.
-      const oomBefore = jobMemoryOomSnapshot();
-
-      // Spawn agent process with enhanced permissions and max turns
-      const spawnArgs = [
-        ...agentArgs,
-        ...buildPromptArgs(harness, withImplementationSummary(promptOverride ?? taskContent)),
-      ];
-      const runStartedAt = Date.now();
-      const { child: codeAgent, cleanup: sandboxCleanup } = await spawnAgent({
-        resolvedPath,
-        args: spawnArgs,
-        spawnOptions: { stdio: ["ignore", "pipe", "pipe"], env: harnessSpawnEnv(agentEnv) },
-        sandbox: await getSandbox(harness.name),
-        policy: agentSandboxPolicy(),
-        sink: createHarnessLogSink({
-          harness,
-          label,
-          cwd: process.cwd(),
-          command: [resolvedPath, ...spawnArgs],
-        }),
-      });
-
-      const stopOnUsageLimit = (): void => {
-        if (usageLimit?.limited) return;
-        const detected = detectUsageLimit(stdoutOutput, stderrOutput);
-        if (detected.limited) {
-          usageLimit = detected;
-          reapTree(codeAgent, "SIGTERM");
-        }
-      };
-
-      const timeout = setTimeout(
-        () => {
-          timedOut = true;
-          console.error(
-            `\n⏰ ${harness.displayName} process timed out after ${timeoutMinutes} minutes, killing...`,
-          );
-          reapTree(codeAgent, "SIGTERM");
-          setTimeout(() => {
-            if (!codeAgent.killed) {
-              reapTree(codeAgent, "SIGKILL");
-            }
-            sandboxCleanup().catch(() => {});
-          }, 10_000);
-        },
-        timeoutMinutes * 60 * 1000,
-      );
-
-      // Capture and display stdout output
-      if (codeAgent.stdout) {
-        codeAgent.stdout.on("data", (data: Buffer) => {
-          const output = data.toString();
-          stdoutOutput += output;
-          stopOnUsageLimit();
-          process.stdout.write(output);
-        });
-      }
-
-      // Capture stderr output for error detection while ensuring it's visible to user
-      if (codeAgent.stderr) {
-        codeAgent.stderr.on("data", (data: Buffer) => {
-          const output = data.toString();
-          stderrOutput += output;
-          stopOnUsageLimit();
-          process.stderr.write(output);
-        });
-      }
-
-      // Handle errors
-      codeAgent.on("error", (error: NodeJS.ErrnoException) => {
-        clearTimeout(timeout);
-        if (error.code === "ENOENT") {
-          reject(
-            new HarnessUnavailableError(
-              `${harness.displayName} CLI not found at: ${executablePath}\nPlease install ${harness.displayName} or specify the correct path with --agent-path`,
-              { harnessName: harness.name },
-            ),
-          );
-        } else {
-          reject(new Error(`Failed to run ${harness.displayName}: ${error.message}`));
-        }
-      });
-
-      // Handle process exit
-      // oxlint-disable-next-line complexity -- agent close handler fans out sandbox cleanup, output flushing, and failure reporting; remedy: extract `handleAgentClose(code)` on the run context.
-      codeAgent.on("close", async (code: number | null) => {
-        clearTimeout(timeout);
-        sandboxCleanup().catch(() => {});
-        console.log("\n" + "=".repeat(60));
-
-        if (timedOut) {
-          console.log(`⏰ ${harness.displayName} timed out after ${timeoutMinutes} minutes`);
-          reject(
-            tagOutcomeClass(
-              new Error(`${harness.displayName} timed out after ${timeoutMinutes} minutes`),
-              "agent",
-            ),
-          );
-          return;
-        }
-
-        // A usage/rate limit is account-global — abort the batch rather than
-        // treating this task as a normal failure (every other task would fail too).
-        const usage = usageLimit ?? detectUsageLimit(stdoutOutput, stderrOutput);
-        if (usage.limited) {
-          console.log(
-            `\n⏳ ${harness.displayName} hit a usage limit${
-              usage.resetsAt ? ` (resets ${usage.resetsAt})` : ""
-            }`,
-          );
-          if (usage.matchedLine) {
-            console.log(`   Matched output: ${usage.matchedLine}`);
-          }
-          reject(new UsageLimitError(usage.resetsAt, usage.period));
-          return;
-        }
-
-        // The agent (or a test it started) was killed at the job memory cap:
-        // the most actionable reason. A zero exit means the agent handled it.
-        if (code !== 0 && jobMemoryExceededSince(oomBefore)) {
-          const reason = jobMemoryLimitReason();
-          console.error(`\n🛑 ${harness.displayName}: ${reason}`);
-          reject(tagOutcomeClass(new Error(reason), "agent"));
-          return;
-        }
-
-        // A sandbox denial, mise shim failure, or missing binary means the
-        // harness never started. Surface it as a harness problem so the
-        // worker can fail over/defer instead of burning a task attempt.
-        if (code !== 0) {
-          const startupFailure = detectHarnessStartupFailure({
-            exitCode: code,
-            stdout: stdoutOutput,
-            stderr: stderrOutput,
-            durationMs: Date.now() - runStartedAt,
-          });
-          if (startupFailure) {
-            console.log(`\n🛠️  ${harness.displayName} could not start: ${startupFailure.reason}`);
-            reject(
-              new HarnessUnavailableError(
-                `${harness.displayName} (${executablePath}) could not start: ${startupFailure.reason}`,
-                { harnessName: harness.name },
-              ),
-            );
-            return;
-          }
-        }
-
-        const maxTurnsReached = detectMaxTurnsReached(
-          stdoutOutput,
-          stderrOutput,
-          harness.supportsMaxTurns === true,
-        );
-
-        if (maxTurnsReached) {
-          console.log("⚠️  Agent reached maximum turns limit without completing the task");
-          console.log("   The task may be too complex or require more turns to complete");
-          console.log(
-            "   Consider breaking it into smaller tasks or increasing the max-turns limit",
-          );
-          const matchedLine = findMaxTurnsReachedLine(stdoutOutput, stderrOutput);
-          if (matchedLine) {
-            console.log(`   Matched output: ${matchedLine}`);
-          }
-
-          // Save incomplete implementation for analysis
-          if (taskKey && stdoutOutput.trim()) {
-            try {
-              const baseOutputDir = resolveOutputDir();
-              const taskDir = join(baseOutputDir, taskKey.toLowerCase());
-              const summaryFile = join(taskDir, "implementation-summary-incomplete.md");
-
-              writeFileSync(summaryFile, stdoutOutput, "utf8");
-              console.log(`\n💾 Saved incomplete implementation to: ${summaryFile}`);
-
-              // Post incomplete implementation comment (no duplicate check here
-              // since we already skip tasks with existing incomplete comments)
-              if (tracker && !skipComments && task) {
-                try {
-                  await tracker.postIncompleteImplementationComment(
-                    taskKey,
-                    stdoutOutput,
-                    taskSummary,
-                  );
-                  recordIncompleteAttempt(
-                    taskKey,
-                    process.env.TASK_TRACKER || "jira",
-                    tracker.extractDescriptionText(task),
-                  );
-                } catch (commentError) {
-                  console.warn(
-                    `⚠️  Failed to post incomplete implementation comment to JIRA: ${commentError}`,
-                  );
-                }
-              }
-
-              // Transition back to "To Do" status if configured
-              if (tracker && !skipComments && taskKey && projectSettings) {
-                const projectKey = resolveProjectKey(taskKey, task);
-                const todoStatus = getTodoStatusForProject(projectKey, projectSettings);
-                if (todoStatus && todoStatus.trim()) {
-                  try {
-                    console.log(
-                      `\n🔄 Moving ${taskKey} back to '${todoStatus}' due to max turns reached...`,
-                    );
-                    await tracker.transitionStatus(taskKey, todoStatus.trim());
-                    console.log(`✅ Task moved to '${todoStatus}'`);
-                  } catch (statusError) {
-                    console.warn(
-                      `⚠️  Failed to transition task to '${todoStatus}': ${
-                        (statusError as Error).message
-                      }`,
-                    );
-                  }
-                }
-              }
-            } catch (saveError) {
-              console.warn(`⚠️  Failed to save implementation summary: ${saveError}`);
-            }
-          }
-
-          console.log("\n⏭️  Skipping commit and moving to next task (if any)...");
-
-          // Resolve instead of reject to allow batch processing to continue
-          resolve({ kind: "halted" });
-          return;
-        }
-
-        if (code === 0) {
-          // Even if exit code is 0, check if Agent actually completed meaningful work.
-          // Only inspect stdout: stderr often contains transient "Error:" lines from
-          // recovered tool failures (especially with Cursor CLI).
-          const { incomplete: seemsIncomplete, reasons: incompleteReasons } =
-            detectIncompleteImplementation(stdoutOutput);
-
-          // Save implementation summary to task directory (even if incomplete for analysis)
-          if (taskKey && stdoutOutput.trim()) {
-            try {
-              const baseOutputDir = resolveOutputDir();
-              const taskDir = join(baseOutputDir, taskKey.toLowerCase());
-              const summaryFile = join(
-                taskDir,
-                seemsIncomplete
-                  ? "implementation-summary-incomplete.md"
-                  : "implementation-summary.md",
-              );
-
-              // A late background-task notification can append a reply after
-              // the report; the saved report ends at the summary block.
-              writeFileSync(summaryFile, trimAfterFinalReport(stdoutOutput), "utf8");
-              console.log(`\n💾 Saved implementation summary to: ${summaryFile}`);
-            } catch (saveError) {
-              console.warn(`⚠️  Failed to save implementation summary: ${saveError}`);
-            }
-          }
-
-          if (seemsIncomplete) {
-            console.log("⚠️  Agent execution completed but appears to be incomplete or failed");
-            console.log(`   Reasons: ${incompleteReasons.join("; ")}`);
-            console.log("   Check the output above for specific issues");
-            console.log("\n⏭️  Skipping commit and moving to next task (if any)...");
-
-            // Post incomplete implementation comment (no duplicate check here
-            // since we already skip tasks with existing incomplete comments)
-            if (tracker && !skipComments && taskKey && stdoutOutput.trim() && task) {
-              try {
-                await tracker.postIncompleteImplementationComment(
-                  taskKey,
-                  stdoutOutput,
-                  taskSummary,
-                );
-                recordIncompleteAttempt(
-                  taskKey,
-                  process.env.TASK_TRACKER || "jira",
-                  tracker.extractDescriptionText(task),
-                );
-              } catch (commentError) {
-                console.warn(
-                  `⚠️  Failed to post incomplete implementation comment to JIRA: ${commentError}`,
-                );
-              }
-            }
-
-            // Transition back to "To Do" status if configured
-            if (tracker && !skipComments && taskKey && projectSettings) {
-              const projectKey = resolveProjectKey(taskKey, task);
-              const todoStatus = getTodoStatusForProject(projectKey, projectSettings);
-              if (todoStatus && todoStatus.trim()) {
-                try {
-                  console.log(
-                    `\n🔄 Moving ${taskKey} back to '${todoStatus}' due to incomplete implementation...`,
-                  );
-                  await tracker.transitionStatus(taskKey, todoStatus.trim());
-                  console.log(`✅ Task moved to '${todoStatus}'`);
-                } catch (statusError) {
-                  console.warn(
-                    `⚠️  Failed to transition task to '${todoStatus}': ${
-                      (statusError as Error).message
-                    }`,
-                  );
-                }
-              }
-            }
-
-            // Don't commit or continue processing when implementation is incomplete
-            // Just resolve to allow batch processing to continue
-            resolve({ kind: "halted" });
-            return;
-          } else {
-            console.log("✅ Agent execution completed successfully");
-          }
-
-          // Agent finished by asking the user questions instead of implementing.
-          // Committing here would ship an answer nobody gave, so surface the
-          // questions and stop before the git/PR flow.
-          const openQuestions = detectOpenQuestions(stdoutOutput);
-          if (openQuestions.awaitingInput) {
-            console.log("\n⏸️  Agent is asking questions and needs your input before proceeding:");
-            for (const question of openQuestions.questions) {
-              console.log(`   • ${question}`);
-            }
-
-            if (tracker && !skipComments && taskKey) {
-              try {
-                await tracker.postComment(taskKey, {
-                  format: "markdown",
-                  body: formatAgentInputNeededMarkdown(openQuestions.questions),
-                });
-                console.log("💬 Posted the questions as a comment on the task");
-              } catch (commentError) {
-                console.warn(`⚠️  Failed to post questions comment: ${commentError}`);
-              }
-            }
-
-            console.log("\n⏭️  Skipping commit and PR until the questions are answered...");
-            resolve({ kind: "halted" });
-            return;
-          }
-
-          resolve({
-            kind: "complete",
-            context: {
-              ...input,
-              maxTurns,
-              enableGit,
-              createPr,
-              allowNoChanges,
-              prTargetBranch,
-              skipComments,
-              hookRetries,
-              gitAuthor,
-              autoReview,
-              autoReviewIterations,
-              isPlanRetry,
-              headBeforeRun,
-              startedBranch,
-              publishedBeforeRun,
-              prTargetBranchExplicit,
-              requestedPrTargetBranch,
-              taskContent,
-              stdoutOutput,
-              projectSettings,
-            },
-          });
-        } else {
-          const failureDetail = describeAgentExitFailure(stdoutOutput, stderrOutput);
-          console.log(`❌ Agent exited with non-zero code ${code}`);
-          if (failureDetail) {
-            console.log(`   Reason: ${failureDetail}`);
-          }
-          console.log("   No JIRA comment will be posted due to execution failure");
-          reject(
-            tagOutcomeClass(
-              new Error(
-                `Agent exited with code ${code}${failureDetail ? `: ${failureDetail}` : ""}`,
-              ),
-              "agent",
-            ),
-          );
-        }
-      });
-    })().catch(reject);
+  const { args: agentArgs, env: agentEnv } = await buildHarnessInvocation(harness, resolvedPath, {
+    maxTurns,
+    skipPermissions: true,
+    workingDir: process.cwd(),
+    model: resolveAgentModel(harness.name),
+    effort: resolveAgentEffort(),
   });
+  console.log(`🚀 Launching ${harness.displayName}...`);
+  console.log(`   Command: ${executablePath} ${agentArgs.join(" ")}`);
+  console.log(`   Input: ${taskFile}`);
+  console.log(`   Timeout: ${timeoutMinutes} minutes`);
+  console.log(`   Output: All ${harness.displayName} output will be displayed below in real-time`);
+  console.log("\n" + "=".repeat(60));
+
+  // Capture the starting HEAD before the agent runs. Delivery uses it to
+  // tell "the agent committed its own work" (HEAD moved) apart from "the
+  // agent only wrote a plan" (HEAD unchanged, clean tree).
+  const headBeforeRun = await readHeadCommit();
+  // Record the branch the run starts on without any network probe, so the
+  // publish guard still refuses to push a stray branch when `ls-remote`
+  // fails or origin has moved.
+  const startedBranch = enableGit ? ((await Utils.getCurrentBranch()) ?? undefined) : undefined;
+  // Record what origin already has for this run's branch (resumed runs
+  // check out an existing remote branch). Publishing may rewrite exactly
+  // this branch and commit with a lease if the agent rebases or amends it.
+  const publishedBeforeRun = enableGit ? await readPublishedBranch() : undefined;
+  // Count earlier OOM kills in this job's cgroup so only this run's are blamed on it.
+  const oomBefore = jobMemoryOomSnapshot();
+
+  // Spawn agent process with enhanced permissions and max turns
+  const spawnArgs = [
+    ...agentArgs,
+    ...buildPromptArgs(harness, withImplementationSummary(promptOverride ?? taskContent)),
+  ];
+  const runStartedAt = Date.now();
+  const exit = await runAgentProcess(
+    {
+      resolvedPath,
+      args: spawnArgs,
+      spawnOptions: { stdio: ["ignore", "pipe", "pipe"], env: harnessSpawnEnv(agentEnv) },
+      sandbox: await getSandbox(harness.name),
+      policy: agentSandboxPolicy(),
+      sink: createHarnessLogSink({
+        harness,
+        label,
+        cwd: process.cwd(),
+        command: [resolvedPath, ...spawnArgs],
+      }),
+    },
+    { harness, timeoutMinutes, echo: true },
+  );
+
+  const {
+    code,
+    stdout: stdoutOutput,
+    stderr: stderrOutput,
+  } = throwOnAgentFailure(exit, {
+    harness,
+    executablePath,
+    oomBefore,
+    runStartedAt,
+  });
+  const halt: SessionHalt = { taskKey, taskSummary, task, tracker, skipComments, projectSettings };
+
+  if (detectMaxTurnsReached(stdoutOutput, stderrOutput, harness.supportsMaxTurns === true)) {
+    await haltOnMaxTurns(halt, stdoutOutput, stderrOutput);
+    // Return instead of throwing to allow batch processing to continue
+    return { kind: "halted" };
+  }
+
+  if (code !== 0) {
+    const failureDetail = describeAgentExitFailure(stdoutOutput, stderrOutput);
+    console.log(`❌ Agent exited with non-zero code ${code}`);
+    if (failureDetail) {
+      console.log(`   Reason: ${failureDetail}`);
+    }
+    console.log("   No JIRA comment will be posted due to execution failure");
+    throw tagOutcomeClass(
+      new Error(`Agent exited with code ${code}${failureDetail ? `: ${failureDetail}` : ""}`),
+      "agent",
+    );
+  }
+
+  if (await haltOnUnfinishedWork(halt, stdoutOutput)) return { kind: "halted" };
+
+  return {
+    kind: "complete",
+    context: {
+      ...options,
+      headBeforeRun,
+      startedBranch,
+      publishedBeforeRun,
+      taskContent,
+      stdoutOutput,
+      projectSettings,
+    },
+  };
+}
+
+/**
+ * Throw for an agent process that did not run to a classifiable exit: it
+ * could not be spawned, timed out, hit a usage limit, was killed at the job
+ * memory cap, or never started (sandbox denial, mise shim failure). Anything
+ * else, including other non-zero exits, is returned for the session to judge.
+ *
+ * @param exit - How the agent process ended
+ * @param run - Harness and the pre-spawn snapshots the checks compare against
+ */
+function throwOnAgentFailure(
+  exit: AgentProcessExit,
+  run: {
+    harness: AgentHarness;
+    executablePath: string;
+    oomBefore: ReturnType<typeof jobMemoryOomSnapshot>;
+    runStartedAt: number;
+  },
+): Extract<AgentProcessExit, { kind: "exited" }> {
+  const { harness, executablePath } = run;
+  if (exit.kind === "spawn_error") {
+    if (exit.error.code === "ENOENT") {
+      throw new HarnessUnavailableError(
+        `${harness.displayName} CLI not found at: ${executablePath}\nPlease install ${harness.displayName} or specify the correct path with --agent-path`,
+        { harnessName: harness.name },
+      );
+    }
+    throw new Error(`Failed to run ${harness.displayName}: ${exit.error.message}`);
+  }
+
+  console.log("\n" + "=".repeat(60));
+
+  if (exit.kind === "timed_out") {
+    console.log(`⏰ ${harness.displayName} timed out after ${exit.timeoutMinutes} minutes`);
+    throw tagOutcomeClass(
+      new Error(`${harness.displayName} timed out after ${exit.timeoutMinutes} minutes`),
+      "agent",
+    );
+  }
+
+  // A usage/rate limit is account-global — abort the batch rather than
+  // treating this task as a normal failure (every other task would fail too).
+  if (exit.kind === "usage_limited") {
+    const usage = exit.usage;
+    console.log(
+      `\n⏳ ${harness.displayName} hit a usage limit${
+        usage.resetsAt ? ` (resets ${usage.resetsAt})` : ""
+      }`,
+    );
+    if (usage.matchedLine) {
+      console.log(`   Matched output: ${usage.matchedLine}`);
+    }
+    throw new UsageLimitError(usage.resetsAt, usage.period);
+  }
+
+  if (exit.code === 0) return exit;
+
+  // The agent (or a test it started) was killed at the job memory cap:
+  // the most actionable reason. A zero exit means the agent handled it.
+  if (jobMemoryExceededSince(run.oomBefore)) {
+    const reason = jobMemoryLimitReason();
+    console.error(`\n🛑 ${harness.displayName}: ${reason}`);
+    throw tagOutcomeClass(new Error(reason), "agent");
+  }
+
+  // A sandbox denial, mise shim failure, or missing binary means the
+  // harness never started. Surface it as a harness problem so the
+  // worker can fail over/defer instead of burning a task attempt.
+  const startupFailure = detectHarnessStartupFailure({
+    exitCode: exit.code,
+    stdout: exit.stdout,
+    stderr: exit.stderr,
+    durationMs: Date.now() - run.runStartedAt,
+  });
+  if (startupFailure) {
+    console.log(`\n🛠️  ${harness.displayName} could not start: ${startupFailure.reason}`);
+    throw new HarnessUnavailableError(
+      `${harness.displayName} (${executablePath}) could not start: ${startupFailure.reason}`,
+      { harnessName: harness.name },
+    );
+  }
+  return exit;
+}
+
+/** Ticket context a halted session reports to. */
+interface SessionHalt {
+  taskKey?: string;
+  taskSummary?: string;
+  task?: Task;
+  tracker?: TaskTrackerClient;
+  skipComments: boolean;
+  projectSettings: ProjectSettings | null;
+}
+
+/** Save and report a run that stopped at the harness's max-turns limit. */
+async function haltOnMaxTurns(halt: SessionHalt, stdout: string, stderr: string): Promise<void> {
+  console.log("⚠️  Agent reached maximum turns limit without completing the task");
+  console.log("   The task may be too complex or require more turns to complete");
+  console.log("   Consider breaking it into smaller tasks or increasing the max-turns limit");
+  const matchedLine = findMaxTurnsReachedLine(stdout, stderr);
+  if (matchedLine) {
+    console.log(`   Matched output: ${matchedLine}`);
+  }
+
+  // Save incomplete implementation for analysis
+  const { taskKey, task, tracker, skipComments, projectSettings } = halt;
+  if (taskKey && stdout.trim()) {
+    try {
+      const summaryFile = join(
+        resolveOutputDir(),
+        taskKey.toLowerCase(),
+        "implementation-summary-incomplete.md",
+      );
+      writeFileSync(summaryFile, stdout, "utf8");
+      console.log(`\n💾 Saved incomplete implementation to: ${summaryFile}`);
+
+      if (tracker && !skipComments && task) {
+        await postIncompleteAttempt({ ...halt, taskKey, task, tracker }, stdout);
+      }
+      if (tracker && !skipComments && projectSettings) {
+        await returnTaskToTodo({ taskKey, task, tracker }, projectSettings, "max turns reached");
+      }
+    } catch (saveError) {
+      console.warn(`⚠️  Failed to save implementation summary: ${saveError}`);
+    }
+  }
+
+  console.log("\n⏭️  Skipping commit and moving to next task (if any)...");
+}
+
+/**
+ * Save the report of a zero-exit run, then halt it when the output shows
+ * incomplete work or open questions for the user.
+ *
+ * @returns True when the session halted
+ */
+async function haltOnUnfinishedWork(halt: SessionHalt, stdout: string): Promise<boolean> {
+  const { taskKey, task, tracker, skipComments, projectSettings } = halt;
+  // Even if exit code is 0, check if Agent actually completed meaningful work.
+  // Only inspect stdout: stderr often contains transient "Error:" lines from
+  // recovered tool failures (especially with Cursor CLI).
+  const { incomplete, reasons } = detectIncompleteImplementation(stdout);
+
+  // Save implementation summary to task directory (even if incomplete for analysis)
+  if (taskKey && stdout.trim()) {
+    try {
+      const summaryFile = join(
+        resolveOutputDir(),
+        taskKey.toLowerCase(),
+        incomplete ? "implementation-summary-incomplete.md" : "implementation-summary.md",
+      );
+      // A late background-task notification can append a reply after
+      // the report; the saved report ends at the summary block.
+      writeFileSync(summaryFile, trimAfterFinalReport(stdout), "utf8");
+      console.log(`\n💾 Saved implementation summary to: ${summaryFile}`);
+    } catch (saveError) {
+      console.warn(`⚠️  Failed to save implementation summary: ${saveError}`);
+    }
+  }
+
+  if (incomplete) {
+    console.log("⚠️  Agent execution completed but appears to be incomplete or failed");
+    console.log(`   Reasons: ${reasons.join("; ")}`);
+    console.log("   Check the output above for specific issues");
+    console.log("\n⏭️  Skipping commit and moving to next task (if any)...");
+
+    if (tracker && !skipComments && taskKey && stdout.trim() && task) {
+      await postIncompleteAttempt({ ...halt, taskKey, task, tracker }, stdout);
+    }
+    if (tracker && !skipComments && taskKey && projectSettings) {
+      await returnTaskToTodo(
+        { taskKey, task, tracker },
+        projectSettings,
+        "incomplete implementation",
+      );
+    }
+    // Don't commit or continue processing when implementation is incomplete
+    return true;
+  }
+  console.log("✅ Agent execution completed successfully");
+
+  return haltOnOpenQuestions(halt, stdout);
+}
+
+/**
+ * Halt a run whose agent finished by asking the user questions instead of
+ * implementing, and post the questions on the ticket.
+ *
+ * @returns True when the session halted
+ */
+async function haltOnOpenQuestions(halt: SessionHalt, stdout: string): Promise<boolean> {
+  const { taskKey, tracker, skipComments } = halt;
+  // Agent finished by asking the user questions instead of implementing.
+  // Committing here would ship an answer nobody gave, so surface the
+  // questions and stop before the git/PR flow.
+  const openQuestions = detectOpenQuestions(stdout);
+  if (!openQuestions.awaitingInput) return false;
+  console.log("\n⏸️  Agent is asking questions and needs your input before proceeding:");
+  for (const question of openQuestions.questions) {
+    console.log(`   • ${question}`);
+  }
+  if (tracker && !skipComments && taskKey) {
+    try {
+      await tracker.postComment(taskKey, {
+        format: "markdown",
+        body: formatAgentInputNeededMarkdown(openQuestions.questions),
+      });
+      console.log("💬 Posted the questions as a comment on the task");
+    } catch (commentError) {
+      console.warn(`⚠️  Failed to post questions comment: ${commentError}`);
+    }
+  }
+  console.log("\n⏭️  Skipping commit and PR until the questions are answered...");
+  return true;
 }
 
 /**

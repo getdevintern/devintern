@@ -176,6 +176,9 @@ export const DASHBOARD_ROUTE_LEVELS: readonly DashboardRouteLevel[] = [
   { method: "POST", pattern: /^\/api\/automations\/[^/]+\/run$/, level: "act" },
   { method: "POST", pattern: /^\/api\/runs\/[^/]+\/report\/preview$/, level: "act" },
   { method: "POST", pattern: /^\/api\/reports(\/preview)?$/, level: "act" },
+  // Plans: enqueueing a plan delegates its tasks and cancelling withdraws them,
+  // both `act` like the task buttons; reading a plan needs only `read`.
+  { method: "POST", pattern: /^\/api\/plans\/[^/]+\/(enqueue|cancel)$/, level: "act" },
   // Assistant proposals: delegating a proposed task or running a proposed
   // automation is `act`, like the same buttons elsewhere. Applying or
   // discarding a config proposal needs admin, checked in the handler once

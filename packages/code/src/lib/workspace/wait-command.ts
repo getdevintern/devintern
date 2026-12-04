@@ -14,12 +14,16 @@
  */
 
 import { existsSync } from "node:fs";
-import { dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
+import { rawWorkspaceFlag, reportCommandFailure, stepContextFor } from "../cli/command-failure";
+import { errorDetails, waitAgainStep } from "../cli/error-codes";
+import type { ErrorDetails, StepContext } from "../cli/error-codes";
+import { readWorkerHarnessPause } from "../observability/harness-pause";
+import type { WorkerHarnessPause } from "../observability/harness-pause";
 import { InjectedTaskStore } from "../state/injected-tasks";
 import type { InjectedTask } from "../state/injected-tasks";
-import { resolveWorkspaceDir, workspaceConfigPath, workspaceDbPath } from "./paths";
+import { workspaceConfigPath, workspaceDbPath } from "./paths";
 import {
   DEFAULT_TASK_FAILURE_ERROR,
   formatTaskResultLines,
@@ -27,7 +31,12 @@ import {
   taskResultOptions,
 } from "./task-result";
 import type { DelegatedTaskResult } from "./task-result";
-import { WAIT_CANCELLED_EXIT_CODE, WAIT_TIMEOUT_EXIT_CODE, waitForTasks } from "./task-wait";
+import {
+  WAIT_CANCELLED_EXIT_CODE,
+  WAIT_TIMEOUT_EXIT_CODE,
+  waitEndDetails,
+  waitForTasks,
+} from "./task-wait";
 import type { TaskWaitEnd } from "./task-wait";
 
 /** Exit code for invalid arguments and unknown task keys. */
@@ -140,11 +149,14 @@ interface TaskReport {
   timedOut: boolean;
   /** Human lines: the status line, then the result block or the failure detail. */
   lines: string[];
+  /** Set when the task did not succeed. */
+  details?: ErrorDetails;
 }
 
 function settledReport(
   task: Pick<InjectedTask, "taskKey" | "repo" | "status" | "message"> & Partial<InjectedTask>,
   workspaceDir: string,
+  steps: StepContext,
 ): TaskReport {
   const result = readDelegatedTaskResult(
     workspaceDbPath(workspaceDir),
@@ -158,6 +170,7 @@ function settledReport(
       exitCode: WAIT_CANCELLED_EXIT_CODE,
       timedOut: false,
       lines: [`⛔ ${task.taskKey} was cancelled.`, ...block],
+      details: errorDetails("task_cancelled", steps, { taskKey: task.taskKey }),
     };
   }
   if (task.status === "failed") {
@@ -167,6 +180,7 @@ function settledReport(
       exitCode: 1,
       timedOut: false,
       lines: [`❌ ${task.taskKey} failed: ${error}`, ...block],
+      details: errorDetails("task_failed", steps, { taskKey: task.taskKey }),
     };
   }
   return {
@@ -177,16 +191,25 @@ function settledReport(
   };
 }
 
-function endReport(task: InjectedTask, end: TaskWaitEnd, workspaceDir: string): TaskReport {
+/** Where the reports' next steps point: the workspace and the worker's harness pause. */
+interface ReportContext {
+  workspaceDir: string;
+  steps: StepContext;
+  pause: WorkerHarnessPause | null;
+}
+
+function endReport(task: InjectedTask, end: TaskWaitEnd, ctx: ReportContext): TaskReport {
   if (end.kind === "settled" || end.kind === "pruned") {
-    return settledReport({ ...end.task, taskKey: task.taskKey }, workspaceDir);
+    return settledReport({ ...end.task, taskKey: task.taskKey }, ctx.workspaceDir, ctx.steps);
   }
+  const details = waitEndDetails(end, ctx.steps, [task.taskKey], ctx.pause);
   if (end.kind === "timeout") {
     return {
       entry: { taskKey: task.taskKey, status: end.status, error: end.error },
       exitCode: WAIT_TIMEOUT_EXIT_CODE,
       timedOut: true,
       lines: end.lines,
+      details,
     };
   }
   return {
@@ -194,7 +217,17 @@ function endReport(task: InjectedTask, end: TaskWaitEnd, workspaceDir: string): 
     exitCode: 1,
     timedOut: false,
     lines: end.lines,
+    details,
   };
+}
+
+/** Best-effort read of the worker's harness-chain pause; never throws. */
+function readPause(workspaceDir: string): WorkerHarnessPause | null {
+  try {
+    return readWorkerHarnessPause(workspaceDir, workspaceDbPath(workspaceDir));
+  } catch {
+    return null;
+  }
 }
 
 /** `--all`: a failure wins over a timeout, which wins over a cancellation. */
@@ -221,8 +254,8 @@ function resolveTasks(
   return { tasks, unknown };
 }
 
-/** The `worker wait --json` body. */
-interface WorkerWaitDocument {
+/** The `worker wait --json` body; `errorCode`/`nextSteps` are set unless every task succeeded. */
+interface WorkerWaitDocument extends Partial<ErrorDetails> {
   tasks: WaitedTask[];
   timedOut: boolean;
 }
@@ -240,6 +273,8 @@ interface WaitForTaskKeysSettings {
   pollIntervalMs?: number;
   /** Stop waiting early (an MCP request cancelled by its client). */
   signal?: AbortSignal;
+  /** Workspace the next steps of a failure name (default: the workspace's own file). */
+  steps?: StepContext;
 }
 
 /** How {@link waitForTaskKeys} ended. */
@@ -286,9 +321,14 @@ export async function waitForTaskKeys(
       signal: settings.signal,
     },
   );
+  const steps = settings.steps ?? { workspaceDir, configPath: workspaceConfigPath(workspaceDir) };
   return {
     kind: "waited",
-    ...summarize(tasks, ends, { mode: settings.mode, workspaceDir, store }),
+    ...summarize(tasks, ends, {
+      mode: settings.mode,
+      store,
+      report: { workspaceDir, steps, pause: readPause(workspaceDir) },
+    }),
   };
 }
 
@@ -305,22 +345,29 @@ export async function runWorkerWait(
     return 0;
   }
   if (parsed.kind === "error") {
-    error(`❌ ${parsed.message}`);
-    error("   Run `devintern worker wait --help` for usage.");
-    return WAIT_USAGE_EXIT_CODE;
+    return reportCommandFailure(
+      {
+        code: "invalid_arguments",
+        message: parsed.message,
+        hints: ["   Run `devintern worker wait --help` for usage."],
+        subject: { command: "worker wait" },
+        exitCode: WAIT_USAGE_EXIT_CODE,
+      },
+      { json: args.includes("--json"), log, error },
+      stepContextFor(rawWorkspaceFlag(args)),
+    );
   }
   const wait = parsed.options;
   const status = wait.json ? error : log;
-  const workspaceDir = wait.workspacePath
-    ? dirname(resolve(wait.workspacePath))
-    : resolveWorkspaceDir();
-  const configPath = wait.workspacePath
-    ? resolve(wait.workspacePath)
-    : workspaceConfigPath(workspaceDir);
-  if (!existsSync(configPath)) {
-    error(`❌ No workspace.toml at ${configPath}.`);
-    return 1;
+  const steps = stepContextFor(wait.workspacePath);
+  if (!existsSync(steps.configPath)) {
+    return reportCommandFailure(
+      { code: "no_workspace", message: `No workspace.toml at ${steps.configPath}.` },
+      { json: wait.json, log, error },
+      steps,
+    );
   }
+  const workspaceDir = steps.workspaceDir;
   const store = new InjectedTaskStore(workspaceDbPath(workspaceDir));
   try {
     const outcome = await waitForTaskKeys(store, workspaceDir, wait.taskKeys, {
@@ -330,6 +377,7 @@ export async function runWorkerWait(
       status,
       restartGraceMs: options.restartGraceMs,
       pollIntervalMs: options.waitPollIntervalMs,
+      steps,
     });
     if (outcome.kind === "unknown") {
       error(`❌ ${outcome.message}.`);
@@ -341,6 +389,7 @@ export async function runWorkerWait(
             timedOut: false,
             unknown: outcome.unknown,
             error: outcome.message,
+            ...errorDetails("not_found", steps),
           }),
         );
       }
@@ -357,14 +406,14 @@ export async function runWorkerWait(
 function summarize(
   tasks: readonly InjectedTask[],
   ends: Map<number, TaskWaitEnd>,
-  ctx: { mode: "all" | "any"; workspaceDir: string; store: InjectedTaskStore },
+  ctx: { mode: "all" | "any"; store: InjectedTaskStore; report: ReportContext },
 ): { document: WorkerWaitDocument; reports: TaskReport[]; exitCode: number } {
   const reports: TaskReport[] = [];
   const entries: WaitedTask[] = [];
   for (const task of tasks) {
     const end = ends.get(task.id);
     if (end) {
-      const taskReport = endReport(task, end, ctx.workspaceDir);
+      const taskReport = endReport(task, end, ctx.report);
       reports.push(taskReport);
       entries.push(taskReport.entry);
     } else {
@@ -375,7 +424,32 @@ function summarize(
   }
   const exitCode = ctx.mode === "any" ? (reports[0]?.exitCode ?? 1) : combinedExitCode(reports);
   const timedOut = reports.some((taskReport) => taskReport.timedOut);
-  return { document: { tasks: entries, timedOut }, reports, exitCode };
+  const details = combinedDetails(reports, exitCode, entries, ctx.report.steps);
+  return { document: { tasks: entries, timedOut, ...details }, reports, exitCode };
+}
+
+/**
+ * The document's `errorCode`/`nextSteps`: those of the task that decided the
+ * exit code. A wait that ended with no settled task (an `--any` wait cancelled
+ * by its caller) asks to wait again.
+ */
+function combinedDetails(
+  reports: readonly TaskReport[],
+  exitCode: number,
+  entries: readonly WaitedTask[],
+  steps: StepContext,
+): Partial<ErrorDetails> {
+  if (exitCode === 0) return {};
+  const deciding = reports.find((taskReport) => taskReport.exitCode === exitCode)?.details;
+  if (deciding) return deciding;
+  return errorDetails("wait_timeout", steps, {
+    nextSteps: [
+      waitAgainStep(
+        steps,
+        entries.map((entry) => entry.taskKey),
+      ),
+    ],
+  });
 }
 
 /** Print the outcome of the wait. */

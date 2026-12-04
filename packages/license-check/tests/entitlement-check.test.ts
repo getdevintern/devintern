@@ -401,7 +401,7 @@ describe("worker licence messages", () => {
       "Sign in to start your free 14-day Worker Pilot: `devintern worker login` (no card required).",
     );
     expect(result.message).toContain(
-      "Already have a Supporter, Team, or Business license? Set LICENSE_KEY in the workspace .env instead.",
+      "Already have a Solo, Team, or Business license? Set LICENSE_KEY in the workspace .env instead.",
     );
     expect(result.message).toEndWith(WORKER_PILOT_DOCS_URL);
     expect(WORKER_PILOT_DOCS_URL).toBe(

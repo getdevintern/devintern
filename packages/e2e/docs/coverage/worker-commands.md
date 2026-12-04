@@ -1,6 +1,6 @@
 # `devintern worker` subcommand e2e coverage
 
-Scope: worker setup and control subcommands: `worker init`, `login`, `scaffold`, `add-repo`, `add` (including `--after` dependencies), `cancel`, `connect` (validation and Sentry), and `run-now`. Relay `connect` targets live in [relay.md](relay.md).
+Scope: worker setup and control subcommands: `worker init`, `login`, `scaffold`, `add-repo`, `add` (including `--after` dependencies), `cancel`, `connect` (validation and Sentry), `run-now`, `worker proposals`, and the `devintern mcp` server that feeds it. Relay `connect` targets live in [relay.md](relay.md).
 
 Status values are defined in the [coverage index](../coverage-matrix.md#status-legend).
 
@@ -229,6 +229,30 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Evidence: `tests/local/worker-init-trackers-more.test.ts` ("… fake Trello …", "… fake Azure DevOps …", "… fake Asana …"), shared helpers in `helpers/worker-init-trackers.ts`. Each fake is started with random per-run credentials (any other gets the provider's 401) and the credentials go only through a 0600 `--env-file`. Trello (`providers/fake-trello.ts`, `TRELLO_API_BASE_URL` in the child environment): a wrong token exits 1 with `result: "failure"`, `filesWritten: []`, a failed `tracker-auth` check "Trello rejected the credentials (HTTP 401): Trello API error (401): invalid token" with the `Check TRELLO_API_KEY, TRELLO_API_TOKEN` hint, the `query` check `skipped`, a `fix-credentials` next step, no search, and no workspace file; a board short link the fake does not know (`TRELLO_DEFAULT_BOARD_ID`) passes the probe, then the board lookup gets Trello's plain-text 404 and the `query` check fails ("Trello API error (404): The requested resource was not found.", the `Fix [defaults].task_query …` hint, `fix-query` and `retry` next steps) with no search and no workspace file; the happy path exits 0 with "Trello accepted TRELLO_API_KEY, TRELLO_API_TOKEN", "2 tasks match", the query in `workspace.toml`, and the token and board id in the 0600 `.env`. Azure DevOps (`providers/fake-azure-devops.ts`, `DEVINTERN_E2E_FAKE_AZURE_DEVOPS=1` in the child environment, `AZURE_DEVOPS_BASE_URL` in the `--env-file`): a wrong PAT gets the bare 401 ("Azure DevOps rejected the credentials (HTTP 401)", the `Check AZURE_DEVOPS_ORG, AZURE_DEVOPS_PAT, AZURE_DEVOPS_PROJECT` hint), no WIQL runs, nothing is written; WIQL the fake rejects with a TF51005 400 fails the `query` check with nothing written; the happy path saves the WIQL and PAT ("2 tasks match"); a wrong PAT with `--yes` on the saved workspace exits 1 and leaves `workspace.toml` and `.env` byte-identical. Asana (`providers/fake-asana.ts`, `DEVINTERN_E2E_FAKE_ASANA=1` and `ASANA_API_BASE_URL` in the child environment): a wrong token gets Asana's 401 `Not Authorized` body ("Asana rejected the credentials (HTTP 401)", the `Check ASANA_API_TOKEN` hint), no project listing runs, nothing is written; a `project:<gid>` the token cannot see passes the probe and fails the `query` check with a 404 and nothing written (the product filters Asana tasks locally, so this is the closest rejected query); the happy path saves the query and token ("2 tasks match"). Secrets (and the Basic-encoded PAT) never appear raw or URL-encoded in stdout or stderr, no output has a stack trace, a rejected-only token is in no file except the test's own `--env-file`, and the refusing proxy sees zero requests (no `CONNECT api.trello.com`, `dev.azure.com`, or `app.asana.com`) (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
 - Missing: GitHub Issues (`blocked`: its client hardcodes `https://api.github.com`, so no loopback fake can stand in; prerequisite: a test-only, loopback-only base URL override like `DEVINTERN_E2E_FAKE_AZURE_DEVOPS`); a Trello search the API rejects with 400 (covered for `worker doctor` only); an Azure DevOps project that does not exist (`AZURE_DEVOPS_PROJECT`; the fake answers it with a routing 404, not Azure's `TF200016` body); the `--yes` byte-identical rollback for Trello and Asana (only Azure DevOps, Jira here); a probe timeout; text-mode output; live API drift. The Asana unknown-project 404 body is the fake's diagnostic in Asana's `errors` array shape, not Asana's exact message. Observed (unconfirmed intent): as with `LINEAR_API_URL`, `TRELLO_API_BASE_URL` placed only in the `--env-file` is ignored by the init probe, which then goes to `api.trello.com`; behind the refusing proxy that run reported `tracker-auth` as "Trello rejected the credentials (HTTP 403): Proxy refused to open a tunnel: 403 Forbidden", so a proxy or network refusal with a 403 is worded as a credential rejection (not asserted). `AZURE_DEVOPS_BASE_URL` in the `--env-file` is honored once the opt-in is in the process environment. The Azure DevOps 401 message ends in an empty body (`Azure DevOps API error (401):`).
 - Last reviewed: 2026-12-01
+
+### devintern mcp: stdio handshake, tools/list, delegate_task, get_task, list_my_tasks, cancel_task
+
+- Surface: `devintern mcp` (external dependency: `@modelcontextprotocol/sdk` and what MCP clients send)
+- Status: `default`
+- Evidence: `tests/local/mcp-delegation.test.ts` ("MCP-1 …") with the hand-framed stdio client in `helpers/mcp-client.ts`, no worker daemon. `initialize` reports server name `devintern`; `tools/list` includes `delegate_task`, `wait_for_tasks`, `list_my_tasks`, `get_task`, `update_task`, `cancel_task`, `propose_task`, `propose_workspace_change`, `get_queue`, and `list_runs`. `delegate_task` with a repo, title, body, and idempotency key returns a `local-…` task key with `deduplicated: false`; `worker queue --json` and `worker task show <key> --json` show it pending with that title and body; a second call with the same key returns the same key with `deduplicated: true` and no second row. `get_task` returns the full brief, `list_my_tasks` with the key prefix returns exactly that task, `cancel_task` returns `outcome: "cancelled"`, and `task show` then reports `cancelled`. An unknown repo and a 20,001-character body each return `isError` with a readable message, the server keeps answering `tools/list`, and nothing is enqueued. Every stdout line of the server across the session is a JSON-RPC 2.0 message (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
+- Missing: `wait_for_tasks` against a running worker and its progress notifications; `update_task`; the read tools' payloads (only their presence in `tools/list`); `--connect` bridge relay; a real MCP client (Claude Code, Codex) and SDK version drift beyond the handshake.
+- Last reviewed: 2026-12-03
+
+### devintern mcp: allow_direct_delegation = false routes to propose_task, and worker proposals list/show/apply/discard
+
+- Surface: `devintern mcp` and `devintern worker proposals`
+- Status: `default`
+- Evidence: `tests/local/mcp-delegation.test.ts` ("MCP-2 …"), no worker daemon. With `[mcp] allow_direct_delegation = false`, `delegate_task` is an `isError` result that names `propose_task` and nothing is enqueued. Within the same server session, removing the setting lets the next `delegate_task` enqueue and restoring it refuses the next one again (read on every call). Two `propose_task` proposals appear in `worker proposals list --json`; `show <id> --json` returns kind `task` with repo, title, and body; `apply <id> --json` marks it `applied` and the task key in its result shows up in `worker queue --json`; a second `apply <id>` exits 1 with `code: "not_pending"` and enqueues nothing; `discard <id>` removes the other one from the pending list (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
+- Missing: `propose_run_automation` and its apply through a running worker's dashboard; an interrupted (stale `applying`) apply; text-mode `worker proposals` output.
+- Last reviewed: 2026-12-03
+
+### devintern mcp: propose_workspace_change, then worker proposals apply writes workspace.toml (stale and secret-moving proposals refused)
+
+- Surface: `devintern mcp` and `devintern worker proposals`
+- Status: `default`
+- Evidence: `tests/local/mcp-delegation.test.ts` ("MCP-3 …"), no worker daemon, with a fake inline secret in the repo's `[repos.env]`. `get_workspace_config` returns the text with that secret as `__DEVINTERN_SECRET_1__`. A proposal that moves the placeholder to another env key is refused at propose time ("used somewhere new") and stores nothing. A `max_concurrency` 1 → 2 edit is stored with a diff, and `worker proposals apply <id> --json` reports `reload: "no_worker"` and leaves `workspace.toml` equal to the original with exactly that line changed. A proposal made against the old `baseHash` is refused at propose time; a proposal whose `workspace.toml` the user edits before apply exits 1 with `code: "conflict"` and the file keeps the user's edit. The fake secret never appears in any MCP result, the server's stdout or stderr, or the `worker proposals` output (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
+- Missing: apply with a running worker (live reload applied, rejected, or restart required); URL-credential secrets moving host; `validate_workspace_config` errors; `[assistant] auto_apply`.
+- Last reviewed: 2026-12-03
 
 ## Backlog
 
@@ -597,4 +621,25 @@ redaction. The e2e-local workflow runs it after the local suite.
 ```sh
 bun run --filter @getdevintern/code build
 bun run --filter @devintern/e2e test:docker
+```
+
+### `devintern mcp` delegation and proposals
+
+`tests/local/mcp-delegation.test.ts` starts `bun <cliPath> mcp --workspace
+<tmp workspace>` from the built CLI and talks newline-delimited JSON-RPC over
+stdio through `helpers/mcp-client.ts`, a minimal hand-written client (the e2e
+package does not depend on `@modelcontextprotocol/sdk`). The client keeps every
+raw stdout line, and each test asserts all of them are JSON-RPC 2.0 messages;
+stderr is printed only when a test fails. The workspace and local bare remote
+come from `WorkerFixture` (`prepare()` only, the daemon is never started), with
+the isolated environment, and license, update, and telemetry checks off.
+Results are cross-checked with `worker queue`, `worker task show`, and
+`worker proposals` `--json` output. MCP-3 uses an obviously fake inline secret
+and asserts it never appears in any captured output. The server is closed by
+ending its stdin (killed after 5 s) and the fixture root is removed in
+`finally`. No network, credentials, or agent run are needed.
+
+```sh
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test
 ```

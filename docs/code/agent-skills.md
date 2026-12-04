@@ -131,6 +131,8 @@ A coding agent can hand agreed work to the worker without shelling out to `devin
 | `list_my_tasks`  | Lists earlier delegated tasks with their status and a short result, filtered by the delegating run, an idempotency-key prefix, or age                                             |
 | `get_task`       | The full brief, state, and result of one task                                                                                                                                      |
 
+A failed call returns `isError` with `{ errorCode, message, nextSteps }` as `structuredContent`, the same codes and next steps as the CLI's `--json` failures. See [Delegation Errors and Exit Codes](./delegation-errors.md).
+
 When the agent runs inside a DevIntern task, the tasks it delegates are recorded under that run, as with `worker add`.
 
 To make every task wait for your review instead, turn off direct delegation in `workspace.toml`. The agent then gets an error that points it to `propose_task`:

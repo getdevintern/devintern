@@ -34,6 +34,8 @@ const WRITE_ROUTES: Array<{ path: string; level: DashboardAccessLevel }> = [
   { path: "/api/notifications/mute", level: "act" },
   { path: "/api/notifications/unmute", level: "act" },
   { path: "/api/notifications/1/resolve", level: "act" },
+  { path: "/api/plans/plan_0123456789/enqueue", level: "act" },
+  { path: "/api/plans/plan_0123456789/cancel", level: "act" },
   { path: "/api/tasks", level: "act" },
   { path: "/api/tasks/local-x/cancel", level: "act" },
   { path: "/api/tasks/local-x/resume", level: "act" },

@@ -85,11 +85,6 @@
     "complexity": 1,
     "max-lines-per-function": 1
   },
-  "packages/code/src/lib/agent/run-harness.ts": {
-    "max-depth": 4,
-    "max-lines-per-function": 3,
-    "max-statements": 1
-  },
   "packages/code/src/lib/agent/sandbox.ts": {
     "complexity": 1
   },
@@ -264,7 +259,6 @@
   },
   "packages/code/src/lib/review/auto-review-loop.ts": {
     "complexity": 1,
-    "max-lines": 1,
     "max-lines-per-function": 1,
     "max-statements": 1
   },
@@ -388,8 +382,7 @@
     "complexity": 1
   },
   "packages/code/src/lib/workspace/add-command.ts": {
-    "complexity": 2,
-    "max-lines": 1
+    "complexity": 2
   },
   "packages/code/src/lib/workspace/config-error-monitors.ts": {
     "complexity": 1
@@ -412,9 +405,6 @@
   },
   "packages/code/src/lib/workspace/init.ts": {
     "max-lines": 1
-  },
-  "packages/code/src/lib/workspace/injected-acquirer.ts": {
-    "complexity": 1
   },
   "packages/code/src/lib/workspace/injected-enqueue.ts": {
     "complexity": 1

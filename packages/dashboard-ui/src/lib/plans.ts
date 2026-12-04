@@ -1,0 +1,198 @@
+/**
+ * Client side of the dashboard's plan API (`/api/plans/*`): the response
+ * types, the enqueue and cancel calls, and the dependency outline the plan
+ * card and plan page both render.
+ *
+ * Mirrors `packages/code/src/lib/plans/plan-view.ts`; responses to the POST
+ * calls are parsed into {@link PlanActionResult} where they cross into the UI.
+ */
+
+export const PLANS_URL = "/api/plans";
+
+export function planUrl(planId: string): string {
+  return `${PLANS_URL}/${encodeURIComponent(planId)}`;
+}
+
+export type PlanStatus = "draft" | "active" | "completed" | "cancelled";
+
+export type PlanTaskStatus =
+  | "not_enqueued"
+  | "pending"
+  | "running"
+  | "done"
+  | "failed"
+  | "cancelled"
+  | "pruned";
+
+export interface PlanProgress {
+  total: number;
+  done: number;
+  settled: number;
+}
+
+export interface PlanSummary {
+  id: string;
+  title: string;
+  status: PlanStatus;
+  createdBy: string;
+  createdAt: number;
+  updatedAt: number;
+  progress: PlanProgress;
+}
+
+export interface PlansResponse {
+  plans: PlanSummary[];
+}
+
+export interface PlanTaskResult {
+  outcome: string;
+  prUrl?: string;
+  prState?: string;
+  runId?: number;
+  error?: string;
+}
+
+export interface PlanTaskView {
+  localId: string;
+  title: string;
+  repo: string;
+  dependsOn: string[];
+  dependencyMode?: string;
+  taskKey?: string;
+  status: PlanTaskStatus;
+  waitingReason?: string;
+  dependencyState?: string;
+  result?: PlanTaskResult;
+}
+
+export interface PlanEvent {
+  id: number;
+  at: number;
+  kind: string;
+  actor: string;
+  detail: Record<string, unknown>;
+}
+
+export interface PlanView extends PlanSummary {
+  goal: string;
+  contract: string;
+  warnings: string[];
+  tasks: PlanTaskView[];
+  events: PlanEvent[];
+}
+
+/** Outcome of an enqueue or cancel request. */
+export type PlanActionResult =
+  | { ok: true; status: PlanStatus; message: string }
+  | { ok: false; error: string };
+
+const STATUSES: readonly string[] = ["draft", "active", "completed", "cancelled"];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+async function postPlanAction(
+  planId: string,
+  action: "enqueue" | "cancel",
+  describe: (body: Record<string, unknown>) => string,
+): Promise<PlanActionResult> {
+  let response: Response;
+  try {
+    response = await fetch(`${planUrl(planId)}/${action}`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+  } catch (cause) {
+    return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+  }
+  const body: unknown = await response.json().catch(() => null);
+  const record = isRecord(body) ? body : {};
+  const status = typeof record.status === "string" ? record.status : "";
+  if (response.ok && STATUSES.includes(status)) {
+    return { ok: true, status: status as PlanStatus, message: describe(record) };
+  }
+  const error = typeof record.error === "string" ? record.error : `HTTP ${response.status}`;
+  return { ok: false, error };
+}
+
+function count(value: unknown): number {
+  return Array.isArray(value) ? value.length : 0;
+}
+
+/** Enqueue a draft plan: every task is queued, or none. Safe to repeat. */
+export function enqueuePlan(planId: string): Promise<PlanActionResult> {
+  return postPlanAction(planId, "enqueue", (body) => {
+    const tasks = count(body.tasks);
+    const noun = tasks === 1 ? "task" : "tasks";
+    return body.alreadyEnqueued === true
+      ? `Already enqueued (${tasks} ${noun})`
+      : `Enqueued ${tasks} ${noun}`;
+  });
+}
+
+/** Cancel a plan: pending tasks are withdrawn, running ones keep going. */
+export function cancelPlan(planId: string): Promise<PlanActionResult> {
+  return postPlanAction(planId, "cancel", (body) => {
+    const cancelled = count(body.cancelled);
+    const running = count(body.running);
+    return running > 0
+      ? `Cancelled ${cancelled} pending, ${running} still running`
+      : `Cancelled ${cancelled} pending`;
+  });
+}
+
+/** The tasks a card or page lists, as far as the outline needs them. */
+export interface OutlineTask {
+  localId: string;
+  dependsOn: string[];
+}
+
+/** One line of the dependency outline. */
+export interface OutlineEntry<T extends OutlineTask> {
+  task: T;
+  /** Length of the longest dependency chain above the task; 0 for a root. */
+  depth: number;
+}
+
+/**
+ * The tasks as an indented list: each task follows the tasks it depends on,
+ * indented by how deep its longest dependency chain is. Unknown ids and cycles
+ * are ignored, so a malformed plan still renders.
+ */
+export function dependencyOutline<T extends OutlineTask>(tasks: readonly T[]): OutlineEntry<T>[] {
+  const byId = new Map(tasks.map((task) => [task.localId, task]));
+  const depths = new Map<string, number>();
+  const depthOf = (task: T, path: Set<string>): number => {
+    const known = depths.get(task.localId);
+    if (known !== undefined) return known;
+    path.add(task.localId);
+    let depth = 0;
+    for (const id of task.dependsOn) {
+      const dep = byId.get(id);
+      if (dep && !path.has(id)) depth = Math.max(depth, depthOf(dep, path) + 1);
+    }
+    path.delete(task.localId);
+    depths.set(task.localId, depth);
+    return depth;
+  };
+  const entries = tasks.map((task) => ({ task, depth: depthOf(task, new Set()) }));
+  // Depth-first from each task in proposal order, dependencies before dependents.
+  const placed = new Set<string>();
+  const ordered: OutlineEntry<T>[] = [];
+  const place = (entry: OutlineEntry<T>, path: Set<string>): void => {
+    if (placed.has(entry.task.localId) || path.has(entry.task.localId)) return;
+    path.add(entry.task.localId);
+    for (const id of entry.task.dependsOn) {
+      const dep = entries.find((candidate) => candidate.task.localId === id);
+      if (dep) place(dep, path);
+    }
+    path.delete(entry.task.localId);
+    placed.add(entry.task.localId);
+    ordered.push(entry);
+  };
+  for (const entry of entries) place(entry, new Set());
+  return ordered;
+}

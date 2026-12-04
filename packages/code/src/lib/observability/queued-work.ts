@@ -439,6 +439,17 @@ function dependencyKeys(item: QueuedWorkItem): string[] {
 }
 
 /**
+ * The mode an item evaluates one dependency link in: a dependency in another
+ * repo always waits for its merge; the rest follow the item's mode.
+ */
+function withDependencyMode(item: QueuedWorkItem, link: TaskLink): TaskLink {
+  if (!item.dependencyMode) return link;
+  // Only the ad-hoc gate evaluates dependencies across repos.
+  const crossRepo = item.kind === "ad-hoc" && link.repo !== undefined && link.repo !== item.repo;
+  return { ...link, mode: crossRepo ? "merged" : item.dependencyMode };
+}
+
+/**
  * Attach resolved dependency links to every item with dependencies, from one
  * batched lookup for the whole list. A key the lookup does not know is
  * served as `unknown`; a failed lookup leaves the items as they were.
@@ -461,7 +472,9 @@ export function attachDependencyLinks(
     if (own.length === 0) return item;
     return {
       ...item,
-      dependencyLinks: own.map((key) => links.get(key) ?? { key, status: "unknown" }),
+      dependencyLinks: own.map((key) =>
+        withDependencyMode(item, links.get(key) ?? { key, status: "unknown" }),
+      ),
     };
   });
 }

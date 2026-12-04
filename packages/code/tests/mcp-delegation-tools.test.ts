@@ -229,6 +229,16 @@ describe("delegate_task", () => {
     });
     expect(unknownRepo.isError).toBe(true);
     expect(textOf(unknownRepo)).toContain('Unknown repo "mobile"');
+    // The same code and next steps as `worker add --json`, as structured content.
+    expect(unknownRepo.structuredContent).toMatchObject({
+      errorCode: "unknown_repo",
+      message: expect.stringContaining('Unknown repo "mobile"'),
+    });
+    // No shell retry: the brief went in on stdin and the agent choice is not a
+    // flag, so `worker add ... --body-file -` would hang or enqueue an empty
+    // brief. The message lists the valid repos to retry delegate_task with.
+    expect(unknownRepo.structuredContent?.nextSteps).toEqual([]);
+    expect(textOf(unknownRepo)).toContain("Valid repos: backend, web");
     const tooLong = await call(client, "delegate_task", {
       repo: "backend",
       title: "X",
@@ -236,6 +246,7 @@ describe("delegate_task", () => {
     });
     expect(tooLong.isError).toBe(true);
     expect(textOf(tooLong)).toContain("Body is too large");
+    expect(tooLong.structuredContent?.errorCode).toBe("body_too_large");
     const badHarness = await call(client, "delegate_task", {
       repo: "backend",
       title: "X",
@@ -244,6 +255,7 @@ describe("delegate_task", () => {
     });
     expect(badHarness.isError).toBe(true);
     expect(textOf(badHarness)).toContain('Unknown harness "nope"');
+    expect(badHarness.structuredContent?.errorCode).toBe("invalid_arguments");
     const unknownAfter = await call(client, "delegate_task", {
       repo: "backend",
       title: "X",
@@ -252,7 +264,45 @@ describe("delegate_task", () => {
     });
     expect(unknownAfter.isError).toBe(true);
     expect(textOf(unknownAfter)).toContain("unknown dependency local-missing");
+    expect(unknownAfter.structuredContent?.errorCode).toBe("unknown_dependency");
     expect(rows(dir)).toHaveLength(0);
+  });
+
+  test("delegate_task and update_task accept a dependency in another repo", async () => {
+    const dir = workspace();
+    client = await connect({ workspaceDir: dir, env: {} });
+    const library = await call(client, "delegate_task", {
+      repo: "backend",
+      title: "Add the date helper",
+      body: "Add it.",
+    });
+    expect(library.isError, textOf(library)).toBeFalsy();
+    const libraryKey = library.structuredContent?.taskKey as string;
+
+    const website = await call(client, "delegate_task", {
+      repo: "web",
+      title: "Use the date helper",
+      body: "Use it.",
+      after: [libraryKey],
+    });
+    expect(website.isError, textOf(website)).toBeFalsy();
+    const websiteKey = website.structuredContent?.taskKey as string;
+    expect(rows(dir).find((row) => row.taskKey === websiteKey)?.dependsOn).toEqual([libraryKey]);
+
+    const removed = await call(client, "update_task", {
+      taskKey: websiteKey,
+      removeAfter: [libraryKey],
+    });
+    expect(removed.isError, textOf(removed)).toBeFalsy();
+    expect(removed.structuredContent).toMatchObject({ outcome: "updated", dependsOn: [] });
+
+    const readded = await call(client, "update_task", { taskKey: websiteKey, after: [libraryKey] });
+    expect(readded.isError, textOf(readded)).toBeFalsy();
+    expect(readded.structuredContent).toMatchObject({
+      outcome: "updated",
+      dependsOn: [libraryKey],
+      dependencyState: "waiting",
+    });
   });
 
   test("allow_direct_delegation = false refuses and names propose_task", async () => {
@@ -266,6 +316,7 @@ describe("delegate_task", () => {
     });
     expect(result.isError).toBe(true);
     expect(textOf(result)).toContain("propose_task");
+    expect(result.structuredContent?.errorCode).toBe("delegation_disabled");
     expect(rows(dir)).toHaveLength(0);
     // propose_task still works.
     const proposal = await call(client, "propose_task", {

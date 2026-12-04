@@ -81,6 +81,10 @@ export function buildInjectedTaskAcquirer(
             : undefined,
           resolveBranchHead: (repo: string, branch: string) =>
             remoteHead(deps.config, deps.repoManager, repo, branch),
+          // Live config: a reload that removes a dependency's repo blocks its
+          // cross-repo dependents instead of leaving them waiting forever.
+          isRepoRegistered: (repo: string) =>
+            deps.config.repos.some((candidate) => candidate.name === repo),
         }),
     runDbPath: workspaceDbPath(deps.workspaceDir),
     execute: async (task, queueClaim, options) => {

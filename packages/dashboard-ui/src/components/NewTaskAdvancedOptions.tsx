@@ -209,8 +209,9 @@ function DependencyOptions<T extends AdvancedTaskFields>({
           disabled={submitting}
         />
         <FieldDescription>
-          Ad-hoc task keys in the same repository, separated by commas. The task starts after they
-          finish, like <code>worker add --after</code>.
+          Ad-hoc task keys from any repository in the workspace, separated by commas. The task
+          starts after they finish, like <code>worker add --after</code>; a task in another
+          repository is waited on until its PR merges.
         </FieldDescription>
       </Field>
 
