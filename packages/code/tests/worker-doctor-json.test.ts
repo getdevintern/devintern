@@ -15,6 +15,49 @@ const ok = (id: string, label = id): ReadinessCheck => ({
   detail: "fine",
 });
 
+const repoPlan = (name: string) => ({ name }) as never;
+const withRepos = (...names: string[]) => ({
+  ...options,
+  plan: { repos: names.map(repoPlan) } as never,
+});
+
+describe("try-first-task", () => {
+  test("is the last step when setup is ready or complete and a repository exists", () => {
+    const ready = buildWorkerDoctorReport([ok("repo")], withRepos("app"));
+    expect(ready.nextSteps.map((step) => step.id)).toEqual(["service", "try-first-task"]);
+    const step = ready.nextSteps[1]!;
+    expect(step.command).toContain("devintern worker add --title");
+    expect(step.command).not.toContain("--repo");
+
+    const complete = buildWorkerDoctorReport(
+      [{ ...ok("worker"), detail: "running (pid 42)" }],
+      withRepos("app", "web"),
+    );
+    expect(complete.setup).toBe("complete");
+    expect(complete.nextSteps.map((s) => s.id)).toEqual(["try-first-task"]);
+    expect(complete.nextSteps[0]?.command).toContain("--repo app");
+  });
+
+  test("is absent without a repository, and for action_required and not_ready", () => {
+    expect(buildWorkerDoctorReport([ok("repo")], options).nextSteps.map((s) => s.id)).toEqual([
+      "service",
+    ]);
+    const action = buildWorkerDoctorReport(
+      [{ id: "entitlement", label: "License", status: "action", detail: "sign in" }],
+      withRepos("app"),
+    );
+    expect(action.setup).toBe("action_required");
+    const failed = buildWorkerDoctorReport(
+      [{ id: "repo", label: "Repo", status: "fail", detail: "no access" }],
+      withRepos("app"),
+    );
+    expect(failed.setup).toBe("not_ready");
+    for (const report of [action, failed]) {
+      expect(report.nextSteps.map((s) => s.id)).not.toContain("try-first-task");
+    }
+  });
+});
+
 describe("buildWorkerDoctorReport", () => {
   test("ready: success, exit 0, checks use the init shape, the service is offered", () => {
     const report = buildWorkerDoctorReport([ok("repo", "Repository access")], options);
