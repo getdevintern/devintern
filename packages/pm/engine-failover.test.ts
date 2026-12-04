@@ -221,6 +221,44 @@ describe("engine harness failover on usage limits", () => {
     expect(stderr).toHaveLength(0);
   });
 
+  test("an auth failure fails over to the next harness", async () => {
+    const { calls, runAgent } = scriptedRunner({
+      a: () => ({ exitCode: 1, stderr: "Failed to refresh token: please sign in again" }),
+      b: () => ({ stdout: GOOD }),
+    });
+    const { run } = await generate(stubConfig([entry("b", "/bin/b")]), runAgent);
+
+    expect(await run()).toEqual({ summary: "Title", description: "Body" });
+    expect(calls.map((c) => c.harness)).toEqual(["a", "b"]);
+    expect(stderr[0]).toContain("not signed in");
+    // sticky index moved to b, so the next call starts there
+    await run();
+    expect(calls.map((c) => c.harness)).toEqual(["a", "b", "b"]);
+  });
+
+  test("auth failure on every harness surfaces the last sign-in message", async () => {
+    const auth = { exitCode: 1, stderr: "HTTP 401 Unauthorized" };
+    const { calls, runAgent } = scriptedRunner({ a: () => auth, b: () => auth });
+    const { run } = await generate(stubConfig([entry("b", "/bin/b")]), runAgent);
+
+    const error = await catchError(run());
+    expect(error).toBeInstanceOf(EngineError);
+    expect((error as EngineError).detail).toContain("b agent is not signed in");
+    expect(calls.map((c) => c.harness)).toEqual(["a", "b"]);
+  });
+
+  test("stdout mentioning 401 on a plain failure does not fail over", async () => {
+    const { calls, runAgent } = scriptedRunner({
+      a: () => ({ exitCode: 1, stdout: "401 Unauthorized story", stderr: "boom" }),
+      b: () => ({ stdout: GOOD }),
+    });
+    const { run } = await generate(stubConfig([entry("b", "/bin/b")]), runAgent);
+
+    const error = await catchError(run());
+    expect((error as EngineError).detail).toBe("boom");
+    expect(calls.map((c) => c.harness)).toEqual(["a"]);
+  });
+
   test("the strict-JSON retry and later calls stay on the fallback", async () => {
     const { calls, runAgent } = scriptedRunner({
       a: () => "limit",
