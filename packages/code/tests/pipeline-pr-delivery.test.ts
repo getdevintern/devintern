@@ -16,7 +16,12 @@ import { runContext } from "../src/lib/cli/context";
 import type { PrDeliveryFailure } from "../src/lib/cli/context";
 import { RUN_ORIGIN_ENV } from "../src/lib/observability/analytics";
 import { getRetryState, recordIncompleteAttempt } from "../src/lib/state/retry-state";
-import { RunStore, beginRun, getActiveRunContext } from "../src/lib/state/run-recorder";
+import {
+  RunStore,
+  beginRun,
+  getActiveRunContext,
+  noteRunFailure,
+} from "../src/lib/state/run-recorder";
 import { WorkerState } from "../src/lib/state/worker-state";
 import { prDeliveryFailuresKey } from "../src/lib/task/actioned-without-pr";
 import { settleImplementationRun } from "../src/lib/task/pipeline";
@@ -255,6 +260,76 @@ describe("settleImplementationRun for a stacked run whose base closed", () => {
     expect(run?.outcomeReason).toBe(`implementation handed back to a human: ${reason}`);
     // Not settled through the delivered path: the ticket is not marked actioned.
     expect(workerMeta("PROJ-STACK2").actioned).toBe(false);
+  });
+});
+
+describe("settleImplementationRun for a delivery halt", () => {
+  function startHalted(taskKey: string, deliveryHalt: string | undefined): number {
+    beginRun({ origin: "task", taskKey });
+    const runId = getActiveRunContext()!.id;
+    runContext.activeTaskContext = {
+      taskKey,
+      tracker: trackerStub(),
+      projectKey: "PROJ",
+      movedToInProgress: true,
+      ...(deliveryHalt === undefined ? {} : { deliveryHalt }),
+    };
+    return runId;
+  }
+
+  test("escalates and keeps a markdown task out of Done when the summary file is missing", async () => {
+    const doneCalls: string[] = [];
+    const runId = startHalted("PROJ-HALT", "Verification failed twice: ENOSPC");
+
+    await settleImplementationRun({
+      tracker: markdownTrackerStub(doneCalls),
+      task: task as never,
+      workflowKey: "PROJ-HALT",
+      taskDir: workDir,
+      incomplete: false,
+      outcome: undefined,
+    });
+
+    const run = readRun(runId);
+    expect(run?.status).toBe("escalated");
+    expect(run?.outcomeReason).toBe("implementation incomplete; handed back to a human");
+    expect(doneCalls).toEqual([]);
+  });
+
+  test("a failure noted at the verify stage still wins over the default class", async () => {
+    const runId = startHalted("PROJ-HALT2", "Verification failed twice");
+    noteRunFailure({ outcomeClass: "internal", stage: "verify", cause: "ENOSPC" });
+
+    await settleImplementationRun({
+      tracker: trackerStub(),
+      task: task as never,
+      workflowKey: "PROJ-HALT2",
+      taskDir: workDir,
+      incomplete: true,
+      outcome: undefined,
+    });
+
+    const run = readRun(runId);
+    expect(run?.status).toBe("escalated");
+    expect(run?.outcomeClass).toBe("internal");
+    expect(run?.outcomeReason).toBe("verify: ENOSPC");
+  });
+
+  test("without a halt a clean run still succeeds and marks the markdown task Done", async () => {
+    const doneCalls: string[] = [];
+    const runId = startHalted("PROJ-OK", undefined);
+
+    await settleImplementationRun({
+      tracker: markdownTrackerStub(doneCalls),
+      task: task as never,
+      workflowKey: "PROJ-OK",
+      taskDir: workDir,
+      incomplete: false,
+      outcome: undefined,
+    });
+
+    expect(readRun(runId)?.status).toBe("succeeded");
+    expect(doneCalls).toEqual(["PROJ-OK"]);
   });
 });
 

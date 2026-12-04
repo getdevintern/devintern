@@ -303,7 +303,10 @@ export async function settleImplementationRun(input: {
   outcome: ReturnType<typeof readImplementationReport>["outcome"];
 }): Promise<void> {
   const { tracker, task, workflowKey, taskDir, outcome } = input;
-  const implementationIncomplete = input.incomplete;
+  // The in-memory halt flag backs up the incomplete-summary file, which may
+  // have failed to write.
+  const implementationIncomplete =
+    input.incomplete || runContext.activeTaskContext?.deliveryHalt !== undefined;
   // The agent's own outcome marker decides between success and escalation
   // for a clean run, and a requested PR that failed after the push turns it
   // into a failure. Resolve it before any tracker transition so a blocked or
@@ -323,7 +326,11 @@ export async function settleImplementationRun(input: {
       : { status: "succeeded", reason: noopDeliveryReason },
     runContext.activeTaskContext?.prDeliveryFailure?.message,
   );
-  if (isMarkdownTaskTracker(tracker) && disposition.status === "succeeded") {
+  if (
+    isMarkdownTaskTracker(tracker) &&
+    disposition.status === "succeeded" &&
+    !implementationIncomplete
+  ) {
     await tracker.markDoneIfSuccessful(workflowKey, taskDir);
   }
   // A closed stacked base escalates even without the incomplete summary (skipped during shutdown).
