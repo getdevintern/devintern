@@ -123,8 +123,10 @@ export function registerWorkspaceTools(server: McpServer, ctx: McpContext): void
     {
       title: "Get env status",
       description:
-        "Names of the env keys set in each scope (shared .env, env_file, inline env) and whether " +
-        "the credentials each tracker, code host, and error monitor needs are set. Never returns values.",
+        "Are the credentials and tools the worker needs set up? Returns the names of the env keys set " +
+        "in each scope (shared .env, env_file, inline env) and whether the credentials each tracker, " +
+        "code host, and error monitor needs are set. Never returns values. Use get_usage_status for " +
+        "agent rate limits and get_overview for overall health.",
       inputSchema: {},
       outputSchema: EnvStatusOutput,
       annotations: READ_ONLY,
@@ -136,8 +138,10 @@ export function registerWorkspaceTools(server: McpServer, ctx: McpContext): void
     {
       title: "Get usage status",
       description:
-        "Whether each agent harness is paused by a usage limit and until when, whether the whole " +
-        "chain is paused, and the remaining daily caps. Works while the worker runs elsewhere.",
+        "Is an agent rate-limited? Returns whether each agent harness is paused by a usage limit and " +
+        "until when, whether the whole chain is paused, and the remaining daily caps. Works while the " +
+        "worker runs elsewhere. Use get_env_status for missing credentials and get_overview for " +
+        "overall health.",
       inputSchema: {},
       outputSchema: UsageStatusOutput,
       annotations: READ_ONLY,
