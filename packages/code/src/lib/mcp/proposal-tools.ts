@@ -14,11 +14,11 @@ import {
 } from "../proposals/propose";
 import type { ProposeOutcome } from "../proposals/propose";
 import { toProposalView } from "../proposals/view";
-import { ProposalStore } from "../state/proposals";
+import { PROPOSAL_STATUSES, ProposalStore } from "../state/proposals";
 import type { Proposal } from "../state/proposals";
 import { MAX_INJECTED_BODY_CHARS } from "../workspace/injected-enqueue";
 import { workspaceDbPath } from "../workspace/paths";
-import { jsonResult, PROPOSES, READ_ONLY } from "./tool-result";
+import { codedError, jsonResult, PROPOSES, READ_ONLY, withToolError } from "./tool-result";
 import type { McpContext } from "./tool-result";
 
 const ProposalOutput = z.looseObject({
@@ -33,6 +33,8 @@ const Rationale = z
   .string()
   .max(4000)
   .describe("Why this change, in one or two sentences for the reviewer");
+
+const CHECK_OUTCOME = " Check the outcome later with get_proposal.";
 
 const NEXT_STEP = "A person reviews and applies it with `devintern worker proposals apply <id>`.";
 
@@ -90,7 +92,8 @@ function registerProposeWorkspaceChange(server: McpServer, ctx: McpContext): voi
       description:
         "Propose a full replacement workspace.toml. It is validated first (invalid configs are " +
         "rejected with the errors) and stored as a pending proposal with a unified diff; nothing " +
-        "is applied. baseHash must be the one get_workspace_config returned.",
+        "is applied. baseHash must be the one get_workspace_config returned." +
+        CHECK_OUTCOME,
       inputSchema: {
         toml: z.string().describe("Full new workspace.toml text, secret placeholders unchanged"),
         baseHash: z
@@ -134,7 +137,8 @@ function registerProposeTask(server: McpServer, ctx: McpContext): void {
       title: "Propose task",
       description:
         "Propose a one-off task for a workspace repo (what `devintern worker add` enqueues). " +
-        "The repo is checked against [[repos]]; nothing is enqueued until a person applies it.",
+        "The repo is checked against [[repos]]; nothing is enqueued until a person applies it." +
+        CHECK_OUTCOME,
       inputSchema: {
         repo: z.string().min(1).describe("[[repos]] name"),
         title: z.string().min(1).max(200),
@@ -161,7 +165,8 @@ function registerProposeRunAutomation(server: McpServer, ctx: McpContext): void 
       title: "Propose automation run",
       description:
         "Propose one manual run of a configured automation (the dashboard's Run now). The id is " +
-        "checked against list_automations; nothing runs until a person applies it.",
+        "checked against list_automations; nothing runs until a person applies it." +
+        CHECK_OUTCOME,
       inputSchema: {
         automationId: z.string().min(1).describe("Automation id from list_automations"),
         rationale: Rationale.optional(),
@@ -176,10 +181,72 @@ function registerProposeRunAutomation(server: McpServer, ctx: McpContext): void 
   );
 }
 
+const ProposalDocument = z.looseObject({
+  id: z.string(),
+  kind: z.string(),
+  status: z.string(),
+  outcome: z.looseObject({ state: z.string() }),
+});
+
+function registerGetProposal(server: McpServer, ctx: McpContext): void {
+  server.registerTool(
+    "get_proposal",
+    {
+      title: "Get proposal",
+      description:
+        "One proposal with its kind, status, timestamps, and outcome: outcome.state is pending, " +
+        "applying, applied, discarded, failed (pending after a failed apply; outcome.error says " +
+        "why, e.g. a baseHash conflict) or stale (an interrupted apply). Applied task proposals " +
+        "carry outcome.taskKey, automation runs outcome.runId when recorded, config changes " +
+        "outcome.configHash and outcome.reload. Read-only; a person applies or discards.",
+      inputSchema: {
+        proposalId: z
+          .string()
+          .min(1)
+          .max(100)
+          .describe("Proposal id (`p_…`) from a propose_* tool"),
+      },
+      outputSchema: withToolError(z.looseObject({ proposal: ProposalDocument })),
+      annotations: READ_ONLY,
+    },
+    ({ proposalId }) => {
+      const proposal = withStore(ctx, (store) => store.get(proposalId));
+      return proposal
+        ? jsonResult({ proposal: toProposalView(proposal) })
+        : codedError(ctx, "not_found", `proposal ${proposalId} not found`);
+    },
+  );
+}
+
+function registerListProposals(server: McpServer, ctx: McpContext): void {
+  server.registerTool(
+    "list_proposals",
+    {
+      title: "List proposals",
+      description:
+        "Proposals, newest first, optionally only one stored status (pending, applying, applied, " +
+        "discarded). Each entry has the same fields as get_proposal; a failed apply shows as " +
+        "pending with outcome.state failed.",
+      inputSchema: {
+        status: z.enum(PROPOSAL_STATUSES).optional().describe("Only proposals with this status"),
+        limit: z.number().int().min(1).max(100).default(20).describe("Page size (default 20)"),
+      },
+      outputSchema: withToolError(z.looseObject({ proposals: z.array(ProposalDocument) })),
+      annotations: READ_ONLY,
+    },
+    ({ status, limit }) =>
+      jsonResult({
+        proposals: withStore(ctx, (store) => store.list({ status, limit })).map(toProposalView),
+      }),
+  );
+}
+
 /** Register the validation and proposal tools. */
 export function registerProposalTools(server: McpServer, ctx: McpContext): void {
   registerValidate(server, ctx);
   registerProposeWorkspaceChange(server, ctx);
   registerProposeTask(server, ctx);
   registerProposeRunAutomation(server, ctx);
+  registerGetProposal(server, ctx);
+  registerListProposals(server, ctx);
 }

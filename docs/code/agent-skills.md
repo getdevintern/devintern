@@ -118,6 +118,7 @@ The server reads the default workspace (`~/.devintern`, or `DEVINTERN_WORKSPACE_
 | `get_usage_status`                                                                                                                                | Whether an agent harness is paused by a usage limit and until when, and the daily caps left                                       |
 | `validate_workspace_config`                                                                                                                       | Checks a full `workspace.toml` the way a live reload would, without saving it                                                     |
 | `propose_workspace_change`, `propose_task`, `propose_run_automation`                                                                              | Store a proposal: a validated config edit with its diff, a one-off task, or a manual automation run                               |
+| `get_proposal`, `list_proposals` | Read-only follow-up: a proposal's status and outcome (applied, discarded, failed with the error, stale; the created task key or config hash), and proposals newest first with an optional status filter |
 | `get_task`, `update_task`, `cancel_task`, `clear_harness_limit`                                                                                   | Same as `devintern worker task show\|update`, `worker cancel`, and `worker harness clear-limit` (see [Delegation](delegation.md)) |
 
 ### Delegate tasks through MCP
