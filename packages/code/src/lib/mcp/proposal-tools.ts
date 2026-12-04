@@ -137,11 +137,18 @@ function registerProposeTask(server: McpServer, ctx: McpContext): void {
         "The repo is checked against [[repos]]; nothing is enqueued until a person applies it.",
       inputSchema: {
         repo: z.string().min(1).describe("[[repos]] name"),
-        title: z.string().min(1).max(200),
+        title: z.string().min(1).max(200).describe("Short task title (at most 200 characters)"),
         body: z
           .string()
           .describe(`Task description (at most ${MAX_INJECTED_BODY_CHARS} characters)`),
-        idempotencyKey: z.string().min(1).max(200).optional(),
+        idempotencyKey: z
+          .string()
+          .min(1)
+          .max(200)
+          .optional()
+          .describe(
+            "Stable key so a retried proposal returns the same task instead of a second one",
+          ),
         rationale: Rationale.optional(),
       },
       outputSchema: ProposalOutput,

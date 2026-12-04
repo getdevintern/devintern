@@ -224,7 +224,7 @@ function registerDelegateTask(server: McpServer, ctx: McpContext): void {
           ),
         dependencyMode: DependencyMode,
         harness: z.string().optional().describe("Pin the run to this agent harness"),
-        model: z.string().optional(),
+        model: z.string().optional().describe("Pin the run to this model"),
         effort: z.string().optional().describe("Reasoning effort: low, medium, or high"),
       },
       outputSchema: withToolError(
@@ -304,7 +304,10 @@ function registerWaitForTasks(server: McpServer, ctx: McpContext): void {
       description: WAIT_DESCRIPTION,
       inputSchema: {
         taskKeys: TaskKeys,
-        mode: z.enum(["all", "any"]).default("all"),
+        mode: z
+          .enum(["all", "any"])
+          .default("all")
+          .describe("all returns when every task has settled; any as soon as one has"),
         timeoutSeconds: z
           .number()
           .int()
@@ -377,15 +380,32 @@ function registerListMyTasks(server: McpServer, ctx: McpContext): void {
       title: "List my delegated tasks",
       description: LIST_DESCRIPTION,
       inputSchema: {
-        parentRunId: z.number().int().positive().optional(),
-        idempotencyKeyPrefix: z.string().min(1).max(200).optional(),
+        parentRunId: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe("Only tasks delegated by this DevIntern run id"),
+        idempotencyKeyPrefix: z
+          .string()
+          .min(1)
+          .max(200)
+          .optional()
+          .describe("Only tasks whose idempotencyKey starts with this prefix"),
         sinceMinutes: z
           .number()
           .int()
           .positive()
           .max(60 * 24 * 90)
-          .optional(),
-        limit: z.number().int().min(1).max(MAX_LISTED_TASKS).default(20),
+          .optional()
+          .describe("Only tasks created in the last this many minutes (at most 90 days)"),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(MAX_LISTED_TASKS)
+          .default(20)
+          .describe("Maximum tasks to return (default 20)"),
       },
       outputSchema: withToolError(
         z.looseObject({

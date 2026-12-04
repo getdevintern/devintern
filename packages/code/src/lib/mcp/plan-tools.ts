@@ -164,8 +164,17 @@ function registerListPlans(server: McpServer, ctx: McpContext): void {
       title: "List plans",
       description: "Plans, newest first, with status and progress. Optionally only one status.",
       inputSchema: {
-        status: z.enum(PLAN_STATUSES).optional(),
-        limit: z.number().int().min(1).max(100).default(20),
+        status: z
+          .enum(PLAN_STATUSES)
+          .optional()
+          .describe("Only plans in this status (default: any)"),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(100)
+          .default(20)
+          .describe("Maximum plans to return (default 20)"),
       },
       outputSchema: withToolError(z.looseObject({ plans: z.array(z.looseObject({})) })),
       annotations: READ_ONLY,
@@ -185,7 +194,14 @@ function registerCancelPlan(server: McpServer, ctx: McpContext): void {
       description:
         "Cancel a plan: its pending tasks are withdrawn, running tasks are left alone (stop one " +
         "with cancel_task), and the plan is marked cancelled.",
-      inputSchema: { planId: PlanId, reason: z.string().max(500).optional() },
+      inputSchema: {
+        planId: PlanId,
+        reason: z
+          .string()
+          .max(500)
+          .optional()
+          .describe("Why it was cancelled, recorded on the plan"),
+      },
       outputSchema: withToolError(
         z.looseObject({
           planId: z.string(),

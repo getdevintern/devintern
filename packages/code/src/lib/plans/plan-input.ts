@@ -60,7 +60,11 @@ export const ProposePlanInput = z.object({
   contract: z
     .string()
     .describe("Markdown every task must honor: interfaces, naming, decisions, constraints"),
-  tasks: z.array(PlanTaskInput).min(1).max(MAX_PLAN_TASKS),
+  tasks: z
+    .array(PlanTaskInput)
+    .min(1)
+    .max(MAX_PLAN_TASKS)
+    .describe("Tasks to run; each has a localId, repo, title, brief, and optional dependsOn"),
 });
 
 /** A parsed `propose_plan` input. */
