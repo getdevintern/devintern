@@ -117,12 +117,32 @@ function stringList(value: unknown): string[] {
     : [];
 }
 
+function normalizeEntries(tasks: unknown[]): TrySuggestion[] {
+  const suggestions: TrySuggestion[] = [];
+  for (const entry of tasks as Array<Record<string, unknown>>) {
+    const title = typeof entry?.title === "string" ? entry.title.trim() : "";
+    const summary = typeof entry?.summary === "string" ? entry.summary.trim() : "";
+    if (!title || !summary) continue;
+    suggestions.push({
+      title,
+      summary,
+      files: stringList(entry.files),
+      acceptance: stringList(entry.acceptance),
+    });
+  }
+  return suggestions;
+}
+
 /**
  * Suggestions from the agent's output: the last JSON object with a `tasks`
  * array. Entries without a title or summary are dropped; extras beyond
  * `limit` too.
  */
-export function parseSuggestions(output: string, limit: number = TRY_TASK_COUNT): TrySuggestion[] {
+export function parseSuggestions(
+  output: string,
+  limit: number = TRY_TASK_COUNT,
+  depth: number = 0,
+): TrySuggestion[] {
   const candidates = [...output.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)].map((m) => m[1]!);
   const start = output.indexOf("{");
   const end = output.lastIndexOf("}");
@@ -134,20 +154,17 @@ export function parseSuggestions(output: string, limit: number = TRY_TASK_COUNT)
     } catch {
       continue;
     }
-    const tasks = (parsed as { tasks?: unknown } | null)?.tasks;
-    if (!Array.isArray(tasks)) continue;
-    const suggestions: TrySuggestion[] = [];
-    for (const entry of tasks as Array<Record<string, unknown>>) {
-      const title = typeof entry?.title === "string" ? entry.title.trim() : "";
-      const summary = typeof entry?.summary === "string" ? entry.summary.trim() : "";
-      if (!title || !summary) continue;
-      suggestions.push({
-        title,
-        summary,
-        files: stringList(entry.files),
-        acceptance: stringList(entry.acceptance),
-      });
+    const envelope = parsed as { tasks?: unknown; result?: unknown } | null;
+    const tasks = envelope?.tasks;
+    if (!Array.isArray(tasks)) {
+      // A harness JSON envelope carries the answer as an escaped string.
+      if (typeof envelope?.result === "string" && depth < 2) {
+        const inner = parseSuggestions(envelope.result, limit, depth + 1);
+        if (inner.length > 0) return inner;
+      }
+      continue;
     }
+    const suggestions = normalizeEntries(tasks);
     if (suggestions.length > 0) return suggestions.slice(0, limit);
   }
   return [];

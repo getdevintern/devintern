@@ -65,6 +65,11 @@ describe("suggestion scan", () => {
   test("drops entries without a title or summary", () => {
     const text = JSON.stringify({ tasks: [{ title: "x" }, { title: "ok", summary: "why" }] });
     expect(parseSuggestions(text).map((task) => task.title)).toEqual(["ok"]);
+    const wrapped = JSON.stringify({
+      type: "result",
+      result: `Here:\n\`\`\`json\n${THREE}\n\`\`\``,
+    });
+    expect(parseSuggestions(wrapped)).toHaveLength(3);
   });
 
   test("uses the agent's tasks when the scan works", async () => {
