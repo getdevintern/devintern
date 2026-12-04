@@ -434,7 +434,16 @@ export class InjectedTaskStore {
   }
 
   cancelRunning(taskKey: string, options: InjectedCancelOptions): InjectedRunningCancelResult {
-    return this.controls().cancelRunning(taskKey, options);
+    const result = this.controls().cancelRunning(taskKey, options);
+    if (result.outcome === "cancelled") {
+      recordPlanTaskEvent(
+        this.ensureDb(),
+        taskKey,
+        "task_cancelled",
+        options.reason ? { reason: options.reason } : {},
+      );
+    }
+    return result;
   }
 
   /**

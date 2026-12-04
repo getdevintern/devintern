@@ -128,8 +128,11 @@ function decideFailure(event: TaskEventFacts, task: TaskFacts, env: RuleEnv): Ru
     const limit = failure === "usage_limit" ? env.limitedUntil(task.harness) : null;
     const waitingOnLimit = limit !== null && limit > env.now;
     // A limit is waited out, not counted: retrying into it only fails again.
-    if (waitingOnLimit || failure === "usage_limit") {
-      const notBefore = Math.max(limit ?? 0, env.now + RETRY_BACKOFF_BASE_MS);
+    // Only a limit the harness actually reports counts; a message that merely
+    // mentions a rate limit or quota is retried as a temporary failure, so
+    // `max_auto_retries` still caps it.
+    if (waitingOnLimit) {
+      const notBefore = Math.max(limit, env.now + RETRY_BACKOFF_BASE_MS);
       return {
         retry: {
           notBefore,

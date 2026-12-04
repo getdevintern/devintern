@@ -117,6 +117,19 @@ describe("rules layer", () => {
     expect(decision.trigger).toBeUndefined();
   });
 
+  test("a message that only mentions a rate limit is a counted temporary failure", () => {
+    const message = "GitHub API rate limit exceeded";
+    const first = decideForEvent({ kind: "task_failed", message }, task({ autoRetries: 0 }), env());
+    expect(first.retry).toMatchObject({ usageLimit: false });
+    const capped = decideForEvent(
+      { kind: "task_failed", message },
+      task({ autoRetries: 3 }),
+      env({ settings: { maxAutoRetries: 3 } }),
+    );
+    expect(capped.retry).toBeUndefined();
+    expect(capped.trigger).toBeDefined();
+  });
+
   test("a real failure goes to a supervisor turn and blocks its dependents", () => {
     const decision = decideForEvent(
       { kind: "task_failed", message: "verify failed: 3 tests failing" },
@@ -300,6 +313,17 @@ describe("task events", () => {
       "task_started",
       "task_succeeded",
     ]);
+  });
+});
+
+describe("cancelling a running plan task", () => {
+  test("cancelRunning records task_cancelled so the rules layer sees it", () => {
+    const { planId, api } = enqueueDefaultPlan();
+    withQueue((queue) => {
+      queue.claimNext();
+      expect(queue.cancelRunning(api, { actor: "cli" }).outcome).toBe("cancelled");
+    });
+    expect(kinds(planId)).toContain("task_cancelled");
   });
 });
 
@@ -719,6 +743,40 @@ describe("limits", () => {
     await supervisor.tick();
     await supervisor.idle();
     expect(turns).toHaveLength(1);
+  });
+
+  test("a usage-limit abort leaves no supervisor_turn event behind", async () => {
+    const { planId } = enqueueDefaultPlan();
+    const { supervisor } = makeSupervisor(undefined, {
+      launcher: async () => ({
+        done: Promise.reject(new UsageLimitError("in 1 hour", "daily")),
+        kill: () => {},
+      }),
+    });
+    settle("failed", "typecheck failed");
+    await supervisor.tick();
+    await supervisor.idle();
+    expect(kinds(planId)).not.toContain("supervisor_turn");
+  });
+
+  test("a turn killed by shutdown is refunded and its triggers stay pending", async () => {
+    const { planId } = enqueueDefaultPlan();
+    let supervisorRef: { stop: () => unknown } | undefined;
+    const { supervisor } = makeSupervisor(undefined, {
+      launcher: async () => ({
+        // A killed child resolves instead of rejecting.
+        done: Promise.resolve().then(() => void supervisorRef?.stop()),
+        kill: () => {},
+      }),
+    });
+    supervisorRef = supervisor;
+    settle("failed", "typecheck failed");
+    await supervisor.tick();
+    await supervisor.idle();
+    expect(withPlans((plans) => plans.supervision().state(planId).turnCount)).toBe(0);
+    expect(withPlans((plans) => plans.supervision().pendingTriggers(planId))).toHaveLength(1);
+    expect(kinds(planId)).not.toContain("supervisor_turn_done");
+    expect(kinds(planId)).not.toContain("supervisor_turn");
   });
 
   test("turns are serialized per plan", async () => {

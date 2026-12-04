@@ -47,7 +47,7 @@ Open **Plans** in the dashboard for each plan's progress (for example "3/7 done"
 | `cancel_plan` | Withdraws pending tasks and leaves running ones alone; stop one with `cancel_task`.       |
 | `pause_plan`, `resume_plan` | Stop and restart the supervisor (see below).                                |
 
-A plan is **completed** once every task has settled, whether it succeeded, failed, or was cancelled, and nothing is waiting for an answer.
+A plan is **completed** once every task has settled, whether it succeeded, failed, or was cancelled, and nothing is waiting for an answer. Completion is done by the worker's supervisor, so a plan stays `active` while no worker runs. A paused plan stays open too, until you resume it and the supervisor has handled its pending task events.
 
 ## The supervisor
 

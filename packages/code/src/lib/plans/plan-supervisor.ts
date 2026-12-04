@@ -577,41 +577,13 @@ export class PlanSupervisor {
       const supervision = plans.supervision();
       const settings = this.options.settings();
       const number = supervision.incrementTurns(plan.id);
-      const taskKeys = [...new Set(triggers.flatMap((t) => (t.taskKey ? [t.taskKey] : [])))];
-      const tasks = plans.tasks(plan.id);
-      for (const taskKey of taskKeys) {
-        const localId = tasks.find((task) => task.taskKey === taskKey)?.localId;
-        plans.appendEvent(
-          plan.id,
-          "supervisor_turn",
-          "supervisor",
-          {
-            turn: number,
-            taskKey,
-            ...(localId ? { localId } : {}),
-            triggers: triggers.filter((t) => t.taskKey === taskKey).map((t) => t.kind),
-          },
-          this.now(),
-        );
-      }
-      if (taskKeys.length === 0) {
-        plans.appendEvent(
-          plan.id,
-          "supervisor_turn",
-          "supervisor",
-          {
-            turn: number,
-            triggers: triggers.map((t) => t.kind),
-          },
-          this.now(),
-        );
-      }
       const toolbox = new SupervisorToolbox({
         workspaceDir: this.options.workspaceDir,
         planId: plan.id,
         onQuestion: (question) => this.notifyToolboxQuestion(plan, question),
         ...(this.options.now ? { now: this.options.now } : {}),
       });
+      const tasks = plans.tasks(plan.id);
       const view = this.assistantView();
       const prompt = buildSupervisorPrompt(
         gatherBriefing({
@@ -651,6 +623,40 @@ export class PlanSupervisor {
           this.now(),
         );
         return;
+      }
+      if (this.abort.signal.aborted) {
+        // The worker is stopping and killed the turn: it did not finish, so it
+        // costs nothing and its triggers stay pending for the next worker.
+        supervision.incrementTurns(plan.id, -1);
+        return;
+      }
+      const taskKeys = [...new Set(triggers.flatMap((t) => (t.taskKey ? [t.taskKey] : [])))];
+      for (const taskKey of taskKeys) {
+        const localId = tasks.find((task) => task.taskKey === taskKey)?.localId;
+        plans.appendEvent(
+          plan.id,
+          "supervisor_turn",
+          "supervisor",
+          {
+            turn: number,
+            taskKey,
+            ...(localId ? { localId } : {}),
+            triggers: triggers.filter((t) => t.taskKey === taskKey).map((t) => t.kind),
+          },
+          this.now(),
+        );
+      }
+      if (taskKeys.length === 0) {
+        plans.appendEvent(
+          plan.id,
+          "supervisor_turn",
+          "supervisor",
+          {
+            turn: number,
+            triggers: triggers.map((t) => t.kind),
+          },
+          this.now(),
+        );
       }
       supervision.markTriggersHandled(
         triggers.map((t) => t.id),
