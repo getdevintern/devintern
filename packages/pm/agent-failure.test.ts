@@ -55,6 +55,20 @@ describe("describeAgentFailure", () => {
     );
   });
 
+  test("a 401 mentioned only in stdout is not an auth failure", () => {
+    const stdout = "Story: fix the 401 Unauthorized bug on login";
+    expect(classifyAuthFailure({ stdout, stderr: "boom", exitCode: 1 })).toBeUndefined();
+    expect(describeAgentFailure({ stdout, stderr: "boom" }, ctx)).toBe("boom");
+  });
+
+  test("a max-turns run (exit 0) is never classified as auth", () => {
+    const out = describeAgentFailure(
+      { stdout: "", stderr: "HTTP 401 Unauthorized", exitCode: 0, maxTurnsReached: true },
+      ctx,
+    );
+    expect(out).not.toContain("not signed in");
+  });
+
   test("unknown errors are de-duplicated and capped to the last lines", () => {
     const lines = [
       "first",

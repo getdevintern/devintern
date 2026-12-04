@@ -9,7 +9,10 @@ const STDERR_TAIL_LINES = 5;
 /** Upper bound on the stderr tail. */
 const STDERR_TAIL_MAX_CHARS = 800;
 
-type FailureOutput = Pick<AgentRunResult, "stdout" | "stderr"> & { maxTurnsReached?: boolean };
+type FailureOutput = Pick<AgentRunResult, "stdout" | "stderr"> & {
+  exitCode?: number;
+  maxTurnsReached?: boolean;
+};
 
 /** A recognised "the harness is not signed in" failure. */
 export interface AuthFailure {
@@ -25,34 +28,52 @@ const LOGIN_COMMANDS: Record<string, string> = {
   cursor: "cursor-agent login",
 };
 
-const AUTH_PATTERNS: { pattern: RegExp; reason: string }[] = [
+interface AuthPattern {
+  pattern: RegExp;
+  reason: string;
+  /** Narrow, distinctive CLI strings that some agents print to stdout. */
+  stdout: boolean;
+}
+
+/**
+ * Stdout carries model output, which may legitimately mention "401" or
+ * "unauthorized", so only the narrow patterns flagged `stdout` are matched
+ * against it; the rest (including the generic 401 fallback) need stderr.
+ */
+const AUTH_PATTERNS: AuthPattern[] = [
   {
     pattern: /refresh token|sign in again|log out and sign in/i,
     reason: "its token could not be refreshed",
+    stdout: false,
   },
-  { pattern: /could not parse your authentication token/i, reason: "its token is invalid" },
-  { pattern: /not logged in|please run \/login/i, reason: "no login was found" },
+  {
+    pattern: /could not parse your authentication token/i,
+    reason: "its token is invalid",
+    stdout: false,
+  },
+  { pattern: /not logged in|please run \/login/i, reason: "no login was found", stdout: true },
   {
     pattern: /invalid api key|incorrect api key|invalid x-api-key/i,
     reason: "its API key is invalid",
+    stdout: true,
   },
   {
     pattern: /\b401\b|unauthori[sz]ed|authentication[_ ]error/i,
     reason: "the request was unauthorized",
+    stdout: false,
   },
 ];
 
 /**
- * Recognise a sign-in failure in a failed run's stderr/stdout. Only call this
- * for runs that already failed (non-zero exit): a successful run may mention
- * "unauthorized" in ordinary output.
+ * Recognise a sign-in failure in a failed run. Returns undefined for a run
+ * that exited 0 (e.g. max-turns), whose output may mention "unauthorized".
  */
 export function classifyAuthFailure(
-  result: Pick<AgentRunResult, "stdout" | "stderr">,
+  result: Pick<AgentRunResult, "stdout" | "stderr"> & { exitCode?: number },
 ): AuthFailure | undefined {
-  const text = `${result.stderr}\n${result.stdout}`;
-  for (const { pattern, reason } of AUTH_PATTERNS) {
-    if (pattern.test(text)) return { reason };
+  if (result.exitCode === 0) return undefined;
+  for (const { pattern, reason, stdout } of AUTH_PATTERNS) {
+    if (pattern.test(result.stderr) || (stdout && pattern.test(result.stdout))) return { reason };
   }
   return undefined;
 }
