@@ -35,9 +35,8 @@ Ask once, up front, and record the answers:
 ### 1. Prerequisites on the worker host
 
 1. Check `bun --version`, `git --version`, `command -v devintern`, and the agent CLI (`command -v claude`, `codex`, …).
-2. Missing Bun or DevIntern: `curl -fsSL https://devintern.com/install.sh | sh` installs both, then prints `devintern --version`. When it stops on a missing system package such as `unzip`, it prints the `sudo` command; ask the user to run it, then re-run the script. The script only edits shell profiles, so in the same non-interactive shell run `export PATH="$HOME/.bun/bin:$PATH"` afterwards.
-3. Manual fallback, if you cannot use the script: install Bun with `curl -fsSL https://bun.sh/install | bash` (on Debian/Ubuntu it needs `unzip`; ask the user to install it if `apt-get` needs sudo), export the same `PATH`, then `bun install -g @getdevintern/code`.
-4. Missing agent CLI: run the `install-agent` next step's `command` from step 3 or 5 (for Claude Code on a host without npm, `curl -fsSL https://claude.ai/install.sh | bash`). Finding the executable does not prove it is signed in. Hand-off: ask the user to run the agent once on the worker host and sign in (for Claude Code, `claude` then `/login`), because you cannot do it for them.
+2. Missing Bun or DevIntern: don't install it yourself. Send the user to the [install instructions](https://devintern.com/docs/code/quick-start#1-install) (or [manual install](https://devintern.com/docs/code/quick-start#install-manually) when the script can't be used) and wait until they confirm. Then check `devintern --version` again. In a non-interactive shell, run `export PATH="$HOME/.bun/bin:$PATH"` first, because the installer only edits shell profiles.
+3. Missing agent CLI: send the user to that agent's own install instructions (for Claude Code, [Set up Claude Code](https://code.claude.com/docs/en/setup)). The `install-agent` next step from step 3 or 5 names the agent; pass its `command` to the user rather than running it. Finding the executable does not prove it is signed in. Hand-off: ask the user to run the agent once on the worker host and sign in (for Claude Code, `claude` then `/login`), because you cannot do it for them.
 
 ### 2. Checkout and credentials
 
@@ -93,7 +92,7 @@ Stdout is `schema` `devintern.worker-init`, `version` 1. Read:
 | --- | --- | --- |
 | `complete-sign-in` | init | Finish the sign-in that `--sign-in` started (step 4) |
 | `sign-in` | init, doctor | Start a sign-in with `worker login github --no-wait --json`; replace `github` with the method from step 0.5 before running it (step 4) |
-| `install-agent` | init, doctor | The agent CLI is missing; install it (step 1.4), sign it in, then run the doctor command it names |
+| `install-agent` | init, doctor | The agent CLI is missing; the user installs it (step 1.3) and signs it in, then run the doctor command it names |
 | `fix-credentials` | init, doctor | Tracker or code-host credentials were rejected; the user corrects the env file and you run `command` with `<path>` replaced by that file |
 | `fix-query` | init, doctor | The tracker rejected the query, or it is in the wrong language; agree a new query with the user and run `command` with it in place of `<query>` |
 | `fix-repo-access` | init, doctor | The token cannot reach or push to the repository; `message` names the permissions to grant, `url` the token settings |

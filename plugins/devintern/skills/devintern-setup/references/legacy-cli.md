@@ -1,6 +1,6 @@
 # Older CLIs
 
-Use these fallbacks only when the installed CLI's `--help` lacks a flag or command the runbook uses. Prefer upgrading with `bun install -g @getdevintern/code` when the user agrees.
+Use these fallbacks only when the installed CLI's `--help` lacks a flag or command the runbook uses. Prefer asking the user to upgrade by following the [install instructions](https://devintern.com/docs/code/quick-start#1-install), which also upgrade an existing install.
 
 | Missing from `--help` | Fallback |
 | --- | --- |
