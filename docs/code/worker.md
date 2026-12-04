@@ -4,7 +4,7 @@ sidebarLabel: "Worker"
 description: "Use when running DevIntern as a long-running worker that picks up tracker tasks, handles PR reviews and CI failures, and runs as a service."
 section: "Automation"
 order: 2
-dateModified: 2026-12-01
+dateModified: 2026-12-03
 ---
 
 # Worker Daemon
@@ -381,4 +381,4 @@ The **Worker Pilot** gives a signed-in user 14 days of unattended use with no ta
 
 When nobody is signed in, the worker refuses to start with `Sign in to start your free 14-day Worker Pilot: devintern worker login`. `worker doctor` and `worker service status` show the same text. Run that command: it asks how to sign in and opens your browser.
 
-After the pilot, the worker needs an automation license (Supporter, Team, or Business). Set it as `LICENSE_KEY` in the workspace `.env`; a license key does not need a login. If access expires while running, in-flight work finishes and new pickup pauses until a license is added. Interactive CLI use stays free.
+After the pilot, the worker needs an automation license (Solo, Team, or Business). Supporter licenses bought before December 17, 2026 keep working as Solo licenses. Set it as `LICENSE_KEY` in the workspace `.env`; a license key does not need a login. If access expires while running, in-flight work finishes and new pickup pauses until a license is added. Interactive CLI use stays free.

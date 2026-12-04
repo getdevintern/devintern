@@ -28,7 +28,7 @@ export const LICENSE_CHECK_SKIPPED_DETAIL =
   "skipped (DEVINTERN_SKIP_LICENSE_CHECK=1; non-release build, no license was checked)";
 
 const SKU_NAMES: Record<string, string> = {
-  "solo-automation": "Supporter license",
+  "solo-automation": "Solo license",
   "team-automation": "Team/Business license",
 };
 

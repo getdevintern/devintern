@@ -39,7 +39,7 @@ describe("entitlement row detail", () => {
         entitlementSource: "solo-automation",
         message: "License key is valid.",
       }),
-    ).toBe("LICENSE_KEY (Supporter license)");
+    ).toBe("LICENSE_KEY (Solo license)");
   });
 
   test("active Worker Pilot shows the end date", () => {
@@ -69,7 +69,7 @@ describe("entitlement row detail", () => {
         message: "License server unreachable",
       }),
     ).toBe(
-      "offline grace: cached Supporter license until 2026-11-27 12:00 UTC; the license server is unreachable",
+      "offline grace: cached Solo license until 2026-11-27 12:00 UTC; the license server is unreachable",
     );
   });
 

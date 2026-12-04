@@ -197,7 +197,7 @@ prompt = """Pick one outdated dependency and upgrade it within the same major ve
 
 For teams this changes what "keeping the repo healthy" costs: maintenance tickets stop rotting in the backlog, review cycles close themselves while reviewers stay in the loop where their input actually matters, and recurring chores run like cron jobs whose output arrives as reviewed pull requests rather than good intentions.
 
-Sign in to evaluate unattended automation with a no-card Worker Pilot: 14 days with no task-count limit. Continued use requires the paid automation tier (one-time Supporter license or Team/Business subscription); interactive use stays free forever. [Pricing](https://devintern.com/pricing/) · [Worker docs](docs/code/worker.md)
+Sign in to evaluate unattended automation with a no-card Worker Pilot: 14 days with no task-count limit. Continued use requires the paid automation tier (a Solo, Team, or Business subscription); interactive use stays free forever. [Pricing](https://devintern.com/pricing/) · [Worker docs](docs/code/worker.md)
 
 ## Watch it from the dashboard
 
@@ -256,7 +256,7 @@ Source is under the [Functional Source License, Version 1.1, ALv2 Future License
 
 - **Interactive use** → free forever
 - **Worker Pilot** → 14 days with no task-count limit, no card required; sign-in with `devintern worker login` required
-- **Worker (unattended)** → Supporter ($99 once for one person's own repos and freelance client work, not an employer's repos) or a Team/Business subscription
+- **Worker (unattended)** → Solo (for one person's own repos and freelance client work, not an employer's repos) or a Team/Business subscription
 
 Details: [devintern.com/pricing](https://devintern.com/pricing/)
 
