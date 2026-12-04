@@ -217,6 +217,48 @@ cliTest(
 );
 
 cliTest(
+  "worker init --non-interactive: markdown without MARKDOWN_TASKS_DIR defaults ./tasks in the checkout",
+  async () => {
+    await withFixture(async (fixture) => {
+      const none = { MARKDOWN_TASKS_DIR: "" };
+      // Outside a checkout and without --repo-from-cwd: still missing_input, with a retry step.
+      const missing = await fixture.run(
+        [
+          "worker",
+          "init",
+          "--non-interactive",
+          "--tracker",
+          "markdown",
+          "--task-query",
+          "status=todo",
+          "--json",
+        ],
+        { cwd: fixture.root, env: none },
+      );
+      expect(missing.exitCode).toBe(1);
+      const failed = parseReport(missing.stdout);
+      expect(failed.code).toBe("missing_input");
+      expect(failed.taskQuery).toBe("status=todo");
+      expect(failed.nextSteps[0]?.id).toBe("retry");
+      expect(failed.nextSteps[0]?.command).toContain("MARKDOWN_TASKS_DIR=");
+
+      // --repo-from-cwd: the wizard's default, ./tasks in the checkout, created.
+      const result = await fixture.init(["--json"], { env: none });
+      expect(result.exitCode, result.stdout + result.stderr).toBeLessThanOrEqual(2);
+      const report = parseReport(result.stdout);
+      expect(["success", "action_required"]).toContain(report.result);
+      const tasksDir = join(fixture.repoDir, "tasks");
+      expect(statSync(tasksDir).isDirectory()).toBe(true);
+      expect(readFileSync(fixture.envPath, "utf8")).toContain(`MARKDOWN_TASKS_DIR=${tasksDir}`);
+      expect(report.warnings).toContain(
+        `Created the markdown tasks folder ${tasksDir} (MARKDOWN_TASKS_DIR); add your task files there.`,
+      );
+    });
+  },
+  180_000,
+);
+
+cliTest(
   "worker init --non-interactive: a failed run removes the MARKDOWN_TASKS_DIR it created",
   async () => {
     await withFixture(async (fixture) => {

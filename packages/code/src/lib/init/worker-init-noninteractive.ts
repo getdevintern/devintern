@@ -26,12 +26,12 @@ import {
   resultFor,
   runForegroundStep,
   serviceStep,
+  tryFirstTaskStep,
 } from "../observability/readiness-json";
 import type { ReadinessResult } from "../observability/readiness-json";
 import { checkServiceManager } from "../worker/service";
 import { parseEnvFile } from "../workspace/env";
 import { resolveWorkspaceDir, workspaceEnvPath } from "../workspace/paths";
-import { sampleTaskAddCommand } from "./worker-init-first-task";
 import { errorMessage } from "./worker-init-fs";
 import { CREATED_TASKS_DIR_WARNING, removeCreatedTasksDirs } from "./markdown-tasks-dir";
 import { rollbackWrites } from "./worker-init-noninteractive-plan";
@@ -566,12 +566,7 @@ function nextStepsFor(options: {
   // Optional and last, once nothing but starting the worker is left; flags
   // mode never creates a sample automatically.
   if (options.hasRepo && !signInPending) {
-    steps.push({
-      id: "try-first-task",
-      message:
-        "Optional: once the worker runs, queue a small docs-only sample task and watch its run in the dashboard",
-      command: sampleTaskAddCommand(workspaceDir, options.sampleRepo, home),
-    });
+    steps.push(tryFirstTaskStep(workspaceDir, options.sampleRepo, home));
   }
   return steps;
 }

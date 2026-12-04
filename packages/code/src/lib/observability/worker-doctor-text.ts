@@ -5,7 +5,7 @@
 
 import { applyWorkspaceProcessEnv } from "../workspace/env";
 import { checkServiceManager } from "../worker/service";
-import { setupStateFor } from "./readiness-json";
+import { sampleRepoFor, setupStateFor, tryFirstTaskStep } from "./readiness-json";
 import { renderReadinessReport } from "./readiness";
 import type { ReadinessCheck } from "./readiness";
 import { loadWorkerPlan, renderWorkerPlan } from "./worker-plan";
@@ -53,6 +53,11 @@ export async function runWorkerDoctorText(
   });
   // The done signal for scripts and agents reading the text output.
   log(`Setup: ${setup} — ${summary}`);
+  const repos = plan?.repos.map((repo) => repo.name) ?? [];
+  if ((setup === "ready" || setup === "complete") && repos.length > 0) {
+    const step = tryFirstTaskStep(workspaceDir, sampleRepoFor(repos));
+    log(`Optional first task: ${step.command}`);
+  }
   return {
     checks,
     hasFailures: report.hasFailures,

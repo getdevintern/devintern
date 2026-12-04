@@ -11,7 +11,7 @@
  */
 
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { proxyEnvironment, startRecordingProxy } from "../../helpers/recording-proxy";
 import type { RecordingProxy } from "../../helpers/recording-proxy";
@@ -309,6 +309,50 @@ test.skipIf(!builtCli)(
       } finally {
         await proxy?.close();
       }
+    }
+  },
+  120_000,
+);
+
+test.skipIf(!builtCli)(
+  "worker doctor --json offers try-first-task on a ready workspace, and its command enqueues the task headless",
+  async () => {
+    const worker = new WorkerFixture({ rootPrefix: "devintern-e2e-doctor-first-task-" });
+    try {
+      await worker.prepare();
+      const doctor = await worker.runCli(["worker", "doctor", "--json"]);
+      expect(doctor.exitCode, doctor.stdout + doctor.stderr).toBe(0);
+      const document = JSON.parse(doctor.stdout) as {
+        setup: string;
+        nextSteps: Array<{ id: string; command: string }>;
+      };
+      expect(document.setup).toBe("ready");
+      expect(document.nextSteps.map((step) => step.id)).toEqual(["service", "try-first-task"]);
+      const command = document.nextSteps[1]!.command;
+      expect(command).toContain("devintern worker add --title ");
+
+      // Run the command as written: `devintern` is a shim for the built CLI.
+      const shimDir = join(worker.root, "shim");
+      mkdirSync(shimDir);
+      const shim = join(shimDir, "devintern");
+      writeFileSync(shim, `#!/bin/sh\nexec "${process.execPath}" "${cliPath}" "$@"\n`);
+      chmodSync(shim, 0o755);
+      const child = Bun.spawn(["sh", "-c", command], {
+        cwd: worker.workspaceDir,
+        env: { ...worker.env, PATH: `${shimDir}:${process.env.PATH ?? ""}` },
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [stdout, stderr, exitCode] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      expect(exitCode, stdout + stderr).toBe(0);
+      expect(worker.injectedRows()).toHaveLength(1);
+    } finally {
+      await worker.dispose();
     }
   },
   120_000,
