@@ -1,5 +1,23 @@
 # @devintern/code Changelog
 
+## [2.39.0] - 2026-12-04
+
+Delegation errors release: delegation, queue and `devintern mcp` failures now carry a stable error code and runnable next steps so scripts and coding agents can recover on their own, the MCP delegation tools explain how branches and existing PRs are handled, and `devintern mcp` is listed in the official MCP Registry.
+
+### Added
+
+- **Machine-readable delegation errors**: with `--json`, `worker add`, `worker wait`, `worker task show|update`, `worker cancel`, `worker harness clear-limit` and `worker runs show|logs|artifacts` add a stable `errorCode` and `nextSteps` (each with a runnable `command`) to their failure output, and `devintern mcp` tools return the same fields as `structuredContent` on a failed call. An unknown repo suggests the closest match. See `docs/code/delegation-errors.md`
+- **Branch targeting in the delegation tools**: `delegate_task` and `update_task` explain that each task opens its own PR from its own branch, that a `Target branch: <branch>` line in the body branches from and targets an existing remote branch (overriding stacking), and what `dependencyMode` `stacked` and `merged` do. See `docs/code/delegation.md#write-a-self-contained-brief`
+- **`devintern mcp` in the MCP Registry**: each release publishes the stdio server as `io.github.getdevintern/devintern`, so MCP clients can discover and install it from the official registry
+
+### Fixed
+
+- **Subcommands no longer need the agent CLI**: `devintern auto-merge --no-review`, `whoami` and other subcommands no longer exit `1` on a machine without Claude Code or another agent CLI installed; only task processing resolves the agent harness
+
+### Technical
+
+- Split agent process handling and session halts out of the run harness, and worker state rows, poll cursors and schema out of the worker state module, to meet the size ratchet
+
 ## [2.38.0] - 2026-12-03
 
 Assistant and delegation release: the dashboard assistant now chats through a sandboxed Claude Code or Codex turn and proposes configuration changes, tasks and automation runs you apply from the chat, a new `devintern mcp` server lets coding agents inspect the worker, propose changes and delegate tasks, and dashboard requests are checked against per-caller access levels. Delegated tasks gain cross-repo dependencies, a structured result, `worker wait`, and edit, cancel and harness-limit controls.
