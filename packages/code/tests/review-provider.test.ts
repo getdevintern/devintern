@@ -115,6 +115,7 @@ test.each(["CHANGES_REQUESTED", "COMMENTED"])(
       },
     ] as Awaited<ReturnType<GitHubReviewsClient["getPullRequestReviewComments"]>>);
     spyOn(GitHubReviewsClient.prototype, "getBotUsername").mockResolvedValue("bot");
+    spyOn(GitHubReviewsClient.prototype, "userHasPushAccessOrThrow").mockResolvedValue(true);
     spyOn(GitHubReviewsClient.prototype, "getIssueComments").mockResolvedValue([]);
     const reaction = spyOn(GitHubReviewsClient.prototype, "addReactionToComment").mockRejectedValue(
       new Error("not accessible by integration"),

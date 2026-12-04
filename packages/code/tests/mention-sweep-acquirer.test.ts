@@ -190,6 +190,8 @@ describe("MentionSweepAcquirer", () => {
     /** Per-call handler behavior; defaults to a settled successful run. */
     outcome?: (call: number, c: SweptComment) => TaskExecutionResult | Error;
     feedbackMaxAttempts?: number;
+    /** Logins with write access; defaults to everyone. */
+    writers?: string[];
   }) {
     const handled: Array<{ id: number; prNumber: number }> = [];
     const posted: string[] = [];
@@ -214,6 +216,7 @@ describe("MentionSweepAcquirer", () => {
         postComment: async (_n, body) => {
           posted.push(body);
         },
+        userHasPushAccess: async (login) => options.writers?.includes(login) ?? true,
       },
       handleMention: async (c, prNumber) => {
         handled.push({ id: c.id, prNumber });
@@ -347,6 +350,18 @@ describe("MentionSweepAcquirer", () => {
     expect(handled).toEqual([]);
     expect(posted).toHaveLength(1);
     expect(posted[0]).toContain("Allow edits by maintainers");
+  });
+
+  test("an outsider mentioning the bot on a no-edit fork PR gets no reply", async () => {
+    const { acquirer, handled, posted } = makeAcquirer({
+      issueComments: [comment({})],
+      pr: { headRepoFullName: "contributor/widgets", maintainerCanModify: false },
+      writers: ["maintainer"],
+    });
+
+    await acquirer.tick();
+    expect(handled).toEqual([]);
+    expect(posted).toEqual([]);
   });
 
   test("fork PRs with maintainer_can_modify are handled", async () => {

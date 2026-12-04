@@ -297,6 +297,15 @@ export class FakeGitlabForge {
       return json(this.project());
     }
 
+    // Membership: the fixture reviewer is a Developer; everyone else is not a
+    // member. The worker only acts on notes from Developer-or-higher members.
+    const member = rest.match(/^\/members\/all\/(\d+)$/);
+    if (member?.[1] && request.method === "GET") {
+      return Number(member[1]) === REVIEWER_ID
+        ? json({ id: REVIEWER_ID, access_level: 40 })
+        : json({ message: "404 Not found" }, 404);
+    }
+
     const creation = this.options.mergeRequestCreation;
     if (creation) {
       const served = await this.routeCreation(request, rest, creation);

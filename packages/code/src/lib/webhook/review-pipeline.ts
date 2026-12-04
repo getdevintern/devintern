@@ -29,6 +29,7 @@ import type {
 
 import { debugLog, handleUsageLimit, resolveActiveHarness, reviewQueue, runtime } from "./runtime";
 import type { WebhookDeliveryRef } from "./runtime";
+import { keepAuthorizedComments, refuseForkReview } from "./review-guards";
 import { classifyWebhookError } from "./webhook-errors";
 import type { ReviewGitContext } from "./review-git";
 import {
@@ -503,12 +504,13 @@ async function processOpenPrReviewAsync(
     // Use ALL comments (before filtering addressed) so we don't miss mentions in addressed comments
     const allProcessedComments = allRawComments.map(processReviewComment);
     const botName = await githubClient.getBotUsername(owner, repo);
+    const botNameOrUndefined = botName || undefined;
     debugLog(config, `Bot username: ${botName || "unknown"}`);
 
     if (
       !shouldProcessReview(event, {
         requireBotMention: true,
-        botName: botName || undefined,
+        botName: botNameOrUndefined,
         comments: allProcessedComments,
       })
     ) {
@@ -540,6 +542,15 @@ async function processOpenPrReviewAsync(
     }
     debugLog(config, `Permission gate passed for @${actor}`);
 
+    if (await refuseForkReview(githubClient, event)) return;
+    const authorizedComments = await keepAuthorizedComments(
+      githubClient,
+      owner,
+      repo,
+      prNumber,
+      rawComments,
+    );
+
     // Attribute every harness execution this review performs to a durable run so
     // its transcript surfaces on the dashboard. Without an active run the sink
     // writes an unattributable `norun__nokey` log that `listRunHarnessLogs`
@@ -554,7 +565,7 @@ async function processOpenPrReviewAsync(
     });
 
     // Process unaddressed comments for feedback
-    const processedComments = rawComments.map(processReviewComment);
+    const processedComments = authorizedComments.map(processReviewComment);
 
     // Build feedback object
     const feedback = processReviewEvent(event, processedComments);
@@ -577,7 +588,7 @@ async function processOpenPrReviewAsync(
 
     // Check if this is an auto-review trigger (e.g., "@bot enhance", "@bot improve")
     const reviewBody = event.review.body;
-    const isAutoReviewRequest = isAutoReviewTrigger(reviewBody, botName || undefined);
+    const isAutoReviewRequest = isAutoReviewTrigger(reviewBody, botNameOrUndefined);
 
     if (isAutoReviewRequest && config.autoReview) {
       await runTriggeredAutoReview({

@@ -12,6 +12,7 @@ import { botMentionCandidates, mentionsAnyBot, mentionsBot } from "../../acquire
 import { isBotAuthored } from "../../review/mention-trigger";
 import type { MentionTrigger } from "../../review/mention-trigger";
 import { isGitHubNotFound } from "./github-errors";
+import { AuthorGate, isBotLogin } from "../../review/author-gate";
 /**
  * Metadata of the review a run will act on.
  */
@@ -22,6 +23,33 @@ interface FeedbackReview {
   submittedAt: string;
   /** GitHub REST review state (`CHANGES_REQUESTED` or `COMMENTED`). */
   state: string;
+}
+
+type RawReview = Awaited<ReturnType<GitHubReviewsClient["getReviews"]>>[number];
+
+/**
+ * The PR's reviews by authors with write access. An outsider's newer review
+ * must never replace an authorized reviewer's, nor supply instructions.
+ */
+async function fetchAuthorizedReviews(
+  client: GitHubReviewsClient,
+  owner: string,
+  repo: string,
+  prNumber: number,
+  gate: AuthorGate,
+): Promise<RawReview[]> {
+  const kept: RawReview[] = [];
+  for (const review of await client.getReviews(owner, repo, prNumber)) {
+    if (isBotLogin(review.user.login) || (await gate.isAuthorized(review.user.login))) {
+      kept.push(review);
+    } else if (review.state === "CHANGES_REQUESTED" || review.state === "COMMENTED") {
+      console.log(
+        `⛔ Ignoring ${review.state.toLowerCase()} review ${review.id} by @${review.user.login} ` +
+          "on this PR: no write access to the repository",
+      );
+    }
+  }
+  return kept;
 }
 
 /**
@@ -35,22 +63,14 @@ interface FeedbackReview {
  * mention is the instruction, and an unrelated `commented` review must not
  * ride along (a commented review that mentions the bot triggers its own run).
  *
- * @param client - GitHub reviews API client
- * @param owner - Repository owner
- * @param repo - Repository name
- * @param prNumber - Pull request number
+ * @param reviews - The PR's reviews, already limited to authorized authors
+ * @param changesRequestedOnly - Ignore `commented` reviews
  * @returns Review metadata, or `null` if none exist
  */
-async function getLatestFeedbackReview(
-  client: GitHubReviewsClient,
-  owner: string,
-  repo: string,
-  prNumber: number,
+function getLatestFeedbackReview(
+  reviews: RawReview[],
   changesRequestedOnly = false,
-): Promise<FeedbackReview | null> {
-  // Fetch all reviews for the PR using the client
-  const reviews = await client.getReviews(owner, repo, prNumber);
-
+): FeedbackReview | null {
   const byNewest = (a: { submitted_at: string }, b: { submitted_at: string }) =>
     new Date(b.submitted_at).getTime() - new Date(a.submitted_at).getTime();
 
@@ -274,6 +294,62 @@ async function loadMention(
   }
   const { user: _user, prUrl: _prUrl, ...mentionItem } = item;
   return mentionItem;
+}
+
+/** Whether the mention's author may steer a run; logs why not. */
+async function mentionAuthorized(gate: AuthorGate, item: MentionItem): Promise<boolean> {
+  if (await gate.isAuthorized(item.author)) return true;
+  console.log(
+    `⛔ Ignoring ${MENTION_KIND_LABEL[item.trigger.kind]} ${item.trigger.id} by @${item.author}: ` +
+      "no write access to the repository",
+  );
+  return false;
+}
+
+/** Keep comments by bots and by authors with write access (one lookup per author). */
+async function keepAuthorized<T extends { user: { login: string } }>(
+  gate: AuthorGate,
+  comments: T[],
+): Promise<T[]> {
+  const kept: T[] = [];
+  for (const comment of comments) {
+    if (isBotLogin(comment.user.login) || (await gate.isAuthorized(comment.user.login))) {
+      kept.push(comment);
+    }
+  }
+  return kept;
+}
+
+/**
+ * The mention that triggered the run (if any) and the review it acts on.
+ * `null` when the mention is gone, written by the bot, or by an outsider.
+ * The review is the mention's own review, else the newest changes_requested
+ * (or, with no mention, commented) review by an authorized author.
+ */
+async function resolveTriggers(
+  client: GitHubReviewsClient,
+  gate: AuthorGate,
+  pr: {
+    owner: string;
+    repo: string;
+    prNumber: number;
+    mention: MentionTrigger | undefined;
+    botNames: string[];
+  },
+): Promise<{ mentionItem: MentionItem | null; review: FeedbackReview | null } | null> {
+  const { owner, repo, prNumber, mention, botNames } = pr;
+  const mentionItem = mention
+    ? await loadMention(client, owner, repo, prNumber, mention, botNames)
+    : null;
+  if (mention && !mentionItem) return null;
+  if (mentionItem && !(await mentionAuthorized(gate, mentionItem))) return null;
+  const review =
+    mentionItem?.review ??
+    getLatestFeedbackReview(
+      await fetchAuthorizedReviews(client, owner, repo, prNumber, gate),
+      Boolean(mentionItem),
+    );
+  return { mentionItem, review };
 }
 
 export interface GitHubReviewAdapterOptions {
@@ -505,12 +581,29 @@ export async function createGitHubReviewAdapter(
   const githubClient = new GitHubReviewsClient({ authMode: resolveGitHubAuthMode("app-first") });
   const pr = await githubClient.getPullRequest(owner, repo, prNumber);
   if (pr.state !== "open") throw new Error(`PR is ${pr.state}, not open. Cannot address review.`);
+  // Only authors with write access may supply feedback; one lookup per author.
+  const gate = new AuthorGate(
+    (login) => githubClient.userHasPushAccessOrThrow(owner, repo, login),
+    `${repoSlug}#${prNumber}`,
+  );
   let processedComments: ProcessedReviewComment[] = [];
   let processedConversationComments: ProcessedConversationComment[] = [];
   let processedReviewBodyIds: number[] = [];
+  // `repo` is null for a deleted fork and absent in minimal payloads.
+  const headRepo = pr.head.repo;
+  const forkHeadRepo =
+    headRepo === null
+      ? "an unavailable fork"
+      : headRepo && headRepo.full_name.toLowerCase() !== repoSlug.toLowerCase()
+        ? headRepo.full_name
+        : undefined;
   return {
     change: pr,
     gitAuthor,
+    forkHeadRepo,
+    async postRefusal(message: string) {
+      await githubClient.postPullRequestComment(owner, repo, prNumber, message);
+    },
     async loadFeedback() {
       console.log("\n🔎 Looking for actionable review feedback...");
 
@@ -522,20 +615,17 @@ export async function createGitHubReviewAdapter(
       const botNames = botMentionCandidates(botName);
 
       // A mention-triggered run addresses the mention itself, even on a PR
-      // with no reviews (the worker already checked the author's push access).
-      const mentionItem = mention
-        ? await loadMention(githubClient, owner, repo, prNumber, mention, botNames)
-        : null;
-      if (mention && !mentionItem) {
-        return null;
-      }
-
-      // Get latest actionable review (changes_requested, or commented when no
-      // changes_requested reviews exist — the commented pick is mention-gated
-      // after the comments below are fetched). A review mention is that review.
-      const review: FeedbackReview | null =
-        mentionItem?.review ??
-        (await getLatestFeedbackReview(githubClient, owner, repo, prNumber, Boolean(mentionItem)));
+      // with no reviews. Both the mention and the review come only from
+      // authors with write access.
+      const triggers = await resolveTriggers(githubClient, gate, {
+        owner,
+        repo,
+        prNumber,
+        mention,
+        botNames,
+      });
+      if (!triggers) return null;
+      const { mentionItem, review } = triggers;
 
       if (!review && !mentionItem) {
         console.log("✅ No pending changes_requested or commented reviews found.");
@@ -552,8 +642,13 @@ export async function createGitHubReviewAdapter(
       // reactions are visual feedback only and carry no gating meaning.
       const workerState = new WorkerState();
 
-      const unaddressedComments = rawComments.filter(
-        (comment) => !workerState.isCommentAddressed(repoSlug, "review", comment.id),
+      // Only authorized authors' comments are candidates: an outsider's
+      // comment is excluded even when it mentions the bot.
+      const unaddressedComments = await keepAuthorized(
+        gate,
+        rawComments.filter(
+          (comment) => !workerState.isCommentAddressed(repoSlug, "review", comment.id),
+        ),
       );
       // Scope comments to this run: the chosen review's own threads plus explicit
       // @mentions of the bot. Feedback that was never asked for (a stray comment

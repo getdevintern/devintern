@@ -106,7 +106,7 @@ GitLab code-host support is **experimental**. Enable it with a separate code-hos
 
 Other GitLab REST API v4 versions work best-effort with a compatibility warning. Scheduled conflict windows (`conflict_resolution = "scheduled"`) are not supported for GitLab yet.
 
-**Review feedback.** Run `devintern address-review <MR URL>` to address unresolved discussions and human notes (`--no-push` keeps the commit local; `--no-reply` skips replies). The worker also polls MRs that DevIntern created and addresses new unresolved discussions from assigned reviewers or members with Developer access or higher. Fork MRs and branches the token cannot push are refused.
+**Review feedback.** Run `devintern address-review <MR URL>` to address unresolved discussions and human notes (`--no-push` keeps the commit local; `--no-reply` skips replies). The worker also polls MRs that DevIntern created and addresses new unresolved discussions from members with Developer access or higher (webhook notes and polled notes alike; see [who can trigger a follow-up](./pr-follow-up.md#who-can-trigger-and-steer-a-follow-up)). Fork MRs and branches the token cannot push are refused.
 
 **Conflicts and CI.** In `auto` conflict mode the worker syncs a registered MR with its target branch when GitLab reports `conflict` or `need_rebase`; run `devintern resolve-conflicts <MR URL>` manually anytime. It never force-pushes. With `[workspace].ci_failure_fix = true`, the worker repairs required failed pipelines on registered MRs, within the `CI_FIX_MAX_ATTEMPTS` budget.
 

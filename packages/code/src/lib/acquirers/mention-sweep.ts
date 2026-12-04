@@ -87,6 +87,13 @@ export interface MentionSweepGitHub {
   getPr(prNumber: number): Promise<SweptPrInfo>;
   /** Best-effort explanatory comment (fork skip). */
   postComment(prNumber: number, body: string): Promise<void>;
+  /**
+   * Whether `login` has write/maintain/admin permission on the repo; throws on
+   * API failure (the mention is retried). The fork explanation is posted only
+   * to such users, so an outsider cannot make the bot comment. Without it the
+   * sweep never posts that explanation.
+   */
+  userHasPushAccess?(login: string): Promise<boolean>;
 }
 
 export interface MentionSweepAcquirerOptions {
@@ -408,6 +415,11 @@ export class MentionSweepAcquirer implements Acquirer {
             `⛔ [${this.name}] skipping mention on fork PR #${prNumber} ` +
               `(maintainer edits not allowed)`,
           );
+          // Reply only to someone who could have triggered a run anyway.
+          const mayTrigger = github.userHasPushAccess
+            ? await github.userHasPushAccess(comment.user.login)
+            : false;
+          if (!mayTrigger) continue;
           await github
             .postComment(
               prNumber,

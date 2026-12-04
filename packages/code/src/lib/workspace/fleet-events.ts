@@ -236,8 +236,10 @@ export function fleetGitHubSlugs(config: WorkspaceConfig): string[] {
 
 /**
  * Build the fleet review runner: address a PR's feedback from the repo's
- * base worktree. Used for the agent's own PRs (no gate needed) and as the
- * execution half of gated mention handling.
+ * base worktree. Used for the agent's own PRs and as the execution half of
+ * gated mention handling. This runner does not gate by itself: the review
+ * adapter that loads the feedback keeps only authors with write access, and
+ * a run with none left is skipped before an agent starts.
  *
  * @returns Handler resolving false when the slug maps to no workspace repo.
  */

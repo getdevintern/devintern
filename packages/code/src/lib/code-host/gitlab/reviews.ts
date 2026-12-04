@@ -241,10 +241,35 @@ export class GitLabReviewsClient {
     const noteIds: number[] = [];
     const reviewers: string[] = [];
 
+    // Only Developer-or-higher members may steer a run; one lookup per author.
+    // A failed or unknown lookup excludes that author's notes (fail closed).
+    const accessByAuthor = new Map<number, Promise<boolean>>();
+    const isMember = (author: GitLabUser): Promise<boolean> => {
+      let allowed = accessByAuthor.get(author.id);
+      if (!allowed) {
+        allowed = this.getMemberAccessLevel(project.id, author.id).then((level) => {
+          if (level === null || level < 30) {
+            console.log(
+              `⛔ Ignoring notes by @${author.username} on ${project.path_with_namespace}!${iid}: ` +
+                "not a Developer-or-higher member",
+            );
+            return false;
+          }
+          return true;
+        });
+        accessByAuthor.set(author.id, allowed);
+      }
+      return allowed;
+    };
+
     for (const discussion of discussions) {
-      const humanNotes = discussion.notes.filter(
+      const candidateNotes = discussion.notes.filter(
         (note) => this.isHumanFeedback(note, currentUser.id) && note.body.trim().length > 0,
       );
+      const humanNotes: GitLabNote[] = [];
+      for (const note of candidateNotes) {
+        if (await isMember(note.author)) humanNotes.push(note);
+      }
       if (humanNotes.length === 0) continue;
 
       const resolvableNotes = discussion.notes.filter((note) => note.resolvable);
@@ -508,6 +533,28 @@ export class GitLabReviewsClient {
       return member.access_level;
     } catch {
       return null;
+    }
+  }
+
+  /**
+   * Like {@link getMemberAccessLevel}, but an API failure propagates so a
+   * trigger can fail closed and be evaluated again. `null` only means the user
+   * is not a member (404).
+   */
+  async getMemberAccessLevelOrThrow(
+    project: string | number,
+    userId: number,
+  ): Promise<number | null> {
+    try {
+      const member = await this.requestJson<{ access_level: number }>(
+        `/projects/${encodeURIComponent(String(project))}/members/all/${userId}`,
+      );
+      return member.access_level;
+    } catch (error) {
+      if (/GitLab API error \(404\)/.test(error instanceof Error ? error.message : "")) {
+        return null;
+      }
+      throw error;
     }
   }
 

@@ -27,6 +27,17 @@ All of these settings apply without a restart. The PR follow-up paths below push
 
 When someone requests changes or leaves new inline comments on a PR the worker created, the worker addresses the feedback automatically. No mention is needed. Review feedback runs before new task pickup. Merged and closed PRs drop off the watch list within one poll. If a run fails after the agent opened a PR itself, the worker still labels and watches that PR. Only repositories listed in `workspace.toml` are watched: after you rename or transfer a repository, update its `[[repos]]` entry, or its open PRs are dropped from the watch list at the next startup.
 
+### Who can trigger and steer a follow-up
+
+Only people with write access to the repository can start a follow-up run or supply feedback to one: GitHub `write`, `maintain`, or `admin`, and GitLab Developer or higher. Reviews and comments from anyone else (GitHub `read` or `triage`, GitLab Guest or Reporter) are ignored. The worker logs the author and the PR or MR, and posts no comment or reaction. Bot accounts are ignored as before.
+
+- Feedback is filtered the same way when a run loads it: an outsider's review or comment never reaches the agent, even when a maintainer started the run. Write access is checked when the run starts, so an author whose access was removed no longer counts.
+- If the permission check fails (for example a GitHub outage), nothing starts and the review is evaluated again on the next poll or webhook retry.
+- The threshold is not configurable.
+- **Fork PRs.** The agent only pushes to branches of the repository it works on, so it does not run on a PR whose branch lives in a fork. It logs the reason and, for a request from someone with write access, comments once on the PR.
+
+If you run a worker on a public repository, upgrade to a release with this check; on older versions, anyone able to review or comment on the agent's PRs could start a run.
+
 ## Merge conflicts on the agent's PRs
 
 When one of the agent's PRs falls behind its base branch, the worker merges the base into the PR branch. If that conflicts, the agent resolves the conflicted files, checking for semantic breakage as well as conflict markers. The result is pushed as a normal merge commit and a comment on the PR reports what happened. If the merge changes a lockfile, dependencies are reinstalled before hooks and the push. Stacked PRs benefit most, since merging one PR often moves the next one's base.
@@ -245,7 +256,7 @@ The mention itself is the instruction: the agent works on what the comment asks,
 - Only users with write, maintain, or admin access can direct the agent.
 - Comments posted by the bot or by the worker itself are never acted on.
 - Each mention is handled once, even when both the relay and polling see it.
-- Fork PRs are skipped unless they allow maintainer edits.
+- Fork PRs are not run. On a fork PR that does not allow maintainer edits, the bot explains this once, and only to a user with write access.
 - A mention on a merged or closed PR starts no run; the bot replies once on the PR and asks you to open a new PR or file a ticket instead.
 - Mentions posted before the worker first started are ignored.
 - A mention that fails is retried up to `WORKER_FEEDBACK_MAX_ATTEMPTS` times (default 3). Mentions interrupted by shutdown or usage limits are retried without counting as an attempt.
