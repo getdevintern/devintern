@@ -82,4 +82,5 @@ Both modes support `--create-pr`, `--auto-review`, `--skip-clarity-check`, `--no
 | `File appears to be binary`                                           | The file contains a null byte; use a plain-text `.md` file.                  |
 | `Missing required markdown environment variable: MARKDOWN_TASKS_DIR`  | Set `MARKDOWN_TASKS_DIR` when `TASK_TRACKER=markdown`.                        |
 | Status is not updated                                                 | Add a `status:` field to the frontmatter.                                    |
+| Task waits with `could not read … blockers` | The worker logs this again every 10 minutes and `devintern worker queue` lists the task as waiting with the reason. Fix the named file or `Depends on:` line. |
 | Branch name looks wrong                                               | Set `key:` in the frontmatter, or rename the file.                           |

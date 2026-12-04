@@ -227,6 +227,36 @@ Refactor the auth middleware.
     }
   });
 
+  test("getTask and getBlockers find an uppercase file by its sanitized key", async () => {
+    const testDir = makeTestDir();
+    writeFileSync(
+      join(testDir, "TASK-1.md"),
+      "---\nstatus: todo\n---\n# First\n\nDepends on: Orders-API\n",
+    );
+    writeFileSync(join(testDir, "Orders-API.md"), "---\nstatus: done\n---\n# Orders\n");
+
+    try {
+      const client = new MarkdownTaskTrackerClient({ tasksDirectory: testDir, cwd: testDir });
+
+      const task = await client.getTask("task-1");
+      expect(task.key).toBe("task-1");
+      expect(taskRaw(task).filePath).toBe(join(testDir, "TASK-1.md"));
+      expect(client.getTaskFilePath("task-1")).toBe(join(testDir, "TASK-1.md"));
+
+      const blockers = await client.getBlockers("task-1");
+      expect(blockers).toEqual([{ key: "orders-api", done: true, status: "done" }]);
+
+      await client.transitionStatus("task-1", "In Progress");
+      expect(readFileSync(join(testDir, "TASK-1.md"), "utf8")).toContain("status: In Progress");
+
+      const mixed = await client.getTask("orders-api");
+      expect(taskRaw(mixed).filePath).toBe(join(testDir, "Orders-API.md"));
+      expect(await client.getBlockers("orders-api")).toEqual([]);
+    } finally {
+      cleanup(testDir);
+    }
+  });
+
   test("markDoneIfSuccessful is a no-op without a status field", async () => {
     const testDir = makeTestDir();
     const mdFile = join(testDir, "todo.md");

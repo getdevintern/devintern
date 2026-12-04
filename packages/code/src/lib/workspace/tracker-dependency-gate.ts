@@ -87,6 +87,9 @@ const TEAM_SCOPED_KEY_TRACKERS = new Set(["github", "gitlab", "markdown"]);
 /** Prefix of generated ad-hoc task keys (`worker add`), unique per workspace. */
 const AD_HOC_KEY_PREFIX = "local-";
 
+/** How often an unchanged blocker-read failure is logged again. */
+const READ_ERROR_REWARN_MS = 10 * 60_000;
+
 /** A blocker the tracker could not find: reported with no done state. */
 const isUnresolvedBlocker = (blocker: TaskBlocker): boolean =>
   blocker.status === "not found" && blocker.done === undefined;
@@ -107,6 +110,8 @@ export function createTrackerDependencyGate(
   const now = options.now ?? Date.now;
   const scope = options.scope ?? "[fleet]";
   const lastLookup = new Map<string, number>();
+  /** When a blocker-read failure was last logged, per ticket. */
+  const lastReadErrorWarning = new Map<string, number>();
   /** Final PR states the code host reported, per `repo#number`. */
   const observed = new Map<string, MergeStateAnswer>();
   /** One connection per gate, opened on first use (not per evaluation). */
@@ -238,7 +243,13 @@ export function createTrackerDependencyGate(
       dependencyMode: options.mode(repo),
     };
     if (readError) {
-      if (store.record({ ...verdictBase, state: "waiting", reason: readError }, now())) {
+      const changed = store.record({ ...verdictBase, state: "waiting", reason: readError }, now());
+      // Repeat the warning at a bounded interval so a ticket the gate cannot
+      // read never stalls silently (the verdict row is also listed by
+      // `worker queue`).
+      const lastWarned = lastReadErrorWarning.get(taskKey);
+      if (changed || lastWarned === undefined || now() - lastWarned >= READ_ERROR_REWARN_MS) {
+        lastReadErrorWarning.set(taskKey, now());
         console.warn(`⚠️  ${scope} ${taskKey} waiting: ${readError}`);
       }
       return { kind: "waiting", reason: readError };
