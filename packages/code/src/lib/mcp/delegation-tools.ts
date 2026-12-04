@@ -85,7 +85,9 @@ export const DependencyMode = z
 const DELEGATE_DESCRIPTION = [
   "Enqueue an ad-hoc task for a workspace repo, exactly like `devintern worker add --json`:",
   "a DevIntern worker implements it in its own checkout and usually opens a PR.",
-  "Use it only for work the user agreed to hand off, preferably independent pieces that can be",
+  "Choose it over propose_task (and propose_plan) when `[mcp].allow_direct_delegation` is on and",
+  "you are a coding agent handing off work the user agreed to; when a human must approve first,",
+  "use propose_task instead. Prefer independent pieces that can be",
   "reviewed separately. The brief must be self-contained: the worker does not see this chat,",
   "uncommitted edits, or local-only files, so include the goal, relevant files, acceptance",
   "criteria, scope limits, and verification commands, and push commits it depends on.",

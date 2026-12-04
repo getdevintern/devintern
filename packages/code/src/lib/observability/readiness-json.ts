@@ -22,6 +22,7 @@ import {
   workspaceEnvPrefixFor,
   workspaceFlagFor,
 } from "../account/worker-pilot";
+import { sampleTaskAddCommand } from "../init/worker-init-first-task";
 import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 import type { ReadinessCheck } from "./readiness";
 import type { WorkerPlan } from "./worker-plan";
@@ -254,6 +255,24 @@ export function serviceStep(workspaceDir: string, home?: string): NextStep {
       "instead (blocks this terminal): devintern worker",
     command: serviceInstallCommand(workspaceDir, home),
   };
+}
+
+/**
+ * The optional first-run step: queue the docs-only sample task. Never run
+ * automatically. `repo` is needed only when the workspace has several repos.
+ */
+export function tryFirstTaskStep(workspaceDir: string, repo?: string, home?: string): NextStep {
+  return {
+    id: "try-first-task",
+    message:
+      "Optional: once the worker runs, queue a small docs-only sample task and watch its run in the dashboard",
+    command: sampleTaskAddCommand(workspaceDir, repo, home),
+  };
+}
+
+/** The `--repo` the sample task needs: the first repository when there are several. */
+export function sampleRepoFor(repos: readonly string[]): string | undefined {
+  return repos.length > 1 ? repos[0] : undefined;
 }
 
 /** `devintern worker status --json` for a workspace. */
@@ -514,6 +533,12 @@ export function buildWorkerDoctorReport(
     nextSteps.push(checkWorkerStep(options.workspaceDir, options.home));
   } else if (result === "success" && worker?.status !== "ok") {
     nextSteps.push(serviceStep(options.workspaceDir, options.home));
+  }
+  // Optional and last: setup is done and there is a repository to try it on.
+  const { setup } = setupStateFor(checks);
+  const repos = options.plan?.repos.map((repo) => repo.name) ?? [];
+  if ((setup === "ready" || setup === "complete") && repos.length > 0) {
+    nextSteps.push(tryFirstTaskStep(options.workspaceDir, sampleRepoFor(repos), options.home));
   }
   const code = failureCodeFor(reportChecks);
   return {

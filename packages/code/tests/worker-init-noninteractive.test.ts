@@ -421,6 +421,33 @@ describe("runNonInteractiveWorkerInit", () => {
     );
   });
 
+  test("--repo-from-cwd defaults the markdown folder to ./tasks in the checkout and creates it", async () => {
+    const report = await run(
+      { tracker: "markdown", taskQuery: "*", repoFromCwd: true },
+      { processEnv: {}, doctorOverrides: { dryRunQuery: async () => 1 } },
+    );
+    const absolute = join(repoDir, "tasks");
+    expect(report.error).toBeUndefined();
+    expect(statSync(absolute).isDirectory()).toBe(true);
+    expect(readFileSync(join(workspaceDir, ".env"), "utf8")).toContain(
+      `MARKDOWN_TASKS_DIR=${absolute}`,
+    );
+    expect(report.warnings).toContain(
+      `Created the markdown tasks folder ${absolute} (MARKDOWN_TASKS_DIR); add your task files there.`,
+    );
+  });
+
+  test("without a checkout a missing folder stays missing_input, echoes the query, and offers a retry", async () => {
+    const report = await run({ tracker: "markdown", taskQuery: "status=todo" }, { processEnv: {} });
+    expect(report.code).toBe("missing_input");
+    expect(report.missing).toEqual(["MARKDOWN_TASKS_DIR"]);
+    expect(report.taskQuery).toBe("status=todo");
+    expect(report.nextSteps).toHaveLength(1);
+    expect(report.nextSteps[0]).toMatchObject({ id: "retry" });
+    expect(report.nextSteps[0]?.command).toContain("MARKDOWN_TASKS_DIR=$PWD/tasks ");
+    expect(report.nextSteps[0]?.command).toContain("--task-query 'status=todo'");
+  });
+
   test("a relative MARKDOWN_TASKS_DIR is saved as an absolute path with a note", async () => {
     const logs: string[] = [];
     let queriedDir: string | undefined;
