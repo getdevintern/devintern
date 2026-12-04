@@ -97,10 +97,10 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 ### Auto-update
 
 - Surface: `devintern worker` surface
-- Status: `gap`
-- Evidence: —
-- Missing: Disabled in tests; simulate an available update safely.
-- Last reviewed: 2026-11-17
+- Status: `default`
+- Evidence: `tests/local/worker-auto-update.test.ts` (`bun run --filter @devintern/e2e test`). The built bundle is copied to `<tmp>/prefix/lib/node_modules/@getdevintern/code` so install detection is real (`npm-global`); a loopback fake serves the registry `latest` document, and a `PATH` shim stands in for `npm`. (a) An idle worker with a newer `latest` calls the shim exactly once with `install -g @getdevintern/code@99.0.0` and logs the update, then exits 1 (service-manager path). (b) A worker running a slow agent task logs "waiting for idle" and makes no install until the task settles. (c) `[worker] auto_update = false` and `--no-update` install nothing and send no further registry requests across ticks. (d) A failing install logs the failure, is not retried on the next ticks, and the worker keeps serving an injected task.
+- Missing: The successor-spawn path (no service manager; tests set `DEVINTERN_SERVICE=1`). Re-exec onto the new binary (the shim installs nothing). Real `bun-global` layout. Observed (unconfirmed intent): with `[worker] auto_update = false` the CLI startup notice still reads the registry once (it never installs); `--no-update` sends no request.
+- Last reviewed: 2026-12-04
 
 ### Team routing, `env_file`, per-repo env
 
@@ -140,7 +140,7 @@ Priority numbers are the global ranking from the
 [index](../coverage-matrix.md#priority-backlog); lower runs first.
 
 - Priority 13: Quiet hours, concurrency, and orphan recovery on a deterministic local workspace. Scheduled automations are implemented by `tests/local/worker-automations.test.ts`. Scheduled estimations are implemented by `tests/local/worker-scheduled-estimation.test.ts`.
-- Priority 18: Native service install and auto-update in a sandboxed user-scope fixture. The systemd install is covered by `tests/service/systemd-service.test.ts`; launchd and auto-update remain.
+- Priority 18: Native service install and auto-update in a sandboxed user-scope fixture. The systemd install is covered by `tests/service/systemd-service.test.ts`; launchd remains. ~~Auto-update~~ is covered by `tests/local/worker-auto-update.test.ts`.
 
 ## Test notes
 
@@ -248,3 +248,7 @@ bun run --filter @devintern/e2e test
 - How: `WorkerFixture` with the deterministic fake agent, a loopback `FakeGitlabForge` (optional `ci` failure), and git fetch/push rewritten onto the local bare repository by `helpers/gitlab-worker-follow-up.ts` (shared with `worker-conflict-failover.test.ts` and `worker-relay-gitlab-events.test.ts`), which also registers MR !1 in `agent_prs`. The poll cases use `poll_interval = 1` and count `merge_requests/1/discussions` reads as completed ticks, not sleeps. The relay case uses `FakeRelay` with `poll_interval = 3600` and waits for the cursor to move past each envelope. The forge and relay tokens are random per test. A refusing recording proxy is set as `HTTP(S)_PROXY`, and the test asserts it saw no request, and that no token (raw or URL-encoded) appears in worker output, `worker runs --json`, forge notes, or files under the fixture root. Assertions read the forge request and mutation logs, the git argv log, the bare repository, `processed_events`, the run table, and `worker runs --json`.
 - Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test tests/local/worker-gitlab-follow-up-opt-outs.test.ts` from `packages/e2e`).
 - Prerequisites: the built CLI and `git`. No network or credentials. About 20 s for the three tests.
+
+### `tests/local/worker-auto-update.test.ts`
+
+Run: `bun run --filter @devintern/e2e test` (needs `bun run --filter @getdevintern/code build` first; skipped when `packages/code/dist/index.js` is absent). No other prerequisites, and no request leaves loopback. The daemon preloads `helpers/npm-registry-redirect-preload.cjs`, which redirects `https://registry.npmjs.org` to the fake and shortens the 60 s update tick to 1 s; `helpers/auto-update-fixture.ts` builds the fake global install, registry, and `npm` shim. Takes about 20 s.
