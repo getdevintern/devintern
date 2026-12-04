@@ -378,6 +378,17 @@ export function startDashboardServer(
         : explicitOrigins,
     );
 
+  /** Suggestion, assistant and plan POST routes, tried in that order. */
+  const routeFeatureWrite = async (
+    request: Request,
+    pathname: string,
+    access: AssistantRequestAccess,
+    actor: string,
+  ): Promise<ApiResponse | Response | null> =>
+    routeRunSuggestions(data, "POST", pathname, actor) ??
+    (await assistantRoutes.route(request, pathname, access)) ??
+    (await plans.routeWrite(pathname, actor, () => readJsonBody(request)));
+
   /**
    * Non-GET `/api` routes (already past the guard and the level check in
    * `DASHBOARD_ROUTE_LEVELS`); anything else is 405.
@@ -398,16 +409,10 @@ export function startDashboardServer(
     if (request.method !== "POST") {
       return { status: 405, body: { error: "method not allowed" } };
     }
-    const assistantWrite =
-      routeRunSuggestions(data, "POST", pathname, dashboardCallerActor(caller)) ??
-      (await assistantRoutes.route(request, pathname, access));
-    if (assistantWrite) {
-      return assistantWrite;
-    }
     const actor = dashboardCallerActor(caller);
-    const planWrite = await plans.routeWrite(pathname, actor, () => readJsonBody(request));
-    if (planWrite) {
-      return planWrite;
+    const featureWrite = await routeFeatureWrite(request, pathname, access, actor);
+    if (featureWrite) {
+      return featureWrite;
     }
     const retry = pathname.match(runRetryPattern);
     if (retry) {

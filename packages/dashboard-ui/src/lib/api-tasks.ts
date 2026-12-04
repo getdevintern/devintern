@@ -1,6 +1,6 @@
 /** Task-detail read used by the queue's cancelled rows. */
 
-import { TASKS_URL } from "@/lib/api";
+import { TASKS_URL } from "@/lib/api-create-task";
 
 /** Full task details from `GET /api/tasks/:key`. */
 export interface TaskDetails {

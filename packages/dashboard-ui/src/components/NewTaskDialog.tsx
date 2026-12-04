@@ -45,8 +45,10 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { createTask, TASK_OPTIONS_URL, usePoll, WORKSPACE_URL } from "@/lib/api";
-import type { CreatedTask, RunsResponse, TaskOptionsResponse } from "@/lib/api";
+import { createTask, TASK_OPTIONS_URL } from "@/lib/api-create-task";
+import type { CreatedTask, TaskOptionsResponse } from "@/lib/api-create-task";
+import { usePoll, WORKSPACE_URL } from "@/lib/api";
+import type { RunsResponse } from "@/lib/api";
 import type { WorkspaceResponse } from "@/lib/api-workspace";
 import { RUNS_HASH, runHash } from "@/lib/routes";
 import { cn } from "@/lib/utils";

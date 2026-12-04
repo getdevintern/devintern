@@ -6,7 +6,7 @@
 
 import { hasAdvancedOptions, parseAfterKeys } from "@/components/NewTaskAdvancedOptions";
 import type { AdvancedTaskFields } from "@/components/NewTaskAdvancedOptions";
-import type { CreateTaskInput, TaskAttachmentInput } from "@/lib/api";
+import type { CreateTaskInput, TaskAttachmentInput } from "@/lib/api-create-task";
 import type { WorkspaceTeamView } from "@/lib/api-workspace";
 
 /** Mirrors the server's body cap (`MAX_INJECTED_BODY_CHARS`). */
