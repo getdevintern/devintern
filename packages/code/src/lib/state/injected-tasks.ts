@@ -38,6 +38,7 @@ import type {
 } from "./injected-task-row";
 import { prepareQueueDbDirectory } from "./webhook-queue";
 import { configureSqliteConnection } from "./sqlite";
+import { completeSettledPlans } from "./plans";
 import { notifyDelegatedTaskAdded } from "../notifications/run-rules";
 import type { RunRecord } from "./run-recorder";
 import type { AgentSelection } from "../agent/selection";
@@ -362,6 +363,21 @@ export class InjectedTaskStore {
   /** Run `fn` in one `BEGIN IMMEDIATE` transaction (its reads cannot go stale). */
   immediateTransaction<T>(fn: () => T): T {
     return this.ensureDb().transaction(fn).immediate();
+  }
+
+  /**
+   * Run `fn` in one `BEGIN IMMEDIATE` transaction and hand it the connection,
+   * so another store on the same file (plans) can write in that transaction.
+   * Everything `fn` wrote rolls back when it throws.
+   */
+  immediateTransactionOn<T>(fn: (db: Database) => T): T {
+    const db = this.ensureDb();
+    return db.transaction(() => fn(db)).immediate();
+  }
+
+  /** Mark plans whose tasks have all settled `completed` (see `completeSettledPlans`). */
+  completeSettledPlans(): string[] {
+    return completeSettledPlans(this.ensureDb());
   }
 
   private controls(): InjectedTaskControls {
