@@ -179,6 +179,7 @@ test.skipIf(!builtCli)(
       expect(noBusDocument.summary).not.toContain("background service)");
       expect(noBusDocument.nextSteps.map((step: { id: string }) => step.id)).toEqual([
         "run-foreground",
+        "try-first-task",
       ]);
       expect(noBusDocument.nextSteps[0]).toMatchObject({ command: "devintern worker" });
       expect(noBusDocument.nextSteps[0].message).toContain("not available on this host");
