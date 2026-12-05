@@ -58,6 +58,8 @@ import { buildRetryQueueAcquirer } from "./retry-queue-builder";
 import { buildStackedPrAcquirer, createStackedBaseChecker } from "./stacked-pr-acquirer";
 import { createInjectedStartupRecovery } from "./injected-recovery";
 import { createIdleWorkerAutoUpdater } from "./worker-auto-update";
+import { PlanSupervisor } from "../plans/plan-supervisor";
+import { setPlanSupervisor } from "../plans/plan-supervisor-registry";
 import type { TrackerDependencyGate } from "./tracker-dependency-gate";
 import { buildFleetEvents } from "./fleet-event-acquirers";
 import { assertTeamPrSyncSandbox } from "./team-pr-sync";
@@ -316,6 +318,25 @@ async function startWorkerDashboard(options: {
   }
 }
 
+/**
+ * Start the orchestrator plan supervisor. Lock-gated like notification
+ * delivery: only the worker that holds the workspace lock supervises plans.
+ * `[orchestrator]` is read live, so reloads apply to the next pass.
+ */
+function startPlanSupervisor(
+  runtime: WorkerRuntime,
+  config: WorkspaceConfig,
+  workspaceDir: string,
+): void {
+  const supervisor = new PlanSupervisor({ workspaceDir, settings: () => config.orchestrator });
+  setPlanSupervisor(supervisor);
+  supervisor.start();
+  runtime.onStop("plan supervisor", () => {
+    supervisor.stop();
+    setPlanSupervisor(null);
+  });
+}
+
 /** Startup banner: workspace, agent concurrency, and live reload. */
 function logWorkerBanner(config: WorkspaceConfig, configPath: string, multiTeam: boolean): void {
   const teamsLabel = multiTeam ? `, ${config.teams.length} team(s)` : "";
@@ -471,6 +492,7 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
       onStarted: async (acquirerNames) => {
         reloader.markLockHeld();
         notificationDelivery.start();
+        startPlanSupervisor(runtime, config, workspaceDir);
         // Re-read the file now that the lock is held: records which version
         // is live (or why the on-disk version was rejected) for the dashboard.
         reloader.reload("worker started");

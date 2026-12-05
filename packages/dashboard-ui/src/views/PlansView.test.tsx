@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import { describeEvent, PlanDetail } from "@/views/PlanDetailView";
+import { describeEvent } from "@/components/plans/plan-events";
+import { PlanDetail } from "@/views/PlanDetailView";
 import { PlansTable } from "@/views/PlansView";
 import type { PlanSummary, PlanView } from "@/lib/plans";
 
@@ -18,6 +19,8 @@ function summary(overrides: Partial<PlanSummary> = {}): PlanSummary {
     createdAt: NOW - 2 * HOUR,
     updatedAt: NOW - HOUR,
     progress: { total: 7, done: 3, settled: 3 },
+    paused: false,
+    openQuestions: 0,
     ...overrides,
   };
 }
@@ -27,6 +30,8 @@ function plan(overrides: Partial<PlanView> = {}): PlanView {
     ...summary(),
     goal: "Retry failed checkout calls",
     contract: "Use `RetryPolicy` from `src/retry.ts`.",
+    supervisor: { turns: 0, maxTurns: 10, maxTurnsPerTask: 3, maxAutoRetries: 2 },
+    questions: [],
     warnings: ["Tasks a and b may conflict"],
     tasks: [
       {

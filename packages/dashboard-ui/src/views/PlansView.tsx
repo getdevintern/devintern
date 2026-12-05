@@ -1,6 +1,6 @@
 import { ListTree } from "lucide-react";
 
-import { EmptyState } from "@/components/shared";
+import { EmptyState, StatusPill } from "@/components/shared";
 import { PlanStatusPill, progressLabel } from "@/components/plans/plan-status";
 import { usePoll } from "@/lib/api";
 import { isDemoMode } from "@/lib/demo";
@@ -34,7 +34,15 @@ export function PlansTable({ plans, now }: { plans: PlanSummary[]; now: number }
                 </a>
               </td>
               <td className="px-4 py-2.5">
-                <PlanStatusPill status={plan.status} />
+                <span className="inline-flex flex-wrap items-center gap-1.5">
+                  <PlanStatusPill status={plan.status} />
+                  {plan.paused ? <StatusPill tone="warning">paused</StatusPill> : null}
+                  {plan.openQuestions > 0 ? (
+                    <StatusPill tone="attention">
+                      {plan.openQuestions} {plan.openQuestions === 1 ? "question" : "questions"}
+                    </StatusPill>
+                  ) : null}
+                </span>
               </td>
               <td className="px-4 py-2.5 tabular-nums">{progressLabel(plan.progress)}</td>
               <td className="px-4 py-2.5 text-muted-foreground">

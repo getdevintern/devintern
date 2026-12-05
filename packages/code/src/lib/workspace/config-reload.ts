@@ -52,6 +52,7 @@ export function applyWorkspaceConfig(target: WorkspaceConfig, next: WorkspaceCon
   target.automations = next.automations;
   target.estimations = next.estimations;
   target.notifications = next.notifications;
+  target.orchestrator = next.orchestrator;
   // Only `[dashboard.access]` can differ here (the rest is startup-only).
   target.dashboard = next.dashboard;
 }

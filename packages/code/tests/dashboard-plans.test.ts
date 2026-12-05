@@ -113,3 +113,73 @@ describe("plan routes", () => {
     expect((await post("/api/plans/plan_abc123/cancel")).status).toBe(404);
   });
 });
+
+describe("supervision routes", () => {
+  async function activePlan(): Promise<string> {
+    const id = proposed();
+    expect((await post(`/api/plans/${id}/enqueue`)).status).toBe(200);
+    return id;
+  }
+
+  test("pauses and resumes the supervisor", async () => {
+    const id = await activePlan();
+    const paused = await post(`/api/plans/${id}/pause`);
+    expect(paused.status).toBe(200);
+    expect(await paused.json()).toEqual({ planId: id, paused: true, changed: true });
+    expect(await (await fetch(`${base}/api/plans/${id}`)).json()).toMatchObject({
+      paused: true,
+      supervisor: { turns: 0, maxTurns: 10, maxTurnsPerTask: 3 },
+    });
+    expect(await (await post(`/api/plans/${id}/pause`)).json()).toMatchObject({ changed: false });
+    const resumed = await post(`/api/plans/${id}/resume`);
+    expect(await resumed.json()).toEqual({ planId: id, paused: false, changed: true });
+    expect((await post("/api/plans/plan_abc123/pause")).status).toBe(404);
+  });
+
+  test("a draft plan cannot be paused", async () => {
+    expect((await post(`/api/plans/${proposed()}/pause`)).status).toBe(409);
+  });
+
+  test("answers an open question once, with a free-text answer", async () => {
+    const id = await activePlan();
+    const { PlanStore } = await import("../src/lib/state/plans");
+    const plans = new PlanStore(workspaceDbPath(dir));
+    const questionId = plans.supervision().addQuestion({
+      planId: id,
+      question: "Retry the first task?",
+      options: ["Yes", "No"],
+      askedBy: "rules",
+    }).question.id;
+    plans.close();
+
+    const detail = (await (await fetch(`${base}/api/plans/${id}`)).json()) as {
+      questions: Array<{ id: number; status: string; options: string[] }>;
+    };
+    expect(detail.questions).toMatchObject([
+      { id: questionId, status: "open", options: ["Yes", "No"] },
+    ]);
+    const listed = (await (await fetch(`${base}/api/plans`)).json()) as {
+      plans: Array<{ openQuestions: number }>;
+    };
+    expect(listed.plans[0]!.openQuestions).toBe(1);
+
+    expect(
+      (await post(`/api/plans/${id}/questions/${questionId}/answer`, { answer: " " })).status,
+    ).toBe(422);
+    const answered = await post(`/api/plans/${id}/questions/${questionId}/answer`, {
+      answer: "Yes, once",
+    });
+    expect(answered.status).toBe(200);
+    expect(await answered.json()).toEqual({ planId: id, questionId, status: "answered" });
+    expect(
+      (await post(`/api/plans/${id}/questions/${questionId}/answer`, { answer: "No" })).status,
+    ).toBe(409);
+    expect((await post(`/api/plans/${id}/questions/999/answer`, { answer: "x" })).status).toBe(404);
+    const after = (await (await fetch(`${base}/api/plans/${id}`)).json()) as {
+      questions: Array<{ status: string; answer: string }>;
+      events: Array<{ kind: string }>;
+    };
+    expect(after.questions[0]).toMatchObject({ status: "answered", answer: "Yes, once" });
+    expect(after.events.map((event) => event.kind)).toContain("question_answered");
+  });
+});

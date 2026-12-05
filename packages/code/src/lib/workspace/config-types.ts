@@ -402,12 +402,26 @@ export interface AssistantSettings {
   autoApply?: boolean;
 }
 
+/** Plan supervisor settings from the optional `[orchestrator]` table. */
+export interface OrchestratorSettings {
+  /** Supervisor turns one plan may use before it asks a person (`max_supervisor_turns`, default 10). */
+  maxSupervisorTurns: number;
+  /** Supervisor turns one plan task may use (`max_turns_per_task`, default 3). */
+  maxTurnsPerTask: number;
+  /** Automatic retries of a task after a temporary failure (`max_auto_retries`, default 2). */
+  maxAutoRetries: number;
+  /** Harness for supervisor turns (canonical name); unset follows the assistant's selection. */
+  harness?: string;
+}
+
 /** Parsed and validated `workspace.toml`. */
 export interface WorkspaceConfig {
   workspace: WorkspaceSettings;
   dashboard: DashboardSettings;
   /** Dashboard assistant (`[assistant]`); defaults apply when the table is absent. */
   assistant: AssistantSettings;
+  /** Plan supervisor (`[orchestrator]`); defaults apply when the table is absent. */
+  orchestrator: OrchestratorSettings;
   worker: WorkerSettings;
   /**
    * Out-of-dashboard notification delivery (`[notifications]`); absent or
