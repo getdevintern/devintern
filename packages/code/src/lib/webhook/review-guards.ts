@@ -1,6 +1,6 @@
 import { forkHeadRepoName } from "../review/fork-head";
 import type { GitHubReviewsClient } from "../code-host/github/reviews";
-import { AuthorGate, isBotLogin } from "../review/author-gate";
+import { AuthorGate } from "../review/author-gate";
 import type { PullRequestReviewEvent } from "../../types/github-webhooks";
 
 /**
@@ -39,23 +39,26 @@ export async function refuseForkReview(
 
 /**
  * Keep only inline comments by authors with write access (one lookup per
- * author); an outsider's text must not reach the agent as instructions. A
- * failed lookup excludes that author's comments instead of failing the run.
+ * author); an outsider's text must not reach the agent as instructions. Bots
+ * pass only when they are the worker's own bot or allowlisted. A failed lookup
+ * throws (see `AuthorLookupError`) so the delivery is retried rather than the
+ * run continuing without a maintainer's comments.
  */
 export async function keepAuthorizedComments<T extends { id: number; user: { login: string } }>(
   githubClient: GitHubReviewsClient,
-  owner: string,
-  repo: string,
-  prNumber: number,
+  pr: { owner: string; repo: string; prNumber: number },
   comments: T[],
+  botNames: string[] = [],
 ): Promise<T[]> {
+  const { owner, repo, prNumber } = pr;
   const gate = new AuthorGate(
     (login) => githubClient.userHasPushAccessOrThrow(owner, repo, login),
     `${owner}/${repo}#${prNumber}`,
+    botNames,
   );
   const kept: T[] = [];
   for (const comment of comments) {
-    if (isBotLogin(comment.user.login) || (await gate.isAuthorized(comment.user.login))) {
+    if (await gate.authorizeOrThrow(comment.user.login)) {
       kept.push(comment);
     } else {
       console.log(
