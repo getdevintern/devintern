@@ -61,6 +61,7 @@ import {
   serviceStep,
 } from "./worker-init-activation";
 import { readGitHubCliToken } from "./github-cli-token";
+import { pickReadyAgent } from "./worker-init-agent";
 import { recordRepoDefaultBranch } from "./worker-init-branch";
 import { errorMessage } from "./worker-init-fs";
 import { githubTokenStep } from "./worker-init-github-token";
@@ -444,6 +445,34 @@ async function handleDryRunFailure(
   return "edit";
 }
 
+/** What the ready-tasks prompt says about its Enter default. */
+function logReadyQueryIntro(
+  run: PromptRun,
+  query: {
+    currentQuery: string | undefined;
+    fallback: string | undefined;
+    exampleDefault?: string;
+  },
+): void {
+  const { currentQuery, fallback, exampleDefault } = query;
+  if (currentQuery) {
+    run.log("   The query uses the same language as 'devintern --query' for your tracker.");
+    run.log("   Press Enter to keep the current query.");
+  } else if (exampleDefault) {
+    run.log(
+      `   Press Enter to use ${exampleDefault}, or type your own query (the same language as 'devintern --query').`,
+    );
+  } else if (fallback) {
+    run.log(
+      `   Press Enter to pick up open tickets labeled ${DEVINTERN_LABEL}, or type your own query`,
+    );
+    run.log("   (the same language as 'devintern --query' for your tracker).");
+  } else {
+    run.log("   The query uses the same language as 'devintern --query' for your tracker.");
+    if (run.queryExample) run.log(`   Example: ${run.queryExample}`);
+  }
+}
+
 /**
  * Prompt for the ready-tasks query until one is entered (and, with a dry run,
  * works). `back` when the dry run failed on credentials or repository access
@@ -455,19 +484,9 @@ async function promptReadyQuery(
 ): Promise<{ query: string; back?: boolean }> {
   run.log("\n3️⃣  Which tasks should the worker pick up?");
   // A re-run keeps the saved query as the Enter default; a new workspace uses the default.
-  const fallback = currentQuery || defaultTaskQuery(run.trackerType);
-  if (currentQuery) {
-    run.log("   The query uses the same language as 'devintern --query' for your tracker.");
-    run.log("   Press Enter to keep the current query.");
-  } else if (fallback) {
-    run.log(
-      `   Press Enter to pick up open tickets labeled ${DEVINTERN_LABEL}, or type your own query`,
-    );
-    run.log("   (the same language as 'devintern --query' for your tracker).");
-  } else {
-    run.log("   The query uses the same language as 'devintern --query' for your tracker.");
-    if (run.queryExample) run.log(`   Example: ${run.queryExample}`);
-  }
+  const exampleDefault = TRACKER_CAPABILITIES[run.trackerType]?.enterQuery;
+  const fallback = currentQuery || defaultTaskQuery(run.trackerType) || exampleDefault;
+  logReadyQueryIntro(run, { currentQuery, fallback, exampleDefault });
 
   let query = "";
   // Empty answers are input errors; chosen fixes get a larger, separate budget.
@@ -668,6 +687,7 @@ async function saveStep(run: SetupRun): Promise<boolean> {
   if (plan.tokenSource) report.tokenSource = plan.tokenSource;
   // Before the readiness checks, so the query check finds the folder.
   run.createdDirs = ensurePlannedTasksDir(plan, report.warnings);
+  pickReadyAgent(run);
   report.changed = run.writes.length > 0;
   noteRepo(run);
   return true;
@@ -703,6 +723,7 @@ function noteRepo(run: FlagsRun): void {
 async function readinessStep(run: SetupRun): Promise<boolean> {
   if (run.input === "flags") {
     run.report.checks = await runFlagsChecks(run);
+    if (run.agentCheck) run.report.checks.push(run.agentCheck);
     if (run.signInCheck) run.report.checks.push(run.signInCheck);
     return true;
   }

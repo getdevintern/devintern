@@ -29,6 +29,7 @@ import {
   tryFirstTaskStep,
 } from "../observability/readiness-json";
 import type { ReadinessResult } from "../observability/readiness-json";
+import { parseGitLabHostAliases, parseGitRemoteUrl } from "../code-host/index";
 import { checkServiceManager } from "../worker/service";
 import { parseEnvFile } from "../workspace/env";
 import { resolveWorkspaceDir, workspaceEnvPath } from "../workspace/paths";
@@ -321,6 +322,12 @@ const INPUT_CHECKS = new Set([
   "work-sources",
 ]);
 
+/** Why the background service cannot be installed here, or undefined when it can. */
+async function serviceUnavailableReason(run: FlagsRun): Promise<string | undefined> {
+  const manager = await (run.deps.checkServiceManager ?? (() => checkServiceManager()))();
+  return manager.available ? undefined : manager.reason;
+}
+
 /** After every step ran: rollback, next steps, the `--env-file`, and the result. */
 async function finishReport(run: FlagsRun): Promise<void> {
   const { args, report, workspaceDir } = run;
@@ -334,26 +341,30 @@ async function finishReport(run: FlagsRun): Promise<void> {
     restoreWrites(run);
   }
 
-  const manager = await (run.deps.checkServiceManager ?? (() => checkServiceManager()))();
+  const env = {
+    ...run.processEnv,
+    ...parseEnvFile(workspaceEnvPath(workspaceDir)),
+    ...plan.credentialEnv,
+  };
   report.nextSteps = nextStepsFor({
-    serviceUnavailable: manager.available ? undefined : manager.reason,
+    serviceUnavailable: await serviceUnavailableReason(run),
     args,
     cwd: run.cwd,
     workspaceDir,
     // `--repo-from-cwd` (a failed run's re-run command keeps it), or a repository already there.
     hasRepo: args.repoFromCwd || (run.draft?.existing?.repos.length ?? 0) > 0,
     sampleRepo: sampleRepoName(report.repo, run.draft?.existing?.repos ?? []),
+    relayCapable: hasRelayRemote(
+      [report.repo?.remote, ...(run.draft?.existing?.repos ?? []).map((repo) => repo.remote)],
+      env,
+    ),
     persisted: report.persisted,
     signIn: report.signIn,
     checks: report.checks,
     relayConnected: run.outcome.relayConnected,
     start: report.start?.result,
     serviceSteps: report.service?.nextSteps ?? [],
-    env: {
-      ...run.processEnv,
-      ...parseEnvFile(workspaceEnvPath(workspaceDir)),
-      ...plan.credentialEnv,
-    },
+    env,
     envFilePath: plan.envFilePath,
     home: run.deps.home,
     which: run.deps.which,
@@ -425,6 +436,19 @@ function asReadinessCheck(check: InitCheck): ReadinessCheck {
   };
 }
 
+/** Whether any remote is a GitHub or GitLab project, the only hosts the relay pairs. */
+function hasRelayRemote(remotes: readonly (string | undefined)[], env: Env): boolean {
+  return remotes.some((remote) => {
+    const parsed = remote
+      ? parseGitRemoteUrl(remote, {
+          ...(env.GITLAB_CODE_HOST_URL ? { gitlabBaseUrl: env.GITLAB_CODE_HOST_URL } : {}),
+          gitlabHostAliases: parseGitLabHostAliases(env.GITLAB_CODE_HOST_ALIASES),
+        })
+      : null;
+    return parsed?.provider === "github" || parsed?.provider === "gitlab";
+  });
+}
+
 function nextStepsFor(options: {
   args: NonInteractiveInitArgs;
   cwd: string;
@@ -437,6 +461,8 @@ function nextStepsFor(options: {
   persisted: boolean;
   /** The report's checks: a failed check withholds `service` and `connect`. */
   checks: readonly InitCheck[];
+  /** A registered repository lives on GitHub or GitLab: `connect` has nothing to pair otherwise. */
+  relayCapable: boolean;
   /** The relay step found a pairing: no `connect` step. */
   relayConnected: boolean;
   /** `--start` outcome: an installed (or deferred) service needs no `service` step. */
@@ -560,7 +586,7 @@ function nextStepsFor(options: {
   const signInPending =
     options.signIn !== undefined ||
     options.checks.some((check) => check.name === "entitlement" && check.status === "action");
-  if (!options.relayConnected && !signInPending && !args.noRelay) {
+  if (!options.relayConnected && !signInPending && !args.noRelay && options.relayCapable) {
     steps.push(connectStep(workspaceDir, home));
   }
   // Optional and last, once nothing but starting the worker is left; flags

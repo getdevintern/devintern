@@ -61,6 +61,7 @@ import type { EnvPromptStep } from "./scaffold";
 import { collectReadinessChecks, renderReadinessReport } from "../observability/readiness";
 import type { ReadinessCheck } from "../observability/readiness";
 import { describeGitHubCliToken, readGitHubCliToken } from "./github-cli-token";
+import { defaultTrackerChoice } from "./default-tracker";
 import { DEFAULT_MARKDOWN_TASKS_DIR, createMarkdownTasksDir } from "./markdown-tasks-dir";
 import type { GitHubCliToken } from "./github-cli-token";
 import { TRACKER_CAPABILITIES } from "../trackers/capabilities";
@@ -537,17 +538,29 @@ export async function runTrackerSetup(
     // Zero-account path first: markdown needs no credentials, so evaluators
     // can reach a first successful run in minutes.
     const otherIds = Object.keys(TRACKER_SETUP).filter((id) => id !== "markdown");
-    trackerId = await promptForTracker(prompt, log, [
-      {
-        id: "markdown",
-        displayName: "Markdown files",
-        hint: "local .md task files, no account needed — quickest way to try DevIntern",
-      },
-      ...otherIds.map((id) => ({
-        id,
-        displayName: TRACKER_CAPABILITIES[id]?.displayName ?? id,
-      })),
-    ]);
+    const originRemote = await readOriginRemote(cwd);
+    const defaultTracker = defaultTrackerChoice({
+      originRemote,
+      hasGitHubToken: Boolean(process.env.GITHUB_TOKEN || readGh()),
+      hasGitLabToken: Boolean(process.env.GITLAB_TOKEN),
+      gitlabBaseUrl: process.env.GITLAB_CODE_HOST_URL || process.env.GITLAB_BASE_URL,
+    });
+    trackerId = await promptForTracker(
+      prompt,
+      log,
+      [
+        {
+          id: "markdown",
+          displayName: "Markdown files",
+          hint: "local .md task files, no account needed — quickest way to try DevIntern",
+        },
+        ...otherIds.map((id) => ({
+          id,
+          displayName: TRACKER_CAPABILITIES[id]?.displayName ?? id,
+        })),
+      ],
+      defaultTracker,
+    );
   }
   const steps = TRACKER_SETUP[trackerId] ?? [];
 
