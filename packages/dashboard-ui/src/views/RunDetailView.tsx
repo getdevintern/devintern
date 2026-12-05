@@ -15,12 +15,14 @@ import {
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
+import { AskButton, SubjectChats } from "@/components/assistant/AskAssistant";
 import { RunResult } from "@/components/RunResult";
 import { EmptyState, StatusBadge, StatusPill } from "@/components/shared";
 import type { StatusTone } from "@/components/shared";
 import { TicketKey } from "@/components/TicketKey";
 import { Button } from "@/components/ui/button";
 import { triggerRunRetry, usePoll } from "@/lib/api";
+import { runAskContext } from "@/lib/assistant-context";
 import { fetchTaskDetails, resumeTask } from "@/lib/api-tasks";
 import { isDemoMode } from "@/lib/demo";
 import { Markdown } from "@/lib/markdown";
@@ -562,6 +564,7 @@ export function RunHeader({
       ? automationHash(run.automationId)
       : undefined;
   const prHref = runPrHref(run);
+  const askContext = runAskContext(run);
   return (
     <header className="space-y-4">
       <FailureBanner run={run} canReport={!isDemoMode()} />
@@ -635,6 +638,7 @@ export function RunHeader({
               </a>
             </Button>
           ) : null}
+          <AskButton context={askContext} />
           {/* The banner carries a pre-filled report action for DevIntern problems. */}
           {isDemoMode() || (bannerShows(run) && run.outcomeClass === "internal") ? null : (
             <ReportProblem run={run} />
@@ -642,6 +646,7 @@ export function RunHeader({
         </div>
       </div>
 
+      <SubjectChats context={askContext} />
       <OutcomePanel data={data} retry={retry} report={report} />
     </header>
   );

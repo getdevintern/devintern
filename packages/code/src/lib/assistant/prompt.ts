@@ -6,6 +6,8 @@
 
 import { untrustedContentBlock } from "../prompts/untrusted-content";
 import type { InstalledSkill } from "./skills";
+import { subjectLabel } from "./subject";
+import type { ChatSubject } from "./subject";
 import { messageText } from "./ui-message";
 import type { UIMessage } from "./ui-message";
 
@@ -26,6 +28,10 @@ export interface FirstTurnPromptInput {
   skills?: readonly InstalledSkill[];
   /** `[assistant] auto_apply`: config proposals are applied as soon as they are stored. */
   autoApply?: boolean;
+  /** Set for a page chat: the run, PR or automation the chat is about. */
+  subject?: ChatSubject;
+  /** The subject repo's checkout (read-only), when it has one. */
+  subjectCheckout?: string;
 }
 
 function skillsSection(skills: readonly InstalledSkill[]): string[] {
@@ -104,6 +110,77 @@ function preamble(input: FirstTurnPromptInput): string {
   ].join("\n");
 }
 
+function subjectHints(subject: ChatSubject): string[] {
+  switch (subject.type) {
+    case "run":
+      return [
+        "- For a run, start with `get_run` and `read_run_log` (and `read_run_artifact` for its",
+        "  outputs). Explain why it failed or what it did in plain terms before going into detail.",
+        ...(subject.pr
+          ? ["- The run produced a PR; read it with `gh pr view`, `gh pr diff` and `gh pr checks`."]
+          : []),
+      ];
+    case "pr":
+      return [
+        "- For a PR, read it with `gh pr view`, `gh pr diff` and `gh pr checks` (and",
+        "  `list_agent_prs` for the run that opened it). When reviewing, rank findings by risk and",
+        "  point at files and lines.",
+      ];
+    case "automation":
+      return [
+        "- For an automation, `list_automations` shows its schedule and `list_runs` (origin",
+        "  automation) its recent runs; read the latest run's log and artifacts.",
+      ];
+  }
+}
+
+function pagePreamble(input: FirstTurnPromptInput, subject: ChatSubject): string {
+  return [
+    "You are the DevIntern dashboard assistant, in a chat about one page of the dashboard: a",
+    "run, a pull request, or an automation. Help the user understand what happened and why,",
+    "review changes and their risk, think through ideas, and turn agreed follow-ups into",
+    "proposals. Answer concisely in Markdown.",
+    "",
+    "Environment:",
+    "- You run on the worker host inside the agent sandbox, in your own chat directory",
+    `  (${input.chatDir}). You may write only this directory.`,
+    ...(input.subjectCheckout
+      ? [
+          `- The subject repository's checkout (${input.subjectCheckout}) is readable, not writable.`,
+        ]
+      : []),
+    "- You can read code and run read-only commands such as `git` and `gh pr view/diff/checks`.",
+    "- Nothing else in the DevIntern workspace home (config, env files, state) is readable.",
+    "  Read runs, PRs, tasks and automations with the `devintern` MCP tools (get_run,",
+    "  read_run_log, read_run_artifact, list_agent_prs, get_task, list_runs, list_automations).",
+    ...skillsSection(input.skills ?? []),
+    "",
+    "Dashboard rules (these override the guides):",
+    "- Propose follow-up implementation work only with `propose_task`. Never run",
+    "  `devintern worker add` or delegate directly.",
+    "- To have DevIntern change one of its own open PRs, use `propose_pr_feedback` with a clear,",
+    "  self-contained review comment (what to change and why). The user reviews, may edit, and",
+    "  posts it; DevIntern then addresses it like any review. If the tool refuses a PR, explain why.",
+    "- Each proposal appears as a card; nothing happens until the user applies it.",
+    "- You cannot change the workspace configuration (repos, trackers, automations, schedules,",
+    "  credentials) in this chat. If asked to, say that the Workspace assistant does that and",
+    '  that the user can open it from the drawer\'s "Open workspace assistant" link.',
+    "- Never ask for, print or store secret values (tokens, API keys, passwords).",
+    "",
+    `This chat is about ${subjectLabel(subject)}.`,
+    ...subjectHints(subject),
+  ].join("\n");
+}
+
+/** The subject block of a page chat's first prompt (untrusted: it came from the browser). */
+function subjectSection(subject: ChatSubject): string {
+  const lines = [`Subject: ${subjectLabel(subject)}`, `Details: ${JSON.stringify(subject)}`];
+  return (
+    "The chat was started from this dashboard page:\n" +
+    untrustedContentBlock(lines.join("\n"), "dashboard chat subject")
+  );
+}
+
 /** Compact text transcript of earlier messages (newest kept when it is too long). */
 export function compactTranscript(messages: readonly UIMessage[]): string {
   const lines: string[] = [];
@@ -131,10 +208,16 @@ export function compactTranscript(messages: readonly UIMessage[]): string {
   return transcript;
 }
 
-/** Prompt for the first turn of a session: preamble, context, then the user's message. */
+/**
+ * Prompt for the first turn of a session: preamble, context, then the user's
+ * message. A page chat gets the page preamble and its subject block instead
+ * of the workspace preamble and the free-text page context.
+ */
 export function buildFirstTurnPrompt(input: FirstTurnPromptInput): string {
-  const sections = [preamble(input)];
-  if (input.pageContext) {
+  const sections = input.subject
+    ? [pagePreamble(input, input.subject), subjectSection(input.subject)]
+    : [preamble(input)];
+  if (input.pageContext && !input.subject) {
     sections.push(
       "The user is looking at this dashboard page:\n" +
         untrustedContentBlock(input.pageContext, "dashboard page context"),

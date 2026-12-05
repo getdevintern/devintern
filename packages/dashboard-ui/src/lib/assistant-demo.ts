@@ -232,6 +232,8 @@ export async function demoAssistantFetch(
   if (/^\/api\/assistant\/chat\/[^/]+\/stream$/.test(path))
     return new Response(null, { status: 204 });
   if (/^\/api\/assistant\/chat\/[^/]+\/stop$/.test(path)) return json(200, { ok: true });
+  // The demo records no chats: the list is empty and every chat starts fresh.
+  if (path === "/api/assistant/chats") return json(200, { chats: [] });
   if (path.startsWith("/api/assistant/chats")) return json(404, { error: "not recorded" });
   const proposal = path.match(/^\/api\/assistant\/proposals\/demo-(\w+)-\d+\/(apply|discard)$/);
   if (proposal && method === "POST") {

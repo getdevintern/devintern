@@ -7,7 +7,7 @@
 
 import { useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { FileDiff, ListPlus, Play } from "lucide-react";
+import { FileDiff, GitPullRequest, ListPlus, Play } from "lucide-react";
 
 import { DiffBlock } from "@/components/ai/code-block";
 import { Button } from "@/components/ui/button";
@@ -15,9 +15,10 @@ import { Input } from "@/components/ui/input";
 import { useAccessGate } from "@/lib/access";
 import type { AccessLevel } from "@/lib/access";
 import { applyProposal, discardProposal } from "@/lib/assistant-api";
-import type { ProposalOutcome, TaskProposalEdits } from "@/lib/assistant-api";
+import type { CommentProposalEdits, ProposalOutcome, TaskProposalEdits } from "@/lib/assistant-api";
 import type {
   ConfigChangeProposal,
+  PrFeedbackProposal,
   Proposal,
   RunAutomationProposal,
   TaskProposal,
@@ -38,7 +39,7 @@ function useProposalAction(proposal: Proposal) {
   const outcome = store.outcomes[proposal.proposalId] ?? local;
   const settled = isSettled(outcome);
 
-  const act = async (action: Action, edits?: TaskProposalEdits) => {
+  const act = async (action: Action, edits?: TaskProposalEdits | CommentProposalEdits) => {
     if (busy.current || settled) return;
     busy.current = true;
     setPending(action);
@@ -71,6 +72,8 @@ function outcomeText(outcome: ProposalOutcome): { text: string; tone: string } {
     }
     case "started":
       return { text: withMessage("Started", outcome.message), tone: "success" };
+    case "posted":
+      return { text: withMessage("Posted", outcome.message), tone: "success" };
     case "rejected":
       return { text: withMessage("Rejected", outcome.message), tone: "danger" };
     case "conflict":
@@ -115,6 +118,14 @@ function OutcomeNotice({ outcome }: { outcome: ProposalOutcome }) {
       className={cn("rounded-md border px-2.5 py-1.5 text-xs", TONE_CLASS[tone])}
     >
       {text}
+      {outcome.status === "posted" && outcome.url ? (
+        <>
+          {" "}
+          <a className="underline" href={outcome.url} target="_blank" rel="noreferrer">
+            View comment
+          </a>
+        </>
+      ) : null}
       {auto ? <span className="mt-1 block opacity-80">{AUTO_APPLIED_NOTE}</span> : null}
     </p>
   );
@@ -304,6 +315,60 @@ export function RunAutomationCard({ proposal }: { proposal: RunAutomationProposa
   );
 }
 
+/**
+ * "Ask DevIntern for changes": the comment to post on the PR, editable until
+ * it is sent. Sending posts it with the bot mention that starts DevIntern's
+ * change-request pass.
+ */
+export function PrFeedbackCard({ proposal }: { proposal: PrFeedbackProposal }) {
+  const { outcome, pending, settled, act } = useProposalAction(proposal);
+  const [body, setBody] = useState(proposal.body);
+  const locked = settled || pending !== null;
+  const id = `proposal-${proposal.proposalId}`;
+  return (
+    <ProposalFrame
+      icon={<GitPullRequest className="size-4" />}
+      title="Ask DevIntern for changes"
+      proposal={proposal}
+      outcome={outcome}
+      settled={settled}
+      actions={
+        <ActionButtons
+          primary="Post comment"
+          secondary="Discard"
+          level="act"
+          pending={pending}
+          onAct={(action) => void act(action, action === "apply" ? { body } : undefined)}
+        />
+      }
+    >
+      <p className="text-xs text-muted-foreground">
+        On{" "}
+        <a
+          className="font-mono text-primary"
+          href={proposal.prUrl}
+          target="_blank"
+          rel="noreferrer"
+          data-testid="proposal-pr"
+        >
+          {proposal.repo}#{proposal.prNumber}
+        </a>
+        , mentioning DevIntern so it addresses the comment.
+      </p>
+      <label className="block space-y-1 text-xs text-muted-foreground" htmlFor={`${id}-comment`}>
+        <span>Comment</span>
+        <textarea
+          id={`${id}-comment`}
+          className="block max-h-60 min-h-20 w-full resize-y rounded-md border border-input bg-input/30 px-2 py-1.5 text-xs leading-relaxed text-foreground outline-none [field-sizing:content] focus-visible:border-ring disabled:opacity-60"
+          value={body}
+          disabled={locked}
+          onChange={(event) => setBody(event.target.value)}
+        />
+      </label>
+    </ProposalFrame>
+  );
+}
+
 /** The card for any proposal. */
 export function ProposalCard({ proposal }: { proposal: Proposal }) {
   switch (proposal.kind) {
@@ -313,5 +378,7 @@ export function ProposalCard({ proposal }: { proposal: Proposal }) {
       return <TaskProposalCard proposal={proposal} />;
     case "runAutomation":
       return <RunAutomationCard proposal={proposal} />;
+    case "prFeedback":
+      return <PrFeedbackCard proposal={proposal} />;
   }
 }
