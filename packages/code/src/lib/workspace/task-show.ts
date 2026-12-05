@@ -64,6 +64,8 @@ export interface InjectedTaskDetails {
   dependencyReason?: string;
   stackedOn?: string;
   agent?: AgentSelection;
+  /** Run that delegated this task ("from run #N"); absent for a task added outside any run. */
+  parentRunId?: number;
   editCount: number;
   lastEditedBy?: string;
   lastEditedAt?: number;
@@ -159,6 +161,7 @@ function optionalFields(task: InjectedTask): Partial<InjectedTaskDetails> {
     ...(task.dependencyReason ? { dependencyReason: task.dependencyReason } : {}),
     ...(task.stackedOn ? { stackedOn: task.stackedOn } : {}),
     ...(task.agent ? { agent: task.agent } : {}),
+    ...(task.parentRunId !== undefined ? { parentRunId: task.parentRunId } : {}),
     ...(task.lastEditedBy ? { lastEditedBy: task.lastEditedBy } : {}),
     ...(task.lastEditedAt !== undefined ? { lastEditedAt: task.lastEditedAt } : {}),
   };

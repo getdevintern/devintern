@@ -38,6 +38,7 @@ import {
 import type { ApiResponse } from "../observability/dashboard-api";
 import { resolveWorkspaceArgPath } from "../observability/dashboard-db";
 import { handleOverview } from "../observability/dashboard-overview";
+import { handleRunSuggestions } from "../observability/dashboard-run-suggestions";
 import { handleQueuedWork } from "../observability/queued-work";
 import { errorDetails } from "../cli/error-codes";
 import type { ErrorCode, StepContext } from "../cli/error-codes";
@@ -49,6 +50,7 @@ import {
   renderAutomations,
   renderHarnessLog,
   renderHarnessLogs,
+  renderRunSuggestions,
   renderLogs,
   renderMergedPrs,
   renderOverview,
@@ -226,11 +228,26 @@ const RUNS_ARTIFACTS_SPEC: CommandSpec = {
         },
 };
 
+const RUNS_SUGGESTIONS_SPEC: CommandSpec = {
+  usage: "runs suggestions <id>",
+  route: "GET /api/runs/:id/suggestions",
+  description:
+    "List the follow-up suggestions an automation run reported, with what was done about each.",
+  options: {},
+  optionHelp: [],
+  positionals: { min: 1, max: 1 },
+  run: (data, _values, [id]) => ({
+    response: handleRunSuggestions(data, id ?? ""),
+    render: renderRunSuggestions,
+  }),
+};
+
 const SPECS: Record<string, CommandSpec> = {
   runs: RUNS_SPEC,
   "runs show": RUNS_SHOW_SPEC,
   "runs logs": RUNS_LOGS_SPEC,
   "runs artifacts": RUNS_ARTIFACTS_SPEC,
+  "runs suggestions": RUNS_SUGGESTIONS_SPEC,
   stats: {
     usage: "stats [--window 7d|30d|90d|all] [--tz <zone>]",
     route: "GET /api/stats",
@@ -317,7 +334,7 @@ const SPECS: Record<string, CommandSpec> = {
   },
 };
 
-const RUNS_SUBCOMMANDS = new Set(["show", "logs", "artifacts"]);
+const RUNS_SUBCOMMANDS = new Set(["show", "logs", "artifacts", "suggestions"]);
 
 /** Usage text for one command. */
 function commandHelp(spec: CommandSpec): string {
@@ -338,6 +355,7 @@ function commandHelp(spec: CommandSpec): string {
           "  runs show <id>                    Run detail with stages and retry info",
           "  runs logs <id> [<name>]           Harness log list, or one log's tail",
           "  runs artifacts <id> [<artifact>]  Artifact list, or one artifact's content",
+          "  runs suggestions <id>             Follow-up suggestions the run reported",
         ]
       : []),
     "",
@@ -543,7 +561,12 @@ export function flagNamedMessage(
 }
 
 /** Read-only command keys: the top-level commands plus `runs show|logs|artifacts`. */
-export type WorkerReadKey = WorkerReadCommand | "runs show" | "runs logs" | "runs artifacts";
+export type WorkerReadKey =
+  | WorkerReadCommand
+  | "runs show"
+  | "runs logs"
+  | "runs artifacts"
+  | "runs suggestions";
 
 function isWorkerReadKey(key: string): key is WorkerReadKey {
   return Object.hasOwn(SPECS, key);

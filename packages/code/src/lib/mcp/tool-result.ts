@@ -21,6 +21,12 @@ export interface McpContext {
   workspaceDir: string;
   /** Tool set to register (default `workspace`). */
   profile?: McpToolProfile;
+  /**
+   * Run a run-page chat is about. `propose_task` records it as the proposed
+   * task's parent run when the agent names none, so follow-ups proposed in
+   * the chat link back to the run.
+   */
+  pageRunId?: number;
   /** Environment read for `DEVINTERN_RUN_ID` (default: `process.env`); injectable for tests. */
   env?: NodeJS.ProcessEnv;
   /** How often `wait_for_tasks` re-reads task rows (default 1 s); injectable for tests. */

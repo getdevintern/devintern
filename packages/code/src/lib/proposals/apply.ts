@@ -17,6 +17,9 @@ import type {
   ProposalStore,
   TaskProposalPayload,
 } from "../state/proposals";
+import { resolveDashboardHistoryDbPath } from "../observability/dashboard-db";
+import { delegationConflict } from "../observability/dashboard-run-suggestions";
+import { markSuggestionDelegated } from "../state/run-suggestions";
 import { MAX_INJECTED_BODY_CHARS } from "../workspace/injected-enqueue";
 import { workspaceConfigPath } from "../workspace/paths";
 import { applyWorkspaceConfigProposal } from "./apply-config";
@@ -43,6 +46,8 @@ export interface ApplyDeps {
    */
   runAutomation?: (automationId: string, actor?: string) => Promise<AutomationTriggerOutcome>;
   config?: ConfigApplyOptions;
+  /** Run-history database holding `run_suggestions` (default: the shared queue DB). */
+  historyDbPath?: string;
   /** Post a PR feedback comment; defaults to {@link postPrFeedback}. */
   postPrFeedback?: (
     workspaceDir: string,
@@ -90,6 +95,7 @@ export async function enqueueTaskLikeWorkerAdd(
       "-",
       "--idempotency-key",
       payload.idempotencyKey ?? `proposal:${proposalId}`,
+      ...(payload.parentRunId === undefined ? [] : ["--parent-run", String(payload.parentRunId)]),
       "--json",
     ],
     {
@@ -171,6 +177,56 @@ function editedFeedbackPayload(
   return { ...payload, body };
 }
 
+/**
+ * Enqueue the task, then mark the run suggestion it delegates (if any). The
+ * task exists by then, so a failure to mark is logged and never fails the apply.
+ */
+async function enqueueAndMarkSuggestion(
+  deps: ApplyDeps,
+  payload: TaskProposalPayload,
+  proposalId: string,
+  actor: string | undefined,
+): Promise<ApplyStepResult> {
+  // Same gate as `POST /api/tasks`: a missing, non-task, dismissed, or already
+  // delegated suggestion must not be enqueued and then marked delegated.
+  if (payload.parentRunId !== undefined && payload.suggestionId) {
+    const conflict = delegationConflict(
+      deps.historyDbPath ?? resolveDashboardHistoryDbPath(),
+      payload.parentRunId,
+      payload.suggestionId,
+    );
+    if (conflict) {
+      const message = (conflict.body as { error?: unknown }).error;
+      return {
+        ok: false,
+        error: typeof message === "string" ? message : "suggestion cannot be delegated",
+      };
+    }
+  }
+  const step = await (deps.enqueueTask ?? enqueueTaskLikeWorkerAdd)(
+    deps.workspaceDir,
+    payload,
+    proposalId,
+    actor,
+  );
+  const taskKey = step.ok ? step.result.detail?.taskKey : undefined;
+  if (typeof taskKey === "string" && payload.parentRunId !== undefined && payload.suggestionId) {
+    try {
+      markSuggestionDelegated(deps.historyDbPath ?? resolveDashboardHistoryDbPath(), {
+        runId: payload.parentRunId,
+        suggestionId: payload.suggestionId,
+        taskKey,
+        actor: actor ?? "cli",
+      });
+    } catch (error) {
+      console.warn(
+        `⚠️  Could not mark suggestion ${payload.suggestionId} delegated: ${(error as Error).message}`,
+      );
+    }
+  }
+  return step;
+}
+
 function applyStep(
   deps: ApplyDeps,
   proposal: Proposal,
@@ -182,12 +238,7 @@ function applyStep(
     case "task": {
       const payload = editedTaskPayload(proposal.payload, request.taskEdits);
       if ("error" in payload) return Promise.resolve({ ok: false, error: payload.error });
-      return (deps.enqueueTask ?? enqueueTaskLikeWorkerAdd)(
-        deps.workspaceDir,
-        payload,
-        proposal.id,
-        request.actor,
-      );
+      return enqueueAndMarkSuggestion(deps, payload, proposal.id, request.actor);
     }
     case "run_automation":
       return runAutomationStep(deps, proposal.payload.automationId, request.actor);

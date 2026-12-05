@@ -97,6 +97,7 @@ const DOM_GLOBALS = [
   "Element",
   "HTMLInputElement",
   "HTMLTextAreaElement",
+  "HTMLFormElement",
   "DocumentFragment",
   "Event",
   "CustomEvent",

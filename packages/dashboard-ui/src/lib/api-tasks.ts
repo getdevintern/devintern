@@ -1,6 +1,6 @@
 /** Task-detail read used by the queue's cancelled rows. */
 
-import { TASKS_URL } from "@/lib/api";
+import { TASKS_URL } from "@/lib/api-create-task";
 
 /** Full task details from `GET /api/tasks/:key`. */
 export interface TaskDetails {
@@ -14,6 +14,8 @@ export interface TaskDetails {
   resumableReason: string;
   dependsOn: Array<{ key: string; state: string }>;
   runs: Array<{ id: number; status: string; branch?: string; prUrl?: string }>;
+  /** Run that delegated the task ("from run #N"). */
+  parentRunId?: number;
 }
 
 /** Fetch one task's full details. */

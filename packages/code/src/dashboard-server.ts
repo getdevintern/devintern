@@ -31,6 +31,7 @@ import {
   handleWorkerStatus,
 } from "./lib/observability/dashboard-api";
 import { handleOverview } from "./lib/observability/dashboard-overview";
+import { routeRunSuggestions } from "./lib/observability/dashboard-run-suggestions";
 import { DashboardPlans } from "./lib/observability/dashboard-plans";
 import { DashboardNotifications } from "./lib/observability/dashboard-notifications";
 import { handleSources } from "./lib/observability/dashboard-sources";
@@ -272,11 +273,15 @@ async function runAutomationForProposal(
   };
 }
 
-/** `GET /api/tasks/options` and `GET /api/tasks/:key` (kept out of the server's route body). */
-async function readTaskRoute(data: DashboardData, pathname: string): Promise<ApiResponse | null> {
+/**
+ * `GET /api/tasks/options`, `GET /api/tasks/:key` and `GET /api/runs/:id/suggestions`
+ * (kept out of the server's route body).
+ */
+async function readLeafRoute(data: DashboardData, pathname: string): Promise<ApiResponse | null> {
   if (pathname === "/api/tasks/options") return handleTaskOptions();
   const detail = /^\/api\/tasks\/([^/]+)$/.exec(pathname);
-  return detail ? handleGetTask(data, detail[1]!) : null;
+  if (detail) return handleGetTask(data, detail[1]!);
+  return routeRunSuggestions(data, "GET", pathname, "");
 }
 
 /**
@@ -319,6 +324,7 @@ export function startDashboardServer(
     ...options.assistant,
     // Proposed automation runs start in this process, like the Run now button.
     applyDeps: {
+      historyDbPath: data.dbPath,
       runAutomation: (automationId, actor) =>
         runAutomationForProposal(data, automationId, options.automationDeps, actor),
       ...options.assistant?.applyDeps,
@@ -372,6 +378,17 @@ export function startDashboardServer(
         : explicitOrigins,
     );
 
+  /** Suggestion, assistant and plan POST routes, tried in that order. */
+  const routeFeatureWrite = async (
+    request: Request,
+    pathname: string,
+    access: AssistantRequestAccess,
+    actor: string,
+  ): Promise<ApiResponse | Response | null> =>
+    routeRunSuggestions(data, "POST", pathname, actor) ??
+    (await assistantRoutes.route(request, pathname, access)) ??
+    (await plans.routeWrite(pathname, actor, () => readJsonBody(request)));
+
   /**
    * Non-GET `/api` routes (already past the guard and the level check in
    * `DASHBOARD_ROUTE_LEVELS`); anything else is 405.
@@ -392,14 +409,10 @@ export function startDashboardServer(
     if (request.method !== "POST") {
       return { status: 405, body: { error: "method not allowed" } };
     }
-    const assistantWrite = await assistantRoutes.route(request, pathname, access);
-    if (assistantWrite) {
-      return assistantWrite;
-    }
     const actor = dashboardCallerActor(caller);
-    const planWrite = await plans.routeWrite(pathname, actor, () => readJsonBody(request));
-    if (planWrite) {
-      return planWrite;
+    const featureWrite = await routeFeatureWrite(request, pathname, access, actor);
+    if (featureWrite) {
+      return featureWrite;
     }
     const retry = pathname.match(runRetryPattern);
     if (retry) {
@@ -574,7 +587,7 @@ export function startDashboardServer(
         if (pathname === "/api/workspace") {
           return json(handleWorkspace(data));
         }
-        const taskRead = await readTaskRoute(data, pathname);
+        const taskRead = await readLeafRoute(data, pathname);
         if (taskRead) return json(taskRead);
         if (pathname === "/api/agent-prs") {
           return json(handleAgentPrs(data, url.searchParams));

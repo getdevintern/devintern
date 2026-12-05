@@ -44,6 +44,7 @@ import { attemptInfo, runTitle, statusTone } from "./run-detail/helpers";
 import { BlocksSection } from "./run-detail/Blocks";
 import { FailureBanner } from "./run-detail/FailureBanner";
 import { SourcedFrom, SpawnedWorkSection } from "./run-detail/Lineage";
+import { SuggestionsSection } from "./run-detail/Suggestions";
 import { Reference } from "./run-detail/Reference";
 import { ReportProblem } from "./run-detail/ReportProblem";
 import {
@@ -731,6 +732,7 @@ export function RunDetailView({ runId }: { runId: number; onBack?: () => void })
                   showsHeadline={!headlineReason(run)}
                 />
               ) : null}
+              <SuggestionsSection run={run} suggestions={data.suggestions} onChanged={refresh} />
               <SpawnedWorkSection spawned={data.lineage?.spawned} />
               <Timeline
                 run={run}

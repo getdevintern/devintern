@@ -41,6 +41,8 @@ const WRITE_ROUTES: Array<{ path: string; level: DashboardAccessLevel }> = [
   { path: "/api/tasks/local-x/resume", level: "act" },
   { path: "/api/harnesses/claude/clear-limit", level: "act" },
   { path: "/api/runs/1/retry", level: "act" },
+  { path: "/api/runs/1/suggestions/1-0/dismiss", level: "act" },
+  { path: "/api/runs/1/suggestions/1-0/reopen", level: "act" },
   { path: "/api/automations/nightly/run", level: "act" },
   { path: "/api/runs/1/report/preview", level: "act" },
   { path: "/api/reports/preview", level: "act" },

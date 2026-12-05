@@ -23,7 +23,7 @@ import { Button } from "@/components/ui/button";
 import { accessAllows, pageChatLevelOf, useAccess } from "@/lib/access";
 import { fetchChat, isPaused, pausedMessage, sandboxLabel } from "@/lib/assistant-api";
 import type { AssistantStatus, ChatKind, ChatSummary } from "@/lib/assistant-api";
-import type { ChatSelection } from "@/lib/assistant-bus";
+import type { ChatSelection, ComposerDraft } from "@/lib/assistant-bus";
 import { isSubjectContext } from "@/lib/assistant-context";
 import type { AssistantContext } from "@/lib/assistant-context";
 
@@ -109,6 +109,8 @@ interface ChatSessionProps {
   asSubject: boolean;
   onClearContext: () => void;
   open: boolean;
+  /** Text for the composer, from a Discuss button. */
+  draft?: ComposerDraft | null;
 }
 
 /**
@@ -131,6 +133,7 @@ function ChatSession({
   asSubject,
   onClearContext,
   open,
+  draft,
 }: ChatSessionProps) {
   const [history, retry] = useChatHistory(chatId);
   const pausedNotice = usePausedNotice(status);
@@ -151,6 +154,7 @@ function ChatSession({
       kind={kind}
       onClearContext={onClearContext}
       autoFocus={open}
+      draft={draft}
     />
   );
 }
@@ -172,6 +176,8 @@ export interface AssistantPanelProps {
   asSubject?: boolean;
   /** A chat to switch to, requested by an Ask button or a chat link. */
   selection?: ChatSelection | null;
+  /** Text to put in the composer of the chat that opens. */
+  draft?: ComposerDraft | null;
   onClearContext: () => void;
 }
 
@@ -181,6 +187,7 @@ export function AssistantPanelBody({
   asSubject = false,
   onClearContext,
   chatId,
+  draft,
 }: Omit<AssistantPanelProps, "onClose" | "selection"> & { chatId: string }) {
   const { status, error, refresh } = useAssistantStatus(open);
   if (!status) {
@@ -205,6 +212,7 @@ export function AssistantPanelBody({
         asSubject={asSubject}
         onClearContext={onClearContext}
         open={open}
+        draft={draft}
       />
     </>
   );
@@ -216,6 +224,7 @@ export default function AssistantPanel({
   context,
   asSubject = false,
   selection = null,
+  draft = null,
   onClearContext,
 }: AssistantPanelProps) {
   const [chatId, setChatId] = useState(storedChatId);
@@ -300,6 +309,7 @@ export default function AssistantPanel({
           asSubject={asSubject}
           onClearContext={onClearContext}
           chatId={chatId}
+          draft={draft}
         />
       )}
     </aside>,
