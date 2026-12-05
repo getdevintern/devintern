@@ -117,6 +117,22 @@ An agent that stops cleanly has not necessarily succeeded. Every implementation 
 
 Escalated runs appear in the dashboard, the stats escalation rate, and `devintern report --last`. The next attempt is the next occurrence, **Run now**, or a dashboard retry. For tracker tasks, a blocked outcome changes only the run record: a PR the run already opened stays open, and a markdown task is not marked `Done`. Only a whole line in the final report counts; the reason is truncated to 300 characters.
 
+## Suggestions from automation runs
+
+An automation often ends with ideas for a person: a task it did not delegate, a policy to tighten, an item it deferred. Every scheduled and manual automation run is told it may list these as suggestions, in a block after its report, so you do not have to ask for it in the prompt. Write your prompt as you do today.
+
+The run page then shows a **Suggestions** section with one card per suggestion (at most 10): a title, its kind, and the details. The block itself is not shown in the report text.
+
+| Kind     | Meaning                                                    | What you can do                                                                    |
+| -------- | ---------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `task`   | Work an implementation agent can do, with a self-contained brief | **Delegate** (opens the New task form, prefilled), **Discuss**, **Dismiss**  |
+| `config` | A workspace or policy change, with the evidence            | **Discuss** (opens the workspace assistant, which proposes the change; needs `admin`) |
+| `note`   | An observation                                             | **Discuss**, **Dismiss**                                                           |
+
+Tick several `task` cards and choose **Delegate selected** to queue them together; **Run one after another** makes each wait for the one before. **Discuss** opens the [assistant](./dashboard-assistant.md#discuss-a-run-or-pr) with the suggestion quoted. Delegated tasks are listed under **Follow-ups** on the run page, with their status and PR, and show "Sourced from run #N". Asking the assistant to "turn its suggestions into tasks" does the same; it reads the suggestions itself. For a run without a block, it picks candidates from the report and proposes them as new tasks.
+
+Dismiss and Delegate need `act` access; with `read` access the cards show without buttons. A suggestion that is not valid is ignored and never fails the run, and a repository the workspace does not know falls back to the run's repository.
+
 ## Choosing the agent per schedule
 
 By default every run uses the workspace `AGENT_HARNESS`, `AGENT_MODEL`, and `AGENT_EFFORT`. An `[[automations]]` or `[[estimations]]` entry can override them, so a cheap model can do daily triage while a stronger one does release work:

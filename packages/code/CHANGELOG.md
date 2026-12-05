@@ -1,5 +1,29 @@
 # @devintern/code Changelog
 
+## [2.40.0] - 2026-12-04
+
+Plans and MCP profiles release: an agent can propose a plan of dependent tasks with a shared contract that you enqueue in one step and follow on a new dashboard **Plans** page, `devintern mcp --profile delegate` trims the tool list for coding agents, agents can follow up on their proposals, and setup works on hosts without a service manager. Markdown task files with uppercase names now run.
+
+### Added
+
+- **Plans of dependent tasks**: an agent calls `propose_plan` to store a draft plan (a goal, a shared contract appended to every brief, and tasks with `dependsOn`), and you enqueue it all or nothing from the assistant's plan card or with `enqueue_plan`. The dashboard **Plans** page shows each plan's progress, tasks, PRs and timeline; `get_plan`, `list_plans` and `cancel_plan` let agents follow and withdraw it. See `docs/code/orchestrator.md`
+- **`devintern mcp --profile delegate|full`**: `delegate` registers only the delegation, proposal and plan tools a coding agent needs; `full` (the default) keeps every tool. Also set with `DEVINTERN_MCP_PROFILE`. See `docs/code/agent-skills.md#choose-a-tool-profile`
+- **`get_proposal` and `list_proposals` MCP tools**: agents can read a proposal's status and outcome (applied, discarded, failed with the error, stale, plus the created task key or config hash) and list proposals by status
+- **Markdown tasks folder defaults to `./tasks` in agent setup**: `worker init --non-interactive` with `--repo-from-cwd` (or a registered checkout) and no `MARKDOWN_TASKS_DIR` uses `./tasks` in the checkout, and `worker doctor --json` and `worker login --complete --json` return the optional `try-first-task` next step once setup is ready
+- **Setup on hosts without a service manager**: in containers, CI runners and WSL without systemd, `worker doctor` and `worker init` offer a `run-foreground` next step (`devintern worker`) instead of `service`, and `worker service install` exits `1` with `result` `unavailable` and `code` `service_unavailable`
+
+### Fixed
+
+- **Markdown task files with uppercase names run**: a task file such as `TASK-1.md` or `Orders-API.md` is found by its lowercased task key on case-sensitive filesystems, and a ticket whose blockers cannot be read logs the reason again every 10 minutes instead of waiting silently
+- **A halted delivery always fails the run**: when verify, repair or a plugin step halts delivery after the agent finished, the run escalates even if the incomplete summary file cannot be written
+- **`worker` read commands name the CLI flag in validation errors**: `worker runs`, `stats`, `prs` and `logs` report the flag you passed (for example `--task-key`, `--lines`) instead of the dashboard API's query parameter
+- **Clearer MCP tool routing**: read, task, plan and proposal tool descriptions say when to use each tool, and `get_overview` is the starting point for "how is the worker doing?" before the narrower status tools
+
+### Technical
+
+- Renamed the solo automation license to Solo in license messages, the entitlement label and docs; existing Supporter keys keep working
+- Offline e2e coverage for worker review-feedback polling and the auto-merge watcher, idle auto-update handover, sandbox fail-closed and docker failover, standalone `address-review` and `resolve-conflicts`, and a `worker doctor` try-first-task check that no longer depends on the host's service manager
+
 ## [2.39.0] - 2026-12-04
 
 Delegation errors release: delegation, queue and `devintern mcp` failures now carry a stable error code and runnable next steps so scripts and coding agents can recover on their own, the MCP delegation tools explain how branches and existing PRs are handled, and `devintern mcp` is listed in the official MCP Registry.

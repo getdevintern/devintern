@@ -120,7 +120,9 @@ function logWorkerNextSteps(ctx: PromptRun): void {
       `   ${blockers.length + 1}. Check again with \`devintern worker doctor\`, then ` +
         (serviceRunning || serviceInstalled
           ? `restart the service: ${SERVICE_RESTART_COMMAND}`
-          : "install the background service with `devintern worker service install` (or run `devintern worker` in a terminal)."),
+          : service.serviceInstall === "unavailable"
+            ? "run the worker in a terminal with `devintern worker` (inside tmux or screen to keep it running)."
+            : "install the background service with `devintern worker service install` (or run `devintern worker` in a terminal)."),
     );
   } else {
     ctx.log("\n🎉 Worker setup complete — the worker is ready.");

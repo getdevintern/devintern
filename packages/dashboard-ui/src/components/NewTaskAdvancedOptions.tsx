@@ -12,7 +12,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import type { TaskOptionsResponse } from "@/lib/api";
+import type { TaskOptionsResponse } from "@/lib/api-create-task";
 import { cn } from "@/lib/utils";
 
 /** Dependency mode choice; `""` keeps `[defaults].dependency_mode`. */

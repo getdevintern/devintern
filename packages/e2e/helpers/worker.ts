@@ -267,6 +267,10 @@ export interface WorkerFixtureOptions {
   env?: Record<string, string>;
   /** Bun runtime flags for the daemon only, placed before the CLI path (e.g. `--preload`). */
   daemonBunArgs?: string[];
+  /** Built CLI entry the daemon runs; defaults to `packages/code/dist/index.js`. */
+  daemonEntry?: string;
+  /** Extra CLI arguments appended after `worker` for the daemon (e.g. `--no-update`). */
+  daemonArgs?: string[];
   /** Repo names to seed; defaults to one fixture repo. */
   repos?: string[];
   /** Prefix for the isolated temporary directory. */
@@ -535,13 +539,22 @@ export class WorkerFixture {
   start(): void {
     if (this.child) throw new Error("Worker fixture is already started");
     const bunArgs = this.options.daemonBunArgs ?? [];
-    const child = Bun.spawn([process.execPath, ...bunArgs, cliPath, "worker"], {
-      cwd: this.workspaceDir,
-      env: this.env,
-      stdout: "pipe",
-      stderr: "pipe",
-      detached: true,
-    });
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        ...bunArgs,
+        this.options.daemonEntry ?? cliPath,
+        "worker",
+        ...(this.options.daemonArgs ?? []),
+      ],
+      {
+        cwd: this.workspaceDir,
+        env: this.env,
+        stdout: "pipe",
+        stderr: "pipe",
+        detached: true,
+      },
+    );
     this.child = child;
     this.exitCode = undefined;
     this.output = "";

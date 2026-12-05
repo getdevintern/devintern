@@ -19,6 +19,9 @@ import type { RunRecord, RunStageRecord } from "@/lib/api";
 const SUMMARY_START = "<!-- devintern:summary:start -->";
 const SUMMARY_END = "<!-- devintern:summary:end -->";
 
+const SUGGESTIONS_START = "<!-- devintern:suggestions:start -->";
+const SUGGESTIONS_END = "<!-- devintern:suggestions:end -->";
+
 const OUTCOME_MARKER_LINE = /^[ \t]*<!--\s*devintern:outcome\b[^\n]*-->[ \t]*$/gm;
 
 /** Longest headline shown in the outcome panel before it is cut. */
@@ -58,9 +61,27 @@ export function implementationReport(stages: RunStageRecord[]): string | undefin
   return undefined;
 }
 
+/**
+ * Drop the suggestions block (the page shows it as cards). Reports stored by
+ * the worker already have it removed; this covers older rows and a block cut
+ * off by the report size cap (an unterminated block is cut to the end).
+ */
+export function stripSuggestionsBlock(text: string): string {
+  let result = text;
+  for (;;) {
+    const start = result.indexOf(SUGGESTIONS_START);
+    if (start === -1) return result;
+    const end = result.indexOf(SUGGESTIONS_END, start);
+    result =
+      end === -1
+        ? result.slice(0, start).trimEnd()
+        : `${result.slice(0, start)}${result.slice(end + SUGGESTIONS_END.length)}`;
+  }
+}
+
 /** Split a raw report into body, briefing, and headline. */
 export function parseRunReport(raw: string): RunReport | undefined {
-  const text = raw.replace(OUTCOME_MARKER_LINE, "").replace(/\r\n/g, "\n");
+  const text = stripSuggestionsBlock(raw.replace(OUTCOME_MARKER_LINE, "").replace(/\r\n/g, "\n"));
   const start = text.indexOf(SUMMARY_START);
   let body = text;
   let briefing: string | undefined;

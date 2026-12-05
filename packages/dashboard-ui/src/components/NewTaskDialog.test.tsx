@@ -2,27 +2,26 @@ import { afterEach, expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
+import { NewTaskDialog, NewTaskForm, NewTaskResult } from "@/components/NewTaskDialog";
+import type { NewTaskFormProps } from "@/components/NewTaskDialog";
 import {
   attachmentsError,
   buildCreateTaskInput,
   emptyTaskDraft,
-  MAX_TASK_ATTACHMENT_BYTES,
-  MAX_TASK_ATTACHMENTS,
   fixedTeamsByRepo,
   isSubmitShortcut,
   isTaskDraftDirty,
+  MAX_TASK_ATTACHMENT_BYTES,
+  MAX_TASK_ATTACHMENTS,
   MAX_TASK_BODY_CHARS,
   newIdempotencyKey,
-  NewTaskDialog,
-  NewTaskForm,
-  NewTaskResult,
   taskDraftError,
   teamChoices,
-} from "@/components/NewTaskDialog";
-import type { NewTaskFormProps, TaskDraft } from "@/components/NewTaskDialog";
+} from "@/components/new-task-draft";
+import type { TaskDraft } from "@/components/new-task-draft";
 import { AdvancedTaskOptions, parseAfterKeys } from "@/components/NewTaskAdvancedOptions";
-import { createTask, parseCreatedTask, TASKS_URL } from "@/lib/api";
-import type { CreatedTask, TaskOptionsResponse } from "@/lib/api";
+import { createTask, parseCreatedTask, TASKS_URL } from "@/lib/api-create-task";
+import type { CreatedTask, TaskOptionsResponse } from "@/lib/api-create-task";
 import { parseHash, runHash } from "@/lib/routes";
 
 const REPOS = ["backend", "web"];

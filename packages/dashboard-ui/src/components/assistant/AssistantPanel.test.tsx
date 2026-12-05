@@ -125,9 +125,11 @@ test("a demo turn streams text, reasoning, a tool and all three proposal cards",
   expect(post?.url).toBe("/api/assistant/chat");
   const body = post?.body as { id: string; messages: Array<{ metadata?: unknown }> };
   expect(body.id).toBe("chat-demo");
-  // The context chip rides on the first message's metadata.
+  // The chip rides on the first message's metadata. Opened with the global
+  // button (not Ask), a run chip is only the page being looked at, so the
+  // chat stays a workspace chat.
   expect(body.messages[0]?.metadata).toEqual({
-    context: { kind: "run", runId: 42 },
+    pageContext: { kind: "run", runId: 42 },
     contextPrefix: "[Context: run 42]",
   });
   expect(cleared).toEqual(["cleared"]);
@@ -236,4 +238,21 @@ test("a stored chat's acted-on proposals stay settled after a reload", async () 
     expect(page.button(label)).toBeNull();
   }
   expect(page.writes().filter((call) => call.url.includes("/proposals/"))).toEqual([]);
+});
+
+test("a draft from a Discuss button fills the composer", async () => {
+  page = new AssistantHarness(backend(ENABLED));
+  await page.render(
+    createElement(AssistantPanelBody, {
+      open: true,
+      chatId: "chat-2",
+      context: { kind: "run", runId: 42 },
+      asSubject: true,
+      onClearContext: () => {},
+      draft: { seq: 1, text: "About this suggestion:\n\n> Fix the flaky test\n\n" },
+    }),
+  );
+  await page.settle();
+  const textarea = page.body.querySelector("textarea") as HTMLTextAreaElement;
+  expect(textarea.value).toBe("About this suggestion:\n\n> Fix the flaky test\n\n");
 });

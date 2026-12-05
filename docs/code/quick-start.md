@@ -87,7 +87,7 @@ If you skipped the wizard's last step, install the service now:
 devintern worker service install
 ```
 
-It runs the [`worker doctor`](./worker.md#checking-readiness-worker-doctor) checks, installs a systemd user service (Linux) or launchd agent (macOS), starts it, and waits until the worker is running. It then prints the dashboard address. If a check fails, it lists the fix and installs nothing.
+It runs the [`worker doctor`](./worker.md#checking-readiness-worker-doctor) checks, installs a systemd user service (Linux) or launchd agent (macOS), starts it, and waits until the worker is running. It then prints the dashboard address. On a host without a background service (most containers and WSL without systemd) it says so and exits 1; run `devintern worker` in `tmux` or `screen` instead. If a check fails, it lists the fix and installs nothing.
 
 From then on the worker polls your tracker every 60 seconds for tickets that match your query. On Linux, run `sudo loginctl enable-linger $USER` once so the worker keeps running after you log out and starts at boot; `service install` warns you when this is needed.
 
@@ -101,7 +101,7 @@ When the wizard has started the worker, it ends with one more question: "Create 
 | Markdown          | A task file in your tasks folder (setup creates the folder) with the fields your query filters on (`status=todo`) |
 | Any other tracker | An ad-hoc task queued with [`devintern worker add`](./delegation.md); no ticket                             |
 
-It then waits up to two minutes for the worker to start the task and prints the dashboard link to the run. Answer `n` and nothing is created. If your query selects on something setup cannot set (an assignee, a milestone), the wizard tells you to make the ticket match it yourself. `worker init --non-interactive` never creates a sample; it lists the command as the optional `try-first-task` next step.
+It then waits up to two minutes for the worker to start the task and prints the dashboard link to the run. Answer `n` and nothing is created. If your query selects on something setup cannot set (an assignee, a milestone), the wizard tells you to make the ticket match it yourself. `worker init --non-interactive` never creates a sample; it lists the command as the optional `try-first-task` next step, which `worker doctor --json` and `worker login --complete --json` also return once setup is ready.
 
 To try your own ticket, make it match your query, for example by adding the `devintern` label to a GitHub issue. Within a minute or two the worker picks it up. Follow it in:
 

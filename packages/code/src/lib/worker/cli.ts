@@ -273,7 +273,10 @@ async function runWorkerDoctorSubcommand(args: string[]): Promise<never> {
     const { buildWorkerDoctorReport, readinessExitCode } =
       await import("../observability/readiness-json");
     const { loadWorkerPlan } = await import("../observability/worker-plan");
+    const { checkServiceManager } = await import("./service");
+    const manager = await checkServiceManager();
     const document = buildWorkerDoctorReport(checks, {
+      serviceUnavailable: manager.available ? undefined : manager.reason,
       workspaceDir,
       offline,
       env: { ...process.env },

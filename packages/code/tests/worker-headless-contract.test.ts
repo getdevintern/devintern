@@ -71,8 +71,9 @@ function expectHeadlessSteps(report: {
     }
     if (/devintern worker connect\b/.test(step.command))
       expect(step.command).toMatch(/--no-wait|--status/);
-    // The foreground worker blocks; it is only ever named as an alternative.
-    expect(step.command).not.toMatch(/(^|&& )devintern worker$/);
+    // The foreground worker blocks; it is only ever named as an alternative,
+    // except `run-foreground` on a host with no service manager (handed to the user).
+    if (step.id !== "run-foreground") expect(step.command).not.toMatch(/(^|&& )devintern worker$/);
     expect(step.command).not.toBe("devintern worker doctor");
   }
 }

@@ -1,8 +1,14 @@
 import { readImplementationReport } from "../agent/implementation-report";
+import { parseRunSuggestions } from "../agent/run-suggestions";
+import { loadDashboardWorkspaceConfig } from "../observability/dashboard-workspace";
+import { resolveWorkspaceDir, workspaceConfigPath } from "../workspace/paths";
+import { WORKSPACE_REPO_ENV } from "../workspace/env";
 import {
+  getActiveRunContext,
   hasRunStage,
   latestRunStage,
   recordRunStage,
+  recordRunSuggestions,
   replaceRunStage,
 } from "../state/run-recorder";
 
@@ -19,6 +25,27 @@ function readStageDetail(detail: string | undefined): { report?: string; duratio
     };
   } catch {
     return {};
+  }
+}
+
+/**
+ * Parse the agent's suggestions block and store it with the run. Best-effort:
+ * an invalid block is logged at debug level and ignored, never failing the run.
+ */
+function recordReportedSuggestions(fullReport: string | undefined): void {
+  const run = getActiveRunContext();
+  if (!fullReport || !run) return;
+  try {
+    const load = loadDashboardWorkspaceConfig(workspaceConfigPath(resolveWorkspaceDir()));
+    const parsed = parseRunSuggestions(fullReport, {
+      runId: run.id,
+      ...(load.status === "ok" ? { knownRepos: load.config.repos.map((repo) => repo.name) } : {}),
+      runRepo: process.env[WORKSPACE_REPO_ENV],
+    });
+    for (const note of parsed.notes) console.debug(`Run ${run.id} suggestions: ${note}`);
+    recordRunSuggestions(parsed.suggestions);
+  } catch (error) {
+    console.debug(`Run ${run.id} suggestions ignored: ${(error as Error).message}`);
   }
 }
 
@@ -50,7 +77,8 @@ export function recordImplementationStage(
   execution: { model?: string; effort?: string } = {},
 ): ReturnType<typeof readImplementationReport> {
   const implementationReport = readImplementationReport(taskDir, implementationStartedAt);
-  const { incomplete, report } = implementationReport;
+  const { incomplete, report, fullReport } = implementationReport;
+  recordReportedSuggestions(fullReport);
 
   const stage = {
     startedAt: implementationStartedAt,

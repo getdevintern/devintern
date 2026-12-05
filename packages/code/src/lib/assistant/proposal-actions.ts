@@ -17,11 +17,23 @@ import type { ApiResponse } from "../observability/dashboard-api";
 import type { AssistantChatStore } from "./store";
 
 /** Statuses of an apply response (shared contract). */
-export type ProposalApplyStatus = "applied" | "rejected" | "conflict" | "enqueued" | "started";
+export type ProposalApplyStatus =
+  | "applied"
+  | "rejected"
+  | "conflict"
+  | "enqueued"
+  | "started"
+  | "posted";
 
-/** Body of an apply or discard response. */
+/** Body of an apply or discard response (`url` is the posted comment, for PR feedback). */
 export type ProposalActionBody =
-  | { status: ProposalApplyStatus; message: string; detail?: unknown; autoApplied?: boolean }
+  | {
+      status: ProposalApplyStatus;
+      message: string;
+      detail?: unknown;
+      autoApplied?: boolean;
+      url?: string;
+    }
   | { status: "discarded" };
 
 /** Collaborators of {@link AssistantProposals}. */
@@ -53,20 +65,35 @@ export function appliedProposalBody(proposal: Proposal): ProposalActionBody {
       return { status: "enqueued", message, ...withDetail };
     case "run_automation":
       return { status: "started", message, ...withDetail };
+    case "pr_feedback": {
+      const url = typeof detail?.url === "string" ? detail.url : undefined;
+      return { status: "posted", message, ...(url ? { url } : {}), ...withDetail };
+    }
   }
 }
 
-/** Parse the optional apply body: `{ title, body }` edits of a task proposal. */
-export function parseTaskEdits(
+/**
+ * Parse the optional apply body: `{ title, body }` edits of a task proposal,
+ * or `{ body }` (the edited comment) of a PR feedback proposal.
+ */
+export function parseApplyEdits(
+  kind: Proposal["kind"],
   body: unknown,
-): { ok: true; edits?: ApplyRequest["taskEdits"] } | { ok: false; error: string } {
+):
+  | { ok: true; edits?: Pick<ApplyRequest, "taskEdits" | "commentEdits"> }
+  | { ok: false; error: string } {
   if (body === undefined || body === null) return { ok: true };
   if (!isRecord(body)) return { ok: false, error: "request body must be a JSON object" };
   if (body.title === undefined && body.body === undefined) return { ok: true };
+  if (kind === "pr_feedback") {
+    if (typeof body.body !== "string") return { ok: false, error: "body must be a string" };
+    return { ok: true, edits: { commentEdits: { body: body.body } } };
+  }
   if (typeof body.title !== "string" || typeof body.body !== "string") {
     return { ok: false, error: "title and body must both be strings" };
   }
-  return { ok: true, edits: { title: body.title, body: body.body } };
+  if (kind !== "task") return { ok: true };
+  return { ok: true, edits: { taskEdits: { title: body.title, body: body.body } } };
 }
 
 /**

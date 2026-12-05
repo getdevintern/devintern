@@ -26,6 +26,7 @@ import { hourProfile, quietestWindow } from "../state/run-activity";
 import type { RunRecord, RunStageRecord } from "../state/run-recorder";
 import type { RunStats } from "../state/run-stats";
 import type { WorkerLogsResult } from "../observability/worker-logs";
+import type { StoredRunSuggestion } from "../state/run-suggestions";
 import { summarizeStartupFailure } from "./lifecycle";
 import {
   formatBytes,
@@ -153,6 +154,17 @@ export function renderHarnessLogs(body: { harnessLogs: RunHarnessLogFile[] }): s
 export function renderHarnessLog(body: HarnessLogContent): string {
   const note = body.truncated ? `(tail of ${formatBytes(body.totalBytes)})\n` : "";
   return `${note}${body.content}`;
+}
+
+export function renderRunSuggestions(body: { suggestions: StoredRunSuggestion[] }): string {
+  if (body.suggestions.length === 0) return "No suggestions for this run.";
+  return body.suggestions
+    .map((item) => {
+      const where = item.repo ? ` repo=${item.repo}` : "";
+      const task = item.taskKey ? ` task=${item.taskKey}` : "";
+      return `${item.id}  [${item.kind}] ${item.status}${where}${task}  ${item.title}`;
+    })
+    .join("\n");
 }
 
 export function renderArtifacts(body: { artifacts: TaskArtifactFile[] }): string {

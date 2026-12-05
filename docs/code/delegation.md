@@ -236,7 +236,7 @@ Re-queue a failed or interrupted task with `--resume <taskKey>`; it continues on
 
 ## Run lineage
 
-Inside a DevIntern agent run, the worker sets `DEVINTERN_RUN_ID` (the run's ID) and `DEVINTERN_RUN_OUTPUTS` (a file under `~/.devintern/state/`). A `worker add` in that run records the run as the task's source, so the dashboard shows **Sourced from Run #N** on the task's run and lists the task under **Spawned work** on the delegating run. Use `--parent-run <runId>` to name a different source; it overrides `DEVINTERN_RUN_ID`. Runs that act on an existing PR (CI fix, auto-merge, conflict resolution, review feedback) automatically link to the run that opened the PR.
+Inside a DevIntern agent run, the worker sets `DEVINTERN_RUN_ID` (the run's ID) and `DEVINTERN_RUN_OUTPUTS` (a file under `~/.devintern/state/`). A `worker add` in that run records the run as the task's source, so the dashboard shows **Sourced from Run #N** on the task's run and lists the task under **Follow-ups** on the delegating run. Use `--parent-run <runId>` to name a different source; it overrides `DEVINTERN_RUN_ID`. Runs that act on an existing PR (CI fix, auto-merge, conflict resolution, review feedback) automatically link to the run that opened the PR.
 
 Your own tools can report work they create by appending one JSON line per item to `$DEVINTERN_RUN_OUTPUTS`. DevIntern reads the file when the run ends and skips any line it cannot parse:
 

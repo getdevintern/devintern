@@ -271,7 +271,7 @@ test.skipIf(!builtCli)(
       const badWindow = await worker.runCli(["worker", "stats", "--window", "1y", "--json"]);
       expect(badWindow.exitCode).toBe(1);
       expect(badWindow.stdout).toBe("");
-      expect(badWindow.stderr).toContain("window must be one of: 7d, 30d, 90d, all");
+      expect(badWindow.stderr).toContain("--window must be one of: 7d, 30d, 90d, all");
       const badWindowApi = await fetch(`${baseUrl}/api/stats?window=1y`);
       expect(badWindowApi.status).toBe(400);
       expect(((await badWindowApi.json()) as { error: string }).error).toBe(
@@ -423,10 +423,10 @@ test.skipIf(!builtCli)(
       }
       const stoppedBadWindow = await worker.runCli(["worker", "stats", "--window", "1y"]);
       expect(stoppedBadWindow.exitCode).toBe(1);
-      expect(stoppedBadWindow.stderr).toContain("window must be one of: 7d, 30d, 90d, all");
+      expect(stoppedBadWindow.stderr).toContain("--window must be one of: 7d, 30d, 90d, all");
       const badLevel = await worker.runCli(["worker", "logs", "--level", "debug", "--json"]);
       expect(badLevel.exitCode).toBe(1);
-      expect(badLevel.stderr).toContain("level must be one of: all, info, warn, error");
+      expect(badLevel.stderr).toContain("--level must be one of: all, info, warn, error");
       for (const sub of ["show", "logs", "artifacts"]) {
         const unknownRun = await worker.runCli(["worker", "runs", sub, "999999", "--json"]);
         expect({ sub, exitCode: unknownRun.exitCode }).toEqual({ sub, exitCode: 1 });

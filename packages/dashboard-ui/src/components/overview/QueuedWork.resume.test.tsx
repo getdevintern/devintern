@@ -229,3 +229,18 @@ test("a refusal without a JSON error falls back to the HTTP status", async () =>
   expect(cancelledRow()?.textContent).toContain("HTTP 500");
   expect(queueChangedEvents).toBe(0);
 });
+
+test("a delegated task's details link back to the run it came from", async () => {
+  stubFetch(details({ parentRunId: 871 }));
+  await renderQueue([], [cancelled]);
+  await click(button(cancelledRow(), "Details"));
+  const link = cancelledRow()?.querySelector('a[href="#/runs/871"]');
+  expect(link?.textContent).toContain("From run #871");
+});
+
+test("a task without a source run shows no run link", async () => {
+  stubFetch(details());
+  await renderQueue([], [cancelled]);
+  await click(button(cancelledRow(), "Details"));
+  expect(cancelledRow()?.querySelector('a[href^="#/runs/"]')).toBeNull();
+});

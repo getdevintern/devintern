@@ -61,6 +61,15 @@ export const WORKER_INJECTED_ENV_VARS = [
   // Run lineage channel (run-outputs.ts runIdentityEnv, run-recorder.ts).
   "DEVINTERN_RUN_ID",
   "DEVINTERN_RUN_OUTPUTS",
+  // Host GitHub credentials. The worker exports GITHUB_TOKEN to every agent
+  // run; inherited, onboarding reuses it and skips the token prompt, shifting
+  // scripted prompt answers (worker-init). Tests that need a token set it
+  // explicitly or inject it through their deps.
+  "GITHUB_TOKEN",
+  "GH_TOKEN",
+  "GITHUB_APP_ID",
+  "GITHUB_APP_PRIVATE_KEY_BASE64",
+  "GITHUB_APP_PRIVATE_KEY_PATH",
 ] as const;
 
 /**

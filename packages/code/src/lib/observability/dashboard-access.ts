@@ -8,7 +8,9 @@
  *   resolve and mute notifications (a muted group stops Slack/email delivery
  *   for everyone, not just this inbox);
  * - `admin`: change the worker's configuration (assistant config proposals)
- *   and use the assistant itself.
+ *   and use the workspace assistant. Assistant chats about one run, PR or
+ *   automation (page chats) need `admin` too, unless `page_chat_level = "act"`
+ *   lowers them (checked per chat in the assistant routes).
  *
  * Grants come from `[dashboard.access]` (see {@link DashboardAccessSettings}):
  * a local caller is always admin, a token has the level it was created with,
@@ -47,11 +49,18 @@ export interface DashboardAccessSettings {
   read: string[];
   act: string[];
   admin: string[];
+  /** Level page chats need (`page_chat_level`); `admin` unless the owner opts down. */
+  pageChatLevel: DashboardPageChatLevel;
 }
 
-/** Defaults: today's behavior for `read` and `act`; admin stays loopback-only. */
+/** Levels `page_chat_level` accepts. */
+export const DASHBOARD_PAGE_CHAT_LEVELS = ["admin", "act"] as const;
+
+export type DashboardPageChatLevel = (typeof DASHBOARD_PAGE_CHAT_LEVELS)[number];
+
+/** Defaults: `read` and `act` open to everyone; admin and page chats stay loopback-only. */
 export function defaultDashboardAccessSettings(): DashboardAccessSettings {
-  return { read: ["*"], act: ["*"], admin: [] };
+  return { read: ["*"], act: ["*"], admin: [], pageChatLevel: "admin" };
 }
 
 function rank(level: DashboardAccessLevel): number {
@@ -164,6 +173,13 @@ export const DASHBOARD_ROUTE_LEVELS: readonly DashboardRouteLevel[] = [
   { method: "POST", pattern: /^\/api\/tasks\/[^/]+\/resume$/, level: "act" },
   { method: "POST", pattern: /^\/api\/harnesses\/[^/]+\/clear-limit$/, level: "act" },
   { method: "POST", pattern: /^\/api\/runs\/[^/]+\/retry$/, level: "act" },
+  // Run suggestions: dismissing or reopening one is `act`, like delegating it
+  // (POST /api/tasks). Reading them is the default `read`.
+  {
+    method: "POST",
+    pattern: /^\/api\/runs\/[^/]+\/suggestions\/[^/]+\/(dismiss|reopen)$/,
+    level: "act",
+  },
   { method: "POST", pattern: /^\/api\/automations\/[^/]+\/run$/, level: "act" },
   { method: "POST", pattern: /^\/api\/runs\/[^/]+\/report\/preview$/, level: "act" },
   { method: "POST", pattern: /^\/api\/reports(\/preview)?$/, level: "act" },
@@ -181,10 +197,17 @@ export const DASHBOARD_ROUTE_LEVELS: readonly DashboardRouteLevel[] = [
     pattern: /^\/api\/assistant\/proposals\/[^/]+\/(apply|discard)$/,
     level: "act",
   },
-  // Assistant: chatting runs a harness with a shell on the worker host, and
-  // the chats can hold workspace details, so every other assistant route
-  // (status, chat list and history, reply stream and its replay, chat, stop)
-  // needs admin. Listed explicitly so no GET falls through to the `read` default.
+  // Assistant: chatting runs a harness with a shell on the worker host. Page
+  // chats (about one run, PR or automation) need `page_chat_level` (admin by default), workspace chats admin;
+  // one URL serves both kinds, so the assistant routes check the chat's own
+  // level once the chat is known, and list only the chats a caller may open.
+  {
+    method: "GET",
+    pattern: /^\/api\/assistant\/(status|chats|chats\/[^/]+|chat\/[^/]+\/stream)$/,
+    level: "act",
+  },
+  { method: "POST", pattern: /^\/api\/assistant\/(chat|chat\/[^/]+\/stop)$/, level: "act" },
+  // Any other assistant path is admin-only, GETs included (no `read` default).
   { method: "GET", pattern: /^\/api\/assistant\//, level: "admin" },
   { method: "POST", pattern: /^\/api\/assistant\//, level: "admin" },
 ];
@@ -230,4 +253,6 @@ export function dashboardCallerActor(caller: DashboardCaller): string {
 export interface DashboardAccessMeResponse {
   caller: DashboardCaller;
   level: DashboardAccessLevel | null;
+  /** Level page chats need on this worker (the UI hides Ask below it). */
+  pageChatLevel: DashboardPageChatLevel;
 }

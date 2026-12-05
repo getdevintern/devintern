@@ -21,6 +21,9 @@ export const ASSISTANT_SKILLS = [
   "devintern-report",
 ] as const;
 
+/** Skills a page chat (about a run, PR or automation) is given: no config guide. */
+export const PAGE_CHAT_SKILLS = ["devintern-delegate"] as const;
+
 /** One skill copied into a chat directory. */
 export interface InstalledSkill {
   name: string;
@@ -55,13 +58,15 @@ export function skillDescription(markdown: string): string {
  *
  * @param chatDir - The chat's working directory
  * @param skillsDir - Bundled skills (defaults to {@link defaultSkillsDir})
+ * @param names - Skills to copy (default: the workspace assistant's)
  */
 export function installAssistantSkills(
   chatDir: string,
   skillsDir: string = defaultSkillsDir(),
+  names: readonly string[] = ASSISTANT_SKILLS,
 ): InstalledSkill[] {
   const installed: InstalledSkill[] = [];
-  for (const name of ASSISTANT_SKILLS) {
+  for (const name of names) {
     const source = join(skillsDir, name);
     if (!existsSync(join(source, "SKILL.md"))) continue;
     const target = join(chatDir, ".claude", "skills", name);

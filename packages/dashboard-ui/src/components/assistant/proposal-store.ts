@@ -58,7 +58,7 @@ export function enqueuedTaskKey(outcome: ProposalOutcome): string | null {
 }
 
 const FOLLOW_UP =
-  /^Applied proposal (.+?): (applied|rejected|conflict|enqueued|started)(?: \((.*)\))?$/s;
+  /^Applied proposal (.+?): (applied|rejected|conflict|enqueued|started|posted)(?: \((.*)\))?$/s;
 
 /** The outcome an {@link appliedFollowUp} message records, or null for any other text. */
 export function parseAppliedFollowUp(

@@ -5,6 +5,7 @@
 
 import {
   DASHBOARD_ACCESS_LEVELS,
+  DASHBOARD_PAGE_CHAT_LEVELS,
   defaultDashboardAccessSettings,
 } from "../observability/dashboard-access";
 import type { DashboardAccessSettings } from "../observability/dashboard-access";
@@ -17,7 +18,8 @@ const DASHBOARD_KEYS = new Set(["allowed_origins", "tailscale_autodetect", "acce
 /**
  * Parse `[dashboard.access]`: per-level lists of Tailscale logins or `"*"`.
  * A level that is not set keeps its default (`read`/`act`: `["*"]`, `admin`:
- * loopback only).
+ * loopback only). `page_chat_level` (`"admin"` by default, or `"act"`) is the level
+ * assistant chats about a run or PR need.
  */
 export function parseDashboardAccessSection(
   value: unknown,
@@ -27,9 +29,25 @@ export function parseDashboardAccessSection(
   const table = asTable(value, label, errors);
   const settings = defaultDashboardAccessSettings();
   for (const key of Object.keys(table)) {
-    if (!(DASHBOARD_ACCESS_LEVELS as readonly string[]).includes(key)) {
+    if (
+      key !== "page_chat_level" &&
+      !(DASHBOARD_ACCESS_LEVELS as readonly string[]).includes(key)
+    ) {
       errors.push(
-        `${label}.${key} is not supported; known keys: ${DASHBOARD_ACCESS_LEVELS.join(", ")}.`,
+        `${label}.${key} is not supported; known keys: ${[...DASHBOARD_ACCESS_LEVELS, "page_chat_level"].join(", ")}.`,
+      );
+    }
+  }
+  const pageChatLevel = table.page_chat_level;
+  if (pageChatLevel !== undefined) {
+    if (
+      typeof pageChatLevel === "string" &&
+      (DASHBOARD_PAGE_CHAT_LEVELS as readonly string[]).includes(pageChatLevel)
+    ) {
+      settings.pageChatLevel = pageChatLevel as DashboardAccessSettings["pageChatLevel"];
+    } else {
+      errors.push(
+        `${label}.page_chat_level must be one of ${DASHBOARD_PAGE_CHAT_LEVELS.map((level) => `"${level}"`).join(", ")}.`,
       );
     }
   }

@@ -15,24 +15,40 @@ import { DEFAULT_MCP_PROFILE, profileInstructions, profileRegistrar } from "./pr
 import type { McpProfile } from "./profiles";
 import { registerDelegationTools } from "./delegation-tools";
 import { registerPlanTools } from "./plan-tools";
-import { registerProposalTools } from "./proposal-tools";
+import { registerPageProposalTools, registerProposalTools } from "./proposal-tools";
 import { registerReadTools } from "./read-tools";
-import { registerTaskTools } from "./task-tools";
+import { registerTaskReadTools, registerTaskTools } from "./task-tools";
 import type { McpContext } from "./tool-result";
 import { registerWorkspaceTools } from "./workspace-tools";
 
+const PAGE_INSTRUCTIONS = [
+  "Tools for discussing one DevIntern run, pull request or automation from the dashboard.",
+  "Read state with the list_/get_/read_ tools (get_run, read_run_log, read_run_artifact,",
+  "list_agent_prs, get_task). Propose follow-up work with propose_task, and ask DevIntern to change",
+  "one of its open PRs with propose_pr_feedback. A person reviews and applies every proposal.",
+  "Workspace configuration is not available here: the Workspace assistant changes it.",
+].join(" ");
+
 /**
- * Build the server with the profile's tools registered (every tool by default;
- * not yet connected to a transport).
+ * Build the server with the tools of `ctx.profile` ("page" for page chats)
+ * or, otherwise, of the MCP `profile` registered (every tool by default);
+ * not yet connected to a transport.
  */
 export function createDevinternMcpServer(
   ctx: McpContext,
   profile: McpProfile = DEFAULT_MCP_PROFILE,
 ): McpServer {
+  const page = ctx.profile === "page";
   const server = new McpServer(
     { name: "devintern", version: VERSION },
-    { instructions: profileInstructions(profile) },
+    { instructions: page ? PAGE_INSTRUCTIONS : profileInstructions(profile) },
   );
+  if (page) {
+    registerReadTools(server, ctx);
+    registerTaskReadTools(server, ctx);
+    registerPageProposalTools(server, ctx);
+    return server;
+  }
   const target = profileRegistrar(server, profile);
   registerReadTools(target, ctx);
   registerWorkspaceTools(target, ctx);

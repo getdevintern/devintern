@@ -487,13 +487,16 @@ export class GitHubReviewsClient {
     prNumber: number,
     body: string,
   ): Promise<void> {
-    await this.apiRequest(
-      "POST",
-      `/repos/${owner}/${repo}/issues/${prNumber}/comments`,
-      owner,
-      repo,
-      { body },
-    );
+    await this.createPullRequestComment(owner, repo, prNumber, body);
+  }
+
+  /** {@link postPullRequestComment}, returning the comment's web URL when known. */
+  async createPullRequestComment(owner: string, repo: string, prNumber: number, body: string) {
+    const path = `/repos/${owner}/${repo}/issues/${prNumber}/comments`;
+    const comment = await this.apiRequest<{ html_url?: unknown }>("POST", path, owner, repo, {
+      body,
+    });
+    return typeof comment?.html_url === "string" ? comment.html_url : undefined;
   }
 
   /**
