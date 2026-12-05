@@ -18,7 +18,7 @@ Use these fallbacks only when the installed CLI's `--help` lacks a flag or comma
 
 Older CLIs print `worker doctor --json` without a `setup` field. On those:
 
-- `nextSteps[].command` may block (bare `worker login github`, bare `worker connect`, foreground `devintern worker`). Use the runbook commands instead: `sign-in` is step 4, `connect` is step 6, `service` and `start` are step 5. An `install-agent` command may use npm on a host without it; use `bun install -g <package>` instead.
+- `nextSteps[].command` may block (bare `worker login github`, bare `worker connect`, foreground `devintern worker`). Use the runbook commands instead: `sign-in` is step 4, `connect` is step 6, `service` and `start` are step 5. An `install-agent` command may use npm on a host without it; don't run it. Send the user to that agent's own install instructions (step 1.3).
 - Each new `worker login --no-wait` or `--sign-in` run replaces the waiting sign-in and invalidates its URL. Do not rerun it while the user is signing in, and show only the newest URL.
 - `worker init` keeps its files even when a check fails, and rerunning it with other flags without `--yes` does not report `workspace_exists`. Delete the `--env-file` by hand after a successful init.
 - `service install` restarts a running worker; do not repeat it to check status.
