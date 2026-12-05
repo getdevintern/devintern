@@ -2425,7 +2425,7 @@ GITLAB_WEBHOOK_ADMIN_TOKEN = "admin"
         async () => "n",
         async () => "",
         log,
-        () => null,
+        { githubCliToken: () => null },
       );
       expect(tracker).toBe("github");
       const all = logs.join("\n");
@@ -2438,9 +2438,9 @@ GITLAB_WEBHOOK_ADMIN_TOKEN = "admin"
       const stop = async (): Promise<string> => {
         throw new Error("tracker prompt reached");
       };
-      await expect(defaultEnsureTracker(tempDir, stop, stop, log, () => null)).rejects.toThrow(
-        "tracker prompt reached",
-      );
+      await expect(
+        defaultEnsureTracker(tempDir, stop, stop, log, { githubCliToken: () => null }),
+      ).rejects.toThrow("tracker prompt reached");
       const all = logs.join("\n");
       expect(all).toContain("No tracker config yet");
       expect(all).not.toContain("Using github from");

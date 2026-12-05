@@ -38,3 +38,33 @@ describe("defaultTrackerChoice", () => {
     ).toBe("markdown");
   });
 });
+
+describe("defaultTrackerChoice with try mode", () => {
+  test("Enter selects try when no token matches and the picker offers it", () => {
+    expect(
+      defaultTrackerChoice({
+        originRemote: null,
+        hasGitHubToken: false,
+        hasGitLabToken: false,
+        tryAvailable: true,
+      }),
+    ).toBe("try");
+  });
+
+  test("a GitHub origin with a token still defaults to GitHub", () => {
+    expect(
+      defaultTrackerChoice({
+        originRemote: "git@github.com:acme/app.git",
+        hasGitHubToken: true,
+        hasGitLabToken: false,
+        tryAvailable: true,
+      }),
+    ).toBe("github");
+  });
+
+  test("without the try option the fallback stays Markdown", () => {
+    expect(
+      defaultTrackerChoice({ originRemote: null, hasGitHubToken: false, hasGitLabToken: false }),
+    ).toBe("markdown");
+  });
+});

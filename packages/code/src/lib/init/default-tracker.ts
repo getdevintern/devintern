@@ -15,6 +15,8 @@ export interface DefaultTrackerInput {
   hasGitLabToken: boolean;
   /** Self-managed GitLab root (`GITLAB_CODE_HOST_URL` / `GITLAB_BASE_URL`), when configured. */
   gitlabBaseUrl?: string;
+  /** The picker offers "Try it on this repo first"; it replaces the fallback. */
+  tryAvailable?: boolean;
 }
 
 /** Tracker id used when nothing about the checkout suggests another. */
@@ -22,7 +24,7 @@ export const FALLBACK_TRACKER = "markdown";
 
 /**
  * GitHub Issues for a GitHub origin with a token, GitLab for a GitLab origin
- * with a token, otherwise {@link FALLBACK_TRACKER}.
+ * with a token, otherwise "try" when the picker offers it, else {@link FALLBACK_TRACKER}.
  */
 export function defaultTrackerChoice(input: DefaultTrackerInput): string {
   const remote = input.originRemote?.trim()
@@ -32,5 +34,5 @@ export function defaultTrackerChoice(input: DefaultTrackerInput): string {
     : null;
   if (remote?.provider === "github" && input.hasGitHubToken) return "github";
   if (remote?.provider === "gitlab" && input.hasGitLabToken) return "gitlab";
-  return FALLBACK_TRACKER;
+  return input.tryAvailable ? "try" : FALLBACK_TRACKER;
 }

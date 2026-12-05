@@ -78,7 +78,6 @@ import {
   applyPlan,
   planChangesNothing,
   planQuery,
-  planTracker,
   planWorkspace,
   renderPlannedConfig,
 } from "./worker-init-noninteractive-plan";
@@ -98,6 +97,9 @@ import {
 import { DEFAULT_PROBE_TIMEOUT_MS, secretValues, withTimeout } from "./worker-init-run";
 import type { FlagsRun, PromptRun, ReadinessBlocker, SetupRun } from "./worker-init-run";
 import { runWorkerSentrySetup } from "./worker-sentry-setup";
+import { tryRepoName, tryTasksDir, TRY_TASK_QUERY } from "./try-mode";
+import { planTracker } from "./worker-init-noninteractive-tracker";
+import { tryStep, writeFlagsTryTasks } from "./worker-init-try";
 import {
   askBackToTracker,
   defaultEnsureTracker,
@@ -125,6 +127,7 @@ export interface WorkerInitStep {
 export const WORKER_INIT_STEPS: readonly WorkerInitStep[] = [
   { id: "host", run: hostStep },
   { id: "tracker", run: trackerStep },
+  { id: "try", run: tryStepFor },
   { id: "workspace", run: workspaceStep },
   { id: "github-token", run: githubTokenStep },
   { id: "query", run: queryStep },
@@ -149,6 +152,7 @@ export async function runWorkerInitSteps(
   for (let index = 0; index < steps.length;) {
     const result = await steps[index]!.run(run);
     if (result === false) return false;
+    if (run.input === "prompt" && run.finished) return true;
     if (result === true) {
       index++;
       continue;
@@ -161,6 +165,22 @@ export async function runWorkerInitSteps(
     index = target;
   }
   return true;
+}
+
+/** The picker's try option: its tasks folder, and the run state recorded when it is chosen. */
+function tryModeOffer(run: PromptRun): { folder: string; onChosen: () => void } {
+  const folder = tryTasksDir(resolveWorkspaceDir(), tryRepoName(run.projectRoot));
+  return {
+    folder,
+    onChosen: () => {
+      run.trial = { tasksDir: folder };
+    },
+  };
+}
+
+/** "Try it on this repo first": wizard only; flags mode writes its tasks after the checks. */
+async function tryStepFor(run: SetupRun): Promise<boolean> {
+  return run.input === "prompt" ? tryStep(run) : true;
 }
 
 /** Stop a flags run with a validation failure; a wrong-language query gets its fix. */
@@ -244,9 +264,14 @@ function rerunContext(run: FlagsRun, envFilePath?: string) {
  */
 async function trackerStep(run: SetupRun): Promise<boolean> {
   if (run.input === "flags") {
-    const planned = planTracker(run.args, run.cwd);
+    const planned = planTracker(run.args, run.cwd, {
+      workspaceDir: run.workspaceDir,
+      processEnv: run.processEnv,
+    });
     if (!planned.ok) return failFlags(run, planned);
     run.draft = planned.draft;
+    // Try mode picks up its own files: nothing for the user to write.
+    if (planned.draft.trial) run.args.taskQuery ||= TRY_TASK_QUERY;
     return true;
   }
   if (run.revisit === "tracker") {
@@ -268,13 +293,10 @@ async function trackerStep(run: SetupRun): Promise<boolean> {
         promptSecret: run.promptSecret,
         log: run.log,
       })
-    : await defaultEnsureTracker(
-        run.cwd,
-        run.prompt,
-        run.promptSecret,
-        run.log,
-        run.deps.githubCliToken,
-      );
+    : await defaultEnsureTracker(run.cwd, run.prompt, run.promptSecret, run.log, {
+        ...(run.deps.githubCliToken ? { githubCliToken: run.deps.githubCliToken } : {}),
+        ...(run.deps.tryMode ? { tryMode: tryModeOffer(run) } : {}),
+      });
   if (!trackerType) {
     run.log("❌ Tracker setup did not finish. Re-run `devintern worker init`.");
     trackWorkerInitFailed("tracker_setup_incomplete");
@@ -687,6 +709,7 @@ async function saveStep(run: SetupRun): Promise<boolean> {
   if (plan.tokenSource) report.tokenSource = plan.tokenSource;
   // Before the readiness checks, so the query check finds the folder.
   run.createdDirs = ensurePlannedTasksDir(plan, report.warnings);
+  await writeFlagsTryTasks(run);
   pickReadyAgent(run);
   report.changed = run.writes.length > 0;
   noteRepo(run);

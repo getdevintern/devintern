@@ -35,6 +35,7 @@ import type {
   NonInteractiveInitReport,
 } from "./worker-init-noninteractive-types";
 import type { AgentReuseOffer } from "./agent-reuse";
+import type { TryDeps, TryTask } from "./try-mode";
 import type { LogFn, PromptFn } from "./worker-init-policy";
 import type { SentryValidationOptions } from "./worker-sentry-setup";
 
@@ -75,6 +76,12 @@ export interface WorkerInitDeps {
    * never offers one.
    */
   firstTask?: FirstTaskDeps;
+  /**
+   * "Try it on this repo first": the read-only suggestion scan and the
+   * foreground run. Without it the try option falls back to the sample task
+   * and prints the command that runs it.
+   */
+  tryMode?: TryDeps;
   /** Automation license check; returns a human-readable failure, or null when entitled. */
   checkAutomationLicense?: (workspaceDir: string) => Promise<string | null>;
   /** Override tracker-config step. Return tracker id, or null to abort. */
@@ -270,6 +277,10 @@ export interface PromptRun {
   revisit?: string;
   /** How many times the query step has sent the wizard back to the tracker step. */
   trackerRevisits?: number;
+  /** Set by the tracker step when "Try it on this repo first" was chosen (a Markdown tracker). */
+  trial?: { tasksDir: string; tasks?: TryTask[] };
+  /** Set by a step that finished setup on purpose: the remaining steps are skipped. */
+  finished?: boolean;
   /** Set by the tracker step. */
   trackerType: string;
   trackerName: string;
@@ -301,6 +312,8 @@ export interface FlagsRun {
   writes: AppliedWrite[];
   /** Markdown tasks folders the save step created, so a failed check can remove them. */
   createdDirs?: string[];
+  /** `--tracker try`: the task files this run wrote (removed again when the checks fail). */
+  trialFiles?: string[];
   /** The license step's entitlement check; the readiness step reports its verdict. */
   entitlement?: Promise<WorkerEntitlementLike>;
   /** A `--sign-in` that could not start, appended after the readiness checks. */

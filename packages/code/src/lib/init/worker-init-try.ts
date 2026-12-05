@@ -1,0 +1,188 @@
+/**
+ * The `try` step of `devintern worker init`: after "Try it on this repo first"
+ * was chosen in the tracker picker, propose tasks, run the chosen one in the
+ * foreground, then ask whether the worker should do the rest.
+ *
+ * The run is an ordinary interactive run (`devintern <task file> --create-pr`
+ * with the terminal attached), so it needs no sign-in and counts under the
+ * same licence rules as any interactive run. Signing in comes after, and only
+ * for the unattended worker.
+ */
+
+import { existsSync, readFileSync, readdirSync, rmSync } from "fs";
+import { join } from "path";
+
+import { createPromptAttempts } from "@devintern/task-trackers";
+
+import { isAutomatedEnvironment } from "../config/env-detector";
+import { parseEnvFile } from "../workspace/env";
+import { resolveWorkspaceDir, workspaceEnvPath } from "../workspace/paths";
+import { SAMPLE_MARKDOWN_STEM } from "./worker-init-first-task";
+import { foregroundRunBlocker, suggestTasks, writeTryTasks } from "./try-mode";
+import type { TryTask } from "./try-mode";
+import { askYesNo } from "./worker-init-policy";
+import type { FlagsRun, PromptRun } from "./worker-init-run";
+import { shellQuote } from "../account/worker-pilot";
+
+/** The command that resumes setup (keeps the answers saved so far). */
+export const TRY_CONTINUE_COMMAND = "devintern worker init";
+
+/** Said when try mode ends: a real tracker comes later. */
+export const REAL_TRACKER_HINT =
+  "Moving to a real tracker later: https://devintern.com/docs/code/markdown-tasks";
+
+/** `devintern <task file> --create-pr`: run one try task yourself. */
+export function tryRunCommand(task: TryTask): string {
+  return `devintern ${shellQuote(task.path)} --create-pr`;
+}
+
+/** Ask which suggestion runs first; Enter picks the first. */
+async function askFirstTask(run: PromptRun, tasks: readonly TryTask[]): Promise<TryTask> {
+  if (tasks.length === 1) return tasks[0]!;
+  const reject = createPromptAttempts("try task choice");
+  for (;;) {
+    const answer = (
+      await run.prompt(`\nRun which one first? [1-${tasks.length}, Enter = 1]: `)
+    ).trim();
+    if (answer === "") return tasks[0]!;
+    const index = /^\d+$/.test(answer) ? Number(answer) : 0;
+    if (index >= 1 && index <= tasks.length) return tasks[index - 1]!;
+    run.log(`❌ Enter a number from 1 to ${tasks.length}, or press Enter.`);
+    reject(`No valid choice; enter 1-${tasks.length}`);
+  }
+}
+
+/** The workspace `.env` fills what the shell leaves unset (the agent choice, mostly). */
+function applyWorkspaceEnv(): void {
+  const path = workspaceEnvPath(resolveWorkspaceDir());
+  if (!existsSync(path)) return;
+  for (const [key, value] of Object.entries(parseEnvFile(path))) {
+    if (process.env[key] === undefined) process.env[key] = value;
+  }
+}
+
+/**
+ * Propose, run one, ask about the rest. Does nothing unless the tracker step
+ * recorded a try choice. Sets `run.finished` when the user keeps setup short.
+ */
+export async function tryStep(run: PromptRun): Promise<boolean> {
+  const trial = run.trial;
+  if (!trial || trial.tasks) return true;
+  const deps = run.deps.tryMode ?? {};
+  const { log } = run;
+  applyWorkspaceEnv();
+  // The folder the tracker settings actually saved (an existing value is kept).
+  const tasksDir = process.env.MARKDOWN_TASKS_DIR || trial.tasksDir;
+  process.env.MARKDOWN_TASKS_DIR = tasksDir;
+
+  log("\n🧪 Try it on this repo first");
+  log("   Looking for small tasks worth doing (read-only: nothing in your checkout changes)…");
+  const found = await suggestTasks(run.cwd, deps);
+  if (found.source === "fallback") {
+    log(`   ℹ️  No suggestions from the scan (${found.reason}); using a small docs-only sample.`);
+  }
+  const tasks = writeTryTasks(tasksDir, found.suggestions);
+  trial.tasks = tasks;
+  log(`\n   ${tasks.length === 1 ? "A task" : `${tasks.length} tasks`} written to ${tasksDir}:`);
+  tasks.forEach((task, index) => log(`   ${index + 1}. ${task.title}`));
+
+  const first = await askFirstTask(run, tasks);
+  const blocker = foregroundRunBlocker({
+    automated: (deps.isAutomated ?? isAutomatedEnvironment)(),
+    tty: (deps.isTty ?? (() => Boolean(process.stdin.isTTY && process.stdout.isTTY)))(),
+  });
+  if (blocker || !deps.runForeground) {
+    log(`\n   Not running it here: ${blocker ?? "no runner is available"}.`);
+    log(`   Run it yourself: ${tryRunCommand(first)}`);
+  } else {
+    log(
+      `\n▶️  Running "${first.title}" now. This is a normal interactive run: no sign-in needed.\n`,
+    );
+    let code: number;
+    try {
+      code = await deps.runForeground({ cwd: run.cwd, taskPath: first.path });
+    } catch (error) {
+      log(`⚠️  Could not start the run: ${error instanceof Error ? error.message : String(error)}`);
+      code = 1;
+    }
+    if (code === 0) {
+      log("\n✅ The run finished; its result (pull request or branch, summary, caveats) is above.");
+    } else {
+      log(`\n⚠️  The run ended with exit code ${code}; what it did is above.`);
+      log("   If it could not push or open a pull request (for example, no GitHub token), the");
+      log("   branch stays in this checkout: push it yourself, or set GITHUB_TOKEN and run again:");
+      log(`   ${tryRunCommand(first)}`);
+    }
+  }
+
+  const others = tasks.length - 1;
+  const question =
+    others > 0
+      ? `\nLet the worker do the other ${others} in the background? [Y/n]: `
+      : "\nSet up the background worker so it keeps picking up tasks? [Y/n]: ";
+  if (await askYesNo(run, question, true)) {
+    log("   Setting up the worker (one sign-in for the 14-day Worker Pilot, then the service).");
+    return true;
+  }
+  log("\n   Setup stops here; nothing else was changed. Continue any time with:");
+  log(`   ${TRY_CONTINUE_COMMAND}`);
+  log(`   ${REAL_TRACKER_HINT}`);
+  run.finished = true;
+  return true;
+}
+
+/** Task files an earlier try run left in `dir` (`try-<n>-*.md` and the docs-only sample). */
+function existingTryTasks(dir: string): TryTask[] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((name) => /^try-\d+-.*\.md$/.test(name) || name === `${SAMPLE_MARKDOWN_STEM}.md`)
+    .sort()
+    .map((name) => {
+      const path = join(dir, name);
+      const heading = /^#\s+(.+)$/m.exec(readFileSync(path, "utf8"))?.[1]?.trim();
+      return { key: name.replace(/\.md$/, ""), title: heading ?? name, path };
+    });
+}
+
+/**
+ * `--tracker try`: write the suggested tasks into the try folder, once. A
+ * re-run keeps the tasks already there. Files this call wrote are recorded on
+ * the run so a failed check can remove them. Never runs a task.
+ */
+export async function writeFlagsTryTasks(run: FlagsRun): Promise<void> {
+  const trial = run.draft?.trial;
+  if (!trial) return;
+  const tasksDir = run.plan?.credentialEnv.MARKDOWN_TASKS_DIR || trial.tasksDir;
+  const existing = existingTryTasks(tasksDir);
+  if (existing.length > 0) {
+    run.report.trial = { tasksDir, source: "existing", tasks: existing };
+    run.log(`ℹ️  ${tasksDir} already has ${existing.length} try task(s); kept as they are.`);
+    return;
+  }
+  const found = await suggestTasks(run.cwd, run.deps.tryMode ?? {});
+  if (found.source === "fallback") {
+    run.log(`ℹ️  No suggestions from the scan (${found.reason}); wrote the docs-only sample.`);
+  }
+  const tasks = writeTryTasks(tasksDir, found.suggestions);
+  run.trialFiles = tasks.map((task) => task.path);
+  run.report.trial = { tasksDir, source: found.source, tasks };
+  for (const task of tasks) run.log(`📝 Wrote task ${task.key}: ${task.title}`);
+}
+
+/** Remove the task files a failed `--tracker try` run wrote. */
+export function removeFlagsTryTasks(run: FlagsRun): void {
+  for (const path of run.trialFiles ?? []) rmSync(path, { force: true });
+  run.trialFiles = [];
+  delete run.report.trial;
+}
+
+/** `--tracker try`: lead the next steps with running the first suggested task in this checkout. */
+export function addRunFirstTask(run: FlagsRun, result: string): void {
+  const first = run.report.trial?.tasks[0];
+  if (!first || result === "failure") return;
+  run.report.nextSteps.unshift({
+    id: "run-first-task",
+    message: `Run the first task now in a terminal (an interactive run, no sign-in needed): ${first.title}`,
+    command: `cd ${shellQuote(run.cwd)} && devintern ${shellQuote(first.path)} --create-pr`,
+  });
+}

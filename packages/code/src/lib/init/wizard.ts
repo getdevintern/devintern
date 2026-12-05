@@ -62,6 +62,7 @@ import { collectReadinessChecks, renderReadinessReport } from "../observability/
 import type { ReadinessCheck } from "../observability/readiness";
 import { describeGitHubCliToken, readGitHubCliToken } from "./github-cli-token";
 import { defaultTrackerChoice } from "./default-tracker";
+import { TRY_TRACKER_ID, TRY_TRACKER_LABEL } from "./try-mode";
 import { DEFAULT_MARKDOWN_TASKS_DIR, createMarkdownTasksDir } from "./markdown-tasks-dir";
 import type { GitHubCliToken } from "./github-cli-token";
 import { TRACKER_CAPABILITIES } from "../trackers/capabilities";
@@ -506,8 +507,19 @@ export async function runTrackerSetup(
      * so a declined offer is not repeated.
      */
     offerPrToken?: boolean;
+    /**
+     * Offer "Try it on this repo first" in the picker: a Markdown tracker whose
+     * tasks folder is `folder`, with nothing to ask. The result then has `trial`.
+     */
+    tryMode?: { folder: string };
   },
-): Promise<{ trackerId: string; values: Record<string, string>; envPath: string } | null> {
+): Promise<{
+  trackerId: string;
+  values: Record<string, string>;
+  envPath: string;
+  /** The user chose "Try it on this repo first". */
+  trial?: boolean;
+} | null> {
   const projectRoot = findProjectRoot({ startDir: cwd });
   const promptSecret = options.promptSecret ?? prompt;
   const readGh = options.githubCliToken ?? readGitHubCliToken;
@@ -544,11 +556,21 @@ export async function runTrackerSetup(
       hasGitHubToken: Boolean(process.env.GITHUB_TOKEN || readGh()),
       hasGitLabToken: Boolean(process.env.GITLAB_TOKEN),
       gitlabBaseUrl: process.env.GITLAB_CODE_HOST_URL || process.env.GITLAB_BASE_URL,
+      tryAvailable: Boolean(options.tryMode),
     });
     trackerId = await promptForTracker(
       prompt,
       log,
       [
+        ...(options.tryMode
+          ? [
+              {
+                id: TRY_TRACKER_ID,
+                displayName: TRY_TRACKER_LABEL,
+                hint: "the agent suggests small tasks for this repo; you watch the first one run",
+              },
+            ]
+          : []),
         {
           id: "markdown",
           displayName: "Markdown files",
@@ -561,6 +583,15 @@ export async function runTrackerSetup(
       ],
       defaultTracker,
     );
+  }
+  const trial = trackerId === TRY_TRACKER_ID && options.tryMode !== undefined;
+  if (trial) {
+    // A Markdown tracker with a workspace folder: nothing to ask or validate.
+    trackerId = "markdown";
+    values.MARKDOWN_TASKS_DIR = options.tryMode!.folder;
+    log("\nℹ️  No account needed: tasks live in " + options.tryMode!.folder);
+    const envPath = await options.writeEnv(renderEnvFile(trackerId, values));
+    return envPath ? { trackerId, values, envPath, trial: true } : null;
   }
   const steps = TRACKER_SETUP[trackerId] ?? [];
 

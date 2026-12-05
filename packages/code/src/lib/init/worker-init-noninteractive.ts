@@ -33,6 +33,7 @@ import { parseGitLabHostAliases, parseGitRemoteUrl } from "../code-host/index";
 import { checkServiceManager } from "../worker/service";
 import { parseEnvFile } from "../workspace/env";
 import { resolveWorkspaceDir, workspaceEnvPath } from "../workspace/paths";
+import { addRunFirstTask, removeFlagsTryTasks } from "./worker-init-try";
 import { errorMessage } from "./worker-init-fs";
 import { CREATED_TASKS_DIR_WARNING, removeCreatedTasksDirs } from "./markdown-tasks-dir";
 import { rollbackWrites } from "./worker-init-noninteractive-plan";
@@ -369,6 +370,7 @@ async function finishReport(run: FlagsRun): Promise<void> {
     home: run.deps.home,
     which: run.deps.which,
   });
+  addRunFirstTask(run, result);
   handleEnvFile(args, plan, report, result, workspaceDir, run.log);
   report.result = result === "success" && !report.changed ? "unchanged" : result;
   const code = failureCodeFor(report.checks);
@@ -410,6 +412,7 @@ function restoreWrites(run: FlagsRun): void {
 
 /** Remove the markdown tasks folder a failed run created, and drop the note that it was. */
 function removeCreatedDirs(run: FlagsRun): void {
+  removeFlagsTryTasks(run);
   const created = run.createdDirs ?? [];
   if (created.length === 0) return;
   const problems = removeCreatedTasksDirs(created);

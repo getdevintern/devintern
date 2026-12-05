@@ -61,7 +61,7 @@ interface AnswerOptions {
 /** Every wizard prompt for the Markdown path, answered with defaults or "no". */
 function markdownAnswers(fixture: WorkerInitFixture, options: AnswerOptions = {}): Answer[] {
   return [
-    [TRACKER_PROMPT, "\r"], // Enter: the default for a non-GitHub origin is Markdown
+    [TRACKER_PROMPT, "markdown\r"],
     [
       /Directory containing markdown task files[^\n]*: $/,
       `${options.tasksDir ?? fixture.tasksDir}\r`,
