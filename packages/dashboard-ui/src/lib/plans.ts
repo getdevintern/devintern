@@ -30,6 +30,15 @@ export interface PlanProgress {
   settled: number;
 }
 
+/** What the plan's supervisor is doing; `inactive` unless the plan is active. */
+export type SupervisorState =
+  | "idle"
+  | "running"
+  | "waiting_for_answer"
+  | "paused"
+  | "usage_limited"
+  | "inactive";
+
 export interface PlanSummary {
   id: string;
   title: string;
@@ -40,6 +49,7 @@ export interface PlanSummary {
   progress: PlanProgress;
   /** The supervisor is paused. */
   paused: boolean;
+  supervisorState: SupervisorState;
   /** Questions waiting for an answer. */
   openQuestions: number;
 }
@@ -112,8 +122,26 @@ export interface PlanQuestion {
   answeredBy?: string;
 }
 
-/** Supervisor turns used against their caps. */
+/** An instruction given to the supervisor, and its reply once a turn handled it. */
+export interface SupervisorInstruction {
+  id: number;
+  actor: string;
+  message: string;
+  at: number;
+  handledAt?: number;
+  reply?: string;
+}
+
+/** The supervisor's state and the turns it used against their caps. */
 export interface SupervisorUsage {
+  state: SupervisorState;
+  /** What a running turn is on. */
+  detail?: string;
+  since?: number;
+  /** Epoch ms a usage limit ends. */
+  until?: number;
+  busiestTask?: { localId: string; turns: number };
+  instructions: SupervisorInstruction[];
   turns: number;
   maxTurns: number;
   maxTurnsPerTask: number;
@@ -220,6 +248,11 @@ export function answerQuestion(
   answer: string,
 ): Promise<PlanControlResult> {
   return postControl(`${planUrl(planId)}/questions/${questionId}/answer`, { answer });
+}
+
+/** Instruct the plan's supervisor; its next turn handles it. */
+export function instructSupervisor(planId: string, message: string): Promise<PlanControlResult> {
+  return postControl(`${planUrl(planId)}/instruct`, { message });
 }
 
 /** Enqueue a draft plan: every task is queued, or none. Safe to repeat. */

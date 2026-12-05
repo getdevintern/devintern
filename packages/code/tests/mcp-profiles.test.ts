@@ -20,6 +20,7 @@ const DELEGATE = [
   "get_plan",
   "get_proposal",
   "get_task",
+  "instruct_plan_supervisor",
   "list_my_tasks",
   "list_plan_questions",
   "list_plans",

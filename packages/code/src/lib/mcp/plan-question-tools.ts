@@ -1,6 +1,6 @@
 /**
  * MCP tools that keep a terminal agent attached to a plan: `list_plan_questions`,
- * `answer_plan_question` and `wait_for_plan`. The questions are the ones the
+ * `answer_plan_question`, `instruct_plan_supervisor` and `wait_for_plan`. The questions are the ones the
  * supervisor put to the person; the agent relays them to its user and passes
  * the answer back. An answer given here closes the question in the dashboard
  * too (one store), and one given in the dashboard closes it here.
@@ -10,6 +10,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
 import { answerPlanQuestion } from "../plans/plan-controls";
+import { InstructionMessage, instructPlanSupervisor } from "../plans/plan-instruct";
 import { waitForPlan } from "../plans/plan-wait";
 import { readPlanView } from "../plans/plan-view";
 import { PlanStore } from "../state/plans";
@@ -136,6 +137,50 @@ function registerAnswerQuestion(server: McpServer, ctx: McpContext): void {
   );
 }
 
+function registerInstructSupervisor(server: McpServer, ctx: McpContext): void {
+  server.registerTool(
+    "instruct_plan_supervisor",
+    {
+      title: "Instruct plan supervisor",
+      description:
+        "Give an enqueued plan's supervisor an instruction in your user's words (for example 'retry " +
+        "t2 and tell t3 to use the new API'). It handles it in its next turn, within its usual " +
+        "rules: it can retry failed tasks, rewrite pending briefs, add dependencies and fix-up " +
+        "tasks, and amend the contract; anything else (cancelling a running task, merging PRs, " +
+        "changing config) becomes a question for the person. Refused on a draft, completed, " +
+        "cancelled or paused plan. Its reply appears in get_plan under supervisor.instructions.",
+      inputSchema: {
+        planId: PlanId,
+        message: InstructionMessage.describe("What your user wants the supervisor to do"),
+      },
+      outputSchema: withToolError(
+        z.looseObject({ planId: z.string(), instructionId: z.number(), status: z.string() }),
+      ),
+      annotations: { ...PROPOSES, idempotentHint: false },
+    },
+    ({ planId, message }) => {
+      const outcome = instructPlanSupervisor(ctx.workspaceDir, planId, { message }, MCP_ANSWERER);
+      if (!outcome.ok) {
+        return codedError(
+          ctx,
+          outcome.code === "not_found"
+            ? "not_found"
+            : outcome.code === "invalid"
+              ? "invalid_arguments"
+              : "conflict",
+          outcome.error,
+        );
+      }
+      return jsonResult({
+        planId,
+        instructionId: outcome.instruction.id,
+        status: "recorded",
+        actor: MCP_ANSWERER,
+      });
+    },
+  );
+}
+
 const WAIT_DESCRIPTION = [
   "Wait for a plan to end, a question to open, or the timeout, whichever comes first.",
   `The wait is capped at ${MAX_MCP_WAIT_SECONDS} seconds; call it again to keep waiting.`,
@@ -219,5 +264,6 @@ function registerWaitForPlan(server: McpServer, ctx: McpContext): void {
 export function registerPlanQuestionTools(server: McpServer, ctx: McpContext): void {
   registerListQuestions(server, ctx);
   registerAnswerQuestion(server, ctx);
+  registerInstructSupervisor(server, ctx);
   registerWaitForPlan(server, ctx);
 }

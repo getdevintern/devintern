@@ -255,6 +255,7 @@ describe("devintern mcp", () => {
         "wait_for_plan",
         "list_plan_questions",
         "answer_plan_question",
+        "instruct_plan_supervisor",
       ].sort(),
     );
     for (const tool of tools) {
@@ -632,7 +633,7 @@ describe("devintern mcp over stdio", () => {
     const init = messages.find((message) => message.id === 1);
     expect(init?.result.serverInfo).toMatchObject({ name: "devintern" });
     const list = messages.find((message) => message.id === 2);
-    expect(list?.result.tools).toHaveLength(38);
+    expect(list?.result.tools).toHaveLength(39);
   });
 });
 

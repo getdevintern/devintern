@@ -288,3 +288,110 @@ describe("get_plan", () => {
     );
   });
 });
+
+describe("instruct_plan_supervisor", () => {
+  test("records the instruction with the mcp actor; get_plan and the timeline show it", async () => {
+    const planId = activePlan();
+    const result = await call("instruct_plan_supervisor", {
+      planId,
+      message: "  retry task a when it fails  ",
+    });
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toMatchObject({ planId, status: "recorded", actor: "mcp" });
+    const plan = (await call("get_plan", { planId })).structuredContent as {
+      supervisor: { instructions: Array<{ actor: string; message: string }> };
+      events: Array<{ kind: string; actor: string; detail: { message?: string } }>;
+    };
+    expect(plan.supervisor.instructions).toMatchObject([
+      { actor: "mcp", message: "retry task a when it fails" },
+    ]);
+    expect(plan.events.find((event) => event.kind === "instruction")).toMatchObject({
+      actor: "mcp",
+      detail: { message: "retry task a when it fails" },
+    });
+  });
+
+  test("is refused on draft, completed, cancelled and paused plans and unknown ids", async () => {
+    const draft = proposePlan(
+      dir,
+      {
+        title: "Draft",
+        goal: "g",
+        contract: "c",
+        tasks: [{ localId: "a", title: "First", brief: BRIEF, repo: "backend" }],
+      },
+      "cli",
+    );
+    if (!draft.ok) throw new Error(draft.errors.join("; "));
+    const refused = await call("instruct_plan_supervisor", {
+      planId: draft.plan.id,
+      message: "go",
+    });
+    expect(refused.isError).toBe(true);
+    expect(refused.structuredContent).toMatchObject({ errorCode: "conflict" });
+    expect(JSON.stringify(refused)).toContain("draft");
+
+    const ended = activePlan();
+    finish(ended);
+    expect((await call("instruct_plan_supervisor", { planId: ended, message: "x" })).isError).toBe(
+      true,
+    );
+
+    const paused = activePlan();
+    await call("pause_plan", { planId: paused });
+    const pausedResult = await call("instruct_plan_supervisor", { planId: paused, message: "x" });
+    expect(pausedResult.structuredContent).toMatchObject({ errorCode: "conflict" });
+    expect(JSON.stringify(pausedResult)).toContain("resume");
+
+    const unknown = await call("instruct_plan_supervisor", { planId: "plan_abc123", message: "x" });
+    expect(unknown.structuredContent).toMatchObject({ errorCode: "not_found" });
+  });
+
+  test("rejects an empty or over-long message", async () => {
+    const planId = activePlan();
+    for (const message of ["   ", "x".repeat(4001)]) {
+      const outcome = await client
+        .callTool({ name: "instruct_plan_supervisor", arguments: { planId, message } })
+        .catch((error: unknown) => ({ isError: true, error }));
+      expect((outcome as ToolResult).isError).toBe(true);
+    }
+  });
+});
+
+describe("POST /api/plans/:id/instruct", () => {
+  function instruct(planId: string, body: unknown) {
+    return fetch(`${base}/api/plans/${planId}/instruct`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: base },
+      body: JSON.stringify(body),
+    });
+  }
+
+  test("records an instruction with the dashboard actor", async () => {
+    const planId = activePlan();
+    const response = await instruct(planId, { message: " use exponential backoff " });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ planId, status: "recorded" });
+    const view = (await (await fetch(`${base}/api/plans/${planId}`)).json()) as {
+      supervisor: { instructions: Array<{ actor: string; message: string }> };
+    };
+    expect(view.supervisor.instructions[0]).toMatchObject({ message: "use exponential backoff" });
+    expect(view.supervisor.instructions[0]!.actor).toMatch(/^dashboard/);
+  });
+
+  test("validates the body and refuses plans that cannot take one", async () => {
+    const planId = activePlan();
+    expect((await instruct(planId, { message: "  " })).status).toBe(422);
+    expect((await instruct(planId, { message: "x".repeat(4001) })).status).toBe(422);
+    expect((await instruct(planId, {})).status).toBe(422);
+    expect((await instruct("plan_abc123", { message: "x" })).status).toBe(404);
+    finish(planId);
+    const ended = await instruct(planId, { message: "x" });
+    expect(ended.status).toBe(409);
+    const paused = activePlan();
+    await call("pause_plan", { planId: paused });
+    const response = await instruct(paused, { message: "x" });
+    expect(response.status).toBe(409);
+    expect(((await response.json()) as { error: string }).error).toContain("resume");
+  });
+});

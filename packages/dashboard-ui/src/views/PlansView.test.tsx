@@ -20,6 +20,7 @@ function summary(overrides: Partial<PlanSummary> = {}): PlanSummary {
     updatedAt: NOW - HOUR,
     progress: { total: 7, done: 3, settled: 3 },
     paused: false,
+    supervisorState: "idle",
     openQuestions: 0,
     ...overrides,
   };
@@ -30,7 +31,14 @@ function plan(overrides: Partial<PlanView> = {}): PlanView {
     ...summary(),
     goal: "Retry failed checkout calls",
     contract: "Use `RetryPolicy` from `src/retry.ts`.",
-    supervisor: { turns: 0, maxTurns: 10, maxTurnsPerTask: 3, maxAutoRetries: 2 },
+    supervisor: {
+      state: "idle",
+      turns: 0,
+      maxTurns: 10,
+      maxTurnsPerTask: 3,
+      maxAutoRetries: 2,
+      instructions: [],
+    },
     questions: [],
     warnings: ["Tasks a and b may conflict"],
     tasks: [

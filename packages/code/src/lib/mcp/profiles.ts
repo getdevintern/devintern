@@ -41,6 +41,7 @@ const DELEGATE_TOOLS: ReadonlySet<string> = new Set([
   "wait_for_plan",
   "list_plan_questions",
   "answer_plan_question",
+  "instruct_plan_supervisor",
 ]);
 
 export function isMcpProfile(value: string): value is McpProfile {
@@ -120,6 +121,7 @@ const FULL_INSTRUCTIONS = [
   "brief (conformance review) and a final report closes the plan; get_plan returns both. Stay attached",
   "with wait_for_plan (bounded waits): it returns on completion, on a new question, or on timeout;",
   "relay open questions to the person (list_plan_questions) and pass their answer to",
-  "answer_plan_question.",
+  "answer_plan_question. To change a running plan, relay the person's request with",
+  "instruct_plan_supervisor: the supervisor acts within its usual rules and asks when unsure.",
   "Call get_usage_status before long work: when allPaused is true the agent subscription is rate-limited.",
 ].join(" ");
