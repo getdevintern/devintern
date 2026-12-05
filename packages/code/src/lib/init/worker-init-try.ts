@@ -14,6 +14,7 @@ import { join } from "path";
 
 import { createPromptAttempts } from "@devintern/task-trackers";
 
+import { trackFunnelStep } from "../observability/analytics";
 import { isAutomatedEnvironment } from "../config/env-detector";
 import { parseEnvFile } from "../workspace/env";
 import { resolveWorkspaceDir, workspaceEnvPath } from "../workspace/paths";
@@ -98,6 +99,11 @@ export async function tryStep(run: PromptRun): Promise<boolean> {
     log(
       `\n▶️  Running "${first.title}" now. This is a normal interactive run: no sign-in needed.\n`,
     );
+    void trackFunnelStep("first_task_started", {
+      result: "started",
+      taskKind: "try",
+      tryMode: true,
+    });
     let code: number;
     try {
       code = await deps.runForeground({ cwd: run.cwd, taskPath: first.path });

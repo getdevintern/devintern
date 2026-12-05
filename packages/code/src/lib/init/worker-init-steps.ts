@@ -23,7 +23,8 @@ import {
   workspaceEnvPrefixFor,
 } from "../account/worker-pilot";
 
-import { trackWorkerInitFailed } from "../observability/analytics";
+import { trackFunnelStep, trackWorkerInitFailed } from "../observability/analytics";
+import { hasReachedFunnelStep } from "../observability/setup-funnel";
 import { humanText } from "../observability/next-steps-text";
 import { renderReadinessReport } from "../observability/readiness";
 import type { ReadinessCheck } from "../observability/readiness";
@@ -308,6 +309,15 @@ async function trackerStep(run: SetupRun): Promise<boolean> {
     trackWorkerInitFailed("tracker_not_pollable");
     return false;
   }
+  // The picker reports its own choice; a tracker taken from saved config skips it.
+  if (!hasReachedFunnelStep("tracker_chosen")) {
+    void trackFunnelStep("tracker_chosen", {
+      result: "passed",
+      tracker: trackerType,
+      tryMode: Boolean(run.trial),
+      reusedConfig: true,
+    });
+  }
   run.trackerType = trackerType;
   run.trackerName = trackerDisplayName(trackerType);
   run.queryExample = TRACKER_CAPABILITIES[trackerType]?.queryExample;
@@ -534,7 +544,9 @@ async function promptReadyQuery(
       let count: number;
       try {
         count = await run.deps.dryRunQuery(query);
+        void trackFunnelStep("query_checked", { result: "passed", tracker: run.trackerType });
       } catch (error) {
+        void trackFunnelStep("query_checked", { result: "failed", tracker: run.trackerType });
         const next = await handleDryRunFailure(run, (error as Error).message);
         if (next === "back") return { query, back: true };
         if (next === "keep") break;

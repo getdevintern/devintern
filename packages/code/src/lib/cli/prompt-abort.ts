@@ -1,3 +1,6 @@
+import { PromptAttemptsExceededError } from "@devintern/task-trackers";
+import type { FunnelReason } from "../observability/analytics";
+
 /** `cause` of the abort error a prompt session raises for Ctrl+C. */
 const INTERRUPT_CAUSE = "SIGINT";
 
@@ -47,4 +50,15 @@ export function markPromptAbortReported(error: unknown): void {
 /** Whether {@link markPromptAbortReported} already handled this abort. */
 export function isPromptAbortReported(error: unknown): boolean {
   return typeof error === "object" && error !== null && reportedPromptAborts.has(error);
+}
+
+/**
+ * The allowlisted funnel code for a wizard that ended because the person left
+ * (Ctrl+C, closed input, or too many invalid answers); undefined for any other error.
+ */
+export function abandonReasonFor(error: unknown): FunnelReason | undefined {
+  if (isPromptInterrupt(error)) return "prompt_interrupted";
+  if (isPromptAbort(error)) return "input_closed";
+  if (error instanceof PromptAttemptsExceededError) return "too_many_invalid_answers";
+  return undefined;
 }

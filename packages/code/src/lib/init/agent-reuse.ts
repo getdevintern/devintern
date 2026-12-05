@@ -176,6 +176,24 @@ export interface AgentReuseOffer {
 }
 
 /**
+ * Why the default agent (Claude Code) is not usable, or null when it works,
+ * cannot be told apart from working, or the configuration is explicit (any
+ * `AGENT_HARNESS` or CLI path override is the user's own choice).
+ */
+export function defaultAgentProblem(
+  env: Env,
+  deps: AgentReuseDeps = {},
+): AgentReuseOffer["defaultProblem"] | null {
+  if (env.AGENT_HARNESS?.trim() || env.AGENT_CLI_PATH?.trim()) return null;
+  const which = deps.which ?? defaultWhich;
+  const fallback = AGENTS[0];
+  if (!fallback) return null;
+  const defaultCommand = cliCommand(fallback, env);
+  if (!which(defaultCommand, env)) return "missing";
+  return signInOf(fallback, defaultCommand, env, deps) === "not-signed-in" ? "not-signed-in" : null;
+}
+
+/**
  * An alternative to offer, or null when the configuration is explicit, the
  * default agent works (or cannot be told apart from working), or no other
  * agent is both installed and signed in.
@@ -183,22 +201,11 @@ export interface AgentReuseOffer {
  * @param env - The worker's environment (process env plus the workspace `.env`).
  */
 export function findAgentReuseOffer(env: Env, deps: AgentReuseDeps = {}): AgentReuseOffer | null {
-  // Any explicit choice, including a CLI path override, is the user's.
-  if (env.AGENT_HARNESS?.trim() || env.AGENT_CLI_PATH?.trim()) return null;
+  const defaultProblem = defaultAgentProblem(env, deps);
+  if (!defaultProblem) return null;
   const which = deps.which ?? defaultWhich;
-  const [fallback, ...others] = AGENTS;
-  if (!fallback) return null;
-  const defaultCommand = cliCommand(fallback, env);
-  let defaultProblem: AgentReuseOffer["defaultProblem"];
-  if (!which(defaultCommand, env)) {
-    defaultProblem = "missing";
-  } else if (signInOf(fallback, defaultCommand, env, deps) === "not-signed-in") {
-    defaultProblem = "not-signed-in";
-  } else {
-    return null;
-  }
   const ready: ReadyAgent[] = [];
-  for (const agent of others) {
+  for (const agent of AGENTS.slice(1)) {
     const command = cliCommand(agent, env);
     if (!which(command, env)) continue;
     if (signInOf(agent, command, env, deps) === "signed-in") {
