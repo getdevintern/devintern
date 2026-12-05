@@ -84,6 +84,14 @@ describe("GitHubReviewsClient.userHasPushAccessOrThrow", () => {
     ).toBe(false);
   });
 
+  test("treats a 404 (deleted/ghost account) as a denial", async () => {
+    expect(
+      await clientWithPermission(
+        new Error("GitHub API error (404): Not Found"),
+      ).userHasPushAccessOrThrow("a", "b", "ghost"),
+    ).toBe(false);
+  });
+
   test("propagates API errors", async () => {
     await expect(
       clientWithPermission(new Error("HTTP 503")).userHasPushAccessOrThrow("a", "b", "u"),

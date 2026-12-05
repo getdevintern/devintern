@@ -98,6 +98,39 @@ describe("ReviewPollingAcquirer author gate", () => {
     expect(addressed).toEqual([]);
   });
 
+  test("a ghost author (lookup resolves false after a 404) is settled: ETag and cursor advance", async () => {
+    const sinceSeen: string[] = [];
+    const etagsSeen: Array<string | undefined> = [];
+    const acquirer = new ReviewPollingAcquirer({
+      intervalSeconds: 60,
+      workerState,
+      queue,
+      github: {
+        fetchPr: async () => ({ data: { state: "open" }, etag: "pr", notModified: false }),
+        fetchReviews: async (_repo, _n, etag) => {
+          etagsSeen.push(etag ?? undefined);
+          return etag === "rev"
+            ? { data: null, etag, notModified: true }
+            : {
+                data: [{ id: 1, state: "changes_requested", user: user("ghost") }],
+                etag: "rev",
+                notModified: false,
+              };
+        },
+        fetchReviewCommentsSince: async (_repo, _n, since) => {
+          sinceSeen.push(String(since));
+          return [inline(7, "ghost")];
+        },
+        userHasPushAccess: async () => false,
+      },
+      addressPr: async () => true,
+    });
+    await acquirer.tick();
+    await acquirer.tick();
+    expect(etagsSeen[1]).toBe("rev");
+    expect(sinceSeen[1]).not.toBe(sinceSeen[0]);
+  });
+
   test("an authorized reviewer's review triggers exactly one run", async () => {
     const { acquirer, addressed } = setup({
       reviews: [{ id: 1, state: "changes_requested", user: user("maintainer") }],

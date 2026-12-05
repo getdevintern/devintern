@@ -45,6 +45,7 @@ import { classifyWebhookError } from "../webhook/webhook-errors";
 import type { WebhookQueue } from "../state/webhook-queue";
 import type { WorkerState } from "../state/worker-state";
 import type { TaskExecutionResult } from "./task-polling";
+import { forkHeadRepoName } from "../review/fork-head";
 import { isBotAuthored } from "../review/mention-trigger";
 import type { MentionKind } from "../review/mention-trigger";
 import type { Acquirer } from "../../worker";
@@ -409,7 +410,8 @@ export class MentionSweepAcquirer implements Acquirer {
         // starting a run; the dedupe claim above keeps that to one reply.
         const pr = await github.getPr(prNumber);
         const isFork =
-          pr.headRepoFullName !== undefined && pr.headRepoFullName !== this.options.repo;
+          pr.headRepoFullName !== undefined &&
+          forkHeadRepoName({ full_name: pr.headRepoFullName }, this.options.repo) !== undefined;
         if (pr.state === "open" && isFork) {
           console.log(
             `⛔ [${this.name}] skipping mention on fork PR #${prNumber} ` +
