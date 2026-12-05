@@ -70,6 +70,11 @@ export class FakeGitHubPulls {
   labels: string[] = [];
   comments: Array<{ id: number; body: string }> = [];
   merged = false;
+  /**
+   * `type` of the token's user (`GET /user`). The product only treats the token
+   * user as the bot (so `@mention` gating works) when this is `"Bot"`.
+   */
+  userType: "User" | "Bot" = "User";
   protected nextCommentId = 1;
   private readonly server: ReturnType<typeof Bun.serve>;
 
@@ -133,7 +138,7 @@ export class FakeGitHubPulls {
     }
     const method = request.method;
     if (method === "GET" && pathname === "/user") {
-      return Response.json({ login: LOGIN, id: 1, type: "User" });
+      return Response.json({ login: LOGIN, id: 1, type: this.userType });
     }
     const prefix = `/repos/${this.slug}`;
     if (!pathname.startsWith(prefix)) return notFound();
