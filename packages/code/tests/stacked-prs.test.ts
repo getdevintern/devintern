@@ -106,9 +106,11 @@ describe("stacked PR maintainer", () => {
   let maintainer: StackMaintainer;
   let busy: Set<number>;
   let warnings: string[];
+  let logs: string[];
 
   beforeEach(() => {
     warnings = [];
+    logs = [];
     store = new FakeStore();
     host = new FakeHost();
     gitOps = new FakeGit();
@@ -118,7 +120,7 @@ describe("stacked PR maintainer", () => {
       host,
       git: gitOps,
       isPrBusy: (_repo, prNumber) => busy.has(prNumber),
-      log: () => {},
+      log: (message) => logs.push(message),
       warn: (message) => warnings.push(message),
     });
     // A (PR #15 → main) ← B (PR #16 → feature/local-a).
@@ -218,6 +220,26 @@ describe("stacked PR maintainer", () => {
     expect((await maintainer.tick()).get("local-b")).toBe("conflict");
     expect((await maintainer.tick()).get("local-b")).toBe("conflict");
     expect(gitOps.calls).toHaveLength(1);
+    expect(logs.filter((line) => line.includes("leaving it to base sync"))).toHaveLength(1);
+  });
+
+  test("a conflict is logged again once the base head moves", async () => {
+    host.pr(15, { headRef: "feature/local-a", headSha: "a-fixed" });
+    gitOps.results = [
+      { kind: "conflict", detail: "CONFLICT" },
+      { kind: "conflict", detail: "CONFLICT 2" },
+    ];
+    const conflictLines = () => logs.filter((line) => line.includes("leaving it to base sync"));
+
+    await maintainer.tick();
+    await maintainer.tick();
+    expect(conflictLines()).toHaveLength(1);
+
+    host.pr(15, { headRef: "feature/local-a", headSha: "a-fixed-2" });
+    store.links[0]!.baseHeadSha = "a-fixed";
+    expect((await maintainer.tick()).get("local-b")).toBe("conflict");
+    expect(gitOps.calls).toHaveLength(2);
+    expect(conflictLines()).toHaveLength(2);
   });
 
   test("an open-base push the remote rejects is warned once and not retried", async () => {
