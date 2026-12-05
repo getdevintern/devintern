@@ -20,6 +20,9 @@ import type {
 import { AuthorGate } from "../../review/author-gate";
 import { MENTION_KIND_LABEL, loadMention, mentionAuthorized } from "./mention-item";
 import type { FeedbackReview, MentionItem } from "./mention-item";
+/** Hidden marker that lets a retried run recognize its own fork-refusal comment. */
+const REFUSAL_MARKER = "<!-- devintern:fork-refusal -->";
+
 type RawReview = Awaited<ReturnType<GitHubReviewsClient["getReviews"]>>[number];
 
 /**
@@ -553,7 +556,15 @@ export async function createGitHubReviewAdapter(
     gitAuthor,
     forkHeadRepo,
     async postRefusal(message: string) {
-      await githubClient.postPullRequestComment(owner, repo, prNumber, message);
+      // Retried runs must not repeat the refusal: skip if the PR already has it.
+      const existing = await githubClient.getIssueComments(owner, repo, prNumber);
+      if (existing.some((comment) => comment.body.includes(REFUSAL_MARKER))) return;
+      await githubClient.postPullRequestComment(
+        owner,
+        repo,
+        prNumber,
+        `${message}\n\n${REFUSAL_MARKER}`,
+      );
     },
     async loadFeedback() {
       console.log("\n🔎 Looking for actionable review feedback...");

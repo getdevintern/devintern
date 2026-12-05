@@ -303,12 +303,10 @@ export class GitHubReviewsClient {
   }
 
   /**
-   * Check whether a user can push to the repository (write/maintain/admin),
-   * propagating API failures.
+   * Check push access (write/maintain/admin), propagating API failures.
    *
    * Unlike {@link userHasPushAccess}, a transient API error (5xx, rate limit)
-   * is not reported as a denial, so retry-capable callers can retry instead of
-   * permanently dropping a valid @mention.
+   * is not reported as a denial (a 404 is), so callers can retry.
    *
    * @param owner - Repository owner
    * @param repo - Repository name
@@ -316,11 +314,17 @@ export class GitHubReviewsClient {
    * @returns Whether the user has write/maintain/admin permission
    */
   async userHasPushAccessOrThrow(owner: string, repo: string, username: string): Promise<boolean> {
-    const { permission, roleName } = await this.getCollaboratorPermission(owner, repo, username);
-    if (permission === "admin" || permission === "write") {
-      return true;
+    try {
+      const { permission: p, roleName: r } = await this.getCollaboratorPermission(
+        owner,
+        repo,
+        username,
+      );
+      return ["admin", "write"].includes(p) || ["admin", "write", "maintain"].includes(r ?? "");
+    } catch (error) {
+      if (isGitHubNotFound(error)) return false; // deleted/ghost account: a definite denial
+      throw error;
     }
-    return roleName === "maintain" || roleName === "write" || roleName === "admin";
   }
 
   /**
