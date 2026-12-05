@@ -316,7 +316,7 @@ export type ProposalStatus =
   | "conflict"
   | "enqueued"
   | "started"
-  | "posted";
+  | "dispatched";
 
 /** What acting on a proposal card led to, shown inline on the card. */
 export type ProposalOutcome =
@@ -326,8 +326,10 @@ export type ProposalOutcome =
       detail?: unknown;
       /** Applied by `[assistant] auto_apply` right after the assistant proposed it. */
       autoApplied?: boolean;
-      /** The posted PR comment (`posted`). */
+      /** The optional PR comment (`dispatched`). */
       url?: string;
+      /** The run started from a PR feedback request, once it exists (`dispatched`). */
+      runId?: number;
     }
   | { status: "discarded"; message?: string }
   /**
@@ -344,7 +346,7 @@ const APPLY_STATUSES: ReadonlySet<string> = new Set([
   "conflict",
   "enqueued",
   "started",
-  "posted",
+  "dispatched",
 ]);
 
 /**
@@ -369,6 +371,9 @@ export function parseProposalOutcome(body: unknown): ProposalOutcome | null {
     ...(body.detail !== undefined ? { detail: body.detail } : {}),
     ...(body.autoApplied === true ? { autoApplied: true } : {}),
     ...(typeof body.url === "string" && /^https?:\/\//.test(body.url) ? { url: body.url } : {}),
+    ...(typeof body.runId === "number" && Number.isSafeInteger(body.runId) && body.runId > 0
+      ? { runId: body.runId }
+      : {}),
   };
 }
 
@@ -382,9 +387,14 @@ export interface TaskProposalEdits {
   body: string;
 }
 
-/** The edited comment of a PR feedback proposal, sent as the apply body `{ body }`. */
+/**
+ * The edited request of a PR feedback proposal, sent as the apply body
+ * `{ body, alsoPostComment }`.
+ */
 export interface CommentProposalEdits {
   body: string;
+  /** Also post the text as a plain PR comment (never mentioning the bot). */
+  alsoPostComment?: boolean;
 }
 
 async function postProposal(url: string, payload?: object): Promise<ProposalOutcome> {

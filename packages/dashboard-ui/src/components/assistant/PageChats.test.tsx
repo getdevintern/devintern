@@ -347,7 +347,7 @@ test("chat lists parse kind and subject; older servers' chats are workspace chat
   ]);
 });
 
-test("PR feedback proposals parse into a card, and posted outcomes carry the URL", () => {
+test("PR feedback proposals parse into a card, and dispatched outcomes carry the comment URL and run", () => {
   const part = {
     type: "tool-proposePrFeedback",
     toolCallId: "t1",
@@ -372,12 +372,16 @@ test("PR feedback proposals parse into a card, and posted outcomes carry the URL
     body: "Split the migration.",
   });
   expect(
-    parseProposalOutcome({ status: "posted", message: "Posted", url: "https://github.com/c/1" }),
-  ).toEqual({ status: "posted", message: "Posted", url: "https://github.com/c/1" });
-  expect(parseProposalOutcome({ status: "posted", message: "", url: "javascript:x" })).toEqual({
-    status: "posted",
-    message: "",
-  });
+    parseProposalOutcome({
+      status: "dispatched",
+      message: "Queued",
+      url: "https://github.com/c/1",
+      runId: 12,
+    }),
+  ).toEqual({ status: "dispatched", message: "Queued", url: "https://github.com/c/1", runId: 12 });
+  expect(
+    parseProposalOutcome({ status: "dispatched", message: "", url: "javascript:x", runId: -1 }),
+  ).toEqual({ status: "dispatched", message: "" });
 });
 
 /** A PR list as the view renders it: one chat fetch for every row. */

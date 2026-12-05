@@ -136,6 +136,36 @@ test("Delegate sends the edited title and body and shows the task key", async ()
   expect((harness.body.querySelector("input") as HTMLInputElement).disabled).toBe(true);
 });
 
+test("Send to DevIntern posts the request, the comment switch is off by default, and the run links", async () => {
+  const feedback = proposal("tool-proposePrFeedback", {
+    proposalId: "fb-1",
+    rationale: "Risky",
+    repo: "web",
+    prNumber: 787,
+    prUrl: "https://github.com/acme/web/pull/787",
+    body: "Split the migration.",
+  });
+  const harness = await mount(feedback, {
+    status: "dispatched",
+    message: "Queued; the run starts as soon as the worker has capacity.",
+    runId: 41,
+  });
+  const checkbox = harness.body.querySelector("input[type=checkbox]") as HTMLInputElement;
+  expect(checkbox.checked).toBe(false);
+  expect(harness.body.textContent).toContain("Also post as PR comment");
+  await harness.click(harness.button("Send to DevIntern"));
+  expect(harness.writes()[0]).toEqual({
+    url: "/api/assistant/proposals/fb-1/apply",
+    method: "POST",
+    body: { body: "Split the migration.", alsoPostComment: false },
+  });
+  expect(notice(harness)).toContain("Sent to DevIntern: Queued");
+  expect(harness.body.querySelector("[data-testid=proposal-run]")?.getAttribute("href")).toBe(
+    "#/runs/41",
+  );
+  expect(harness.button("Send to DevIntern")).toBeNull();
+});
+
 test("Run now starts the automation; Dismiss is gone afterwards", async () => {
   const harness = await mount(RUN, { status: "started", message: "run #88" });
   await harness.click(harness.button("Run now"));

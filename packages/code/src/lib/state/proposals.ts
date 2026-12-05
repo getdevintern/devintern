@@ -88,8 +88,8 @@ export const RunAutomationProposalPayload = z.object({ automationId: z.string() 
 export type RunAutomationProposalPayload = z.infer<typeof RunAutomationProposalPayload>;
 
 /**
- * A comment asking DevIntern to change one of its own PRs (applied by posting
- * it on the PR with a bot mention, which starts the change-request pass).
+ * A request for DevIntern to change one of its own PRs (applied by sending it
+ * straight to the worker's PR feedback pipeline).
  */
 export const PrFeedbackProposalPayload = z.object({
   /** `[[repos]] name` of the PR's repository. */
@@ -98,8 +98,10 @@ export const PrFeedbackProposalPayload = z.object({
   slug: z.string(),
   prNumber: z.number().int().positive(),
   prUrl: z.string(),
-  /** Comment text without the bot mention and footer (added when it is posted). */
+  /** The change request text. */
   body: z.string(),
+  /** Also post the text as a plain PR comment (without a bot mention) when applied. */
+  alsoPostComment: z.boolean().optional(),
 });
 export type PrFeedbackProposalPayload = z.infer<typeof PrFeedbackProposalPayload>;
 

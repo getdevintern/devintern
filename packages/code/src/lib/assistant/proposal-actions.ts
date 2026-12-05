@@ -23,9 +23,12 @@ export type ProposalApplyStatus =
   | "conflict"
   | "enqueued"
   | "started"
-  | "posted";
+  | "dispatched";
 
-/** Body of an apply or discard response (`url` is the posted comment, for PR feedback). */
+/**
+ * Body of an apply or discard response. For PR feedback `url` is the optional
+ * PR comment and `runId` the run, once it exists.
+ */
 export type ProposalActionBody =
   | {
       status: ProposalApplyStatus;
@@ -33,6 +36,7 @@ export type ProposalActionBody =
       detail?: unknown;
       autoApplied?: boolean;
       url?: string;
+      runId?: number;
     }
   | { status: "discarded" };
 
@@ -67,7 +71,14 @@ export function appliedProposalBody(proposal: Proposal): ProposalActionBody {
       return { status: "started", message, ...withDetail };
     case "pr_feedback": {
       const url = typeof detail?.url === "string" ? detail.url : undefined;
-      return { status: "posted", message, ...(url ? { url } : {}), ...withDetail };
+      const runId = typeof detail?.runId === "number" ? detail.runId : undefined;
+      return {
+        status: "dispatched",
+        message,
+        ...(url ? { url } : {}),
+        ...(runId !== undefined ? { runId } : {}),
+        ...withDetail,
+      };
     }
   }
 }
@@ -87,7 +98,20 @@ export function parseApplyEdits(
   if (body.title === undefined && body.body === undefined) return { ok: true };
   if (kind === "pr_feedback") {
     if (typeof body.body !== "string") return { ok: false, error: "body must be a string" };
-    return { ok: true, edits: { commentEdits: { body: body.body } } };
+    if (body.alsoPostComment !== undefined && typeof body.alsoPostComment !== "boolean") {
+      return { ok: false, error: "alsoPostComment must be a boolean" };
+    }
+    return {
+      ok: true,
+      edits: {
+        commentEdits: {
+          body: body.body,
+          ...(typeof body.alsoPostComment === "boolean"
+            ? { alsoPostComment: body.alsoPostComment }
+            : {}),
+        },
+      },
+    };
   }
   if (typeof body.title !== "string" || typeof body.body !== "string") {
     return { ok: false, error: "title and body must both be strings" };
@@ -134,10 +158,11 @@ export class AssistantProposals {
     const store = new ProposalStore(this.options.queueDbPath);
     let outcome: ApplyOutcome;
     try {
+      const chatId = request.chatId ?? this.options.chats.findChatIdForProposal(proposalId);
       outcome = await applyProposal(
         { ...this.options.applyDeps, workspaceDir: this.options.workspaceDir, store },
         proposalId,
-        request,
+        { ...request, ...(chatId ? { chatId } : {}) },
       );
       if (!outcome.ok && outcome.code === "not_pending") {
         const current = store.get(proposalId);

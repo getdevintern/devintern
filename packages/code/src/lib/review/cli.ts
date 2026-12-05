@@ -13,7 +13,7 @@ import {
 import { workspaceCredentialsForChange } from "../workspace/manual-credentials";
 import { ensureWorkspaceCodeState, resolveWorkspaceDir, workspaceDbPath } from "../workspace/paths";
 import { resolveRulesFilePath } from "./merge-safety-rules";
-import { parseMentionArg } from "./mention-trigger";
+import { parseMentionArg, readDashboardFeedback } from "./mention-trigger";
 import type { MentionTrigger } from "./mention-trigger";
 import type { ResolveConflictsResult } from "./conflict-resolver";
 
@@ -91,9 +91,13 @@ export async function runAddressReviewCommand(args: string[]): Promise<void> {
       noPush = true;
     } else if (args[i] === "--mention") {
       // Worker-internal: the @mention comment or review that triggered this run.
-      mention = parseMentionArg(args[i + 1] ?? "");
+      const value = args[i + 1] ?? "";
+      mention = parseMentionArg(value) ?? readDashboardFeedback(value);
       if (!mention) {
-        console.error("Error: --mention requires <issue_comment|review_comment|review>:<id>");
+        console.error(
+          "Error: --mention requires <issue_comment|review_comment|review>:<id> " +
+            "(or dashboard:<proposal id> with the worker's request environment)",
+        );
         process.exitCode = 1;
         return;
       }

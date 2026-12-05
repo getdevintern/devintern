@@ -7,7 +7,8 @@
  *   (see `apply-config.ts`), then the worker's live reload.
  * - `task`: `devintern worker add` (`runWorkerAdd`, the injected-enqueue path).
  * - `run_automation`: the dashboard's Run now (`handleRunAutomation`).
- * - `pr_feedback`: a PR comment mentioning the bot (see `pr-feedback.ts`).
+ * - `pr_feedback`: the worker's PR feedback pipeline, with an optional plain PR
+ *   comment (see `pr-feedback.ts`).
  */
 
 import { isStaleApplying, STALE_APPLY_MS } from "../state/proposals";
@@ -24,8 +25,8 @@ import { MAX_INJECTED_BODY_CHARS } from "../workspace/injected-enqueue";
 import { workspaceConfigPath } from "../workspace/paths";
 import { applyWorkspaceConfigProposal } from "./apply-config";
 import type { ApplyStepResult, ConfigApplyOptions } from "./apply-config";
-import { MAX_PR_FEEDBACK_CHARS, postPrFeedback } from "./pr-feedback";
-import type { PostPrFeedbackRequest } from "./pr-feedback";
+import { dispatchPrFeedback, MAX_PR_FEEDBACK_CHARS } from "./pr-feedback";
+import type { DispatchPrFeedbackDeps, DispatchPrFeedbackRequest } from "./pr-feedback";
 import { triggerAutomationViaWorkerDashboard } from "./worker-dashboard-trigger";
 import type { AutomationTriggerOutcome } from "./worker-dashboard-trigger";
 
@@ -48,11 +49,16 @@ export interface ApplyDeps {
   config?: ConfigApplyOptions;
   /** Run-history database holding `run_suggestions` (default: the shared queue DB). */
   historyDbPath?: string;
-  /** Post a PR feedback comment; defaults to {@link postPrFeedback}. */
-  postPrFeedback?: (
+  /**
+   * Send PR feedback to the worker (the dashboard passes its worker's
+   * dispatcher; without one a PR feedback proposal cannot be applied).
+   */
+  dispatchPrFeedback?: DispatchPrFeedbackDeps["dispatch"];
+  /** Replaces the whole PR feedback step (tests). */
+  prFeedbackStep?: (
     workspaceDir: string,
     payload: PrFeedbackProposalPayload,
-    request: PostPrFeedbackRequest,
+    request: DispatchPrFeedbackRequest,
   ) => Promise<ApplyStepResult>;
 }
 
@@ -62,8 +68,10 @@ export interface ApplyRequest {
   actor?: string;
   /** Replacement title and body for a `task` proposal (ignored for other kinds). */
   taskEdits?: { title: string; body: string };
-  /** Replacement comment text for a `pr_feedback` proposal (ignored for other kinds). */
-  commentEdits?: { body: string };
+  /** Replacement text (and the comment switch) for a `pr_feedback` proposal. */
+  commentEdits?: { body: string; alsoPostComment?: boolean };
+  /** Page chat the proposal was made in, recorded as the run's origin. */
+  chatId?: string;
 }
 
 export type ApplyOutcome =
@@ -161,20 +169,24 @@ function editedTaskPayload(
   return { ...payload, title, body: edits.body };
 }
 
-/** The PR feedback payload with a person's edited comment, or why the edit is invalid. */
+/** The PR feedback payload with a person's edited request, or why the edit is invalid. */
 function editedFeedbackPayload(
   payload: PrFeedbackProposalPayload,
   edits: ApplyRequest["commentEdits"],
 ): PrFeedbackProposalPayload | { error: string } {
   if (!edits) return payload;
   const body = edits.body.trim();
-  if (!body) return { error: "The comment must not be empty." };
+  if (!body) return { error: "The request must not be empty." };
   if (body.length > MAX_PR_FEEDBACK_CHARS) {
     return {
-      error: `The comment is too large (${body.length} chars; maximum ${MAX_PR_FEEDBACK_CHARS}).`,
+      error: `The request is too large (${body.length} chars; maximum ${MAX_PR_FEEDBACK_CHARS}).`,
     };
   }
-  return { ...payload, body };
+  return {
+    ...payload,
+    body,
+    ...(edits.alsoPostComment !== undefined ? { alsoPostComment: edits.alsoPostComment } : {}),
+  };
 }
 
 /**
@@ -245,13 +257,19 @@ function applyStep(
     case "pr_feedback": {
       const payload = editedFeedbackPayload(proposal.payload, request.commentEdits);
       if ("error" in payload) return Promise.resolve({ ok: false, error: payload.error });
-      // Keep the text that is about to be posted, so the card, `proposals show`
-      // and a retry after an interrupted apply all see the edited comment.
+      // Keep the text that is about to be sent, so the card, `proposals show`
+      // and a retry after an interrupted apply all see the edited request.
       if (payload !== proposal.payload) deps.store.updateClaimedPayload(proposal.id, payload);
-      return (deps.postPrFeedback ?? postPrFeedback)(deps.workspaceDir, payload, {
+      const feedback = {
         proposalId: proposal.id,
         ...(request.actor ? { actor: request.actor } : {}),
-      });
+        ...(request.chatId ? { chatId: request.chatId } : {}),
+      };
+      return (
+        deps.prFeedbackStep ??
+        ((dir, data, req) =>
+          dispatchPrFeedback(dir, data, req, { dispatch: deps.dispatchPrFeedback }))
+      )(deps.workspaceDir, payload, feedback);
     }
   }
 }
@@ -279,7 +297,8 @@ function notPending(proposal: Proposal): ApplyOutcome {
  * once its claim is stale: a config proposal whose text is already on disk is
  * recorded as applied, a task is deduplicated by its idempotency key, and PR
  * feedback reuses the comment carrying the proposal's marker (looked up on
- * every apply, so a post whose response was lost is not repeated either).
+ * every apply, so a post whose response was lost is not repeated either) and
+ * is dispatched at most once per worker.
  */
 export async function applyProposal(
   deps: ApplyDeps,

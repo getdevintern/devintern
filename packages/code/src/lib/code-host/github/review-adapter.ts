@@ -9,8 +9,14 @@ import type {
 import { GitHubReviewsClient, resolveGitHubAuthMode } from "./reviews";
 import { GitHubAppAuth } from "./app-auth";
 import { botMentionCandidates, mentionsAnyBot, mentionsBot } from "../../acquirers/mention-sweep";
+import { dashboardFeedbackReply, feedbackCallerLabel } from "../../review/dashboard-feedback";
+import type { DashboardFeedbackOutcome } from "../../review/dashboard-feedback";
 import { isBotAuthored } from "../../review/mention-trigger";
-import type { MentionTrigger } from "../../review/mention-trigger";
+import type {
+  CommentMentionTrigger,
+  DashboardFeedbackTrigger,
+  MentionTrigger,
+} from "../../review/mention-trigger";
 import { isGitHubNotFound } from "./github-errors";
 /**
  * Metadata of the review a run will act on.
@@ -172,7 +178,7 @@ async function markCommentsAddressed(
 
 /** The comment or review that @mentioned the bot, as fetched by the run. */
 interface MentionItem {
-  trigger: MentionTrigger;
+  trigger: CommentMentionTrigger;
   author: string;
   body: string | null;
   createdAt: string;
@@ -180,7 +186,7 @@ interface MentionItem {
   review?: FeedbackReview;
 }
 
-const MENTION_KIND_LABEL: Record<MentionTrigger["kind"], string> = {
+const MENTION_KIND_LABEL: Record<CommentMentionTrigger["kind"], string> = {
   issue_comment: "conversation comment",
   review_comment: "review comment",
   review: "review",
@@ -204,7 +210,7 @@ async function fetchMention(
   owner: string,
   repo: string,
   prNumber: number,
-  trigger: MentionTrigger,
+  trigger: CommentMentionTrigger,
 ): Promise<MentionItem & { user: RawMention["user"]; prUrl?: string }> {
   const base = `/repos/${owner}/${repo}`;
   const path =
@@ -249,7 +255,7 @@ async function loadMention(
   owner: string,
   repo: string,
   prNumber: number,
-  trigger: MentionTrigger,
+  trigger: CommentMentionTrigger,
   botNames: string[],
 ): Promise<MentionItem | null> {
   const label = MENTION_KIND_LABEL[trigger.kind];
@@ -431,6 +437,47 @@ function pendingReviewBodyIds(
     : [review.reviewId];
 }
 
+/** Whether no review comment, conversation comment or review body remains to address. */
+function nothingLeftToAddress(
+  comments: readonly unknown[],
+  conversationComments: readonly unknown[],
+  reviewBodyIds: readonly number[],
+): boolean {
+  return comments.length === 0 && conversationComments.length === 0 && reviewBodyIds.length === 0;
+}
+
+/** Leave the worker's reply on the PR for a request typed in the dashboard. */
+async function postDashboardReply(
+  client: GitHubReviewsClient,
+  pr: { owner: string; repo: string; prNumber: number },
+  request: DashboardFeedbackTrigger,
+  outcome: DashboardFeedbackOutcome,
+): Promise<void> {
+  try {
+    await client.createPullRequestComment(
+      pr.owner,
+      pr.repo,
+      pr.prNumber,
+      dashboardFeedbackReply(request, outcome),
+    );
+  } catch (error) {
+    // The change is already pushed; a missing reply must not fail the run.
+    console.warn(`   ⚠️  Could not post the dashboard feedback reply: ${(error as Error).message}`);
+  }
+}
+
+/** The dashboard request as the conversation comment the agent reads. */
+function dashboardConversationComment(
+  request: DashboardFeedbackTrigger,
+): ProcessedConversationComment {
+  return {
+    id: 0,
+    body: request.body,
+    author: feedbackCallerLabel(request.actor),
+    createdAt: new Date().toISOString(),
+  };
+}
+
 /** Assemble the feedback a run addresses plus its run-record stage. */
 function buildFeedbackSelection(input: {
   pr: { title: string; head: { ref: string } };
@@ -438,11 +485,20 @@ function buildFeedbackSelection(input: {
   repoSlug: string;
   review: FeedbackReview | null;
   mentionItem: MentionItem | null;
+  dashboard?: DashboardFeedbackTrigger;
   comments: ProcessedReviewComment[];
   conversationComments: ProcessedConversationComment[];
 }): NonNullable<Awaited<ReturnType<ReviewAdapter["loadFeedback"]>>> {
-  const { review, mentionItem, comments, conversationComments } = input;
-  const reviewer = review?.reviewer ?? mentionItem?.author ?? "unknown";
+  const { review, mentionItem, dashboard, comments } = input;
+  // Not in `conversationComments`: that list is what gets reactions and
+  // addressed marks, and a dashboard request has no GitHub comment.
+  const conversationComments = dashboard
+    ? [dashboardConversationComment(dashboard), ...input.conversationComments]
+    : input.conversationComments;
+  const reviewer =
+    review?.reviewer ??
+    mentionItem?.author ??
+    (dashboard ? feedbackCallerLabel(dashboard.actor) : "unknown");
   const feedback: ProcessedReviewFeedback = {
     prNumber: input.prNumber,
     prTitle: input.pr.title,
@@ -455,9 +511,11 @@ function buildFeedbackSelection(input: {
     comments,
     conversationComments: conversationComments.length > 0 ? conversationComments : undefined,
   };
-  const mentionSummary = mentionItem
-    ? ` (triggered by an @mention in a ${MENTION_KIND_LABEL[mentionItem.trigger.kind]})`
-    : "";
+  const mentionSummary = dashboard
+    ? " (requested from the DevIntern dashboard)"
+    : mentionItem
+      ? ` (triggered by an @mention in a ${MENTION_KIND_LABEL[mentionItem.trigger.kind]})`
+      : "";
   return {
     feedback,
     stageSummary: `addressing ${comments.length} review comment(s) and ${conversationComments.length} conversation comment(s) from @${reviewer}${mentionSummary}`,
@@ -468,7 +526,19 @@ function buildFeedbackSelection(input: {
       ...(mentionItem
         ? { mention: { kind: mentionItem.trigger.kind, id: mentionItem.trigger.id } }
         : {}),
+      // The full request stays on the run record; the PR reply only quotes it.
+      ...(dashboard
+        ? {
+            dashboardRequest: {
+              proposalId: dashboard.proposalId,
+              actor: dashboard.actor,
+              chatId: dashboard.chatId,
+              body: dashboard.body,
+            },
+          }
+        : {}),
     },
+    ...(dashboard ? { dashboardRequest: dashboard } : {}),
   };
 }
 
@@ -481,7 +551,9 @@ export async function createGitHubReviewAdapter(
   const repoSlug = identity.projectPath;
   const prNumber = identity.number;
   const prUrl = identity.webUrl;
-  const { mention } = options;
+  // A dashboard request is the feedback itself (no GitHub comment to fetch).
+  const dashboard = options.mention?.kind === "dashboard" ? options.mention : undefined;
+  const mention = options.mention?.kind === "dashboard" ? undefined : options.mention;
   // Get GitHub App author info if available (for commit attribution)
   let gitAuthor: { name: string; email: string } | undefined;
   if (!process.env.GITHUB_TOKEN) {
@@ -529,15 +601,17 @@ export async function createGitHubReviewAdapter(
       if (mention && !mentionItem) {
         return null;
       }
+      // Something asked for this run (an @mention or a dashboard request).
+      const triggered = Boolean(mentionItem ?? dashboard);
 
       // Get latest actionable review (changes_requested, or commented when no
       // changes_requested reviews exist — the commented pick is mention-gated
       // after the comments below are fetched). A review mention is that review.
       const review: FeedbackReview | null =
         mentionItem?.review ??
-        (await getLatestFeedbackReview(githubClient, owner, repo, prNumber, Boolean(mentionItem)));
+        (await getLatestFeedbackReview(githubClient, owner, repo, prNumber, triggered));
 
-      if (!review && !mentionItem) {
+      if (!review && !triggered) {
         console.log("✅ No pending changes_requested or commented reviews found.");
         return null;
       }
@@ -622,7 +696,7 @@ export async function createGitHubReviewAdapter(
       // A mention-triggered run was already gated on the mention by the worker.
       if (
         review?.state === "COMMENTED" &&
-        !mentionItem &&
+        !triggered &&
         !commentedReviewMentionsBot(
           [
             review.body,
@@ -640,9 +714,12 @@ export async function createGitHubReviewAdapter(
       // If nothing remains (review comments, conversation comments, or a
       // mentioning review's body), we're done
       if (
-        processedComments.length === 0 &&
-        processedConversationComments.length === 0 &&
-        processedReviewBodyIds.length === 0
+        !dashboard &&
+        nothingLeftToAddress(
+          processedComments,
+          processedConversationComments,
+          processedReviewBodyIds,
+        )
       ) {
         console.log("\n✅ All review and conversation comments have been addressed already.");
         console.log(`   View PR: ${prUrl}`);
@@ -655,6 +732,7 @@ export async function createGitHubReviewAdapter(
         repoSlug,
         review,
         mentionItem,
+        dashboard,
         comments: processedComments,
         conversationComments: processedConversationComments,
       });
@@ -671,6 +749,20 @@ export async function createGitHubReviewAdapter(
         processedConversationComments,
         processedReviewBodyIds,
       );
+      if (dashboard)
+        await postDashboardReply(githubClient, { owner, repo, prNumber }, dashboard, "addressed");
     },
+    ...(dashboard
+      ? {
+          async reportNoChanges() {
+            await postDashboardReply(
+              githubClient,
+              { owner, repo, prNumber },
+              dashboard,
+              "no_changes",
+            );
+          },
+        }
+      : {}),
   };
 }
