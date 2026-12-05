@@ -23,6 +23,7 @@ import { join, resolve } from "path";
 import { GitHubClient, GitLabClient, sanitizeGitlabBaseUrl } from "@devintern/task-trackers";
 
 import { shellQuote, workspaceEnvPrefixFor } from "../account/worker-pilot";
+import { trackFunnelStep } from "../observability/analytics";
 import { RunStore } from "../state/run-recorder";
 import { parseMarkdownTaskQuery } from "../trackers/markdown/markdown-task-tracker-client";
 import { extractQueryLabels } from "../trackers/query-labels";
@@ -466,6 +467,7 @@ export async function offerFirstTask(
     );
     return undefined;
   }
+  void trackFunnelStep("first_task_started", { result: "started", taskKind: "sample" });
   const labels = match.labels.length > 0 ? `, labeled ${match.labels.join(", ")}` : "";
   log(
     `🧪 Created the sample ${ops.noun} ${task.key} in ${trackerName}${labels}` +
@@ -510,6 +512,7 @@ async function offerAdHoc(
     log(`   Try it yourself: ${sampleTaskAddCommand(workspaceDir, ctx.repoName)}`);
     return undefined;
   }
+  void trackFunnelStep("first_task_started", { result: "started", taskKind: "sample" });
   log(`🧪 Queued the sample task ${result.key}.`);
   await waitForSampleRun(ctx, result, since);
   return result;

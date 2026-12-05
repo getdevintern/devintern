@@ -578,6 +578,18 @@ describe("devintern worker service", () => {
     expect(parseServiceArgs([])).toEqual({ ok: true, help: true });
   });
 
+  test("install without a service manager: unavailable, exit 1, foreground next step", async () => {
+    const run: RunCommandFn = async () => ({ status: 1, stdout: "", stderr: "no bus" });
+    const report = await runServiceAction(baseArgs(), {
+      workspaceDir,
+      service: { platform: "linux", homedir: home, username: "tester", run },
+    });
+    expect(report.result).toBe("unavailable");
+    expect(report.code).toBe("service_unavailable");
+    expect(serviceExitCode(report)).toBe(1);
+    expect(report.nextSteps).toMatchObject([{ id: "run-foreground", command: "devintern worker" }]);
+  });
+
   test("install refuses when signing in is the only step left (exit 2)", async () => {
     const { deps, commands } = freshLinux();
     const report = await runServiceAction(baseArgs(), {

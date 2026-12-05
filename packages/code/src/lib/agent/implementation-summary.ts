@@ -3,7 +3,19 @@ import {
   IMPLEMENTATION_SUMMARY_END as SUMMARY_END,
   IMPLEMENTATION_SUMMARY_START as SUMMARY_START,
 } from "@devintern/agent-harness";
+import { resolveRunIdentity } from "../task/run-identity";
 import { IMPLEMENTATION_OUTCOME_INSTRUCTIONS } from "./implementation-outcome";
+import { RUN_SUGGESTIONS_INSTRUCTIONS } from "./run-suggestions";
+
+/**
+ * Automation runs (scheduled or manual) deliver a report rather than a PR, and
+ * their prompts are free-form, so only they get the optional suggestions block.
+ * PR-delivering runs (tracker tickets, ad-hoc tasks) would only spend tokens on it.
+ */
+function suggestionsInstructions(): string {
+  const { origin } = resolveRunIdentity(process.env);
+  return origin === "scheduled" || origin === "manual" ? `\n\n${RUN_SUGGESTIONS_INSTRUCTIONS}` : "";
+}
 
 /** Request a complete final summary in implementation and repair sessions. */
 export function withImplementationSummary(prompt: string): string {
@@ -35,7 +47,7 @@ ${SUMMARY_END}
 Do not leave sections empty or use N/A for information you did not investigate.
 Do not repeat the instructional placeholder text above in your summary.
 
-${IMPLEMENTATION_OUTCOME_INSTRUCTIONS}`;
+${IMPLEMENTATION_OUTCOME_INSTRUCTIONS}${suggestionsInstructions()}`;
 }
 
 /**

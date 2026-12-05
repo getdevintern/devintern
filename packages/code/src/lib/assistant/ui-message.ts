@@ -7,6 +7,9 @@
  * the subset of the protocol the assistant emits is modelled here.
  */
 
+import { parseWireContext } from "./subject";
+import type { WireContext } from "./subject";
+
 /** One part of a stored or streamed {@link UIMessage}, in AI SDK shape. */
 export type UIMessagePart =
   | { type: "text"; text: string; state?: "streaming" | "done" }
@@ -85,6 +88,11 @@ export interface ChatRequest {
   message: UIMessage;
   /** Page context the UI sends with the first turn (free text, capped). */
   pageContext?: string;
+  /**
+   * The page the message was sent from (`metadata.context`), not yet
+   * validated. On a chat's first message it decides the chat's kind and subject.
+   */
+  context?: WireContext;
 }
 
 type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -157,11 +165,39 @@ export function parseChatRequest(body: unknown): Parsed<ChatRequest> {
   if (!messageText(message).trim()) {
     return { ok: false, error: "the last user message has no text" };
   }
-  const pageContext = parsePageContext(body.context);
+  const context = parseContextField(body, last);
+  if (!context.ok) return context;
+  const metadata = isRecord(last.metadata) ? last.metadata : {};
+  const pageContext = parsePageContext(body.context ?? metadata.contextPrefix);
   return {
     ok: true,
-    value: { chatId: body.id, message, ...(pageContext ? { pageContext } : {}) },
+    value: {
+      chatId: body.id,
+      message,
+      ...(pageContext ? { pageContext } : {}),
+      ...(context.value ? { context: context.value } : {}),
+    },
   };
+}
+
+/**
+ * The structured page context: the last message's `metadata.context` (what
+ * the drawer sends), else an object `context` in the body.
+ */
+function parseContextField(
+  body: Record<string, unknown>,
+  last: Record<string, unknown>,
+): Parsed<WireContext | undefined> {
+  const metadata = isRecord(last.metadata) ? last.metadata : {};
+  const raw =
+    metadata.context !== undefined && metadata.context !== null
+      ? metadata.context
+      : isRecord(body.context)
+        ? body.context
+        : undefined;
+  if (raw === undefined) return { ok: true, value: undefined };
+  const parsed = parseWireContext(raw);
+  return parsed.ok ? parsed : { ok: false, error: `invalid page context: ${parsed.error}` };
 }
 
 /** Concatenated text parts of a message. */

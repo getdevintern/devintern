@@ -15,6 +15,15 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PostHog } from "posthog-node";
 import { resolveWorkspaceDir } from "../workspace/paths";
+import {
+  funnelElapsedMs,
+  funnelProps,
+  lastFunnelStep,
+  noteFunnelStep,
+  resetSetupFunnelForTests,
+  wasPullRequestOpened,
+} from "./setup-funnel";
+import type { FirstTaskKind, FunnelProgressStep, FunnelResult } from "./setup-funnel";
 
 // Injected at build time via --define; absent when running from source,
 // which permanently disables analytics in dev builds.
@@ -44,6 +53,8 @@ export type AnalyticsEvent =
   | "worker_connect"
   | "worker_started"
   | "worker_task_run"
+  | "setup_step"
+  | "setup_abandoned"
   | "analytics_opt_out";
 
 export type WorkerTaskOutcome = "succeeded" | "failed" | "deferred" | "escalated" | "abandoned";
@@ -65,6 +76,19 @@ export type SetupFailureReason =
   | "workspace_tracker_mismatch"
   | "non_interactive_input"
   | "host_check_declined";
+
+/**
+ * Allowlisted codes for what a funnel step found. Host codes name the first
+ * problem the host checks hit; the rest say why a step ended without a pass.
+ */
+export type FunnelReason =
+  | "agent_missing"
+  | "agent_not_signed_in"
+  | "git_missing"
+  | "service_manager_unavailable"
+  | "prompt_interrupted"
+  | "input_closed"
+  | "too_many_invalid_answers";
 
 /** How `devintern worker init` ran: the guided wizard or flag-driven setup. */
 export type WorkerInitSource = "wizard" | "non_interactive";
@@ -92,6 +116,11 @@ export type LoginOutcome = "succeeded" | "failed";
 
 /** Internal marker inherited only by task subprocesses launched by the worker. */
 export const RUN_ORIGIN_ENV = "DEVINTERN_RUN_ORIGIN";
+/**
+ * Carries the setup's random id into the foreground try-run subprocess, so its
+ * `task_run` joins the same funnel. Only a UUID is accepted back.
+ */
+export const SETUP_ID_ENV = "DEVINTERN_SETUP_ID";
 /** Keeps worker subprocesses on the workspace's stable anonymous identity. */
 export const ANALYTICS_CONFIG_DIR_ENV = "DEVINTERN_ANALYTICS_CONFIG_DIR";
 
@@ -124,6 +153,19 @@ const ALLOWED_PROP_KEYS = new Set([
   "check_tracker",
   "check_auth",
   "check_license",
+  // Onboarding funnel (see packages/code/AGENTS.md, "Onboarding funnel events").
+  "setup_id",
+  "funnel_step",
+  "last_step",
+  "harness",
+  "duration_ms",
+  "default_choice",
+  "try_mode",
+  "reused_config",
+  "pr_opened",
+  "task_kind",
+  "check_service",
+  "error_code",
 ]);
 
 /** Doctor/init readiness check ids → allowlisted property names. */
@@ -163,6 +205,7 @@ export function setAnalyticsCaptureForTests(value: AnalyticsCapture | null | und
   captureForTests = value;
   client = undefined;
   if (value === undefined) optOutCaptureAttempted = false;
+  resetSetupFunnelForTests();
 }
 
 export function resolveApiKey(): string {
@@ -387,7 +430,12 @@ export function readinessCheckProps(
 
 /** Emit when the guided setup wizard opens (`devintern init` or first-run rescue). */
 export function trackSetupStarted(source: SetupSource): void {
-  void track("setup_started", { cli_version: CLI_VERSION, os: process.platform, source });
+  void track("setup_started", {
+    cli_version: CLI_VERSION,
+    os: process.platform,
+    source,
+    ...funnelProps("init_started"),
+  });
 }
 
 /** Emit after the wizard scaffolded config and ran the readiness summary. */
@@ -401,6 +449,8 @@ export function trackSetupCompleted(props: {
     os: process.platform,
     tracker: props.tracker,
     signed_in: props.signedIn,
+    ...funnelProps("completed"),
+    duration_ms: funnelElapsedMs(),
     ...readinessCheckProps(props.checks ?? []),
   });
 }
@@ -411,7 +461,13 @@ export function trackSetupCompleted(props: {
  * guarantee the event is queued before `flushAnalytics` runs.
  */
 export function trackSetupDeclined(reason: SetupFailureReason): Promise<void> {
-  return track("setup_declined", { cli_version: CLI_VERSION, os: process.platform, reason });
+  return track("setup_declined", {
+    cli_version: CLI_VERSION,
+    os: process.platform,
+    reason,
+    ...funnelProps("declined"),
+    last_step: lastFunnelStep(),
+  });
 }
 
 /**
@@ -420,7 +476,13 @@ export function trackSetupDeclined(reason: SetupFailureReason): Promise<void> {
  * guarantee the event is queued before `flushAnalytics` runs.
  */
 export function trackSetupFailed(reason: SetupFailureReason): Promise<void> {
-  return track("setup_failed", { cli_version: CLI_VERSION, os: process.platform, reason });
+  return track("setup_failed", {
+    cli_version: CLI_VERSION,
+    os: process.platform,
+    reason,
+    ...funnelProps("failed"),
+    last_step: lastFunnelStep(),
+  });
 }
 
 /**
@@ -474,12 +536,90 @@ export function trackInteractiveTaskRun(props: {
     outcome: props.outcome,
     task_count: props.taskCount,
     run_mode: props.runMode,
+    pr_opened: wasPullRequestOpened(),
+    ...inheritedFunnelProps(),
   });
+}
+
+/** What a funnel step reports; every field is an enum, boolean, or number. */
+export interface FunnelStepProps {
+  result: FunnelResult;
+  reason?: FunnelReason;
+  tracker?: string;
+  harness?: string;
+  defaultChoice?: boolean;
+  tryMode?: boolean;
+  reusedConfig?: boolean;
+  taskKind?: FirstTaskKind;
+  serviceInstall?: ServiceInstallOutcome;
+  signedIn?: SetupSignInStatus;
+  checks?: Record<string, AnalyticsPropValue>;
+}
+
+/**
+ * Emit one `setup_step` event for a funnel step the setup just reached, and
+ * remember it as the last step reached (for abandonment). Does nothing when no
+ * setup run is open, so reused code paths outside setup stay silent.
+ */
+export function trackFunnelStep(step: FunnelProgressStep, props: FunnelStepProps): Promise<void> {
+  const flow = funnelProps(step);
+  if (!flow.setup_id) return Promise.resolve();
+  noteFunnelStep(step);
+  return track("setup_step", {
+    cli_version: CLI_VERSION,
+    os: process.platform,
+    ...flow,
+    outcome: props.result,
+    reason: props.reason,
+    tracker: props.tracker,
+    harness: props.harness,
+    default_choice: props.defaultChoice,
+    try_mode: props.tryMode,
+    reused_config: props.reusedConfig,
+    task_kind: props.taskKind,
+    service_install: props.serviceInstall,
+    signed_in: props.signedIn,
+    duration_ms: funnelElapsedMs(),
+    ...props.checks,
+  });
+}
+
+/**
+ * Emit when the wizard ends because the person left (Ctrl+C, closed input, or
+ * too many invalid answers), with the last funnel step reached. Returns the
+ * capture promise so the exit path can await it before its normal flush.
+ */
+export function trackSetupAbandoned(reason: FunnelReason): Promise<void> {
+  const flow = funnelProps("abandoned");
+  if (!flow.setup_id) return Promise.resolve();
+  return track("setup_abandoned", {
+    cli_version: CLI_VERSION,
+    os: process.platform,
+    ...flow,
+    last_step: lastFunnelStep(),
+    reason,
+    duration_ms: funnelElapsedMs(),
+  });
+}
+
+/** `setup_id` from the parent setup (env), plus the PR step when this run opened one. */
+function inheritedFunnelProps(): Record<string, AnalyticsPropValue> {
+  const id = process.env[SETUP_ID_ENV]?.trim();
+  if (!id || !/^[0-9a-f-]{36}$/i.test(id)) return {};
+  return {
+    setup_id: id,
+    ...(wasPullRequestOpened() ? { funnel_step: "first_pr_opened" } : {}),
+  };
 }
 
 /** Emit when `devintern worker init` starts. */
 export function trackWorkerInitStarted(source: WorkerInitSource = "wizard"): void {
-  void track("worker_init_started", { cli_version: CLI_VERSION, os: process.platform, source });
+  void track("worker_init_started", {
+    cli_version: CLI_VERSION,
+    os: process.platform,
+    source,
+    ...funnelProps("init_started"),
+  });
 }
 
 /** Emit when the worker wizard finishes, with per-step outcome categories. */
@@ -501,6 +641,8 @@ export function trackWorkerInitCompleted(props: {
     relay_connect: props.relayConnect,
     service_install: props.serviceInstall,
     github_app: props.githubApp,
+    ...funnelProps("completed"),
+    duration_ms: funnelElapsedMs(),
   });
 }
 
@@ -508,12 +650,16 @@ export function trackWorkerInitCompleted(props: {
 export function trackWorkerInitFailed(
   reason: SetupFailureReason,
   source: WorkerInitSource = "wizard",
+  errorCode?: string,
 ): void {
   void track("worker_init_failed", {
     cli_version: CLI_VERSION,
     os: process.platform,
     reason,
     source,
+    ...funnelProps(reason === "host_check_declined" ? "declined" : "failed"),
+    error_code: errorCode && /^[a-z][a-z0-9_]{0,63}$/.test(errorCode) ? errorCode : undefined,
+    last_step: lastFunnelStep(),
   });
 }
 
@@ -566,6 +712,7 @@ export function trackWorkerTaskRun(
     tracker: props.tracker,
     outcome,
     worker_trigger: workerTrigger,
+    pr_opened: wasPullRequestOpened(),
   });
   return true;
 }

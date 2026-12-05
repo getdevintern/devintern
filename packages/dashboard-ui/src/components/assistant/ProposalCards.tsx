@@ -7,7 +7,7 @@
 
 import { useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { FileDiff, ListPlus, Play } from "lucide-react";
+import { FileDiff, GitPullRequest, ListPlus, Play } from "lucide-react";
 
 import { DiffBlock } from "@/components/ai/code-block";
 import { Button } from "@/components/ui/button";
@@ -15,14 +15,16 @@ import { Input } from "@/components/ui/input";
 import { useAccessGate } from "@/lib/access";
 import type { AccessLevel } from "@/lib/access";
 import { applyProposal, discardProposal } from "@/lib/assistant-api";
-import type { ProposalOutcome, TaskProposalEdits } from "@/lib/assistant-api";
+import type { CommentProposalEdits, ProposalOutcome, TaskProposalEdits } from "@/lib/assistant-api";
 import type {
   ConfigChangeProposal,
+  PrFeedbackProposal,
   Proposal,
   RunAutomationProposal,
   TaskProposal,
 } from "@/lib/assistant-proposals";
-import { automationHash } from "@/lib/routes";
+import { automationHash, runHash } from "@/lib/routes";
+import { useFeedbackRun } from "@/lib/use-feedback-run";
 import { cn } from "@/lib/utils";
 
 import { enqueuedTaskKey, isSettled, useProposalStore } from "./proposal-store";
@@ -38,7 +40,7 @@ function useProposalAction(proposal: Proposal) {
   const outcome = store.outcomes[proposal.proposalId] ?? local;
   const settled = isSettled(outcome);
 
-  const act = async (action: Action, edits?: TaskProposalEdits) => {
+  const act = async (action: Action, edits?: TaskProposalEdits | CommentProposalEdits) => {
     if (busy.current || settled) return;
     busy.current = true;
     setPending(action);
@@ -71,6 +73,8 @@ function outcomeText(outcome: ProposalOutcome): { text: string; tone: string } {
     }
     case "started":
       return { text: withMessage("Started", outcome.message), tone: "success" };
+    case "dispatched":
+      return { text: withMessage("Sent to DevIntern", outcome.message), tone: "success" };
     case "rejected":
       return { text: withMessage("Rejected", outcome.message), tone: "danger" };
     case "conflict":
@@ -102,7 +106,14 @@ const TONE_CLASS: Record<string, string> = {
 
 const AUTO_APPLIED_NOTE = "Applied automatically ([assistant] auto_apply is on).";
 
-function OutcomeNotice({ outcome }: { outcome: ProposalOutcome }) {
+function OutcomeNotice({
+  outcome,
+  runLink,
+}: {
+  outcome: ProposalOutcome;
+  /** Link to the run a dispatched request started, once it exists. */
+  runLink?: ReactNode;
+}) {
   const { text, tone } = outcomeText(outcome);
   // A failed auto-apply says so in its own text.
   const auto =
@@ -115,6 +126,15 @@ function OutcomeNotice({ outcome }: { outcome: ProposalOutcome }) {
       className={cn("rounded-md border px-2.5 py-1.5 text-xs", TONE_CLASS[tone])}
     >
       {text}
+      {outcome.status === "dispatched" && outcome.url ? (
+        <>
+          {" "}
+          <a className="underline" href={outcome.url} target="_blank" rel="noreferrer">
+            View comment
+          </a>
+        </>
+      ) : null}
+      {runLink}
       {auto ? <span className="mt-1 block opacity-80">{AUTO_APPLIED_NOTE}</span> : null}
     </p>
   );
@@ -126,11 +146,22 @@ interface FrameProps {
   proposal: Proposal;
   children?: ReactNode;
   outcome: ProposalOutcome | undefined;
+  /** Link to the run the proposal started, shown with the outcome. */
+  runLink?: ReactNode;
   actions: ReactNode;
   settled: boolean;
 }
 
-function ProposalFrame({ icon, title, proposal, children, outcome, actions, settled }: FrameProps) {
+function ProposalFrame({
+  icon,
+  title,
+  proposal,
+  children,
+  outcome,
+  runLink,
+  actions,
+  settled,
+}: FrameProps) {
   return (
     <section
       className="w-full space-y-2.5 rounded-lg border border-border-strong bg-card p-3"
@@ -148,7 +179,7 @@ function ProposalFrame({ icon, title, proposal, children, outcome, actions, sett
         <p className="text-[0.8125rem] leading-relaxed text-foreground/90">{proposal.rationale}</p>
       ) : null}
       {children}
-      {outcome ? <OutcomeNotice outcome={outcome} /> : null}
+      {outcome ? <OutcomeNotice outcome={outcome} runLink={runLink} /> : null}
       {settled ? null : <div className="flex flex-wrap gap-2">{actions}</div>}
     </section>
   );
@@ -304,6 +335,106 @@ export function RunAutomationCard({ proposal }: { proposal: RunAutomationProposa
   );
 }
 
+/** Link to the run a dispatched request started, with its live status. */
+function FeedbackRunLink({
+  proposal,
+  outcome,
+}: {
+  proposal: PrFeedbackProposal;
+  outcome?: ProposalOutcome;
+}) {
+  const dispatched = outcome?.status === "dispatched";
+  const run = useFeedbackRun(
+    proposal.proposalId,
+    dispatched,
+    outcome?.status === "dispatched" ? outcome.runId : undefined,
+  );
+  if (!dispatched) return null;
+  if (!run) return <span className="mt-1 block opacity-80">Waiting for the run to start…</span>;
+  return (
+    <span className="mt-1 block">
+      <a className="underline" href={runHash(run.id)} data-testid="proposal-run">
+        Run #{run.id}
+      </a>{" "}
+      <span className="opacity-80" data-testid="proposal-run-status">
+        {run.status.replace(/_/g, " ")}
+      </span>
+    </span>
+  );
+}
+
+/**
+ * "Ask DevIntern for changes": the request to send, editable until it is
+ * sent. Sending queues a PR feedback run on the worker straight away; the
+ * optional checkbox also posts the text as a PR comment for teammates.
+ */
+export function PrFeedbackCard({ proposal }: { proposal: PrFeedbackProposal }) {
+  const { outcome, pending, settled, act } = useProposalAction(proposal);
+  const [body, setBody] = useState(proposal.body);
+  const [alsoPostComment, setAlsoPostComment] = useState(false);
+  const locked = settled || pending !== null;
+  const id = `proposal-${proposal.proposalId}`;
+  return (
+    <ProposalFrame
+      icon={<GitPullRequest className="size-4" />}
+      title="Ask DevIntern for changes"
+      proposal={proposal}
+      outcome={outcome}
+      runLink={<FeedbackRunLink proposal={proposal} outcome={outcome} />}
+      settled={settled}
+      actions={
+        <ActionButtons
+          primary="Send to DevIntern"
+          secondary="Discard"
+          level="act"
+          pending={pending}
+          onAct={(action) =>
+            void act(action, action === "apply" ? { body, alsoPostComment } : undefined)
+          }
+        />
+      }
+    >
+      <p className="text-xs text-muted-foreground">
+        On{" "}
+        <a
+          className="font-mono text-primary"
+          href={proposal.prUrl}
+          target="_blank"
+          rel="noreferrer"
+          data-testid="proposal-pr"
+        >
+          {proposal.repo}#{proposal.prNumber}
+        </a>
+        . Sent straight to the worker as a change request, with no comment on the PR unless you ask
+        for one.
+      </p>
+      <label className="block space-y-1 text-xs text-muted-foreground" htmlFor={`${id}-comment`}>
+        <span>Request</span>
+        <textarea
+          id={`${id}-comment`}
+          className="block max-h-60 min-h-20 w-full resize-y rounded-md border border-input bg-input/30 px-2 py-1.5 text-xs leading-relaxed text-foreground outline-none [field-sizing:content] focus-visible:border-ring disabled:opacity-60"
+          value={body}
+          disabled={locked}
+          onChange={(event) => setBody(event.target.value)}
+        />
+      </label>
+      <label
+        className="flex items-center gap-2 text-xs text-muted-foreground"
+        htmlFor={`${id}-also-post`}
+      >
+        <input
+          id={`${id}-also-post`}
+          type="checkbox"
+          checked={alsoPostComment}
+          disabled={locked}
+          onChange={(event) => setAlsoPostComment(event.target.checked)}
+        />
+        Also post as PR comment
+      </label>
+    </ProposalFrame>
+  );
+}
+
 /** The card for any proposal. */
 export function ProposalCard({ proposal }: { proposal: Proposal }) {
   switch (proposal.kind) {
@@ -313,5 +444,7 @@ export function ProposalCard({ proposal }: { proposal: Proposal }) {
       return <TaskProposalCard proposal={proposal} />;
     case "runAutomation":
       return <RunAutomationCard proposal={proposal} />;
+    case "prFeedback":
+      return <PrFeedbackCard proposal={proposal} />;
   }
 }

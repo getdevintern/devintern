@@ -34,8 +34,8 @@ const CTRL_D = "\x04";
 /** A prompt (matched at the end of the screen output) and the bytes to send. */
 type Answer = [prompt: RegExp, keys: string];
 
-const TRACKER_PROMPT = /Enter a number \(1-\d+\) or tracker id: $/;
-const QUERY_PROMPT = /Ready-tasks query: $/;
+const TRACKER_PROMPT = /Enter a number \(1-\d+\) or tracker id( \[\d+\])?: $/;
+const QUERY_PROMPT = /Ready-tasks query( \[status=todo\])?: $/;
 
 const TOKEN_PROMPT = /GitHub token for creating pull requests[^\n]*: $/;
 const SIGN_IN_PROMPT = /Sign in with GitHub now to start the Worker Pilot\? \[Y\/n\]: $/;
@@ -61,13 +61,13 @@ interface AnswerOptions {
 /** Every wizard prompt for the Markdown path, answered with defaults or "no". */
 function markdownAnswers(fixture: WorkerInitFixture, options: AnswerOptions = {}): Answer[] {
   return [
-    [TRACKER_PROMPT, "1\r"],
+    [TRACKER_PROMPT, "markdown\r"],
     [
       /Directory containing markdown task files[^\n]*: $/,
       `${options.tasksDir ?? fixture.tasksDir}\r`,
     ],
     [TOKEN_PROMPT, `${options.token ?? ""}\r`],
-    [QUERY_PROMPT, "status=todo\r"],
+    [QUERY_PROMPT, "\r"], // Enter: status=todo
     ...(options.expandedSettings
       ? ([
           [/Automatically repair failing CI[^\n]*\[y\/N\]: $/, "n\r"],

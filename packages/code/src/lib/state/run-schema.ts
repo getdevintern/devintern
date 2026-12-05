@@ -7,6 +7,7 @@
 import type { Database } from "bun:sqlite";
 
 import { initRunOutputsSchema } from "./run-outputs";
+import { initRunSuggestionsSchema } from "./run-suggestions";
 
 /**
  * Create the run-record tables, indexes, and missing columns.
@@ -96,6 +97,14 @@ export function initRunsSchema(db: Database): void {
       );
     })();
   }
+  for (const column of ["dashboard_chat_id", "dashboard_proposal_id", "dashboard_actor"]) {
+    if (!columns.some((c) => c.name === column)) {
+      db.run(`ALTER TABLE runs ADD COLUMN ${column} TEXT`);
+    }
+  }
+  db.run(
+    "CREATE INDEX IF NOT EXISTS idx_runs_dashboard_proposal ON runs(dashboard_proposal_id) WHERE dashboard_proposal_id IS NOT NULL",
+  );
   for (const column of ["failure_stage", "failure_cause", "work_status", "work_ref"]) {
     if (!columns.some((c) => c.name === column)) {
       db.run(`ALTER TABLE runs ADD COLUMN ${column} TEXT`);
@@ -133,6 +142,7 @@ export function initRunsSchema(db: Database): void {
   `);
   repairSupersededRunFinishTimes(db);
   initRunOutputsSchema(db);
+  initRunSuggestionsSchema(db);
 }
 
 /**

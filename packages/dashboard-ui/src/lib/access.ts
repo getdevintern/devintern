@@ -20,7 +20,11 @@ export type AccessCaller =
 export interface AccessMe {
   caller: AccessCaller;
   level: AccessLevel | null;
+  /** Level chats about a run, PR or automation need (`page_chat_level`). */
+  pageChatLevel?: PageChatLevel;
 }
+
+export type PageChatLevel = "admin" | "act";
 
 /** Tooltip on controls above the caller's level. */
 export const READ_ONLY_HINT =
@@ -68,7 +72,9 @@ export function parseAccessMe(value: unknown): AccessMe | null {
   if (!isRecord(value)) return null;
   const caller = parseCaller(value.caller);
   if (!caller) return null;
-  return { caller, level: parseLevel(value.level) };
+  // A server that does not report it predates the setting; `admin` is the safe reading.
+  const pageChatLevel: PageChatLevel = value.pageChatLevel === "act" ? "act" : "admin";
+  return { caller, level: parseLevel(value.level), pageChatLevel };
 }
 
 /** Fetch `/api/access/me`; null when the server does not answer it. */
@@ -96,6 +102,17 @@ export function useAccess(): AccessMe | null {
 export function accessAllows(me: AccessMe | null, level: AccessLevel): boolean {
   if (!me) return true;
   return me.level !== null && LEVELS.indexOf(me.level) >= LEVELS.indexOf(level);
+}
+
+/** The level page chats need on this worker (`admin` until the page knows better). */
+export function pageChatLevelOf(me: AccessMe | null): AccessLevel {
+  return me?.pageChatLevel ?? "admin";
+}
+
+/** Whether this device may start or open chats about a run, PR or automation. */
+export function usePageChatAllowed(): boolean {
+  const me = useAccess();
+  return accessAllows(me, pageChatLevelOf(me));
 }
 
 /**

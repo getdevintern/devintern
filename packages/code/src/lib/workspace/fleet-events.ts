@@ -32,6 +32,11 @@ import { buildFleetEventEnv, gitHubSlugFromRemote } from "./env";
 import { toRoutableTask } from "./router";
 import type { createGatedFleetTaskExecutor, FleetTask, RepoManagerLike } from "./fleet-executor";
 import { JobNotStartedError } from "../worker/supervisor";
+import { harnessChainBlockedUntil } from "../worker/failover";
+import type {
+  DashboardFeedbackDispatchRequest,
+  DashboardFeedbackDispatcher,
+} from "../review/dashboard-feedback";
 import type { TaskSupervisor } from "../worker/supervisor";
 import { MAX_CONCURRENCY_PER_REPO_ENV } from "../utils/review-worktree";
 import { isBotAuthored, mentionTriggerKey } from "../review/mention-trigger";
@@ -586,6 +591,94 @@ export function createFleetMentionHandler(
       prNumber,
       comment.id !== undefined ? { kind, id: comment.id } : undefined,
     );
+  };
+}
+
+/** Longest a deferred dashboard request waits for capacity before it is dropped. */
+const DASHBOARD_FEEDBACK_MAX_WAIT_MS = 24 * 60 * 60_000;
+const DASHBOARD_FEEDBACK_MIN_RETRY_MS = 30_000;
+const DASHBOARD_FEEDBACK_MAX_RETRY_MS = 5 * 60_000;
+
+/** Collaborators of {@link createDashboardFeedbackDispatcher}; tests replace them. */
+export interface DashboardFeedbackDispatcherOptions {
+  /** When every harness is usable again, or undefined while one is. */
+  blockedUntil?: () => number | undefined;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+  maxWaitMs?: number;
+}
+
+/**
+ * Build the dispatcher for feedback typed in the dashboard. It feeds the same
+ * pipeline an @mention does (`addressPr`: one coalesced run per PR, the
+ * supervisor's concurrency limits, failover, the PR serialization), so the
+ * request only differs in having no GitHub comment. The call returns once the
+ * request is queued; a run that is deferred (usage limit, no capacity) is
+ * retried until it starts, like other worker runs. The request is held in
+ * memory only, so a worker restart loses it. A proposal dispatches at most
+ * once per worker process while its run is pending or has succeeded; a run
+ * that failed or was dropped releases the proposal so it can be sent again.
+ */
+export function createDashboardFeedbackDispatcher(
+  addressPr: AddressPr,
+  options: DashboardFeedbackDispatcherOptions = {},
+): DashboardFeedbackDispatcher {
+  const blockedUntil = options.blockedUntil ?? (() => harnessChainBlockedUntil());
+  const now = options.now ?? Date.now;
+  const sleep =
+    options.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
+  const maxWaitMs = options.maxWaitMs ?? DASHBOARD_FEEDBACK_MAX_WAIT_MS;
+  const dispatched = new Set<string>();
+
+  const run = async ({ slug, prNumber, trigger }: DashboardFeedbackDispatchRequest) => {
+    const label = `${slug}#${prNumber}`;
+    const deadline = now() + maxWaitMs;
+    // A request that never ran is released so the same proposal can be re-sent.
+    const release = () => dispatched.delete(trigger.proposalId);
+    try {
+      for (;;) {
+        const outcome = await addressPr(slug, prNumber, trigger);
+        if (outcome === false) {
+          console.warn(`⚠️  [fleet] Dashboard feedback run for ${label} did not complete.`);
+          release();
+          return;
+        }
+        if (outcome !== "deferred") return;
+        if (now() >= deadline) {
+          console.warn(`⚠️  [fleet] Dashboard feedback for ${label} never got capacity; dropped.`);
+          release();
+          return;
+        }
+        const until = blockedUntil();
+        const wait = until === undefined ? DASHBOARD_FEEDBACK_MIN_RETRY_MS : until - now();
+        await sleep(
+          Math.min(
+            Math.max(wait, DASHBOARD_FEEDBACK_MIN_RETRY_MS),
+            DASHBOARD_FEEDBACK_MAX_RETRY_MS,
+          ),
+        );
+      }
+    } catch (error) {
+      console.error(
+        `❌ [fleet] Dashboard feedback run for ${label} failed: ${(error as Error).message}`,
+      );
+      release();
+    }
+  };
+
+  return async (request) => {
+    if (dispatched.has(request.trigger.proposalId)) {
+      return { message: "This request was already sent to the worker; nothing new was queued." };
+    }
+    dispatched.add(request.trigger.proposalId);
+    const until = blockedUntil();
+    void run(request);
+    return {
+      message:
+        until !== undefined && until > now()
+          ? `Queued. The agent is paused by a usage limit until ${new Date(until).toLocaleTimeString()}; the run starts once it resets.`
+          : "Queued; the run starts as soon as the worker has capacity.",
+    };
   };
 }
 

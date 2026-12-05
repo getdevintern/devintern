@@ -46,6 +46,7 @@ import type { PromptSession } from "../cli/prompt-session";
 import { resolveProjectConfigDir } from "../config/config-dir";
 import type { SetupSignInStatus, SetupSource } from "../observability/analytics";
 import {
+  trackFunnelStep,
   trackSetupCompleted,
   trackSetupFailed,
   trackSetupStarted,
@@ -61,7 +62,9 @@ import type { EnvPromptStep } from "./scaffold";
 import { collectReadinessChecks, renderReadinessReport } from "../observability/readiness";
 import type { ReadinessCheck } from "../observability/readiness";
 import { describeGitHubCliToken, readGitHubCliToken } from "./github-cli-token";
-import { createMarkdownTasksDir } from "./markdown-tasks-dir";
+import { defaultTrackerChoice } from "./default-tracker";
+import { TRY_TRACKER_ID, TRY_TRACKER_LABEL } from "./try-mode";
+import { DEFAULT_MARKDOWN_TASKS_DIR, createMarkdownTasksDir } from "./markdown-tasks-dir";
 import type { GitHubCliToken } from "./github-cli-token";
 import { TRACKER_CAPABILITIES } from "../trackers/capabilities";
 import { gitHubSlugFromRemote } from "../workspace/env";
@@ -167,6 +170,7 @@ async function runPostSetup(
     user = null;
   }
   let signedIn: SetupSignInStatus = "skipped";
+  if (user) void trackFunnelStep("sign_in", { result: "passed", signedIn: "success" });
   const later = signInCommand(
     target.workspaceDir
       ? workerLoginCommandFor(workspaceConfigPath(target.workspaceDir))
@@ -176,7 +180,10 @@ async function runPostSetup(
     const answer = await prompt(
       "\nSign in to DevIntern now? Enables worker connect and license entitlements. [Y/n] ",
     );
-    if (answer.trim().toLowerCase() !== "n") {
+    if (answer.trim().toLowerCase() === "n") {
+      void trackFunnelStep("sign_in", { result: "skipped", signedIn: "skipped" });
+    } else {
+      void trackFunnelStep("sign_in", { result: "started" });
       const signIn =
         deps.signIn ??
         (async () => {
@@ -188,8 +195,10 @@ async function runPostSetup(
         if (signedUp) {
           log(`✅ Signed in as ${signedUp.email || signedUp.id}`);
           signedIn = "success";
+          void trackFunnelStep("sign_in", { result: "passed", signedIn });
         } else {
           signedIn = "failed";
+          void trackFunnelStep("sign_in", { result: "failed", signedIn });
           log(`⚠️  Sign-in did not complete — run \`${later}\` before using those features.`);
         }
       } catch (error) {
@@ -203,8 +212,10 @@ async function runPostSetup(
         }
         if (isLoginSkipped(error)) {
           log(`⏭️  Sign-in skipped. Sign in later with \`${later}\`.`);
+          void trackFunnelStep("sign_in", { result: "skipped", signedIn });
         } else {
           signedIn = "failed";
+          void trackFunnelStep("sign_in", { result: "failed", signedIn });
           log(
             `⚠️  Sign-in failed: ${error instanceof Error ? error.message : error}\n` +
               `   Run \`${later}\` before using worker connect or licensed features.`,
@@ -296,7 +307,7 @@ export async function runInitWizard(deps: InitWizardDeps = {}): Promise<void> {
     log("\n🎉 Project initialized successfully!");
     log("\n📝 Next steps:");
     if (result.trackerId === "markdown") {
-      const tasksDir = result.values.MARKDOWN_TASKS_DIR ?? "./tasks";
+      const tasksDir = result.values.MARKDOWN_TASKS_DIR ?? DEFAULT_MARKDOWN_TASKS_DIR;
       log(`   1. Add a task file to ${tasksDir}, e.g. TASK-1.md`);
       log("   2. Run 'devintern TASK-1' to start working on it");
     } else {
@@ -486,7 +497,7 @@ async function promptGitHubPrToken(options: {
 export async function runTrackerSetup(
   prompt: PromptFn,
   log: LogFn,
-  probe: ProbeFn,
+  rawProbe: ProbeFn,
   cwd: string,
   options: {
     /** Write the collected env content; returns the written path, or null to refuse. */
@@ -505,13 +516,34 @@ export async function runTrackerSetup(
      * so a declined offer is not repeated.
      */
     offerPrToken?: boolean;
+    /**
+     * Offer "Try it on this repo first" in the picker: a Markdown tracker whose
+     * tasks folder is `folder`, with nothing to ask. The result then has `trial`.
+     */
+    tryMode?: { folder: string };
   },
-): Promise<{ trackerId: string; values: Record<string, string>; envPath: string } | null> {
+): Promise<{
+  trackerId: string;
+  values: Record<string, string>;
+  envPath: string;
+  /** The user chose "Try it on this repo first". */
+  trial?: boolean;
+} | null> {
   const projectRoot = findProjectRoot({ startDir: cwd });
   const promptSecret = options.promptSecret ?? prompt;
   const readGh = options.githubCliToken ?? readGitHubCliToken;
   const values: Record<string, string> = {};
   let trackerId: string | undefined;
+  // Every credential check below reports pass/fail to the setup funnel (no values).
+  const probe: ProbeFn = async (id, env) => {
+    try {
+      await rawProbe(id, env);
+    } catch (error) {
+      void trackFunnelStep("credentials_checked", { result: "failed", tracker: id });
+      throw error;
+    }
+    void trackFunnelStep("credentials_checked", { result: "passed", tracker: id });
+  };
 
   // Fast track: reuse tracker credentials from an existing @devintern/pm
   // config in the same project (env var names are shared).
@@ -533,21 +565,59 @@ export async function runTrackerSetup(
   }
 
   const reusedExisting = trackerId !== undefined;
+  let defaultTracker: string | undefined;
   if (trackerId === undefined) {
     // Zero-account path first: markdown needs no credentials, so evaluators
     // can reach a first successful run in minutes.
     const otherIds = Object.keys(TRACKER_SETUP).filter((id) => id !== "markdown");
-    trackerId = await promptForTracker(prompt, log, [
-      {
-        id: "markdown",
-        displayName: "Markdown files",
-        hint: "local .md task files, no account needed — quickest way to try DevIntern",
-      },
-      ...otherIds.map((id) => ({
-        id,
-        displayName: TRACKER_CAPABILITIES[id]?.displayName ?? id,
-      })),
-    ]);
+    const originRemote = await readOriginRemote(cwd);
+    defaultTracker = defaultTrackerChoice({
+      originRemote,
+      hasGitHubToken: Boolean(process.env.GITHUB_TOKEN || readGh()),
+      hasGitLabToken: Boolean(process.env.GITLAB_TOKEN),
+      gitlabBaseUrl: process.env.GITLAB_CODE_HOST_URL || process.env.GITLAB_BASE_URL,
+      tryAvailable: Boolean(options.tryMode),
+    });
+    trackerId = await promptForTracker(
+      prompt,
+      log,
+      [
+        ...(options.tryMode
+          ? [
+              {
+                id: TRY_TRACKER_ID,
+                displayName: TRY_TRACKER_LABEL,
+                hint: "the agent suggests small tasks for this repo; you watch the first one run",
+              },
+            ]
+          : []),
+        {
+          id: "markdown",
+          displayName: "Markdown files",
+          hint: "local .md task files, no account needed — quickest way to try DevIntern",
+        },
+        ...otherIds.map((id) => ({
+          id,
+          displayName: TRACKER_CAPABILITIES[id]?.displayName ?? id,
+        })),
+      ],
+      defaultTracker,
+    );
+  }
+  const trial = trackerId === TRY_TRACKER_ID && options.tryMode !== undefined;
+  void trackFunnelStep("tracker_chosen", {
+    result: "passed",
+    tracker: trial ? "markdown" : trackerId,
+    tryMode: trial,
+    ...(reusedExisting ? { reusedConfig: true } : { defaultChoice: trackerId === defaultTracker }),
+  });
+  if (trial) {
+    // A Markdown tracker with a workspace folder: nothing to ask or validate.
+    trackerId = "markdown";
+    values.MARKDOWN_TASKS_DIR = options.tryMode!.folder;
+    log("\nℹ️  No account needed: tasks live in " + options.tryMode!.folder);
+    const envPath = await options.writeEnv(renderEnvFile(trackerId, values));
+    return envPath ? { trackerId, values, envPath, trial: true } : null;
   }
   const steps = TRACKER_SETUP[trackerId] ?? [];
 

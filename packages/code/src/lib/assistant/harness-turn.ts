@@ -41,6 +41,7 @@ import {
   HEADLESS_AGENT_STDIO,
   harnessSpawnEnv,
 } from "../agent/spawn";
+import { pageChatSpawnEnv } from "./page-chat-env";
 
 /** Everything one turn needs. */
 export interface AssistantTurnSpec {
@@ -61,6 +62,11 @@ export interface AssistantTurnSpec {
   mcpServers?: Readonly<Record<string, McpServerConfig>>;
   /** `[assistant] allow_unsandboxed`: run even when no confining sandbox resolves. */
   allowUnsandboxed: boolean;
+  /**
+   * A page chat, which `act` callers may use: it runs only under a sandbox
+   * that enforces the policy's `denyReadPaths` (see {@link checkAssistantSandbox}).
+   */
+  pageChat?: boolean;
   /** Receives every normalized event as it arrives. */
   onEvent: (event: AgentStreamEvent) => void;
 }
@@ -139,15 +145,54 @@ export function assistantConfinement(
   }
 }
 
+/**
+ * Page chats are open to `act` callers (by default everyone who can reach the
+ * dashboard), so they need a sandbox that keeps the agent away from the
+ * admin-only parts of the workspace home. Only nono (Landlock, whole process)
+ * and native Claude Code (Bash `denyRead` plus Read deny rules) enforce the
+ * policy's `denyReadPaths`; native Codex ignores them, and `allow_unsandboxed`
+ * (an admin's opt-in for their own workspace chats) does not extend here.
+ *
+ * Page chats also run only on Claude Code: `pageChatDeniedPaths` (turn-policy.ts) hides
+ * the other sessions' transcripts under `~/.claude/projects`, but Codex keeps
+ * every session's prompts and tool output (workspace chats that read
+ * workspace.toml, worker runs) in `~/.codex/sessions` and `history.jsonl`,
+ * which its own sandbox grant keeps readable.
+ */
+function pageChatRefusal(name: string, harnessName: string): string | undefined {
+  if (harnessName !== "claude-code") {
+    return (
+      "Chats about a run, PR or automation run only on Claude Code: other agents keep the " +
+      "transcripts of every session, including workspace chats that read the workspace's " +
+      `secrets, where the chat could read them. Set \`[assistant] harness = "claude-code"\`.`
+    );
+  }
+  if (name === "nono" || name === "native") return undefined;
+  const current =
+    name === "none"
+      ? "no agent sandbox is in use"
+      : `the ${name} sandbox does not restrict what the agent reads`;
+  return (
+    "Chats about a run, PR or automation need a sandbox that keeps the agent out of the " +
+    `workspace's secrets, and ${current}. Install nono (${SANDBOX_DOCS}#providers), or use ` +
+    "the native sandbox. `allow_unsandboxed` does not apply to these chats."
+  );
+}
+
 /** Decide whether an assistant turn of `harnessName` may run under `sandbox`. */
 export function checkAssistantSandbox(
   sandbox: ResolvedSandbox | null,
   harnessName: string,
   allowUnsandboxed: boolean,
+  pageChat = false,
 ): AssistantSandboxCheck {
   const name = sandbox?.provider.name ?? "none";
   const confined = assistantConfinement(sandbox, harnessName);
   if (name === "docker") return { name, confined, refusal: DOCKER_REFUSAL };
+  if (pageChat) {
+    const refusal = pageChatRefusal(name, harnessName);
+    return refusal ? { name, confined, refusal } : { name, confined };
+  }
   if (confined !== "none" || allowUnsandboxed) return { name, confined };
   const current =
     name === "none"
@@ -252,7 +297,12 @@ async function launchTurn(
     deps.getSandbox,
     deps.configuredSandbox?.() ?? configuredSandboxName(),
   );
-  const check = checkAssistantSandbox(sandbox, harness.name, spec.allowUnsandboxed);
+  const check = checkAssistantSandbox(
+    sandbox,
+    harness.name,
+    spec.allowUnsandboxed,
+    spec.pageChat === true,
+  );
   if (check.refusal) throw new Error(check.refusal);
   // Native Claude Code: skipping permissions would bypass the file rules.
   const fileRules = check.confined === "shell+file-rules";
@@ -292,7 +342,9 @@ async function launchTurn(
       spawnOptions: {
         cwd: spec.cwd,
         stdio: HEADLESS_AGENT_STDIO,
-        env: harnessSpawnEnv(invocation.env),
+        // A page chat (open to `act`) must not inherit the workspace secrets
+        // the worker merged into process.env.
+        env: spec.pageChat ? pageChatSpawnEnv(invocation.env) : harnessSpawnEnv(invocation.env),
       },
       sandbox,
       policy: { ...spec.policy, workingDir: spec.cwd },

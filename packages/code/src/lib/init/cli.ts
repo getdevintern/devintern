@@ -7,8 +7,14 @@ import {
   createPromptAttempts,
 } from "@devintern/task-trackers";
 import { hasHelpArg } from "../cli/help";
-import { isPromptAbort, promptAbortReason } from "../cli/prompt-abort";
-import { flushAnalytics, trackSetupCompleted, trackSetupStarted } from "../observability/analytics";
+import { abandonReasonFor, isPromptAbort, promptAbortReason } from "../cli/prompt-abort";
+import {
+  flushAnalytics,
+  trackSetupAbandoned,
+  trackSetupCompleted,
+  trackSetupStarted,
+} from "../observability/analytics";
+import { beginSetupFunnel, endSetupFunnel } from "../observability/setup-funnel";
 import { findWorkspaceRepoForCheckout } from "../workspace/manual-run";
 import { migrateLegacyCheckout } from "../workspace/migrate-checkout";
 import type { ManualWorkspaceRun } from "../workspace/manual-run";
@@ -160,6 +166,8 @@ export async function runInit(deps: InitCommandDeps = {}): Promise<number> {
   const cwd = deps.cwd ?? process.cwd();
   const log = deps.log ?? console.log;
   const interactive = deps.interactive ?? isInteractive(process.argv, process.stdin);
+  // One random id per run groups its funnel events; `worker init` below joins it.
+  beginSetupFunnel({ fresh: true });
   try {
     await migrateLegacyCheckout(cwd);
     const registered = await findWorkspaceRepoForCheckout({ cwd });
@@ -185,6 +193,9 @@ export async function runInit(deps: InitCommandDeps = {}): Promise<number> {
     }
     return typeof process.exitCode === "number" ? process.exitCode : 0;
   } catch (error) {
+    const abandoned = abandonReasonFor(error);
+    // The caller flushes before exiting; this only queues the event.
+    if (abandoned) await trackSetupAbandoned(abandoned);
     if (isPromptAbort(error)) {
       log(`\n❌ ${promptAbortReason(error)}; setup stopped. Re-run \`devintern init\`.`);
       return 1;
@@ -194,6 +205,8 @@ export async function runInit(deps: InitCommandDeps = {}): Promise<number> {
       return 1;
     }
     throw error;
+  } finally {
+    endSetupFunnel();
   }
 }
 

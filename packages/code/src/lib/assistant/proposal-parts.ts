@@ -1,7 +1,7 @@
 /**
  * Turns the agent's `devintern` MCP proposal calls into the typed proposal
  * parts the dashboard renders as cards (`tool-proposeConfigChange`,
- * `tool-proposeTask`, `tool-proposeRunAutomation`).
+ * `tool-proposeTask`, `tool-proposeRunAutomation`, `tool-proposePrFeedback`).
  *
  * A proposal call's part is held back until its result arrives: only a
  * successful result carries the proposal id. The part's input is then built
@@ -23,6 +23,7 @@ const PROPOSAL_TOOLS: Readonly<Record<string, Proposal["kind"]>> = {
   [`mcp__${DEVINTERN_MCP_SERVER}__propose_workspace_change`]: "workspace_config",
   [`mcp__${DEVINTERN_MCP_SERVER}__propose_task`]: "task",
   [`mcp__${DEVINTERN_MCP_SERVER}__propose_run_automation`]: "run_automation",
+  [`mcp__${DEVINTERN_MCP_SERVER}__propose_pr_feedback`]: "pr_feedback",
 };
 
 /** The UI tool name (`tool-<name>` part) of each proposal kind. */
@@ -30,6 +31,7 @@ export const PROPOSAL_PART_TOOL_NAMES: Readonly<Record<Proposal["kind"], string>
   workspace_config: "proposeConfigChange",
   task: "proposeTask",
   run_automation: "proposeRunAutomation",
+  pr_feedback: "proposePrFeedback",
 };
 
 /** The `devintern` MCP tool that stores a plan; its call becomes a `tool-proposePlan` part. */
@@ -117,7 +119,7 @@ export function proposalIdFromToolOutput(output: unknown): string | null {
 }
 
 /** Contract input of a proposal's typed part (`{ proposalId, rationale, ... }`). */
-export function proposalPartInput(proposal: Proposal): Record<string, string> {
+export function proposalPartInput(proposal: Proposal): Record<string, string | number> {
   const common = { proposalId: proposal.id, rationale: proposal.rationale ?? "" };
   switch (proposal.kind) {
     case "workspace_config":
@@ -131,6 +133,14 @@ export function proposalPartInput(proposal: Proposal): Record<string, string> {
       };
     case "run_automation":
       return { ...common, automationId: proposal.payload.automationId };
+    case "pr_feedback":
+      return {
+        ...common,
+        repo: proposal.payload.repo,
+        prNumber: proposal.payload.prNumber,
+        prUrl: proposal.payload.prUrl,
+        body: proposal.payload.body,
+      };
   }
 }
 

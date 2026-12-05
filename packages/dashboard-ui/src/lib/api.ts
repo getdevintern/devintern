@@ -8,6 +8,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AutomationActivity, AutomationDeferral } from "@/lib/api-automations";
 import type { RunActivity, StatsShipped } from "@/lib/api-stats";
+import { TASKS_URL } from "@/lib/api-create-task";
+import type { RunSuggestion } from "./api-suggestions";
 
 export type { RunActivity } from "@/lib/api-stats";
 
@@ -35,6 +37,10 @@ export interface RunRecord {
   id: number;
   origin: RunOrigin;
   automationId?: string;
+  /** Page chat a PR feedback request was made in (`pr_mention` runs from the dashboard). */
+  dashboardChatId?: string;
+  dashboardProposalId?: string;
+  dashboardActor?: string;
   ticketKey?: string;
   ticketUrl?: string;
   taskDescription?: string;
@@ -150,6 +156,8 @@ export interface RunDetailResponse {
   lineage?: RunLineage;
   /** Queued tasks waiting on this run's task (absent from older servers). */
   blocks?: TaskDependent[];
+  /** Follow-ups the run's agent suggested (absent from older servers or when it gave none). */
+  suggestions?: RunSuggestion[];
 }
 
 /** How a run relates to the run it was sourced from. */
@@ -396,117 +404,6 @@ export async function triggerAutomation(automationId: string): Promise<{
     status?: string;
   };
   return { ok: response.ok, body };
-}
-
-export const TASKS_URL = "/api/tasks";
-
-/** `POST /api/tasks` body: an ad-hoc task (equivalent of `devintern worker add`). */
-export interface CreateTaskInput {
-  repo: string;
-  /** `[[teams]]` entry whose credentials the run uses; required when the repo is fixed to several. */
-  team?: string;
-  title: string;
-  body: string;
-  /** Dedupes a resubmission while the first task is pending/running. */
-  idempotencyKey: string;
-  /** Pin the run to this harness (no failover); omitted keeps the workspace agent. */
-  harness?: string;
-  /** Model name or identifier, passed to the harness as written. */
-  model?: string;
-  /** Reasoning effort, applied when the harness supports it. */
-  effort?: string;
-  /** Ad-hoc task keys (any repo in the workspace) this task waits on, like `worker add --after`. */
-  after?: string[];
-  /** `stacked` (`--stack`) or `merged` (`--wait-merge`); omitted uses `[defaults]`. */
-  dependencyMode?: "stacked" | "merged";
-  /** Files handed to the agent with the task. */
-  attachments?: TaskAttachmentInput[];
-}
-
-/** One attached file, base64-encoded for the JSON body. */
-export interface TaskAttachmentInput {
-  name: string;
-  contentBase64: string;
-}
-
-export const TASK_OPTIONS_URL = "/api/tasks/options";
-
-/** `GET /api/tasks/options`: choices for the "New task" advanced options. */
-export interface TaskOptionsResponse {
-  harnesses: Array<{
-    name: string;
-    displayName: string;
-    installed: boolean;
-    supportsEffort: boolean;
-  }>;
-  defaultHarness: string;
-  efforts: string[];
-  limits: {
-    maxAttachments: number;
-    maxAttachmentBytes: number;
-    maxAttachmentsTotalBytes: number;
-  };
-}
-
-/** `POST /api/tasks` success body (same shape as `worker add --json`). */
-export interface CreatedTask {
-  id: number;
-  taskKey: string;
-  repo: string;
-  status: string;
-  deduplicated: boolean;
-}
-
-export type CreateTaskResult = { ok: true; task: CreatedTask } | { ok: false; error: string };
-
-/** Parse the `POST /api/tasks` success body, or null when it has the wrong shape. */
-export function parseCreatedTask(value: unknown): CreatedTask | null {
-  if (typeof value !== "object" || value === null) return null;
-  const record = value as Record<string, unknown>;
-  if (
-    typeof record.id !== "number" ||
-    typeof record.taskKey !== "string" ||
-    typeof record.repo !== "string" ||
-    typeof record.status !== "string" ||
-    typeof record.deduplicated !== "boolean"
-  ) {
-    return null;
-  }
-  return {
-    id: record.id,
-    taskKey: record.taskKey,
-    repo: record.repo,
-    status: record.status,
-    deduplicated: record.deduplicated,
-  };
-}
-
-/**
- * Enqueue an ad-hoc task for the workspace worker. Same-origin JSON POST, so
- * it passes the dashboard's Origin/Content-Type guard on write requests.
- */
-export async function createTask(input: CreateTaskInput): Promise<CreateTaskResult> {
-  let response: Response;
-  try {
-    response = await fetch(TASKS_URL, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(input),
-    });
-  } catch (cause) {
-    return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
-  }
-  const body: unknown = await response.json().catch(() => null);
-  if (!response.ok) {
-    const error =
-      typeof body === "object" && body !== null && "error" in body && typeof body.error === "string"
-        ? body.error
-        : `HTTP ${response.status}`;
-    return { ok: false, error };
-  }
-  const task = parseCreatedTask(body);
-  return task ? { ok: true, task } : { ok: false, error: "unexpected response from the server" };
 }
 
 /** Outcome of `POST /api/tasks/:id/cancel` (same values as `worker cancel --json`). */

@@ -21,6 +21,7 @@ import {
 } from "./pending-login";
 import type { PendingLogin } from "./pending-login";
 import {
+  canOpenBrowser,
   isRemoteCliSession,
   openBrowser,
   readTextFileIfExists,
@@ -54,7 +55,12 @@ export {
   parsePastedCallback,
   type PastedCallback,
 } from "./auth-callback";
-export { isRemoteCliSession, openBrowser, resolveAuthCallbackPort } from "./runtime";
+export {
+  canOpenBrowser,
+  isRemoteCliSession,
+  openBrowser,
+  resolveAuthCallbackPort,
+} from "./runtime";
 export {
   PENDING_LOGIN_FILE,
   PENDING_LOGIN_TTL_MS,
@@ -369,6 +375,10 @@ export async function loginWithOAuth(
 
     if (remote) {
       printRemoteLoginHints(onStatus, callback.port, data.url, acceptPaste);
+    } else if (!hooks?.openUrl && !canOpenBrowser()) {
+      // Headless host without SSH: nothing to launch, so just print the address.
+      onStatus(`Open this address in a browser to sign in with ${providerName}:\n${data.url}`);
+      if (acceptPaste) onStatus(PASTE_CALLBACK_HINT);
     } else {
       onStatus(`Opening ${providerName} login in your browser...`);
       onStatus(`If the browser does not open, visit this link ${SIGN_IN_LINK_NOTE}:\n${data.url}`);

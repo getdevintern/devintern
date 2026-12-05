@@ -1,6 +1,7 @@
 /**
  * What the drawer shows instead of the chat when the assistant cannot run:
- * disabled (no supported harness), or its status could not be read.
+ * disabled (no supported harness), its status could not be read, or this
+ * device may not use a workspace chat.
  */
 
 import { BookOpen, Bot } from "lucide-react";
@@ -65,6 +66,38 @@ export function AssistantUnavailable({ error, onRetry }: { error: string; onRetr
       >
         Try again
       </button>
+    </div>
+  );
+}
+
+/**
+ * Shown to a device below admin in place of a workspace chat: the workspace
+ * assistant changes the configuration, so it needs admin.
+ */
+export function WorkspaceNeedsAdmin() {
+  return (
+    <div className="flex flex-col gap-2 p-4 text-[0.8125rem]" data-testid="assistant-needs-admin">
+      <p className="font-semibold text-foreground">The workspace assistant needs admin access</p>
+      <p className="leading-relaxed text-muted-foreground">
+        Earlier chats you may open are under Chats.
+      </p>
+    </div>
+  );
+}
+
+/**
+ * Shown in place of a chat about a run, PR or automation to a device below the
+ * worker's page-chat level (`admin` unless `[dashboard.access] page_chat_level`
+ * lowers it): the chat runs an agent with shell access on the worker.
+ */
+export function PageChatNeedsAccess() {
+  return (
+    <div className="flex flex-col gap-2 p-4 text-[0.8125rem]" data-testid="assistant-needs-access">
+      <p className="font-semibold text-foreground">Chats about a run or PR need more access</p>
+      <p className="leading-relaxed text-muted-foreground">
+        They run an agent on the machine hosting the worker. The worker owner can open them to this
+        device with page_chat_level in [dashboard.access].
+      </p>
     </div>
   );
 }

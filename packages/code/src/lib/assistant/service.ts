@@ -14,17 +14,13 @@ import { mkdirSync } from "fs";
 import { join } from "path";
 
 import { listAssistantHarnessNames, UsageLimitError } from "@devintern/agent-harness";
-import type {
-  AgentHarness,
-  AgentStreamEvent,
-  McpServerConfig,
-  SandboxPolicy,
-} from "@devintern/agent-harness";
+import type { AgentHarness, AgentStreamEvent, McpServerConfig } from "@devintern/agent-harness";
 
 import type { ApplyDeps } from "../proposals/apply";
 import { autoApplyHoldReason } from "../proposals/sensitive-config";
-import { startMcpBridge } from "../mcp/bridge";
+import { devinternSession, startMcpBridge } from "../mcp/bridge";
 import type { McpBridge } from "../mcp/bridge";
+import type { McpToolProfile } from "../mcp/tool-result";
 import { ProposalStore } from "../state/proposals";
 import { workspaceConfigPath, workspaceDbPath } from "../workspace/paths";
 import { ActiveTurn, refusalResponse } from "./active-turn";
@@ -38,11 +34,14 @@ import { buildFirstTurnPrompt, buildResumedTurnPrompt } from "./prompt";
 import { AssistantProposals } from "./proposal-actions";
 import { readPlanView } from "../plans/plan-view";
 import { createProposalPartMapper, DEVINTERN_MCP_SERVER } from "./proposal-parts";
-import { installAssistantSkills } from "./skills";
+import { ASSISTANT_SKILLS, installAssistantSkills, PAGE_CHAT_SKILLS } from "./skills";
 import { selectAssistantHarness, workerHarnessChain, workspaceFileView } from "./selection";
 import type { AssistantWorkspaceView } from "./selection";
-import { AssistantChatStore, chatTitle } from "./store";
-import type { AssistantChat } from "./store";
+import { AssistantChatStore, ChatKindConflictError, chatTitle } from "./store";
+import type { AssistantChat, NewChatKind } from "./store";
+import { workspaceSubjectResolver } from "./subject";
+import { assistantPolicy } from "./turn-policy";
+import type { ChatSubject, SubjectResolver } from "./subject";
 import { messageText } from "./ui-message";
 import type { ChatRequest, UIMessage } from "./ui-message";
 import { workerUsageLimits } from "./usage-limits";
@@ -81,8 +80,17 @@ export interface AssistantServiceOptions {
   launcher?: AssistantTurnLauncher;
   usageLimits?: AssistantUsageLimits;
   sandboxStatus?: (harness: string, allowUnsandboxed: boolean) => Promise<AssistantSandboxCheck>;
-  /** Starts the per-turn MCP bridge (defaults to the real `devintern mcp` server in this process). */
-  mcpBridge?: (workspaceDir: string) => Promise<McpBridge>;
+  /**
+   * Starts the per-turn MCP bridge with the chat kind's tool set (defaults to
+   * the real `devintern mcp` server in this process).
+   */
+  mcpBridge?: (
+    workspaceDir: string,
+    profile: McpToolProfile,
+    pageRunId?: number,
+  ) => Promise<McpBridge>;
+  /** Validates page-chat subjects (defaults to the workspace config and run store). */
+  subjects?: SubjectResolver;
   /** Bundled skills directory; null skips copying skills into chats (tests). */
   skillsDir?: string | null;
   /** Apply collaborators (the dashboard passes its in-process automation trigger). */
@@ -131,6 +139,15 @@ export function isMissingSessionError(message: string): boolean {
 
 type AttemptOutcome = "finished" | "resume-failed" | "stopped";
 
+/** A chat's kind and subject, and the subject checkout its turns may read. */
+export interface ChatTarget extends NewChatKind {
+  /** Whether the chat is already stored (its kind came from its first message). */
+  existing: boolean;
+  checkoutPath?: string;
+}
+
+type TargetOutcome = { ok: true; target: ChatTarget } | { ok: false; error: string };
+
 /** The assistant behind the `/api/assistant/*` routes. */
 export class AssistantService {
   readonly store: AssistantChatStore;
@@ -146,6 +163,7 @@ export class AssistantService {
     allowUnsandboxed: boolean,
   ) => Promise<AssistantSandboxCheck>;
   private readonly now: () => number;
+  private readonly subjects: SubjectResolver;
 
   constructor(private readonly options: AssistantServiceOptions) {
     this.now = options.now ?? Date.now;
@@ -157,6 +175,8 @@ export class AssistantService {
     this.usageLimits =
       options.usageLimits ?? workerUsageLimits(options.workspaceDir, options.queueDbPath, this.now);
     this.sandboxStatus = options.sandboxStatus ?? assistantSandboxStatus;
+    this.subjects =
+      options.subjects ?? workspaceSubjectResolver(options.workspaceDir, options.queueDbPath);
     this.proposals = new AssistantProposals({
       workspaceDir: options.workspaceDir,
       queueDbPath: workspaceDbPath(options.workspaceDir),
@@ -168,6 +188,66 @@ export class AssistantService {
   /** Whether a reply is running in `chatId`. */
   isActive(chatId: string): boolean {
     return this.turns.has(chatId);
+  }
+
+  /**
+   * The kind and subject of the chat a request goes to: the stored ones for
+   * an existing chat (a later message's context never changes them), else
+   * from the message's page context, validated. A run, PR or automation
+   * context makes a page chat; no context, or the workspace, a workspace chat.
+   */
+  chatTarget(request: Pick<ChatRequest, "chatId" | "context">): TargetOutcome {
+    const stored = this.store.getChat(request.chatId);
+    if (stored) {
+      return {
+        ok: true,
+        target: {
+          kind: stored.kind,
+          subject: stored.subject,
+          existing: true,
+          ...this.checkoutOf(stored.subject),
+        },
+      };
+    }
+    const context = request.context;
+    if (!context || context.kind === "workspace") {
+      return { ok: true, target: { kind: "workspace", subject: null, existing: false } };
+    }
+    const resolved = this.subjects.resolve(context);
+    if (!resolved.ok)
+      return { ok: false, error: `Cannot start a chat about this page: ${resolved.error}.` };
+    return {
+      ok: true,
+      target: {
+        kind: "page",
+        subject: resolved.value.subject,
+        existing: false,
+        ...(resolved.value.checkoutPath ? { checkoutPath: resolved.value.checkoutPath } : {}),
+      },
+    };
+  }
+
+  /** The workspace home this assistant serves. */
+  get workspaceDir(): string {
+    return this.options.workspaceDir;
+  }
+
+  /** Validate a subject again (or the PR a chat-list filter names); null when it does not resolve. */
+  resolveSubject(context: Parameters<SubjectResolver["resolve"]>[0]): ChatSubject | null {
+    const resolved = this.subjects.resolve(context);
+    return resolved.ok ? resolved.value.subject : null;
+  }
+
+  /** The checkout a stored subject's turns may read (re-resolved: the repo may have moved). */
+  private checkoutOf(subject: ChatSubject | null): { checkoutPath?: string } {
+    if (!subject) return {};
+    const { type, ...rest } = subject;
+    const resolved = this.subjects.resolve({ kind: type, ...rest } as Parameters<
+      SubjectResolver["resolve"]
+    >[0]);
+    return resolved.ok && resolved.value.checkoutPath
+      ? { checkoutPath: resolved.value.checkoutPath }
+      : {};
   }
 
   /** Current status for the UI. */
@@ -211,8 +291,18 @@ export class AssistantService {
    * (disabled, paused, busy) are a complete stream with one error part; no
    * harness is started for them.
    */
-  startTurn(request: ChatRequest, caller: TurnCaller = { actor: "dashboard:local" }): Response {
+  startTurn(
+    request: ChatRequest,
+    caller: TurnCaller = { actor: "dashboard:local" },
+    resolvedTarget?: ChatTarget,
+  ): Response {
     const messageId = randomUUID();
+    let target = resolvedTarget;
+    if (!target) {
+      const outcome = this.chatTarget(request);
+      if (!outcome.ok) return refusalResponse(messageId, outcome.error);
+      target = outcome.target;
+    }
     const view = this.workspace();
     const selection = selectAssistantHarness(
       view.settings,
@@ -264,16 +354,26 @@ export class AssistantService {
         title: chatTitle(messageText(request.message)),
         turnId: turn.id,
         message: request.message,
+        create: { kind: target.kind, subject: target.subject },
       });
       proposalStore.list({ limit: 1 });
     } catch (error) {
       proposalStore.close();
+      if (error instanceof ChatKindConflictError) {
+        return Response.json({ error: error.message }, { status: 403 });
+      }
       return refusalResponse(messageId, `Could not save the chat: ${(error as Error).message}`);
     }
     this.turns.set(request.chatId, turn);
     turn.emit(turn.adapter.start(messageId));
     const response = turn.response();
-    void this.runTurn(turn, chat, request, { view, caller }).finally(() => proposalStore.close());
+    // The stored row wins: a concurrent first message may have created the chat.
+    const context: TurnContext = {
+      view,
+      caller,
+      target: { ...target, kind: chat.kind, subject: chat.subject },
+    };
+    void this.runTurn(turn, chat, request, context).finally(() => proposalStore.close());
     return response;
   }
 
@@ -316,25 +416,29 @@ export class AssistantService {
     request: ChatRequest,
     context: TurnContext,
   ): Promise<void> {
-    const { view } = context;
+    const { view, target } = context;
     const userText = messageText(request.message);
     const resumable = chat.sessionId && chat.harness === turn.harness.name ? chat.sessionId : null;
+    // A page chat's subject is fixed: later page contexts are not passed on.
+    const pageContext = target.subject ? undefined : request.pageContext;
     const firstPrompt = (history?: UIMessage[]): string =>
       buildFirstTurnPrompt({
         userText,
         workspaceDir: this.options.workspaceDir,
         workspaceConfigPath: workspaceConfigPath(this.options.workspaceDir),
         chatDir: chat.cwd,
-        skills: this.installSkills(chat.cwd),
+        skills: this.installSkills(chat.cwd, target.subject ? PAGE_CHAT_SKILLS : ASSISTANT_SKILLS),
         autoApply: view.settings.autoApply === true,
-        ...(request.pageContext ? { pageContext: request.pageContext } : {}),
+        ...(pageContext ? { pageContext } : {}),
+        ...(target.subject ? { subject: target.subject } : {}),
+        ...(target.checkoutPath ? { subjectCheckout: target.checkoutPath } : {}),
         ...(history && history.length > 0 ? { history } : {}),
       });
     try {
       let outcome: AttemptOutcome;
       if (resumable) {
         outcome = await this.attempt(turn, context, {
-          prompt: buildResumedTurnPrompt(userText, request.pageContext),
+          prompt: buildResumedTurnPrompt(userText, pageContext),
           resumeSessionId: resumable,
         });
         if (outcome === "resume-failed") {
@@ -363,9 +467,9 @@ export class AssistantService {
     }
   }
 
-  private installSkills(chatDir: string) {
+  private installSkills(chatDir: string, names: readonly string[]) {
     if (this.options.skillsDir === null) return [];
-    return installAssistantSkills(chatDir, this.options.skillsDir);
+    return installAssistantSkills(chatDir, this.options.skillsDir, names);
   }
 
   /**
@@ -385,7 +489,12 @@ export class AssistantService {
     }
     const mapped = turn.adapter.mapToolResult(event);
     const proposal = mapped.deferred?.proposal;
-    if (!proposal || proposal.kind !== "workspace_config" || !context.view.settings.autoApply) {
+    if (
+      !proposal ||
+      proposal.kind !== "workspace_config" ||
+      context.target.kind !== "workspace" ||
+      !context.view.settings.autoApply
+    ) {
       turn.emit(mapped.chunks);
       return;
     }
@@ -436,7 +545,14 @@ export class AssistantService {
           console.warn(`⚠️  Assistant event handling failed: ${(error as Error).message}`);
         });
     };
-    const bridge = await (this.options.mcpBridge ?? startMcpBridge)(this.options.workspaceDir);
+    const profile: McpToolProfile = context.target.kind === "page" ? "page" : "workspace";
+    const bridge = await (this.options.mcpBridge ?? defaultMcpBridge)(
+      this.options.workspaceDir,
+      profile,
+      context.target.kind === "page" && context.target.subject?.type === "run"
+        ? context.target.subject.runId
+        : undefined,
+    );
     try {
       const running = await this.launcher({
         harness: turn.harness,
@@ -446,11 +562,17 @@ export class AssistantService {
         ...(view.settings.model ? { model: view.settings.model } : {}),
         ...(view.settings.effort ? { effort: view.settings.effort } : {}),
         policy: {
-          ...assistantPolicy(this.options.workspaceDir, this.chatDir(turn.chatId), view),
+          ...assistantPolicy(
+            this.options.workspaceDir,
+            this.chatDir(turn.chatId),
+            view,
+            context.target,
+          ),
           unixSockets: [bridge.socketPath],
         },
         mcpServers: { [DEVINTERN_MCP_SERVER]: devinternMcpServer(bridge) },
         allowUnsandboxed: view.settings.allowUnsandboxed === true,
+        pageChat: context.target.kind === "page",
         onEvent,
       });
       turn.running = running;
@@ -503,32 +625,16 @@ export class AssistantService {
 interface TurnContext {
   view: AssistantWorkspaceView;
   caller: TurnCaller;
+  target: ChatTarget;
 }
 
-/**
- * Sandbox grants of a turn. Only the chat directory is writable (the merged
- * default policy still adds the harness state, temp and browser caches, and
- * `AGENT_SANDBOX_WRITABLE_PATHS`). workspace.toml stays read-only: the worker
- * hot-reloads it, and its repo `env` can switch later worker runs to
- * AGENT_SANDBOX=none, so a turn must not widen access beyond its own
- * lifetime; config changes go through the `devintern` MCP proposal tools.
- * The workspace DB is not writable either: the MCP server runs in the
- * dashboard process behind a socket. The workspace env files are unreadable:
- * the masked MCP tools report credential state instead. workspace.toml stays
- * readable because the `devintern worker ...` status commands the agent may
- * run load it.
- */
-function assistantPolicy(
+/** The real bridge: the DevIntern MCP server with the profile's tools, in this process. */
+function defaultMcpBridge(
   workspaceDir: string,
-  chatDir: string,
-  view: AssistantWorkspaceView,
-): Partial<SandboxPolicy> {
-  return {
-    writablePaths: [chatDir],
-    fileToolWritablePaths: [chatDir],
-    readablePaths: [workspaceDir, ...view.checkoutPaths],
-    denyReadPaths: [join(workspaceDir, ".env"), join(workspaceDir, "env")],
-  };
+  profile: McpToolProfile,
+  pageRunId?: number,
+): Promise<McpBridge> {
+  return startMcpBridge(workspaceDir, devinternSession(workspaceDir, profile, pageRunId));
 }
 
 function pausedMessage(harness: AgentHarness, untilMs: number): string {

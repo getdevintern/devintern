@@ -33,7 +33,7 @@ An argument ending in `.md` or containing a path separator is treated as a file;
 | `TASK_TRACKER`       | Yes      | `markdown`                          |
 | `MARKDOWN_TASKS_DIR` | Yes      | Directory that holds the task files |
 
-`devintern init` and `devintern worker init` (including `--non-interactive`) create the folder when it does not exist yet, so you can accept the suggested `./tasks` and add task files afterwards.
+`devintern init` and `devintern worker init` (including `--non-interactive`) create the folder when it does not exist yet, so you can accept the suggested `./tasks` and add task files afterwards. With `--non-interactive`, `--repo-from-cwd` (or a registered checkout) and no `MARKDOWN_TASKS_DIR`, setup uses `./tasks` in the checkout.
 
 ```bash
 devintern my-feature --create-pr   # resolves {MARKDOWN_TASKS_DIR}/my-feature.md, or a file whose key: is my-feature
@@ -42,6 +42,10 @@ devintern --query 'status="In Progress" type=bug login' --create-pr
 ```
 
 `--query` takes space-separated `key=value` frontmatter filters (case-insensitive; quote values with spaces), plus optional free text matched against titles. Files without frontmatter only match queries with no filters. For the worker, put the filter in `[defaults].task_query`.
+
+## Try mode folder
+
+"Try it on this repo first" in `devintern worker init` uses this tracker with the folder `~/.devintern/try/<repo>/tasks`, so nothing is added to your checkout. Its files carry `status: todo`, and the worker's query is `status=todo`. See [Quick Start](./quick-start.md#try-it-on-this-repo-first-no-tracker-needed).
 
 ## File format
 
@@ -82,4 +86,5 @@ Both modes support `--create-pr`, `--auto-review`, `--skip-clarity-check`, `--no
 | `File appears to be binary`                                           | The file contains a null byte; use a plain-text `.md` file.                  |
 | `Missing required markdown environment variable: MARKDOWN_TASKS_DIR`  | Set `MARKDOWN_TASKS_DIR` when `TASK_TRACKER=markdown`.                        |
 | Status is not updated                                                 | Add a `status:` field to the frontmatter.                                    |
+| Task waits with `could not read … blockers` | The worker logs this again every 10 minutes and `devintern worker queue` lists the task as waiting with the reason. Fix the named file or `Depends on:` line. |
 | Branch name looks wrong                                               | Set `key:` in the frontmatter, or rename the file.                           |

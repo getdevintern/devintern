@@ -1,0 +1,395 @@
+/**
+ * "Ask DevIntern for changes" on one of its own PRs: the `propose_pr_feedback`
+ * proposal and its apply step.
+ *
+ * Applying sends the request straight to the worker's PR feedback pipeline
+ * (the one an @mention feeds), with the text and the caller instead of a
+ * GitHub comment id: no bot mention is posted, so nothing waits for the relay
+ * or the mention sweep, and nothing can start a second run. The person can
+ * also post the text as a plain PR comment (never mentioning the bot) so
+ * teammates see it. Only open agent PRs of a registered GitHub repo are
+ * accepted, both when the agent proposes and again when a person applies.
+ */
+
+import { existsSync } from "fs";
+
+import { botMentionAliases, botMentionCandidates } from "../acquirers/mention-sweep";
+import { RELAY_BOT_LOGIN } from "../relay/state";
+import { closedPrState } from "../review/closed-pr-mention";
+import type { PrStateFields } from "../review/closed-pr-mention";
+import { feedbackCallerLabel } from "../review/dashboard-feedback";
+import type {
+  DashboardFeedbackDispatcher,
+  DashboardFeedbackDispatchResult,
+} from "../review/dashboard-feedback";
+import type { PrFeedbackProposalPayload, Proposal } from "../state/proposals";
+import { WorkerState } from "../state/worker-state";
+import type { AgentPr } from "../state/worker-state";
+import { loadWorkerWorkspaceConfig } from "../workspace/config";
+import type { RepoConfig, WorkspaceConfig } from "../workspace/config";
+import { repoGitHubSlug } from "../workspace/env";
+import { workspaceConfigPath, workspaceDbPath } from "../workspace/paths";
+import type { ApplyStepResult } from "./apply-config";
+import type { ProposalContext, ProposeOutcome } from "./propose";
+
+/** Longest comment body accepted (GitHub's own limit is 65 536). */
+export const MAX_PR_FEEDBACK_CHARS = 60_000;
+
+/**
+ * The registered repo `nameOrSlug` names: a `[[repos]] name`, or the GitHub
+ * `owner/name` of one (as the agent PR list shows it).
+ */
+export function findRegisteredRepo(
+  config: Pick<WorkspaceConfig, "repos">,
+  nameOrSlug: string,
+): RepoConfig | undefined {
+  const wanted = nameOrSlug.trim().toLowerCase();
+  if (!wanted) return undefined;
+  return (
+    config.repos.find((repo) => repo.name.toLowerCase() === wanted) ??
+    config.repos.find((repo) => repoGitHubSlug(repo)?.toLowerCase() === wanted)
+  );
+}
+
+/** The open agent PR `slug#prNumber`, or null (also when the DB does not exist yet). */
+export function findOpenAgentPr(
+  workspaceDir: string,
+  slug: string,
+  prNumber: number,
+): AgentPr | null {
+  const dbPath = workspaceDbPath(workspaceDir);
+  if (!existsSync(dbPath)) return null;
+  let state: WorkerState | null = null;
+  try {
+    state = new WorkerState(dbPath, { readonly: true });
+    const wanted = slug.toLowerCase();
+    return (
+      state
+        .listOpenAgentPrs()
+        .find((pr) => pr.repo.toLowerCase() === wanted && pr.prNumber === prNumber) ?? null
+    );
+  } catch {
+    return null;
+  } finally {
+    state?.close();
+  }
+}
+
+/** A registered repo with its GitHub project and the open agent PR, or why not. */
+type AgentPrTarget =
+  | { ok: true; repo: RepoConfig; slug: string; pr: AgentPr }
+  | { ok: false; error: string };
+
+/** Resolve `repo#prNumber` to an open agent PR of a registered GitHub repo. */
+export function resolveAgentPrTarget(
+  workspaceDir: string,
+  repoName: string,
+  prNumber: number,
+): AgentPrTarget {
+  let config: WorkspaceConfig;
+  try {
+    config = loadWorkerWorkspaceConfig(workspaceConfigPath(workspaceDir));
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+  const repo = findRegisteredRepo(config, repoName);
+  if (!repo) {
+    const names = config.repos.map((entry) => entry.name);
+    return {
+      ok: false,
+      error:
+        `Unknown repo "${repoName}": only PRs of registered repos can get feedback. ` +
+        `Registered repos: ${names.length > 0 ? names.join(", ") : "(none)"}.`,
+    };
+  }
+  const slug = repoGitHubSlug(repo);
+  if (!slug) {
+    return {
+      ok: false,
+      error: `Repo "${repo.name}" is not on GitHub; asking for PR changes from the dashboard supports GitHub repos only.`,
+    };
+  }
+  const pr = findOpenAgentPr(workspaceDir, slug, prNumber);
+  if (!pr) {
+    return {
+      ok: false,
+      error:
+        `${slug}#${prNumber} is not an open DevIntern PR, so DevIntern will not act on it. ` +
+        "Only open PRs the agent opened (list_agent_prs) can be sent feedback; for other PRs, " +
+        "comment on the PR directly.",
+    };
+  }
+  return { ok: true, repo, slug, pr };
+}
+
+/** `propose_pr_feedback`: check the PR is an open agent PR, then store a pending proposal. */
+export function proposePrFeedback(
+  ctx: ProposalContext,
+  input: { repo: string; prNumber: number; body: string; rationale?: string },
+): ProposeOutcome<{ proposal: Proposal }> {
+  const body = input.body.trim();
+  const errors: string[] = [];
+  if (!body) errors.push("body must not be empty.");
+  if (body.length > MAX_PR_FEEDBACK_CHARS) {
+    errors.push(`body is too large (${body.length} chars; maximum ${MAX_PR_FEEDBACK_CHARS}).`);
+  }
+  if (errors.length > 0) return { ok: false, errors };
+  const target = resolveAgentPrTarget(ctx.workspaceDir, input.repo, input.prNumber);
+  if (!target.ok) return { ok: false, errors: [target.error] };
+  const proposal = ctx.store.create({
+    kind: "pr_feedback",
+    rationale: input.rationale,
+    payload: {
+      repo: target.repo.name,
+      slug: target.slug,
+      prNumber: input.prNumber,
+      prUrl: target.pr.webUrl,
+      body,
+    },
+  });
+  return { ok: true, proposal };
+}
+
+/**
+ * Hidden marker naming the proposal a posted comment came from, so a retried
+ * apply finds the comment instead of posting it twice.
+ */
+export function prFeedbackMarker(proposalId: string): string {
+  return `<!-- dashboard-request:${proposalId} -->`;
+}
+
+/**
+ * The plain PR comment: the text with any mention of the bot defused (so the
+ * mention pipeline can never pick it up), a footer naming who asked, and the
+ * hidden proposal marker.
+ */
+export function prFeedbackComment(
+  body: string,
+  botLogin: string | null,
+  actor?: string,
+  proposalId?: string,
+): string {
+  let text = body.trim();
+  // Substring-level, like the mention gate's own match (`@name` anywhere).
+  for (const name of botMentionCandidates(botLogin)) {
+    const bare = name.replace(/\[bot\]$/i, "");
+    const escaped = bare.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    text = text.replace(new RegExp(`@(?=${escaped})`, "gi"), "@\u200b");
+  }
+  return [
+    text,
+    "",
+    "---",
+    `<sub>Requested from the DevIntern dashboard by ${feedbackCallerLabel(actor)}.</sub>`,
+    ...(proposalId ? [prFeedbackMarker(proposalId)] : []),
+  ].join("\n");
+}
+
+/** A GitHub client posting PR comments as a person (never as the bot). */
+interface PrCommentClient {
+  createPullRequestComment(
+    owner: string,
+    repo: string,
+    prNumber: number,
+    body: string,
+  ): Promise<string | undefined>;
+  findIssueCommentUrl(
+    owner: string,
+    repo: string,
+    prNumber: number,
+    needle: string,
+  ): Promise<string | null>;
+}
+
+/** How a repo's PR comments are posted, and the login that triggers review addressing. */
+export interface PrCommentChannel {
+  client: PrCommentClient;
+  /** The bot login a mention must name (relay App login, or the custom App / bot identity). */
+  mentionLogin: () => Promise<string | null>;
+  /** The PR's live state (`open`, `closed`, merged), read with the repo's credentials. */
+  prState: (prNumber: number) => Promise<PrStateFields>;
+}
+
+/**
+ * The bot login the worker answers to for `slug` (so the visible comment can
+ * be kept free of it): the hosted relay App
+ * (`RELAY_BOT_LOGIN`) when events arrive through the relay, else the
+ * identity the fleet client authenticates as (a custom App or a Bot-type
+ * token), else the first `GITHUB_BOT_ALIASES` entry.
+ *
+ * The optional visible comment is posted with a token-only client on the
+ * repo's `GITHUB_TOKEN`, as the person rather than the bot.
+ */
+async function fleetPrCommentChannel(
+  workspaceDir: string,
+  slug: string,
+): Promise<PrCommentChannel> {
+  const [
+    { createFleetGitHubClientResolver, fleetGitHubTokenForRepo, resolveFleetGitHubHosting },
+    { GitHubReviewsClient },
+  ] = await Promise.all([
+    import("../workspace/fleet-event-acquirers"),
+    import("../code-host/github/reviews"),
+  ]);
+  const config = loadWorkerWorkspaceConfig(workspaceConfigPath(workspaceDir));
+  const { usesHostedApp } = await resolveFleetGitHubHosting(workspaceDir);
+  const identity = createFleetGitHubClientResolver(
+    config,
+    workspaceDir,
+    usesHostedApp,
+    GitHubReviewsClient,
+  )(slug);
+  const token = fleetGitHubTokenForRepo(config, workspaceDir, slug) || process.env.GITHUB_TOKEN;
+  const poster = new GitHubReviewsClient({ authMode: "token-only", token });
+  const [owner, name] = slug.split("/") as [string, string];
+  return {
+    client: {
+      createPullRequestComment: (...args) => poster.createPullRequestComment(...args),
+      findIssueCommentUrl: (o, r, prNumber, needle) =>
+        findIssueCommentUrl(poster, { owner: o, repo: r, prNumber }, needle),
+    },
+    mentionLogin: async () => {
+      if (usesHostedApp) return RELAY_BOT_LOGIN;
+      const resolved = await identity.getBotUsername(owner, name).catch(() => null);
+      return resolved ?? botMentionAliases()[0] ?? null;
+    },
+    prState: (prNumber) => identity.getPullRequest(owner, name, prNumber),
+  };
+}
+
+/** The pages of PR conversation comments scanned for a proposal's marker. */
+const MARKER_SCAN_PAGES = 10;
+
+/**
+ * Web URL of the newest conversation comment on a PR whose body contains
+ * `needle`, or null.
+ */
+async function findIssueCommentUrl(
+  client: Pick<import("../code-host/github/reviews").GitHubReviewsClient, "conditionalGet">,
+  pr: { owner: string; repo: string; prNumber: number },
+  needle: string,
+): Promise<string | null> {
+  let found: string | null = null;
+  for (let page = 1; page <= MARKER_SCAN_PAGES; page++) {
+    const path = `/repos/${pr.owner}/${pr.repo}/issues/${pr.prNumber}/comments?per_page=100&page=${page}`;
+    const { data } = await client.conditionalGet<
+      Array<{ body?: string | null; html_url?: string }>
+    >(path, pr.owner, pr.repo);
+    const comments = data ?? [];
+    for (const comment of comments) {
+      if (!comment.body?.includes(needle)) continue;
+      found = comment.html_url ?? `https://github.com/${pr.owner}/${pr.repo}/pull/${pr.prNumber}`;
+    }
+    if (comments.length < 100) break;
+  }
+  return found;
+}
+
+/** Collaborators of {@link dispatchPrFeedback}; tests pass fakes. */
+export interface DispatchPrFeedbackDeps {
+  channel?: (workspaceDir: string, slug: string) => Promise<PrCommentChannel>;
+  /** Hands the request to the worker; absent where no worker pipeline exists in this process. */
+  dispatch?: DashboardFeedbackDispatcher;
+}
+
+/** Who applies, and which proposal and chat. */
+export interface DispatchPrFeedbackRequest {
+  proposalId: string;
+  actor?: string;
+  chatId?: string;
+}
+
+/** Why a person cannot send feedback to a PR that is no longer open. */
+function closedPrError(slug: string, prNumber: number, state: "merged" | "closed"): string {
+  return (
+    `${slug}#${prNumber} is already ${state}, so DevIntern cannot push changes to it. ` +
+    "Ask for a new task instead."
+  );
+}
+
+function dispatchedResult(
+  slug: string,
+  repo: string,
+  payload: PrFeedbackProposalPayload,
+  outcome: DashboardFeedbackDispatchResult,
+  commentUrl: string | undefined,
+): ApplyStepResult {
+  return {
+    ok: true,
+    result: {
+      summary: `Sent the change request on ${slug}#${payload.prNumber} to the worker. ${outcome.message}`,
+      detail: {
+        status: "dispatched",
+        repo,
+        prNumber: payload.prNumber,
+        body: payload.body,
+        ...(outcome.runId !== undefined ? { runId: outcome.runId } : {}),
+        ...(commentUrl ? { url: commentUrl } : {}),
+      },
+    },
+  };
+}
+
+/**
+ * Apply step of a `pr_feedback` proposal: re-check the PR (an open agent PR
+ * of a registered repo, still open on GitHub), optionally post the text as a
+ * plain PR comment (once: a retried apply reuses the comment carrying the
+ * proposal's marker), then hand the request to the worker. The comment goes
+ * first, so a failed post dispatches nothing and a retry is safe.
+ */
+export async function dispatchPrFeedback(
+  workspaceDir: string,
+  payload: PrFeedbackProposalPayload,
+  request: DispatchPrFeedbackRequest,
+  deps: DispatchPrFeedbackDeps = {},
+): Promise<ApplyStepResult> {
+  const target = resolveAgentPrTarget(workspaceDir, payload.repo, payload.prNumber);
+  if (!target.ok) return { ok: false, error: target.error };
+  if (!deps.dispatch) {
+    return {
+      ok: false,
+      error:
+        "Sending feedback to DevIntern needs the running worker's dashboard: apply this " +
+        "proposal from the dashboard, or comment on the PR directly.",
+    };
+  }
+  const channel = await (deps.channel ?? fleetPrCommentChannel)(workspaceDir, target.slug);
+  const closed = closedPrState(await channel.prState(payload.prNumber));
+  if (closed) return { ok: false, error: closedPrError(target.slug, payload.prNumber, closed) };
+  let commentUrl: string | undefined;
+  if (payload.alsoPostComment) {
+    const [owner, name] = target.slug.split("/") as [string, string];
+    // Every apply looks for the proposal's marker first: a POST GitHub
+    // accepted whose response was lost must not be posted a second time.
+    commentUrl =
+      (await channel.client.findIssueCommentUrl(
+        owner,
+        name,
+        payload.prNumber,
+        prFeedbackMarker(request.proposalId),
+      )) ?? undefined;
+    if (!commentUrl) {
+      const comment = prFeedbackComment(
+        payload.body,
+        await channel.mentionLogin(),
+        request.actor,
+        request.proposalId,
+      );
+      commentUrl =
+        (await channel.client.createPullRequestComment(owner, name, payload.prNumber, comment)) ??
+        target.pr.webUrl;
+    }
+  }
+  const outcome = await deps.dispatch({
+    slug: target.slug,
+    prNumber: payload.prNumber,
+    trigger: {
+      kind: "dashboard",
+      proposalId: request.proposalId,
+      body: payload.body,
+      ...(request.actor ? { actor: request.actor } : {}),
+      ...(request.chatId ? { chatId: request.chatId } : {}),
+    },
+  });
+  return dispatchedResult(target.slug, target.repo.name, payload, outcome, commentUrl);
+}

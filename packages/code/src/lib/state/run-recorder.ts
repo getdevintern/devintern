@@ -34,6 +34,9 @@ import {
   RUN_OUTPUTS_ENV,
 } from "./run-outputs";
 import type { RunOutputRecord, StoredRunOutput } from "./run-outputs";
+import { listRunSuggestions, saveRunSuggestions } from "./run-suggestions";
+import type { StoredRunSuggestion } from "./run-suggestions";
+import type { RunSuggestion } from "../agent/run-suggestions";
 import { notifyRunFinished } from "../notifications/run-rules";
 import {
   notifyOrphanedBaseSyncExhausted,
@@ -121,6 +124,12 @@ export interface RunMeta {
   ticketUrl?: string;
   /** Explicit attempt for non-task durable events. */
   attempt?: number;
+  /** Dashboard page chat a feedback request came from (`pr_mention` runs). */
+  dashboardChatId?: string;
+  /** Proposal (a `propose_pr_feedback` card) a feedback request was applied from. */
+  dashboardProposalId?: string;
+  /** Dashboard caller who applied that proposal. */
+  dashboardActor?: string;
 }
 
 /** Cap persisted ticket descriptions so a huge ticket cannot bloat the DB. */
@@ -194,6 +203,8 @@ export interface RunFilter {
   origin?: RunOrigin;
   automationId?: string;
   outcomeClass?: RunOutcomeClass;
+  /** Runs started from this dashboard proposal. */
+  proposalId?: string;
 }
 
 /**
@@ -234,6 +245,16 @@ export class RunStore {
     return insertRunOutputs(this.db, runId, records);
   }
 
+  /** Store the follow-up suggestions an agent reported for a run (open ones are replaced). */
+  saveSuggestions(runId: number, suggestions: readonly RunSuggestion[]): number {
+    return saveRunSuggestions(this.db, runId, suggestions);
+  }
+
+  /** Suggestions stored for a run, in report order. */
+  listSuggestions(runId: number): StoredRunSuggestion[] {
+    return listRunSuggestions(this.db, runId);
+  }
+
   /** Outputs records stored for a run, oldest first. */
   listRunOutputs(runId: number): StoredRunOutput[] {
     return listRunOutputs(this.db, runId);
@@ -249,8 +270,9 @@ export class RunStore {
     const attempt = meta.attempt ?? (meta.taskKey ? this.countRuns(meta.taskKey) + 1 : null);
     const result = this.db.run(
       `INSERT INTO runs (origin, task_key, tracker, team, harness, branch, repo, pr_number, pr_url,
-       automation_id, ticket_key, ticket_url, queue_claim, status, started_at, attempt)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'in_progress', ?, ?)`,
+       automation_id, ticket_key, ticket_url, queue_claim, status, started_at, attempt,
+       dashboard_chat_id, dashboard_proposal_id, dashboard_actor)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'in_progress', ?, ?, ?, ?, ?)`,
       [
         meta.origin,
         meta.taskKey ?? null,
@@ -267,6 +289,9 @@ export class RunStore {
         meta.queueClaim ?? null,
         Date.now(),
         attempt,
+        meta.dashboardChatId ?? null,
+        meta.dashboardProposalId ?? null,
+        meta.dashboardActor ?? null,
       ],
     );
     return Number(result.lastInsertRowid);
@@ -751,6 +776,10 @@ export class RunStore {
       clauses.push("automation_id = ?");
       params.push(filter.automationId);
     }
+    if (filter.proposalId) {
+      clauses.push("dashboard_proposal_id = ?");
+      params.push(filter.proposalId);
+    }
     if (filter.outcomeClass) {
       clauses.push("outcome_class = ?");
       params.push(filter.outcomeClass);
@@ -887,6 +916,9 @@ export class RunStore {
       finishedAt: (row.finished_at as number | null) ?? undefined,
       attempt: (row.attempt as number | null) ?? undefined,
       automationId: (row.automation_id as string | null) ?? undefined,
+      dashboardChatId: (row.dashboard_chat_id as string | null) ?? undefined,
+      dashboardProposalId: (row.dashboard_proposal_id as string | null) ?? undefined,
+      dashboardActor: (row.dashboard_actor as string | null) ?? undefined,
       ticketKey: (row.ticket_key as string | null) ?? undefined,
       ticketUrl: (row.ticket_url as string | null) ?? undefined,
       taskDescription: (row.task_description as string | null) ?? undefined,
@@ -1137,6 +1169,23 @@ export function hasRunStage(stage: RunStage): boolean {
   } catch {
     // Recording is best-effort; a read failure means "not recorded yet".
     return false;
+  }
+}
+
+/**
+ * Store the agent's follow-up suggestions for the current run (no-op when no
+ * run is active or there are none).
+ *
+ * @param suggestions - Validated suggestions parsed from the final report
+ */
+export function recordRunSuggestions(suggestions: readonly RunSuggestion[]): void {
+  if (currentStore === null || currentRunId === null || suggestions.length === 0) {
+    return;
+  }
+  try {
+    currentStore.saveSuggestions(currentRunId, suggestions);
+  } catch (error) {
+    warnOnce("suggestions", error);
   }
 }
 

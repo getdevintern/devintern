@@ -46,7 +46,7 @@ export interface PipelineContext {
    * names the run's transcript on the dashboard; it defaults to the name of
    * the step making the call.
    */
-  runAgentPrompt(prompt: string, options?: { label?: string }): Promise<string>;
+  runAgentPrompt(prompt: string, options?: { label?: string; verdict?: boolean }): Promise<string>;
   /** Read the current diff against the configured PR target branch. */
   getDiff(): string;
   /** Parse an agent review verdict and filter findings by priority. */

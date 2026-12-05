@@ -6,17 +6,12 @@
  */
 
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "fs";
-import { isAbsolute, resolve } from "path";
 
 import { PROBE_TIMEOUT_MS, defaultProbe, withTimeout } from "@devintern/task-trackers";
 import { upsertEnvVars } from "@devintern/utils";
 
 import { redactUrlCredentials } from "../observability/dashboard-workspace";
-import {
-  DEVINTERN_LABEL,
-  defaultTaskQuery,
-  trackersSupportingPolling,
-} from "../trackers/capabilities";
+import { DEVINTERN_LABEL, defaultTaskQuery } from "../trackers/capabilities";
 import { trackerRequiredEnv } from "../trackers/manager";
 import { Utils } from "../utils";
 import { detectCheckoutBranches } from "../workspace/checkout-branches";
@@ -41,6 +36,7 @@ import {
 } from "../workspace/paths";
 import { isGitHubAuthRejection, readGitHubCliToken } from "./github-cli-token";
 import type { GitHubCliToken, GitHubTokenSource } from "./github-cli-token";
+import { resolveMarkdownTasksDir } from "./markdown-tasks-dir";
 import { TRACKER_SETUP } from "./scaffold";
 import { acquireWorkspaceInitLock, errorMessage, writeFileAtomic } from "./worker-init-fs";
 import { RECOMMENDED_WORKER_POLICY } from "./worker-init-policy";
@@ -286,29 +282,6 @@ function sharedPersistEnv(
 }
 
 /**
- * The worker daemon (service cwd: the workspace) and each task run (cwd: the
- * repo checkout) would resolve a relative MARKDOWN_TASKS_DIR differently, so
- * save the folder the user means: relative to where this command runs.
- *
- * @returns The `--env-file` values with the folder made absolute.
- */
-function absoluteMarkdownDir(
-  envFileValues: Record<string, string>,
-  credentialEnv: Env,
-  ctx: { cwd: string; processEnv: Env },
-  notes: string[],
-): Record<string, string> {
-  const supplied = envFileValues.MARKDOWN_TASKS_DIR || ctx.processEnv.MARKDOWN_TASKS_DIR;
-  if (!supplied || isAbsolute(supplied)) return envFileValues;
-  const absolute = resolve(ctx.cwd, supplied);
-  credentialEnv.MARKDOWN_TASKS_DIR = absolute;
-  notes.push(`ℹ️  MARKDOWN_TASKS_DIR=${supplied} saved as the absolute path ${absolute}`);
-  return envFileValues.MARKDOWN_TASKS_DIR
-    ? { ...envFileValues, MARKDOWN_TASKS_DIR: absolute }
-    : envFileValues;
-}
-
-/**
  * Values this run resolved above the shared layers, applied to the persist
  * view: the absolute markdown folder, the GitHub repo derived from the
  * checkout, and the accepted GitHub CLI token.
@@ -356,30 +329,8 @@ export interface PlanDraft {
   configSnapshot: string | null;
   existing?: WorkspaceConfig;
   repo?: Plan["repo"];
-}
-
-/** Tracker step: check `--tracker` and read `--env-file`. Touches nothing on disk. */
-export function planTracker(
-  args: NonInteractiveInitArgs,
-  cwd: string,
-): { ok: true; draft: PlanDraft } | PlanFailure {
-  const supported = trackersSupportingPolling();
-  const flagTracker = args.tracker?.trim().toLowerCase();
-  if (flagTracker && !supported.includes(flagTracker)) {
-    return {
-      ok: false,
-      code: "unsupported_tracker",
-      error: `Unsupported --tracker "${args.tracker}". Supported trackers: ${supported.join(", ")}.`,
-    };
-  }
-  const draft: PlanDraft = { flagTracker, envFileValues: {}, configSnapshot: null };
-  if (args.envFile) {
-    draft.envFilePath = resolve(cwd, args.envFile);
-    const read = readEnvFile(draft.envFilePath);
-    if (!read.ok) return { ...read, code: "env_file_unreadable" };
-    draft.envFileValues = read.values;
-  }
-  return { ok: true, draft };
+  /** `--tracker try`: the Markdown tasks folder the suggested tasks go to. */
+  trial?: { tasksDir: string };
 }
 
 /** Workspace step: read the existing workspace.toml and resolve `--repo-from-cwd`. */
@@ -566,7 +517,7 @@ export async function planQuery(
 
   const notes: string[] = [];
   if (tracker === "markdown") {
-    envFileValues = absoluteMarkdownDir(envFileValues, credentialEnv, ctx, notes);
+    envFileValues = await resolveMarkdownTasksDir(args, envFileValues, credentialEnv, ctx, notes);
   }
 
   const githubCli = await githubCliTokenForPlan(tracker, draft, credentialEnv, deps, notes);

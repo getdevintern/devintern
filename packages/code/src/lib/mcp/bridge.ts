@@ -26,6 +26,8 @@ import { join } from "path";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 
+import type { McpToolProfile } from "./tool-result";
+
 /** Longest handshake line accepted before the connection is dropped. */
 const MAX_HANDSHAKE_BYTES = 256;
 
@@ -46,11 +48,19 @@ interface McpSession {
 /** Connects an MCP server to a transport (the real server by default; tests stub it). */
 export type McpSessionFactory = (transport: Transport) => Promise<McpSession>;
 
-/** The DevIntern MCP server for `workspaceDir` on `transport`. */
-function devinternSession(workspaceDir: string): McpSessionFactory {
+/** The DevIntern MCP server for `workspaceDir` (with `profile`'s tools) on `transport`. */
+export function devinternSession(
+  workspaceDir: string,
+  profile: McpToolProfile = "workspace",
+  pageRunId?: number,
+): McpSessionFactory {
   return async (transport) => {
     const { createDevinternMcpServer } = await import("./server");
-    const server = createDevinternMcpServer({ workspaceDir });
+    const server = createDevinternMcpServer({
+      workspaceDir,
+      profile,
+      ...(pageRunId === undefined ? {} : { pageRunId }),
+    });
     await server.connect(transport);
     return { close: () => server.close() };
   };

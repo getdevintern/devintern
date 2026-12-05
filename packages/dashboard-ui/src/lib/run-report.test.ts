@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test";
 
 import type { RunStageRecord } from "@/lib/api";
-import { dropHeadline, parseRunReport, reportHeadline, runReport } from "@/lib/run-report";
+import {
+  dropHeadline,
+  parseRunReport,
+  reportHeadline,
+  runReport,
+  stripSuggestionsBlock,
+} from "@/lib/run-report";
 
 function implementationStage(detail: unknown, id = 1): RunStageRecord {
   return {
@@ -36,6 +42,15 @@ describe("parseRunReport", () => {
     );
     expect(report.briefing).toBe("## Why\nScheduled check.");
     expect(report.headline).toBe("No automation goal is blocked this run.");
+  });
+
+  test("drops the suggestions block (shown as cards) and one cut off by the size cap", () => {
+    const block =
+      '<!-- devintern:suggestions:start -->\n[{"title":"x","body":"y","kind":"task"}]\n<!-- devintern:suggestions:end -->';
+    expect(parseRunReport(`Findings.\n\n${block}\n`)!.body).toBe("Findings.");
+    const cut = parseRunReport('Findings.\n<!-- devintern:suggestions:start -->\n[{"title":"x')!;
+    expect(cut.body).toBe("Findings.");
+    expect(stripSuggestionsBlock("no block")).toBe("no block");
   });
 
   test("uses the briefing as the body when the report is only a briefing", () => {

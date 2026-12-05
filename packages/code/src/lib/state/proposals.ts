@@ -32,7 +32,12 @@ import {
 import { configureSqliteConnection } from "./sqlite";
 import { prepareQueueDbDirectory } from "./webhook-queue";
 
-export const PROPOSAL_KINDS = ["workspace_config", "task", "run_automation"] as const;
+export const PROPOSAL_KINDS = [
+  "workspace_config",
+  "task",
+  "run_automation",
+  "pr_feedback",
+] as const;
 
 export const PROPOSAL_STATUSES = ["pending", "applying", "applied", "discarded"] as const;
 export type ProposalStatus = (typeof PROPOSAL_STATUSES)[number];
@@ -71,12 +76,34 @@ export const TaskProposalPayload = z.object({
   title: z.string(),
   body: z.string(),
   idempotencyKey: z.string().optional(),
+  /** Run the task follows up on (becomes the task's `parent_run_id`). */
+  parentRunId: z.number().int().positive().optional(),
+  /** Suggestion of {@link parentRunId} the task delegates; marked `delegated` when applied. */
+  suggestionId: z.string().optional(),
 });
 export type TaskProposalPayload = z.infer<typeof TaskProposalPayload>;
 
 /** One manual run of a configured automation (applied like the dashboard's Run now). */
 export const RunAutomationProposalPayload = z.object({ automationId: z.string() });
 export type RunAutomationProposalPayload = z.infer<typeof RunAutomationProposalPayload>;
+
+/**
+ * A request for DevIntern to change one of its own PRs (applied by sending it
+ * straight to the worker's PR feedback pipeline).
+ */
+export const PrFeedbackProposalPayload = z.object({
+  /** `[[repos]] name` of the PR's repository. */
+  repo: z.string(),
+  /** Code-host project (`owner/name`) the PR lives in. */
+  slug: z.string(),
+  prNumber: z.number().int().positive(),
+  prUrl: z.string(),
+  /** The change request text. */
+  body: z.string(),
+  /** Also post the text as a plain PR comment (without a bot mention) when applied. */
+  alsoPostComment: z.boolean().optional(),
+});
+export type PrFeedbackProposalPayload = z.infer<typeof PrFeedbackProposalPayload>;
 
 /** What applying a proposal did, shown by `proposals show` and kept as history. */
 export const ProposalResult = z.object({
@@ -106,13 +133,15 @@ interface ProposalBase {
 export type Proposal =
   | (ProposalBase & { kind: "workspace_config"; payload: WorkspaceConfigProposalPayload })
   | (ProposalBase & { kind: "task"; payload: TaskProposalPayload })
-  | (ProposalBase & { kind: "run_automation"; payload: RunAutomationProposalPayload });
+  | (ProposalBase & { kind: "run_automation"; payload: RunAutomationProposalPayload })
+  | (ProposalBase & { kind: "pr_feedback"; payload: PrFeedbackProposalPayload });
 
 /** Input of {@link ProposalStore.create}. */
 export type NewProposal =
   | { kind: "workspace_config"; payload: WorkspaceConfigProposalPayload; rationale?: string }
   | { kind: "task"; payload: TaskProposalPayload; rationale?: string }
-  | { kind: "run_automation"; payload: RunAutomationProposalPayload; rationale?: string };
+  | { kind: "run_automation"; payload: RunAutomationProposalPayload; rationale?: string }
+  | { kind: "pr_feedback"; payload: PrFeedbackProposalPayload; rationale?: string };
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS assistant_proposals (
@@ -180,6 +209,8 @@ function parseProposalRow(value: unknown): Proposal {
       return { ...base, kind, payload: TaskProposalPayload.parse(payload) };
     case "run_automation":
       return { ...base, kind, payload: RunAutomationProposalPayload.parse(payload) };
+    case "pr_feedback":
+      return { ...base, kind, payload: PrFeedbackProposalPayload.parse(payload) };
   }
 }
 
@@ -348,6 +379,14 @@ export class ProposalStore {
            actor = ?
        WHERE id = ? AND status = 'applying'`,
       [now, now, JSON.stringify(result), actor, id],
+    );
+  }
+
+  /** Replace a claimed proposal's payload (a person's edits made when applying it). */
+  updateClaimedPayload(id: string, payload: PrFeedbackProposalPayload): void {
+    this.ensureDb().run(
+      `UPDATE assistant_proposals SET payload = ? WHERE id = ? AND status = 'applying'`,
+      [JSON.stringify(payload), id],
     );
   }
 

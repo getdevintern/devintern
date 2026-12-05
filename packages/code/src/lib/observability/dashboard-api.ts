@@ -27,6 +27,7 @@ import { hostTimeZone, isValidTimeZone } from "../state/run-activity";
 import type { RunOrigin, RunRecord, RunStageRecord, RunStatus } from "../state/run-recorder";
 import { InjectedTaskStore } from "../state/injected-tasks";
 import { readRunLineage } from "../state/run-lineage";
+import { readRunSuggestions } from "../state/run-suggestions";
 import { readTaskDependents } from "./task-links";
 import type { InjectedTask } from "../state/injected-tasks";
 import type { ScheduleSnapshot } from "../worker/schedule";
@@ -339,6 +340,7 @@ export class DashboardData {
     origin?: RunOrigin;
     automationId?: string;
     outcomeClass?: RunOutcomeClass;
+    proposalId?: string;
     limit: number;
     offset: number;
   }): { runs: RunRecord[]; total: number } {
@@ -1191,12 +1193,21 @@ export async function handleRunAutomation(
   };
 }
 
+/** `{ [name]: value }` when the query parameter is present and non-empty, else `{}`. */
+function optionalParam<K extends string>(
+  params: URLSearchParams,
+  name: K,
+): Partial<Record<K, string>> {
+  const value = params.get(name);
+  return value ? ({ [name]: value } as Record<K, string>) : {};
+}
+
 /**
  * `GET /api/runs` — paginated run list with optional filters.
  *
  * @param data - Dashboard data source
  * @param params - Query params: `limit`, `offset`, `status`, `origin`, `taskKey`,
- *   `automationId`, `outcomeClass`
+ *   `automationId`, `outcomeClass`, `proposalId`
  */
 export function handleRuns(data: DashboardData, params: URLSearchParams): ApiResponse {
   const rawLimit = params.get("limit");
@@ -1229,6 +1240,7 @@ export function handleRuns(data: DashboardData, params: URLSearchParams): ApiRes
     origin: origin as RunOrigin | undefined,
     ...(outcomeClass ? { outcomeClass } : {}),
     automationId: params.get("automationId") ?? undefined,
+    ...optionalParam(params, "proposalId"),
     limit,
     offset,
   });
@@ -1261,6 +1273,7 @@ export function handleRunDetail(data: DashboardData, idParam: string): ApiRespon
       harnessLogs: data.listRunHarnessLogs(id),
       artifacts: data.listRunArtifacts(id),
       lineage: readRunLineage(data.dbPath, data.queueDbPath, detail.run),
+      suggestions: readRunSuggestions(data.dbPath, id),
       blocks: readTaskDependents(data.dbPath, data.queueDbPath, detail.run.taskKey),
     },
   };

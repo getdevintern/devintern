@@ -67,6 +67,15 @@ export function findMarkdownTaskFileByKey(
     }
   }
 
+  // Workflow keys are sanitized (lowercased) file stems, so `task-1` must find
+  // `TASK-1.md` / `Orders-API.md` on a case-sensitive filesystem.
+  if (normalizedRef) {
+    const sanitizedMatch = [...entries]
+      .sort()
+      .find((file) => sanitizeMarkdownTaskKey(file.slice(0, -3)) === normalizedRef);
+    if (sanitizedMatch) return join(resolvedDir, sanitizedMatch);
+  }
+
   return undefined;
 }
 
