@@ -63,7 +63,7 @@ function handsTeamCodeToAgent(
  * Repos that hand teammates' code to the agent (`handsTeamCodeToAgent`)
  * whose effective `AGENT_SANDBOX` would run the agent unsandboxed.
  *
- * Only an explicit, registered provider (`native`, `nono`, `docker`, …)
+ * Only an explicit, registered provider (`native`, `nono`, `docker`, `container`, …)
  * counts. Unset and `none` are refused, and so is `auto`: it degrades to
  * running unsandboxed (with only a warning) when no detected provider
  * supports the harness, which cannot be decided reliably ahead of the run

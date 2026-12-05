@@ -1,7 +1,7 @@
 ---
 title: "Sandboxing the Agent"
 sidebarLabel: "Sandboxing"
-description: "Use when confining DevIntern Code agent runs with an OS-level sandbox (native, nono, or Docker Sandboxes), restricting writable paths or network domains, or troubleshooting a sandboxed run."
+description: "Use when confining DevIntern Code agent runs with an OS-level sandbox (native, nono, Docker Sandboxes, or the container option when the container or VM is already the boundary), restricting writable paths or network domains, or troubleshooting a sandboxed run."
 section: "Automation Reference"
 order: 0.2
 dateModified: 2026-12-01
