@@ -86,13 +86,18 @@ cliTest(
       const bearer = (token: string) => ({ Authorization: `Bearer ${token}` });
 
       const local = await fetch(`${baseUrl}/api/access/me`);
-      expect(await local.json()).toEqual({ caller: { kind: "local" }, level: "admin" });
+      expect(await local.json()).toEqual({
+        caller: { kind: "local" },
+        level: "admin",
+        pageChatLevel: "admin",
+      });
 
       const me = await fetch(`${baseUrl}/api/access/me`, { headers: bearer(secret) });
       expect(me.status).toBe(200);
       expect(await me.json()).toEqual({
         caller: { kind: "token", tokenId: readToken.id, label: "e2e reader", level: "read" },
         level: "read",
+        pageChatLevel: "admin",
       });
 
       // A read token can read and mark notifications read, but not queue work or mute.
@@ -273,6 +278,12 @@ cliTest(
         ).token as string;
       const actToken = await token("act");
       const readToken = await token("read");
+      // Page chats are admin-only by default; opt `act` callers in.
+      const configPath = join(worker.workspaceDir, "workspace.toml");
+      writeFileSync(
+        configPath,
+        `${readFileSync(configPath, "utf8")}\n[dashboard.access]\npage_chat_level = "act"\n`,
+      );
       dashboard = await DashboardFixture.start(worker, {
         args: ["--workspace", join(worker.workspaceDir, "workspace.toml")],
       });

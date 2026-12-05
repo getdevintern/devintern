@@ -9,6 +9,8 @@
  *   finds it. The head SHA and changed files are read from the local bare
  *   remote on every request, so a push by the worker is visible at once.
  * - `GET /repos/:o/:r` serves the repository metadata (default branch, push access).
+ * - `GET .../collaborators/:login/permission` answers `write` for everyone (the
+ *   review author gate only lets people with write access steer a run).
  * - `GET .../commits/<base>/status|check-runs` answer empty (the CI-permission probe).
  * - `GET .../pulls/7/reviews` and `.../pulls/7/comments` serve reviews and
  *   inline review comments the test adds with {@link addReview} and
@@ -125,6 +127,10 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
         default_branch: this.pr.baseRef,
         permissions: { admin: false, push: true, pull: true },
       });
+    }
+    const collaborator = /^\/collaborators\/([^/]+)\/permission$/.exec(rest);
+    if (method === "GET" && collaborator) {
+      return Response.json({ permission: "write", role_name: "write" });
     }
     // The CI-permission probe reads checks of the base branch; answer them empty.
     const probe = /^\/commits\/([^/]+)\/(status|check-runs)$/.exec(rest);
