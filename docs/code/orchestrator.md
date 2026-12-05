@@ -1,6 +1,6 @@
 ---
-title: "Plans: Orchestrate Dependent Tasks"
-sidebarLabel: "Plans"
+title: "Orchestrator: Run Dependent Tasks as a Plan"
+sidebarLabel: "Orchestrator"
 description: "Use when a piece of work needs several dependent DevIntern tasks. An agent proposes a plan with a goal, a shared contract, and tasks; you enqueue it in one step, a supervisor keeps it moving, and you follow it in the dashboard."
 section: "Automation"
 order: 1.6
@@ -8,7 +8,7 @@ dateModified: 2026-12-05
 tags: ["plans", "orchestrator", "supervisor", "delegation", "dashboard", "mcp", "dependencies"]
 ---
 
-# Plans: Orchestrate Dependent Tasks
+# Orchestrator: Run Dependent Tasks as a Plan
 
 A plan groups the tasks of one piece of work: a **goal**, a **shared contract**, and tasks with dependencies. An agent proposes the plan, you enqueue it in one step, and the dashboard tracks it. Use a plan when the work splits into several tasks that build on each other. For a single task, [delegate it directly](delegation.md).
 
@@ -38,7 +38,7 @@ Enqueueing is all or nothing: every task is queued, or none is. Repeating it cha
 
 ## Follow and cancel
 
-Open **Plans** in the dashboard for each plan's progress (for example "3/7 done"). The plan page shows the goal, the contract, each task's status, run and PR, what it waits for, and a timeline. It updates while you watch. Everyone with `read` access can see it; cancelling needs `act`.
+Open **Orchestrator** in the dashboard for each plan's progress (for example "3/7 done"). The plan page shows the goal, the contract, each task's status, run and PR, what it waits for, and a timeline. It updates while you watch. Everyone with `read` access can see it; cancelling needs `act`.
 
 | Tool          | Purpose                                                                                   |
 | ------------- | ----------------------------------------------------------------------------------------- |
@@ -82,7 +82,7 @@ The plan page has a **Supervisor** panel for an active plan. It shows what the s
 | `paused`              | No retries or turns until you resume.                                |
 | `usage-limited`       | Its harness is rate-limited; it resumes by itself at the time shown. |
 
-The same state is on `get_plan` (`supervisor.state`), and the **Plans** list shows it as a badge on each active plan (running, waiting for you, paused, usage-limited).
+The same state is on `get_plan` (`supervisor.state`), and the **Orchestrator** list shows it as a badge on each active plan (running, waiting for you, paused, usage-limited).
 
 ### Instruct the supervisor
 

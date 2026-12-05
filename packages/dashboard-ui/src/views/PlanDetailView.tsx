@@ -287,7 +287,12 @@ function LivePlan({ planId }: { planId: string }) {
 
 export function PlanDetailView({ planId }: { planId: string }) {
   if (isDemoMode()) {
-    return <EmptyState title="Plans are not part of the demo" body="Try DevIntern on your repo." />;
+    return (
+      <EmptyState
+        title="The orchestrator is not part of the demo"
+        body="Try DevIntern on your repo."
+      />
+    );
   }
   return <LivePlan planId={planId} />;
 }
