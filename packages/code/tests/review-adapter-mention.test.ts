@@ -330,6 +330,36 @@ describe("GitHub adapter author gate", () => {
     expect(JSON.stringify(selection?.feedback)).not.toContain("mallory");
   });
 
+  test("bot reviews: own bot and allowlisted bot kept, other bots denied", async () => {
+    writers();
+    spyOn(GitHubReviewsClient.prototype, "getBotUsername").mockResolvedValue("devintern-ai[bot]");
+    process.env.GITHUB_TRUSTED_BOTS = "allowed-app[bot]";
+    try {
+      const review = (id: number, login: string, minute: number) => ({
+        id,
+        state: "CHANGES_REQUESTED",
+        body: `from ${login}`,
+        submitted_at: `2026-11-26T10:0${minute}:00Z`,
+        user: { login },
+      });
+      // Bot-authored reviews are never actionable themselves, so assert on the
+      // gate's verdicts: only the untrusted bot is logged as denied.
+      const log = spyOn(console, "log");
+      reviews = [
+        review(21, "allowed-app[bot]", 1),
+        review(22, "devintern-ai[bot]", 2),
+        review(20, "other-app[bot]", 3),
+      ];
+      await (await adapterFor()).loadFeedback();
+      const logged = log.mock.calls.map((c) => String(c[0])).join("\n");
+      expect(logged).toContain("bot @other-app[bot] on acme/project#47: not a trusted bot");
+      expect(logged).not.toContain("bot @allowed-app[bot]");
+      expect(logged).not.toContain("bot @devintern-ai[bot]");
+    } finally {
+      delete process.env.GITHUB_TRUSTED_BOTS;
+    }
+  });
+
   test("a run with only outsider feedback loads nothing", async () => {
     writers("alice");
     reviews = [

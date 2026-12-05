@@ -67,7 +67,10 @@ export class AuthorGate {
   private readonly trustedBots: Set<string>;
   private readonly failures = new Map<string, unknown>();
 
-  /** Look the author up once; later calls reuse the first result. */
+  /**
+   * Look the author up once; later calls reuse the first result, including an
+   * "unknown" one (a transient failure is retried on the next poll or delivery).
+   */
   verdict(login: string): Promise<AuthorVerdict> {
     const key = login.toLowerCase();
     let pending = this.verdicts.get(key);
