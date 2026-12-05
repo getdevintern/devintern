@@ -17,6 +17,16 @@
  *   {@link addReviewComment}; `POST .../comments/:id/replies` and the review
  *   comment / issue comment `reactions` routes record the worker's answers.
  *
+ * CI state for the worker's CI-repair loop is set per head SHA with
+ * {@link failCommitStatus} and {@link failWorkflowRun}; it serves the combined
+ * status, `actions/runs?head_sha=`, `actions/runs/:id/jobs` and
+ * `actions/jobs/:id/logs` for a SHA the test marked, with an ETag the client
+ * can revalidate (`If-None-Match` answers 304). Every other SHA falls through
+ * to the base fake (no statuses, green check run). With
+ * {@link deriveMergeability} the PR's `mergeable` / `mergeable_state` follow
+ * the bare remote: `dirty` when the head cannot merge cleanly into the base,
+ * `clean` otherwise.
+ *
  * Everything else stays a loud 404 in `unexpectedRequests`.
  */
 
@@ -52,6 +62,22 @@ export interface FakeReaction {
   content: string;
 }
 
+/** A failed Actions workflow run on a head SHA, with one failed job and its log. */
+export interface FakeWorkflowRun {
+  id: number;
+  name: string;
+  jobId: number;
+  jobName: string;
+  log: string;
+}
+
+/** A failing legacy commit status on a head SHA. */
+interface FakeFailedStatus {
+  id: number;
+  context: string;
+  targetUrl: string;
+}
+
 /** Login of the human reviewer the tests act as; never the token's user. */
 export const FAKE_REVIEWER_LOGIN = "e2e-reviewer";
 
@@ -59,6 +85,10 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
   reviews: FakeReview[] = [];
   reviewComments: FakeReviewComment[] = [];
   reactions: FakeReaction[] = [];
+  /** Derive `mergeable` / `mergeable_state` from the bare remote on every request. */
+  deriveMergeability = false;
+  private readonly failedStatuses = new Map<string, FakeFailedStatus[]>();
+  private readonly failedRuns = new Map<string, FakeWorkflowRun[]>();
   created: { title: string; body: string; head: string; base: string } | undefined;
   private nextId = 100;
 
@@ -109,6 +139,27 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
     return comment;
   }
 
+  /** Report a failing commit status `context` on `sha`; other SHAs stay unaffected. */
+  failCommitStatus(sha: string, context: string): void {
+    const id = this.nextId++;
+    const list = this.failedStatuses.get(sha) ?? [];
+    list.push({ id, context, targetUrl: `https://ci.example.test/builds/${id}` });
+    this.failedStatuses.set(sha, list);
+  }
+
+  /** Report a failed Actions workflow run on `sha` whose failed job logs `log`. */
+  failWorkflowRun(sha: string, name: string, log: string): FakeWorkflowRun {
+    const run: FakeWorkflowRun = {
+      id: this.nextId++,
+      name,
+      jobId: this.nextId++,
+      jobName: `${name}-job`,
+      log,
+    };
+    this.failedRuns.set(sha, [...(this.failedRuns.get(sha) ?? []), run]);
+    return run;
+  }
+
   /** Replies the worker posted (comments authored by the token's user). */
   workerReplies(): FakeReviewComment[] {
     return this.reviewComments.filter((c) => c.user.login === FAKE_GITHUB_LOGIN);
@@ -141,9 +192,15 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
           : { total_count: 0, check_runs: [] },
       );
     }
+    // The probe's `actions/runs?per_page=1` also runs before any PR exists.
+    if (method === "GET" && rest === "/actions/runs" && !this.created) {
+      return Response.json({ total_count: 0, workflow_runs: [] });
+    }
     if (!this.created) return undefined;
     this.refreshFromRemote();
     const url = new URL(request.url);
+    const ci = this.ciRoute(request, rest, url);
+    if (ci) return ci;
     const pull = `/pulls/${this.number}`;
     if (method === "GET" && rest === "/pulls") return this.listPulls(url);
     if (method === "GET" && rest === `${pull}/reviews`) return pageOf(this.reviews, url);
@@ -159,6 +216,60 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
         content,
       });
       return Response.json({ id: this.nextId++, content }, { status: 201 });
+    }
+    return undefined;
+  }
+
+  /** Status, workflow-run, job and log routes for SHAs the test marked failing. */
+  private ciRoute(request: Request, rest: string, url: URL): Response | undefined {
+    if (request.method !== "GET") return undefined;
+    const status = /^\/commits\/([^/]+)\/status$/.exec(rest);
+    if (status && this.failedStatuses.has(status[1]!)) {
+      const sha = status[1]!;
+      const statuses = this.failedStatuses.get(sha)!.map((s) => ({
+        id: s.id,
+        state: "failure",
+        context: s.context,
+        target_url: s.targetUrl,
+      }));
+      return withEtag(request, {
+        state: "failure",
+        sha,
+        total_count: statuses.length,
+        statuses,
+      });
+    }
+    if (rest === "/actions/runs") {
+      const sha = url.searchParams.get("head_sha");
+      const runs = (sha ? this.failedRuns.get(sha) : undefined) ?? [];
+      return withEtag(request, {
+        total_count: runs.length,
+        workflow_runs: runs.map((run) => ({
+          id: run.id,
+          name: run.name,
+          status: "completed",
+          conclusion: "failure",
+          head_sha: sha,
+          html_url: `https://github.com/${this.slug}/actions/runs/${run.id}`,
+        })),
+      });
+    }
+    const all = [...this.failedRuns.values()].flat();
+    const jobs = /^\/actions\/runs\/(\d+)\/jobs$/.exec(rest);
+    if (jobs) {
+      const run = all.find((r) => r.id === Number(jobs[1]));
+      return Response.json({
+        total_count: run ? 1 : 0,
+        jobs: run
+          ? [{ id: run.jobId, name: run.jobName, status: "completed", conclusion: "failure" }]
+          : [],
+      });
+    }
+    const logs = /^\/actions\/jobs\/(\d+)\/logs$/.exec(rest);
+    if (logs) {
+      const run = all.find((r) => r.jobId === Number(logs[1]));
+      if (!run) return Response.json({ message: "Not Found" }, { status: 404 });
+      return new Response(run.log, { headers: { "content-type": "text/plain" } });
     }
     return undefined;
   }
@@ -260,7 +371,29 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
     this.pr.files = git("diff", "--name-only", `${this.pr.baseSha}...${this.pr.headSha}`)
       .split("\n")
       .filter(Boolean);
+    if (this.deriveMergeability) {
+      // `merge-tree --write-tree` exits 1 when the merge has conflicts.
+      const merge = Bun.spawnSync([
+        "git",
+        `--git-dir=${this.bare}`,
+        "merge-tree",
+        "--write-tree",
+        this.pr.baseSha,
+        this.pr.headSha,
+      ]);
+      this.pr.mergeableState = merge.exitCode === 0 ? "clean" : "dirty";
+    }
   }
+}
+
+/** A JSON response with a content ETag that answers 304 to a matching `If-None-Match`. */
+function withEtag(request: Request, payload: unknown): Response {
+  const text = JSON.stringify(payload);
+  const etag = `"${new Bun.CryptoHasher("sha1").update(text).digest("hex")}"`;
+  if (request.headers.get("if-none-match") === etag) {
+    return new Response(null, { status: 304, headers: { etag } });
+  }
+  return new Response(text, { headers: { "content-type": "application/json", etag } });
 }
 
 /** One page of `items` (`page` defaults to 1; later pages are empty). */

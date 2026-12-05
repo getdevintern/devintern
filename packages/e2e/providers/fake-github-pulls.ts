@@ -227,7 +227,12 @@ export class FakeGitHubPulls {
       html_url: this.prUrl,
       head: { ref: this.pr.headRef, sha: this.pr.headSha, repo: { full_name: this.slug } },
       base: { ref: this.pr.baseRef, sha: this.pr.baseSha },
-      mergeable: this.pr.mergeableState === "clean" ? true : null,
+      mergeable:
+        this.pr.mergeableState === "clean"
+          ? true
+          : this.pr.mergeableState === "dirty"
+            ? false
+            : null,
       mergeable_state: this.pr.mergeableState,
       changed_files: this.pr.files.length,
     };
