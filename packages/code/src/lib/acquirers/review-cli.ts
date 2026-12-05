@@ -45,7 +45,7 @@ export interface AutomaticResolveResult {
   retryAt?: number;
   /**
    * On a `failed` outcome, how far the resolver got (`setup`, `aborted`,
-   * `push-failed`, `landed-but-unconfirmed`; see `FailureKind` in
+   * `push-failed`, `landed-but-unconfirmed`, `base-churn`; see `FailureKind` in
    * `review/conflict-resolver.ts`). Carried through the result record; absent
    * when the subprocess died without writing one.
    */
