@@ -96,6 +96,43 @@ afterEach(() => {
 });
 
 describe("verifyImplementation", () => {
+  test("tells the agent to end with JSON and not use ReportFindings, and flags a verdict turn", async () => {
+    const prompts: string[] = [];
+    const flags: Array<boolean | undefined> = [];
+    await verifyImplementation(state({}), {
+      ...deps({ ...feedback, approved: true, items: [] }),
+      runAgent: async (prompt, _w, _h, _e, options) => {
+        prompts.push(prompt);
+        flags.push(options?.verdict);
+        return "ok";
+      },
+    });
+    expect(prompts[0]).toContain("final text of your response");
+    expect(prompts[0]).toContain("ReportFindings");
+    expect(flags).toEqual([true]);
+  });
+
+  test("asks only for the JSON verdict when the first reply has none", async () => {
+    const prompts: string[] = [];
+    const verdict = { ...feedback, approved: true, items: [] };
+    const run = state({});
+    const result = await verifyImplementation(run, {
+      ...deps(verdict),
+      runAgent: async (prompt) => {
+        prompts.push(prompt);
+        return prompts.length === 1 ? "I reviewed the diff, all good." : '{"approved":true}';
+      },
+      parseFeedback: (output) => {
+        if (!output.includes("{")) throw new Error("no JSON");
+        return verdict;
+      },
+    });
+    expect(result).toBeUndefined();
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toContain("did not contain the required JSON verdict");
+    expect(prompts[1]).not.toContain("## Implementation diff");
+  });
+
   test("passes when the verdict has no blocking findings", async () => {
     const run = state({});
     const verdict = { ...feedback, approved: true, items: [] };

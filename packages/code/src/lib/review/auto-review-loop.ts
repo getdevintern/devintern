@@ -10,6 +10,7 @@
  *    on a review
  */
 
+import { VERDICT_DISALLOWED_TOOLS } from "./verdict-delivery";
 import { execFileSync } from "child_process";
 import { join } from "path";
 import { UsageLimitError, resolveExecutablePathWithRetry } from "@devintern/agent-harness";
@@ -341,7 +342,8 @@ export function parseReviewFeedback(
  * @param workingDir - Git working directory
  * @param harness - Resolved agent harness configuration
  * @param executablePath - Path to the agent CLI executable
- * @param options - `label` names the transcript (e.g. `review #1`); defaults to `agent`
+ * @param options - `label` names the transcript (e.g. `review #1`); defaults to `agent`.
+ *   `verdict` marks a turn whose JSON verdict is parsed from stdout, so tool-based reporters are disabled
  * @returns Agent stdout on success
  * @throws When the agent times out or exits with a non-zero code
  */
@@ -350,7 +352,7 @@ export async function runAgentPrompt(
   workingDir: string,
   harness: AgentHarness,
   executablePath: string,
-  options: { label?: string } = {},
+  options: { label?: string; verdict?: boolean } = {},
 ): Promise<string> {
   // Wait out any in-progress CLI auto-update swap before spawning, so a
   // transient `spawn ENOENT` doesn't abort the review.
@@ -370,6 +372,7 @@ export async function runAgentPrompt(
       workingDir,
       model: resolveAgentModel(harness.name),
       effort: resolveAgentEffort(),
+      ...(options.verdict ? { disallowedTools: VERDICT_DISALLOWED_TOOLS } : {}),
     },
   );
   const exit = await runAgentProcess(
@@ -548,7 +551,7 @@ export async function runAutoReviewLoop(
       workingDir,
       harness,
       executablePath,
-      { label: harnessRoundLabel("review", iteration) },
+      { label: harnessRoundLabel("review", iteration), verdict: true },
     );
 
     // Step 3: Parse feedback

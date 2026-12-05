@@ -1,3 +1,4 @@
+import { VERDICT_DISALLOWED_TOOLS } from "./verdict-delivery";
 import { createReviewAdapter } from "../code-host/review-provider-factory";
 import { assertCurrentGitLabOrigin } from "../code-host/change-origin";
 /**
@@ -121,7 +122,7 @@ export async function runAgent(
   prompt: string,
   workDir: string,
   verbose: boolean,
-  log: { label?: string; origin?: RunOrigin } = {},
+  log: { label?: string; origin?: RunOrigin; verdict?: boolean } = {},
 ): Promise<AgentRunResult> {
   const { harness, path: executablePath } = resolveHarness();
   // Wait out any in-progress CLI auto-update swap before spawning, so a
@@ -143,6 +144,7 @@ export async function runAgent(
         workingDir: workDir,
         model: resolveAgentModel(harness.name),
         effort: resolveAgentEffort(),
+        ...(log.verdict ? { disallowedTools: VERDICT_DISALLOWED_TOOLS } : {}),
       };
       const { args: agentArgs, env: agentEnv } = await buildHeadlessAgentInvocation(
         harness,

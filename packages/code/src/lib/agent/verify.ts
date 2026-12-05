@@ -8,6 +8,7 @@ import {
   parseReviewFeedback,
   runAgentPrompt,
 } from "../review/auto-review-loop";
+import { buildVerdictFollowUpPrompt, VERDICT_DELIVERY_NOTE } from "../review/verdict-delivery";
 import type { ReviewFeedback, ReviewFeedbackItem, ReviewPriority } from "../../types/auto-review";
 import { isShuttingDown } from "../cli/shutdown-state";
 import { untrustedContentBlock } from "../prompts/untrusted-content";
@@ -60,7 +61,7 @@ function buildVerifyPrompt(config: VerifyConfig, taskContent: string, diff: stri
   // external diff here; re-framing the task would nest frames and neutralize the
   // authentic inner boundary markers.
   const framedDiff = untrustedContentBlock(`\`\`\`diff\n${diff}\n\`\`\``, "implementation diff");
-  return `${instructionsFor(config, cwd)}\n\n## Task\n${taskContent.trimEnd()}\n\n## Implementation diff\n${framedDiff}`;
+  return `${instructionsFor(config, cwd)}\n\n${VERDICT_DELIVERY_NOTE}\n\n## Task\n${taskContent.trimEnd()}\n\n## Implementation diff\n${framedDiff}`;
 }
 
 /** Build a focused repair prompt for the next implementation run. */
@@ -282,12 +283,25 @@ export async function verifyImplementation(
         workingDir,
         state.context.harness,
         state.context.executablePath,
-        { label },
+        { label, verdict: true },
       );
       // Parse the verdict without the auto-review approval rule: this step owns
       // the policy (`minSeverity`), and resolving a contradiction below keeps a
       // deterministic rejection out of the transient-failure retry below.
-      feedback = deps.parseFeedback(output, { enforceApproval: false });
+      try {
+        feedback = deps.parseFeedback(output, { enforceApproval: false });
+      } catch {
+        // The review may be fine but its verdict missing or in prose. Ask only
+        // for the JSON instead of re-running the whole review.
+        output = await deps.runAgent(
+          buildVerdictFollowUpPrompt(output),
+          workingDir,
+          state.context.harness,
+          state.context.executablePath,
+          { label: `${label} verdict`, verdict: true },
+        );
+        feedback = deps.parseFeedback(output, { enforceApproval: false });
+      }
       break;
     } catch (error) {
       if (error instanceof UsageLimitError) throw error;
