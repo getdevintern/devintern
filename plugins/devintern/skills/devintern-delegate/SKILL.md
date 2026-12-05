@@ -1,6 +1,6 @@
 ---
 name: devintern-delegate
-description: Delegate agreed implementation work to a DevIntern worker, which runs it in the background as ad-hoc tasks for registered repositories and returns pull requests. Use when asked to hand work to DevIntern, run implementation in the background, delegate follow-ups, work on several tasks in parallel while the conversation continues, enqueue work, or dispatch implementation without creating tracker tickets.
+description: Delegate agreed implementation work to a DevIntern worker, which runs it in the background as ad-hoc tasks for registered repositories and returns pull requests. Use when asked to hand work to DevIntern, run implementation in the background, delegate follow-ups, work on several tasks in parallel while the conversation continues, enqueue work, or dispatch implementation without creating tracker tickets. Also covers orchestrating three or more related tasks, or tasks that share a contract, as a plan and following it to the end.
 ---
 
 # Delegate work to DevIntern
@@ -25,6 +25,26 @@ When the `devintern` MCP server is connected (`devintern mcp`; its tools include
 - `wait_for_tasks` waits at most 10 minutes per call. A result with `timedOut: true` is not a failure: tell the user the task is still running, or call it again if the next step needs the outcome.
 - The MCP server runs where it was started. For a remote worker (next section), use the CLI over SSH unless the server was added as `ssh <host> devintern mcp`.
 - Without the MCP server, or when a tool is missing from it (older CLI), use the CLI commands below.
+
+## Plans: several related tasks, or a shared contract
+
+Delegate tasks one by one when they are independent. Use a **plan** (`propose_plan`) instead when the work is **three or more related tasks**, or when the tasks must agree on something (a shared interface, names, a data shape) and would drift apart if each brief stood alone. A plan keeps the tasks, their dependencies and the shared contract in one place, and a supervisor in the worker keeps it moving: it retries temporary failures, checks each pull request against its brief (a conformance review), asks the person when it is unsure, and writes a final report. Needs the `devintern` MCP server; without it, enqueue dependent tasks with `--after` as described below.
+
+| Step | MCP tool |
+| --- | --- |
+| Draft | `propose_plan` (`title`, `goal`, `contract`, `tasks` with `localId`, `title`, `brief`, `repo`, `dependsOn`) |
+| Enqueue (after the user agrees) | `enqueue_plan`; with `[mcp] allow_direct_delegation = false` the user presses **Enqueue** in the dashboard instead |
+| Follow | `get_plan` (tasks, conformance verdicts, open questions, final report), `list_plans`, `pause_plan`, `resume_plan`, `cancel_plan` |
+| Stay attached | `wait_for_plan`, `list_plan_questions`, `answer_plan_question` |
+
+**Write the contract** as short Markdown every task must honor: the exact names, file paths, function signatures, data shapes, error behavior and decisions that more than one task depends on. Make each rule checkable ("export `RetryPolicy` from `src/retry.ts` with `maxAttempts: number`"), not vague ("use a sensible retry policy"). It is appended to every brief, and the conformance review checks each pull request against it, so put in it only what you want enforced. Each task still needs its own self-contained brief with an Acceptance section; the contract does not replace it. Show the user the plan and its warnings before enqueueing, and enqueue only after they agree.
+
+**Stay attached** while the plan runs, if the user wants you to follow it:
+
+1. Call `wait_for_plan` with `planId` and a `timeoutSeconds` (at most 600). It returns when the plan ends, when a question opens, or on timeout (`timedOut: true`; this is not a failure, call it again if the user still wants you to wait).
+2. On `reason: "question"`, read `questions`, put each one to the user with its options, and wait for their answer. Pass exactly what they decided to `answer_plan_question`. Never answer for them, and do not answer a question you did not relay. A question answered in the dashboard is closed for you too (`answer_plan_question` then fails with `conflict`).
+3. Pass `afterQuestionId` to skip a question you already relayed and are still waiting on.
+4. On `completed` or `cancelled`, the result carries the final report (also in `get_plan`): summarize the outcome, the pull requests (merged or open), any conformance gaps, and the open follow-ups. The user can also leave the plan running and read it later in the dashboard.
 
 ## When a command or tool fails
 

@@ -100,6 +100,9 @@ cliTest(
         "propose_plan",
         "enqueue_plan",
         "get_plan",
+        "wait_for_plan",
+        "list_plan_questions",
+        "answer_plan_question",
         "get_queue",
         "list_runs",
       ]) {

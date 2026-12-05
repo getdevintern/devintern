@@ -82,6 +82,19 @@ export interface TaskEventFacts {
   until?: number;
 }
 
+/** The rules' view of a recorded task event. */
+export function taskEventFacts(event: {
+  kind: string;
+  detail: Record<string, unknown>;
+}): TaskEventFacts {
+  const { message, until } = event.detail;
+  return {
+    kind: event.kind,
+    ...(typeof message === "string" ? { message } : {}),
+    ...(typeof until === "number" ? { until } : {}),
+  };
+}
+
 /** What the rules know about the task the event is about. */
 export interface TaskFacts {
   localId: string;

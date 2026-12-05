@@ -1,6 +1,7 @@
 import {
   Bug,
   CircleAlert,
+  FileText,
   Gauge,
   GitMerge,
   GitPullRequest,
@@ -35,6 +36,7 @@ export const KIND_META: Record<NotificationKind, KindMeta> = {
   harness_limit_cleared: { label: "Harness limit", icon: Gauge, tone: "warning" },
   plan_question: { label: "Plan question", icon: MessageCircleQuestionMark, tone: "attention" },
   plan_blocked: { label: "Plan blocked", icon: OctagonPause, tone: "danger" },
+  plan_report: { label: "Plan report", icon: FileText, tone: "info" },
 };
 
 export const TONE_ICON_CLASS: Record<StatusTone, string> = {

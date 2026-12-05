@@ -14,6 +14,7 @@ import { VERSION } from "../cli/bootstrap";
 import { DEFAULT_MCP_PROFILE, profileInstructions, profileRegistrar } from "./profiles";
 import type { McpProfile } from "./profiles";
 import { registerDelegationTools } from "./delegation-tools";
+import { registerPlanQuestionTools } from "./plan-question-tools";
 import { registerPlanTools } from "./plan-tools";
 import { registerPageProposalTools, registerProposalTools } from "./proposal-tools";
 import { registerReadTools } from "./read-tools";
@@ -56,5 +57,6 @@ export function createDevinternMcpServer(
   registerTaskTools(target, ctx);
   registerDelegationTools(target, ctx);
   registerPlanTools(target, ctx);
+  registerPlanQuestionTools(target, ctx);
   return server;
 }

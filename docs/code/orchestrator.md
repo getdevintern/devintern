@@ -42,10 +42,11 @@ Open **Plans** in the dashboard for each plan's progress (for example "3/7 done"
 
 | Tool          | Purpose                                                                                   |
 | ------------- | ----------------------------------------------------------------------------------------- |
-| `get_plan`    | The plan, its tasks with live status, results, and PRs, recent events, open questions, and whether the supervisor is paused. |
+| `get_plan`    | The plan, its tasks with live status, results, PRs, and conformance verdicts, recent events, open questions, the final report once the plan ended, and whether the supervisor is paused. |
 | `list_plans`  | Plans, newest first, optionally of one status (`draft`, `active`, `completed`, `cancelled`). |
 | `cancel_plan` | Withdraws pending tasks and leaves running ones alone; stop one with `cancel_task`.       |
 | `pause_plan`, `resume_plan` | Stop and restart the supervisor (see below).                                |
+| `list_plan_questions`, `answer_plan_question`, `wait_for_plan` | Stay attached from a terminal agent (see [below](#attach-from-a-terminal-agent)). |
 
 A plan is **completed** once every task has settled, whether it succeeded, failed, or was cancelled, and nothing is waiting for an answer. Completion is done by the worker's supervisor, so a plan stays `active` while no worker runs. A paused plan stays open too, until you resume it and the supervisor has handled its pending task events.
 
@@ -61,15 +62,48 @@ Once a plan is enqueued, a supervisor in the worker keeps it moving without you 
 | Usage limit                                                               | Waits for the limit to reset, then retries. This does not use up the retries.                  |
 | A task fails or is cancelled while others depend on it                    | Marks the dependents blocked and asks you what to do.                                          |
 | A real failure, a rejected verify, an escalated review, or a task that reports `blocked` or `partial` | Starts a **supervisor turn**: one agent run that sees the plan, its contract, the task's brief and result, and the end of its log. |
-| Every task settled                                                        | Completes the plan.                                                                            |
+| A conformance review found gaps in a task's PR                            | Starts a supervisor turn with the unmet requirements (see [Conformance review](#conformance-review)). |
+| Every task settled                                                        | Completes the plan and writes the [final report](#final-report).                               |
 
 In a turn the supervisor can retry a failed task, rewrite the brief of a pending task, add a dependency, append one small fix-up task (at most five per plan), and amend the contract, which is re-appended to every pending task's brief. It runs in the same sandbox as the dashboard assistant, so it needs the same setup ([sandboxing](sandboxing.md)).
 
 **What it asks you about.** It never cancels a running task, changes config, closes or merges PRs, or touches tasks outside the plan. For those, and whenever it is unsure, it records a question on the plan. A request for something it may not do becomes a question too.
 
+## Conformance review
+
+When a plan task opens a pull request, a reviewer agent checks it against the task's brief and the shared contract. It reads the brief, the contract, and the PR's diff (fetched with `gh pr diff`, so the GitHub CLI must be signed in on the worker), and returns a verdict:
+
+| Verdict             | Meaning                                                              |
+| ------------------- | -------------------------------------------------------------------- |
+| `conforms`          | Every requirement of the brief and contract is met.                  |
+| `gaps`              | Something the brief asks for is missing or done differently.         |
+| `violates_contract` | The PR breaks the shared contract (a name or interface other tasks rely on). |
+
+Each requirement is listed as `met`, `missing`, or `deviates`, with evidence from the diff. The verdict shows on the plan page under the task and is stored on the plan's timeline. The review is read-only and uses the supervisor's harness; it does not count as a supervisor turn. An answer that is not a valid verdict, or a diff that cannot be read, is recorded on the timeline and the task is not reviewed.
+
+On `gaps` or `violates_contract` the supervisor decides what to do: append a fix-up task, amend the contract, or ask you. This uses a normal supervisor turn, so `max_turns_per_task` and `max_supervisor_turns` apply: past a cap it asks you instead. Turn the review off with `conformance_review = false`.
+
+## Final report
+
+When a plan completes or is cancelled, DevIntern writes a markdown report once and stores it on the plan. It lists the goal; per task the outcome, PR (merged or open), conformance verdict, and deviations; the contract changes made during the run; the supervisor's actions; open follow-ups (failed tasks, open questions, PRs still to merge); and the total time and number of runs. A plan that ended with failed or cancelled tasks is reported as blocked, and a cancelled plan is reported with its status and reason.
+
+The report shows on the plan page, comes back from `get_plan`, and is sent as a `plan_report` [notification](notifications.md) to the inbox and any Slack, email, or webhook channel you configured.
+
 ## Questions
 
 Open questions show on the plan page as cards with answer buttons, or a free-text box (needs `act` access). Your answer goes to the next supervisor turn, which starts right away. An open question also appears in the dashboard [inbox](notifications.md), and reaches Slack, email, or a webhook if you configured them. A plan stays open while a question waits.
+
+A question can be answered from the dashboard or through MCP; whichever comes first closes it everywhere, and the plan records who answered (for example `dashboard:…` or `mcp`).
+
+## Attach from a terminal agent
+
+A coding agent connected to [`devintern mcp`](agent-skills.md#delegate-tasks-through-mcp) can follow a plan and relay its questions to you, so you do not need the dashboard open:
+
+1. `wait_for_plan` (`planId`, `timeoutSeconds`, at most 600) returns when the plan completes or is cancelled (with the final report), when a question opens, or when the timeout passes (`timedOut: true`, not a failure). A question that is already open returns at once; `afterQuestionId` skips ones already relayed.
+2. `list_plan_questions` shows the open questions with their options. The agent asks you, then calls `answer_plan_question` with your answer.
+3. The supervisor acts on the answer right away, and the agent waits again.
+
+The `devintern-delegate` [skill](agent-skills.md) teaches an agent when to use a plan instead of single tasks (three or more related tasks, or a shared contract), how to write the contract, and this loop.
 
 ## Pause, resume, and limits
 
@@ -83,6 +117,7 @@ All keys are optional and apply on the next worker reload.
 
 ```toml
 [orchestrator]
+conformance_review = true
 max_supervisor_turns = 10
 max_turns_per_task = 3
 max_auto_retries = 2
@@ -90,6 +125,7 @@ max_auto_retries = 2
 
 | Key                    | Default                       | What it does                                                                                  |
 | ---------------------- | ----------------------------- | --------------------------------------------------------------------------------------------- |
+| `conformance_review`   | `true`                        | Check each finished plan task's PR against its brief and the contract.                         |
 | `max_supervisor_turns` | `10`                          | Supervisor turns one plan may use. `0` makes it always ask.                                    |
 | `max_turns_per_task`   | `3`                           | Supervisor turns one task may use.                                                            |
 | `max_auto_retries`     | `2`                           | Automatic retries after a temporary failure. `0` turns them off.                              |
@@ -102,3 +138,4 @@ max_auto_retries = 2
 | A question says a supervisor turn could not run   | The agent sandbox is missing. Set one up, or `[assistant] allow_unsandboxed = true` ([assistant setup](dashboard-assistant.md)). |
 | The plan does not move and shows "paused"         | Press **Resume supervisor**.                                                                                |
 | The plan stays active though every task finished  | It waits for an open question; answer it.                                                                   |
+| A task shows no conformance verdict               | The review was off, the task opened no PR, or the diff could not be read: see the plan's timeline. Check `gh auth status` on the worker. |

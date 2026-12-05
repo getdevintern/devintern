@@ -10,9 +10,11 @@ import { InjectedTaskStore } from "../state/injected-tasks";
 import type { InjectedTask } from "../state/injected-tasks";
 import type { PlanQuestion } from "../state/plan-supervision";
 import { PlanStore } from "../state/plans";
-import type { Plan, PlanEvent, PlanStatus, PlanTask } from "../state/plans";
+import type { Plan, PlanEvent, PlanReportOutcome, PlanStatus, PlanTask } from "../state/plans";
 import { workspaceDbPath } from "../workspace/paths";
 import { readDelegatedTaskResult, taskResultOptions } from "../workspace/task-result";
+import { CONFORMANCE_VERDICT_EVENT, parseStoredVerdict } from "./conformance";
+import type { StoredVerdict } from "./conformance";
 import { readOrchestratorSettings } from "./plan-settings";
 import type { ReadTaskResultOptions } from "../workspace/task-result";
 
@@ -34,6 +36,8 @@ export interface PlanTaskView {
   dependencyState?: string;
   /** Plan tasks that failed or were cancelled and keep this task from starting. */
   blockedBy?: string[];
+  /** The latest conformance review of its pull request, once there is one. */
+  conformance?: StoredVerdict;
   /** Short result, once the task settled. */
   result?: {
     outcome: string;
@@ -89,6 +93,8 @@ export interface PlanView {
   warnings: string[];
   tasks: PlanTaskView[];
   events: PlanEvent[];
+  /** The final report, once the plan ended. */
+  report?: { markdown: string; outcome: PlanReportOutcome; createdAt: number };
 }
 
 /** A plan in the list view. */
@@ -203,6 +209,17 @@ function warningsOf(proposed: PlanEvent | null): string[] {
   return Array.isArray(detail) ? detail.filter((w): w is string => typeof w === "string") : [];
 }
 
+/** The newest stored verdict of each task, by task key. */
+function latestVerdicts(events: readonly PlanEvent[]): Map<string, StoredVerdict> {
+  const latest = new Map<string, StoredVerdict>();
+  for (const event of events) {
+    const taskKey = event.detail.taskKey;
+    const verdict = parseStoredVerdict(event);
+    if (typeof taskKey === "string" && verdict) latest.set(taskKey, verdict);
+  }
+  return latest;
+}
+
 /** Plans, newest first, with progress (no tasks or events). */
 export function listPlanSummaries(
   workspaceDir: string,
@@ -270,6 +287,8 @@ export function readPlanView(
       ),
     );
     const events = plans.events(plan.id, eventLimit);
+    const verdicts = latestVerdicts(plans.eventsOfKind(plan.id, CONFORMANCE_VERDICT_EVENT));
+    const report = plans.report(plan.id);
     const supervision = plans.supervision();
     const state = supervision.state(plan.id);
     const settings = readOrchestratorSettings(workspaceDir);
@@ -297,8 +316,20 @@ export function readPlanView(
         return localId ? { ...question, localId } : question;
       }),
       warnings: warningsOf(plans.firstEvent(plan.id, "proposed")),
-      tasks,
+      tasks: tasks.map((task) => {
+        const conformance = task.taskKey ? verdicts.get(task.taskKey) : undefined;
+        return conformance ? { ...task, conformance } : task;
+      }),
       events,
+      ...(report
+        ? {
+            report: {
+              markdown: report.markdown,
+              outcome: report.outcome,
+              createdAt: report.createdAt,
+            },
+          }
+        : {}),
     };
   } finally {
     plans.close();

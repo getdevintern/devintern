@@ -67,6 +67,27 @@ export function notifyPlanBlocked(
   });
 }
 
+/** The plan ended: its final report goes to the inbox and the delivery channels. */
+export function notifyPlanReport(
+  db: Database,
+  plan: NotifiedPlan,
+  report: { outcome: "completed" | "blocked" | "cancelled"; markdown: string },
+  now?: () => number,
+): void {
+  const verb = { completed: "is complete", blocked: "ended blocked", cancelled: "was cancelled" };
+  safely("plan-report", () => {
+    new NotificationEmitter(db, now).emit({
+      kind: "plan_report",
+      severity: "normal",
+      groupKey: `plan_report:${plan.id}`,
+      subject: `plan-report:${plan.id}`,
+      title: `Plan "${plan.title}" ${verb[report.outcome]}`,
+      body: report.markdown,
+      links: links(plan),
+    });
+  });
+}
+
 /** A question was answered (or closed): its notification is done. */
 export function resolvePlanQuestionNotification(
   db: Database,

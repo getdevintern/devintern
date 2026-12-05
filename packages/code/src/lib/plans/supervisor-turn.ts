@@ -69,7 +69,7 @@ export interface SupervisorTurnRun {
 
 /** How a turn ended. */
 export type SupervisorTurnResult =
-  | { ok: true; summary: string }
+  | { ok: true; summary: string; /** The agent's whole closing text. */ text: string }
   | { ok: false; usageLimit: UsageLimitError }
   | { ok: false; error: string };
 
@@ -134,7 +134,7 @@ export async function runSupervisorTurn(run: SupervisorTurnRun): Promise<Supervi
     } finally {
       run.signal?.removeEventListener("abort", kill);
     }
-    return { ok: true, summary: summaryOf(text) };
+    return { ok: true, summary: summaryOf(text), text };
   } catch (error) {
     if (error instanceof UsageLimitError) return { ok: false, usageLimit: error };
     return { ok: false, error: error instanceof Error ? error.message : String(error) };

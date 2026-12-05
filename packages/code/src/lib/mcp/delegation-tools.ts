@@ -38,7 +38,7 @@ import type { ErrorDetails } from "../cli/error-codes";
 import { codedError, errorResult, jsonResult, READ_ONLY, withToolError } from "./tool-result";
 import type { McpContext } from "./tool-result";
 
-type ToolExtra = RequestHandlerExtra<ServerRequest, ServerNotification>;
+export type ToolExtra = RequestHandlerExtra<ServerRequest, ServerNotification>;
 
 /** Longest `wait_for_tasks` call, in seconds; longer requests are cut to this. */
 export const MAX_MCP_WAIT_SECONDS = 600;
@@ -282,7 +282,7 @@ function registerDelegateTask(server: McpServer, ctx: McpContext): void {
 }
 
 /** Report progress every so often when the client sent a progress token. */
-function startWaitProgress(extra: ToolExtra, totalSeconds: number): () => void {
+export function startWaitProgress(extra: ToolExtra, totalSeconds: number): () => void {
   const token = extra._meta?.progressToken;
   if (token === undefined) return () => {};
   const started = Date.now();

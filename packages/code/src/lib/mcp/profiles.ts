@@ -38,6 +38,9 @@ const DELEGATE_TOOLS: ReadonlySet<string> = new Set([
   "get_plan",
   "list_plans",
   "cancel_plan",
+  "wait_for_plan",
+  "list_plan_questions",
+  "answer_plan_question",
 ]);
 
 export function isMcpProfile(value: string): value is McpProfile {
@@ -85,7 +88,9 @@ const DELEGATE_INSTRUCTIONS = [
   "a pending task (pass expectedEditCount from get_task), and cancel_task to stop one.",
   "For multi-task work with dependencies, propose_plan stores a draft plan (goal, shared contract,",
   "tasks with briefs and dependsOn); a person enqueues it from the dashboard, or enqueue_plan does",
-  "once they agree. Track it with get_plan, list_plans, and cancel_plan.",
+  "once they agree. Track it with get_plan, list_plans, and cancel_plan. Stay attached with",
+  "wait_for_plan (bounded waits): it returns on completion, on a new question, or on timeout; relay",
+  "open questions to the person (list_plan_questions) and pass their answer to answer_plan_question.",
   'Call get_overview for "how is the worker doing?" (queue, daemon health, and agent rate limits:',
   "when allPaused is true the agent subscription is rate-limited). This profile has no workspace",
   "config, run, log, or stats tools; restart the server with --profile full to inspect or configure the worker.",
@@ -111,6 +116,10 @@ const FULL_INSTRUCTIONS = [
   "tasks with briefs and dependsOn); a person enqueues it from the dashboard, or enqueue_plan does",
   "once they agree. Track it with get_plan, list_plans, and cancel_plan. A supervisor keeps an",
   "enqueued plan moving (retries, blocked dependents, judgment calls) and asks the person when",
-  "unsure; pause_plan and resume_plan stop and restart it.",
+  "unsure; pause_plan and resume_plan stop and restart it. Each finished task is checked against its",
+  "brief (conformance review) and a final report closes the plan; get_plan returns both. Stay attached",
+  "with wait_for_plan (bounded waits): it returns on completion, on a new question, or on timeout;",
+  "relay open questions to the person (list_plan_questions) and pass their answer to",
+  "answer_plan_question.",
   "Call get_usage_status before long work: when allPaused is true the agent subscription is rate-limited.",
 ].join(" ");

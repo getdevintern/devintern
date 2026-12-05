@@ -20,6 +20,7 @@ export const NOTIFICATION_KINDS = [
   "harness_limit_cleared",
   "plan_question",
   "plan_blocked",
+  "plan_report",
 ] as const;
 
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
