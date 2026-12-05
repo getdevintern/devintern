@@ -11,10 +11,12 @@
  * | POST   | `/api/plans/:id/pause`     | act   | pause the supervisor (no retries or turns)   |
  * | POST   | `/api/plans/:id/resume`    | act   | resume it                                    |
  * | POST   | `/api/plans/:id/questions/:qid/answer` | act | answer a question: `{ answer }`; the next supervisor turn starts at once |
+ * | POST   | `/api/plans/:id/instruct`  | act   | instruct the supervisor: `{ message }`; 409 on a draft, ended or paused plan |
  */
 
 import { cancelPlan } from "../plans/cancel-plan";
 import { answerPlanQuestion, setPlanPaused } from "../plans/plan-controls";
+import { instructPlanSupervisor } from "../plans/plan-instruct";
 import { enqueuePlan } from "../plans/enqueue-plan";
 import { listPlanSummaries, readPlanView } from "../plans/plan-view";
 import { PLAN_STATUSES } from "../state/plans";
@@ -22,7 +24,7 @@ import type { PlanStatus } from "../state/plans";
 import type { ApiResponse } from "./dashboard-api";
 
 const PLAN_PATH =
-  /^\/api\/plans\/(plan_[0-9a-f]{1,64})(\/enqueue|\/cancel|\/pause|\/resume|\/questions\/(\d{1,12})\/answer)?$/;
+  /^\/api\/plans\/(plan_[0-9a-f]{1,64})(\/enqueue|\/cancel|\/pause|\/resume|\/instruct|\/questions\/(\d{1,12})\/answer)?$/;
 
 /** `POST /api/plans/:id/enqueue` success body. */
 export interface PlanEnqueueResponse {
@@ -50,6 +52,13 @@ export interface PlanPauseResponse {
   planId: string;
   paused: boolean;
   changed: boolean;
+}
+
+/** `POST /api/plans/:id/instruct` success body. */
+export interface PlanInstructResponse {
+  planId: string;
+  instructionId: number;
+  status: "recorded";
 }
 
 /** `POST /api/plans/:id/questions/:qid/answer` success body. */
@@ -113,6 +122,8 @@ export class DashboardPlans {
       case "/pause":
       case "/resume":
         return this.pause(planId, actor, match[2] === "/pause");
+      case "/instruct":
+        return this.instruct(planId, actor, await readBody());
       case "/cancel":
         return this.cancel(planId, actor, await readBody());
       default:
@@ -126,6 +137,20 @@ export class DashboardPlans {
       return { status: outcome.code === "not_found" ? 404 : 409, body: { error: outcome.error } };
     }
     const body: PlanPauseResponse = { planId, paused, changed: outcome.changed };
+    return { status: 200, body };
+  }
+
+  private instruct(planId: string, actor: string, requestBody: unknown): ApiResponse {
+    const outcome = instructPlanSupervisor(this.workspaceDir, planId, requestBody, actor);
+    if (!outcome.ok) {
+      const status = { not_found: 404, not_active: 409, paused: 409, invalid: 422 }[outcome.code];
+      return { status, body: { error: outcome.error } };
+    }
+    const body: PlanInstructResponse = {
+      planId,
+      instructionId: outcome.instruction.id,
+      status: "recorded",
+    };
     return { status: 200, body };
   }
 

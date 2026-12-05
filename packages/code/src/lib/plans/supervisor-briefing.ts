@@ -1,7 +1,7 @@
 /** Gathers what a supervisor turn is told (see `supervisor-prompt.ts`). */
 
 import type { InjectedTaskStore } from "../state/injected-tasks";
-import type { PlanQuestion, PlanTrigger } from "../state/plan-supervision";
+import type { PlanInstruction, PlanQuestion, PlanTrigger } from "../state/plan-supervision";
 import type { Plan, PlanTask } from "../state/plans";
 import { workspaceDbPath } from "../workspace/paths";
 import { readDelegatedTaskResult, taskResultOptions } from "../workspace/task-result";
@@ -16,6 +16,8 @@ export interface BriefingInput {
   tasks: readonly PlanTask[];
   queue: InjectedTaskStore;
   triggers: readonly PlanTrigger[];
+  /** Instructions a person gave the supervisor, for this turn to handle. */
+  instructions?: readonly PlanInstruction[];
   questions: readonly PlanQuestion[];
   turn: { number: number; max: number };
 }
@@ -87,6 +89,10 @@ export function gatherBriefing(input: BriefingInput): SupervisorBriefing {
     })),
     focus: [...grouped].map(([task, triggers]) => focusBriefing(input, task, triggers)),
     planTriggers,
+    instructions: (input.instructions ?? []).map((entry) => ({
+      actor: entry.actor,
+      message: entry.message,
+    })),
     questions: [...input.questions],
     turn: input.turn,
   };

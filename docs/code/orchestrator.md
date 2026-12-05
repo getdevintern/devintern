@@ -4,7 +4,7 @@ sidebarLabel: "Plans"
 description: "Use when a piece of work needs several dependent DevIntern tasks. An agent proposes a plan with a goal, a shared contract, and tasks; you enqueue it in one step, a supervisor keeps it moving, and you follow it in the dashboard."
 section: "Automation"
 order: 1.6
-dateModified: 2026-12-04
+dateModified: 2026-12-05
 tags: ["plans", "orchestrator", "supervisor", "delegation", "dashboard", "mcp", "dependencies"]
 ---
 
@@ -42,10 +42,11 @@ Open **Plans** in the dashboard for each plan's progress (for example "3/7 done"
 
 | Tool          | Purpose                                                                                   |
 | ------------- | ----------------------------------------------------------------------------------------- |
-| `get_plan`    | The plan, its tasks with live status, results, PRs, and conformance verdicts, recent events, open questions, the final report once the plan ended, and whether the supervisor is paused. |
+| `get_plan`    | The plan, its tasks with live status, results, PRs, and conformance verdicts, recent events, open questions, the final report once the plan ended, the supervisor's state (`supervisor.state`) and its instructions with replies. |
 | `list_plans`  | Plans, newest first, optionally of one status (`draft`, `active`, `completed`, `cancelled`). |
 | `cancel_plan` | Withdraws pending tasks and leaves running ones alone; stop one with `cancel_task`.       |
 | `pause_plan`, `resume_plan` | Stop and restart the supervisor (see below).                                |
+| `instruct_plan_supervisor` | Give the supervisor an instruction (see [below](#instruct-the-supervisor)). |
 | `list_plan_questions`, `answer_plan_question`, `wait_for_plan` | Stay attached from a terminal agent (see [below](#attach-from-a-terminal-agent)). |
 
 A plan is **completed** once every task has settled, whether it succeeded, failed, or was cancelled, and nothing is waiting for an answer. Completion is done by the worker's supervisor, so a plan stays `active` while no worker runs. A paused plan stays open too, until you resume it and the supervisor has handled its pending task events.
@@ -68,6 +69,30 @@ Once a plan is enqueued, a supervisor in the worker keeps it moving without you 
 In a turn the supervisor can retry a failed task, rewrite the brief of a pending task, add a dependency, append one small fix-up task (at most five per plan), and amend the contract, which is re-appended to every pending task's brief. It runs in the same sandbox as the dashboard assistant, so it needs the same setup ([sandboxing](sandboxing.md)).
 
 **What it asks you about.** It never cancels a running task, changes config, closes or merges PRs, or touches tasks outside the plan. For those, and whenever it is unsure, it records a question on the plan. A request for something it may not do becomes a question too.
+
+### The supervisor panel
+
+The plan page has a **Supervisor** panel for an active plan. It shows what the supervisor is doing, the turns used against the cap (and a task's turns when it is close to its cap), its latest actions with their reasons, the **Pause supervisor** / **Resume supervisor** button, and a box to instruct it. The full timeline stays further down.
+
+| State                 | Meaning                                                              |
+| --------------------- | -------------------------------------------------------------------- |
+| `idle`                | Nothing needs the supervisor right now.                              |
+| `running a turn`      | A turn is running; the panel names the task or trigger it is on.     |
+| `waiting for you`     | A question is open and waits for your answer.                        |
+| `paused`              | No retries or turns until you resume.                                |
+| `usage-limited`       | Its harness is rate-limited; it resumes by itself at the time shown. |
+
+The same state is on `get_plan` (`supervisor.state`), and the **Plans** list shows it as a badge on each active plan (running, waiting for you, paused, usage-limited).
+
+### Instruct the supervisor
+
+Type an instruction in the panel (needs `act` access), for example "retry api, then tell ui to use the new client". A terminal agent or the dashboard assistant relays the same request with `instruct_plan_supervisor`.
+
+- The instruction is recorded with who gave it and handled in the next supervisor turn. A turn that is already running is not interrupted; the instruction waits for the next one.
+- The supervisor uses the same tools and rules as always. An instruction does not widen them: a request to cancel a running task, merge or close a PR, change config, or touch tasks outside the plan becomes a question for you.
+- It counts as a supervisor turn under `max_supervisor_turns`. Past the cap it records a question instead of running.
+- Its reply (what it did, or why it did not) shows under the instruction in the panel and on the timeline.
+- It is refused with a 409 (an error in MCP) on a draft, completed, or cancelled plan, and on a paused plan: resume it first. Each instruction is one turn and one reply, not a chat.
 
 ## Conformance review
 
@@ -102,6 +127,7 @@ A coding agent connected to [`devintern mcp`](agent-skills.md#delegate-tasks-thr
 1. `wait_for_plan` (`planId`, `timeoutSeconds`, at most 600) returns when the plan completes or is cancelled (with the final report), when a question opens, or when the timeout passes (`timedOut: true`, not a failure). A question that is already open returns at once; `afterQuestionId` skips ones already relayed.
 2. `list_plan_questions` shows the open questions with their options. The agent asks you, then calls `answer_plan_question` with your answer.
 3. The supervisor acts on the answer right away, and the agent waits again.
+4. When you want to change the running plan, the agent calls `instruct_plan_supervisor` with your words instead of editing tasks itself.
 
 The `devintern-delegate` [skill](agent-skills.md) teaches an agent when to use a plan instead of single tasks (three or more related tasks, or a shared contract), how to write the contract, and this loop.
 
@@ -137,5 +163,6 @@ max_auto_retries = 2
 | ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
 | A question says a supervisor turn could not run   | The agent sandbox is missing. Set one up, or `[assistant] allow_unsandboxed = true` ([assistant setup](dashboard-assistant.md)). |
 | The plan does not move and shows "paused"         | Press **Resume supervisor**.                                                                                |
+| An instruction is refused                         | The plan is a draft, ended, or paused. Enqueue or resume it first.                                          |
 | The plan stays active though every task finished  | It waits for an open question; answer it.                                                                   |
 | A task shows no conformance verdict               | The review was off, the task opened no PR, or the diff could not be read: see the plan's timeline. Check `gh auth status` on the worker. |
