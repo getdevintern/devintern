@@ -1,5 +1,31 @@
 # @devintern/code Changelog
 
+## [2.41.0] - 2026-12-05
+
+Page chats and onboarding release: you can discuss a run, PR or automation with the dashboard assistant and send PR change requests straight to the worker, automation runs list follow-up suggestions you delegate from the run page, setup can try DevIntern on your repo with suggested tasks and no sign-in, and only people with write access can trigger or steer follow-up runs on DevIntern PRs and MRs (DEV-214).
+
+### Added
+
+- **Assistant chats about a run, PR or automation**: **Ask** on a run page, a PR row or an automation page opens a page chat that explains a run, reviews a PR and its risk, and proposes follow-up tasks, with starter prompts such as "Why did this fail?" and "Review this PR". Page chats cannot change the config, need `admin` unless `[dashboard.access] page_chat_level = "act"`, and run on Claude Code. Each page lists its earlier chats. See `docs/code/dashboard-assistant.md#discuss-a-run-or-pr`
+- **Send PR change requests to DevIntern**: on an agent PR, the assistant drafts a change request as a card, and **Send to DevIntern** hands it straight to the worker, which addresses it like review feedback without a bot-mention comment, relay or GitHub App. **Also post as PR comment** optionally posts it as an ordinary comment first
+- **Suggestions from automation runs**: automation runs may end with a suggestions block, shown on the run page as `task`, `config` and `note` cards you **Delegate** (one or several, optionally one after another), **Discuss** with the assistant, or **Dismiss**. Tasks created from a run are listed under **Follow-ups** and show "Sourced from run #N"; `worker add` inside a run records it as the source, and `--parent-run <runId>` names another. See `docs/code/automations.md#suggestions-from-automation-runs`
+- **Try it on this repo first**: with no tracker token, `devintern worker init` can have your agent propose three small tasks from the repository (stored under `~/.devintern/try/<repo>/tasks`, not in your checkout), run the first one in your terminal with no sign-in, and then hand the rest to the worker. Agents use `worker init --non-interactive --tracker try --repo-from-cwd --json`. See `docs/code/quick-start.md#try-it-on-this-repo-first-no-tracker-needed`
+- **Setup defaults and agent reuse**: Enter at the tracker picker takes the default shown (GitHub Issues or GitLab when `origin` and a token allow it, otherwise Try it on this repo first), Enter at the Markdown query takes `status=todo`, and setup offers an already signed-in Codex, OpenCode or Cursor agent when Claude Code is not ready. On SSH or headless hosts, sign-in prints the address instead of calling `xdg-open`
+- **Setup events**: `devintern init` and `devintern worker init` send one anonymous event per setup step, tied together by a random per-run `setup_id`, including abandoned setups. `DEVINTERN_TELEMETRY_DISABLED=1` turns them off. See `docs/code/advanced-settings.md`
+
+### Fixed
+
+- **Only repository members with write access can trigger or steer follow-up runs (DEV-214)**: reviews and comments from people without GitHub `write`/`maintain`/`admin` or GitLab Developer access no longer start a run, and their feedback never reaches the agent. Fork PRs are not run. Upgrade if you run a worker on a public repository. See `docs/code/pr-follow-up.md#who-can-trigger-and-steer-a-follow-up`
+- **`resolve-conflicts` retries when the base advances after push**: if `main` moves while a resolution is pushed, the same run merges the new tip and tries again (up to three rounds) instead of failing; a base that keeps moving fails as `base-churn`
+- **Verify and review agents return a JSON verdict**: they are told not to report findings through Claude Code's `ReportFindings` tool, whose output never reached DevIntern and escalated the run
+- **Stacked PR conflicts are logged once**: a restack conflict handed to base sync logs its warning once instead of on every pass
+- **`container` sandbox listed in help and templates**: `--sandbox` help, workspace templates and docs now list `container` with `none`, `auto`, `native`, `nono` and `docker`
+
+### Technical
+
+- Worker-init unit tests are isolated from the host `GITHUB_TOKEN`
+- Offline e2e coverage for signed GitHub review webhooks running `address-review`, and for worker CI repair and merge-conflict resolution against the GitHub fake
+
 ## [2.40.0] - 2026-12-04
 
 Plans and MCP profiles release: an agent can propose a plan of dependent tasks with a shared contract that you enqueue in one step and follow on a new dashboard **Plans** page, `devintern mcp --profile delegate` trims the tool list for coding agents, agents can follow up on their proposals, and setup works on hosts without a service manager. Markdown task files with uppercase names now run.
