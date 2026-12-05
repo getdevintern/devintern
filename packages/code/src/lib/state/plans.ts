@@ -581,7 +581,7 @@ export function completeSettledPlans(db: Database, now: number = Date.now()): st
   const hasPlans = db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'plans'");
   if (!hasPlans.get()) return [];
   const hasSupervision = db
-    .query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'plan_supervisor'")
+    .query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'plan_turns_running'")
     .get();
   if (!hasSupervision) initSupervisionSchema(db);
   // A plan stays open while the supervisor still owes it work: a question
@@ -601,6 +601,9 @@ export function completeSettledPlans(db: Database, now: number = Date.now()): st
          )
          AND NOT EXISTS (
            SELECT 1 FROM plan_triggers t WHERE t.plan_id = p.id AND t.handled_at IS NULL
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM plan_instructions i WHERE i.plan_id = p.id AND i.handled_at IS NULL
          )
          AND NOT EXISTS (
            SELECT 1 FROM plan_events e

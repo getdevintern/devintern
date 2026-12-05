@@ -36,6 +36,7 @@ Delegate tasks one by one when they are independent. Use a **plan** (`propose_pl
 | Enqueue (after the user agrees) | `enqueue_plan`; with `[mcp] allow_direct_delegation = false` the user presses **Enqueue** in the dashboard instead |
 | Follow | `get_plan` (tasks, conformance verdicts, open questions, final report), `list_plans`, `pause_plan`, `resume_plan`, `cancel_plan` |
 | Stay attached | `wait_for_plan`, `list_plan_questions`, `answer_plan_question` |
+| Change a running plan | `instruct_plan_supervisor` with the user's words (the supervisor acts within its rules and asks when unsure; refused on a draft, ended or paused plan) |
 
 **Write the contract** as short Markdown every task must honor: the exact names, file paths, function signatures, data shapes, error behavior and decisions that more than one task depends on. Make each rule checkable ("export `RetryPolicy` from `src/retry.ts` with `maxAttempts: number`"), not vague ("use a sensible retry policy"). It is appended to every brief, and the conformance review checks each pull request against it, so put in it only what you want enforced. Each task still needs its own self-contained brief with an Acceptance section; the contract does not replace it. Show the user the plan and its warnings before enqueueing, and enqueue only after they agree.
 

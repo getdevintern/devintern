@@ -3,6 +3,8 @@ import { ExternalLink } from "lucide-react";
 
 import { EmptyState, StatusPill } from "@/components/shared";
 import { describeEvent, isSupervisorAction } from "@/components/plans/plan-events";
+import { SupervisorPanel } from "@/components/plans/SupervisorPanel";
+import type { InstructHandler } from "@/components/plans/SupervisorPanel";
 import {
   ConformancePill,
   PlanStatusPill,
@@ -20,6 +22,7 @@ import {
   answerQuestion,
   cancelPlan,
   dependencyOutline,
+  instructSupervisor,
   pausePlan,
   planUrl,
   resumePlan,
@@ -114,6 +117,7 @@ export function PlanDetail({
   onCancel,
   onTogglePause,
   onAnswer,
+  onInstruct,
   cancelNotice,
   cancelDisabled,
   cancelHint,
@@ -123,6 +127,8 @@ export function PlanDetail({
   /** Pause the supervisor, or resume it when the plan is paused. */
   onTogglePause?: () => void;
   onAnswer?: AnswerHandler;
+  /** Send an instruction to the supervisor. */
+  onInstruct?: InstructHandler;
   cancelNotice?: string | null;
   cancelDisabled?: boolean;
   cancelHint?: string;
@@ -138,18 +144,6 @@ export function PlanDetail({
         </span>
         {plan.paused ? <StatusPill tone="warning">paused</StatusPill> : null}
         <div className="ml-auto flex items-center gap-2">
-          {plan.status === "active" && onTogglePause ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={cancelDisabled}
-              title={cancelHint}
-              onClick={onTogglePause}
-            >
-              {plan.paused ? "Resume supervisor" : "Pause supervisor"}
-            </Button>
-          ) : null}
           {open && onCancel ? (
             <Button
               type="button"
@@ -165,10 +159,13 @@ export function PlanDetail({
         </div>
       </header>
       {plan.status === "active" ? (
-        <p data-testid="supervisor-usage" className="text-xs text-muted-foreground">
-          Supervisor: {plan.supervisor.turns} of {plan.supervisor.maxTurns} turns used
-          {plan.paused ? " · paused: no retries or turns until resumed" : ""}
-        </p>
+        <SupervisorPanel
+          plan={plan}
+          onTogglePause={onTogglePause}
+          onInstruct={onInstruct}
+          disabled={cancelDisabled}
+          hint={cancelHint}
+        />
       ) : null}
       <QuestionCards
         questions={plan.questions}
@@ -269,12 +266,18 @@ function LivePlan({ planId }: { planId: string }) {
     refresh();
     return result.ok ? null : result.error;
   };
+  const instruct: InstructHandler = async (message) => {
+    const result = await instructSupervisor(planId, message);
+    refresh();
+    return result.ok ? null : result.error;
+  };
   return (
     <PlanDetail
       plan={data}
       onCancel={() => void cancel()}
       onTogglePause={() => void togglePause()}
       onAnswer={answer}
+      onInstruct={instruct}
       cancelNotice={notice}
       cancelDisabled={busy || !gate.allowed}
       cancelHint={gate.hint}
@@ -284,7 +287,12 @@ function LivePlan({ planId }: { planId: string }) {
 
 export function PlanDetailView({ planId }: { planId: string }) {
   if (isDemoMode()) {
-    return <EmptyState title="Plans are not part of the demo" body="Try DevIntern on your repo." />;
+    return (
+      <EmptyState
+        title="The orchestrator is not part of the demo"
+        body="Try DevIntern on your repo."
+      />
+    );
   }
   return <LivePlan planId={planId} />;
 }

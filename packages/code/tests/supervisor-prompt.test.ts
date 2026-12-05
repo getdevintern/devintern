@@ -7,6 +7,7 @@ test("failure text, trigger details and answers are framed as untrusted data", (
     plan: { id: "p1", title: "T", goal: "G", contract: "C" },
     tasks: [],
     planTriggers: ["PLAN-TRIGGER-TEXT"],
+    instructions: [],
     questions: [
       {
         status: "answered",
