@@ -14,7 +14,7 @@ Delegation hands a piece of agreed implementation work to a DevIntern worker tha
 
 To delegate by hand without a terminal, use **New task** in the [dashboard](dashboard.md#delegate-a-task). It takes the same repository, title, and Markdown description, applies the same validation and idempotency rules, and returns the same task key and status.
 
-Coding agents can install the [devintern-delegate skill](agent-skills.md), which follows the steps on this page: repository selection, self-contained briefs, idempotent submission, and bounded waiting for results. For the whole workflow from a Claude Code, Codex, or Cursor session, see [Hand Work Off from Your Coding Agent](agent-handoff.md). For work that splits into several dependent tasks, see [Plans](orchestrator.md).
+Coding agents can install the [devintern-delegate skill](agent-skills.md), which follows the steps on this page: repository selection, self-contained briefs, idempotent submission, and bounded waiting for results. For the whole workflow from a Claude Code, Codex, or Cursor session, see [Hand Work Off from Your Coding Agent](agent-handoff.md). For work that splits into several dependent tasks, see [Orchestrator](orchestrator.md).
 
 ## Before you delegate
 

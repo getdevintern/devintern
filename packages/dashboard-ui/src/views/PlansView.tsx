@@ -68,8 +68,8 @@ function LivePlans() {
     return (
       <EmptyState
         icon={ListTree}
-        title="No plans yet"
-        body="Ask the assistant, or a coding agent connected to `devintern mcp`, to plan a piece of work. A plan appears here once it is proposed."
+        title="The orchestrator has nothing running"
+        body="Ask the assistant, or a coding agent connected to `devintern mcp`, to plan a piece of work. Each plan it runs appears here with its supervisor state, and you open one to instruct the supervisor."
       />
     );
   }
@@ -81,8 +81,8 @@ export function PlansView() {
     return (
       <EmptyState
         icon={ListTree}
-        title="Plans are not part of the demo"
-        body="Plans group dependent tasks under one goal. Try DevIntern on your repo to see them."
+        title="The orchestrator is not part of the demo"
+        body="The orchestrator runs plans: dependent tasks under one goal, with a supervisor you can steer. Try DevIntern on your repo to see them."
       />
     );
   }
