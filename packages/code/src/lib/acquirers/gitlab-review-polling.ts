@@ -240,17 +240,28 @@ export class GitLabReviewPollingAcquirer implements Acquirer {
     client: GitLabPollingClient,
   ): Promise<GitLabPollingSnapshot["feedback"]> {
     const candidates: GitLabPollingSnapshot["feedback"] = [];
+    const levels = new Map<number, Promise<number | null>>();
     for (const feedback of snapshot.feedback) {
       if (new Date(feedback.createdAt).getTime() < mr.createdAt) continue;
       if (this.allowlist.size > 0 && !this.allowlist.has(feedback.author.username.toLowerCase())) {
         continue;
       }
       if (this.options.queue.hasProcessed(SOURCE, this.eventId(mr, feedback.noteId))) continue;
-      const assigned = snapshot.assignedReviewerIds.includes(feedback.author.id);
-      const accessLevel = assigned
-        ? 30
-        : await client.getMemberAccessLevel(mr.projectId ?? mr.projectPath, feedback.author.id);
-      if (accessLevel === null || accessLevel < 30) continue;
+      // Developer-or-higher only; an unknown level (lookup failed) is skipped
+      // and evaluated again next cycle. One lookup per author per MR per cycle.
+      let pending = levels.get(feedback.author.id);
+      if (!pending) {
+        pending = client.getMemberAccessLevel(mr.projectId ?? mr.projectPath, feedback.author.id);
+        levels.set(feedback.author.id, pending);
+      }
+      const accessLevel = await pending;
+      if (accessLevel === null || accessLevel < 30) {
+        console.log(
+          `⛔ [${this.name}] ignoring note by @${feedback.author.username} on ` +
+            `${mr.projectPath}!${mr.changeNumber}: not a Developer-or-higher member`,
+        );
+        continue;
+      }
       candidates.push(feedback);
     }
     return candidates;

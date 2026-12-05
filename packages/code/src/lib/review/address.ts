@@ -820,6 +820,27 @@ export async function addressReview(
   if (!prepared) return;
   const { prompt, commitSummary } = prepared;
 
+  // Fork PRs: the worktree below fetches and pushes `origin/<head ref>`, i.e. a
+  // branch of the base repository. A fork branch that shares its name with an
+  // upstream branch (`main`, `release/*`) would make this run edit and push
+  // that upstream branch. Refuse before any checkout; feedback was already
+  // gated, so only an authorized user's request gets the explanation.
+  if (adapter.forkHeadRepo) {
+    const reason =
+      `${changeKind} #${prNumber} comes from ${adapter.forkHeadRepo}; DevIntern does not run ` +
+      "on fork branches because it would push to a branch of this repository";
+    console.warn(`⛔ Refusing to run: ${reason}`);
+    await adapter
+      .postRefusal?.(
+        `DevIntern did not run on this ${changeKind}: its branch \`${pr.head.ref}\` lives in ` +
+          `${adapter.forkHeadRepo}, and the agent only pushes to branches of this repository, ` +
+          "never to a branch of the same name here. Please apply the change on the fork yourself.",
+      )
+      .catch(() => {});
+    endRun("failed", reason, { failure: { outcomeClass: "review_hold", stage: "fork_pr" } });
+    return;
+  }
+
   // Prepare the review worktree
   console.log(`\n🌿 Preparing review worktree for branch: ${pr.head.ref}`);
 

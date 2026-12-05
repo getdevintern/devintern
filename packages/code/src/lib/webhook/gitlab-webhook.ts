@@ -209,6 +209,48 @@ function lifecycleMergeDetails(payload: Record<string, unknown>): AgentPrMergeDe
   };
 }
 
+/**
+ * Gate a note delivery: only a Developer-or-higher member may start a run. An
+ * outsider is logged and ignored, with no comment or reaction. A failed lookup
+ * throws (fail closed): the delivery stays retryable and is evaluated again.
+ */
+export async function noteAuthorMayTrigger(
+  payload: Record<string, unknown>,
+  target: AgentPr,
+): Promise<boolean> {
+  const user = (payload.user ?? {}) as { id?: unknown; username?: unknown };
+  const label = `${target.projectPath}!${target.changeNumber}`;
+  const username = typeof user.username === "string" ? user.username : "unknown";
+  if (typeof user.id !== "number") {
+    console.log(`⛔ Ignoring note on ${label}: the payload names no author`);
+    return false;
+  }
+  const resolved = resolveGitLabCodeHostConfig(target.instanceUrl);
+  if (!resolved.ok) throw new Error(resolved.message);
+  const client = new GitLabReviewsClient(resolved.token, resolved.instanceUrl, {
+    caFile: resolved.caFile,
+    proxy: resolved.proxy,
+  });
+  let level: number | null;
+  try {
+    level = await client.getMemberAccessLevelOrThrow(
+      target.projectId ?? target.projectPath,
+      user.id,
+    );
+  } catch (error) {
+    console.warn(
+      `⚠️  Could not verify access for @${username} on ${label}: ${(error as Error).message}; ` +
+        "not starting a run (will be evaluated again on redelivery)",
+    );
+    throw error;
+  }
+  if (level === null || level < 30) {
+    console.log(`⛔ Ignoring note on ${label} by @${username}: not a Developer-or-higher member`);
+    return false;
+  }
+  return true;
+}
+
 async function processGitLabEvent({ event, target }: QueuedGitLabWebhook): Promise<void> {
   const serializationKey = `${target.instanceUrl}:${target.projectPath}!${target.changeNumber}`;
   if (event.kind === "lifecycle") {
@@ -233,6 +275,7 @@ async function processGitLabEvent({ event, target }: QueuedGitLabWebhook): Promi
   }
 
   if (event.kind === "feedback") {
+    if (!(await noteAuthorMayTrigger(event.payload, target))) return;
     const result = await runAddressReviewUrlViaCli(target.webUrl, serializationKey, {
       cwd: process.cwd(),
       env: process.env,

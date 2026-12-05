@@ -593,6 +593,9 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
           );
           return result.data ?? [];
         },
+        // Throwing variant: the poller fails closed and retries next cycle.
+        userHasPushAccess: (repo, login) =>
+          gh(repo).userHasPushAccessOrThrow(ownerOf(repo), nameOf(repo), login),
         fetchBranchHeadSha: branchHeadShaFetcher(gh, isGitHubNotFound),
         listOpenPullRequests: async (repo, etag) => {
           try {
@@ -727,6 +730,8 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
           postComment: async (prNumber, body) => {
             await gh(slug).postPullRequestComment(repoOwner, repoName, prNumber, body);
           },
+          userHasPushAccess: (login) =>
+            gh(slug).userHasPushAccessOrThrow(repoOwner, repoName, login),
           fetchReviewsSince: (sinceIso) =>
             collectReviewsSince(reviewFeedGitHub(gh(slug), slug), sinceIso),
         },

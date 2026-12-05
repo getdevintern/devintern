@@ -181,8 +181,8 @@ describe("review worktree held by another live job", () => {
         number: 7,
         state: "open",
         html_url: "https://github.com/acme/widgets/pull/7",
-        head: { ref: "feature/shared" },
-        base: { ref: "main" },
+        head: { ref: "feature/shared", repo: { full_name: "acme/widgets" } },
+        base: { ref: "main", repo: { full_name: "acme/widgets" } },
       },
       repository: { full_name: "acme/widgets" },
     } as unknown as PullRequestReviewEvent;

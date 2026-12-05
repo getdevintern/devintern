@@ -116,11 +116,11 @@ describe("GitLabReviewPollingAcquirer", () => {
     expect(run.membershipCalls).toBe(1);
   });
 
-  test("assigned reviewers qualify without a membership lookup", async () => {
+  test("assigned reviewers still need Developer access", async () => {
     const run = harness({ snapshot: snapshot({ assignedReviewerIds: [8] }), access: null });
     await run.acquirer.tick();
-    expect(run.addressCalls).toBe(1);
-    expect(run.membershipCalls).toBe(0);
+    expect(run.addressCalls).toBe(0);
+    expect(run.membershipCalls).toBe(1);
   });
 
   test("fails closed for unknown or insufficient permissions and honors the allowlist", async () => {
