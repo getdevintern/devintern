@@ -29,10 +29,11 @@ When someone requests changes or leaves new inline comments on a PR the worker c
 
 ### Who can trigger and steer a follow-up
 
-Only people with write access to the repository can start a follow-up run or supply feedback to one: GitHub `write`, `maintain`, or `admin`, and GitLab Developer or higher. Reviews and comments from anyone else (GitHub `read` or `triage`, GitLab Guest or Reporter) are ignored. The worker logs the author and the PR or MR, and posts no comment or reaction. Bot accounts are ignored as before.
+Only people with write access to the repository can start a follow-up run or supply feedback to one: GitHub `write`, `maintain`, or `admin`, and GitLab Developer or higher. Reviews and comments from anyone else (GitHub `read` or `triage`, GitLab Guest or Reporter) are ignored. The worker logs the author and the PR or MR, and posts no comment or reaction. Bot accounts are held to a stricter rule (see below).
 
 - Feedback is filtered the same way when a run loads it: an outsider's review or comment never reaches the agent, even when a maintainer started the run. Write access is checked when the run starts, so an author whose access was removed no longer counts.
-- If the permission check fails (for example a GitHub outage), nothing starts and the review is evaluated again on the next poll or webhook retry.
+- If the permission check fails (for example a GitHub outage), nothing starts and the review is evaluated again on the next poll or webhook retry. A run that has already started and cannot verify an author fails and is retried, instead of continuing without that author's comments.
+- **Bots.** Feedback from a GitHub App or other bot account is trusted only when it comes from the worker's own bot identity (including `GITHUB_BOT_ALIASES`) or from a login listed in `GITHUB_TRUSTED_BOTS` (comma-separated, for example `my-review-app[bot]`). Any other bot is ignored and logged like an outsider, so installing an App on the repository does not let it steer the agent.
 - The threshold is not configurable.
 - **Fork PRs.** The agent only pushes to branches of the repository it works on, so it does not run on a PR whose branch lives in a fork. It logs the reason and, for a request from someone with write access, comments once on the PR.
 

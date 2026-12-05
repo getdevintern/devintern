@@ -13,7 +13,7 @@ import { botMentionCandidates, mentionsAnyBot, mentionsBot } from "../../acquire
 import { isBotAuthored } from "../../review/mention-trigger";
 import type { MentionTrigger } from "../../review/mention-trigger";
 import { isGitHubNotFound } from "./github-errors";
-import { AuthorGate, isBotLogin } from "../../review/author-gate";
+import { AuthorGate } from "../../review/author-gate";
 /**
  * Metadata of the review a run will act on.
  */
@@ -41,7 +41,7 @@ async function fetchAuthorizedReviews(
 ): Promise<RawReview[]> {
   const kept: RawReview[] = [];
   for (const review of await client.getReviews(owner, repo, prNumber)) {
-    if (isBotLogin(review.user.login) || (await gate.isAuthorized(review.user.login))) {
+    if (await gate.authorizeOrThrow(review.user.login)) {
       kept.push(review);
     } else if (review.state === "CHANGES_REQUESTED" || review.state === "COMMENTED") {
       console.log(
@@ -299,7 +299,7 @@ async function loadMention(
 
 /** Whether the mention's author may steer a run; logs why not. */
 async function mentionAuthorized(gate: AuthorGate, item: MentionItem): Promise<boolean> {
-  if (await gate.isAuthorized(item.author)) return true;
+  if (await gate.authorizeOrThrow(item.author)) return true;
   console.log(
     `⛔ Ignoring ${MENTION_KIND_LABEL[item.trigger.kind]} ${item.trigger.id} by @${item.author}: ` +
       "no write access to the repository",
@@ -307,14 +307,17 @@ async function mentionAuthorized(gate: AuthorGate, item: MentionItem): Promise<b
   return false;
 }
 
-/** Keep comments by bots and by authors with write access (one lookup per author). */
+/**
+ * Keep comments by trusted bots and by authors with write access (one lookup
+ * per author). A failed lookup throws rather than dropping the comments.
+ */
 async function keepAuthorized<T extends { user: { login: string } }>(
   gate: AuthorGate,
   comments: T[],
 ): Promise<T[]> {
   const kept: T[] = [];
   for (const comment of comments) {
-    if (isBotLogin(comment.user.login) || (await gate.isAuthorized(comment.user.login))) {
+    if (await gate.authorizeOrThrow(comment.user.login)) {
       kept.push(comment);
     }
   }
@@ -583,9 +586,16 @@ export async function createGitHubReviewAdapter(
   const pr = await githubClient.getPullRequest(owner, repo, prNumber);
   if (pr.state !== "open") throw new Error(`PR is ${pr.state}, not open. Cannot address review.`);
   // Only authors with write access may supply feedback; one lookup per author.
+  // Resolve the bot identity once: it decides whether a commented review run
+  // triggers at all, whether a stray inline comment is an explicit ask, and
+  // which bot is trusted as a feedback author. Aliases (GITHUB_BOT_ALIASES)
+  // extend the resolvable identity — e.g. the relay App's login, whose private
+  // key is not available locally.
+  const botNames = botMentionCandidates(await githubClient.getBotUsername(owner, repo));
   const gate = new AuthorGate(
     (login) => githubClient.userHasPushAccessOrThrow(owner, repo, login),
     `${repoSlug}#${prNumber}`,
+    botNames,
   );
   let processedComments: ProcessedReviewComment[] = [];
   let processedConversationComments: ProcessedConversationComment[] = [];
@@ -602,13 +612,6 @@ export async function createGitHubReviewAdapter(
     },
     async loadFeedback() {
       console.log("\n🔎 Looking for actionable review feedback...");
-
-      // Resolve the bot identity once: it decides whether a commented review run
-      // triggers at all and whether a stray inline comment is an explicit ask.
-      // Aliases (GITHUB_BOT_ALIASES) extend the resolvable identity — e.g. the
-      // relay App's login, whose private key is not available locally.
-      const botName = await githubClient.getBotUsername(owner, repo);
-      const botNames = botMentionCandidates(botName);
 
       // A mention-triggered run addresses the mention itself, even on a PR
       // with no reviews. Both the mention and the review come only from

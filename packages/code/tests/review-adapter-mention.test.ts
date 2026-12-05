@@ -344,7 +344,7 @@ describe("GitHub adapter author gate", () => {
     expect(await (await adapterFor()).loadFeedback()).toBeNull();
   });
 
-  test("a failed permission lookup excludes the author without failing the run", async () => {
+  test("a failed permission lookup fails the run retryably instead of ignoring the author", async () => {
     spyOn(GitHubReviewsClient.prototype, "userHasPushAccessOrThrow").mockRejectedValue(
       new Error("GitHub 503"),
     );
@@ -357,7 +357,9 @@ describe("GitHub adapter author gate", () => {
         user: { login: "alice" },
       },
     ];
-    expect(await (await adapterFor()).loadFeedback()).toBeNull();
+    await expect((await adapterFor()).loadFeedback()).rejects.toThrow(
+      /Could not verify write access/,
+    );
   });
 
   test("an @mention by an author without write access is ignored", async () => {

@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
+import { AuthorLookupError } from "../src/lib/review/author-gate";
+import { classifyWebhookError } from "../src/lib/webhook/webhook-errors";
 import { forkHeadRepoName } from "../src/lib/review/fork-head";
 import { keepAuthorizedComments, refuseForkReview } from "../src/lib/webhook/review-guards";
 import { noteAuthorMayTrigger } from "../src/lib/webhook/gitlab-webhook";
@@ -56,20 +58,49 @@ describe("refuseForkReview", () => {
   });
 });
 
+const PR = { owner: "acme", repo: "widgets", prNumber: 7 };
+
 describe("keepAuthorizedComments", () => {
   const comments = [
     { id: 1, user: { login: "writer" } },
     { id: 2, user: { login: "outsider" } },
     { id: 3, user: { login: "flaky" } },
   ];
-  test("keeps writers only; a failed lookup excludes", async () => {
-    const { stub } = client({ writer: true, outsider: false, flaky: new Error("boom") });
-    const kept = await keepAuthorizedComments(stub, "acme", "widgets", 7, comments);
+  test("keeps writers and drops outsiders silently", async () => {
+    const { stub } = client({ writer: true, outsider: false });
+    const kept = await keepAuthorizedComments(stub, PR, comments.slice(0, 2));
     expect(kept.map((c) => c.id)).toEqual([1]);
+  });
+  test("a failed lookup throws a retryable error instead of dropping comments", async () => {
+    const { stub } = client({ writer: true, outsider: false, flaky: new Error("boom (404)") });
+    const error = await keepAuthorizedComments(stub, PR, comments).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(AuthorLookupError);
+    expect(classifyWebhookError(error)).toBe("transient");
+  });
+  describe("bot authors", () => {
+    const bots = [
+      { id: 10, user: { login: "devintern[bot]" } },
+      { id: 11, user: { login: "other-app[bot]" } },
+      { id: 12, user: { login: "allowed-app[bot]" } },
+    ];
+    afterEach(() => {
+      delete process.env.GITHUB_TRUSTED_BOTS;
+    });
+    test("own bot kept, other bot denied", async () => {
+      const { stub } = client({});
+      const kept = await keepAuthorizedComments(stub, PR, bots, ["devintern[bot]"]);
+      expect(kept.map((c) => c.id)).toEqual([10]);
+    });
+    test("allowlisted bot kept", async () => {
+      process.env.GITHUB_TRUSTED_BOTS = "allowed-app[bot], x[bot]";
+      const { stub } = client({});
+      const kept = await keepAuthorizedComments(stub, PR, bots, ["devintern[bot]"]);
+      expect(kept.map((c) => c.id)).toEqual([10, 12]);
+    });
   });
   test("an outsider-only set yields nothing", async () => {
     const { stub } = client({});
-    expect(await keepAuthorizedComments(stub, "acme", "widgets", 7, [comments[1]])).toEqual([]);
+    expect(await keepAuthorizedComments(stub, PR, [comments[1]])).toEqual([]);
   });
 });
 
