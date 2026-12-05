@@ -164,8 +164,18 @@ export async function runWorkerInitSteps(
 
 /** Stop a flags run with a validation failure; a wrong-language query gets its fix. */
 function failFlags(run: FlagsRun, failure: PlanFailure): false {
-  const nextSteps =
-    failure.code === "invalid_query"
+  const rerun = initRerunCommand(run.args, rerunContext(run, run.draft?.envFilePath));
+  const nextSteps = failure.missing?.includes("MARKDOWN_TASKS_DIR")
+    ? [
+        {
+          id: "retry",
+          message:
+            "Set MARKDOWN_TASKS_DIR to the folder for the Markdown task files (it is created if " +
+            "missing), or run this inside a checkout with --repo-from-cwd to default it to ./tasks",
+          command: `MARKDOWN_TASKS_DIR=$PWD/tasks ${rerun}`,
+        },
+      ]
+    : failure.code === "invalid_query"
       ? [
           {
             id: "fix-query",
@@ -178,6 +188,7 @@ function failFlags(run: FlagsRun, failure: PlanFailure): false {
       : [];
   Object.assign(run.report, {
     tracker: failure.tracker ?? null,
+    taskQuery: run.args.taskQuery?.trim() || null,
     error: failure.error,
     code: failure.code,
     ...(failure.missing ? { missing: failure.missing } : {}),

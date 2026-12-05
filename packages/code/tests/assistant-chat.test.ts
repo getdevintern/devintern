@@ -804,6 +804,7 @@ describe("harness launcher", () => {
       sandbox: ResolvedSandbox | null,
       allowUnsandboxed: boolean,
       harnessName = "claude-code",
+      pageChat = false,
     ): Promise<{ spawned?: SpawnAgentOptions; error: Error; mcpConfig?: unknown }> {
       stubCli("exit 0");
       process.env.CODEX_CLI_PATH = join(dir, "claude-stub.sh");
@@ -825,6 +826,7 @@ describe("harness launcher", () => {
         policy: { writablePaths: [join(dir, "chat")], readablePaths: [dir] },
         mcpServers: MCP_SERVERS,
         allowUnsandboxed,
+        pageChat,
         onEvent: () => {},
       }).then(
         () => new Error("launch did not fail"),
@@ -832,6 +834,42 @@ describe("harness launcher", () => {
       );
       return { spawned, error, mcpConfig };
     }
+
+    test("a page chat's agent does not inherit workspace secrets from process.env", async () => {
+      // The worker merges the workspace .env into process.env (applyWorkspaceProcessEnv).
+      const merged = {
+        JIRA_API_TOKEN: "secret-from-env-file",
+        SLACK_BOT_TOKEN: "xoxb-secret",
+        DEVINTERN_LICENSE_KEY: "license-secret",
+        ANTHROPIC_API_KEY: "agent-auth",
+        GITHUB_TOKEN: "gh-token",
+      };
+      const saved = Object.fromEntries(Object.keys(merged).map((k) => [k, process.env[k]]));
+      Object.assign(process.env, merged);
+      try {
+        const page = await launch(fakeSandbox("nono"), false, "claude-code", true);
+        expect(page.error.message).toBe("spawn stub");
+        const env = page.spawned!.spawnOptions!.env!;
+        for (const name of ["JIRA_API_TOKEN", "SLACK_BOT_TOKEN", "DEVINTERN_LICENSE_KEY"]) {
+          expect(env[name]).toBeUndefined();
+        }
+        // What the agent and `gh` need stays.
+        expect(env.ANTHROPIC_API_KEY).toBe("agent-auth");
+        expect(env.GITHUB_TOKEN).toBe("gh-token");
+        expect(env.PATH).toBe(process.env.PATH);
+        expect(env.HOME).toBe(process.env.HOME);
+        expect(env.CLAUDE_CODE_CLI_PATH).toBe(process.env.CLAUDE_CODE_CLI_PATH);
+        // A workspace chat (admin only) keeps inheriting the full environment.
+        const workspace = await launch(fakeSandbox("nono"), false);
+        const inherited = workspace.spawned!.spawnOptions!.env ?? process.env;
+        expect(inherited.JIRA_API_TOKEN).toBe("secret-from-env-file");
+      } finally {
+        for (const [k, v] of Object.entries(saved)) {
+          if (v === undefined) delete process.env[k];
+          else process.env[k] = v;
+        }
+      }
+    });
 
     test("nono runs the turn without prompts under the chat-dir policy", async () => {
       const sandbox = fakeSandbox("nono");

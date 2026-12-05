@@ -57,6 +57,8 @@ import { repoGitHubSlug } from "../workspace/env";
 import { injectedTaskHasRun } from "../workspace/injected-task-runs";
 import { workspaceConfigPath } from "../workspace/paths";
 import type { ApiResponse, DashboardData } from "./dashboard-api";
+import { checkLineage, markDelegatedSuggestion } from "./dashboard-run-suggestions";
+import type { StoredRunSuggestion } from "../state/run-suggestions";
 import { loadDashboardWorkspaceConfig } from "./dashboard-workspace";
 
 /**
@@ -94,6 +96,10 @@ export interface DashboardTaskRequest {
   dependencyMode?: DependencyMode;
   /** Files decoded from base64, saved next to the prompt. */
   attachments?: InjectedAttachment[];
+  /** Run this task follows up on (recorded as the task's `parent_run_id`). */
+  parentRunId?: number;
+  /** Suggestion of {@link parentRunId} this task delegates; marked `delegated` once queued. */
+  suggestionId?: string;
 }
 
 /** `GET /api/tasks/options`: choices for the "New task" advanced options. */
@@ -148,6 +154,8 @@ export interface DashboardTaskResponse {
   repo: string;
   status: string;
   deduplicated: boolean;
+  /** The suggestion this task delegated, after it was marked. */
+  suggestion?: StoredRunSuggestion;
 }
 
 export type ParsedDashboardTaskRequest =
@@ -202,8 +210,8 @@ export function parseDashboardTaskRequest(raw: unknown): ParsedDashboardTaskRequ
   }
   const agent = parseAgentFields(raw);
   if (!agent.ok) return agent;
-  const dependencies = parseDependencyFields(raw);
-  if (!dependencies.ok) return dependencies;
+  const links = parseLinkFields(raw);
+  if (!links.ok) return links;
   const attachments = parseAttachments(raw.attachments);
   if (!attachments.ok) return attachments;
   return {
@@ -215,10 +223,48 @@ export function parseDashboardTaskRequest(raw: unknown): ParsedDashboardTaskRequ
       body: description,
       ...(typeof idempotencyKey === "string" ? { idempotencyKey } : {}),
       ...(Object.keys(agent.value).length > 0 ? { agent: agent.value } : {}),
-      ...dependencies.value,
+      ...links.value,
       ...(attachments.value.length > 0 ? { attachments: attachments.value } : {}),
     },
   };
+}
+
+type LinkFields = { after?: string[]; dependencyMode?: DependencyMode } & {
+  parentRunId?: number;
+  suggestionId?: string;
+};
+
+/** What the task depends on (`after`) and the run it follows up on (`parentRunId`). */
+function parseLinkFields(raw: Record<string, unknown>): FieldResult<LinkFields> {
+  const dependencies = parseDependencyFields(raw);
+  if (!dependencies.ok) return dependencies;
+  const lineage = parseLineageFields(raw);
+  if (!lineage.ok) return lineage;
+  return { ok: true, value: { ...dependencies.value, ...lineage.value } };
+}
+
+/** `parentRunId` (a positive run id) and `suggestionId` (needs a parent run). */
+function parseLineageFields(
+  raw: Record<string, unknown>,
+): FieldResult<{ parentRunId?: number; suggestionId?: string }> {
+  const { parentRunId, suggestionId } = raw;
+  const value: { parentRunId?: number; suggestionId?: string } = {};
+  if (parentRunId !== undefined && parentRunId !== null) {
+    if (typeof parentRunId !== "number" || !Number.isSafeInteger(parentRunId) || parentRunId <= 0) {
+      return { ok: false, error: "parentRunId must be a positive run id" };
+    }
+    value.parentRunId = parentRunId;
+  }
+  if (suggestionId !== undefined && suggestionId !== null) {
+    if (typeof suggestionId !== "string" || !suggestionId.trim() || suggestionId.length > 50) {
+      return { ok: false, error: "suggestionId must be a suggestion id" };
+    }
+    if (value.parentRunId === undefined) {
+      return { ok: false, error: "suggestionId needs parentRunId" };
+    }
+    value.suggestionId = suggestionId.trim();
+  }
+  return { ok: true, value };
 }
 
 type FieldResult<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -387,7 +433,14 @@ export function handleCreateTask(
   if (!parsed.ok) {
     return { status: 400, body: { error: parsed.error } };
   }
-  const { request } = parsed;
+  const { suggestionId, ...request } = parsed.request;
+  const lineageProblem = checkLineage(
+    data,
+    request.parentRunId,
+    suggestionId,
+    request.idempotencyKey,
+  );
+  if (lineageProblem) return lineageProblem;
   if (!repos.includes(request.repo)) {
     return {
       status: 400,
@@ -420,12 +473,23 @@ export function handleCreateTask(
         mergeUnobservable: mergeUnobservableRepos(load.config),
       },
     );
+    const suggestion =
+      suggestionId !== undefined && request.parentRunId !== undefined
+        ? markDelegatedSuggestion(
+            data.dbPath,
+            request.parentRunId,
+            suggestionId,
+            task.taskKey,
+            actor,
+          )
+        : undefined;
     const body: DashboardTaskResponse = {
       id: task.id,
       taskKey: task.taskKey,
       repo: task.repo,
       status: task.status,
       deduplicated,
+      ...(suggestion ? { suggestion } : {}),
     };
     return { status: deduplicated ? 200 : 201, body };
   } catch (error) {

@@ -14,6 +14,8 @@
 
 import type { UIMessage } from "ai";
 
+import { subjectQuery } from "./assistant-context";
+import type { SubjectContext } from "./assistant-context";
 import { isAssistantDemo } from "./demo";
 
 export const ASSISTANT_STATUS_URL = "/api/assistant/status";
@@ -23,6 +25,16 @@ export const ASSISTANT_CHAT_URL = "/api/assistant/chat";
 export function chatHistoryUrl(chatId: string): string {
   return `/api/assistant/chats/${encodeURIComponent(chatId)}`;
 }
+
+/** The chat list, or only the chats about one run, PR or automation. */
+export function chatsUrl(subject?: SubjectContext): string {
+  return subject
+    ? `/api/assistant/chats?subject=${encodeURIComponent(subjectQuery(subject))}`
+    : "/api/assistant/chats";
+}
+
+/** Every PR chat the caller may open, in one request (the PR list groups them per row). */
+export const PR_CHATS_URL = "/api/assistant/chats?subjectType=pr";
 
 export function chatStopUrl(chatId: string): string {
   return `${ASSISTANT_CHAT_URL}/${encodeURIComponent(chatId)}/stop`;
@@ -163,12 +175,134 @@ export function parseChatHistory(body: unknown): UIMessage[] {
   return Array.isArray(list) ? list.filter(isUIMessage) : [];
 }
 
-/** A chat's stored messages; an unknown chat (404) is an empty one. */
-export async function fetchChatHistory(chatId: string): Promise<UIMessage[]> {
+/** What a page chat is about, as the server stored it (repo is the `[[repos]] name`). */
+export type ChatSubject =
+  | { type: "run"; runId: number; pr?: { repo: string; number: number } }
+  | {
+      type: "pr";
+      repo: string;
+      number: number;
+      /** GitHub `owner/name` of the repo, when the server knows it (in the chat list). */
+      slug?: string;
+    }
+  | { type: "automation"; automationId: string };
+
+/** Kind of a chat: the workspace assistant, or a page chat about one subject. */
+export type ChatKind = "workspace" | "page";
+
+/** One chat of `GET /api/assistant/chats` (and the `chat` of a chat's history). */
+export interface ChatSummary {
+  id: string;
+  title: string;
+  updatedAt: number;
+  active: boolean;
+  kind: ChatKind;
+  subject: ChatSubject | null;
+}
+
+function parseSubject(value: unknown): ChatSubject | null {
+  if (!isRecord(value)) return null;
+  if (value.type === "run" && typeof value.runId === "number") {
+    const pr =
+      isRecord(value.pr) && typeof value.pr.repo === "string" && typeof value.pr.number === "number"
+        ? { repo: value.pr.repo, number: value.pr.number }
+        : null;
+    return { type: "run", runId: value.runId, ...(pr ? { pr } : {}) };
+  }
+  if (value.type === "pr" && typeof value.repo === "string" && typeof value.number === "number") {
+    const slug = typeof value.slug === "string" && value.slug ? value.slug : null;
+    return { type: "pr", repo: value.repo, number: value.number, ...(slug ? { slug } : {}) };
+  }
+  if (value.type === "automation" && typeof value.automationId === "string") {
+    return { type: "automation", automationId: value.automationId };
+  }
+  return null;
+}
+
+/** One chat summary, or null when it is not one. Older servers send no kind: workspace. */
+export function parseChatSummary(value: unknown): ChatSummary | null {
+  if (!isRecord(value) || typeof value.id !== "string") return null;
+  const subject = parseSubject(value.subject);
+  return {
+    id: value.id,
+    title: typeof value.title === "string" ? value.title : "",
+    updatedAt: typeof value.updatedAt === "number" ? value.updatedAt : 0,
+    active: value.active === true,
+    kind: value.kind === "page" && subject ? "page" : "workspace",
+    subject: value.kind === "page" ? subject : null,
+  };
+}
+
+/** The `{ chats }` list body. */
+export function parseChatList(body: unknown): ChatSummary[] {
+  if (!isRecord(body) || !Array.isArray(body.chats)) return [];
+  return body.chats.flatMap((chat) => parseChatSummary(chat) ?? []);
+}
+
+/** Short badge for a chat's subject: "Run #42", "PR web#7", "Automation nightly". */
+export function subjectBadge(subject: ChatSubject): string {
+  switch (subject.type) {
+    case "run":
+      return `Run #${subject.runId}`;
+    case "pr":
+      return `PR ${subject.repo}#${subject.number}`;
+    case "automation":
+      return `Automation ${subject.automationId}`;
+  }
+}
+
+/** The chats the caller may open, or only those about `subject`. */
+export async function fetchChats(subject?: SubjectContext): Promise<ChatSummary[]> {
+  const response = await assistantFetch(chatsUrl(subject));
+  if (!response.ok) throw new Error(`Could not load chats (HTTP ${response.status})`);
+  return parseChatList(await response.json());
+}
+
+/** All PR chats the caller may open, for grouping per PR row. */
+export async function fetchPrChats(): Promise<ChatSummary[]> {
+  const response = await assistantFetch(PR_CHATS_URL);
+  if (!response.ok) throw new Error(`Could not load chats (HTTP ${response.status})`);
+  return parseChatList(await response.json());
+}
+
+/**
+ * Key matching a PR chat to a PR row: the row's `owner/name` (or the chat's
+ * repo name when the server sent no slug) and number, case-insensitive.
+ */
+export function prChatKey(repo: string, number: number): string {
+  return `${repo.toLowerCase()}#${number}`;
+}
+
+/** PR chats grouped by {@link prChatKey}, most recent first within each PR. */
+export function groupPrChats(chats: ChatSummary[]): Map<string, ChatSummary[]> {
+  const groups = new Map<string, ChatSummary[]>();
+  for (const chat of chats) {
+    if (chat.subject?.type !== "pr") continue;
+    const key = prChatKey(chat.subject.slug ?? chat.subject.repo, chat.subject.number);
+    groups.set(key, [...(groups.get(key) ?? []), chat]);
+  }
+  return groups;
+}
+
+/** A stored chat: its messages and summary (null for a chat not started yet). */
+export interface StoredChat {
+  messages: UIMessage[];
+  chat: ChatSummary | null;
+}
+
+/** A chat's stored messages and summary; an unknown chat (404) is an empty one. */
+export async function fetchChat(chatId: string): Promise<StoredChat> {
   const response = await assistantFetch(chatHistoryUrl(chatId));
-  if (response.status === 404) return [];
+  if (response.status === 404) return { messages: [], chat: null };
+  if (response.status === 403) {
+    throw new Error("This chat needs admin access: it is a workspace assistant chat.");
+  }
   if (!response.ok) throw new Error(`Could not load the conversation (HTTP ${response.status})`);
-  return parseChatHistory(await response.json());
+  const body = (await response.json()) as unknown;
+  return {
+    messages: parseChatHistory(body),
+    chat: isRecord(body) ? parseChatSummary(body.chat) : null,
+  };
 }
 
 /** Kill the running turn's harness process; failures are left to `stop()`. */
@@ -176,7 +310,13 @@ export async function stopChatTurn(chatId: string): Promise<void> {
   await assistantFetch(chatStopUrl(chatId), { method: "POST" }).catch(() => undefined);
 }
 
-export type ProposalStatus = "applied" | "rejected" | "conflict" | "enqueued" | "started";
+export type ProposalStatus =
+  | "applied"
+  | "rejected"
+  | "conflict"
+  | "enqueued"
+  | "started"
+  | "posted";
 
 /** What acting on a proposal card led to, shown inline on the card. */
 export type ProposalOutcome =
@@ -186,6 +326,8 @@ export type ProposalOutcome =
       detail?: unknown;
       /** Applied by `[assistant] auto_apply` right after the assistant proposed it. */
       autoApplied?: boolean;
+      /** The posted PR comment (`posted`). */
+      url?: string;
     }
   | { status: "discarded"; message?: string }
   /**
@@ -202,6 +344,7 @@ const APPLY_STATUSES: ReadonlySet<string> = new Set([
   "conflict",
   "enqueued",
   "started",
+  "posted",
 ]);
 
 /**
@@ -225,6 +368,7 @@ export function parseProposalOutcome(body: unknown): ProposalOutcome | null {
     message: typeof body.message === "string" ? body.message : "",
     ...(body.detail !== undefined ? { detail: body.detail } : {}),
     ...(body.autoApplied === true ? { autoApplied: true } : {}),
+    ...(typeof body.url === "string" && /^https?:\/\//.test(body.url) ? { url: body.url } : {}),
   };
 }
 
@@ -235,6 +379,11 @@ export function parseProposalOutcome(body: unknown): ProposalOutcome | null {
  */
 export interface TaskProposalEdits {
   title: string;
+  body: string;
+}
+
+/** The edited comment of a PR feedback proposal, sent as the apply body `{ body }`. */
+export interface CommentProposalEdits {
   body: string;
 }
 
@@ -254,7 +403,10 @@ async function postProposal(url: string, payload?: object): Promise<ProposalOutc
   }
 }
 
-export function applyProposal(proposalId: string, edits?: TaskProposalEdits) {
+export function applyProposal(
+  proposalId: string,
+  edits?: TaskProposalEdits | CommentProposalEdits,
+) {
   return postProposal(proposalUrl(proposalId, "apply"), edits);
 }
 

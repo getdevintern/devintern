@@ -191,11 +191,30 @@ describe("runNonInteractiveWorkerInit", () => {
         probe: async () => {},
         probeTimeoutMs: 2_000,
         githubCliToken: () => null,
+        checkServiceManager: async () => ({ available: true }),
         doctor: doctorStubs(doctorOverrides),
         ...rest,
       },
     );
   }
+
+  test("no service manager: run-foreground replaces the service step", async () => {
+    const report = await run(
+      { tracker: "jira", yes: true, repoFromCwd: true, json: true },
+      {
+        processEnv: { ...JIRA_ENV },
+        checkServiceManager: async () => ({
+          available: false,
+          reason: "no systemd user session is running (boom)",
+        }),
+      },
+    );
+    const ids = report.nextSteps.map((step) => step.id);
+    expect(ids).not.toContain("service");
+    const step = report.nextSteps.find((s) => s.id === "run-foreground");
+    expect(step?.command).toBe("devintern worker");
+    expect(step?.message).toContain("no systemd user session is running (boom)");
+  });
 
   test("happy path: writes tracker, task_query, and repo, and every check passes", async () => {
     const report = await run(
@@ -365,6 +384,33 @@ describe("runNonInteractiveWorkerInit", () => {
       "missing: JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN. Pass the flags, and set credentials " +
         "in the environment or in a file passed with --env-file <path> (mode 0600).",
     );
+  });
+
+  test("--repo-from-cwd defaults the markdown folder to ./tasks in the checkout and creates it", async () => {
+    const report = await run(
+      { tracker: "markdown", taskQuery: "*", repoFromCwd: true },
+      { processEnv: {}, doctorOverrides: { dryRunQuery: async () => 1 } },
+    );
+    const absolute = join(repoDir, "tasks");
+    expect(report.error).toBeUndefined();
+    expect(statSync(absolute).isDirectory()).toBe(true);
+    expect(readFileSync(join(workspaceDir, ".env"), "utf8")).toContain(
+      `MARKDOWN_TASKS_DIR=${absolute}`,
+    );
+    expect(report.warnings).toContain(
+      `Created the markdown tasks folder ${absolute} (MARKDOWN_TASKS_DIR); add your task files there.`,
+    );
+  });
+
+  test("without a checkout a missing folder stays missing_input, echoes the query, and offers a retry", async () => {
+    const report = await run({ tracker: "markdown", taskQuery: "status=todo" }, { processEnv: {} });
+    expect(report.code).toBe("missing_input");
+    expect(report.missing).toEqual(["MARKDOWN_TASKS_DIR"]);
+    expect(report.taskQuery).toBe("status=todo");
+    expect(report.nextSteps).toHaveLength(1);
+    expect(report.nextSteps[0]).toMatchObject({ id: "retry" });
+    expect(report.nextSteps[0]?.command).toContain("MARKDOWN_TASKS_DIR=$PWD/tasks ");
+    expect(report.nextSteps[0]?.command).toContain("--task-query 'status=todo'");
   });
 
   test("a relative MARKDOWN_TASKS_DIR is saved as an absolute path with a note", async () => {

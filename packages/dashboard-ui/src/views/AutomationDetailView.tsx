@@ -7,6 +7,7 @@ import {
   AutomationDeferralStatus,
   visibleActivity,
 } from "@/components/AutomationActivity";
+import { AskButton, SubjectChats } from "@/components/assistant/AskAssistant";
 import { RunResult } from "@/components/RunResult";
 import { EmptyState, StatusBadge, StatusPill } from "@/components/shared";
 import { Button } from "@/components/ui/button";
@@ -298,6 +299,29 @@ function JobBody({ automation }: { automation: AutomationSchedule }) {
 }
 
 /**
+ * Ask about an automation, and the chats already about it. Only configured
+ * automations can be a chat's subject (not estimation sweeps or the conflict
+ * and auto-merge windows).
+ */
+function AutomationAsk({
+  automationId,
+  kind,
+  placement,
+}: {
+  automationId: string;
+  kind: ReturnType<typeof jobKind>;
+  placement: "button" | "chats";
+}) {
+  if (kind !== "automation") return null;
+  const context = { kind: "automation" as const, automationId };
+  return placement === "button" ? (
+    <AskButton context={context} />
+  ) : (
+    <SubjectChats context={context} />
+  );
+}
+
+/**
  * One scheduled job: prompt (automation), query (estimation sweep), or a
  * description (conflict window) as the main content, a facts rail, and its
  * recent runs.
@@ -368,6 +392,7 @@ export function AutomationDetailView({ automationId }: { automationId: string })
           {automation.enabled ? "Enabled" : "Disabled"}
         </StatusPill>
         <div className="toolbar-spacer" />
+        <AutomationAsk automationId={automation.id} kind={kind} placement="button" />
         {isDemoMode() ? null : automation.enabled ? (
           <Button
             size="sm"
@@ -395,6 +420,7 @@ export function AutomationDetailView({ automationId }: { automationId: string })
       </header>
 
       {feedback ? <RunFeedback {...feedback} /> : null}
+      <AutomationAsk automationId={automation.id} kind={kind} placement="chats" />
 
       <div className="ad-grid">
         <aside aria-label="Automation facts" className="ad-rail">

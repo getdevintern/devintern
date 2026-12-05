@@ -269,6 +269,11 @@ function registerClearHarnessLimit(server: McpServer, ctx: McpContext): void {
   );
 }
 
+/** Register only `get_task` (the page-chat tool set reads tasks but never changes them). */
+export function registerTaskReadTools(server: McpServer, ctx: McpContext): void {
+  registerGetTask(server, ctx);
+}
+
 /** Register the queue-control tools. */
 export function registerTaskTools(server: McpServer, ctx: McpContext): void {
   registerGetTask(server, ctx);

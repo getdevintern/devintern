@@ -19,6 +19,8 @@ import {
 } from "../state/row-parse";
 import { configureSqliteConnection } from "../state/sqlite";
 import { prepareQueueDbDirectory } from "../state/webhook-queue";
+import { CHAT_KINDS, parseStoredSubject, subjectKey } from "./subject";
+import type { ChatKind, ChatSubject } from "./subject";
 import { parseStoredParts } from "./ui-message";
 import type { UIMessage } from "./ui-message";
 
@@ -36,6 +38,16 @@ export interface AssistantChat {
   updatedAt: number;
   /** Turn running when the row was last written (cleared when it finishes). */
   activeTurnId: string | null;
+  /** Set by the first message and never changed: `workspace` or a `page` chat. */
+  kind: ChatKind;
+  /** What a page chat is about (null for workspace chats). */
+  subject: ChatSubject | null;
+}
+
+/** How a new chat is created (ignored when the chat already exists). */
+export interface NewChatKind {
+  kind: ChatKind;
+  subject: ChatSubject | null;
 }
 
 const MESSAGE_ROLES = ["user", "assistant", "system"] as const;
@@ -74,6 +86,23 @@ export function initAssistantSchema(db: Database): void {
   db.run(
     "CREATE INDEX IF NOT EXISTS idx_assistant_chats_updated ON assistant_chats(updated_at DESC)",
   );
+  // Chat kinds and subjects came later: existing chats become workspace chats.
+  addColumn(db, "kind TEXT NOT NULL DEFAULT 'workspace'");
+  addColumn(db, "subject TEXT");
+  addColumn(db, "subject_key TEXT");
+  db.run(
+    `CREATE INDEX IF NOT EXISTS idx_assistant_chats_subject
+       ON assistant_chats(subject_key, updated_at DESC)`,
+  );
+}
+
+/** `ALTER TABLE assistant_chats ADD COLUMN`, treating a duplicate column as applied. */
+function addColumn(db: Database, definition: string): void {
+  try {
+    db.run(`ALTER TABLE assistant_chats ADD COLUMN ${definition}`);
+  } catch (error) {
+    if (!/duplicate column name/i.test((error as Error).message)) throw error;
+  }
 }
 
 function parseChatRow(row: unknown): AssistantChat {
@@ -89,6 +118,12 @@ function parseChatRow(row: unknown): AssistantChat {
     createdAt: requireNumber(record, "created_at", context),
     updatedAt: requireNumber(record, "updated_at", context),
     activeTurnId: typeof activeTurn === "string" ? activeTurn : null,
+    // Read before the migration ran (a read-only open): a workspace chat.
+    kind:
+      record.kind === undefined
+        ? "workspace"
+        : requireEnum(CHAT_KINDS, record.kind, "kind", context),
+    subject: parseStoredSubject(optionalString(record, "subject", context)),
   };
 }
 
@@ -109,20 +144,65 @@ export function chatTitle(text: string): string {
 }
 
 /** Assistant chat persistence over one database file. */
+/** {@link AssistantChatStore.beginTurn} found the chat already stored with another kind. */
+export class ChatKindConflictError extends Error {
+  constructor(chatId: string) {
+    super(`Chat ${chatId} already exists as a different kind of chat.`);
+    this.name = "ChatKindConflictError";
+  }
+}
+
 export class AssistantChatStore {
   constructor(
     readonly dbPath: string,
     private readonly now: () => number = Date.now,
   ) {}
 
-  /** All chats, most recently updated first. */
-  listChats(): AssistantChat[] {
-    return this.read([], (db) =>
-      db
-        .query("SELECT * FROM assistant_chats ORDER BY updated_at DESC, id")
-        .all()
-        .map(parseChatRow),
-    );
+  /**
+   * Chats, most recently updated first: all of them, only those about one
+   * subject, or only some kinds.
+   */
+  listChats(
+    filter: {
+      subject?: ChatSubject;
+      /** Only page chats about this type of subject (a run, PR or automation). */
+      subjectType?: ChatSubject["type"];
+      kinds?: readonly ChatKind[];
+    } = {},
+  ): AssistantChat[] {
+    return this.read([], (db) => {
+      const columns = new Set(
+        (db.query("PRAGMA table_info(assistant_chats)").all() as { name: string }[]).map(
+          (column) => column.name,
+        ),
+      );
+      const hasKinds = columns.has("subject_key");
+      if ((filter.subject || filter.subjectType) && !hasKinds) return [];
+      const where: string[] = [];
+      const params: string[] = [];
+      if (filter.subject) {
+        where.push("subject_key = ?");
+        params.push(subjectKey(filter.subject));
+      }
+      if (filter.subjectType) {
+        where.push("subject_key LIKE ?");
+        params.push(`${filter.subjectType}:%`);
+      }
+      if (filter.kinds) {
+        if (filter.kinds.length === 0) return [];
+        const kinds = hasKinds ? filter.kinds : filter.kinds.filter((kind) => kind === "workspace");
+        if (kinds.length === 0) return [];
+        if (hasKinds) {
+          where.push(`kind IN (${kinds.map(() => "?").join(", ")})`);
+          params.push(...kinds);
+        }
+      }
+      const clause = where.length > 0 ? ` WHERE ${where.join(" AND ")}` : "";
+      return db
+        .query(`SELECT * FROM assistant_chats${clause} ORDER BY updated_at DESC, id`)
+        .all(...params)
+        .map(parseChatRow);
+    });
   }
 
   /** One chat, or null when it does not exist. */
@@ -146,7 +226,8 @@ export class AssistantChatStore {
   /**
    * Start a turn: create the chat on its first message, save the user
    * message (replacing one with the same id, as a regenerate re-sends it),
-   * and mark the turn active.
+   * and mark the turn active. The kind and subject are written only when the
+   * chat is created; a later message never changes them.
    */
   beginTurn(input: {
     chatId: string;
@@ -154,16 +235,40 @@ export class AssistantChatStore {
     title: string;
     turnId: string;
     message: UIMessage;
+    /** Kind of a new chat (default: a workspace chat). */
+    create?: NewChatKind;
   }): AssistantChat {
+    const kind = input.create?.kind ?? "workspace";
+    const subject = kind === "page" ? (input.create?.subject ?? null) : null;
     return this.write((db) => {
       const now = this.now();
       db.transaction(() => {
+        // The caller's access was checked against the kind it saw; a chat
+        // created by someone else in between must not be continued under it.
+        const existing = db
+          .query("SELECT kind FROM assistant_chats WHERE id = ?")
+          .get(input.chatId);
+        const existingKind = (existing as { kind?: unknown } | null)?.kind;
+        if (existingKind !== undefined && existingKind !== kind) {
+          throw new ChatKindConflictError(input.chatId);
+        }
         db.run(
-          `INSERT INTO assistant_chats (id, title, cwd, created_at, updated_at, active_turn_id)
-           VALUES (?, ?, ?, ?, ?, ?)
+          `INSERT INTO assistant_chats
+             (id, title, cwd, created_at, updated_at, active_turn_id, kind, subject, subject_key)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at,
              active_turn_id = excluded.active_turn_id`,
-          [input.chatId, input.title, input.cwd, now, now, input.turnId],
+          [
+            input.chatId,
+            input.title,
+            input.cwd,
+            now,
+            now,
+            input.turnId,
+            kind,
+            subject ? JSON.stringify(subject) : null,
+            subject ? subjectKey(subject) : null,
+          ],
         );
         upsertMessage(db, input.chatId, input.message, now);
       })();

@@ -7,6 +7,7 @@
 import type { Database } from "bun:sqlite";
 
 import { initRunOutputsSchema } from "./run-outputs";
+import { initRunSuggestionsSchema } from "./run-suggestions";
 
 /**
  * Create the run-record tables, indexes, and missing columns.
@@ -133,6 +134,7 @@ export function initRunsSchema(db: Database): void {
   `);
   repairSupersededRunFinishTimes(db);
   initRunOutputsSchema(db);
+  initRunSuggestionsSchema(db);
 }
 
 /**

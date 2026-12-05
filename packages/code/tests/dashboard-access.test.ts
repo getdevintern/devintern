@@ -44,6 +44,8 @@ const WRITE_ROUTES: Array<{ path: string; level: DashboardAccessLevel }> = [
   { path: "/api/tasks/local-x/resume", level: "act" },
   { path: "/api/harnesses/claude/clear-limit", level: "act" },
   { path: "/api/runs/1/retry", level: "act" },
+  { path: "/api/runs/1/suggestions/1-0/dismiss", level: "act" },
+  { path: "/api/runs/1/suggestions/1-0/reopen", level: "act" },
   { path: "/api/automations/nightly/run", level: "act" },
   { path: "/api/runs/1/report/preview", level: "act" },
   { path: "/api/reports/preview", level: "act" },
@@ -67,19 +69,21 @@ describe("required levels", () => {
     expect(requiredDashboardLevel("GET", "/api/access/me")).toBe("public");
   });
 
-  test("every assistant route needs admin, GETs included", () => {
+  test("assistant chat routes need act (the chat kind's level is checked in the handler)", () => {
     for (const path of [
       "/api/assistant/status",
       "/api/assistant/chats",
       "/api/assistant/chats/c1",
       "/api/assistant/chat/c1/stream",
     ]) {
-      expect([path, requiredDashboardLevel("GET", path)]).toEqual([path, "admin"]);
-      expect([path, requiredDashboardLevel("HEAD", path)]).toEqual([path, "admin"]);
+      expect([path, requiredDashboardLevel("GET", path)]).toEqual([path, "act"]);
+      expect([path, requiredDashboardLevel("HEAD", path)]).toEqual([path, "act"]);
     }
     for (const path of ["/api/assistant/chat", "/api/assistant/chat/c1/stop"]) {
-      expect([path, requiredDashboardLevel("POST", path)]).toEqual([path, "admin"]);
+      expect([path, requiredDashboardLevel("POST", path)]).toEqual([path, "act"]);
     }
+    // Any other assistant path, GETs included, stays admin-only.
+    expect(requiredDashboardLevel("GET", "/api/assistant/other")).toBe("admin");
   });
 
   test("assistant proposal actions need act (config proposals check admin in the handler)", () => {
@@ -115,7 +119,7 @@ describe("required levels", () => {
 describe("caller levels", () => {
   test("defaults keep read and act open, admin loopback only", () => {
     const defaults = defaultDashboardAccessSettings();
-    expect(defaults).toEqual({ read: ["*"], act: ["*"], admin: [] });
+    expect(defaults).toEqual({ read: ["*"], act: ["*"], admin: [], pageChatLevel: "admin" });
     expect(dashboardAccessLevel(LOCAL, defaults)).toBe("admin");
     expect(dashboardAccessLevel(ALICE, defaults)).toBe("act");
     expect(dashboardAccessLevel(ANON, defaults)).toBe("act");
@@ -126,24 +130,37 @@ describe("caller levels", () => {
       read: ["*"],
       act: ["Alice@Example.com"],
       admin: ["owner@example.com"],
+      pageChatLevel: "admin",
     };
     expect(dashboardAccessLevel(ALICE, settings)).toBe("act");
     expect(dashboardAccessLevel(ANON, settings)).toBe("read");
     expect(
       dashboardAccessLevel({ kind: "tailscale", login: "owner@example.com", name: "O" }, settings),
     ).toBe("admin");
-    const closed: DashboardAccessSettings = { read: [], act: [], admin: [] };
+    const closed: DashboardAccessSettings = {
+      read: [],
+      act: [],
+      admin: [],
+      pageChatLevel: "admin",
+    };
     expect(dashboardAccessLevel(ANON, closed)).toBeNull();
     expect(dashboardAccessLevel(LOCAL, closed)).toBe("admin");
   });
 
   test("tokens have the level they were created with, whatever the settings", () => {
     const token: DashboardCaller = { kind: "token", tokenId: "t", label: "ci", level: "read" };
-    expect(dashboardAccessLevel(token, { read: [], act: [], admin: [] })).toBe("read");
+    expect(
+      dashboardAccessLevel(token, { read: [], act: [], admin: [], pageChatLevel: "admin" }),
+    ).toBe("read");
   });
 
   test("requireLevel returns the 403 shape", () => {
-    const settings = { read: ["*"], act: ["alice@example.com"], admin: [] };
+    const settings: DashboardAccessSettings = {
+      read: ["*"],
+      act: ["alice@example.com"],
+      admin: [],
+      pageChatLevel: "admin",
+    };
     expect(requireLevel(ALICE, "act", settings)).toBeNull();
     expect(requireLevel(LOCAL, "admin")).toBeNull();
     const denied = requireLevel(ALICE, "admin", settings);
@@ -170,6 +187,7 @@ describe("[dashboard.access] parsing", () => {
       read: ["*"],
       act: ["*"],
       admin: [],
+      pageChatLevel: "admin",
     });
     const config = parseWorkspaceConfig(
       `${base}[dashboard.access]\nact = ["alice@example.com"]\nadmin = ["owner@example.com"]\n`,
@@ -178,7 +196,19 @@ describe("[dashboard.access] parsing", () => {
       read: ["*"],
       act: ["alice@example.com"],
       admin: ["owner@example.com"],
+      pageChatLevel: "admin",
     });
+  });
+
+  test("page_chat_level accepts admin or act and rejects anything else", () => {
+    const level = (value: string) =>
+      parseWorkspaceConfig(`${base}[dashboard.access]\npage_chat_level = ${value}\n`).dashboard
+        .access.pageChatLevel;
+    expect(level('"act"')).toBe("act");
+    expect(level('"admin"')).toBe("admin");
+    for (const bad of ['"read"', '"everyone"', "true"]) {
+      expect(() => level(bad)).toThrow("[dashboard.access].page_chat_level must be one of");
+    }
   });
 
   test("rejects unknown keys, non-lists, and malformed entries", () => {
@@ -245,7 +275,7 @@ owner = []
 `,
       );
       const source = loadWorkspaceAccessSettings(path);
-      expect(source()).toEqual({ read: ["*"], act: [], admin: [] });
+      expect(source()).toEqual({ read: ["*"], act: [], admin: [], pageChatLevel: "admin" });
       expect(dashboardAccessLevel(ANON, source())).toBe("read");
       expect(requireLevel(ANON, "act", source())).not.toBeNull();
       expect(dashboardAccessLevel(LOCAL, source())).toBe("admin");
@@ -257,7 +287,12 @@ act = ["alice@example.com"]
       );
       const { utimesSync } = require("fs");
       utimesSync(path, new Date(), new Date(Date.now() + 5_000));
-      expect(source()).toEqual({ read: ["*"], act: ["alice@example.com"], admin: [] });
+      expect(source()).toEqual({
+        read: ["*"],
+        act: ["alice@example.com"],
+        admin: [],
+        pageChatLevel: "admin",
+      });
       // A valid file at startup is used as is.
       expect(loadWorkspaceAccessSettings(path)().act).toEqual(["alice@example.com"]);
     } finally {
@@ -421,7 +456,26 @@ describe("permission matrix over the server", () => {
       expect(await me.json()).toEqual({
         caller: { kind: "tailscale", login: "alice@example.com", name: "Alice" },
         level: "act",
+        pageChatLevel: "admin",
       });
+      // Page chats need admin by default, even for an act caller.
+      const chat = await fetch(`${base}/api/assistant/chat`, {
+        method: "POST",
+        headers: { ...tailnet, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: "c1",
+          messages: [
+            {
+              id: "m1",
+              role: "user",
+              parts: [{ type: "text", text: "hi" }],
+              metadata: { context: { kind: "run", runId: 1 }, contextPrefix: "[Context]" },
+            },
+          ],
+        }),
+      });
+      expect(chat.status).toBe(403);
+      expect(await chat.json()).toMatchObject({ requiredLevel: "admin" });
       const run = await fetch(`${base}/api/automations/nightly/run`, {
         method: "POST",
         headers: tailnet,
@@ -429,7 +483,7 @@ describe("permission matrix over the server", () => {
       expect(run.status).toBe(202);
       expect(triggers).toEqual([{ id: "nightly", actor: "dashboard:alice@example.com" }]);
       // Admin stays loopback-only by default.
-      const admin = await fetch(`${base}/api/assistant/chat/c1/stop`, {
+      const admin = await fetch(`${base}/api/assistant/anything`, {
         method: "POST",
         headers: tailnet,
       });
@@ -448,7 +502,7 @@ describe("permission matrix over the server", () => {
 
   test("[dashboard.access] read = [] locks anonymous remote callers out of GETs too", async () => {
     const { instance } = server(
-      { read: [], act: [], admin: [] },
+      { read: [], act: [], admin: [], pageChatLevel: "admin" },
       {
         allowedOrigins: [
           {
@@ -469,6 +523,7 @@ describe("permission matrix over the server", () => {
       expect(await me.json()).toEqual({
         caller: { kind: "remote-anonymous", origin: "https://dash.example" },
         level: null,
+        pageChatLevel: "admin",
       });
       // On this machine, a loopback Origin marks a local caller (always admin).
       expect((await fetch(`${base}/api/runs`, { headers: { Origin: base } })).status).toBe(200);

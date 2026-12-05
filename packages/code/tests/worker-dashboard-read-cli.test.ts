@@ -46,7 +46,7 @@ import { InjectedTaskStore } from "../src/lib/state/injected-tasks";
 import { RunStore } from "../src/lib/state/run-recorder";
 import { ScheduledRetryStore } from "../src/lib/state/run-retry";
 import { WorkerState } from "../src/lib/state/worker-state";
-import { runWorkerReadCommand } from "../src/lib/worker/dashboard-read-cli";
+import { flagNamedMessage, runWorkerReadCommand } from "../src/lib/worker/dashboard-read-cli";
 import { renderStats } from "../src/lib/worker/dashboard-read-render";
 import type { WorkerReadCommand } from "../src/lib/worker/dashboard-read-cli";
 import { workspaceDbPath, workspaceStateDir } from "../src/lib/workspace/paths";
@@ -548,6 +548,39 @@ describe("devintern worker read-only dashboard commands", () => {
         expect(result.stdout).toBe("");
       }
     }
+  });
+
+  test("400s name the CLI flag and add the --help hint; the API messages are unchanged", () => {
+    for (const [command, args, message] of [
+      ["logs", ["--lines", "3000"], "--lines must be between 1 and 1000"],
+      ["stats", ["--window", "9d"], "--window must be one of: 7d, 30d, 90d, all"],
+      ["runs", ["--status", "bogus"], "--status must be one of:"],
+      ["runs", ["--limit", "500"], "--limit must be between 1 and 200"],
+      ["prs", ["--state", "x"], "--state must be one of: open, merged"],
+    ] as [WorkerReadCommand, string[], string][]) {
+      const result = run(command, args);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain(`❌ ${message}`);
+      expect(result.stderr).toContain(`Run \`devintern worker ${command} --help\` for usage.`);
+    }
+    const data = embeddedDashboardData();
+    try {
+      const api = handleLogs(data, new URLSearchParams({ limit: "3000" }));
+      expect(api.body).toEqual({ error: "limit must be between 1 and 1000" });
+    } finally {
+      data.close();
+    }
+  });
+
+  test("flagNamedMessage maps API params back to flags", () => {
+    const runsParams = { "task-key": "taskKey", automation: "automationId", limit: "limit" };
+    expect(flagNamedMessage("taskKey must be x", runsParams)).toBe("--task-key must be x");
+    expect(flagNamedMessage("automationId must be x", runsParams)).toBe("--automation must be x");
+    expect(flagNamedMessage("limit must be x", { lines: "limit" })).toBe("--lines must be x");
+    expect(flagNamedMessage("run id must be an integer", runsParams)).toBe(
+      "run id must be an integer",
+    );
+    expect(flagNamedMessage("limit must be x")).toBe("limit must be x");
   });
 
   test("runs show|logs|artifacts of an unknown run fail with not_found, with and without --json", () => {

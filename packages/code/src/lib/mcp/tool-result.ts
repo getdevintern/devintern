@@ -7,10 +7,26 @@ import { errorDetails } from "../cli/error-codes";
 import type { ErrorCode, ErrorDetails, StepContext, StepSubject } from "../cli/error-codes";
 import { workspaceConfigPath } from "../workspace/paths";
 
+/**
+ * Which tools the server exposes: `workspace` (every tool; `devintern mcp`
+ * and the workspace assistant) or `page` (a dashboard chat about one run, PR
+ * or automation: read tools, `get_task`, `propose_task` and
+ * `propose_pr_feedback`; nothing that changes the config or acts directly).
+ */
+export type McpToolProfile = "workspace" | "page";
+
 /** What every tool works against. */
 export interface McpContext {
   /** Workspace home (`--workspace`, `DEVINTERN_WORKSPACE_DIR`, or `~/.devintern`). */
   workspaceDir: string;
+  /** Tool set to register (default `workspace`). */
+  profile?: McpToolProfile;
+  /**
+   * Run a run-page chat is about. `propose_task` records it as the proposed
+   * task's parent run when the agent names none, so follow-ups proposed in
+   * the chat link back to the run.
+   */
+  pageRunId?: number;
   /** Environment read for `DEVINTERN_RUN_ID` (default: `process.env`); injectable for tests. */
   env?: NodeJS.ProcessEnv;
   /** How often `wait_for_tasks` re-reads task rows (default 1 s); injectable for tests. */

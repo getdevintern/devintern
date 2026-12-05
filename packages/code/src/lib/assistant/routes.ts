@@ -1,13 +1,16 @@
 /**
  * Dashboard assistant API. The dashboard server checks each route's level in
- * `DASHBOARD_ROUTE_LEVELS` before routing here: `admin` for everything but
- * the proposal actions, which need `act`; applying or discarding a config
- * proposal additionally needs `admin`, checked here once the kind is known.
+ * `DASHBOARD_ROUTE_LEVELS` before routing here: every assistant route needs
+ * `act`. One URL serves both chat kinds, so the kind's own level is checked
+ * here once the chat is known: a workspace chat (create, read, stream, stop)
+ * needs `admin`, a page chat `[dashboard.access] page_chat_level` (`admin` by
+ * default). Applying or discarding a config proposal needs `admin` too; task
+ * and PR feedback proposals need the page-chat level.
  *
  * | Method | Path                              | Purpose                                         |
  * | ------ | --------------------------------- | ----------------------------------------------- |
  * | GET    | `/api/assistant/status`           | enabled, harness, reason, paused, sandbox       |
- * | GET    | `/api/assistant/chats`            | `{ chats }`, most recent first                  |
+ * | GET    | `/api/assistant/chats`            | `{ chats }`, most recent first (`?subject=`, `?subjectType=`) |
  * | GET    | `/api/assistant/chats/:id`        | `{ chat, messages }` (stored `UIMessage[]`)     |
  * | POST   | `/api/assistant/chat`             | start a turn; AI SDK UI message stream (SSE)    |
  * | GET    | `/api/assistant/chat/:id/stream`  | replay + follow the running reply, or 204       |
@@ -18,20 +21,32 @@
 
 import type { ApiResponse } from "../observability/dashboard-api";
 import { dashboardCallerActor, levelSatisfies } from "../observability/dashboard-access";
-import type { DashboardAccessLevel, DashboardCaller } from "../observability/dashboard-access";
-import { parseTaskEdits } from "./proposal-actions";
+import type {
+  DashboardAccessLevel,
+  DashboardCaller,
+  DashboardPageChatLevel,
+} from "../observability/dashboard-access";
+import { parseApplyEdits } from "./proposal-actions";
 import type { AssistantService } from "./service";
 import type { AssistantChat } from "./store";
+import { parseWireContext, repoSlugsByName } from "./subject";
+import type { ChatKind, ChatSubject } from "./subject";
 import { isAssistantId, parseChatRequest } from "./ui-message";
 
 /** Who is calling, as the dashboard's access gate resolved it. */
 export interface AssistantRequestAccess {
   caller: DashboardCaller;
   level: DashboardAccessLevel | null;
+  /** Level page chats need (`[dashboard.access] page_chat_level`). */
+  pageChatLevel: DashboardPageChatLevel;
 }
 
 /** Loopback caller (tests, and callers that skip the gate). */
-const LOCAL_ACCESS: AssistantRequestAccess = { caller: { kind: "local" }, level: "admin" };
+const LOCAL_ACCESS: AssistantRequestAccess = {
+  caller: { kind: "local" },
+  level: "admin",
+  pageChatLevel: "admin",
+};
 
 interface AssistantRoute {
   method: "GET" | "POST";
@@ -41,6 +56,38 @@ interface AssistantRoute {
     request: Request,
     access: AssistantRequestAccess,
   ) => Promise<Response> | Response;
+}
+
+/** The level a chat kind needs: workspace chats are admin-only, page chats `page_chat_level`. */
+export function chatKindLevel(
+  kind: ChatKind,
+  access: AssistantRequestAccess,
+): DashboardAccessLevel {
+  return kind === "workspace" ? "admin" : access.pageChatLevel;
+}
+
+function mayUseKind(kind: ChatKind, access: AssistantRequestAccess): boolean {
+  return levelSatisfies(access.level, chatKindLevel(kind, access));
+}
+
+/** The chat kinds a caller may use. */
+function allowedKinds(access: AssistantRequestAccess): ChatKind[] {
+  return (["workspace", "page"] as const).filter((kind) => mayUseKind(kind, access));
+}
+
+/** 403 for a caller below a chat kind's level. */
+function kindForbidden(kind: ChatKind, access: AssistantRequestAccess): Response {
+  const level = chatKindLevel(kind, access);
+  return json({
+    status: 403,
+    body: {
+      error:
+        kind === "workspace"
+          ? "forbidden: the workspace assistant needs admin access; use Ask on a run or PR to discuss it"
+          : `forbidden: chats about a run or PR need ${level} access`,
+      requiredLevel: level,
+    },
+  });
 }
 
 /** Proposal ids are `p_` + hex (see `ProposalStore`); anything else is refused early. */
@@ -55,7 +102,16 @@ interface ChatSummary {
   updatedAt: number;
   /** A reply is running in this dashboard process (reconnect with `/stream`). */
   active: boolean;
+  /** `workspace`, or `page` for a chat about one run, PR or automation. */
+  kind: ChatKind;
+  /**
+   * What a page chat is about; null for workspace chats. In the list, a PR
+   * subject also carries its repo's GitHub `slug` (`owner/name`).
+   */
+  subject: (ChatSubject & { slug?: string }) | null;
 }
+
+const SUBJECT_TYPES: readonly ChatSubject["type"][] = ["run", "pr", "automation"];
 
 function json(payload: ApiResponse): Response {
   return new Response(JSON.stringify(payload.body), {
@@ -74,8 +130,8 @@ export class AssistantRoutes {
 
   /**
    * Handle an `/api/assistant/*` request that already passed the dashboard
-   * request guard and its `admin` level check; null when the path is not an
-   * assistant route.
+   * request guard and its route level check (`act`); null when the path is
+   * not an assistant route.
    */
   async route(
     request: Request,
@@ -98,15 +154,46 @@ export class AssistantRoutes {
     return json({ status: 200, body: await this.service.status() });
   }
 
-  listChats(): Response {
-    const chats = this.service.store.listChats().map((chat) => this.summary(chat));
+  /**
+   * The chats the caller may open, most recent first; `?subject=<context
+   * JSON>` (a run, PR or automation context) lists only the chats about it.
+   */
+  listChats(
+    params: URLSearchParams = new URLSearchParams(),
+    access: AssistantRequestAccess = LOCAL_ACCESS,
+  ): Response {
+    const kinds = allowedKinds(access);
+    const subjectType = params.get("subjectType");
+    if (subjectType !== null && !SUBJECT_TYPES.includes(subjectType as ChatSubject["type"])) {
+      return json({ status: 400, body: { error: "subjectType must be run, pr or automation" } });
+    }
+    const rawSubject = params.get("subject");
+    let subject: ChatSubject | undefined;
+    if (rawSubject !== null) {
+      const parsed = parseSubjectParam(rawSubject);
+      if (!parsed.ok) return json({ status: 400, body: { error: parsed.error } });
+      const resolved = this.service.resolveSubject(parsed.value);
+      if (!resolved) return json({ status: 200, body: { chats: [] } });
+      subject = resolved;
+    }
+    const listed = this.service.store.listChats({
+      kinds,
+      ...(subject ? { subject } : {}),
+      ...(subjectType ? { subjectType: subjectType as ChatSubject["type"] } : {}),
+    });
+    // One config read for the whole list, only when it has PR chats.
+    const slugs = listed.some((chat) => chat.subject?.type === "pr")
+      ? repoSlugsByName(this.service.workspaceDir)
+      : undefined;
+    const chats = listed.map((chat) => this.summary(chat, slugs));
     return json({ status: 200, body: { chats } });
   }
 
-  getChat(chatId: string): Response {
+  getChat(chatId: string, access: AssistantRequestAccess = LOCAL_ACCESS): Response {
     if (!isAssistantId(chatId)) return json({ status: 400, body: { error: "invalid chat id" } });
     const chat = this.service.store.getChat(chatId);
     if (!chat) return json({ status: 404, body: { error: "chat not found" } });
+    if (!mayUseKind(chat.kind, access)) return kindForbidden(chat.kind, access);
     const messages = this.service.store.listMessages(chatId);
     return json({ status: 200, body: { chat: this.summary(chat), messages } });
   }
@@ -120,7 +207,27 @@ export class AssistantRoutes {
     }
     const parsed = parseChatRequest(body);
     if (!parsed.ok) return json({ status: 400, body: { error: parsed.error } });
-    return this.service.startTurn(parsed.value, { actor: dashboardCallerActor(access.caller) });
+    // A caller who may use no chat kind learns nothing about runs or PRs.
+    if (allowedKinds(access).length === 0) return kindForbidden("page", access);
+    const target = this.service.chatTarget(parsed.value);
+    if (!target.ok) return json({ status: 400, body: { error: target.error } });
+    const { kind } = target.target;
+    if (!mayUseKind(kind, access)) return kindForbidden(kind, access);
+    return this.service.startTurn(
+      parsed.value,
+      { actor: dashboardCallerActor(access.caller) },
+      target.target,
+    );
+  }
+
+  /**
+   * Whether the caller may use a stored chat. A chat that does not exist yet
+   * (a drawer probing for a running reply) is allowed: there is nothing to see.
+   */
+  private chatAccess(chatId: string, access: AssistantRequestAccess): Response | null {
+    const chat = this.service.store.getChat(chatId);
+    if (!chat || mayUseKind(chat.kind, access)) return null;
+    return kindForbidden(chat.kind, access);
   }
 
   /**
@@ -147,28 +254,45 @@ export class AssistantRoutes {
         },
       });
     }
+    // Task, automation and PR-feedback proposals come out of chats, so they
+    // need the level page chats do (`act` only when the owner lowered it).
+    if (!levelSatisfies(access.level, access.pageChatLevel)) {
+      return json({
+        status: 403,
+        body: {
+          error: `forbidden: applying assistant proposals needs ${access.pageChatLevel} access`,
+          requiredLevel: access.pageChatLevel,
+        },
+      });
+    }
     const actor = dashboardCallerActor(access.caller);
     if (action === "discard") return json(this.service.proposals.discard(proposalId, actor));
-    const edits = parseTaskEdits(await readOptionalJson(request));
+    const edits = parseApplyEdits(proposal.kind, await readOptionalJson(request));
     if (!edits.ok) return json({ status: 400, body: { error: edits.error } });
     const result: ApiResponse = await this.service.proposals.apply(proposalId, {
       actor,
-      ...(edits.edits && proposal.kind === "task" ? { taskEdits: edits.edits } : {}),
+      ...edits.edits,
     });
     return json(result);
   }
 
-  stream(chatId: string): Response {
+  stream(chatId: string, access: AssistantRequestAccess = LOCAL_ACCESS): Response {
     if (!isAssistantId(chatId)) return json({ status: 400, body: { error: "invalid chat id" } });
+    const forbidden = this.chatAccess(chatId, access);
+    if (forbidden) return forbidden;
     return this.service.reconnect(chatId) ?? new Response(null, { status: 204 });
   }
 
-  stop(chatId: string): Response {
+  stop(chatId: string, access: AssistantRequestAccess = LOCAL_ACCESS): Response {
     if (!isAssistantId(chatId)) return json({ status: 400, body: { error: "invalid chat id" } });
+    const forbidden = this.chatAccess(chatId, access);
+    if (forbidden) return forbidden;
     return json({ status: 200, body: { stopped: this.service.stop(chatId) } });
   }
 
-  private summary(chat: AssistantChat): ChatSummary {
+  private summary(chat: AssistantChat, slugs?: Map<string, string>): ChatSummary {
+    const slug =
+      chat.subject?.type === "pr" ? slugs?.get(chat.subject.repo.toLowerCase()) : undefined;
     return {
       id: chat.id,
       title: chat.title,
@@ -176,8 +300,30 @@ export class AssistantRoutes {
       createdAt: chat.createdAt,
       updatedAt: chat.updatedAt,
       active: this.service.isActive(chat.id),
+      kind: chat.kind,
+      subject: chat.subject && slug ? { ...chat.subject, slug } : chat.subject,
     };
   }
+}
+
+/** Parse `?subject=`: a page context as JSON (`{"kind":"pr","repo":"web","number":7}`). */
+function parseSubjectParam(
+  raw: string,
+):
+  | { ok: true; value: Parameters<AssistantService["resolveSubject"]>[0] }
+  | { ok: false; error: string } {
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return { ok: false, error: "subject must be a JSON page context" };
+  }
+  const parsed = parseWireContext(value);
+  if (!parsed.ok) return { ok: false, error: `invalid subject: ${parsed.error}` };
+  if (parsed.value.kind === "workspace") {
+    return { ok: false, error: "subject must be a run, pr or automation" };
+  }
+  return { ok: true, value: parsed.value };
 }
 
 /** JSON body of a request, or undefined when it has none (or it is not JSON). */
@@ -202,12 +348,13 @@ const ASSISTANT_ROUTES = (routes: AssistantRoutes): AssistantRoute[] => [
   {
     method: "GET",
     pattern: /^\/api\/assistant\/chats$/,
-    handle: () => routes.listChats(),
+    handle: (_match, request, access) =>
+      routes.listChats(new URL(request.url).searchParams, access),
   },
   {
     method: "GET",
     pattern: /^\/api\/assistant\/chats\/([^/]+)$/,
-    handle: (match) => routes.getChat(match[1]),
+    handle: (match, _request, access) => routes.getChat(match[1], access),
   },
   {
     method: "POST",
@@ -217,12 +364,12 @@ const ASSISTANT_ROUTES = (routes: AssistantRoutes): AssistantRoute[] => [
   {
     method: "GET",
     pattern: /^\/api\/assistant\/chat\/([^/]+)\/stream$/,
-    handle: (match) => routes.stream(match[1]),
+    handle: (match, _request, access) => routes.stream(match[1], access),
   },
   {
     method: "POST",
     pattern: /^\/api\/assistant\/chat\/([^/]+)\/stop$/,
-    handle: (match) => routes.stop(match[1]),
+    handle: (match, _request, access) => routes.stop(match[1], access),
   },
   {
     method: "POST",

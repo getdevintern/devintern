@@ -13,6 +13,7 @@ import {
   validateWorkspaceConfigText,
 } from "../proposals/propose";
 import type { ProposeOutcome } from "../proposals/propose";
+import { MAX_PR_FEEDBACK_CHARS, proposePrFeedback } from "../proposals/pr-feedback";
 import { toProposalView } from "../proposals/view";
 import { PROPOSAL_STATUSES, ProposalStore } from "../state/proposals";
 import type { Proposal } from "../state/proposals";
@@ -156,6 +157,22 @@ function registerProposeTask(server: McpServer, ctx: McpContext): void {
           .describe(
             "Stable key so a retried proposal returns the same task instead of a second one",
           ),
+        parentRunId: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe(
+            "Run this task follows up on (the run being discussed), recorded as its source",
+          ),
+        suggestionId: z
+          .string()
+          .min(1)
+          .max(50)
+          .optional()
+          .describe(
+            "id from get_run_suggestions when the task delegates one of that run's suggestions (needs parentRunId); applying marks it delegated",
+          ),
         rationale: Rationale.optional(),
       },
       outputSchema: ProposalOutput,
@@ -163,7 +180,17 @@ function registerProposeTask(server: McpServer, ctx: McpContext): void {
     },
     (input) =>
       withStore(ctx, (store) =>
-        proposalDocument(proposeTask({ workspaceDir: ctx.workspaceDir, store }, input)),
+        proposalDocument(
+          proposeTask(
+            { workspaceDir: ctx.workspaceDir, store },
+            {
+              ...input,
+              ...(input.parentRunId === undefined && ctx.pageRunId !== undefined
+                ? { parentRunId: ctx.pageRunId }
+                : {}),
+            },
+          ),
+        ),
       ),
   );
 }
@@ -189,6 +216,44 @@ function registerProposeRunAutomation(server: McpServer, ctx: McpContext): void 
         proposalDocument(proposeRunAutomation({ workspaceDir: ctx.workspaceDir, store }, input)),
       ),
   );
+}
+
+function registerProposePrFeedback(server: McpServer, ctx: McpContext): void {
+  server.registerTool(
+    "propose_pr_feedback",
+    {
+      title: "Propose PR feedback",
+      description:
+        "Propose a comment asking DevIntern to change one of its open PRs. Applying it posts the " +
+        "comment on the PR with a mention of the DevIntern bot, which starts DevIntern's change " +
+        "request pass. Only open agent PRs (list_agent_prs) of registered repos are accepted. " +
+        "Nothing is posted until a person reviews (and may edit) the comment and applies it.",
+      inputSchema: {
+        repo: z.string().min(1).describe("[[repos]] name, or the PR's owner/name"),
+        prNumber: z.number().int().positive().describe("PR number"),
+        body: z
+          .string()
+          .min(1)
+          .max(MAX_PR_FEEDBACK_CHARS)
+          .describe(
+            "What DevIntern should change, written as a review comment (no bot mention; it is added)",
+          ),
+        rationale: Rationale,
+      },
+      outputSchema: ProposalOutput,
+      annotations: PROPOSES,
+    },
+    (input) =>
+      withStore(ctx, (store) =>
+        proposalDocument(proposePrFeedback({ workspaceDir: ctx.workspaceDir, store }, input)),
+      ),
+  );
+}
+
+/** Register the proposal tools of the page-chat profile: tasks and PR feedback. */
+export function registerPageProposalTools(server: McpServer, ctx: McpContext): void {
+  registerProposeTask(server, ctx);
+  registerProposePrFeedback(server, ctx);
 }
 
 const ProposalDocument = z.looseObject({
