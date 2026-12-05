@@ -19,8 +19,12 @@ import { WorkerFixture } from "./worker";
 const PRELOAD = join(resolve(import.meta.dir, ".."), "helpers/github-api-redirect-preload.cjs");
 
 export interface GitHubOfflineWorkerOptions {
-  /** `[workspace]` auto-merge keys, as TOML lines, e.g. `auto_merge = true`. */
+  /** `[workspace]` keys, as TOML lines, e.g. `auto_merge = true`. */
   autoMergeToml?: string[];
+  /** Other `[workspace]` keys, as TOML lines, e.g. `ci_failure_fix = true`. */
+  workspaceToml?: string[];
+  /** Derive the PR's mergeability from the bare remote (conflict scenarios). */
+  deriveMergeability?: boolean;
   /** Extra worker environment (for example `WORKER_AUTO_MERGE_QUIET_SECONDS`). */
   env?: Record<string, string>;
 }
@@ -43,17 +47,16 @@ export class GitHubOfflineWorker {
     const { worker } = this;
     await worker.prepare();
     this.github = new FakeGitHubWorkerPulls(worker.remote, worker.baseBranch);
+    this.github.deriveMergeability = this.options.deriveMergeability ?? false;
     const url = `https://github.com/${this.github.slug}.git`;
     const tomlPath = join(worker.workspaceDir, "workspace.toml");
     let toml = readFileSync(tomlPath, "utf8").replace(
       `remote = "${worker.remote}"`,
       `remote = "${url}"`,
     );
-    if (this.options.autoMergeToml) {
-      toml = toml.replace(
-        "[workspace]\n",
-        `[workspace]\n${this.options.autoMergeToml.join("\n")}\n`,
-      );
+    const keys = [...(this.options.autoMergeToml ?? []), ...(this.options.workspaceToml ?? [])];
+    if (keys.length > 0) {
+      toml = toml.replace("[workspace]\n", `[workspace]\n${keys.join("\n")}\n`);
     }
     writeFileSync(tomlPath, toml);
     this.gitLog = installGitlabGitRewrite(worker, Bun.which("git") ?? "git", url);
@@ -92,6 +95,27 @@ export class GitHubOfflineWorker {
   /** `git` argv lines the worker ran, from line `from` on. */
   gitLines(from = 0): string[] {
     return readFileSync(this.gitLog, "utf8").split("\n").filter(Boolean).slice(from);
+  }
+
+  /**
+   * Run one injected task and return once the worker has opened PR #7 on
+   * `feature/<key>`. Shared by the CI-repair and conflict scenarios.
+   */
+  async openAgentPr(): Promise<{ branch: string; detail: () => string }> {
+    const { worker, github } = this;
+    const detail = () =>
+      `${worker.tail()}\nrequests: ${JSON.stringify(github.requests.slice(-25))}\nunexpected: ${JSON.stringify(github.unexpectedRequests)}`;
+    const task = await worker.addTask({
+      title: "Expand the greeting",
+      body: "Change the greeting to Hello, world! and run bun test.",
+    });
+    worker.start();
+    await worker.waitForReady();
+    const { task: settled } = await worker.waitForSettled(task.id);
+    if (settled.status !== "done") throw new Error(`task ended ${settled.status}\n${detail()}`);
+    const branch = `feature/${task.task_key}`;
+    if (github.created?.head !== branch) throw new Error(`no PR for ${branch}\n${detail()}`);
+    return { branch, detail };
   }
 
   /** Stop the daemon, the fake, and remove the temporary directories. */
