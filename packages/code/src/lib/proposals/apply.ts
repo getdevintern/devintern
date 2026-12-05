@@ -7,14 +7,26 @@
  *   (see `apply-config.ts`), then the worker's live reload.
  * - `task`: `devintern worker add` (`runWorkerAdd`, the injected-enqueue path).
  * - `run_automation`: the dashboard's Run now (`handleRunAutomation`).
+ * - `pr_feedback`: the worker's PR feedback pipeline, with an optional plain PR
+ *   comment (see `pr-feedback.ts`).
  */
 
 import { isStaleApplying, STALE_APPLY_MS } from "../state/proposals";
-import type { Proposal, ProposalStore, TaskProposalPayload } from "../state/proposals";
+import type {
+  PrFeedbackProposalPayload,
+  Proposal,
+  ProposalStore,
+  TaskProposalPayload,
+} from "../state/proposals";
+import { resolveDashboardHistoryDbPath } from "../observability/dashboard-db";
+import { delegationConflict } from "../observability/dashboard-run-suggestions";
+import { markSuggestionDelegated } from "../state/run-suggestions";
 import { MAX_INJECTED_BODY_CHARS } from "../workspace/injected-enqueue";
 import { workspaceConfigPath } from "../workspace/paths";
 import { applyWorkspaceConfigProposal } from "./apply-config";
 import type { ApplyStepResult, ConfigApplyOptions } from "./apply-config";
+import { dispatchPrFeedback, MAX_PR_FEEDBACK_CHARS } from "./pr-feedback";
+import type { DispatchPrFeedbackDeps, DispatchPrFeedbackRequest } from "./pr-feedback";
 import { triggerAutomationViaWorkerDashboard } from "./worker-dashboard-trigger";
 import type { AutomationTriggerOutcome } from "./worker-dashboard-trigger";
 
@@ -35,6 +47,19 @@ export interface ApplyDeps {
    */
   runAutomation?: (automationId: string, actor?: string) => Promise<AutomationTriggerOutcome>;
   config?: ConfigApplyOptions;
+  /** Run-history database holding `run_suggestions` (default: the shared queue DB). */
+  historyDbPath?: string;
+  /**
+   * Send PR feedback to the worker (the dashboard passes its worker's
+   * dispatcher; without one a PR feedback proposal cannot be applied).
+   */
+  dispatchPrFeedback?: DispatchPrFeedbackDeps["dispatch"];
+  /** Replaces the whole PR feedback step (tests). */
+  prFeedbackStep?: (
+    workspaceDir: string,
+    payload: PrFeedbackProposalPayload,
+    request: DispatchPrFeedbackRequest,
+  ) => Promise<ApplyStepResult>;
 }
 
 /** Who applies, and a person's edits to a task proposal before it is delegated. */
@@ -43,6 +68,10 @@ export interface ApplyRequest {
   actor?: string;
   /** Replacement title and body for a `task` proposal (ignored for other kinds). */
   taskEdits?: { title: string; body: string };
+  /** Replacement text (and the comment switch) for a `pr_feedback` proposal. */
+  commentEdits?: { body: string; alsoPostComment?: boolean };
+  /** Page chat the proposal was made in, recorded as the run's origin. */
+  chatId?: string;
 }
 
 export type ApplyOutcome =
@@ -74,6 +103,7 @@ export async function enqueueTaskLikeWorkerAdd(
       "-",
       "--idempotency-key",
       payload.idempotencyKey ?? `proposal:${proposalId}`,
+      ...(payload.parentRunId === undefined ? [] : ["--parent-run", String(payload.parentRunId)]),
       "--json",
     ],
     {
@@ -139,6 +169,76 @@ function editedTaskPayload(
   return { ...payload, title, body: edits.body };
 }
 
+/** The PR feedback payload with a person's edited request, or why the edit is invalid. */
+function editedFeedbackPayload(
+  payload: PrFeedbackProposalPayload,
+  edits: ApplyRequest["commentEdits"],
+): PrFeedbackProposalPayload | { error: string } {
+  if (!edits) return payload;
+  const body = edits.body.trim();
+  if (!body) return { error: "The request must not be empty." };
+  if (body.length > MAX_PR_FEEDBACK_CHARS) {
+    return {
+      error: `The request is too large (${body.length} chars; maximum ${MAX_PR_FEEDBACK_CHARS}).`,
+    };
+  }
+  return {
+    ...payload,
+    body,
+    ...(edits.alsoPostComment !== undefined ? { alsoPostComment: edits.alsoPostComment } : {}),
+  };
+}
+
+/**
+ * Enqueue the task, then mark the run suggestion it delegates (if any). The
+ * task exists by then, so a failure to mark is logged and never fails the apply.
+ */
+async function enqueueAndMarkSuggestion(
+  deps: ApplyDeps,
+  payload: TaskProposalPayload,
+  proposalId: string,
+  actor: string | undefined,
+): Promise<ApplyStepResult> {
+  // Same gate as `POST /api/tasks`: a missing, non-task, dismissed, or already
+  // delegated suggestion must not be enqueued and then marked delegated.
+  if (payload.parentRunId !== undefined && payload.suggestionId) {
+    const conflict = delegationConflict(
+      deps.historyDbPath ?? resolveDashboardHistoryDbPath(),
+      payload.parentRunId,
+      payload.suggestionId,
+    );
+    if (conflict) {
+      const message = (conflict.body as { error?: unknown }).error;
+      return {
+        ok: false,
+        error: typeof message === "string" ? message : "suggestion cannot be delegated",
+      };
+    }
+  }
+  const step = await (deps.enqueueTask ?? enqueueTaskLikeWorkerAdd)(
+    deps.workspaceDir,
+    payload,
+    proposalId,
+    actor,
+  );
+  const taskKey = step.ok ? step.result.detail?.taskKey : undefined;
+  if (typeof taskKey === "string" && payload.parentRunId !== undefined && payload.suggestionId) {
+    try {
+      markSuggestionDelegated(deps.historyDbPath ?? resolveDashboardHistoryDbPath(), {
+        runId: payload.parentRunId,
+        suggestionId: payload.suggestionId,
+        taskKey,
+        actor: actor ?? "cli",
+      });
+    } catch (error) {
+      console.warn(
+        `⚠️  Could not mark suggestion ${payload.suggestionId} delegated: ${(error as Error).message}`,
+      );
+    }
+  }
+  return step;
+}
+
 function applyStep(
   deps: ApplyDeps,
   proposal: Proposal,
@@ -150,15 +250,27 @@ function applyStep(
     case "task": {
       const payload = editedTaskPayload(proposal.payload, request.taskEdits);
       if ("error" in payload) return Promise.resolve({ ok: false, error: payload.error });
-      return (deps.enqueueTask ?? enqueueTaskLikeWorkerAdd)(
-        deps.workspaceDir,
-        payload,
-        proposal.id,
-        request.actor,
-      );
+      return enqueueAndMarkSuggestion(deps, payload, proposal.id, request.actor);
     }
     case "run_automation":
       return runAutomationStep(deps, proposal.payload.automationId, request.actor);
+    case "pr_feedback": {
+      const payload = editedFeedbackPayload(proposal.payload, request.commentEdits);
+      if ("error" in payload) return Promise.resolve({ ok: false, error: payload.error });
+      // Keep the text that is about to be sent, so the card, `proposals show`
+      // and a retry after an interrupted apply all see the edited request.
+      if (payload !== proposal.payload) deps.store.updateClaimedPayload(proposal.id, payload);
+      const feedback = {
+        proposalId: proposal.id,
+        ...(request.actor ? { actor: request.actor } : {}),
+        ...(request.chatId ? { chatId: request.chatId } : {}),
+      };
+      return (
+        deps.prFeedbackStep ??
+        ((dir, data, req) =>
+          dispatchPrFeedback(dir, data, req, { dispatch: deps.dispatchPrFeedback }))
+      )(deps.workspaceDir, payload, feedback);
+    }
   }
 }
 
@@ -183,7 +295,10 @@ function notPending(proposal: Proposal): ApplyOutcome {
  * it pending (with the error recorded); a second apply of an applied one is
  * refused. A proposal stuck `applying` by an interrupted apply is retried
  * once its claim is stale: a config proposal whose text is already on disk is
- * recorded as applied, a task is deduplicated by its idempotency key.
+ * recorded as applied, a task is deduplicated by its idempotency key, and PR
+ * feedback reuses the comment carrying the proposal's marker (looked up on
+ * every apply, so a post whose response was lost is not repeated either) and
+ * is dispatched at most once per worker.
  */
 export async function applyProposal(
   deps: ApplyDeps,

@@ -1,0 +1,114 @@
+/**
+ * MCP tool profiles. `full` registers every tool (the default, and what the
+ * dashboard assistant bridge uses); `delegate` registers only the tools a
+ * coding agent needs to hand work to the worker and follow it.
+ */
+
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+
+/** Profile names `devintern mcp --profile` accepts. */
+export const MCP_PROFILES = ["full", "delegate"] as const;
+
+export type McpProfile = (typeof MCP_PROFILES)[number];
+
+export const DEFAULT_MCP_PROFILE: McpProfile = "full";
+
+/** Environment variable that picks the profile when `--profile` is not passed. */
+export const MCP_PROFILE_ENV = "DEVINTERN_MCP_PROFILE";
+
+/**
+ * The `delegate` tool set. The plan tools are included because handing off
+ * dependent work (`propose_plan` / `enqueue_plan`, tracked with `get_plan`,
+ * `list_plans`, `cancel_plan`) is part of the same hand-off flow as
+ * `delegate_task`. `get_proposal` / `list_proposals` follow up on `propose_task`.
+ */
+const DELEGATE_TOOLS: ReadonlySet<string> = new Set([
+  "delegate_task",
+  "wait_for_tasks",
+  "get_task",
+  "list_my_tasks",
+  "update_task",
+  "cancel_task",
+  "get_overview",
+  "propose_task",
+  "get_proposal",
+  "list_proposals",
+  "propose_plan",
+  "enqueue_plan",
+  "get_plan",
+  "list_plans",
+  "cancel_plan",
+]);
+
+export function isMcpProfile(value: string): value is McpProfile {
+  return (MCP_PROFILES as readonly string[]).includes(value);
+}
+
+/**
+ * Wrap `server` so only the tools a profile includes get registered. `full`
+ * returns the server itself.
+ */
+export function profileRegistrar(server: McpServer, profile: McpProfile): McpServer {
+  if (profile === "full") return server;
+  return new Proxy(server, {
+    get(target, prop, receiver) {
+      if (prop === "registerTool") {
+        return (name: string, ...rest: unknown[]) => {
+          if (!DELEGATE_TOOLS.has(name)) return undefined;
+          return (target.registerTool as (...args: unknown[]) => unknown).call(
+            target,
+            name,
+            ...rest,
+          );
+        };
+      }
+      const value: unknown = Reflect.get(target, prop, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
+/** Server `instructions` text that names only tools the profile registers. */
+export function profileInstructions(profile: McpProfile): string {
+  if (profile === "delegate") return DELEGATE_INSTRUCTIONS;
+  return FULL_INSTRUCTIONS;
+}
+
+const DELEGATE_INSTRUCTIONS = [
+  "Tools for handing agreed implementation work to a DevIntern worker and following it.",
+  "To queue a task, a coding agent handing off agreed work calls delegate_task, which enqueues directly",
+  "when [mcp].allow_direct_delegation allows it; when a person must approve, call propose_task (or",
+  "propose_plan for several tasks) and they apply it.",
+  "Give delegate_task a self-contained brief, then follow up",
+  "with wait_for_tasks (bounded waits), get_task, and list_my_tasks.",
+  "Existing ad-hoc tasks are controlled directly: get_task for the full brief, update_task to adjust",
+  "a pending task (pass expectedEditCount from get_task), and cancel_task to stop one.",
+  "For multi-task work with dependencies, propose_plan stores a draft plan (goal, shared contract,",
+  "tasks with briefs and dependsOn); a person enqueues it from the dashboard, or enqueue_plan does",
+  "once they agree. Track it with get_plan, list_plans, and cancel_plan.",
+  'Call get_overview for "how is the worker doing?" (queue, daemon health, and agent rate limits:',
+  "when allPaused is true the agent subscription is rate-limited). This profile has no workspace",
+  "config, run, log, or stats tools; restart the server with --profile full to inspect or configure the worker.",
+].join(" ");
+
+const FULL_INSTRUCTIONS = [
+  "Tools for inspecting and configuring a DevIntern worker workspace.",
+  'Start with get_overview for "how is the worker doing?", then go narrower: get_queue (queue contents),',
+  "get_worker_status (daemon health), get_stats (throughput and cost over time), get_env_status (missing",
+  "credentials), get_usage_status (agent rate limits). Read other state with the list_/get_/read_ tools.",
+  "Never edit files: to change workspace.toml, call",
+  "get_workspace_config, edit the full text (keep __DEVINTERN_SECRET_<n>__ placeholders as they are),",
+  "check it with validate_workspace_config, then call propose_workspace_change with the baseHash.",
+  "Automation runs are proposed the same way. To queue a task, one rule: a coding agent handing off agreed",
+  "work calls delegate_task, which enqueues directly when [mcp].allow_direct_delegation allows it;",
+  "when a person must approve, call propose_task (or propose_plan for several tasks) and they apply it.",
+  "Give delegate_task a self-contained brief, then follow up",
+  "with wait_for_tasks (bounded waits), get_task, and list_my_tasks.",
+  "Existing ad-hoc tasks are controlled directly: get_task for the full brief, update_task to adjust",
+  "a pending task (pass expectedEditCount from get_task), cancel_task to stop one, and",
+  "clear_harness_limit when a harness is wrongly marked usage-limited.",
+  "For multi-task work with dependencies, propose_plan stores a draft plan (goal, shared contract,",
+  "tasks with briefs and dependsOn); a person enqueues it from the dashboard, or enqueue_plan does",
+  "once they agree. Track it with get_plan, list_plans, and cancel_plan.",
+  "Call get_usage_status before long work: when allPaused is true the agent subscription is rate-limited.",
+].join(" ");

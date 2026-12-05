@@ -113,7 +113,8 @@ const READ_TOOLS: ReadTool[] = [
     name: "get_run",
     title: "Get run",
     description: [
-      "Get one run with its stages, retry eligibility, harness log names, and artifact ids",
+      "Get one run with its stages, retry eligibility, harness log names, artifact ids, and the follow-up",
+      "`suggestions` it reported",
       "(`devintern worker runs show <id> --json`). Use it after list_runs; its harnessLogs feed",
       "read_run_log and its artifacts feed read_run_artifact.",
     ].join(" "),
@@ -126,6 +127,27 @@ const READ_TOOLS: ReadTool[] = [
       artifacts: z.array(z.looseObject({ id: z.string(), name: z.string() })),
     }),
     query: (args) => ({ key: "runs show", positionals: [String(args.runId)] }),
+  }),
+  readTool({
+    name: "get_run_suggestions",
+    title: "Get run suggestions",
+    description:
+      "The follow-up suggestions an automation run reported in its final report (kind task, config or note), with their ids and status (open, delegated, dismissed). " +
+      "Turn a task suggestion into work with propose_task, passing parentRunId and suggestionId so applying it marks the suggestion delegated. " +
+      "Runs without a suggestions block return none: read the report (get_run) and propose candidates yourself.",
+    input: { runId: RunId },
+    output: z.looseObject({
+      suggestions: z.array(
+        z.looseObject({
+          id: z.string(),
+          kind: z.enum(["task", "config", "note"]),
+          title: z.string(),
+          body: z.string(),
+          status: z.enum(["open", "delegated", "dismissed"]),
+        }),
+      ),
+    }),
+    query: (args) => ({ key: "runs suggestions", positionals: [String(args.runId)] }),
   }),
   readTool({
     name: "read_run_log",

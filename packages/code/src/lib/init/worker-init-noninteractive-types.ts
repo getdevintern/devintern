@@ -3,6 +3,7 @@
  * `--json` document (schema `devintern.worker-init`).
  */
 
+import type { AgentReuseDeps } from "./agent-reuse";
 import type { ResolvedLogin, StartedPendingLogin } from "@devintern/auth";
 import type { LicenseCheckOptions } from "@devintern/license-check";
 
@@ -12,6 +13,7 @@ import type { WorkerDoctorDeps, WorkerEntitlementLike } from "../observability/w
 import type { GitHubCliToken, GitHubTokenSource } from "./github-cli-token";
 import type { DevinternLabelOpsFactory } from "./worker-init-label";
 import type { ServiceCommandReport } from "../worker/service-command";
+import type { ServiceManagerAvailability } from "../worker/service";
 
 /** `schema` value of the `--json` document. Bump `version` on breaking changes. */
 export const WORKER_INIT_JSON_SCHEMA = "devintern.worker-init";
@@ -136,6 +138,8 @@ export interface InitRepo {
 }
 
 export interface NonInteractiveInitDeps {
+  /** Process access for the agent sign-in checks (tests). */
+  agentReuse?: AgentReuseDeps;
   /** Working directory for `--repo-from-cwd` and relative `--env-file`. */
   cwd?: string;
   /** Process environment; defaults to `process.env`. */
@@ -162,6 +166,8 @@ export interface NonInteractiveInitDeps {
   which?: (command: string) => string | null;
   /** Looks up and creates the `devintern` label (tests); defaults to the tracker API. */
   devinternLabelOps?: DevinternLabelOpsFactory;
+  /** Service-manager check (tests); defaults to the real systemd/launchd probe. */
+  checkServiceManager?: () => Promise<ServiceManagerAvailability>;
   /** `--start`: installs and starts the service (tests); defaults to `worker service install`. */
   installService?: (workspaceDir: string) => Promise<ServiceCommandReport>;
 }

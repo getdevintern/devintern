@@ -34,6 +34,7 @@ import type {
   NonInteractiveInitDeps,
   NonInteractiveInitReport,
 } from "./worker-init-noninteractive-types";
+import type { AgentReuseOffer } from "./agent-reuse";
 import type { LogFn, PromptFn } from "./worker-init-policy";
 import type { SentryValidationOptions } from "./worker-sentry-setup";
 
@@ -191,6 +192,8 @@ export interface HostChecks {
   serviceManager?: ServiceManagerAvailability;
   /** How to install the agent CLI, when the harness check failed. */
   installAgent?: NextStep;
+  /** Another agent that is installed and signed in, when the default one is not usable. */
+  agentOffer?: AgentReuseOffer;
 }
 
 /** The host step's result, read by later steps so they do not repeat it. */
@@ -302,6 +305,8 @@ export interface FlagsRun {
   entitlement?: Promise<WorkerEntitlementLike>;
   /** A `--sign-in` that could not start, appended after the readiness checks. */
   signInCheck?: InitCheck;
+  /** The agent flags mode picked because Claude Code was not usable. */
+  agentCheck?: InitCheck;
   outcome: SetupOutcome;
 }
 

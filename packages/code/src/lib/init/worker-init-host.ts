@@ -8,6 +8,9 @@
 
 import { existsSync } from "fs";
 
+import { findAgentReuseOffer, saveAgentHarness } from "./agent-reuse";
+import type { AgentReuseDeps } from "./agent-reuse";
+
 import { trackWorkerInitFailed } from "../observability/analytics";
 import { defaultCheckHarness } from "../observability/harness-readiness";
 import type { ReadinessCheck } from "../observability/readiness";
@@ -16,7 +19,7 @@ import { checkServiceManager } from "../worker/service";
 import { parseEnvFile } from "../workspace/env";
 import { resolveWorkspaceDir, workspaceEnvPath } from "../workspace/paths";
 import { askYesNo } from "./worker-init-policy";
-import type { HostChecks, HostReport, SetupRun } from "./worker-init-run";
+import type { HostChecks, HostReport, PromptRun, SetupRun } from "./worker-init-run";
 
 type Env = Record<string, string | undefined>;
 
@@ -32,6 +35,7 @@ export async function defaultCheckHost(
     platform?: NodeJS.Platform;
     noService?: boolean;
     which?: (command: string) => string | null;
+    agentReuse?: AgentReuseDeps;
   } = {},
 ): Promise<HostChecks> {
   const processEnv = options.processEnv ?? process.env;
@@ -44,13 +48,50 @@ export async function defaultCheckHost(
   const harness = await defaultCheckHarness(env);
   const platform = options.platform ?? process.platform;
   const checkService = !options.noService && (platform === "linux" || platform === "darwin");
+  const agentOffer = findAgentReuseOffer(env, options.agentReuse);
   return {
     harness,
     git: which("git"),
+    ...(agentOffer ? { agentOffer } : {}),
     ...(checkService ? { serviceManager: await checkServiceManager({ platform }) } : {}),
     ...(harness.status === "fail"
       ? { installAgent: installAgentStep(env, { which, thenCommand: "devintern worker doctor" }) }
       : {}),
+  };
+}
+
+/**
+ * Another agent is installed and signed in while the default one is not:
+ * offer it (Enter accepts) and save the choice to the workspace `.env`. A
+ * "no", or a write that fails, leaves the checks as they were.
+ *
+ * @returns The checks, with the harness row now passing when the offer was accepted
+ */
+async function offerReadyAgent(run: PromptRun, checks: HostChecks): Promise<HostChecks> {
+  const offer = checks.agentOffer;
+  const choice = offer?.ready[0];
+  if (!offer || !choice) return checks;
+  const why = offer.defaultProblem === "missing" ? "is not installed" : "is not signed in";
+  run.log(`   Claude Code, the default agent, ${why}.`);
+  if (!(await askYesNo(run, `Use ${choice.displayName} (signed in) as the agent? [Y/n]: `, true))) {
+    return checks;
+  }
+  try {
+    saveAgentHarness(workspaceEnvPath(run.workspaceDir || resolveWorkspaceDir()), choice.name);
+  } catch (error) {
+    run.log(`   ⚠️  Could not save AGENT_HARNESS=${choice.name}: ${(error as Error).message}`);
+    return checks;
+  }
+  run.log(`   Saved AGENT_HARNESS=${choice.name} to the workspace .env.`);
+  const { installAgent: _install, ...rest } = checks;
+  return {
+    ...rest,
+    harness: {
+      id: "harness",
+      label: checks.harness.label,
+      status: "ok",
+      detail: `${choice.name} (signed in)`,
+    },
   };
 }
 
@@ -69,8 +110,9 @@ export async function hostStep(run: SetupRun): Promise<boolean> {
     run.log(`\n⚠️  Could not check this host: ${(error as Error).message}`);
     return true;
   }
-  const { harness, git, serviceManager, installAgent } = checks;
   run.log("\n🔎 This host");
+  checks = await offerReadyAgent(run, checks);
+  const { harness, git, serviceManager, installAgent } = checks;
   const harnessFailed = harness.status === "fail";
   if (harnessFailed) {
     run.log(`   ❌ Agent CLI: ${harness.detail ?? "not found"}`);

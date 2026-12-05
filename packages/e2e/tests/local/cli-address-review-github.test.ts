@@ -1,0 +1,137 @@
+/**
+ * Standalone `devintern address-review <GitHub PR URL>` options, offline.
+ *
+ * Mirrors `cli-address-review.test.ts` (GitLab). The built CLI runs from the
+ * seeded checkout against the loopback GitHub PR fake (reached through the
+ * fetch preload) and a local bare repository, with the deterministic agent.
+ * Covers `--no-push`, `--no-reply`, a stale and a current `--expected-head`.
+ */
+
+import { afterEach, expect, test } from "bun:test";
+import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { cliPath } from "../../helpers/fixture-workspace";
+import { GitHubStandaloneScenario } from "../../helpers/github-standalone-scenario";
+import {
+  AGENT_BRANCH,
+  agentInvocations,
+  commitParents,
+  revParse,
+  showFile,
+} from "../../helpers/gitlab-webhook-scenario";
+
+const cliTest = test.skipIf(!existsSync(cliPath));
+
+const REVIEW_GREETING = 'export const greeting = "Hello, reviewer!";\n';
+const STALE_SHA = "0".repeat(40);
+/** `PR_HEAD_MOVED_EXIT_CODE` in packages/code/src/lib/worker/usage-limit-protocol.ts. */
+const PR_HEAD_MOVED_EXIT_CODE = 5;
+
+let scenario: GitHubStandaloneScenario | undefined;
+
+afterEach(() => {
+  scenario?.dispose();
+  scenario = undefined;
+});
+
+/** Open the scenario with one inline reviewer comment; returns its prompt marker. */
+async function openWithReview(): Promise<{
+  s: GitHubStandaloneScenario;
+  promptMarker: string;
+  commentId: number;
+}> {
+  const promptMarker = `E2EPROMPTMARKER${randomBytes(6).toString("hex").toUpperCase()}`;
+  scenario = new GitHubStandaloneScenario();
+  await scenario.open();
+  const review = scenario.github.addReview("CHANGES_REQUESTED", "Please address the inline note.");
+  const { id: commentId } = scenario.github.addReviewComment(
+    `Please greet the reviewer instead of the world. E2E_REVIEW_GREETING ${promptMarker}`,
+    "src/greeting.ts",
+    review,
+  );
+  return { s: scenario, promptMarker, commentId };
+}
+
+const remoteHead = (s: GitHubStandaloneScenario) => revParse(s.gitBin, s.remote, AGENT_BRANCH);
+
+/** The fake saw no write: no reply, reaction, comment, label or merge. */
+function expectNoGitHubWrites(s: GitHubStandaloneScenario): void {
+  expect(s.github.requests.filter((r) => r.method !== "GET")).toEqual([]);
+  expect(s.github.workerReplies()).toEqual([]);
+  expect(s.github.reactions).toEqual([]);
+}
+
+function expectCleanFake(s: GitHubStandaloneScenario): void {
+  expect(s.github.unexpectedRequests).toEqual([]);
+}
+
+cliTest(
+  "address-review (GitHub): --no-push, stale and current --expected-head, then react",
+  async () => {
+    const { s, promptMarker, commentId } = await openWithReview();
+    const url = s.github.prUrl;
+    const headBefore = remoteHead(s);
+
+    // --no-push: the agent runs, the commit stays local, nothing is written to GitHub.
+    const noPush = await s.run(["address-review", url, "--no-push"]);
+    expect(noPush.exitCode, s.output(noPush)).toBe(0);
+    expect(noPush.stdout).toContain("Skipping push (--no-push flag)");
+    expect(agentInvocations(s.invocationsPath)).toEqual([
+      { mode: "review", promptMarkers: [promptMarker] },
+    ]);
+    expect(remoteHead(s)).toBe(headBefore);
+    const localHead = revParse(s.gitBin, join(s.seed, ".git"), AGENT_BRANCH);
+    expect(localHead).not.toBe(headBefore);
+    expectNoGitHubWrites(s);
+
+    // A stale --expected-head refuses before the agent or any push.
+    const stale = await s.run(["address-review", url, "--expected-head", STALE_SHA]);
+    expect(stale.exitCode, s.output(stale)).toBe(PR_HEAD_MOVED_EXIT_CODE);
+    expect(agentInvocations(s.invocationsPath)).toHaveLength(1);
+    expect(remoteHead(s)).toBe(headBefore);
+    expectNoGitHubWrites(s);
+
+    // The current head proceeds: fast-forward push and one reaction.
+    const current = await s.run(["address-review", url, "--expected-head", headBefore]);
+    expect(current.exitCode, s.output(current)).toBe(0);
+    expect(agentInvocations(s.invocationsPath)).toHaveLength(2);
+    const headAfter = remoteHead(s);
+    expect(commitParents(s.gitBin, s.remote, headAfter)).toEqual([headBefore]);
+    expect(showFile(s.gitBin, s.remote, AGENT_BRANCH, "src/greeting.ts")).toBe(REVIEW_GREETING);
+    // GitHub acknowledges an addressed review comment with a reaction, not a reply.
+    expect(s.github.reactions).toEqual([{ kind: "pulls", commentId, content: "hooray" }]);
+    expect(s.github.workerReplies()).toEqual([]);
+    expect(s.github.requests.filter((r) => r.method !== "GET")).toEqual([
+      expect.objectContaining({
+        method: "POST",
+        path: `/repos/${s.github.slug}/pulls/comments/${commentId}/reactions`,
+      }),
+    ]);
+    expectCleanFake(s);
+    for (const result of [noPush, stale, current]) {
+      expect(s.output(result)).not.toContain(s.github.token);
+    }
+  },
+  300_000,
+);
+
+cliTest(
+  "address-review (GitHub) --no-reply pushes the fix without reacting",
+  async () => {
+    const { s, promptMarker } = await openWithReview();
+    const headBefore = remoteHead(s);
+
+    const result = await s.run(["address-review", s.github.prUrl, "--no-reply"]);
+    expect(result.exitCode, s.output(result)).toBe(0);
+    expect(result.stdout).toContain("Skipping marking comments (--no-reply flag)");
+    expect(agentInvocations(s.invocationsPath)).toEqual([
+      { mode: "review", promptMarkers: [promptMarker] },
+    ]);
+    expect(commitParents(s.gitBin, s.remote, remoteHead(s))).toEqual([headBefore]);
+    expect(showFile(s.gitBin, s.remote, AGENT_BRANCH, "src/greeting.ts")).toBe(REVIEW_GREETING);
+    expectNoGitHubWrites(s);
+    expectCleanFake(s);
+  },
+  180_000,
+);

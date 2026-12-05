@@ -1,12 +1,13 @@
 /**
  * Dashboard access control through the built CLI: `worker access token
  * create|list|revoke`, bearer-token callers on the standalone dashboard,
- * `GET /api/access/me`, the 403 `{ error, requiredLevel }` shape, and the
- * Tailscale Funnel refusal.
+ * `GET /api/access/me`, the 403 `{ error, requiredLevel }` shape, the
+ * assistant's per-chat-kind levels, and the Tailscale Funnel refusal.
  */
 
 import { expect, test } from "bun:test";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { Database } from "bun:sqlite";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DashboardFixture } from "../../helpers/dashboard";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
@@ -212,6 +213,109 @@ cliTest(
       expect(dashboard.stdout + dashboard.stderr).toContain(
         "Other devices are read-only until workspace.toml loads again.",
       );
+    } finally {
+      await dashboard?.stop();
+      await worker.dispose();
+    }
+  },
+  120_000,
+);
+
+/**
+ * Seed one workspace chat and one page chat about PR `repo#7`. A real turn
+ * needs an agent harness, so the rows are written the way the assistant
+ * store writes them.
+ */
+function seedAssistantChats(dbPath: string, repo: string): void {
+  mkdirSync(join(dbPath, ".."), { recursive: true });
+  const db = new Database(dbPath, { create: true });
+  try {
+    db.run(`CREATE TABLE IF NOT EXISTS assistant_chats (
+      id TEXT PRIMARY KEY, title TEXT NOT NULL, harness TEXT, session_id TEXT,
+      cwd TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+      active_turn_id TEXT, kind TEXT NOT NULL DEFAULT 'workspace', subject TEXT,
+      subject_key TEXT)`);
+    db.run(`CREATE TABLE IF NOT EXISTS assistant_messages (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL, id TEXT NOT NULL,
+      role TEXT NOT NULL, parts TEXT NOT NULL, created_at INTEGER NOT NULL,
+      UNIQUE (chat_id, id))`);
+    const insert = db.prepare(
+      `INSERT INTO assistant_chats (id, title, cwd, created_at, updated_at, kind, subject, subject_key)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    insert.run("w1", "Add a repo", "/tmp/w1", 1, 1, "workspace", null, null);
+    insert.run(
+      "p1",
+      "Review this PR",
+      "/tmp/p1",
+      2,
+      2,
+      "page",
+      JSON.stringify({ type: "pr", repo, number: 7 }),
+      `pr:${repo.toLowerCase()}#7`,
+    );
+  } finally {
+    db.close();
+  }
+}
+
+cliTest(
+  "assistant chats: an act token sees page chats only, a read token none",
+  async () => {
+    const worker = new WorkerFixture();
+    let dashboard: DashboardFixture | undefined;
+    try {
+      await worker.prepare();
+      seedAssistantChats(worker.dbPath, worker.repoName);
+      const token = async (level: string) =>
+        parseJson<TokenJson>(
+          await access(worker, ["create", "--level", level, "--label", `e2e ${level}`, "--json"]),
+        ).token as string;
+      const actToken = await token("act");
+      const readToken = await token("read");
+      dashboard = await DashboardFixture.start(worker, {
+        args: ["--workspace", join(worker.workspaceDir, "workspace.toml")],
+      });
+      const { baseUrl } = dashboard;
+      const get = (path: string, secret?: string) =>
+        fetch(
+          `${baseUrl}${path}`,
+          secret ? { headers: { Authorization: `Bearer ${secret}` } } : {},
+        );
+      type ChatList = { chats: Array<{ id: string; kind: string; subject: unknown }> };
+
+      // Local admin: both kinds, with kind and subject on each chat.
+      const all = (await (await get("/api/assistant/chats")).json()) as ChatList;
+      expect(all.chats.map((chat) => [chat.id, chat.kind])).toEqual([
+        ["p1", "page"],
+        ["w1", "workspace"],
+      ]);
+      expect(all.chats[0]?.subject).toMatchObject({ type: "pr", repo: worker.repoName, number: 7 });
+      expect(all.chats[1]?.subject).toBeNull();
+
+      // act: page chats only; a workspace chat is admin-only.
+      const listed = await get("/api/assistant/chats", actToken);
+      expect(listed.status).toBe(200);
+      expect(((await listed.json()) as ChatList).chats.map((chat) => chat.id)).toEqual(["p1"]);
+      expect((await get("/api/assistant/chats/p1", actToken)).status).toBe(200);
+      const workspaceChat = await get("/api/assistant/chats/w1", actToken);
+      expect(workspaceChat.status).toBe(403);
+      expect(((await workspaceChat.json()) as { requiredLevel: string }).requiredLevel).toBe(
+        "admin",
+      );
+      const subject = encodeURIComponent(
+        JSON.stringify({ kind: "pr", repo: worker.repoName, number: 7 }),
+      );
+      const bySubject = await get(`/api/assistant/chats?subject=${subject}`, actToken);
+      expect(((await bySubject.json()) as ChatList).chats.map((chat) => chat.id)).toEqual(["p1"]);
+      const byType = await get("/api/assistant/chats?subjectType=pr", actToken);
+      expect(((await byType.json()) as ChatList).chats.map((chat) => chat.id)).toEqual(["p1"]);
+
+      // read: no assistant routes at all.
+      for (const path of ["/api/assistant/chats", "/api/assistant/chats/p1"]) {
+        const denied = await get(path, readToken);
+        expect([path, denied.status]).toEqual([path, 403]);
+      }
     } finally {
       await dashboard?.stop();
       await worker.dispose();

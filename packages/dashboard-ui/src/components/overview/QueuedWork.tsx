@@ -410,6 +410,11 @@ function CancelledRow({ item, now }: { item: CancelledTaskItem; now: number }) {
               <span className={details.resumable ? "text-warning" : "text-subtle-foreground"}>
                 Resumable: {details.resumable ? "yes" : "no"} ({details.resumableReason})
               </span>
+              {details.parentRunId !== undefined ? (
+                <a className="aq-link" href={runHash(details.parentRunId)}>
+                  From run #{details.parentRunId}
+                </a>
+              ) : null}
               <TaskDescription description={details.body} title={details.title} />
             </>
           ) : (

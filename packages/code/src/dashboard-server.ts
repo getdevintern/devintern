@@ -31,6 +31,7 @@ import {
   handleWorkerStatus,
 } from "./lib/observability/dashboard-api";
 import { handleOverview } from "./lib/observability/dashboard-overview";
+import { routeRunSuggestions } from "./lib/observability/dashboard-run-suggestions";
 import { DashboardPlans } from "./lib/observability/dashboard-plans";
 import { DashboardNotifications } from "./lib/observability/dashboard-notifications";
 import { handleSources } from "./lib/observability/dashboard-sources";
@@ -65,14 +66,15 @@ import { resolveDashboardPort } from "./lib/observability/dashboard-port";
 import { TailscaleOriginDetector } from "./lib/observability/dashboard-tailscale";
 import type { TailscaleStatusProbe } from "./lib/observability/dashboard-tailscale";
 import { AssistantRoutes } from "./lib/assistant/routes";
+import type { AssistantRequestAccess } from "./lib/assistant/routes";
 import { AssistantService } from "./lib/assistant/service";
 import type { AssistantServiceOptions } from "./lib/assistant/service";
 import { dashboardCallerActor } from "./lib/observability/dashboard-access";
 import type {
-  DashboardAccessLevel,
   DashboardAccessMeResponse,
   DashboardAccessSettings,
   DashboardCaller,
+  DashboardPageChatLevel,
 } from "./lib/observability/dashboard-access";
 import type { AutomationTriggerOutcome } from "./lib/proposals/worker-dashboard-trigger";
 import { DashboardAccessControl } from "./lib/observability/dashboard-access-control";
@@ -154,13 +156,24 @@ export interface DashboardServerOptions {
 }
 
 /** Log trusted origins and the access warning they carry. */
-function logAllowedOrigins(origins: readonly DashboardAllowedOrigin[], label: string): void {
+function logAllowedOrigins(
+  origins: readonly DashboardAllowedOrigin[],
+  label: string,
+  pageChatLevel: DashboardPageChatLevel,
+): void {
   if (origins.length === 0) return;
   console.log(`   ${label}: ${origins.map((entry) => entry.origin).join(", ")}`);
   console.warn(
     "   ⚠️  Anyone who can reach these addresses gets the [dashboard.access] read and act levels " +
-      "(by default: everyone), including retries and automation runs.",
+      "(by default: everyone), including retries and automation runs. Narrow `act` in " +
+      "[dashboard.access] to limit this.",
   );
+  if (pageChatLevel === "act") {
+    console.warn(
+      '   ⚠️  page_chat_level = "act": page chats run an agent with shell access on this machine ' +
+        "for every caller with act, and asking for PR changes posts a PR comment with the repo's GITHUB_TOKEN.",
+    );
+  }
   const funnel = origins.filter((entry) => entry.source === "tailscale-funnel");
   if (funnel.length > 0) {
     console.warn(
@@ -260,11 +273,15 @@ async function runAutomationForProposal(
   };
 }
 
-/** `GET /api/tasks/options` and `GET /api/tasks/:key` (kept out of the server's route body). */
-async function readTaskRoute(data: DashboardData, pathname: string): Promise<ApiResponse | null> {
+/**
+ * `GET /api/tasks/options`, `GET /api/tasks/:key` and `GET /api/runs/:id/suggestions`
+ * (kept out of the server's route body).
+ */
+async function readLeafRoute(data: DashboardData, pathname: string): Promise<ApiResponse | null> {
   if (pathname === "/api/tasks/options") return handleTaskOptions();
   const detail = /^\/api\/tasks\/([^/]+)$/.exec(pathname);
-  return detail ? handleGetTask(data, detail[1]!) : null;
+  if (detail) return handleGetTask(data, detail[1]!);
+  return routeRunSuggestions(data, "GET", pathname, "");
 }
 
 /**
@@ -307,6 +324,7 @@ export function startDashboardServer(
     ...options.assistant,
     // Proposed automation runs start in this process, like the Run now button.
     applyDeps: {
+      historyDbPath: data.dbPath,
       runAutomation: (automationId, actor) =>
         runAutomationForProposal(data, automationId, options.automationDeps, actor),
       ...options.assistant?.applyDeps,
@@ -360,6 +378,17 @@ export function startDashboardServer(
         : explicitOrigins,
     );
 
+  /** Suggestion, assistant and plan POST routes, tried in that order. */
+  const routeFeatureWrite = async (
+    request: Request,
+    pathname: string,
+    access: AssistantRequestAccess,
+    actor: string,
+  ): Promise<ApiResponse | Response | null> =>
+    routeRunSuggestions(data, "POST", pathname, actor) ??
+    (await assistantRoutes.route(request, pathname, access)) ??
+    (await plans.routeWrite(pathname, actor, () => readJsonBody(request)));
+
   /**
    * Non-GET `/api` routes (already past the guard and the level check in
    * `DASHBOARD_ROUTE_LEVELS`); anything else is 405.
@@ -367,7 +396,7 @@ export function startDashboardServer(
   const routeWrite = async (
     request: Request,
     pathname: string,
-    access: { caller: DashboardCaller; level: DashboardAccessLevel | null },
+    access: AssistantRequestAccess,
   ): Promise<ApiResponse | Response> => {
     const { caller } = access;
     if (request.method === "PATCH") {
@@ -380,14 +409,10 @@ export function startDashboardServer(
     if (request.method !== "POST") {
       return { status: 405, body: { error: "method not allowed" } };
     }
-    const assistantWrite = await assistantRoutes.route(request, pathname, access);
-    if (assistantWrite) {
-      return assistantWrite;
-    }
     const actor = dashboardCallerActor(caller);
-    const planWrite = await plans.routeWrite(pathname, actor, () => readJsonBody(request));
-    if (planWrite) {
-      return planWrite;
+    const featureWrite = await routeFeatureWrite(request, pathname, access, actor);
+    if (featureWrite) {
+      return featureWrite;
     }
     const retry = pathname.match(runRetryPattern);
     if (retry) {
@@ -447,7 +472,7 @@ export function startDashboardServer(
     request: Request,
     pathname: string,
     params: URLSearchParams,
-    access: { caller: DashboardCaller; level: DashboardAccessLevel | null },
+    access: AssistantRequestAccess,
   ): Promise<Response | null> => {
     const notificationRead = notifications.routeGet(pathname, params);
     if (notificationRead) {
@@ -467,7 +492,7 @@ export function startDashboardServer(
   const gateApi = async (
     request: Request,
     pathname: string,
-  ): Promise<Response | { caller: DashboardCaller; level: DashboardAccessLevel | null }> => {
+  ): Promise<Response | AssistantRequestAccess> => {
     let auth = authorize(request, pathname);
     if (!auth.ok && auth.reason === "host" && tailscale) {
       // An unknown Host may be a `tailscale serve` added after startup:
@@ -477,10 +502,14 @@ export function startDashboardServer(
     }
     if (!auth.ok) return json(auth);
     if (pathname === "/api/access/me" && request.method === "GET") {
-      const body: DashboardAccessMeResponse = { caller: auth.caller, level: auth.level };
+      const body: DashboardAccessMeResponse = {
+        caller: auth.caller,
+        level: auth.level,
+        pageChatLevel: auth.pageChatLevel,
+      };
       return json({ status: 200, body });
     }
-    return { caller: auth.caller, level: auth.level };
+    return { caller: auth.caller, level: auth.level, pageChatLevel: auth.pageChatLevel };
   };
 
   const server = Bun.serve({
@@ -558,7 +587,7 @@ export function startDashboardServer(
         if (pathname === "/api/workspace") {
           return json(handleWorkspace(data));
         }
-        const taskRead = await readTaskRoute(data, pathname);
+        const taskRead = await readLeafRoute(data, pathname);
         if (taskRead) return json(taskRead);
         if (pathname === "/api/agent-prs") {
           return json(handleAgentPrs(data, url.searchParams));
@@ -598,14 +627,16 @@ export function startDashboardServer(
   if (!uiDir) {
     console.log("   UI assets not found — JSON API only (see /api/runs, /api/stats).");
   }
-  logAllowedOrigins(explicitOrigins, "Allowed origins");
+  const pageChatLevel = (): DashboardPageChatLevel =>
+    options.accessSettings?.().pageChatLevel ?? "admin";
+  logAllowedOrigins(explicitOrigins, "Allowed origins", pageChatLevel());
   if (tailscaleAutodetect) {
     tailscale = new TailscaleOriginDetector({
       boundPort: server.port ?? port,
       probe: options.tailscaleProbe,
       onChange: (origins) => {
         if (origins.length > 0)
-          logAllowedOrigins(origins, "Tailscale Serve origins (auto-detected)");
+          logAllowedOrigins(origins, "Tailscale Serve origins (auto-detected)", pageChatLevel());
         else console.log("   Tailscale Serve no longer proxies to this dashboard.");
       },
     });

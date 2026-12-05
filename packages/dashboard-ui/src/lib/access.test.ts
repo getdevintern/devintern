@@ -30,13 +30,21 @@ test("parses /api/access/me and rejects other shapes", () => {
   expect(parseAccessMe({ caller: { kind: "local" }, level: "admin" })).toEqual({
     caller: { kind: "local" },
     level: "admin",
+    pageChatLevel: "admin",
   });
   expect(
     parseAccessMe({
       caller: { kind: "token", tokenId: "abc", label: "ci", level: "act" },
       level: "act",
     }),
-  ).toEqual({ caller: { kind: "token", tokenId: "abc", label: "ci", level: "act" }, level: "act" });
+  ).toEqual({
+    caller: { kind: "token", tokenId: "abc", label: "ci", level: "act" },
+    level: "act",
+    pageChatLevel: "admin",
+  });
+  expect(
+    parseAccessMe({ caller: { kind: "local" }, level: "act", pageChatLevel: "act" })?.pageChatLevel,
+  ).toBe("act");
   expect(
     parseAccessMe({ caller: { kind: "remote-anonymous", origin: "x" }, level: null })?.level,
   ).toBe(null);

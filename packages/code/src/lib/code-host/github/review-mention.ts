@@ -1,0 +1,111 @@
+import { isBotAuthored } from "../../review/mention-trigger";
+import type { CommentMentionTrigger } from "../../review/mention-trigger";
+import { isGitHubNotFound } from "./github-errors";
+import type { GitHubReviewsClient } from "./reviews";
+import type { FeedbackReview } from "./review-adapter";
+
+/** The comment or review that @mentioned the bot, as fetched by the run. */
+export interface MentionItem {
+  trigger: CommentMentionTrigger;
+  author: string;
+  body: string | null;
+  createdAt: string;
+  /** Set when the mention is a review: that review drives the run. */
+  review?: FeedbackReview;
+}
+
+export const MENTION_KIND_LABEL: Record<CommentMentionTrigger["kind"], string> = {
+  issue_comment: "conversation comment",
+  review_comment: "review comment",
+  review: "review",
+};
+
+/** Raw comment or review payload, as far as {@link fetchMention} reads it. */
+interface RawMention {
+  id: number;
+  body: string | null;
+  user: { login: string; type?: string };
+  created_at?: string;
+  submitted_at?: string;
+  state?: string;
+  issue_url?: string;
+  pull_request_url?: string;
+}
+
+/** Fetch the raw mention (comment or review) for {@link loadMention}. */
+async function fetchMention(
+  client: GitHubReviewsClient,
+  owner: string,
+  repo: string,
+  prNumber: number,
+  trigger: CommentMentionTrigger,
+): Promise<MentionItem & { user: RawMention["user"]; prUrl?: string }> {
+  const base = `/repos/${owner}/${repo}`;
+  const path =
+    trigger.kind === "issue_comment"
+      ? `${base}/issues/comments/${trigger.id}`
+      : trigger.kind === "review_comment"
+        ? `${base}/pulls/comments/${trigger.id}`
+        : `${base}/pulls/${prNumber}/reviews/${trigger.id}`;
+  const { data } = await client.conditionalGet<RawMention>(path, owner, repo);
+  if (!data?.user) {
+    throw new Error(`GitHub returned no ${MENTION_KIND_LABEL[trigger.kind]} ${trigger.id}`);
+  }
+  const createdAt = data.submitted_at ?? data.created_at ?? "";
+  return {
+    trigger,
+    user: data.user,
+    author: data.user.login,
+    body: data.body,
+    createdAt,
+    prUrl: data.issue_url ?? data.pull_request_url,
+    ...(trigger.kind === "review"
+      ? {
+          review: {
+            reviewId: data.id,
+            reviewer: data.user.login,
+            body: data.body,
+            submittedAt: createdAt,
+            state: data.state ?? "COMMENTED",
+          },
+        }
+      : {}),
+  };
+}
+
+/**
+ * Fetch the mention that triggered this run. Returns `null` (logged) when it
+ * no longer exists, belongs to another PR, or was written by the bot or the
+ * worker itself: acting on those would loop the agent on its own output.
+ */
+export async function loadMention(
+  client: GitHubReviewsClient,
+  owner: string,
+  repo: string,
+  prNumber: number,
+  trigger: CommentMentionTrigger,
+  botNames: string[],
+): Promise<MentionItem | null> {
+  const label = MENTION_KIND_LABEL[trigger.kind];
+  let item: Awaited<ReturnType<typeof fetchMention>>;
+  try {
+    item = await fetchMention(client, owner, repo, prNumber, trigger);
+  } catch (error) {
+    if (isGitHubNotFound(error)) {
+      console.log(`⏭️  The ${label} that mentioned the bot (${trigger.id}) no longer exists.`);
+      return null;
+    }
+    throw error;
+  }
+  const match = item.prUrl ? /\/(?:pulls|issues)\/(\d+)$/.exec(item.prUrl) : null;
+  if (match && Number(match[1]) !== prNumber) {
+    console.log(`⏭️  The ${label} ${trigger.id} belongs to another PR (#${match[1]}); skipping.`);
+    return null;
+  }
+  if (isBotAuthored({ user: item.user, body: item.body }, botNames)) {
+    console.log(`⏭️  The ${label} ${trigger.id} was written by the bot itself; not acting on it.`);
+    return null;
+  }
+  const { user: _user, prUrl: _prUrl, ...mentionItem } = item;
+  return mentionItem;
+}

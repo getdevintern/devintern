@@ -338,6 +338,17 @@ async function prepareReviewPrompt(
     prUrl,
     branch: pr.head.ref,
     harness: resolveHarness({ warnDeprecated: false }).harness.name,
+    ...(selection.dashboardRequest
+      ? {
+          dashboardProposalId: selection.dashboardRequest.proposalId,
+          ...(selection.dashboardRequest.chatId
+            ? { dashboardChatId: selection.dashboardRequest.chatId }
+            : {}),
+          ...(selection.dashboardRequest.actor
+            ? { dashboardActor: selection.dashboardRequest.actor }
+            : {}),
+        }
+      : {}),
   });
   recordRunStage("change_request", {
     status: "succeeded",
@@ -636,6 +647,20 @@ function stopIfNoChanges(
   return true;
 }
 
+/** Tell whoever asked (a dashboard request) that the agent changed nothing; never fails the run. */
+async function reportNoChangesIfAsked(
+  adapter: ReviewAdapter,
+  ciFeedback: CiFailureFeedback | undefined,
+  noReply: boolean,
+): Promise<void> {
+  if (ciFeedback || noReply) return;
+  try {
+    await adapter.reportNoChanges?.();
+  } catch (error) {
+    console.warn(`⚠️  Could not post the no-change reply: ${(error as Error).message}`);
+  }
+}
+
 /** Longest output excerpt appended to a failure message (keeps events readable). */
 const AGENT_FAILURE_EXCERPT_MAX = 500;
 
@@ -855,6 +880,7 @@ export async function addressReview(
     const work = hasUncommittedWork(workDir);
     const hasUncommitted = work.success && work.dirty;
 
+    if (!hasUncommitted && !hasUnpushed) await reportNoChangesIfAsked(adapter, ciFeedback, noReply);
     if (stopIfNoChanges(hasUncommitted, hasUnpushed, ciFeedback, prUrl)) {
       return;
     }

@@ -16,7 +16,7 @@ import type { DashboardAccessSettings } from "./dashboard-access";
  * wider than the owner configured. Local callers stay admin.
  */
 export function failClosedDashboardAccessSettings(): DashboardAccessSettings {
-  return { read: ["*"], act: [], admin: [] };
+  return { read: ["*"], act: [], admin: [], pageChatLevel: "admin" };
 }
 
 /**

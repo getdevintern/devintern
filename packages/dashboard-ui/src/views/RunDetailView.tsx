@@ -15,12 +15,15 @@ import {
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
+import { AskButton, SubjectChats } from "@/components/assistant/AskAssistant";
+import { openAssistant } from "@/lib/assistant-bus";
 import { RunResult } from "@/components/RunResult";
 import { EmptyState, StatusBadge, StatusPill } from "@/components/shared";
 import type { StatusTone } from "@/components/shared";
 import { TicketKey } from "@/components/TicketKey";
 import { Button } from "@/components/ui/button";
 import { triggerRunRetry, usePoll } from "@/lib/api";
+import { runAskContext } from "@/lib/assistant-context";
 import { fetchTaskDetails, resumeTask } from "@/lib/api-tasks";
 import { isDemoMode } from "@/lib/demo";
 import { Markdown } from "@/lib/markdown";
@@ -42,6 +45,7 @@ import { attemptInfo, runTitle, statusTone } from "./run-detail/helpers";
 import { BlocksSection } from "./run-detail/Blocks";
 import { FailureBanner } from "./run-detail/FailureBanner";
 import { SourcedFrom, SpawnedWorkSection } from "./run-detail/Lineage";
+import { SuggestionsSection } from "./run-detail/Suggestions";
 import { Reference } from "./run-detail/Reference";
 import { ReportProblem } from "./run-detail/ReportProblem";
 import {
@@ -374,6 +378,28 @@ function Fact({ label, children }: { label: string; children: React.ReactNode })
   );
 }
 
+/** "Dashboard chat <id>" for a run started from a PR feedback card; the chat reopens in the drawer. */
+function DashboardRequest({ run }: { run: RunRecord }) {
+  const caller = run.dashboardActor?.replace(/^dashboard:/, "");
+  return (
+    <>
+      {run.dashboardChatId ? (
+        <button
+          type="button"
+          className="text-primary underline-offset-2 hover:underline"
+          data-testid="run-dashboard-chat"
+          onClick={() => openAssistant({ kind: "chat", chatId: run.dashboardChatId as string })}
+        >
+          dashboard chat {run.dashboardChatId.slice(0, 8)}
+        </button>
+      ) : (
+        "the dashboard"
+      )}
+      {caller ? <span className="text-muted-foreground"> by {caller}</span> : null}
+    </>
+  );
+}
+
 function Facts({
   run,
   attempt,
@@ -389,6 +415,11 @@ function Facts({
   return (
     <dl className="grid grid-cols-2 gap-x-4 gap-y-3 lg:grid-cols-1 lg:gap-y-2.5">
       <Fact label="Origin">{formatRunOrigin(run.origin)}</Fact>
+      {run.dashboardProposalId ? (
+        <Fact label="Requested from">
+          <DashboardRequest run={run} />
+        </Fact>
+      ) : null}
       {parent ? (
         <Fact label="Sourced from">
           <SourcedFrom parent={parent} />
@@ -562,6 +593,7 @@ export function RunHeader({
       ? automationHash(run.automationId)
       : undefined;
   const prHref = runPrHref(run);
+  const askContext = runAskContext(run);
   return (
     <header className="space-y-4">
       <FailureBanner run={run} canReport={!isDemoMode()} />
@@ -635,6 +667,7 @@ export function RunHeader({
               </a>
             </Button>
           ) : null}
+          <AskButton context={askContext} />
           {/* The banner carries a pre-filled report action for DevIntern problems. */}
           {isDemoMode() || (bannerShows(run) && run.outcomeClass === "internal") ? null : (
             <ReportProblem run={run} />
@@ -642,6 +675,7 @@ export function RunHeader({
         </div>
       </div>
 
+      <SubjectChats context={askContext} />
       <OutcomePanel data={data} retry={retry} report={report} />
     </header>
   );
@@ -726,6 +760,7 @@ export function RunDetailView({ runId }: { runId: number; onBack?: () => void })
                   showsHeadline={!headlineReason(run)}
                 />
               ) : null}
+              <SuggestionsSection run={run} suggestions={data.suggestions} onChanged={refresh} />
               <SpawnedWorkSection spawned={data.lineage?.spawned} />
               <Timeline
                 run={run}

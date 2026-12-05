@@ -36,6 +36,7 @@ export interface WorkerInitReport {
   version: number;
   result: "success" | "action_required" | "failure" | "unchanged";
   error?: string;
+  code?: string;
   workspaceDir: string;
   tracker: string | null;
   taskQuery: string | null;

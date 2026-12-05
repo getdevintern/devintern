@@ -17,11 +17,27 @@ import type { ApiResponse } from "../observability/dashboard-api";
 import type { AssistantChatStore } from "./store";
 
 /** Statuses of an apply response (shared contract). */
-export type ProposalApplyStatus = "applied" | "rejected" | "conflict" | "enqueued" | "started";
+export type ProposalApplyStatus =
+  | "applied"
+  | "rejected"
+  | "conflict"
+  | "enqueued"
+  | "started"
+  | "dispatched";
 
-/** Body of an apply or discard response. */
+/**
+ * Body of an apply or discard response. For PR feedback `url` is the optional
+ * PR comment and `runId` the run, once it exists.
+ */
 export type ProposalActionBody =
-  | { status: ProposalApplyStatus; message: string; detail?: unknown; autoApplied?: boolean }
+  | {
+      status: ProposalApplyStatus;
+      message: string;
+      detail?: unknown;
+      autoApplied?: boolean;
+      url?: string;
+      runId?: number;
+    }
   | { status: "discarded" };
 
 /** Collaborators of {@link AssistantProposals}. */
@@ -53,20 +69,55 @@ export function appliedProposalBody(proposal: Proposal): ProposalActionBody {
       return { status: "enqueued", message, ...withDetail };
     case "run_automation":
       return { status: "started", message, ...withDetail };
+    case "pr_feedback": {
+      const url = typeof detail?.url === "string" ? detail.url : undefined;
+      const runId = typeof detail?.runId === "number" ? detail.runId : undefined;
+      return {
+        status: "dispatched",
+        message,
+        ...(url ? { url } : {}),
+        ...(runId !== undefined ? { runId } : {}),
+        ...withDetail,
+      };
+    }
   }
 }
 
-/** Parse the optional apply body: `{ title, body }` edits of a task proposal. */
-export function parseTaskEdits(
+/**
+ * Parse the optional apply body: `{ title, body }` edits of a task proposal,
+ * or `{ body }` (the edited comment) of a PR feedback proposal.
+ */
+export function parseApplyEdits(
+  kind: Proposal["kind"],
   body: unknown,
-): { ok: true; edits?: ApplyRequest["taskEdits"] } | { ok: false; error: string } {
+):
+  | { ok: true; edits?: Pick<ApplyRequest, "taskEdits" | "commentEdits"> }
+  | { ok: false; error: string } {
   if (body === undefined || body === null) return { ok: true };
   if (!isRecord(body)) return { ok: false, error: "request body must be a JSON object" };
   if (body.title === undefined && body.body === undefined) return { ok: true };
+  if (kind === "pr_feedback") {
+    if (typeof body.body !== "string") return { ok: false, error: "body must be a string" };
+    if (body.alsoPostComment !== undefined && typeof body.alsoPostComment !== "boolean") {
+      return { ok: false, error: "alsoPostComment must be a boolean" };
+    }
+    return {
+      ok: true,
+      edits: {
+        commentEdits: {
+          body: body.body,
+          ...(typeof body.alsoPostComment === "boolean"
+            ? { alsoPostComment: body.alsoPostComment }
+            : {}),
+        },
+      },
+    };
+  }
   if (typeof body.title !== "string" || typeof body.body !== "string") {
     return { ok: false, error: "title and body must both be strings" };
   }
-  return { ok: true, edits: { title: body.title, body: body.body } };
+  if (kind !== "task") return { ok: true };
+  return { ok: true, edits: { taskEdits: { title: body.title, body: body.body } } };
 }
 
 /**
@@ -107,10 +158,11 @@ export class AssistantProposals {
     const store = new ProposalStore(this.options.queueDbPath);
     let outcome: ApplyOutcome;
     try {
+      const chatId = request.chatId ?? this.options.chats.findChatIdForProposal(proposalId);
       outcome = await applyProposal(
         { ...this.options.applyDeps, workspaceDir: this.options.workspaceDir, store },
         proposalId,
-        request,
+        { ...request, ...(chatId ? { chatId } : {}) },
       );
       if (!outcome.ok && outcome.code === "not_pending") {
         const current = store.get(proposalId);

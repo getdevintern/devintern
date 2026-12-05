@@ -11,7 +11,7 @@
  */
 
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { proxyEnvironment, startRecordingProxy } from "../../helpers/recording-proxy";
 import type { RecordingProxy } from "../../helpers/recording-proxy";
@@ -168,6 +168,27 @@ test.skipIf(!builtCli)(
         limits: { maxConcurrency: 1, quietHours: null, usageLimits: "detected-and-waited-out" },
       });
 
+      // No systemd user bus (a container): the foreground step replaces `service`.
+      const noBus = await doctor(["--json"], {
+        XDG_RUNTIME_DIR: "/nonexistent-devintern-e2e",
+        DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent-devintern-e2e/bus",
+      });
+      expect(noBus.exitCode).toBe(0);
+      const noBusDocument = JSON.parse(noBus.stdout);
+      expect(noBusDocument.setup).toBe("ready");
+      expect(noBusDocument.summary).not.toContain("background service)");
+      expect(noBusDocument.nextSteps.map((step: { id: string }) => step.id)).toEqual([
+        "run-foreground",
+        "try-first-task",
+      ]);
+      expect(noBusDocument.nextSteps[0]).toMatchObject({ command: "devintern worker" });
+      expect(noBusDocument.nextSteps[0].message).toContain("not available on this host");
+      const noBusText = await doctor([], {
+        XDG_RUNTIME_DIR: "/nonexistent-devintern-e2e",
+        DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent-devintern-e2e/bus",
+      });
+      expect(noBusText.stdout).toContain("run the worker in the foreground");
+
       // A busy dashboard port is a warning only.
       blocker = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("busy") });
       const original = readFileSync(configPath, "utf8");
@@ -289,6 +310,55 @@ test.skipIf(!builtCli)(
       } finally {
         await proxy?.close();
       }
+    }
+  },
+  120_000,
+);
+
+test.skipIf(!builtCli)(
+  "worker doctor --json offers try-first-task on a ready workspace, and its command enqueues the task headless",
+  async () => {
+    const worker = new WorkerFixture({ rootPrefix: "devintern-e2e-doctor-first-task-" });
+    try {
+      await worker.prepare();
+      const doctor = await worker.runCli(["worker", "doctor", "--json"]);
+      expect(doctor.exitCode, doctor.stdout + doctor.stderr).toBe(0);
+      const document = JSON.parse(doctor.stdout) as {
+        setup: string;
+        nextSteps: Array<{ id: string; command: string }>;
+      };
+      expect(document.setup).toBe("ready");
+      // The first step depends on the host: `service` with a systemd user bus,
+      // `run-foreground` without one (containers, sandboxes).
+      const ids = document.nextSteps.map((step) => step.id);
+      expect(["service", "run-foreground"]).toContain(ids[0]);
+      expect(ids).toHaveLength(2);
+      expect(ids[1]).toBe("try-first-task");
+      const command = document.nextSteps.find((step) => step.id === "try-first-task")!.command;
+      expect(command).toContain("devintern worker add --title ");
+
+      // Run the command as written: `devintern` is a shim for the built CLI.
+      const shimDir = join(worker.root, "shim");
+      mkdirSync(shimDir);
+      const shim = join(shimDir, "devintern");
+      writeFileSync(shim, `#!/bin/sh\nexec "${process.execPath}" "${cliPath}" "$@"\n`);
+      chmodSync(shim, 0o755);
+      const child = Bun.spawn(["sh", "-c", command], {
+        cwd: worker.workspaceDir,
+        env: { ...worker.env, PATH: `${shimDir}:${process.env.PATH ?? ""}` },
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [stdout, stderr, exitCode] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      expect(exitCode, stdout + stderr).toBe(0);
+      expect(worker.injectedRows()).toHaveLength(1);
+    } finally {
+      await worker.dispose();
     }
   },
   120_000,

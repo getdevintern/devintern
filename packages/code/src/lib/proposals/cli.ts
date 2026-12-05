@@ -71,7 +71,9 @@ function renderShow(proposal: Proposal): string {
   if (view.lastError) lines.push(`  Last apply failed: ${view.lastError}`);
   if (view.result) lines.push(`  Result: ${view.result.summary}`);
   if (proposal.kind === "workspace_config") lines.push("", proposal.payload.diff.trimEnd());
-  if (proposal.kind === "task") lines.push("", proposal.payload.body);
+  if (proposal.kind === "task" || proposal.kind === "pr_feedback") {
+    lines.push("", proposal.payload.body);
+  }
   return lines.join("\n");
 }
 

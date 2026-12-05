@@ -254,7 +254,7 @@ describe("weekly recap scheduling", () => {
         dashboard: {
           allowedOrigins: [],
           tailscaleAutodetect: true,
-          access: { read: ["*"], act: ["*"], admin: [] },
+          access: { read: ["*"], act: ["*"], admin: [], pageChatLevel: "admin" as const },
         },
         notifications: settings,
       }),
