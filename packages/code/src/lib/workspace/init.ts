@@ -102,8 +102,8 @@ poll_interval = 60
 # name = "backend"
 # remote = "git@github.com:acme/backend.git"
 # default_branch = "main"    # optional; otherwise follows origin/HEAD
-# sync_team_prs = true       # also base-sync teammates' open PRs (GitHub; needs AGENT_SANDBOX=native|nono|docker)
-# auto_merge_team_prs = true # also auto-merge teammates' open PRs into the default branch (GitHub; needs [workspace].auto_merge and AGENT_SANDBOX=native|nono|docker)
+# sync_team_prs = true       # also base-sync teammates' open PRs (GitHub; needs AGENT_SANDBOX=native|nono|docker|container)
+# auto_merge_team_prs = true # also auto-merge teammates' open PRs into the default branch (GitHub; needs [workspace].auto_merge and AGENT_SANDBOX=native|nono|docker|container)
 # ----
 # [[routing.rules]]
 # repo = "backend"

@@ -61,7 +61,7 @@ Under every policy the review refuses PRs it cannot read in full, diffs over 400
 
 ## Teammates' PRs
 
-`auto_merge_team_prs = true` in a `[[repos]]` entry (with `[workspace].auto_merge = true`) extends auto-merge to open, non-draft, same-repository PRs into the default branch by owners, members, collaborators, and maintainers. They pass the same gates and policy. Because the agent review then reads teammates' code, the repo's effective environment must set an explicit sandbox: `AGENT_SANDBOX=native`, `nono`, or `docker`. Unset, `none`, and `auto` are refused at startup and on reload. To keep a human review on teammates' PRs, the user can require approving reviews in branch protection: the worker waits for them even when its credential could bypass them. Point this out before enabling it.
+`auto_merge_team_prs = true` in a `[[repos]]` entry (with `[workspace].auto_merge = true`) extends auto-merge to open, non-draft, same-repository PRs into the default branch by owners, members, collaborators, and maintainers. They pass the same gates and policy. Because the agent review then reads teammates' code, the repo's effective environment must set an explicit sandbox: `AGENT_SANDBOX=native`, `nono`, `docker`, or `container`. Unset, `none`, and `auto` are refused at startup and on reload. To keep a human review on teammates' PRs, the user can require approving reviews in branch protection: the worker waits for them even when its credential could bypass them. Point this out before enabling it.
 
 ## Example
 

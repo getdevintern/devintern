@@ -46,7 +46,7 @@ Choose `mode = "automations_only"` for a worker that should never act on tracker
 ## Safety notes
 
 - `conflict_resolution = "scheduled"` leaves conflicted PRs unmergeable between windows. Keep `auto` if the team relies on quick rebases. GitLab supports `auto` and `disabled` only.
-- `sync_team_prs` hands teammates' code to the agent. Each opted-in repo's effective env must set `AGENT_SANDBOX` to `native`, `nono`, or `docker`; unset, `none`, and `auto` are refused at startup and on reload. Review feedback on teammates' PRs is never addressed.
+- `sync_team_prs` hands teammates' code to the agent. Each opted-in repo's effective env must set `AGENT_SANDBOX` to `native`, `nono`, `docker`, or `container`; unset, `none`, and `auto` are refused at startup and on reload. Review feedback on teammates' PRs is never addressed.
 - `ci_failure_fix` pushes commits to the agent's PRs. The GitHub credential needs `Actions: Read` and `Commit statuses: Read`.
 - Enable any of these only when requested; each one starts agent runs or pushes commits.
 
