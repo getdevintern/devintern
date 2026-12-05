@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { AutoUpdateWorker, NEWER_VERSION } from "../../helpers/auto-update-fixture";
@@ -57,16 +57,38 @@ test.skipIf(!existsSync(cliPath))(
     const worker = idleWorker({ env: { E2E_AGENT_DELAY_MS: "6000" } });
     try {
       await boot(worker);
+      // The 1 s update tick starts before the injected-task poller claims
+      // anything, so an update that is already due would install while the
+      // queued task is still unclaimed. Hold the check off with a fresh cache
+      // entry, and make it due only once the task is positively running.
+      const cachePath = join(worker.root, "home", ".devintern", "update-check.json");
+      mkdirSync(join(worker.root, "home", ".devintern"), { recursive: true });
+      writeFileSync(
+        cachePath,
+        JSON.stringify({
+          "@getdevintern/code": { checkedAt: Date.now(), latestVersion: "0.0.1" },
+        }),
+      );
       const task = await worker.addTask({ title: "Stay busy", body: "Change the greeting." });
       worker.start();
+      await worker.waitFor(
+        `injected task #${task.id} to be running`,
+        () => (worker.injectedTask(task.id)?.status === "running" ? true : undefined),
+        40_000,
+      );
+      expect(worker.npmCalls()).toEqual([]);
+      rmSync(cachePath, { force: true });
       await worker.waitForOutput(
         /agent work is in progress; waiting for idle/,
         40_000,
         "busy wait",
       );
       expect(worker.npmCalls()).toEqual([]);
-      await worker.waitForSettled(task.id);
+      // Do not poll for the settled row first: the update lands within one
+      // 1 s tick of the task finishing and the worker then exits, so a poll
+      // can find the daemon gone. The row stays readable after exit.
       await worker.waitForOutput(/Updated devintern to 99\.0\.0/, 40_000, "the update");
+      expect(worker.injectedTask(task.id)?.status, worker.tail()).toBe("done");
       expect(worker.npmCalls(), worker.tail()).toEqual([installCall]);
     } finally {
       await worker.dispose();
