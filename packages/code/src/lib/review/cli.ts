@@ -271,7 +271,7 @@ export async function runResolveConflictsCommand(args: string[]): Promise<void> 
       // PR branch even though verification failed; only the other failure
       // kinds leave the PR untouched.
       const untouchedHint =
-        result.failureKind === "landed-but-unconfirmed"
+        result.failureKind === "landed-but-unconfirmed" || result.failureKind === "base-churn"
           ? "The merge commit is on the branch; see the PR for details."
           : "No changes landed on the PR; see the PR comment for details.";
       console.error(`❌ Failed: ${result.message}. ${untouchedHint}`);

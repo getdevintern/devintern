@@ -1,6 +1,7 @@
 import { redactText } from "@devintern/utils";
 
 import { assertCurrentGitLabOrigin } from "../code-host/change-origin";
+import { decideBaseChurn, readBaseTip } from "./base-churn";
 import { createConflictChangeAdapter } from "./conflict-change-adapter";
 import type { ChangeRequestInfo } from "./conflict-change-adapter";
 /**
@@ -276,7 +277,13 @@ const MAX_SYNC_ATTEMPTS = 3;
 
 /** Post-push verification defaults: fetches and spacing between them. */
 const DEFAULT_VERIFY_ATTEMPTS = 4;
-const DEFAULT_VERIFY_DELAY_MS = 3_000;
+const DEFAULT_VERIFY_DELAY_MS = 5_000;
+
+/**
+ * Merge rounds allowed in one run when the base keeps advancing after a push
+ * (GitHub still reports conflicts and `origin/<base>` has a new tip).
+ */
+const MAX_BASE_ROUNDS = 3;
 
 /** Failure comment variants, matched to how far the resolution got. */
 export type FailureKind =
@@ -287,7 +294,9 @@ export type FailureKind =
   /** A merge exists locally but never reached the PR. */
   | "push-failed"
   /** The push was accepted, but GitHub could not confirm a healthy PR. */
-  | "landed-but-unconfirmed";
+  | "landed-but-unconfirmed"
+  /** The base kept advancing after each pushed merge until the round cap. */
+  | "base-churn";
 
 function failureCommentBody(
   kind: FailureKind,
@@ -304,6 +313,8 @@ function failureCommentBody(
       return `⚠️ devintern resolved this branch's merge conflicts with \`${baseRef}\` but could not publish the merge to this PR (${detail}). No changes landed on the PR; manual action needed.`;
     case "landed-but-unconfirmed":
       return `⚠️ devintern pushed a merge of \`${baseRef}\` into this branch, but ${providerLabel} still reports a problem with the change request (${detail}). The merge commit is on the branch — please re-run conflict resolution or check its state manually.`;
+    case "base-churn":
+      return `⚠️ devintern merged \`${baseRef}\` into this branch, but \`${baseRef}\` kept advancing while it worked (${detail}). The latest merge commit is on the branch; it will be retried automatically, or re-run conflict resolution.`;
   }
 }
 
@@ -1017,6 +1028,8 @@ async function resolvePushFailure(params: {
 
 type PostPushResolution =
   | { kind: "ok"; message: string }
+  /** The provider still reports conflicts after the pushed merge at `pushedSha`. */
+  | { kind: "dirty"; message: string; pushedSha: string }
   | { kind: "fail"; failureKind: FailureKind; message: string };
 
 /** Verify the provider sees the pushed merge, then post the outcome comment. */
@@ -1059,8 +1072,8 @@ async function finalizePushedMerge(params: {
   }
   if (verification.status === "dirty") {
     return {
-      kind: "fail",
-      failureKind: "landed-but-unconfirmed",
+      kind: "dirty",
+      pushedSha,
       message: `${params.providerName} still reports merge conflicts after the push (the base likely advanced again); re-run resolve-conflicts`,
     };
   }
@@ -1175,7 +1188,10 @@ export async function resolveConflictsOnPr(
   let workDir: string | undefined;
 
   const runAttempts = async (): Promise<ResolveConflictsResult> => {
-    for (let attempt = 1; attempt <= MAX_SYNC_ATTEMPTS; attempt++) {
+    let baseRound = 1;
+    let attempt = 0;
+    while (attempt < MAX_SYNC_ATTEMPTS) {
+      attempt++;
       if (attempt > 1) {
         console.log(`🔁 Retry ${attempt - 1}/${MAX_SYNC_ATTEMPTS - 1}: rebuilding the merge`);
       }
@@ -1202,15 +1218,7 @@ export async function resolveConflictsOnPr(
       // A merge needs the common ancestor. Repos can be shallow from CI-style
       // checkouts or from older devintern versions whose review fetch used
       // --depth=1 (which shallows the whole repo); unshallow before merging.
-      const shallow = await Utils.executeGitCommand(["rev-parse", "--is-shallow-repository"], {
-        cwd: workDir,
-      });
-      if (shallow.output.trim() === "true") {
-        await Utils.executeGitCommand(["fetch", "--unshallow", "origin"], {
-          cwd: workDir,
-          verbose,
-        });
-      }
+      await unshallowIfNeeded(workDir, verbose);
       const baseFetch = await Utils.fetchRemoteBranch(baseRef, { cwd: workDir, verbose });
       if (!baseFetch.success) {
         return await failWith("setup", `base fetch failed: ${baseFetch.error}`);
@@ -1219,17 +1227,8 @@ export async function resolveConflictsOnPr(
       // advanced (it only updates when GitHub recomputes the PR). Deferring on a
       // mismatch would retry forever against a deterministic mismatch, so the
       // freshly fetched ref is the source of truth for what to merge.
-      if (options.expectedBaseSha) {
-        const fetchedBase = await Utils.executeGitCommand(["rev-parse", `origin/${baseRef}`], {
-          cwd: workDir,
-        });
-        if (fetchedBase.success && fetchedBase.output.trim() !== options.expectedBaseSha) {
-          console.log(
-            `ℹ️  ${identity.provider === "gitlab" ? "GitLab" : "GitHub"} reports base ${baseRef} at ${options.expectedBaseSha.slice(0, 7)} but ` +
-              `origin/${baseRef} is at ${fetchedBase.output.trim().slice(0, 7)}; syncing to the actual tip`,
-          );
-        }
-      }
+      const mergedBaseSha = await readBaseTip(workDir, baseRef);
+      noteReportedBaseMismatch(identity.provider, baseRef, options.expectedBaseSha, mergedBaseSha);
 
       const mergeAttempt = await attemptMerge({
         workDir,
@@ -1261,20 +1260,9 @@ export async function resolveConflictsOnPr(
       // Refresh the remote head immediately before pushing. The push remains
       // a regular fast-forward update: a concurrent branch move is rejected
       // and handled below, never overwritten with a force push.
-      const headFetch = await Utils.executeGitCommand(
-        ["fetch", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`],
-        { cwd: workDir, verbose },
-      );
-      if (!headFetch.success) {
-        return await failWith("push-failed", `head fetch before push failed: ${headFetch.error}`);
-      }
-      const remoteHead = await Utils.executeGitCommand(["rev-parse", `origin/${branch}`], {
-        cwd: workDir,
-      });
-      if (!remoteHead.success) {
-        return await failWith("push-failed", `could not read remote head: ${remoteHead.error}`);
-      }
-      const remoteTip = remoteHead.output.trim();
+      const remoteHead = await readRemoteHead(workDir, branch, verbose);
+      if (!remoteHead.ok) return await failWith("push-failed", remoteHead.message);
+      const remoteTip = remoteHead.sha;
       if (leaseSha && remoteTip !== leaseSha) {
         return { outcome: "deferred", message: "PR head changed before push" };
       }
@@ -1327,6 +1315,22 @@ export async function resolveConflictsOnPr(
         noComment,
         postComment,
       });
+      if (finalized.kind === "dirty") {
+        const churn = await decideBaseChurn({
+          workDir,
+          baseRef,
+          mergedBaseSha,
+          round: baseRound,
+          maxRounds: MAX_BASE_ROUNDS,
+          verbose,
+          dirtyMessage: finalized.message,
+        });
+        if (churn.action === "fail") return await failWith(churn.failureKind, churn.message);
+        leaseSha = finalized.pushedSha;
+        baseRound++;
+        attempt = 0;
+        continue;
+      }
       if (finalized.kind === "fail") {
         return await failWith(finalized.failureKind, finalized.message);
       }
@@ -1347,6 +1351,51 @@ export async function resolveConflictsOnPr(
       }
     }
   }
+}
+
+async function unshallowIfNeeded(workDir: string, verbose: boolean): Promise<void> {
+  const shallow = await Utils.executeGitCommand(["rev-parse", "--is-shallow-repository"], {
+    cwd: workDir,
+  });
+  if (shallow.output.trim() === "true") {
+    await Utils.executeGitCommand(["fetch", "--unshallow", "origin"], { cwd: workDir, verbose });
+  }
+}
+
+/** Refresh and read `origin/<branch>` right before pushing. */
+async function readRemoteHead(
+  workDir: string,
+  branch: string,
+  verbose: boolean,
+): Promise<{ ok: true; sha: string } | { ok: false; message: string }> {
+  const headFetch = await Utils.executeGitCommand(
+    ["fetch", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`],
+    { cwd: workDir, verbose },
+  );
+  if (!headFetch.success) {
+    return { ok: false, message: `head fetch before push failed: ${headFetch.error}` };
+  }
+  const remoteHead = await Utils.executeGitCommand(["rev-parse", `origin/${branch}`], {
+    cwd: workDir,
+  });
+  if (!remoteHead.success) {
+    return { ok: false, message: `could not read remote head: ${remoteHead.error}` };
+  }
+  return { ok: true, sha: remoteHead.output.trim() };
+}
+
+/** Log when the provider's reported base SHA lags the freshly fetched tip. */
+function noteReportedBaseMismatch(
+  provider: string,
+  baseRef: string,
+  reportedSha: string | undefined,
+  tipSha: string | null,
+): void {
+  if (!reportedSha || !tipSha || tipSha === reportedSha) return;
+  console.log(
+    `ℹ️  ${provider === "gitlab" ? "GitLab" : "GitHub"} reports base ${baseRef} at ${reportedSha.slice(0, 7)} but ` +
+      `origin/${baseRef} is at ${tipSha.slice(0, 7)}; syncing to the actual tip`,
+  );
 }
 
 function successCommentBody(outcome: "clean" | "resolved", baseRef: string): string {

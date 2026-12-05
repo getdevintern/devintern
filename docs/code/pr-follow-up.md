@@ -89,6 +89,8 @@ These keys behave like an automation's [`harness`, `model`, and `effort`](./auto
 
 After `WEBHOOK_MAX_RETRIES` failed attempts, the worker stops trying on that PR. It tries again in full once the PR's head changes. If the base branch moves on in the meantime, the worker makes one more attempt. It waits at least 3 hours after the last failure, then 6, then 12, and at most a day. A temporary failure therefore clears up within hours, while a conflict the agent cannot resolve costs about one run a day instead of one per merge. To retry right away, run `devintern resolve-conflicts <pr-url>`.
 
+If `main` advances while a resolution is being pushed and the host still reports conflicts, the same run merges the new tip and tries again, up to three merge rounds. A base that keeps moving past that limit fails the run as an environment problem (`base-churn`); the worker retries on a later poll. If the base has not moved, the run fails right away instead of repeating the same resolution.
+
 A worker crash or restart during a resolution counts as one failed attempt. After the worker comes back, the next attempt waits out the same backoff instead of starting immediately. If `WEBHOOK_MAX_RETRIES` attempts in a row end because the worker exited, the PR's automatic retries stop, the run records `conflict resolution keeps getting cut off by worker restarts`, and the dashboard raises a notification. Retries resume when the base branch moves (after the revival cooldown) or when you run `resolve-conflicts` by hand.
 
 ### Tuning
