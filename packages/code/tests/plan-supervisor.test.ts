@@ -785,6 +785,38 @@ describe("limits", () => {
     expect(kinds(planId)).not.toContain("supervisor_turn");
   });
 
+  test("an instruction is settled when its turn throws, so the next tick starts no turn", async () => {
+    const { planId } = enqueueDefaultPlan();
+    let views = 0;
+    const { supervisor, turns } = makeSupervisor(undefined, {
+      // The pass reads the view once; the turn reads it again after counting
+      // itself, so failing the second read throws out of executeTurn.
+      assistant: () => {
+        views += 1;
+        if (views === 2) throw new Error("view exploded");
+        return {
+          settings: {
+            enabled: true,
+            maxConcurrentTurns: DEFAULT_ASSISTANT_MAX_CONCURRENT_TURNS,
+          },
+          checkoutPaths: [],
+        };
+      },
+    });
+    withPlans((plans) =>
+      plans.supervision().addInstruction({ planId, actor: "cli", message: "do something" }),
+    );
+    await supervisor.tick();
+    await supervisor.idle();
+    expect(views).toBeGreaterThanOrEqual(2);
+    expect(withPlans((plans) => plans.supervision().pendingInstructions(planId))).toHaveLength(0);
+    const turnCount = withPlans((plans) => plans.supervision().state(planId).turnCount);
+    await supervisor.tick();
+    await supervisor.idle();
+    expect(turns).toHaveLength(0);
+    expect(withPlans((plans) => plans.supervision().state(planId).turnCount)).toBe(turnCount);
+  });
+
   test("turns are serialized per plan", async () => {
     const { planId } = enqueueDefaultPlan();
     let release: () => void = () => {};

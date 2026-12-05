@@ -338,12 +338,49 @@ export class PlanSupervisor {
         else await this.executeTurn(plan, { triggers: runnable, instructions: heard }, selection);
       } catch (error) {
         this.log(`⚠️  [plans] ${plan.id}: supervisor turn failed: ${(error as Error).message}`);
+        this.settleAfterCrash(plan.id, heard, (error as Error).message);
       } finally {
         this.turns.delete(plan.id);
         this.setTurnRunning(plan.id, null);
       }
     })();
     this.turns.set(plan.id, turn);
+  }
+
+  /**
+   * A turn that threw never reached its own settle: close out the instructions
+   * it was handling (still unhandled, and the worker not stopping) so the next
+   * pass does not rerun a turn for each of them until the turn cap.
+   */
+  private settleAfterCrash(
+    planId: string,
+    instructions: readonly PlanInstruction[],
+    message: string,
+  ): void {
+    if (instructions.length === 0 || this.abort.signal.aborted) return;
+    let plans: PlanStore | undefined;
+    try {
+      plans = new PlanStore(workspaceDbPath(this.options.workspaceDir));
+      const open = new Set(
+        plans
+          .supervision()
+          .pendingInstructions(planId)
+          .map((instruction) => instruction.id),
+      );
+      settleInstructions(
+        plans,
+        planId,
+        instructions.filter((instruction) => open.has(instruction.id)),
+        `The turn failed: ${message}`,
+        { now: this.now() },
+      );
+    } catch (settleError) {
+      this.log(
+        `⚠️  [plans] ${planId}: could not settle instructions: ${(settleError as Error).message}`,
+      );
+    } finally {
+      plans?.close();
+    }
   }
 
   /** The plan's pending triggers: conformance reviews (when still wanted) and the rest. */
