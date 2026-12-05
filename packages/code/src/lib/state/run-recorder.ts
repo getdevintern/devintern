@@ -34,6 +34,9 @@ import {
   RUN_OUTPUTS_ENV,
 } from "./run-outputs";
 import type { RunOutputRecord, StoredRunOutput } from "./run-outputs";
+import { listRunSuggestions, saveRunSuggestions } from "./run-suggestions";
+import type { StoredRunSuggestion } from "./run-suggestions";
+import type { RunSuggestion } from "../agent/run-suggestions";
 import { notifyRunFinished } from "../notifications/run-rules";
 import {
   notifyOrphanedBaseSyncExhausted,
@@ -240,6 +243,16 @@ export class RunStore {
   /** Store a run's outputs records (see `run-outputs.ts`); duplicates are ignored. */
   addRunOutputs(runId: number, records: readonly RunOutputRecord[]): number {
     return insertRunOutputs(this.db, runId, records);
+  }
+
+  /** Store the follow-up suggestions an agent reported for a run (open ones are replaced). */
+  saveSuggestions(runId: number, suggestions: readonly RunSuggestion[]): number {
+    return saveRunSuggestions(this.db, runId, suggestions);
+  }
+
+  /** Suggestions stored for a run, in report order. */
+  listSuggestions(runId: number): StoredRunSuggestion[] {
+    return listRunSuggestions(this.db, runId);
   }
 
   /** Outputs records stored for a run, oldest first. */
@@ -1156,6 +1169,23 @@ export function hasRunStage(stage: RunStage): boolean {
   } catch {
     // Recording is best-effort; a read failure means "not recorded yet".
     return false;
+  }
+}
+
+/**
+ * Store the agent's follow-up suggestions for the current run (no-op when no
+ * run is active or there are none).
+ *
+ * @param suggestions - Validated suggestions parsed from the final report
+ */
+export function recordRunSuggestions(suggestions: readonly RunSuggestion[]): void {
+  if (currentStore === null || currentRunId === null || suggestions.length === 0) {
+    return;
+  }
+  try {
+    currentStore.saveSuggestions(currentRunId, suggestions);
+  } catch (error) {
+    warnOnce("suggestions", error);
   }
 }
 

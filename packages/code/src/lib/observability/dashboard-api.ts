@@ -27,6 +27,7 @@ import { hostTimeZone, isValidTimeZone } from "../state/run-activity";
 import type { RunOrigin, RunRecord, RunStageRecord, RunStatus } from "../state/run-recorder";
 import { InjectedTaskStore } from "../state/injected-tasks";
 import { readRunLineage } from "../state/run-lineage";
+import { readRunSuggestions } from "../state/run-suggestions";
 import { readTaskDependents } from "./task-links";
 import type { InjectedTask } from "../state/injected-tasks";
 import type { ScheduleSnapshot } from "../worker/schedule";
@@ -1272,6 +1273,7 @@ export function handleRunDetail(data: DashboardData, idParam: string): ApiRespon
       harnessLogs: data.listRunHarnessLogs(id),
       artifacts: data.listRunArtifacts(id),
       lineage: readRunLineage(data.dbPath, data.queueDbPath, detail.run),
+      suggestions: readRunSuggestions(data.dbPath, id),
       blocks: readTaskDependents(data.dbPath, data.queueDbPath, detail.run.taskKey),
     },
   };
@@ -1289,6 +1291,7 @@ export function handleRunHarnessLogs(data: DashboardData, idParam: string): ApiR
   if (!Number.isFinite(id) || String(id) !== idParam) {
     return badRequest("run id must be an integer");
   }
+  if (!data.getRunDetail(id)) return { status: 404, body: { error: `run ${id} not found` } };
   return { status: 200, body: { harnessLogs: data.listRunHarnessLogs(id) } };
 }
 
@@ -1332,7 +1335,7 @@ export function handleRunArtifacts(data: DashboardData, idParam: string): ApiRes
   if (!Number.isFinite(id) || String(id) !== idParam) {
     return badRequest("run id must be an integer");
   }
-  if (!data.getRunDetail(id)) return { status: 404, body: { error: "run not found" } };
+  if (!data.getRunDetail(id)) return { status: 404, body: { error: `run ${id} not found` } };
   return { status: 200, body: { artifacts: data.listRunArtifacts(id) } };
 }
 

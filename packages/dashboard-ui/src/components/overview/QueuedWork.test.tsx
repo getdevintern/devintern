@@ -218,3 +218,24 @@ test("falls back to plain dependency keys when the server sends no links", () =>
   expect(html).toContain("local-github-token-errors, local-docs, local-pruned (stacked)");
   expect(html).not.toContain("data-dependency-retry");
 });
+
+test("names the repo of a cross-repo dependency and notes it waits for the merge", () => {
+  const html = render({
+    items: [
+      {
+        ...blocked,
+        dependsOn: ["local-lib", "local-docs"],
+        dependencyState: "waiting",
+        dependencyReason: "waiting for lib:local-lib PR #12 to merge",
+        dependencyLinks: [
+          { key: "local-lib", status: "done", repo: "lib", mode: "merged", latestRunId: 50 },
+          { key: "local-docs", status: "pending", repo: "backend", queuedItemId: "ad-hoc:7" },
+        ],
+      },
+    ],
+  });
+  expect(html).toMatch(/href="#\/runs\/50"[^>]*><code[^>]*>lib:local-lib<\/code>/);
+  expect(html.match(/>waits for merge</g)).toHaveLength(1);
+  expect(html).toMatch(/><code[^>]*>local-docs</);
+  expect(html).toContain("Waiting: waiting for lib:local-lib PR #12 to merge");
+});

@@ -1,0 +1,196 @@
+import { useState } from "react";
+import { ExternalLink } from "lucide-react";
+
+import { EmptyState } from "@/components/shared";
+import { PlanStatusPill, PlanTaskStatusPill, progressLabel } from "@/components/plans/plan-status";
+import { Button } from "@/components/ui/button";
+import { useAccessGate } from "@/lib/access";
+import { usePoll } from "@/lib/api";
+import { isDemoMode } from "@/lib/demo";
+import { cancelPlan, dependencyOutline, planUrl } from "@/lib/plans";
+import type { PlanEvent, PlanTaskView, PlanView } from "@/lib/plans";
+import { runHash } from "@/lib/routes";
+import { formatPastTime } from "@/lib/utils";
+
+/** Live task status changes while workers run, so the page re-reads often. */
+const POLL_MS = 3000;
+
+/** One-line text of a plan event for the timeline. */
+export function describeEvent(event: PlanEvent): string {
+  const detail = event.detail;
+  const count = (value: unknown) => (Array.isArray(value) ? value.length : 0);
+  switch (event.kind) {
+    case "proposed":
+      return `Proposed by ${event.actor}`;
+    case "enqueued":
+      return `Enqueued ${count(detail.tasks)} tasks (${event.actor})`;
+    case "cancelled": {
+      const reason = typeof detail.reason === "string" ? ` — ${detail.reason}` : "";
+      return `Cancelled by ${event.actor}: ${count(detail.cancelled)} pending withdrawn, ${count(detail.running)} left running${reason}`;
+    }
+    case "completed":
+      return "Every task settled: the plan is complete";
+    default:
+      return `${event.kind} (${event.actor})`;
+  }
+}
+
+function TaskRow({ task, depth }: { task: PlanTaskView; depth: number }) {
+  const pr = task.result?.prUrl;
+  return (
+    <li
+      className="space-y-1 rounded-md border border-border bg-card px-3 py-2.5 text-[0.8125rem]"
+      style={{ marginLeft: `${depth * 1.25}rem` }}
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <PlanTaskStatusPill status={task.status} />
+        <span className="font-medium">{task.title}</span>
+        <code className="text-xs text-muted-foreground">{task.localId}</code>
+        <span className="text-xs text-muted-foreground">{task.repo}</span>
+      </div>
+      <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+        {task.dependsOn.length > 0 ? (
+          <span>
+            after {task.dependsOn.join(", ")}
+            {task.dependencyMode ? ` (${task.dependencyMode})` : ""}
+          </span>
+        ) : null}
+        {task.waitingReason ? <span data-testid="waiting-reason">{task.waitingReason}</span> : null}
+        {task.result?.runId !== undefined ? (
+          <a className="text-primary" href={runHash(task.result.runId)}>
+            Run #{task.result.runId}
+          </a>
+        ) : null}
+        {pr ? (
+          <a
+            className="inline-flex items-center gap-1 text-primary"
+            href={pr}
+            target="_blank"
+            rel="noreferrer"
+          >
+            Pull request <ExternalLink className="size-3" aria-hidden="true" />
+          </a>
+        ) : null}
+        {task.result?.error ? <span className="text-danger">{task.result.error}</span> : null}
+      </div>
+    </li>
+  );
+}
+
+/** The plan page body: goal, contract, tasks, and the event timeline. */
+export function PlanDetail({
+  plan,
+  onCancel,
+  cancelNotice,
+  cancelDisabled,
+  cancelHint,
+}: {
+  plan: PlanView;
+  onCancel?: () => void;
+  cancelNotice?: string | null;
+  cancelDisabled?: boolean;
+  cancelHint?: string;
+}) {
+  const open = plan.status === "draft" || plan.status === "active";
+  return (
+    <div className="space-y-5">
+      <header className="flex flex-wrap items-center gap-3">
+        <h2 className="text-lg font-semibold">{plan.title}</h2>
+        <PlanStatusPill status={plan.status} />
+        <span className="text-sm tabular-nums text-muted-foreground">
+          {progressLabel(plan.progress)}
+        </span>
+        {open && onCancel ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="ml-auto"
+            disabled={cancelDisabled}
+            title={cancelHint}
+            onClick={onCancel}
+          >
+            Cancel plan
+          </Button>
+        ) : null}
+      </header>
+      {cancelNotice ? (
+        <p role="status" className="text-xs text-muted-foreground">
+          {cancelNotice}
+        </p>
+      ) : null}
+      <section aria-label="Goal">
+        <h3 className="mb-1 text-xs font-semibold uppercase text-muted-foreground">Goal</h3>
+        <p className="whitespace-pre-wrap text-sm">{plan.goal}</p>
+      </section>
+      <details className="rounded-md border border-border bg-card px-3 py-2">
+        <summary className="cursor-pointer text-sm font-medium">Shared contract</summary>
+        <pre className="mt-2 whitespace-pre-wrap text-xs leading-relaxed">{plan.contract}</pre>
+      </details>
+      {plan.warnings.length > 0 ? (
+        <ul aria-label="Warnings" className="space-y-1 text-xs text-warning">
+          {plan.warnings.map((warning) => (
+            <li key={warning}>{warning}</li>
+          ))}
+        </ul>
+      ) : null}
+      <section aria-label="Tasks" className="space-y-2">
+        <h3 className="text-xs font-semibold uppercase text-muted-foreground">Tasks</h3>
+        <ul className="space-y-2">
+          {dependencyOutline(plan.tasks).map(({ task, depth }) => (
+            <TaskRow key={task.localId} task={task} depth={depth} />
+          ))}
+        </ul>
+      </section>
+      <section aria-label="Timeline" className="space-y-2">
+        <h3 className="text-xs font-semibold uppercase text-muted-foreground">Timeline</h3>
+        <ol className="space-y-1 text-xs">
+          {plan.events.map((event) => (
+            <li key={event.id} className="flex gap-3">
+              <time
+                className="w-28 shrink-0 text-muted-foreground"
+                dateTime={new Date(event.at).toISOString()}
+              >
+                {formatPastTime(event.at)}
+              </time>
+              <span>{describeEvent(event)}</span>
+            </li>
+          ))}
+        </ol>
+      </section>
+    </div>
+  );
+}
+
+function LivePlan({ planId }: { planId: string }) {
+  const { data, error, loading, refresh } = usePoll<PlanView>(planUrl(planId), POLL_MS);
+  const gate = useAccessGate("act");
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  if (error && !data) return <EmptyState title="Could not load the plan" body={error} />;
+  if (loading && !data) return <p className="text-sm text-muted-foreground">Loading plan…</p>;
+  if (!data) return null;
+  const cancel = async () => {
+    setBusy(true);
+    const result = await cancelPlan(planId);
+    setNotice(result.ok ? result.message : `Could not cancel: ${result.error}`);
+    setBusy(false);
+    refresh();
+  };
+  return (
+    <PlanDetail
+      plan={data}
+      onCancel={() => void cancel()}
+      cancelNotice={notice}
+      cancelDisabled={busy || !gate.allowed}
+      cancelHint={gate.hint}
+    />
+  );
+}
+
+export function PlanDetailView({ planId }: { planId: string }) {
+  if (isDemoMode()) {
+    return <EmptyState title="Plans are not part of the demo" body="Try DevIntern on your repo." />;
+  }
+  return <LivePlan planId={planId} />;
+}

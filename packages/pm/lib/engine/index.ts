@@ -26,7 +26,7 @@ import type { CreatedTask, LabelListResult, TaskBackend } from "../backends/inde
 import type { Config } from "../config.js";
 import { recordCreatedTicket } from "../run-outputs.js";
 import type { RecordTicketDeps } from "../run-outputs.js";
-import { describeAgentFailure } from "./agent-failure.js";
+import { classifyAuthFailure, describeAgentFailure } from "./agent-failure.js";
 import { extractJsonPayload } from "./json.js";
 import { defaultPromptsDir, loadPrompt } from "./prompts.js";
 import { EngineError } from "./types.js";
@@ -486,6 +486,18 @@ export async function createEngine(
             onStdout: onAgentChunk ? (chunk) => onAgentChunk(chunk, "stdout") : undefined,
             onStderr: onAgentChunk ? (chunk) => onAgentChunk(chunk, "stderr") : undefined,
           });
+          const nextIndex = order[position + 1];
+          const next = nextIndex === undefined ? undefined : candidates[nextIndex];
+          if (next && result.exitCode !== 0) {
+            const auth = classifyAuthFailure(result);
+            if (auth) {
+              // Not signed in: like a usage limit, try the next configured harness.
+              console.error(
+                `⚠️  Agent harness "${candidate.harness.name}" is not signed in (${auth.reason}); switching to "${next.harness.name}".`,
+              );
+              continue;
+            }
+          }
           sticky = { primary: config.agent, index };
           return { result, candidate };
         } catch (error) {
@@ -528,7 +540,12 @@ export async function createEngine(
           error: new EngineError(
             "agent-failed",
             messages.failure,
-            describeAgentFailure(result),
+            describeAgentFailure(result, {
+              harness: candidate.harness,
+              alternatives: agentCandidates(config, model, effort)
+                .map((entry) => entry.harness.name)
+                .filter((name) => name !== candidate.harness.name),
+            }),
             dumpFile ?? undefined,
           ),
         };

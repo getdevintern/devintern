@@ -66,7 +66,7 @@ export function SpawnedWorkSection({
   return (
     <section aria-labelledby={`${idPrefix}-spawned-heading`} className={`space-y-4 ${className}`}>
       <h3 id={`${idPrefix}-spawned-heading`} className="section-title">
-        Spawned work
+        Follow-ups
       </h3>
       {groups.tasks.length > 0 ? (
         <Group id={`${idPrefix}-spawned-tasks`} title="Delegated tasks">

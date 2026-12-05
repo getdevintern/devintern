@@ -14,7 +14,7 @@ Delegation hands a piece of agreed implementation work to a DevIntern worker tha
 
 To delegate by hand without a terminal, use **New task** in the [dashboard](dashboard.md#delegate-a-task). It takes the same repository, title, and Markdown description, applies the same validation and idempotency rules, and returns the same task key and status.
 
-Coding agents can install the [devintern-delegate skill](agent-skills.md), which follows the steps on this page: repository selection, self-contained briefs, idempotent submission, and bounded waiting for results. For the whole workflow from a Claude Code, Codex, or Cursor session, see [Hand Work Off from Your Coding Agent](agent-handoff.md).
+Coding agents can install the [devintern-delegate skill](agent-skills.md), which follows the steps on this page: repository selection, self-contained briefs, idempotent submission, and bounded waiting for results. For the whole workflow from a Claude Code, Codex, or Cursor session, see [Hand Work Off from Your Coding Agent](agent-handoff.md). For work that splits into several dependent tasks, see [Plans](orchestrator.md).
 
 ## Before you delegate
 
@@ -38,6 +38,8 @@ The worker does not inherit your chat, your uncommitted edits, or local-only fil
 - useful verification commands;
 - accessible issue or PR URLs and revisions when they matter;
 - any local findings the worker needs, copied into the brief itself.
+
+Each task works on its own `feature/local-<slug>` branch and opens its own PR; it cannot add commits to an existing PR or someone else's branch (only `--resume` and the worker's own review, CI-fix, and conflict runs continue a task's earlier PR). To have the task branch from an existing remote branch and open its PR into it, put `Target branch: <branch>` on its own line in the body ([Target branch from the task](./usage.md#target-branch-from-the-task)); it overrides [stacking](./delegation-dependencies.md#modes-merged-and-stacked).
 
 Never include credentials. The body is limited to 20,000 characters. Prefer writing the brief to a unique temporary file and passing it with `--body-file` over interpolating a long prompt into a shell command; remove the file after `worker add` returns.
 
@@ -114,7 +116,7 @@ All accept `--json`. See [Adjust and Inspect Delegated Tasks](./delegation-contr
 | `--body <text>`            | Task description                                                                                                                |
 | `--body-file <path>`       | Read the description from a file (`-` reads stdin)                                                                              |
 | `--idempotency-key <key>`  | Dedupe key; while a task with the key is pending/running a retry reuses it, and once it settles the key starts a new occurrence |
-| `--after <taskKey>`        | Start only after this ad-hoc task (same repo) finishes; repeatable. See [Dependent tasks](./delegation-dependencies.md) |
+| `--after <taskKey>`        | Start only after this ad-hoc task (any repo in the workspace) finishes; repeatable. See [Dependent tasks](./delegation-dependencies.md) |
 | `--stack`                  | Dependency mode `stacked`: start on an unmerged dependency's branch once it succeeded (overrides `[defaults].dependency_mode`) |
 | `--wait-merge`             | Dependency mode `merged`: wait until every dependency's PR merged (overrides `[defaults].dependency_mode`)                      |
 | `--parent-run <runId>`     | Record the run that delegated this task (default: `DEVINTERN_RUN_ID`; see [Run lineage](#run-lineage)) |
@@ -143,6 +145,8 @@ a timeout/worker-stop/inconclusive wait, not an interim pending object plus a
 final one. Successful results have no `error`. A task cancelled while you wait
 reports `status: "cancelled"` with a `message` (and no `error`). Without `--json`, diagnostics and
 the result line print to stdout as usual.
+
+A failed command adds a stable `errorCode` and runnable `nextSteps` to that object; see [Delegation Errors and Exit Codes](./delegation-errors.md).
 
 
 A task with dependencies also carries `dependsOn` (the stored keys) and
@@ -232,7 +236,7 @@ Re-queue a failed or interrupted task with `--resume <taskKey>`; it continues on
 
 ## Run lineage
 
-Inside a DevIntern agent run, the worker sets `DEVINTERN_RUN_ID` (the run's ID) and `DEVINTERN_RUN_OUTPUTS` (a file under `~/.devintern/state/`). A `worker add` in that run records the run as the task's source, so the dashboard shows **Sourced from Run #N** on the task's run and lists the task under **Spawned work** on the delegating run. Use `--parent-run <runId>` to name a different source; it overrides `DEVINTERN_RUN_ID`. Runs that act on an existing PR (CI fix, auto-merge, conflict resolution, review feedback) automatically link to the run that opened the PR.
+Inside a DevIntern agent run, the worker sets `DEVINTERN_RUN_ID` (the run's ID) and `DEVINTERN_RUN_OUTPUTS` (a file under `~/.devintern/state/`). A `worker add` in that run records the run as the task's source, so the dashboard shows **Sourced from Run #N** on the task's run and lists the task under **Follow-ups** on the delegating run. Use `--parent-run <runId>` to name a different source; it overrides `DEVINTERN_RUN_ID`. Runs that act on an existing PR (CI fix, auto-merge, conflict resolution, review feedback) automatically link to the run that opened the PR.
 
 Your own tools can report work they create by appending one JSON line per item to `$DEVINTERN_RUN_OUTPUTS`. DevIntern reads the file when the run ends and skips any line it cannot parse:
 

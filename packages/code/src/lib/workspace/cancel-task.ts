@@ -10,6 +10,8 @@
 
 import { randomUUID } from "node:crypto";
 
+import { errorDetails } from "../cli/error-codes";
+import type { ErrorDetails, StepContext } from "../cli/error-codes";
 import { LockManager } from "../lock-manager";
 import { InjectedTaskStore } from "../state/injected-tasks";
 import type { InjectedCancelActor, InjectedCancelOutcome } from "../state/injected-tasks";
@@ -58,6 +60,24 @@ export interface CancelTaskActionOptions {
 /** Whether the outcome leaves the task cancelled (or a stop accepted). */
 export function cancelOutcomeSucceeded(outcome: CancelTaskOutcome): boolean {
   return cancelSucceeded(outcome as InjectedCancelOutcome) || outcome === "cancelling";
+}
+
+/**
+ * The `errorCode`/`nextSteps` of a cancel that did not succeed. A worker that
+ * answered with a failure keeps the `already_*` outcome it reported.
+ */
+export function cancelFailureDetails(report: CancelTaskResult, steps: StepContext): ErrorDetails {
+  const subject = { taskKey: report.taskKey };
+  switch (report.outcome) {
+    case "not_found":
+      return errorDetails("not_found", steps);
+    case "already_finished":
+      return errorDetails("already_finished", steps, subject);
+    case "already_started":
+      return errorDetails("conflict", steps, subject);
+    default:
+      return errorDetails("request_failed", steps, subject);
+  }
 }
 
 function result(taskKey: string, outcome: CancelTaskOutcome, message: string): CancelTaskResult {

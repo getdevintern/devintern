@@ -213,6 +213,12 @@ export interface InjectedTaskRequest {
    * resolves to any dependency is then rejected with this reason.
    */
   dependenciesUnsupported?: string;
+  /**
+   * Repos whose PR merges the worker cannot observe (see
+   * `mergeUnobservableRepos`), with the reason. A dependency in one of them
+   * from a task in another repo is rejected, since it could never be released.
+   */
+  mergeUnobservable?: ReadonlyMap<string, string>;
   /** Validated harness/model/effort for the task's runs (dashboard advanced options). */
   agent?: AgentSelection;
   /**
@@ -222,7 +228,7 @@ export interface InjectedTaskRequest {
   attachments?: readonly InjectedAttachment[];
 }
 
-/** A rejected dependency declaration (unknown, cross-repo, or cyclic). */
+/** A rejected dependency declaration (unknown or cyclic). */
 export class InjectedTaskDependencyError extends Error {
   constructor(message: string) {
     super(message);
@@ -248,14 +254,14 @@ export interface ResolvedInjectedDependencies {
  * `--after` is an explicit request, so an unknown key there is an error. A
  * body is free-form markdown written by people and agents, so a `Depends on:`
  * key that matches no ad-hoc task is dropped (reported in `ignored`) rather
- * than rejecting the whole enqueue. Any key that does name a task must be in
- * the same repo.
+ * than rejecting the whole enqueue. A dependency may be in any repo of the
+ * workspace; one in another repo always waits for its PR to merge (see
+ * {@link crossRepoDependencyError} for repos whose merges cannot be observed).
  *
- * @throws {InjectedTaskDependencyError} unknown `--after` key or cross-repo dependency
+ * @throws {InjectedTaskDependencyError} unknown `--after` key
  */
 export function resolveInjectedDependencies(
   store: InjectedTaskStore,
-  repo: string,
   after: readonly string[] | undefined,
   body: string,
 ): ResolvedInjectedDependencies {
@@ -273,13 +279,6 @@ export function resolveInjectedDependencies(
   }
   const ignored = fromBody.filter((key) => !repos.has(key));
   const dependsOn = all.filter((key) => repos.has(key));
-  const foreign = dependsOn.filter((key) => repos.get(key) !== repo);
-  if (foreign.length > 0) {
-    const detail = foreign.map((key) => `${key} (repo "${repos.get(key)}")`).join(", ");
-    throw new InjectedTaskDependencyError(
-      `cross-repo dependencies are not supported: ${detail} is not in repo "${repo}"`,
-    );
-  }
   return { dependsOn, ignored };
 }
 
@@ -333,6 +332,39 @@ export function dependencySupportError(
   return `cannot depend on ${dependsOn.join(", ")}: ${dependenciesUnsupported}`;
 }
 
+/**
+ * Why a dependency set includes a cross-repo dependency whose merge the worker
+ * cannot observe, or `undefined` when there is none. Shared by `worker add`
+ * and `worker task update`.
+ *
+ * @param store - Queue store (dependency key → repo)
+ * @param repo - The dependent task's repo
+ * @param dependsOn - Final dependency keys for the row
+ * @param mergeUnobservable - Repo → reason its merges cannot be observed
+ */
+export function crossRepoDependencyError(
+  store: Pick<InjectedTaskStore, "reposByTaskKey">,
+  repo: string,
+  dependsOn: readonly string[],
+  mergeUnobservable: ReadonlyMap<string, string> | undefined,
+): string | undefined {
+  if (dependsOn.length === 0 || !mergeUnobservable || mergeUnobservable.size === 0) {
+    return undefined;
+  }
+  const repos = store.reposByTaskKey(dependsOn);
+  for (const key of dependsOn) {
+    const depRepo = repos.get(key);
+    if (depRepo === undefined || depRepo === repo) continue;
+    const reason = mergeUnobservable.get(depRepo);
+    if (reason === undefined) continue;
+    return (
+      `cannot depend on ${key} (repo ${depRepo}): a task in another repo waits for its PR to merge, ` +
+      `and ${reason}. Enqueue the task once ${key}'s PR has merged, or put both tasks in the same repo.`
+    );
+  }
+  return undefined;
+}
+
 /** {@link enqueueInjectedTask} result. */
 export interface EnqueueInjectedTaskOutcome extends EnqueueInjectedTaskResult {
   /** Body `Depends on:` keys skipped because no ad-hoc task has them. */
@@ -360,16 +392,18 @@ export function enqueueInjectedTask(
     if (existing) return { task: existing, deduplicated: true, ignoredDependencies: [] };
   }
 
-  const { dependsOn, ignored } = resolveInjectedDependencies(
-    store,
-    request.repo,
-    request.after,
-    request.body,
-  );
+  const { dependsOn, ignored } = resolveInjectedDependencies(store, request.after, request.body);
   if (dependsOn.length > 0 && request.dependenciesUnsupported) {
     const unsupported = dependencySupportError(dependsOn, request.dependenciesUnsupported)!;
     throw new InjectedTaskDependencyError(unsupported);
   }
+  const crossRepo = crossRepoDependencyError(
+    store,
+    request.repo,
+    dependsOn,
+    request.mergeUnobservable,
+  );
+  if (crossRepo) throw new InjectedTaskDependencyError(crossRepo);
   // Callers resolve the mode per repo (`resolveDependencyMode`); without one,
   // fall back to the mode that needs no stacked-PR maintenance.
   const dependencyMode = request.dependencyMode ?? "merged";
@@ -388,7 +422,7 @@ export function enqueueInjectedTask(
     // the worker's next gate pass.
     const initial =
       dependsOn.length > 0
-        ? evaluateDependencyGate(dependencyMode, store.dependencyFacts(dependsOn))
+        ? evaluateDependencyGate(dependencyMode, store.dependencyFacts(dependsOn, request.repo))
         : undefined;
     // Unique per call: if a concurrent caller wins the same key or idempotency
     // row, unlinking our own file can never delete the winner's prompt.

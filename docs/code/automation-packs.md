@@ -1,10 +1,10 @@
 ---
 title: "Automation Packs"
 sidebarLabel: "Automation Packs"
-description: "Install ready-made recurring automations for your repositories, such as dependency security, CI fixes, flaky tests, and docs drift, with 'devintern automations add'."
+description: "Install ready-made recurring automations for your repositories, such as dependency security, CI fixes, flaky tests, docs drift, and review lessons, with 'devintern automations add'."
 section: "Automation"
 order: 2.15
-dateModified: 2026-12-02
+dateModified: 2026-12-03
 ---
 
 # Automation Packs
@@ -31,8 +31,11 @@ All packs open a pull request, and a run that finds nothing to do succeeds witho
 | `flaky-test-finder` | Saturdays 06:00 | Finds intermittent tests from the last 30 days of CI failures and stabilizes one, verified by repeated runs. |
 | `slow-test-optimizer` | Sundays 09:00 | Measures test durations and speeds up one slow test without weakening it. |
 | `docs-drift` | Wednesdays 07:00 | Corrects documentation that the last week of merged changes made false. Never changes code. |
+| `review-lessons` | Thursdays 07:00 | Adds up to five lessons to your agent instructions (`AGENTS.md` or its equivalent), each backed by review feedback repeated across the last two weeks of pull requests. Never changes code. |
 
-Schedules use the worker host's timezone. The CI-based packs read run history through `gh` (GitHub) or `glab` (GitLab), so install and sign in to the matching CLI on the worker host.
+Schedules use the worker host's timezone. The CI-based packs read run history through `gh` (GitHub) or `glab` (GitLab), so install and sign in to the matching CLI on the worker host. `review-lessons` reads review comments the same way.
+
+`review-lessons` counts only feedback from reviewers with write access to the repository, and it skips lessons that add undocumented commands, network calls, or secrets, or that loosen a check; it lists those in its report instead. Its pull requests edit the instruction files your coding agents follow. Keep those files under `CODEOWNERS` or on your auto-merge deny list so a human reviews every change to them.
 
 ## `add` options
 

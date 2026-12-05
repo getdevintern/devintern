@@ -1,0 +1,124 @@
+import { detectUsageLimit, reapTree, spawnAgent } from "@devintern/agent-harness";
+import type { AgentHarness, SpawnAgentOptions } from "@devintern/agent-harness";
+
+type UsageLimit = ReturnType<typeof detectUsageLimit>;
+
+/**
+ * How an agent process ended, before any caller-specific classification
+ * (max turns, startup failure, incomplete work) is applied.
+ *
+ * Checks run in a fixed order: a timeout wins over a usage limit, and a usage
+ * limit wins over the exit code.
+ */
+export type AgentProcessExit =
+  | { kind: "spawn_error"; error: NodeJS.ErrnoException }
+  | { kind: "timed_out"; timeoutMinutes: number }
+  | { kind: "usage_limited"; usage: UsageLimit; stdout: string; stderr: string }
+  | { kind: "exited"; code: number | null; stdout: string; stderr: string };
+
+interface RunAgentProcessOptions {
+  harness: Pick<AgentHarness, "displayName">;
+  /** Kill the process tree after this many minutes. */
+  timeoutMinutes: number;
+  /** Mirror the agent's stdout/stderr to this process's streams as it arrives. */
+  echo?: boolean;
+}
+
+/** `AGENT_HARNESS_TIMEOUT_MINUTES`, default 60. */
+export function agentTimeoutMinutes(): number {
+  return parseInt(process.env.AGENT_HARNESS_TIMEOUT_MINUTES || "60", 10);
+}
+
+/**
+ * Spawn an agent and watch it until it exits.
+ *
+ * Owns the lifecycle every agent run shares: capture stdout/stderr, stop the
+ * process as soon as its output shows an account usage limit, kill it on the
+ * timeout (SIGTERM, then SIGKILL after 10 s), and release the sandbox when it
+ * closes. Never rejects for a process outcome; callers map the returned
+ * {@link AgentProcessExit} to their own errors or results.
+ *
+ * @param spawnOptions - Passed to `spawnAgent` unchanged
+ * @param options - Timeout, echo, and the harness name used in messages
+ */
+export async function runAgentProcess(
+  spawnOptions: SpawnAgentOptions,
+  options: RunAgentProcessOptions,
+): Promise<AgentProcessExit> {
+  const { harness, timeoutMinutes, echo = false } = options;
+  const { child, cleanup: sandboxCleanup } = await spawnAgent(spawnOptions);
+
+  return new Promise<AgentProcessExit>((resolve) => {
+    let settled = false;
+    const settle = (exit: AgentProcessExit): void => {
+      if (settled) return;
+      settled = true;
+      resolve(exit);
+    };
+
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    let usageLimit: UsageLimit | undefined;
+
+    const stopOnUsageLimit = (): void => {
+      if (usageLimit?.limited) return;
+      const detected = detectUsageLimit(stdout, stderr);
+      if (detected.limited) {
+        usageLimit = detected;
+        reapTree(child, "SIGTERM");
+      }
+    };
+
+    const timeout = setTimeout(
+      () => {
+        timedOut = true;
+        console.error(
+          `\n⏰ ${harness.displayName} process timed out after ${timeoutMinutes} minutes, killing...`,
+        );
+        reapTree(child, "SIGTERM");
+        setTimeout(() => {
+          if (!child.killed) {
+            reapTree(child, "SIGKILL");
+          }
+          sandboxCleanup().catch(() => {});
+        }, 10_000);
+      },
+      timeoutMinutes * 60 * 1000,
+    );
+
+    child.stdout?.on("data", (data: Buffer) => {
+      const text = data.toString();
+      stdout += text;
+      stopOnUsageLimit();
+      if (echo) process.stdout.write(text);
+    });
+
+    child.stderr?.on("data", (data: Buffer) => {
+      const text = data.toString();
+      stderr += text;
+      stopOnUsageLimit();
+      if (echo) process.stderr.write(text);
+    });
+
+    child.on("error", (error: NodeJS.ErrnoException) => {
+      clearTimeout(timeout);
+      settle({ kind: "spawn_error", error });
+    });
+
+    child.on("close", (code: number | null) => {
+      clearTimeout(timeout);
+      sandboxCleanup().catch(() => {});
+      if (timedOut) {
+        settle({ kind: "timed_out", timeoutMinutes });
+        return;
+      }
+      const usage = usageLimit ?? detectUsageLimit(stdout, stderr);
+      if (usage.limited) {
+        settle({ kind: "usage_limited", usage, stdout, stderr });
+        return;
+      }
+      settle({ kind: "exited", code, stdout, stderr });
+    });
+  });
+}

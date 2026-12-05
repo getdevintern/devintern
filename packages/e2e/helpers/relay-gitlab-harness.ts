@@ -324,13 +324,20 @@ export function diagnostics(harness: Harness, detail = ""): string {
 }
 
 /**
- * Wait until the worker polls from `seq`. The acquirer persists the cursor
- * only after an envelope's dispatch settles, so this also waits for its job.
+ * Wait until the worker polls from `seq` and has durably committed it. The
+ * long poll runs ahead of the durable cursor while envelopes are in flight, so
+ * a request from `seq` alone does not mean the job finished. The acquirer
+ * persists the cursor only after an envelope's dispatch settles, so checking
+ * it also waits for the job.
  */
 export function waitForCursor(harness: Harness, seq: number, label: string, timeoutMs = 30_000) {
   return harness.worker.waitFor(
     label,
-    () => (harness.relay.requests.some((r) => r.cursor === String(seq)) ? true : undefined),
+    () =>
+      harness.relay.requests.some((r) => r.cursor === String(seq)) &&
+      Number(harness.worker.pollCursor(`relay:${harness.relay.url}`) ?? 0) >= seq
+        ? true
+        : undefined,
     timeoutMs,
   );
 }

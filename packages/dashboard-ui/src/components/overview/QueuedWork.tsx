@@ -209,7 +209,12 @@ function QueuedDetails({
         ) : null}
         {item.dependencyLinks?.length ? (
           <Fact label={`Depends on (${item.dependencyMode ?? "merged"})`}>
-            <DependencyList links={item.dependencyLinks} stackedOn={item.stackedOn} />
+            <DependencyList
+              links={item.dependencyLinks}
+              stackedOn={item.stackedOn}
+              repo={item.repo}
+              crossRepoAware={item.kind === "ad-hoc"}
+            />
           </Fact>
         ) : item.dependsOn?.length ? (
           <Fact label="Depends on">
@@ -405,6 +410,11 @@ function CancelledRow({ item, now }: { item: CancelledTaskItem; now: number }) {
               <span className={details.resumable ? "text-warning" : "text-subtle-foreground"}>
                 Resumable: {details.resumable ? "yes" : "no"} ({details.resumableReason})
               </span>
+              {details.parentRunId !== undefined ? (
+                <a className="aq-link" href={runHash(details.parentRunId)}>
+                  From run #{details.parentRunId}
+                </a>
+              ) : null}
               <TaskDescription description={details.body} title={details.title} />
             </>
           ) : (

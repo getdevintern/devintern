@@ -86,7 +86,10 @@ Tick **Also post as PR comment** (off by default) to put the request on the PR a
 
 After you click, the card shows that the request was queued and links to the run once it starts; the run page says "Requested from dashboard chat …", which reopens the chat. Like other worker runs, the request waits when the worker is busy or the agent is paused by a usage limit, and the card says so. Only open PRs that DevIntern opened in a registered GitHub repository are accepted: a PR that was closed or merged is refused. Each card sends once. Sending needs the worker's dashboard, so use the card in the dashboard, not `devintern worker proposals apply`.
 
+On a run with [suggestions](./automations.md#suggestions-from-automation-runs), the page chat can read them and turn them into task cards; applying a card marks the suggestion delegated and links the task to the run. Tasks proposed in any run page chat are linked to that run.
+
 Page chats and their **Delegate** and **Send to DevIntern** buttons need `admin`, the same as a workspace chat, because a page chat runs an agent with shell access (sandboxed) and your `GITHUB_TOKEN` on the worker machine. By default only a browser on the worker machine can use them; other devices do not see the **Ask** buttons or starter prompts. To open page chats to everyone with `act`, set `page_chat_level = "act"` under `[dashboard.access]` (see [Dashboard access](./dashboard-access.md#who-gets-which-level)); the dashboard then warns at startup, and every such caller can run the agent on your subscription and send change requests to DevIntern.
+
 
 ## Supported agents
 

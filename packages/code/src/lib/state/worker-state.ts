@@ -19,57 +19,44 @@
 
 import { Database } from "bun:sqlite";
 import { parseChangeRequestUrl } from "../code-host/index";
-import type { ChangeRequestIdentity, CodeHostProvider } from "../code-host/index";
+import type { ChangeRequestIdentity } from "../code-host/index";
 import { configureSqliteConnection } from "./sqlite";
 import { buildTicketUrl } from "../task/ticket-url";
 import { prepareQueueDbDirectory, resolveQueueDbPath } from "./webhook-queue";
-import { notifyPrClosed, notifyPrOpened } from "../notifications/event-rules";
+import { notifyPrOpened } from "../notifications/event-rules";
 import { isPrRef } from "./pr-ref";
 import { parseRunId, RUN_ID_ENV } from "./run-outputs";
+import { abandonDeferredPrRuns, abandonDeferredRunsOnClosedPrs } from "./deferred-pr-runs";
 import {
-  abandonDeferredPrRuns,
-  abandonDeferredRunsOnClosedPrs,
-  closedPrReason,
-} from "./deferred-pr-runs";
-import {
-  optionalEnum,
-  optionalNumber,
   optionalString,
   parseRowObject,
-  requireEnum,
   requireNonNegativeInteger,
   requireNumber,
   requireString,
 } from "./row-parse";
+import { parseActionedTaskRow } from "./actioned-task-row";
+import type { ActionedTask } from "./actioned-task-row";
+import { settleClosedAgentPr } from "./agent-pr-close-effects";
+import {
+  AGENT_PR_CLOSE_ASSIGNMENTS,
+  agentPrCloseParams,
+  mergeDetailParams,
+  parseAgentPrRows,
+} from "./agent-pr-row";
+import type { AgentPr, AgentPrCloseReason, AgentPrMergeDetails } from "./agent-pr-row";
+import { parseCursorRow, perChangeCursorSources } from "./poll-cursors";
+import type { Cursor } from "./poll-cursors";
+import { initWorkerStateSchema, readColumnNames } from "./worker-state-schema";
 
-export interface Cursor {
-  source: string;
-  cursorValue: string;
-  etag?: string;
-  updatedAt: number;
-}
-
-export type AgentPrState = "open" | "closed";
-
-/**
- * Why a closed agent PR left the open state: `merged`, or `closed` without
- * merging. Unset while open, and for rows closed by a path that could not tell
- * (e.g. a foreign-repo sweep or an inaccessible PR): callers that must know
- * (merged-mode task dependencies) ask the code host and record the answer.
- */
-export type AgentPrCloseReason = "merged" | "closed";
-
-const AGENT_PR_CLOSE_REASONS = [
-  "merged",
-  "closed",
-] as const satisfies readonly AgentPrCloseReason[];
-
-const AGENT_PR_STATES = ["open", "closed"] as const satisfies readonly AgentPrState[];
-const CODE_HOST_PROVIDERS = [
-  "github",
-  "gitlab",
-  "bitbucket",
-] as const satisfies readonly CodeHostProvider[];
+export type {
+  AgentPr,
+  AgentPrCloseReason,
+  AgentPrMergeDetails,
+  AgentPrState,
+} from "./agent-pr-row";
+export type { ActionedTask } from "./actioned-task-row";
+export type { Cursor } from "./poll-cursors";
+export { perChangeCursorSources } from "./poll-cursors";
 
 /** `worker_meta` key holding the epoch ms of the last executed task drain. */
 export const TASK_POLL_LAST_DRAIN_KEY = "task-poll:last-drain-at";
@@ -81,98 +68,11 @@ export const TASK_POLL_LAST_DRAIN_KEY = "task-poll:last-drain-at";
  */
 export type AddressedCommentType = "review" | "conversation" | "review_body";
 
-export interface AgentPr {
-  provider: CodeHostProvider;
-  instanceUrl: string;
-  projectId?: string;
-  projectPath: string;
-  changeNumber: number;
-  webUrl: string;
-  /** @deprecated Use `projectPath`. Retained for GitHub polling compatibility. */
-  repo: string; // owner/repo
-  /** @deprecated Use `changeNumber`. Retained for GitHub polling compatibility. */
-  prNumber: number;
-  branch?: string;
-  taskKey?: string;
-  /**
-   * Tracker ticket link, derived from the tracker configured when the PR was
-   * created and frozen here. The dashboard replays it verbatim, so switching
-   * `TASK_TRACKER` later (or running the dashboard without tracker env) never
-   * breaks links for already-created PRs.
-   */
-  ticketUrl?: string;
-  state: AgentPrState;
-  /** Set once the PR is known to be closed; see {@link AgentPrCloseReason}. */
-  closeReason?: AgentPrCloseReason;
-  /**
-   * When the PR merged (epoch ms): the host-reported merge time when known,
-   * else when the worker first recorded the merge. Absent for open PRs, PRs
-   * closed without merging, and rows closed before merges were recorded.
-   */
-  mergedAt?: number;
-  createdAt: number;
-  updatedAt: number;
-}
-
-/**
- * Merge facts a code host reports in a PR payload. Unlike
- * {@link AgentPr.mergedAt} (when the worker first noticed), these come from
- * the host, so they order merges correctly.
- */
-export interface AgentPrMergeDetails {
-  /** When the host merged the PR (epoch ms). */
-  mergedAt?: number;
-  /** The branch the PR merged into (its base ref at merge time). */
-  mergedInto?: string;
-  /**
-   * Whether {@link mergedInto} is the repo's default branch, when the host
-   * payload names the default branch (GitHub does; GitLab MR payloads do not).
-   */
-  mergedIntoDefault?: boolean;
-}
-
-/** SQL parameters for `host_merged_at`, `merged_into`, `merged_into_default`. */
-function mergeDetailParams(merge: AgentPrMergeDetails): Array<number | string | null> {
-  return [
-    merge.mergedAt ?? null,
-    merge.mergedInto ?? null,
-    merge.mergedIntoDefault === undefined ? null : merge.mergedIntoDefault ? 1 : 0,
-  ];
-}
-
 /** Consecutive CI-fix bookkeeping for one agent-created PR. */
 export interface CiFixState {
   consecutiveFailures: number;
   /** Head SHA where the worker exhausted its budget and escalated. */
   escalatedSha?: string;
-}
-
-/**
- * A ticket that already produced a PR.
- *
- * `signal` digests the human-editable fields (summary, description, status,
- * labels) observed immediately after the worker's own post-PR writes, so the
- * worker's own comment/transition does not look like a change and re-arm the
- * ticket. Any later change by a person yields a different signal.
- *
- * `verified` is false when the signal was recorded from a fallback snapshot
- * because the tracker read failed; the gate keeps such a record suppressed
- * until a successful read refreshes it.
- *
- * `updatedStamp` is the tracker's `updated` value observed at the last
- * successful read. The gate compares a sweep's `updated` against it to skip
- * the per-ticket tracker read; persisting it lets that cache survive restarts.
- */
-export interface ActionedTask {
-  taskKey: string;
-  signal: string;
-  verified: boolean;
-  updatedStamp: string | null;
-  pending: boolean;
-  fallbackSnapshot: string | null;
-  transitioned: boolean;
-  transitionStatus: string | null;
-  actionedAt: number;
 }
 
 /**
@@ -187,103 +87,6 @@ export function parseGitHubPrUrl(url: string): { repo: string; prNumber: number 
     return null;
   }
   return { repo: match[1], prNumber: parseInt(match[2], 10) };
-}
-
-/** Read the column names of a table from `PRAGMA table_info`. */
-function readColumnNames(db: Database, table: string): string[] {
-  const context = `PRAGMA table_info(${table})`;
-  return db
-    .query(`PRAGMA table_info(${table})`)
-    .all()
-    .map((column) => requireString(parseRowObject(column, context), "name", context));
-}
-
-/** Parse one `cursors` row read from SQLite into a {@link Cursor}. */
-function parseCursorRow(row: unknown): Cursor {
-  const record = parseRowObject(row, "cursors row");
-  return {
-    source: requireString(record, "source", "cursors row"),
-    cursorValue: requireString(record, "cursor_value", "cursors row"),
-    etag: optionalString(record, "etag", "cursors row"),
-    updatedAt: requireNumber(record, "updated_at", "cursors row"),
-  };
-}
-
-/** Parse one `agent_prs` row, filling legacy columns the schema no longer writes. */
-function parseAgentPrRow(row: unknown): AgentPr {
-  const record = parseRowObject(row, "agent_prs row");
-  const repo = requireString(record, "repo", "agent_prs row");
-  const prNumber = requireNumber(record, "pr_number", "agent_prs row");
-  const provider =
-    optionalEnum(CODE_HOST_PROVIDERS, record.provider, "provider", "agent_prs row") ?? "github";
-  const instanceUrl =
-    optionalString(record, "instance_url", "agent_prs row") ??
-    (provider === "bitbucket" ? "https://bitbucket.org" : "https://github.com");
-  return {
-    provider,
-    instanceUrl,
-    projectId: optionalString(record, "project_id", "agent_prs row"),
-    projectPath: optionalString(record, "project_path", "agent_prs row") ?? repo,
-    changeNumber: optionalNumber(record, "change_number", "agent_prs row") ?? prNumber,
-    webUrl:
-      optionalString(record, "web_url", "agent_prs row") ??
-      `https://github.com/${repo}/pull/${prNumber}`,
-    repo,
-    prNumber,
-    branch: optionalString(record, "branch", "agent_prs row"),
-    taskKey: optionalString(record, "task_key", "agent_prs row"),
-    ticketUrl: optionalString(record, "ticket_url", "agent_prs row"),
-    state: requireEnum(AGENT_PR_STATES, record.state, "state", "agent_prs row"),
-    closeReason: optionalEnum(
-      AGENT_PR_CLOSE_REASONS,
-      record.close_reason,
-      "close_reason",
-      "agent_prs row",
-    ),
-    mergedAt:
-      optionalNumber(record, "host_merged_at", "agent_prs row") ??
-      optionalNumber(record, "merged_at", "agent_prs row"),
-    createdAt: requireNumber(record, "created_at", "agent_prs row"),
-    updatedAt: requireNumber(record, "updated_at", "agent_prs row"),
-  };
-}
-
-/**
- * Poll-cursor kinds that are pure per-change ETag/state snapshots and are safe
- * to drop once the change closes. Losing one only causes an unconditional
- * refetch: CI-failure dedupe lives in the webhook queue's processed-events
- * table and the retry budget in `ci_fix_state`, never in these cursors.
- *
- * Deliberately excluded: `github:prcomments:<repo>#<n>` is a comment
- * high-water mark whose loss could replay already-handled comments.
- */
-const PER_CHANGE_CURSOR_KINDS: Record<string, readonly string[]> = {
-  // PR-state (reconciler/poller), reviews ETag, and the GitHub CI watcher.
-  github: ["pr", "reviews", "cipr", "ciactions", "cistatus"],
-  // GitLab CI watcher (namespace `gitlab`); GitLab review polling keeps no
-  // per-MR cursors.
-  gitlab: ["cipr", "ciactions", "cistatus"],
-};
-
-/**
- * Cursor sources the worker keeps per registered change request.
- *
- * GitHub keys use `<repo>#<n>`; the GitLab CI watcher keys use
- * `<instanceUrl>:<projectPath>#<iid>` (see `ciKey` in `gitlab-fleet-events.ts`).
- * Providers without per-change cursors return an empty list.
- */
-export function perChangeCursorSources(change: {
-  provider: string;
-  instanceUrl: string;
-  projectPath: string;
-  number: number;
-}): string[] {
-  const kinds = PER_CHANGE_CURSOR_KINDS[change.provider] ?? [];
-  const subject =
-    change.provider === "gitlab"
-      ? `${change.instanceUrl}:${change.projectPath}#${change.number}`
-      : `${change.projectPath}#${change.number}`;
-  return kinds.map((kind) => `${change.provider}:${kind}:${subject}`);
 }
 
 /**
@@ -311,185 +114,7 @@ export class WorkerState {
 
     this.db = new Database(dbPath);
     configureSqliteConnection(this.db);
-    this.initializeSchema();
-  }
-
-  /** Create tables if they do not exist. */
-  private initializeSchema(): void {
-    this.db.run(`
-      CREATE TABLE IF NOT EXISTS cursors (
-        source TEXT PRIMARY KEY,
-        cursor_value TEXT NOT NULL,
-        etag TEXT,
-        updated_at INTEGER NOT NULL
-      )
-    `);
-
-    this.initializeAgentPrSchema();
-    this.addAgentPrCloseColumns();
-
-    this.db.run(`
-      CREATE INDEX IF NOT EXISTS idx_agent_prs_state
-      ON agent_prs(state)
-    `);
-
-    this.db.run(`
-      CREATE TABLE IF NOT EXISTS worker_meta (
-        key TEXT PRIMARY KEY,
-        value TEXT NOT NULL,
-        updated_at INTEGER NOT NULL
-      )
-    `);
-
-    this.db.run(`
-      CREATE TABLE IF NOT EXISTS addressed_comments (
-        repo TEXT NOT NULL,
-        comment_type TEXT NOT NULL,
-        comment_id INTEGER NOT NULL,
-        addressed_at INTEGER NOT NULL,
-        PRIMARY KEY (repo, comment_type, comment_id)
-      )
-    `);
-
-    this.db.run(`
-      CREATE TABLE IF NOT EXISTS ci_fix_state (
-        repo TEXT NOT NULL,
-        pr_number INTEGER NOT NULL,
-        consecutive_failures INTEGER NOT NULL DEFAULT 0,
-        escalated_sha TEXT,
-        updated_at INTEGER NOT NULL,
-        PRIMARY KEY (repo, pr_number)
-      )
-    `);
-
-    this.db.run(`
-      CREATE TABLE IF NOT EXISTS actioned_tasks (
-        source TEXT NOT NULL,
-        task_key TEXT NOT NULL,
-        signal TEXT NOT NULL,
-        verified INTEGER NOT NULL DEFAULT 1,
-        updated_stamp TEXT,
-        pending INTEGER NOT NULL DEFAULT 0,
-        fallback_snapshot TEXT,
-        transitioned INTEGER NOT NULL DEFAULT 0,
-        transition_status TEXT,
-        actioned_at INTEGER NOT NULL,
-        PRIMARY KEY (source, task_key)
-      )
-    `);
-
-    // Databases created before `verified` recorded every marker from a
-    // successful read, so backfilling 1 preserves their behavior.
-    const actionedColumns = readColumnNames(this.db, "actioned_tasks");
-    if (!actionedColumns.includes("verified")) {
-      this.db.run("ALTER TABLE actioned_tasks ADD COLUMN verified INTEGER NOT NULL DEFAULT 1");
-    }
-    // Older rows have no persisted stamp; the gate simply reads once and
-    // backfills it, so no data migration is needed.
-    if (!actionedColumns.includes("updated_stamp")) {
-      this.db.run("ALTER TABLE actioned_tasks ADD COLUMN updated_stamp TEXT");
-    }
-    for (const [name, definition] of [
-      ["pending", "INTEGER NOT NULL DEFAULT 0"],
-      ["fallback_snapshot", "TEXT"],
-      ["transitioned", "INTEGER NOT NULL DEFAULT 0"],
-      ["transition_status", "TEXT"],
-    ]) {
-      if (!actionedColumns.includes(name)) {
-        this.db.run(`ALTER TABLE actioned_tasks ADD COLUMN ${name} ${definition}`);
-      }
-    }
-  }
-
-  /** Create or migrate the change-request registry without losing legacy rows. */
-  private initializeAgentPrSchema(): void {
-    const existing = this.db
-      .query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'agent_prs'")
-      .get();
-
-    if (!existing) {
-      this.createAgentPrTable();
-      return;
-    }
-
-    const columns = readColumnNames(this.db, "agent_prs");
-    // Provider-aware registries get merge columns from addAgentPrCloseColumns;
-    // existing closed rows keep them NULL (merge vs. close is unknown for them).
-    if (columns.includes("provider")) return;
-
-    const hasTicketUrl = columns.includes("ticket_url");
-    this.db.transaction(() => {
-      this.db.run("ALTER TABLE agent_prs RENAME TO agent_prs_legacy");
-      this.createAgentPrTable();
-      this.db.run(`
-        INSERT INTO agent_prs (
-          provider, instance_url, project_path, change_number, web_url,
-          repo, pr_number, branch, task_key, ticket_url, state, created_at, updated_at
-        )
-        SELECT
-          'github', 'https://github.com', repo, pr_number,
-          'https://github.com/' || repo || '/pull/' || pr_number,
-          repo, pr_number, branch, task_key, ${hasTicketUrl ? "ticket_url" : "NULL"},
-          state, created_at, updated_at
-        FROM agent_prs_legacy
-      `);
-      this.db.run("DROP TABLE agent_prs_legacy");
-    })();
-  }
-
-  /**
-   * Add the merge-outcome columns to a registry created before they existed.
-   * A concurrent opener racing the same `ALTER TABLE` sees SQLite's
-   * duplicate-column error, which means the migration already applied.
-   */
-  private addAgentPrCloseColumns(): void {
-    const columns = readColumnNames(this.db, "agent_prs");
-    for (const [name, definition] of [
-      ["close_reason", "TEXT"],
-      ["merged_at", "INTEGER"],
-      ["host_merged_at", "INTEGER"],
-      ["merged_into", "TEXT"],
-      ["merged_into_default", "INTEGER"],
-    ]) {
-      if (columns.includes(name)) continue;
-      try {
-        this.db.run(`ALTER TABLE agent_prs ADD COLUMN ${name} ${definition}`);
-      } catch (error) {
-        if (!/duplicate column name/i.test((error as Error).message)) throw error;
-      }
-    }
-  }
-
-  /**
-   * Create the provider-aware change-request registry. `IF NOT EXISTS` because
-   * concurrent processes opening a fresh DB can all pass the existence check
-   * in {@link initializeAgentPrSchema} before any of them creates the table.
-   */
-  private createAgentPrTable(): void {
-    this.db.run(`
-      CREATE TABLE IF NOT EXISTS agent_prs (
-        provider TEXT NOT NULL,
-        instance_url TEXT NOT NULL,
-        project_id TEXT,
-        project_path TEXT NOT NULL,
-        change_number INTEGER NOT NULL,
-        web_url TEXT NOT NULL,
-        repo TEXT NOT NULL,
-        pr_number INTEGER NOT NULL,
-        branch TEXT,
-        task_key TEXT,
-        ticket_url TEXT,
-        state TEXT NOT NULL DEFAULT 'open',
-        close_reason TEXT,
-        merged_at INTEGER,
-        host_merged_at INTEGER,
-        merged_into TEXT,
-        merged_into_default INTEGER,
-        created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL,
-        PRIMARY KEY (provider, instance_url, project_path, change_number)
-      )
-    `);
+    initWorkerStateSchema(this.db);
   }
 
   /**
@@ -770,7 +395,7 @@ export class WorkerState {
    * List agent-created PRs that are still open (the review-polling watch list).
    *
    * Loop-facing read, deliberately per-row tolerant (see
-   * {@link mapAgentPrRows}): one corrupted row is skipped rather than aborting
+   * `parseAgentPrRows`): one corrupted row is skipped rather than aborting
    * the recurring review/CI poll tick it feeds.
    *
    * @param repo - Optional repo slug filter
@@ -794,7 +419,7 @@ export class WorkerState {
           )
           .all();
 
-    return this.mapAgentPrRows(rows);
+    return parseAgentPrRows(rows);
   }
 
   /**
@@ -807,7 +432,7 @@ export class WorkerState {
     const rows = this.db
       .query(`SELECT * FROM agent_prs WHERE state = 'open' ORDER BY created_at ASC`)
       .all();
-    return this.mapAgentPrRows(rows);
+    return parseAgentPrRows(rows);
   }
 
   /**
@@ -831,7 +456,7 @@ export class WorkerState {
          ORDER BY ${mergedAt} DESC LIMIT ?`,
       )
       .all(limit);
-    return this.mapAgentPrRows(rows);
+    return parseAgentPrRows(rows);
   }
 
   /**
@@ -863,7 +488,7 @@ export class WorkerState {
       )
       .all() as { repo: unknown; pr_number: unknown; merged_at: number | null }[];
     // SQLite does not enforce column types: skip a corrupted row (like
-    // `mapAgentPrRows`) rather than let it throw in the stats computation.
+    // `parseAgentPrRows`) rather than let it throw in the stats computation.
     return rows.flatMap((row) =>
       isPrRef(row) ? [{ repo: row.repo, prNumber: row.pr_number, mergedAt: row.merged_at }] : [],
     );
@@ -940,28 +565,6 @@ export class WorkerState {
   }
 
   /**
-   * Map both legacy readonly schemas and the provider-aware schema.
-   *
-   * Deliberately per-row tolerant (mirrors `WebhookQueue.getAllRateLimits`): a
-   * malformed `agent_prs` row is skipped and logged rather than throwing, so a
-   * single corrupted row cannot stall the recurring loop that reads the watch
-   * list. Fail-fast schema validation lives in `parseAgentPrRow`.
-   */
-  private mapAgentPrRows(rows: unknown[]): AgentPr[] {
-    const result: AgentPr[] = [];
-    for (const row of rows) {
-      try {
-        result.push(parseAgentPrRow(row));
-      } catch (error) {
-        console.warn(
-          `⚠️  [WorkerState] skipping malformed agent_prs row: ${(error as Error).message}`,
-        );
-      }
-    }
-    return result;
-  }
-
-  /**
    * Close every open agent PR whose repo is not managed by this worker,
    * e.g. rows left over from a repo rename/transfer or from an older
    * checkout sharing the same queue database. Returns what was closed so
@@ -998,7 +601,8 @@ export class WorkerState {
     );
     // A closed PR resolves the escalations about it, same as markAgentPrClosed.
     for (const pr of foreign) {
-      this.notifyClosed(
+      settleClosedAgentPr(
+        this.db,
         "SELECT web_url, close_reason FROM agent_prs WHERE provider = 'github' AND repo = ? AND pr_number = ?",
         [pr.repo, pr.prNumber],
         `https://github.com/${pr.repo}/pull/${pr.prNumber}`,
@@ -1025,62 +629,22 @@ export class WorkerState {
     merge: AgentPrMergeDetails = {},
   ): void {
     const closed = this.db.transaction(() => {
-      const now = Date.now();
       const { changes } = this.db.run(
-        `UPDATE agent_prs SET state = 'closed', updated_at = ?,
-           close_reason = COALESCE(?, close_reason),
-           merged_at = CASE WHEN ? = 'merged' THEN COALESCE(merged_at, ?) ELSE merged_at END,
-           host_merged_at = COALESCE(?, host_merged_at),
-           merged_into = COALESCE(?, merged_into),
-           merged_into_default = COALESCE(?, merged_into_default)
+        `UPDATE agent_prs SET ${AGENT_PR_CLOSE_ASSIGNMENTS}
          WHERE provider = 'github' AND repo = ? AND pr_number = ?`,
-        [now, reason ?? null, reason ?? null, now, ...mergeDetailParams(merge), repo, prNumber],
+        [...agentPrCloseParams(reason, merge), repo, prNumber],
       );
       // No registry row: the cursors may belong to another subsystem.
       if (changes > 0) this.clearPrCursors(repo, prNumber);
       return changes > 0;
     })();
     if (closed) {
-      this.notifyClosed(
+      settleClosedAgentPr(
+        this.db,
         "SELECT web_url, close_reason FROM agent_prs WHERE provider = 'github' AND repo = ? AND pr_number = ?",
         [repo, prNumber],
         `https://github.com/${repo}/pull/${prNumber}`,
       );
-    }
-  }
-
-  /**
-   * Resolve escalations about a PR that just closed and settle its deferred
-   * PR-driven runs, whose retry can no longer come (best-effort, never throws).
-   */
-  private notifyClosed(query: string, params: Array<string | number>, fallbackUrl?: string): void {
-    const row = this.readClosedPr(query, params);
-    const url = row?.web_url ?? fallbackUrl;
-    if (!url) return;
-    try {
-      notifyPrClosed(this.db, url);
-    } catch (error) {
-      console.warn(`⚠️  Notification (pr-closed) failed: ${(error as Error).message}`);
-    }
-    try {
-      abandonDeferredPrRuns(this.db, { prUrl: url }, closedPrReason(row?.close_reason));
-    } catch (error) {
-      console.warn(`⚠️  Could not settle deferred runs for ${url}: ${(error as Error).message}`);
-    }
-  }
-
-  private readClosedPr(
-    query: string,
-    params: Array<string | number>,
-  ): { web_url: string | null; close_reason: string | null } | null {
-    try {
-      return this.db.query(query).get(...params) as {
-        web_url: string | null;
-        close_reason: string | null;
-      } | null;
-    } catch (error) {
-      console.warn(`⚠️  Could not read the closed PR's record: ${(error as Error).message}`);
-      return null;
     }
   }
 
@@ -1132,7 +696,8 @@ export class WorkerState {
       return false;
     })();
     if (closed) {
-      this.notifyClosed(
+      settleClosedAgentPr(
+        this.db,
         `SELECT web_url, close_reason FROM agent_prs WHERE provider = ? AND instance_url = ?
          AND project_path = ? AND change_number = ?`,
         [identity.provider, identity.instanceUrl, identity.projectPath, identity.number],
@@ -1146,23 +711,13 @@ export class WorkerState {
     reason: AgentPrCloseReason | undefined,
     merge: AgentPrMergeDetails,
   ): number {
-    const now = Date.now();
     return this.db.run(
-      `UPDATE agent_prs SET state = 'closed', updated_at = ?,
-         close_reason = COALESCE(?, close_reason),
-         merged_at = CASE WHEN ? = 'merged' THEN COALESCE(merged_at, ?) ELSE merged_at END,
-         host_merged_at = COALESCE(?, host_merged_at),
-         merged_into = COALESCE(?, merged_into),
-         merged_into_default = COALESCE(?, merged_into_default)
+      `UPDATE agent_prs SET ${AGENT_PR_CLOSE_ASSIGNMENTS}
        WHERE provider = ? AND instance_url = ?
          AND COALESCE(project_id, '') = COALESCE(?, '')
          AND project_path = ? AND change_number = ?`,
       [
-        now,
-        reason ?? null,
-        reason ?? null,
-        now,
-        ...mergeDetailParams(merge),
+        ...agentPrCloseParams(reason, merge),
         identity.provider,
         identity.instanceUrl,
         identity.projectId ?? null,
@@ -1233,19 +788,7 @@ export class WorkerState {
          FROM actioned_tasks WHERE source = ? AND task_key = ?`,
       )
       .get(source, taskKey);
-    if (!row) return null;
-    const record = parseRowObject(row, "actioned_tasks row");
-    return {
-      taskKey: requireString(record, "task_key", "actioned_tasks row"),
-      signal: requireString(record, "signal", "actioned_tasks row"),
-      verified: optionalNumber(record, "verified", "actioned_tasks row") !== 0,
-      updatedStamp: optionalString(record, "updated_stamp", "actioned_tasks row") ?? null,
-      pending: optionalNumber(record, "pending", "actioned_tasks row") === 1,
-      fallbackSnapshot: optionalString(record, "fallback_snapshot", "actioned_tasks row") ?? null,
-      transitioned: optionalNumber(record, "transitioned", "actioned_tasks row") === 1,
-      transitionStatus: optionalString(record, "transition_status", "actioned_tasks row") ?? null,
-      actionedAt: requireNumber(record, "actioned_at", "actioned_tasks row"),
-    };
+    return row ? parseActionedTaskRow(row) : null;
   }
 
   /**

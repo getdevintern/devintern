@@ -18,8 +18,11 @@
  * `GitLabMRClient.createPullRequest` calls instead: the version check, the
  * project with its default branch, branch reads, project labels, the open-MR
  * lookup, `POST merge_requests`, and the label update on an existing MR. The
- * created MRs are then served from the same read routes. Requests no route
- * serves get a 404 and are recorded in `unexpected`.
+ * created MRs are then served from the same read routes. A test can move an
+ * MR to `merged` or `closed` ({@link FakeGitlabForge.mergeMergeRequest},
+ * {@link FakeGitlabForge.closeMergeRequest}); the MR read and list routes then
+ * serve that state, and `merged_at` for a merge. Requests no route serves get
+ * a 404 and are recorded in `unexpected`.
  */
 
 import { spawnSync } from "node:child_process";
@@ -109,9 +112,16 @@ export interface FakeGitlabMergeRequestCreation {
   labels?: string[];
 }
 
+/** MR lifecycle states GitLab reports in `state`. */
+export type FakeGitlabMergeRequestState = "opened" | "merged" | "closed";
+
 /** One MR the forge holds: pre-registered !1, or one a client created. */
 export interface FakeGitlabMergeRequest {
   iid: number;
+  /** Served as `state`; `opened` until a test merges or closes the MR. */
+  state: FakeGitlabMergeRequestState;
+  /** ISO time served as `merged_at`; set only by {@link FakeGitlabForge.mergeMergeRequest}. */
+  mergedAt?: string;
   title: string;
   description: string;
   sourceBranch: string;
@@ -186,6 +196,7 @@ export class FakeGitlabForge {
     if (!options.mergeRequestCreation) {
       this.mergeRequests.push({
         iid: 1,
+        state: "opened",
         title: "Conflict PR",
         description: "",
         sourceBranch: options.sourceBranch,
@@ -223,8 +234,31 @@ export class FakeGitlabForge {
     this.options.ci = { ...this.options.ci, sha };
   }
 
+  /**
+   * Serve MR `iid` as merged from now on (`state: "merged"`, `merged_at`).
+   * Only the served state changes: no branch in the bare repository moves.
+   */
+  mergeMergeRequest(iid: number, mergedAt: string = new Date().toISOString()): void {
+    const held = this.requireMergeRequest(iid);
+    held.state = "merged";
+    held.mergedAt = mergedAt;
+  }
+
+  /** Serve MR `iid` as closed without merging from now on. */
+  closeMergeRequest(iid: number): void {
+    const held = this.requireMergeRequest(iid);
+    held.state = "closed";
+    delete held.mergedAt;
+  }
+
   stop(): void {
     this.server.stop(true);
+  }
+
+  private requireMergeRequest(iid: number): FakeGitlabMergeRequest {
+    const held = this.findMergeRequest(iid);
+    if (!held) throw new Error(`The fake GitLab forge holds no MR !${iid}`);
+    return held;
   }
 
   private async handle(request: Request): Promise<Response> {
@@ -335,7 +369,7 @@ export class FakeGitlabForge {
       const target = query.get("target_branch");
       return json(
         this.mergeRequests
-          .filter(() => state === null || state === "opened")
+          .filter((entry) => state === null || state === "all" || entry.state === state)
           .filter((entry) => source === null || entry.sourceBranch === source)
           .filter((entry) => target === null || entry.targetBranch === target)
           .map((entry) => this.mergeRequest(entry)),
@@ -368,7 +402,9 @@ export class FakeGitlabForge {
     if (!source || !target || !this.refExists(source) || !this.refExists(target)) {
       return json({ message: ["Source or target branch does not exist"] }, 422);
     }
-    const open = this.mergeRequests.find((entry) => entry.sourceBranch === source);
+    const open = this.mergeRequests.find(
+      (entry) => entry.state === "opened" && entry.sourceBranch === source,
+    );
     if (open) {
       return json(
         {
@@ -382,6 +418,7 @@ export class FakeGitlabForge {
     const iid = this.mergeRequests.length + 1;
     const created: FakeGitlabMergeRequest = {
       iid,
+      state: "opened",
       title: typeof body.title === "string" ? body.title : "",
       description: typeof body.description === "string" ? body.description : "",
       sourceBranch: source,
@@ -520,7 +557,8 @@ export class FakeGitlabForge {
       iid: entry.iid,
       title: entry.title,
       description: entry.description,
-      state: "opened",
+      state: entry.state,
+      merged_at: entry.mergedAt ?? null,
       sha: head,
       source_branch: entry.sourceBranch,
       target_branch: entry.targetBranch,
@@ -529,7 +567,9 @@ export class FakeGitlabForge {
       labels: entry.labels,
       web_url: entry.webUrl,
       reviewers: [],
-      detailed_merge_status: this.detailedMergeStatus(start, head),
+      // GitLab reports `not_open` for a merged or closed MR.
+      detailed_merge_status:
+        entry.state === "opened" ? this.detailedMergeStatus(start, head) : "not_open",
       diff_refs: { base_sha: base, start_sha: start, head_sha: head },
     };
   }

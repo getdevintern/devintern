@@ -52,10 +52,15 @@ export type McpSessionFactory = (transport: Transport) => Promise<McpSession>;
 export function devinternSession(
   workspaceDir: string,
   profile: McpToolProfile = "workspace",
+  pageRunId?: number,
 ): McpSessionFactory {
   return async (transport) => {
     const { createDevinternMcpServer } = await import("./server");
-    const server = createDevinternMcpServer({ workspaceDir, profile });
+    const server = createDevinternMcpServer({
+      workspaceDir,
+      profile,
+      ...(pageRunId === undefined ? {} : { pageRunId }),
+    });
     await server.connect(transport);
     return { close: () => server.close() };
   };

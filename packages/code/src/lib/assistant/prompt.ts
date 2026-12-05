@@ -89,6 +89,11 @@ function preamble(input: FirstTurnPromptInput): string {
     "  `propose_workspace_change` and the baseHash. Fix and resubmit when a tool returns errors.",
     "- Delegate implementation work only with `propose_task`, and start an automation run only",
     "  with `propose_run_automation`. Never run `devintern worker add` or edit files to do either.",
+    "- For work that needs several dependent tasks, discuss the split first, then call",
+    "  `propose_plan` (goal, shared contract, tasks with self-contained briefs and `dependsOn`).",
+    "  The dashboard shows it as a plan card the person enqueues; never call `enqueue_plan`. Show",
+    "  any warnings it returns and fix the plan when they point at real problems. Track an",
+    "  enqueued plan with `get_plan`.",
     ...applySection(input.autoApply === true),
     "- If the `devintern` MCP tools are missing, say so, show the exact TOML change for the user",
     "  to make by hand, and suggest `devintern sandbox` to check the assistant's sandbox.",
@@ -111,6 +116,11 @@ function subjectHints(subject: ChatSubject): string[] {
       return [
         "- For a run, start with `get_run` and `read_run_log` (and `read_run_artifact` for its",
         "  outputs). Explain why it failed or what it did in plain terms before going into detail.",
+        "- `get_run_suggestions` lists the follow-ups the run reported (a suggestions block in its",
+        "  report). To turn them into tasks, call `propose_task` once per `task` suggestion with",
+        "  `suggestionId` set (the task is linked to this run and the suggestion is marked delegated",
+        "  when applied). Without a block, read the report, pick the follow-ups yourself and propose",
+        "  them the same way, without `suggestionId`. `config` and `note` suggestions are discussed here.",
         ...(subject.pr
           ? ["- The run produced a PR; read it with `gh pr view`, `gh pr diff` and `gh pr checks`."]
           : []),

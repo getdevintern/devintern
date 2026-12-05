@@ -32,6 +32,7 @@ import type {
 } from "./harness-turn";
 import { buildFirstTurnPrompt, buildResumedTurnPrompt } from "./prompt";
 import { AssistantProposals } from "./proposal-actions";
+import { readPlanView } from "../plans/plan-view";
 import { createProposalPartMapper, DEVINTERN_MCP_SERVER } from "./proposal-parts";
 import { ASSISTANT_SKILLS, installAssistantSkills, PAGE_CHAT_SKILLS } from "./skills";
 import { selectAssistantHarness, workerHarnessChain, workspaceFileView } from "./selection";
@@ -83,7 +84,11 @@ export interface AssistantServiceOptions {
    * Starts the per-turn MCP bridge with the chat kind's tool set (defaults to
    * the real `devintern mcp` server in this process).
    */
-  mcpBridge?: (workspaceDir: string, profile: McpToolProfile) => Promise<McpBridge>;
+  mcpBridge?: (
+    workspaceDir: string,
+    profile: McpToolProfile,
+    pageRunId?: number,
+  ) => Promise<McpBridge>;
   /** Validates page-chat subjects (defaults to the workspace config and run store). */
   subjects?: SubjectResolver;
   /** Bundled skills directory; null skips copying skills into chats (tests). */
@@ -334,7 +339,10 @@ export class AssistantService {
       request.chatId,
       messageId,
       harness,
-      createProposalPartMapper((id) => proposalStore.get(id)),
+      createProposalPartMapper(
+        (id) => proposalStore.get(id),
+        (id) => readPlanView(this.options.workspaceDir, id),
+      ),
     );
     const chatDir = this.chatDir(request.chatId);
     let chat: AssistantChat;
@@ -541,6 +549,9 @@ export class AssistantService {
     const bridge = await (this.options.mcpBridge ?? defaultMcpBridge)(
       this.options.workspaceDir,
       profile,
+      context.target.kind === "page" && context.target.subject?.type === "run"
+        ? context.target.subject.runId
+        : undefined,
     );
     try {
       const running = await this.launcher({
@@ -618,8 +629,12 @@ interface TurnContext {
 }
 
 /** The real bridge: the DevIntern MCP server with the profile's tools, in this process. */
-function defaultMcpBridge(workspaceDir: string, profile: McpToolProfile): Promise<McpBridge> {
-  return startMcpBridge(workspaceDir, devinternSession(workspaceDir, profile));
+function defaultMcpBridge(
+  workspaceDir: string,
+  profile: McpToolProfile,
+  pageRunId?: number,
+): Promise<McpBridge> {
+  return startMcpBridge(workspaceDir, devinternSession(workspaceDir, profile, pageRunId));
 }
 
 function pausedMessage(harness: AgentHarness, untilMs: number): string {

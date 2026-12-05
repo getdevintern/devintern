@@ -1,0 +1,38 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.getdevintern/devintern",
+  "title": "DevIntern",
+  "description": "Delegate work to your self-hosted DevIntern worker and inspect its runs, queue and PRs.",
+  "websiteUrl": "https://devintern.com/docs/code/agent-skills",
+  "repository": {
+    "url": "https://github.com/getdevintern/devintern",
+    "source": "github",
+    "subfolder": "packages/code"
+  },
+  "icons": [{ "src": "https://devintern.com/favicon.svg", "mimeType": "image/svg+xml" }],
+  "version": "2.38.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "@getdevintern/code",
+      "version": "2.38.0",
+      "runtimeHint": "bunx",
+      "transport": { "type": "stdio" },
+      "packageArguments": [{ "type": "positional", "value": "mcp" }],
+      "environmentVariables": [
+        {
+          "name": "DEVINTERN_WORKSPACE_DIR",
+          "description": "DevIntern workspace directory. Defaults to ~/.devintern.",
+          "isRequired": false
+        },
+        {
+          "name": "DEVINTERN_MCP_PROFILE",
+          "description": "Tool set to register: full (default, every tool) or delegate (only the tools a coding agent needs to hand work to the worker).",
+          "isRequired": false,
+          "default": "full",
+          "choices": ["full", "delegate"]
+        }
+      ]
+    }
+  ]
+}

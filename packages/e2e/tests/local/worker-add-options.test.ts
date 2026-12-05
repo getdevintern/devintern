@@ -301,11 +301,24 @@ cliTest(
       }
 
       const jsonFailure = await worker.runAdd(["--repo", worker.repoName, "--json"]);
-      expect(jsonFailure.exitCode).not.toBe(0);
-      // Early validation failures emit no partial object; diagnostics stay on
-      // stderr so a caller never parses a half-written stdout line.
-      expect(jsonFailure.stdout.trim()).toBe("");
+      expect(jsonFailure.exitCode).toBe(1);
+      // A validation failure prints exactly one failure object on stdout; the
+      // human diagnostics stay on stderr.
+      expect(JSON.parse(jsonFailure.stdout)).toEqual({
+        error: expect.stringContaining("--title is required"),
+        errorCode: "invalid_arguments",
+        nextSteps: [expect.objectContaining({ command: "devintern worker add --help" })],
+      });
       expect(jsonFailure.stderr).toContain("--title is required");
+
+      const jsonUnknownRepo = await worker.runAdd(["--repo", "nope", "--title", "Typo", "--json"]);
+      expect(jsonUnknownRepo.exitCode).toBe(1);
+      const unknownRepoJson = JSON.parse(jsonUnknownRepo.stdout) as {
+        errorCode: string;
+        nextSteps: { command: string }[];
+      };
+      expect(unknownRepoJson.errorCode).toBe("unknown_repo");
+      expect(unknownRepoJson.nextSteps[0]?.command).toContain(`--repo ${worker.repoName}`);
 
       expect(worker.injectedRows()).toHaveLength(0);
       expect(worker.injectedRows(multiDb)).toHaveLength(0);
@@ -387,7 +400,12 @@ cliTest(
 
       expect(result.exitCode).not.toBe(0);
       expect(result.stderr).toContain("--wait needs a running worker");
-      expect(result.stdout.trim()).toBe("");
+      const noWorker = JSON.parse(result.stdout) as {
+        errorCode: string;
+        nextSteps: { command: string }[];
+      };
+      expect(noWorker.errorCode).toBe("no_worker");
+      expect(noWorker.nextSteps[0]?.command).toMatch(/devintern worker service (start|install)/);
       expect(Date.now() - startedAt).toBeLessThan(10_000);
       expect(worker.injectedRows()).toHaveLength(0);
     } finally {
@@ -466,7 +484,12 @@ cliTest(
 
       expect(result.exitCode).toBe(1);
       const parsed = singleJson(result.stdout);
-      expect(parsed).toMatchObject({ status: "failed", deduplicated: false });
+      expect(parsed).toMatchObject({
+        status: "failed",
+        deduplicated: false,
+        errorCode: "wait_timeout",
+        nextSteps: [expect.objectContaining({ id: "wait" })],
+      });
       expect(String(parsed.error)).toContain("Timed out after 1s");
       expect(result.stderr).toContain("Timed out after 1s");
 
@@ -620,7 +643,10 @@ cliTest(
 
       expect(result.exitCode).not.toBe(0);
       expect(result.stderr).toContain('No ad-hoc task "local-missing"');
-      expect(result.stdout.trim()).toBe("");
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        error: 'No ad-hoc task "local-missing" in this workspace.',
+        errorCode: "not_found",
+      });
       expect(worker.injectedRows()).toHaveLength(0);
     } finally {
       await worker.dispose();

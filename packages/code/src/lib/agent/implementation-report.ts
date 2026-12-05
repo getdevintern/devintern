@@ -2,6 +2,7 @@ import { existsSync, readFileSync, statSync } from "fs";
 import { join } from "path";
 import { parseImplementationOutcome } from "./implementation-outcome";
 import type { ImplementationOutcome } from "./implementation-outcome";
+import { stripSuggestionsBlock, SUGGESTIONS_START } from "./run-suggestions";
 
 /** Cap the persisted agent report so a huge transcript cannot bloat the DB. */
 export const IMPLEMENTATION_REPORT_EXCERPT_LENGTH = 10_000;
@@ -25,6 +26,11 @@ export interface ImplementationReport {
   incomplete: boolean;
   /** Agent-written report excerpt, when a fresh file exists. */
   report?: string;
+  /**
+   * The whole summary file, set only for a complete implementation whose
+   * report carries a suggestions block (the excerpt may cut it off).
+   */
+  fullReport?: string;
   /**
    * Goal outcome marker from the agent's final report, parsed from the full
    * summary file (not the excerpt). Only read for a complete implementation.
@@ -85,7 +91,9 @@ export function readImplementationReport(taskDir: string, sinceMs: number): Impl
     const outcome = incomplete ? undefined : parseImplementationOutcome(content);
     return {
       incomplete,
-      report: content.slice(0, IMPLEMENTATION_REPORT_EXCERPT_LENGTH),
+      // The suggestions block is stored as cards, not prose.
+      report: stripSuggestionsBlock(content).slice(0, IMPLEMENTATION_REPORT_EXCERPT_LENGTH),
+      ...(!incomplete && content.includes(SUGGESTIONS_START) ? { fullReport: content } : {}),
       ...(outcome === undefined ? {} : { outcome }),
     };
   } catch {

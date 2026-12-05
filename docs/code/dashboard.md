@@ -77,6 +77,10 @@ A run that failed, escalated, or was abandoned has an outcome class. The runs li
 
 The banner also shows the work status: **Work saved on branch** (a retry continues from it), **Work kept in worktree** with its path on the worker machine, or **Work discarded** when the changes could not be saved. Runs from before this feature have no class, except escalated auto-merge runs, which show as **Waiting on review**.
 
+## Suggestions and follow-ups
+
+A run of an [automation](./automations.md#suggestions-from-automation-runs) can list follow-up suggestions. The run page shows them as cards you can **Delegate**, **Discuss** with the assistant, or **Dismiss**. Tasks created from the run, whether from a card, an assistant proposal, or by the agent itself, are listed under **Follow-ups** with their status and PR link, and each of those runs shows "Sourced from run #N". Delegating and dismissing need `act` access.
+
 ## Retry a failed run
 
 Fix the cause first (missing credentials, unclear task details, a temporary agent failure), then open the run and choose **Retry**. The worker queues a fresh attempt with the same routing and checks for queued retries every 5 seconds (`WORKER_RETRY_INTERVAL_SECONDS`). A run that already has an attempt queued or running cannot be retried again. The run's **Retry history** links each retry to the run it started, with that run's status (for example deferred on a usage limit), or shows "no run recorded yet" until one begins. A retry that fails before its run starts stays that way: check the worker log.
@@ -120,7 +124,7 @@ To give the agent screenshots, logs, or specs, choose **Attach files**, or paste
 | Agent harness    | The `AGENT_HARNESS` chain         | Runs the task on this harness only, with no failover. If that harness is usage-limited, the task waits for its reset. See [Agent harness](agent-harness.md)           |
 | Model            | The harness's default             | Passed to the harness as written. Without a harness, it applies to the primary harness only                                                                             |
 | Reasoning effort | The harness's default             | `low`, `medium`, or `high`; ignored by harnesses that do not support it                                                                                                |
-| Depends on       | None                              | Ad-hoc task keys in the same repository to wait for, like `--after`. See [Dependent tasks](delegation-dependencies.md)                                                  |
+| Depends on       | None                              | Ad-hoc task keys (any repository in the workspace) to wait for, like `--after`. See [Dependent tasks](delegation-dependencies.md)                                        |
 | Dependency mode  | `[defaults].dependency_mode`      | **Stack on the unmerged branch** (`--stack`) or **Wait until merged** (`--wait-merge`); shown once a dependency is named                                                 |
 
 **New task** needs a workspace with at least one registered repository; add one with `devintern worker add-repo`.

@@ -41,6 +41,12 @@ export interface ActiveTaskContext {
    * with.
    */
   noopDeliveryReason?: string;
+  /**
+   * Set when the delivery pipeline halted after the agent finished (verify,
+   * repair, or a plugin step): the halt reason. Kept in memory so the run
+   * escalates even when the incomplete-summary file cannot be written.
+   */
+  deliveryHalt?: string;
 }
 
 /** A PR that was requested after a successful push but could not be created. */

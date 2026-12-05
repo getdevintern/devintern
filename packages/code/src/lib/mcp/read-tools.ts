@@ -13,7 +13,7 @@ import { z } from "zod";
 import { RUN_ORIGINS, RUN_STATUSES } from "../observability/dashboard-run-filters";
 import { readWorkerDocument } from "../worker/dashboard-read-cli";
 import type { WorkerReadKey, WorkerReadValues } from "../worker/dashboard-read-cli";
-import { errorResult, jsonResult, READ_ONLY } from "./tool-result";
+import { codedError, jsonResult, READ_ONLY, withToolError } from "./tool-result";
 import type { McpContext } from "./tool-result";
 
 const RunSchema = z.looseObject({
@@ -72,15 +72,29 @@ const READ_TOOLS: ReadTool[] = [
   readTool({
     name: "list_runs",
     title: "List runs",
-    description:
-      "Recorded worker runs, newest first, with optional filters. Same data as `devintern worker runs --json`.",
+    description: [
+      "List recorded worker runs, newest first, as `devintern worker runs --json`, with total for paging.",
+      "Filters combine with AND; with none it lists every run. Use get_run for one run's stages,",
+      "logs, and artifacts, and list_my_tasks for tasks you delegated.",
+    ].join(" "),
     input: {
       automation: z.string().optional().describe("Only runs of this automation id"),
-      origin: z.enum(RUN_ORIGINS).optional(),
-      status: z.enum(RUN_STATUSES).optional(),
+      origin: z
+        .enum(RUN_ORIGINS)
+        .optional()
+        .describe("Only runs started from this source, e.g. task, scheduled, ci_fix, manual"),
+      status: z
+        .enum(RUN_STATUSES)
+        .optional()
+        .describe("Only runs in this state; in_progress runs are still executing"),
       taskKey: z.string().optional().describe("Only runs of this task key"),
       limit: z.number().int().min(1).max(200).optional().describe("Page size (default 50)"),
-      offset: z.number().int().min(0).optional(),
+      offset: z
+        .number()
+        .int()
+        .min(0)
+        .optional()
+        .describe("Runs to skip for paging (default 0); compare with total"),
     },
     output: z.looseObject({ runs: z.array(RunSchema), total: z.number() }),
     query: (args) => ({
@@ -98,8 +112,12 @@ const READ_TOOLS: ReadTool[] = [
   readTool({
     name: "get_run",
     title: "Get run",
-    description:
-      "One run with its stages, retry eligibility, harness log list, and artifact list (`devintern worker runs show <id> --json`).",
+    description: [
+      "Get one run with its stages, retry eligibility, harness log names, artifact ids, and the follow-up",
+      "`suggestions` it reported",
+      "(`devintern worker runs show <id> --json`). Use it after list_runs; its harnessLogs feed",
+      "read_run_log and its artifacts feed read_run_artifact.",
+    ].join(" "),
     input: { runId: RunId },
     output: z.looseObject({
       run: RunSchema,
@@ -111,10 +129,34 @@ const READ_TOOLS: ReadTool[] = [
     query: (args) => ({ key: "runs show", positionals: [String(args.runId)] }),
   }),
   readTool({
+    name: "get_run_suggestions",
+    title: "Get run suggestions",
+    description:
+      "The follow-up suggestions an automation run reported in its final report (kind task, config or note), with their ids and status (open, delegated, dismissed). " +
+      "Turn a task suggestion into work with propose_task, passing parentRunId and suggestionId so applying it marks the suggestion delegated. " +
+      "Runs without a suggestions block return none: read the report (get_run) and propose candidates yourself.",
+    input: { runId: RunId },
+    output: z.looseObject({
+      suggestions: z.array(
+        z.looseObject({
+          id: z.string(),
+          kind: z.enum(["task", "config", "note"]),
+          title: z.string(),
+          body: z.string(),
+          status: z.enum(["open", "delegated", "dismissed"]),
+        }),
+      ),
+    }),
+    query: (args) => ({ key: "runs suggestions", positionals: [String(args.runId)] }),
+  }),
+  readTool({
     name: "read_run_log",
     title: "Read run log",
-    description:
-      "The redacted tail of one harness (agent transcript) log of a run; names come from get_run's harnessLogs.",
+    description: [
+      "Read the redacted tail of one harness (agent transcript) log of a run; names come from",
+      "get_run's harnessLogs. Use it to see what the agent did in that run; use read_worker_logs",
+      "for the worker process itself. truncated: true means earlier output was cut.",
+    ].join(" "),
     input: { runId: RunId, name: z.string().min(1).describe("Log name from get_run") },
     output: z.looseObject({
       name: z.string(),
@@ -127,8 +169,10 @@ const READ_TOOLS: ReadTool[] = [
   readTool({
     name: "read_run_artifact",
     title: "Read run artifact",
-    description:
-      "The redacted content of one run artifact; ids come from get_run's artifacts. Binary content is null.",
+    description: [
+      "Read the redacted content of one run artifact; ids come from get_run's artifacts.",
+      "Binary content comes back as null, and truncated: true means the text was cut.",
+    ].join(" "),
     input: { runId: RunId, artifactId: z.string().min(1).describe("Artifact id from get_run") },
     output: z.looseObject({
       name: z.string(),
@@ -144,8 +188,11 @@ const READ_TOOLS: ReadTool[] = [
   readTool({
     name: "list_automations",
     title: "List automations",
-    description:
-      "Configured automations and estimations with schedule, next due time, and last run.",
+    description: [
+      "List the configured automations and estimations with schedule, enabled flag, next due time,",
+      "and last run. Use it to find an automation id for list_runs or propose_run_automation",
+      "(which asks a person to run one now); it does not run anything.",
+    ].join(" "),
     input: {},
     output: z.looseObject({
       automations: z.array(
@@ -157,9 +204,16 @@ const READ_TOOLS: ReadTool[] = [
   readTool({
     name: "get_stats",
     title: "Get stats",
-    description: "Aggregate run statistics over a time window (`devintern worker stats --json`).",
+    description: [
+      "How did runs go over a time window? Summarizes run counts and outcomes, as `devintern worker stats --json`.",
+      "Use it for throughput and trends; use list_runs for individual runs, get_overview for current",
+      "health, and get_usage_status for agent rate limits.",
+    ].join(" "),
     input: {
-      window: z.enum(["7d", "30d", "90d", "all"]).optional().describe("Default 30d"),
+      window: z
+        .enum(["7d", "30d", "90d", "all"])
+        .optional()
+        .describe("Look-back window: last 7, 30, or 90 days, or all recorded runs (default 30d)"),
     },
     output: z.looseObject({ window: z.string(), stats: z.looseObject({}).nullable() }),
     query: (args) => ({ key: "stats", values: flags({ window: args.window }) }),
@@ -167,10 +221,25 @@ const READ_TOOLS: ReadTool[] = [
   readTool({
     name: "list_agent_prs",
     title: "List agent PRs",
-    description: "Pull/merge requests the agent opened: open ones, or recently merged.",
+    description: [
+      "List the pull/merge requests the agent opened, either still open or recently merged, with repo,",
+      "number, and URL. Use list_my_tasks for the PRs of tasks you delegated, and get_worker_status",
+      "for PR counts only.",
+    ].join(" "),
     input: {
-      state: z.enum(["open", "merged"]).optional().describe("Default open"),
-      limit: z.number().int().min(1).max(500).optional().describe("Merged PRs to return"),
+      state: z
+        .enum(["open", "merged"])
+        .optional()
+        .describe(
+          "open lists PRs awaiting merge; merged lists recently merged ones (default open)",
+        ),
+      limit: z
+        .number()
+        .int()
+        .min(1)
+        .max(500)
+        .optional()
+        .describe("Maximum merged PRs to return; ignored when state is open"),
     },
     output: z.looseObject({
       prs: z.array(z.looseObject({ repo: z.string(), prNumber: z.number(), prUrl: z.string() })),
@@ -180,7 +249,11 @@ const READ_TOOLS: ReadTool[] = [
   readTool({
     name: "get_queue",
     title: "Get queue",
-    description: "Work queued but not started: ad-hoc tasks, retries, webhooks, automations.",
+    description: [
+      "What is waiting to run? Lists work queued but not started: ad-hoc tasks, retries, webhooks,",
+      "and due automations. Use get_worker_status for queue counts only, list_runs for work already",
+      "started, and get_task for one delegated task.",
+    ].join(" "),
     input: {},
     output: z.looseObject({
       items: z.array(z.looseObject({ kind: z.string(), title: z.string() })),
@@ -191,8 +264,11 @@ const READ_TOOLS: ReadTool[] = [
   readTool({
     name: "get_worker_status",
     title: "Get worker status",
-    description:
-      "Worker liveness, durable queue counts, agent PR counts, poll cursors, and daily caps.",
+    description: [
+      "Is the worker process alive? Returns whether it is running, with durable queue counts, agent PR",
+      "counts, poll cursors, and daily caps. Use get_overview for harness and config health,",
+      "get_queue for the queued items, and read_worker_logs when the worker misbehaves.",
+    ].join(" "),
     input: {},
     output: z.looseObject({ ...ENVELOPE, worker: z.looseObject({ status: z.string() }) }),
     query: () => ({ key: "status" }),
@@ -200,7 +276,13 @@ const READ_TOOLS: ReadTool[] = [
   readTool({
     name: "get_overview",
     title: "Get overview",
-    description: "Capacity, harness chain health, config status, and tracker poll freshness.",
+    description: [
+      "How is the worker doing? Start here: returns capacity, harness chain health, config status,",
+      "and tracker poll freshness in one call. Then call a narrower tool for detail: get_queue for",
+      "queue contents, get_worker_status for daemon and process health, get_stats for throughput and",
+      "cost over time, get_env_status for missing credentials or tools, get_usage_status for agent",
+      "rate limits.",
+    ].join(" "),
     input: {},
     output: z.looseObject({
       ...ENVELOPE,
@@ -212,7 +294,12 @@ const READ_TOOLS: ReadTool[] = [
   readTool({
     name: "read_worker_logs",
     title: "Read worker logs",
-    description: "Most recent worker log entries from the worker's capture files.",
+    description: [
+      "Read the most recent worker process log entries, oldest first, to diagnose why the worker",
+      "is not picking up or finishing work. Use read_run_log for one run's agent transcript and",
+      "get_worker_status for liveness. lines selects the newest entries first and level filters",
+      "within them, so a level can return fewer than lines.",
+    ].join(" "),
     input: {
       lines: z
         .number()
@@ -220,8 +307,13 @@ const READ_TOOLS: ReadTool[] = [
         .min(1)
         .max(1000)
         .optional()
-        .describe("Entries to return (default 500)"),
-      level: z.enum(["all", "info", "warn", "error"]).optional(),
+        .describe(
+          "How many of the newest entries to consider, before level filtering (default 500)",
+        ),
+      level: z
+        .enum(["all", "info", "warn", "error"])
+        .optional()
+        .describe("Keep only entries of exactly this level (all keeps every level; default all)"),
     },
     output: z.looseObject({
       available: z.boolean(),
@@ -241,7 +333,7 @@ export function registerReadTools(server: McpServer, ctx: McpContext): void {
         title: tool.title,
         description: tool.description,
         inputSchema: tool.input,
-        outputSchema: tool.output,
+        outputSchema: withToolError(tool.output),
         annotations: READ_ONLY,
       },
       (args: unknown) => {
@@ -252,7 +344,9 @@ export function registerReadTools(server: McpServer, ctx: McpContext): void {
           query.values,
           query.positionals,
         );
-        return outcome.ok ? jsonResult(outcome.document) : errorResult(outcome.error);
+        return outcome.ok
+          ? jsonResult(outcome.document)
+          : codedError(ctx, outcome.code, outcome.error, { missing: "run" });
       },
     );
   }

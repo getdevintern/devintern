@@ -33,7 +33,7 @@ The row can be edited while it is `pending`, including while it waits on depende
 | `--title <text>`      | New title                                                                      |
 | `--body <text>`       | New description (20,000 character limit, same as `worker add`)                 |
 | `--body-file <path>`  | Read the description from a file (`-` reads stdin)                             |
-| `--after <taskKey>`   | Add a dependency in the same repo; repeatable                                  |
+| `--after <taskKey>`   | Add a dependency (any repo in the workspace); repeatable                       |
 | `--remove-after <key>`| Remove a dependency; repeatable                                                |
 | `--clear-after`       | Remove every dependency                                                        |
 | `--stack`             | Stack on an unmerged dependency's branch (same rules as `worker add`)          |
@@ -43,7 +43,7 @@ The row can be edited while it is `pending`, including while it waits on depende
 | `--effort <effort>`   | Reasoning effort: `low`, `medium`, or `high`                                   |
 | `--json`              | Print `{taskKey, outcome, message, editCount, ...}`                            |
 
-Dependencies use the same checks as `worker add`: the key must exist in this workspace, be in the same repo, and not create a cycle. The dependency verdict (`waiting`/`blocked` and its reason) is re-evaluated immediately and reported by `worker queue --json`.
+Dependencies use the same checks as `worker add`: the key must name an ad-hoc task in this workspace (any repo) and not create a cycle; a dependency in another repo always waits for its merge. The dependency verdict (`waiting`/`blocked` and its reason) is re-evaluated immediately and reported by `worker queue --json`.
 
 Outcomes are `updated`, `claimed_elsewhere` (the worker started it first), `changed` (another edit landed first; reload with `task show` and retry), `already_finished`, and `not_found`. Only `updated` exits `0`. The dashboard's `PATCH /api/tasks/:key` and the MCP `update_task` tool accept an `expectedEditCount` (the `editCount` you loaded), so an edit based on an older version answers `changed` instead of overwriting the newer one.
 

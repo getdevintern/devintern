@@ -36,6 +36,8 @@ interface WaitJson {
   tasks: Array<{ taskKey: string; status: string; result?: TaskResultJson; error?: string }>;
   timedOut: boolean;
   unknown?: string[];
+  errorCode?: string;
+  nextSteps?: Array<{ id: string; command: string }>;
 }
 
 cliTest(
@@ -115,6 +117,7 @@ cliTest(
       expect(unknown.exitCode).toBe(2);
       expect(unknown.stderr).toContain("Unknown ad-hoc task key: local-does-not-exist");
       expect(singleJson<WaitJson>(unknown).unknown).toEqual(["local-does-not-exist"]);
+      expect(singleJson<WaitJson>(unknown).errorCode).toBe("not_found");
 
       // Without a worker, a cancelled task exits 3 and a pending one fails fast.
       await worker.stop();
@@ -127,6 +130,7 @@ cliTest(
         status: "cancelled",
         result: { outcome: "cancelled" },
       });
+      expect(singleJson<WaitJson>(cancelWait).errorCode).toBe("task_cancelled");
 
       const orphan = await worker.addTask({ title: "Orphan", body: "No worker." });
       const orphanWait = await worker.runCli(["worker", "wait", orphan.task_key, "--json"]);
@@ -136,6 +140,11 @@ cliTest(
         status: "failed",
         error: "The worker stopped before the task finished.",
       });
+      const orphanJson = singleJson<WaitJson>(orphanWait);
+      expect(orphanJson.errorCode).toBe("no_worker");
+      expect(orphanJson.nextSteps?.[0]?.command).toMatch(
+        /devintern worker service (start|install)/,
+      );
     } finally {
       await worker.dispose();
     }

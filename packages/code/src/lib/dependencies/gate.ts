@@ -22,6 +22,11 @@
  *   dependency's branch; with two or more unmerged it waits until at most one
  *   remains (a branch has one base); with none unmerged it behaves like
  *   `merged`.
+ *
+ * A dependency in another repository (`crossRepo`) is always evaluated in
+ * `merged` mode, whatever the task's mode: a branch cannot be stacked on
+ * another repository's branch. A stacked task can therefore wait for a
+ * cross-repo PR to merge and still stack on one same-repo dependency.
  */
 
 import type { RunStatus } from "../state/run-recorder";
@@ -146,10 +151,66 @@ export interface DependencyFacts {
    * PR merges or closes.
    */
   stackBlocked?: string;
+  /** Repo the dependency's ad-hoc task belongs to, when known. */
+  repo?: string;
+  /**
+   * Set when {@link repo} differs from the dependent task's repo. The
+   * dependency then always waits for its merge ({@link effectiveDependencyMode})
+   * and reasons name it `repo:key`.
+   */
+  crossRepo?: boolean;
+  /**
+   * Set when the dependency's repo is no longer registered in the workspace.
+   * An unsatisfied dependency there could never progress, so it blocks.
+   */
+  repoUnavailable?: boolean;
+}
+
+/**
+ * Mark which dependencies live in another repo than `dependentRepo`
+ * (recursively, so a stack base's reasons carry the repo too).
+ */
+export function markCrossRepoFacts(
+  facts: readonly DependencyFacts[],
+  dependentRepo: string,
+): DependencyFacts[] {
+  return facts.map((entry) => markOne(entry, dependentRepo));
+}
+
+function markOne(facts: DependencyFacts, dependentRepo: string): DependencyFacts {
+  const crossRepo = facts.repo !== undefined && facts.repo !== dependentRepo;
+  return {
+    ...facts,
+    ...(crossRepo ? { crossRepo: true } : {}),
+    ...(facts.stackBase ? { stackBase: markOne(facts.stackBase, dependentRepo) } : {}),
+  };
+}
+
+/** How a dependency is named in reasons: `repo:key` across repos, else `key`. */
+export function dependencyLabel(
+  facts: Pick<DependencyFacts, "key" | "repo" | "crossRepo">,
+): string {
+  return facts.crossRepo && facts.repo ? `${facts.repo}:${facts.key}` : facts.key;
+}
+
+/**
+ * The mode one dependency is evaluated in: the task's mode for a same-repo
+ * dependency, `merged` for one in another repo.
+ */
+export function effectiveDependencyMode(
+  taskMode: DependencyMode,
+  facts: Pick<DependencyFacts, "crossRepo">,
+): DependencyMode {
+  return facts.crossRepo ? "merged" : taskMode;
 }
 
 /** One dependency, classified. */
-export type DependencyStatus =
+export type DependencyStatus = DependencyStatusCore & {
+  /** Repo of a cross-repo dependency (absent for same-repo ones). */
+  crossRepo?: string;
+};
+
+type DependencyStatusCore =
   | { key: string; state: "satisfied"; via: "merged" | "no-pr"; pr?: DependencyPr }
   | { key: string; state: "unmerged"; pr: DependencyPr }
   | { key: string; state: "merge-unknown"; pr: DependencyPr; reason?: string }
@@ -178,9 +239,32 @@ export type DependencyGateDecision =
        * a PR closed when a poller observes it (not for every host or
        * credential setup), so an `open` row can be stale.
        */
-      mergeStateLookups: Array<{ key: string; pr: DependencyPr }>;
+      mergeStateLookups: Array<MergeStateLookup>;
     }
   | { kind: "blocked"; reason: string; statuses: DependencyStatus[] };
+
+/** A dependency PR the gate asks the code host about. */
+export interface MergeStateLookup {
+  key: string;
+  pr: DependencyPr;
+  /** Repo the PR lives in when it is not the dependent's repo (cross-repo). */
+  repo?: string;
+}
+
+function lookupOf(status: { key: string; pr: DependencyPr; crossRepo?: string }): MergeStateLookup {
+  return {
+    key: status.key,
+    pr: status.pr,
+    ...(status.crossRepo ? { repo: status.crossRepo } : {}),
+  };
+}
+
+/** Wait reason for an open dependency PR. */
+function unmergedReason(status: { key: string; pr: DependencyPr; crossRepo?: string }): string {
+  return status.crossRepo
+    ? `waiting for ${status.crossRepo}:${status.key} ${prLabel(status.pr)} to merge`
+    : `${status.key} ${prLabel(status.pr)} not merged`;
+}
 
 function prLabel(pr: Pick<DependencyPr, "number">): string {
   return `PR #${pr.number}`;
@@ -205,9 +289,11 @@ function prLabel(pr: Pick<DependencyPr, "number">): string {
  */
 function classifyMergedIntoStackBase(
   key: string,
+  name: string,
   pr: DependencyPr,
   base: DependencyFacts,
 ): DependencyStatus {
+  const baseName = dependencyLabel(base);
   const baseBranch = base.pr?.branch ?? base.latestRun?.branch;
   if (pr.mergedInto !== undefined && baseBranch !== undefined && pr.mergedInto !== baseBranch) {
     if (pr.mergedIntoDefault === false) {
@@ -215,8 +301,8 @@ function classifyMergedIntoStackBase(
         key,
         state: "blocked",
         reason:
-          `${key} ${prLabel(pr)} merged into ${pr.mergedInto}, which is neither the default ` +
-          `branch nor ${base.key}'s branch, so its work is not on the default branch; ` +
+          `${name} ${prLabel(pr)} merged into ${pr.mergedInto}, which is neither the default ` +
+          `branch nor ${baseName}'s branch, so its work is not on the default branch; ` +
           `land it there, then re-queue this task`,
       };
     }
@@ -224,12 +310,12 @@ function classifyMergedIntoStackBase(
   }
   const status = classifyDependency(base);
   if (status.state === "pending" || status.state === "blocked") {
-    return { ...status, key, reason: `${key} merged into ${base.key}'s branch; ${status.reason}` };
+    return { ...status, key, reason: `${name} merged into ${baseName}'s branch; ${status.reason}` };
   }
   if (status.state !== "satisfied") return status;
   const basePr = base.pr;
   if (basePr?.state !== "merged") return { ...status, key };
-  const order = `whether ${key} ${prLabel(pr)} merged before ${base.key} ${prLabel(basePr)}`;
+  const order = `whether ${name} ${prLabel(pr)} merged before ${baseName} ${prLabel(basePr)}`;
   if (pr.mergedAt === undefined) {
     return { key, state: "merge-unknown", pr, reason: `checking ${order}` };
   }
@@ -241,8 +327,8 @@ function classifyMergedIntoStackBase(
       key,
       state: "blocked",
       reason:
-        `${key} ${prLabel(pr)} merged into ${pr.mergedInto ?? baseBranch ?? `${base.key}'s branch`} ` +
-        `after ${base.key} ${prLabel(basePr)} merged, so its work is not on the default branch; ` +
+        `${name} ${prLabel(pr)} merged into ${pr.mergedInto ?? baseBranch ?? `${baseName}'s branch`} ` +
+        `after ${baseName} ${prLabel(basePr)} merged, so its work is not on the default branch; ` +
         `land it there, then re-queue this task`,
     };
   }
@@ -251,30 +337,47 @@ function classifyMergedIntoStackBase(
 
 /** Classify one dependency from its facts. */
 export function classifyDependency(facts: DependencyFacts): DependencyStatus {
+  const status = classifyFacts(facts);
+  if (!facts.crossRepo || !facts.repo) return status;
+  if (facts.repoUnavailable && status.state !== "satisfied") {
+    return {
+      key: facts.key,
+      state: "blocked",
+      reason:
+        `${dependencyLabel(facts)}: repo "${facts.repo}" is no longer registered in this ` +
+        "workspace, so its PR cannot be tracked; re-register the repo or remove the dependency",
+      crossRepo: facts.repo,
+    };
+  }
+  return { ...status, crossRepo: facts.repo };
+}
+
+function classifyFacts(facts: DependencyFacts): DependencyStatus {
   const { key, work, latestRun } = facts;
-  if (work === "queued") return { key, state: "pending", reason: `${key} not started` };
-  if (work === "running") return { key, state: "pending", reason: `${key} running` };
-  if (work === "failed") return { key, state: "blocked", reason: `${key} failed` };
-  if (work === "cancelled") return { key, state: "blocked", reason: `${key} was cancelled` };
+  const name = dependencyLabel(facts);
+  if (work === "queued") return { key, state: "pending", reason: `${name} not started` };
+  if (work === "running") return { key, state: "pending", reason: `${name} running` };
+  if (work === "failed") return { key, state: "blocked", reason: `${name} failed` };
+  if (work === "cancelled") return { key, state: "blocked", reason: `${name} was cancelled` };
   if (work === "open") {
     const status = facts.trackerStatus ? ` (${facts.trackerStatus})` : "";
-    return { key, state: "pending", reason: `${key} not done${status}` };
+    return { key, state: "pending", reason: `${name} not done${status}` };
   }
   if (!latestRun) {
     // A settled row with no run (e.g. skipped as unchanged) produced nothing
     // to wait for; a missing row with no run is unknown work.
     return work === "done"
       ? { key, state: "satisfied", via: "no-pr" }
-      : { key, state: "blocked", reason: `${key} not found` };
+      : { key, state: "blocked", reason: `${name} not found` };
   }
   switch (latestRun.status) {
     case "failed":
     case "escalated":
     case "abandoned":
-      return { key, state: "blocked", reason: `${key} ${latestRun.status}` };
+      return { key, state: "blocked", reason: `${name} ${latestRun.status}` };
     case "in_progress":
     case "deferred":
-      return { key, state: "pending", reason: `${key} running` };
+      return { key, state: "pending", reason: `${name} running` };
     case "succeeded":
       break;
   }
@@ -294,7 +397,7 @@ export function classifyDependency(facts: DependencyFacts): DependencyStatus {
     // Pushed but no PR: the work exists only on the branch, so the default
     // branch (merged mode) and a stack base (stacked mode) both lack it.
     if (latestRun.prFailure !== undefined) {
-      return { key, state: "blocked", reason: `${key} pushed but PR creation failed` };
+      return { key, state: "blocked", reason: `${name} pushed but PR creation failed` };
     }
     return { key, state: "satisfied", via: "no-pr" };
   }
@@ -302,13 +405,13 @@ export function classifyDependency(facts: DependencyFacts): DependencyStatus {
   switch (pr.state) {
     case "merged":
       return facts.stackBase
-        ? classifyMergedIntoStackBase(key, withBranch, facts.stackBase)
+        ? classifyMergedIntoStackBase(key, name, withBranch, facts.stackBase)
         : { key, state: "satisfied", via: "merged", pr: withBranch };
     case "closed":
       return {
         key,
         state: "blocked",
-        reason: `${key} ${prLabel(pr)} closed without merging`,
+        reason: `${name} ${prLabel(pr)} closed without merging`,
       };
     case "closed-unknown":
       return { key, state: "merge-unknown", pr: withBranch };
@@ -316,7 +419,7 @@ export function classifyDependency(facts: DependencyFacts): DependencyStatus {
       // The stack block only matters while the stacked PR is open on its
       // closed base; once it merges or closes, its PR state decides.
       if (facts.stackBlocked) {
-        return { key, state: "blocked", reason: `${key} ${facts.stackBlocked}` };
+        return { key, state: "blocked", reason: `${name} ${facts.stackBlocked}` };
       }
       return { key, state: "unmerged", pr: withBranch };
   }
@@ -346,13 +449,17 @@ export function evaluateDependencyGate(
     .filter((status) => status.state === "unmerged")
     .filter(
       (status, index, list) =>
-        list.findIndex((other) => other.pr.number === status.pr.number) === index,
+        list.findIndex(
+          (other) => other.pr.number === status.pr.number && other.crossRepo === status.crossRepo,
+        ) === index,
     );
-  const unknownLookups = unknown.map((status) => ({ key: status.key, pr: status.pr }));
-  const unmergedLookups = unmerged.map((status) => ({ key: status.key, pr: status.pr }));
+  const unknownLookups = unknown.map(lookupOf);
+  const unmergedLookups = unmerged.map(lookupOf);
   const unknownReasons = unknown.map(
     (status) =>
-      status.reason ?? `${status.key} ${prLabel(status.pr)} closed; checking whether it merged`,
+      status.reason ??
+      `${status.crossRepo ? `${status.crossRepo}:` : ""}${status.key} ${prLabel(status.pr)} ` +
+        "closed; checking whether it merged",
   );
 
   if (mode === "merged") {
@@ -361,7 +468,7 @@ export function evaluateDependencyGate(
     }
     const reasons = [
       ...pending.map((status) => status.reason),
-      ...unmerged.map((status) => `${status.key} ${prLabel(status.pr)} not merged`),
+      ...unmerged.map(unmergedReason),
       ...unknownReasons,
     ];
     return {
@@ -380,6 +487,17 @@ export function evaluateDependencyGate(
       reason: reasons.join("; "),
       statuses,
       mergeStateLookups: unknownLookups,
+    };
+  }
+  // A cross-repo dependency is always evaluated in merged mode: nothing can
+  // stack on another repo's branch, so wait for its PR to merge.
+  const crossUnmerged = unmerged.filter((status) => status.crossRepo);
+  if (crossUnmerged.length > 0) {
+    return {
+      kind: "waiting",
+      reason: crossUnmerged.map(unmergedReason).join("; "),
+      statuses,
+      mergeStateLookups: crossUnmerged.map(lookupOf),
     };
   }
   if (unmerged.length === 0) return { kind: "ready", statuses };

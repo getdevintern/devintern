@@ -628,12 +628,12 @@ async function reportPipelineHalt(
   reason: string,
   options: { countAttempt?: boolean } = {},
 ): Promise<void> {
-  // The shutdown handler already reported the interruption; a second comment
-  // and a retry-gate entry would contradict it.
+  // The shutdown handler already reported this; a second report would contradict it.
   if (isShuttingDown()) {
     console.log(`⚠️  Pipeline halted during shutdown: ${reason}`);
     return;
   }
+  if (runContext.activeTaskContext) runContext.activeTaskContext.deliveryHalt = reason; // survives a failed file write
   const ctx = state.context;
   const { taskKey, tracker, task } = ctx;
   const report = `Pipeline stopped: ${reason}\n\n${state.output}`;

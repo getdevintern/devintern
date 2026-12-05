@@ -11,6 +11,7 @@ import {
 } from "@devintern/task-trackers";
 import type { EnvPromptStep } from "@devintern/task-trackers";
 import { TRACKER_CAPABILITIES } from "../trackers/capabilities";
+import { DEFAULT_MARKDOWN_TASKS_DIR } from "./markdown-tasks-dir";
 
 export type { EnvPromptStep };
 
@@ -165,8 +166,8 @@ export const TRACKER_SETUP: Record<string, EnvPromptStep[]> = {
     {
       key: "MARKDOWN_TASKS_DIR",
       label: "Directory containing markdown task files",
-      example: "./tasks",
-      defaultValue: "./tasks",
+      example: DEFAULT_MARKDOWN_TASKS_DIR,
+      defaultValue: DEFAULT_MARKDOWN_TASKS_DIR,
     },
   ],
 };

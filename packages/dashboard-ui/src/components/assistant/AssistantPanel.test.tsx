@@ -239,3 +239,20 @@ test("a stored chat's acted-on proposals stay settled after a reload", async () 
   }
   expect(page.writes().filter((call) => call.url.includes("/proposals/"))).toEqual([]);
 });
+
+test("a draft from a Discuss button fills the composer", async () => {
+  page = new AssistantHarness(backend(ENABLED));
+  await page.render(
+    createElement(AssistantPanelBody, {
+      open: true,
+      chatId: "chat-2",
+      context: { kind: "run", runId: 42 },
+      asSubject: true,
+      onClearContext: () => {},
+      draft: { seq: 1, text: "About this suggestion:\n\n> Fix the flaky test\n\n" },
+    }),
+  );
+  await page.settle();
+  const textarea = page.body.querySelector("textarea") as HTMLTextAreaElement;
+  expect(textarea.value).toBe("About this suggestion:\n\n> Fix the flaky test\n\n");
+});

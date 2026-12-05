@@ -69,12 +69,12 @@ Running `claude plugin marketplace add getdevintern/devintern --scope project --
 
 ## Choose a skill
 
-| Skill                                                                                                                   | When to use it                                                                                           | Example prompt                                                                                                                                            |
-| ----------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [devintern-setup](https://github.com/getdevintern/devintern/tree/main/plugins/devintern/skills/devintern-setup)         | First-time installation, account connections, authorization, and worker activation.                      | "Set up a DevIntern worker for this repo using Codex and GitHub Issues. Help me connect the accounts and verify it is ready."                             |
+| Skill                                                                                                                   | When to use it                                                                                                                                                   | Example prompt                                                                                                                                            |
+| ----------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [devintern-setup](https://github.com/getdevintern/devintern/tree/main/plugins/devintern/skills/devintern-setup)         | First-time installation, account connections, authorization, and worker activation.                                                                              | "Set up a DevIntern worker for this repo using Codex and GitHub Issues. Help me connect the accounts and verify it is ready."                             |
 | [devintern-workspace](https://github.com/getdevintern/devintern/tree/main/plugins/devintern/skills/devintern-workspace) | Existing workspace repositories, teams, routing, schedules, monitors, pipelines, auto-merge, budgets, and runtime policy; diagnosing why work was not picked up. | "Add a weekly dependency-health automation for web-app on Mondays at 09:00 in the worker host's timezone, opening a PR for at most one verified upgrade." |
-| [devintern-delegate](https://github.com/getdevintern/devintern/tree/main/plugins/devintern/skills/devintern-delegate)   | Dispatch agreed implementation work to a registered worker repository without creating a tracker ticket. | "Delegate the checkout retry fix we agreed on to the backend repo through DevIntern. Include the acceptance criteria and return the task ID."             |
-| [devintern-report](https://github.com/getdevintern/devintern/tree/main/plugins/devintern/skills/devintern-report)       | Diagnose a DevIntern failure and file a redacted bug report without leaking secrets or task content.     | "The worker crashed after switching harnesses. Check whether this is a DevIntern bug and, if so, file a report with the last run and the log."            |
+| [devintern-delegate](https://github.com/getdevintern/devintern/tree/main/plugins/devintern/skills/devintern-delegate)   | Dispatch agreed implementation work to a registered worker repository without creating a tracker ticket.                                                         | "Delegate the checkout retry fix we agreed on to the backend repo through DevIntern. Include the acceptance criteria and return the task ID."             |
+| [devintern-report](https://github.com/getdevintern/devintern/tree/main/plugins/devintern/skills/devintern-report)       | Diagnose a DevIntern failure and file a redacted bug report without leaking secrets or task content.                                                             | "The worker crashed after switching harnesses. Check whether this is a DevIntern bug and, if so, file a report with the last run and the log."            |
 
 ## Prerequisites
 
@@ -109,6 +109,23 @@ args = ["mcp"]
 
 The server reads the default workspace (`~/.devintern`, or `DEVINTERN_WORKSPACE_DIR`). For another one, add `--workspace <path to workspace.toml or its directory>` after `mcp`. The worker does not need to be running for the read tools.
 
+### Choose a tool profile
+
+By default the server registers every tool (`--profile full`). A coding agent that only hands work to the worker needs far fewer, and a shorter tool list keeps it from picking the wrong one. Use `--profile delegate` for Claude Code, Codex, and Cursor; keep `full` for inspecting the worker or changing its configuration.
+
+| Profile    | Tools                                                                                                                                                                  |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `full`     | Everything in the table below. The default.                                                                                                                            |
+| `delegate` | `delegate_task`, `wait_for_tasks`, `get_task`, `list_my_tasks`, `update_task`, `cancel_task`, `get_overview`, `propose_task`, `get_proposal`, `list_proposals`, and the plan tools (`propose_plan`, `enqueue_plan`, `get_plan`, `list_plans`, `cancel_plan`) |
+
+Set the profile with the flag or with `DEVINTERN_MCP_PROFILE`, so a client config can pick it without changing its arguments. An unknown name fails with `errorCode: "invalid_arguments"` and the valid profiles in `nextSteps`.
+
+```bash
+claude mcp add --scope user devintern -- devintern mcp --profile delegate
+```
+
+The dashboard assistant always uses `full`.
+
 | Tool                                                                                                                                              | What it does                                                                                                                      |
 | ------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | `list_runs`, `get_run`, `read_run_log`, `read_run_artifact`                                                                                       | Run history, one run's stages and retry eligibility, its agent transcripts and artifacts                                          |
@@ -118,18 +135,25 @@ The server reads the default workspace (`~/.devintern`, or `DEVINTERN_WORKSPACE_
 | `get_usage_status`                                                                                                                                | Whether an agent harness is paused by a usage limit and until when, and the daily caps left                                       |
 | `validate_workspace_config`                                                                                                                       | Checks a full `workspace.toml` the way a live reload would, without saving it                                                     |
 | `propose_workspace_change`, `propose_task`, `propose_run_automation`                                                                              | Store a proposal: a validated config edit with its diff, a one-off task, or a manual automation run                               |
+| `get_proposal`, `list_proposals` | Read-only follow-up: a proposal's status and outcome (applied, discarded, failed with the error, stale; the created task key or config hash), and proposals newest first with an optional status filter |
 | `get_task`, `update_task`, `cancel_task`, `clear_harness_limit`                                                                                   | Same as `devintern worker task show\|update`, `worker cancel`, and `worker harness clear-limit` (see [Delegation](delegation.md)) |
+
+To answer "how is the worker doing?", call `get_overview` first. It covers capacity, harness health, config status, and tracker polling. Then go narrower: `get_queue` for what is waiting, `get_worker_status` for whether the daemon is alive, `get_stats` for throughput and cost over time, `get_env_status` for missing credentials, and `get_usage_status` for agent rate limits.
+
+To queue a task, a coding agent handing off agreed work calls `delegate_task` when direct delegation is allowed (`[mcp] allow_direct_delegation`, on by default). When a person must approve first, the agent calls `propose_task` (or `propose_plan` for several dependent tasks) instead, and the person applies it.
 
 ### Delegate tasks through MCP
 
 A coding agent can hand agreed work to the worker without shelling out to `devintern worker add`. Your agent's own tool-approval prompt is the confirmation step: approve `delegate_task` only for work you agreed to hand off.
 
-| Tool             | What it does                                                                                                                                                                       |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `delegate_task`  | Enqueues an ad-hoc task, like `devintern worker add --json`: same checks, 20,000-character brief limit, and idempotency key. Accepts dependencies and a pinned harness, model, or effort |
+| Tool             | What it does                                                                                                                                                                                                        |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `delegate_task`  | Enqueues an ad-hoc task, like `devintern worker add --json`: same checks, 20,000-character brief limit, and idempotency key. Accepts dependencies and a pinned harness, model, or effort                            |
 | `wait_for_tasks` | Waits for tasks to finish, like `devintern worker wait --json`, and returns each task's result (PR link, verification caveats, error). Each call waits at most 10 minutes; on timeout it returns the current states |
-| `list_my_tasks`  | Lists earlier delegated tasks with their status and a short result, filtered by the delegating run, an idempotency-key prefix, or age                                             |
-| `get_task`       | The full brief, state, and result of one task                                                                                                                                      |
+| `list_my_tasks`  | Lists earlier delegated tasks with their status and a short result, filtered by the delegating run, an idempotency-key prefix, or age                                                                               |
+| `get_task`       | The full brief, state, and result of one task                                                                                                                                                                       |
+
+A failed call returns `isError` with `{ errorCode, message, nextSteps }` as `structuredContent`, the same codes and next steps as the CLI's `--json` failures. See [Delegation Errors and Exit Codes](./delegation-errors.md).
 
 When the agent runs inside a DevIntern task, the tasks it delegates are recorded under that run, as with `worker add`.
 

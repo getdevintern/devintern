@@ -22,6 +22,10 @@ tracker = "markdown"
 [[repos]]
 name = "backend"
 remote = "git@github.com:acme/backend.git"
+
+[[repos]]
+name = "web"
+remote = "git@github.com:acme/web.git"
 `;
 
 let dir: string;
@@ -40,14 +44,14 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-function seed(taskKey: string, body = "Brief") {
+function seed(taskKey: string, body = "Brief", repo = "backend") {
   const taskFile = join(dir, `${taskKey}.md`);
   writeFileSync(taskFile, "prompt");
   const store = new InjectedTaskStore(dbPath);
   try {
     return store.enqueue({
       taskKey,
-      repo: "backend",
+      repo,
       title: `Title of ${taskKey}`,
       body,
       taskFile,
@@ -75,6 +79,31 @@ describe("PATCH /api/tasks/:key", () => {
       dependsOn: ["local-dep"],
       dependencyState: "waiting",
     });
+  });
+
+  test("accepts a dependency in another repo and removes it again", () => {
+    seed("local-web-dep", "Brief", "web");
+    seed("local-a");
+    const added = handleUpdateTask(data, "local-a", { after: ["local-web-dep"] });
+    expect(added.status).toBe(200);
+    expect(added.body).toMatchObject({
+      outcome: "updated",
+      dependsOn: ["local-web-dep"],
+      dependencyState: "waiting",
+    });
+    expect((added.body as { dependencyReason?: string }).dependencyReason).toContain(
+      "web:local-web-dep",
+    );
+
+    const removed = handleUpdateTask(data, "local-a", { removeAfter: ["local-web-dep"] });
+    expect(removed.status).toBe(200);
+    expect(removed.body).toMatchObject({ outcome: "updated" });
+    const store = new InjectedTaskStore(dbPath);
+    try {
+      expect(store.getByTaskKey("local-a")?.dependsOn ?? []).toEqual([]);
+    } finally {
+      store.close();
+    }
   });
 
   test("validates input and refuses a claimed row", () => {

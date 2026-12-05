@@ -78,6 +78,8 @@ Ask for several tasks at once ("delegate these three follow-ups and keep going")
 | You need all results            | `devintern worker wait <key1> <key2>`, or `wait_for_tasks` with `mode: "all"`                                                  |
 | You want to react to the first  | `devintern worker wait <key1> <key2> --any`, or `wait_for_tasks` with `mode: "any"`                                            |
 
+For a larger piece of work with many dependent tasks and a shared contract, propose a [plan](orchestrator.md) instead.
+
 By default the worker runs one job at a time, so independent tasks queue up. To run them side by side, raise `max_concurrency`; see [Bounded host concurrency](workspaces.md#bounded-host-concurrency).
 
 ## Limits

@@ -17,13 +17,23 @@ export type Route =
   | { view: "stats"; share?: ShareLink }
   | { view: "logs" }
   | { view: "workspace" }
-  | { view: "inbox" };
+  | { view: "inbox" }
+  | { view: "plans" }
+  | { view: "plan"; id: string };
 
 /** Hash of the runs list (the landing `#/` is the overview). */
 export const RUNS_HASH = "#/runs";
 
 /** Hash of the notification inbox. */
 export const INBOX_HASH = "#/inbox";
+
+/** Hash of the orchestrator plans list. */
+export const PLANS_HASH = "#/plans";
+
+/** Hash of one plan's page. */
+export function planHash(id: string): string {
+  return `#/plans/${encodeURIComponent(id)}`;
+}
 
 /** Hash of one run's detail page. */
 export function runHash(id: number): string {
@@ -96,5 +106,14 @@ export function parseHash(hash: string): Route {
   if (hash === "#/logs") return { view: "logs" };
   if (hash === "#/workspace") return { view: "workspace" };
   if (hash === INBOX_HASH) return { view: "inbox" };
+  if (hash === PLANS_HASH) return { view: "plans" };
+  const planMatch = hash.match(/^#\/plans\/(.+)$/);
+  if (planMatch) {
+    try {
+      return { view: "plan", id: decodeURIComponent(planMatch[1] ?? "") };
+    } catch {
+      return { view: "plans" };
+    }
+  }
   return { view: "overview" };
 }

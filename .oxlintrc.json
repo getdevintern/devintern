@@ -178,7 +178,6 @@
         "packages/code/src/lib/review/conflict-resolver.ts",
         "packages/code/src/lib/state/run-recorder.ts",
         "packages/code/src/lib/state/webhook-queue.ts",
-        "packages/code/src/lib/state/worker-state.ts",
         "packages/code/src/lib/task/pipeline.ts",
         "packages/e2e/helpers/worker.ts",
         "packages/task-trackers/src/clients/jira.ts"

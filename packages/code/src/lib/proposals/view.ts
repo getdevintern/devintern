@@ -5,6 +5,7 @@
  * carries only its redacted diff and base hash, never the text.
  */
 
+import { isStaleApplying } from "../state/proposals";
 import type { Proposal, ProposalResult } from "../state/proposals";
 
 export interface ProposalView {
@@ -18,6 +19,8 @@ export interface ProposalView {
   discardedAt?: string;
   lastError?: string;
   result?: ProposalResult;
+  /** What happened to it: see {@link ProposalOutcome}. */
+  outcome: ProposalOutcome;
   /** Kind-specific details (config: baseHash and diff; task; automation). */
   details: Record<string, unknown>;
 }
@@ -65,6 +68,59 @@ export function toProposalView(proposal: Proposal): ProposalView {
     discardedAt: iso(proposal.discardedAt),
     lastError: proposal.lastError,
     result: proposal.result,
+    outcome: toProposalOutcome(proposal),
     details: detailsOf(proposal),
   };
+}
+
+/**
+ * What happened to a proposal, for an agent following up. `state` refines the
+ * stored status: `failed` is a pending proposal whose last apply attempt
+ * errored (it stays pending and can be retried), `stale` an `applying` claim
+ * whose process died. Fields are set only when the store recorded them.
+ */
+export interface ProposalOutcome {
+  state: Proposal["status"] | "failed" | "stale";
+  decidedAt?: string;
+  decidedBy?: string;
+  /** Task proposals: the key of the enqueued task. */
+  taskKey?: string;
+  /** Automation proposals: the started run's id, when the apply recorded one. */
+  runId?: number;
+  /** Config proposals: hash of the written workspace.toml. */
+  configHash?: string;
+  /** Config proposals: how the running worker took the write (applied, rejected, ...). */
+  reload?: string;
+  /** Why the last apply attempt failed (e.g. a baseHash conflict). */
+  error?: string;
+  summary?: string;
+}
+
+function outcomeState(proposal: Proposal): ProposalOutcome["state"] {
+  if (isStaleApplying(proposal)) return "stale";
+  if (proposal.status === "pending" && proposal.lastError) return "failed";
+  return proposal.status;
+}
+
+/** The outcome of `proposal` (see {@link ProposalOutcome}). */
+export function toProposalOutcome(proposal: Proposal): ProposalOutcome {
+  const detail = proposal.result?.detail ?? {};
+  const text = (key: string) => (typeof detail[key] === "string" ? detail[key] : undefined);
+  const runId = typeof detail.runId === "number" ? detail.runId : undefined;
+  const outcome: ProposalOutcome = {
+    state: outcomeState(proposal),
+    decidedAt: iso(proposal.appliedAt ?? proposal.discardedAt),
+    decidedBy: proposal.actor,
+    error: proposal.lastError,
+    summary: proposal.result?.summary,
+  };
+  if (proposal.kind === "task") outcome.taskKey = text("taskKey");
+  if (proposal.kind === "run_automation") outcome.runId = runId;
+  if (proposal.kind === "workspace_config") {
+    outcome.configHash = text("hash");
+    outcome.reload = text("reload");
+  }
+  return Object.fromEntries(
+    Object.entries(outcome).filter(([, value]) => value !== undefined),
+  ) as unknown as ProposalOutcome;
 }

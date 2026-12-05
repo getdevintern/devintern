@@ -88,6 +88,12 @@ describe("runWorkerSignInFollowUp", () => {
     expect(lines).toContain("Open this URL to install and authorize the DevIntern GitHub App:");
   });
 
+  test("offers the optional first task when the sign-in leaves nothing else", async () => {
+    const result = await runWorkerSignInFollowUp(options({ noRelay: true }), {});
+    expect(result.nextSteps?.map((step) => step.id)).toEqual(["try-first-task"]);
+    expect(result.nextSteps?.[0]?.command).toContain("devintern worker add --title");
+  });
+
   test("--no-relay skips pairing", async () => {
     const calls: Array<{ args: string[]; deps: WorkerConnectCommandDeps }> = [];
     const result = await runWorkerSignInFollowUp(options({ noRelay: true }), {

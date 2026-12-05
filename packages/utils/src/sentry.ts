@@ -110,12 +110,34 @@ export function setErrorTrackingEnabled(enabled: boolean): void {
   }
 }
 
+/** How deep to follow `cause` links when checking the reporting opt-out. */
+const MAX_CAUSE_DEPTH = 5;
+
+/**
+ * Whether an error describes the user's input or environment (a mistyped
+ * issue key, a missing permission) rather than a DevIntern defect. Such errors
+ * set `reportToErrorTracking = false`; wrappers that keep them as `cause` stay
+ * unreported too.
+ */
+function isOptedOutOfReporting(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth <= MAX_CAUSE_DEPTH; depth++) {
+    if (typeof current !== "object" || current === null) return false;
+    const record = current as { reportToErrorTracking?: unknown; cause?: unknown };
+    if (record.reportToErrorTracking === false) return true;
+    current = record.cause;
+  }
+  return false;
+}
+
 /**
  * Report an error. Never throws — tracking must not break the caller.
- * No-op when tracking is uninitialized or disabled.
+ * No-op when tracking is uninitialized or disabled, or when the error opts out
+ * with `reportToErrorTracking = false`.
  */
 export function captureError(error: unknown, context?: Record<string, unknown>): void {
   if (!state || !state.isEnabled()) return;
+  if (isOptedOutOfReporting(error)) return;
   try {
     sentryCaptureException(error, context ? { extra: context } : undefined);
   } catch {

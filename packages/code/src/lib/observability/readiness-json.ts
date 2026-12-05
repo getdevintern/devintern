@@ -22,6 +22,7 @@ import {
   workspaceEnvPrefixFor,
   workspaceFlagFor,
 } from "../account/worker-pilot";
+import { sampleTaskAddCommand } from "../init/worker-init-first-task";
 import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 import type { ReadinessCheck } from "./readiness";
 import type { WorkerPlan } from "./worker-plan";
@@ -110,7 +111,10 @@ export function failureCodeFor(
  * when the step needs a person in a browser (then `url` repeats it).
  */
 export interface NextStep {
-  /** Stable step id (e.g. `sign-in`, `install-agent`, `fix-query`, `service`). */
+  /**
+   * Stable step id (e.g. `sign-in`, `install-agent`, `fix-query`, `service`,
+   * `check-worker`).
+   */
   id: string;
   /** What to do and why, in one sentence or two. */
   message: string;
@@ -250,6 +254,62 @@ export function serviceStep(workspaceDir: string, home?: string): NextStep {
       "readiness first and waits until the worker is running. To run it in the foreground " +
       "instead (blocks this terminal): devintern worker",
     command: serviceInstallCommand(workspaceDir, home),
+  };
+}
+
+/**
+ * The step on a host that cannot run a background service (no systemd user
+ * session, no systemctl): run the worker in the foreground. `reason` is what
+ * the service-manager check reported. A person starts it; an agent must not.
+ */
+export function runForegroundStep(reason: string): NextStep {
+  return {
+    id: "run-foreground",
+    message:
+      `The background service is not available on this host (${reason.replace(/\.$/, "")}). ` +
+      "Hand this command to the user: it blocks its terminal, so it belongs inside tmux or screen " +
+      "to keep running after they disconnect. Where a systemd user session is the fix, " +
+      "`sudo loginctl enable-linger $USER` starts one and makes `worker service install` work",
+    command: "devintern worker",
+  };
+}
+
+/**
+ * The optional first-run step: queue the docs-only sample task. Never run
+ * automatically. `repo` is needed only when the workspace has several repos.
+ */
+export function tryFirstTaskStep(workspaceDir: string, repo?: string, home?: string): NextStep {
+  return {
+    id: "try-first-task",
+    message:
+      "Optional: once the worker runs, queue a small docs-only sample task and watch its run in the dashboard",
+    command: sampleTaskAddCommand(workspaceDir, repo, home),
+  };
+}
+
+/** The `--repo` the sample task needs: the first repository when there are several. */
+export function sampleRepoFor(repos: readonly string[]): string | undefined {
+  return repos.length > 1 ? repos[0] : undefined;
+}
+
+/** `devintern worker status --json` for a workspace. */
+export function workerStatusCommand(workspaceDir: string, home?: string): string {
+  return `devintern worker status --json${workspaceFlagFor(workspaceConfigPath(workspaceDir), home)}`;
+}
+
+/**
+ * The step when this process cannot see the worker (a sandbox or another PID
+ * namespace): check on the host instead of installing a service that may
+ * already run.
+ */
+export function checkWorkerStep(workspaceDir: string, home?: string): NextStep {
+  return {
+    id: "check-worker",
+    message:
+      "Could not tell from here whether a worker is running (sandbox or separate PID " +
+      "namespace). Run this on the host, or ask the user; install the background service " +
+      "only if no worker is running there",
+    command: workerStatusCommand(workspaceDir, home),
   };
 }
 
@@ -393,13 +453,17 @@ export function blockerNextSteps(
 /**
  * Where setup stands, the explicit done signal: `complete` (every check
  * passed and a worker is running), `ready` (every check passed; start the
- * worker), `action_required` (only a step for a person is left), or
+ * worker, or check on the host whether one runs when this process cannot see
+ * it), `action_required` (only a step for a person is left), or
  * `not_ready` (a check failed).
  */
 export type SetupState = "complete" | "ready" | "action_required" | "not_ready";
 
 /** The setup state and its one-line summary (text output: `Setup: <setup> — <summary>`). */
-export function setupStateFor(checks: readonly ReadinessCheck[]): {
+export function setupStateFor(
+  checks: readonly ReadinessCheck[],
+  options: { serviceUnavailable?: string } = {},
+): {
   setup: SetupState;
   summary: string;
 } {
@@ -424,6 +488,20 @@ export function setupStateFor(checks: readonly ReadinessCheck[]): {
     return {
       setup: "complete",
       summary: `every check passed${withWarnings} and the worker is ${worker.detail ?? "running"}.`,
+    };
+  }
+  if (worker?.status === "warn") {
+    return {
+      setup: "ready",
+      summary:
+        `every check passed${withWarnings}, but the worker's state could not be verified here; ` +
+        "check with `devintern worker status` on the host and start the service only if no worker is running there.",
+    };
+  }
+  if (options.serviceUnavailable !== undefined) {
+    return {
+      setup: "ready",
+      summary: `every check passed${withWarnings}; no background service is available on this host, so run the worker in the foreground (\`devintern worker\`) to finish setup.`,
     };
   }
   return {
@@ -459,7 +537,8 @@ export interface WorkerDoctorReport {
 /**
  * Build the `worker doctor --json` document. Exit code: `readinessExitCode(result)`.
  * Nothing starts or installs: `service` is offered only when no check blocks
- * and no worker is already running.
+ * and no worker is running; when the worker row could not be verified (`warn`),
+ * `check-worker` asks for `worker status` on the host instead.
  */
 export function buildWorkerDoctorReport(
   checks: readonly ReadinessCheck[],
@@ -470,21 +549,35 @@ export function buildWorkerDoctorReport(
     home?: string;
     which?: InstallAgentOptions["which"];
     plan?: WorkerPlan;
+    /** Why no background service can run here (the service-manager check); swaps `service` for `run-foreground`. */
+    serviceUnavailable?: string;
   },
 ): WorkerDoctorReport {
   const reportChecks = checks.map(toReportCheck);
   const result = resultFor(reportChecks);
   const nextSteps = blockerNextSteps(checks, options);
-  const running = checks.some((check) => check.id === "worker" && check.status === "ok");
-  if (result === "success" && !running) {
-    nextSteps.push(serviceStep(options.workspaceDir, options.home));
+  const worker = checks.find((check) => check.id === "worker");
+  if (result === "success" && worker?.status === "warn") {
+    nextSteps.push(checkWorkerStep(options.workspaceDir, options.home));
+  } else if (result === "success" && worker?.status !== "ok") {
+    nextSteps.push(
+      options.serviceUnavailable !== undefined
+        ? runForegroundStep(options.serviceUnavailable)
+        : serviceStep(options.workspaceDir, options.home),
+    );
+  }
+  // Optional and last: setup is done and there is a repository to try it on.
+  const { setup } = setupStateFor(checks);
+  const repos = options.plan?.repos.map((repo) => repo.name) ?? [];
+  if ((setup === "ready" || setup === "complete") && repos.length > 0) {
+    nextSteps.push(tryFirstTaskStep(options.workspaceDir, sampleRepoFor(repos), options.home));
   }
   const code = failureCodeFor(reportChecks);
   return {
     schema: WORKER_DOCTOR_JSON_SCHEMA,
     version: WORKER_DOCTOR_JSON_VERSION,
     result,
-    ...setupStateFor(checks),
+    ...setupStateFor(checks, { serviceUnavailable: options.serviceUnavailable }),
     ...(code ? { code } : {}),
     workspaceDir: options.workspaceDir,
     offline: options.offline,

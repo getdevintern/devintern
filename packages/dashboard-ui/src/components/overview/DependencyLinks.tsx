@@ -158,30 +158,49 @@ function DependencyRetry({ link }: { link: TaskLink }) {
 export function DependencyList({
   links,
   stackedOn,
+  repo,
+  crossRepoAware = false,
 }: {
   links: readonly TaskLink[];
   stackedOn?: string;
+  /** The dependent's repo: a link in another repo is shown as `repo:key`. */
+  repo?: string;
+  /** Whether the dependent evaluates dependencies across repos (ad-hoc tasks). */
+  crossRepoAware?: boolean;
 }) {
   return (
     <ul className="aq-deps" aria-label="Dependencies">
-      {links.map((link) => (
-        <li key={link.key} className="aq-dep">
-          <span className="aq-dep-head">
-            <TaskKeyLink
-              taskKey={link.key}
-              runId={link.status === "unknown" ? undefined : link.latestRunId}
-              queuedItemId={link.status === "unknown" ? undefined : link.queuedItemId}
-            />
-            <span className={cn("text-xs", STATUS_CLASSES[link.status])}>
-              {STATUS_LABELS[link.status]}
+      {links.map((link) => {
+        const crossRepo =
+          crossRepoAware && repo !== undefined && link.repo !== undefined && link.repo !== repo;
+        return (
+          <li key={link.key} className="aq-dep">
+            <span className="aq-dep-head">
+              <TaskKeyLink
+                taskKey={link.key}
+                runId={link.status === "unknown" ? undefined : link.latestRunId}
+                queuedItemId={link.status === "unknown" ? undefined : link.queuedItemId}
+              >
+                {crossRepo ? (
+                  <code className="font-mono">
+                    {link.repo}:{link.key}
+                  </code>
+                ) : undefined}
+              </TaskKeyLink>
+              <span className={cn("text-xs", STATUS_CLASSES[link.status])}>
+                {STATUS_LABELS[link.status]}
+              </span>
+              {link.key === stackedOn ? (
+                <span className="text-xs text-subtle-foreground">stack base</span>
+              ) : null}
+              {crossRepo ? (
+                <span className="text-xs text-subtle-foreground">waits for merge</span>
+              ) : null}
             </span>
-            {link.key === stackedOn ? (
-              <span className="text-xs text-subtle-foreground">stack base</span>
-            ) : null}
-          </span>
-          <DependencyRetry link={link} />
-        </li>
-      ))}
+            <DependencyRetry link={link} />
+          </li>
+        );
+      })}
     </ul>
   );
 }

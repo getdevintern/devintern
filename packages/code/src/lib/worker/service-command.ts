@@ -22,6 +22,7 @@ import type { ReadinessCheck } from "../observability/readiness";
 import {
   blockerNextSteps,
   failureCodeFor,
+  runForegroundStep,
   serviceInstallCommand,
   toReportCheck,
 } from "../observability/readiness-json";
@@ -186,7 +187,7 @@ export interface ServiceCommandReport {
   action: ServiceAction;
   /**
    * install/start/restart: `running`, `starting`, `failed`, `refused`,
-   * `action_required`, or `error`. stop: `stopped` or `error`. uninstall:
+   * `action_required`, `unavailable` (no service manager here), or `error`. stop: `stopped` or `error`. uninstall:
    * `uninstalled`, `not_installed`, or `error`. status: the service state.
    */
   result: string;
@@ -286,9 +287,10 @@ async function runInstall(
   if (!manager.available) {
     return {
       ...base,
-      result: "error",
+      result: "unavailable",
       code: "service_unavailable",
       error: `A background service is not available here: ${manager.reason}. Run the worker in the foreground instead: devintern worker (inside tmux or screen to keep it running).`,
+      nextSteps: [runForegroundStep(manager.reason)],
     };
   }
   const existing = await detectWorkerService(deps.service);
@@ -525,6 +527,7 @@ export function renderServiceReport(
     case "install":
       if (
         report.result !== "error" &&
+        report.result !== "unavailable" &&
         report.result !== "refused" &&
         report.result !== "action_required"
       ) {

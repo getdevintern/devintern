@@ -13,6 +13,8 @@
  * `pending` row with no worker fails at once because nobody will claim it.
  */
 
+import { errorDetails, harnessPausedSteps, waitAgainStep } from "../cli/error-codes";
+import type { ErrorDetails, StepContext } from "../cli/error-codes";
 import { LockManager } from "../lock-manager";
 import type { LockProbes, PidLiveness } from "../lock-manager";
 import type { InjectedTask, InjectedTaskStatus, InjectedTaskStore } from "../state/injected-tasks";
@@ -66,7 +68,14 @@ export type TaskWaitEnd =
   /** The deadline elapsed with the row still `pending` or `running`. */
   | { kind: "timeout"; status: InjectedTaskStatus; repo: string; error: string; lines: string[] }
   /** The worker went away (or the row vanished) before the task settled. */
-  | { kind: "failed"; repo?: string; error: string; lines: string[] };
+  | {
+      kind: "failed";
+      /** `disappeared`: the row vanished without a retained outcome. */
+      reason: "worker_stopped" | "disappeared";
+      repo?: string;
+      error: string;
+      lines: string[];
+    };
 
 /** Settings of one wait. */
 export interface TaskWaitSettings {
@@ -126,7 +135,7 @@ function prunedEnd(target: WaitTarget, store: InjectedTaskStore): TaskWaitEnd {
   const outcome = store.getPrunedOutcome(target.id);
   if (!outcome || outcome.repo !== target.repo) {
     const error = `Injected task #${target.id} disappeared while waiting.`;
-    return { kind: "failed", error, lines: [`❌ ${error}`] };
+    return { kind: "failed", reason: "disappeared", error, lines: [`❌ ${error}`] };
   }
   return {
     kind: "pruned",
@@ -189,6 +198,7 @@ function checkWorker(
       "was running.";
     return {
       kind: "failed",
+      reason: "worker_stopped",
       repo: task.repo,
       error,
       lines: [
@@ -203,6 +213,7 @@ function checkWorker(
     // same bounded grace instead of reporting a transient restart failure.
     return {
       kind: "failed",
+      reason: "worker_stopped",
       repo: task.repo,
       error: "The worker stopped before the task finished.",
       lines: [
@@ -292,4 +303,29 @@ export async function waitForTasks(
     }
     await new Promise((resolveWait) => setTimeout(resolveWait, pollIntervalMs));
   }
+}
+
+/**
+ * The `errorCode`/`nextSteps` of a wait that ended without a settled row.
+ *
+ * @param end - Timeout or failure
+ * @param steps - Workspace the next steps name
+ * @param taskKeys - The awaited tasks
+ * @param pause - The worker's harness-chain pause, when every harness is usage-limited
+ */
+export function waitEndDetails(
+  end: Extract<TaskWaitEnd, { kind: "timeout" | "failed" }>,
+  steps: StepContext,
+  taskKeys: readonly string[],
+  pause: { chain: readonly string[]; untilMs: number } | null,
+): ErrorDetails {
+  if (end.kind === "timeout") {
+    if (pause && end.status === "pending") {
+      return errorDetails("harness_paused", steps, {
+        nextSteps: harnessPausedSteps(steps, pause, taskKeys),
+      });
+    }
+    return errorDetails("wait_timeout", steps, { nextSteps: [waitAgainStep(steps, taskKeys)] });
+  }
+  return errorDetails(end.reason === "disappeared" ? "not_found" : "no_worker", steps);
 }
