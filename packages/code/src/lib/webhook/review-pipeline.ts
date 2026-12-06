@@ -30,6 +30,7 @@ import type {
 import { debugLog, handleUsageLimit, resolveActiveHarness, reviewQueue, runtime } from "./runtime";
 import type { WebhookDeliveryRef } from "./runtime";
 import { keepAuthorizedComments, refuseForkReview } from "./review-guards";
+import { botMentionCandidates } from "../acquirers/mention-sweep";
 import { classifyWebhookError } from "./webhook-errors";
 import type { ReviewGitContext } from "./review-git";
 import {
@@ -505,6 +506,7 @@ async function processOpenPrReviewAsync(
     const allProcessedComments = allRawComments.map(processReviewComment);
     const botName = await githubClient.getBotUsername(owner, repo);
     const botNameOrUndefined = botName || undefined;
+    const botCandidates = botMentionCandidates(botName);
     debugLog(config, `Bot username: ${botName || "unknown"}`);
 
     if (
@@ -545,10 +547,9 @@ async function processOpenPrReviewAsync(
     if (await refuseForkReview(githubClient, event)) return;
     const authorizedComments = await keepAuthorizedComments(
       githubClient,
-      owner,
-      repo,
-      prNumber,
+      { owner, repo, prNumber },
       rawComments,
+      botCandidates,
     );
 
     // Attribute every harness execution this review performs to a durable run so

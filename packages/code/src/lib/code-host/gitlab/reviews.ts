@@ -242,12 +242,13 @@ export class GitLabReviewsClient {
     const reviewers: string[] = [];
 
     // Only Developer-or-higher members may steer a run; one lookup per author.
-    // A failed or unknown lookup excludes that author's notes (fail closed).
+    // A non-member (404) is excluded; any other lookup failure propagates so the
+    // run fails and is retried rather than silently dropping the author's notes.
     const accessByAuthor = new Map<number, Promise<boolean>>();
     const isMember = (author: GitLabUser): Promise<boolean> => {
       let allowed = accessByAuthor.get(author.id);
       if (!allowed) {
-        allowed = this.getMemberAccessLevel(project.id, author.id).then((level) => {
+        allowed = this.getMemberAccessLevelOrThrow(project.id, author.id).then((level) => {
           if (level === null || level < 30) {
             console.log(
               `⛔ Ignoring notes by @${author.username} on ${project.path_with_namespace}!${iid}: ` +
