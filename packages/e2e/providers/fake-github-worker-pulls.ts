@@ -78,6 +78,16 @@ interface FakeFailedStatus {
   targetUrl: string;
 }
 
+/** A PR conversation comment as the repo-wide `issues/comments` feed serves it. */
+export interface FakeFeedIssueComment {
+  id: number;
+  body: string;
+  user: { login: string; type: string };
+  created_at: string;
+  html_url: string;
+  issue_url: string;
+}
+
 /** Login of the human reviewer the tests act as; never the token's user. */
 export const FAKE_REVIEWER_LOGIN = "e2e-reviewer";
 
@@ -87,6 +97,18 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
   reactions: FakeReaction[] = [];
   /** Derive `mergeable` / `mergeable_state` from the bare remote on every request. */
   deriveMergeability = false;
+  /** PR conversation comments served by the repo-wide `issues/comments?since=` feed. */
+  feedIssueComments: FakeFeedIssueComment[] = [];
+  /** State the served PR reports (`"closed"` and `"merged"` both serve `state: "closed"`; merged sets `merged`). */
+  pullState: "open" | "closed" | "merged" = "open";
+  /** Head repository the served PR reports (a fork PR differs from {@link slug}). */
+  headRepoFullName: string | undefined;
+  /** Author the served PR reports (default: the token's user). */
+  prAuthor: string | undefined;
+  /** Logins whose collaborator permission is `read` instead of `write`. */
+  readOnlyLogins = new Set<string>();
+  /** Logins whose collaborator permission was probed, in request order. */
+  permissionProbes: string[] = [];
   private readonly failedStatuses = new Map<string, FakeFailedStatus[]>();
   private readonly failedRuns = new Map<string, FakeWorkflowRun[]>();
   created: { title: string; body: string; head: string; base: string } | undefined;
@@ -139,6 +161,27 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
     return comment;
   }
 
+  /**
+   * Add a PR conversation comment to the repo-wide feed (and the PR's own
+   * comment list is untouched). Returns it so a test can read its id.
+   */
+  addFeedIssueComment(
+    body: string,
+    user: { login: string; type: string } = { login: FAKE_REVIEWER_LOGIN, type: "User" },
+  ): FakeFeedIssueComment {
+    const id = this.nextId++;
+    const comment: FakeFeedIssueComment = {
+      id,
+      body,
+      user,
+      created_at: new Date().toISOString(),
+      html_url: `${this.prUrl}#issuecomment-${id}`,
+      issue_url: `https://api.github.com/repos/${this.slug}/issues/${this.number}`,
+    };
+    this.feedIssueComments.push(comment);
+    return comment;
+  }
+
   /** Report a failing commit status `context` on `sha`; other SHAs stay unaffected. */
   failCommitStatus(sha: string, context: string): void {
     const id = this.nextId++;
@@ -179,10 +222,11 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
         permissions: { admin: false, push: true, pull: true },
       });
     }
-    const collaborator = /^\/collaborators\/([^/]+)\/permission$/.exec(rest);
-    if (method === "GET" && collaborator) {
-      return Response.json({ permission: "write", role_name: "write" });
-    }
+    const feed =
+      this.feedRoute(request, rest) ??
+      this.permissionRoute(request, rest) ??
+      this.overriddenPullRoute(request, rest);
+    if (feed) return feed;
     // The CI-permission probe reads checks of the base branch; answer them empty.
     const probe = /^\/commits\/([^/]+)\/(status|check-runs)$/.exec(rest);
     if (method === "GET" && probe && probe[1] === this.pr.baseRef) {
@@ -218,6 +262,98 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
       return Response.json({ id: this.nextId++, content }, { status: 201 });
     }
     return undefined;
+  }
+
+  /** `GET collaborators/:login/permission`: `write` unless the login is in {@link readOnlyLogins}. */
+  private permissionRoute(request: Request, rest: string): Response | undefined {
+    const collaborator = /^\/collaborators\/([^/]+)\/permission$/.exec(rest);
+    if (request.method !== "GET" || !collaborator) return undefined;
+    const login = decodeURIComponent(collaborator[1]!);
+    this.permissionProbes.push(login);
+    const level = this.readOnlyLogins.has(login) ? "read" : "write";
+    return Response.json({ permission: level, role_name: level });
+  }
+
+  /** Repo-wide `issues/comments` and `pulls/comments` feeds, filtered by `since`. */
+  private feedRoute(request: Request, rest: string): Response | undefined {
+    if (request.method !== "GET") return undefined;
+    const url = new URL(request.url);
+    const since = url.searchParams.get("since") ?? "";
+    const single = /^\/(issues|pulls)\/comments\/(\d+)$/.exec(rest);
+    if (single) {
+      const id = Number(single[2]);
+      const found =
+        single[1] === "issues"
+          ? this.feedIssueComments.find((c) => c.id === id)
+          : this.pullFeedComments().find((c) => c.id === id);
+      return found
+        ? Response.json(found)
+        : Response.json({ message: "Not Found" }, { status: 404 });
+    }
+    if (rest === "/issues/comments") {
+      return pageOf(
+        this.feedIssueComments.filter((c) => c.created_at >= since),
+        url,
+      );
+    }
+    if (rest === "/pulls/comments") {
+      return pageOf(
+        this.pullFeedComments().filter((c) => c.created_at >= since),
+        url,
+      );
+    }
+    return undefined;
+  }
+
+  /** Inline review comments as the repo-wide feed serves them (with their PR URL). */
+  private pullFeedComments() {
+    const pullUrl = `https://api.github.com/repos/${this.slug}/pulls/${this.number}`;
+    return this.reviewComments.map((c) => ({
+      ...c,
+      pull_request_url: pullUrl,
+      html_url: `${this.prUrl}#r${c.id}`,
+    }));
+  }
+
+  /** `GET pulls/:n` with the scenario overrides; falls through when none is set. */
+  private overriddenPullRoute(request: Request, rest: string): Response | undefined {
+    if (request.method !== "GET" || rest !== `/pulls/${this.number}`) return undefined;
+    if (!this.created || !this.pullOverridden()) return undefined;
+    this.refreshFromRemote();
+    return this.overriddenPull();
+  }
+
+  private pullOverridden(): boolean {
+    return (
+      this.pullState !== "open" ||
+      this.headRepoFullName !== undefined ||
+      this.prAuthor !== undefined
+    );
+  }
+
+  /** The served PR with the mention-scenario overrides applied. */
+  private overriddenPull(): Response {
+    const merged = this.merged || this.pullState === "merged";
+    return Response.json({
+      number: this.number,
+      title: "Human change",
+      body: null,
+      state: this.pullState === "open" && !merged ? "open" : "closed",
+      merged,
+      draft: false,
+      html_url: this.prUrl,
+      user: { login: this.prAuthor ?? FAKE_GITHUB_LOGIN, type: "User" },
+      maintainer_can_modify: false,
+      head: {
+        ref: this.pr.headRef,
+        sha: this.pr.headSha,
+        repo: { full_name: this.headRepoFullName ?? this.slug },
+      },
+      base: { ref: this.pr.baseRef, sha: this.pr.baseSha },
+      mergeable: true,
+      mergeable_state: this.pr.mergeableState,
+      changed_files: this.pr.files.length,
+    });
   }
 
   /** Status, workflow-run, job and log routes for SHAs the test marked failing. */
@@ -318,7 +454,9 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
   private listPulls(url: URL): Response {
     const head = url.searchParams.get("head");
     const matches = !head || head.endsWith(`:${this.pr.headRef}`);
-    return Response.json(matches && !this.merged ? [this.fullPull()] : []);
+    return Response.json(
+      matches && !this.merged && this.pullState === "open" ? [this.fullPull()] : [],
+    );
   }
 
   private fullPull(): Record<string, unknown> {
