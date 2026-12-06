@@ -129,10 +129,26 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 ### `init`
 
 - Surface: `devintern` command surface
-- Status: `gap`
-- Evidence: —
-- Missing: Non-interactive failure and scaffold alternatives.
-- Last reviewed: 2026-11-17
+- Status: `default`
+- Evidence: `tests/local/cli-init.test.ts` (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`): with `--yes`, `--no-interactive`, and piped (non-TTY) stdin, a checkout with a GitHub `origin` gets exactly one `[[repos]]` entry (name, `remote`, `manual_only = true`, `env_file`) and a `0600` env file under `env/` that is a commented template, with no run-mode prompt and nothing written into the checkout; a fresh `git init` and a local-path `origin` are registered by `path`; `--help`/`-h` print usage, exit 0, and create no workspace. A one-shot Markdown task run (fake agent) from an init-registered checkout takes `DEVINTERN_OUTPUT_DIR` from the env file init wrote, over the ambient value.
+- Missing: Interactive wizard and run-mode choice (needs a PTY). No egress proxy assertion: the tests never start a tracker or forge, and init in these modes makes no probe in the code path read, but a request would not be caught. Observed (unconfirmed intent): the non-interactive template leaves `TASK_TRACKER=jira` and `AGENT_HARNESS=claude-code` uncommented, and a Markdown file task ignores `TASK_TRACKER`, so it runs without edits.
+- Last reviewed: 2026-12-06
+
+### `init` re-run in a registered checkout
+
+- Surface: `devintern` command surface
+- Status: `default`
+- Evidence: `tests/local/cli-init.test.ts`: re-running `init --yes` and `init` with piped stdin keeps one `[[repos]]` entry, leaves `workspace.toml` and a user-edited env file byte-identical, adds no second env file, and prints the registered name, the env path to edit, and the `devintern worker init` hint.
+- Missing: Non-interactively a re-run only prints guidance; it does not rewrite the env file (the interactive update path in `updateRegisteredCheckout` needs a PTY, so "updates that file" from `--help` is untested). Closing stdin at a prompt (one-line stop message) is unreachable without a TTY: prompts only open on a terminal, so that path is not covered.
+- Last reviewed: 2026-12-06
+
+### `init` legacy `.devintern-code/` migration
+
+- Surface: `devintern` command surface
+- Status: `default`
+- Evidence: `tests/local/cli-init.test.ts`: a checkout with `.devintern-code/.env` and `settings.json` is registered by `init` as a `manual_only` repo, the `.env` moves to `env/<repo>.env` (local copy removed), tracker status names from `settings.json` are copied into `workspace.toml`, `settings.json` stays, and the next task run uses the migrated `DEVINTERN_OUTPUT_DIR`.
+- Missing: Sign-in/license-cache move to `state/code/`; migration on a plain task run (only `init` is driven); a checkout with `settings.json` only.
+- Last reviewed: 2026-12-06
 
 ### `workspace`
 
@@ -183,6 +199,10 @@ Priority numbers are the global ranking from the
 - Priority 9: `resolve-conflicts` scheduled/disabled worker modes, and ~~GitHub `address-review` / `resolve-conflicts` options (needs an overridable GitHub API base)~~. Standalone GitLab options are covered by `tests/local/cli-address-review.test.ts` and `tests/local/cli-resolve-conflicts.test.ts`, standalone GitHub options by `tests/local/cli-address-review-github.test.ts` and `tests/local/cli-resolve-conflicts-github.test.ts`; the offline first-harness-only contract by `tests/local/worker-conflict-failover.test.ts`.
 
 ## Test notes
+
+### `devintern init`
+
+`tests/local/cli-init.test.ts` runs the built CLI (`bun run --filter @getdevintern/code build` first) in temp checkouts under a temp HOME and `DEVINTERN_WORKSPACE_DIR`, with no network, tracker, or forge. The GitHub-shaped `origin` is never contacted; init only parses it. `workspace.toml` is parsed as TOML and compared to the exact `[[repos]]` entries. Task-run tests use `FixtureWorkspace` with the fake agent and prove the env file is read through `DEVINTERN_OUTPUT_DIR`, which the file overrides from the ambient environment.
 
 ### Local auto-review loop
 
