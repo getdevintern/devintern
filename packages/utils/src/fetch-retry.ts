@@ -133,6 +133,13 @@ export async function fetchWithRetry(
       }
 
       if (attempt > maxRetries) {
+        // The network itself is down (offline, DNS, firewall): an environment
+        // problem, not a DevIntern defect, so keep it out of error tracking.
+        try {
+          (lastError as Error & { reportToErrorTracking?: boolean }).reportToErrorTracking = false;
+        } catch {
+          // Frozen error object: report as before.
+        }
         throw lastError;
       }
 

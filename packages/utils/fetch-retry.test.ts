@@ -14,6 +14,21 @@ afterEach(() => {
 });
 
 describe("fetchWithRetry", () => {
+  test("marks an exhausted network failure as not reportable", async () => {
+    globalThis.fetch = async () => {
+      throw new TypeError("Unable to connect. Is the computer able to access the url?");
+    };
+
+    const error = await fetchWithRetry(
+      "https://example.com/down",
+      {},
+      { maxRetries: 1, baseDelay: 1, jitter: false },
+    ).catch((e) => e);
+
+    expect(error).toBeInstanceOf(TypeError);
+    expect(error.reportToErrorTracking).toBe(false);
+  });
+
   test("returns successful response on first attempt", async () => {
     globalThis.fetch = async () => new Response("ok", { status: 200 });
 
