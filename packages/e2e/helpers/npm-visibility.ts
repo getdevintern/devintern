@@ -20,10 +20,15 @@ export const NPM_NOT_VISIBLE_MARKER = "npm-not-visible:";
 export interface NpmPackument {
   distTags: Record<string, string>;
   versions: ReadonlySet<string>;
+  /** `dist.tarball` URL per listed version; a version without one cannot be probed. */
+  tarballs?: ReadonlyMap<string, string>;
 }
 
 /** Returns the package document, or `undefined` when the package is unknown (404). */
 export type FetchPackument = (packageName: string) => Promise<NpmPackument | undefined>;
+
+/** HTTP status of a request for a version's tarball; throws on network errors. */
+export type ProbeTarball = (tarballUrl: string) => Promise<number>;
 
 export function parsePackument(data: unknown): NpmPackument {
   if (typeof data !== "object" || data === null) {
@@ -38,11 +43,29 @@ export function parsePackument(data: unknown): NpmPackument {
     }
   }
   const rawVersions = record.versions;
-  const versions =
-    typeof rawVersions === "object" && rawVersions !== null
-      ? new Set(Object.keys(rawVersions))
-      : new Set<string>();
-  return { distTags, versions };
+  const versions = new Set<string>();
+  const tarballs = new Map<string, string>();
+  if (typeof rawVersions === "object" && rawVersions !== null) {
+    for (const [version, manifest] of Object.entries(rawVersions)) {
+      versions.add(version);
+      const dist = (manifest as { dist?: unknown } | null)?.dist;
+      const tarball = (dist as { tarball?: unknown } | null | undefined)?.tarball;
+      if (typeof tarball === "string") tarballs.set(version, tarball);
+    }
+  }
+  return { distTags, versions, tarballs };
+}
+
+/** HEAD the tarball URL, as `bun add` would fetch it. */
+export function registryProbeTarball(): ProbeTarball {
+  return async (tarballUrl) => {
+    const response = await fetch(tarballUrl, {
+      method: "HEAD",
+      headers: { "Cache-Control": "no-cache" },
+      signal: AbortSignal.timeout(20_000),
+    });
+    return response.status;
+  };
 }
 
 export function registryFetchPackument(registry = NPM_REGISTRY): FetchPackument {
@@ -105,6 +128,7 @@ export interface WaitForNpmVersionOptions {
   initialDelayMs?: number;
   maxDelayMs?: number;
   fetchPackument?: FetchPackument;
+  probeTarball?: ProbeTarball;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
   log?: (message: string) => void;
@@ -135,6 +159,7 @@ export async function waitForNpmVersion(
     initialDelayMs = 10_000,
     maxDelayMs = 60_000,
     fetchPackument = registryFetchPackument(),
+    probeTarball = registryProbeTarball(),
     sleep = Bun.sleep,
     now = Date.now,
     log = console.log,
@@ -151,20 +176,18 @@ export async function waitForNpmVersion(
   let delay = initialDelayMs;
   let registryAnswered = false;
   for (let attempts = 1; ; attempts++) {
-    let status: string;
+    let status: string | typeof VISIBLE;
     try {
       const packument = await fetchPackument(packageName);
-      if (packument?.versions.has(spec)) {
+      registryAnswered = true;
+      status = await checkVersion(packument, spec, packageName, probeTarball);
+      if (status === VISIBLE) {
         const waitedMs = now() - started;
         if (attempts > 1) {
           log(`${packageName}@${spec} is visible on npm after ${formatDuration(waitedMs)}`);
         }
         return { version: spec, waitedMs, attempts };
       }
-      registryAnswered = true;
-      status = packument
-        ? `not listed yet (latest is ${packument.distTags.latest ?? "unset"})`
-        : "package not found";
     } catch (error) {
       if (error instanceof NpmRegistryHttpError && !error.retryable) throw error;
       status = error instanceof Error ? error.message : String(error);
@@ -186,6 +209,28 @@ export async function waitForNpmVersion(
     await sleep(pause);
     delay = Math.min(delay * 2, maxDelayMs);
   }
+}
+
+const VISIBLE = Symbol("visible");
+
+/** `VISIBLE` once the version is listed and its tarball downloads, else why not. */
+async function checkVersion(
+  packument: NpmPackument | undefined,
+  spec: string,
+  packageName: string,
+  probeTarball: ProbeTarball,
+): Promise<string | typeof VISIBLE> {
+  if (!packument) return "package not found";
+  if (!packument.versions.has(spec)) {
+    return `not listed yet (latest is ${packument.distTags.latest ?? "unset"})`;
+  }
+  const tarballUrl = packument.tarballs?.get(spec);
+  const tarballStatus = tarballUrl ? await probeTarball(tarballUrl) : 200;
+  if (tarballStatus >= 200 && tarballStatus < 300) return VISIBLE;
+  const tarballError = new NpmRegistryHttpError(tarballStatus, `${packageName}@${spec} tarball`);
+  // 404 while the packument lists the version is replica lag, not a missing file.
+  if (tarballStatus !== 404 && !tarballError.retryable) throw tarballError;
+  return `listed, but the tarball is not served yet (HTTP ${tarballStatus})`;
 }
 
 function formatDuration(ms: number): string {
