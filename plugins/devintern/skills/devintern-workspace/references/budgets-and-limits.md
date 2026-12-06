@@ -1,6 +1,6 @@
 # Configure budgets, capacity, and agent limits
 
-Use this when the user wants to cap how much agent work the worker does, run jobs in parallel, protect the host's memory, or keep working when an agent hits its usage limit. Read the [concurrency, memory, and daily cap guide](https://devintern.com/docs/code/workspaces#bounded-host-concurrency), [memory limits](https://devintern.com/docs/code/worker#memory-limits), and [harness failover](https://devintern.com/docs/code/agent-harness#failover-across-multiple-harnesses). In a source checkout, use `docs/code/workspaces.md`, `docs/code/worker.md`, `docs/code/agent-harness.md`, and `packages/code/src/lib/workspace/config-workspace-settings.ts`. Installed skills must work without that checkout.
+Use this when the user wants to cap how much agent work the worker does, run jobs in parallel, protect the host's memory, or keep working when an agent hits its usage limit. Read the [concurrency, memory, and daily cap guide](https://devintern.com/docs/code/workspaces#bounded-host-concurrency), [memory limits](https://devintern.com/docs/code/worker-service#memory-limits), and [harness failover](https://devintern.com/docs/code/agent-harness#failover-across-multiple-harnesses). In a source checkout, use `docs/code/workspaces.md`, `docs/code/worker.md`, `docs/code/agent-harness.md`, and `packages/code/src/lib/workspace/config-workspace-settings.ts`. Installed skills must work without that checkout.
 
 ## Keys
 
