@@ -30,6 +30,8 @@ export interface GitHubOfflineWorkerOptions {
   botUser?: boolean;
   /** Extra worker environment (for example `WORKER_AUTO_MERGE_QUIET_SECONDS`). */
   env?: Record<string, string>;
+  /** Serve the PRs from a {@link FakeGitHubWorkerPulls} subclass (several PRs, for example). */
+  createFake?: (bare: string, baseBranch: string) => FakeGitHubWorkerPulls;
 }
 
 export class GitHubOfflineWorker {
@@ -49,7 +51,9 @@ export class GitHubOfflineWorker {
   async setup(): Promise<void> {
     const { worker } = this;
     await worker.prepare();
-    this.github = new FakeGitHubWorkerPulls(worker.remote, worker.baseBranch);
+    this.github =
+      this.options.createFake?.(worker.remote, worker.baseBranch) ??
+      new FakeGitHubWorkerPulls(worker.remote, worker.baseBranch);
     if (this.options.botUser) this.github.userType = "Bot";
     this.github.deriveMergeability = this.options.deriveMergeability ?? false;
     const url = `https://github.com/${this.github.slug}.git`;

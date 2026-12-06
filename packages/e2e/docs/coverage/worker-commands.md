@@ -91,8 +91,32 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern worker` surface
 - Status: `default`
 - Evidence: `tests/local/worker-add-dependencies.test.ts`: `--after` and `**Depends on**:` both store the dependency in `merged` mode; `worker queue --json` shows the dependents `waiting` on the running dependency; their runs start no earlier than its `finishedAt`; unknown and cross-repo `--after` keys exit non-zero and enqueue nothing; a stray `Depends on:` key warns and enqueues without a dependency (`bun run --filter @devintern/e2e test`)
-- Missing: Stacked mode, `--stack`/`--wait-merge`, and merge waits against a real code host; dependency cycles.
-- Last reviewed: 2026-11-21
+- Missing: dependency cycles. Stacked mode, `--stack`, and `--wait-merge` on GitHub are in the three rows below; GitLab stacked mode is not maintained by the product and is not covered.
+- Last reviewed: 2026-12-06
+
+### `worker add --after --stack` on GitHub: the dependent starts while the dependency's PR is open and opens a stacked PR
+
+- Surface: `devintern worker` surface (external dependency: the GitHub PR API)
+- Status: `default`
+- Evidence: `tests/local/worker-github-stacked-dependencies.test.ts` ("--stack: …"), against the multi-PR fake `providers/fake-github-stacked-pulls.ts` and a local bare remote behind `https://github.com/e2e-org/fixture.git`; no `dependency_mode` is set. `worker add --after <A> --stack --json` reports `dependencyMode: "stacked"` and `dependsOn: [A]`. B starts once A's run succeeded while A's PR is still open; B's branch contains A's commit plus its own; B's PR is created with `base` = `feature/<A>`, and its body contains `Stacked on [#<A's PR>](…)` and ``(`feature/<A>`, task <A>)``. The fake's `unexpectedRequests` is empty (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
+- Missing: a task with two unmerged dependencies (waits until at most one remains); an explicit `Target branch:` overriding the stacked base; a chain A → B → C; the stacked run's own base re-check when A merges or closes mid-run; live GitHub API drift.
+- Last reviewed: 2026-12-06
+
+### Stacked-PR maintainer: retarget and rebase after the base merges, rebase when the base moves, block when it closes
+
+- Surface: `devintern worker` surface (external dependency: the GitHub PR API, `PATCH /pulls/:n`)
+- Status: `default`
+- Evidence: `tests/local/worker-github-stacked-dependencies.test.ts` ("GitHub repos stack by default, and A merging retargets and rebases B", "A's PR closed without merging …"), with `WORKER_STACKED_PRS_INTERVAL_SECONDS=5` and `--after` without a mode flag (the GitHub default is stacked). A new commit pushed to A's open branch makes the worker rebase and force-push B's branch, which keeps exactly one commit on top of A's new head. When A's PR is merged on the fake (a squash commit on the bare remote's default branch, state `closed`, `merged: true`), the worker sends `PATCH /pulls/<B>` with `base` = the default branch, force-pushes B's branch again, and B then carries exactly one commit on top of the default branch. When A's PR closes without merging, the worker posts the `devintern:stack-blocked` comment on B's PR ("closed without merging"), never patches B's base, and a `--wait-merge` dependent of B shows `blocked` in `worker queue --json` with the reason `<A> PR #<n> closed without merging`. `unexpectedRequests` is empty (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
+- Missing: a rebase that conflicts (left to conflict resolution); reopening A to lift the block; a chain A → B → C following along; a stacked PR merged into its base's branch; the 60-second default interval; a base closed while B is still running (`escalated`).
+- Last reviewed: 2026-12-06
+
+### `worker add --wait-merge` on GitHub: the dependent waits for the dependency's PR to merge
+
+- Surface: `devintern worker` surface (external dependency: the GitHub PR API)
+- Status: `default`
+- Evidence: `tests/local/worker-github-stacked-dependencies.test.ts` ("--wait-merge: …"): after A's run succeeded and its PR is open, `worker queue --json` shows B `waiting` with `dependencyMode: "merged"` and a reason naming `<A> PR #<n> not merged`; B has no run and no PR for several seconds. After the fake merges A's PR, B starts from the default branch (which now has A's squash commit), keeps exactly one own commit, and opens its PR with `base` = the default branch and no `Stacked on` note. `unexpectedRequests` is empty (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
+- Missing: the 5-minute GitHub merge poll for a PR no review poller watches (the fake is answered on every pass); a cross-repo dependency, which always waits for the merge; a stacked PR merged after its base (blocked dependents); Bitbucket and GitLab merge visibility.
+- Last reviewed: 2026-12-06
 
 ### Ad-hoc dependent of a failed dependency is blocked, and `--resume` releases it
 
@@ -352,6 +376,31 @@ read only through `worker queue --json`, `worker runs --task-key … --json`, an
 - A dependency failed with `E2E_FAIL_PROMPT_MARKER` blocks its dependent, which
   has no run while a later task completes. After the marker is removed,
   `worker add --resume` on the dependency succeeds and the dependent runs.
+
+### Worker GitHub stacked dependencies (`--stack`, `--wait-merge`, stacked-PR maintainer)
+
+`tests/local/worker-github-stacked-dependencies.test.ts` runs the built worker
+daemon with the deterministic fake agent against a local bare remote that the
+git wrapper presents as `https://github.com/e2e-org/fixture.git`. The multi-PR
+fake `providers/fake-github-stacked-pulls.ts` (a subclass of
+`FakeGitHubWorkerPulls`, wired in through the new `createFake` option of
+`helpers/github-offline-worker.ts`) keeps a table of PRs with `base.ref`,
+`head.ref`, `state`, `merged`, and `merged_at`, serves list/find by `head=`,
+`GET` and `PATCH /pulls/:n`, issue comments, and labels, and merges a PR with
+`mergePr` (a squash commit on the bare remote's target branch). Prerequisite:
+the built CLI (`bun run --filter @getdevintern/code build`). No network is used.
+
+- Each task's prompt carries `E2ESTACKFILE<TOKEN>`, a new additive mode of
+  `helpers/fake-agent.ts` that writes `src/stack-<token>.ts`, so a branch built
+  on another task's branch still gets a distinct, non-conflicting commit.
+- `WORKER_STACKED_PRS_INTERVAL_SECONDS=5` (the product minimum) bounds the
+  maintainer's pass.
+- Four tests: `--stack` opens a PR based on A's branch with the "Stacked on"
+  note; the GitHub default (no flag) stacks, rebases B when A's branch moves,
+  then retargets and rebases B after A's squash merge; A closed without merging
+  leaves B untouched with the blocked notice and a blocked dependent;
+  `--wait-merge` waits `waiting` until A is merged, then branches from the
+  default branch.
 
 ### Worker `worker cancel`
 
