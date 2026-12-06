@@ -14,6 +14,7 @@ import { parseNotificationsSection } from "../notifications/delivery/config";
 import type { WorkspaceConfig } from "./config-types";
 import { parseDashboardSection } from "./config-dashboard";
 import { parseAssistantSection } from "./config-assistant";
+import { parseOrchestratorSection } from "./config-orchestrator";
 import { asTable, asTableArray, readString, readOptionalBoolean } from "./config-readers";
 import { validateAutoMergeRules } from "./config-auto-merge";
 import { parseWorkspaceSettings } from "./config-workspace-settings";
@@ -188,6 +189,7 @@ export function parseWorkspaceConfig(
 
   const dashboard = parseDashboardSection(document, errors);
   const assistant = parseAssistantSection(document, errors);
+  const orchestrator = parseOrchestratorSection(document, errors);
   const notifications = parseNotificationsSection(document.notifications, errors);
 
   validateManualOnlyReferences(
@@ -215,6 +217,7 @@ export function parseWorkspaceConfig(
     workspace,
     dashboard,
     assistant,
+    orchestrator,
     worker: { schedule: schedule.config, autoUpdate },
     notifications,
     defaults,

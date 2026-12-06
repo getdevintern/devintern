@@ -131,6 +131,14 @@ describe("WorkspaceConfigReloader", () => {
     expect(current.estimations.map((item) => item.id)).toEqual(["groom"]);
   });
 
+  test("copies live [orchestrator] changes into the shared config", () => {
+    const current = parseWorkspaceConfig(V1);
+    const next = parseWorkspaceConfig(`${V1}\n[orchestrator]\nmax_auto_retries = 7\n`);
+    expect(current.orchestrator.maxAutoRetries).not.toBe(7);
+    applyWorkspaceConfig(current, next);
+    expect(current.orchestrator.maxAutoRetries).toBe(7);
+  });
+
   test("copies live team query and fixed-repo changes into the shared config", () => {
     const current = parseWorkspaceConfig(V1);
     const next = parseWorkspaceConfig(V1);

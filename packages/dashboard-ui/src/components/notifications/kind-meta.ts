@@ -4,6 +4,8 @@ import {
   Gauge,
   GitMerge,
   GitPullRequest,
+  MessageCircleQuestionMark,
+  OctagonPause,
   PlugZap,
   RefreshCcwDot,
   Split,
@@ -31,6 +33,8 @@ export const KIND_META: Record<NotificationKind, KindMeta> = {
   pr_auto_merged: { label: "PR auto-merged", icon: GitMerge, tone: "success" },
   internal_error: { label: "DevIntern problem", icon: Bug, tone: "danger" },
   harness_limit_cleared: { label: "Harness limit", icon: Gauge, tone: "warning" },
+  plan_question: { label: "Plan question", icon: MessageCircleQuestionMark, tone: "attention" },
+  plan_blocked: { label: "Plan blocked", icon: OctagonPause, tone: "danger" },
 };
 
 export const TONE_ICON_CLASS: Record<StatusTone, string> = {

@@ -1,39 +1,29 @@
 import { useState } from "react";
 import { ExternalLink } from "lucide-react";
 
-import { EmptyState } from "@/components/shared";
+import { EmptyState, StatusPill } from "@/components/shared";
+import { describeEvent, isSupervisorAction } from "@/components/plans/plan-events";
 import { PlanStatusPill, PlanTaskStatusPill, progressLabel } from "@/components/plans/plan-status";
+import { QuestionCards } from "@/components/plans/QuestionCards";
+import type { AnswerHandler } from "@/components/plans/QuestionCards";
 import { Button } from "@/components/ui/button";
 import { useAccessGate } from "@/lib/access";
 import { usePoll } from "@/lib/api";
 import { isDemoMode } from "@/lib/demo";
-import { cancelPlan, dependencyOutline, planUrl } from "@/lib/plans";
-import type { PlanEvent, PlanTaskView, PlanView } from "@/lib/plans";
+import {
+  answerQuestion,
+  cancelPlan,
+  dependencyOutline,
+  pausePlan,
+  planUrl,
+  resumePlan,
+} from "@/lib/plans";
+import type { PlanTaskView, PlanView } from "@/lib/plans";
 import { runHash } from "@/lib/routes";
 import { formatPastTime } from "@/lib/utils";
 
 /** Live task status changes while workers run, so the page re-reads often. */
 const POLL_MS = 3000;
-
-/** One-line text of a plan event for the timeline. */
-export function describeEvent(event: PlanEvent): string {
-  const detail = event.detail;
-  const count = (value: unknown) => (Array.isArray(value) ? value.length : 0);
-  switch (event.kind) {
-    case "proposed":
-      return `Proposed by ${event.actor}`;
-    case "enqueued":
-      return `Enqueued ${count(detail.tasks)} tasks (${event.actor})`;
-    case "cancelled": {
-      const reason = typeof detail.reason === "string" ? ` — ${detail.reason}` : "";
-      return `Cancelled by ${event.actor}: ${count(detail.cancelled)} pending withdrawn, ${count(detail.running)} left running${reason}`;
-    }
-    case "completed":
-      return "Every task settled: the plan is complete";
-    default:
-      return `${event.kind} (${event.actor})`;
-  }
-}
 
 function TaskRow({ task, depth }: { task: PlanTaskView; depth: number }) {
   const pr = task.result?.prUrl;
@@ -44,6 +34,11 @@ function TaskRow({ task, depth }: { task: PlanTaskView; depth: number }) {
     >
       <div className="flex flex-wrap items-center gap-2">
         <PlanTaskStatusPill status={task.status} />
+        {task.blockedBy ? (
+          <span data-testid="blocked-pill">
+            <StatusPill tone="danger">blocked by {task.blockedBy.join(", ")}</StatusPill>
+          </span>
+        ) : null}
         <span className="font-medium">{task.title}</span>
         <code className="text-xs text-muted-foreground">{task.localId}</code>
         <span className="text-xs text-muted-foreground">{task.repo}</span>
@@ -81,12 +76,17 @@ function TaskRow({ task, depth }: { task: PlanTaskView; depth: number }) {
 export function PlanDetail({
   plan,
   onCancel,
+  onTogglePause,
+  onAnswer,
   cancelNotice,
   cancelDisabled,
   cancelHint,
 }: {
   plan: PlanView;
   onCancel?: () => void;
+  /** Pause the supervisor, or resume it when the plan is paused. */
+  onTogglePause?: () => void;
+  onAnswer?: AnswerHandler;
   cancelNotice?: string | null;
   cancelDisabled?: boolean;
   cancelHint?: string;
@@ -100,20 +100,46 @@ export function PlanDetail({
         <span className="text-sm tabular-nums text-muted-foreground">
           {progressLabel(plan.progress)}
         </span>
-        {open && onCancel ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className="ml-auto"
-            disabled={cancelDisabled}
-            title={cancelHint}
-            onClick={onCancel}
-          >
-            Cancel plan
-          </Button>
-        ) : null}
+        {plan.paused ? <StatusPill tone="warning">paused</StatusPill> : null}
+        <div className="ml-auto flex items-center gap-2">
+          {plan.status === "active" && onTogglePause ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={cancelDisabled}
+              title={cancelHint}
+              onClick={onTogglePause}
+            >
+              {plan.paused ? "Resume supervisor" : "Pause supervisor"}
+            </Button>
+          ) : null}
+          {open && onCancel ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={cancelDisabled}
+              title={cancelHint}
+              onClick={onCancel}
+            >
+              Cancel plan
+            </Button>
+          ) : null}
+        </div>
       </header>
+      {plan.status === "active" ? (
+        <p data-testid="supervisor-usage" className="text-xs text-muted-foreground">
+          Supervisor: {plan.supervisor.turns} of {plan.supervisor.maxTurns} turns used
+          {plan.paused ? " · paused: no retries or turns until resumed" : ""}
+        </p>
+      ) : null}
+      <QuestionCards
+        questions={plan.questions}
+        onAnswer={onAnswer}
+        disabled={cancelDisabled}
+        hint={cancelHint}
+      />
       {cancelNotice ? (
         <p role="status" className="text-xs text-muted-foreground">
           {cancelNotice}
@@ -146,7 +172,11 @@ export function PlanDetail({
         <h3 className="text-xs font-semibold uppercase text-muted-foreground">Timeline</h3>
         <ol className="space-y-1 text-xs">
           {plan.events.map((event) => (
-            <li key={event.id} className="flex gap-3">
+            <li
+              key={event.id}
+              data-supervisor={isSupervisorAction(event) ? "true" : undefined}
+              className={`flex gap-3 ${isSupervisorAction(event) ? "text-foreground" : "text-muted-foreground"}`}
+            >
               <time
                 className="w-28 shrink-0 text-muted-foreground"
                 dateTime={new Date(event.at).toISOString()}
@@ -177,10 +207,30 @@ function LivePlan({ planId }: { planId: string }) {
     setBusy(false);
     refresh();
   };
+  const togglePause = async () => {
+    setBusy(true);
+    const result = await (data.paused ? resumePlan(planId) : pausePlan(planId));
+    setNotice(
+      result.ok
+        ? data.paused
+          ? "Supervisor resumed"
+          : "Supervisor paused"
+        : `Could not ${data.paused ? "resume" : "pause"}: ${result.error}`,
+    );
+    setBusy(false);
+    refresh();
+  };
+  const answer: AnswerHandler = async (questionId, text) => {
+    const result = await answerQuestion(planId, questionId, text);
+    refresh();
+    return result.ok ? null : result.error;
+  };
   return (
     <PlanDetail
       plan={data}
       onCancel={() => void cancel()}
+      onTogglePause={() => void togglePause()}
+      onAnswer={answer}
       cancelNotice={notice}
       cancelDisabled={busy || !gate.allowed}
       cancelHint={gate.hint}

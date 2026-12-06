@@ -18,6 +18,8 @@ export const NOTIFICATION_KINDS = [
   "source_unhealthy",
   "internal_error",
   "harness_limit_cleared",
+  "plan_question",
+  "plan_blocked",
 ] as const;
 
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
