@@ -99,7 +99,7 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
   deriveMergeability = false;
   /** PR conversation comments served by the repo-wide `issues/comments?since=` feed. */
   feedIssueComments: FakeFeedIssueComment[] = [];
-  /** State the served PR reports; `"merged"` also sets the base fake's merged flag. */
+  /** State the served PR reports (`"closed"` and `"merged"` both serve `state: "closed"`; merged sets `merged`). */
   pullState: "open" | "closed" | "merged" = "open";
   /** Head repository the served PR reports (a fork PR differs from {@link slug}). */
   headRepoFullName: string | undefined;
@@ -107,6 +107,8 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
   prAuthor: string | undefined;
   /** Logins whose collaborator permission is `read` instead of `write`. */
   readOnlyLogins = new Set<string>();
+  /** Logins whose collaborator permission was probed, in request order. */
+  permissionProbes: string[] = [];
   private readonly failedStatuses = new Map<string, FakeFailedStatus[]>();
   private readonly failedRuns = new Map<string, FakeWorkflowRun[]>();
   created: { title: string; body: string; head: string; base: string } | undefined;
@@ -266,7 +268,9 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
   private permissionRoute(request: Request, rest: string): Response | undefined {
     const collaborator = /^\/collaborators\/([^/]+)\/permission$/.exec(rest);
     if (request.method !== "GET" || !collaborator) return undefined;
-    const level = this.readOnlyLogins.has(decodeURIComponent(collaborator[1]!)) ? "read" : "write";
+    const login = decodeURIComponent(collaborator[1]!);
+    this.permissionProbes.push(login);
+    const level = this.readOnlyLogins.has(login) ? "read" : "write";
     return Response.json({ permission: level, role_name: level });
   }
 
@@ -321,7 +325,7 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
 
   private pullOverridden(): boolean {
     return (
-      this.pullState === "closed" ||
+      this.pullState !== "open" ||
       this.headRepoFullName !== undefined ||
       this.prAuthor !== undefined
     );
@@ -450,7 +454,9 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
   private listPulls(url: URL): Response {
     const head = url.searchParams.get("head");
     const matches = !head || head.endsWith(`:${this.pr.headRef}`);
-    return Response.json(matches && !this.merged ? [this.fullPull()] : []);
+    return Response.json(
+      matches && !this.merged && this.pullState === "open" ? [this.fullPull()] : [],
+    );
   }
 
   private fullPull(): Record<string, unknown> {

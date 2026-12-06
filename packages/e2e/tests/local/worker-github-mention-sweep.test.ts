@@ -210,13 +210,19 @@ cliTest(
     );
     await worker.waitFor(
       "both mentions to be swept",
-      () => (worker.logs.includes("skipping mention on fork PR") ? true : undefined),
+      () =>
+        github.permissionProbes.includes("e2e-outsider") &&
+        worker.logs.split("skipping mention on fork PR").length - 1 >= 2
+          ? true
+          : undefined,
       30_000,
     );
     await Bun.sleep(QUIET_MS);
     expect(github.comments.length, detail()).toBe(1);
     expect(github.comments[0]!.body).toContain("fork");
     expect(collaboratorMention.id).toBeGreaterThan(0);
+    expect(github.permissionProbes, detail()).toContain("e2e-outsider");
+    expect(github.comments[0]!.body, detail()).not.toContain("e2e-outsider");
     expect(reviewRuns(), detail()).toBe(0);
     expect(mentionRuns(), detail()).toBe(0);
     expect(fixture.remoteSha(HUMAN_BRANCH)).toBe(headBefore);
