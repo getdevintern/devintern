@@ -340,7 +340,7 @@ const WORKER_INIT_USAGE = [
   "the 14-day free Worker Pilot, no card required), 1 a check failed or the input was",
   "invalid. A rejected credential, query, or repository is never saved.",
   "",
-  "Secrets are never accepted as flags. See https://devintern.com/docs/code/worker#non-interactive-setup",
+  "Secrets are never accepted as flags. See https://devintern.com/docs/code/worker-setup",
 ].join("\n");
 
 /** `worker init --non-interactive`: flag-driven setup plus doctor checks. */

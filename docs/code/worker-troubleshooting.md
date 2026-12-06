@@ -174,7 +174,7 @@ If the remote refuses the push itself (the failure reads `Push of '<branch>' rej
 
 ## Restart the worker without interrupting a long run
 
-After upgrading or rebuilding DevIntern, run `devintern worker restart --when-idle`. It holds new work, lets running jobs finish, then restarts on the binary currently on disk; queued work resumes afterwards. Add `--timeout <seconds>` (default 3600, maximum 86400) to cap how long it waits: past the timeout the worker releases the hold and keeps running, and the command exits `1`. When no worker is running the command exits `1` and does not start one. For an immediate restart, use `devintern worker service restart`. See [Restart without interrupting jobs](./worker.md#restart-without-interrupting-jobs).
+After upgrading or rebuilding DevIntern, run `devintern worker restart --when-idle`. It holds new work, lets running jobs finish, then restarts on the binary currently on disk; queued work resumes afterwards. Add `--timeout <seconds>` (default 3600, maximum 86400) to cap how long it waits: past the timeout the worker releases the hold and keeps running, and the command exits `1`. When no worker is running the command exits `1` and does not start one. For an immediate restart, use `devintern worker service restart`. See [Restart without interrupting jobs](./worker-service.md#restart-without-interrupting-jobs).
 
 ## `worker status` says `unknown` inside a sandbox
 

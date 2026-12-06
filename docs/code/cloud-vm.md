@@ -57,7 +57,7 @@ echo 'LICENSE_KEY=CODE-XXXX-XXXX-XXXX-XXXX' >> ~/.devintern/.env
 
 Some providers' IP ranges are blocked by the license server's firewall. From 2.35.0 DevIntern handles this automatically.
 
-To use the Worker Pilot instead, pass `--sign-in github` in the next step and open the printed address on your computer ([Signing in without a terminal](./worker.md#signing-in-without-a-terminal)).
+To use the Worker Pilot instead, pass `--sign-in github` in the next step and open the printed address on your computer ([Signing in without a terminal](./worker-setup.md#signing-in-without-a-terminal)).
 
 ## 5. Set up the worker and start the service
 
@@ -69,7 +69,7 @@ export GITHUB_TOKEN=...
 devintern worker init --non-interactive --tracker github --repo-from-cwd --start
 ```
 
-`--start` installs and starts the background service when every check passes. Flags for other trackers and credential files are in [Non-interactive setup](./worker.md#non-interactive-setup). To install the service later, run `devintern worker service install` ([Running as a service](./worker.md#running-as-a-service)).
+`--start` installs and starts the background service when every check passes. Flags for other trackers and credential files are in [Non-interactive setup](./worker-setup.md). To install the service later, run `devintern worker service install` ([Running as a service](./worker-service.md)).
 
 The service keeps running after you log out and starts at boot. That needs lingering for the user; if `worker service install` prints `sudo loginctl enable-linger <user>`, run it once.
 
