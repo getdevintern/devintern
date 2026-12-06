@@ -16,7 +16,7 @@
     "test": "bun test"
   },
   "dependencies": {
-    "@supabase/supabase-js": "^2.104.1"
+    "@supabase/supabase-js": "^2.119.2"
   },
   "devDependencies": {
     "@types/bun": "1.4.0",
