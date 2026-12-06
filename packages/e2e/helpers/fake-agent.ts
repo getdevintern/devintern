@@ -510,6 +510,33 @@ if (mode === "hook-fix") {
   }
   process.exit(0);
 }
+// Stacked-dependency coverage: a task whose prompt carries `E2ESTACKFILE<TOKEN>`
+// (alphanumeric) writes its own `src/stack-<token>.ts` instead of editing the
+// greeting, so a task branched from another task's branch (which already
+// changed the greeting) still produces a distinct, non-conflicting commit.
+const stackFile =
+  mode === "implement" ? /E2ESTACKFILE([A-Z0-9]+)/.exec(agentInput)?.[1] : undefined;
+if (stackFile) {
+  writeFileSync(
+    `src/stack-${stackFile.toLowerCase()}.ts`,
+    `export const stack = "${stackFile}";\n`,
+  );
+  console.log(`<!-- devintern:summary:start -->
+## Why
+The fixture needs a stacked change.
+## What changed
+Added src/stack-${stackFile.toLowerCase()}.ts.
+## Scope
+One new file.
+## Tradeoffs
+None.
+## Blast Radius
+None.
+## Verification
+Not run.
+<!-- devintern:summary:end -->`);
+  process.exit(0);
+}
 const path = "src/greeting.ts";
 if (mode === "no-change") {
   console.log(
