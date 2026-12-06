@@ -13,6 +13,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { FakeGitHubWorkerPulls } from "../providers/fake-github-worker-pulls";
+import { checkedCommand } from "./process";
 import { installGitlabGitRewrite } from "./gitlab-worker-follow-up";
 import { WorkerFixture } from "./worker";
 
@@ -25,6 +26,8 @@ export interface GitHubOfflineWorkerOptions {
   workspaceToml?: string[];
   /** Derive the PR's mergeability from the bare remote (conflict scenarios). */
   deriveMergeability?: boolean;
+  /** Make the token's user a `Bot`, so the `@mention` sweep has a bot name to match. */
+  botUser?: boolean;
   /** Extra worker environment (for example `WORKER_AUTO_MERGE_QUIET_SECONDS`). */
   env?: Record<string, string>;
   /** Serve the PRs from a {@link FakeGitHubWorkerPulls} subclass (several PRs, for example). */
@@ -51,6 +54,7 @@ export class GitHubOfflineWorker {
     this.github =
       this.options.createFake?.(worker.remote, worker.baseBranch) ??
       new FakeGitHubWorkerPulls(worker.remote, worker.baseBranch);
+    if (this.options.botUser) this.github.userType = "Bot";
     this.github.deriveMergeability = this.options.deriveMergeability ?? false;
     const url = `https://github.com/${this.github.slug}.git`;
     const tomlPath = join(worker.workspaceDir, "workspace.toml");
@@ -71,6 +75,29 @@ export class GitHubOfflineWorker {
       NO_PROXY: "127.0.0.1,localhost,::1",
       ...this.options.env,
     });
+  }
+
+  /**
+   * Push `branch` (one commit on the base: greeting = "Hello, world!") to the
+   * bare remote and serve it as PR #7 opened by `author`, a human. The fake
+   * agent's review mode accepts exactly this content.
+   */
+  async seedHumanPr(branch: string, author = "e2e-human"): Promise<string> {
+    const { worker, github } = this;
+    const clone = join(worker.root, "human-clone");
+    const git = (...args: string[]) => checkedCommand(["git", ...args], clone, worker.env);
+    await checkedCommand(
+      ["git", "clone", "--branch", worker.baseBranch, worker.remote, clone],
+      worker.root,
+      worker.env,
+    );
+    await git("checkout", "-b", branch);
+    writeFileSync(join(clone, "src/greeting.ts"), 'export const greeting = "Hello, world!";\n');
+    await git("commit", "-am", "Human change");
+    await git("push", "origin", branch);
+    github.prAuthor = author;
+    github.servePull(branch, worker.baseBranch);
+    return this.remoteSha(branch)!;
   }
 
   /** SHA of a branch on the local bare remote, or undefined when absent. */

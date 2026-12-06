@@ -46,13 +46,29 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Real GitHub is not exercised: `mergeable` is computed lazily by GitHub and may be `null`/`unknown` after a push, which the fake never reports. Not covered: the `behind` state, a base that advances again during the run (in-run retry), a failed or exhausted conflict run, fork PR heads, `conflict_resolution_interval`, the dashboard "open window now" action, and teammate (external) PRs. The scheduled-open case waits for a cron minute boundary (up to about a minute).
 - Last reviewed: 2026-12-05
 
-### GitHub: `@mention` handling
+### GitHub: `@mention` handling (worker sweep on a human PR)
 
 - Surface: External dependency: source control
-- Status: `gap`
-- Evidence: —
-- Missing: —
-- Last reviewed: 2026-11-17
+- Status: `default`
+- Evidence: `tests/local/worker-github-mention-sweep.test.ts` (`bun run --filter @devintern/e2e test`), a real `devintern worker` whose token user is a `Bot` against `providers/fake-github-worker-pulls.ts`, with PR #7 opened by a human (head branch seeded in the local bare remote). After the worker's first sweep read the repo-wide `issues/comments?since=` and `pulls/comments?since=` feeds, a collaborator @mentions the bot in a PR conversation comment (and, in a second test, an inline review comment). Asserts: one agent run in review mode, a fast-forward push to the PR head branch (old head is an ancestor, no `--force` in the Git log), an acknowledgement on the PR (reaction or comment), a run record, and no second run, answer or push over further sweep ticks (comment id dedupe). Every scenario asserts the product called no route the fake does not serve.
+- Missing: Review-body mentions (the open-PR reviews feed), a rejected non-fast-forward push when a human moved the branch, `GITHUB_BOT_ALIASES`, a permission-denied author on an open same-repo PR, restart persistence of cursors, and retry after an interrupted or deferred run. The fake serves the feeds without pagination and answers `write` permission for everyone except logins the test marks read-only. GitHub's real responses are not exercised offline. Observed (unconfirmed intent): a worker with no task query and no injected task exits with "Workspace mode needs a task query", so these tests keep it alive with one idle injected task.
+- Last reviewed: 2026-12-06
+
+### GitHub: `@mention` on a closed or merged PR
+
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-mention-sweep.test.ts` (`bun run --filter @devintern/e2e test`), one test each for a `closed` and a `merged` PR #7. The mention gets exactly one PR comment ("This PR is already closed/merged ...") that persists over further sweep ticks, no agent run starts, no reaction is added, and the head branch is unchanged.
+- Missing: Mentions on closed PRs through the relay or `webhook serve` paths, and a mention by an author without push access on a closed PR (expected: no reply).
+- Last reviewed: 2026-12-06
+
+### GitHub: `@mention` on a fork PR and by Bot users
+
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-mention-sweep.test.ts` (`bun run --filter @devintern/e2e test`). Fork: with `head.repo.full_name` differing from the base repo, no agent run starts and the head branch is untouched. A mention by a user without push access gets no comment, and the one by a collaborator gets exactly one explanatory comment. Bot authors: mentions authored by users of type `Bot` (with and without a `[bot]` login) start no run and produce no comment, reaction or push.
+- Missing: Fork PRs where `maintainer_can_modify` is true (the product still skips them), a Bot-typed review comment or review body, and the worker's own comments carrying the `<!-- devintern` marker.
+- Last reviewed: 2026-12-06
 
 ### GitHub: `--auto-review` loop and iteration cap
 
@@ -83,7 +99,7 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 Priority numbers are the global ranking from the
 [index](../coverage-matrix.md#priority-backlog); lower runs first.
 
-- Priority 5: GitHub worker parity: ~~review polling~~, ~~CI repair~~, ~~conflict resolution~~, mention.
+- Priority 5: GitHub worker parity: ~~review polling~~, ~~CI repair~~, ~~conflict resolution~~, ~~mention~~.
 
 ## Test notes
 
@@ -115,3 +131,9 @@ Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devint
 Use the same worker harness as the review-polling and auto-merge files (`helpers/github-offline-worker.ts`, whose `openAgentPr()` runs one task to PR #7 and `workspaceToml` sets `[workspace]` keys). `providers/fake-github-worker-pulls.ts` adds `failCommitStatus(sha, context)` and `failWorkflowRun(sha, name, log)`, which serve the combined status, `actions/runs?head_sha=`, jobs and job logs for a failing head SHA only (with ETag/304) and answer the startup CI-permission probe. `deriveMergeability` makes `mergeable` / `mergeable_state` follow the bare remote. The deterministic fake agent recognizes CI-fix runs by `E2E_CI_FIX_MARKER` in the failing check's name or log, and conflict runs by the bundled conflict prompt. Each test has its own HOME, workspace, queue database, bare repository and per-run fake token; nothing reaches the network, and the worker, fake and temporary directories are torn down after each test. The CI file takes about 55 s and the conflict file about 70 s.
 
 Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test tests/local/worker-github-ci-repair.test.ts` from `packages/e2e`). Prerequisites: none beyond the built CLI and Git 2.38+ (`git merge-tree --write-tree`); the files skip when `packages/code/dist/index.js` is missing.
+
+### `tests/local/worker-github-mention-sweep.test.ts` (default offline suite)
+
+Runs the built CLI as a long-lived `devintern worker` (`GitHubOfflineWorker` with `botUser: true`, so `GET /user` reports a `Bot` and the `@e2e-bot` mention has a bot name to match) against `providers/fake-github-worker-pulls.ts`. The fake serves the repo-wide `issues/comments?since=` and `pulls/comments?since=` feeds, single-comment lookups, collaborator permission (`readOnlyLogins` downgrades a login), and a human-authored PR #7 whose head branch `seedHumanPr()` pushes to the bare remote; `pullState`, `headRepoFullName` and `prAuthor` change what `GET pulls/7` reports (closed, merged, fork). The worker is kept alive by one injected idle task (`E2E_NO_CHANGE`, which opens no PR); the tests wait until its first sweep read both feeds, because the cursors start then, and only then create the mention. Each test has its own HOME, workspace, queue database, bare repository and per-run fake token; nothing reaches the network, and the worker, fake and temporary directories are torn down after each test. About 40 s for the six tests.
+
+Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test tests/local/worker-github-mention-sweep.test.ts` from `packages/e2e`). Prerequisites: none beyond the built CLI; the file skips when `packages/code/dist/index.js` is missing.
