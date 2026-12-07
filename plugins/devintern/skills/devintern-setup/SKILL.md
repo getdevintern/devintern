@@ -105,7 +105,7 @@ Stdout is `schema` `devintern.worker-init`, `version` 1. Read:
 | `run-foreground` | init, doctor, `service install` | No background service can run on this host (no systemd user session, as in most containers, CI runners and WSL without systemd); it replaces `service`. Do not run it yourself (the foreground worker blocks and is the user's to start): give the user `command` (`devintern worker`) with the `message` (tmux or screen, or `sudo loginctl enable-linger $USER` where a systemd user session is the fix), and do not run `service install` |
 | `check-worker` | doctor | This process cannot see the worker (sandbox or another PID namespace); run `command` on the host or ask the user, and do not install the service |
 | `connect` | init | Optional relay pairing (step 6); only when already signed in and not paired |
-| `try-first-task` | init, doctor | Optional, last: queues a small docs-only sample task with `worker add` so the user can watch a first run. It opens a PR, so ask the user before running it |
+| `try-first-task` | init, doctor | Optional, last, offered once ready while nothing matches the query: queues a small docs-only sample task with `worker add` so the user can watch a first run. It opens a PR, so ask the user before running it |
 
 `service`, `run-foreground`, `check-worker` and `connect` are withheld while a check fails. Doctor gives `check-worker` in place of `service` when the `Worker` check warns, and `run-foreground` when the host has no service manager. `service` is left out once `--start` installed the service or deferred it to the sign-in, and `connect` while a sign-in is pending (completing it pairs the relay).
 

@@ -45,6 +45,8 @@ export interface ReadinessCheck {
   hint?: string;
   /** Indented per-item lines (e.g. one per harness chain entry). */
   items?: string[];
+  /** Tasks a `query` check's dry run found; absent when it was skipped or failed. */
+  matches?: number;
 }
 
 export interface ReadinessUserLike {
