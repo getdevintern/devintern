@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { createElement } from "react";
+import { createElement, StrictMode } from "react";
 import type { ReactElement } from "react";
 
 import { AssistantHarness } from "@/components/assistant/assistant-fixtures.test-helpers";
@@ -141,6 +141,15 @@ test("with plans the composer is one line above the table", async () => {
   expect(page.body.textContent).not.toContain("devintern mcp");
 });
 
+test("Ask about this plan says why it is disabled", async () => {
+  page = new AssistantHarness(backend());
+  await page.render(
+    withAccess("read", createElement(AskAboutPlan, { planId: "plan_1", title: "Retries" })),
+  );
+  expect(page.button("Ask about this plan")?.disabled).toBe(true);
+  expect(page.body.textContent).toContain("read-only access");
+});
+
 test("Ask about this plan opens the assistant with the plan as context", async () => {
   page = new AssistantHarness(backend());
   const requests = listen();
@@ -154,16 +163,63 @@ test("Ask about this plan opens the assistant with the plan as context", async (
   ]);
 });
 
+const launcherWithComposer = () =>
+  createElement(
+    "div",
+    null,
+    createElement(AssistantLauncher, { route: { view: "plans" } }),
+    createElement(OrchestratorComposer),
+  );
+
+const sends = () => page!.writes().filter((call) => call.url === "/api/assistant/chat");
+
+test("a request is sent once under StrictMode", async () => {
+  page = new AssistantHarness(backend());
+  await page.render(createElement(StrictMode, null, launcherWithComposer()));
+  await page.type(page.body.querySelector("form textarea"), "Add checkout retries");
+  await page.click(page.button("Plan it"));
+  await page.settle();
+  await page.settle();
+  expect(sends()).toHaveLength(1);
+});
+
+test("a usage limit keeps the request in the composer", async () => {
+  const limited = { ...ENABLED, limitedUntil: Date.now() + 3_600_000 };
+  page = new AssistantHarness(backend(() => Response.json(limited)));
+  const requests = listen();
+  await page.render(createElement(OrchestratorComposer));
+  await page.type(textarea(), "Add checkout retries");
+  expect(page.button("Plan it")?.disabled).toBe(true);
+  expect(page.body.textContent).toContain("usage limit resets");
+  expect(textarea().value).toBe("Add checkout retries");
+  expect(requests).toEqual([]);
+});
+
+test("a limit hit after the composer was checked leaves the request in the drawer", async () => {
+  let status: object = ENABLED;
+  page = new AssistantHarness(backend(() => Response.json(status)));
+  await page.render(launcherWithComposer());
+  await page.type(page.body.querySelector("form textarea"), "Add checkout retries");
+  status = { ...ENABLED, limitedUntil: Date.now() + 3_600_000 };
+  await page.click(page.button("Plan it"));
+  await page.settle();
+  await page.settle();
+
+  const drawerInput = () =>
+    document.querySelector<HTMLTextAreaElement>(".assistant-panel textarea")?.value;
+  expect(drawerInput()).toBe("Add checkout retries");
+  await page.click(page.button("Chats"));
+  await page.settle();
+  await page.click(page.button("Chats"));
+  await page.settle();
+  await page.settle();
+  expect(drawerInput()).toBe("Add checkout retries");
+  expect(sends()).toHaveLength(0);
+});
+
 test("a submitted request is sent once, in a new chat, even after the drawer was used", async () => {
   page = new AssistantHarness(backend());
-  await page.render(
-    createElement(
-      "div",
-      null,
-      createElement(AssistantLauncher, { route: { view: "plans" } }),
-      createElement(OrchestratorComposer),
-    ),
-  );
+  await page.render(launcherWithComposer());
   // The drawer already shows a chat, which must not receive the request.
   await page.click(page.button(/^Assistant/));
   await page.settle();
@@ -175,7 +231,6 @@ test("a submitted request is sent once, in a new chat, even after the drawer was
   await page.settle();
   await page.settle();
 
-  const sends = () => page!.writes().filter((call) => call.url === "/api/assistant/chat");
   expect(sends()).toHaveLength(1);
   const sent = sends()[0]!.body as {
     id: string;

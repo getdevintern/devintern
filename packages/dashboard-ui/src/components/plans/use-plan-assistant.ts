@@ -6,9 +6,11 @@
 
 import { useAssistantStatus } from "@/components/assistant/use-assistant-status";
 import { accessAllows, useAccess } from "@/lib/access";
+import { isPaused, pausedMessage } from "@/lib/assistant-api";
 
 export type PlanAssistant =
-  | { state: "ready" }
+  /** `paused` is the usage-limit notice while the assistant takes no messages. */
+  | { state: "ready"; paused: string | null }
   /** The status probe has not answered yet. */
   | { state: "checking" }
   /** Not served by this dashboard, disabled, or unreachable. */
@@ -27,7 +29,11 @@ export function usePlanAssistant(): PlanAssistant {
       reason: "Planning uses the workspace assistant, which needs admin access.",
     };
   }
-  if (status?.enabled) return { state: "ready" };
+  if (status?.enabled) {
+    const { limitedUntil } = status;
+    const paused = limitedUntil !== undefined && isPaused(status, Date.now());
+    return { state: "ready", paused: paused ? pausedMessage(limitedUntil) : null };
+  }
   if (!status && !error) return { state: "checking" };
   return { state: "not-set-up", reason: "The assistant is not set up." };
 }

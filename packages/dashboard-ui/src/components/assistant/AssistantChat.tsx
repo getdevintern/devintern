@@ -54,8 +54,8 @@ export interface AssistantChatProps {
   autoFocus?: boolean;
   /** Put this text in the composer when its `seq` changes (a Discuss button). */
   draft?: ComposerDraft | null;
-  /** Called once a `send` draft was sent (or kept in the composer while paused). */
-  onDraftSent?: () => void;
+  /** Called once a `send` draft was sent, or `held` in the composer while paused. */
+  onDraftSent?: (held: boolean) => void;
 }
 
 /** Grows whenever the visible conversation does, to keep it scrolled down. */
@@ -165,28 +165,33 @@ function useComposerDraft(
     setInput: (text: string) => void;
     send: (text: string) => void;
     paused: boolean;
-    onSent?: () => void;
+    onSent?: (held: boolean) => void;
   },
 ): void {
   const latest = useRef(options);
   latest.current = options;
-  // Survives StrictMode's double effects, so a draft is sent once.
+  // A draft is sent once, however often the effect runs for it.
   const sent = useRef<number | null>(null);
   const seq = draft?.seq;
   const text = draft?.text;
   const autoSend = draft?.send === true;
   useEffect(() => {
     if (seq === undefined || !text) return;
-    const { setInput, send, paused, onSent } = latest.current;
     if (!autoSend) {
-      setInput(text);
+      latest.current.setInput(text);
       return;
     }
     if (sent.current === seq) return;
-    sent.current = seq;
-    if (paused) setInput(text);
-    else send(text);
-    onSent?.();
+    // Deferred: StrictMode's simulated unmount stops the chat, which would
+    // cancel a message sent straight from the effect.
+    const timer = setTimeout(() => {
+      const { setInput, send, paused, onSent } = latest.current;
+      sent.current = seq;
+      if (paused) setInput(text);
+      else send(text);
+      onSent?.(paused);
+    }, 0);
+    return () => clearTimeout(timer);
   }, [seq, text, autoSend]);
 }
 
