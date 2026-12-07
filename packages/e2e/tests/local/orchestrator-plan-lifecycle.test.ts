@@ -95,7 +95,24 @@ cliTest(
       });
       expect(await cliRuns(worker, b)).toHaveLength(0);
 
-      const waited = await waitForPlan(client, { planId, timeoutSeconds: 150 });
+      // The worker must publish on its own. `wait_for_plan` also publishes a
+      // missing report, so only read-only surfaces run until both exist.
+      const published = await pollCli(
+        worker,
+        "the worker to report the completed plan",
+        async () => {
+          const shown = (await cliReadJson(worker, ["plans", "show", planId])) as PlanDoc;
+          // The notification is written after the report, so wait for both.
+          const notified = notificationRows(worker.dbPath).some(
+            (row) => row.group_key === `plan_report:${planId}`,
+          );
+          return shown.report && notified ? shown : undefined;
+        },
+        150_000,
+      );
+      expect(published).toMatchObject({ status: "completed", report: { outcome: "completed" } });
+
+      const waited = await waitForPlan(client, { planId, timeoutSeconds: 60 });
       expect(waited).toMatchObject({ reason: "completed", timedOut: false, status: "completed" });
 
       const [aRun] = await waitForSettledRun(worker, a);
@@ -126,11 +143,8 @@ cliTest(
       ]) {
         expect(report).toContain(text);
       }
+      expect(published.report!.markdown).toBe(report);
       expect(waited.report).toBe(report);
-      expect(await cliReadJson(worker, ["plans", "show", planId])).toMatchObject({
-        status: "completed",
-        report: { outcome: "completed", markdown: report },
-      });
 
       // A second plan completing proves the supervisor made later passes.
       const later = await proposePlan(client, {
