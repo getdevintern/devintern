@@ -4,7 +4,7 @@ description: "Use local markdown files as task input for @devintern/code, no tas
 section: "Automation"
 order: 6
 sidebarHidden: true
-dateModified: 2026-12-02
+dateModified: 2026-12-07
 ---
 
 # Markdown File Tasks
@@ -33,7 +33,7 @@ An argument ending in `.md` or containing a path separator is treated as a file;
 | `TASK_TRACKER`       | Yes      | `markdown`                          |
 | `MARKDOWN_TASKS_DIR` | Yes      | Directory that holds the task files |
 
-`devintern init` and `devintern worker init` (including `--non-interactive`) create the folder when it does not exist yet, so you can accept the suggested `./tasks` and add task files afterwards. With `--non-interactive`, `--repo-from-cwd` (or a registered checkout) and no `MARKDOWN_TASKS_DIR`, setup uses `./tasks` in the checkout.
+`devintern init` and `devintern worker init` (including `--non-interactive`) create the folder when it does not exist yet, so you can accept the suggested `./tasks` and add task files afterwards. With `--non-interactive`, `--repo-from-cwd` (or a registered checkout) and no `MARKDOWN_TASKS_DIR`, setup uses `./tasks` in the checkout. Without `--task-query`, a new workspace picks up `status=todo` files.
 
 ```bash
 devintern my-feature --create-pr   # resolves {MARKDOWN_TASKS_DIR}/my-feature.md, or a file whose key: is my-feature

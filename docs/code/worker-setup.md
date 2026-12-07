@@ -4,7 +4,7 @@ sidebarLabel: "Worker Headless Setup"
 description: "Use when setting up the worker non-interactively with flags (coding agents, scripts, SSH) or signing in to the Worker Pilot on a host without a terminal."
 section: "Automation"
 order: 2.1
-dateModified: 2026-12-06
+dateModified: 2026-12-07
 ---
 
 # Worker Setup Without a Terminal
@@ -21,7 +21,7 @@ devintern worker init --non-interactive --tracker jira \
   --task-query 'project = APP AND labels = devintern' --repo-from-cwd --json
 ```
 
-Without a tracker account, point `MARKDOWN_TASKS_DIR` at an existing folder of [Markdown task files](./markdown-tasks.md): `MARKDOWN_TASKS_DIR=/abs/path/tasks devintern worker init --non-interactive --tracker markdown --task-query '<filter>' --repo-from-cwd`. A relative path is saved as an absolute path, resolved from the current directory.
+Without a tracker account, point `MARKDOWN_TASKS_DIR` at an existing folder of [Markdown task files](./markdown-tasks.md): `MARKDOWN_TASKS_DIR=/abs/path/tasks devintern worker init --non-interactive --tracker markdown --repo-from-cwd`. The query is `status=todo` unless you pass `--task-query`. A relative path is saved as an absolute path, resolved from the current directory.
 
 It writes `[defaults].tracker` and `task_query`, registers the current repository, and saves the tracker credentials to the workspace `.env`. A new workspace gets the same recommended worker settings as the interactive wizard (no CI repair, automatic conflict resolution, task pickup at any hour, no Sentry); an existing workspace keeps its own. `--customize` is for the wizard only. It then checks the credentials and runs the same checks as `worker doctor`: a dry run of the query (0 matches is a warning), repository access, license, agent harness, and sandbox. The text output lists agent CLI and sandbox problems first; the `--json` document is unchanged. It never prompts or opens a browser. With `--sign-in <method>` it starts the Worker Pilot sign-in when one is needed (see [Signing in without a terminal](#signing-in-without-a-terminal)); the `worker login --complete` that finishes it also pairs the relay. With `--start` it installs and starts the [background service](./worker-service.md) when the checks pass, the same as `worker service install`; when only signing in is left, it records that, and the `worker login` that finishes the sign-in (within 30 minutes) installs and starts it. Running `worker init` again without `--start`, or `worker service uninstall`, cancels that request. Without `--start` the service stays a next step.
 
@@ -38,7 +38,7 @@ devintern worker login --complete '<address>' --json   # signs in, pairs the rel
 | ------------------- | ------------------ | ----------------------------------------------------------------------------------------------------- |
 | `--non-interactive` | off                | Use flags instead of prompts                                                                           |
 | `--tracker <id>`    | existing tracker   | `jira`, `linear`, `github`, `gitlab`, `azure-devops`, `asana`, `trello`, or `markdown`. Required for a new workspace |
-| `--task-query <q>`  | existing query, else open tickets labeled `devintern` | Ready-tasks query in the tracker's language. Without it, a new workspace picks up open tickets labeled `devintern` (see the table below). Required for `asana` and `markdown`, which have no default |
+| `--task-query <q>`  | existing query, else open tickets labeled `devintern` | Ready-tasks query in the tracker's language. Without it, a new workspace gets the tracker's default (see the table below). Required for `asana`, which has none |
 | `--repo-from-cwd`   | off                | Register the Git repository in the current directory, using its `origin` remote (any host), the same way `worker add-repo` does: its `.devintern-code/.env` is imported and a routing rule is seeded from its default project. The clone's recorded remote default branch (`origin/HEAD`) is saved as `default_branch` (the base for task worktrees and task PRs); if the checkout is on another branch, the output says how to target it |
 | `--env-file <path>` | none               | Read credentials from this file (must be mode `0600`) and save them to the workspace `.env`. The file is left in place, and the output says it can be deleted |
 | `--remove-env-file` | off                | Delete the `--env-file` once its values are saved. Never deleted when the command fails |
@@ -49,7 +49,7 @@ devintern worker login --complete '<address>' --json   # signs in, pairs the rel
 | `--no-relay`        | off                | Leave relay pairing out: no `connect` next step, and the completing `worker login` skips pairing |
 | `--json`            | off                | Print one JSON document on stdout instead of text                                                     |
 
-**Default query.** Without `--task-query`, the worker picks up open tickets with the `devintern` label (a tag in Azure DevOps). The `--json` output's `taskQuery` shows the query that was saved.
+**Default query.** Without `--task-query`, the worker picks up open tickets with the `devintern` label (a tag in Azure DevOps), or `status=todo` task files for Markdown. The `--json` output's `taskQuery` shows the query that was saved.
 
 | Tracker                 | Default query                                                                                     |
 | ----------------------- | ------------------------------------------------------------------------------------------------- |
@@ -58,7 +58,8 @@ devintern worker login --complete '<address>' --json   # signs in, pairs the rel
 | `linear`                | `{"labels":{"name":{"eqIgnoreCase":"devintern"}},"state":{"type":{"nin":["completed","canceled"]}}}` |
 | `azure-devops`          | Work items in the project tagged `devintern` that are not Closed, Done, or Removed               |
 | `trello`                | `label:devintern is:open`                                                                         |
-| `asana`, `markdown`     | none: pass `--task-query`                                                                         |
+| `markdown`              | `status=todo`                                                                                     |
+| `asana`                 | none: pass `--task-query`                                                                         |
 
 With the default query on GitHub or GitLab, setup checks for the label and warns if it is missing (`label` check); pass `--create-label` to create it. Jira and Azure DevOps create the label or tag the first time you add it to a ticket. In Linear and Trello, create the `devintern` label yourself.
 

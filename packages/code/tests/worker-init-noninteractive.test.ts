@@ -434,7 +434,7 @@ describe("runNonInteractiveWorkerInit", () => {
   test("a missing MARKDOWN_TASKS_DIR is named as the task folder with an absolute-path example", async () => {
     const markdown = await run({ tracker: "markdown" });
     expect(markdown.error).toBe(
-      "missing: --task-query, MARKDOWN_TASKS_DIR. Pass the flags, and set credentials in the " +
+      "missing: MARKDOWN_TASKS_DIR. Pass the flags, and set credentials in the " +
         "environment or in a file passed with --env-file <path> (mode 0600). MARKDOWN_TASKS_DIR " +
         "is the folder that holds the Markdown task files; set it to an absolute path, for " +
         "example MARKDOWN_TASKS_DIR=$PWD/tasks.",
