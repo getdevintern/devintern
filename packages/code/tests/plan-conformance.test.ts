@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
@@ -257,6 +257,34 @@ async function pass(supervisor: PlanSupervisor): Promise<void> {
 const kinds = (planId: string) => readPlanView(dir, planId, 500)!.events.map((e) => e.kind);
 
 describe("conformance review", () => {
+  test("a large diff reaches the reviewer whole, as a file in its turn directory", async () => {
+    enqueueDefaultPlan();
+    const diff = [
+      "diff --git a/src/big.ts b/src/big.ts",
+      "+x".repeat(100_000),
+      "diff --git a/tests/retry.test.ts b/tests/retry.test.ts",
+      "+last line of the diff",
+    ].join("\n");
+    let path = "";
+    let seen = "";
+    const { supervisor, turns } = makeSupervisor(
+      (spec) => {
+        path = join(spec.cwd, "pr.diff");
+        seen = readFileSync(path, "utf8");
+        says(spec, CONFORMS);
+      },
+      { fetchDiff: async () => diff },
+    );
+    finishNext(API_PR);
+    await pass(supervisor);
+
+    expect(seen).toBe(diff);
+    expect(turns[0]!.prompt).toContain(path);
+    expect(turns[0]!.prompt).toContain("line 3: a/tests/retry.test.ts");
+    expect(turns[0]!.prompt).not.toContain("+last line of the diff");
+    expect(existsSync(path)).toBe(false);
+  });
+
   test("a task with a PR is reviewed on its brief, the contract and the diff; a conforming verdict is stored", async () => {
     const { planId } = enqueueDefaultPlan();
     const { supervisor, turns, diffs } = makeSupervisor((spec) => says(spec, CONFORMS));
