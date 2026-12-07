@@ -110,16 +110,19 @@ describe("verdict parsing", () => {
     expect(parseConformanceVerdict(text).ok).toBe(false);
   });
 
-  test("the prompt carries the brief, the contract and the diff as untrusted data", () => {
+  test("the prompt points at the diff file instead of carrying the diff", () => {
     const prompt = buildConformancePrompt({
       plan: { id: "plan_1", title: "Checkout", goal: "Retry", contract: "Use RetryPolicy" },
       task: { localId: "api", title: "API", brief: "Add retry" },
       prUrl: API_PR,
-      diff: "+ retry()",
+      diff: "diff --git a/src/retry.ts b/src/retry.ts\n+retry()",
+      diffFile: "/tmp/turn/pr.diff",
     });
     expect(prompt).toContain("Add retry");
     expect(prompt).toContain("Use RetryPolicy");
-    expect(prompt).toContain("+ retry()");
+    expect(prompt).toContain("/tmp/turn/pr.diff");
+    expect(prompt).toContain("line 1: a/src/retry.ts");
+    expect(prompt).not.toContain("+retry()");
     expect(prompt).toContain("untrusted");
     expect(prompt).toContain(API_PR);
   });
@@ -257,7 +260,7 @@ async function pass(supervisor: PlanSupervisor): Promise<void> {
 const kinds = (planId: string) => readPlanView(dir, planId, 500)!.events.map((e) => e.kind);
 
 describe("conformance review", () => {
-  test("a large diff reaches the reviewer whole, as a file in its turn directory", async () => {
+  test("the diff reaches the reviewer whole, as a file in its turn directory", async () => {
     enqueueDefaultPlan();
     const diff = [
       "diff --git a/src/big.ts b/src/big.ts",
@@ -285,9 +288,13 @@ describe("conformance review", () => {
     expect(existsSync(path)).toBe(false);
   });
 
-  test("a task with a PR is reviewed on its brief, the contract and the diff; a conforming verdict is stored", async () => {
+  test("a task with a PR is reviewed on its brief, the contract and the diff file; a conforming verdict is stored", async () => {
     const { planId } = enqueueDefaultPlan();
-    const { supervisor, turns, diffs } = makeSupervisor((spec) => says(spec, CONFORMS));
+    let reviewed = "";
+    const { supervisor, turns, diffs } = makeSupervisor((spec) => {
+      reviewed = readFileSync(join(spec.cwd, "pr.diff"), "utf8");
+      says(spec, CONFORMS);
+    });
     finishNext(API_PR);
     await pass(supervisor);
 
@@ -295,7 +302,9 @@ describe("conformance review", () => {
     expect(turns).toHaveLength(1);
     expect(turns[0]!.prompt).toContain("Add retry to the API");
     expect(turns[0]!.prompt).toContain("Use `RetryPolicy` from `src/retry.ts`.");
-    expect(turns[0]!.prompt).toContain("+export const retry");
+    expect(turns[0]!.prompt).toContain("pr.diff");
+    expect(turns[0]!.prompt).not.toContain("+export const retry");
+    expect(reviewed).toContain("+export const retry");
     const view = readPlanView(dir, planId, 200)!;
     const api = view.tasks.find((task) => task.localId === "api")!;
     expect(api.conformance).toMatchObject({ verdict: "conforms", prUrl: API_PR });

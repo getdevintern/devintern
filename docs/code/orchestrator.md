@@ -100,7 +100,7 @@ Type an instruction in the panel (needs `act` access), for example "retry api, t
 
 ## Conformance review
 
-When a plan task opens a pull request, a reviewer agent checks it against the task's brief and the shared contract. It reads the brief, the contract, and the PR's diff (fetched with `gh pr diff`, so the GitHub CLI must be signed in on the worker), and returns a verdict (a large diff is handed to it as a file, so nothing is cut off):
+When a plan task opens a pull request, a reviewer agent checks it against the task's brief and the shared contract. It reads the brief, the contract, and the PR's diff (fetched with `gh pr diff`, so the GitHub CLI must be signed in on the worker), and returns a verdict (the diff is handed to it as a file, so nothing is cut off):
 
 | Verdict             | Meaning                                                              |
 | ------------------- | -------------------------------------------------------------------- |
