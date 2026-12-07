@@ -24,7 +24,6 @@ import {
   CONFORMANCE_GAPS_TRIGGER,
   CONFORMANCE_VERDICT_EVENT,
   describeGaps,
-  needsDiffFile,
   parseConformanceVerdict,
 } from "./conformance";
 import type { DiffFetcher } from "./conformance";
@@ -104,16 +103,14 @@ async function reviewOne(
     row,
     taskResultOptions(run.workspaceDir, task.repo),
   ).summary;
-  const diffFile = needsDiffFile(diff)
-    ? writeDiffFile(supervisorTurnDir(run.workspaceDir, plan.id), diff)
-    : undefined;
+  const diffFile = writeDiffFile(supervisorTurnDir(run.workspaceDir, plan.id), diff);
   const prompt = buildConformancePrompt({
     plan: { id: plan.id, title: plan.title, goal: plan.goal, contract: plan.contract },
     task: { localId: task.localId, title: task.title, brief: task.brief },
     prUrl,
     ...(report ? { report } : {}),
     diff,
-    ...(diffFile ? { diffFile } : {}),
+    diffFile,
   });
   const result = await runSupervisorTurn({
     workspaceDir: run.workspaceDir,
@@ -131,7 +128,7 @@ async function reviewOne(
     ...(run.startBridge ? { startBridge: run.startBridge } : {}),
     signal: run.signal,
   });
-  if (diffFile) rmSync(diffFile, { force: true });
+  rmSync(diffFile, { force: true });
   if (!result.ok && "usageLimit" in result) {
     run.onUsageLimit(result.usageLimit);
     return "stop";

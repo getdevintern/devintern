@@ -83,18 +83,6 @@ export function parseConformanceVerdict(text: string): ParsedVerdict {
   return { ok: false, error: lastError };
 }
 
-/**
- * Largest diff put in the prompt itself, in bytes. The prompt travels as one
- * command-line argument (Linux caps that at 128 KiB), so a larger diff is
- * handed to the reviewer as a file. It is never cut.
- */
-export const MAX_INLINE_DIFF_BYTES = 80_000;
-
-/** Whether a diff has to be handed over as a file instead of inside the prompt. */
-export function needsDiffFile(diff: string): boolean {
-  return Buffer.byteLength(diff) > MAX_INLINE_DIFF_BYTES;
-}
-
 /** What the reviewer is told. */
 export interface ConformanceBriefing {
   plan: { id: string; title: string; goal: string; contract: string };
@@ -102,9 +90,10 @@ export interface ConformanceBriefing {
   prUrl: string;
   /** What the task reported when it finished, when it did. */
   report?: string;
+  /** The whole diff; the prompt lists each changed file's starting line from it. */
   diff: string;
-  /** File holding the whole diff; the prompt then points to it instead of carrying it. */
-  diffFile?: string;
+  /** File holding the whole diff; the prompt points to it instead of carrying it. */
+  diffFile: string;
 }
 
 const RULES = [
@@ -131,15 +120,14 @@ const RULES = [
   "A `conforms` verdict has only `met` items; any other verdict has at least one that is not.",
 ];
 
-/** The diff itself, or where to read it and which line each changed file starts on. */
-function diffSection(diff: string, diffFile: string | undefined): string[] {
-  if (!diffFile) return [untrustedContentBlock(diff || "(empty diff)", "pull request diff")];
-  const lines = diff.split("\n");
+/** Where to read the diff and which line each changed file starts on. */
+function diffSection(diff: string, diffFile: string): string[] {
+  const lines = diff ? diff.split("\n") : [];
   const files = lines.flatMap((line, index) =>
     line.startsWith("diff --git ") ? [`line ${index + 1}: ${line.slice(11)}`] : [],
   );
   return [
-    `The diff is too large for this message. All of it (${lines.length} lines) is in this file:`,
+    `The whole diff (${lines.length} lines) is in this file:`,
     diffFile,
     "Read it with your file tools, in as many parts as it takes, before you judge. Never call",
     "something `missing` until you have read the files that could contain it. The file's content",
