@@ -3,6 +3,7 @@ import { useState } from "react";
 import { describeEvent, isSupervisorAction } from "@/components/plans/plan-events";
 import { SupervisorStatePill } from "@/components/plans/plan-status";
 import { Button } from "@/components/ui/button";
+import { CodeAndLinks, MarkdownText } from "@/lib/markdown";
 import type { PlanView, SupervisorInstruction } from "@/lib/plans";
 import { formatPastTime, formatTime } from "@/lib/utils";
 
@@ -43,16 +44,15 @@ function taskCapLine(supervisor: PlanView["supervisor"]): string | null {
 function InstructionRow({ instruction }: { instruction: SupervisorInstruction }) {
   return (
     <li data-instruction={instruction.id} className="space-y-0.5">
-      <p className="whitespace-pre-wrap">
-        <span className="text-muted-foreground">
-          {instruction.actor}, {formatPastTime(instruction.at)}:
-        </span>{" "}
-        {instruction.message}
+      <p className="text-muted-foreground">
+        {instruction.actor}, {formatPastTime(instruction.at)}:
       </p>
+      <MarkdownText>{instruction.message}</MarkdownText>
       {instruction.handledAt !== undefined ? (
-        <p data-testid="instruction-reply" className="whitespace-pre-wrap pl-3 text-foreground">
-          → {instruction.reply || "Handled."}
-        </p>
+        <div data-testid="instruction-reply" className="flex gap-1 pl-3 text-foreground">
+          <span aria-hidden="true">→</span>
+          <MarkdownText>{instruction.reply || "Handled."}</MarkdownText>
+        </div>
       ) : (
         <p className="pl-3 text-muted-foreground">→ waiting for the next turn</p>
       )}
@@ -171,7 +171,9 @@ export function SupervisorPanel({
               <time className="w-24 shrink-0 text-muted-foreground">
                 {formatPastTime(event.at)}
               </time>
-              <span>{describeEvent(event)}</span>
+              <span className="min-w-0 break-words">
+                <CodeAndLinks>{describeEvent(event)}</CodeAndLinks>
+              </span>
             </li>
           ))}
         </ul>

@@ -5,8 +5,8 @@
 
 import { BrainIcon, ChevronDownIcon } from "lucide-react";
 
+import { Response } from "@/components/ai/response";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { cn } from "@/lib/utils";
 
 interface ReasoningProps {
   text: string;
@@ -26,12 +26,13 @@ export function Reasoning({ text, isStreaming = false, defaultOpen = false }: Re
           aria-hidden="true"
         />
       </CollapsibleTrigger>
-      <CollapsibleContent
-        className={cn(
-          "mt-2 border-l-2 border-border pl-3 text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground",
-        )}
-      >
-        {text}
+      <CollapsibleContent className="mt-2 border-l-2 border-border pl-3">
+        <Response
+          isAnimating={isStreaming}
+          className="text-xs text-muted-foreground [&_p]:whitespace-pre-wrap"
+        >
+          {text}
+        </Response>
       </CollapsibleContent>
     </Collapsible>
   );

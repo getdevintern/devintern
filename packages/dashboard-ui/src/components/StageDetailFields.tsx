@@ -11,7 +11,7 @@ import type { ReactNode } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import type { StatusTone } from "@/components/shared";
-import { Markdown } from "@/lib/markdown";
+import { Markdown, MarkdownText } from "@/lib/markdown";
 import { cn, formatDuration } from "@/lib/utils";
 import type { DetailField, FieldValue, Issue, ReviewItem } from "@/lib/stage-detail";
 
@@ -234,9 +234,9 @@ function IssueList({ items }: { items: Issue[] }) {
         >
           <div className="font-mono text-xs text-foreground">{issue.category}</div>
           {issue.description ? (
-            <p className="max-w-[72ch] whitespace-pre-wrap break-words text-[0.8125rem] leading-[1.55] text-muted-foreground">
+            <MarkdownText className="max-w-[72ch] text-[0.8125rem] leading-[1.55] text-muted-foreground">
               {issue.description}
-            </p>
+            </MarkdownText>
           ) : null}
         </FindingRow>
       ))}
@@ -271,15 +271,15 @@ export function ReviewItemList({ items, tag }: { items: ReviewItem[]; tag?: stri
             <span className="text-xs text-subtle-foreground">{item.category}</span>
           </div>
           {item.issue ? (
-            <p className="max-w-[72ch] whitespace-pre-wrap break-words text-[0.8125rem] leading-[1.55]">
+            <MarkdownText className="max-w-[72ch] text-[0.8125rem] leading-[1.55]">
               {item.issue}
-            </p>
+            </MarkdownText>
           ) : null}
           {item.suggestion ? (
-            <p className="max-w-[72ch] whitespace-pre-wrap break-words text-[0.8125rem] leading-[1.55] text-muted-foreground">
+            <div className="max-w-[72ch] text-[0.8125rem] leading-[1.55] text-muted-foreground">
               <span className="font-medium text-foreground">Suggestion: </span>
-              {item.suggestion}
-            </p>
+              <MarkdownText>{item.suggestion}</MarkdownText>
+            </div>
           ) : null}
         </FindingRow>
       ))}
