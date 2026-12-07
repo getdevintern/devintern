@@ -40,13 +40,26 @@ function note(id: number, overrides: Record<string, unknown> = {}): Record<strin
 
 function clientFor(
   discussions: unknown[],
-  options: { mr?: Record<string, unknown>; accessLevel?: number; canPush?: boolean } = {},
+  options: {
+    mr?: Record<string, unknown>;
+    accessLevel?: number;
+    canPush?: boolean;
+    /** Access level by user id; others are not members (404). */
+    members?: Record<number, number>;
+  } = {},
 ): { client: GitLabReviewsClient; calls: Array<{ url: string; init?: RequestInit }> } {
   const calls: Array<{ url: string; init?: RequestInit }> = [];
   const fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const url = String(input);
     calls.push({ url, init });
     if (url.endsWith("/user")) return json({ id: 7, username: "devintern-bot" });
+    if (url.includes("/members/all/")) {
+      const level = options.members?.[Number(url.split("/").pop())];
+      if (options.members && level === undefined) {
+        return json({ message: "404 Not found" }, { status: 404 });
+      }
+      return json({ access_level: level ?? 30 });
+    }
     if (url.includes("/projects/acme%2Fwidgets")) {
       return json({
         id: 42,
@@ -154,6 +167,30 @@ describe("GitLabReviewsClient", () => {
     );
   });
 
+  test("only notes from Developer-or-higher members are included", async () => {
+    const outsider = { id: 900, username: "outsider" };
+    const guest = { id: 901, username: "guest" };
+    const { client } = clientFor(
+      [
+        {
+          id: "mixed",
+          individual_note: false,
+          notes: [
+            note(1),
+            note(2, { author: outsider }),
+            note(3, { author: guest, resolvable: false, position: null }),
+          ],
+        },
+      ],
+      { members: { 101: 40, 901: 10 } },
+    );
+    // note(1) is authored by user 101 (see the fixture); 900 is not a member, 901 is a Guest.
+    const context = await client.getReviewContext("acme/widgets", 17);
+    expect(context.noteIds).toEqual([1]);
+    expect(JSON.stringify(context.feedback)).not.toContain("outsider");
+    expect(JSON.stringify(context.feedback)).not.toContain("guest");
+  });
+
   test("normalizes unresolved human inline and top-level feedback", async () => {
     const { client } = clientFor([
       {
@@ -251,6 +288,7 @@ describe("GitLabReviewsClient", () => {
     const fetch = async (input: string | URL | Request): Promise<Response> => {
       const url = String(input);
       if (url.endsWith("/user")) return json({ id: 7, username: "devintern-bot" });
+      if (url.includes("/members/all/")) return json({ access_level: 30 });
       if (url.includes("/projects/acme%2Fwidgets")) {
         return json({
           id: 42,

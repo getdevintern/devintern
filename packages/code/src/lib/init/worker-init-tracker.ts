@@ -185,8 +185,13 @@ export async function defaultEnsureTracker(
   prompt: PromptFn,
   promptSecret: PromptFn,
   log: LogFn,
-  githubCliToken?: () => GitHubCliToken | null,
+  options: {
+    githubCliToken?: () => GitHubCliToken | null;
+    /** Offer "Try it on this repo first" with this tasks folder; `onChosen` runs when picked. */
+    tryMode?: { folder: string; onChosen: () => void };
+  } = {},
 ): Promise<string | null> {
+  const { githubCliToken, tryMode } = options;
   // A legacy checkout `.env` is reused once; `add-repo` merges it into the
   // workspace env in the next step.
   const projectRoot = findProjectRoot({ startDir: cwd });
@@ -233,6 +238,7 @@ export async function defaultEnsureTracker(
     // known, so a declined offer is not repeated here.
     offerPrToken: false,
     ...(githubCliToken ? { githubCliToken } : {}),
+    ...(tryMode ? { tryMode: { folder: tryMode.folder } } : {}),
     writeEnv: async (envContent) => {
       mergeIntoSharedEnv(sharedEnvPath, envContent, log);
       return sharedEnvPath;
@@ -242,6 +248,7 @@ export async function defaultEnsureTracker(
     return null;
   }
   applyEnvFile(sharedEnvPath);
+  if (result.trial) tryMode?.onChosen();
   return result.trackerId;
 }
 

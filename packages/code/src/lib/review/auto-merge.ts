@@ -953,6 +953,7 @@ async function reviewWithAgent(params: {
       : await runAgent(prompt, workDir, verbose, {
           label: MERGE_SAFETY_REVIEW_LOG_LABEL,
           origin: "auto_merge",
+          verdict: true,
         });
     if (!run.success) {
       return { kind: "failed", ran: true, message: "merge-safety agent run failed" };

@@ -21,11 +21,11 @@ Where to find the details:
 | Topic                                          | Page                                                                                       |
 | ---------------------------------------------- | ------------------------------------------------------------------------------------------ |
 | Polling, retries, and actioned tickets         | [Worker: Polling mode](./worker.md#polling-mode)                                            |
-| Installing as a systemd or launchd service     | [Worker: Running as a service](./worker.md#running-as-a-service)                            |
+| Installing as a systemd or launchd service     | [Worker: Running as a service](./worker-service.md)                            |
 | Worker Pilot and automation licenses           | [Worker: Worker Pilot and licenses](./worker.md#worker-pilot-and-licenses)                  |
 | Failure comments and crash recovery            | [Re-running a task](./worker-troubleshooting.md#re-running-a-task), [Interrupted runs](./worker-troubleshooting.md#interrupted-runs) |
 | Scheduled story-point estimation               | [Story Points Estimation](./story-points-estimation.md)                                     |
-| Sandboxing unattended agent runs               | [Sandboxing the Agent](./configuration.md#sandboxing-the-agent)                             |
+| Sandboxing unattended agent runs               | [Sandboxing the Agent](./sandboxing.md)                             |
 
 ## Working windows (quiet hours)
 

@@ -37,6 +37,10 @@ export interface RunRecord {
   id: number;
   origin: RunOrigin;
   automationId?: string;
+  /** Page chat a PR feedback request was made in (`pr_mention` runs from the dashboard). */
+  dashboardChatId?: string;
+  dashboardProposalId?: string;
+  dashboardActor?: string;
   ticketKey?: string;
   ticketUrl?: string;
   taskDescription?: string;

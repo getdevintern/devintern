@@ -125,7 +125,10 @@
   },
   "packages/code/src/lib/code-host/github/review-adapter.ts": {
     "max-lines-per-function": 1,
-    "max-params": 3
+    "max-params": 2
+  },
+  "packages/code/src/lib/code-host/github/review-mention.ts": {
+    "max-params": 1
   },
   "packages/code/src/lib/code-host/github/reviews.ts": {
     "max-lines": 1
@@ -211,10 +214,6 @@
   "packages/code/src/lib/observability/cli.ts": {
     "complexity": 1,
     "max-statements": 1
-  },
-  "packages/code/src/lib/observability/dashboard-api.ts": {
-    "complexity": 1,
-    "max-lines": 1
   },
   "packages/code/src/lib/observability/dashboard-tasks.ts": {
     "complexity": 1

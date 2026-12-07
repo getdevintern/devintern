@@ -1,0 +1,262 @@
+/**
+ * "Try it on this repo first" through `devintern worker init`: the agent
+ * proposes tasks (read-only), the chosen one runs in the foreground as an
+ * interactive run, and the worker (with its one sign-in) is offered after.
+ *
+ * Offline: the fake agent is the `claude` CLI, `origin` is a local bare
+ * repository, and a refusing proxy proves no HTTP(S) request was made.
+ */
+import { expect, test } from "bun:test";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { cliPath } from "../../helpers/fixture-workspace";
+import { proxyEnvironment, startRecordingProxy } from "../../helpers/recording-proxy";
+import type { RecordingProxy } from "../../helpers/recording-proxy";
+import { agentModes, installFakeAgent } from "../../helpers/try-mode";
+import { checkedCommand } from "../../helpers/process";
+import {
+  STACK_TRACE_PATTERNS,
+  WorkerInitFixture,
+  parseReport,
+  stripAnsi,
+} from "../../helpers/worker-init";
+
+const ptyAvailable = typeof Bun.Terminal === "function" && process.platform !== "win32";
+const ptyTest = test.skipIf(!existsSync(cliPath) || !ptyAvailable);
+
+/** Pins the CLI's `/proc/self/cgroup` view (helpers/fake-cgroup-preload.cjs). */
+const FAKE_CGROUP_PRELOAD = join(import.meta.dir, "../../helpers/fake-cgroup-preload.cjs");
+
+type Answer = [prompt: RegExp, keys: string];
+
+const TRACKER_PROMPT = /Enter a number \(1-\d+\) or tracker id \[1\]: $/;
+const FIRST_PROMPT = /Run which one first\? \[1-3, Enter = 1\]: $/;
+const WORKER_PROMPT = /Let the worker do the other 2 in the background\? \[Y\/n\]: $/;
+const SINGLE_WORKER_PROMPT =
+  /Set up the background worker so it keeps picking up tasks\? \[Y\/n\]: $/;
+const TOKEN_PROMPT = /GitHub token for creating pull requests[^\n]*: $/;
+const QUERY_PROMPT = /Ready-tasks query( \[status=todo\])?: $/;
+const SIGN_IN_PROMPT = /Sign in with GitHub now to start the Worker Pilot\? \[Y\/n\]: $/;
+
+/** Run `worker init` on a PTY, answering prompts in order. */
+async function runWizard(
+  fixture: WorkerInitFixture,
+  proxy: RecordingProxy,
+  answers: Answer[],
+): Promise<{ exitCode: number; output: string }> {
+  let raw = "";
+  const decoder = new TextDecoder();
+  const child = Bun.spawn(
+    [process.execPath, "--preload", FAKE_CGROUP_PRELOAD, cliPath, "worker", "init"],
+    {
+      cwd: fixture.repoDir,
+      env: {
+        ...fixture.env,
+        ...proxyEnvironment(proxy.url),
+        TERM: "xterm",
+        // A desktop terminal session: the CI-like host this runs on must not make it automated.
+        E2E_FAKE_CGROUP:
+          "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-e2e.scope\n",
+        DEVINTERN_SKIP_LICENSE_CHECK: "0",
+        WORKER_RELAY_URL: proxy.url,
+        DEVINTERN_API_BASE: proxy.url,
+      },
+      terminal: {
+        cols: 200,
+        rows: 50,
+        data: (_terminal, data) => {
+          raw += decoder.decode(data, { stream: true });
+        },
+      },
+    },
+  );
+  try {
+    const deadline = Date.now() + 120_000;
+    let consumed = 0;
+    for (const [prompt, keys] of answers) {
+      for (;;) {
+        const screen = stripAnsi(raw);
+        if (prompt.test(screen.slice(consumed))) {
+          consumed = screen.length;
+          break;
+        }
+        if (child.exitCode !== null || Date.now() > deadline) {
+          throw new Error(
+            `Prompt ${prompt} never appeared (exit ${child.exitCode}).\n${stripAnsi(raw)}`,
+          );
+        }
+        await Bun.sleep(20);
+      }
+      child.terminal!.write(keys);
+    }
+    const exitCode = await Promise.race([
+      child.exited,
+      Bun.sleep(Math.max(deadline - Date.now(), 1)).then(() => {
+        throw new Error(`worker init did not exit.\n${stripAnsi(raw)}`);
+      }),
+    ]);
+    await Bun.sleep(100);
+    return { exitCode, output: stripAnsi(raw) };
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    child.terminal?.close();
+  }
+}
+
+async function withFixture(
+  extraEnv: Record<string, string>,
+  run: (ctx: {
+    fixture: WorkerInitFixture;
+    proxy: RecordingProxy;
+    invocations: string;
+  }) => Promise<void>,
+): Promise<void> {
+  const fixture = new WorkerInitFixture();
+  const proxy = await startRecordingProxy();
+  try {
+    await fixture.seedRepository();
+    const invocations = await installFakeAgent(fixture, extraEnv);
+    // The harness sets CI=1 for every fixture; an interactive session has neither it nor a unit.
+    if (!extraEnv.E2E_KEEP_CI) {
+      delete fixture.env.CI;
+      delete fixture.env.SYSTEMD_EXEC_PID;
+    }
+    await run({ fixture, proxy, invocations });
+    expect(proxy.requests()).toEqual([]);
+  } finally {
+    await proxy.close();
+    fixture.release();
+  }
+}
+
+const tryDir = (fixture: WorkerInitFixture) =>
+  join(fixture.workspaceDir, "try", "acme-app", "tasks");
+
+ptyTest(
+  "try mode: suggestions, a foreground run, then declining the worker",
+  () =>
+    withFixture({}, async ({ fixture, proxy, invocations }) => {
+      const run = await runWizard(fixture, proxy, [
+        [TRACKER_PROMPT, "\r"],
+        [FIRST_PROMPT, "\r"],
+        [WORKER_PROMPT, "n\r"],
+      ]);
+      expect(run.exitCode, run.output).toBe(0);
+      // The wizard's own lines (before the run starts) carry no stack trace.
+      const beforeRun = run.output.slice(0, run.output.indexOf("Running"));
+      for (const pattern of STACK_TRACE_PATTERNS) expect(beforeRun).not.toMatch(pattern);
+      expect(run.output).toContain("Try it on this repo first (no tracker needed)");
+      expect(run.output).toContain("1. E2E suggested task 1");
+      expect(run.output).toContain("3. E2E suggested task 3");
+      expect(run.output).toContain("This is a normal interactive run: no sign-in needed");
+      expect(run.output).toContain("Setup stops here");
+      expect(run.output).toContain("devintern worker init");
+      // Tasks live in the workspace, the scan wrote nothing to the checkout, and the run
+      // made its branch there.
+      expect(readdirSync(tryDir(fixture)).length).toBe(3);
+      expect(existsSync(join(fixture.repoDir, "tasks"))).toBe(false);
+      expect(
+        await checkedCommand(["git", "status", "--porcelain"], fixture.repoDir, fixture.env),
+      ).toBe("");
+      expect(
+        await checkedCommand(
+          ["git", "branch", "--list", "feature/*"],
+          fixture.repoDir,
+          fixture.env,
+        ),
+      ).toContain("feature/");
+      // Read-only scan first, then the run's own agent calls; the workspace was not written.
+      expect(agentModes(invocations)[0]).toBe("suggest");
+      expect(agentModes(invocations)).toContain("implement");
+      expect(existsSync(fixture.configPath)).toBe(false);
+    }),
+  240_000,
+);
+
+ptyTest(
+  "try mode: an automated environment never runs the task in the foreground",
+  () =>
+    withFixture({ E2E_KEEP_CI: "1" }, async ({ fixture, proxy, invocations }) => {
+      const run = await runWizard(fixture, proxy, [
+        [TRACKER_PROMPT, "\r"],
+        [FIRST_PROMPT, "\r"],
+        [WORKER_PROMPT, "n\r"],
+      ]);
+      expect(run.output).toContain("Not running it here: this looks like an automated environment");
+      expect(run.output).toContain("--create-pr");
+      expect(agentModes(invocations)).toEqual(["suggest"]);
+    }),
+  240_000,
+);
+
+ptyTest(
+  "try mode: accepting the worker reaches the one sign-in step",
+  () =>
+    withFixture({}, async ({ fixture, proxy }) => {
+      const run = await runWizard(fixture, proxy, [
+        [TRACKER_PROMPT, "\r"],
+        [FIRST_PROMPT, "2\r"],
+        [WORKER_PROMPT, "\r"],
+        [TOKEN_PROMPT, "\r"],
+        [QUERY_PROMPT, "\r"],
+        [SIGN_IN_PROMPT, "n\r"],
+      ]);
+      expect(run.output).toContain('Running "E2E suggested task 2"');
+      expect(run.output).toContain("Setting up the worker");
+      expect(run.output).toContain("Moving to a real tracker later");
+      expect(run.output).not.toContain("Setup stops here");
+      const config = fixture.config();
+      expect(config.defaults?.tracker).toBe("markdown");
+      expect(config.defaults?.task_query).toBe("status=todo");
+      // The task that ran is no longer ready; the other two still are.
+      const ready = readdirSync(tryDir(fixture)).filter((name) =>
+        /status:\s*todo/.test(readFileSync(join(tryDir(fixture), name), "utf8")),
+      );
+      expect(ready.length).toBe(2);
+    }),
+  240_000,
+);
+
+ptyTest(
+  "try mode: a scan that finds nothing falls back to the docs-only sample",
+  () =>
+    withFixture({ E2E_SUGGEST_EMPTY: "1" }, async ({ fixture, proxy }) => {
+      const run = await runWizard(fixture, proxy, [
+        [TRACKER_PROMPT, "\r"],
+        [SINGLE_WORKER_PROMPT, "n\r"],
+      ]);
+      expect(run.output).toContain("using a small docs-only sample");
+      expect(run.output).toContain("DevIntern sample task: add a short note to CONTRIBUTING.md");
+      expect(readdirSync(tryDir(fixture))).toEqual(["devintern-sample-first-task.md"]);
+    }),
+  240_000,
+);
+
+test.skipIf(!existsSync(cliPath))(
+  "worker init --non-interactive --tracker try writes the tasks and never runs them",
+  () =>
+    withFixture({}, async ({ fixture, invocations }) => {
+      const result = await fixture.run([
+        "worker",
+        "init",
+        "--non-interactive",
+        "--tracker",
+        "try",
+        "--repo-from-cwd",
+        "--json",
+      ]);
+      const report = parseReport(result.stdout);
+      expect(report.tracker).toBe("markdown");
+      const trial = (report as unknown as { trial: { source: string; tasks: { path: string }[] } })
+        .trial;
+      expect(trial.source).toBe("agent");
+      expect(trial.tasks.length).toBe(3);
+      const step = report.nextSteps.find((next) => next.id === "run-first-task");
+      expect(step?.command).toContain(trial.tasks[0]!.path);
+      expect(step?.command).toContain("--create-pr");
+      // Only the scan ran; nothing implemented a task.
+      expect(agentModes(invocations)).toEqual(["suggest"]);
+      expect(readdirSync(tryDir(fixture)).length).toBe(3);
+    }),
+  240_000,
+);

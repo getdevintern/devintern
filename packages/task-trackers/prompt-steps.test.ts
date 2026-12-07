@@ -92,4 +92,35 @@ describe("promptForTracker", () => {
     );
     await expect(promise).rejects.toThrow("No valid tracker choice");
   });
+
+  test("an empty answer picks the default and the prompt shows it", async () => {
+    const questions: string[] = [];
+    const id = await promptForTracker(
+      async (question) => {
+        questions.push(question);
+        return "";
+      },
+      () => {},
+      [
+        { id: "markdown", displayName: "Markdown" },
+        { id: "github", displayName: "GitHub" },
+      ],
+      "github",
+    );
+    expect(id).toBe("github");
+    expect(questions).toEqual(["Enter a number (1-2) or tracker id [2]: "]);
+  });
+
+  test("an explicit answer wins over the default", async () => {
+    const id = await promptForTracker(
+      async () => "1",
+      () => {},
+      [
+        { id: "markdown", displayName: "Markdown" },
+        { id: "github", displayName: "GitHub" },
+      ],
+      "github",
+    );
+    expect(id).toBe("markdown");
+  });
 });

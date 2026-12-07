@@ -224,10 +224,11 @@ function registerProposePrFeedback(server: McpServer, ctx: McpContext): void {
     {
       title: "Propose PR feedback",
       description:
-        "Propose a comment asking DevIntern to change one of its open PRs. Applying it posts the " +
-        "comment on the PR with a mention of the DevIntern bot, which starts DevIntern's change " +
-        "request pass. Only open agent PRs (list_agent_prs) of registered repos are accepted. " +
-        "Nothing is posted until a person reviews (and may edit) the comment and applies it.",
+        "Propose a change request for one of DevIntern's open PRs. Applying it sends the request " +
+        "straight to the worker, which addresses it like review feedback; nothing is posted on the " +
+        "PR unless the person ticks the card's comment option. Only open agent PRs " +
+        "(list_agent_prs) of registered repos are accepted. Nothing happens until a person " +
+        "reviews (and may edit) the request and applies it.",
       inputSchema: {
         repo: z.string().min(1).describe("[[repos]] name, or the PR's owner/name"),
         prNumber: z.number().int().positive().describe("PR number"),
@@ -236,7 +237,7 @@ function registerProposePrFeedback(server: McpServer, ctx: McpContext): void {
           .min(1)
           .max(MAX_PR_FEEDBACK_CHARS)
           .describe(
-            "What DevIntern should change, written as a review comment (no bot mention; it is added)",
+            "What DevIntern should change, written as a clear review comment (no bot mention needed)",
           ),
         rationale: Rationale,
       },

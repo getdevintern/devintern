@@ -80,11 +80,14 @@ export function baseSyncRetryBackoffMs(attempts: number): number {
  * @param result - Resolver result with outcome `failed`
  */
 export function baseSyncFailure(result: AutomaticResolveResult): RunFailure {
-  return failureFromError(
-    result.message,
-    "base_sync",
-    result.failureKind === "aborted" ? "agent" : "internal",
-  );
+  // Base churn is external: other PRs landed faster than the merge could settle.
+  const outcomeClass =
+    result.failureKind === "aborted"
+      ? "agent"
+      : result.failureKind === "base-churn"
+        ? "environment"
+        : "internal";
+  return failureFromError(result.message, "base_sync", outcomeClass);
 }
 
 /** Resolve merge conflicts on one PR at the expected head/base pair. */

@@ -13,7 +13,7 @@ import { captureError } from "@devintern/utils";
 import { pinnedHarnessChildEnv } from "../agent/selection";
 import { parseEnvInteger } from "../config/env-integer";
 import { childOutputMode, forwardChildOutput } from "../observability/child-output";
-import { formatMentionArg } from "../review/mention-trigger";
+import { DASHBOARD_FEEDBACK_ENV, formatMentionArg } from "../review/mention-trigger";
 import type { MentionTrigger } from "../review/mention-trigger";
 import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
 import type { TaskExecutionResult } from "./task-polling";
@@ -45,7 +45,7 @@ export interface AutomaticResolveResult {
   retryAt?: number;
   /**
    * On a `failed` outcome, how far the resolver got (`setup`, `aborted`,
-   * `push-failed`, `landed-but-unconfirmed`; see `FailureKind` in
+   * `push-failed`, `landed-but-unconfirmed`, `base-churn`; see `FailureKind` in
    * `review/conflict-resolver.ts`). Carried through the result record; absent
    * when the subprocess died without writing one.
    */
@@ -141,9 +141,16 @@ export function runAddressReviewViaCli(
   } = {},
 ): Promise<TaskExecutionResult> {
   const { mention, ...rest } = opts;
+  // Dashboard feedback has no comment to re-fetch, so its text goes through
+  // the environment (argv would expose it to `ps`).
+  const env =
+    mention?.kind === "dashboard"
+      ? { ...(rest.env ?? process.env), [DASHBOARD_FEEDBACK_ENV]: JSON.stringify(mention) }
+      : rest.env;
   return serializePrRun(repo, prNumber, () =>
     runSubcommandViaCli("address-review", repo, prNumber, {
       ...rest,
+      ...(env ? { env } : {}),
       extraArgs: mention ? ["--mention", formatMentionArg(mention)] : [],
     }),
   );

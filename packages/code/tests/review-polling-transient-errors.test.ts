@@ -68,6 +68,7 @@ describe("ReviewPollingAcquirer transient GitHub failures", () => {
         async fetchReviews() {
           throw new Error("must not be reached");
         },
+        userHasPushAccess: async () => true,
         async fetchReviewCommentsSince() {
           throw new Error("must not be reached");
         },
@@ -160,6 +161,7 @@ describe("ReviewPollingAcquirer transient GitHub failures", () => {
             notModified: false,
           };
         },
+        userHasPushAccess: async () => true,
         async fetchReviewCommentsSince() {
           return [];
         },

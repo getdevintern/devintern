@@ -6,7 +6,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 
@@ -153,6 +153,47 @@ describe("worker init host checks (wizard)", () => {
       "ℹ️  Background service: not available here (systemctl is not installed)",
     );
     expect(output).not.toContain("❌");
+  });
+
+  test("a signed-in alternative is offered, accepted with Enter, and saved to the workspace", async () => {
+    const { events, deps: d } = deps({
+      harness: MISSING_AGENT,
+      git: "/usr/bin/git",
+      installAgent: INSTALL_AGENT,
+      agentOffer: {
+        defaultProblem: "missing",
+        ready: [{ name: "codex", displayName: "Codex" }],
+      },
+    });
+    const result = await runWorkerInit(d);
+    expect(result.ok).toBe(true);
+    expect(events).toContain("ask:Use Codex (signed in) as the agent? [Y/n]: ");
+    expect(readFileSync(path.join(workspaceDir, ".env"), "utf8")).toContain("AGENT_HARNESS=codex");
+    const output = logs.join("\n");
+    expect(output).toContain("✅ Agent CLI: codex (signed in)");
+    expect(output).not.toContain("Install it with");
+    // No "continue without the agent" question: the agent is usable now.
+    expect(events.some((event) => event.startsWith("ask:Continue setup without"))).toBe(false);
+  });
+
+  test("declining the offer keeps the missing-agent report", async () => {
+    const { events, deps: d } = deps(
+      {
+        harness: MISSING_AGENT,
+        git: "/usr/bin/git",
+        installAgent: INSTALL_AGENT,
+        agentOffer: {
+          defaultProblem: "not-signed-in",
+          ready: [{ name: "codex", displayName: "Codex" }],
+        },
+      },
+      (question) => (question.startsWith("Use Codex") ? "n" : ""),
+    );
+    await runWorkerInit(d);
+    expect(events.some((event) => event.startsWith("ask:Continue setup without the agent"))).toBe(
+      true,
+    );
+    expect(existsSync(path.join(workspaceDir, ".env"))).toBe(false);
   });
 
   test("defaultCheckHost finds no agent CLI on an empty PATH and suggests the installer", async () => {

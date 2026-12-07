@@ -1,6 +1,11 @@
 #!/usr/bin/env bun
 import { appendFileSync, existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 
+// `claude auth status` is the onboarding wizard's sign-in probe, not an agent
+// run. Answer it without recording an invocation or touching the worktree, and
+// without a verdict (no output), which the probe treats as "no clear answer".
+if (process.argv[2] === "auth" && process.argv[3] === "status") process.exit(0);
+
 // A one-shot fixture run can pin its mode explicitly. A long-lived worker
 // cannot: the same daemon runs implementation, review, CI-repair and conflict
 // jobs, so those tests identify the prompt by a seeded marker instead.
@@ -22,15 +27,17 @@ const promptMarkers = [...agentInput.matchAll(/E2EPROMPTMARKER[A-Z0-9]+/g)].map(
 // the same run that implemented the task, so it is keyed on its bundled prompt.
 // A pipeline `verify` step whose configured prompt carries E2EVERIFYVERDICT is
 // answered with an approving JSON verdict (see the `verify` branch below).
-const promptMode = agentInput.includes("E2EVERIFYVERDICT")
-  ? "verify"
-  : agentInput.includes("You are reviewing a pull request")
-    ? "auto-review-feedback"
-    : agentInput.includes("## Feedback to Address")
-      ? "auto-review-fix"
-      : agentInput.includes("# Git Hook Error - Fix Required")
-        ? "hook-fix"
-        : undefined;
+const promptMode = agentInput.includes("# Suggest first tasks")
+  ? "suggest"
+  : agentInput.includes("E2EVERIFYVERDICT")
+    ? "verify"
+    : agentInput.includes("You are reviewing a pull request")
+      ? "auto-review-feedback"
+      : agentInput.includes("## Feedback to Address")
+        ? "auto-review-fix"
+        : agentInput.includes("# Git Hook Error - Fix Required")
+          ? "hook-fix"
+          : undefined;
 // Per-prompt `incomplete` mode for a long-lived worker that must succeed on one
 // ticket and report another incomplete. Like E2E_FAIL_PROMPT_MARKER below, the
 // marker must be alphanumeric so Markdown escaping cannot hide it.
@@ -138,6 +145,37 @@ if (mode === "interrupted") {
 recordInvocation();
 if (Number.isFinite(delayMs) && delayMs > 0) {
   await Bun.sleep(delayMs);
+}
+// Clarity assessment (a run that does not pass --skip-clarity-check): approve, change nothing.
+if (agentInput.includes('"isImplementable"')) {
+  console.log(
+    JSON.stringify({
+      isImplementable: true,
+      clarityScore: 9,
+      issues: [],
+      recommendations: [],
+      assumptions: [],
+      outOfScope: [],
+      summary: "The task is clear.",
+    }),
+  );
+  process.exit(0);
+}
+// "Try it on this repo first": the read-only suggestion scan. Prints the JSON
+// the scan parses; E2E_SUGGEST_EMPTY makes it find nothing, E2E_SUGGEST_FAIL
+// makes it fail, so the docs-only fallback is covered. It never writes.
+if (mode === "suggest") {
+  if (process.env.E2E_SUGGEST_FAIL) process.exit(3);
+  const tasks = process.env.E2E_SUGGEST_EMPTY
+    ? []
+    : [1, 2, 3].map((n) => ({
+        title: `E2E suggested task ${n}`,
+        summary: `Change the greeting (suggestion ${n}).`,
+        files: ["src/greeting.ts"],
+        acceptance: ["The greeting reads Hello, world!."],
+      }));
+  console.log(JSON.stringify({ tasks }));
+  process.exit(0);
 }
 
 /** Outcome of one write the sandbox-grant probe attempted. */
@@ -470,6 +508,33 @@ if (mode === "hook-fix") {
   } else {
     console.log("Inspected the hook failure and left src/greeting.ts unchanged.");
   }
+  process.exit(0);
+}
+// Stacked-dependency coverage: a task whose prompt carries `E2ESTACKFILE<TOKEN>`
+// (alphanumeric) writes its own `src/stack-<token>.ts` instead of editing the
+// greeting, so a task branched from another task's branch (which already
+// changed the greeting) still produces a distinct, non-conflicting commit.
+const stackFile =
+  mode === "implement" ? /E2ESTACKFILE([A-Z0-9]+)/.exec(agentInput)?.[1] : undefined;
+if (stackFile) {
+  writeFileSync(
+    `src/stack-${stackFile.toLowerCase()}.ts`,
+    `export const stack = "${stackFile}";\n`,
+  );
+  console.log(`<!-- devintern:summary:start -->
+## Why
+The fixture needs a stacked change.
+## What changed
+Added src/stack-${stackFile.toLowerCase()}.ts.
+## Scope
+One new file.
+## Tradeoffs
+None.
+## Blast Radius
+None.
+## Verification
+Not run.
+<!-- devintern:summary:end -->`);
   process.exit(0);
 }
 const path = "src/greeting.ts";

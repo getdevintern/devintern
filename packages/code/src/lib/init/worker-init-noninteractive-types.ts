@@ -3,6 +3,7 @@
  * `--json` document (schema `devintern.worker-init`).
  */
 
+import type { AgentReuseDeps } from "./agent-reuse";
 import type { ResolvedLogin, StartedPendingLogin } from "@devintern/auth";
 import type { LicenseCheckOptions } from "@devintern/license-check";
 
@@ -10,6 +11,7 @@ import type { PendingSignIn } from "../account/cli";
 import type { NextStep, ReadinessResult, ReportCheck } from "../observability/readiness-json";
 import type { WorkerDoctorDeps, WorkerEntitlementLike } from "../observability/worker-readiness";
 import type { GitHubCliToken, GitHubTokenSource } from "./github-cli-token";
+import type { TryDeps } from "./try-mode";
 import type { DevinternLabelOpsFactory } from "./worker-init-label";
 import type { ServiceCommandReport } from "../worker/service-command";
 import type { ServiceManagerAvailability } from "../worker/service";
@@ -119,10 +121,27 @@ export interface NonInteractiveInitReport {
   envFileRemoved?: boolean;
   /** True when `--create-label` created the `devintern` label in the tracker. */
   labelCreated?: boolean;
+  /**
+   * Set by `--tracker try` ("Try it on this repo first"): the Markdown folder
+   * and the tasks written to it. Run one with the `run-first-task` next step.
+   */
+  trial?: InitTrial;
   /** Set with `--start`: what happened to the background service. */
   start?: { result: InitStartResult };
   /** Set when `--start` ran the install: the `worker service install --json` document. */
   service?: ServiceCommandReport;
+}
+
+/** The tasks `--tracker try` wrote. */
+export interface InitTrial {
+  /** The Markdown tasks folder (`MARKDOWN_TASKS_DIR`). */
+  tasksDir: string;
+  /**
+   * `agent`: proposed by the read-only scan of the repository; `fallback`: the
+   * docs-only sample; `existing`: left by an earlier run and kept.
+   */
+  source: "agent" | "fallback" | "existing";
+  tasks: Array<{ key: string; title: string; path: string }>;
 }
 
 /** The `[[repos]]` entry `--repo-from-cwd` registered. */
@@ -137,6 +156,8 @@ export interface InitRepo {
 }
 
 export interface NonInteractiveInitDeps {
+  /** Process access for the agent sign-in checks (tests). */
+  agentReuse?: AgentReuseDeps;
   /** Working directory for `--repo-from-cwd` and relative `--env-file`. */
   cwd?: string;
   /** Process environment; defaults to `process.env`. */
@@ -159,6 +180,8 @@ export interface NonInteractiveInitDeps {
   startSignIn?: (workspaceDir: string, login: ResolvedLogin) => Promise<StartedPendingLogin>;
   /** Home directory used to decide whether commands need `--workspace` (tests). */
   home?: string;
+  /** `--tracker try`: the read-only scan (defaults to none: the docs-only sample). */
+  tryMode?: TryDeps;
   /** Finds an executable on PATH for the install-agent step (tests). */
   which?: (command: string) => string | null;
   /** Looks up and creates the `devintern` label (tests); defaults to the tracker API. */

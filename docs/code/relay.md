@@ -46,7 +46,7 @@ For trackers, set the tracker credentials (see the table below), then run `devin
 
 ## Pairing GitHub without a terminal
 
-`devintern worker connect github` prints the GitHub App install URL and waits up to 10 minutes for you to approve it. A coding agent or SSH session that cannot wait splits this in two. `devintern worker login --complete` already runs the first half after signing in (its `relay` field; see [Signing in without a terminal](./worker.md#signing-in-without-a-terminal)); to run it yourself:
+`devintern worker connect github` prints the GitHub App install URL and waits up to 10 minutes for you to approve it. A coding agent or SSH session that cannot wait splits this in two. `devintern worker login --complete` already runs the first half after signing in (its `relay` field; see [Signing in without a terminal](./worker-setup.md#signing-in-without-a-terminal)); to run it yourself:
 
 ```bash
 devintern worker connect github --no-wait --json   # prints the install URL and exits 0
@@ -144,7 +144,7 @@ Workers on CLIs without relay identities keep receiving the account-wide event s
 
 Browser sign-in redirects to `127.0.0.1` on the machine running the CLI. On a remote host or in a container, run `devintern worker login github` (or `google`, `x`, `email you@company.com`) and open the printed URL in your laptop browser. After you sign in, the browser lands on a `127.0.0.1` page that does not load. Copy that page's full address, paste it into the waiting terminal, and press Enter. This works over SSH, mosh, and `docker run -it`. An email sign-in link works the same way.
 
-With no terminal at all (a coding agent, a script, `docker exec` without `-it`), split it in two: `devintern worker login github --no-wait` prints the URL and exits, and `devintern worker login --complete '<address>'` on the same host finishes it. See [Signing in without a terminal](./worker.md#signing-in-without-a-terminal).
+With no terminal at all (a coding agent, a script, `docker exec` without `-it`), split it in two: `devintern worker login github --no-wait` prints the URL and exits, and `devintern worker login --complete '<address>'` on the same host finishes it. See [Signing in without a terminal](./worker-setup.md#signing-in-without-a-terminal).
 
 Over SSH you can instead forward the callback port before opening the URL (mosh cannot forward ports):
 

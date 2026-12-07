@@ -230,13 +230,20 @@ export interface TrackerChoice {
   hint?: string;
 }
 
-/** Ask which tracker to use, accepting a menu number or a tracker id. */
+/**
+ * Ask which tracker to use, accepting a menu number or a tracker id.
+ *
+ * @param defaultId - Tracker chosen by an empty answer (shown in the prompt);
+ *   without one, an empty answer is invalid. Ignored when not in `trackers`.
+ */
 export async function promptForTracker(
   prompt: PromptFn,
   log: LogFn,
   trackers: TrackerChoice[],
+  defaultId?: string,
 ): Promise<string> {
   const trackerIds = trackers.map((t) => t.id);
+  const defaultIndex = defaultId ? trackerIds.indexOf(defaultId) : -1;
   log("\nWhich task tracker do you use?");
   trackers.forEach((tracker, index) => {
     log(
@@ -247,7 +254,11 @@ export async function promptForTracker(
 
   const reject = createPromptAttempts("TASK_TRACKER");
   for (;;) {
-    const answer = (await prompt(`Enter a number (1-${trackerIds.length}) or tracker id: `)).trim();
+    const suffix = defaultIndex >= 0 ? ` [${defaultIndex + 1}]` : "";
+    const answer = (
+      await prompt(`Enter a number (1-${trackerIds.length}) or tracker id${suffix}: `)
+    ).trim();
+    if (answer === "" && defaultIndex >= 0) return trackerIds[defaultIndex]!;
     const byNumber = trackerIds[parseInt(answer, 10) - 1];
     if (byNumber && /^\d+$/.test(answer)) return byNumber;
     if (trackerIds.includes(answer.toLowerCase())) return answer.toLowerCase();

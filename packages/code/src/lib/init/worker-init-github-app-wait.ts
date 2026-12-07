@@ -6,7 +6,7 @@
  * Enter skip.
  */
 
-import { isRemoteCliSession, openBrowser, watchStdinLines } from "@devintern/auth";
+import { canOpenBrowser, openBrowser, watchStdinLines } from "@devintern/auth";
 
 import { isPromptAbort } from "../cli/prompt-abort";
 import {
@@ -95,7 +95,7 @@ export async function waitForGitHubAppInstall(
         relayUrl: pending.relayUrl,
       }));
 
-  if (!isRemoteCliSession() || deps.openUrl) {
+  if (canOpenBrowser() || deps.openUrl) {
     try {
       await (deps.openUrl ?? openBrowser)(url);
       log(`   Opened ${url} in your browser.`);

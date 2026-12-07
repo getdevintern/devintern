@@ -164,6 +164,13 @@ describe("outcome-class helpers", () => {
       baseSyncFailure({ outcome: "failed", message: "merge aborted", failureKind: "aborted" }),
     ).toMatchObject({ outcomeClass: "agent", stage: "base_sync" });
     expect(
+      baseSyncFailure({
+        outcome: "failed",
+        message: "main kept advancing",
+        failureKind: "base-churn",
+      }),
+    ).toMatchObject({ outcomeClass: "environment", stage: "base_sync" });
+    expect(
       baseSyncFailure({ outcome: "failed", message: "base fetch failed", failureKind: "setup" }),
     ).toMatchObject({ outcomeClass: "internal" });
     expect(

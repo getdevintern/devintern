@@ -2,22 +2,26 @@
  * "Ask DevIntern for changes" on one of its own PRs: the `propose_pr_feedback`
  * proposal and its apply step.
  *
- * Applying posts the comment on the PR through the code-host layer as the
- * person (the repo's `GITHUB_TOKEN`, never the bot identity, whose comments
- * the worker ignores), with a mention of the bot login the worker answers
- * to, so the comment starts the usual change-request pass. Only open agent PRs of a registered GitHub repo are accepted, both
- * when the agent proposes and again when a person applies.
+ * Applying sends the request straight to the worker's PR feedback pipeline
+ * (the one an @mention feeds), with the text and the caller instead of a
+ * GitHub comment id: no bot mention is posted, so nothing waits for the relay
+ * or the mention sweep, and nothing can start a second run. The person can
+ * also post the text as a plain PR comment (never mentioning the bot) so
+ * teammates see it. Only open agent PRs of a registered GitHub repo are
+ * accepted, both when the agent proposes and again when a person applies.
  */
 
 import { existsSync } from "fs";
 
-import {
-  botMentionAliases,
-  botMentionCandidates,
-  mentionsAnyBot,
-} from "../acquirers/mention-sweep";
+import { botMentionAliases, botMentionCandidates } from "../acquirers/mention-sweep";
 import { RELAY_BOT_LOGIN } from "../relay/state";
-import { isBotAuthored } from "../review/mention-trigger";
+import { closedPrState } from "../review/closed-pr-mention";
+import type { PrStateFields } from "../review/closed-pr-mention";
+import { feedbackCallerLabel } from "../review/dashboard-feedback";
+import type {
+  DashboardFeedbackDispatcher,
+  DashboardFeedbackDispatchResult,
+} from "../review/dashboard-feedback";
 import type { PrFeedbackProposalPayload, Proposal } from "../state/proposals";
 import { WorkerState } from "../state/worker-state";
 import type { AgentPr } from "../state/worker-state";
@@ -146,37 +150,34 @@ export function proposePrFeedback(
   return { ok: true, proposal };
 }
 
-/** Who asked, for the comment footer: the dashboard caller without its `dashboard:` prefix. */
-export function feedbackCallerLabel(actor: string | undefined): string {
-  if (!actor || actor === "cli") return "the worker owner (CLI)";
-  if (actor === "dashboard:local") return "the worker owner (local dashboard)";
-  return actor.replace(/^dashboard:/, "");
-}
-
 /**
  * Hidden marker naming the proposal a posted comment came from, so a retried
- * apply finds the comment instead of posting it twice. It must not start
- * with `<!-- devintern`: that marks worker-authored comments, which the
- * mention gate skips.
+ * apply finds the comment instead of posting it twice.
  */
 export function prFeedbackMarker(proposalId: string): string {
   return `<!-- dashboard-request:${proposalId} -->`;
 }
 
 /**
- * The posted comment: the bot mention first (so it triggers the change
- * request pass), the text, then a footer naming who asked and the hidden
- * proposal marker.
+ * The plain PR comment: the text with any mention of the bot defused (so the
+ * mention pipeline can never pick it up), a footer naming who asked, and the
+ * hidden proposal marker.
  */
 export function prFeedbackComment(
-  mention: string,
   body: string,
+  botLogin: string | null,
   actor?: string,
   proposalId?: string,
 ): string {
-  const login = mention.replace(/^@/, "").replace(/\[bot\]$/i, "");
+  let text = body.trim();
+  // Substring-level, like the mention gate's own match (`@name` anywhere).
+  for (const name of botMentionCandidates(botLogin)) {
+    const bare = name.replace(/\[bot\]$/i, "");
+    const escaped = bare.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    text = text.replace(new RegExp(`@(?=${escaped})`, "gi"), "@\u200b");
+  }
   return [
-    `@${login} ${body.trim()}`,
+    text,
     "",
     "---",
     `<sub>Requested from the DevIntern dashboard by ${feedbackCallerLabel(actor)}.</sub>`,
@@ -200,32 +201,24 @@ interface PrCommentClient {
   ): Promise<string | null>;
 }
 
-/** GitHub account a comment is posted as. */
-export interface CommentAuthor {
-  login: string;
-  /** `User` or `Bot`, as GitHub reports it. */
-  type: string;
-}
-
 /** How a repo's PR comments are posted, and the login that triggers review addressing. */
 export interface PrCommentChannel {
   client: PrCommentClient;
   /** The bot login a mention must name (relay App login, or the custom App / bot identity). */
   mentionLogin: () => Promise<string | null>;
-  /** Who `client` posts as; null when no personal token is configured (App credentials only). */
-  author: () => Promise<CommentAuthor | null>;
+  /** The PR's live state (`open`, `closed`, merged), read with the repo's credentials. */
+  prState: (prNumber: number) => Promise<PrStateFields>;
 }
 
 /**
- * The bot login the worker answers to for `slug`: the hosted relay App
+ * The bot login the worker answers to for `slug` (so the visible comment can
+ * be kept free of it): the hosted relay App
  * (`RELAY_BOT_LOGIN`) when events arrive through the relay, else the
  * identity the fleet client authenticates as (a custom App or a Bot-type
  * token), else the first `GITHUB_BOT_ALIASES` entry.
  *
- * Comments are posted with a separate token-only client on the repo's
- * `GITHUB_TOKEN`: a comment written as the bot (the custom App, a Bot-type
- * token or an alias machine user) is skipped by every mention trigger, so it
- * would never start the change-request pass.
+ * The optional visible comment is posted with a token-only client on the
+ * repo's `GITHUB_TOKEN`, as the person rather than the bot.
  */
 async function fleetPrCommentChannel(
   workspaceDir: string,
@@ -260,14 +253,7 @@ async function fleetPrCommentChannel(
       const resolved = await identity.getBotUsername(owner, name).catch(() => null);
       return resolved ?? botMentionAliases()[0] ?? null;
     },
-    author: async () => {
-      if (!token) return null;
-      // A token-only client: the login is the token's account, and
-      // getBotUsername names it only when GitHub reports a Bot-type account.
-      const login = await poster.getCommentAuthorLogin(owner, name);
-      const bot = await poster.getBotUsername(owner, name);
-      return { login, type: bot ? "Bot" : "User" };
-    },
+    prState: (prNumber) => identity.getPullRequest(owner, name, prNumber),
   };
 }
 
@@ -299,111 +285,111 @@ async function findIssueCommentUrl(
   return found;
 }
 
-/** Collaborators of {@link postPrFeedback}; tests pass a fake channel. */
-export interface PostPrFeedbackDeps {
+/** Collaborators of {@link dispatchPrFeedback}; tests pass fakes. */
+export interface DispatchPrFeedbackDeps {
   channel?: (workspaceDir: string, slug: string) => Promise<PrCommentChannel>;
+  /** Hands the request to the worker; absent where no worker pipeline exists in this process. */
+  dispatch?: DashboardFeedbackDispatcher;
 }
 
-/** Who applies and which proposal. */
-export interface PostPrFeedbackRequest {
+/** Who applies, and which proposal and chat. */
+export interface DispatchPrFeedbackRequest {
   proposalId: string;
   actor?: string;
+  chatId?: string;
 }
 
-/**
- * Why DevIntern would ignore `comment` posted by `author`, or null when the
- * mention gate would accept it (the same checks the webhook, the relay and
- * the review poller run).
- */
-export function prFeedbackRejection(
-  comment: string,
-  author: CommentAuthor,
-  mentionLogin: string,
-): string | null {
-  const botNames = botMentionCandidates(mentionLogin);
-  if (isBotAuthored({ user: author, body: comment }, botNames)) {
-    return (
-      `The GitHub token for this repo authenticates as ${author.login}, which DevIntern treats ` +
-      "as its own bot account and ignores, so the comment would not start a change request. " +
-      "Set GITHUB_TOKEN to a personal token, or comment on the PR yourself."
-    );
-  }
-  if (!mentionsAnyBot(comment, botNames)) {
-    return `The comment does not mention @${mentionLogin}, so DevIntern would not act on it.`;
-  }
-  return null;
+/** Why a person cannot send feedback to a PR that is no longer open. */
+function closedPrError(slug: string, prNumber: number, state: "merged" | "closed"): string {
+  return (
+    `${slug}#${prNumber} is already ${state}, so DevIntern cannot push changes to it. ` +
+    "Ask for a new task instead."
+  );
 }
 
-function postedResult(
+function dispatchedResult(
   slug: string,
   repo: string,
   payload: PrFeedbackProposalPayload,
-  url: string,
-  alreadyPosted: boolean,
+  outcome: DashboardFeedbackDispatchResult,
+  commentUrl: string | undefined,
 ): ApplyStepResult {
-  const where = `${slug}#${payload.prNumber}`;
   return {
     ok: true,
     result: {
-      summary: alreadyPosted
-        ? `The change request on ${where} was already posted; nothing new was posted.`
-        : `Posted the change request on ${where}.`,
-      detail: { url, repo, prNumber: payload.prNumber, body: payload.body },
+      summary: `Sent the change request on ${slug}#${payload.prNumber} to the worker. ${outcome.message}`,
+      detail: {
+        status: "dispatched",
+        repo,
+        prNumber: payload.prNumber,
+        body: payload.body,
+        ...(outcome.runId !== undefined ? { runId: outcome.runId } : {}),
+        ...(commentUrl ? { url: commentUrl } : {}),
+      },
     },
   };
 }
 
 /**
- * Apply step of a `pr_feedback` proposal: re-check the PR, check the comment
- * would reach the worker, post it with the mention, caller footer and
- * proposal marker (once: a retried apply reuses a comment already posted),
- * and report its URL.
+ * Apply step of a `pr_feedback` proposal: re-check the PR (an open agent PR
+ * of a registered repo, still open on GitHub), optionally post the text as a
+ * plain PR comment (once: a retried apply reuses the comment carrying the
+ * proposal's marker), then hand the request to the worker. The comment goes
+ * first, so a failed post dispatches nothing and a retry is safe.
  */
-export async function postPrFeedback(
+export async function dispatchPrFeedback(
   workspaceDir: string,
   payload: PrFeedbackProposalPayload,
-  request: PostPrFeedbackRequest,
-  deps: PostPrFeedbackDeps = {},
+  request: DispatchPrFeedbackRequest,
+  deps: DispatchPrFeedbackDeps = {},
 ): Promise<ApplyStepResult> {
   const target = resolveAgentPrTarget(workspaceDir, payload.repo, payload.prNumber);
   if (!target.ok) return { ok: false, error: target.error };
+  if (!deps.dispatch) {
+    return {
+      ok: false,
+      error:
+        "Sending feedback to DevIntern needs the running worker's dashboard: apply this " +
+        "proposal from the dashboard, or comment on the PR directly.",
+    };
+  }
   const channel = await (deps.channel ?? fleetPrCommentChannel)(workspaceDir, target.slug);
-  const login = await channel.mentionLogin();
-  if (!login) {
-    return {
-      ok: false,
-      error:
-        "No DevIntern bot login is known for this workspace, so a comment would not reach the " +
-        "worker. Connect the relay (`devintern worker connect`) or set GITHUB_BOT_ALIASES.",
-    };
+  const closed = closedPrState(await channel.prState(payload.prNumber));
+  if (closed) return { ok: false, error: closedPrError(target.slug, payload.prNumber, closed) };
+  let commentUrl: string | undefined;
+  if (payload.alsoPostComment) {
+    const [owner, name] = target.slug.split("/") as [string, string];
+    // Every apply looks for the proposal's marker first: a POST GitHub
+    // accepted whose response was lost must not be posted a second time.
+    commentUrl =
+      (await channel.client.findIssueCommentUrl(
+        owner,
+        name,
+        payload.prNumber,
+        prFeedbackMarker(request.proposalId),
+      )) ?? undefined;
+    if (!commentUrl) {
+      const comment = prFeedbackComment(
+        payload.body,
+        await channel.mentionLogin(),
+        request.actor,
+        request.proposalId,
+      );
+      commentUrl =
+        (await channel.client.createPullRequestComment(owner, name, payload.prNumber, comment)) ??
+        target.pr.webUrl;
+    }
   }
-  const author = await channel.author();
-  if (!author) {
-    return {
-      ok: false,
-      error:
-        "Asking for PR changes posts the comment as you, with the repo's GITHUB_TOKEN, but none is " +
-        "set (only GitHub App credentials are). DevIntern ignores comments from its own App, so " +
-        "set GITHUB_TOKEN to a personal token, or comment on the PR yourself.",
-    };
-  }
-  const comment = prFeedbackComment(login, payload.body, request.actor, request.proposalId);
-  const rejection = prFeedbackRejection(comment, author, login);
-  if (rejection) return { ok: false, error: rejection };
-  const [owner, name] = target.slug.split("/") as [string, string];
-  // Every apply looks for the proposal's marker first, not only a stale
-  // `applying` retry: a POST GitHub accepted but whose response was lost
-  // (timeout, 5xx) releases the proposal to pending, and the next click must
-  // not post the comment, and start a change request, a second time.
-  const existing = await channel.client.findIssueCommentUrl(
-    owner,
-    name,
-    payload.prNumber,
-    prFeedbackMarker(request.proposalId),
-  );
-  if (existing) return postedResult(target.slug, target.repo.name, payload, existing, true);
-  const url =
-    (await channel.client.createPullRequestComment(owner, name, payload.prNumber, comment)) ??
-    target.pr.webUrl;
-  return postedResult(target.slug, target.repo.name, payload, url, false);
+  const outcome = await deps.dispatch({
+    slug: target.slug,
+    prNumber: payload.prNumber,
+    trigger: {
+      kind: "dashboard",
+      proposalId: request.proposalId,
+      body: payload.body,
+      ...(request.actor ? { actor: request.actor } : {}),
+      ...(request.chatId ? { chatId: request.chatId } : {}),
+    },
+  });
+  return dispatchedResult(target.slug, target.repo.name, payload, outcome, commentUrl);
 }

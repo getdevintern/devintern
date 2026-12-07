@@ -2,9 +2,11 @@ import { afterEach, expect, test } from "bun:test";
 import {
   NPM_NOT_VISIBLE_MARKER,
   NpmNotVisibleError,
+  parsePackument,
   registryFetchPackument,
   waitForNpmVersion,
 } from "../../helpers/npm-visibility";
+import type { ProbeTarball } from "../../helpers/npm-visibility";
 
 const PACKAGE = "@getdevintern/code";
 
@@ -49,6 +51,8 @@ function fakeRegistry(clock: ReturnType<typeof fakeClock>, visibleAfterMs: numbe
   return { fetchPackument: registryFetchPackument(server.url.origin), requests };
 }
 
+const okTarball: ProbeTarball = async () => 200;
+
 const servers: ReturnType<typeof Bun.serve>[] = [];
 afterEach(() => {
   for (const server of servers.splice(0)) server.stop(true);
@@ -63,6 +67,7 @@ test("waits with backoff until a fresh version is listed and logs how long it to
     packageName: PACKAGE,
     spec: "2.30.0",
     fetchPackument: registry.fetchPackument,
+    probeTarball: okTarball,
     sleep: clock.sleep,
     now: clock.now,
     log: (line) => logs.push(line),
@@ -90,6 +95,7 @@ test("an already visible version resolves without waiting", async () => {
     packageName: PACKAGE,
     spec: "2.30.0",
     fetchPackument: registry.fetchPackument,
+    probeTarball: okTarball,
     sleep: clock.sleep,
     now: clock.now,
     log: (line) => logs.push(line),
@@ -108,6 +114,7 @@ test("gives up after the timeout with a not-visible-on-npm error", async () => {
     packageName: PACKAGE,
     spec: "2.30.0",
     fetchPackument: registry.fetchPackument,
+    probeTarball: okTarball,
     sleep: clock.sleep,
     now: clock.now,
     log: () => {},
@@ -170,6 +177,7 @@ test("a registry that only ever errors is not reported as a propagation delay", 
     packageName: PACKAGE,
     spec: "2.30.0",
     fetchPackument: registry.fetchPackument,
+    probeTarball: okTarball,
     sleep: clock.sleep,
     now: clock.now,
     log: () => {},
@@ -213,6 +221,7 @@ test.each([401, 403, 400])("HTTP %d fails at once instead of waiting", async (st
     packageName: PACKAGE,
     spec: "2.30.0",
     fetchPackument: registry.fetchPackument,
+    probeTarball: okTarball,
     sleep: clock.sleep,
     now: clock.now,
     log: () => {},
@@ -233,6 +242,7 @@ test.each([429, 408, 503])("HTTP %d is retried", async (status) => {
     spec: "2.30.0",
     timeoutMs: 30_000,
     fetchPackument: registry.fetchPackument,
+    probeTarball: okTarball,
     sleep: clock.sleep,
     now: clock.now,
     log: () => {},
@@ -250,6 +260,7 @@ test("a dist-tag resolves once and is not waited for", async () => {
       packageName: PACKAGE,
       spec: "latest",
       fetchPackument: registry.fetchPackument,
+      probeTarball: okTarball,
       sleep: clock.sleep,
       now: clock.now,
     }),
@@ -260,6 +271,7 @@ test("a dist-tag resolves once and is not waited for", async () => {
       packageName: PACKAGE,
       spec: "next",
       fetchPackument: registry.fetchPackument,
+      probeTarball: okTarball,
       sleep: clock.sleep,
       now: clock.now,
     }),
@@ -271,4 +283,82 @@ test("the not-visible marker matches what the workflow greps for", () => {
   // .github/workflows/onboarding-golden-path.yml greps the suite log for this
   // exact string to report a propagation delay instead of a regression.
   expect(NPM_NOT_VISIBLE_MARKER).toBe("npm-not-visible:");
+});
+
+const LISTED = {
+  distTags: { latest: "2.30.0" },
+  versions: new Set(["2.30.0"]),
+  tarballs: new Map([["2.30.0", "https://registry.example/code-2.30.0.tgz"]]),
+};
+
+test("a listed version is not visible until its tarball downloads", async () => {
+  const clock = fakeClock();
+  const logs: string[] = [];
+  const probed: string[] = [];
+  let probes = 0;
+
+  const result = await waitForNpmVersion({
+    packageName: PACKAGE,
+    spec: "2.30.0",
+    fetchPackument: async () => LISTED,
+    probeTarball: async (url) => {
+      probed.push(url);
+      return ++probes <= 3 ? 404 : 200;
+    },
+    sleep: clock.sleep,
+    now: clock.now,
+    log: (line) => logs.push(line),
+  });
+
+  expect(result).toMatchObject({ version: "2.30.0", attempts: 4 });
+  expect(clock.sleeps).toEqual([10_000, 20_000, 40_000]);
+  expect(probed[0]).toBe("https://registry.example/code-2.30.0.tgz");
+  expect(logs[0]).toContain("listed, but the tarball is not served yet (HTTP 404)");
+  expect(logs.at(-1)).toBe(`${PACKAGE}@2.30.0 is visible on npm after 1m 10s`);
+});
+
+test("a tarball that stays 404 until the deadline is reported as not visible", async () => {
+  const clock = fakeClock();
+
+  const error = await waitForNpmVersion({
+    packageName: PACKAGE,
+    spec: "2.30.0",
+    fetchPackument: async () => LISTED,
+    probeTarball: async () => 404,
+    sleep: clock.sleep,
+    now: clock.now,
+    log: () => {},
+  }).catch((caught: unknown) => caught);
+
+  expect(error).toBeInstanceOf(NpmNotVisibleError);
+  expect((error as NpmNotVisibleError).lastStatus).toBe(
+    "listed, but the tarball is not served yet (HTTP 404)",
+  );
+  expect((error as Error).message).toContain("tarball");
+  expect(clock.elapsed()).toBe(15 * 60_000);
+});
+
+test("a tarball probe failing with a non-retryable status fails at once", async () => {
+  const clock = fakeClock();
+  await expect(
+    waitForNpmVersion({
+      packageName: PACKAGE,
+      spec: "2.30.0",
+      fetchPackument: async () => LISTED,
+      probeTarball: async () => 403,
+      sleep: clock.sleep,
+      now: clock.now,
+      log: () => {},
+    }),
+  ).rejects.toThrow("HTTP 403");
+  expect(clock.sleeps).toEqual([]);
+});
+
+test("parsePackument reads dist.tarball per version", () => {
+  const parsed = parsePackument({
+    versions: { "2.30.0": { dist: { tarball: "https://x/y.tgz" } }, "2.29.0": {} },
+  });
+  expect(parsed.tarballs?.get("2.30.0")).toBe("https://x/y.tgz");
+  expect(parsed.tarballs?.has("2.29.0")).toBe(false);
+  expect(parsed.versions.size).toBe(2);
 });

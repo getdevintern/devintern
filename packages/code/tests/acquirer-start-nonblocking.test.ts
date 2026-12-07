@@ -154,6 +154,7 @@ const cases: Array<{ name: string; build: (gate: Gate) => StartableAcquirer }> =
             return { data: null, notModified: false, gone: true };
           },
           fetchReviews: async () => ({ data: [], notModified: false }),
+          userHasPushAccess: async () => true,
           fetchReviewCommentsSince: async () => [],
         },
         addressPr: async () => true,
@@ -212,6 +213,7 @@ const cases: Array<{ name: string; build: (gate: Gate) => StartableAcquirer }> =
         queue,
         github: {
           fetchIssueCommentsSince: async () => [],
+          userHasPushAccess: async () => true,
           fetchReviewCommentsSince: async () => [],
           getBotUsername: async () => {
             await gate.wait();

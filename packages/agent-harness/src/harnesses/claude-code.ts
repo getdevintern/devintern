@@ -151,6 +151,10 @@ export class ClaudeCodeHarness implements AgentHarness {
       args.push("--dangerously-skip-permissions");
     }
 
+    if (options.disallowedTools && options.disallowedTools.length > 0) {
+      args.push("--disallowedTools", options.disallowedTools.join(","));
+    }
+
     if (options.model) {
       args.push("--model", options.model);
     }

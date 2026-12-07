@@ -11,14 +11,14 @@ Use these fallbacks only when the installed CLI's `--help` lacks a flag or comma
 | `worker connect --json` or `--no-wait` | Ask the user to run `devintern worker connect <target>` in a terminal on the worker host |
 | `worker doctor --json` | Run `devintern worker doctor` without it and read the ❌, ⚠️, and 👉 rows; the exit codes are the same (0 ready, 2 only sign-in left, 1 failed) |
 | `worker doctor` | Validate `workspace.toml` by hand against the [workspace guide](https://devintern.com/docs/code/workspaces). There is no `worker validate` command |
-| `worker service` | Follow the [service guide](https://devintern.com/docs/code/worker#running-as-a-service), including Bun and agent `PATH` and unattended git authentication |
+| `worker service` | Follow the [service guide](https://devintern.com/docs/code/worker-service), including Bun and agent `PATH` and unattended git authentication |
 | `worker status`, `overview`, `logs` | Read the worker's log files or the dashboard at `http://localhost:4400` |
 
 ## Before the headless next-step contract
 
 Older CLIs print `worker doctor --json` without a `setup` field. On those:
 
-- `nextSteps[].command` may block (bare `worker login github`, bare `worker connect`, foreground `devintern worker`). Use the runbook commands instead: `sign-in` is step 4, `connect` is step 6, `service` and `start` are step 5. An `install-agent` command may use npm on a host without it; use `bun install -g <package>` instead.
+- `nextSteps[].command` may block (bare `worker login github`, bare `worker connect`, foreground `devintern worker`). Use the runbook commands instead: `sign-in` is step 4, `connect` is step 6, `service` and `start` are step 5. An `install-agent` command may use npm on a host without it; don't run it. Send the user to that agent's own install instructions (step 1.3).
 - Each new `worker login --no-wait` or `--sign-in` run replaces the waiting sign-in and invalidates its URL. Do not rerun it while the user is signing in, and show only the newest URL.
 - `worker init` keeps its files even when a check fails, and rerunning it with other flags without `--yes` does not report `workspace_exists`. Delete the `--env-file` by hand after a successful init.
 - `service install` restarts a running worker; do not repeat it to check status.

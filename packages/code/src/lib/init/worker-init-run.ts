@@ -34,6 +34,8 @@ import type {
   NonInteractiveInitDeps,
   NonInteractiveInitReport,
 } from "./worker-init-noninteractive-types";
+import type { AgentReuseOffer } from "./agent-reuse";
+import type { TryDeps, TryTask } from "./try-mode";
 import type { LogFn, PromptFn } from "./worker-init-policy";
 import type { SentryValidationOptions } from "./worker-sentry-setup";
 
@@ -74,6 +76,12 @@ export interface WorkerInitDeps {
    * never offers one.
    */
   firstTask?: FirstTaskDeps;
+  /**
+   * "Try it on this repo first": the read-only suggestion scan and the
+   * foreground run. Without it the try option falls back to the sample task
+   * and prints the command that runs it.
+   */
+  tryMode?: TryDeps;
   /** Automation license check; returns a human-readable failure, or null when entitled. */
   checkAutomationLicense?: (workspaceDir: string) => Promise<string | null>;
   /** Override tracker-config step. Return tracker id, or null to abort. */
@@ -191,6 +199,12 @@ export interface HostChecks {
   serviceManager?: ServiceManagerAvailability;
   /** How to install the agent CLI, when the harness check failed. */
   installAgent?: NextStep;
+  /** Another agent that is installed and signed in, when the default one is not usable. */
+  agentOffer?: AgentReuseOffer;
+  /** Why the default agent is unusable (also known when no other agent could replace it). */
+  agentProblem?: AgentReuseOffer["defaultProblem"];
+  /** The configured agent's `AGENT_HARNESS` id, for the setup funnel. */
+  harnessId?: string;
 }
 
 /** The host step's result, read by later steps so they do not repeat it. */
@@ -267,6 +281,10 @@ export interface PromptRun {
   revisit?: string;
   /** How many times the query step has sent the wizard back to the tracker step. */
   trackerRevisits?: number;
+  /** Set by the tracker step when "Try it on this repo first" was chosen (a Markdown tracker). */
+  trial?: { tasksDir: string; tasks?: TryTask[] };
+  /** Set by a step that finished setup on purpose: the remaining steps are skipped. */
+  finished?: boolean;
   /** Set by the tracker step. */
   trackerType: string;
   trackerName: string;
@@ -298,10 +316,14 @@ export interface FlagsRun {
   writes: AppliedWrite[];
   /** Markdown tasks folders the save step created, so a failed check can remove them. */
   createdDirs?: string[];
+  /** `--tracker try`: the task files this run wrote (removed again when the checks fail). */
+  trialFiles?: string[];
   /** The license step's entitlement check; the readiness step reports its verdict. */
   entitlement?: Promise<WorkerEntitlementLike>;
   /** A `--sign-in` that could not start, appended after the readiness checks. */
   signInCheck?: InitCheck;
+  /** The agent flags mode picked because Claude Code was not usable. */
+  agentCheck?: InitCheck;
   outcome: SetupOutcome;
 }
 

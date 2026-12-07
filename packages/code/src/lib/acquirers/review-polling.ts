@@ -63,6 +63,7 @@ import { BaseSyncScheduler } from "./base-sync";
 import type { ResolveConflicts } from "./base-sync";
 import { ConflictWindowController } from "./conflict-window-controller";
 import type { ConflictWindowStatus, ConflictWindowTriggerOutcome } from "./conflict-window";
+import { AuthorGate, isBotLogin } from "../review/author-gate";
 
 // The PR-state protocol types live with the reconciler, which shares them;
 // re-exported so poller consumers keep their existing import paths.
@@ -115,6 +116,12 @@ export interface ReviewPollingGitHub {
     prNumber: number,
     sinceIso: string,
   ): Promise<PolledComment[]>;
+  /**
+   * Whether `login` has write, maintain, or admin permission on the repo.
+   * Must throw on API failure (never report an error as a denial or a grant):
+   * the poller fails closed and re-evaluates the trigger on the next cycle.
+   */
+  userHasPushAccess(repo: string, login: string): Promise<boolean>;
   /**
    * List a repo's open PRs (team-PR base sync discovery). Optional: without
    * it, `sync_team_prs` repos fall back to own-PR-only base sync.
@@ -695,11 +702,16 @@ export class ReviewPollingAcquirer implements Acquirer {
     // 2. Reviews (ETag-cached): new human changes_requested reviews.
     // 3. Inline review comments since the last seen timestamp.
     // Both passes must run (each advances its own cursor), so no short-circuit.
+    // One permission lookup per distinct author per PR per cycle.
+    const gate = new AuthorGate(
+      (login) => github.userHasPushAccess(repo, login),
+      `${repo}#${prNumber}`,
+    );
     progress.current = "reviews";
-    const reviewed = await this.collectActionableReviews(repo, prNumber);
+    const reviewed = await this.collectActionableReviews(repo, prNumber, gate);
     progress.completed.add("reviews");
     progress.current = "comments";
-    const commented = await this.collectActionableComments(repo, prNumber, watchedSinceMs);
+    const commented = await this.collectActionableComments(repo, prNumber, watchedSinceMs, gate);
     progress.completed.add("comments");
     progress.current = undefined;
     if (!reviewed && !commented) {
@@ -749,27 +761,78 @@ export class ReviewPollingAcquirer implements Acquirer {
     return "ok";
   }
 
-  /** Mark unprocessed human `changes_requested` reviews as actionable. */
-  private async collectActionableReviews(repo: string, prNumber: number): Promise<boolean> {
+  /**
+   * Gate one trigger author. Outsiders are logged and ignored (no comment or
+   * reaction); a failed lookup leaves the trigger unprocessed so the next
+   * cycle evaluates it again.
+   *
+   * @returns `"authorized"`, `"denied"` (mark processed), or `"unknown"` (retry)
+   */
+  private async gateTrigger(
+    gate: AuthorGate,
+    repo: string,
+    prNumber: number,
+    login: string,
+    what: string,
+  ): Promise<"authorized" | "denied" | "unknown"> {
+    const verdict = await gate.verdict(login);
+    if (verdict === "denied") {
+      console.log(
+        `⛔ [${this.name}] ignoring ${what} on ${repo}#${prNumber} by @${login}: ` +
+          "no write access to the repository",
+      );
+    } else if (verdict === "unknown") {
+      console.warn(
+        `⚠️  [${this.name}] ${what} on ${repo}#${prNumber} by @${login} not evaluated: ` +
+          "permission lookup failed; will retry next cycle",
+      );
+    }
+    return verdict;
+  }
+
+  /** Mark unprocessed `changes_requested` reviews by authorized humans as actionable. */
+  private async collectActionableReviews(
+    repo: string,
+    prNumber: number,
+    gate: AuthorGate,
+  ): Promise<boolean> {
     const { workerState, queue, github } = this.options;
     const reviewsSource = `github:reviews:${repo}#${prNumber}`;
     const reviewsCursor = workerState.getCursor(reviewsSource);
     const reviewsResult = await github.fetchReviews(repo, prNumber, reviewsCursor?.etag);
     let actionable = false;
     if (!reviewsResult.notModified && reviewsResult.data) {
-      if (reviewsResult.etag) {
-        workerState.setCursor(reviewsSource, "reviews", reviewsResult.etag);
-      }
+      let lookupFailed = false;
       for (const review of reviewsResult.data) {
-        if (review.state.toLowerCase() !== "changes_requested" || review.user.type === "Bot") {
+        if (
+          review.state.toLowerCase() !== "changes_requested" ||
+          review.user.type === "Bot" ||
+          isBotLogin(review.user.login)
+        ) {
           continue;
         }
         const externalId = `review:${repo}#${prNumber}:${review.id}`;
         if (queue.hasProcessed(SOURCE, externalId)) {
           continue;
         }
+        const verdict = await this.gateTrigger(
+          gate,
+          repo,
+          prNumber,
+          review.user.login,
+          "changes-requested review",
+        );
+        if (verdict === "unknown") {
+          lookupFailed = true;
+          continue;
+        }
         queue.markProcessed(SOURCE, externalId);
-        actionable = true;
+        if (verdict === "authorized") actionable = true;
+      }
+      // Keep the old ETag after a failed lookup: the next poll must return the
+      // review list again instead of a 304 that would hide the trigger.
+      if (reviewsResult.etag && !lookupFailed) {
+        workerState.setCursor(reviewsSource, "reviews", reviewsResult.etag);
       }
     }
     return actionable;
@@ -780,6 +843,7 @@ export class ReviewPollingAcquirer implements Acquirer {
     repo: string,
     prNumber: number,
     watchedSinceMs: number,
+    gate: AuthorGate,
   ): Promise<boolean> {
     const { workerState, queue, github } = this.options;
     const commentsSource = `github:prcomments:${repo}#${prNumber}`;
@@ -788,21 +852,34 @@ export class ReviewPollingAcquirer implements Acquirer {
     const comments = await github.fetchReviewCommentsSince(repo, prNumber, sinceIso);
     let maxCreatedAt = sinceIso;
     let actionable = false;
+    let lookupFailed = false;
     for (const comment of comments) {
       if (comment.created_at > maxCreatedAt) {
         maxCreatedAt = comment.created_at;
       }
-      if (comment.user.type === "Bot") {
+      if (comment.user.type === "Bot" || isBotLogin(comment.user.login)) {
         continue;
       }
       const externalId = `comment:${repo}#${prNumber}:${comment.id}`;
       if (queue.hasProcessed(SOURCE, externalId)) {
         continue;
       }
+      const verdict = await this.gateTrigger(
+        gate,
+        repo,
+        prNumber,
+        comment.user.login,
+        "inline review comment",
+      );
+      if (verdict === "unknown") {
+        lookupFailed = true;
+        continue;
+      }
       queue.markProcessed(SOURCE, externalId);
-      actionable = true;
+      if (verdict === "authorized") actionable = true;
     }
-    if (maxCreatedAt !== sinceIso) {
+    // Do not move the cursor past a comment whose author could not be checked.
+    if (maxCreatedAt !== sinceIso && !lookupFailed) {
       workerState.setCursor(commentsSource, maxCreatedAt);
     }
     return actionable;

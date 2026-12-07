@@ -126,6 +126,7 @@ describe("ReviewPollingAcquirer", () => {
           }
           return { data: gh.reviews, etag: 'W/"rev-1"', notModified: false };
         },
+        userHasPushAccess: async () => true,
         async fetchReviewCommentsSince(_repo, _n, sinceIso) {
           gh.seenSince = sinceIso;
           return gh.comments;
@@ -293,6 +294,7 @@ describe("ReviewPollingAcquirer", () => {
           async fetchReviews() {
             return { data: [], etag: 'W/"reviews"', notModified: false };
           },
+          userHasPushAccess: async () => true,
           async fetchReviewCommentsSince() {
             return [];
           },
@@ -413,6 +415,7 @@ describe("ReviewPollingAcquirer", () => {
             notModified: false,
           };
         },
+        userHasPushAccess: async () => true,
         async fetchReviewCommentsSince() {
           return [];
         },
@@ -485,6 +488,7 @@ describe("ReviewPollingAcquirer", () => {
         async fetchReviews() {
           return { data: [], notModified: false };
         },
+        userHasPushAccess: async () => true,
         async fetchReviewCommentsSince() {
           return [];
         },
@@ -536,6 +540,7 @@ describe("ReviewPollingAcquirer", () => {
           async fetchReviews() {
             return { data: [], notModified: false };
           },
+          userHasPushAccess: async () => true,
           async fetchReviewCommentsSince() {
             return [];
           },
@@ -698,6 +703,7 @@ describe("ReviewPollingAcquirer", () => {
         async fetchReviews() {
           return { data: [], notModified: false };
         },
+        userHasPushAccess: async () => true,
         async fetchReviewCommentsSince() {
           return [];
         },
@@ -1213,6 +1219,7 @@ describe("ReviewPollingAcquirer", () => {
         async fetchReviews() {
           return { data: [], notModified: false };
         },
+        userHasPushAccess: async () => true,
         async fetchReviewCommentsSince() {
           return [];
         },
@@ -1727,6 +1734,7 @@ describe("ReviewPollingAcquirer", () => {
           if (inaccessible) throw new Error("must not be called for an inaccessible PR");
           return { data: [], notModified: false };
         },
+        userHasPushAccess: async () => true,
         async fetchReviewCommentsSince() {
           if (inaccessible) throw new Error("must not be called for an inaccessible PR");
           return [];
@@ -1767,6 +1775,7 @@ describe("ReviewPollingAcquirer", () => {
         async fetchReviews() {
           return { data: [], notModified: false };
         },
+        userHasPushAccess: async () => true,
         async fetchReviewCommentsSince() {
           return [];
         },
@@ -1809,6 +1818,7 @@ describe("ReviewPollingAcquirer", () => {
           async fetchReviews() {
             throw new Error("must not be reached");
           },
+          userHasPushAccess: async () => true,
           async fetchReviewCommentsSince() {
             throw new Error("must not be reached");
           },
@@ -1859,6 +1869,7 @@ describe("ReviewPollingAcquirer", () => {
           async fetchReviews() {
             throw new Error("must not be reached");
           },
+          userHasPushAccess: async () => true,
           async fetchReviewCommentsSince() {
             throw new Error("must not be reached");
           },
@@ -1919,6 +1930,7 @@ describe("ReviewPollingAcquirer", () => {
           async fetchReviews() {
             return { data: [], etag: 'W/"rev"', notModified: false };
           },
+          userHasPushAccess: async () => true,
           async fetchReviewCommentsSince() {
             return [];
           },
@@ -1993,6 +2005,7 @@ describe("ReviewPollingAcquirer", () => {
             }
             return { data: [], etag: 'W/"rev"', notModified: false };
           },
+          userHasPushAccess: async () => true,
           async fetchReviewCommentsSince() {
             return [];
           },
@@ -2053,6 +2066,7 @@ describe("ReviewPollingAcquirer", () => {
           async fetchReviews() {
             throw new Error("must not be reached");
           },
+          userHasPushAccess: async () => true,
           async fetchReviewCommentsSince() {
             throw new Error("must not be reached");
           },
@@ -2089,6 +2103,7 @@ describe("ReviewPollingAcquirer", () => {
           async fetchReviews() {
             throw new Error("must not be reached");
           },
+          userHasPushAccess: async () => true,
           async fetchReviewCommentsSince() {
             throw new Error("must not be reached");
           },
@@ -2273,6 +2288,7 @@ describe("ReviewPollingAcquirer team-PR base sync (sync_team_prs)", () => {
             notModified: false,
           };
         },
+        userHasPushAccess: async () => true,
         fetchReviewCommentsSince: async () => [],
         listOpenPullRequests: async (_repo, etag) => {
           this.listCalls.push(etag);

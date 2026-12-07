@@ -901,6 +901,120 @@ exit 1
     expect(comments[0]).not.toContain("No changes landed");
   });
 
+  describe("base advancing after the push", () => {
+    let mainAdvances = 0;
+    let agentRuns = 0;
+
+    /** Land another non-conflicting commit on origin's main. */
+    function advanceMain(): void {
+      mainAdvances++;
+      git(seedDir, "checkout -q main");
+      writeFileSync(join(seedDir, `upstream-${mainAdvances}.txt`), `${mainAdvances}\n`);
+      git(seedDir, "add -A");
+      git(seedDir, `commit -qm "upstream ${mainAdvances}"`);
+      git(seedDir, "push -q origin main");
+    }
+
+    /** True when origin's feature branch contains origin's main tip. */
+    function branchHasMain(): boolean {
+      try {
+        git(
+          testDir,
+          `--git-dir=${originDir} merge-base --is-ancestor refs/heads/main refs/heads/feature/change`,
+        );
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    const agentRunner = async (_prompt: string, workDir: string) => {
+      agentRuns++;
+      writeFileSync(join(workDir, "greeting.txt"), "resolved\n");
+      git(workDir, "add -A");
+      git(workDir, "commit --no-edit");
+      return { success: true, output: "done" };
+    };
+
+    beforeEach(() => {
+      mainAdvances = 0;
+      agentRuns = 0;
+    });
+
+    test("succeeds without another round when mergeability turns clean on a later poll", async () => {
+      let polls = 0;
+      const result = await resolveConflictsOnPr(PR_URL, {
+        cwd: repoDir,
+        noComment: true,
+        verifyAttempts: 3,
+        verifyDelayMs: 0,
+        fetchPr: async () => {
+          polls++;
+          // Poll 1 is eligibility; the first verification poll is still stale.
+          return prInfo({ mergeable_state: polls === 2 ? "dirty" : "clean" });
+        },
+        agentRunner,
+      });
+      expect(result.outcome).toBe("resolved");
+      expect(agentRuns).toBe(1);
+    });
+
+    test("runs an extra round when the base advanced between the push and the check", async () => {
+      let advanced = false;
+      const result = await resolveConflictsOnPr(PR_URL, {
+        cwd: repoDir,
+        noComment: true,
+        verifyAttempts: 2,
+        verifyDelayMs: 0,
+        fetchPr: async () => {
+          if (!advanced && branchHasMain()) {
+            // The first verification poll: main moves on, GitHub says dirty.
+            advanced = true;
+            advanceMain();
+          }
+          return prInfo({ mergeable_state: branchHasMain() ? "clean" : "dirty" });
+        },
+        agentRunner,
+      });
+      expect(result.outcome).toBe("clean");
+      expect(agentRuns).toBe(1); // the second round merged cleanly
+      expect(branchHasMain()).toBe(true);
+    });
+
+    test("fails without another round when the base has not moved", async () => {
+      const result = await resolveConflictsOnPr(PR_URL, {
+        cwd: repoDir,
+        noComment: true,
+        verifyAttempts: 2,
+        verifyDelayMs: 0,
+        fetchPr: async () => prInfo({ mergeable_state: "dirty" }),
+        agentRunner,
+      });
+      expect(result.outcome).toBe("failed");
+      expect(result.failureKind).toBe("landed-but-unconfirmed");
+      expect(agentRuns).toBe(1);
+    });
+
+    test("fails as base churn once the round cap is reached", async () => {
+      const result = await resolveConflictsOnPr(PR_URL, {
+        cwd: repoDir,
+        noComment: true,
+        verifyAttempts: 1,
+        verifyDelayMs: 0,
+        fetchPr: async () => {
+          // Every time the branch catches up, main moves again.
+          if (branchHasMain()) advanceMain();
+          return prInfo({ mergeable_state: "dirty" });
+        },
+        agentRunner,
+      });
+      expect(result.outcome).toBe("failed");
+      expect(result.failureKind).toBe("base-churn");
+      expect(result.message).toContain("3 merge rounds");
+      expect(agentRuns).toBe(1);
+    });
+  });
+
   test("reports success with a caveat when GitHub keeps recomputing mergeability", async () => {
     let fetches = 0;
     const comments: string[] = [];

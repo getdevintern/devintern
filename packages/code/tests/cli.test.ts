@@ -235,15 +235,19 @@ describe.concurrent("CLI Argument Handling", () => {
   });
 
   test("should show help for non-interactive worker setup commands", async () => {
-    const scaffold = await runCLI(["worker", "scaffold", "--help"]);
+    // Independent --help invocations: overlap the subprocesses instead of paying
+    // bun startup three times in series.
+    const [scaffold, addRepo, add] = await Promise.all([
+      runCLI(["worker", "scaffold", "--help"]),
+      runCLI(["worker", "add-repo", "--help"]),
+      runCLI(["worker", "add", "--help"]),
+    ]);
     expect(scaffold.exitCode).toBe(0);
     expect(scaffold.stdout).toContain("Usage: devintern worker scaffold");
 
-    const addRepo = await runCLI(["worker", "add-repo", "--help"]);
     expect(addRepo.exitCode).toBe(0);
     expect(addRepo.stdout).toContain("Usage: devintern worker add-repo");
 
-    const add = await runCLI(["worker", "add", "--help"]);
     expect(add.exitCode).toBe(0);
     expect(add.stdout).toContain("Usage: devintern worker add");
     expect(add.stdout).toContain("--idempotency-key");

@@ -577,12 +577,22 @@ describe("runWorkerInit", () => {
       expect(questions.some((q) => q.startsWith("Create the devintern label"))).toBe(false);
     });
 
-    test("markdown keeps its example and has no default", async () => {
-      const result = await runWorkerInit(deps(["status=todo"]));
+    test("markdown offers status=todo as the Enter default", async () => {
+      const questions: string[] = [];
+      const result = await runWorkerInit(
+        deps([], {
+          prompt: async (question: string) => {
+            questions.push(question);
+            if (question.startsWith(RECOMMENDED_QUESTION)) return "y";
+            return question.startsWith("Ready-tasks query") ? "" : "n";
+          },
+        }),
+      );
       expect(result.ok).toBe(true);
       const output = logs.join("\n");
-      expect(output).toContain("Example: status=todo");
+      expect(output).toContain("Press Enter to use status=todo");
       expect(output).not.toContain("labeled devintern");
+      expect(questions.some((q) => q === "Ready-tasks query [status=todo]: ")).toBe(true);
     });
   });
 
@@ -924,7 +934,7 @@ describe("runWorkerInit", () => {
   test("failing dry run offers a retry then accepts the corrected query", async () => {
     let calls = 0;
     const result = await runWorkerInit(
-      deps(["", "bad query", "y", "status=todo"], {
+      deps(["bad query", "y", "status=todo"], {
         dryRunQuery: async (q) => {
           calls++;
           if (q === "bad query") throw new Error("syntax error");
@@ -1573,8 +1583,12 @@ describe("runWorkerInit", () => {
     );
     expect(result.ok).toBe(false);
     await Promise.resolve();
-    expect(recorded.map((e) => e.event)).toEqual(["worker_init_started", "worker_init_failed"]);
-    expect(recorded[1]?.properties).toMatchObject({ reason: "workspace_error" });
+    expect(recorded.map((e) => e.event)).toEqual([
+      "worker_init_started",
+      "setup_step",
+      "worker_init_failed",
+    ]);
+    expect(recorded[2]?.properties).toMatchObject({ reason: "workspace_error" });
   });
 
   test("emits started and completed events with per-step outcomes", async () => {
@@ -1582,8 +1596,13 @@ describe("runWorkerInit", () => {
     const result = await runWorkerInit(deps(["status=todo"]));
     expect(result.ok).toBe(true);
     await Promise.resolve();
-    expect(recorded.map((e) => e.event)).toEqual(["worker_init_started", "worker_init_completed"]);
-    expect(recorded[1]?.properties).toMatchObject({
+    expect(recorded.map((e) => e.event)).toEqual([
+      "worker_init_started",
+      "setup_step",
+      "setup_step",
+      "worker_init_completed",
+    ]);
+    expect(recorded[3]?.properties).toMatchObject({
       tracker: "markdown",
       relay_connect: "skipped",
       service_install: "declined",
@@ -2415,7 +2434,7 @@ GITLAB_WEBHOOK_ADMIN_TOKEN = "admin"
         async () => "n",
         async () => "",
         log,
-        () => null,
+        { githubCliToken: () => null },
       );
       expect(tracker).toBe("github");
       const all = logs.join("\n");
@@ -2428,9 +2447,9 @@ GITLAB_WEBHOOK_ADMIN_TOKEN = "admin"
       const stop = async (): Promise<string> => {
         throw new Error("tracker prompt reached");
       };
-      await expect(defaultEnsureTracker(tempDir, stop, stop, log, () => null)).rejects.toThrow(
-        "tracker prompt reached",
-      );
+      await expect(
+        defaultEnsureTracker(tempDir, stop, stop, log, { githubCliToken: () => null }),
+      ).rejects.toThrow("tracker prompt reached");
       const all = logs.join("\n");
       expect(all).toContain("No tracker config yet");
       expect(all).not.toContain("Using github from");

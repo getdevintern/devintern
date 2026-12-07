@@ -103,7 +103,7 @@ export type RestackResult =
   /** Already built on the base tip; nothing pushed. */
   | { kind: "up-to-date"; baseSha: string }
   /** The rebase conflicted and was aborted; nothing pushed. */
-  | { kind: "conflict"; detail: string }
+  | { kind: "conflict"; detail: string; cached?: true }
   /** The branch moved (or the lease failed); retry on a later pass. */
   | { kind: "stale"; detail: string }
   /** The remote refused the push (hook, protection, permission); nothing pushed. */
@@ -322,7 +322,7 @@ export class StackMaintainer {
     if (result.kind === "restacked") {
       pushed.set(`${link.repo}#${pr.headRef}`, result.headSha);
       this.log(`🧱 [stacked-prs] ${label} restacked onto ${target} (${short(result.baseSha)})`);
-    } else if (result.kind === "conflict") {
+    } else if (result.kind === "conflict" && !result.cached) {
       this.log(
         `⚠️  [stacked-prs] ${label} conflicts with ${target}; leaving it to base sync ` +
           `(conflict resolution): ${result.detail}`,
@@ -351,7 +351,7 @@ export class StackMaintainer {
     const key = `${link.repo}#${pr.number}:${pr.headSha}:${onto}:${candidates.join(",")}`;
     const settled = this.settled.get(key);
     if (settled?.kind === "conflict")
-      return { kind: "conflict", detail: "already handed to base sync" };
+      return { kind: "conflict", detail: "already handed to base sync", cached: true };
     if (settled) return { kind: "push-rejected", detail: "already reported" };
     const result = await this.options.git.restack({
       repo: link.repo,
@@ -390,10 +390,13 @@ export class StackMaintainer {
         this.options.store.setStackBaseSha(link.id, result.baseSha);
         return "unchanged";
       case "conflict":
-        this.log(
-          `⚠️  [stacked-prs] ${label} conflicts with its base; leaving it to base sync ` +
-            `(conflict resolution): ${result.detail}`,
-        );
+        // A cached conflict was logged when it was first found; stay quiet.
+        if (!result.cached) {
+          this.log(
+            `⚠️  [stacked-prs] ${label} conflicts with its base; leaving it to base sync ` +
+              `(conflict resolution): ${result.detail}`,
+          );
+        }
         return "conflict";
       case "stale":
         return "stale";

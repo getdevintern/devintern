@@ -76,6 +76,19 @@ Files you want to keep and show in the dashboard are registered separately as ru
 | `DEVINTERN_TELEMETRY_DISABLED=1`                           | Nothing                                         |
 | `{ "analytics": { "enabled": false } }` in `~/.devintern/settings.json` | One anonymous `analytics_opt_out` event, then nothing |
 
+**Setup events.** While you run `devintern init` or `devintern worker init`, the CLI also sends one anonymous event per setup step, so we can see where people stop. Every event from one run shares a random `setup_id` (new for each run, not tied to you, your repository, or your account). Events carry only step names, the tracker and agent type, pass/fail results, short result codes (for example `agent_missing` or `git_missing`), durations, and yes/no flags (for example whether you took the default tracker). They never include repository names, URLs, queries, paths, email addresses, or tokens.
+
+| Event                                                                 | Sent when                                                                              |
+| --------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `setup_started`, `worker_init_started`                                | Setup opens                                                                            |
+| `setup_step`                                                          | A step finishes: host checks, tracker chosen, credential check, query check, sign-in, service install, first task started |
+| `setup_completed`, `worker_init_completed`                            | Setup finishes                                                                         |
+| `setup_failed`, `setup_declined`, `worker_init_failed`                | Setup stops on a problem or you decline to continue, with the last step reached        |
+| `setup_abandoned`                                                     | You leave setup with Ctrl+C or by closing input, with the last step reached            |
+| `task_run`, `worker_task_run`                                         | A task run ends; they also say whether it opened a pull request                        |
+
+`DEVINTERN_TELEMETRY_DISABLED=1` turns all of these off.
+
 See [devintern.com/privacy](https://devintern.com/privacy/).
 
 ## Prompt overrides

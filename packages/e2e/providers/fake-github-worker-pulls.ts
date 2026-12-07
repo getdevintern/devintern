@@ -9,11 +9,23 @@
  *   finds it. The head SHA and changed files are read from the local bare
  *   remote on every request, so a push by the worker is visible at once.
  * - `GET /repos/:o/:r` serves the repository metadata (default branch, push access).
+ * - `GET .../collaborators/:login/permission` answers `write` for everyone (the
+ *   review author gate only lets people with write access steer a run).
  * - `GET .../commits/<base>/status|check-runs` answer empty (the CI-permission probe).
  * - `GET .../pulls/7/reviews` and `.../pulls/7/comments` serve reviews and
  *   inline review comments the test adds with {@link addReview} and
  *   {@link addReviewComment}; `POST .../comments/:id/replies` and the review
  *   comment / issue comment `reactions` routes record the worker's answers.
+ *
+ * CI state for the worker's CI-repair loop is set per head SHA with
+ * {@link failCommitStatus} and {@link failWorkflowRun}; it serves the combined
+ * status, `actions/runs?head_sha=`, `actions/runs/:id/jobs` and
+ * `actions/jobs/:id/logs` for a SHA the test marked, with an ETag the client
+ * can revalidate (`If-None-Match` answers 304). Every other SHA falls through
+ * to the base fake (no statuses, green check run). With
+ * {@link deriveMergeability} the PR's `mergeable` / `mergeable_state` follow
+ * the bare remote: `dirty` when the head cannot merge cleanly into the base,
+ * `clean` otherwise.
  *
  * Everything else stays a loud 404 in `unexpectedRequests`.
  */
@@ -50,6 +62,32 @@ export interface FakeReaction {
   content: string;
 }
 
+/** A failed Actions workflow run on a head SHA, with one failed job and its log. */
+export interface FakeWorkflowRun {
+  id: number;
+  name: string;
+  jobId: number;
+  jobName: string;
+  log: string;
+}
+
+/** A failing legacy commit status on a head SHA. */
+interface FakeFailedStatus {
+  id: number;
+  context: string;
+  targetUrl: string;
+}
+
+/** A PR conversation comment as the repo-wide `issues/comments` feed serves it. */
+export interface FakeFeedIssueComment {
+  id: number;
+  body: string;
+  user: { login: string; type: string };
+  created_at: string;
+  html_url: string;
+  issue_url: string;
+}
+
 /** Login of the human reviewer the tests act as; never the token's user. */
 export const FAKE_REVIEWER_LOGIN = "e2e-reviewer";
 
@@ -57,6 +95,22 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
   reviews: FakeReview[] = [];
   reviewComments: FakeReviewComment[] = [];
   reactions: FakeReaction[] = [];
+  /** Derive `mergeable` / `mergeable_state` from the bare remote on every request. */
+  deriveMergeability = false;
+  /** PR conversation comments served by the repo-wide `issues/comments?since=` feed. */
+  feedIssueComments: FakeFeedIssueComment[] = [];
+  /** State the served PR reports (`"closed"` and `"merged"` both serve `state: "closed"`; merged sets `merged`). */
+  pullState: "open" | "closed" | "merged" = "open";
+  /** Head repository the served PR reports (a fork PR differs from {@link slug}). */
+  headRepoFullName: string | undefined;
+  /** Author the served PR reports (default: the token's user). */
+  prAuthor: string | undefined;
+  /** Logins whose collaborator permission is `read` instead of `write`. */
+  readOnlyLogins = new Set<string>();
+  /** Logins whose collaborator permission was probed, in request order. */
+  permissionProbes: string[] = [];
+  private readonly failedStatuses = new Map<string, FakeFailedStatus[]>();
+  private readonly failedRuns = new Map<string, FakeWorkflowRun[]>();
   created: { title: string; body: string; head: string; base: string } | undefined;
   private nextId = 100;
 
@@ -107,6 +161,48 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
     return comment;
   }
 
+  /**
+   * Add a PR conversation comment to the repo-wide feed (and the PR's own
+   * comment list is untouched). Returns it so a test can read its id.
+   */
+  addFeedIssueComment(
+    body: string,
+    user: { login: string; type: string } = { login: FAKE_REVIEWER_LOGIN, type: "User" },
+  ): FakeFeedIssueComment {
+    const id = this.nextId++;
+    const comment: FakeFeedIssueComment = {
+      id,
+      body,
+      user,
+      created_at: new Date().toISOString(),
+      html_url: `${this.prUrl}#issuecomment-${id}`,
+      issue_url: `https://api.github.com/repos/${this.slug}/issues/${this.number}`,
+    };
+    this.feedIssueComments.push(comment);
+    return comment;
+  }
+
+  /** Report a failing commit status `context` on `sha`; other SHAs stay unaffected. */
+  failCommitStatus(sha: string, context: string): void {
+    const id = this.nextId++;
+    const list = this.failedStatuses.get(sha) ?? [];
+    list.push({ id, context, targetUrl: `https://ci.example.test/builds/${id}` });
+    this.failedStatuses.set(sha, list);
+  }
+
+  /** Report a failed Actions workflow run on `sha` whose failed job logs `log`. */
+  failWorkflowRun(sha: string, name: string, log: string): FakeWorkflowRun {
+    const run: FakeWorkflowRun = {
+      id: this.nextId++,
+      name,
+      jobId: this.nextId++,
+      jobName: `${name}-job`,
+      log,
+    };
+    this.failedRuns.set(sha, [...(this.failedRuns.get(sha) ?? []), run]);
+    return run;
+  }
+
   /** Replies the worker posted (comments authored by the token's user). */
   workerReplies(): FakeReviewComment[] {
     return this.reviewComments.filter((c) => c.user.login === FAKE_GITHUB_LOGIN);
@@ -126,6 +222,11 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
         permissions: { admin: false, push: true, pull: true },
       });
     }
+    const feed =
+      this.feedRoute(request, rest) ??
+      this.permissionRoute(request, rest) ??
+      this.overriddenPullRoute(request, rest);
+    if (feed) return feed;
     // The CI-permission probe reads checks of the base branch; answer them empty.
     const probe = /^\/commits\/([^/]+)\/(status|check-runs)$/.exec(rest);
     if (method === "GET" && probe && probe[1] === this.pr.baseRef) {
@@ -135,9 +236,15 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
           : { total_count: 0, check_runs: [] },
       );
     }
+    // The probe's `actions/runs?per_page=1` also runs before any PR exists.
+    if (method === "GET" && rest === "/actions/runs" && !this.created) {
+      return Response.json({ total_count: 0, workflow_runs: [] });
+    }
     if (!this.created) return undefined;
     this.refreshFromRemote();
     const url = new URL(request.url);
+    const ci = this.ciRoute(request, rest, url);
+    if (ci) return ci;
     const pull = `/pulls/${this.number}`;
     if (method === "GET" && rest === "/pulls") return this.listPulls(url);
     if (method === "GET" && rest === `${pull}/reviews`) return pageOf(this.reviews, url);
@@ -153,6 +260,152 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
         content,
       });
       return Response.json({ id: this.nextId++, content }, { status: 201 });
+    }
+    return undefined;
+  }
+
+  /** `GET collaborators/:login/permission`: `write` unless the login is in {@link readOnlyLogins}. */
+  private permissionRoute(request: Request, rest: string): Response | undefined {
+    const collaborator = /^\/collaborators\/([^/]+)\/permission$/.exec(rest);
+    if (request.method !== "GET" || !collaborator) return undefined;
+    const login = decodeURIComponent(collaborator[1]!);
+    this.permissionProbes.push(login);
+    const level = this.readOnlyLogins.has(login) ? "read" : "write";
+    return Response.json({ permission: level, role_name: level });
+  }
+
+  /** Repo-wide `issues/comments` and `pulls/comments` feeds, filtered by `since`. */
+  private feedRoute(request: Request, rest: string): Response | undefined {
+    if (request.method !== "GET") return undefined;
+    const url = new URL(request.url);
+    const since = url.searchParams.get("since") ?? "";
+    const single = /^\/(issues|pulls)\/comments\/(\d+)$/.exec(rest);
+    if (single) {
+      const id = Number(single[2]);
+      const found =
+        single[1] === "issues"
+          ? this.feedIssueComments.find((c) => c.id === id)
+          : this.pullFeedComments().find((c) => c.id === id);
+      return found
+        ? Response.json(found)
+        : Response.json({ message: "Not Found" }, { status: 404 });
+    }
+    if (rest === "/issues/comments") {
+      return pageOf(
+        this.feedIssueComments.filter((c) => c.created_at >= since),
+        url,
+      );
+    }
+    if (rest === "/pulls/comments") {
+      return pageOf(
+        this.pullFeedComments().filter((c) => c.created_at >= since),
+        url,
+      );
+    }
+    return undefined;
+  }
+
+  /** Inline review comments as the repo-wide feed serves them (with their PR URL). */
+  private pullFeedComments() {
+    const pullUrl = `https://api.github.com/repos/${this.slug}/pulls/${this.number}`;
+    return this.reviewComments.map((c) => ({
+      ...c,
+      pull_request_url: pullUrl,
+      html_url: `${this.prUrl}#r${c.id}`,
+    }));
+  }
+
+  /** `GET pulls/:n` with the scenario overrides; falls through when none is set. */
+  private overriddenPullRoute(request: Request, rest: string): Response | undefined {
+    if (request.method !== "GET" || rest !== `/pulls/${this.number}`) return undefined;
+    if (!this.created || !this.pullOverridden()) return undefined;
+    this.refreshFromRemote();
+    return this.overriddenPull();
+  }
+
+  private pullOverridden(): boolean {
+    return (
+      this.pullState !== "open" ||
+      this.headRepoFullName !== undefined ||
+      this.prAuthor !== undefined
+    );
+  }
+
+  /** The served PR with the mention-scenario overrides applied. */
+  private overriddenPull(): Response {
+    const merged = this.merged || this.pullState === "merged";
+    return Response.json({
+      number: this.number,
+      title: "Human change",
+      body: null,
+      state: this.pullState === "open" && !merged ? "open" : "closed",
+      merged,
+      draft: false,
+      html_url: this.prUrl,
+      user: { login: this.prAuthor ?? FAKE_GITHUB_LOGIN, type: "User" },
+      maintainer_can_modify: false,
+      head: {
+        ref: this.pr.headRef,
+        sha: this.pr.headSha,
+        repo: { full_name: this.headRepoFullName ?? this.slug },
+      },
+      base: { ref: this.pr.baseRef, sha: this.pr.baseSha },
+      mergeable: true,
+      mergeable_state: this.pr.mergeableState,
+      changed_files: this.pr.files.length,
+    });
+  }
+
+  /** Status, workflow-run, job and log routes for SHAs the test marked failing. */
+  private ciRoute(request: Request, rest: string, url: URL): Response | undefined {
+    if (request.method !== "GET") return undefined;
+    const status = /^\/commits\/([^/]+)\/status$/.exec(rest);
+    if (status && this.failedStatuses.has(status[1]!)) {
+      const sha = status[1]!;
+      const statuses = this.failedStatuses.get(sha)!.map((s) => ({
+        id: s.id,
+        state: "failure",
+        context: s.context,
+        target_url: s.targetUrl,
+      }));
+      return withEtag(request, {
+        state: "failure",
+        sha,
+        total_count: statuses.length,
+        statuses,
+      });
+    }
+    if (rest === "/actions/runs") {
+      const sha = url.searchParams.get("head_sha");
+      const runs = (sha ? this.failedRuns.get(sha) : undefined) ?? [];
+      return withEtag(request, {
+        total_count: runs.length,
+        workflow_runs: runs.map((run) => ({
+          id: run.id,
+          name: run.name,
+          status: "completed",
+          conclusion: "failure",
+          head_sha: sha,
+          html_url: `https://github.com/${this.slug}/actions/runs/${run.id}`,
+        })),
+      });
+    }
+    const all = [...this.failedRuns.values()].flat();
+    const jobs = /^\/actions\/runs\/(\d+)\/jobs$/.exec(rest);
+    if (jobs) {
+      const run = all.find((r) => r.id === Number(jobs[1]));
+      return Response.json({
+        total_count: run ? 1 : 0,
+        jobs: run
+          ? [{ id: run.jobId, name: run.jobName, status: "completed", conclusion: "failure" }]
+          : [],
+      });
+    }
+    const logs = /^\/actions\/jobs\/(\d+)\/logs$/.exec(rest);
+    if (logs) {
+      const run = all.find((r) => r.jobId === Number(logs[1]));
+      if (!run) return Response.json({ message: "Not Found" }, { status: 404 });
+      return new Response(run.log, { headers: { "content-type": "text/plain" } });
     }
     return undefined;
   }
@@ -201,7 +454,9 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
   private listPulls(url: URL): Response {
     const head = url.searchParams.get("head");
     const matches = !head || head.endsWith(`:${this.pr.headRef}`);
-    return Response.json(matches && !this.merged ? [this.fullPull()] : []);
+    return Response.json(
+      matches && !this.merged && this.pullState === "open" ? [this.fullPull()] : [],
+    );
   }
 
   private fullPull(): Record<string, unknown> {
@@ -254,7 +509,29 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
     this.pr.files = git("diff", "--name-only", `${this.pr.baseSha}...${this.pr.headSha}`)
       .split("\n")
       .filter(Boolean);
+    if (this.deriveMergeability) {
+      // `merge-tree --write-tree` exits 1 when the merge has conflicts.
+      const merge = Bun.spawnSync([
+        "git",
+        `--git-dir=${this.bare}`,
+        "merge-tree",
+        "--write-tree",
+        this.pr.baseSha,
+        this.pr.headSha,
+      ]);
+      this.pr.mergeableState = merge.exitCode === 0 ? "clean" : "dirty";
+    }
   }
+}
+
+/** A JSON response with a content ETag that answers 304 to a matching `If-None-Match`. */
+function withEtag(request: Request, payload: unknown): Response {
+  const text = JSON.stringify(payload);
+  const etag = `"${new Bun.CryptoHasher("sha1").update(text).digest("hex")}"`;
+  if (request.headers.get("if-none-match") === etag) {
+    return new Response(null, { status: 304, headers: { etag } });
+  }
+  return new Response(text, { headers: { "content-type": "application/json", etag } });
 }
 
 /** One page of `items` (`page` defaults to 1; later pages are empty). */

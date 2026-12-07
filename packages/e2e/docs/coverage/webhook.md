@@ -86,18 +86,37 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: A real GitLab instance; a stale delivery for an MR that is no longer `opened` on the forge (the other branch of the same guard); a stale `need_rebase` delivery.
 - Last reviewed: 2026-11-27
 
+### webhook serve: signed GitHub pull_request_review on a registered agent PR runs address-review
+
+- Surface: External dependency: source control / webhook delivery
+- Status: `default`
+- Evidence: `tests/local/webhook-github-review.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: A real GitHub instance or GitHub App (the token-mode bot identity is a `Bot`-typed fake user; App auth and installation tokens are not exercised); an `issue_comment` that mentions the bot and runs the agent; the auto-review trigger phrases; fork PRs, closed-PR mention replies, and a failed or usage-limited run. GitHub has no registered-PR table (unlike GitLab MRs), so "an agent PR the server knows about" is any open PR GitHub answers for.
+- Observed (unconfirmed intent): redelivering the same review id under a new `X-GitHub-Delivery` runs the agent a second time (no inline comments left, only the review body); only the delivery id is deduplicated. GitHub redeliveries reuse the delivery id, so the test pins only that case.
+- Last reviewed: 2026-12-05
+
+### webhook serve: GitHub review deliveries that must not run
+
+- Surface: External dependency: source control / webhook delivery
+- Status: `default`
+- Evidence: `tests/local/webhook-github-review.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: Review `commented` without an `@mention`, `dismissed` reviews and closed or merged PRs (payload-level skips not exercised); a reviewer without write access (the fake answers `write` for everyone); a real GitHub instance.
+- Last reviewed: 2026-12-05
+
 ## Backlog
 
 Priority numbers are the global ranking from the
 [index](../coverage-matrix.md#priority-backlog); lower runs first.
 
-- Priority 11: `webhook serve` with signed GitHub/GitLab payloads. The GitLab half
+- ~~Priority 11: `webhook serve` with signed GitHub/GitLab payloads. The GitLab half
   is covered: note → address-review (signature and `X-Gitlab-Token` modes),
   merge/close lifecycle, unregistered MR, failed Pipeline/Job Hook → CI repair,
-  and `conflict`/`need_rebase` Merge Request Hook → conflict resolution. The
-  GitHub review pipeline is still open: it cannot be faked offline because
-  `packages/code/src/lib/code-host/github/reviews.ts` hardcodes
-  `https://api.github.com`.
+  and `conflict`/`need_rebase` Merge Request Hook → conflict resolution.~~ The
+  GitHub review pipeline is now covered offline too: `helpers/github-api-redirect-preload.cjs`
+  redirects `https://api.github.com` to a loopback fake, so a signed
+  `pull_request_review` runs address-review and the deliveries that must not run
+  are pinned. Remaining GitHub webhook work is listed in the two GitHub rows
+  above (mention-triggered `issue_comment` runs, App auth).
 
 ## Test notes
 
@@ -267,3 +286,41 @@ bun run --filter @devintern/e2e test
 Waits poll the delivery dedupe row in the state database, never a fixed timer.
 Isolation, random credentials, the no-secret-in-output assertions and cleanup
 match the tests above.
+
+### GitHub review deliveries through the review pipeline
+
+`tests/local/webhook-github-review.test.ts` starts the built CLI's
+`devintern webhook serve` from a seeded checkout whose `origin` is
+`https://github.com/e2e-org/fixture.git`. A `git` wrapper maps that URL onto a
+local bare repository and logs every invocation. The in-process
+`FakeGitHubWorkerPulls` answers `https://api.github.com` through
+`helpers/github-api-redirect-preload.cjs` (`BUN_OPTIONS=--preload`,
+`E2E_GITHUB_API_URL`), and `helpers/fake-agent.ts` is the agent. The fake token
+is a `Bot`-typed user, so the `@e2e-bot` mention gate has a name to match. The
+review queue is not paused. It needs only the built CLI and runs in the default
+offline suite:
+
+```sh
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test
+```
+
+- Signed review: a `changes_requested` delivery whose inline comment (served by
+  the fake, not carried in the payload) holds the prompt marker. It is accepted
+  (`Review processing started`), the delivery id lands in `processed_events`,
+  the agent runs once in review mode, and the PR branch moves by one commit
+  whose parent is the old head (no `--force` in any logged `git push`). The
+  base branch is unchanged, the comment gets one `hooray` reaction, and nothing
+  else is written to GitHub. Replaying the same `X-GitHub-Delivery` answers
+  `Duplicate delivery` with no new GitHub request, agent run or push.
+- Must not run: a bot-authored review, an `approved` review, and a bot-authored
+  PR comment are skipped on the payload alone (no queue row, no GitHub call). An
+  `issue_comment` that does not mention the bot and a review on an unknown PR
+  number are queued and settle without an agent run, a push, or any GitHub
+  write; the unknown PR fails at its first REST call (404).
+
+Waits poll the delivery dedupe row; the "must not run" checks watch a short
+fixed quiet period afterwards. The webhook secret and token are random per run,
+and the test asserts neither appears in server output, raw or URL-encoded.
+Everything lives under one temporary root; `afterEach` stops the server and the
+fake and removes it, even after a failed assertion.

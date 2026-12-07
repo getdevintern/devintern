@@ -417,6 +417,7 @@ describe("activation funnel events", () => {
       os: process.platform,
       tracker: "linear",
       outcome: "succeeded",
+      pr_opened: false,
       task_count: 2,
       run_mode: "tasks",
     });

@@ -48,6 +48,8 @@ export interface FleetEventControls {
   autoMergeStatus(): AutoMergeWatcherStatus | null;
   /** Dashboard "Run now": check every watched PR for auto-merge immediately. */
   runAutoMergeNow(): AutoMergeRunNowOutcome;
+  /** Send PR feedback typed in the dashboard through the mention pipeline. */
+  dispatchDashboardFeedback: import("../review/dashboard-feedback").DashboardFeedbackDispatcher;
 }
 
 /** One tracker source served by the workspace worker. */
@@ -466,6 +468,7 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
     coalescePrFeedbackRuns,
     createFleetResolveConflicts,
     createFleetMentionHandler,
+    createDashboardFeedbackDispatcher,
     createFleetRelayTaskDispatcher,
     createFleetTaskEvaluator,
     fleetGitHubSlugs,
@@ -590,6 +593,9 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
           );
           return result.data ?? [];
         },
+        // Throwing variant: the poller fails closed and retries next cycle.
+        userHasPushAccess: (repo, login) =>
+          gh(repo).userHasPushAccessOrThrow(ownerOf(repo), nameOf(repo), login),
         fetchBranchHeadSha: branchHeadShaFetcher(gh, isGitHubNotFound),
         listOpenPullRequests: async (repo, etag) => {
           try {
@@ -724,6 +730,8 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
           postComment: async (prNumber, body) => {
             await gh(slug).postPullRequestComment(repoOwner, repoName, prNumber, body);
           },
+          userHasPushAccess: (login) =>
+            gh(slug).userHasPushAccessOrThrow(repoOwner, repoName, login),
           fetchReviewsSince: (sinceIso) =>
             collectReviewsSince(reviewFeedGitHub(gh(slug), slug), sinceIso),
         },
@@ -750,6 +758,7 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
       openConflictWindowNow: () => reviewAcquirer.openConflictWindowNow(),
       autoMergeStatus: () => autoMergeWatcher.status(),
       runAutoMergeNow: () => autoMergeWatcher.runNow(),
+      dispatchDashboardFeedback: createDashboardFeedbackDispatcher(fleetAddressPr),
     };
   } else if (verbose) {
     console.log(

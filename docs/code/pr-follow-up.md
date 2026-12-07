@@ -27,6 +27,17 @@ All of these settings apply without a restart. The PR follow-up paths below push
 
 When someone requests changes or leaves new inline comments on a PR the worker created, the worker addresses the feedback automatically. No mention is needed. Review feedback runs before new task pickup. Merged and closed PRs drop off the watch list within one poll. If a run fails after the agent opened a PR itself, the worker still labels and watches that PR. Only repositories listed in `workspace.toml` are watched: after you rename or transfer a repository, update its `[[repos]]` entry, or its open PRs are dropped from the watch list at the next startup.
 
+### Who can trigger and steer a follow-up
+
+Only people with write access to the repository can start a follow-up run or supply feedback to one: GitHub `write`, `maintain`, or `admin`, and GitLab Developer or higher. Reviews and comments from anyone else (GitHub `read` or `triage`, GitLab Guest or Reporter) are ignored. The worker logs the author and the PR or MR, and posts no comment or reaction. Bot accounts are ignored as before.
+
+- Feedback is filtered the same way when a run loads it: an outsider's review or comment never reaches the agent, even when a maintainer started the run. Write access is checked when the run starts, so an author whose access was removed no longer counts.
+- If the permission check fails (for example a GitHub outage), nothing starts and the review is evaluated again on the next poll or webhook retry.
+- The threshold is not configurable.
+- **Fork PRs.** The agent only pushes to branches of the repository it works on, so it does not run on a PR whose branch lives in a fork. It logs the reason and, for a request from someone with write access, comments once on the PR.
+
+If you run a worker on a public repository, upgrade to a release with this check; on older versions, anyone able to review or comment on the agent's PRs could start a run.
+
 ## Merge conflicts on the agent's PRs
 
 When one of the agent's PRs falls behind its base branch, the worker merges the base into the PR branch. If that conflicts, the agent resolves the conflicted files, checking for semantic breakage as well as conflict markers. The result is pushed as a normal merge commit and a comment on the PR reports what happened. If the merge changes a lockfile, dependencies are reinstalled before hooks and the push. Stacked PRs benefit most, since merging one PR often moves the next one's base.
@@ -78,6 +89,8 @@ These keys behave like an automation's [`harness`, `model`, and `effort`](./auto
 
 After `WEBHOOK_MAX_RETRIES` failed attempts, the worker stops trying on that PR. It tries again in full once the PR's head changes. If the base branch moves on in the meantime, the worker makes one more attempt. It waits at least 3 hours after the last failure, then 6, then 12, and at most a day. A temporary failure therefore clears up within hours, while a conflict the agent cannot resolve costs about one run a day instead of one per merge. To retry right away, run `devintern resolve-conflicts <pr-url>`.
 
+If `main` advances while a resolution is being pushed and the host still reports conflicts, the same run merges the new tip and tries again, up to three merge rounds. A base that keeps moving past that limit fails the run as an environment problem (`base-churn`); the worker retries on a later poll. If the base has not moved, the run fails right away instead of repeating the same resolution.
+
 A worker crash or restart during a resolution counts as one failed attempt. After the worker comes back, the next attempt waits out the same backoff instead of starting immediately. If `WEBHOOK_MAX_RETRIES` attempts in a row end because the worker exited, the PR's automatic retries stop, the run records `conflict resolution keeps getting cut off by worker restarts`, and the dashboard raises a notification. Retries resume when the base branch moves (after the revival cooldown) or when you run `resolve-conflicts` by hand.
 
 ### Tuning
@@ -101,7 +114,7 @@ sync_team_prs = true
 
 Eligible PRs are open, not drafts, from a branch in the same repository (not a fork), and by an author GitHub lists as owner, member, collaborator, or maintainer. They get the same conflict handling as the agent's own PRs, including `conflict_resolution` mode and windows (`disabled` turns this off too). Review feedback on teammates' PRs is never addressed. Only the first 100 open PRs per repo are considered.
 
-Because this hands teammates' code to the agent, each opted-in repo must set an explicit sandbox in its environment: `AGENT_SANDBOX=native`, `nono`, or `docker`. Unset, `none`, and `auto` are refused at startup and on reload. `sync_team_prs` is GitHub-only.
+Because this hands teammates' code to the agent, each opted-in repo must set an explicit sandbox in its environment: `AGENT_SANDBOX=native`, `nono`, `docker`, or `container`. Unset, `none`, and `auto` are refused at startup and on reload. `sync_team_prs` is GitHub-only.
 
 ## Auto-merging safe PRs
 
@@ -218,7 +231,7 @@ remote = "git@github.com:acme/backend.git"
 auto_merge_team_prs = true
 ```
 
-Eligible PRs are the same as for [syncing teammates' PRs](#syncing-teammates-open-prs): open, not drafts, from a branch in the same repository, and by an owner, member, collaborator, or maintainer. Only PRs into the repository's default branch are merged; PRs into release or feature branches are skipped. They pass the same gates, policy, status comment, and label as the agent's own PRs, so only PRs your policy calls safe merge. To make teammates' PRs still get a human review, require approving reviews in the default branch's protection rules: the worker then waits until GitHub reports the required approvals, even if its credential is an admin that could bypass them. With no review rule on the branch, an approval is not required. Only the first 100 open PRs per repo are considered. While `auto_merge_review` is on, the agent reviews teammates' code, so each opted-in repo must set an explicit sandbox, as for [syncing teammates' PRs](#syncing-teammates-open-prs): `AGENT_SANDBOX=native`, `nono`, or `docker`. Unset, `none`, and `auto` are refused at startup and on reload. `auto_merge_team_prs` is GitHub-only and applies on reload.
+Eligible PRs are the same as for [syncing teammates' PRs](#syncing-teammates-open-prs): open, not drafts, from a branch in the same repository, and by an owner, member, collaborator, or maintainer. Only PRs into the repository's default branch are merged; PRs into release or feature branches are skipped. They pass the same gates, policy, status comment, and label as the agent's own PRs, so only PRs your policy calls safe merge. To make teammates' PRs still get a human review, require approving reviews in the default branch's protection rules: the worker then waits until GitHub reports the required approvals, even if its credential is an admin that could bypass them. With no review rule on the branch, an approval is not required. Only the first 100 open PRs per repo are considered. While `auto_merge_review` is on, the agent reviews teammates' code, so each opted-in repo must set an explicit sandbox, as for [syncing teammates' PRs](#syncing-teammates-open-prs): `AGENT_SANDBOX=native`, `nono`, `docker`, or `container`. Unset, `none`, and `auto` are refused at startup and on reload. `auto_merge_team_prs` is GitHub-only and applies on reload.
 
 The GitHub credential needs the auto-merge permissions listed under [GitHub authentication](./configuration.md#github-authentication), including read access to `Commit statuses` (and `Checks` for a GitHub App). To test the gates on one PR without merging:
 
@@ -245,7 +258,7 @@ The mention itself is the instruction: the agent works on what the comment asks,
 - Only users with write, maintain, or admin access can direct the agent.
 - Comments posted by the bot or by the worker itself are never acted on.
 - Each mention is handled once, even when both the relay and polling see it.
-- Fork PRs are skipped unless they allow maintainer edits.
+- Fork PRs are not run. On a fork PR that does not allow maintainer edits, the bot explains this once, and only to a user with write access.
 - A mention on a merged or closed PR starts no run; the bot replies once on the PR and asks you to open a new PR or file a ticket instead.
 - Mentions posted before the worker first started are ignored.
 - A mention that fails is retried up to `WORKER_FEEDBACK_MAX_ATTEMPTS` times (default 3). Mentions interrupted by shutdown or usage limits are retried without counting as an attempt.

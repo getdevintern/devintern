@@ -24,6 +24,7 @@ import { InjectedTaskStore } from "../state/injected-tasks";
 import { ScheduledRetryStore } from "../state/run-retry";
 import { composeScheduledJobActions } from "../automation/scheduled-jobs";
 import type { DashboardAutomationActions } from "../automation/acquirer";
+import type { DashboardFeedbackDispatcher } from "../review/dashboard-feedback";
 import { configuredSourcesOf } from "../observability/dashboard-sources";
 import { flushAnalytics, trackWorkerStarted } from "../observability/analytics";
 import { createTaskSupervisor } from "../worker/supervisor";
@@ -187,6 +188,8 @@ interface WorkerAcquirerDeps extends WorkerQueues {
 async function buildWorkerAcquirers(deps: WorkerAcquirerDeps): Promise<{
   acquirers: Acquirer[];
   automationActions: DashboardAutomationActions;
+  /** Sends PR feedback typed in the dashboard to the worker; absent without GitHub PR handling. */
+  dispatchPrFeedback?: DashboardFeedbackDispatcher;
   sourceCount: number;
   injectedAcquirer: InjectedTaskAcquirer;
 }> {
@@ -269,7 +272,15 @@ async function buildWorkerAcquirers(deps: WorkerAcquirerDeps): Promise<{
     autoMerge: () => fleetEvents.controls,
     autoMergeSettings: () => config.workspace.autoMerge,
   });
-  return { acquirers, automationActions, sourceCount: sources.length, injectedAcquirer };
+  return {
+    acquirers,
+    automationActions,
+    ...(fleetEvents.controls
+      ? { dispatchPrFeedback: fleetEvents.controls.dispatchDashboardFeedback }
+      : {}),
+    sourceCount: sources.length,
+    injectedAcquirer,
+  };
 }
 
 /**
@@ -282,6 +293,7 @@ async function startWorkerDashboard(options: {
   runtime: WorkerRuntime;
   config: WorkspaceConfig;
   automationActions: DashboardAutomationActions;
+  dispatchPrFeedback?: DashboardFeedbackDispatcher;
   pickupGate: PickupGate;
   supervisor: TaskSupervisor;
 }): Promise<void> {
@@ -299,6 +311,9 @@ async function startWorkerDashboard(options: {
       accessSettings: () => config.dashboard.access,
       retryMode: "schedule",
       automationActions: options.automationActions,
+      ...(options.dispatchPrFeedback
+        ? { assistant: { applyDeps: { dispatchPrFeedback: options.dispatchPrFeedback } } }
+        : {}),
       scheduleSnapshot: () => (pickupGate.enabled ? pickupGate.snapshot() : null),
       supervisorQueuedJobs: () => supervisor.queuedJobs?.() ?? [],
       // `[[error_monitors]]` is startup-only, so the polled set is fixed.
@@ -415,7 +430,7 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
     void warnOnCiPermissionIssues(config, workspaceDir);
   }
 
-  const { acquirers, automationActions, sourceCount, injectedAcquirer } =
+  const { acquirers, automationActions, dispatchPrFeedback, sourceCount, injectedAcquirer } =
     await buildWorkerAcquirers({
       ...queues,
       runtime,
@@ -438,7 +453,14 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
     multiTeam,
     sourceCount,
   });
-  await startWorkerDashboard({ runtime, config, automationActions, pickupGate, supervisor });
+  await startWorkerDashboard({
+    runtime,
+    config,
+    automationActions,
+    dispatchPrFeedback,
+    pickupGate,
+    supervisor,
+  });
   logWorkerBanner(config, configPath, multiTeam);
 
   // Idle self-update: while the daemon runs for weeks, keep a global

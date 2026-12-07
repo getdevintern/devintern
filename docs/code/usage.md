@@ -50,7 +50,7 @@ You can mix a tracker task with local files: `devintern PROJ-123 ./extra-context
 | `--skip-comments`                   | off             | Post no tracker comments and make no Trello list transitions.                                                                           |
 | `--force`                           | off             | Re-run a task that was reported incomplete even though the ticket is unchanged. Normally you edit the description or add a comment instead. |
 | `--estimate`                        | off             | Add story-point estimates instead of implementing. See [Story Points Estimation](./story-points-estimation.md).                         |
-| `--sandbox <provider>`              | `AGENT_SANDBOX` | Run the agent in a sandbox: `none`, `auto`, `native`, `nono`, or `docker`. See [Sandboxing the Agent](./configuration.md#sandboxing-the-agent). |
+| `--sandbox <provider>`              | `AGENT_SANDBOX` | Run the agent in a sandbox: `none`, `auto`, `native`, `nono`, `docker`, or `container` (the container or VM is the boundary). See [Sandboxing the Agent](./sandboxing.md). |
 | `--agent-path <path>`               | `PATH` lookup   | Path to the agent CLI executable.                                                                                                       |
 | `--env-file <path>`                 | workspace env files | Load a different `.env` file instead.                                                                                                    |
 | `-v`, `--verbose`                   | off             | Verbose output for debugging.                                                                                                           |
