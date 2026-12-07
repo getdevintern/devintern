@@ -48,6 +48,10 @@ export interface DelegationHandlerOptions {
     prNumber: number,
     trigger: DashboardFeedbackTrigger,
   ) => Promise<TaskPollOutcome>;
+  /** Whether a URL is one of DevIntern's open GitLab merge requests. */
+  isAgentMrOpen(url: string): boolean;
+  /** Absent without GitLab credentials. */
+  addressMr?: (url: string, trigger: DashboardFeedbackTrigger) => Promise<TaskPollOutcome>;
   /** The relay worker label shown in the first activity. */
   workerLabel: string;
   verbose?: boolean;

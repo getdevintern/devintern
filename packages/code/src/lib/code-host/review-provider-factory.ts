@@ -10,6 +10,9 @@ export function createReviewAdapter(
   options: GitHubReviewAdapterOptions = {},
 ): Promise<ReviewAdapter> {
   if (identity.provider === "github") return createGitHubReviewAdapter(identity, verbose, options);
-  if (identity.provider === "gitlab") return createGitLabReviewAdapter(identity);
+  if (identity.provider === "gitlab") {
+    const { mention } = options;
+    return createGitLabReviewAdapter(identity, mention?.kind === "dashboard" ? mention : undefined);
+  }
   throw new Error("Review addressing is unavailable for Bitbucket");
 }
