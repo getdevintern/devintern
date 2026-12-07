@@ -47,6 +47,7 @@ import {
   pollGitHubPairing,
   startGitHubRepoPairing,
 } from "./github-pairing";
+import { connectLinearOAuth } from "./linear-connect";
 
 export {
   DEFAULT_RELAY_URL,
@@ -134,8 +135,16 @@ export interface WorkspaceRelayConnectDeps extends RelayConnectDeps {
   };
   /** Explicit tracker credentials for a selected workspace team. */
   env?: Record<string, string | undefined>;
-  /** GitHub: begin the App pairing, record it, and return without waiting for the browser. */
+  /** GitHub and Linear: begin the authorization, record it, and return without waiting. */
   noWait?: boolean;
+  /** Linear: register a per-workspace webhook with `LINEAR_API_KEY` instead of OAuth. */
+  linearApiKey?: boolean;
+  /** Linear: finish the authorization recorded by an earlier run. */
+  linearStatus?: boolean;
+  /** Linear: pasted OAuth callback address. */
+  linearComplete?: string;
+  /** Linear: opens the authorize address (tests). */
+  openUrl?: (url: string) => Promise<void>;
   /** GitHub: check (once) the pairing recorded by an earlier `--no-wait`/interrupted run. */
   githubStatus?: boolean;
   /** Structured result of the connect attempt (the `--json` output is built from it). */
@@ -971,6 +980,16 @@ export async function connectRelayTarget(
     return deps.githubStatus
       ? connectGitHubStatus(deps, connectOpts)
       : connectGitHubTarget(repos, deps, connectOpts);
+  }
+  if (target === "linear" && !deps.linearApiKey) {
+    return connectLinearOAuth(connectOpts, {
+      noWait: deps.noWait,
+      status: deps.linearStatus,
+      complete: deps.linearComplete,
+      sleep: deps.sleep,
+      openUrl: deps.openUrl,
+      onOutcome: deps.onOutcome,
+    });
   }
   return TRACKER_CONNECT_HANDLERS[target as TrackerRelayTarget]({
     env,

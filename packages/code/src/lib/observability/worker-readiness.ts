@@ -27,22 +27,24 @@ import {
 import { WorkspaceConfigError, parseWorkspaceConfig } from "../workspace/config";
 import { workerWorkspaceView } from "../workspace/manual-only";
 import { automationPromptFileChecks } from "../automation/prompt";
-import type { RepoConfig, TeamConfig, WorkspaceConfig } from "../workspace/config";
+import type { RepoConfig, WorkspaceConfig } from "../workspace/config";
 import {
   buildRepoCredentialEnv,
-  buildTeamEnv,
+  teamTrackerEnv,
   gitHubSlugFromRemote,
   parseEnvFile,
 } from "../workspace/env";
 import { resolveWorkspaceDir, workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
-import { defaultProbe, githubTokenGrantHint } from "@devintern/task-trackers";
+import { githubTokenGrantHint } from "@devintern/task-trackers";
 import { WORKER_PILOT_OFFER, signInCommand, workerLoginCommandFor } from "../account/worker-pilot";
 import { resolveDashboardPort } from "./dashboard-port";
 import { entitlementCheck } from "./worker-entitlement";
 import type { WorkerEntitlementLike } from "./worker-entitlement";
+import { credentialCheck, errorMessage, withTimeout } from "./tracker-credential-readiness";
+import type { PolledSource } from "./tracker-credential-readiness";
 import { defaultQueryZeroMatchHint } from "../trackers/capabilities";
 import { trackerRepoNotice } from "../trackers/github/tracker-repo-notice";
-import { createTrackerClient, trackerRequiredEnv } from "../trackers/manager";
+import { createTrackerClient } from "../trackers/manager";
 import { redactUrlCredentials } from "./dashboard-workspace";
 import {
   gitCredentialEnv,
@@ -66,7 +68,7 @@ import { workerLivenessCheck } from "./worker-liveness-readiness";
 import { ciPermissionChecks } from "./ci-permission-readiness";
 import type { CiPermissionDoctorDeps } from "./ci-permission-readiness";
 import { gitPushDryRun, readRepoPermissions } from "./repo-push-probe";
-import { credentialFailure, repoFailureHint } from "./github-token-readiness";
+import { repoFailureHint } from "./github-token-readiness";
 import type { PushProbeOutcome } from "./repo-push-probe";
 
 type Env = Record<string, string | undefined>;
@@ -146,24 +148,6 @@ async function defaultDashboardServerPid(port: number): Promise<number | undefin
 /** Default liveness: the same lock lookup `devintern worker status` uses. */
 function defaultWorkerStatus(workspaceDir: string): WorkerStatusView {
   return resolveWorkerStatus(workspaceDir);
-}
-
-/** Error message without a stack trace. */
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-/** Reject after `ms` so one hung API call cannot stall the whole report. */
-async function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${what} timed out after ${ms / 1000}s`)), ms);
-  });
-  try {
-    return await Promise.race([promise, timeout]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
 }
 
 function plural(count: number, noun: string, pluralNoun = `${noun}s`): string {
@@ -578,20 +562,6 @@ function loadWorkspace(
   }
 }
 
-/** One tracker source the worker polls: a `[[teams]]` entry or `[defaults]`. */
-interface PolledSource {
-  tracker: string;
-  team?: TeamConfig;
-  query: string;
-  env: Env;
-  /** Display label, e.g. `jira (team "platform")`. */
-  name: string;
-  /** Where credentials should be added for this source. */
-  credentialHint: string;
-  /** Where this source's credentials live, for a rejected-credential hint. */
-  credentialLocation: string;
-}
-
 /** Sources the daemon would poll, with credentials layered like the daemon does. */
 function polledSources(
   config: WorkspaceConfig,
@@ -608,7 +578,7 @@ function polledSources(
         tracker: team.tracker,
         team,
         query: team.taskQuery ?? "",
-        env: buildTeamEnv(team, workspaceDir),
+        env: teamTrackerEnv(team, workspaceDir),
         name: `${team.tracker} (team "${team.name}")`,
         credentialHint: `Add the missing variables to ${location}`,
         credentialLocation: location,
@@ -622,7 +592,12 @@ function polledSources(
       query: config.defaults.taskQuery,
       // Single-defaults mode builds its client from `process.env` after the
       // workspace `.env` is applied on top.
-      env: { ...processEnv, ...parseEnvFile(workspaceEnvPath(workspaceDir)) },
+      env: {
+        ...processEnv,
+        ...parseEnvFile(workspaceEnvPath(workspaceDir)),
+        DEVINTERN_WORKSPACE_DIR: workspaceDir,
+        DEVINTERN_WORKSPACE_TEAM: undefined,
+      },
       name: `${config.defaults.tracker} ([defaults])`,
       credentialHint: `Add the missing variables to ${workspaceEnvPath(workspaceDir)}`,
       credentialLocation: workspaceEnvPath(workspaceDir),
@@ -652,50 +627,11 @@ async function collectConfigScopedChecks(
   const credentialed: PolledSource[] = [];
   // Sources whose credentials are present but were rejected by the probe.
   const failedProbe = new Set<PolledSource>();
-  const probeCredentials =
-    deps.probeCredentials ??
-    ((tracker: string, env: Env) =>
-      defaultProbe(
-        tracker,
-        Object.fromEntries(Object.entries(env).filter((e): e is [string, string] => !!e[1])),
-      ));
   for (const source of sources) {
-    const missing = trackerRequiredEnv(source.tracker).filter((key) => !source.env[key]);
-    if (missing.length > 0) {
-      checks.push({
-        id: "credentials",
-        label: "Tracker credentials",
-        status: "fail",
-        detail: `${source.name}: missing ${missing.join(", ")}`,
-        hint: source.credentialHint,
-      });
-      continue;
-    }
-    if (!offline) {
-      try {
-        await withTimeout(
-          probeCredentials(source.tracker, source.env),
-          timeoutMs,
-          "credential check",
-        );
-      } catch (error) {
-        checks.push({
-          id: "credentials",
-          label: "Tracker credentials",
-          status: "fail",
-          ...credentialFailure(source, errorMessage(error)),
-        });
-        failedProbe.add(source);
-        continue;
-      }
-    }
-    credentialed.push(source);
-    checks.push({
-      id: "credentials",
-      label: "Tracker credentials",
-      status: "ok",
-      detail: source.name,
-    });
+    const result = await credentialCheck(source, ctx);
+    checks.push(result.check);
+    if (result.outcome === "ok") credentialed.push(source);
+    else if (result.outcome === "rejected") failedProbe.add(source);
   }
 
   // 2a. GitHub Issues in a repository the worker does not open PRs in: legitimate, so info only.

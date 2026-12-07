@@ -1,0 +1,336 @@
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
+
+import { loadLinearOAuthCredential, saveLinearOAuthCredential } from "@devintern/task-trackers";
+
+import { parseConnectArgs, runWorkerConnectCommand } from "../src/lib/init/worker-connect";
+import { collectWorkerDoctorChecks } from "../src/lib/observability/worker-readiness";
+import { buildWorkerDoctorReport } from "../src/lib/observability/readiness-json";
+import { connectRelayTarget, loadRelayState, saveRelayState } from "../src/lib/relay/connect";
+import {
+  codeChallengeFor,
+  createPkce,
+  loadPendingLinearAuthorization,
+  parseLinearCallback,
+} from "../src/lib/relay/linear-oauth";
+
+let workspaceDir: string;
+let output: string[];
+let spies: Array<{ mockRestore: () => void }>;
+
+beforeEach(() => {
+  workspaceDir = mkdtempSync(join(tmpdir(), "linear-connect-"));
+  writeFileSync(
+    join(workspaceDir, "workspace.toml"),
+    `[defaults]
+tracker = "linear"
+task_query = "{}"
+
+[[repos]]
+name = "api"
+remote = "git@github.com:acme/api.git"
+`,
+  );
+  saveRelayState(
+    {
+      relayUrl: "https://relay.test",
+      customerId: "customer-1",
+      connectedAt: "2026-01-01T00:00:00.000Z",
+      registrations: [],
+      relayToken: "drt_test",
+    },
+    workspaceDir,
+  );
+  output = [];
+  spies = (["log", "warn", "error"] as const).map((method) =>
+    spyOn(console, method).mockImplementation((...values: unknown[]) => {
+      output.push(values.join(" "));
+    }),
+  );
+});
+
+afterEach(() => {
+  for (const spy of spies) spy.mockRestore();
+  rmSync(workspaceDir, { recursive: true, force: true });
+});
+
+/** Mock relay + Linear token endpoint + Linear GraphQL. */
+function backend(options: { polls?: unknown[]; registerStatus?: number[] } = {}) {
+  const polls = [...(options.polls ?? [{ status: "authorized", code: "code-1" }])];
+  const registerStatus = [...(options.registerStatus ?? [])];
+  const calls = {
+    relay: [] as Array<Record<string, unknown>>,
+    token: [] as URLSearchParams[],
+  };
+  const fetchImpl = (async (input: unknown, init?: RequestInit) => {
+    const url = String(input);
+    if (url === "https://api.linear.app/oauth/token") {
+      calls.token.push(new URLSearchParams(String(init?.body)));
+      return Response.json({
+        access_token: "lin-access",
+        refresh_token: "lin-refresh",
+        expires_in: 86_400,
+        scope: "read write app:assignable app:mentionable",
+      });
+    }
+    if (url.includes("api.linear.app/graphql")) {
+      return Response.json({
+        data: { viewer: { id: "app-user", organization: { id: "org-1", name: "Acme" } } },
+      });
+    }
+    if (!url.endsWith("/v1/connect")) return new Response("not found", { status: 404 });
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    calls.relay.push(body);
+    if (body.action === "linear-oauth-start") {
+      return Response.json({
+        authorizeUrl: `https://linear.app/oauth/authorize?state=${String(body.state)}`,
+        clientId: "client-1",
+        redirectUri: "https://relay.test/v1/linear/callback",
+        expiresAt: Date.now() + 900_000,
+      });
+    }
+    if (body.action === "linear-oauth-poll") return Response.json(polls.shift());
+    const status = registerStatus.shift() ?? 200;
+    if (status !== 200) return Response.json({ error: "relay down" }, { status });
+    return Response.json({
+      organizationId: "org-1",
+      organizationName: "Acme",
+      registrations: [{ kind: "source", key: "linear", createdAt: 1, lastEventAt: null }],
+    });
+  }) as typeof fetch;
+  return { fetchImpl, calls };
+}
+
+async function runJson(args: string[], fetchImpl: typeof fetch) {
+  let stdout = "";
+  const code = await runWorkerConnectCommand(["linear", ...args, "--json"], {
+    workspaceDir,
+    relayUrl: "https://relay.test",
+    fetchImpl,
+    getAccessToken: async () => "session",
+    writeStdout: (text) => {
+      stdout += text;
+    },
+    writeStderr: () => {},
+  });
+  return { code, doc: JSON.parse(stdout) };
+}
+
+const pending = () => loadPendingLinearAuthorization(workspaceDir)!;
+const stored = () => loadLinearOAuthCredential({ workspaceDir });
+
+describe("PKCE and callback parsing", () => {
+  test("derives the S256 challenge (RFC 7636 appendix B)", () => {
+    expect(codeChallengeFor("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")).toBe(
+      "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+    );
+    const pkce = createPkce();
+    expect(pkce.codeChallenge).toBe(codeChallengeFor(pkce.codeVerifier));
+    expect(Buffer.from(pkce.state, "base64url")).toHaveLength(32);
+  });
+
+  test("reads code, state, and errors from a pasted address", () => {
+    expect(parseLinearCallback(" 'https://relay.test/v1/linear/callback?code=c&state=s' ")).toEqual(
+      { code: "c", state: "s" },
+    );
+    expect(parseLinearCallback("code=c&state=s#frag")).toEqual({ code: "c", state: "s" });
+    expect(parseLinearCallback("https://x/cb?error=access_denied&state=s")).toEqual({
+      error: "access_denied",
+      state: "s",
+    });
+    expect(parseLinearCallback("https://x/cb?code=c")).toBeNull();
+    expect(parseLinearCallback("nonsense")).toBeNull();
+  });
+
+  test("never echoes a key passed as an argument", () => {
+    for (const args of [
+      ["linear", "--api-key", "lin_api_secret"],
+      ["linear", "--api-key=lin_api_secret"],
+    ]) {
+      const parsed = parseConnectArgs(args);
+      expect(parsed.error).toContain("never accepted");
+      expect(parsed.error).not.toContain("lin_api_secret");
+    }
+  });
+});
+
+describe("devintern worker connect linear", () => {
+  test("waits for approval, exchanges with PKCE, saves, and registers", async () => {
+    const { fetchImpl, calls } = backend({
+      polls: [{ status: "pending" }, { status: "authorized", code: "code-1" }],
+    });
+    const opened: string[] = [];
+
+    const code = await connectRelayTarget("linear", {
+      workingDir: workspaceDir,
+      relayUrl: "https://relay.test",
+      fetchImpl,
+      getAccessToken: async () => "session",
+      sleep: async () => {},
+      openUrl: async (url) => {
+        opened.push(url);
+      },
+    });
+
+    expect(code).toBe(0);
+    const start = calls.relay[0]!;
+    expect(opened).toEqual([`https://linear.app/oauth/authorize?state=${String(start.state)}`]);
+    const exchange = Object.fromEntries(calls.token[0]!);
+    expect(exchange).toMatchObject({
+      grant_type: "authorization_code",
+      code: "code-1",
+      client_id: "client-1",
+      redirect_uri: "https://relay.test/v1/linear/callback",
+    });
+    expect(codeChallengeFor(exchange.code_verifier!)).toBe(String(start.codeChallenge));
+    expect(exchange.client_secret).toBeUndefined();
+    expect(stored()).toMatchObject({
+      accessToken: "lin-access",
+      refreshToken: "lin-refresh",
+      organizationName: "Acme",
+      appUserId: "app-user",
+      clientId: "client-1",
+    });
+    expect(calls.relay.at(-1)).toMatchObject({
+      action: "register-linear-app",
+      accessToken: "lin-access",
+    });
+    expect(loadRelayState(workspaceDir)?.sources).toEqual([{ source: "linear" }]);
+    expect(loadPendingLinearAuthorization(workspaceDir)).toBeNull();
+    expect(output.join("\n")).not.toContain("lin-access");
+  });
+
+  test("--no-wait exits 2 with a linear_authorize step; --status finishes", async () => {
+    const { fetchImpl } = backend({
+      polls: [{ status: "pending" }, { status: "authorized", code: "code-1" }],
+    });
+
+    const started = await runJson(["--no-wait"], fetchImpl);
+
+    expect(started.code).toBe(2);
+    expect(started.doc.result).toBe("action_required");
+    expect(started.doc.nextSteps).toEqual([
+      expect.objectContaining({
+        id: "linear_authorize",
+        url: pending().authorizeUrl,
+        command: expect.stringContaining("devintern worker connect linear --status --json"),
+      }),
+    ]);
+    expect(JSON.stringify(started.doc)).not.toContain(pending().codeVerifier);
+    const file = join(workspaceDir, "state", "code", "linear-oauth.json");
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+
+    const waiting = await runJson(["--status"], fetchImpl);
+    expect(waiting.code).toBe(0);
+    expect(waiting.doc.result).toBe("pending");
+
+    const done = await runJson(["--status"], fetchImpl);
+    expect(done.code).toBe(0);
+    expect(done.doc.result).toBe("connected");
+    expect(existsSync(file)).toBe(false);
+    expect(stored()?.accessToken).toBe("lin-access");
+  });
+
+  test("--complete exchanges the pasted code only for the matching state", async () => {
+    const { fetchImpl, calls } = backend();
+    await runJson(["--no-wait"], fetchImpl);
+    const { state } = pending();
+
+    const wrong = await runJson(["--complete", "https://x/cb?code=c&state=other"], fetchImpl);
+    expect(wrong.code).toBe(1);
+    expect(wrong.doc.code).toBe("state_mismatch");
+    expect(calls.token).toHaveLength(0);
+
+    const done = await runJson(["--complete", `https://x/cb?code=c&state=${state}`], fetchImpl);
+    expect(done.code).toBe(0);
+    expect(calls.token[0]!.get("code")).toBe("c");
+  });
+
+  test("a failed registration is retried by --status without a new authorization", async () => {
+    const { fetchImpl, calls } = backend({ registerStatus: [503] });
+    await runJson(["--no-wait"], fetchImpl);
+
+    expect((await runJson(["--status"], fetchImpl)).code).toBe(1);
+    expect((await runJson(["--status"], fetchImpl)).code).toBe(0);
+    expect(calls.token).toHaveLength(1);
+  });
+
+  test("a denied authorization fails and forgets the attempt", async () => {
+    const { fetchImpl } = backend({ polls: [{ status: "denied", error: "access_denied" }] });
+    await runJson(["--no-wait"], fetchImpl);
+
+    const result = await runJson(["--status"], fetchImpl);
+
+    expect(result.doc.code).toBe("authorization_denied");
+    expect(loadPendingLinearAuthorization(workspaceDir)).toBeNull();
+    expect(stored()).toBeNull();
+  });
+
+  test("--api-key and OAuth flags cannot be combined", async () => {
+    const result = await runJson(["--api-key", "--no-wait"], backend().fetchImpl);
+
+    expect(result.code).toBe(1);
+    expect(result.doc.error).toBe("--api-key and --no-wait cannot be combined.");
+  });
+});
+
+describe("worker doctor with Linear OAuth", () => {
+  const doctor = () =>
+    collectWorkerDoctorChecks(
+      { offline: true },
+      {
+        processEnv: {},
+        resolveWorkspaceDir: () => workspaceDir,
+        checkHarness: async () => ({ id: "harness", label: "Agent", status: "ok" }),
+        checkSandbox: async () => ({ id: "sandbox", label: "Sandbox", status: "ok" }),
+      },
+    );
+
+  const save = (needsReauth: boolean) =>
+    saveLinearOAuthCredential(
+      {
+        version: 1,
+        accessToken: "a",
+        refreshToken: "r",
+        expiresAt: Date.parse("2030-01-02T03:04:05.000Z"),
+        organizationId: "org-1",
+        organizationName: "Acme",
+        appUserId: "u",
+        scopes: [],
+        clientId: "c",
+        ...(needsReauth ? { needsReauth: true } : {}),
+      },
+      { workspaceDir },
+    );
+
+  test("reports kind, organization, and expiry", async () => {
+    await save(false);
+
+    const row = (await doctor()).find((check) => check.id === "credentials");
+
+    expect(row).toMatchObject({
+      status: "ok",
+      detail:
+        "linear ([defaults]): OAuth, organization Acme, access token expires 2030-01-02T03:04:05.000Z",
+    });
+  });
+
+  test("needsReauth fails with the connect linear next step", async () => {
+    await save(true);
+
+    const checks = await doctor();
+    const row = checks.find((check) => check.id === "credentials");
+    const report = buildWorkerDoctorReport(checks, { workspaceDir, offline: true, env: {} });
+
+    expect(row?.status).toBe("fail");
+    expect(row?.hint).toContain("devintern worker connect linear");
+    expect(report.nextSteps).toContainEqual(
+      expect.objectContaining({
+        id: "linear_authorize",
+        command: expect.stringContaining("devintern worker connect linear --no-wait --json"),
+      }),
+    );
+  });
+});

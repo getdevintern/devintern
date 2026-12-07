@@ -1,0 +1,381 @@
+/**
+ * Linear OAuth (PKCE) pairing through the relay: start the authorization,
+ * remember it so `--status`/`--complete` can finish it later, poll for the
+ * code, exchange it with Linear, and register the workspace's organization.
+ * The relay never sees the verifier and stores no Linear tokens.
+ */
+
+import { createHash, randomBytes } from "crypto";
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { dirname, join } from "path";
+
+import {
+  LinearClient,
+  LinearTokenError,
+  loadLinearOAuthCredential,
+  requestLinearToken,
+  saveLinearOAuthCredential,
+} from "@devintern/task-trackers";
+
+import {
+  connectRequest,
+  ensureRelayToken,
+  relayConfigDir,
+  relayResponseError,
+  resolveRelayUrl,
+  saveRelayState,
+  workerFields,
+} from "./state";
+import type { RelayConnectDeps, RelayConnectState, RelayRegistration } from "./state";
+
+/** A Linear authorization that started and has not finished. */
+export interface PendingLinearAuthorization {
+  state: string;
+  codeVerifier: string;
+  clientId: string;
+  redirectUri: string;
+  authorizeUrl: string;
+  /** Epoch milliseconds. */
+  expiresAt: number;
+  relayUrl: string;
+  team?: string;
+  /** Authorization code received but not yet exchanged. */
+  code?: string;
+  /** The token is saved; only the relay registration is left. */
+  registrationOnly?: boolean;
+}
+
+/** Options shared by every step of the flow. */
+export interface LinearOAuthOptions {
+  /** DevIntern session token for the relay. */
+  accessToken: string;
+  workingDir: string;
+  team?: string;
+  relayUrl?: string;
+  fetchImpl?: typeof fetch;
+  workerId?: string;
+  takeover?: boolean;
+}
+
+/** Machine-readable reason a Linear authorization cannot finish. */
+export class LinearAuthorizationError extends Error {
+  constructor(
+    message: string,
+    readonly code: string,
+  ) {
+    super(message);
+    this.name = "LinearAuthorizationError";
+  }
+}
+
+/** RFC 7636 verifier and S256 challenge, plus the CSRF `state` (32 random bytes each). */
+export function createPkce(): { codeVerifier: string; codeChallenge: string; state: string } {
+  const codeVerifier = randomBytes(32).toString("base64url");
+  return {
+    codeVerifier,
+    codeChallenge: codeChallengeFor(codeVerifier),
+    state: randomBytes(32).toString("base64url"),
+  };
+}
+
+/** `BASE64URL(SHA256(verifier))`. */
+export function codeChallengeFor(codeVerifier: string): string {
+  return createHash("sha256").update(codeVerifier).digest("base64url");
+}
+
+/**
+ * Read `code`/`state` (or `error`/`state`) from a pasted callback address.
+ *
+ * @returns Null when the text carries no `state` with a `code` or `error`
+ */
+export function parseLinearCallback(
+  address: string,
+): { state: string; code: string } | { state: string; error: string } | null {
+  const trimmed = address.trim().replace(/^['"]|['"]$/g, "");
+  const query = trimmed.includes("?") ? trimmed.slice(trimmed.indexOf("?") + 1) : trimmed;
+  const params = new URLSearchParams(query.split("#")[0]);
+  const state = params.get("state");
+  if (!state) return null;
+  const error = params.get("error");
+  if (error) return { state, error };
+  const code = params.get("code");
+  return code ? { state, code } : null;
+}
+
+function pendingPath(workingDir: string, team: string | undefined): string {
+  return join(relayConfigDir(workingDir), `linear-oauth${team ? `-${team}` : ""}.json`);
+}
+
+/** Remember an unfinished authorization (owner-only file). */
+function savePendingLinearAuthorization(
+  pending: PendingLinearAuthorization,
+  workingDir: string,
+): void {
+  const path = pendingPath(workingDir, pending.team);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, `${JSON.stringify(pending, null, 2)}\n`, { mode: 0o600 });
+  chmodSync(path, 0o600);
+}
+
+/** The unfinished authorization, or null when none was recorded or it is unreadable. */
+export function loadPendingLinearAuthorization(
+  workingDir: string,
+  team?: string,
+): PendingLinearAuthorization | null {
+  try {
+    const data = JSON.parse(
+      readFileSync(pendingPath(workingDir, team), "utf8"),
+    ) as Partial<PendingLinearAuthorization>;
+    const complete =
+      data.state &&
+      data.codeVerifier &&
+      data.clientId &&
+      data.redirectUri &&
+      data.authorizeUrl &&
+      data.relayUrl &&
+      typeof data.expiresAt === "number";
+    return complete ? (data as PendingLinearAuthorization) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Forget the unfinished authorization. */
+export function clearPendingLinearAuthorization(workingDir: string, team?: string): void {
+  rmSync(pendingPath(workingDir, team), { force: true });
+}
+
+function relayDeps(options: LinearOAuthOptions): RelayConnectDeps {
+  return {
+    workingDir: options.workingDir,
+    relayUrl: options.relayUrl,
+    fetchImpl: options.fetchImpl,
+    workerId: options.workerId,
+    takeover: options.takeover,
+  };
+}
+
+function currentRelayUrl(options: LinearOAuthOptions): string {
+  return (options.relayUrl ?? resolveRelayUrl()).replace(/\/+$/, "");
+}
+
+/** The authorize address is only trusted when it is an https URL on linear.app. */
+function isLinearUrl(value: unknown): value is string {
+  if (typeof value !== "string" || !URL.canParse(value)) return false;
+  const url = new URL(value);
+  return (
+    url.protocol === "https:" &&
+    (url.hostname === "linear.app" || url.hostname.endsWith(".linear.app"))
+  );
+}
+
+/** Ask the relay to start an authorization and remember it. */
+export async function startLinearAuthorization(
+  options: LinearOAuthOptions,
+): Promise<PendingLinearAuthorization> {
+  const deps = relayDeps(options);
+  await ensureRelayToken(options.accessToken, deps);
+  const { codeVerifier, codeChallenge, state } = createPkce();
+  const response = await connectRequest(
+    options.accessToken,
+    {
+      action: "linear-oauth-start",
+      state,
+      codeChallenge,
+      team: options.team,
+      ...workerFields(deps),
+    },
+    deps,
+  );
+  if (!response.ok) {
+    const error = await relayResponseError(response);
+    if (response.status === 400 && error.message.includes("unsupported action")) {
+      throw new LinearAuthorizationError(
+        "This relay does not support Linear OAuth yet. Use `devintern worker connect linear --api-key`.",
+        "oauth_unsupported",
+      );
+    }
+    throw error;
+  }
+  const data = (await response.json()) as Record<string, unknown>;
+  const { authorizeUrl, clientId, redirectUri } = data;
+  const expiresAt =
+    typeof data.expiresAt === "string" ? Date.parse(data.expiresAt) : data.expiresAt;
+  if (
+    !isLinearUrl(authorizeUrl) ||
+    typeof clientId !== "string" ||
+    typeof redirectUri !== "string" ||
+    typeof expiresAt !== "number" ||
+    !Number.isFinite(expiresAt)
+  ) {
+    throw new Error("relay returned an invalid Linear authorization");
+  }
+  const pending: PendingLinearAuthorization = {
+    state,
+    codeVerifier,
+    clientId,
+    redirectUri,
+    authorizeUrl,
+    expiresAt,
+    relayUrl: currentRelayUrl(options),
+    ...(options.team ? { team: options.team } : {}),
+  };
+  savePendingLinearAuthorization(pending, options.workingDir);
+  return pending;
+}
+
+export type LinearAuthorizationPoll =
+  | { status: "pending" }
+  | { status: "authorized"; code: string }
+  | { status: "denied"; error: string }
+  | { status: "expired" };
+
+/**
+ * Check an authorization once. Relay trouble that can pass (network, 429,
+ * 5xx) reads as still pending.
+ */
+export async function pollLinearAuthorization(
+  pending: PendingLinearAuthorization,
+  options: LinearOAuthOptions,
+): Promise<LinearAuthorizationPoll> {
+  if (pending.relayUrl !== currentRelayUrl(options)) {
+    throw new LinearAuthorizationError(
+      "The pending authorization belongs to a different relay; run `devintern worker connect linear` again.",
+      "relay_mismatch",
+    );
+  }
+  let response: Response;
+  try {
+    response = await connectRequest(
+      options.accessToken,
+      { action: "linear-oauth-poll", state: pending.state },
+      relayDeps(options),
+    );
+  } catch {
+    return { status: "pending" };
+  }
+  if (response.status === 429 || response.status >= 500) return { status: "pending" };
+  if (!response.ok) throw await relayResponseError(response);
+  const data = (await response.json()) as { status?: unknown; code?: unknown; error?: unknown };
+  if (data.status === "authorized" && typeof data.code === "string") {
+    // The relay hands the code out once, so keep it until it is exchanged.
+    savePendingLinearAuthorization({ ...pending, code: data.code }, options.workingDir);
+    return { status: "authorized", code: data.code };
+  }
+  if (data.status === "denied") {
+    return { status: "denied", error: typeof data.error === "string" ? data.error : "denied" };
+  }
+  return data.status === "expired" ? { status: "expired" } : { status: "pending" };
+}
+
+/** Trade the code for tokens and store them with the organization they belong to. */
+async function exchangeAndSave(
+  pending: PendingLinearAuthorization,
+  code: string,
+  options: LinearOAuthOptions,
+): Promise<void> {
+  let tokens;
+  try {
+    tokens = await requestLinearToken(
+      {
+        grant_type: "authorization_code",
+        code,
+        code_verifier: pending.codeVerifier,
+        client_id: pending.clientId,
+        redirect_uri: pending.redirectUri,
+      },
+      { fetchImpl: options.fetchImpl },
+    );
+  } catch (error) {
+    // A refused code never starts working; other failures can be retried.
+    if (error instanceof LinearTokenError && error.status < 500 && error.status !== 429) {
+      clearPendingLinearAuthorization(options.workingDir, pending.team);
+      throw new LinearAuthorizationError(
+        `${error.message}. Run \`devintern worker connect linear\` again.`,
+        "token_exchange_failed",
+      );
+    }
+    throw error;
+  }
+  const viewer = await new LinearClient({
+    getAccessToken: async () => tokens.accessToken,
+    fetchImpl: options.fetchImpl,
+  }).getViewer();
+  await saveLinearOAuthCredential(
+    {
+      version: 1,
+      ...tokens,
+      organizationId: viewer.organization.id,
+      organizationName: viewer.organization.name,
+      appUserId: viewer.id,
+      clientId: pending.clientId,
+    },
+    { workspaceDir: options.workingDir, team: pending.team },
+  );
+}
+
+/** Bind the organization to this customer/team/worker at the relay. */
+async function registerLinearApp(
+  linearAccessToken: string,
+  options: LinearOAuthOptions,
+): Promise<RelayConnectState> {
+  const deps = relayDeps(options);
+  const { state } = await ensureRelayToken(options.accessToken, deps);
+  const response = await connectRequest(
+    options.accessToken,
+    {
+      action: "register-linear-app",
+      accessToken: linearAccessToken,
+      team: options.team,
+      ...workerFields(deps),
+    },
+    deps,
+  );
+  if (!response.ok) throw await relayResponseError(response);
+  const data = (await response.json()) as {
+    organizationId?: unknown;
+    registrations?: RelayRegistration[];
+  };
+  if (typeof data.organizationId !== "string" || !Array.isArray(data.registrations)) {
+    throw new Error("relay returned an invalid Linear app registration");
+  }
+  // Remember the source so this workspace's worker claims it on startup.
+  const sources = (state.sources ?? []).filter(
+    (entry) => !(entry.source === "linear" && (entry.team ?? "") === (options.team ?? "")),
+  );
+  sources.push({ source: "linear", ...(options.team ? { team: options.team } : {}) });
+  const next = { ...state, registrations: data.registrations, sources };
+  saveRelayState(next, options.workingDir);
+  return next;
+}
+
+/**
+ * Finish an authorization: exchange the code (unless the token is already
+ * saved), register the organization, and forget the pending record.
+ */
+export async function finishLinearAuthorization(
+  pending: PendingLinearAuthorization,
+  code: string | undefined,
+  options: LinearOAuthOptions,
+): Promise<{ organizationName: string; relayUrl: string }> {
+  const scope = { workspaceDir: options.workingDir, team: pending.team };
+  if (!pending.registrationOnly) {
+    if (!code) throw new LinearAuthorizationError("No authorization code.", "no_code");
+    await exchangeAndSave(pending, code, options);
+    savePendingLinearAuthorization(
+      { ...pending, code: undefined, registrationOnly: true },
+      options.workingDir,
+    );
+  }
+  const credential = loadLinearOAuthCredential(scope);
+  if (!credential) {
+    clearPendingLinearAuthorization(options.workingDir, pending.team);
+    throw new LinearAuthorizationError(
+      "The saved Linear credential is missing. Run `devintern worker connect linear` again.",
+      "no_credential",
+    );
+  }
+  const state = await registerLinearApp(credential.accessToken, options);
+  clearPendingLinearAuthorization(options.workingDir, pending.team);
+  return { organizationName: credential.organizationName, relayUrl: state.relayUrl };
+}

@@ -215,9 +215,6 @@
   "packages/code/src/lib/observability/dashboard-tasks.ts": {
     "complexity": 1
   },
-  "packages/code/src/lib/observability/readiness.ts": {
-    "complexity": 1
-  },
   "packages/code/src/lib/observability/worker-plan.ts": {
     "max-lines": 1
   },

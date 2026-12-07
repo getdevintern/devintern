@@ -4,7 +4,7 @@ sidebarLabel: "Relay & Connections"
 description: "Use when the worker should receive PR and tracker events in seconds through the DevIntern relay instead of polling or self-hosted webhooks."
 section: "Automation"
 order: 5
-dateModified: 2026-12-03
+dateModified: 2026-12-07
 ---
 
 # Relay (Instant Events)
@@ -35,7 +35,7 @@ For trackers, set the tracker credentials (see the table below), then run `devin
 | `devintern worker connect github`              | Verify every unpaired GitHub repository through the DevIntern AI App      |
 | `devintern worker connect gitlab`              | Install or rotate managed hooks for all configured GitLab projects        |
 | `devintern worker connect gitlab --disconnect` | Delete remembered GitLab hooks and routes; keep polling                   |
-| `devintern worker connect linear`              | Register a Linear webhook for issue events                                |
+| `devintern worker connect linear`              | Authorize Linear with OAuth (`--api-key` registers a webhook instead)     |
 | `devintern worker connect asana`               | Register an Asana webhook for task events                                 |
 | `devintern worker connect trello`              | Register a Trello webhook for card events                                 |
 | `devintern worker connect azure-devops`        | Register work item service hooks                                          |
@@ -79,7 +79,7 @@ Each target uses the credentials you already set for that tracker or code host. 
 | -------------- | --------------------------------------------------------------- | -------------------------------------------------------- |
 | `github`       | none beyond sign-in                                             | Repositories come from `workspace.toml`                  |
 | `gitlab`       | `GITLAB_WEBHOOK_ADMIN_TOKEN` or a usable code-host token        | Maintainer/Owner; GitLab.com and Self-Managed            |
-| `linear`       | `LINEAR_API_KEY`                                                | Creates the Linear webhook                               |
+| `linear`       | None (OAuth); `LINEAR_API_KEY` with `--api-key`                 | [Authorizes the app](./linear-integration.md#connect-with-oauth-recommended), or creates the webhook |
 | `asana`        | `ASANA_API_TOKEN`, `ASANA_DEFAULT_PROJECT_GID`                  | Webhook scoped to that project                           |
 | `trello`       | `TRELLO_API_KEY`, `TRELLO_API_TOKEN`, `TRELLO_DEFAULT_BOARD_ID` | Webhook scoped to that board                             |
 | `azure-devops` | `AZURE_DEVOPS_ORG`, `AZURE_DEVOPS_PAT`, `AZURE_DEVOPS_PROJECT`  | Work item create/update service hooks                    |

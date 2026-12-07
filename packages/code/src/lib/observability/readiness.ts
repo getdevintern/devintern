@@ -8,6 +8,7 @@
  * filesystem in tests; rendering is pure.
  */
 
+import { resolveLinearAuth, withoutOAuthSatisfiedKeys } from "@devintern/task-trackers";
 import { execSync } from "child_process";
 import { getAuthenticatedUser } from "@devintern/auth";
 import { checkLicense } from "@devintern/license-check";
@@ -22,6 +23,7 @@ import type { HarnessEntryReadiness } from "@devintern/agent-harness";
 import type { SupabaseAuthConfig } from "@devintern/auth";
 import { harnessModelEnvKey, resolveAgentModel } from "../agent/model";
 import { TRACKER_CAPABILITIES } from "../trackers/capabilities";
+import { describeLinearAuth, linearReauthorizeStep } from "./linear-credential-check";
 import { signInCommand, workerLoginCommandFor } from "../account/worker-pilot";
 import { humanText } from "./next-steps-text";
 import { resolveWorkspaceDir, workspaceConfigPath } from "../workspace/paths";
@@ -45,6 +47,8 @@ export interface ReadinessCheck {
   hint?: string;
   /** Indented per-item lines (e.g. one per harness chain entry). */
   items?: string[];
+  /** The fix for a failed check, when the generic one for its id does not apply. */
+  nextStep?: { id: string; message: string; command: string; url?: string };
 }
 
 export interface ReadinessUserLike {
@@ -475,6 +479,53 @@ function detectGitVersion(): string | null {
   }
 }
 
+/** Whether the configured task tracker has what it needs. Local only. */
+function trackerReadinessCheck(
+  env: Record<string, string | undefined>,
+  envPath: string | null | undefined,
+): ReadinessCheck {
+  const base = { id: "tracker", label: "Task tracker" } as const;
+  const trackerType = (env.TASK_TRACKER || "jira").toLowerCase();
+  const capabilities = TRACKER_CAPABILITIES[trackerType];
+  if (!capabilities) {
+    return {
+      ...base,
+      status: "fail",
+      detail: `unsupported TASK_TRACKER value "${trackerType}"`,
+      hint: `Supported trackers: ${Object.keys(TRACKER_CAPABILITIES).join(", ")}`,
+    };
+  }
+  const missing = withoutOAuthSatisfiedKeys(
+    trackerType,
+    capabilities.requiredEnv.filter((key) => !env[key]),
+    env,
+  );
+  if (missing.length > 0) {
+    return {
+      ...base,
+      status: "fail",
+      detail: `${capabilities.displayName}: missing ${missing.join(", ")}`,
+      hint: "Run 'devintern init' or edit ~/.devintern/env/<repo>.env",
+    };
+  }
+  const linear = trackerType === "linear" ? resolveLinearAuth(env) : null;
+  const name = linear
+    ? `${capabilities.displayName}: ${describeLinearAuth(linear)}`
+    : capabilities.displayName;
+  const detail = name + (envPath ? ` (${envPath})` : "");
+  if (linear?.kind === "oauth" && linear.credential.needsReauth) {
+    const team = linear.scope.team ? ` --team ${linear.scope.team}` : "";
+    return {
+      ...base,
+      status: "fail",
+      detail,
+      hint: `Run \`devintern worker connect linear${team}\` to authorize again`,
+      nextStep: linearReauthorizeStep(team),
+    };
+  }
+  return { ...base, status: "ok", detail };
+}
+
 /**
  * Run every readiness check and return them in display order.
  *
@@ -528,35 +579,7 @@ export async function collectReadinessChecks(deps: ReadinessDeps = {}): Promise<
   }
 
   // 4. Tracker credentials
-  const trackerType = (env.TASK_TRACKER || "jira").toLowerCase();
-  const capabilities = TRACKER_CAPABILITIES[trackerType];
-  if (!capabilities) {
-    checks.push({
-      id: "tracker",
-      label: "Task tracker",
-      status: "fail",
-      detail: `unsupported TASK_TRACKER value "${trackerType}"`,
-      hint: `Supported trackers: ${Object.keys(TRACKER_CAPABILITIES).join(", ")}`,
-    });
-  } else {
-    const missing = capabilities.requiredEnv.filter((key) => !env[key]);
-    if (missing.length > 0) {
-      checks.push({
-        id: "tracker",
-        label: "Task tracker",
-        status: "fail",
-        detail: `${capabilities.displayName}: missing ${missing.join(", ")}`,
-        hint: "Run 'devintern init' or edit ~/.devintern/env/<repo>.env",
-      });
-    } else {
-      checks.push({
-        id: "tracker",
-        label: "Task tracker",
-        status: "ok",
-        detail: capabilities.displayName + (deps.envPath ? ` (${deps.envPath})` : ""),
-      });
-    }
-  }
+  checks.push(trackerReadinessCheck(env, deps.envPath));
 
   // 5. Bundled automation catalog — broken (unusable) entries fail; orphaned
   // directories warn.

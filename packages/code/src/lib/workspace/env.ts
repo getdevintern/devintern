@@ -11,6 +11,7 @@
 import { existsSync, readFileSync } from "fs";
 import { isAbsolute, join } from "path";
 
+import { withoutOAuthSatisfiedKeys } from "@devintern/task-trackers";
 import { parseEnvText, repoCredentialEnv } from "@devintern/workspace";
 
 import {
@@ -673,14 +674,33 @@ function pinWorkerRuntimeEnv(env: Record<string, string | undefined>, workspaceD
   env[WORKER_SUBPROCESS_ENV] = "1";
 }
 
+/**
+ * A team's credential env plus the workspace and team it belongs to, so a
+ * tracker client built from it finds the team's stored OAuth connection.
+ */
+export function teamTrackerEnv(
+  team: Parameters<typeof buildTeamEnv>[0],
+  workspaceDir: string,
+): Record<string, string> {
+  return {
+    ...buildTeamEnv(team, workspaceDir),
+    DEVINTERN_WORKSPACE_DIR: workspaceDir,
+    [WORKSPACE_TEAM_ENV]: team.name,
+  };
+}
+
 /** Env for a team's tracker client; throws naming the variables a team still lacks. */
 export function requireTeamTrackerEnv(
   team: Parameters<typeof buildTeamEnv>[0],
   workspaceDir: string,
   required: string[],
 ): ReturnType<typeof buildTeamEnv> {
-  const env = buildTeamEnv(team, workspaceDir);
-  const missing = required.filter((key) => !env[key]);
+  const env = teamTrackerEnv(team, workspaceDir);
+  const missing = withoutOAuthSatisfiedKeys(
+    team.tracker,
+    required.filter((key) => !env[key]),
+    env,
+  );
   if (missing.length > 0) {
     throw new Error(
       `Team "${team.name}" (${team.tracker}) is missing required variables: ${missing.join(", ")}. ` +

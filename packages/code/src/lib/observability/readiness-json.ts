@@ -444,7 +444,7 @@ export function blockerNextSteps(
     } else if (check.id === "harness" && check.status === "fail") {
       add(installAgentStep(options.env, { which: options.which, thenCommand: fixes.recheck }));
     } else {
-      add(fixStep(check, options, fixes));
+      add(check.nextStep ?? fixStep(check, options, fixes));
     }
   }
   return steps;

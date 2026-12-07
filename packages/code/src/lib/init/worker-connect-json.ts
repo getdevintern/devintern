@@ -61,6 +61,8 @@ export interface ConnectTargetJson {
   repos?: string[];
   relayUrl?: string;
   pairing?: ConnectPairingJson;
+  /** Linear OAuth authorization that is not finished yet. */
+  authorization?: { state: "pending"; authorizeUrl: string; expiresAt: string };
   monitors?: SentryMonitorReport[];
   warnings?: string[];
   /** Flags or variables that were not supplied. */
@@ -111,8 +113,37 @@ export interface TargetDocumentInput {
 
 /** Describe what one connect target did. */
 export function buildTargetDocument(input: TargetDocumentInput): ConnectTargetJson {
-  const doc = describeTarget(input);
+  const linear = input.outcomes.find((outcome) => outcome.kind === "linear_pending");
+  const doc =
+    linear?.kind === "linear_pending"
+      ? describeLinearPending(linear, input.workspaceSuffix)
+      : describeTarget(input);
   return input.workerId ? { ...doc, workerId: input.workerId } : doc;
+}
+
+function describeLinearPending(
+  outcome: Extract<ConnectOutcome, { kind: "linear_pending" }>,
+  workspaceSuffix: string,
+): ConnectTargetJson {
+  const team = outcome.team ? ` --team ${outcome.team}` : "";
+  return {
+    target: outcome.target,
+    result: outcome.actionRequired ? "action_required" : "pending",
+    authorization: {
+      state: "pending",
+      authorizeUrl: outcome.authorizeUrl,
+      expiresAt: new Date(outcome.expiresAt).toISOString(),
+    },
+    nextSteps: [
+      {
+        id: "linear_authorize",
+        message:
+          "A Linear workspace admin opens the url and approves DevIntern; then run the command to finish",
+        command: `devintern worker connect linear${team} --status --json${workspaceSuffix}`,
+        url: outcome.authorizeUrl,
+      },
+    ],
+  };
 }
 
 function describeTarget(input: TargetDocumentInput): ConnectTargetJson {

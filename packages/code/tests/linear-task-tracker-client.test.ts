@@ -28,7 +28,7 @@ function makeIssue(overrides: Partial<LinearIssueDetail> = {}): LinearIssueDetai
 
 /** Inject a stubbed LinearClient into the adapter (bypasses GraphQL). */
 function makeAdapter(stub: Partial<LinearClient>): LinearTaskTrackerClient {
-  const adapter = new LinearTaskTrackerClient("lin_api_test");
+  const adapter = new LinearTaskTrackerClient({ apiKey: "lin_api_test" });
   (adapter as unknown as { linearClient: Partial<LinearClient> }).linearClient = stub;
   return adapter;
 }

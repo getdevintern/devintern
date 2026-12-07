@@ -17,6 +17,15 @@ import {
 export type ConnectOutcome =
   | { kind: "connected"; target: string; repos?: string[]; relayUrl?: string }
   | { kind: "pending"; target: "github"; pairing: PendingGitHubPairing }
+  | {
+      kind: "linear_pending";
+      target: "linear";
+      authorizeUrl: string;
+      expiresAt: number;
+      /** `--no-wait` just started it (exit 2), rather than `--status` finding it unfinished. */
+      actionRequired: boolean;
+      team?: string;
+    }
   | { kind: "not_signed_in"; target: string; error: string }
   | {
       kind: "failed";

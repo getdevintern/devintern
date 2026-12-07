@@ -1,0 +1,203 @@
+/**
+ * `devintern worker connect linear` with OAuth: wait for the browser, or with
+ * `--no-wait` / `--status` / `--complete` finish it later (SSH and headless).
+ */
+
+import { canOpenBrowser, openBrowser } from "@devintern/auth";
+
+import { failureOutcome } from "./connect-worker";
+import type { ConnectOutcome } from "./connect-worker";
+import {
+  clearPendingLinearAuthorization,
+  finishLinearAuthorization,
+  LinearAuthorizationError,
+  loadPendingLinearAuthorization,
+  parseLinearCallback,
+  pollLinearAuthorization,
+  startLinearAuthorization,
+} from "./linear-oauth";
+import type { LinearOAuthOptions, PendingLinearAuthorization } from "./linear-oauth";
+
+const POLL_INTERVAL_MS = 2000;
+
+export interface LinearOAuthConnectDeps {
+  noWait?: boolean;
+  /** `--status`: finish the recorded authorization. */
+  status?: boolean;
+  /** `--complete`: the pasted callback address. */
+  complete?: string;
+  sleep?: (ms: number) => Promise<void>;
+  /** Opens the authorize address (tests); defaults to the system browser when there is one. */
+  openUrl?: (url: string) => Promise<void>;
+  onOutcome?: (outcome: ConnectOutcome) => void;
+}
+
+/** ` --team <name>` for follow-up commands. */
+function teamFlag(team: string | undefined): string {
+  return team ? ` --team ${team}` : "";
+}
+
+function printAuthorizeInstructions(pending: PendingLinearAuthorization): void {
+  const command = `devintern worker connect linear${teamFlag(pending.team)}`;
+  console.log("Open this URL to authorize DevIntern in Linear (a workspace admin must approve):");
+  console.log(`   ${pending.authorizeUrl}`);
+  console.log(`If the page after approval does not load, copy its address and run:`);
+  console.log(`   ${command} --complete '<address>'`);
+}
+
+function reportPending(
+  pending: PendingLinearAuthorization,
+  deps: LinearOAuthConnectDeps,
+  actionRequired: boolean,
+): void {
+  deps.onOutcome?.({
+    kind: "linear_pending",
+    target: "linear",
+    authorizeUrl: pending.authorizeUrl,
+    expiresAt: pending.expiresAt,
+    actionRequired,
+    ...(pending.team ? { team: pending.team } : {}),
+  });
+}
+
+async function finish(
+  pending: PendingLinearAuthorization,
+  code: string | undefined,
+  options: LinearOAuthOptions,
+  deps: LinearOAuthConnectDeps,
+): Promise<number> {
+  const { organizationName, relayUrl } = await finishLinearAuthorization(pending, code, options);
+  console.log(
+    `✅ Connected Linear (${organizationName}) with OAuth; issue events now relay instantly.`,
+  );
+  console.log("   Restart a running worker so it uses this connection.");
+  console.log(
+    "   Registered a webhook with --api-key before? Delete it in Linear: Settings > API > Webhooks.",
+  );
+  deps.onOutcome?.({ kind: "connected", target: "linear", relayUrl });
+  return 0;
+}
+
+function giveUp(
+  pending: PendingLinearAuthorization,
+  options: LinearOAuthOptions,
+  outcome: { status: "denied"; error: string } | { status: "expired" },
+): never {
+  clearPendingLinearAuthorization(options.workingDir, pending.team);
+  const again = `Start again with \`devintern worker connect linear${teamFlag(pending.team)}\`.`;
+  throw outcome.status === "denied"
+    ? new LinearAuthorizationError(
+        `Linear authorization was denied (${outcome.error}). ${again}`,
+        "authorization_denied",
+      )
+    : new LinearAuthorizationError(
+        `The Linear authorization expired. ${again}`,
+        "authorization_expired",
+      );
+}
+
+async function startAndWait(
+  options: LinearOAuthOptions,
+  deps: LinearOAuthConnectDeps,
+): Promise<number> {
+  const pending = await startLinearAuthorization(options);
+  printAuthorizeInstructions(pending);
+  if (deps.noWait) {
+    console.log(
+      `Then finish with: devintern worker connect linear${teamFlag(pending.team)} --status`,
+    );
+    reportPending(pending, deps, true);
+    return 2;
+  }
+  if (deps.openUrl || canOpenBrowser()) {
+    await (deps.openUrl ?? openBrowser)(pending.authorizeUrl).catch(() => {});
+  }
+  console.log("Waiting for the Linear authorization...");
+  const sleep =
+    deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  while (Date.now() < pending.expiresAt) {
+    const polled = await pollLinearAuthorization(pending, options);
+    if (polled.status === "authorized") return finish(pending, polled.code, options, deps);
+    if (polled.status !== "pending") giveUp(pending, options, polled);
+    await sleep(POLL_INTERVAL_MS);
+  }
+  return giveUp(pending, options, { status: "expired" });
+}
+
+function requirePending(options: LinearOAuthOptions): PendingLinearAuthorization {
+  const pending = loadPendingLinearAuthorization(options.workingDir, options.team);
+  if (pending) return pending;
+  throw new LinearAuthorizationError(
+    "No pending Linear authorization. Start one with " +
+      `\`devintern worker connect linear${teamFlag(options.team)} --no-wait\`.`,
+    "no_pending_authorization",
+  );
+}
+
+async function checkStatus(
+  options: LinearOAuthOptions,
+  deps: LinearOAuthConnectDeps,
+): Promise<number> {
+  const pending = requirePending(options);
+  if (pending.registrationOnly || pending.code) return finish(pending, pending.code, options, deps);
+  const polled = await pollLinearAuthorization(pending, options);
+  if (polled.status === "authorized") return finish(pending, polled.code, options, deps);
+  if (polled.status !== "pending") giveUp(pending, options, polled);
+  if (Date.now() >= pending.expiresAt) giveUp(pending, options, { status: "expired" });
+  console.log("⏳ Waiting for the Linear authorization.");
+  printAuthorizeInstructions(pending);
+  reportPending(pending, deps, false);
+  return 0;
+}
+
+async function completeFromAddress(
+  address: string,
+  options: LinearOAuthOptions,
+  deps: LinearOAuthConnectDeps,
+): Promise<number> {
+  const pending = requirePending(options);
+  const callback = parseLinearCallback(address);
+  if (!callback) {
+    throw new LinearAuthorizationError(
+      "That address has no `code` and `state`. Paste the full address of the page Linear sent you to.",
+      "invalid_callback_address",
+    );
+  }
+  if (callback.state !== pending.state) {
+    throw new LinearAuthorizationError(
+      "That address belongs to a different authorization attempt. Use the one from the latest URL.",
+      "state_mismatch",
+    );
+  }
+  if ("error" in callback) {
+    giveUp(pending, options, { status: "denied", error: callback.error });
+  }
+  return finish(pending, callback.code, options, deps);
+}
+
+/**
+ * Run the OAuth form of `connect linear`.
+ *
+ * @returns 0 connected (or still pending on `--status`), 2 when `--no-wait`
+ *          left a step for a person, 1 on failure
+ */
+export async function connectLinearOAuth(
+  options: LinearOAuthOptions,
+  deps: LinearOAuthConnectDeps,
+): Promise<number> {
+  try {
+    if (deps.complete !== undefined) {
+      return await completeFromAddress(deps.complete, options, deps);
+    }
+    return await (deps.status ? checkStatus(options, deps) : startAndWait(options, deps));
+  } catch (error) {
+    console.error(`❌ Linear connect failed: ${(error as Error).message}`);
+    const outcome = failureOutcome("linear", error);
+    deps.onOutcome?.(
+      error instanceof LinearAuthorizationError && outcome.kind === "failed"
+        ? { ...outcome, code: error.code }
+        : outcome,
+    );
+    return 1;
+  }
+}

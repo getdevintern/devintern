@@ -5,7 +5,7 @@ description: "Create well-specified Linear issues and sub-issues from AI drafts 
 section: "Create Tasks"
 order: 8
 sidebarHidden: true
-dateModified: 2026-11-18
+dateModified: 2026-12-07
 tags: ["linear", "devintern/pm", "integration"]
 ---
 
@@ -29,8 +29,10 @@ LINEAR_API_KEY=lin_api_xxxxxxxxxxxx
 
 | Variable                  | Required | Where to find it                                                                                                  |
 | ------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------- |
-| `LINEAR_API_KEY`          | yes      | [Linear API settings](https://linear.app/settings/api) → **Personal API keys** → **Create key**. Shown only once. |
+| `LINEAR_API_KEY`          | yes\*    | [Linear API settings](https://linear.app/settings/api) → **Personal API keys** → **Create key**. Shown only once. |
 | `LINEAR_DEFAULT_TEAM_KEY` | no       | The prefix on issue IDs (`ENG` in `ENG-42`), or **Settings → Teams → Key**. Defaults to your first team.          |
+
+\*Not needed when DevIntern Code on the same machine has a workspace-wide [Linear OAuth connection](../code/linear-integration.md#connect-with-oauth-recommended) (`~/.devintern/credentials/linear.json`). `devpm` then uses it instead of the key, and issues are created by the DevIntern app. Team-scoped connections are not used by `devpm`.
 
 ## Usage
 
