@@ -42,6 +42,7 @@ const WORKER_READ_SUBCOMMANDS = new Set([
   "status",
   "overview",
   "logs",
+  "plans",
 ]);
 
 /** Sign in to the selected worker workspace without changing project login. */
@@ -588,7 +589,7 @@ async function runWorkerDaemon(args: string[]): Promise<void> {
         "       devintern worker service <install|start|stop|restart|status|uninstall|logs>",
       );
       console.log(
-        "       devintern worker <runs|stats|automations|prs|queue|status|overview|logs> [--json]",
+        "       devintern worker <runs|stats|automations|prs|queue|status|overview|logs|plans> [--json]",
       );
       console.log("");
       console.log("Run the devintern worker daemon. The worker acquires events (reviews on");
