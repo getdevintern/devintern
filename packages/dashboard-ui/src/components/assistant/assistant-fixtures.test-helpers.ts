@@ -221,6 +221,18 @@ export class AssistantHarness {
     });
   }
 
+  /**
+   * Settle until `done` holds. For work that takes real time, such as loading
+   * the lazy drawer, where a fixed number of ticks is not always enough.
+   */
+  async waitFor(done: () => boolean, timeoutMs = 3000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (!done()) {
+      if (Date.now() > deadline) throw new Error("timed out waiting for the page");
+      await this.settle();
+    }
+  }
+
   button(label: string | RegExp, scope: ParentNode = this.body): HTMLButtonElement | null {
     const match = [...scope.querySelectorAll("button")].find((el) => {
       const name = (el.getAttribute("aria-label") ?? el.textContent ?? "").trim();

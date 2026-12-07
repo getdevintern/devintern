@@ -195,7 +195,7 @@ test("a request is sent once under StrictMode", async () => {
   await page.render(createElement(StrictMode, null, launcherWithComposer()));
   await page.type(page.body.querySelector("form textarea"), "Add checkout retries");
   await page.click(page.button("Plan it"));
-  await page.settle();
+  await page.waitFor(() => sends().length > 0);
   await page.settle();
   expect(sends()).toHaveLength(1);
 });
@@ -219,11 +219,10 @@ test("a limit hit after the composer was checked leaves the request in the drawe
   await page.type(page.body.querySelector("form textarea"), "Add checkout retries");
   status = { ...ENABLED, limitedUntil: Date.now() + 3_600_000 };
   await page.click(page.button("Plan it"));
-  await page.settle();
-  await page.settle();
-
   const drawerInput = () =>
     document.querySelector<HTMLTextAreaElement>(".assistant-panel textarea")?.value;
+  await page.waitFor(() => drawerInput() === "Add checkout retries");
+  await page.settle();
   expect(drawerInput()).toBe("Add checkout retries");
   await page.click(page.button("Chats"));
   await page.settle();
@@ -239,13 +238,12 @@ test("a submitted request is sent once, in a new chat, even after the drawer was
   await page.render(launcherWithComposer());
   // The drawer already shows a chat, which must not receive the request.
   await page.click(page.button(/^Assistant/));
-  await page.settle();
-  await page.settle();
+  await page.waitFor(() => document.querySelector(".assistant-panel textarea") !== null);
 
   const composer = page.body.querySelector("form textarea");
   await page.type(composer, "Add checkout retries");
   await page.click(page.button("Plan it"));
-  await page.settle();
+  await page.waitFor(() => sends().length > 0);
   await page.settle();
 
   expect(sends()).toHaveLength(1);
