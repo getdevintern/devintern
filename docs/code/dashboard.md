@@ -207,6 +207,8 @@ Every read-only dashboard view is also a `devintern worker` subcommand. These co
 | `devintern worker status`                 | Worker liveness, relay identity, queue counts, poll cursors           |
 | `devintern worker overview`               | Capacity, harness health, tracker freshness                           |
 | `devintern worker logs`                   | Recent worker log entries (`--lines N`, default 500; `--level`)       |
+| `devintern worker plans`                  | [Orchestrator](./orchestrator.md) plans, newest first (up to 100), with progress and open questions (`--status draft\|active\|completed\|cancelled`) |
+| `devintern worker plans show <id>`        | One plan's goal, tasks with status, run and PR, dependencies, and open questions. The contract and timeline are shortened; `--json` has them in full |
 
 With `--json`, a command prints exactly the body of the matching dashboard API route (for example `worker runs` matches `GET /api/runs`), so scripts that used `curl` can switch unchanged. `worker status --json` and `worker overview --json` also add `schema` (`devintern.worker-status`, `devintern.worker-overview`), `version` (1), and `result` (the worker's liveness, `worker.status`: for example `running` or `stopped`) in front of the body:
 
@@ -214,7 +216,7 @@ With `--json`, a command prints exactly the body of the matching dashboard API r
 devintern worker stats --window 7d --json | jq '.stats.successRate'
 ```
 
-The commands use the workspace from `--workspace`, then `DEVINTERN_WORKSPACE_DIR`, then `~/.devintern`. They never modify the database. If it is missing, `worker queue` without `--json` explains that the worker has not started yet and exits `0`; `worker status` still answers without one. Every other case — another command, an unreadable database (wrong permissions or a sandbox denial), or any `--json` invocation including `worker queue --json` — prints why and exits with code `1`. `--json` is the reliable way for scripts to tell a missing database from an empty queue.
+The commands use the workspace from `--workspace`, then `DEVINTERN_WORKSPACE_DIR`, then `~/.devintern`. They never modify the database. If it is missing, `worker queue` without `--json` explains that the worker has not started yet and exits `0`; `worker status` still answers without one, and `worker plans` lists no plans. Every other case — another command, an unreadable database (wrong permissions or a sandbox denial), or any `--json` invocation including `worker queue --json` — prints why and exits with code `1`. `--json` is the reliable way for scripts to tell a missing database from an empty queue.
 
 ## Local by design
 
