@@ -4,6 +4,7 @@
  */
 
 import { readWorkspaceFile, resolveWorkspaceDir } from "@devintern/workspace";
+import type { WorkspaceTeam } from "@devintern/workspace";
 
 import { loadLinearOAuthCredential } from "./store.ts";
 import type { LinearCredentialScope, LinearOAuthCredential } from "./store.ts";
@@ -41,13 +42,16 @@ function storedConnection(
   };
 }
 
+/** The workspace's Linear `[[teams]]` entries. */
+function linearTeams(workspaceDir: string): WorkspaceTeam[] {
+  return readWorkspaceFile(workspaceDir)?.teams.filter((team) => team.tracker === "linear") ?? [];
+}
+
 /**
- * The Linear `[[teams]]` entry a run without a team belongs to (a manual
- * checkout run, or a repo run): the one fixed to its repo, else the only one.
+ * The Linear team a run without a team belongs to (a manual checkout run, or a
+ * repo run): the one fixed to its repo, else the only one.
  */
-function impliedLinearTeam(workspaceDir: string, repo: string | undefined): string | undefined {
-  const teams = readWorkspaceFile(workspaceDir)?.teams.filter((team) => team.tracker === "linear");
-  if (!teams) return undefined;
+function impliedLinearTeam(teams: WorkspaceTeam[], repo: string | undefined): string | undefined {
   const fixed = teams.filter((team) => repo && team.repo === repo);
   const candidates = fixed.length > 0 ? fixed : teams;
   return candidates.length === 1 ? candidates[0]?.name : undefined;
@@ -64,7 +68,8 @@ function impliedLinearTeam(workspaceDir: string, repo: string | undefined): stri
  * which may belong to a different Linear organization.
  *
  * Without a team: the connection of the {@link impliedLinearTeam}, else the
- * workspace-wide one, else `LINEAR_API_KEY`.
+ * workspace-wide one, else `LINEAR_API_KEY`. When the workspace has Linear
+ * teams, the key comes before the workspace-wide connection, as for a team.
  *
  * A connection that needs re-authorization still wins, so DevIntern never
  * silently switches to another identity.
@@ -79,12 +84,12 @@ export function resolveLinearAuth(env: EnvLike): LinearAuth | null {
       storedConnection({ workspaceDir, team }) ?? keyAuth ?? storedConnection({ workspaceDir })
     );
   }
-  const implied = impliedLinearTeam(workspaceDir, env.DEVINTERN_WORKSPACE_REPO?.trim());
-  return (
-    (implied ? storedConnection({ workspaceDir, team: implied }) : null) ??
-    storedConnection({ workspaceDir }) ??
-    keyAuth
-  );
+  const teams = linearTeams(workspaceDir);
+  const implied = impliedLinearTeam(teams, env.DEVINTERN_WORKSPACE_REPO?.trim());
+  const own = implied ? storedConnection({ workspaceDir, team: implied }) : null;
+  if (own) return own;
+  if (teams.length > 0 && keyAuth) return keyAuth;
+  return storedConnection({ workspaceDir }) ?? keyAuth;
 }
 
 /**

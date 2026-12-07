@@ -28,7 +28,7 @@ devintern worker connect linear
 
 The command prints a Linear authorization URL (and opens it when the host has a browser). A **Linear workspace admin** must approve it. DevIntern then acts in Linear as its own app, receives issue events through the [relay](./relay.md), and renews its token automatically. Restart a running worker afterwards.
 
-Tokens are stored on your machine only, in `~/.devintern/credentials/linear.json` (`linear-<team>.json` for a [workspace team](./workspaces.md)). With several Linear teams, add `--team <name>`. An OAuth connection takes precedence over `LINEAR_API_KEY`; a team without a connection of its own uses `LINEAR_API_KEY` when set.
+Tokens are stored on your machine only, in `~/.devintern/credentials/linear.json` (`linear-<team>.json` for a [workspace team](./workspaces.md)). With several Linear teams, add `--team <name>`. An OAuth connection takes precedence over `LINEAR_API_KEY`; a team without a connection of its own uses `LINEAR_API_KEY` when set. Once the workspace has Linear teams, a set key also takes precedence over a connection made without a team (`linear.json`).
 
 A team's connection also serves manual runs and PR follow-ups when it is your only Linear team, or the one fixed to that repository (`repo = "<name>"`). With several Linear teams and no fixed repository, set `LINEAR_API_KEY` for those runs.
 

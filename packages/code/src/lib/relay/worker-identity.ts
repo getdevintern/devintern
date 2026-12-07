@@ -242,19 +242,50 @@ export async function registerRelayWorker(
   };
 }
 
+/**
+ * How `connect linear` ran, so its takeover command repeats it: `--api-key`
+ * webhook, a new OAuth authorization, or `--status` on the recorded one.
+ */
+export type LinearConnectMode = "api-key" | "oauth" | "oauth-status";
+
+const LINEAR_MODE_FLAGS: Record<LinearConnectMode, string> = {
+  "api-key": " --api-key",
+  oauth: "",
+  "oauth-status": " --status",
+};
+
 /** The `worker connect` command that moves a registration to this worker. */
-export function takeoverCommand(ref: RelayRegistrationRef): string {
+export function takeoverCommand(
+  ref: RelayRegistrationRef,
+  linearMode: LinearConnectMode = "oauth",
+): string {
   if (ref.kind === "repo") return "devintern worker connect github --takeover";
   if (ref.kind === "code-host") return "devintern worker connect gitlab --takeover";
-  return `devintern worker connect ${ref.key}${ref.team ? ` --team ${ref.team}` : ""} --takeover`;
+  const team = ref.team ? ` --team ${ref.team}` : "";
+  const mode = ref.key === "linear" ? LINEAR_MODE_FLAGS[linearMode] : "";
+  return `devintern worker connect ${ref.key}${team}${mode} --takeover`;
+}
+
+/** {@link takeoverCommand} for people; names both Linear forms when the mode is unknown. */
+export function takeoverHint(ref: RelayRegistrationRef, linearMode?: LinearConnectMode): string {
+  if (linearMode || ref.kind !== "source" || ref.key !== "linear") {
+    return takeoverCommand(ref, linearMode);
+  }
+  return (
+    `${takeoverCommand(ref, "oauth")} (OAuth), or ` +
+    `${takeoverCommand(ref, "api-key")} (LINEAR_API_KEY webhook)`
+  );
 }
 
 /** Human warning lines for registrations another worker owns, with the takeover command. */
-export function describeWorkerConflicts(conflicts: RelayOwnershipConflict[]): string[] {
+export function describeWorkerConflicts(
+  conflicts: RelayOwnershipConflict[],
+  linearMode?: LinearConnectMode,
+): string[] {
   return conflicts.map(
     (conflict) =>
       `${describeOwnershipConflict(conflict)}; this worker does not receive its events. ` +
-      `To move it here: ${takeoverCommand(conflict)}`,
+      `To move it here: ${takeoverHint(conflict, linearMode)}`,
   );
 }
 

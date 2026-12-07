@@ -4,13 +4,14 @@
  */
 
 import type { PendingGitHubPairing } from "./github-pairing";
+import { linearConnectMode } from "./linear-oauth";
 import { ensureRelayToken, RelayOwnershipConflictError } from "./state";
 import type { RelayConnectDeps, RelayOwnershipConflict } from "./state";
 import {
   describeRegistrationRef,
   describeWorkerConflicts,
   registerRelayWorker,
-  takeoverCommand,
+  takeoverHint,
 } from "./worker-identity";
 
 /** Structured result of one relay connect attempt. */
@@ -60,6 +61,9 @@ export interface ConnectWorkerIdentityDeps {
   fetchImpl?: typeof fetch;
   team?: string;
   takeover?: boolean;
+  /** `connect linear --api-key` / `--status`, for the takeover command. */
+  linearApiKey?: boolean;
+  linearStatus?: boolean;
   onOutcome?: (outcome: ConnectOutcome) => void;
 }
 
@@ -123,11 +127,18 @@ export async function connectWorkerIdentity(
     console.warn(`⚠️  ${line}`);
   }
   if (relevant.length > 0) {
+    const linearMode =
+      target === "linear"
+        ? linearConnectMode(deps.workingDir, deps.team, {
+            apiKey: deps.linearApiKey,
+            status: deps.linearStatus,
+          })
+        : undefined;
     const message =
       `${relevant.map((conflict) => describeRegistrationRef(conflict)).join(", ")} ` +
       `${relevant.length === 1 ? "is" : "are"} served by another worker on this account. ` +
-      `Re-run with --takeover to move ${relevant.length === 1 ? "it" : "them"} here: ${takeoverCommand(relevant[0]!)}`;
-    for (const line of describeWorkerConflicts(relevant)) console.error(`❌ ${line}`);
+      `Re-run with --takeover to move ${relevant.length === 1 ? "it" : "them"} here: ${takeoverHint(relevant[0]!, linearMode)}`;
+    for (const line of describeWorkerConflicts(relevant, linearMode)) console.error(`❌ ${line}`);
     deps.onOutcome?.(failureOutcome(target, new RelayOwnershipConflictError(message, relevant)));
     return { failed: true };
   }

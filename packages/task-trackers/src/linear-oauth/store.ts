@@ -31,6 +31,8 @@ export interface LinearOAuthCredential {
   scopes: string[];
   /** OAuth app the tokens belong to; refreshing needs it. */
   clientId: string;
+  /** `state` of the authorization that created it, so a waiting command can recognise its own. */
+  authorizationState?: string;
   /** Linear rejected the refresh token; the user has to connect again. */
   needsReauth?: boolean;
 }

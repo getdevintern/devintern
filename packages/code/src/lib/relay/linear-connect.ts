@@ -17,6 +17,7 @@ import {
   pollLinearAuthorization,
   startLinearAuthorization,
 } from "./linear-oauth";
+import { loadLinearOAuthCredential } from "@devintern/task-trackers";
 import type { LinearOAuthOptions, PendingLinearAuthorization } from "./linear-oauth";
 
 const POLL_INTERVAL_MS = 2000;
@@ -64,13 +65,11 @@ function reportPending(
   });
 }
 
-async function finish(
-  pending: PendingLinearAuthorization,
-  code: string | undefined,
-  options: LinearOAuthOptions,
+function reportConnected(
+  organizationName: string,
+  relayUrl: string,
   deps: LinearTargetDeps,
-): Promise<number> {
-  const { organizationName, relayUrl } = await finishLinearAuthorization(pending, code, options);
+): number {
   console.log(
     `✅ Connected Linear (${organizationName}) with OAuth; issue events now relay instantly.`,
   );
@@ -82,12 +81,22 @@ async function finish(
   return 0;
 }
 
+async function finish(
+  pending: PendingLinearAuthorization,
+  code: string | undefined,
+  options: LinearOAuthOptions,
+  deps: LinearTargetDeps,
+): Promise<number> {
+  const { organizationName, relayUrl } = await finishLinearAuthorization(pending, code, options);
+  return reportConnected(organizationName, relayUrl, deps);
+}
+
 function giveUp(
   pending: PendingLinearAuthorization,
   options: LinearOAuthOptions,
   outcome: { status: "denied"; error: string } | { status: "expired" },
 ): never {
-  clearPendingLinearAuthorization(options.workingDir, pending.team);
+  clearPendingLinearAuthorization(options.workingDir, pending);
   const again = `Start again with \`${linearConnectCommand(options, pending.team)}\`.`;
   throw outcome.status === "denied"
     ? new LinearAuthorizationError(
@@ -112,15 +121,69 @@ async function startAndWait(options: LinearOAuthOptions, deps: LinearTargetDeps)
     await (deps.openUrl ?? openBrowser)(pending.authorizeUrl).catch(() => {});
   }
   console.log("Waiting for the Linear authorization...");
+  return waitForApproval(pending, options, deps);
+}
+
+/**
+ * Where this attempt stands, since `--status` or `--complete` in another
+ * terminal can move it on: `approved` means one of them holds the approval,
+ * `replaced` that the attempt ended without connecting.
+ */
+function attemptProgress(
+  pending: PendingLinearAuthorization,
+  options: LinearOAuthOptions,
+): "waiting" | "approved" | "replaced" | { connectedTo: string } {
+  const current = loadPendingLinearAuthorization(options.workingDir, pending.team);
+  if (current?.state === pending.state) {
+    return current.code || current.registrationOnly ? "approved" : "waiting";
+  }
+  if (current) return "replaced";
+  const saved = loadLinearOAuthCredential({
+    workspaceDir: options.workingDir,
+    team: pending.team,
+  });
+  return saved?.authorizationState === pending.state && !saved.needsReauth
+    ? { connectedTo: saved.organizationName }
+    : "replaced";
+}
+
+/** Poll until the authorization finishes here or in another command. */
+async function waitForApproval(
+  pending: PendingLinearAuthorization,
+  options: LinearOAuthOptions,
+  deps: LinearTargetDeps,
+): Promise<number> {
   const sleep =
     deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  while (Date.now() < pending.expiresAt) {
-    const polled = await pollLinearAuthorization(pending, options);
-    if (polled.status === "authorized") return finish(pending, polled.code, options, deps);
-    if (polled.status !== "pending") giveUp(pending, options, polled);
+  for (;;) {
+    const progress = attemptProgress(pending, options);
+    if (typeof progress === "object") {
+      return reportConnected(progress.connectedTo, pending.relayUrl, deps);
+    }
+    if (progress === "replaced") {
+      throw new LinearAuthorizationError(
+        "Another `connect linear` command ended or replaced this authorization.",
+        "authorization_superseded",
+      );
+    }
+    if (Date.now() >= pending.expiresAt) {
+      if (progress === "waiting") giveUp(pending, options, { status: "expired" });
+      throw new LinearAuthorizationError(
+        "The approval was received but the connection did not finish.",
+        "authorization_unfinished",
+      );
+    }
+    // The relay hands the code out once; leave an approved attempt to its holder.
+    if (progress === "waiting") {
+      const polled = await pollLinearAuthorization(pending, options);
+      if (polled.status === "authorized") return finish(pending, polled.code, options, deps);
+      // Another command may have taken over while the request was in flight.
+      if (polled.status !== "pending" && attemptProgress(pending, options) === "waiting") {
+        giveUp(pending, options, polled);
+      }
+    }
     await sleep(POLL_INTERVAL_MS);
   }
-  return giveUp(pending, options, { status: "expired" });
 }
 
 function requirePending(options: LinearOAuthOptions): PendingLinearAuthorization {

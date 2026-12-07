@@ -18,6 +18,7 @@ import type {
   RelayConnectTarget,
   WorkspaceRelayConnectDeps,
 } from "../relay/connect";
+import { linearConnectMode } from "../relay/linear-oauth";
 import { loadWorkspaceConfig } from "../workspace/config";
 import type { WorkspaceConfig } from "../workspace/config";
 import { buildRepoEnv, buildTeamEnv, gitHubSlugFromRemote, parseEnvFile } from "../workspace/env";
@@ -923,6 +924,7 @@ async function runParsedConnect(
         errorLines: deps.sink.errors.slice(errorsBefore),
         workspaceSuffix: workspaceSuffix(configPath),
         workerId: loadRelayState(workspaceDir)?.worker?.workerId,
+        linearMode: (team) => linearConnectMode(workspaceDir, team, parsed),
       }),
     );
   }

@@ -6,7 +6,9 @@
 import { OTHER_LOGIN_METHODS } from "../account/worker-pilot";
 import { pairingNextUrl } from "../relay/github-pairing";
 import type { ConnectOutcome } from "../relay/connect";
+import type { RelayRegistrationRef } from "../relay/state";
 import { takeoverCommand } from "../relay/worker-identity";
+import type { LinearConnectMode } from "../relay/worker-identity";
 import type { SentryMonitorReport } from "./worker-sentry-noninteractive";
 
 export const CONNECT_JSON_SCHEMA = "devintern.worker-connect";
@@ -109,6 +111,8 @@ export interface TargetDocumentInput {
   workspaceSuffix: string;
   /** Relay worker id after the run, when registered. */
   workerId?: string;
+  /** How to repeat `connect linear` for a team, for its takeover step. */
+  linearMode?: (team: string | undefined) => LinearConnectMode;
 }
 
 /** Describe what one connect target did. */
@@ -144,6 +148,13 @@ function describeLinearPending(
       },
     ],
   };
+}
+
+/** An agent runs this step, so a new Linear authorization must not wait for the browser. */
+function takeoverStepCommand(ref: RelayRegistrationRef, input: TargetDocumentInput): string {
+  if (ref.kind !== "source" || ref.key !== "linear") return takeoverCommand(ref);
+  const mode = input.linearMode?.(ref.team) ?? "oauth";
+  return `${takeoverCommand(ref, mode)}${mode === "oauth" ? " --no-wait" : ""}`;
 }
 
 function describeTarget(input: TargetDocumentInput): ConnectTargetJson {
@@ -189,7 +200,7 @@ function describeTarget(input: TargetDocumentInput): ConnectTargetJson {
                 id: "takeover",
                 message:
                   "Another worker owns these registrations. Move them to this worker only when that worker is retired or should stop receiving these events",
-                command: `${takeoverCommand(conflicts[0]!)} --json${input.workspaceSuffix}`,
+                command: `${takeoverStepCommand(conflicts[0]!, input)} --json${input.workspaceSuffix}`,
               },
             ],
           }

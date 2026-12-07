@@ -198,6 +198,18 @@ describe("Linear credential precedence", () => {
     );
   });
 
+  test("with Linear teams, a key beats a leftover workspace-wide connection", async () => {
+    const team = (name: string, repo?: string) =>
+      `[[teams]]\nname = "${name}"\ntracker = "linear"\n${repo ? `repo = "${repo}"\n` : ""}`;
+    writeFileSync(join(workspaceDir, "workspace.toml"), team("web", "web") + team("core"));
+    await saveLinearOAuthCredential(credential(), { workspaceDir });
+
+    for (const extra of [{}, { DEVINTERN_WORKSPACE_REPO: "web" }]) {
+      expect(resolveLinearAuth(env({ LINEAR_API_KEY: "key", ...extra }))?.kind).toBe("api-key");
+    }
+    expect(resolveLinearAuth(env())?.kind).toBe("oauth");
+  });
+
   test("tracker config hands out an OAuth token source", async () => {
     const saved = { ...process.env };
     try {

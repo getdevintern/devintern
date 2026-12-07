@@ -15,6 +15,7 @@ import {
   loadPendingLinearAuthorization,
   parseLinearCallback,
 } from "../src/lib/relay/linear-oauth";
+import { describeWorkerConflicts } from "../src/lib/relay/worker-identity";
 
 let workspaceDir: string;
 let output: string[];
@@ -313,6 +314,74 @@ describe("devintern worker connect linear", () => {
     expect(stored()).toBeNull();
   });
 
+  /** Start a waiting `connect linear` and run `meanwhile` during its first sleep. */
+  async function waitWhile(fetchImpl: typeof fetch, meanwhile: () => Promise<unknown>) {
+    let ran = false;
+    return connectRelayTarget("linear", {
+      workingDir: workspaceDir,
+      relayUrl: "https://relay.test",
+      fetchImpl,
+      getAccessToken: async () => "session",
+      openUrl: async () => {},
+      sleep: async () => {
+        if (ran) return;
+        ran = true;
+        await meanwhile();
+      },
+    });
+  }
+  const completePending = (fetchImpl: typeof fetch) =>
+    runJson(["--complete", `https://x/cb?code=c&state=${pending().state}`], fetchImpl);
+
+  test("a waiting command succeeds when --complete finishes elsewhere", async () => {
+    const { fetchImpl, calls } = backend({ polls: [{ status: "pending" }] });
+
+    const code = await waitWhile(fetchImpl, () => completePending(fetchImpl));
+
+    expect(code).toBe(0);
+    expect(calls.token).toHaveLength(1);
+    expect(output.join("\n")).not.toContain("Linear connect failed");
+  });
+
+  test("a waiting command picks up a --status retry of a failed --complete", async () => {
+    const { fetchImpl, calls } = backend({
+      polls: [{ status: "pending" }],
+      registerStatus: [503],
+    });
+    let sleeps = 0;
+
+    const code = await connectRelayTarget("linear", {
+      workingDir: workspaceDir,
+      relayUrl: "https://relay.test",
+      fetchImpl,
+      getAccessToken: async () => "session",
+      openUrl: async () => {},
+      sleep: async () => {
+        sleeps++;
+        if (sleeps === 1) await completePending(fetchImpl);
+        if (sleeps === 2) await runJson(["--status"], fetchImpl);
+      },
+    });
+
+    expect(code).toBe(0);
+    // The approved attempt is left to its holder instead of being polled.
+    expect(calls.relay.filter((body) => body.action === "linear-oauth-poll")).toHaveLength(1);
+  });
+
+  test("a waiting command leaves a newer attempt alone", async () => {
+    const { fetchImpl } = backend({ polls: [{ status: "pending" }] });
+    let newer = "";
+
+    const code = await waitWhile(fetchImpl, async () => {
+      await runJson(["--no-wait"], fetchImpl);
+      newer = pending().state;
+    });
+
+    expect(code).toBe(1);
+    expect(pending().state).toBe(newer);
+    expect(output.join("\n")).toContain("ended or replaced this authorization");
+  });
+
   test("--api-key and OAuth flags cannot be combined", async () => {
     const result = await runJson(["--api-key", "--no-wait"], backend().fetchImpl);
 
@@ -322,10 +391,13 @@ describe("devintern worker connect linear", () => {
 });
 
 describe("worker doctor with Linear OAuth", () => {
-  const doctor = () =>
+  const doctor = (probeError?: Error) =>
     collectWorkerDoctorChecks(
-      { offline: true },
+      { offline: !probeError },
       {
+        probeCredentials: async () => {
+          if (probeError) throw probeError;
+        },
         processEnv: {},
         resolveWorkspaceDir: () => workspaceDir,
         checkHarness: async () => ({ id: "harness", label: "Agent", status: "ok" }),
@@ -378,6 +450,34 @@ describe("worker doctor with Linear OAuth", () => {
       }),
     );
   });
+
+  /** Next step ids and the credentials row for a healthy connection whose probe throws. */
+  const probed = async (message: string) => {
+    await save(false);
+    const checks = await doctor(new Error(message));
+    const row = checks.find((check) => check.id === "credentials");
+    const report = buildWorkerDoctorReport(checks, { workspaceDir, offline: false, env: {} });
+    return { row, steps: report.nextSteps.map((step) => step.id) };
+  };
+
+  test("a 503 probe asks for a re-check, not a new authorization", async () => {
+    const { row, steps } = await probed("Linear API error (503): unavailable");
+
+    expect(row?.status).toBe("fail");
+    expect(row?.detail).toContain("Linear API error (503)");
+    expect(row?.hint).toContain("devintern worker doctor");
+    expect(row?.hint).not.toContain("connect linear");
+    expect(steps).toContain("retry-credentials");
+    expect(steps).not.toContain("linear_authorize");
+    expect(steps).not.toContain("fix-credentials");
+  });
+
+  test("a 401 probe asks to authorize again", async () => {
+    const { row, steps } = await probed("Linear API error (401): unauthorized");
+
+    expect(row?.hint).toContain("devintern worker connect linear");
+    expect(steps).toContain("linear_authorize");
+  });
 });
 
 describe("follow-up commands", () => {
@@ -406,5 +506,82 @@ describe("follow-up commands", () => {
 
     const failed = await runJson(["--status"], fetchImpl);
     expect(failed.doc.error).toContain(`${flag} --status`);
+  });
+});
+
+describe("takeover next step after a Linear ownership conflict", () => {
+  const conflict = {
+    kind: "source",
+    key: "linear",
+    ownerWorkerId: `wkr_${"b".repeat(32)}`,
+    ownerLabel: "other-host",
+    lastSeenAt: 1_700_000_000_000,
+  };
+  const refusal = () =>
+    Response.json(
+      { error: "owned", code: "registration_owned_by_other_worker", conflicts: [conflict] },
+      { status: 409 },
+    );
+
+  /** The relay refuses the claim at worker registration, or the later source registration. */
+  function conflicted(at: "identity" | "source") {
+    const { fetchImpl } = backend({ workerId: `wkr_${"a".repeat(32)}` });
+    return (async (input: unknown, init?: RequestInit) => {
+      const url = String(input);
+      const body = url.includes("/v1/") ? JSON.parse(String(init?.body)) : {};
+      if (at === "identity" && url.endsWith("/v1/worker/register") && !body.takeover) {
+        return Response.json({
+          worker: { workerId: `wkr_${"a".repeat(32)}` },
+          cursor: 0,
+          conflicts: [conflict],
+        });
+      }
+      if (at === "source" && body.action === "register-linear-app" && !body.takeover) {
+        return refusal();
+      }
+      return fetchImpl(input as string, init);
+    }) as typeof fetch;
+  }
+
+  const step = (doc: { nextSteps: Array<{ command: string }> }) =>
+    doc.nextSteps[0]!.command.replace(/ --workspace .*$/, "");
+
+  /** The step's flags, as an agent would pass them back. */
+  const flags = (command: string) =>
+    command
+      .split(" ")
+      .slice(4)
+      .filter((flag) => flag !== "--json");
+
+  test("--api-key keeps the webhook flow", async () => {
+    const { doc } = await runJson(["--api-key"], conflicted("identity"));
+    expect(step(doc)).toBe("devintern worker connect linear --api-key --takeover --json");
+    expect(parseConnectArgs(["linear", ...flags(step(doc))])).toMatchObject({
+      apiKey: true,
+      takeover: true,
+    });
+    expect(output.join("\n")).toContain("connect linear --api-key --takeover");
+    expect(output.join("\n")).not.toContain("(OAuth)");
+  });
+
+  test("OAuth does not wait for the browser", async () => {
+    const { doc } = await runJson(["--no-wait"], conflicted("identity"));
+    expect(step(doc)).toBe("devintern worker connect linear --takeover --no-wait --json");
+    expect((await runJson(flags(step(doc)), conflicted("identity"))).code).toBe(2);
+  });
+
+  test("a saved approval is finished with --status, not approved again", async () => {
+    const fetchImpl = conflicted("source");
+    await runJson(["--no-wait"], fetchImpl);
+    const { doc } = await runJson(["--status"], fetchImpl);
+    expect(doc.code).toBe("registration_owned_by_other_worker");
+    expect(step(doc)).toBe("devintern worker connect linear --status --takeover --json");
+    expect((await runJson(flags(step(doc)), fetchImpl)).doc.result).toBe("connected");
+  });
+
+  test("names both forms when the mode is unknown", () => {
+    const [line] = describeWorkerConflicts([{ ...conflict, kind: "source" }]);
+    expect(line).toContain("devintern worker connect linear --takeover (OAuth)");
+    expect(line).toContain("devintern worker connect linear --api-key --takeover");
   });
 });

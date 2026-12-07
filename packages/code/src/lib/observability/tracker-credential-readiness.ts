@@ -6,6 +6,7 @@
 import {
   defaultProbe,
   LinearClient,
+  LinearReauthRequiredError,
   resolveLinearAuth,
   withoutOAuthSatisfiedKeys,
 } from "@devintern/task-trackers";
@@ -84,6 +85,35 @@ function linearOAuthFailure(
   };
 }
 
+/** Whether a probe error means Linear refused the authorization itself. */
+function isLinearAuthRejection(error: unknown): boolean {
+  return (
+    error instanceof LinearReauthRequiredError ||
+    /Linear API error \(401\)|AUTHENTICATION_ERROR/.test(errorMessage(error))
+  );
+}
+
+/** The failed row when the probe could not tell whether the connection works. */
+function linearProbeFailure(
+  source: PolledSource,
+  detail: string,
+  workspaceDir: string,
+): ReadinessCheck {
+  const command = `devintern worker doctor${workspaceFlagFor(workspaceConfigPath(workspaceDir))}`;
+  return {
+    id: "credentials",
+    label: "Tracker credentials",
+    status: "fail",
+    detail: `${source.name}: ${detail}`,
+    hint: `Check that Linear is reachable, then run \`${command}\` again`,
+    nextStep: {
+      id: "retry-credentials",
+      message: `${source.name}: the Linear credential check did not finish. Run it again later`,
+      command,
+    },
+  };
+}
+
 /** One source's "Tracker credentials" row. */
 export async function credentialCheck(
   source: PolledSource,
@@ -114,6 +144,7 @@ export async function credentialCheck(
   const linearAuth = () => (source.tracker === "linear" ? resolveLinearAuth(source.env) : null);
   const before = linearAuth();
   let probeError: string | undefined;
+  let authRejected = false;
   if (!ctx.offline && !(before?.kind === "oauth" && before.credential.needsReauth)) {
     try {
       await withTimeout(
@@ -123,15 +154,18 @@ export async function credentialCheck(
       );
     } catch (error) {
       probeError = errorMessage(error);
+      authRejected = isLinearAuthRejection(error);
     }
   }
   // Re-read: the probe may have refreshed the token or found it revoked.
   const linear = linearAuth();
   if (linear?.kind === "oauth" && (linear.credential.needsReauth || probeError)) {
-    const reason = probeError && !linear.credential.needsReauth ? `: ${probeError}` : "";
+    const { needsReauth } = linear.credential;
+    const reason = probeError && !needsReauth ? `: ${probeError}` : "";
+    const failure = needsReauth || authRejected ? linearOAuthFailure : linearProbeFailure;
     return {
       outcome: "rejected",
-      check: linearOAuthFailure(source, `${describeLinearAuth(linear)}${reason}`, ctx.workspaceDir),
+      check: failure(source, `${describeLinearAuth(linear)}${reason}`, ctx.workspaceDir),
     };
   }
   if (probeError) {
