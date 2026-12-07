@@ -19,8 +19,8 @@ import {
 } from "../state/row-parse";
 import { configureSqliteConnection } from "../state/sqlite";
 import { prepareQueueDbDirectory } from "../state/webhook-queue";
-import { CHAT_KINDS, parseStoredSubject, subjectKey } from "./subject";
-import type { ChatKind, ChatSubject } from "./subject";
+import { CHAT_KINDS, parseStoredFocus, parseStoredSubject, subjectKey } from "./subject";
+import type { ChatKind, ChatSubject, FocusContext } from "./subject";
 import { parseStoredParts } from "./ui-message";
 import type { UIMessage } from "./ui-message";
 
@@ -42,12 +42,15 @@ export interface AssistantChat {
   kind: ChatKind;
   /** What a page chat is about (null for workspace chats). */
   subject: ChatSubject | null;
+  /** The Orchestrator page a workspace chat was started from, kept for a replacement session. */
+  focus: FocusContext | null;
 }
 
 /** How a new chat is created (ignored when the chat already exists). */
 export interface NewChatKind {
   kind: ChatKind;
   subject: ChatSubject | null;
+  focus?: FocusContext;
 }
 
 const MESSAGE_ROLES = ["user", "assistant", "system"] as const;
@@ -90,6 +93,7 @@ export function initAssistantSchema(db: Database): void {
   addColumn(db, "kind TEXT NOT NULL DEFAULT 'workspace'");
   addColumn(db, "subject TEXT");
   addColumn(db, "subject_key TEXT");
+  addColumn(db, "focus TEXT");
   db.run(
     `CREATE INDEX IF NOT EXISTS idx_assistant_chats_subject
        ON assistant_chats(subject_key, updated_at DESC)`,
@@ -124,6 +128,7 @@ function parseChatRow(row: unknown): AssistantChat {
         ? "workspace"
         : requireEnum(CHAT_KINDS, record.kind, "kind", context),
     subject: parseStoredSubject(optionalString(record, "subject", context)),
+    focus: parseStoredFocus(optionalString(record, "focus", context)),
   };
 }
 
@@ -226,7 +231,7 @@ export class AssistantChatStore {
   /**
    * Start a turn: create the chat on its first message, save the user
    * message (replacing one with the same id, as a regenerate re-sends it),
-   * and mark the turn active. The kind and subject are written only when the
+   * and mark the turn active. The kind, subject and focus are written only when the
    * chat is created; a later message never changes them.
    */
   beginTurn(input: {
@@ -240,6 +245,7 @@ export class AssistantChatStore {
   }): AssistantChat {
     const kind = input.create?.kind ?? "workspace";
     const subject = kind === "page" ? (input.create?.subject ?? null) : null;
+    const focus = input.create?.focus;
     return this.write((db) => {
       const now = this.now();
       db.transaction(() => {
@@ -254,8 +260,9 @@ export class AssistantChatStore {
         }
         db.run(
           `INSERT INTO assistant_chats
-             (id, title, cwd, created_at, updated_at, active_turn_id, kind, subject, subject_key)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             (id, title, cwd, created_at, updated_at, active_turn_id, kind, subject, subject_key,
+              focus)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at,
              active_turn_id = excluded.active_turn_id`,
           [
@@ -268,6 +275,7 @@ export class AssistantChatStore {
             kind,
             subject ? JSON.stringify(subject) : null,
             subject ? subjectKey(subject) : null,
+            focus ? JSON.stringify(focus) : null,
           ],
         );
         upsertMessage(db, input.chatId, input.message, now);

@@ -39,7 +39,7 @@ import { selectAssistantHarness, workerHarnessChain, workspaceFileView } from ".
 import type { AssistantWorkspaceView } from "./selection";
 import { AssistantChatStore, ChatKindConflictError, chatTitle } from "./store";
 import type { AssistantChat, NewChatKind } from "./store";
-import { isSubjectWireContext, workspaceSubjectResolver } from "./subject";
+import { isFocusContext, isSubjectWireContext, workspaceSubjectResolver } from "./subject";
 import { assistantPolicy } from "./turn-policy";
 import type { ChatSubject, SubjectResolver } from "./subject";
 import { messageText } from "./ui-message";
@@ -354,7 +354,11 @@ export class AssistantService {
         title: chatTitle(messageText(request.message)),
         turnId: turn.id,
         message: request.message,
-        create: { kind: target.kind, subject: target.subject },
+        create: {
+          kind: target.kind,
+          subject: target.subject,
+          ...(isFocusContext(request.context) ? { focus: request.context } : {}),
+        },
       });
       proposalStore.list({ limit: 1 });
     } catch (error) {
@@ -421,6 +425,8 @@ export class AssistantService {
     const resumable = chat.sessionId && chat.harness === turn.harness.name ? chat.sessionId : null;
     // A page chat's subject is fixed: later page contexts are not passed on.
     const pageContext = target.subject ? undefined : request.pageContext;
+    // The UI sends an Orchestrator context once; a replacement session needs it again.
+    const focus = isFocusContext(request.context) ? request.context : chat.focus;
     const firstPrompt = (history?: UIMessage[]): string =>
       buildFirstTurnPrompt({
         userText,
@@ -430,7 +436,7 @@ export class AssistantService {
         skills: this.installSkills(chat.cwd, target.subject ? PAGE_CHAT_SKILLS : ASSISTANT_SKILLS),
         autoApply: view.settings.autoApply === true,
         ...(pageContext ? { pageContext } : {}),
-        ...(request.context ? { context: request.context } : {}),
+        ...(focus ? { context: focus } : {}),
         ...(target.subject ? { subject: target.subject } : {}),
         ...(target.checkoutPath ? { subjectCheckout: target.checkoutPath } : {}),
         ...(history && history.length > 0 ? { history } : {}),

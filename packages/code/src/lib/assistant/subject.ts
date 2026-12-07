@@ -55,6 +55,13 @@ export function isSubjectWireContext(context: WireContext): context is SubjectWi
   return context.kind === "run" || context.kind === "pr" || context.kind === "automation";
 }
 
+/** An Orchestrator context: it focuses a workspace chat without making a page chat. */
+export type FocusContext = Extract<WireContext, { kind: "orchestrator" | "plan" }>;
+
+export function isFocusContext(context: WireContext | undefined): context is FocusContext {
+  return context?.kind === "orchestrator" || context?.kind === "plan";
+}
+
 type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
 
 const AUTOMATION_ID = /^[A-Za-z0-9._-]{1,100}$/;
@@ -143,6 +150,19 @@ export function parseStoredSubject(raw: string | null | undefined): ChatSubject 
   if (!context.ok || !isSubjectWireContext(context.value)) return null;
   const { kind, ...rest } = context.value;
   return { type: kind, ...rest } as ChatSubject;
+}
+
+/** Parse a stored `focus` column; null when absent or not a focus context. */
+export function parseStoredFocus(raw: string | null | undefined): FocusContext | null {
+  if (!raw) return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  const context = parseWireContext(value);
+  return context.ok && isFocusContext(context.value) ? context.value : null;
 }
 
 /** One-line label of a subject (`run #42`, `PR web#7`, `automation weekly-deps`). */

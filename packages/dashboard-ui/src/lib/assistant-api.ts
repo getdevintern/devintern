@@ -144,9 +144,15 @@ export function pausedMessage(limitedUntil: number): string {
   return `Paused: your agent usage limit resets at ${at}`;
 }
 
+/** The status route answered 404: this dashboard does not serve the assistant. */
+export class AssistantNotServedError extends Error {}
+
 export async function fetchAssistantStatus(signal?: AbortSignal): Promise<AssistantStatus> {
   const response = await assistantFetch(ASSISTANT_STATUS_URL, { signal });
-  if (!response.ok) throw new Error(`Assistant status failed (HTTP ${response.status})`);
+  if (!response.ok) {
+    const message = `Assistant status failed (HTTP ${response.status})`;
+    throw response.status === 404 ? new AssistantNotServedError(message) : new Error(message);
+  }
   const status = parseAssistantStatus(await response.json());
   if (!status) throw new Error("Assistant status response was not understood");
   return status;
