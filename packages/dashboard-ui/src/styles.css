@@ -520,7 +520,8 @@ a.strip-link:hover .strip-item svg {
 .dashboard-content {
   max-width: 1600px;
   margin: 0 auto;
-  padding: 24px clamp(20px, 3vw, 40px) 56px;
+  /* Bottom room for the floating assistant button (48px + 24px offset). */
+  padding: 24px clamp(20px, 3vw, 40px) 96px;
 }
 
 /* Page title lives in the topbar; the live status strip fills the rest. */
@@ -876,7 +877,7 @@ a.strip-link:hover .strip-item svg {
   }
 
   .dashboard-content {
-    padding: 20px 16px 40px;
+    padding: 20px 16px 80px;
   }
 }
 

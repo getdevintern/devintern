@@ -1,5 +1,5 @@
 /**
- * Entry point to the assistant: the sidebar button, the Ctrl/Cmd+I
+ * Entry point to the assistant: the floating bottom-right button, the Ctrl/Cmd+I
  * shortcut, and the Ask buttons and chat links on run, PR and automation
  * pages (through `openAssistant`). The panel module (chat, markdown, AI SDK)
  * loads only on first open, so it does not weigh on the dashboard's initial
@@ -127,8 +127,7 @@ function AssistantEntry({ route }: { route: Route }) {
         onClick={toggle}
       >
         <Sparkles size={17} aria-hidden="true" />
-        <span className="dashboard-assistant-label">Assistant</span>
-        <kbd className="dashboard-assistant-kbd">{shortcut}</kbd>
+        <span>Assistant</span>
       </button>
       {loaded ? (
         <Suspense fallback={null}>

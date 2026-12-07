@@ -195,8 +195,6 @@ function DashboardShell() {
           })}
         </nav>
 
-        <AssistantLauncher route={route} />
-
         <SidebarHelp />
       </aside>
 
@@ -284,6 +282,9 @@ function DashboardShell() {
           <SidebarHelp />
         </footer>
       </div>
+
+      {/* Floats bottom right on every page; the drawer opens from the same side. */}
+      <AssistantLauncher route={route} />
     </div>
   );
 }
