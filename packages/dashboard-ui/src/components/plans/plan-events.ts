@@ -1,0 +1,80 @@
+import type { PlanEvent } from "@/lib/plans";
+
+function count(value: unknown): number {
+  return Array.isArray(value) ? value.length : 0;
+}
+
+function text(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+/** The task a supervisor or rule event is about, for the timeline line. */
+function subject(detail: Record<string, unknown>): string {
+  return text(detail.localId) || text(detail.taskKey);
+}
+
+function because(detail: Record<string, unknown>): string {
+  const reason = text(detail.reason);
+  return reason ? ` — ${reason}` : "";
+}
+
+const SIMPLE: Record<string, (event: PlanEvent) => string> = {
+  proposed: (event) => `Proposed by ${event.actor}`,
+  enqueued: (event) => `Enqueued ${count(event.detail.tasks)} tasks (${event.actor})`,
+  completed: () => "Every task settled: the plan is complete",
+  paused: (event) => `Supervisor paused by ${event.actor}`,
+  resumed: (event) => `Supervisor resumed by ${event.actor}`,
+  task_started: (event) => `Started ${subject(event.detail)}`,
+  task_succeeded: (event) => `${subject(event.detail)} finished`,
+  task_failed: (event) =>
+    `${subject(event.detail)} failed${text(event.detail.message) ? `: ${text(event.detail.message)}` : ""}`,
+  task_cancelled: (event) => `${subject(event.detail)} was cancelled`,
+  task_deferred: (event) => `${subject(event.detail)} was deferred by the worker`,
+  task_usage_limited: (event) => `${subject(event.detail)} waits for the usage limit`,
+  task_blocked: (event) => `${subject(event.detail)} is blocked by a dependency`,
+  task_interrupted: (event) => `${subject(event.detail)} was interrupted and resumed`,
+  task_pr_opened: (event) => `${subject(event.detail)} opened ${text(event.detail.prUrl)}`,
+  retry_scheduled: (event) => `Retrying ${subject(event.detail)}${because(event.detail)}`,
+  retry_after_limit: (event) =>
+    `Retrying ${subject(event.detail)} after the usage limit${because(event.detail)}`,
+  waiting: (event) => `${subject(event.detail)}: ${text(event.detail.reason)}`,
+  dependents_blocked: (event) =>
+    `Blocked ${count(event.detail.blocked)} dependent task(s)${because(event.detail)}`,
+  needs_judgment: (event) =>
+    `${subject(event.detail)} needs the supervisor (${text(event.detail.trigger)})${because(event.detail)}`,
+  supervisor_turn: (event) =>
+    `Supervisor turn ${String(event.detail.turn ?? "")}${subject(event.detail) ? ` on ${subject(event.detail)}` : ""}`,
+  supervisor_turn_done: (event) =>
+    `Supervisor finished: ${String(event.detail.applied ?? 0)} change(s), ${String(event.detail.asked ?? 0)} question(s)${because(event.detail)}`,
+  supervisor_turn_failed: (event) => `Supervisor turn failed${because(event.detail)}`,
+  supervisor_waiting: (event) => `Supervisor waiting${because(event.detail)}`,
+  supervisor_capped: (event) => `Supervisor stopped${because(event.detail)}`,
+  supervisor_retry: (event) =>
+    `Supervisor retried ${subject(event.detail)}${because(event.detail)}`,
+  supervisor_update_task: (event) =>
+    `Supervisor updated the brief of ${subject(event.detail)}${because(event.detail)}`,
+  supervisor_add_dependency: (event) =>
+    `Supervisor made ${subject(event.detail)} wait for ${text(event.detail.dependsOn)}${because(event.detail)}`,
+  supervisor_add_task: (event) =>
+    `Supervisor added task ${subject(event.detail)}${because(event.detail)}`,
+  supervisor_amend_contract: (event) =>
+    `Supervisor amended the contract (${count(event.detail.updated)} pending brief(s) updated)${because(event.detail)}`,
+  action_refused: (event) =>
+    `Supervisor wanted to ${text(event.detail.tool)}, which it may not do alone${because(event.detail)}`,
+  question_asked: (event) => `Question: ${text(event.detail.question)}`,
+  question_answered: (event) => `Answered by ${event.actor}: ${text(event.detail.answer)}`,
+};
+
+/** One-line text of a plan event for the timeline. */
+export function describeEvent(event: PlanEvent): string {
+  if (event.kind === "cancelled") {
+    const reason = text(event.detail.reason) ? ` — ${text(event.detail.reason)}` : "";
+    return `Cancelled by ${event.actor}: ${count(event.detail.cancelled)} pending withdrawn, ${count(event.detail.running)} left running${reason}`;
+  }
+  return SIMPLE[event.kind]?.(event) ?? `${event.kind} (${event.actor})`;
+}
+
+/** Whether an event was a supervisor or rules action (shown emphasized with its reason). */
+export function isSupervisorAction(event: PlanEvent): boolean {
+  return event.actor.startsWith("supervisor") || event.actor === "rules";
+}

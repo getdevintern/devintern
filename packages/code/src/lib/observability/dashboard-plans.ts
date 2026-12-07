@@ -8,17 +8,21 @@
  * | GET    | `/api/plans/:id`           | read  | the plan, its tasks with live status, events |
  * | POST   | `/api/plans/:id/enqueue`   | act   | enqueue a draft plan (idempotent)            |
  * | POST   | `/api/plans/:id/cancel`    | act   | cancel; optional `{ reason }`                |
+ * | POST   | `/api/plans/:id/pause`     | act   | pause the supervisor (no retries or turns)   |
+ * | POST   | `/api/plans/:id/resume`    | act   | resume it                                    |
+ * | POST   | `/api/plans/:id/questions/:qid/answer` | act | answer a question: `{ answer }`; the next supervisor turn starts at once |
  */
 
 import { cancelPlan } from "../plans/cancel-plan";
+import { answerPlanQuestion, setPlanPaused } from "../plans/plan-controls";
 import { enqueuePlan } from "../plans/enqueue-plan";
 import { listPlanSummaries, readPlanView } from "../plans/plan-view";
-import { settleFinishedPlans } from "../plans/settle-plans";
 import { PLAN_STATUSES } from "../state/plans";
 import type { PlanStatus } from "../state/plans";
 import type { ApiResponse } from "./dashboard-api";
 
-const PLAN_PATH = /^\/api\/plans\/(plan_[0-9a-f]{1,64})(\/enqueue|\/cancel)?$/;
+const PLAN_PATH =
+  /^\/api\/plans\/(plan_[0-9a-f]{1,64})(\/enqueue|\/cancel|\/pause|\/resume|\/questions\/(\d{1,12})\/answer)?$/;
 
 /** `POST /api/plans/:id/enqueue` success body. */
 export interface PlanEnqueueResponse {
@@ -41,6 +45,26 @@ function isPlanStatus(value: string | null): value is PlanStatus {
   return value !== null && (PLAN_STATUSES as readonly string[]).includes(value);
 }
 
+/** `POST /api/plans/:id/pause|resume` success body. */
+export interface PlanPauseResponse {
+  planId: string;
+  paused: boolean;
+  changed: boolean;
+}
+
+/** `POST /api/plans/:id/questions/:qid/answer` success body. */
+export interface PlanAnswerResponse {
+  planId: string;
+  questionId: number;
+  status: "answered";
+}
+
+function answerText(body: unknown): string {
+  if (typeof body !== "object" || body === null) return "";
+  const value = (body as Record<string, unknown>).answer;
+  return typeof value === "string" ? value : "";
+}
+
 function reason(body: unknown): string | undefined {
   if (typeof body !== "object" || body === null) return undefined;
   const value = (body as Record<string, unknown>).reason;
@@ -61,7 +85,6 @@ export class DashboardPlans {
           body: { error: `status must be one of ${PLAN_STATUSES.join(", ")}` },
         };
       }
-      settleFinishedPlans(this.workspaceDir);
       return {
         status: 200,
         body: { plans: listPlanSummaries(this.workspaceDir, status ?? undefined, 100) },
@@ -69,7 +92,6 @@ export class DashboardPlans {
     }
     const match = pathname.match(PLAN_PATH);
     if (!match || match[2]) return null;
-    settleFinishedPlans(this.workspaceDir);
     const view = readPlanView(this.workspaceDir, match[1]!, 100);
     return view
       ? { status: 200, body: view }
@@ -85,9 +107,47 @@ export class DashboardPlans {
     const match = pathname.match(PLAN_PATH);
     if (!match || !match[2]) return null;
     const planId = match[1]!;
-    return match[2] === "/enqueue"
-      ? this.enqueue(planId, actor)
-      : this.cancel(planId, actor, await readBody());
+    switch (match[2]) {
+      case "/enqueue":
+        return this.enqueue(planId, actor);
+      case "/pause":
+      case "/resume":
+        return this.pause(planId, actor, match[2] === "/pause");
+      case "/cancel":
+        return this.cancel(planId, actor, await readBody());
+      default:
+        return this.answer(planId, Number(match[3]), actor, await readBody());
+    }
+  }
+
+  private pause(planId: string, actor: string, paused: boolean): ApiResponse {
+    const outcome = setPlanPaused(this.workspaceDir, planId, paused, actor);
+    if (!outcome.ok) {
+      return { status: outcome.code === "not_found" ? 404 : 409, body: { error: outcome.error } };
+    }
+    const body: PlanPauseResponse = { planId, paused, changed: outcome.changed };
+    return { status: 200, body };
+  }
+
+  private answer(
+    planId: string,
+    questionId: number,
+    actor: string,
+    requestBody: unknown,
+  ): ApiResponse {
+    const outcome = answerPlanQuestion(
+      this.workspaceDir,
+      planId,
+      questionId,
+      answerText(requestBody),
+      actor,
+    );
+    if (!outcome.ok) {
+      const status = { not_found: 404, not_open: 409, invalid: 422 }[outcome.code];
+      return { status, body: { error: outcome.error } };
+    }
+    const body: PlanAnswerResponse = { planId, questionId, status: "answered" };
+    return { status: 200, body };
   }
 
   private enqueue(planId: string, actor: string): ApiResponse {

@@ -15,6 +15,9 @@ const PLAN: PlanView = {
   createdAt: 1,
   updatedAt: 1,
   progress: { total: 2, done: 0, settled: 0 },
+  paused: false,
+  supervisor: { turns: 0, maxTurns: 10, maxTurnsPerTask: 3, maxAutoRetries: 2 },
+  questions: [],
   warnings: ['Task "a": the brief is short'],
   tasks: [
     { localId: "a", title: "First", repo: "backend", dependsOn: [], status: "not_enqueued" },

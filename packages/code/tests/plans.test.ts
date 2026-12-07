@@ -7,6 +7,7 @@ import { cancelPlan } from "../src/lib/plans/cancel-plan";
 import { enqueuePlan } from "../src/lib/plans/enqueue-plan";
 import { loadPlanPolicy } from "../src/lib/plans/plan-policy";
 import { listPlanSummaries, readPlanView } from "../src/lib/plans/plan-view";
+import { PlanSupervisor } from "../src/lib/plans/plan-supervisor";
 import { proposePlan } from "../src/lib/plans/propose-plan";
 import { InjectedTaskStore } from "../src/lib/state/injected-tasks";
 import { PlanStore } from "../src/lib/state/plans";
@@ -325,10 +326,15 @@ describe("plan status", () => {
     });
   });
 
-  test("the plan completes once every task settled", () => {
+  test("the plan completes once every task settled and the supervisor handled the events", async () => {
     const { plan } = propose();
     const outcome = enqueuePlan({ workspaceDir: dir, planId: plan.id, actor: "cli" });
     if (!outcome.ok) throw new Error(outcome.error);
+    const supervisor = new PlanSupervisor({
+      workspaceDir: dir,
+      settings: () => ({ maxSupervisorTurns: 10, maxTurnsPerTask: 3, maxAutoRetries: 2 }),
+      log: () => {},
+    });
     const store = queueRows();
     try {
       const first = store.claimNext()!;
@@ -337,10 +343,17 @@ describe("plan status", () => {
       // The dependent row is still pending, so the plan stays active.
       expect(readPlanView(dir, plan.id)!.status).toBe("active");
       store.cancel(outcome.tasks[1]!.taskKey, { actor: "cli" });
-      expect(store.completeSettledPlans()).toEqual([plan.id]);
+      // Every task settled, but the supervisor has not handled their events yet.
       expect(store.completeSettledPlans()).toEqual([]);
     } finally {
       store.close();
+    }
+    await supervisor.tick();
+    const again = queueRows();
+    try {
+      expect(again.completeSettledPlans()).toEqual([]);
+    } finally {
+      again.close();
     }
     const view = readPlanView(dir, plan.id)!;
     expect(view.status).toBe("completed");

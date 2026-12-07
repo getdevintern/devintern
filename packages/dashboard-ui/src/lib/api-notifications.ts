@@ -14,7 +14,9 @@ export type NotificationKind =
   | "pr_auto_merged"
   | "source_unhealthy"
   | "internal_error"
-  | "harness_limit_cleared";
+  | "harness_limit_cleared"
+  | "plan_question"
+  | "plan_blocked";
 
 export type NotificationSeverity = "high" | "normal";
 

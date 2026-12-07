@@ -1,7 +1,7 @@
 /**
  * Client side of the dashboard's plan API (`/api/plans/*`): the response
- * types, the enqueue and cancel calls, and the dependency outline the plan
- * card and plan page both render.
+ * types, the enqueue, cancel, pause/resume and answer calls, and the
+ * dependency outline the plan card and plan page both render.
  *
  * Mirrors `packages/code/src/lib/plans/plan-view.ts`; responses to the POST
  * calls are parsed into {@link PlanActionResult} where they cross into the UI.
@@ -38,6 +38,10 @@ export interface PlanSummary {
   createdAt: number;
   updatedAt: number;
   progress: PlanProgress;
+  /** The supervisor is paused. */
+  paused: boolean;
+  /** Questions waiting for an answer. */
+  openQuestions: number;
 }
 
 export interface PlansResponse {
@@ -62,7 +66,32 @@ export interface PlanTaskView {
   status: PlanTaskStatus;
   waitingReason?: string;
   dependencyState?: string;
+  /** Plan tasks that failed or were cancelled and keep this one from starting. */
+  blockedBy?: string[];
   result?: PlanTaskResult;
+}
+
+/** A question the supervisor put to a person. */
+export interface PlanQuestion {
+  id: number;
+  question: string;
+  /** Suggested answers; free text is always allowed. */
+  options: string[];
+  status: "open" | "answered";
+  answer?: string;
+  /** Plan-local id of the task it is about. */
+  localId?: string;
+  askedBy: string;
+  createdAt: number;
+  answeredBy?: string;
+}
+
+/** Supervisor turns used against their caps. */
+export interface SupervisorUsage {
+  turns: number;
+  maxTurns: number;
+  maxTurnsPerTask: number;
+  maxAutoRetries: number;
 }
 
 export interface PlanEvent {
@@ -76,6 +105,9 @@ export interface PlanEvent {
 export interface PlanView extends PlanSummary {
   goal: string;
   contract: string;
+  pausedBy?: string;
+  supervisor: SupervisorUsage;
+  questions: PlanQuestion[];
   warnings: string[];
   tasks: PlanTaskView[];
   events: PlanEvent[];
@@ -120,6 +152,46 @@ async function postPlanAction(
 
 function count(value: unknown): number {
   return Array.isArray(value) ? value.length : 0;
+}
+
+/** Outcome of pausing, resuming, or answering. */
+export type PlanControlResult = { ok: true } | { ok: false; error: string };
+
+async function postControl(path: string, body: unknown): Promise<PlanControlResult> {
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  } catch (cause) {
+    return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+  }
+  if (response.ok) return { ok: true };
+  const parsed: unknown = await response.json().catch(() => null);
+  const error = isRecord(parsed) && typeof parsed.error === "string" ? parsed.error : "";
+  return { ok: false, error: error || `HTTP ${response.status}` };
+}
+
+/** Pause the plan's supervisor: no retries and no turns until resumed. */
+export function pausePlan(planId: string): Promise<PlanControlResult> {
+  return postControl(`${planUrl(planId)}/pause`, {});
+}
+
+/** Resume the plan's supervisor. */
+export function resumePlan(planId: string): Promise<PlanControlResult> {
+  return postControl(`${planUrl(planId)}/resume`, {});
+}
+
+/** Answer a question; the supervisor's next turn starts right away. */
+export function answerQuestion(
+  planId: string,
+  questionId: number,
+  answer: string,
+): Promise<PlanControlResult> {
+  return postControl(`${planUrl(planId)}/questions/${questionId}/answer`, { answer });
 }
 
 /** Enqueue a draft plan: every task is queued, or none. Safe to repeat. */

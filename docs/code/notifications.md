@@ -85,7 +85,7 @@ All keys are optional. A channel table that is present is turned on.
 | `url` / `url_env` (webhook)   | `url_env = "DEVINTERN_NOTIFICATION_WEBHOOK_URL"` | Endpoint, inline or from a `.env` variable. Use `url_env` when the URL contains a token. |
 | `secret_env` (webhook)        | none                        | `.env` variable with a signing secret. Each request then carries `X-DevIntern-Signature: sha256=<HMAC of the body>`. |
 
-Kinds: `escalated`, `retries_exhausted`, `automation_broke`, `work_spawned`, `pr_opened`, `pr_auto_merged`, `source_unhealthy`, `internal_error`.
+Kinds: `escalated`, `retries_exhausted`, `automation_broke`, `work_spawned`, `pr_opened`, `pr_auto_merged`, `source_unhealthy`, `internal_error`, `harness_limit_cleared`, `plan_question`, `plan_blocked`.
 
 ### Webhook payload
 

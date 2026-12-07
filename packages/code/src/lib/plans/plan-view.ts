@@ -8,10 +8,12 @@ import { existsSync } from "fs";
 
 import { InjectedTaskStore } from "../state/injected-tasks";
 import type { InjectedTask } from "../state/injected-tasks";
+import type { PlanQuestion } from "../state/plan-supervision";
 import { PlanStore } from "../state/plans";
 import type { Plan, PlanEvent, PlanStatus, PlanTask } from "../state/plans";
 import { workspaceDbPath } from "../workspace/paths";
 import { readDelegatedTaskResult, taskResultOptions } from "../workspace/task-result";
+import { readOrchestratorSettings } from "./plan-settings";
 import type { ReadTaskResultOptions } from "../workspace/task-result";
 
 /** Where a plan task stands in the queue. */
@@ -30,6 +32,8 @@ export interface PlanTaskView {
   waitingReason?: string;
   /** The queue's dependency verdict while the task waits. */
   dependencyState?: string;
+  /** Plan tasks that failed or were cancelled and keep this task from starting. */
+  blockedBy?: string[];
   /** Short result, once the task settled. */
   result?: {
     outcome: string;
@@ -49,6 +53,21 @@ export interface PlanProgress {
   settled: number;
 }
 
+/** What the supervisor has used, against its limits. */
+export interface SupervisorView {
+  /** Supervisor turns used. */
+  turns: number;
+  maxTurns: number;
+  maxTurnsPerTask: number;
+  maxAutoRetries: number;
+}
+
+/** A question for a person, as the views show it. */
+export interface PlanQuestionView extends PlanQuestion {
+  /** Plan-local id of the task it is about, when it names one. */
+  localId?: string;
+}
+
 /** A plan with everything the views show. */
 export interface PlanView {
   id: string;
@@ -60,6 +79,12 @@ export interface PlanView {
   createdAt: number;
   updatedAt: number;
   progress: PlanProgress;
+  /** The supervisor is paused: no retries and no turns until resumed. */
+  paused: boolean;
+  pausedBy?: string;
+  supervisor: SupervisorView;
+  /** Questions for a person, oldest first (open ones need an answer). */
+  questions: PlanQuestionView[];
   /** Advisory findings recorded when the plan was proposed. */
   warnings: string[];
   tasks: PlanTaskView[];
@@ -75,6 +100,9 @@ export interface PlanSummary {
   createdAt: number;
   updatedAt: number;
   progress: PlanProgress;
+  paused: boolean;
+  /** Questions waiting for an answer. */
+  openQuestions: number;
 }
 
 const SETTLED: ReadonlySet<PlanTaskStatus> = new Set(["done", "failed", "cancelled", "pruned"]);
@@ -85,6 +113,33 @@ function progressOf(tasks: readonly Pick<PlanTaskView, "status">[]): PlanProgres
     done: tasks.filter((task) => task.status === "done").length,
     settled: tasks.filter((task) => SETTLED.has(task.status)).length,
   };
+}
+
+const FAILED_DEPENDENCY: ReadonlySet<PlanTaskStatus> = new Set(["failed", "cancelled"]);
+
+/** Mark each not-yet-started task whose dependency failed, was cancelled, or is itself blocked. */
+function markBlocked(tasks: PlanTaskView[]): PlanTaskView[] {
+  const blocked = new Map<string, string[]>();
+  const byId = new Map(tasks.map((task) => [task.localId, task]));
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const task of tasks) {
+      if (blocked.has(task.localId)) continue;
+      if (task.status !== "pending" && task.status !== "not_enqueued") continue;
+      const causes = task.dependsOn.filter((dep) => {
+        const status = byId.get(dep)?.status;
+        return (status !== undefined && FAILED_DEPENDENCY.has(status)) || blocked.has(dep);
+      });
+      if (causes.length > 0) {
+        blocked.set(task.localId, causes);
+        changed = true;
+      }
+    }
+  }
+  return tasks.map((task) =>
+    blocked.has(task.localId) ? { ...task, blockedBy: blocked.get(task.localId)! } : task,
+  );
 }
 
 function waitingReason(task: InjectedTask): string | undefined {
@@ -164,6 +219,7 @@ export function listPlanSummaries(
           status: !task.taskKey ? "not_enqueued" : queued ? queued.status : "pruned",
         } as const;
       });
+      const supervision = plans.supervision();
       return {
         id: plan.id,
         title: plan.title,
@@ -172,6 +228,8 @@ export function listPlanSummaries(
         createdAt: plan.createdAt,
         updatedAt: plan.updatedAt,
         progress: progressOf(views),
+        paused: supervision.state(plan.id).paused,
+        openQuestions: supervision.questions(plan.id, "open").length,
       };
     });
   } finally {
@@ -200,17 +258,22 @@ export function readPlanView(
       }
       return options;
     };
-    const tasks = plans
-      .tasks(plan.id)
-      .map((task) =>
+    const planTasks = plans.tasks(plan.id);
+    const tasks = markBlocked(
+      planTasks.map((task) =>
         taskView(
           task,
           task.taskKey ? (queue?.getByTaskKey(task.taskKey) ?? null) : null,
           workspaceDir,
           optionsFor,
         ),
-      );
+      ),
+    );
     const events = plans.events(plan.id, eventLimit);
+    const supervision = plans.supervision();
+    const state = supervision.state(plan.id);
+    const settings = readOrchestratorSettings(workspaceDir);
+    const localIdOf = new Map(planTasks.map((task) => [task.taskKey, task.localId]));
     return {
       id: plan.id,
       title: plan.title,
@@ -221,6 +284,18 @@ export function readPlanView(
       createdAt: plan.createdAt,
       updatedAt: plan.updatedAt,
       progress: progressOf(tasks),
+      paused: state.paused,
+      ...(state.pausedBy ? { pausedBy: state.pausedBy } : {}),
+      supervisor: {
+        turns: state.turnCount,
+        maxTurns: settings.maxSupervisorTurns,
+        maxTurnsPerTask: settings.maxTurnsPerTask,
+        maxAutoRetries: settings.maxAutoRetries,
+      },
+      questions: supervision.questions(plan.id).map((question) => {
+        const localId = question.taskKey ? localIdOf.get(question.taskKey) : undefined;
+        return localId ? { ...question, localId } : question;
+      }),
       warnings: warningsOf(plans.firstEvent(plan.id, "proposed")),
       tasks,
       events,
