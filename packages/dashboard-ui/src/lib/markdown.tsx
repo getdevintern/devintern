@@ -270,8 +270,13 @@ export function MarkdownText({ children, className }: { children: string; classN
   );
 }
 
-/** A backtick code span (groups 1-2), or a `[label](url)` link that is not an image (3-4). */
-const CODE_OR_LINK = /(?<!`)(`+)(?!`)([\s\S]*?[^`])\1(?!`)|(?<!!)\[([^\]\n]+)\]\(([^()\s]+)\)/g;
+/**
+ * A backtick code span (groups 1-2), or a `[label](url)` link that is not an
+ * image (3-4). The target must be http(s) or start with `/`, `./` or `#/`, so
+ * code such as `handlers[type](event)` is not read as a link.
+ */
+const CODE_OR_LINK =
+  /(?<!`)(`+)(?!`)([\s\S]*?[^`])\1(?!`)|(?<!!)\[([^\]\n]+)\]\(((?:https?:\/\/|#\/|\.\/|\/(?![/\\]))[^()\s]*)\)/gi;
 
 /**
  * For generated strings that carry error text, paths and globs (warnings,
@@ -284,7 +289,6 @@ export function CodeAndLinks({ children }: { children: string }) {
   let end = 0;
   for (const match of children.matchAll(CODE_OR_LINK)) {
     const [source, , code, label, url] = match;
-    if (url && !isSafeUrl(url)) continue;
     parts.push(children.slice(end, match.index));
     parts.push(
       url ? (

@@ -167,6 +167,10 @@ test("generated strings keep paths, globs, leading markers and image syntax as w
     "expected ![x](http://a/b.png) here",
     "an unmatched ` backtick",
     "[run](javascript:alert(1))",
+    "[run](javascript:void)",
+    "TypeError: handlers[type](event) is not a function",
+    "const x = map[key](value)",
+    "[host](//evil.example) [slash](/\\evil.example)",
   ]) {
     expect(renderGenerated(text)).toBe(
       renderToStaticMarkup(createElement("p", null, text)).slice(3, -4),
@@ -181,4 +185,14 @@ test("generated strings format code spans and links", () => {
   expect(html).toMatch(/<code[^>]*>src\/__init__\.py<\/code>/);
   expect(html).toMatch(/<code[^>]*>a ` b<\/code>/);
   expect(html).toMatch(/<a href="https:\/\/github\.com\/o\/r\/pull\/1"[^>]*>PR<\/a>/);
+});
+
+test("generated strings link dashboard paths and keep code spans inside rejected brackets", () => {
+  const html = renderGenerated("[a](/runs) [b](./log) [c](#/plans/1) map[`key`](value)");
+  expect(html.match(/<a href="[^"]*"/g)).toEqual([
+    '<a href="/runs"',
+    '<a href="./log"',
+    '<a href="#/plans/1"',
+  ]);
+  expect(html).toMatch(/map\[<code[^>]*>key<\/code>\]\(value\)/);
 });
