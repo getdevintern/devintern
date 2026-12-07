@@ -1,0 +1,93 @@
+/**
+ * The questions `worker init` asks about Linear: "Connect with Linear" or a
+ * pasted API key, and the default team key. The connect itself is injected
+ * (`worker-init-linear.ts`), so `wizard.ts` can use these without an import
+ * cycle.
+ */
+
+import { createPromptAttempts, promptSteps } from "@devintern/task-trackers";
+import type { LinearTeam, LogFn, PromptFn } from "@devintern/task-trackers";
+
+import { trackFunnelStep } from "../observability/analytics";
+import { TRACKER_SETUP } from "./scaffold";
+
+/** What the wizard needs to offer and use a Linear OAuth connection. */
+export interface LinearWizardConnect {
+  /** The organization of the OAuth connection the workspace already has. */
+  connectedOrganization: () => string | null;
+  /** Run `connect linear` and wait for the approval; absent with `--no-relay`. */
+  connect?: () => Promise<boolean>;
+  /** Teams of the connected organization. */
+  teams: () => Promise<LinearTeam[]>;
+}
+
+/**
+ * Ask how to connect Linear, and run the OAuth flow when chosen. A connect
+ * that does not finish asks again, so an API key stays one answer away.
+ *
+ * @returns `oauth` when the workspace has a connection, else `api-key`
+ */
+export async function chooseLinearCredential(
+  linear: LinearWizardConnect,
+  prompt: PromptFn,
+  log: LogFn,
+): Promise<"oauth" | "api-key"> {
+  const connected = linear.connectedOrganization();
+  if (connected) {
+    log(`   Using the Linear OAuth connection (organization ${connected}).`);
+    return "oauth";
+  }
+  if (!linear.connect) {
+    log("   --no-relay: connecting with Linear uses the relay, so paste an API key instead.");
+    return "api-key";
+  }
+  const reject = createPromptAttempts("Linear connection");
+  for (;;) {
+    log("\nHow should DevIntern connect to Linear?");
+    log("   1. Connect with Linear (recommended, a workspace admin approves)");
+    log("   2. Paste an API key");
+    const answer = (await prompt("Enter 1 or 2 [1]: ")).trim();
+    if (answer === "2") return "api-key";
+    if (answer !== "" && answer !== "1") {
+      log(`❌ Invalid choice: '${answer}'. Enter 1 or 2.`);
+      reject();
+      continue;
+    }
+    const finished = await linear.connect();
+    // The tokens can be saved even when the relay registration after them failed.
+    if (finished || linear.connectedOrganization()) {
+      void trackFunnelStep("credentials_checked", { result: "passed", tracker: "linear" });
+      return "oauth";
+    }
+    void trackFunnelStep("credentials_checked", { result: "failed", tracker: "linear" });
+    log("   Linear is not connected yet.");
+    reject("Linear did not connect; run `devintern worker init` again, or paste an API key");
+  }
+}
+
+/**
+ * The default team key after an OAuth connection: taken from the organization
+ * when it has one team, else asked with the keys listed.
+ */
+export async function askLinearTeamKey(
+  linear: LinearWizardConnect,
+  io: { prompt: PromptFn; log: LogFn },
+  values: Record<string, string>,
+): Promise<void> {
+  let teams: LinearTeam[] = [];
+  try {
+    teams = await linear.teams();
+  } catch (error) {
+    io.log(`⚠️  Could not list the Linear teams: ${(error as Error).message}`);
+  }
+  if (teams.length === 1) {
+    values.LINEAR_DEFAULT_TEAM_KEY = teams[0]!.key;
+    io.log(`   Default Linear team key: ${teams[0]!.key} (${teams[0]!.name})`);
+    return;
+  }
+  if (teams.length > 1) {
+    io.log(`   Teams: ${teams.map((team) => `${team.key} (${team.name})`).join(", ")}`);
+  }
+  const steps = TRACKER_SETUP.linear!.filter((step) => step.key === "LINEAR_DEFAULT_TEAM_KEY");
+  await promptSteps(steps, io.prompt, io.log, values);
+}

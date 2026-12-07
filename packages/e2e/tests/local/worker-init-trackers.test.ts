@@ -223,6 +223,44 @@ cliTest(
 );
 
 cliTest(
+  "worker init --non-interactive on Linear without an API key: setup is saved, action_required, and the linear_authorize command runs as written",
+  async () => {
+    const tracker = new FakeLinearTracker({ apiKey: randomToken("lin_api_e2eunused") });
+    await withInitFixture([tracker], async (fixture) => {
+      const envFile = writeEnvFile(fixture, {});
+      const init = await initTracker(fixture, "linear", envFile, []);
+      expect(init.exitCode, init.stdout).toBe(2);
+      const report = parseReport(init.stdout);
+      expect(report).toMatchObject({ result: "action_required", tracker: "linear" });
+      expect(check(report, "credentials")).toMatchObject({
+        status: "action",
+        message: "linear ([defaults]): Linear is not connected yet",
+      });
+      expect(check(report, "query")?.status).toBe("warn");
+      expect(fixture.config().defaults).toMatchObject({ tracker: "linear" });
+
+      const doctor = await fixture.run(["worker", "doctor", "--json"]);
+      expect(doctor.exitCode, doctor.stdout).toBe(2);
+      expect(JSON.parse(doctor.stdout)).toMatchObject({
+        result: "action_required",
+        setup: "action_required",
+      });
+
+      const step = report.nextSteps.find((entry) => entry.id === "linear_authorize");
+      const [program, ...args] = step!.command.split(" ");
+      expect(program).toBe("devintern");
+      expect(args.slice(0, 5)).toEqual(["worker", "connect", "linear", "--no-wait", "--json"]);
+      // Signed out here, so it stops at the sign-in without waiting or prompting.
+      const connect = await fixture.run(args);
+      expect(connect.exitCode, connect.stdout).toBe(2);
+      expect(JSON.parse(connect.stdout)).toMatchObject({ result: "action_required" });
+      expect(tracker.unauthorizedRequests).toBe(0);
+    });
+  },
+  240_000,
+);
+
+cliTest(
   "worker init --non-interactive on fake GitLab Issues: --create-label creates the devintern label once, never silently",
   async () => {
     const tracker = new FakeGitLabIssues();

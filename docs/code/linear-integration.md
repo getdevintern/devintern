@@ -20,19 +20,21 @@ DevIntern Code reads a Linear issue (description, labels, attachments, comments)
 
 ## Connect with OAuth (recommended)
 
-On the worker host, after `devintern worker init` and `devintern worker login`:
+`devintern worker init` offers this first when you pick Linear: choose **Connect with Linear**, sign in to DevIntern if asked, and a **Linear workspace admin** approves in the browser. It then takes the default team key from your organization, or asks for it when there are several teams.
+
+To connect an existing worker, after `devintern worker login`:
 
 ```bash
 devintern worker connect linear
 ```
 
-The command prints a Linear authorization URL (and opens it when the host has a browser). A **Linear workspace admin** must approve it. DevIntern then acts in Linear as its own app, receives issue events through the [relay](./relay.md), and renews its token automatically. Restart a running worker afterwards.
+The command prints a Linear authorization URL (and opens it when the host has a browser). A workspace admin must approve it. DevIntern then acts in Linear as its own app, receives issue events through the [relay](./relay.md), and renews its token automatically. Restart a running worker afterwards.
 
 Tokens are stored on your machine only, in `~/.devintern/credentials/linear.json` (`linear-<team>.json` for a [workspace team](./workspaces.md)). With several Linear teams, add `--team <name>`. An OAuth connection takes precedence over `LINEAR_API_KEY`; a team without a connection of its own uses `LINEAR_API_KEY` when set. Once the workspace has Linear teams, a set key also takes precedence over a connection made without a team (`linear.json`).
 
 A team's connection also serves manual runs and PR follow-ups when it is your only Linear team, or the one fixed to that repository (`repo = "<name>"`). With several Linear teams and no fixed repository, set `LINEAR_API_KEY` for those runs.
 
-`devintern worker init` still asks for an API key; OAuth does not replace that prompt yet.
+With `worker init --non-interactive` and no `LINEAR_API_KEY`, setup is saved and returns `action_required` (exit 2) with a `linear_authorize` next step. `devintern worker doctor` reports `action_required` until Linear has an OAuth connection or a key.
 
 ### Over SSH or headless
 
@@ -48,7 +50,7 @@ Add `--json` for machine-readable output. An authorization expires after 15 minu
 
 ## Use an API key instead
 
-Create the key at [Linear API settings](https://linear.app/settings/api) under **Personal API keys**. It starts with `lin_api_`, is shown only once, and inherits your account's permissions. Set it in this repository's env file (`~/.devintern/env/<repo>.env`, created by `devintern init`), or in `~/.devintern/.env` for the worker. For instant pickup with a key, run `devintern worker connect linear --api-key`.
+Choose **Paste an API key** in the wizard, or set `LINEAR_API_KEY` for `--non-interactive`. `worker init --no-relay` offers only the key, because OAuth goes through the relay. Create the key at [Linear API settings](https://linear.app/settings/api) under **Personal API keys**. It starts with `lin_api_`, is shown only once, and inherits your account's permissions. Set it in this repository's env file (`~/.devintern/env/<repo>.env`, created by `devintern init`), or in `~/.devintern/.env` for the worker. For instant pickup with a key, run `devintern worker connect linear --api-key`.
 
 | Variable                  | Required      | Description                                                                           |
 | ------------------------- | ------------- | ------------------------------------------------------------------------------------- |

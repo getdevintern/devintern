@@ -66,6 +66,8 @@ import { defaultTrackerChoice } from "./default-tracker";
 import { TRY_TRACKER_ID, TRY_TRACKER_LABEL } from "./try-mode";
 import { DEFAULT_MARKDOWN_TASKS_DIR, createMarkdownTasksDir } from "./markdown-tasks-dir";
 import type { GitHubCliToken } from "./github-cli-token";
+import { askLinearTeamKey, chooseLinearCredential } from "./linear-credential-prompt";
+import type { LinearWizardConnect } from "./linear-credential-prompt";
 import { TRACKER_CAPABILITIES } from "../trackers/capabilities";
 import { gitHubSlugFromRemote } from "../workspace/env";
 import { workspaceCodeStateDir, workspaceConfigPath } from "../workspace/paths";
@@ -488,6 +490,79 @@ async function promptGitHubPrToken(options: {
 }
 
 /**
+ * Ask the chosen tracker's settings and check the connection. For Linear with
+ * `linear`, an OAuth connection replaces the API key prompt and its check.
+ */
+async function collectTrackerCredentials(options: {
+  trackerId: string;
+  steps: EnvPromptStep[];
+  values: Record<string, string>;
+  /** The values already came from a sibling product's config. */
+  reusedExisting: boolean;
+  cwd: string;
+  io: {
+    prompt: PromptFn;
+    promptSecret: PromptFn;
+    log: LogFn;
+    probe: ProbeFn;
+    readGh: () => GitHubCliToken | null;
+  };
+  stepDefaults?: Record<string, string>;
+  envLabel?: string;
+  linear?: LinearWizardConnect;
+}): Promise<void> {
+  const { trackerId, values, reusedExisting, linear } = options;
+  const { prompt, promptSecret, log, probe, readGh } = options.io;
+  if (
+    trackerId === "linear" &&
+    !reusedExisting &&
+    linear &&
+    (await chooseLinearCredential(linear, prompt, log)) === "oauth"
+  ) {
+    await askLinearTeamKey(linear, { prompt, log }, values);
+    return;
+  }
+
+  // Origin defaults apply to the first pass and to "edit values" after a
+  // failed connection check alike.
+  const prompted = options.steps.map((step) => {
+    const fallback = options.stepDefaults?.[step.key];
+    return fallback ? { ...step, defaultValue: fallback } : step;
+  });
+  if (!reusedExisting) {
+    // The GitHub tracker needs a token; offer a signed-in `gh` session before
+    // asking them to create one. A rejected token falls back to the prompt.
+    if (trackerId === "github") {
+      await reuseGitHubCliToken({
+        values,
+        stepDefaults: options.stepDefaults,
+        readGh,
+        prompt,
+        log,
+        probe,
+      });
+    }
+    const stepsToPrompt = values.GITHUB_TOKEN
+      ? prompted.filter((step) => step.key !== "GITHUB_TOKEN")
+      : prompted;
+    await promptSteps(stepsToPrompt, prompt, log, values, promptSecret);
+  }
+
+  if (trackerId === "markdown") {
+    absolutizeMarkdownTasksDir(values, options.cwd, log);
+    log("\nℹ️  No credentials needed for the markdown tracker.");
+  } else {
+    await validateConnection(
+      trackerId,
+      values,
+      prompted,
+      { prompt, probe, log, promptSecret },
+      options.envLabel ?? "this repo's env file in ~/.devintern/env/",
+    );
+  }
+}
+
+/**
  * Tracker-only subset of `devintern init`: pick a tracker, collect credentials,
  * validate, and scaffold `.devintern-code/`. Used by `devintern init` and by
  * `devintern worker init` when the repo has no tracker config yet.
@@ -521,6 +596,8 @@ export async function runTrackerSetup(
      * tasks folder is `folder`, with nothing to ask. The result then has `trial`.
      */
     tryMode?: { folder: string };
+    /** Offer "Connect with Linear" before the API key prompt (`worker init`). */
+    linear?: LinearWizardConnect;
   },
 ): Promise<{
   trackerId: string;
@@ -626,43 +703,17 @@ export async function runTrackerSetup(
     log(`\n📖 Setup guide (tokens, permissions, examples): ${docs}`);
   }
 
-  // Origin defaults apply to the first pass and to "edit values" after a
-  // failed connection check alike.
-  const prompted = steps.map((step) => {
-    const fallback = options.stepDefaults?.[step.key];
-    return fallback ? { ...step, defaultValue: fallback } : step;
+  await collectTrackerCredentials({
+    trackerId,
+    steps,
+    values,
+    reusedExisting,
+    cwd,
+    io: { prompt, promptSecret, log, probe, readGh },
+    stepDefaults: options.stepDefaults,
+    envLabel: options.envLabel,
+    linear: options.linear,
   });
-  if (!reusedExisting) {
-    // The GitHub tracker needs a token; offer a signed-in `gh` session before
-    // asking them to create one. A rejected token falls back to the prompt.
-    if (trackerId === "github") {
-      await reuseGitHubCliToken({
-        values,
-        stepDefaults: options.stepDefaults,
-        readGh,
-        prompt,
-        log,
-        probe,
-      });
-    }
-    const stepsToPrompt = values.GITHUB_TOKEN
-      ? prompted.filter((step) => step.key !== "GITHUB_TOKEN")
-      : prompted;
-    await promptSteps(stepsToPrompt, prompt, log, values, promptSecret);
-  }
-
-  if (trackerId === "markdown") {
-    absolutizeMarkdownTasksDir(values, cwd, log);
-    log("\nℹ️  No credentials needed for the markdown tracker.");
-  } else {
-    await validateConnection(
-      trackerId,
-      values,
-      prompted,
-      { prompt, probe, log, promptSecret },
-      options.envLabel ?? "this repo's env file in ~/.devintern/env/",
-    );
-  }
 
   // Optional PR-integration token when the tracker itself is not GitHub.
   if (trackerId !== "github" && (options.offerPrToken ?? true)) {

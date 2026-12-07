@@ -32,7 +32,7 @@ import {
 const builtCli = existsSync(cliPath);
 
 test.skipIf(!builtCli)(
-  "worker doctor dry-runs a Linear [defaults].task_query and fails on a rejected filter, a wrong key, or a missing key",
+  "worker doctor dry-runs a Linear [defaults].task_query and fails on a rejected filter or a wrong key; a missing one is a step left",
   async () => {
     const apiKey = randomToken("lin_api_e2e");
     const wrongKey = randomToken("lin_api_wrong");
@@ -97,17 +97,17 @@ test.skipIf(!builtCli)(
         expect(tracker.unauthorizedRequests).toBe(1);
         expect(filters()).toEqual([filter, filter]);
 
-        // LINEAR_API_KEY absent: named in the row, and no request at all.
+        // No Linear credential: a step for a person (exit 2), and no request at all.
         writeEnv({});
         const operations = tracker.operations.length;
         const missing = await doctor();
-        expect(missing.exitCode, missing.stdout).toBe(1);
+        expect(missing.exitCode, missing.stdout).toBe(2);
         expectLines(missing, [
-          `❌ Tracker credentials — ${label}: missing LINEAR_API_KEY`,
-          `💡 Add the missing variables to ${envPath}`,
-          `❌ Task query — ${label}: not run (missing tracker credentials)`,
-          NOT_READY,
+          `👉 Tracker credentials — ${label}: Linear is not connected yet`,
+          `⚠️  Task query — ${label}: not run (Linear is not connected yet)`,
         ]);
+        expect(missing.stdout).toContain(`or set LINEAR_API_KEY in ${envPath}`);
+        expect(missing.stdout).toContain("👉 Setup is fine; one step left");
         expect(tracker.operations.length).toBe(operations);
         expect(tracker.unauthorizedRequests).toBe(1);
         expect(tracker.unexpectedOperations).toEqual([]);

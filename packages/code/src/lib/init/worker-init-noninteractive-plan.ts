@@ -212,7 +212,10 @@ function missingInputs(
   if (!tracker) missing.push("--tracker");
   if (!taskQuery) missing.push("--task-query");
   if (tracker) {
-    for (const key of trackerRequiredEnv(tracker)) if (!credentialEnv[key]) missing.push(key);
+    for (const key of trackerRequiredEnv(tracker)) {
+      // Linear can be connected with OAuth after setup: the checks ask for that.
+      if (!credentialEnv[key] && key !== "LINEAR_API_KEY") missing.push(key);
+    }
   }
   return missing;
 }

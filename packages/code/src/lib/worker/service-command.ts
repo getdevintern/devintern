@@ -328,7 +328,11 @@ async function runInstall(
       result: onlyActions ? "action_required" : "refused",
       ...(code ? { code } : {}),
       error: onlyActions
-        ? "Not installed: the worker would not start until you sign in."
+        ? `Not installed: the worker would not start until you ${
+            blockers.every((check) => check.id === "entitlement")
+              ? "sign in"
+              : "finish the steps below"
+          }.`
         : "Not installed: the worker would not start with the problems above.",
       nextSteps: [
         ...blockerNextSteps(blockers, {

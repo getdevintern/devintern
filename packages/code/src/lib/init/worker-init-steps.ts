@@ -41,7 +41,6 @@ import {
   supportsPolling,
   trackersSupportingPolling,
 } from "../trackers/capabilities";
-import { trackerRequiredEnv } from "../trackers/manager";
 import { loadWorkspaceConfig } from "../workspace/config";
 import {
   ensureWorkspaceAndAddRepo,
@@ -63,8 +62,10 @@ import {
 } from "./worker-init-activation";
 import { readGitHubCliToken } from "./github-cli-token";
 import { pickReadyAgent } from "./worker-init-agent";
+import { flagsCredentialCheck, usesStoredLinearAuth } from "./worker-init-credential-probe";
 import { recordRepoDefaultBranch } from "./worker-init-branch";
 import { errorMessage } from "./worker-init-fs";
+import { linearWizardConnect } from "./worker-init-linear";
 import { githubTokenStep } from "./worker-init-github-token";
 import { hostStep, withoutRepeatedHostFailures } from "./worker-init-host";
 import { defaultDevinternLabelOps } from "./worker-init-label";
@@ -82,12 +83,8 @@ import {
   planWorkspace,
   renderPlannedConfig,
 } from "./worker-init-noninteractive-plan";
-import type { Plan, PlanFailure } from "./worker-init-noninteractive-plan";
-import type {
-  InitCheck,
-  NonInteractiveInitArgs,
-  NonInteractiveInitDeps,
-} from "./worker-init-noninteractive-types";
+import type { PlanFailure } from "./worker-init-noninteractive-plan";
+import type { InitCheck, NonInteractiveInitArgs } from "./worker-init-noninteractive-types";
 import {
   RECOMMENDED_WORKER_POLICY,
   RECOMMENDED_WORKER_SETTINGS_SUMMARY,
@@ -297,6 +294,7 @@ async function trackerStep(run: SetupRun): Promise<boolean> {
     : await defaultEnsureTracker(run.cwd, run.prompt, run.promptSecret, run.log, {
         ...(run.deps.githubCliToken ? { githubCliToken: run.deps.githubCliToken } : {}),
         ...(run.deps.tryMode ? { tryMode: tryModeOffer(run) } : {}),
+        linear: linearWizardConnect(run),
       });
   if (!trackerType) {
     run.log("❌ Tracker setup did not finish. Re-run `devintern worker init`.");
@@ -794,43 +792,10 @@ function installAgentBlocker(
   return { ...blocker, text: `${harness.label}: install the agent CLI (${how})` };
 }
 
-/** Probe the tracker credentials the way the wizard does. */
-async function credentialCheck(
-  plan: Plan,
-  probe: NonNullable<NonInteractiveInitDeps["probe"]>,
-  timeoutMs: number,
-): Promise<InitCheck> {
-  const name = trackerDisplayName(plan.tracker);
-  const keys = trackerRequiredEnv(plan.tracker);
-  const base = { name: "tracker-auth", label: "Tracker credential probe" } as const;
-  if (plan.tracker === "markdown") {
-    return { ...base, status: "skipped", message: "markdown tracker: no credentials to check" };
-  }
-  const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(plan.credentialEnv)) if (value) env[key] = value;
-  try {
-    await withTimeout(probe(plan.tracker, env), timeoutMs, `${name} credential check`);
-    // Only name variables the probe actually exercised: without GITHUB_REPO
-    // the GitHub check covers the token alone.
-    const verified = keys.filter((key) => env[key] || key !== "GITHUB_REPO");
-    return { ...base, status: "pass", message: `${name} accepted ${verified.join(", ")}` };
-  } catch (error) {
-    const message = errorMessage(error);
-    // An invalid token or one that cannot see the repository: the wizard's wording.
-    const github = plan.tracker === "github" ? githubCredentialRow(message, env.GITHUB_REPO) : null;
-    if (github)
-      return { ...base, status: "fail", ...github, message: `${name}: ${github.message}` };
-    // The HTTP status a tracker error names, for the credential-probe message.
-    const status = /\b(401|403)\b/.exec(message)?.[1];
-    return {
-      ...base,
-      status: "fail",
-      message: status
-        ? `${name} rejected the credentials (HTTP ${status}): ${message}`
-        : `${name} credential check failed: ${message}`,
-      hint: `Check ${keys.join(", ")} in the environment or --env-file`,
-    };
-  }
+/** Remember the next step an `action` check carries: report rows do not hold it. */
+function keepCheckStep(run: FlagsRun, row: InitCheck, check: ReadinessCheck): void {
+  if (check.status !== "action" || !check.nextStep) return;
+  (run.checkSteps ??= new Map()).set(row, check.nextStep);
 }
 
 /** Flags mode: credential probe plus every `worker doctor` check, as report rows. */
@@ -838,10 +803,13 @@ async function runFlagsChecks(run: FlagsRun): Promise<InitCheck[]> {
   const { deps, workspaceDir } = run;
   const plan = run.plan!;
   const timeoutMs = deps.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
-  const auth = await credentialCheck(plan, deps.probe ?? defaultProbe, timeoutMs);
+  const auth = await flagsCredentialCheck(plan, deps.probe ?? defaultProbe, timeoutMs);
   const authFailed = auth.status === "fail";
   // The credential probe above already ran; do not repeat it inside doctor.
-  const doctorDeps: WorkerDoctorDeps = { probeCredentials: async () => {}, ...deps.doctor };
+  const doctorDeps: WorkerDoctorDeps = {
+    ...(usesStoredLinearAuth(plan) ? {} : { probeCredentials: async () => {} }),
+    ...deps.doctor,
+  };
   // The license step already checked the entitlement; report its verdict.
   const entitlement = run.entitlement;
   if (entitlement) doctorDeps.checkEntitlement = () => entitlement;
@@ -872,6 +840,7 @@ async function runFlagsChecks(run: FlagsRun): Promise<InitCheck[]> {
     // The entitlement row has the same verdict as `worker doctor`: `action`
     // when nobody is signed in yet, `fail` for anything else.
     checks.push(mapped);
+    keepCheckStep(run, mapped, check);
     // A dry run that ran (0 matches warns); once, for the workspace query.
     if (
       check.id === "query" &&
@@ -977,6 +946,7 @@ export function readinessBlockers(
       .map((check) => ({
         text: `${check.label}: ${check.hint ? humanText(check.hint) : (check.detail ?? "see the check above")}`,
         action: check.status === "action",
+        ...(check.status === "action" && check.id === "credentials" ? { linear: true } : {}),
       }));
   }
   if (licenseFailure) {

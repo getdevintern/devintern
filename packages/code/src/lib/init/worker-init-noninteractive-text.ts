@@ -62,6 +62,14 @@ function closingLine(report: NonInteractiveInitReport, failed: InitCheck[]): str
     );
   }
   if (report.result === "action_required") {
+    const actions = report.checks.filter((check) => check.status === "action");
+    if (actions.some((check) => check.name === "credentials")) {
+      const signInToo = actions.some((check) => check.name === "entitlement");
+      return (
+        `👉 Configuration saved. Left for you: ${signInToo ? "sign in, then " : ""}connect Linear ` +
+        "(see the next steps above), then `devintern worker doctor`."
+      );
+    }
     const signIn = report.nextSteps.find((step) => step.id === "sign-in");
     const how = report.signIn
       ? `open the address above, then run \`${report.signIn.complete}\` on this host`

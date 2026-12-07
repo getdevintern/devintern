@@ -21,7 +21,7 @@ Choose the tracker independently from the code host. Configure API access, the i
 | Source | Configuration and provider guide |
 | --- | --- |
 | Jira Cloud | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`; JQL and project-key status mappings. [Jira](https://devintern.com/docs/code/jira-integration). Do not assume Data Center support. |
-| Linear | OAuth (`worker connect linear`, recommended) or `LINEAR_API_KEY` (`worker init` still asks for the key); team and workflow states; structured queries use JSON `IssueFilter`. [Linear](https://devintern.com/docs/code/linear-integration). |
+| Linear | OAuth (recommended: offered by the `worker init` wizard, or `worker connect linear`) or `LINEAR_API_KEY`; team and workflow states; structured queries use JSON `IssueFilter`. [Linear](https://devintern.com/docs/code/linear-integration). |
 | GitHub Issues | `GITHUB_TOKEN`, `GITHUB_REPO=owner/repo`; issue search queries (`is:open label:<label>`), existing status labels mapped under `[trackers.github.projects."owner/repo"]`, and `GITHUB_STATUS_LABELS`. Token: fine-grained limited to the repo with Contents, Pull requests, Issues Read and write and Metadata Read, or classic `repo`. The App cannot substitute for the token. [GitHub Issues](https://devintern.com/docs/code/github-issues-integration). |
 | GitLab Issues | `GITLAB_TOKEN`, `GITLAB_PROJECT`, optional `GITLAB_BASE_URL`; project-scoped issue queries, existing labels, and `GITLAB_STATUS_LABELS`. [GitLab](https://devintern.com/docs/code/gitlab-integration). |
 | Azure DevOps | `AZURE_DEVOPS_ORG`, `AZURE_DEVOPS_PAT`, `AZURE_DEVOPS_PROJECT`; Work Items read/write and WIQL queries. [Azure DevOps](https://devintern.com/docs/code/azure-devops-integration). |

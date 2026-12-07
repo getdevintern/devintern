@@ -119,7 +119,9 @@ function logWorkerNextSteps(ctx: PromptRun): void {
     // a missing sign-in is one step left, not a broken setup.
     ctx.log(
       blockers.every((blocker) => blocker.action)
-        ? `\n👉 Worker setup saved. One step left: sign in to begin your ${WORKER_PILOT_OFFER}.`
+        ? blockers.some((blocker) => blocker.linear)
+          ? "\n👉 Worker setup saved. Left for you before the worker can start:"
+          : `\n👉 Worker setup saved. One step left: sign in to begin your ${WORKER_PILOT_OFFER}.`
         : "\n⚠️  Worker setup saved, but the worker is not ready yet. Next steps:",
     );
     blockers.forEach((blocker, index) => ctx.log(`   ${index + 1}. ${blocker.text}`));

@@ -16,7 +16,11 @@ import { trackerRequiredEnv } from "../trackers/manager";
 import type { TeamConfig } from "../workspace/config";
 import { workspaceConfigPath } from "../workspace/paths";
 import { credentialFailure } from "./github-token-readiness";
-import { describeLinearAuth, linearReauthorizeStep } from "./linear-credential-check";
+import {
+  describeLinearAuth,
+  linearAuthorizeStep,
+  linearReauthorizeStep,
+} from "./linear-credential-check";
 import type { ReadinessCheck } from "./readiness";
 
 type Env = Record<string, string | undefined>;
@@ -114,6 +118,26 @@ function linearProbeFailure(
   };
 }
 
+/**
+ * The row for Linear with neither an OAuth connection nor an API key: nothing
+ * is broken, a person still has to connect it.
+ */
+function linearNotConnected(source: PolledSource, workspaceDir: string): ReadinessCheck {
+  const team = source.team?.name;
+  const teamFlag = team ? ` --team ${team}` : "";
+  const flags = `${teamFlag}${workspaceFlagFor(workspaceConfigPath(workspaceDir))}`;
+  return {
+    id: "credentials",
+    label: "Tracker credentials",
+    status: "action",
+    detail: `${source.name}: Linear is not connected yet`,
+    hint:
+      `Run \`devintern worker connect linear${flags}\` (a Linear workspace admin approves), ` +
+      `or set LINEAR_API_KEY in ${source.credentialLocation}`,
+    nextStep: linearAuthorizeStep({ workspaceDir, team, flags }),
+  };
+}
+
 /** One source's "Tracker credentials" row. */
 export async function credentialCheck(
   source: PolledSource,
@@ -123,13 +147,16 @@ export async function credentialCheck(
     timeoutMs: number;
     deps: { probeCredentials?: (tracker: string, env: Env) => Promise<void> };
   },
-): Promise<{ check: ReadinessCheck; outcome: "ok" | "missing" | "rejected" }> {
+): Promise<{ check: ReadinessCheck; outcome: "ok" | "unconnected" | "missing" | "rejected" }> {
   const row = { id: "credentials", label: "Tracker credentials" } as const;
   const missing = withoutOAuthSatisfiedKeys(
     source.tracker,
     trackerRequiredEnv(source.tracker).filter((key) => !source.env[key]),
     source.env,
   );
+  if (source.tracker === "linear" && missing.includes("LINEAR_API_KEY")) {
+    return { outcome: "unconnected", check: linearNotConnected(source, ctx.workspaceDir) };
+  }
   if (missing.length > 0) {
     return {
       outcome: "missing",

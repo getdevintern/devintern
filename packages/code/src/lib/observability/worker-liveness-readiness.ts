@@ -51,7 +51,8 @@ export function workerDoctorClosingLine(
     const steps = checks
       .filter((check) => check.status === "action")
       .map((check) => (check.hint ? humanText(check.hint) : (check.detail ?? check.label)));
-    return `👉 Setup is fine; one step left before the worker can start. ${steps.join(" ")}`;
+    const left = steps.length === 1 ? "one step" : `${steps.length} steps`;
+    return `👉 Setup is fine; ${left} left before the worker can start. ${steps.join(" ")}`;
   }
   const worker = checks.find((check) => check.id === "worker");
   if (worker?.status === "ok") {
