@@ -18,16 +18,16 @@
  */
 
 import { UsageLimitError } from "@devintern/agent-harness";
+import type { AgentHarness } from "@devintern/agent-harness";
 
 import { workerHarnessChain, workspaceFileView } from "../assistant/selection";
 import type { AssistantWorkspaceView } from "../assistant/selection";
 import { workerUsageLimits } from "../assistant/usage-limits";
 import type { AssistantUsageLimits } from "../assistant/usage-limits";
 import { InjectedTaskStore } from "../state/injected-tasks";
-import { isPlanTaskEventKind } from "../state/plan-task-events";
-import type { PlanQuestion, PlanTrigger } from "../state/plan-supervision";
+import type { PlanInstruction, PlanQuestion, PlanTrigger } from "../state/plan-supervision";
 import { PlanStore } from "../state/plans";
-import type { Plan, PlanEvent, PlanTask } from "../state/plans";
+import type { Plan } from "../state/plans";
 import type { OrchestratorSettings } from "../workspace/config-types";
 import { dashboardUrlFor } from "../worker/service-report";
 import { workspaceDbPath } from "../workspace/paths";
@@ -40,15 +40,11 @@ import type { DiffFetcher } from "./conformance";
 import { runConformanceReviews } from "./conformance-review";
 import { publishPlanReport } from "./plan-report";
 import { gatherBriefing } from "./supervisor-briefing";
-import {
-  notifyPlanBlocked,
-  notifyPlanQuestion,
-  resolvePlanBlockedNotification,
-  resolvePlanQuestionNotification,
-} from "./plan-notifications";
-import { decideForEvent, taskEventFacts } from "./plan-rules";
-import type { RuleDecision } from "./plan-rules";
-import { readTaskRunFacts } from "./supervisor-facts";
+import { PlanEventRules, RULES_ACTOR } from "./plan-event-rules";
+import type { PassContext } from "./plan-event-rules";
+import { notifyPlanQuestion, resolvePlanBlockedNotification } from "./plan-notifications";
+import { replyText, settleInstructions } from "./supervisor-instructions";
+import { describeTurn } from "./supervisor-state";
 import { selectSupervisorHarness } from "./supervisor-harness";
 import type { SupervisorHarnessSelection } from "./supervisor-harness";
 import { buildSupervisorPrompt } from "./supervisor-prompt";
@@ -88,15 +84,6 @@ const ACTIONABLE = new Set([
   CONFORMANCE_GAPS_TRIGGER,
 ]);
 
-/** Actor recorded on rules-layer events. */
-const RULES_ACTOR = "rules";
-
-interface PassContext {
-  plans: PlanStore;
-  queue: InjectedTaskStore;
-  dbPath: string;
-}
-
 /** The plan supervisor. */
 export class PlanSupervisor {
   private readonly turns = new Map<string, Promise<void>>();
@@ -106,8 +93,17 @@ export class PlanSupervisor {
   private readonly limitLogged = new Set<string>();
   private readonly assistantView: () => AssistantWorkspaceView;
   private readonly usageLimits: AssistantUsageLimits;
+  private readonly rules: PlanEventRules;
 
   constructor(private readonly options: PlanSupervisorOptions) {
+    this.rules = new PlanEventRules({
+      settings: () => this.options.settings(),
+      now: () => this.now(),
+      log: (message) => this.log(message),
+      limitedUntil: (harness) => this.limitedUntil(harness),
+      askQuestion: (context, plan, input) => this.askQuestion(context, plan, input),
+      notified: (plan) => this.notified(plan),
+    });
     this.assistantView = options.assistant ?? workspaceFileView(options.workspaceDir);
     this.usageLimits =
       options.usageLimits ??
@@ -125,9 +121,36 @@ export class PlanSupervisor {
   /** Run a pass now and then every `intervalMs`. */
   start(intervalMs = 5_000): void {
     if (this.timer) return;
+    this.clearLeftoverTurns();
     this.timer = setInterval(() => void this.tick(), intervalMs);
     this.timer.unref?.();
     void this.tick();
+  }
+
+  /** A turn marker left by a worker that died mid-turn would show a turn that is not running. */
+  private clearLeftoverTurns(): void {
+    const plans = new PlanStore(workspaceDbPath(this.options.workspaceDir));
+    try {
+      plans.supervision().clearTurnRunning();
+    } catch (error) {
+      this.log(`⚠️  [plans] could not clear turn markers: ${(error as Error).message}`);
+    } finally {
+      plans.close();
+    }
+  }
+
+  /** Show or hide the "a turn is running" state of a plan (a fresh connection: turns outlive a pass). */
+  private setTurnRunning(planId: string, label: string | null): void {
+    const plans = new PlanStore(workspaceDbPath(this.options.workspaceDir));
+    try {
+      const supervision = plans.supervision();
+      if (label === null) supervision.clearTurnRunning(planId);
+      else supervision.markTurnRunning(planId, label, this.now());
+    } catch (error) {
+      this.log(`⚠️  [plans] could not record the running turn: ${(error as Error).message}`);
+    } finally {
+      plans.close();
+    }
   }
 
   /** Stop passes and kill running turns. */
@@ -181,7 +204,7 @@ export class PlanSupervisor {
     const supervision = context.plans.supervision();
     // A paused plan is left alone: no rules, no turns. Its events wait.
     if (supervision.state(plan.id).paused) return;
-    this.processEvents(context, plan);
+    this.rules.processEvents(context, plan);
     if (!this.turns.has(plan.id)) this.maybeStartTurn(context, plan);
   }
 
@@ -202,26 +225,6 @@ export class PlanSupervisor {
 
   // ---- rules layer -------------------------------------------------------
 
-  private processEvents(context: PassContext, plan: Plan): void {
-    const { plans } = context;
-    const supervision = plans.supervision();
-    const events = plans.eventsAfter(plan.id, supervision.state(plan.id).eventCursor);
-    if (events.length === 0) return;
-    const tasks = plans.tasks(plan.id);
-    for (const event of events) {
-      if (isPlanTaskEventKind(event.kind)) {
-        try {
-          this.handleTaskEvent(context, plan, tasks, event);
-        } catch (error) {
-          this.log(
-            `⚠️  [plans] ${plan.id}: handling ${event.kind} failed: ${(error as Error).message}`,
-          );
-        }
-      }
-      supervision.setEventCursor(plan.id, event.id);
-    }
-  }
-
   /** Epoch ms until which `harness` (or, unpinned, the whole chain) is usage-limited. */
   private limitedUntil(harness?: string): number | null {
     const names = harness
@@ -231,210 +234,6 @@ export class PlanSupervisor {
     const untils = names.map((name) => this.usageLimits.limitedUntil(name));
     if (untils.some((until) => until === null)) return null;
     return Math.min(...(untils as number[]));
-  }
-
-  private openDependents(
-    tasks: readonly PlanTask[],
-    localId: string,
-    queue: InjectedTaskStore,
-  ): PlanTask[] {
-    const found = new Set<string>();
-    const visit = (id: string): void => {
-      for (const task of tasks) {
-        if (task.dependsOn.includes(id) && !found.has(task.localId)) {
-          found.add(task.localId);
-          visit(task.localId);
-        }
-      }
-    };
-    visit(localId);
-    return tasks.filter((task) => {
-      if (!found.has(task.localId)) return false;
-      const row = task.taskKey ? queue.getByTaskKey(task.taskKey) : null;
-      return !row || row.status === "pending";
-    });
-  }
-
-  private handleTaskEvent(
-    context: PassContext,
-    plan: Plan,
-    tasks: readonly PlanTask[],
-    event: PlanEvent,
-  ): void {
-    const { plans, queue, dbPath } = context;
-    const taskKey = typeof event.detail.taskKey === "string" ? event.detail.taskKey : undefined;
-    const task = tasks.find((entry) => entry.taskKey === taskKey);
-    const row = taskKey ? queue.getByTaskKey(taskKey) : null;
-    if (!task || !taskKey || !row) return;
-    if (event.kind === "task_started") {
-      this.closeRuleQuestions(context, plan, taskKey);
-      return;
-    }
-    // The event may be stale: a person already resumed the task, or it moved on.
-    if (event.kind === "task_failed" && row.status !== "failed") return;
-    const run =
-      event.kind === "task_failed" || event.kind === "task_succeeded"
-        ? readTaskRunFacts(dbPath, row)
-        : undefined;
-    const dependents = this.openDependents(tasks, task.localId, queue);
-    const decision = decideForEvent(
-      taskEventFacts(event),
-      {
-        localId: task.localId,
-        title: task.title,
-        openDependents: dependents.map((entry) => entry.localId),
-        ...(row.agent?.harness ? { harness: row.agent.harness } : {}),
-        autoRetries: plans.countEvents(plan.id, "retry_scheduled", taskKey),
-        ...(run ? { run } : {}),
-      },
-      {
-        settings: this.options.settings(),
-        now: this.now(),
-        limitedUntil: (harness) => this.limitedUntil(harness),
-      },
-    );
-    const prUrl = event.kind === "task_succeeded" ? run?.prUrl : undefined;
-    this.applyDecision(context, plan, { task, taskKey, dependents, prUrl }, decision);
-  }
-
-  /** Ask for a conformance review of a finished task's pull request (when the setting is on). */
-  private requestConformance(
-    context: PassContext,
-    plan: Plan,
-    task: PlanTask,
-    taskKey: string,
-    prUrl: string,
-  ): void {
-    if (!this.options.settings().conformanceReview) return;
-    context.plans.supervision().addTrigger(
-      {
-        planId: plan.id,
-        kind: CONFORMANCE_REVIEW_TRIGGER,
-        taskKey,
-        detail: `Review ${task.localId} against its brief: ${prUrl}`,
-      },
-      this.now(),
-    );
-  }
-
-  private applyDecision(
-    context: PassContext,
-    plan: Plan,
-    target: {
-      task: PlanTask;
-      taskKey: string;
-      dependents: readonly PlanTask[];
-      /** The PR a succeeded task opened. */
-      prUrl: string | undefined;
-    },
-    decision: RuleDecision,
-  ): void {
-    const { plans, queue } = context;
-    const { task, taskKey, dependents, prUrl } = target;
-    const base = { taskKey, localId: task.localId };
-    if (prUrl)
-      plans.appendEvent(plan.id, "task_pr_opened", RULES_ACTOR, { ...base, prUrl }, this.now());
-    if (decision.note) {
-      plans.appendEvent(
-        plan.id,
-        decision.note.kind,
-        RULES_ACTOR,
-        {
-          ...base,
-          ...decision.note.detail,
-          reason: decision.note.reason,
-        },
-        this.now(),
-      );
-    }
-    if (decision.retry) {
-      const revived = queue.requeueSettled(taskKey, { notBefore: decision.retry.notBefore });
-      if (revived) {
-        plans.appendEvent(
-          plan.id,
-          decision.retry.usageLimit ? "retry_after_limit" : "retry_scheduled",
-          RULES_ACTOR,
-          { ...base, reason: decision.retry.reason, notBefore: decision.retry.notBefore },
-          this.now(),
-        );
-        this.log(`🔁 [plans] ${plan.id}: retrying ${task.localId}: ${decision.retry.reason}`);
-      }
-    }
-    if (decision.blockDependents) {
-      this.blockDependents(context, plan, task, dependents, decision.blockDependents.cause);
-    }
-    if (decision.trigger) {
-      plans.supervision().addTrigger(
-        {
-          planId: plan.id,
-          kind: decision.trigger.kind,
-          taskKey,
-          detail: decision.trigger.detail,
-        },
-        this.now(),
-      );
-      plans.appendEvent(
-        plan.id,
-        "needs_judgment",
-        RULES_ACTOR,
-        {
-          ...base,
-          trigger: decision.trigger.kind,
-          reason: decision.trigger.detail,
-        },
-        this.now(),
-      );
-    }
-    if (prUrl && !decision.trigger) this.requestConformance(context, plan, task, taskKey, prUrl);
-  }
-
-  /** Dependents can no longer start: record it, raise a question, notify. */
-  private blockDependents(
-    context: PassContext,
-    plan: Plan,
-    task: PlanTask,
-    dependents: readonly PlanTask[],
-    cause: "failed" | "cancelled",
-  ): void {
-    if (dependents.length === 0) return;
-    const { plans, queue } = context;
-    const names = dependents.map((dependent) => dependent.localId);
-    const verb = cause === "failed" ? "did not finish" : "was cancelled";
-    plans.appendEvent(
-      plan.id,
-      "dependents_blocked",
-      RULES_ACTOR,
-      {
-        taskKey: task.taskKey,
-        localId: task.localId,
-        blocked: names,
-        reason: `${task.localId} ${verb}, so ${names.join(", ")} cannot start`,
-      },
-      this.now(),
-    );
-    const question = `Task "${task.title}" (${task.localId}) ${verb}, so ${names.length} dependent task${
-      names.length === 1 ? "" : "s"
-    } (${names.join(", ")}) cannot start. What should happen?`;
-    const options = [`Retry ${task.localId}`, "Run the dependents without it", "Cancel the plan"];
-    this.askQuestion(context, plan, {
-      question,
-      options,
-      taskKey: task.taskKey,
-      askedBy: RULES_ACTOR,
-    });
-    queue.immediateTransactionOn((db) =>
-      notifyPlanBlocked(db, this.notified(plan), question, this.options.now),
-    );
-  }
-
-  private closeRuleQuestions(context: PassContext, plan: Plan, taskKey: string): void {
-    const closed = context.plans
-      .supervision()
-      .closeRuleQuestions(plan.id, taskKey, "The task started again.", this.now());
-    if (closed.length === 0) return;
-    context.queue.immediateTransactionOn((db) => {
-      for (const question of closed) resolvePlanQuestionNotification(db, question.id);
-    });
   }
 
   // ---- questions ---------------------------------------------------------
@@ -499,21 +298,11 @@ export class PlanSupervisor {
   }
 
   private maybeStartTurn(context: PassContext, plan: Plan): void {
-    const { plans } = context;
-    const supervision = plans.supervision();
-    const pending = supervision.pendingTriggers(plan.id);
+    const supervision = context.plans.supervision();
     const settings = this.options.settings();
-    let reviews = pending.filter((trigger) => trigger.kind === CONFORMANCE_REVIEW_TRIGGER);
-    if (reviews.length > 0 && !settings.conformanceReview) {
-      // Turned off since the task finished: nothing to review.
-      supervision.markTriggersHandled(
-        reviews.map((trigger) => trigger.id),
-        this.now(),
-      );
-      reviews = [];
-    }
-    const triggers = pending.filter((trigger) => trigger.kind !== CONFORMANCE_REVIEW_TRIGGER);
-    if (triggers.length === 0 && reviews.length === 0) return;
+    const { reviews, triggers } = this.pendingWork(context, plan);
+    const instructions = supervision.pendingInstructions(plan.id);
+    if (triggers.length + reviews.length + instructions.length === 0) return;
     const selection = this.selection();
     if (!selection.enabled) {
       this.askQuestion(context, plan, {
@@ -524,41 +313,154 @@ export class PlanSupervisor {
         [...reviews, ...triggers].map((trigger) => trigger.id),
         this.now(),
       );
+      settleInstructions(context.plans, plan.id, instructions, `no turn ran: ${selection.reason}`, {
+        now: this.now(),
+      });
       return;
     }
-    // Wait out a usage limit: the triggers stay pending and nothing is spent.
-    const limited = this.usageLimits.limitedUntil(selection.harness.name);
-    if (limited !== null) {
-      if (!this.limitLogged.has(plan.id)) {
-        this.limitLogged.add(plan.id);
-        plans.appendEvent(
-          plan.id,
-          "supervisor_waiting",
-          "supervisor",
-          {
-            reason: `${selection.harness.displayName} is usage-limited until ${new Date(limited).toISOString()}`,
-            until: limited,
-          },
-          this.now(),
-        );
-      }
-      return;
-    }
-    this.limitLogged.delete(plan.id);
+    if (this.waitingOutLimit(context, plan, selection.harness)) return;
     // Reviews go first: their verdicts may add triggers the next turn handles.
     const runnable = reviews.length > 0 ? [] : this.applyCaps(context, plan, triggers, settings);
-    if (reviews.length === 0 && runnable.length === 0) return;
+    const heard = reviews.length > 0 ? [] : this.capInstructions(context, plan, instructions);
+    if (reviews.length === 0 && runnable.length === 0 && heard.length === 0) return;
+    const label =
+      reviews.length > 0
+        ? `conformance review of ${reviews.length} task(s)`
+        : describeTurn({
+            triggers: runnable,
+            instructions: heard,
+            tasks: context.plans.tasks(plan.id),
+          });
+    this.setTurnRunning(plan.id, label);
     const turn = (async () => {
       try {
         if (reviews.length > 0) await this.executeReviews(plan, reviews, selection);
-        else await this.executeTurn(plan, runnable, selection);
+        else await this.executeTurn(plan, { triggers: runnable, instructions: heard }, selection);
       } catch (error) {
         this.log(`⚠️  [plans] ${plan.id}: supervisor turn failed: ${(error as Error).message}`);
+        this.settleAfterCrash(plan.id, heard, (error as Error).message);
       } finally {
         this.turns.delete(plan.id);
+        this.setTurnRunning(plan.id, null);
       }
     })();
     this.turns.set(plan.id, turn);
+  }
+
+  /**
+   * A turn that threw never reached its own settle: close out the instructions
+   * it was handling (still unhandled, and the worker not stopping) so the next
+   * pass does not rerun a turn for each of them until the turn cap.
+   */
+  private settleAfterCrash(
+    planId: string,
+    instructions: readonly PlanInstruction[],
+    message: string,
+  ): void {
+    if (instructions.length === 0 || this.abort.signal.aborted) return;
+    let plans: PlanStore | undefined;
+    try {
+      plans = new PlanStore(workspaceDbPath(this.options.workspaceDir));
+      const open = new Set(
+        plans
+          .supervision()
+          .pendingInstructions(planId)
+          .map((instruction) => instruction.id),
+      );
+      settleInstructions(
+        plans,
+        planId,
+        instructions.filter((instruction) => open.has(instruction.id)),
+        `The turn failed: ${message}`,
+        { now: this.now() },
+      );
+    } catch (settleError) {
+      this.log(
+        `⚠️  [plans] ${planId}: could not settle instructions: ${(settleError as Error).message}`,
+      );
+    } finally {
+      plans?.close();
+    }
+  }
+
+  /** The plan's pending triggers: conformance reviews (when still wanted) and the rest. */
+  private pendingWork(
+    context: PassContext,
+    plan: Plan,
+  ): { reviews: PlanTrigger[]; triggers: PlanTrigger[] } {
+    const supervision = context.plans.supervision();
+    const pending = supervision.pendingTriggers(plan.id);
+    let reviews = pending.filter((trigger) => trigger.kind === CONFORMANCE_REVIEW_TRIGGER);
+    if (reviews.length > 0 && !this.options.settings().conformanceReview) {
+      // Turned off since the task finished: nothing to review.
+      supervision.markTriggersHandled(
+        reviews.map((trigger) => trigger.id),
+        this.now(),
+      );
+      reviews = [];
+    }
+    return {
+      reviews,
+      triggers: pending.filter((trigger) => trigger.kind !== CONFORMANCE_REVIEW_TRIGGER),
+    };
+  }
+
+  /** Wait out a usage limit: the work stays pending and nothing is spent. */
+  private waitingOutLimit(context: PassContext, plan: Plan, harness: AgentHarness): boolean {
+    const limited = this.usageLimits.limitedUntil(harness.name);
+    if (limited === null) {
+      this.limitLogged.delete(plan.id);
+      return false;
+    }
+    if (!this.limitLogged.has(plan.id)) {
+      this.limitLogged.add(plan.id);
+      context.plans.appendEvent(
+        plan.id,
+        "supervisor_waiting",
+        "supervisor",
+        {
+          reason: `${harness.displayName} is usage-limited until ${new Date(limited).toISOString()}`,
+          until: limited,
+        },
+        this.now(),
+      );
+    }
+    return true;
+  }
+
+  /**
+   * Instructions a turn may handle. Past the plan's turn cap an instruction
+   * becomes a question instead of a turn.
+   */
+  private capInstructions(
+    context: PassContext,
+    plan: Plan,
+    instructions: readonly PlanInstruction[],
+  ): PlanInstruction[] {
+    const max = this.options.settings().maxSupervisorTurns;
+    if (instructions.length === 0 || context.plans.supervision().state(plan.id).turnCount < max) {
+      return [...instructions];
+    }
+    const reason = `the plan's limit of ${max} supervisor turns (set in [orchestrator]) is used up`;
+    for (const instruction of instructions) {
+      this.askQuestion(context, plan, {
+        question:
+          `${instruction.actor} instructed the supervisor, but ${reason}, so it will not act on its ` +
+          `own.\nInstruction: ${instruction.message}\nWhat should happen?`,
+        askedBy: RULES_ACTOR,
+      });
+    }
+    settleInstructions(
+      context.plans,
+      plan.id,
+      instructions,
+      `not run: ${reason}; asked a question`,
+      {
+        now: this.now(),
+        event: "supervisor_capped",
+      },
+    );
+    return [];
   }
 
   /**
@@ -635,9 +537,10 @@ export class PlanSupervisor {
 
   private async executeTurn(
     plan: Plan,
-    triggers: readonly PlanTrigger[],
+    work: { triggers: readonly PlanTrigger[]; instructions: readonly PlanInstruction[] },
     selection: Extract<SupervisorHarnessSelection, { enabled: true }>,
   ): Promise<void> {
+    const { triggers, instructions } = work;
     const dbPath = workspaceDbPath(this.options.workspaceDir);
     const plans = new PlanStore(dbPath);
     const queue = new InjectedTaskStore(dbPath);
@@ -660,6 +563,7 @@ export class PlanSupervisor {
           tasks,
           queue,
           triggers,
+          instructions,
           questions: supervision.questions(plan.id).slice(-10),
           turn: { number, max: settings.maxSupervisorTurns },
         }),
@@ -678,7 +582,7 @@ export class PlanSupervisor {
       });
       const context = { plans, queue, dbPath };
       if (!result.ok && "usageLimit" in result) {
-        this.recordLimit(selection.harness.name, result.usageLimit);
+        const until = this.recordLimit(selection.harness.name, result.usageLimit);
         supervision.incrementTurns(plan.id, -1);
         plans.appendEvent(
           plan.id,
@@ -687,6 +591,7 @@ export class PlanSupervisor {
           {
             reason:
               "the harness hit its usage limit during the turn; it will run again after the window",
+            ...(until !== undefined ? { until } : {}),
           },
           this.now(),
         );
@@ -721,7 +626,7 @@ export class PlanSupervisor {
           "supervisor",
           {
             turn: number,
-            triggers: triggers.map((t) => t.kind),
+            triggers: [...triggers.map((t) => t.kind), ...instructions.map(() => "instruction")],
           },
           this.now(),
         );
@@ -731,6 +636,9 @@ export class PlanSupervisor {
         this.now(),
       );
       if (!result.ok) {
+        settleInstructions(plans, plan.id, instructions, `The turn failed: ${result.error}`, {
+          now: this.now(),
+        });
         plans.appendEvent(
           plan.id,
           "supervisor_turn_failed",
@@ -757,7 +665,12 @@ export class PlanSupervisor {
         },
         this.now(),
       );
-      this.guardSilentTurn(context, plan, triggers, toolbox, result.summary);
+      const counts = { applied: toolbox.applied, asked: toolbox.asked, refused: toolbox.refused };
+      settleInstructions(plans, plan.id, instructions, replyText(result.summary, counts), {
+        now: this.now(),
+        counts,
+      });
+      this.guardSilentTurn(context, plan, work, toolbox, result.summary);
     } finally {
       plans.close();
       queue.close();
@@ -768,11 +681,20 @@ export class PlanSupervisor {
   private guardSilentTurn(
     context: PassContext,
     plan: Plan,
-    triggers: readonly PlanTrigger[],
+    work: { triggers: readonly PlanTrigger[]; instructions: readonly PlanInstruction[] },
     toolbox: SupervisorToolbox,
     summary: string,
   ): void {
     if (toolbox.applied + toolbox.asked + toolbox.refused > 0) return;
+    const { triggers, instructions } = work;
+    for (const instruction of instructions) {
+      this.askQuestion(context, plan, {
+        question:
+          `The supervisor did not act on ${instruction.actor}'s instruction${summary ? ` ("${summary}")` : ""}.\n` +
+          `Instruction: ${instruction.message}\nWhat should happen?`,
+        askedBy: RULES_ACTOR,
+      });
+    }
     for (const trigger of triggers) {
       if (!ACTIONABLE.has(trigger.kind)) continue;
       this.askQuestion(context, plan, {
@@ -785,11 +707,13 @@ export class PlanSupervisor {
     }
   }
 
-  private recordLimit(harness: string, error: UsageLimitError): void {
+  /** Record a usage limit a turn hit; returns when the harness is usable again. */
+  private recordLimit(harness: string, error: UsageLimitError): number | undefined {
     try {
-      this.usageLimits.record(harness, error);
+      return this.usageLimits.record(harness, error);
     } catch (recordError) {
       this.log(`⚠️  [plans] could not record the usage limit: ${(recordError as Error).message}`);
+      return undefined;
     }
   }
 }

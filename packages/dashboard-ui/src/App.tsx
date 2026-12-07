@@ -44,7 +44,7 @@ const sections = [
   { label: "Overview", hash: "#/", view: "overview", icon: LayoutDashboard },
   { label: "Inbox", hash: INBOX_HASH, view: "inbox", icon: Inbox },
   { label: "Runs", hash: RUNS_HASH, view: "runs", icon: ListTodo },
-  { label: "Plans", hash: PLANS_HASH, view: "plans", icon: ListTree },
+  { label: "Orchestrator", hash: PLANS_HASH, view: "plans", icon: ListTree },
   { label: "Automations", hash: "#/automations", view: "automations", icon: Workflow },
   { label: "Pull requests", hash: "#/prs", view: "prs", icon: GitPullRequest },
   { label: "Statistics", hash: "#/stats", view: "stats", icon: ChartNoAxesCombined },
@@ -63,8 +63,8 @@ const pageTitles: Record<Route["view"], string> = {
   logs: "Worker logs",
   workspace: "Workspace",
   inbox: "Inbox",
-  plans: "Plans",
-  plan: "Plans",
+  plans: "Orchestrator",
+  plan: "Orchestrator",
 };
 
 /** Route for the current hash, first rewriting a retired hash in place (no history entry). */
@@ -209,7 +209,7 @@ function DashboardShell() {
               </>
             ) : route.view === "plan" ? (
               <>
-                <a href={PLANS_HASH}>Plans</a> <span>/ {route.id}</span>
+                <a href={PLANS_HASH}>Orchestrator</a> <span>/ {route.id}</span>
               </>
             ) : route.view === "automation" ? (
               <>

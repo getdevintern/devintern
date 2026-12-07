@@ -51,6 +51,28 @@ export interface PlanTrigger {
   createdAt: number;
 }
 
+/** An instruction a person (or an agent for them) gave a plan's supervisor. */
+export interface PlanInstruction {
+  id: number;
+  planId: string;
+  /** Who gave it: a dashboard actor, or `mcp`. */
+  actor: string;
+  message: string;
+  createdAt: number;
+  /** Set once a turn handled it (or a cap turned it into a question). */
+  handledAt?: number;
+  /** What the supervisor answered: its summary, or why it did not act. */
+  reply?: string;
+}
+
+/** A supervisor turn in progress on a plan. */
+export interface PlanTurnInProgress {
+  planId: string;
+  startedAt: number;
+  /** What the turn is about (a task and trigger, an instruction). */
+  label: string;
+}
+
 /** Supervision counters of a plan. */
 export interface PlanSupervisionState {
   paused: boolean;
@@ -98,6 +120,25 @@ export function initSupervisionSchema(db: Database): void {
       handled_at INTEGER
     )
   `);
+  db.run(`
+    CREATE TABLE IF NOT EXISTS plan_instructions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      plan_id TEXT NOT NULL,
+      actor TEXT NOT NULL,
+      message TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      handled_at INTEGER,
+      reply TEXT
+    )
+  `);
+  db.run(`
+    CREATE TABLE IF NOT EXISTS plan_turns_running (
+      plan_id TEXT PRIMARY KEY,
+      started_at INTEGER NOT NULL,
+      label TEXT NOT NULL
+    )
+  `);
+  db.run("CREATE INDEX IF NOT EXISTS idx_plan_instructions_plan ON plan_instructions(plan_id, id)");
   db.run("CREATE INDEX IF NOT EXISTS idx_plan_questions_plan ON plan_questions(plan_id, status)");
   db.run("CREATE INDEX IF NOT EXISTS idx_plan_triggers_plan ON plan_triggers(plan_id, handled_at)");
 }
@@ -145,6 +186,22 @@ function parseTriggerRow(value: unknown): PlanTrigger {
   };
 }
 
+const INSTRUCTION_CONTEXT = "plan_instructions row";
+
+function parseInstructionRow(value: unknown): PlanInstruction {
+  const row = parseRowObject(value, INSTRUCTION_CONTEXT);
+  const reply = optionalString(row, "reply", INSTRUCTION_CONTEXT);
+  return {
+    id: requireNumber(row, "id", INSTRUCTION_CONTEXT),
+    planId: requireString(row, "plan_id", INSTRUCTION_CONTEXT),
+    actor: requireString(row, "actor", INSTRUCTION_CONTEXT),
+    message: requireString(row, "message", INSTRUCTION_CONTEXT),
+    createdAt: requireNumber(row, "created_at", INSTRUCTION_CONTEXT),
+    ...(typeof row.handled_at === "number" ? { handledAt: row.handled_at } : {}),
+    ...(reply !== undefined ? { reply } : {}),
+  };
+}
+
 const EMPTY_STATE: PlanSupervisionState = { paused: false, eventCursor: 0, turnCount: 0 };
 
 /** Reads and writes the supervision tables of the plan store's database. */
@@ -158,12 +215,11 @@ export class PlanSupervisionStore {
     private readonly write: () => Database,
   ) {}
 
-  /** The reading connection when the supervision tables exist. */
-  private readable(): Database | null {
+  /** The reading connection when `table` exists (a database may predate it). */
+  private readable(table = "plan_supervisor"): Database | null {
     const db = this.read();
     if (!db) return null;
-    const table = db.query("SELECT 1 FROM sqlite_master WHERE name = 'plan_supervisor'").get();
-    return table ? db : null;
+    return db.query("SELECT 1 FROM sqlite_master WHERE name = ?").get(table) ? db : null;
   }
 
   /** Counters of a plan; defaults for one that was never supervised. */
@@ -367,5 +423,73 @@ export class PlanSupervisionStore {
       `UPDATE plan_triggers SET handled_at = ? WHERE id IN (${ids.map(() => "?").join(", ")})`,
       [now, ...ids],
     );
+  }
+  /** Record an instruction for the supervisor; the next pass turns it into a turn. */
+  addInstruction(
+    input: { planId: string; actor: string; message: string },
+    now: number = Date.now(),
+  ): PlanInstruction {
+    const row = this.write()
+      .query(
+        `INSERT INTO plan_instructions (plan_id, actor, message, created_at)
+         VALUES (?, ?, ?, ?) RETURNING *`,
+      )
+      .get(input.planId, input.actor, input.message, now);
+    return parseInstructionRow(row);
+  }
+
+  /** Instructions no turn has handled yet, oldest first. */
+  pendingInstructions(planId: string): PlanInstruction[] {
+    const rows = this.readable("plan_instructions")
+      ?.query(
+        "SELECT * FROM plan_instructions WHERE plan_id = ? AND handled_at IS NULL ORDER BY id",
+      )
+      .all(planId);
+    return (rows ?? []).map(parseInstructionRow);
+  }
+
+  /** The newest instructions of a plan, oldest first. */
+  instructions(planId: string, limit = 5): PlanInstruction[] {
+    const rows = this.readable("plan_instructions")
+      ?.query(
+        `SELECT * FROM (SELECT * FROM plan_instructions WHERE plan_id = ? ORDER BY id DESC LIMIT ?)
+         ORDER BY id`,
+      )
+      .all(planId, limit);
+    return (rows ?? []).map(parseInstructionRow);
+  }
+
+  /** Mark instructions handled with the supervisor's reply. */
+  settleInstructions(ids: readonly number[], reply: string, now: number = Date.now()): void {
+    if (ids.length === 0) return;
+    this.write().run(
+      `UPDATE plan_instructions SET handled_at = ?, reply = ?
+       WHERE handled_at IS NULL AND id IN (${ids.map(() => "?").join(", ")})`,
+      [now, reply, ...ids],
+    );
+  }
+
+  /** Note that a turn started on the plan. */
+  markTurnRunning(planId: string, label: string, now: number = Date.now()): void {
+    this.write().run(
+      "INSERT OR REPLACE INTO plan_turns_running (plan_id, started_at, label) VALUES (?, ?, ?)",
+      [planId, now, label],
+    );
+  }
+
+  /** Note that the plan's turn ended; without a plan id, that no turn runs anywhere (worker start). */
+  clearTurnRunning(planId?: string): void {
+    const db = this.write();
+    if (planId === undefined) db.run("DELETE FROM plan_turns_running");
+    else db.run("DELETE FROM plan_turns_running WHERE plan_id = ?", [planId]);
+  }
+
+  /** The turn running on the plan, if any. */
+  turnRunning(planId: string): PlanTurnInProgress | null {
+    const row = this.readable("plan_turns_running")
+      ?.query("SELECT * FROM plan_turns_running WHERE plan_id = ?")
+      .get(planId) as Record<string, unknown> | null | undefined;
+    if (!row) return null;
+    return { planId, startedAt: Number(row.started_at), label: String(row.label) };
   }
 }

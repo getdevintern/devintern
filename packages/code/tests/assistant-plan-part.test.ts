@@ -16,7 +16,14 @@ const PLAN: PlanView = {
   updatedAt: 1,
   progress: { total: 2, done: 0, settled: 0 },
   paused: false,
-  supervisor: { turns: 0, maxTurns: 10, maxTurnsPerTask: 3, maxAutoRetries: 2 },
+  supervisor: {
+    state: "idle",
+    turns: 0,
+    maxTurns: 10,
+    maxTurnsPerTask: 3,
+    maxAutoRetries: 2,
+    instructions: [],
+  },
   questions: [],
   warnings: ['Task "a": the brief is short'],
   tasks: [

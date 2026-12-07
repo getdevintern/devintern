@@ -1,7 +1,7 @@
 import { ListTree } from "lucide-react";
 
 import { EmptyState, StatusPill } from "@/components/shared";
-import { PlanStatusPill, progressLabel } from "@/components/plans/plan-status";
+import { PlanStatusPill, progressLabel, SupervisorStatePill } from "@/components/plans/plan-status";
 import { usePoll } from "@/lib/api";
 import { isDemoMode } from "@/lib/demo";
 import { PLANS_URL } from "@/lib/plans";
@@ -36,7 +36,11 @@ export function PlansTable({ plans, now }: { plans: PlanSummary[]; now: number }
               <td className="px-4 py-2.5">
                 <span className="inline-flex flex-wrap items-center gap-1.5">
                   <PlanStatusPill status={plan.status} />
-                  {plan.paused ? <StatusPill tone="warning">paused</StatusPill> : null}
+                  {plan.status === "active" && plan.supervisorState !== "idle" ? (
+                    <span data-testid="supervisor-badge" data-state={plan.supervisorState}>
+                      <SupervisorStatePill state={plan.supervisorState} />
+                    </span>
+                  ) : null}
                   {plan.openQuestions > 0 ? (
                     <StatusPill tone="attention">
                       {plan.openQuestions} {plan.openQuestions === 1 ? "question" : "questions"}
@@ -64,8 +68,8 @@ function LivePlans() {
     return (
       <EmptyState
         icon={ListTree}
-        title="No plans yet"
-        body="Ask the assistant, or a coding agent connected to `devintern mcp`, to plan a piece of work. A plan appears here once it is proposed."
+        title="The orchestrator has nothing running"
+        body="Ask the assistant, or a coding agent connected to `devintern mcp`, to plan a piece of work. Each plan it runs appears here with its supervisor state, and you open one to instruct the supervisor."
       />
     );
   }
@@ -77,8 +81,8 @@ export function PlansView() {
     return (
       <EmptyState
         icon={ListTree}
-        title="Plans are not part of the demo"
-        body="Plans group dependent tasks under one goal. Try DevIntern on your repo to see them."
+        title="The orchestrator is not part of the demo"
+        body="The orchestrator runs plans: dependent tasks under one goal, with a supervisor you can steer. Try DevIntern on your repo to see them."
       />
     );
   }

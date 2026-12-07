@@ -8,7 +8,7 @@ import { existsSync } from "fs";
 
 import { InjectedTaskStore } from "../state/injected-tasks";
 import type { InjectedTask } from "../state/injected-tasks";
-import type { PlanQuestion } from "../state/plan-supervision";
+import type { PlanInstruction, PlanQuestion } from "../state/plan-supervision";
 import { PlanStore } from "../state/plans";
 import type { Plan, PlanEvent, PlanReportOutcome, PlanStatus, PlanTask } from "../state/plans";
 import { workspaceDbPath } from "../workspace/paths";
@@ -16,6 +16,8 @@ import { readDelegatedTaskResult, taskResultOptions } from "../workspace/task-re
 import { CONFORMANCE_VERDICT_EVENT, parseStoredVerdict } from "./conformance";
 import type { StoredVerdict } from "./conformance";
 import { readOrchestratorSettings } from "./plan-settings";
+import { readSupervisorStatus } from "./supervisor-state";
+import type { SupervisorStatus } from "./supervisor-state";
 import type { ReadTaskResultOptions } from "../workspace/task-result";
 
 /** Where a plan task stands in the queue. */
@@ -58,12 +60,27 @@ export interface PlanProgress {
 }
 
 /** What the supervisor has used, against its limits. */
-export interface SupervisorView {
+export interface SupervisorView extends SupervisorStatus {
   /** Supervisor turns used. */
   turns: number;
   maxTurns: number;
   maxTurnsPerTask: number;
   maxAutoRetries: number;
+  /** The task with the most supervisor turns, once any has one. */
+  busiestTask?: { localId: string; turns: number };
+  /** The latest instructions given to the supervisor, oldest first, with its replies. */
+  instructions: SupervisorInstructionView[];
+}
+
+/** An instruction and what the supervisor answered. */
+export interface SupervisorInstructionView {
+  id: number;
+  actor: string;
+  message: string;
+  at: number;
+  /** Set once a turn handled it. */
+  handledAt?: number;
+  reply?: string;
 }
 
 /** A question for a person, as the views show it. */
@@ -107,6 +124,8 @@ export interface PlanSummary {
   updatedAt: number;
   progress: PlanProgress;
   paused: boolean;
+  /** What the supervisor is doing (`inactive` unless the plan is active). */
+  supervisorState: SupervisorStatus["state"];
   /** Questions waiting for an answer. */
   openQuestions: number;
 }
@@ -220,6 +239,35 @@ function latestVerdicts(events: readonly PlanEvent[]): Map<string, StoredVerdict
   return latest;
 }
 
+function instructionView(instruction: PlanInstruction): SupervisorInstructionView {
+  return {
+    id: instruction.id,
+    actor: instruction.actor,
+    message: instruction.message,
+    at: instruction.createdAt,
+    ...(instruction.handledAt !== undefined ? { handledAt: instruction.handledAt } : {}),
+    ...(instruction.reply !== undefined ? { reply: instruction.reply } : {}),
+  };
+}
+
+/** The task that has used the most supervisor turns (`{}` when none has). */
+function busiestTask(
+  turns: readonly PlanEvent[],
+  tasks: readonly PlanTask[],
+): { busiestTask?: { localId: string; turns: number } } {
+  const counts = new Map<string, number>();
+  for (const turn of turns) {
+    const key = turn.detail.taskKey;
+    if (typeof key === "string") counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  let best: { localId: string; turns: number } | undefined;
+  for (const task of tasks) {
+    const used = task.taskKey ? (counts.get(task.taskKey) ?? 0) : 0;
+    if (used > 0 && (!best || used > best.turns)) best = { localId: task.localId, turns: used };
+  }
+  return best ? { busiestTask: best } : {};
+}
+
 /** Plans, newest first, with progress (no tasks or events). */
 export function listPlanSummaries(
   workspaceDir: string,
@@ -246,6 +294,7 @@ export function listPlanSummaries(
         updatedAt: plan.updatedAt,
         progress: progressOf(views),
         paused: supervision.state(plan.id).paused,
+        supervisorState: readSupervisorStatus(plans, plan.id, Date.now()).state,
         openQuestions: supervision.questions(plan.id, "open").length,
       };
     });
@@ -306,10 +355,13 @@ export function readPlanView(
       paused: state.paused,
       ...(state.pausedBy ? { pausedBy: state.pausedBy } : {}),
       supervisor: {
+        ...readSupervisorStatus(plans, plan.id, Date.now()),
         turns: state.turnCount,
         maxTurns: settings.maxSupervisorTurns,
         maxTurnsPerTask: settings.maxTurnsPerTask,
         maxAutoRetries: settings.maxAutoRetries,
+        ...busiestTask(plans.eventsOfKind(plan.id, "supervisor_turn"), planTasks),
+        instructions: supervision.instructions(plan.id).map(instructionView),
       },
       questions: supervision.questions(plan.id).map((question) => {
         const localId = question.taskKey ? localIdOf.get(question.taskKey) : undefined;

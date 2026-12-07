@@ -46,7 +46,15 @@ function plan(overrides: Partial<PlanView> = {}): PlanView {
     openQuestions: 1,
     goal: "Retry failed checkout calls",
     contract: "Use RetryPolicy.",
-    supervisor: { turns: 3, maxTurns: 10, maxTurnsPerTask: 3, maxAutoRetries: 2 },
+    supervisorState: "waiting_for_answer",
+    supervisor: {
+      state: "waiting_for_answer",
+      turns: 3,
+      maxTurns: 10,
+      maxTurnsPerTask: 3,
+      maxAutoRetries: 2,
+      instructions: [],
+    },
     questions: [question()],
     warnings: [],
     tasks: [
@@ -115,7 +123,10 @@ test("free text is sent as the answer, and an empty box cannot be sent", async (
   await page.render(createElement(PlanDetailView, { planId: "plan_1" }));
   const send = page.button("Send answer")!;
   expect(send.disabled).toBe(true);
-  await page.type(page.body.querySelector("textarea"), "Use the old key, then retry");
+  await page.type(
+    page.body.querySelector("[data-question='7'] textarea"),
+    "Use the old key, then retry",
+  );
   expect(page.button("Send answer")!.disabled).toBe(false);
   await page.click(page.button("Send answer"));
   expect(page.writes()).toEqual([
@@ -176,7 +187,11 @@ test("Pause supervisor posts to pause, and a paused plan offers Resume", async (
   let paused = false;
   page = new AssistantHarness(
     server(
-      () => plan({ paused }),
+      () =>
+        plan({
+          paused,
+          supervisor: { ...plan().supervisor, state: paused ? "paused" : "waiting_for_answer" },
+        }),
       (url) => {
         paused = url.endsWith("/pause");
         return Response.json({ paused });
@@ -189,7 +204,7 @@ test("Pause supervisor posts to pause, and a paused plan offers Resume", async (
   expect(page.writes().at(-1)).toMatchObject({ url: "/api/plans/plan_1/pause", method: "POST" });
   await page.settle();
   expect(page.body.textContent).toContain("paused");
-  expect(page.body.querySelector("[data-testid=supervisor-usage]")?.textContent).toContain(
+  expect(page.body.querySelector("[data-testid=supervisor-state-line]")?.textContent).toContain(
     "no retries or turns until resumed",
   );
   await page.click(page.button("Resume supervisor"));
@@ -200,7 +215,7 @@ test("the page shows the turn count against the cap", async () => {
   page = new AssistantHarness(server(() => plan()));
   await page.render(createElement(PlanDetailView, { planId: "plan_1" }));
   expect(page.body.querySelector("[data-testid=supervisor-usage]")?.textContent).toContain(
-    "Supervisor: 3 of 10 turns used",
+    "3 of 10 turns used",
   );
 });
 
@@ -289,6 +304,7 @@ test("the list flags paused plans and open questions", () => {
           updatedAt: NOW,
           progress: { total: 2, done: 1, settled: 1 },
           paused: true,
+          supervisorState: "paused",
           openQuestions: 2,
         },
       ],
@@ -460,4 +476,221 @@ test("the timeline describes conformance and report events", () => {
   expect(describeEvent(event("report_written", { outcome: "blocked" }))).toBe(
     "Final report written (blocked)",
   );
+});
+
+// ---- the supervisor panel -----------------------------------------------------
+
+function withState(
+  state: PlanView["supervisor"]["state"],
+  extra: Partial<PlanView["supervisor"]> = {},
+  overrides: Partial<PlanView> = {},
+): PlanView {
+  const base = plan();
+  return plan({
+    supervisor: { ...base.supervisor, state, ...extra },
+    paused: state === "paused",
+    ...overrides,
+  });
+}
+
+const stateOf = (page: AssistantHarness) =>
+  page.body.querySelector("[data-testid=supervisor-state]")!;
+
+test("the panel names each supervisor state", async () => {
+  const cases: Array<[PlanView, string, string]> = [
+    [withState("idle"), "idle", "Nothing needs it"],
+    [
+      withState("running", { detail: "api (failure)" }),
+      "running a turn",
+      "Working on api (failure)",
+    ],
+    [withState("waiting_for_answer"), "waiting for you", "Waiting for your answer"],
+    [withState("paused"), "paused", "Paused"],
+    [withState("usage_limited", { until: NOW + HOUR }), "usage-limited", "Usage-limited until"],
+  ];
+  for (const [view, pill, line] of cases) {
+    page = new AssistantHarness(server(() => view));
+    await page.render(createElement(PlanDetailView, { planId: "plan_1" }));
+    expect(stateOf(page).textContent).toContain(pill);
+    expect(page.body.querySelector("[data-testid=supervisor-state-line]")?.textContent).toContain(
+      line,
+    );
+    await page.close();
+    page = undefined;
+  }
+});
+
+test("the panel explains the supervisor, lists its latest actions, and shows the per-task cap when close", async () => {
+  page = new AssistantHarness(
+    server(() =>
+      withState(
+        "idle",
+        { busiestTask: { localId: "api", turns: 2 } },
+        {
+          events: [
+            event("task_started", { localId: "api" }, "worker"),
+            event("supervisor_retry", { localId: "api", reason: "flaky stub" }),
+            event("retry_scheduled", { localId: "ui", reason: "temporary failure" }, "rules"),
+          ],
+        },
+      ),
+    ),
+  );
+  await page.render(createElement(PlanDetailView, { planId: "plan_1" }));
+  const panel = page.body.querySelector("[data-testid=supervisor-panel]")!;
+  expect(panel.textContent).toContain("retries, reviews and asks when unsure");
+  expect(panel.textContent).toContain("api: 2 of 3 turns for one task");
+  const actions = [...panel.querySelectorAll("[data-supervisor-action]")];
+  expect(actions.map((row) => row.getAttribute("data-supervisor-action"))).toEqual([
+    "retry_scheduled",
+    "supervisor_retry",
+  ]);
+  expect(actions[1]!.textContent).toContain("Supervisor retried api — flaky stub");
+  // Pause/Resume lives in the panel now.
+  expect(panel.textContent).toContain("Pause supervisor");
+});
+
+test("the per-task cap stays out of the panel until a task is close to it", async () => {
+  page = new AssistantHarness(
+    server(() => withState("idle", { busiestTask: { localId: "api", turns: 1 } })),
+  );
+  await page.render(createElement(PlanDetailView, { planId: "plan_1" }));
+  expect(page.body.querySelector("[data-testid=supervisor-usage]")?.textContent).not.toContain(
+    "for one task",
+  );
+});
+
+test("an instruction is posted trimmed, and the box clears", async () => {
+  page = new AssistantHarness(server(() => withState("idle")));
+  await page.render(createElement(PlanDetailView, { planId: "plan_1" }));
+  const send = page.button("Send instruction")!;
+  expect(send.disabled).toBe(true);
+  const box = page.body.querySelector("textarea[aria-label='Instruct the supervisor']");
+  await page.type(box, "  retry api first  ");
+  await page.click(page.button("Send instruction"));
+  expect(page.writes()).toEqual([
+    {
+      url: "/api/plans/plan_1/instruct",
+      method: "POST",
+      body: { message: "retry api first" },
+    },
+  ]);
+  expect(
+    (
+      page.body.querySelector(
+        "textarea[aria-label='Instruct the supervisor']",
+      ) as HTMLTextAreaElement
+    ).value,
+  ).toBe("");
+});
+
+test("a refused instruction shows the server's message", async () => {
+  page = new AssistantHarness(
+    server(
+      () => withState("idle"),
+      () => Response.json({ error: "plan plan_1 is paused; resume it" }, { status: 409 }),
+    ),
+  );
+  await page.render(createElement(PlanDetailView, { planId: "plan_1" }));
+  await page.type(
+    page.body.querySelector("textarea[aria-label='Instruct the supervisor']"),
+    "do it",
+  );
+  await page.click(page.button("Send instruction"));
+  expect(page.body.querySelector("[role=alert]")?.textContent).toBe(
+    "plan plan_1 is paused; resume it",
+  );
+});
+
+test("instructing needs act access, and a paused plan asks to resume first", async () => {
+  page = new AssistantHarness(server(() => withState("idle")));
+  await page.render(withAccess("read"));
+  const box = page.body.querySelector("textarea[aria-label='Instruct the supervisor']")!;
+  expect((box as HTMLTextAreaElement).disabled).toBe(true);
+  expect(page.button("Send instruction")!.title).toBe(READ_ONLY_HINT);
+  await page.close();
+  page = new AssistantHarness(server(() => withState("idle")));
+  await page.render(withAccess("act"));
+  expect(
+    (
+      page.body.querySelector(
+        "textarea[aria-label='Instruct the supervisor']",
+      ) as HTMLTextAreaElement
+    ).disabled,
+  ).toBe(false);
+  await page.close();
+  page = new AssistantHarness(server(() => withState("paused")));
+  await page.render(withAccess("act"));
+  const paused = page.body.querySelector(
+    "textarea[aria-label='Instruct the supervisor']",
+  ) as HTMLTextAreaElement;
+  expect(paused.disabled).toBe(true);
+  expect(paused.title).toContain("Resume the supervisor");
+});
+
+test("the reply appears under its instruction, a pending one says it is waiting", async () => {
+  page = new AssistantHarness(
+    server(() =>
+      withState("idle", {
+        instructions: [
+          {
+            id: 1,
+            actor: "mcp",
+            message: "retry api",
+            at: NOW - HOUR,
+            handledAt: NOW - HOUR + 1000,
+            reply: "Retried api: flaky stub.",
+          },
+          { id: 2, actor: "dashboard:local", message: "then add a docs task", at: NOW },
+        ],
+      }),
+    ),
+  );
+  await page.render(createElement(PlanDetailView, { planId: "plan_1" }));
+  const first = page.body.querySelector("[data-instruction='1']")!;
+  expect(first.textContent).toContain("retry api");
+  expect(first.querySelector("[data-testid=instruction-reply]")?.textContent).toContain(
+    "Retried api: flaky stub.",
+  );
+  const second = page.body.querySelector("[data-instruction='2']")!;
+  expect(second.querySelector("[data-testid=instruction-reply]")).toBeNull();
+  expect(second.textContent).toContain("waiting for the next turn");
+});
+
+test("the timeline describes instructions and replies", () => {
+  expect(describeEvent(event("instruction", { message: "retry api" }, "mcp"))).toBe(
+    "mcp instructed the supervisor: retry api",
+  );
+  expect(describeEvent(event("instruction_reply", { reason: "Retried api." }))).toBe(
+    "Supervisor replied — Retried api.",
+  );
+});
+
+test("the list badges an active plan's supervisor state", () => {
+  const row = (supervisorState: PlanView["supervisor"]["state"], status: PlanView["status"]) =>
+    renderToStaticMarkup(
+      createElement(PlansTable, {
+        plans: [
+          {
+            id: "plan_1",
+            title: "Checkout retries",
+            status,
+            createdBy: "cli",
+            createdAt: NOW - HOUR,
+            updatedAt: NOW,
+            progress: { total: 2, done: 1, settled: 1 },
+            paused: supervisorState === "paused",
+            supervisorState,
+            openQuestions: 0,
+          },
+        ],
+        now: NOW,
+      }),
+    );
+  expect(row("running", "active")).toContain("running a turn");
+  expect(row("waiting_for_answer", "active")).toContain("waiting for you");
+  expect(row("paused", "active")).toContain("paused");
+  expect(row("usage_limited", "active")).toContain("usage-limited");
+  expect(row("idle", "active")).not.toContain('data-testid="supervisor-badge"');
+  expect(row("inactive", "completed")).not.toContain('data-testid="supervisor-badge"');
 });
