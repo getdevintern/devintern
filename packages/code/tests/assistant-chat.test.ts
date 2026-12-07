@@ -517,6 +517,21 @@ describe("assistant service", () => {
     expect(assistant.store.getChat("c1")?.sessionId).toBe("s2");
   });
 
+  test("a replacement session gets the chat's plan context again", async () => {
+    const fake = fakeHarness([
+      { events: TEXT_RUN },
+      { events: [{ type: "error", message: "No conversation found with session ID: s1" }] },
+      { events: [{ type: "done" }] },
+    ]);
+    const assistant = service(fake);
+    const first = request("c1", "why is it blocked?", "u1");
+    await assistant.startTurn({ ...first, context: { kind: "plan", planId: "plan_1" } }).text();
+    // Follow-ups carry no context: the UI sends it with the first message only.
+    await assistant.startTurn(request("c1", "retry it", "u2")).text();
+    expect(fake.calls[1].prompt).toBe("retry it");
+    expect(fake.calls[2].prompt).toContain("asking about plan plan_1");
+  });
+
   test("the paused gate refuses without starting a harness", async () => {
     const until = Date.now() + 3_600_000;
     const fake = fakeHarness([]);

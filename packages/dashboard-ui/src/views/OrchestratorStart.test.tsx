@@ -91,6 +91,23 @@ test("the composer is disabled with a setup link without an assistant", async ()
   }
 });
 
+test("a failed status probe is not reported as a missing setup", async () => {
+  for (const status of [
+    () => Response.json({ error: "boom" }, { status: 502 }),
+    (): Response => {
+      throw new TypeError("fetch failed");
+    },
+  ]) {
+    page = new AssistantHarness(backend(status));
+    await page.render(createElement(OrchestratorComposer));
+    expect(textarea().disabled).toBe(true);
+    expect(reason()?.textContent).toBe("Could not reach the assistant.");
+    expect(reason()?.querySelector("a")).toBeNull();
+    await page.close();
+    page = undefined;
+  }
+});
+
 test("the composer names the access it lacks", async () => {
   for (const [level, expected] of [
     ["read", "read-only access"],

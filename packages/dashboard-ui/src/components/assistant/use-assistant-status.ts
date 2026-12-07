@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { fetchAssistantStatus } from "@/lib/assistant-api";
+import { AssistantNotServedError, fetchAssistantStatus } from "@/lib/assistant-api";
 import type { AssistantStatus } from "@/lib/assistant-api";
 
 /** Slow re-check while the drawer is open (limits reset, harnesses get installed). */
@@ -9,6 +9,8 @@ export const STATUS_POLL_MS = 60_000;
 interface StatusState {
   status: AssistantStatus | null;
   error: string | null;
+  /** The last probe found no assistant on this dashboard (404). */
+  notServed: boolean;
   refresh: () => void;
 }
 
@@ -22,6 +24,7 @@ interface StatusState {
 export function useAssistantStatus(open: boolean): StatusState {
   const [status, setStatus] = useState<AssistantStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notServed, setNotServed] = useState(false);
   const seq = useRef(0);
 
   const refresh = useCallback(() => {
@@ -31,10 +34,12 @@ export function useAssistantStatus(open: boolean): StatusState {
         if (current !== seq.current) return;
         setStatus(next);
         setError(null);
+        setNotServed(false);
       })
       .catch((cause: unknown) => {
         if (current !== seq.current) return;
         setError(cause instanceof Error ? cause.message : String(cause));
+        setNotServed(cause instanceof AssistantNotServedError);
       });
   }, []);
 
@@ -54,5 +59,5 @@ export function useAssistantStatus(open: boolean): StatusState {
     return () => clearTimeout(timer);
   }, [open, limitedUntil, refresh]);
 
-  return { status, error, refresh };
+  return { status, error, notServed, refresh };
 }
