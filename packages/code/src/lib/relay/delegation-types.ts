@@ -9,6 +9,7 @@ import type { AgentSessionStore } from "../state/agent-sessions";
 import type { RunRecord } from "../state/run-recorder";
 import type { AgentSessionApi } from "../trackers/linear/agent-session";
 import type { RoutableTask } from "../workspace/router";
+import type { TaskClaim } from "../workspace/task-claims";
 
 /** The tracker source one delegation runs through. */
 export interface DelegationSource {
@@ -23,18 +24,23 @@ export interface DelegationSource {
   execute(
     taskKey: string,
     routable: RoutableTask,
-    onUnrouted: (reason: "ambiguous" | "unrouted") => void,
+    hooks: {
+      onUnrouted: (reason: "ambiguous" | "unrouted") => void;
+      isCancelled: () => boolean;
+    },
   ): Promise<TaskPollOutcome>;
+  /** The queued or running run of a task, whichever path started it. */
+  activeRun?: (taskKey: string) => TaskClaim | undefined;
   isTaskActionedUnchanged?: (taskKey: string, updated?: string) => Promise<boolean>;
   heldTaskKeys?: () => ReadonlySet<string>;
 }
 
 export interface DelegationHandlerOptions {
   store: AgentSessionStore;
-  /** The Linear source of a team (`undefined`: the only one), or `null`. */
-  source(team: string | undefined): DelegationSource | null;
-  /** The newest run of a task. */
-  latestRun(taskKey: string): RunRecord | undefined;
+  /** The Linear sources of a team (`undefined`: all of them). */
+  sources(team: string | undefined): DelegationSource[];
+  /** A team's runs of a task, newest first. */
+  taskRuns(taskKey: string, team: string): RunRecord[];
   isAgentPrOpen(slug: string, prNumber: number): boolean;
   /** Absent without GitHub credentials. */
   addressPr?: (
@@ -50,10 +56,19 @@ export interface DelegationHandlerOptions {
 
 /** Source and session access for an envelope or row; `null` means ignore it. */
 export function connectSession(
-  options: Pick<DelegationHandlerOptions, "source">,
+  options: Pick<DelegationHandlerOptions, "sources">,
   team: string | undefined,
 ): { source: DelegationSource; api: AgentSessionApi } | null {
-  const source = options.source(team);
-  const api = source?.api();
+  const [source, ...others] = options.sources(team);
+  const api = others.length === 0 ? source?.api() : null;
   return source && api ? { source, api } : null;
+}
+
+/** The newest run of a task that could have produced code (not an estimation). */
+export function latestWorkRun(
+  options: Pick<DelegationHandlerOptions, "taskRuns">,
+  taskKey: string,
+  team: string,
+): RunRecord | undefined {
+  return options.taskRuns(taskKey, team).find((run) => run.origin !== "estimate");
 }

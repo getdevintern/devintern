@@ -18,7 +18,7 @@ import type { RunRecord } from "../src/lib/state/run-recorder";
 import { finishTaskRun } from "../src/lib/state/task-run";
 import { WebhookQueue } from "../src/lib/state/webhook-queue";
 import { WorkerState } from "../src/lib/state/worker-state";
-import { reportAgentSessionStarted } from "../src/lib/task/agent-session-report";
+import { reportAgentSessionStarted, shortReason } from "../src/lib/task/agent-session-report";
 import { createAgentSessionApi } from "../src/lib/trackers/linear/agent-session";
 import type { AgentSessionApi } from "../src/lib/trackers/linear/agent-session";
 
@@ -52,7 +52,8 @@ describe("delegation handlers", () => {
   let activities: LinearAgentActivityContent[];
   let triggers: DashboardFeedbackTrigger[];
   let prompts: LinearAgentPrompt[];
-  let run: Partial<RunRecord> | undefined;
+  let runs: Array<Partial<RunRecord>>;
+  let delegated: boolean;
 
   beforeEach(() => {
     store = new AgentSessionStore(dbPath);
@@ -60,7 +61,8 @@ describe("delegation handlers", () => {
     activities = [];
     triggers = [];
     prompts = [];
-    run = undefined;
+    runs = [];
+    delegated = true;
   });
 
   afterEach(() => store.close());
@@ -71,6 +73,7 @@ describe("delegation handlers", () => {
       activities.push(content);
     },
     prompts: async () => prompts,
+    isDelegated: async () => delegated,
   };
 
   function handlers(
@@ -84,19 +87,21 @@ describe("delegation handlers", () => {
   ) {
     const deps: DelegationHandlerOptions = {
       store,
-      source: () => ({
-        team: "",
-        api: () => (options.oauth === false ? null : api),
-        getTask: async (key) => ({ key, labels: [] }),
-        execute: async (key, routable, onUnrouted) => {
-          events.push(`execute:${key}:${routable.labels.length} labels`);
-          if (options.unrouted) onUnrouted("unrouted");
-          const result = options.result ?? true;
-          return typeof result === "function" ? result() : result;
+      sources: () => [
+        {
+          team: "",
+          api: () => (options.oauth === false ? null : api),
+          getTask: async (key) => ({ key, labels: [] }),
+          execute: async (key, routable, { onUnrouted }) => {
+            events.push(`execute:${key}:${routable.labels.length} labels`);
+            if (options.unrouted) onUnrouted("unrouted");
+            const result = options.result ?? true;
+            return typeof result === "function" ? result() : result;
+          },
+          isTaskActionedUnchanged: async () => options.actioned ?? false,
         },
-        isTaskActionedUnchanged: async () => options.actioned ?? false,
-      }),
-      latestRun: () => run as RunRecord | undefined,
+      ],
+      taskRuns: () => runs as RunRecord[],
       isAgentPrOpen: (slug, number) => slug === "acme/webapp" && number === 7,
       addressPr: async (_slug, _number, trigger) => {
         triggers.push(trigger);
@@ -171,7 +176,7 @@ describe("delegation handlers", () => {
   const prompted = () => envelope({ eventType: "task.prompted" });
 
   test("a reply goes to the issue's open pull request once", async () => {
-    run = { status: "succeeded", prUrl: PR_URL };
+    runs = [{ status: "succeeded", prUrl: PR_URL }];
     prompts = [reply()];
     const target = handlers();
     await target.promptTask(prompted());
@@ -189,13 +194,13 @@ describe("delegation handlers", () => {
   });
 
   test("a reply during a run waits and is applied afterwards", async () => {
-    run = { status: "in_progress" };
+    runs = [{ status: "in_progress" }];
     prompts = [reply()];
     const target = handlers();
     await target.promptTask(prompted());
     expect(triggers).toEqual([]);
 
-    run = { status: "succeeded", prUrl: PR_URL };
+    runs = [{ status: "succeeded", prUrl: PR_URL }];
     await target.drain();
     expect(triggers).toHaveLength(1);
   });
@@ -205,6 +210,37 @@ describe("delegation handlers", () => {
     await handlers().promptTask(prompted());
     expect(events).toEqual(["elicitation"]);
     expect(triggers).toEqual([]);
+  });
+
+  test("a reply finds the open pull request behind newer runs without one", async () => {
+    runs = [
+      { status: "in_progress", origin: "estimate" },
+      { status: "failed", origin: "task" },
+      { status: "succeeded", origin: "task", prUrl: PR_URL },
+    ];
+    prompts = [reply()];
+    await handlers().promptTask(prompted());
+    expect(triggers).toHaveLength(1);
+  });
+
+  test("a reply on a GitLab merge request says replies are not supported there", async () => {
+    const url = "https://gitlab.com/acme/webapp/-/merge_requests/3";
+    runs = [{ status: "succeeded", prUrl: url }];
+    prompts = [reply()];
+    await handlers().promptTask(prompted());
+    expect(activities).toEqual([
+      {
+        type: "elicitation",
+        body: `DevIntern can apply replies to GitHub pull requests only. Comment on ${url} instead.`,
+      },
+    ]);
+  });
+
+  test("a mention on an issue that is not delegated starts nothing", async () => {
+    delegated = false;
+    await deliver(handlers());
+    expect(events).toEqual(["thought", "elicitation"]);
+    expect(store.listPending()).toEqual([]);
   });
 
   test("a stop request drops the pending delegation", async () => {
@@ -282,6 +318,16 @@ describe("relay delegation dispatch", () => {
 });
 
 describe("run activities", () => {
+  test("local paths never reach Linear", () => {
+    expect(
+      shortReason("git: cannot lock '/home/sam/.devintern/worktrees/a/.git' for origin/main"),
+    ).toBe("git: cannot lock '<path>' for origin/main");
+    expect(shortReason("spawn ~/bin/agent failed at file:///tmp/x see https://a.dev/b/c")).toBe(
+      "spawn <path> failed at <path> see https://a.dev/b/c",
+    );
+    expect(shortReason(String.raw`cannot open C:\Users\sam\repo`)).toBe("cannot open <path>");
+  });
+
   const originalFetch = globalThis.fetch;
   const keys = ["TASK_TRACKER", "DEVINTERN_WORKSPACE_DIR", "WEBHOOK_QUEUE_DB"] as const;
   let saved: Record<string, string | undefined>;

@@ -13,9 +13,10 @@ import type { Acquirer } from "../../worker";
 import type { WorkspaceConfig } from "./config";
 import { teamTrackerEnv } from "./env";
 import { createGatedFleetTaskExecutor, resolveActionedSource } from "./fleet-executor";
-import type { RepoManagerLike } from "./fleet-executor";
+import type { FleetExecutorDeps, RepoManagerLike } from "./fleet-executor";
 import type { RelayTaskSourceRuntime } from "./fleet-event-acquirers";
 import type { openWorkspaceState } from "./state";
+import { findTaskClaim } from "./task-claims";
 import type { WorkerReloadRegistry } from "./worker-runtime";
 
 export interface FleetDelegationOptions {
@@ -30,6 +31,8 @@ export interface FleetDelegationOptions {
   intervalSeconds: number;
   workerLabel?: string;
   verbose?: boolean;
+  /** Injected for tests; the fleet executor's defaults otherwise. */
+  runTask?: FleetExecutorDeps["runTask"];
 }
 
 /** `null` without a Linear tracker source (sources are fixed at startup). */
@@ -50,7 +53,7 @@ export function buildFleetDelegation(options: FleetDelegationOptions) {
             : { ...process.env, DEVINTERN_WORKSPACE_DIR: workspaceDir },
         ),
       getTask: async (taskKey) => getTracker!().getTask(taskKey),
-      execute: (taskKey, routable, onUnrouted) =>
+      execute: (taskKey, routable, hooks) =>
         createGatedFleetTaskExecutor(
           {
             config,
@@ -60,30 +63,33 @@ export function buildFleetDelegation(options: FleetDelegationOptions) {
             team,
             actionedSource: resolveActionedSource(config, team),
             supervisor: options.supervisor,
+            runTask: options.runTask,
           },
           {
             source: team ? `delegation:linear:${team.name}` : "delegation:linear",
             dependencyGate: source.dependencyGate,
-            onUnrouted,
+            ...hooks,
           },
         )(taskKey, routable),
       isTaskActionedUnchanged: source.isTaskActionedUnchanged,
       heldTaskKeys: source.heldTaskKeys,
+      activeRun: (taskKey) => findTaskClaim(workspaceDir, team?.name, taskKey),
     };
   };
 
   const handlers = createDelegationHandlers({
     store,
-    source: (team) => {
-      const matches = options.sources.filter(
-        (source) =>
-          source.tracker === "linear" &&
-          source.getTracker &&
-          (team === undefined || source.team?.name === team),
-      );
-      return matches.length === 1 ? toSource(matches[0]!) : null;
-    },
-    latestRun: (taskKey) => runs.latestRunBy("task_key", [taskKey]).get(taskKey),
+    sources: (team) =>
+      options.sources
+        .filter(
+          (source) =>
+            source.tracker === "linear" &&
+            source.getTracker &&
+            (team === undefined || source.team?.name === team),
+        )
+        .map(toSource),
+    taskRuns: (taskKey, team) =>
+      runs.listRuns({ taskKey }).filter((run) => (run.team ?? "") === team),
     isAgentPrOpen: (slug, prNumber) =>
       state.workerState.listOpenAgentPrs(slug).some((pr) => pr.prNumber === prNumber),
     addressPr: options.addressPr,

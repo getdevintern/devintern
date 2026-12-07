@@ -78,6 +78,10 @@ export class LinearTaskTrackerClient implements TaskTrackerClient {
     await this.linearClient.createAgentActivity(agentSessionId, content);
   }
 
+  async isIssueDelegatedToViewer(issueKey: string): Promise<boolean> {
+    return this.linearClient.isIssueDelegatedToViewer(issueKey);
+  }
+
   async getAgentSessionPrompts(agentSessionId: string): Promise<LinearAgentPrompt[]> {
     return this.linearClient.getAgentSessionPrompts(agentSessionId);
   }

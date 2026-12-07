@@ -946,7 +946,7 @@ export class TaskPollingAcquirer implements Acquirer {
     // would be a duplicate run of the same ticket.
     if (heldSkips.length > 0) {
       console.log(
-        `⏭️  [${this.name}] skipping ${heldSkips.join(", ")} (a scheduled retry owns it; re-checking once it settles)`,
+        `⏭️  [${this.name}] skipping ${heldSkips.join(", ")} (another run or a scheduled retry owns it; re-checking once it settles)`,
       );
     }
 

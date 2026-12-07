@@ -16,7 +16,7 @@ import { TaskNotFoundError } from "../../types/task-tracker";
 import type { AgentSessionApi } from "../trackers/linear/agent-session";
 import { toRoutableTask } from "../workspace/router";
 import type { RelayEnvelope } from "./acquirer";
-import { connectSession } from "./delegation-types";
+import { connectSession, latestWorkRun } from "./delegation-types";
 import type { DelegationHandlerOptions, DelegationSource } from "./delegation-types";
 import { createSessionReplyHandlers } from "./session-reply-handlers";
 
@@ -29,10 +29,13 @@ export function createDelegationHandlers(options: DelegationHandlerOptions) {
   const running = new Set<string>();
   const replies = createSessionReplyHandlers(options);
 
+  const pullRequestOf = ({ taskKey, team }: AgentSession) =>
+    options.taskRuns(taskKey, team).find((run) => run.prUrl)?.prUrl;
+
   const answer = async (
     api: AgentSessionApi,
     sessionId: string,
-    type: "response" | "error",
+    type: "response" | "error" | "elicitation",
     body: string,
   ) => {
     store.settle(sessionId);
@@ -46,9 +49,10 @@ export function createDelegationHandlers(options: DelegationHandlerOptions) {
   /** Turn a run result into the activity the run itself could not post. */
   const settleResult = async (
     api: AgentSessionApi,
-    { sessionId, taskKey }: AgentSession,
+    session: AgentSession,
     result: TaskPollOutcome,
   ) => {
+    const { sessionId, taskKey, team } = session;
     // The run answered the session itself.
     if (store.get(sessionId)?.status !== "pending") return;
     if (result === "waiting") {
@@ -71,7 +75,7 @@ export function createDelegationHandlers(options: DelegationHandlerOptions) {
         "The run stopped before it finished; see the DevIntern worker log.",
       );
     } else if (result === true) {
-      const url = options.latestRun(taskKey)?.prUrl;
+      const url = latestWorkRun(options, taskKey, team)?.prUrl;
       await answer(api, sessionId, "response", url ? `Done. Pull request: ${url}` : "Done.");
     }
     // "interrupted": the worker is stopping; retried after restart.
@@ -79,10 +83,24 @@ export function createDelegationHandlers(options: DelegationHandlerOptions) {
 
   /** Run the delegated issue through the source's executor. */
   const start = async (source: DelegationSource, api: AgentSessionApi, session: AgentSession) => {
-    const { sessionId, taskKey } = session;
+    const { sessionId, taskKey, team } = session;
+    // A mention opens a session too; only a delegated issue is implemented.
+    if (!(await api.isDelegated(taskKey))) {
+      await answer(
+        api,
+        sessionId,
+        "elicitation",
+        "DevIntern only starts work on issues delegated to it. Delegate this issue to have it " +
+          "implemented.",
+      );
+      return;
+    }
     const task = await source.getTask(taskKey);
-    if (await source.isTaskActionedUnchanged?.(taskKey, task.updated)) {
-      const url = options.latestRun(taskKey)?.prUrl;
+    const actioned = await source.isTaskActionedUnchanged?.(taskKey, task.updated);
+    // Stopped, or picked up by another path, while Linear was being read.
+    if (store.get(sessionId)?.status !== "pending" || source.activeRun?.(taskKey)) return;
+    if (actioned) {
+      const url = pullRequestOf(session);
       await answer(
         api,
         sessionId,
@@ -100,8 +118,12 @@ export function createDelegationHandlers(options: DelegationHandlerOptions) {
       labels: task.labels ?? [],
       components: task.components ?? [],
     });
-    const result = await source.execute(taskKey, routable, (reason) => {
-      unrouted = reason;
+    const result = await source.execute(taskKey, routable, {
+      onUnrouted: (reason) => {
+        unrouted = reason;
+      },
+      // A newer delegation of the issue takes the queued run over.
+      isCancelled: () => !store.pendingForTask(taskKey, team),
     });
     if (!unrouted) return settleResult(api, session, result);
     await answer(
@@ -127,8 +149,8 @@ export function createDelegationHandlers(options: DelegationHandlerOptions) {
       return;
     }
     // Another path is running it; that run reports into this session.
-    if (source.heldTaskKeys?.().has(taskKey)) return;
-    if (options.latestRun(taskKey)?.status === "in_progress") return;
+    if (source.heldTaskKeys?.().has(taskKey) || source.activeRun?.(taskKey)) return;
+    if (latestWorkRun(options, taskKey, session.team)?.status === "in_progress") return;
 
     running.add(sessionId);
     try {
@@ -145,6 +167,25 @@ export function createDelegationHandlers(options: DelegationHandlerOptions) {
     }
   };
 
+  /** No single source owns the delegation: say why, in the log and the session. */
+  const refuseUnowned = async (envelope: RelayEnvelope, task: string, sessionId: string) => {
+    const matches = options.sources(envelope.team);
+    if (matches.length < 2) {
+      console.warn(
+        `⚠️  [relay] ignoring delegation of ${task}: no Linear OAuth connection for it. ` +
+          "Run `devintern worker connect linear`.",
+      );
+      return;
+    }
+    const why =
+      "several Linear teams are configured and the event names none of them. " +
+      "Run `devintern worker connect linear --team <name>`.";
+    console.warn(`⚠️  [relay] ignoring delegation of ${task}: ${why}`);
+    const api = matches.map((source) => source.api()).find((candidate) => candidate !== null);
+    if (!api || !store.open(sessionId, task, "", now())) return;
+    await answer(api, sessionId, "error", `DevIntern cannot start ${task}: ${why}`);
+  };
+
   return {
     /** Record the delegation and post the first activity. Never rejects. */
     async acknowledgeDelegation(envelope: RelayEnvelope): Promise<void> {
@@ -152,13 +193,7 @@ export function createDelegationHandlers(options: DelegationHandlerOptions) {
       if (envelope.source !== "linear" || !task || !agentSession) return;
       try {
         const connection = connectSession(options, envelope.team);
-        if (!connection) {
-          console.warn(
-            `⚠️  [relay] ignoring delegation of ${task}: no Linear OAuth connection for it. ` +
-              "Run `devintern worker connect linear`.",
-          );
-          return;
-        }
+        if (!connection) return await refuseUnowned(envelope, task, agentSession);
         if (!store.open(agentSession, task, connection.source.team, now())) return;
         await connection.api.post(agentSession, {
           type: "thought",

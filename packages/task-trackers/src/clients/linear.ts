@@ -13,7 +13,11 @@
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import type { LinearClientAuth } from "../linear-oauth/resolve.ts";
-import { createLinearAgentActivity, listLinearAgentPrompts } from "./linear-agent-session.ts";
+import {
+  createLinearAgentActivity,
+  isLinearIssueDelegatedToViewer,
+  listLinearAgentPrompts,
+} from "./linear-agent-session.ts";
 import type { LinearAgentActivityContent, LinearAgentPrompt } from "./linear-agent-session.ts";
 import { mimeTypeFromFilename } from "./mime.ts";
 
@@ -163,6 +167,11 @@ export class LinearClient {
     content: LinearAgentActivityContent,
   ): Promise<void> {
     await createLinearAgentActivity(this.request.bind(this), agentSessionId, content);
+  }
+
+  /** Whether an issue (id or identifier) is delegated to the connected app. */
+  async isIssueDelegatedToViewer(issueId: string): Promise<boolean> {
+    return isLinearIssueDelegatedToViewer(this.request.bind(this), issueId);
   }
 
   /** The user messages among a session's 50 newest activities, oldest first. */

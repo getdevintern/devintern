@@ -85,8 +85,10 @@ Delegation needs the [OAuth connection](#connect-with-oauth-recommended), which 
 
 - A delegated issue does not need to match `task_query`, so no ready label is required. The label trigger keeps working.
 - Routing rules, issue dependencies, and concurrency limits still apply. A blocked issue starts once its blockers are done.
-- Reply in the agent session to change DevIntern's open GitHub pull request for the issue. A reply sent during a run is applied after it. Anyone who can reply in the session can request changes, without needing GitHub access.
-- Stopping the session cancels work that has not started; a run already in progress finishes.
+- Mentioning DevIntern on an issue that is not delegated to it starts nothing.
+- Reply in the agent session to change DevIntern's open GitHub pull request for the issue. Replies are not applied to GitLab merge requests; comment on the merge request instead. A reply sent during a run is applied after it. Anyone who can reply in the session can request changes, without needing GitHub access.
+- Stopping the session cancels delegated work that has not started; a run already in progress finishes. If the issue also matches `task_query`, remove the label too, or the worker still picks it up.
+- The first message normally appears within seconds. It can be late while the worker is very busy or retrying earlier relay events.
 
 ## Status mapping
 

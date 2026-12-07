@@ -16,17 +16,24 @@ import type { AgentSessionApi } from "../trackers/linear/agent-session";
 
 const MAX_REASON_CHARS = 300;
 
+/**
+ * Absolute, home-relative, and `file:` paths. A slash that follows a word
+ * character (URLs, `origin/main`, `src/a.ts`) is left alone.
+ */
+const LOCAL_PATH = /(?:file:\/\/|(?<![\w./\\-])(?:~|[A-Za-z]:)?[/\\](?![/\\]))[^\s'"`()<>,;:]+/g;
+
 export interface AgentSessionReportDeps {
   env?: Record<string, string | undefined>;
   dbPath?: string;
   api?: AgentSessionApi | null;
 }
 
-/** First line of a failure reason, redacted and bounded. */
+/** First line of a failure reason, without credentials or local paths, bounded. */
 export function shortReason(reason: string | undefined): string {
   const line = redactText(reason ?? "")
     .trim()
-    .split(/\r?\n/)[0]!;
+    .split(/\r?\n/)[0]!
+    .replace(LOCAL_PATH, "<path>");
   if (!line) return "see the DevIntern run log";
   return line.length > MAX_REASON_CHARS ? `${line.slice(0, MAX_REASON_CHARS)}…` : line;
 }

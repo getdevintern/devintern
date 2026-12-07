@@ -19,6 +19,8 @@ const POST_TIMEOUT_MS = 8_000;
 export interface AgentSessionApi {
   /** Post an activity. Never throws: a failure is logged and the caller carries on. */
   post(sessionId: string, content: LinearAgentActivityContent): Promise<void>;
+  /** Whether the issue is delegated to this app. */
+  isDelegated(issueKey: string): Promise<boolean>;
   /** The session's user messages, oldest first. */
   prompts(sessionId: string): Promise<LinearAgentPrompt[]>;
 }
@@ -27,7 +29,10 @@ export interface AgentSessionApiDeps {
   /** Injected for tests. */
   createClient?: (
     auth: LinearClientAuth,
-  ) => Pick<LinearTaskTrackerClient, "createAgentActivity" | "getAgentSessionPrompts">;
+  ) => Pick<
+    LinearTaskTrackerClient,
+    "createAgentActivity" | "getAgentSessionPrompts" | "isIssueDelegatedToViewer"
+  >;
   timeoutMs?: number;
 }
 
@@ -64,6 +69,7 @@ export function createAgentSessionApi(
         clearTimeout(timer);
       }
     },
+    isDelegated: (issueKey) => client.isIssueDelegatedToViewer(issueKey),
     prompts: (sessionId) => client.getAgentSessionPrompts(sessionId),
   };
 }

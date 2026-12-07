@@ -11,20 +11,38 @@ import { LINEAR_ACTOR_PREFIX } from "../review/dashboard-feedback";
 import type { AgentSessionPrompt } from "../state/agent-sessions";
 import type { AgentSessionApi } from "../trackers/linear/agent-session";
 import type { RelayEnvelope } from "./acquirer";
-import { connectSession } from "./delegation-types";
-import type { DelegationHandlerOptions } from "./delegation-types";
+import { connectSession, latestWorkRun } from "./delegation-types";
+import type { DelegationHandlerOptions, DelegationSource } from "./delegation-types";
 
 /** Clock skew allowed between a reply and its envelope timestamp. */
 const PROMPT_MATCH_SLACK_MS = 60_000;
 /** Window used when the envelope timestamp does not parse. */
 const PROMPT_FALLBACK_WINDOW_MS = 15 * 60_000;
 
-/** The open GitHub pull request of a task's newest run, if DevIntern can change it. */
-function openPullRequest(options: DelegationHandlerOptions, url: string | undefined) {
-  const match = /^https:\/\/[^/]+\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(url ?? "");
-  if (!url || !match) return null;
-  const pr = { url, slug: match[1]!, prNumber: Number(match[2]) };
-  return options.isAgentPrOpen(pr.slug, pr.prNumber) ? pr : null;
+const GITHUB_PR_URL = /^https:\/\/[^/]+\/([^/]+\/[^/]+)\/pull\/(\d+)/;
+
+/** The newest open GitHub pull request of a task that DevIntern can change. */
+function openPullRequest(options: DelegationHandlerOptions, taskKey: string, team: string) {
+  for (const { prUrl } of options.taskRuns(taskKey, team)) {
+    const match = GITHUB_PR_URL.exec(prUrl ?? "");
+    if (!prUrl || !match) continue;
+    const pr = { url: prUrl, slug: match[1]!, prNumber: Number(match[2]) };
+    if (options.isAgentPrOpen(pr.slug, pr.prNumber)) return pr;
+  }
+  return null;
+}
+
+/** What to tell a user whose reply cannot be applied to any pull request. */
+function nothingToChange(options: DelegationHandlerOptions, taskKey: string, team: string) {
+  const url = options.taskRuns(taskKey, team).find((run) => run.prUrl)?.prUrl;
+  if (url && !GITHUB_PR_URL.test(url)) {
+    return `DevIntern can apply replies to GitHub pull requests only. Comment on ${url} instead.`;
+  }
+  return (
+    `DevIntern has no active run or open pull request for ${taskKey} that it can change. ` +
+    "Delegate the issue to DevIntern to have it implemented; once its GitHub pull request " +
+    "is open, reply here with the changes you want."
+  );
 }
 
 export function createSessionReplyHandlers(options: DelegationHandlerOptions) {
@@ -35,18 +53,14 @@ export function createSessionReplyHandlers(options: DelegationHandlerOptions) {
   const sendToPullRequest = async (
     api: AgentSessionApi,
     prompt: AgentSessionPrompt,
-    url: string | undefined,
   ): Promise<void> => {
-    const { activityId, sessionId, taskKey } = prompt;
-    const pr = openPullRequest(options, url);
+    const { activityId, sessionId, taskKey, team } = prompt;
+    const pr = openPullRequest(options, taskKey, team);
     if (!pr || !options.addressPr) {
       store.finishPrompt(activityId);
       await api.post(sessionId, {
         type: "elicitation",
-        body:
-          `DevIntern has no active run or open pull request for ${taskKey} that it can change. ` +
-          "Delegate the issue to DevIntern to have it implemented; once its GitHub pull request " +
-          "is open, reply here with the changes you want.",
+        body: nothingToChange(options, taskKey, team),
       });
       return;
     }
@@ -72,15 +86,19 @@ export function createSessionReplyHandlers(options: DelegationHandlerOptions) {
 
   /** Apply one queued reply, once no run is ahead of it. */
   const applyPrompt = async (prompt: AgentSessionPrompt): Promise<void> => {
-    const { activityId, sessionId, taskKey } = prompt;
+    const { activityId, sessionId, taskKey, team } = prompt;
     if (applying.has(activityId)) return;
-    const api = connectSession(options, prompt.team || undefined)?.api;
-    if (!api) return;
+    const connection = connectSession(options, team || undefined);
+    if (!connection) return;
+    const { source, api } = connection;
     applying.add(activityId);
     try {
-      const run = options.latestRun(taskKey);
-      if (run?.status !== "in_progress" && !store.pendingForTask(taskKey, prompt.team)) {
-        await sendToPullRequest(api, prompt, run?.prUrl);
+      const unfinished =
+        source.activeRun?.(taskKey) !== undefined ||
+        latestWorkRun(options, taskKey, team)?.status === "in_progress" ||
+        store.pendingForTask(taskKey, team) !== null;
+      if (!unfinished) {
+        await sendToPullRequest(api, prompt);
       } else if (store.notePrompt(activityId, "queued")) {
         await api.post(sessionId, {
           type: "thought",
@@ -94,19 +112,31 @@ export function createSessionReplyHandlers(options: DelegationHandlerOptions) {
     }
   };
 
+  /** What a stop request leaves running, in the words the user gets back. */
+  const stopOutcome = (source: DelegationSource, { taskKey, team }: AgentSessionPrompt) => {
+    const claim = source.activeRun?.(taskKey);
+    if (claim?.started || latestWorkRun(options, taskKey, team)?.status === "in_progress") {
+      return "A run that already started cannot be stopped from Linear and will finish.";
+    }
+    const queuedElsewhere =
+      (claim && !claim.source.startsWith("delegation:")) || source.heldTaskKeys?.().has(taskKey);
+    return queuedElsewhere
+      ? "This session is stopped, but the issue is also queued by the task query or a retry. " +
+          "That run is not cancelled."
+      : "Stopped. Nothing further is queued for this session.";
+  };
+
   /** A user asked the agent to stop: drop what has not started. */
-  const stop = async (api: AgentSessionApi, prompt: AgentSessionPrompt): Promise<void> => {
+  const stop = async (
+    { source, api }: { source: DelegationSource; api: AgentSessionApi },
+    prompt: AgentSessionPrompt,
+  ): Promise<void> => {
+    // Settling is what cancels a queued delegated run.
     store.settle(prompt.sessionId);
     for (const queued of store.listQueuedPrompts()) {
       if (queued.sessionId === prompt.sessionId) store.finishPrompt(queued.activityId);
     }
-    const inProgress = options.latestRun(prompt.taskKey)?.status === "in_progress";
-    await api.post(prompt.sessionId, {
-      type: "response",
-      body: inProgress
-        ? "A run that already started cannot be stopped from Linear and will finish."
-        : "Stopped. Nothing further is queued for this session.",
-    });
+    await api.post(prompt.sessionId, { type: "response", body: stopOutcome(source, prompt) });
   };
 
   return {
@@ -136,7 +166,7 @@ export function createSessionReplyHandlers(options: DelegationHandlerOptions) {
         if (!store.queuePrompt(prompt)) continue;
         if (message.signal === "stop") {
           store.finishPrompt(message.id);
-          await stop(connection.api, prompt);
+          await stop(connection, prompt);
         } else {
           await applyPrompt(prompt);
         }

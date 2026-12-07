@@ -41,6 +41,24 @@ export async function createLinearAgentActivity(
   }
 }
 
+/** Whether the issue's delegate is the token's own (app) user. */
+export async function isLinearIssueDelegatedToViewer(
+  request: LinearRequest,
+  issueId: string,
+): Promise<boolean> {
+  const data = await request<{
+    viewer: { id: string };
+    issue: { delegate: { id: string } | null };
+  }>(
+    `query IssueDelegate($id: String!) {
+      viewer { id }
+      issue(id: $id) { delegate { id } }
+    }`,
+    { id: issueId },
+  );
+  return data.issue.delegate?.id === data.viewer.id;
+}
+
 export async function listLinearAgentPrompts(
   request: LinearRequest,
   agentSessionId: string,
