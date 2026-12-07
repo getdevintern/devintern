@@ -39,7 +39,7 @@ import { selectAssistantHarness, workerHarnessChain, workspaceFileView } from ".
 import type { AssistantWorkspaceView } from "./selection";
 import { AssistantChatStore, ChatKindConflictError, chatTitle } from "./store";
 import type { AssistantChat, NewChatKind } from "./store";
-import { workspaceSubjectResolver } from "./subject";
+import { isSubjectWireContext, workspaceSubjectResolver } from "./subject";
 import { assistantPolicy } from "./turn-policy";
 import type { ChatSubject, SubjectResolver } from "./subject";
 import { messageText } from "./ui-message";
@@ -194,7 +194,7 @@ export class AssistantService {
    * The kind and subject of the chat a request goes to: the stored ones for
    * an existing chat (a later message's context never changes them), else
    * from the message's page context, validated. A run, PR or automation
-   * context makes a page chat; no context, or the workspace, a workspace chat.
+   * context makes a page chat; anything else (or no context) a workspace chat.
    */
   chatTarget(request: Pick<ChatRequest, "chatId" | "context">): TargetOutcome {
     const stored = this.store.getChat(request.chatId);
@@ -210,7 +210,7 @@ export class AssistantService {
       };
     }
     const context = request.context;
-    if (!context || context.kind === "workspace") {
+    if (!context || !isSubjectWireContext(context)) {
       return { ok: true, target: { kind: "workspace", subject: null, existing: false } };
     }
     const resolved = this.subjects.resolve(context);
@@ -430,6 +430,7 @@ export class AssistantService {
         skills: this.installSkills(chat.cwd, target.subject ? PAGE_CHAT_SKILLS : ASSISTANT_SKILLS),
         autoApply: view.settings.autoApply === true,
         ...(pageContext ? { pageContext } : {}),
+        ...(request.context ? { context: request.context } : {}),
         ...(target.subject ? { subject: target.subject } : {}),
         ...(target.checkoutPath ? { subjectCheckout: target.checkoutPath } : {}),
         ...(history && history.length > 0 ? { history } : {}),
@@ -438,7 +439,7 @@ export class AssistantService {
       let outcome: AttemptOutcome;
       if (resumable) {
         outcome = await this.attempt(turn, context, {
-          prompt: buildResumedTurnPrompt(userText, pageContext),
+          prompt: buildResumedTurnPrompt(userText, pageContext, request.context),
           resumeSessionId: resumable,
         });
         if (outcome === "resume-failed") {

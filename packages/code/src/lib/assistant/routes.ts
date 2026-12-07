@@ -29,7 +29,7 @@ import type {
 import { parseApplyEdits } from "./proposal-actions";
 import type { AssistantService } from "./service";
 import type { AssistantChat } from "./store";
-import { parseWireContext, repoSlugsByName } from "./subject";
+import { isSubjectWireContext, parseWireContext, repoSlugsByName } from "./subject";
 import type { ChatKind, ChatSubject } from "./subject";
 import { isAssistantId, parseChatRequest } from "./ui-message";
 
@@ -328,7 +328,7 @@ function parseSubjectParam(
   }
   const parsed = parseWireContext(value);
   if (!parsed.ok) return { ok: false, error: `invalid subject: ${parsed.error}` };
-  if (parsed.value.kind === "workspace") {
+  if (!isSubjectWireContext(parsed.value)) {
     return { ok: false, error: "subject must be a run, pr or automation" };
   }
   return { ok: true, value: parsed.value };

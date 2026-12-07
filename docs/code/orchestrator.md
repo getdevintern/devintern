@@ -4,7 +4,7 @@ sidebarLabel: "Orchestrator"
 description: "Use when a piece of work needs several dependent DevIntern tasks. An agent proposes a plan with a goal, a shared contract, and tasks; you enqueue it in one step, a supervisor keeps it moving, and you follow it in the dashboard."
 section: "Automation"
 order: 1.6
-dateModified: 2026-12-05
+dateModified: 2026-12-07
 tags: ["plans", "orchestrator", "supervisor", "delegation", "dashboard", "mcp", "dependencies"]
 ---
 
@@ -22,7 +22,9 @@ A plan belongs to the workspace, not to a chat. A dashboard chat and a terminal 
 
 ## Propose a plan
 
-Ask the [dashboard assistant](dashboard-assistant.md), or a coding agent connected to [`devintern mcp`](agent-skills.md#delegate-tasks-through-mcp), to plan the work. The agent calls `propose_plan`, which stores a **draft** and returns the plan id and any warnings. Nothing runs yet.
+Open **Orchestrator** in the dashboard, describe the work under **What should the orchestrator do?**, and press **Plan it**. The [dashboard assistant](dashboard-assistant.md) opens a new chat with your request and proposes the plan, or a single task if that is all the work needs. This needs the assistant set up and `admin` access.
+
+You can also ask a coding agent connected to [`devintern mcp`](agent-skills.md#delegate-tasks-through-mcp) to plan the work. Either way, the agent calls `propose_plan`, which stores a **draft** and returns the plan id and any warnings. Nothing runs yet.
 
 A plan is rejected when a repo is not registered, a dependency names an unknown task, the dependencies form a cycle, or a brief is over the 20,000-character limit once the contract is appended. These warnings do not block the plan, but fix them when you can:
 
@@ -31,7 +33,7 @@ A plan is rejected when a repo is not registered, a dependency names an unknown 
 
 ## Enqueue it
 
-- **In the dashboard:** the assistant shows the plan as a card with its tasks, dependencies, and warnings. Press **Enqueue** (needs `act` access).
+- **In the dashboard:** the assistant shows the plan as a card with its tasks, dependencies, and warnings. Press **Enqueue** (needs `act` access), then **Open in Orchestrator** to follow it.
 - **From a terminal agent:** the agent calls `enqueue_plan` after you agree. Your agent host's tool approval is the confirmation. With `[mcp] allow_direct_delegation = false` the tool is refused and you enqueue from the dashboard instead.
 
 Enqueueing is all or nothing: every task is queued, or none is. Repeating it changes nothing. Each task gets the contract under the heading "Shared contract for plan <title>". A task that depends on another starts once the other task's PR is open (`stacked`, the default for repos where DevIntern maintains stacked PRs) or once it has merged (`merged`, set per task with `dependencyMode`). Merging follows each repo's normal auto-merge rules; plans add no hold. See [Dependent Delegated Tasks](delegation-dependencies.md).
@@ -86,7 +88,7 @@ The same state is on `get_plan` (`supervisor.state`), and the **Orchestrator** l
 
 ### Instruct the supervisor
 
-Type an instruction in the panel (needs `act` access), for example "retry api, then tell ui to use the new client". A terminal agent or the dashboard assistant relays the same request with `instruct_plan_supervisor`.
+Type an instruction in the panel (needs `act` access), for example "retry api, then tell ui to use the new client". A terminal agent or the dashboard assistant relays the same request with `instruct_plan_supervisor`. To discuss it first, press **Ask about this plan** on the plan page (needs `admin` access): the assistant opens with the plan as context, answers questions, and passes your changes on.
 
 - The instruction is recorded with who gave it and handled in the next supervisor turn. A turn that is already running is not interrupted; the instruction waits for the next one.
 - The supervisor uses the same tools and rules as always. An instruction does not widen them: a request to cancel a running task, merge or close a PR, change config, or touch tasks outside the plan becomes a question for you.

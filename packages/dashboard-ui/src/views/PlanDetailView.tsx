@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ExternalLink } from "lucide-react";
 
+import { AskAboutPlan } from "@/components/plans/AskAboutPlan";
 import { EmptyState, StatusPill } from "@/components/shared";
 import { describeEvent, isSupervisorAction } from "@/components/plans/plan-events";
 import { SupervisorPanel } from "@/components/plans/SupervisorPanel";
@@ -144,6 +145,7 @@ export function PlanDetail({
         </span>
         {plan.paused ? <StatusPill tone="warning">paused</StatusPill> : null}
         <div className="ml-auto flex items-center gap-2">
+          <AskAboutPlan planId={plan.id} title={plan.title} />
           {open && onCancel ? (
             <Button
               type="button"

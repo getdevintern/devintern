@@ -148,7 +148,7 @@ export function PlanCard({ plan }: { plan: PlanProposal }) {
           </Button>
         )}
         <a className="text-xs text-primary" href={planHash(plan.planId)}>
-          Open plan
+          {enqueued ? "Open in Orchestrator" : "Open plan"}
         </a>
       </div>
     </section>

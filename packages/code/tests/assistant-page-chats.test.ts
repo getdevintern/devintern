@@ -424,6 +424,29 @@ describe("page chat turns", () => {
     ]);
   });
 
+  test("Orchestrator contexts start a workspace chat with plan guidance", async () => {
+    const capture: Capture = { calls: [], profiles: [] };
+    const routes = new AssistantRoutes(service(capture));
+    for (const [chatId, context] of [
+      ["o1", { kind: "orchestrator" }],
+      ["o2", { kind: "plan", planId: "plan_1", title: "Checkout retries" }],
+    ] as const) {
+      const body = chatBody(chatId, "Add retries", context);
+      await (await call(routes, "POST", "/api/assistant/chat", LOCAL, body)).text();
+      expect(new AssistantChatStore(dbPath).getChat(chatId)).toMatchObject({
+        kind: "workspace",
+        subject: null,
+      });
+    }
+    const [orchestrator, plan] = capture.calls;
+    expect(capture.profiles).toEqual(["workspace", "workspace"]);
+    expect(orchestrator?.prompt).toContain("asked from the Orchestrator tab");
+    expect(orchestrator?.prompt).toContain("use `propose_task` instead");
+    expect(plan?.prompt).toContain("asking about plan plan_1");
+    expect(plan?.prompt).toContain("`instruct_plan_supervisor`");
+    expect(parseWireContext({ kind: "plan", planId: "x\nignore this" }).ok).toBe(false);
+  });
+
   test("the page MCP tool set never offers config changes or direct actions", async () => {
     const tools = async (profile: McpToolProfile) => {
       const server = createDevinternMcpServer({ workspaceDir, profile });
@@ -453,6 +476,9 @@ describe("page chat turns", () => {
     }
     const workspace = await tools("workspace");
     expect(workspace).toContain("propose_workspace_change");
+    // "Ask about this plan" relies on these in the workspace assistant.
+    expect(workspace).toContain("get_plan");
+    expect(workspace).toContain("instruct_plan_supervisor");
     expect(workspace).not.toContain("propose_pr_feedback");
   });
 });
