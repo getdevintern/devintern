@@ -10,11 +10,24 @@ import type { LinearTeam, LogFn, PromptFn } from "@devintern/task-trackers";
 
 import { trackFunnelStep } from "../observability/analytics";
 import { TRACKER_SETUP } from "./scaffold";
+import { askYesNo } from "./worker-init-policy";
+
+/** A stored OAuth connection, which wins over a pasted API key even when revoked. */
+export interface LinearWizardConnection {
+  organization: string;
+  /** Linear rejected the stored authorization. */
+  needsReauth: boolean;
+  /** Set when it belongs to one `[[teams]]` entry. */
+  team?: string;
+  credentialFile: string;
+  /** The `worker connect linear` command that authorizes it again. */
+  command: string;
+}
 
 /** What the wizard needs to offer and use a Linear OAuth connection. */
 export interface LinearWizardConnect {
-  /** The organization of the OAuth connection the workspace already has. */
-  connectedOrganization: () => string | null;
+  /** The OAuth connection the workspace already has. */
+  connection: () => LinearWizardConnection | null;
   /** Run `connect linear` and wait for the approval; absent with `--no-relay`. */
   connect?: () => Promise<boolean>;
   /** Teams of the connected organization. */
@@ -25,16 +38,23 @@ export interface LinearWizardConnect {
  * Ask how to connect Linear, and run the OAuth flow when chosen. A connect
  * that does not finish asks again, so an API key stays one answer away.
  *
- * @returns `oauth` when the workspace has a connection, else `api-key`
+ * @returns `oauth` when the workspace has a connection (a revoked one too,
+ *   since a key would not be used), else `api-key`
  */
 export async function chooseLinearCredential(
   linear: LinearWizardConnect,
   prompt: PromptFn,
   log: LogFn,
 ): Promise<"oauth" | "api-key"> {
-  const connected = linear.connectedOrganization();
-  if (connected) {
-    log(`   Using the Linear OAuth connection (organization ${connected}).`);
+  const connection = linear.connection();
+  if (connection) {
+    const { organization, needsReauth } = connection;
+    if (!needsReauth) {
+      log(`   Using the Linear OAuth connection (organization ${organization}).`);
+    } else {
+      log(`⚠️  The Linear connection (organization ${organization}) expired or was revoked.`);
+      await reauthorizeLinear(linear, connection, { prompt, log });
+    }
     return "oauth";
   }
   if (!linear.connect) {
@@ -55,7 +75,7 @@ export async function chooseLinearCredential(
     }
     const finished = await linear.connect();
     // The tokens can be saved even when the relay registration after them failed.
-    if (finished || linear.connectedOrganization()) {
+    if (finished || linear.connection()?.needsReauth === false) {
       void trackFunnelStep("credentials_checked", { result: "passed", tracker: "linear" });
       return "oauth";
     }
@@ -63,6 +83,29 @@ export async function chooseLinearCredential(
     log("   Linear is not connected yet.");
     reject("Linear did not connect; run `devintern worker init` again, or paste an API key");
   }
+}
+
+/**
+ * Authorize a stored connection again, or say how to. A team's connection and
+ * `--no-relay` only get the instructions: the wizard's connect is
+ * workspace-wide and goes through the relay.
+ */
+export async function reauthorizeLinear(
+  linear: LinearWizardConnect,
+  connection: LinearWizardConnection,
+  io: { prompt: PromptFn; log: LogFn },
+): Promise<void> {
+  if (
+    linear.connect &&
+    !connection.team &&
+    (await askYesNo(io, "Authorize Linear again? [Y/n]: ", true)) &&
+    (await linear.connect())
+  ) {
+    return;
+  }
+  io.log(`   Authorize it again with \`${connection.command}\` (uses the DevIntern relay).`);
+  io.log("   An API key is not used while this connection is saved. To use a key instead,");
+  io.log(`   delete ${connection.credentialFile} and run \`devintern worker init\` again.`);
 }
 
 /**

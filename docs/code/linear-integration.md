@@ -50,7 +50,7 @@ Add `--json` for machine-readable output. An authorization expires after 15 minu
 
 ## Use an API key instead
 
-Choose **Paste an API key** in the wizard, or set `LINEAR_API_KEY` for `--non-interactive`. `worker init --no-relay` offers only the key, because OAuth goes through the relay. Create the key at [Linear API settings](https://linear.app/settings/api) under **Personal API keys**. It starts with `lin_api_`, is shown only once, and inherits your account's permissions. Set it in this repository's env file (`~/.devintern/env/<repo>.env`, created by `devintern init`), or in `~/.devintern/.env` for the worker. For instant pickup with a key, run `devintern worker connect linear --api-key`.
+Choose **Paste an API key** in the wizard, or set `LINEAR_API_KEY` for `--non-interactive`. `worker init --no-relay` offers only the key (and `--non-interactive --no-relay` requires it), because OAuth goes through the relay. A saved OAuth connection is used instead of a key, even after it is revoked: authorize it again, or delete the credential file the wizard names. Create the key at [Linear API settings](https://linear.app/settings/api) under **Personal API keys**. It starts with `lin_api_`, is shown only once, and inherits your account's permissions. Set it in this repository's env file (`~/.devintern/env/<repo>.env`, created by `devintern init`), or in `~/.devintern/.env` for the worker. For instant pickup with a key, run `devintern worker connect linear --api-key`.
 
 | Variable                  | Required      | Description                                                                           |
 | ------------------------- | ------------- | ------------------------------------------------------------------------------------- |

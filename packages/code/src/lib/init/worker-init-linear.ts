@@ -5,7 +5,11 @@
  */
 
 import { requireAuthenticatedUser, createDefaultSupabaseAuthConfig } from "@devintern/auth";
-import { LinearClient, resolveLinearAuth } from "@devintern/task-trackers";
+import {
+  LinearClient,
+  linearOAuthCredentialPath,
+  resolveLinearAuth,
+} from "@devintern/task-trackers";
 import type { LinearTeam } from "@devintern/task-trackers";
 
 import { workspaceFlagFor } from "../account/worker-pilot";
@@ -16,7 +20,7 @@ import {
   resolveWorkspaceDir,
   workspaceConfigPath,
 } from "../workspace/paths";
-import type { LinearWizardConnect } from "./linear-credential-prompt";
+import type { LinearWizardConnect, LinearWizardConnection } from "./linear-credential-prompt";
 import {
   copyProjectSessionToWorkspace,
   currentUser,
@@ -26,11 +30,19 @@ import {
 import { askYesNo } from "./worker-init-policy";
 import type { PromptRun } from "./worker-init-run";
 
-/** The stored OAuth connection's organization; one that needs re-authorization does not count. */
-function connectedOrganization(workspaceDir: string): string | null {
+/** The OAuth connection a run without a team uses, revoked ones included. */
+function storedConnection(workspaceDir: string): LinearWizardConnection | null {
   const auth = resolveLinearAuth({ ...process.env, DEVINTERN_WORKSPACE_DIR: workspaceDir });
-  if (auth?.kind !== "oauth" || auth.credential.needsReauth) return null;
-  return auth.credential.organizationName;
+  if (auth?.kind !== "oauth") return null;
+  const { team } = auth.scope;
+  const flags = `${team ? ` --team ${team}` : ""}${workspaceFlagFor(workspaceConfigPath(workspaceDir))}`;
+  return {
+    organization: auth.credential.organizationName,
+    needsReauth: auth.credential.needsReauth === true,
+    ...(team ? { team } : {}),
+    credentialFile: linearOAuthCredentialPath(auth.scope),
+    command: `devintern worker connect linear${flags}`,
+  };
 }
 
 async function connectedTeams(workspaceDir: string): Promise<LinearTeam[]> {
@@ -89,7 +101,7 @@ async function connectLinear(run: PromptRun, workspaceDir: string): Promise<bool
 export function linearWizardConnect(run: PromptRun): LinearWizardConnect {
   const workspaceDir = run.workspaceDir || resolveWorkspaceDir();
   return {
-    connectedOrganization: () => connectedOrganization(workspaceDir),
+    connection: () => storedConnection(workspaceDir),
     ...(run.deps.noRelay ? {} : { connect: () => connectLinear(run, workspaceDir) }),
     teams: run.deps.linearTeams ?? (() => connectedTeams(workspaceDir)),
   };

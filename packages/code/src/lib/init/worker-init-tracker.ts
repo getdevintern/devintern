@@ -27,10 +27,9 @@ import { findWorkspaceRepoForCheckout } from "../workspace/manual-run";
 import { resolveWorkspaceDir, workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 import type { GitHubCliToken } from "./github-cli-token";
 import { originGitHubSlug } from "./worker-init-github-token";
-import { chooseLinearCredential } from "./linear-credential-prompt";
+import { chooseLinearCredential, reauthorizeLinear } from "./linear-credential-prompt";
 import type { LinearWizardConnect } from "./linear-credential-prompt";
 import { linearWizardConnect } from "./worker-init-linear";
-import { askYesNo } from "./worker-init-policy";
 import type { LogFn, PromptFn } from "./worker-init-policy";
 import type { PromptRun } from "./worker-init-run";
 import { runTrackerSetup, updateTrackerCredentials } from "./wizard";
@@ -120,12 +119,10 @@ export async function reconfigureTracker(run: PromptRun): Promise<boolean> {
  */
 async function reconnectLinear(run: PromptRun, envPath: string): Promise<boolean> {
   const linear = linearWizardConnect(run);
-  const env = { ...process.env, DEVINTERN_WORKSPACE_DIR: dirname(envPath) };
   // Any OAuth connection, revoked ones included: it wins over a pasted key.
-  if (resolveLinearAuth(env)?.kind === "oauth") {
-    if (linear.connect && (await askYesNo(run, "Authorize Linear again? [Y/n]: ", true))) {
-      await linear.connect();
-    }
+  const connection = linear.connection();
+  if (connection) {
+    await reauthorizeLinear(linear, connection, run);
     return true;
   }
   const saved = existsSync(envPath) ? parseEnvContent(readFileSync(envPath, "utf8")) : {};
@@ -137,16 +134,22 @@ async function reconnectLinear(run: PromptRun, envPath: string): Promise<boolean
 /**
  * A saved Linear setup without a credential (an unfinished connect, or
  * `--non-interactive` waiting for one): connect it now, or save a pasted key.
+ * Linear `[[teams]]` each have their own credential, and a workspace-wide one
+ * added here would change which they use: the readiness checks cover them.
  */
 async function ensureLinearCredential(
   linear: LinearWizardConnect | undefined,
   envPath: string,
   io: { cwd: string; prompt: PromptFn; promptSecret: PromptFn; log: LogFn },
 ): Promise<void> {
+  if (!linear) return;
+  if (hasLinearTeams(dirname(envPath))) {
+    io.log("   Linear connects per [[teams]] entry; `devintern worker doctor` checks each one.");
+    return;
+  }
   const env = { ...process.env, DEVINTERN_WORKSPACE_DIR: dirname(envPath) };
   const auth = resolveLinearAuth(env);
-  const usable = auth && !(auth.kind === "oauth" && auth.credential.needsReauth);
-  if (!linear || usable) return;
+  if (auth && !(auth.kind === "oauth" && auth.credential.needsReauth)) return;
   if ((await chooseLinearCredential(linear, io.prompt, io.log)) === "oauth") return;
   const values = await updateTrackerCredentials({
     trackerId: "linear",
@@ -159,6 +162,17 @@ async function ensureLinearCredential(
     offerPrToken: false,
   });
   Object.assign(process.env, values);
+}
+
+function hasLinearTeams(workspaceDir: string): boolean {
+  const configPath = workspaceConfigPath(workspaceDir);
+  try {
+    if (!existsSync(configPath)) return false;
+    return loadWorkspaceConfig(configPath).teams.some((team) => team.tracker === "linear");
+  } catch {
+    // An unreadable workspace is reported by the workspace step.
+    return false;
+  }
 }
 
 /**

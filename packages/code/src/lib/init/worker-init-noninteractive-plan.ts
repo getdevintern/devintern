@@ -7,7 +7,12 @@
 
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "fs";
 
-import { PROBE_TIMEOUT_MS, defaultProbe, withTimeout } from "@devintern/task-trackers";
+import {
+  PROBE_TIMEOUT_MS,
+  defaultProbe,
+  resolveLinearAuth,
+  withTimeout,
+} from "@devintern/task-trackers";
 import { upsertEnvVars } from "@devintern/utils";
 
 import { redactUrlCredentials } from "../observability/dashboard-workspace";
@@ -17,7 +22,12 @@ import { Utils } from "../utils";
 import { detectCheckoutBranches } from "../workspace/checkout-branches";
 import { gitHubSlugFromRemote, parseWorkspaceConfig } from "../workspace/config";
 import type { WorkspaceConfig } from "../workspace/config";
-import { buildRepoCredentialEnv, parseEnvFile, parseEnvFileContent } from "../workspace/env";
+import {
+  buildRepoCredentialEnv,
+  parseEnvFile,
+  parseEnvFileContent,
+  teamTrackerEnv,
+} from "../workspace/env";
 import { findWorkspaceRepoForCheckout } from "../workspace/manual-run";
 import {
   CONFIG_TEMPLATE,
@@ -202,19 +212,44 @@ function readExistingWorkspace(workspaceDir: string):
   }
 }
 
+/**
+ * With `--no-relay` Linear cannot be connected after setup, so the API key is
+ * required unless every source already has a credential.
+ */
+function needsLinearApiKey(
+  credentialEnv: Env,
+  existing: WorkspaceConfig | undefined,
+  workspaceDir: string,
+): boolean {
+  const teams = existing?.teams.filter((team) => team.tracker === "linear") ?? [];
+  const sources =
+    teams.length > 0
+      ? teams.map((team) => teamTrackerEnv(team, workspaceDir))
+      : [
+          {
+            ...credentialEnv,
+            DEVINTERN_WORKSPACE_DIR: workspaceDir,
+            DEVINTERN_WORKSPACE_TEAM: undefined,
+          },
+        ];
+  return sources.some((env) => !resolveLinearAuth(env));
+}
+
 /** Every missing flag and tracker variable, in one list. */
 function missingInputs(
   tracker: string | undefined,
   taskQuery: string | undefined,
   credentialEnv: Env,
+  linearKeyRequired: () => boolean,
 ): string[] {
   const missing: string[] = [];
   if (!tracker) missing.push("--tracker");
   if (!taskQuery) missing.push("--task-query");
   if (tracker) {
     for (const key of trackerRequiredEnv(tracker)) {
+      if (credentialEnv[key]) continue;
       // Linear can be connected with OAuth after setup: the checks ask for that.
-      if (!credentialEnv[key] && key !== "LINEAR_API_KEY") missing.push(key);
+      if (key !== "LINEAR_API_KEY" || linearKeyRequired()) missing.push(key);
     }
   }
   return missing;
@@ -536,7 +571,12 @@ export async function planQuery(
     githubCli.token,
   );
 
-  const missing = missingInputs(tracker, taskQuery, credentialEnv);
+  const missing = missingInputs(
+    tracker,
+    taskQuery,
+    credentialEnv,
+    () => args.noRelay === true && needsLinearApiKey(credentialEnv, existing, ctx.workspaceDir),
+  );
   if (missing.length > 0) return missingInputFailure(tracker, missing);
   if (fallbackQuery) {
     notes.push(

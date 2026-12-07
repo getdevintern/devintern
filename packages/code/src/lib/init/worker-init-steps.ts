@@ -461,10 +461,12 @@ async function handleDryRunFailure(
     // Not the query's fault: editing it cannot help, the tracker settings can.
     run.log(`❌ ${failure.text}`);
     if (await askBackToTracker(run)) return "back";
-    run.log(
-      `   Keeping the query. Fix the token or GITHUB_REPO in ${workspaceEnvPath(run.workspaceDir || resolveWorkspaceDir())}, ` +
-        "then check with `devintern worker doctor`.",
-    );
+    const envPath = workspaceEnvPath(run.workspaceDir || resolveWorkspaceDir());
+    const fix =
+      run.trackerType === "linear"
+        ? "Fix the Linear connection"
+        : `Fix the token or GITHUB_REPO in ${envPath}`;
+    run.log(`   Keeping the query. ${fix}, then check with \`devintern worker doctor\`.`);
     return "keep";
   }
   run.log(`❌ Query failed against ${run.trackerName}: ${failure.text}`);

@@ -6,7 +6,7 @@
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execSync } from "child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 
@@ -26,6 +26,8 @@ import type { WorkerDoctorDeps } from "../src/lib/observability/worker-readiness
 import { workspaceConfigPath } from "../src/lib/workspace/paths";
 
 const CONNECT_CHOICE = "Enter 1 or 2 [1]: ";
+const REAUTHORIZE = "Authorize Linear again? [Y/n]: ";
+const BACK = "[b]ack to the tracker step / [k]eep and fix later [b]: ";
 const ENV_KEYS = [
   "DEVINTERN_WORKSPACE_DIR",
   "TASK_TRACKER",
@@ -63,7 +65,9 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-function connectStoredCredential(): Promise<void> {
+function connectStoredCredential(
+  options: { team?: string; needsReauth?: boolean } = {},
+): Promise<void> {
   return saveLinearOAuthCredential(
     {
       version: 1,
@@ -75,8 +79,9 @@ function connectStoredCredential(): Promise<void> {
       appUserId: "app-user",
       scopes: ["read", "write"],
       clientId: "client",
+      needsReauth: options.needsReauth,
     },
-    { workspaceDir },
+    { workspaceDir, team: options.team },
   );
 }
 
@@ -110,8 +115,10 @@ describe("worker init wizard with Linear", () => {
       trackerProbe: async () => {},
       bootstrapWorkspace: async () => {
         mkdirSync(workspaceDir, { recursive: true });
-        writeFileSync(workspaceConfigPath(workspaceDir), '[defaults]\ntracker = "linear"\n');
-        return { workspaceDir, created: true };
+        const configPath = workspaceConfigPath(workspaceDir);
+        const created = !existsSync(configPath);
+        if (created) writeFileSync(configPath, '[defaults]\ntracker = "linear"\n');
+        return { workspaceDir, created };
       },
       getUser: async () => ({ id: "u1", email: "me@acme.test" }),
       checkAutomationLicense: async () => null,
@@ -189,6 +196,124 @@ describe("worker init wizard with Linear", () => {
     expect(logs.join("\n")).toContain("Linear is not connected yet.");
   });
 
+  /** A workspace an earlier run saved, optionally with Linear `[[teams]]`. */
+  function savedSetup(teams: string[] = []): void {
+    mkdirSync(workspaceDir, { recursive: true });
+    writeFileSync(path.join(workspaceDir, ".env"), "TASK_TRACKER=linear\n");
+    writeFileSync(
+      workspaceConfigPath(workspaceDir),
+      '[defaults]\ntracker = "linear"\n' +
+        teams
+          .map((name) => `\n[[teams]]\nname = "${name}"\ntracker = "linear"\ntask_query = "q"\n`)
+          .join(""),
+    );
+  }
+
+  const askedForCredential = () =>
+    questions.filter((q) => q === CONNECT_CHOICE || q.startsWith("Linear personal API key"));
+
+  test.each([
+    ["every team connected", ["a", "b"]],
+    ["one team still unconnected", ["a"]],
+  ])("a re-run with Linear teams asks nothing: %s", async (_name, connected) => {
+    savedSetup(["a", "b"]);
+    for (const team of connected) await connectStoredCredential({ team });
+    await runWorkerInit(wizard([]));
+    expect(askedForCredential()).toEqual([]);
+    expect(connects.filter((c) => !c.linearApiKey)).toEqual([]);
+    expect(workspaceEnv()).not.toMatch(/^LINEAR_API_KEY=/m);
+  });
+
+  test("--no-relay asks for the API key without offering OAuth", async () => {
+    savedSetup();
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      Response.json({ data: { teams: { nodes: [] } } })) as unknown as typeof fetch;
+    try {
+      await runWorkerInit(wizard([], { noRelay: true }));
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    expect(questions).not.toContain(CONNECT_CHOICE);
+    expect(workspaceEnv()).toContain("LINEAR_API_KEY=lin_api_pasted");
+    expect(connects).toEqual([]);
+  });
+
+  test("a revoked connection is authorized again, never replaced by a key", async () => {
+    savedSetup();
+    await connectStoredCredential({ needsReauth: true });
+    await runWorkerInit(wizard([]));
+    expect(askedForCredential()).toEqual([]);
+    expect(questions).toContain(REAUTHORIZE);
+    expect(connects).toEqual([{ linearApiKey: undefined }]);
+  });
+
+  test("a revoked connection with --no-relay says what to do", async () => {
+    savedSetup();
+    await connectStoredCredential({ needsReauth: true });
+    await runWorkerInit(wizard([], { noRelay: true }));
+    expect(askedForCredential()).toEqual([]);
+    expect(questions).not.toContain(REAUTHORIZE);
+    const output = logs.join("\n");
+    expect(output).toContain("devintern worker connect linear");
+    expect(output).toContain(path.join(workspaceDir, "credentials", "linear.json"));
+  });
+
+  /** The first ready-tasks dry run is refused by Linear, the next one works. */
+  function rejectedOnce(): Partial<WorkerInitDeps> {
+    let runs = 0;
+    return {
+      dryRunQuery: async () => {
+        if (++runs === 1) throw new Error("Linear API error (401): unauthorized");
+        return 1;
+      },
+    };
+  }
+
+  test("going back from a rejected OAuth connection authorizes again", async () => {
+    savedSetup();
+    await connectStoredCredential();
+    await runWorkerInit(wizard([], rejectedOnce()));
+    expect(questions).toContain(BACK);
+    expect(questions).toContain(REAUTHORIZE);
+    expect(connects).toEqual([{ linearApiKey: undefined }]);
+  });
+
+  test("going back with a rejected team connection names that team's command", async () => {
+    savedSetup(["a"]);
+    await connectStoredCredential({ team: "a" });
+    await runWorkerInit(wizard([], rejectedOnce()));
+    expect(questions).not.toContain(REAUTHORIZE);
+    expect(logs.join("\n")).toContain("devintern worker connect linear --team a");
+    expect(connects).toEqual([]);
+  });
+
+  test("going back with a rejected API key asks for a new one", async () => {
+    savedSetup();
+    writeFileSync(path.join(workspaceDir, ".env"), "TASK_TRACKER=linear\nLINEAR_API_KEY=old\n");
+    await runWorkerInit(wizard([], { ...rejectedOnce(), noRelay: true }));
+    expect(questions.some((q) => q.startsWith("Linear personal API key"))).toBe(true);
+    expect(workspaceEnv()).toContain("LINEAR_API_KEY=lin_api_pasted");
+  });
+
+  test("going back with no credential offers both ways to connect", async () => {
+    savedSetup();
+    // The first connect stores nothing, so the tracker step is left without a credential.
+    let attempts = 0;
+    await runWorkerInit(
+      wizard(["1"], {
+        ...rejectedOnce(),
+        runRelayConnect: async (target) => {
+          if (target !== "linear") return 0;
+          if (++attempts > 1) await connectStoredCredential();
+          return 0;
+        },
+      }),
+    );
+    expect(questions.filter((q) => q === CONNECT_CHOICE)).toHaveLength(2);
+    expect(attempts).toBe(2);
+  });
+
   test("a saved Linear setup without a credential offers to connect", async () => {
     mkdirSync(workspaceDir, { recursive: true });
     writeFileSync(path.join(workspaceDir, ".env"), "TASK_TRACKER=linear\n");
@@ -229,6 +354,32 @@ describe("worker init --non-interactive with Linear and no API key", () => {
       },
     );
   }
+
+  const noRelay = () =>
+    runNonInteractiveWorkerInit(
+      { tracker: "linear", repoFromCwd: true, json: true, yes: true, noRelay: true },
+      {
+        cwd: repoDir,
+        workspaceDir,
+        processEnv: {},
+        githubCliToken: () => null,
+        checkServiceManager: async () => ({ available: true }),
+        doctor: { ...doctorStubs(), probeCredentials: async () => {} },
+      },
+    );
+
+  test("--no-relay requires LINEAR_API_KEY and saves nothing", async () => {
+    const report = await noRelay();
+    expect(report.result).toBe("failure");
+    expect(report.persisted).toBe(false);
+    expect(JSON.stringify(report)).toContain("missing: LINEAR_API_KEY");
+    expect(report.nextSteps.map((s) => s.id)).not.toContain("linear_authorize");
+  });
+
+  test("--no-relay accepts a stored OAuth connection", async () => {
+    await connectStoredCredential();
+    expect((await noRelay()).result).toBe("success");
+  });
 
   test("saves the setup and returns action_required with linear_authorize", async () => {
     const report = await init();
