@@ -1,0 +1,219 @@
+/**
+ * Linear agent sessions the worker owes an answer, in the shared `queue.db`.
+ *
+ * The worker records a session as soon as the delegation arrives. Whichever
+ * run picks the issue up (the delegation itself, the poller, or a retry) finds
+ * it here, reports into it, and settles it. Replies that cannot be applied yet
+ * are queued next to it.
+ */
+
+import { Database } from "bun:sqlite";
+
+import { configureSqliteConnection } from "./sqlite";
+import { prepareQueueDbDirectory, resolveQueueDbPath } from "./webhook-queue";
+
+export interface AgentSession {
+  sessionId: string;
+  taskKey: string;
+  /** Workspace team name; empty for a workspace without teams. */
+  team: string;
+  /** `pending` until a run, a refusal, or a stop request answers it. */
+  status: "pending" | "settled";
+  /** Last progress note posted, so a retry loop does not repeat it. */
+  note?: string;
+  runId?: number;
+  createdAt: number;
+}
+
+export interface AgentSessionPrompt {
+  activityId: string;
+  sessionId: string;
+  taskKey: string;
+  team: string;
+  body: string;
+  author?: string;
+}
+
+interface SessionRow {
+  session_id: string;
+  task_key: string;
+  team: string;
+  status: string;
+  note: string | null;
+  run_id: number | null;
+  created_at: number;
+}
+
+interface PromptRow {
+  activity_id: string;
+  session_id: string;
+  task_key: string;
+  team: string;
+  body: string;
+  author: string | null;
+}
+
+function toSession(row: SessionRow): AgentSession {
+  return {
+    sessionId: row.session_id,
+    taskKey: row.task_key,
+    team: row.team,
+    status: row.status === "pending" ? "pending" : "settled",
+    ...(row.note ? { note: row.note } : {}),
+    ...(row.run_id === null ? {} : { runId: row.run_id }),
+    createdAt: row.created_at,
+  };
+}
+
+export class AgentSessionStore {
+  private db: Database;
+
+  constructor(dbPath: string = resolveQueueDbPath()) {
+    prepareQueueDbDirectory(dbPath);
+    this.db = new Database(dbPath, { create: true });
+    configureSqliteConnection(this.db);
+    this.db.run(`
+      CREATE TABLE IF NOT EXISTS agent_sessions (
+        session_id TEXT PRIMARY KEY,
+        task_key TEXT NOT NULL,
+        team TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'pending',
+        note TEXT,
+        run_id INTEGER,
+        created_at INTEGER NOT NULL
+      )
+    `);
+    // `body` is cleared once the reply is handled; the row stays for dedupe.
+    this.db.run(`
+      CREATE TABLE IF NOT EXISTS agent_session_prompts (
+        activity_id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        task_key TEXT NOT NULL,
+        team TEXT NOT NULL DEFAULT '',
+        body TEXT NOT NULL,
+        author TEXT,
+        note TEXT,
+        done INTEGER NOT NULL DEFAULT 0
+      )
+    `);
+  }
+
+  /**
+   * Record a delegated session. A newer delegation of the same issue replaces
+   * any older pending one.
+   *
+   * @returns `false` when the session was already recorded (a redelivery)
+   */
+  open(sessionId: string, taskKey: string, team: string, now: number = Date.now()): boolean {
+    return this.db.transaction(() => {
+      if (this.get(sessionId)) return false;
+      this.db.run(
+        `UPDATE agent_sessions SET status = 'settled'
+         WHERE task_key = ? AND team = ? AND status = 'pending'`,
+        [taskKey, team],
+      );
+      this.db.run(
+        `INSERT INTO agent_sessions (session_id, task_key, team, created_at) VALUES (?, ?, ?, ?)`,
+        [sessionId, taskKey, team, now],
+      );
+      return true;
+    })();
+  }
+
+  get(sessionId: string): AgentSession | null {
+    const row = this.db
+      .query(`SELECT * FROM agent_sessions WHERE session_id = ?`)
+      .get(sessionId) as SessionRow | null;
+    return row ? toSession(row) : null;
+  }
+
+  /** The pending session a run of this task should report into. */
+  pendingForTask(taskKey: string, team: string): AgentSession | null {
+    const row = this.db
+      .query(
+        `SELECT * FROM agent_sessions
+         WHERE task_key = ? AND team IN (?, '') AND status = 'pending'
+         ORDER BY created_at DESC LIMIT 1`,
+      )
+      .get(taskKey, team) as SessionRow | null;
+    return row ? toSession(row) : null;
+  }
+
+  listPending(): AgentSession[] {
+    const rows = this.db
+      .query(`SELECT * FROM agent_sessions WHERE status = 'pending' ORDER BY created_at`)
+      .all() as SessionRow[];
+    return rows.map(toSession);
+  }
+
+  settle(sessionId: string): void {
+    this.db.run(`UPDATE agent_sessions SET status = 'settled' WHERE session_id = ?`, [sessionId]);
+  }
+
+  setRun(sessionId: string, runId: number): void {
+    this.db.run(`UPDATE agent_sessions SET run_id = ? WHERE session_id = ?`, [runId, sessionId]);
+  }
+
+  /** @returns Whether the note differs from the last one (so it is worth posting). */
+  note(sessionId: string, note: string): boolean {
+    return (
+      this.db.run(`UPDATE agent_sessions SET note = ? WHERE session_id = ? AND note IS NOT ?`, [
+        note,
+        sessionId,
+        note,
+      ]).changes > 0
+    );
+  }
+
+  /** @returns `false` when the reply was already recorded. */
+  queuePrompt(prompt: AgentSessionPrompt): boolean {
+    return (
+      this.db.run(
+        `INSERT OR IGNORE INTO agent_session_prompts
+         (activity_id, session_id, task_key, team, body, author) VALUES (?, ?, ?, ?, ?, ?)`,
+        [
+          prompt.activityId,
+          prompt.sessionId,
+          prompt.taskKey,
+          prompt.team,
+          prompt.body,
+          prompt.author ?? null,
+        ],
+      ).changes > 0
+    );
+  }
+
+  listQueuedPrompts(): AgentSessionPrompt[] {
+    const rows = this.db
+      .query(`SELECT * FROM agent_session_prompts WHERE done = 0 ORDER BY rowid`)
+      .all() as PromptRow[];
+    return rows.map((row) => ({
+      activityId: row.activity_id,
+      sessionId: row.session_id,
+      taskKey: row.task_key,
+      team: row.team,
+      body: row.body,
+      ...(row.author ? { author: row.author } : {}),
+    }));
+  }
+
+  /** Like {@link note}, for a queued reply. */
+  notePrompt(activityId: string, note: string): boolean {
+    return (
+      this.db.run(
+        `UPDATE agent_session_prompts SET note = ? WHERE activity_id = ? AND note IS NOT ?`,
+        [note, activityId, note],
+      ).changes > 0
+    );
+  }
+
+  finishPrompt(activityId: string): void {
+    this.db.run(`UPDATE agent_session_prompts SET done = 1, body = '' WHERE activity_id = ?`, [
+      activityId,
+    ]);
+  }
+
+  close(): void {
+    this.db.close();
+  }
+}

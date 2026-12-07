@@ -10,7 +10,11 @@ import type {
 import { GitHubReviewsClient, resolveGitHubAuthMode } from "./reviews";
 import { GitHubAppAuth } from "./app-auth";
 import { botMentionCandidates, mentionsAnyBot, mentionsBot } from "../../acquirers/mention-sweep";
-import { dashboardFeedbackReply, feedbackCallerLabel } from "../../review/dashboard-feedback";
+import {
+  dashboardFeedbackReply,
+  feedbackCallerLabel,
+  feedbackOriginLabel,
+} from "../../review/dashboard-feedback";
 import type { DashboardFeedbackOutcome } from "../../review/dashboard-feedback";
 import type {
   CommentMentionTrigger,
@@ -468,7 +472,7 @@ function buildFeedbackSelection(input: {
     conversationComments: conversationComments.length > 0 ? conversationComments : undefined,
   };
   const mentionSummary = dashboard
-    ? " (requested from the DevIntern dashboard)"
+    ? ` (requested from ${feedbackOriginLabel(dashboard.actor)})`
     : mentionItem
       ? ` (triggered by an @mention in a ${MENTION_KIND_LABEL[mentionItem.trigger.kind]})`
       : "";

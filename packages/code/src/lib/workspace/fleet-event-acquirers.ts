@@ -12,6 +12,7 @@ import type {
 import type { ChangeDetector } from "../acquirers/change-detector";
 import type { TeamConfig, WorkspaceConfig } from "./config";
 import { buildFleetEventEnv, gitHubSlugFromRemote } from "./env";
+import { buildFleetDelegation } from "./fleet-delegation";
 import { createGatedFleetTaskExecutor, resolveActionedSource } from "./fleet-executor";
 import { branchHeadShaFetcher, relayMentionGitHub, reviewFeedGitHub } from "./fleet-mention-github";
 import type { TrackerDependencyGate } from "./tracker-dependency-gate";
@@ -76,7 +77,24 @@ export interface FleetSourceRuntime {
    * `task.changed` cannot start a ticket its blockers still hold back.
    */
   dependencyGate?: TrackerDependencyGate;
+  /** The source's tracker client, wired with the actioned gate. Used by delegation. */
+  getTracker?: () => TaskTrackerClient;
+  /** Ticket keys a scheduled dashboard retry owns right now. */
+  heldTaskKeys?: () => ReadonlySet<string>;
 }
+
+/** The parts of a tracker source that relay task envelopes use. */
+export type RelayTaskSourceRuntime = Pick<
+  FleetSourceRuntime,
+  | "tracker"
+  | "team"
+  | "query"
+  | "searchTasks"
+  | "isTaskActionedUnchanged"
+  | "dependencyGate"
+  | "getTracker"
+  | "heldTaskKeys"
+>;
 
 /**
  * Resolve the GitHub credential used for events in one workspace repository.
@@ -432,12 +450,7 @@ export async function buildFleetEvents(options: FleetEventAcquirerOptions): Prom
 
 async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Promise<FleetEvents> {
   const { config, workspaceDir, state, repoManager, intervalSeconds, verbose } = options;
-  const taskSources: Array<
-    Pick<
-      FleetSourceRuntime,
-      "tracker" | "team" | "query" | "searchTasks" | "isTaskActionedUnchanged" | "dependencyGate"
-    >
-  > =
+  const taskSources: RelayTaskSourceRuntime[] =
     options.sources ??
     (options.searchTasks
       ? [
@@ -843,6 +856,21 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
         verbose,
       });
 
+      const delegation = buildFleetDelegation({
+        config,
+        workspaceDir,
+        state,
+        repoManager,
+        sources: taskSources,
+        supervisor: options.supervisor,
+        addressPr,
+        runtime,
+        intervalSeconds,
+        workerLabel: relayWorker.label,
+        verbose,
+      });
+      if (delegation) acquirers.push(delegation.acquirer);
+
       acquirers.push(
         new RelayAcquirer({
           relayUrl,
@@ -887,6 +915,7 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
               return relayMentions.handlePrReview(repo, prNumber, submittedAt);
             },
             evaluateTask,
+            ...delegation?.handlers,
             reconcileCodeHost: async (envelope) => {
               if (envelope.codeHost.provider !== "gitlab") return;
               if (!reconcileGitLabRelay) {

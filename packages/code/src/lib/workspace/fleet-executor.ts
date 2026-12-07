@@ -397,6 +397,8 @@ export type FleetExecutorOptions = {
    * queue to persist the pid for interrupt recovery.
    */
   onChildSpawn?: (pid: number) => void;
+  /** Called when routing picks no single repo, before the task is skipped. */
+  onUnrouted?: (reason: "ambiguous" | "unrouted") => void;
   /**
    * Native-blocker gate, run after routing and before any git or tracker
    * side effect. A ticket it holds back returns `"waiting"`; a stacked
@@ -545,6 +547,7 @@ export function createGatedFleetTaskExecutor(
           ? `⚠️  ${scope} ${taskKey} matches rules for multiple repos (${candidates.join(", ")}); skipping - fix the routing rules. Recorded in routing skips.`
           : `⚠️  ${scope} ${taskKey} matches no routing rule; skipping. Recorded in routing skips.`,
       );
+      options.onUnrouted?.(decision.kind);
       // Handled: dedupe keeps it out until the task is updated again.
       return true;
     }

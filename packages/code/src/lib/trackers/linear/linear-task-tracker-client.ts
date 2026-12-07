@@ -8,7 +8,13 @@
  */
 
 import { LinearClient } from "@devintern/task-trackers";
-import type { LinearClientAuth, LinearComment, LinearIssueDetail } from "@devintern/task-trackers";
+import type {
+  LinearAgentActivityContent,
+  LinearAgentPrompt,
+  LinearClientAuth,
+  LinearComment,
+  LinearIssueDetail,
+} from "@devintern/task-trackers";
 import type {
   Comment,
   DetailedRelatedIssue,
@@ -59,6 +65,21 @@ export class LinearTaskTrackerClient implements TaskTrackerClient {
   private linearClient: LinearClient;
   constructor(auth: LinearClientAuth) {
     this.linearClient = new LinearClient(auth);
+  }
+
+  // ------------------------------------------------------------------
+  // Agent sessions (issues delegated to the OAuth app)
+  // ------------------------------------------------------------------
+
+  async createAgentActivity(
+    agentSessionId: string,
+    content: LinearAgentActivityContent,
+  ): Promise<void> {
+    await this.linearClient.createAgentActivity(agentSessionId, content);
+  }
+
+  async getAgentSessionPrompts(agentSessionId: string): Promise<LinearAgentPrompt[]> {
+    return this.linearClient.getAgentSessionPrompts(agentSessionId);
   }
 
   // ------------------------------------------------------------------

@@ -77,6 +77,17 @@ Files on `uploads.linear.app` are downloaded for the agent; other links (Figma, 
 
 `--estimate` writes Linear's native estimate field and posts the reasoning as a comment. See [Story Points Estimation](./story-points-estimation.md).
 
+## Delegate an issue to DevIntern
+
+In Linear, set DevIntern as the issue's delegate. The running [worker](./worker.md) picks it up and reports progress in the issue's agent session: that it picked the issue up, that implementation started, then the pull request link or why it could not finish.
+
+Delegation needs the [OAuth connection](#connect-with-oauth-recommended), which a Linear workspace admin approves once to install the app. Restart a running worker after connecting. It does not work with an API key alone.
+
+- A delegated issue does not need to match `task_query`, so no ready label is required. The label trigger keeps working.
+- Routing rules, issue dependencies, and concurrency limits still apply. A blocked issue starts once its blockers are done.
+- Reply in the agent session to change DevIntern's open GitHub pull request for the issue. A reply sent during a run is applied after it. Anyone who can reply in the session can request changes, without needing GitHub access.
+- Stopping the session cancels work that has not started; a run already in progress finishes.
+
 ## Status mapping
 
 Configure states under `[trackers]` in `~/.devintern/workspace.toml`, keyed by the team key (`ENG` in `ENG-42`). Names are matched case-insensitively against the team's workflow states.
@@ -105,6 +116,7 @@ pr_status = "In Review"
 | Symptom                                           | Fix                                                                                                     |
 | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
 | `Missing required Linear environment variables`   | Run `devintern worker connect linear`, or set `LINEAR_API_KEY` in `~/.devintern/env/<repo>.env`.                |
+| Delegated issue gets no reply in Linear           | Check that the worker is running and connected with OAuth (`devintern worker doctor`); its log says why a delegation was ignored. |
 | `Linear authorization expired or was revoked`     | Run `devintern worker connect linear` again (add `--team <name>` for a team).                                    |
 | Issue does not change state                       | Check the state names, and that the `[trackers]` key is the team key from the identifier.            |
 | `Workflow state "In Progress" not found for team` | Fix the spelling; the error lists the team's available states.                                           |

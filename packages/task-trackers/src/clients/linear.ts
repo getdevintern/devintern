@@ -13,6 +13,8 @@
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import type { LinearClientAuth } from "../linear-oauth/resolve.ts";
+import { createLinearAgentActivity, listLinearAgentPrompts } from "./linear-agent-session.ts";
+import type { LinearAgentActivityContent, LinearAgentPrompt } from "./linear-agent-session.ts";
 import { mimeTypeFromFilename } from "./mime.ts";
 
 export interface LinearTeam {
@@ -148,6 +150,24 @@ export class LinearClient {
       viewer: { id: string; organization: { id: string; name: string } };
     }>(`query Viewer { viewer { id organization { id name } } }`);
     return data.viewer;
+  }
+
+  /**
+   * Post an activity into an Agent Session. Needs the `actor=app` OAuth token
+   * of the app the session belongs to.
+   *
+   * @throws When Linear rejects the activity.
+   */
+  async createAgentActivity(
+    agentSessionId: string,
+    content: LinearAgentActivityContent,
+  ): Promise<void> {
+    await createLinearAgentActivity(this.request.bind(this), agentSessionId, content);
+  }
+
+  /** The user messages among a session's 50 newest activities, oldest first. */
+  async getAgentSessionPrompts(agentSessionId: string): Promise<LinearAgentPrompt[]> {
+    return listLinearAgentPrompts(this.request.bind(this), agentSessionId);
   }
 
   /**
