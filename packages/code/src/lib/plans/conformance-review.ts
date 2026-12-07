@@ -7,6 +7,9 @@
  * any other judgment call (so the per-task turn cap applies to it).
  */
 
+import { mkdirSync, rmSync, writeFileSync } from "fs";
+import { join } from "path";
+
 import type { AgentHarness, UsageLimitError } from "@devintern/agent-harness";
 
 import type { AssistantWorkspaceView } from "../assistant/selection";
@@ -21,12 +24,13 @@ import {
   CONFORMANCE_GAPS_TRIGGER,
   CONFORMANCE_VERDICT_EVENT,
   describeGaps,
+  needsDiffFile,
   parseConformanceVerdict,
 } from "./conformance";
 import type { DiffFetcher } from "./conformance";
 import { readTaskRunFacts } from "./supervisor-facts";
 import { SupervisorToolbox } from "./supervisor-toolbox";
-import { inheritedAssistantFields, runSupervisorTurn } from "./supervisor-turn";
+import { inheritedAssistantFields, runSupervisorTurn, supervisorTurnDir } from "./supervisor-turn";
 import type { SupervisorBridgeStarter, SupervisorTurnLauncher } from "./supervisor-turn";
 
 /** Actor recorded on conformance events. */
@@ -53,6 +57,18 @@ export interface ConformanceRun {
 
 /** One finished review, as far as the batch is concerned. */
 type ReviewEnd = "done" | "stop";
+
+/**
+ * Put a diff in the turn's directory. An earlier turn could write there, so
+ * whatever sits at the path (a symlink, say) is removed, never written through.
+ */
+function writeDiffFile(turnDir: string, diff: string): string {
+  mkdirSync(turnDir, { recursive: true, mode: 0o700 });
+  const path = join(turnDir, "pr.diff");
+  rmSync(path, { recursive: true, force: true });
+  writeFileSync(path, diff, { flag: "wx", mode: 0o600 });
+  return path;
+}
 
 async function reviewOne(
   run: ConformanceRun,
@@ -88,12 +104,16 @@ async function reviewOne(
     row,
     taskResultOptions(run.workspaceDir, task.repo),
   ).summary;
+  const diffFile = needsDiffFile(diff)
+    ? writeDiffFile(supervisorTurnDir(run.workspaceDir, plan.id), diff)
+    : undefined;
   const prompt = buildConformancePrompt({
     plan: { id: plan.id, title: plan.title, goal: plan.goal, contract: plan.contract },
     task: { localId: task.localId, title: task.title, brief: task.brief },
     prUrl,
     ...(report ? { report } : {}),
     diff,
+    ...(diffFile ? { diffFile } : {}),
   });
   const result = await runSupervisorTurn({
     workspaceDir: run.workspaceDir,
@@ -111,6 +131,7 @@ async function reviewOne(
     ...(run.startBridge ? { startBridge: run.startBridge } : {}),
     signal: run.signal,
   });
+  if (diffFile) rmSync(diffFile, { force: true });
   if (!result.ok && "usageLimit" in result) {
     run.onUsageLimit(result.usageLimit);
     return "stop";
