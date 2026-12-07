@@ -19,7 +19,7 @@ const PLAN: PlanProposal = {
   title: "Checkout retries",
   goal: "Retry failed checkout calls",
   contract: "Use `RetryPolicy`.",
-  warnings: ['Task "ui": the brief is short (20 characters)'],
+  warnings: ['Task "ui": the brief is short (20 characters)', "Both name `src/__init__.py`"],
   toolCallId: "c1",
   tasks: [
     { localId: "ui", title: "UI banner", repo: "web", dependsOn: ["api"] },
@@ -48,6 +48,7 @@ test("renders the goal, the dependency outline, the warnings and the contract", 
   expect(text).toContain("Checkout retries");
   expect(text).toContain("Retry failed checkout calls");
   expect(text).toContain("the brief is short");
+  expect(text).toContain("Both name src/__init__.py");
   expect(text).toContain("Use RetryPolicy.");
   expect(page.body.textContent).not.toContain("`");
   const tasks = [...page.body.querySelectorAll("[data-task]")];

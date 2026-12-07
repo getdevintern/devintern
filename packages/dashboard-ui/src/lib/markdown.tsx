@@ -6,6 +6,7 @@
  * http(s)/relative URLs and forced to open in a new tab with safe `rel`.
  * Remote images are disallowed (agent markdown must not trigger external loads).
  */
+import type { ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import type { Components, Options } from "react-markdown";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
@@ -90,6 +91,15 @@ const headingSizes: Record<number, string> = {
   6: "mt-3 mb-0.5 text-xs font-medium text-muted-foreground",
 };
 
+const inlineCodeClass =
+  "rounded border border-border bg-raised px-1 py-px font-mono text-[0.85em] break-words text-foreground";
+
+const linkProps = {
+  target: "_blank",
+  rel: "noreferrer noopener",
+  className: "text-primary underline-offset-2 hover:underline",
+};
+
 const components: Components = {
   h1: ({ children }) => <h1 className={headingSizes[1]}>{children}</h1>,
   h2: ({ children }) => <h2 className={headingSizes[2]}>{children}</h2>,
@@ -108,11 +118,7 @@ const components: Components = {
     if (className) {
       return <code className={className}>{children}</code>;
     }
-    return (
-      <code className="rounded border border-border bg-raised px-1 py-px font-mono text-[0.85em] break-words text-foreground">
-        {children}
-      </code>
-    );
+    return <code className={inlineCodeClass}>{children}</code>;
   },
   ul: ({ children, className }) => (
     <ul
@@ -164,12 +170,7 @@ const components: Components = {
       return children;
     }
     return (
-      <a
-        href={href}
-        target="_blank"
-        rel="noreferrer noopener"
-        className="text-primary underline-offset-2 hover:underline"
-      >
+      <a href={href} {...linkProps}>
         {children}
       </a>
     );
@@ -252,39 +253,52 @@ function remarkLiteralHtml() {
   return visit;
 }
 
-const INLINE_ELEMENTS = ["a", "code", "del", "em", "strong"];
-
 /**
- * Markdown for short fields (goals, questions, findings, one-line reasons). It
- * takes its size and color from the surrounding element, and keeps
- * HTML-looking text visible. `inline` renders only inline formatting, with no
- * wrapper, for use inside a sentence.
+ * Markdown for short agent-written prose (goals, questions, findings). It takes
+ * its size and color from the surrounding element, and keeps HTML-looking text
+ * visible.
  */
-export function MarkdownText({
-  children,
-  className,
-  inline = false,
-}: {
-  children: string;
-  className?: string;
-  inline?: boolean;
-}) {
-  const content = (
-    <ReactMarkdown
-      {...rendererProps}
-      remarkPlugins={[remarkGfm, remarkLiteralHtml]}
-      allowedElements={inline ? INLINE_ELEMENTS : undefined}
-      unwrapDisallowed={inline}
-    >
-      {children}
-    </ReactMarkdown>
-  );
-  if (inline) return content;
+export function MarkdownText({ children, className }: { children: string; className?: string }) {
   return (
     <div
       className={cn("min-w-0 break-words [&>:first-child]:mt-0 [&>:last-child]:mb-0", className)}
     >
-      {content}
+      <ReactMarkdown {...rendererProps} remarkPlugins={[remarkGfm, remarkLiteralHtml]}>
+        {children}
+      </ReactMarkdown>
     </div>
   );
+}
+
+/** A backtick code span (groups 1-2), or a `[label](url)` link that is not an image (3-4). */
+const CODE_OR_LINK = /(?<!`)(`+)(?!`)([\s\S]*?[^`])\1(?!`)|(?<!!)\[([^\]\n]+)\]\(([^()\s]+)\)/g;
+
+/**
+ * For generated strings that carry error text, paths and globs (warnings,
+ * events, summaries, reasons): formats code spans and links, and leaves every
+ * other character as written, so `__init__.py`, `src/*.ts` or a leading `1.`
+ * survive. Renders no wrapper; the parent controls whitespace.
+ */
+export function CodeAndLinks({ children }: { children: string }) {
+  const parts: ReactNode[] = [];
+  let end = 0;
+  for (const match of children.matchAll(CODE_OR_LINK)) {
+    const [source, , code, label, url] = match;
+    if (url && !isSafeUrl(url)) continue;
+    parts.push(children.slice(end, match.index));
+    parts.push(
+      url ? (
+        <a key={match.index} href={url} {...linkProps}>
+          {label}
+        </a>
+      ) : (
+        <code key={match.index} className={inlineCodeClass}>
+          {code}
+        </code>
+      ),
+    );
+    end = match.index + source.length;
+  }
+  parts.push(children.slice(end));
+  return parts;
 }

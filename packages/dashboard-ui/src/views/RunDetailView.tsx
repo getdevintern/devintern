@@ -26,7 +26,7 @@ import { triggerRunRetry, usePoll } from "@/lib/api";
 import { runAskContext } from "@/lib/assistant-context";
 import { fetchTaskDetails, resumeTask } from "@/lib/api-tasks";
 import { isDemoMode } from "@/lib/demo";
-import { Markdown } from "@/lib/markdown";
+import { CodeAndLinks, Markdown } from "@/lib/markdown";
 import { automationHash } from "@/lib/routes";
 import { dropHeadline, runReport } from "@/lib/run-report";
 import type { RunReport } from "@/lib/run-report";
@@ -152,7 +152,9 @@ function OutcomePanel({
           )}
         >
           <Icon className={cn("mt-[3px] size-4 shrink-0", ICON_TONES[tone])} aria-hidden="true" />
-          <span>{headline}</span>
+          <span>
+            <CodeAndLinks>{headline}</CodeAndLinks>
+          </span>
         </p>
       ) : null}
       {knownIssue ? (
@@ -162,7 +164,7 @@ function OutcomePanel({
         >
           <Info className="mt-0.5 size-4 shrink-0 opacity-60" aria-hidden="true" />
           <span>
-            {KNOWN_ISSUE_LABEL}: {knownIssue}
+            {KNOWN_ISSUE_LABEL}: <CodeAndLinks>{knownIssue}</CodeAndLinks>
           </span>
         </p>
       ) : null}

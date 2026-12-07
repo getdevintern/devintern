@@ -18,7 +18,7 @@ import { Button } from "@/components/ui/button";
 import { useAccessGate } from "@/lib/access";
 import { usePoll } from "@/lib/api";
 import { isDemoMode } from "@/lib/demo";
-import { Markdown, MarkdownText } from "@/lib/markdown";
+import { CodeAndLinks, Markdown, MarkdownText } from "@/lib/markdown";
 import {
   answerQuestion,
   cancelPlan,
@@ -53,11 +53,11 @@ function ConformanceBlock({ conformance }: { conformance: PlanConformance }) {
           {problems.map((item) => (
             <li key={`${item.status}:${item.requirement}`} data-item-status={item.status}>
               <span className="font-medium">{item.status}:</span>{" "}
-              <MarkdownText inline>{item.requirement}</MarkdownText>
+              <CodeAndLinks>{item.requirement}</CodeAndLinks>
               {item.evidence ? (
                 <span className="text-muted-foreground">
                   {" "}
-                  (<MarkdownText inline>{item.evidence}</MarkdownText>)
+                  (<CodeAndLinks>{item.evidence}</CodeAndLinks>)
                 </span>
               ) : null}
             </li>
@@ -205,7 +205,9 @@ export function PlanDetail({
       {plan.warnings.length > 0 ? (
         <ul aria-label="Warnings" className="space-y-1 text-xs text-warning">
           {plan.warnings.map((warning) => (
-            <li key={warning}>{warning}</li>
+            <li key={warning}>
+              <CodeAndLinks>{warning}</CodeAndLinks>
+            </li>
           ))}
         </ul>
       ) : null}
@@ -233,7 +235,7 @@ export function PlanDetail({
                 {formatPastTime(event.at)}
               </time>
               <span className="min-w-0 break-words">
-                <MarkdownText inline>{describeEvent(event)}</MarkdownText>
+                <CodeAndLinks>{describeEvent(event)}</CodeAndLinks>
               </span>
             </li>
           ))}

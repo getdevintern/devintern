@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { test, expect } from "bun:test";
 
-import { Markdown, MarkdownText, isSafeUrl } from "@/lib/markdown";
+import { CodeAndLinks, Markdown, MarkdownText, isSafeUrl } from "@/lib/markdown";
 
 function render(md: string): string {
   return renderToStaticMarkup(createElement(Markdown, null, md));
@@ -138,10 +138,8 @@ test("remote images are not rendered (no tracking pixel loads)", () => {
   expect(html).not.toContain("src=");
 });
 
-function renderText(md: string, inline = false): string {
-  return renderToStaticMarkup(
-    createElement(MarkdownText, { inline } as Parameters<typeof MarkdownText>[0], md),
-  );
+function renderText(md: string): string {
+  return renderToStaticMarkup(createElement(MarkdownText, null, md));
 }
 
 test("short fields keep HTML-looking text visible and inert, and hide comments", () => {
@@ -153,8 +151,34 @@ test("short fields keep HTML-looking text visible and inert, and hide comments",
   expect(html).not.toContain("hidden");
 });
 
-test("inline mode formats text without block elements", () => {
-  const html = renderText("## Retried `api`: **flaky** stub", true);
-  expect(html).toMatch(/^Retried <code[^>]*>api<\/code>: <strong/);
-  expect(html).not.toMatch(/<(div|p|h2)/);
+function renderGenerated(text: string): string {
+  return renderToStaticMarkup(createElement(CodeAndLinks, null, text));
+}
+
+test("generated strings keep paths, globs, leading markers and image syntax as written", () => {
+  for (const text of [
+    "src/__tests__/__init__.py",
+    "src/*.ts and test/*.ts",
+    "1. Rebase onto main",
+    "2026. A year",
+    "- one\n+ two",
+    "# heading",
+    "**not bold** ~~kept~~",
+    "expected ![x](http://a/b.png) here",
+    "an unmatched ` backtick",
+    "[run](javascript:alert(1))",
+  ]) {
+    expect(renderGenerated(text)).toBe(
+      renderToStaticMarkup(createElement("p", null, text)).slice(3, -4),
+    );
+  }
+});
+
+test("generated strings format code spans and links", () => {
+  const html = renderGenerated(
+    "both name `src/__init__.py`, ``a ` b``; see [PR](https://github.com/o/r/pull/1)",
+  );
+  expect(html).toMatch(/<code[^>]*>src\/__init__\.py<\/code>/);
+  expect(html).toMatch(/<code[^>]*>a ` b<\/code>/);
+  expect(html).toMatch(/<a href="https:\/\/github\.com\/o\/r\/pull\/1"[^>]*>PR<\/a>/);
 });

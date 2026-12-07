@@ -3,7 +3,7 @@ import { useState } from "react";
 import { describeEvent, isSupervisorAction } from "@/components/plans/plan-events";
 import { SupervisorStatePill } from "@/components/plans/plan-status";
 import { Button } from "@/components/ui/button";
-import { MarkdownText } from "@/lib/markdown";
+import { CodeAndLinks, MarkdownText } from "@/lib/markdown";
 import type { PlanView, SupervisorInstruction } from "@/lib/plans";
 import { formatPastTime, formatTime } from "@/lib/utils";
 
@@ -172,7 +172,7 @@ export function SupervisorPanel({
                 {formatPastTime(event.at)}
               </time>
               <span className="min-w-0 break-words">
-                <MarkdownText inline>{describeEvent(event)}</MarkdownText>
+                <CodeAndLinks>{describeEvent(event)}</CodeAndLinks>
               </span>
             </li>
           ))}

@@ -13,6 +13,7 @@ import { Response } from "@/components/ai/response";
 import { PlanStatusPill } from "@/components/plans/plan-status";
 import { Button } from "@/components/ui/button";
 import { useAccessGate } from "@/lib/access";
+import { CodeAndLinks } from "@/lib/markdown";
 import type { PlanProposal } from "@/lib/assistant-proposals";
 import { dependencyOutline, enqueuePlan, planUrl } from "@/lib/plans";
 import type { PlanActionResult, PlanStatus } from "@/lib/plans";
@@ -113,7 +114,9 @@ export function PlanCard({ plan }: { plan: PlanProposal }) {
           className="space-y-1 rounded-md border border-warning-border bg-warning-subtle px-2.5 py-1.5 text-xs text-warning"
         >
           {plan.warnings.map((warning) => (
-            <li key={warning}>{warning}</li>
+            <li key={warning}>
+              <CodeAndLinks>{warning}</CodeAndLinks>
+            </li>
           ))}
         </ul>
       ) : null}

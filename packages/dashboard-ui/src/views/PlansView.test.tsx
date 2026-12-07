@@ -40,7 +40,7 @@ function plan(overrides: Partial<PlanView> = {}): PlanView {
       instructions: [],
     },
     questions: [],
-    warnings: ["Tasks a and b may conflict"],
+    warnings: ["Tasks a and b may conflict: both name `src/__init__.py`"],
     tasks: [
       {
         localId: "api",
@@ -104,6 +104,7 @@ test("the plan page shows goal, collapsible contract, tasks, warnings and timeli
   expect(html).toMatch(/<code[^>]*>RetryPolicy<\/code>/);
   expect(html).toMatch(/<code[^>]*>src\/retry\.ts<\/code>/);
   expect(html).toContain("Tasks a and b may conflict");
+  expect(html).toMatch(/<code[^>]*>src\/__init__\.py<\/code>/);
   // Task links: the run and the pull request.
   expect(html).toContain('href="#/runs/41"');
   expect(html).toContain('href="https://github.com/acme/backend/pull/9"');
