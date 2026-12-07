@@ -66,17 +66,17 @@
     "url": "https://github.com/getdevintern/devintern/issues"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@types/turndown": "^5.0.5",
     "commander": "^11.0.0",
-    "cron-parser": "^5.4.0",
+    "cron-parser": "^5.10.7",
     "diff": "^8.0.4",
     "dotenv": "^16.3.1",
     "files-sdk": "3.1.1",
-    "p-queue": "^9.0.1",
-    "posthog-node": "^5.48.0",
-    "turndown": "^7.2.0",
-    "zod": "^4.6.6"
+    "p-queue": "^9.3.5",
+    "posthog-node": "^5.74.0",
+    "turndown": "^7.2.5",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@devintern/agent-harness": "workspace:*",
@@ -87,11 +87,11 @@
     "@devintern/utils": "workspace:*",
     "@devintern/workspace": "workspace:*",
     "@devintern/text-formatter": "workspace:*",
-    "@types/bun": "^1.4.0",
+    "@types/bun": "1.4.5",
     "@types/node": "^20.10.0",
-    "bun-types": "1.4.0",
+    "bun-types": "1.4.5",
     "oxfmt": "^0.70.0",
-    "oxlint": "^1.59.0",
+    "oxlint": "^1.95.0",
     "typescript": "^5.3.0"
   },
   "bin": {

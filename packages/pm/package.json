@@ -85,20 +85,20 @@
     "@devintern/text-formatter": "workspace:*",
     "@devintern/utils": "workspace:*",
     "@devintern/workspace": "workspace:*",
-    "@types/bun": "1.4.0"
+    "@types/bun": "1.4.5"
   },
   "peerDependencies": {
     "typescript": "^5"
   },
   "dependencies": {
-    "@chat-adapter/slack": "^4.32.0",
-    "@chat-adapter/state-memory": "^4.32.0",
-    "@chat-adapter/telegram": "^4.32.0",
-    "@types/react": "^19.2.7",
-    "chat": "^4.32.0",
+    "@chat-adapter/slack": "^4.45.0",
+    "@chat-adapter/state-memory": "^4.45.0",
+    "@chat-adapter/telegram": "^4.45.0",
+    "@types/react": "^19.3.3",
+    "chat": "^4.45.0",
     "ink": "^6.6.0",
     "ink-scroll-view": "^0.3.2",
     "ink-text-input": "^6.0.0",
-    "react": "19.2.5"
+    "react": "19.3.1"
   }
 }
