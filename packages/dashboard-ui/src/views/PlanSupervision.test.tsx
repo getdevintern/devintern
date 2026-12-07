@@ -322,3 +322,142 @@ test("the control calls post to the plan and report errors", async () => {
     globalThis.fetch = realFetch;
   }
 });
+
+// ---- conformance verdicts and the final report -------------------------------
+
+const GAPS = {
+  verdict: "gaps" as const,
+  at: NOW - HOUR,
+  prUrl: "https://github.com/acme/backend/pull/12",
+  items: [
+    {
+      requirement: "retry is covered by a test",
+      status: "missing" as const,
+      evidence: "no test file",
+    },
+    { requirement: "uses RetryPolicy", status: "met" as const, evidence: "src/retry.ts" },
+    {
+      requirement: "names the helper retryCall",
+      status: "deviates" as const,
+      evidence: "named doRetry",
+    },
+  ],
+};
+
+test("a task shows its conformance verdict and the requirements that are not met", async () => {
+  const withVerdict = plan({
+    tasks: [
+      {
+        localId: "api",
+        title: "API retry",
+        repo: "backend",
+        dependsOn: [],
+        status: "done",
+        conformance: GAPS,
+      },
+      {
+        localId: "ui",
+        title: "UI banner",
+        repo: "web",
+        dependsOn: [],
+        status: "done",
+        conformance: {
+          verdict: "conforms",
+          at: NOW,
+          items: [{ requirement: "banner shown", status: "met", evidence: "Banner.tsx" }],
+        },
+      },
+    ],
+  });
+  page = new AssistantHarness(server(() => withVerdict));
+  await page.render(createElement(PlanDetailView, { planId: "plan_1" }));
+  const blocks = [...page.body.querySelectorAll("[data-testid=conformance]")];
+  expect(blocks).toHaveLength(2);
+  expect(blocks[0]!.textContent).toContain("gaps against brief");
+  expect(blocks[0]!.textContent).toContain("1 of 3 requirements met");
+  expect(blocks[0]!.querySelector("[data-item-status=missing]")!.textContent).toContain(
+    "retry is covered by a test",
+  );
+  expect(blocks[0]!.querySelector("[data-item-status=missing]")!.textContent).toContain(
+    "no test file",
+  );
+  expect(blocks[0]!.querySelector("[data-item-status=deviates]")!.textContent).toContain(
+    "named doRetry",
+  );
+  // A requirement that is met is not listed as a problem.
+  expect(blocks[0]!.textContent).not.toContain("uses RetryPolicy");
+  expect(blocks[1]!.textContent).toContain("conforms to brief");
+  expect(blocks[1]!.querySelector("[data-item-status]")).toBeNull();
+});
+
+test("a violated contract reads as such", async () => {
+  page = new AssistantHarness(
+    server(() =>
+      plan({
+        tasks: [
+          {
+            localId: "api",
+            title: "API retry",
+            repo: "backend",
+            dependsOn: [],
+            status: "done",
+            conformance: { ...GAPS, verdict: "violates_contract" },
+          },
+        ],
+      }),
+    ),
+  );
+  await page.render(createElement(PlanDetailView, { planId: "plan_1" }));
+  expect(page.body.querySelector("[data-testid=conformance]")!.textContent).toContain(
+    "violates contract",
+  );
+});
+
+test("a task that was not reviewed shows no verdict", async () => {
+  page = new AssistantHarness(server(() => plan()));
+  await page.render(createElement(PlanDetailView, { planId: "plan_1" }));
+  expect(page.body.querySelector("[data-testid=conformance]")).toBeNull();
+  expect(page.body.querySelector("[data-testid=final-report]")).toBeNull();
+});
+
+test("the final report is rendered as markdown on the plan page", async () => {
+  page = new AssistantHarness(
+    server(() =>
+      plan({
+        status: "completed",
+        questions: [],
+        report: {
+          outcome: "completed",
+          createdAt: NOW,
+          markdown:
+            "# Plan report: Checkout retries\n\n- Status: Completed\n- Runs: 2\n\n## Open follow-ups\n- Review and merge https://github.com/acme/backend/pull/12\n",
+        },
+      }),
+    ),
+  );
+  await page.render(createElement(PlanDetailView, { planId: "plan_1" }));
+  const report = page.body.querySelector("[data-testid=final-report]")!;
+  expect(report.querySelector("h1")?.textContent).toBe("Plan report: Checkout retries");
+  expect(report.querySelector("h2")?.textContent).toBe("Open follow-ups");
+  expect(report.querySelectorAll("li").length).toBeGreaterThanOrEqual(3);
+  expect(report.textContent).toContain("Runs: 2");
+});
+
+test("the timeline describes conformance and report events", () => {
+  const event = (kind: string, detail: Record<string, unknown>): PlanEvent => ({
+    id: 1,
+    at: NOW,
+    kind,
+    actor: "conformance",
+    detail,
+  });
+  expect(
+    describeEvent(event("conformance_verdict", { localId: "api", verdict: "violates_contract" })),
+  ).toBe("Conformance review of api: violates contract");
+  expect(describeEvent(event("conformance_skipped", { localId: "api", reason: "no diff" }))).toBe(
+    "Conformance review of api skipped — no diff",
+  );
+  expect(describeEvent(event("report_written", { outcome: "blocked" }))).toBe(
+    "Final report written (blocked)",
+  );
+});

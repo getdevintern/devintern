@@ -144,8 +144,8 @@ function registerGetPlan(server: McpServer, ctx: McpContext): void {
       description:
         "A plan with its goal, contract, and tasks with live status (pending/running/done/failed/" +
         "cancelled), waiting reason, result, PR, and dependency state, plus recent events (the " +
-        "supervisor's actions carry their reasons), open questions for the person, and whether " +
-        "the supervisor is paused. A plan completes once every task settled and nothing awaits " +
+        "supervisor's actions carry their reasons), open questions for the person, each task's latest " +
+        "conformance verdict, the final report once the plan ended, and whether the supervisor is paused. A plan completes once every task settled and nothing awaits " +
         "an answer.",
       inputSchema: { planId: PlanId },
       outputSchema: withToolError(

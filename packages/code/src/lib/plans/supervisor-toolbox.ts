@@ -47,6 +47,8 @@ export interface ToolboxOptions {
   /** Workspace policy override (tests); read from the workspace config otherwise. */
   policy?: PlanPolicy;
   now?: () => number;
+  /** A review turn: it only reads the plan, every tool call is declined (no question is raised). */
+  readOnly?: boolean;
 }
 
 /** Why a tool outside the safe set is not applied. */
@@ -87,6 +89,11 @@ export class SupervisorToolbox {
     this.actor = `supervisor:${options.planId}`;
   }
 
+  /** Whether the turn may only read. */
+  get readOnly(): boolean {
+    return this.options.readOnly === true;
+  }
+
   /** The plan this toolbox acts on. */
   get planId(): string {
     return this.options.planId;
@@ -102,6 +109,9 @@ export class SupervisorToolbox {
    * first two kinds of refusal also become a question.
    */
   call(name: string, args: unknown): ToolOutcome {
+    if (this.options.readOnly) {
+      return { ok: false, error: "this turn only reviews: it has no tools that change the plan" };
+    }
     if (!isSupervisorTool(name)) {
       return this.refuse(name, args, REFUSAL_REASONS[name] ?? "it is not one of the plan tools");
     }

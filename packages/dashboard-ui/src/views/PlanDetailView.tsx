@@ -3,13 +3,19 @@ import { ExternalLink } from "lucide-react";
 
 import { EmptyState, StatusPill } from "@/components/shared";
 import { describeEvent, isSupervisorAction } from "@/components/plans/plan-events";
-import { PlanStatusPill, PlanTaskStatusPill, progressLabel } from "@/components/plans/plan-status";
+import {
+  ConformancePill,
+  PlanStatusPill,
+  PlanTaskStatusPill,
+  progressLabel,
+} from "@/components/plans/plan-status";
 import { QuestionCards } from "@/components/plans/QuestionCards";
 import type { AnswerHandler } from "@/components/plans/QuestionCards";
 import { Button } from "@/components/ui/button";
 import { useAccessGate } from "@/lib/access";
 import { usePoll } from "@/lib/api";
 import { isDemoMode } from "@/lib/demo";
+import { Markdown } from "@/lib/markdown";
 import {
   answerQuestion,
   cancelPlan,
@@ -18,12 +24,41 @@ import {
   planUrl,
   resumePlan,
 } from "@/lib/plans";
-import type { PlanTaskView, PlanView } from "@/lib/plans";
+import type { PlanConformance, PlanTaskView, PlanView } from "@/lib/plans";
 import { runHash } from "@/lib/routes";
 import { formatPastTime } from "@/lib/utils";
 
 /** Live task status changes while workers run, so the page re-reads often. */
 const POLL_MS = 3000;
+
+/** The conformance verdict under a task: the verdict, and what is missing or deviates. */
+function ConformanceBlock({ conformance }: { conformance: PlanConformance }) {
+  const problems = conformance.items.filter((item) => item.status !== "met");
+  const met = conformance.items.length - problems.length;
+  return (
+    <div data-testid="conformance" className="space-y-1 pt-1 text-xs">
+      <div className="flex flex-wrap items-center gap-2">
+        <ConformancePill verdict={conformance.verdict} />
+        <span className="text-muted-foreground">
+          {met} of {conformance.items.length} requirements met · reviewed{" "}
+          {formatPastTime(conformance.at)}
+        </span>
+      </div>
+      {problems.length > 0 ? (
+        <ul className="space-y-0.5">
+          {problems.map((item) => (
+            <li key={`${item.status}:${item.requirement}`} data-item-status={item.status}>
+              <span className="font-medium">{item.status}:</span> {item.requirement}
+              {item.evidence ? (
+                <span className="text-muted-foreground"> ({item.evidence})</span>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
 
 function TaskRow({ task, depth }: { task: PlanTaskView; depth: number }) {
   const pr = task.result?.prUrl;
@@ -68,6 +103,7 @@ function TaskRow({ task, depth }: { task: PlanTaskView; depth: number }) {
         ) : null}
         {task.result?.error ? <span className="text-danger">{task.result.error}</span> : null}
       </div>
+      {task.conformance ? <ConformanceBlock conformance={task.conformance} /> : null}
     </li>
   );
 }
@@ -144,6 +180,14 @@ export function PlanDetail({
         <p role="status" className="text-xs text-muted-foreground">
           {cancelNotice}
         </p>
+      ) : null}
+      {plan.report ? (
+        <section aria-label="Final report" data-testid="final-report" className="space-y-2">
+          <h3 className="text-xs font-semibold uppercase text-muted-foreground">Final report</h3>
+          <div className="rounded-md border border-border bg-card px-4 py-3">
+            <Markdown>{plan.report.markdown}</Markdown>
+          </div>
+        </section>
       ) : null}
       <section aria-label="Goal">
         <h3 className="mb-1 text-xs font-semibold uppercase text-muted-foreground">Goal</h3>

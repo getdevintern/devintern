@@ -8,6 +8,7 @@ const BASE = '[defaults]\ntracker = "jira"\n';
 describe("[orchestrator]", () => {
   test("defaults apply when the table is absent", () => {
     expect(parseWorkspaceConfig(BASE).orchestrator).toEqual({
+      conformanceReview: true,
       maxSupervisorTurns: 10,
       maxTurnsPerTask: 3,
       maxAutoRetries: 2,
@@ -26,7 +27,13 @@ describe("[orchestrator]", () => {
     expect(config.orchestrator.harness).toBeTruthy();
   });
 
+  test("conformance_review can be turned off", () => {
+    const config = parseWorkspaceConfig(`${BASE}[orchestrator]\nconformance_review = false\n`);
+    expect(config.orchestrator.conformanceReview).toBe(false);
+  });
+
   test.each([
+    ['conformance_review = "yes"', "[orchestrator].conformance_review must be a boolean"],
     ["max_supervisor_turns = -1", "[orchestrator].max_supervisor_turns must be an integer"],
     ['max_turns_per_task = "3"', "[orchestrator].max_turns_per_task must be an integer"],
     ["max_auto_retries = 1.5", "[orchestrator].max_auto_retries must be an integer"],

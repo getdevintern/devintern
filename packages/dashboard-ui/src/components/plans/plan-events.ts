@@ -59,6 +59,13 @@ const SIMPLE: Record<string, (event: PlanEvent) => string> = {
     `Supervisor added task ${subject(event.detail)}${because(event.detail)}`,
   supervisor_amend_contract: (event) =>
     `Supervisor amended the contract (${count(event.detail.updated)} pending brief(s) updated)${because(event.detail)}`,
+  conformance_verdict: (event) =>
+    `Conformance review of ${subject(event.detail)}: ${text(event.detail.verdict).replace("_", " ")}`,
+  conformance_failed: (event) =>
+    `Conformance review of ${subject(event.detail)} failed${because(event.detail)}`,
+  conformance_skipped: (event) =>
+    `Conformance review of ${subject(event.detail)} skipped${because(event.detail)}`,
+  report_written: (event) => `Final report written (${text(event.detail.outcome)})`,
   action_refused: (event) =>
     `Supervisor wanted to ${text(event.detail.tool)}, which it may not do alone${because(event.detail)}`,
   question_asked: (event) => `Question: ${text(event.detail.question)}`,
@@ -76,5 +83,7 @@ export function describeEvent(event: PlanEvent): string {
 
 /** Whether an event was a supervisor or rules action (shown emphasized with its reason). */
 export function isSupervisorAction(event: PlanEvent): boolean {
-  return event.actor.startsWith("supervisor") || event.actor === "rules";
+  return (
+    event.actor.startsWith("supervisor") || event.actor === "rules" || event.actor === "conformance"
+  );
 }

@@ -56,6 +56,31 @@ export interface PlanTaskResult {
   error?: string;
 }
 
+export type ConformanceVerdictKind = "conforms" | "gaps" | "violates_contract";
+export type RequirementStatus = "met" | "missing" | "deviates";
+
+/** One requirement the conformance review checked. */
+export interface ConformanceItem {
+  requirement: string;
+  status: RequirementStatus;
+  evidence: string;
+}
+
+/** The latest conformance review of a task's pull request. */
+export interface PlanConformance {
+  verdict: ConformanceVerdictKind;
+  items: ConformanceItem[];
+  at: number;
+  prUrl?: string;
+}
+
+/** The plan's final report. */
+export interface PlanReport {
+  markdown: string;
+  outcome: "completed" | "blocked" | "cancelled";
+  createdAt: number;
+}
+
 export interface PlanTaskView {
   localId: string;
   title: string;
@@ -68,6 +93,7 @@ export interface PlanTaskView {
   dependencyState?: string;
   /** Plan tasks that failed or were cancelled and keep this one from starting. */
   blockedBy?: string[];
+  conformance?: PlanConformance;
   result?: PlanTaskResult;
 }
 
@@ -111,6 +137,8 @@ export interface PlanView extends PlanSummary {
   warnings: string[];
   tasks: PlanTaskView[];
   events: PlanEvent[];
+  /** Written once the plan completed or was cancelled. */
+  report?: PlanReport;
 }
 
 /** Outcome of an enqueue or cancel request. */

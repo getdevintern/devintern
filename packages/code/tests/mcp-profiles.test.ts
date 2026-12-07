@@ -11,6 +11,7 @@ import type { McpProfile } from "../src/lib/mcp/profiles";
 import { runMcpCommand } from "../src/lib/mcp/cli";
 
 const DELEGATE = [
+  "answer_plan_question",
   "cancel_plan",
   "cancel_task",
   "delegate_task",
@@ -20,11 +21,13 @@ const DELEGATE = [
   "get_proposal",
   "get_task",
   "list_my_tasks",
+  "list_plan_questions",
   "list_plans",
   "list_proposals",
   "propose_plan",
   "propose_task",
   "update_task",
+  "wait_for_plan",
   "wait_for_tasks",
 ];
 
