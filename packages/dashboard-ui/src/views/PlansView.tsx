@@ -1,9 +1,11 @@
 import { ListTree } from "lucide-react";
 
+import { DemoComposer, OrchestratorComposer } from "@/components/plans/OrchestratorComposer";
 import { EmptyState, StatusPill } from "@/components/shared";
 import { PlanStatusPill, progressLabel, SupervisorStatePill } from "@/components/plans/plan-status";
 import { usePoll } from "@/lib/api";
 import { isDemoMode } from "@/lib/demo";
+import { DOCS_URL } from "@/lib/feedback-links";
 import { PLANS_URL } from "@/lib/plans";
 import type { PlanSummary, PlansResponse } from "@/lib/plans";
 import { planHash } from "@/lib/routes";
@@ -60,31 +62,71 @@ export function PlansTable({ plans, now }: { plans: PlanSummary[]; now: number }
   );
 }
 
-function LivePlans() {
+const ORCHESTRATOR_DOCS_URL = `${DOCS_URL}/orchestrator`;
+
+const STEPS = [
+  "Describe the work.",
+  "Review the plan the assistant proposes and enqueue it.",
+  "The supervisor runs it, asks you when unsure, and writes a final report.",
+];
+
+/** How plans work, for a workspace that has none yet. */
+function GettingStarted() {
+  return (
+    <div className="space-y-3 text-[0.8125rem]" data-testid="plans-getting-started">
+      <ol className="list-decimal space-y-1 pl-5">
+        {STEPS.map((step) => (
+          <li key={step}>{step}</li>
+        ))}
+      </ol>
+      <p className="text-muted-foreground">
+        A terminal agent connected to <code className="font-mono">devintern mcp</code> can also
+        propose plans.
+      </p>
+      <a
+        className="text-primary underline-offset-2 hover:underline"
+        href={ORCHESTRATOR_DOCS_URL}
+        target="_blank"
+        rel="noreferrer"
+      >
+        Orchestrator docs
+      </a>
+    </div>
+  );
+}
+
+function PlanList() {
   const { data, error, loading } = usePoll<PlansResponse>(PLANS_URL, POLL_MS);
-  if (error) return <EmptyState title="Could not load plans" body={error} />;
-  if (loading && !data) return <p className="text-sm text-muted-foreground">Loading plans…</p>;
-  if (!data || data.plans.length === 0) {
-    return (
-      <EmptyState
-        icon={ListTree}
-        title="The orchestrator has nothing running"
-        body="Ask the assistant, or a coding agent connected to `devintern mcp`, to plan a piece of work. Each plan it runs appears here with its supervisor state, and you open one to instruct the supervisor."
-      />
-    );
-  }
-  return <PlansTable plans={data.plans} now={Date.now()} />;
+  const empty = data?.plans.length === 0;
+  return (
+    <div className="space-y-4">
+      {/* Stays mounted across polls, so typed text survives them. */}
+      <OrchestratorComposer compact={!empty} />
+      {error ? (
+        <EmptyState title="Could not load plans" body={error} />
+      ) : loading && !data ? (
+        <p className="text-sm text-muted-foreground">Loading plans…</p>
+      ) : !data || empty ? (
+        <GettingStarted />
+      ) : (
+        <PlansTable plans={data.plans} now={Date.now()} />
+      )}
+    </div>
+  );
 }
 
 export function PlansView() {
   if (isDemoMode()) {
     return (
-      <EmptyState
-        icon={ListTree}
-        title="The orchestrator is not part of the demo"
-        body="The orchestrator runs plans: dependent tasks under one goal, with a supervisor you can steer. Try DevIntern on your repo to see them."
-      />
+      <div className="space-y-4">
+        <DemoComposer />
+        <EmptyState
+          icon={ListTree}
+          title="The orchestrator is not part of the demo"
+          body="The orchestrator runs plans: dependent tasks under one goal, with a supervisor you can steer."
+        />
+      </div>
     );
   }
-  return <LivePlans />;
+  return <PlanList />;
 }

@@ -69,6 +69,11 @@ test("Enqueue posts once and shows the result", async () => {
   expect(page.writes()).toEqual([{ url: "/api/plans/plan_1/enqueue", method: "POST", body: {} }]);
   expect(page.body.querySelector("[data-outcome]")?.textContent).toBe("Enqueued 2 tasks");
   expect(page.button("Enqueue")).toBeNull();
+  const link = page.body.querySelector("a");
+  expect(link?.textContent).toBe("Open in Orchestrator");
+  expect(link?.getAttribute("href")).toBe("#/plans/plan_1");
+  // The person chooses when to go there.
+  expect(page.window.location.hash).toBe("");
 });
 
 test("a refused enqueue shows the error and can be retried", async () => {
@@ -82,6 +87,7 @@ test("a refused enqueue shows the error and can be retried", async () => {
   );
   await page.click(page.button("Enqueue"));
   expect(page.writes()).toHaveLength(2);
+  expect(page.body.textContent).not.toContain("Open in Orchestrator");
 });
 
 test("a plan that is already enqueued offers no Enqueue button", async () => {

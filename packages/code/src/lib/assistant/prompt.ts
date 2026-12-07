@@ -7,7 +7,7 @@
 import { untrustedContentBlock } from "../prompts/untrusted-content";
 import type { InstalledSkill } from "./skills";
 import { subjectLabel } from "./subject";
-import type { ChatSubject } from "./subject";
+import type { ChatSubject, WireContext } from "./subject";
 import { messageText } from "./ui-message";
 import type { UIMessage } from "./ui-message";
 
@@ -22,6 +22,8 @@ export interface FirstTurnPromptInput {
   chatDir: string;
   /** Page the user is looking at, as sent by the dashboard UI. */
   pageContext?: string;
+  /** The parsed form of that page; the Orchestrator ones add guidance. */
+  context?: WireContext;
   /** Earlier messages of the chat, when a lost session is being replaced. */
   history?: readonly UIMessage[];
   /** DevIntern skills copied into the chat directory. */
@@ -179,6 +181,25 @@ function pagePreamble(input: FirstTurnPromptInput, subject: ChatSubject): string
   ].join("\n");
 }
 
+/** What the person wants when a workspace chat is opened from an Orchestrator page. */
+function orchestratorGuidance(context: WireContext | undefined): string | null {
+  switch (context?.kind) {
+    case "orchestrator":
+      return [
+        "The user asked from the Orchestrator tab and wants a plan: a goal, a shared contract and",
+        "tasks with `dependsOn`. Call `propose_plan` once the work is clear, asking only what you",
+        "need. If it is clearly a single task, say so and use `propose_task` instead.",
+      ].join("\n");
+    case "plan":
+      return [
+        `The user is asking about plan ${context.planId}. Read it with \`get_plan\` before`,
+        "answering, and pass a change they ask for on with `instruct_plan_supervisor`.",
+      ].join("\n");
+    default:
+      return null;
+  }
+}
+
 /** The subject block of a page chat's first prompt (untrusted: it came from the browser). */
 function subjectSection(subject: ChatSubject): string {
   const lines = [`Subject: ${subjectLabel(subject)}`, `Details: ${JSON.stringify(subject)}`];
@@ -230,6 +251,8 @@ export function buildFirstTurnPrompt(input: FirstTurnPromptInput): string {
         untrustedContentBlock(input.pageContext, "dashboard page context"),
     );
   }
+  const guidance = input.subject ? null : orchestratorGuidance(input.context);
+  if (guidance) sections.push(guidance);
   const transcript = input.history ? compactTranscript(input.history) : "";
   if (transcript) {
     sections.push(
@@ -243,11 +266,17 @@ export function buildFirstTurnPrompt(input: FirstTurnPromptInput): string {
 }
 
 /** Prompt for a resumed turn: only the new message (and page context, when sent). */
-export function buildResumedTurnPrompt(userText: string, pageContext?: string): string {
+export function buildResumedTurnPrompt(
+  userText: string,
+  pageContext?: string,
+  context?: WireContext,
+): string {
   if (!pageContext) return userText;
+  const guidance = orchestratorGuidance(context);
   return (
     "The user is now looking at this dashboard page:\n" +
     untrustedContentBlock(pageContext, "dashboard page context") +
+    (guidance ? `\n\n${guidance}` : "") +
     `\n\n---\n\nUser message:\n${userText}`
   );
 }
