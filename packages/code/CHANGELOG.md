@@ -1,5 +1,34 @@
 # @devintern/code Changelog
 
+## [2.42.0] - 2026-12-07
+
+Orchestrator release: once you enqueue a plan, a supervisor in the worker keeps it moving. It retries temporary failures, runs agent turns on real failures, checks each task's PR against its brief and the shared contract, asks you questions, and writes a final report. You can start, follow and steer plans from the dashboard's new **Orchestrator** tab or with `devintern worker plans`. Review feedback from bot accounts now steers a run only when the bot is trusted.
+
+### Added
+
+- **Plan supervisor**: an enqueued plan is supervised by the worker. It retries temporary failures with a growing wait, waits out usage limits, marks dependents blocked when a task fails, and runs a supervisor turn on real failures, rejected verifies and escalated reviews. In a turn it can retry a task, rewrite a pending brief, add a dependency, append a small fix-up task or amend the contract. It never cancels running tasks, merges or closes PRs, or changes config; it asks you instead. Limits are set under `[orchestrator]` (`max_supervisor_turns`, `max_turns_per_task`, `max_auto_retries`, `harness`). See `docs/code/orchestrator.md#the-supervisor`
+- **Conformance review**: when a plan task opens a PR, a reviewer agent checks the full diff (passed as a file, so it is never cut off) against the task's brief and the shared contract. It returns `conforms`, `gaps` or `violates_contract`, with evidence for each requirement. Gaps go to the supervisor. Turn it off with `conformance_review = false`
+- **Plan questions, final report and terminal attach**: open questions show on the plan page and in the inbox, and are sent to Slack, email or webhook channels. A markdown final report is written when a plan ends and sent as a `plan_report` notification. New MCP tools `pause_plan`, `resume_plan`, `instruct_plan_supervisor`, `list_plan_questions`, `answer_plan_question` and `wait_for_plan` let a terminal agent follow a plan and relay its questions. New notification kinds: `plan_question`, `plan_blocked`, `plan_report`
+- **Orchestrator tab with a supervisor panel**: the dashboard **Plans** page is renamed **Orchestrator**. Admins can describe work and press **Plan it** to have the assistant propose a plan. The plan page has a **Supervisor** panel that shows its state, turns used and recent actions, with **Pause**/**Resume** and a box for instructions, plus **Ask about this plan**
+- **`devintern worker plans`**: `worker plans` lists orchestrator plans with their progress and open questions (`--status draft|active|completed|cancelled`). `worker plans show <id>` prints one plan's tasks, runs, PRs, dependencies and questions, with the full contract and timeline under `--json`. See `docs/code/dashboard.md#read-dashboard-data-from-the-command-line`
+- **Markdown setup defaults its query**: `worker init --non-interactive --tracker markdown` without `--task-query` saves and reports `status=todo` instead of failing. The setup skill now covers the try route (`--tracker try`, `trial`, `run-first-task`)
+
+### Fixed
+
+- **Untrusted bots no longer steer review follow-ups**: feedback from a GitHub App or other bot counts only when it comes from the worker's own bot identity (including `GITHUB_BOT_ALIASES`) or from a login in the new `GITHUB_TRUSTED_BOTS` list. If a run that has already started cannot verify an author, it fails and is retried instead of continuing without that author's comments. See `docs/code/pr-follow-up.md#who-can-trigger-and-steer-a-follow-up`
+- **Sample task offered only when nothing matches**: setup, `worker doctor` and `worker login --complete` offer the onboarding sample task (and the `try-first-task` next step) only when your query matches no tasks. Otherwise they say how many tasks match
+- **`workspace.toml` is no longer withheld from agents** when a non-secret inline `env` value, such as `TASK_TRACKER` or a project id, also appears elsewhere in the file
+- **Ad-hoc and automation runs record a verified actioned marker**: runs started from a markdown file re-read that file instead of looking up the task key under `MARKDOWN_TASKS_DIR`, so they no longer print an `[actioned] could not read` warning
+- **Dashboard renders markdown**: plan goals, contracts, questions, supervisor replies, conformance items, timeline lines, assistant plan and proposal cards, run stage and review summaries, and inbox notifications are shown formatted instead of as raw markdown
+- **Assistant button floats bottom right**: the dashboard **Assistant** button is a floating button in the bottom-right corner on every screen size instead of looking like another link in the sidebar nav
+- **Fewer false error reports**: a `--create-pr` run on a remote that is not GitHub, GitLab or Bitbucket, and network errors that remain after `fetchWithRetry` uses up its retries, are no longer sent to error tracking
+
+### Technical
+
+- Updated runtime dependencies within their current majors (`@modelcontextprotocol/sdk`, `cron-parser`, `p-queue`, `posthog-node`, `turndown`, `zod`) and dashboard UI dependencies
+- Split the dashboard API and data modules along existing seams to keep them under the lint size limits
+- Offline e2e coverage for `devintern init` non-interactive setup, the worker @mention sweep, GitHub stacked dependencies and `--wait-merge`, orchestrator plan enqueue and completion, and the review author gate with in-run conflict retry. The golden path waits until the npm tarball can be downloaded, and the worker auto-update busy-worker test is deflaked
+
 ## [2.41.0] - 2026-12-05
 
 Page chats and onboarding release: you can discuss a run, PR or automation with the dashboard assistant and send PR change requests straight to the worker, automation runs list follow-up suggestions you delegate from the run page, setup can try DevIntern on your repo with suggested tasks and no sign-in, and only people with write access can trigger or steer follow-up runs on DevIntern PRs and MRs (DEV-214).
