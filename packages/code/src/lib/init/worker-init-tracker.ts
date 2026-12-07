@@ -147,8 +147,7 @@ async function ensureLinearCredential(
     io.log("   Linear connects per [[teams]] entry; `devintern worker doctor` checks each one.");
     return;
   }
-  const env = { ...process.env, DEVINTERN_WORKSPACE_DIR: dirname(envPath) };
-  const auth = resolveLinearAuth(env);
+  const auth = resolveLinearAuth(linearAuthEnv(dirname(envPath)));
   if (auth && !(auth.kind === "oauth" && auth.credential.needsReauth)) return;
   if ((await chooseLinearCredential(linear, io.prompt, io.log)) === "oauth") return;
   const values = await updateTrackerCredentials({
@@ -162,6 +161,10 @@ async function ensureLinearCredential(
     offerPrToken: false,
   });
   Object.assign(process.env, values);
+}
+
+function linearAuthEnv(workspaceDir: string): Record<string, string | undefined> {
+  return { ...process.env, DEVINTERN_WORKSPACE_DIR: workspaceDir };
 }
 
 function hasLinearTeams(workspaceDir: string): boolean {
@@ -270,7 +273,13 @@ export async function defaultEnsureTracker(
   const { githubCliToken, tryMode, linear } = options;
   const saved = async (tracker: string): Promise<string> => {
     if (tracker === "linear") {
-      const envPath = workspaceEnvPath(resolveWorkspaceDir());
+      const workspaceDir = resolveWorkspaceDir();
+      const envPath = workspaceEnvPath(workspaceDir);
+      // `devintern init` may have saved a key for this checkout only. A stored
+      // OAuth connection wins, and Linear `[[teams]]` keep their own credentials.
+      if (!hasLinearTeams(workspaceDir) && !resolveLinearAuth(linearAuthEnv(workspaceDir))) {
+        await reuseCheckoutTrackerEnv(cwd, workspaceDir, envPath, log, "linear");
+      }
       await ensureLinearCredential(linear, envPath, { cwd, prompt, promptSecret, log });
     }
     return tracker;
@@ -341,6 +350,7 @@ export async function defaultEnsureTracker(
  * Reuse the tracker settings `devintern init` saved for the checkout at `cwd`
  * (its `[[repos]]` entry's `env_file`): when they name a tracker and hold its
  * required keys, merge them into the workspace `.env` and apply them.
+ * `only` limits the reuse to that tracker.
  *
  * @returns The tracker id, or null when the checkout has no usable settings
  */
@@ -349,6 +359,7 @@ async function reuseCheckoutTrackerEnv(
   workspaceDir: string,
   sharedEnvPath: string,
   log: LogFn,
+  only?: string,
 ): Promise<string | null> {
   let envFile: string | undefined;
   try {
@@ -362,7 +373,7 @@ async function reuseCheckoutTrackerEnv(
   const content = readFileSync(envPath, "utf8");
   const env = parseEnvContent(content);
   const tracker = env.TASK_TRACKER?.toLowerCase();
-  if (!tracker) return null;
+  if (!tracker || (only && tracker !== only)) return null;
   const missing = withoutOAuthSatisfiedKeys(
     tracker,
     trackerRequiredEnv(tracker).filter((key) => !env[key]),
