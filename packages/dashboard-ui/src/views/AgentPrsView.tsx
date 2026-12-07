@@ -1,4 +1,4 @@
-import { Check, Copy, ExternalLink } from "lucide-react";
+import { Check, Copy, ExternalLink, FileDiff } from "lucide-react";
 import { useState } from "react";
 import type { ReactNode } from "react";
 
@@ -10,7 +10,8 @@ import type { AgentPrLatestRun, AgentPrRecord, AgentPrsResponse } from "@/lib/ag
 import { prChatKey } from "@/lib/assistant-api";
 import type { ChatSummary } from "@/lib/assistant-api";
 import type { SubjectContext } from "@/lib/assistant-context";
-import { runHash } from "@/lib/routes";
+import { isDemoMode } from "@/lib/demo";
+import { prDiffHash, runHash } from "@/lib/routes";
 import { formatRunOrigin } from "@/lib/run-origin";
 import { outcomeReasonText } from "@/lib/run-outcome";
 import { cn, formatAge, formatTime } from "@/lib/utils";
@@ -114,6 +115,22 @@ function PrCells({ pr, chats }: { pr: AgentPrRecord; chats: PrChats }) {
             <span className="prs-num">#{pr.prNumber}</span>
             <ExternalLink className="prs-ext size-3" aria-hidden="true" />
           </a>
+          {/* The recorded demo holds no diffs. */}
+          {isDemoMode() ? null : (
+            <a
+              href={prDiffHash({
+                provider: pr.provider ?? "github",
+                repo: pr.repo,
+                number: pr.prNumber,
+                instance: pr.instanceUrl,
+              })}
+              className="ref-link prs-diff-link"
+              aria-label={`View diff of ${pr.repo} #${pr.prNumber}`}
+            >
+              <FileDiff className="size-3.5" aria-hidden="true" />
+              Diff
+            </a>
+          )}
           <AskButton context={askContext} compact />
         </span>
         <SubjectChatList

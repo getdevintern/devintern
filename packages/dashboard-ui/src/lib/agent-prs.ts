@@ -10,6 +10,8 @@ export type AgentPrLatestRun = Pick<
 
 export interface AgentPrRecord {
   provider?: string;
+  /** Code host the PR lives on, e.g. `https://gitlab.example.com`. */
+  instanceUrl?: string;
   repo: string;
   prNumber: number;
   prUrl: string;
@@ -27,3 +29,31 @@ export interface AgentPrRecord {
 export interface AgentPrsResponse {
   prs: AgentPrRecord[];
 }
+
+/** Why a listed file has no patch. */
+export type PrDiffOmission = "binary" | "no-content" | "too-large" | "budget" | "unavailable";
+
+export interface PrDiffFile {
+  path: string;
+  oldPath?: string;
+  status: "added" | "modified" | "deleted" | "renamed";
+  /** Null when the code host gives no count. */
+  additions: number | null;
+  deletions: number | null;
+  /** One-file unified diff in git format. */
+  patch?: string;
+  omitted?: PrDiffOmission;
+}
+
+/** Wire type of `GET /api/agent-prs/diff`. */
+export type PrDiffResponse =
+  | {
+      available: true;
+      prUrl: string;
+      files: PrDiffFile[];
+      /** Changed files in the PR, or null when the host does not say. */
+      totalFiles: number | null;
+      /** True when the PR has more files than are listed. */
+      moreFiles: boolean;
+    }
+  | { available: false; prUrl: string; reason: string };

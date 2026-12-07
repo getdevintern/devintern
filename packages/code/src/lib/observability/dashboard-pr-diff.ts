@@ -1,0 +1,158 @@
+/**
+ * `GET /api/agent-prs/diff` — the diff of one PR/MR in the agent PR registry.
+ *
+ * The caller names a registry row (`provider`, `repo`, `number`, and
+ * optionally `instance` to tell two hosts apart). Nothing from the request is
+ * ever used as a URL: host requests are built from the stored row, with the
+ * credentials configured for that repository. Tokens stay in this process, and
+ * errors carry only a status and our own wording.
+ */
+
+import { ChangeDiffHostError, applyDiffLimits } from "../code-host/change-diff";
+import type { ChangeDiff } from "../code-host/change-diff";
+import { fetchBitbucketPrDiff } from "../code-host/bitbucket/pr-diff";
+import { GitHubAppAuth } from "../code-host/github/app-auth";
+import { fetchGitHubPrDiff } from "../code-host/github/pr-diff";
+import { fetchGitLabMrDiff } from "../code-host/gitlab/mr-diff";
+import { parseGitLabHostAliases, parseGitRemoteUrl } from "../code-host/provider";
+import type { CodeHostProvider } from "../code-host/provider";
+import { resolveGitLabCodeHostConfig } from "../code-host/shared";
+import type { AgentPr } from "../state/worker-state";
+import { loadWorkspaceConfig } from "../workspace/config";
+import type { RepoConfig, WorkspaceConfig } from "../workspace/config";
+import { buildFleetEventEnv, parseEnvFile, repoGitHubSlug } from "../workspace/env";
+import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
+import type { DashboardData } from "./dashboard-data";
+import { badRequest } from "./dashboard-responses";
+import type { ApiResponse } from "./dashboard-responses";
+
+/** Body of a successful `GET /api/agent-prs/diff`. */
+export type AgentPrDiffResponse =
+  | ({ available: true; prUrl: string } & ChangeDiff)
+  /** The diff cannot be read with this configuration; open the PR on the host. */
+  | { available: false; prUrl: string; reason: string };
+
+type Env = Record<string, string | undefined>;
+
+interface DiffQuery {
+  provider: string;
+  repo: string;
+  number: number;
+  instance: string | null;
+}
+
+function parseQuery(params: URLSearchParams): DiffQuery | null {
+  const provider = params.get("provider");
+  const repo = params.get("repo");
+  const number = Number(params.get("number"));
+  if (!provider || !repo || !Number.isSafeInteger(number) || number < 1) return null;
+  return { provider, repo, number, instance: params.get("instance") };
+}
+
+function remoteMatches(repo: RepoConfig, pr: AgentPr, env: Env): boolean {
+  const project = pr.projectPath.toLowerCase();
+  if (pr.provider === "github") return repoGitHubSlug(repo)?.toLowerCase() === project;
+  const remote = parseGitRemoteUrl(repo.remote, {
+    gitlabBaseUrl: env.GITLAB_CODE_HOST_URL,
+    gitlabHostAliases: parseGitLabHostAliases(env.GITLAB_CODE_HOST_ALIASES),
+  });
+  return remote?.provider === pr.provider && remote.projectPath.toLowerCase() === project;
+}
+
+/**
+ * The environment the worker uses for follow-ups on this PR's repository.
+ * A PR whose repository is no longer registered gets the workspace `.env`.
+ */
+function repoCredentialEnv(workspaceDir: string, pr: AgentPr): Env {
+  let config: WorkspaceConfig | null = null;
+  try {
+    config = loadWorkspaceConfig(workspaceConfigPath(workspaceDir));
+  } catch {
+    // No usable workspace.toml: only the workspace-level credentials apply.
+  }
+  for (const repo of config?.repos ?? []) {
+    const env = buildFleetEventEnv(config!, repo, workspaceDir);
+    if (remoteMatches(repo, pr, env)) return env;
+  }
+  return { ...process.env, ...parseEnvFile(workspaceEnvPath(workspaceDir)) };
+}
+
+/** Why a PR's diff cannot be read, in words for the dashboard. */
+interface Unavailable {
+  reason: string;
+}
+
+async function githubToken(env: Env, repo: string): Promise<string | Unavailable> {
+  if (env.GITHUB_TOKEN) return env.GITHUB_TOKEN;
+  const app = GitHubAppAuth.fromEnvironment(env);
+  const [owner, name] = repo.split("/");
+  if (!app || !owner || !name) {
+    return { reason: "No GitHub token or GitHub App is configured for this repository." };
+  }
+  try {
+    return await app.getTokenForRepository(owner, name);
+  } catch {
+    throw new ChangeDiffHostError("GitHub App authentication failed for this repository.");
+  }
+}
+
+async function readDiff(pr: AgentPr, env: Env): Promise<ChangeDiff | Unavailable> {
+  if (pr.provider === "github") {
+    const token = await githubToken(env, pr.projectPath);
+    if (typeof token !== "string") return token;
+    return fetchGitHubPrDiff(token, pr.projectPath, pr.changeNumber);
+  }
+  if (pr.provider === "gitlab") {
+    // Also refuses when the stored instance is not the configured one, so the
+    // token is never sent anywhere else.
+    const config = resolveGitLabCodeHostConfig(pr.instanceUrl, env);
+    if (!config.ok) return { reason: config.message };
+    return fetchGitLabMrDiff(config, pr.projectId ?? pr.projectPath, pr.changeNumber);
+  }
+  if (!env.BITBUCKET_TOKEN) {
+    return { reason: "No BITBUCKET_TOKEN is configured for this repository." };
+  }
+  return fetchBitbucketPrDiff(env.BITBUCKET_TOKEN, pr.projectPath, pr.changeNumber);
+}
+
+/** Message for a failure that may quote host data, which is never passed on. */
+function failureMessage(provider: CodeHostProvider, error: unknown): string {
+  if (error instanceof ChangeDiffHostError) return error.message;
+  console.warn(
+    `⚠️  [dashboard] reading a ${provider} diff failed: ${error instanceof Error ? error.name : "unknown error"}`,
+  );
+  return "The code host sent a response the dashboard could not read.";
+}
+
+/**
+ * @param data - Dashboard data source (registry and workspace home)
+ * @param params - `provider`, `repo`, `number`, optional `instance`
+ */
+export async function handleAgentPrDiff(
+  data: DashboardData,
+  params: URLSearchParams,
+): Promise<ApiResponse> {
+  const query = parseQuery(params);
+  if (!query) return badRequest("provider, repo, and a positive number are required");
+  const pr = data.findAgentPr(query);
+  if (!pr) return { status: 404, body: { error: "no such agent PR" } };
+
+  try {
+    const result = await readDiff(pr, repoCredentialEnv(data.workspaceDir, pr));
+    const body: AgentPrDiffResponse =
+      "reason" in result
+        ? { available: false, prUrl: pr.webUrl, reason: result.reason }
+        : {
+            available: true,
+            prUrl: pr.webUrl,
+            ...result,
+            files: applyDiffLimits(result.files),
+          };
+    return { status: 200, body };
+  } catch (error) {
+    return {
+      status: 502,
+      body: { error: failureMessage(pr.provider, error), prUrl: pr.webUrl },
+    };
+  }
+}

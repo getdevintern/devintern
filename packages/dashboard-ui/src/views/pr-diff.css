@@ -1,0 +1,68 @@
+/* Agent PR diff view: file index, then one collapsible card per file. */
+.prd-view {
+  min-width: 0;
+}
+
+.prd-notice {
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--warning-border);
+  border-radius: 8px;
+  background: var(--warning-subtle);
+  font-size: 0.8125rem;
+}
+
+.prd-list {
+  max-height: 14rem;
+  margin-bottom: 16px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+}
+
+.prd-list button,
+.prd-file-head {
+  display: flex;
+  width: 100%;
+  min-height: 32px;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+  font-size: 0.8125rem;
+  text-align: left;
+}
+
+.prd-list button:hover,
+.prd-file-head:hover {
+  background: var(--hover);
+}
+
+.prd-file {
+  margin-bottom: 12px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  scroll-margin-top: 80px;
+}
+
+.prd-file-head[aria-expanded="true"] {
+  border-bottom: 1px solid var(--border);
+}
+
+.prd-path {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.75rem;
+}
+
+.prd-counts {
+  display: inline-flex;
+  flex: none;
+  gap: 6px;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}

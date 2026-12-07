@@ -31,6 +31,7 @@ import {
   handleWorkerStatus,
 } from "./lib/observability/dashboard-api";
 import { handleOverview } from "./lib/observability/dashboard-overview";
+import { handleAgentPrDiff } from "./lib/observability/dashboard-pr-diff";
 import { routeRunSuggestions } from "./lib/observability/dashboard-run-suggestions";
 import { DashboardPlans } from "./lib/observability/dashboard-plans";
 import { DashboardNotifications } from "./lib/observability/dashboard-notifications";
@@ -274,10 +275,15 @@ async function runAutomationForProposal(
 }
 
 /**
- * `GET /api/tasks/options`, `GET /api/tasks/:key` and `GET /api/runs/:id/suggestions`
- * (kept out of the server's route body).
+ * `GET /api/tasks/options`, `GET /api/tasks/:key`, `GET /api/runs/:id/suggestions`
+ * and `GET /api/agent-prs/diff` (kept out of the server's route body).
  */
-async function readLeafRoute(data: DashboardData, pathname: string): Promise<ApiResponse | null> {
+async function readLeafRoute(
+  data: DashboardData,
+  pathname: string,
+  params: URLSearchParams,
+): Promise<ApiResponse | null> {
+  if (pathname === "/api/agent-prs/diff") return handleAgentPrDiff(data, params);
   if (pathname === "/api/tasks/options") return handleTaskOptions();
   const detail = /^\/api\/tasks\/([^/]+)$/.exec(pathname);
   if (detail) return handleGetTask(data, detail[1]!);
@@ -587,7 +593,7 @@ export function startDashboardServer(
         if (pathname === "/api/workspace") {
           return json(handleWorkspace(data));
         }
-        const taskRead = await readLeafRoute(data, pathname);
+        const taskRead = await readLeafRoute(data, pathname, url.searchParams);
         if (taskRead) return json(taskRead);
         if (pathname === "/api/agent-prs") {
           return json(handleAgentPrs(data, url.searchParams));
