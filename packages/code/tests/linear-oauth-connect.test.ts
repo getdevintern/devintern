@@ -58,7 +58,13 @@ afterEach(() => {
 
 /** Mock relay + Linear token endpoint + Linear GraphQL. */
 function backend(
-  options: { polls?: unknown[]; registerStatus?: number[]; viewerStatus?: number[] } = {},
+  options: {
+    polls?: unknown[];
+    registerStatus?: number[];
+    viewerStatus?: number[];
+    /** Set to make the relay support per-worker routing. */
+    workerId?: string;
+  } = {},
 ) {
   const viewerStatus = [...(options.viewerStatus ?? [])];
   const polls = [...(options.polls ?? [{ status: "authorized", code: "code-1" }])];
@@ -85,6 +91,9 @@ function backend(
       return Response.json({
         data: { viewer: { id: "app-user", organization: { id: "org-1", name: "Acme" } } },
       });
+    }
+    if (url.endsWith("/v1/worker/register") && options.workerId) {
+      return Response.json({ worker: { workerId: options.workerId }, cursor: 0 });
     }
     if (!url.endsWith("/v1/connect")) return new Response("not found", { status: 404 });
     const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
@@ -119,7 +128,9 @@ async function runJson(args: string[], fetchImpl: typeof fetch) {
     writeStdout: (text) => {
       stdout += text;
     },
-    writeStderr: () => {},
+    writeStderr: (text) => {
+      output.push(text);
+    },
   });
   return { code, doc: JSON.parse(stdout) };
 }
@@ -260,7 +271,7 @@ describe("devintern worker connect linear", () => {
 
     const failed = await runJson(["--status"], fetchImpl);
     expect(failed.code).toBe(1);
-    expect(failed.doc.error).toContain("devintern worker connect linear --status");
+    expect(failed.doc.error).toContain("The approval is saved");
     expect((await runJson(["--status"], fetchImpl)).code).toBe(0);
     expect(calls.token).toHaveLength(1);
   });
@@ -366,5 +377,34 @@ describe("worker doctor with Linear OAuth", () => {
         command: expect.stringContaining("devintern worker connect linear --no-wait --json"),
       }),
     );
+  });
+});
+
+describe("follow-up commands", () => {
+  test("--takeover given with --no-wait applies when --status registers", async () => {
+    const { fetchImpl, calls } = backend({
+      registerStatus: [503],
+      workerId: "wkr_0123456789abcdef0123456789abcdef",
+    });
+    await runJson(["--no-wait", "--takeover"], fetchImpl);
+
+    expect((await runJson(["--status"], fetchImpl)).code).toBe(1);
+    expect((await runJson(["--status"], fetchImpl)).code).toBe(0);
+
+    const registrations = calls.relay.filter((body) => body.action === "register-linear-app");
+    expect(registrations).toHaveLength(2);
+    for (const body of registrations) expect(body.takeover).toBe(true);
+  });
+
+  test("printed commands name a non-default workspace", async () => {
+    const { fetchImpl } = backend({ registerStatus: [503] });
+    const flag = `--workspace ${join(workspaceDir, "workspace.toml")}`;
+
+    await runJson(["--no-wait"], fetchImpl);
+    expect(output.join("\n")).toContain(`${flag} --complete '<address>'`);
+    expect(output.join("\n")).toContain(`${flag} --status`);
+
+    const failed = await runJson(["--status"], fetchImpl);
+    expect(failed.doc.error).toContain(`${flag} --status`);
   });
 });

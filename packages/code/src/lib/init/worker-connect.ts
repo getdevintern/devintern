@@ -467,6 +467,7 @@ function createWorkspaceConnectDeps(
   deps: WorkerConnectCommandDeps,
   workspaceDir: string,
   parsed: ParsedConnectArgs,
+  configPath: string,
 ): WorkspaceRelayConnectDeps {
   let accessTokenPromise: Promise<string> | undefined;
   return {
@@ -481,6 +482,7 @@ function createWorkspaceConnectDeps(
     linearStatus: parsed.target === "linear" && parsed.status,
     linearApiKey: parsed.apiKey,
     linearComplete: parsed.complete,
+    workspaceFlag: workspaceSuffix(configPath),
     takeover: parsed.takeover,
   };
 }
@@ -906,7 +908,7 @@ async function runParsedConnect(
   }
 
   const target = parsed.target as RelayConnectTarget;
-  const connectDeps = createWorkspaceConnectDeps(deps, workspaceDir, parsed);
+  const connectDeps = createWorkspaceConnectDeps(deps, workspaceDir, parsed, configPath);
   const outcomes: ConnectOutcome[] = [];
   connectDeps.onOutcome = (outcome) => outcomes.push(outcome);
   const errorsBefore = deps.sink?.errors.length ?? 0;

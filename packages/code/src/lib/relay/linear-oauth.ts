@@ -42,6 +42,8 @@ export interface PendingLinearAuthorization {
   expiresAt: number;
   relayUrl: string;
   team?: string;
+  /** `--takeover` from the start; registration happens in a later command. */
+  takeover?: boolean;
   /** Authorization code received but not yet exchanged. */
   code?: string;
   /** The token is saved; only the relay registration is left. */
@@ -58,6 +60,14 @@ export interface LinearOAuthOptions {
   fetchImpl?: typeof fetch;
   workerId?: string;
   takeover?: boolean;
+  /** ` --workspace <path>` for follow-up commands, empty for the default workspace. */
+  workspaceFlag?: string;
+}
+
+/** The `connect linear` command for this team and workspace, for follow-up hints. */
+export function linearConnectCommand(options: LinearOAuthOptions, team = options.team): string {
+  const teamFlag = team ? ` --team ${team}` : "";
+  return `devintern worker connect linear${teamFlag}${options.workspaceFlag ?? ""}`;
 }
 
 /** Machine-readable reason a Linear authorization cannot finish. */
@@ -229,7 +239,7 @@ export async function startLinearAuthorization(
     const error = await relayResponseError(response);
     if (response.status === 400 && error.message.includes("unsupported action")) {
       throw new LinearAuthorizationError(
-        "This relay does not support Linear OAuth yet. Use `devintern worker connect linear --api-key`.",
+        `This relay does not support Linear OAuth yet. Use \`${linearConnectCommand(options)} --api-key\`.`,
         "oauth_unsupported",
       );
     }
@@ -257,6 +267,7 @@ export async function startLinearAuthorization(
     expiresAt,
     relayUrl: currentRelayUrl(options),
     ...(options.team ? { team: options.team } : {}),
+    ...(options.takeover ? { takeover: true } : {}),
   };
   savePendingLinearAuthorization(pending, options.workingDir);
   return pending;
@@ -278,7 +289,7 @@ export async function pollLinearAuthorization(
 ): Promise<LinearAuthorizationPoll> {
   if (pending.relayUrl !== currentRelayUrl(options)) {
     throw new LinearAuthorizationError(
-      "The pending authorization belongs to a different relay; run `devintern worker connect linear` again.",
+      `The pending authorization belongs to a different relay; run \`${linearConnectCommand(options)}\` again.`,
       "relay_mismatch",
     );
   }
@@ -328,7 +339,7 @@ async function exchangeCode(
     if (error instanceof LinearTokenError && error.status < 500 && error.status !== 429) {
       clearPendingLinearAuthorization(options.workingDir, pending.team);
       throw new LinearAuthorizationError(
-        `${error.message}. Run \`devintern worker connect linear\` again.`,
+        `${error.message}. Run \`${linearConnectCommand(options, pending.team)}\` again.`,
         "token_exchange_failed",
       );
     }
@@ -354,7 +365,7 @@ async function exchangeAndSave(
   } else if (tokens.expiresAt <= Date.now()) {
     clearPendingLinearAuthorization(options.workingDir, pending.team);
     throw new LinearAuthorizationError(
-      "The unfinished Linear authorization expired. Run `devintern worker connect linear` again.",
+      `The unfinished Linear authorization expired. Run \`${linearConnectCommand(options, pending.team)}\` again.`,
       "authorization_expired",
     );
   }
@@ -421,12 +432,15 @@ export async function finishLinearAuthorization(
   code: string | undefined,
   options: LinearOAuthOptions,
 ): Promise<{ organizationName: string; relayUrl: string }> {
+  // Keep `--takeover` with the record, so a later `--status` retry still has it.
+  const takeover = options.takeover || pending.takeover;
+  const record = takeover ? { ...pending, takeover } : pending;
   const scope = { workspaceDir: options.workingDir, team: pending.team };
   if (!pending.registrationOnly) {
     if (!code) throw new LinearAuthorizationError("No authorization code.", "no_code");
-    await exchangeAndSave(pending, code, options);
+    await exchangeAndSave(record, code, options);
     savePendingLinearAuthorization(
-      { ...pending, code: undefined, registrationOnly: true },
+      { ...record, code: undefined, registrationOnly: true },
       options.workingDir,
     );
   }
@@ -434,7 +448,7 @@ export async function finishLinearAuthorization(
   if (!credential) {
     clearPendingLinearAuthorization(options.workingDir, pending.team);
     throw new LinearAuthorizationError(
-      "The saved Linear credential is missing. Run `devintern worker connect linear` again.",
+      `The saved Linear credential is missing. Run \`${linearConnectCommand(options, pending.team)}\` again.`,
       "no_credential",
     );
   }
@@ -448,7 +462,10 @@ export async function finishLinearAuthorization(
     }
     throw error;
   }
-  const state = await registerLinearApp(linearAccessToken, options);
+  const state = await registerLinearApp(linearAccessToken, {
+    ...options,
+    takeover,
+  });
   clearPendingLinearAuthorization(options.workingDir, pending.team);
   return { organizationName: credential.organizationName, relayUrl: state.relayUrl };
 }

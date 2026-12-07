@@ -48,6 +48,7 @@ import {
   startGitHubRepoPairing,
 } from "./github-pairing";
 import { connectLinearOAuth } from "./linear-connect";
+import type { LinearTargetDeps } from "./linear-connect";
 
 export {
   DEFAULT_RELAY_URL,
@@ -106,7 +107,7 @@ export type RelayConnectTarget =
   | "jira"
   | "status";
 
-export interface WorkspaceRelayConnectDeps extends RelayConnectDeps {
+export interface WorkspaceRelayConnectDeps extends RelayConnectDeps, LinearTargetDeps {
   workingDir: string;
   /** Single GitHub repository selected from workspace.toml (legacy callers). */
   repo?: string;
@@ -137,14 +138,6 @@ export interface WorkspaceRelayConnectDeps extends RelayConnectDeps {
   env?: Record<string, string | undefined>;
   /** GitHub and Linear: begin the authorization, record it, and return without waiting. */
   noWait?: boolean;
-  /** Linear: register a per-workspace webhook with `LINEAR_API_KEY` instead of OAuth. */
-  linearApiKey?: boolean;
-  /** Linear: finish the authorization recorded by an earlier run. */
-  linearStatus?: boolean;
-  /** Linear: pasted OAuth callback address. */
-  linearComplete?: string;
-  /** Linear: opens the authorize address (tests). */
-  openUrl?: (url: string) => Promise<void>;
   /** GitHub: check (once) the pairing recorded by an earlier `--no-wait`/interrupted run. */
   githubStatus?: boolean;
   /** Structured result of the connect attempt (the `--json` output is built from it). */
@@ -982,14 +975,7 @@ export async function connectRelayTarget(
       : connectGitHubTarget(repos, deps, connectOpts);
   }
   if (target === "linear" && !deps.linearApiKey) {
-    return connectLinearOAuth(connectOpts, {
-      noWait: deps.noWait,
-      status: deps.linearStatus,
-      complete: deps.linearComplete,
-      sleep: deps.sleep,
-      openUrl: deps.openUrl,
-      onOutcome: deps.onOutcome,
-    });
+    return connectLinearOAuth(connectOpts, deps);
   }
   return TRACKER_CONNECT_HANDLERS[target as TrackerRelayTarget]({
     env,

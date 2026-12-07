@@ -11,6 +11,7 @@ import {
   clearPendingLinearAuthorization,
   finishLinearAuthorization,
   LinearAuthorizationError,
+  linearConnectCommand,
   loadPendingLinearAuthorization,
   parseLinearCallback,
   pollLinearAuthorization,
@@ -20,25 +21,28 @@ import type { LinearOAuthOptions, PendingLinearAuthorization } from "./linear-oa
 
 const POLL_INTERVAL_MS = 2000;
 
-export interface LinearOAuthConnectDeps {
-  noWait?: boolean;
+/** The `connect linear` settings among the relay connect dependencies. */
+export interface LinearTargetDeps {
+  /** Register a per-workspace webhook with `LINEAR_API_KEY` instead of OAuth. */
+  linearApiKey?: boolean;
   /** `--status`: finish the recorded authorization. */
-  status?: boolean;
+  linearStatus?: boolean;
   /** `--complete`: the pasted callback address. */
-  complete?: string;
+  linearComplete?: string;
+  /** ` --workspace <path>` for follow-up commands, empty for the default workspace. */
+  workspaceFlag?: string;
+  noWait?: boolean;
   sleep?: (ms: number) => Promise<void>;
   /** Opens the authorize address (tests); defaults to the system browser when there is one. */
   openUrl?: (url: string) => Promise<void>;
   onOutcome?: (outcome: ConnectOutcome) => void;
 }
 
-/** ` --team <name>` for follow-up commands. */
-function teamFlag(team: string | undefined): string {
-  return team ? ` --team ${team}` : "";
-}
-
-function printAuthorizeInstructions(pending: PendingLinearAuthorization): void {
-  const command = `devintern worker connect linear${teamFlag(pending.team)}`;
+function printAuthorizeInstructions(
+  pending: PendingLinearAuthorization,
+  options: LinearOAuthOptions,
+): void {
+  const command = linearConnectCommand(options, pending.team);
   console.log("Open this URL to authorize DevIntern in Linear (a workspace admin must approve):");
   console.log(`   ${pending.authorizeUrl}`);
   console.log(`If the page after approval does not load, copy its address and run:`);
@@ -47,7 +51,7 @@ function printAuthorizeInstructions(pending: PendingLinearAuthorization): void {
 
 function reportPending(
   pending: PendingLinearAuthorization,
-  deps: LinearOAuthConnectDeps,
+  deps: LinearTargetDeps,
   actionRequired: boolean,
 ): void {
   deps.onOutcome?.({
@@ -64,7 +68,7 @@ async function finish(
   pending: PendingLinearAuthorization,
   code: string | undefined,
   options: LinearOAuthOptions,
-  deps: LinearOAuthConnectDeps,
+  deps: LinearTargetDeps,
 ): Promise<number> {
   const { organizationName, relayUrl } = await finishLinearAuthorization(pending, code, options);
   console.log(
@@ -84,7 +88,7 @@ function giveUp(
   outcome: { status: "denied"; error: string } | { status: "expired" },
 ): never {
   clearPendingLinearAuthorization(options.workingDir, pending.team);
-  const again = `Start again with \`devintern worker connect linear${teamFlag(pending.team)}\`.`;
+  const again = `Start again with \`${linearConnectCommand(options, pending.team)}\`.`;
   throw outcome.status === "denied"
     ? new LinearAuthorizationError(
         `Linear authorization was denied (${outcome.error}). ${again}`,
@@ -96,16 +100,11 @@ function giveUp(
       );
 }
 
-async function startAndWait(
-  options: LinearOAuthOptions,
-  deps: LinearOAuthConnectDeps,
-): Promise<number> {
+async function startAndWait(options: LinearOAuthOptions, deps: LinearTargetDeps): Promise<number> {
   const pending = await startLinearAuthorization(options);
-  printAuthorizeInstructions(pending);
+  printAuthorizeInstructions(pending, options);
   if (deps.noWait) {
-    console.log(
-      `Then finish with: devintern worker connect linear${teamFlag(pending.team)} --status`,
-    );
+    console.log(`Then finish with: ${linearConnectCommand(options, pending.team)} --status`);
     reportPending(pending, deps, true);
     return 2;
   }
@@ -129,15 +128,12 @@ function requirePending(options: LinearOAuthOptions): PendingLinearAuthorization
   if (pending) return pending;
   throw new LinearAuthorizationError(
     "No pending Linear authorization. Start one with " +
-      `\`devintern worker connect linear${teamFlag(options.team)} --no-wait\`.`,
+      `\`${linearConnectCommand(options)} --no-wait\`.`,
     "no_pending_authorization",
   );
 }
 
-async function checkStatus(
-  options: LinearOAuthOptions,
-  deps: LinearOAuthConnectDeps,
-): Promise<number> {
+async function checkStatus(options: LinearOAuthOptions, deps: LinearTargetDeps): Promise<number> {
   const pending = requirePending(options);
   if (pending.registrationOnly || pending.code) return finish(pending, pending.code, options, deps);
   const polled = await pollLinearAuthorization(pending, options);
@@ -145,7 +141,7 @@ async function checkStatus(
   if (polled.status !== "pending") giveUp(pending, options, polled);
   if (Date.now() >= pending.expiresAt) giveUp(pending, options, { status: "expired" });
   console.log("⏳ Waiting for the Linear authorization.");
-  printAuthorizeInstructions(pending);
+  printAuthorizeInstructions(pending, options);
   reportPending(pending, deps, false);
   return 0;
 }
@@ -153,7 +149,7 @@ async function checkStatus(
 async function completeFromAddress(
   address: string,
   options: LinearOAuthOptions,
-  deps: LinearOAuthConnectDeps,
+  deps: LinearTargetDeps,
 ): Promise<number> {
   const pending = requirePending(options);
   const callback = parseLinearCallback(address);
@@ -181,7 +177,7 @@ function retryHint(options: LinearOAuthOptions): string | null {
   if (!pending?.code && !pending?.registrationOnly) return null;
   return (
     "The approval is saved; finish with " +
-    `\`devintern worker connect linear${teamFlag(pending.team)} --status\` (no new approval needed).`
+    `\`${linearConnectCommand(options, pending.team)} --status\` (no new approval needed).`
   );
 }
 
@@ -192,14 +188,15 @@ function retryHint(options: LinearOAuthOptions): string | null {
  *          left a step for a person, 1 on failure
  */
 export async function connectLinearOAuth(
-  options: LinearOAuthOptions,
-  deps: LinearOAuthConnectDeps,
+  connectOptions: LinearOAuthOptions,
+  deps: LinearTargetDeps,
 ): Promise<number> {
+  const options = { ...connectOptions, workspaceFlag: deps.workspaceFlag };
   try {
-    if (deps.complete !== undefined) {
-      return await completeFromAddress(deps.complete, options, deps);
+    if (deps.linearComplete !== undefined) {
+      return await completeFromAddress(deps.linearComplete, options, deps);
     }
-    return await (deps.status ? checkStatus(options, deps) : startAndWait(options, deps));
+    return await (deps.linearStatus ? checkStatus(options, deps) : startAndWait(options, deps));
   } catch (error) {
     const retry = retryHint(options);
     console.error(`❌ Linear connect failed: ${(error as Error).message}`);
