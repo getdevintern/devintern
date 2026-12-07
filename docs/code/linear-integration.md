@@ -30,6 +30,8 @@ The command prints a Linear authorization URL (and opens it when the host has a 
 
 Tokens are stored on your machine only, in `~/.devintern/credentials/linear.json` (`linear-<team>.json` for a [workspace team](./workspaces.md)). With several Linear teams, add `--team <name>`. An OAuth connection takes precedence over `LINEAR_API_KEY`; a team without a connection of its own uses `LINEAR_API_KEY` when set.
 
+A team's connection also serves manual runs and PR follow-ups when it is your only Linear team, or the one fixed to that repository (`repo = "<name>"`). With several Linear teams and no fixed repository, set `LINEAR_API_KEY` for those runs.
+
 `devintern worker init` still asks for an API key; OAuth does not replace that prompt yet.
 
 ### Over SSH or headless

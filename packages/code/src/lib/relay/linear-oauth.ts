@@ -10,7 +10,9 @@ import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 
 import {
+  getLinearAccessToken,
   LinearClient,
+  LinearReauthRequiredError,
   LinearTokenError,
   loadLinearOAuthCredential,
   requestLinearToken,
@@ -27,6 +29,7 @@ import {
   workerFields,
 } from "./state";
 import type { RelayConnectDeps, RelayConnectState, RelayRegistration } from "./state";
+import type { LinearTokenSet } from "@devintern/task-trackers";
 
 /** A Linear authorization that started and has not finished. */
 export interface PendingLinearAuthorization {
@@ -140,9 +143,44 @@ export function loadPendingLinearAuthorization(
   }
 }
 
+/**
+ * Tokens that were exchanged but not yet saved as a credential. They live next
+ * to the credentials, which sandboxed assistant agents cannot read.
+ */
+function exchangedTokensPath(workingDir: string, team: string | undefined): string {
+  return join(workingDir, "credentials", `pending-linear${team ? `-${team}` : ""}.json`);
+}
+
+function saveExchangedTokens(
+  tokens: LinearTokenSet,
+  pending: PendingLinearAuthorization,
+  workingDir: string,
+): void {
+  const path = exchangedTokensPath(workingDir, pending.team);
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  writeFileSync(path, JSON.stringify({ state: pending.state, tokens }), { mode: 0o600 });
+  chmodSync(path, 0o600);
+}
+
+/** Tokens an earlier attempt at this authorization already received. */
+function loadExchangedTokens(
+  pending: PendingLinearAuthorization,
+  workingDir: string,
+): LinearTokenSet | null {
+  try {
+    const data = JSON.parse(
+      readFileSync(exchangedTokensPath(workingDir, pending.team), "utf8"),
+    ) as { state?: unknown; tokens?: LinearTokenSet };
+    return data.state === pending.state && data.tokens ? data.tokens : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Forget the unfinished authorization. */
 export function clearPendingLinearAuthorization(workingDir: string, team?: string): void {
   rmSync(pendingPath(workingDir, team), { force: true });
+  rmSync(exchangedTokensPath(workingDir, team), { force: true });
 }
 
 function relayDeps(options: LinearOAuthOptions): RelayConnectDeps {
@@ -268,15 +306,14 @@ export async function pollLinearAuthorization(
   return data.status === "expired" ? { status: "expired" } : { status: "pending" };
 }
 
-/** Trade the code for tokens and store them with the organization they belong to. */
-async function exchangeAndSave(
+/** Trade the code for tokens. */
+async function exchangeCode(
   pending: PendingLinearAuthorization,
   code: string,
   options: LinearOAuthOptions,
-): Promise<void> {
-  let tokens;
+): Promise<LinearTokenSet> {
   try {
-    tokens = await requestLinearToken(
+    return await requestLinearToken(
       {
         grant_type: "authorization_code",
         code,
@@ -297,8 +334,33 @@ async function exchangeAndSave(
     }
     throw error;
   }
+}
+
+/**
+ * Trade the code for tokens and store them with the organization they belong
+ * to. A code works once, so a retry reuses the tokens it already produced.
+ */
+async function exchangeAndSave(
+  pending: PendingLinearAuthorization,
+  code: string,
+  options: LinearOAuthOptions,
+): Promise<void> {
+  // Keep the code so `--status` can retry after `--complete` too.
+  savePendingLinearAuthorization({ ...pending, code }, options.workingDir);
+  let tokens = loadExchangedTokens(pending, options.workingDir);
+  if (!tokens) {
+    tokens = await exchangeCode(pending, code, options);
+    saveExchangedTokens(tokens, pending, options.workingDir);
+  } else if (tokens.expiresAt <= Date.now()) {
+    clearPendingLinearAuthorization(options.workingDir, pending.team);
+    throw new LinearAuthorizationError(
+      "The unfinished Linear authorization expired. Run `devintern worker connect linear` again.",
+      "authorization_expired",
+    );
+  }
+  const { accessToken } = tokens;
   const viewer = await new LinearClient({
-    getAccessToken: async () => tokens.accessToken,
+    getAccessToken: async () => accessToken,
     fetchImpl: options.fetchImpl,
   }).getViewer();
   await saveLinearOAuthCredential(
@@ -312,6 +374,7 @@ async function exchangeAndSave(
     },
     { workspaceDir: options.workingDir, team: pending.team },
   );
+  rmSync(exchangedTokensPath(options.workingDir, pending.team), { force: true });
 }
 
 /** Bind the organization to this customer/team/worker at the relay. */
@@ -375,7 +438,17 @@ export async function finishLinearAuthorization(
       "no_credential",
     );
   }
-  const state = await registerLinearApp(credential.accessToken, options);
+  let linearAccessToken: string;
+  try {
+    // A late retry may need a refreshed token.
+    linearAccessToken = await getLinearAccessToken({ ...scope, fetchImpl: options.fetchImpl });
+  } catch (error) {
+    if (error instanceof LinearReauthRequiredError) {
+      clearPendingLinearAuthorization(options.workingDir, pending.team);
+    }
+    throw error;
+  }
+  const state = await registerLinearApp(linearAccessToken, options);
   clearPendingLinearAuthorization(options.workingDir, pending.team);
   return { organizationName: credential.organizationName, relayUrl: state.relayUrl };
 }

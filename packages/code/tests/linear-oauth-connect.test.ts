@@ -57,7 +57,10 @@ afterEach(() => {
 });
 
 /** Mock relay + Linear token endpoint + Linear GraphQL. */
-function backend(options: { polls?: unknown[]; registerStatus?: number[] } = {}) {
+function backend(
+  options: { polls?: unknown[]; registerStatus?: number[]; viewerStatus?: number[] } = {},
+) {
+  const viewerStatus = [...(options.viewerStatus ?? [])];
   const polls = [...(options.polls ?? [{ status: "authorized", code: "code-1" }])];
   const registerStatus = [...(options.registerStatus ?? [])];
   const calls = {
@@ -68,14 +71,17 @@ function backend(options: { polls?: unknown[]; registerStatus?: number[] } = {})
     const url = String(input);
     if (url === "https://api.linear.app/oauth/token") {
       calls.token.push(new URLSearchParams(String(init?.body)));
+      const rotated = calls.token.at(-1)?.get("grant_type") === "refresh_token";
       return Response.json({
-        access_token: "lin-access",
+        access_token: rotated ? "lin-access-2" : "lin-access",
         refresh_token: "lin-refresh",
         expires_in: 86_400,
         scope: "read write app:assignable app:mentionable",
       });
     }
     if (url.includes("api.linear.app/graphql")) {
+      const failure = viewerStatus.shift();
+      if (failure) return new Response("unavailable", { status: failure });
       return Response.json({
         data: { viewer: { id: "app-user", organization: { id: "org-1", name: "Acme" } } },
       });
@@ -252,9 +258,37 @@ describe("devintern worker connect linear", () => {
     const { fetchImpl, calls } = backend({ registerStatus: [503] });
     await runJson(["--no-wait"], fetchImpl);
 
-    expect((await runJson(["--status"], fetchImpl)).code).toBe(1);
+    const failed = await runJson(["--status"], fetchImpl);
+    expect(failed.code).toBe(1);
+    expect(failed.doc.error).toContain("devintern worker connect linear --status");
     expect((await runJson(["--status"], fetchImpl)).code).toBe(0);
     expect(calls.token).toHaveLength(1);
+  });
+
+  test("a failed organization lookup keeps the tokens for --status", async () => {
+    const { fetchImpl, calls } = backend({ viewerStatus: [503] });
+    await runJson(["--no-wait"], fetchImpl);
+    const { state } = pending();
+    const file = join(workspaceDir, "credentials", "pending-linear.json");
+
+    const failed = await runJson(["--complete", `https://x/cb?code=c&state=${state}`], fetchImpl);
+    expect(failed.code).toBe(1);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+
+    expect((await runJson(["--status"], fetchImpl)).code).toBe(0);
+    expect(calls.token).toHaveLength(1);
+    expect(stored()?.accessToken).toBe("lin-access");
+    expect(existsSync(file)).toBe(false);
+  });
+
+  test("a late registration retry sends a refreshed token", async () => {
+    const { fetchImpl, calls } = backend({ registerStatus: [503] });
+    await runJson(["--no-wait"], fetchImpl);
+    await runJson(["--status"], fetchImpl);
+    await saveLinearOAuthCredential({ ...stored()!, expiresAt: Date.now() - 1 }, { workspaceDir });
+
+    expect((await runJson(["--status"], fetchImpl)).code).toBe(0);
+    expect(calls.relay.at(-1)).toMatchObject({ accessToken: "lin-access-2" });
   });
 
   test("a denied authorization fails and forgets the attempt", async () => {

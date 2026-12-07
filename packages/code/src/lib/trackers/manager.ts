@@ -96,7 +96,8 @@ export function createTrackerClient(
 
       if (!auth) {
         throw new Error(
-          "Missing required Linear credentials. Run `devintern worker connect linear` or set the LINEAR_API_KEY environment variable.",
+          "Missing required Linear credentials. Run `devintern worker connect linear` or set the LINEAR_API_KEY environment variable. " +
+            "With several Linear teams, a team's connection applies only to its own runs and fixed repo; set LINEAR_API_KEY elsewhere.",
         );
       }
 

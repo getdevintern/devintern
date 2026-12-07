@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -179,6 +179,23 @@ describe("Linear credential precedence", () => {
     });
     const auth = resolveLinearAuth(team);
     expect(auth?.kind === "oauth" && auth.credential.organizationName).toBe("Growth");
+  });
+
+  test("a run without a team finds the only or repo-fixed Linear team's connection", async () => {
+    const config = (teams: string) => writeFileSync(join(workspaceDir, "workspace.toml"), teams);
+    const team = (name: string, repo?: string) =>
+      `[[teams]]\nname = "${name}"\ntracker = "linear"\n${repo ? `repo = "${repo}"\n` : ""}`;
+    await saveLinearOAuthCredential(credential(), { workspaceDir, team: "growth" });
+
+    config(team("growth"));
+    expect(resolveLinearAuth(env({ LINEAR_API_KEY: "key" }))?.kind).toBe("oauth");
+
+    config(team("growth", "web") + team("core"));
+    expect(resolveLinearAuth(env({ DEVINTERN_WORKSPACE_REPO: "web" }))?.kind).toBe("oauth");
+    expect(resolveLinearAuth(env({ DEVINTERN_WORKSPACE_REPO: "api" }))).toBeNull();
+    expect(resolveLinearAuth(env({ DEVINTERN_LINEAR_CREDENTIAL_TEAM: "growth" }))?.kind).toBe(
+      "oauth",
+    );
   });
 
   test("tracker config hands out an OAuth token source", async () => {

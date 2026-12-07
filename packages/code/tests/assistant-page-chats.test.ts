@@ -395,6 +395,7 @@ describe("page chat turns", () => {
       expect.arrayContaining([
         join(workspaceDir, ".env"),
         join(workspaceDir, "env"),
+        join(workspaceDir, "credentials"),
         workspaceConfigPath(workspaceDir),
         stateDir,
       ]),
@@ -421,6 +422,7 @@ describe("page chat turns", () => {
     expect(workspace?.policy.denyReadPaths).toEqual([
       join(workspaceDir, ".env"),
       join(workspaceDir, "env"),
+      join(workspaceDir, "credentials"),
     ]);
   });
 

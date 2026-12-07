@@ -20,6 +20,7 @@ import type { McpBridge } from "../mcp/bridge";
 import { createSupervisorMcpServer } from "../mcp/supervisor-tools";
 import type { AssistantSettings } from "../workspace/config-types";
 import type { SupervisorToolbox } from "./supervisor-toolbox";
+import { secretPaths } from "../assistant/turn-policy";
 
 /** What a launcher receives: the assistant's turn spec plus the toolbox (for fakes). */
 export interface SupervisorTurnSpec extends AssistantTurnSpec {
@@ -80,15 +81,15 @@ export function supervisorTurnDir(workspaceDir: string, planId: string): string 
 
 /**
  * Sandbox grants of a turn: only its own directory is writable, the
- * workspace and checkouts are read-only, the env files are unreadable. The
- * plan tools run in the worker behind the bridge socket.
+ * workspace and checkouts are read-only, the env files and stored OAuth
+ * tokens are unreadable. The plan tools run in the worker behind the bridge socket.
  */
 function turnPolicy(run: SupervisorTurnRun, dir: string, socket: string): Partial<SandboxPolicy> {
   return {
     writablePaths: [dir],
     fileToolWritablePaths: [dir],
     readablePaths: [run.workspaceDir, ...run.checkoutPaths],
-    denyReadPaths: [join(run.workspaceDir, ".env"), join(run.workspaceDir, "env")],
+    denyReadPaths: secretPaths(run.workspaceDir),
     unixSockets: [socket],
   };
 }

@@ -36,6 +36,12 @@ export const WORKSPACE_REPO_ENV = "DEVINTERN_WORKSPACE_REPO";
 export const WORKSPACE_TEAM_ENV = "DEVINTERN_WORKSPACE_TEAM";
 
 /**
+ * Team whose stored Linear connection a run borrowing that team's credentials
+ * uses. Separate from {@link WORKSPACE_TEAM_ENV}, which attributes the run.
+ */
+const LINEAR_CREDENTIAL_TEAM_ENV = "DEVINTERN_LINEAR_CREDENTIAL_TEAM";
+
+/**
  * Absolute path of a repository's workspace-level pipeline override.
  *
  * The worker resolves a repo's `pipeline_file` against the workspace directory
@@ -296,6 +302,7 @@ function composeRepoEnv(
   // `buildTeamTaskEnv` sets the team after layering; a non-team repo env must
   // never inherit a team name leaked from the shell.
   delete env[WORKSPACE_TEAM_ENV];
+  delete env[LINEAR_CREDENTIAL_TEAM_ENV];
   if (options.actionedSource) {
     env[ACTIONED_SOURCE_ENV] = options.actionedSource;
   }
@@ -565,6 +572,7 @@ export function buildRepoRunEnv(
   applyAgentSelectionEnv(env, options.agentSelection);
   env[WORKSPACE_REPO_ENV] = repo.name;
   delete env[WORKSPACE_TEAM_ENV];
+  if (team.tracker === "linear") env[LINEAR_CREDENTIAL_TEAM_ENV] = team.name;
   return env;
 }
 

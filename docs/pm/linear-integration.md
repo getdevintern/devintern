@@ -32,7 +32,7 @@ LINEAR_API_KEY=lin_api_xxxxxxxxxxxx
 | `LINEAR_API_KEY`          | yes\*    | [Linear API settings](https://linear.app/settings/api) → **Personal API keys** → **Create key**. Shown only once. |
 | `LINEAR_DEFAULT_TEAM_KEY` | no       | The prefix on issue IDs (`ENG` in `ENG-42`), or **Settings → Teams → Key**. Defaults to your first team.          |
 
-\*Not needed when DevIntern Code on the same machine has a workspace-wide [Linear OAuth connection](../code/linear-integration.md#connect-with-oauth-recommended) (`~/.devintern/credentials/linear.json`). `devpm` then uses it instead of the key, and issues are created by the DevIntern app. Team-scoped connections are not used by `devpm`.
+\*Not needed when DevIntern Code on the same machine has a workspace-wide [Linear OAuth connection](../code/linear-integration.md#connect-with-oauth-recommended) (`~/.devintern/credentials/linear.json`). `devpm` then uses it instead of the key, and issues are created by the DevIntern app. A [team connection](../code/linear-integration.md#connect-with-oauth-recommended) is used only when that team is your only Linear team.
 
 ## Usage
 

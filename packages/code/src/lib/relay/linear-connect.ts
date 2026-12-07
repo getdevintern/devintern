@@ -175,6 +175,16 @@ async function completeFromAddress(
   return finish(pending, callback.code, options, deps);
 }
 
+/** How to resume after a failure that did not use up the approval. */
+function retryHint(options: LinearOAuthOptions): string | null {
+  const pending = loadPendingLinearAuthorization(options.workingDir, options.team);
+  if (!pending?.code && !pending?.registrationOnly) return null;
+  return (
+    "The approval is saved; finish with " +
+    `\`devintern worker connect linear${teamFlag(pending.team)} --status\` (no new approval needed).`
+  );
+}
+
 /**
  * Run the OAuth form of `connect linear`.
  *
@@ -191,13 +201,17 @@ export async function connectLinearOAuth(
     }
     return await (deps.status ? checkStatus(options, deps) : startAndWait(options, deps));
   } catch (error) {
+    const retry = retryHint(options);
     console.error(`❌ Linear connect failed: ${(error as Error).message}`);
+    if (retry) console.error(`   ${retry}`);
     const outcome = failureOutcome("linear", error);
-    deps.onOutcome?.(
-      error instanceof LinearAuthorizationError && outcome.kind === "failed"
-        ? { ...outcome, code: error.code }
-        : outcome,
-    );
+    if (outcome.kind === "failed") {
+      deps.onOutcome?.({
+        ...outcome,
+        ...(retry ? { error: `${outcome.error}. ${retry}` } : {}),
+        ...(error instanceof LinearAuthorizationError ? { code: error.code } : {}),
+      });
+    }
     return 1;
   }
 }
