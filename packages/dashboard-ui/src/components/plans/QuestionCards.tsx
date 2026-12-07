@@ -1,6 +1,7 @@
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { MarkdownText } from "@/lib/markdown";
 import { formatPastTime } from "@/lib/utils";
 import type { PlanQuestion } from "@/lib/plans";
 
@@ -37,7 +38,7 @@ export function QuestionCard({
       data-question={question.id}
       className="space-y-2 rounded-md border border-attention-border bg-attention-subtle px-3 py-2.5 text-[0.8125rem]"
     >
-      <p className="whitespace-pre-wrap">{question.question}</p>
+      <MarkdownText>{question.question}</MarkdownText>
       <p className="text-xs text-muted-foreground">
         {question.localId ? `About ${question.localId} · ` : ""}asked{" "}
         {formatPastTime(question.createdAt)} by{" "}
@@ -130,9 +131,13 @@ export function QuestionCards({
           <ul className="mt-2 space-y-1.5">
             {answered.map((question) => (
               <li key={question.id} data-answered={question.id}>
-                <span>{question.question}</span>
-                <span className="block text-muted-foreground">
-                  → {question.answer} ({question.answeredBy ?? "a person"})
+                <MarkdownText>{question.question}</MarkdownText>
+                <div className="flex gap-1 text-muted-foreground">
+                  <span aria-hidden="true">→</span>
+                  <MarkdownText>{question.answer ?? ""}</MarkdownText>
+                </div>
+                <span className="block text-subtle-foreground">
+                  answered by {question.answeredBy ?? "a person"}
                 </span>
               </li>
             ))}

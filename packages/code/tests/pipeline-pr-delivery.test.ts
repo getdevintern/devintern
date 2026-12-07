@@ -6,8 +6,8 @@
  * run the actioned and retry-state bookkeeping.
  */
 
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -425,5 +425,63 @@ describe("settleImplementationRun for a no-change run accepted on a noop marker"
     const run = readRun(runId);
     expect(run?.status).toBe("succeeded");
     expect(run?.outcomeReason).toBeUndefined();
+  });
+});
+
+describe("settleImplementationRun for a markdown file outside MARKDOWN_TASKS_DIR", () => {
+  async function settleFileRun(
+    taskKey: string,
+    options: { deleteFile?: boolean; tasksDirectory?: string } = {},
+  ) {
+    const injectedDir = join(workDir, "injected");
+    mkdirSync(injectedDir);
+    const filePath = join(injectedDir, `${taskKey}.md`);
+    writeFileSync(filePath, "---\nstatus: To Do\n---\n\n# Add a note\n");
+    const tracker = new MarkdownTaskTrackerClient({ tasksDirectory: options.tasksDirectory });
+    const fileTask = await tracker.getTask(filePath);
+    if (options.deleteFile) rmSync(filePath);
+
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      beginRun({ origin: "local", taskKey });
+      await settleImplementationRun({
+        tracker,
+        task: fileTask,
+        workflowKey: fileTask.key,
+        taskDir: workDir,
+        incomplete: false,
+        // A blocked run skips the Done write, which needs the file to exist.
+        outcome: options.deleteFile ? { status: "blocked", reason: "file gone" } : undefined,
+      });
+      const warnings = warn.mock.calls.map((call) => String(call[0])).join("\n");
+      const state = new WorkerState();
+      try {
+        return { warnings, marker: state.getTaskActioned(SOURCE, fileTask.key) };
+      } finally {
+        state.close();
+      }
+    } finally {
+      warn.mockRestore();
+    }
+  }
+
+  test.each([
+    ["without a tasks directory", undefined],
+    ["with an unrelated tasks directory", "tasks"],
+  ])("records a verified marker without a read warning %s", async (_name, dir) => {
+    const { warnings, marker } = await settleFileRun("local-file-run", {
+      tasksDirectory: dir && join(workDir, dir),
+    });
+
+    expect(marker?.verified).toBe(true);
+    expect(warnings).not.toContain("[actioned] could not read");
+  });
+
+  test("a file deleted mid-run still records an unverified marker and warns", async () => {
+    const { warnings, marker } = await settleFileRun("local-file-gone", { deleteFile: true });
+
+    expect(marker?.verified).toBe(false);
+    expect(warnings).toContain("[actioned] could not read local-file-gone");
+    expect(warnings).toContain("File not found");
   });
 });

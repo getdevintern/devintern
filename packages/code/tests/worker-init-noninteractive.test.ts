@@ -270,10 +270,19 @@ describe("runNonInteractiveWorkerInit", () => {
     expect(step?.message).toContain("no systemd user session is running (boom)");
   });
 
+  test("tasks already matching the query leave out try-first-task", async () => {
+    const report = await run(
+      { tracker: "jira", taskQuery: "project = APP", repoFromCwd: true },
+      { processEnv: { ...JIRA_ENV } },
+    );
+    expect(report.result).toBe("success");
+    expect(report.nextSteps.map((step) => step.id)).toEqual(["service", "connect"]);
+  });
+
   test("happy path: writes tracker, task_query, and repo, and every check passes", async () => {
     const report = await run(
       { tracker: "jira", taskQuery: "project = APP AND labels = ai", repoFromCwd: true },
-      { processEnv: { ...JIRA_ENV } },
+      { processEnv: { ...JIRA_ENV }, doctorOverrides: { dryRunQuery: async () => 0 } },
     );
     expect(report.error).toBeUndefined();
     expect(report.result).toBe("success");
@@ -297,7 +306,7 @@ describe("runNonInteractiveWorkerInit", () => {
     const byName = Object.fromEntries(report.checks.map((check) => [check.name, check.status]));
     expect(byName).toMatchObject({
       "tracker-auth": "pass",
-      query: "pass",
+      query: "warn",
       repo: "pass",
       entitlement: "pass",
     });
@@ -425,7 +434,7 @@ describe("runNonInteractiveWorkerInit", () => {
   test("a missing MARKDOWN_TASKS_DIR is named as the task folder with an absolute-path example", async () => {
     const markdown = await run({ tracker: "markdown" });
     expect(markdown.error).toBe(
-      "missing: --task-query, MARKDOWN_TASKS_DIR. Pass the flags, and set credentials in the " +
+      "missing: MARKDOWN_TASKS_DIR. Pass the flags, and set credentials in the " +
         "environment or in a file passed with --env-file <path> (mode 0600). MARKDOWN_TASKS_DIR " +
         "is the folder that holds the Markdown task files; set it to an absolute path, for " +
         "example MARKDOWN_TASKS_DIR=$PWD/tasks.",
@@ -1414,7 +1423,7 @@ describe("runNonInteractiveWorkerInit", () => {
 
     const updated = await run(
       { tracker: "jira", taskQuery: "project = APP", repoFromCwd: true, yes: true },
-      { processEnv: { ...JIRA_ENV } },
+      { processEnv: { ...JIRA_ENV }, doctorOverrides: { dryRunQuery: async () => 0 } },
     );
     expect(updated.result).toBe("success");
     const text = readFileSync(configPath, "utf8");

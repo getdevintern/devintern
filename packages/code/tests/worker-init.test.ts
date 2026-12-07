@@ -2061,6 +2061,40 @@ GITLAB_WEBHOOK_ADMIN_TOKEN = "admin"
       expect(logs.join("\n")).toContain("The worker started devintern-sample-first-task (run #9).");
     });
 
+    test("not offered when tasks already match the query", async () => {
+      const { deps: wizardDeps, questions } = runningServiceDeps("y", {
+        sampleTicketOps: () => {
+          throw new Error("must not offer a sample");
+        },
+      });
+      await runWorkerInit({
+        ...wizardDeps,
+        collectReadiness: async () => [
+          { id: "query", label: "Task query", status: "ok", matches: 2 },
+        ],
+      });
+      expect(questions.some((q) => q.includes("so you can watch the first run"))).toBe(false);
+      expect(logs.join("\n")).toContain("2 tasks match your query; the worker picks them up.");
+    });
+
+    test.each([
+      { matches: 0, sample: true },
+      { matches: 2, sample: false },
+      { matches: undefined, sample: true },
+    ])("next steps with $matches matches list the sample: $sample", async ({ matches, sample }) => {
+      await runWorkerInit(
+        deps(["status=todo", "n", "n", "n"], {
+          noService: true,
+          collectReadiness: async () => [
+            { id: "query", label: "Task query", status: "ok", matches },
+          ],
+        }),
+      );
+      const output = logs.join("\n");
+      expect(output.includes("try a sample task:")).toBe(sample);
+      expect(output.includes("2 tasks match your query; the worker starts on them")).toBe(!sample);
+    });
+
     test("not offered when the worker is not running", async () => {
       const result = await runWorkerInit(
         deps(["status=todo", "n", "n", "n"], {

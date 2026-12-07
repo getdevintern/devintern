@@ -7,6 +7,7 @@ import { usePoll } from "@/lib/api";
 import type { RunDetailResponse } from "@/lib/api";
 import { isUnread, markNotificationRead, resolveNotification } from "@/lib/api-notifications";
 import type { NotificationActionResult, NotificationRecord } from "@/lib/api-notifications";
+import { CodeAndLinks } from "@/lib/markdown";
 import { cn } from "@/lib/utils";
 import { SpawnedWorkSection } from "@/views/run-detail/Lineage";
 import { KIND_META } from "./kind-meta";
@@ -116,7 +117,9 @@ export function NotificationItem({
           <NotificationAge at={notification.updatedAt} now={now} />
         </div>
         {notification.body ? (
-          <p className="text-xs whitespace-pre-line text-muted-foreground">{notification.body}</p>
+          <p className="text-xs break-words whitespace-pre-line text-muted-foreground">
+            <CodeAndLinks>{notification.body}</CodeAndLinks>
+          </p>
         ) : null}
         <NotificationLinks notification={notification} max={canExpand ? 3 : undefined} />
 

@@ -237,6 +237,8 @@ export interface SetupOutcome {
   licenseFailure?: string | null;
   /** What keeps the worker from running, from the readiness step. */
   blockers: ReadinessBlocker[];
+  /** Tasks the readiness step's query check found; undefined when it did not run. */
+  queryMatches?: number;
   service: ServiceStepResult;
 }
 

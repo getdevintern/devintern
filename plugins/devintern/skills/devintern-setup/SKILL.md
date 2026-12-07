@@ -27,7 +27,7 @@ Ask once, up front, and record the answers:
 
 1. The worker host (this machine, or which server) and the repository (`owner/repo`).
 2. The coding agent CLI: Claude Code (default), Codex, OpenCode, Cursor, or another [harness](https://devintern.com/docs/code/agent-harness).
-3. The tracker, and whether open tickets labeled `devintern` is the right ready-tasks query (the default when `--task-query` is omitted; `asana` and `markdown` need one). A custom query is in the tracker's language, kept narrow; init rejects JQL such as `labels = x` for GitHub with `code` `invalid_query`. On GitHub or GitLab, ask whether to create a missing `devintern` label (`--create-label`); never pass it without a yes.
+3. The tracker, and whether open tickets labeled `devintern` is the right ready-tasks query (the default when `--task-query` is omitted; `markdown` defaults to `status=todo`, and `asana` needs one). A custom query is in the tracker's language, kept narrow; init rejects JQL such as `labels = x` for GitHub with `code` `invalid_query`. On GitHub or GitLab, ask whether to create a missing `devintern` label (`--create-label`); never pass it without a yes. A user with no tracker, or who wants to see a run first, can choose `--tracker try` ([Try it on this repo first](https://devintern.com/docs/code/quick-start#try-it-on-this-repo-first-no-tracker-needed)): it needs no tracker account or query. Its tasks all match the worker's query, so omit `--start` until they have decided about `run-first-task`.
 4. The branch PRs should target. The default is the repository's default branch.
 5. How they sign in on devintern.com: `github`, `google`, `x`, or their email address. Skip when they have a paid `LICENSE_KEY` and want no relay.
 6. Whether to install the background service now. It starts picking up matching tickets right away.
@@ -85,11 +85,13 @@ Stdout is `schema` `devintern.worker-init`, `version` 1. Read:
 | `signIn` | `url`, `method`, `expiresAt`, `complete`, `reused`; present when `--sign-in` started a sign-in (step 4) |
 | `start` | With `--start`: `result` `installed` (read `service.result`, as in step 5.3), `after_sign_in` (step 4 starts it), `not_ready` (a check failed; nothing installed), or `failed` (`code` `service_start_failed`) |
 | `repo` | `name`, `remote`, `added`, `defaultBranch`, `branch` |
+| `trial` | With `--tracker try`: `tasksDir`, `source` (`agent`, `fallback`, or `existing`), `tasks[]` (`key`, `title`, `path`). Show the user the titles |
 | `warnings[]` | Not failures; relay each one to the user |
 | `nextSteps[]` | `{id, message, command, url?}`; run `command` as given (table below) |
 
 | Next-step id | Where | What it is |
 | --- | --- | --- |
+| `run-first-task` | init | Optional, with `--tracker try`: runs the first suggested task. It runs an agent, pushes a branch, and opens a PR, so ask the user first. `command` runs in the checkout without a terminal (under CI or a system service it also needs a license or an active Worker Pilot) |
 | `complete-sign-in` | init | Finish the sign-in that `--sign-in` started (step 4) |
 | `sign-in` | init, doctor | Start a sign-in with `worker login github --no-wait --json`; replace `github` with the method from step 0.5 before running it (step 4) |
 | `install-agent` | init, doctor | The agent CLI is missing; the user installs it (step 1.3) and signs it in, then run the doctor command it names |
@@ -106,7 +108,7 @@ Stdout is `schema` `devintern.worker-init`, `version` 1. Read:
 | `run-foreground` | init, doctor, `service install` | No background service can run on this host (no systemd user session, as in most containers, CI runners and WSL without systemd); it replaces `service`. Do not run it yourself (the foreground worker blocks and is the user's to start): give the user `command` (`devintern worker`) with the `message` (tmux or screen, or `sudo loginctl enable-linger $USER` where a systemd user session is the fix), and do not run `service install` |
 | `check-worker` | doctor | This process cannot see the worker (sandbox or another PID namespace); run `command` on the host or ask the user, and do not install the service |
 | `connect` | init | Optional relay pairing (step 6); only when already signed in and not paired |
-| `try-first-task` | init, doctor | Optional, last: queues a small docs-only sample task with `worker add` so the user can watch a first run. It opens a PR, so ask the user before running it |
+| `try-first-task` | init, doctor | Optional, last, offered once ready while nothing matches the query: queues a small docs-only sample task with `worker add` so the user can watch a first run. It opens a PR, so ask the user before running it |
 
 `service`, `run-foreground`, `check-worker` and `connect` are withheld while a check fails. Doctor gives `check-worker` in place of `service` when the `Worker` check warns, and `run-foreground` when the host has no service manager. `service` is left out once `--start` installed the service or deferred it to the sign-in, and `connect` while a sign-in is pending (completing it pairs the relay).
 

@@ -49,6 +49,10 @@ test.skipIf(!existsSync(cliPath))(
         worker.taskWorktrees().length === 0 ? true : undefined,
       );
       expect(worker.taskWorktrees()).toEqual([]);
+      // The task file lives outside any MARKDOWN_TASKS_DIR, so the actioned
+      // marker must be re-read from that file rather than by the bare key.
+      expect(worker.logs).toContain("Processing markdown file:");
+      expect(worker.logs).not.toContain("[actioned] could not read");
       expect(worker.running, diagnostics()).toBe(true);
     } finally {
       await worker.dispose();
