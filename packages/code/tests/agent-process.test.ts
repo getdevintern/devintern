@@ -88,7 +88,12 @@ describe("runAgentProcess", () => {
       c.stdout.emit("data", Buffer.from("rate limit"));
       c.emit("close", null);
     }, 0.0001);
-    expect(exit).toEqual({ kind: "timed_out", timeoutMinutes: 0.0001 });
+    expect(exit).toEqual({
+      kind: "timed_out",
+      timeoutMinutes: 0.0001,
+      stdout: "rate limit",
+      stderr: "",
+    });
   });
 
   test("reports a spawn error once, even when close follows", async () => {
