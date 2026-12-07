@@ -14,13 +14,22 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { configureFailover, invocationCount, stubDiagnostics } from "../../helpers/harness-stubs";
-import { createSandboxHome, stubExecutable } from "../../helpers/sandbox";
+import { createSandboxHome, outsideTempSkipReason, stubExecutable } from "../../helpers/sandbox";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
 
-test.skipIf(!existsSync(cliPath))(
-  "an explicit docker provider skips a goose fallback it cannot wrap in a worker chain",
+const cliMissing = !existsSync(cliPath);
+// Docker refuses worktrees under the OS temp dir.
+const noOutsideBase = outsideTempSkipReason();
+if (noOutsideBase && !cliMissing) {
+  console.warn(`Skipping the docker chain worker test: ${noOutsideBase}`);
+}
+
+test.skipIf(cliMissing || noOutsideBase !== undefined)(
+  `an explicit docker provider skips a goose fallback it cannot wrap in a worker chain${
+    noOutsideBase ? ` [skipped: ${noOutsideBase}]` : ""
+  }`,
   async () => {
-    // Docker refuses worktrees under the OS temp dir, so keep the root outside it.
+    // Keep the root outside the OS temp dir (see the skip condition above).
     const root = createSandboxHome("devintern-e2e-docker-chain-");
     const temp = join(root, "tmp", "T");
     mkdirSync(temp, { recursive: true });

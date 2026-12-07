@@ -157,6 +157,8 @@ bun run test ./lock-manager.test.ts -t "acquire"   # other bun test flags pass t
 
 List the e2e files you ran, and their results, in the final summary.
 
+Sandbox tests that need a fixture root outside the OS temp dir skip when there is none (a checkout under `/tmp` with `/var/tmp` unwritable, as in review worktrees), so a green run there does not cover them. New ones should gate on `outsideTempSkipReason()` from `packages/e2e/helpers/sandbox.ts`.
+
 ## Testing: state database isolation
 
 Tests must never touch a developer's real queue DB (webhook queue, worker cursors, run records, retry state, addressed PR feedback). Three layers enforce this:

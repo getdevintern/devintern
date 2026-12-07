@@ -30,6 +30,7 @@ import {
   createSandboxHome,
   createSandboxOutside,
   nonoPath,
+  outsideTempSkipReason,
   pathWithoutProvider,
   providerBinary,
   providerPrerequisite,
@@ -42,6 +43,14 @@ import {
 
 const nono = nonoPath();
 const skip = !existsSync(cliPath) || nono === undefined;
+
+// nono refuses to start a sandbox with HOME under the OS temp dir.
+const noOutsideBase = outsideTempSkipReason();
+const skipRealNono = skip || noOutsideBase !== undefined;
+const outsideBaseNote = noOutsideBase ? ` [skipped: ${noOutsideBase}]` : "";
+if (noOutsideBase && !skip) {
+  console.warn(`Skipping the sandbox tests that start nono: ${noOutsideBase}`);
+}
 
 /**
  * PATH with the provider's executable removed, keeping runtime and system tools.
@@ -143,6 +152,21 @@ test("outside-the-boundary fixture rejects temp bases and falls back to a non-te
   }
 });
 
+test("the outside-temp precondition skips only when no base is outside the temp dir", () => {
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), "devintern-e2e-precondition-")));
+  const temp = join(scratch, "temp");
+  const inside = join(temp, "base");
+  const outside = join(scratch, "outside");
+  try {
+    mkdirSync(inside, { recursive: true });
+    const reason = outsideTempSkipReason([inside], [temp]);
+    expect(reason).toContain(`outside the OS temp dir (${temp})`);
+    expect(outsideTempSkipReason([inside, outside], [temp])).toBeUndefined();
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
 /**
  * A `bwrap` whose probe succeeds. On Linux native detection runs bwrap, so
  * cases that expect native to be usable stub it instead of depending on the host.
@@ -184,8 +208,8 @@ async function expectFailClosed(
   expect(await run.remoteSha(run.head)).toBeUndefined();
 }
 
-test.skipIf(skip)(
-  "sandbox doctor reports nono as available and what the next run does",
+test.skipIf(skipRealNono)(
+  `sandbox doctor reports nono as available and what the next run does${outsideBaseNote}`,
   async () => {
     const root = mkdtempSync(join(tmpdir(), "devintern-e2e-sandbox-doctor-"));
     const home = createSandboxHome();
@@ -228,8 +252,8 @@ test.skipIf(skip)(
   60_000,
 );
 
-test.skipIf(skip)(
-  "a nono-wrapped agent writes inside the granted paths and cannot escape into HOME",
+test.skipIf(skipRealNono)(
+  `a nono-wrapped agent writes inside the granted paths and cannot escape into HOME${outsideBaseNote}`,
   async () => {
     const run = await new SandboxWorkspace().prepare();
     try {
