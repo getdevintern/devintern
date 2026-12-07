@@ -22,11 +22,14 @@ const ASSISTANT_SETUP_URL = `${DOCS_URL}/dashboard-assistant`;
 function ComposerForm({
   compact,
   disabled,
+  paused = false,
   onSubmit,
 }: {
   /** One line until focused or typed into. */
   compact: boolean;
   disabled: boolean;
+  /** Typing is allowed but nothing can be sent, so the text stays here. */
+  paused?: boolean;
   onSubmit?: (text: string) => void;
 }) {
   const id = useId();
@@ -36,7 +39,7 @@ function ComposerForm({
   const request = text.trim();
 
   const submit = () => {
-    if (disabled || !request) return;
+    if (disabled || paused || !request) return;
     onSubmit?.(request);
     setText("");
   };
@@ -69,7 +72,7 @@ function ComposerForm({
           onBlur={() => setFocused(false)}
           onKeyDown={onKeyDown}
         />
-        <Button type="submit" size="sm" disabled={disabled || !request}>
+        <Button type="submit" size="sm" disabled={disabled || paused || !request}>
           Plan it
         </Button>
       </div>
@@ -101,11 +104,13 @@ function Unavailable({ assistant }: { assistant: PlanAssistant }) {
 
 export function OrchestratorComposer({ compact = false }: { compact?: boolean }) {
   const assistant = usePlanAssistant();
+  const paused = assistant.state === "ready" ? assistant.paused : null;
   return (
     <section className="space-y-2 rounded-lg border border-border bg-card p-3">
       <ComposerForm
         compact={compact}
         disabled={assistant.state !== "ready"}
+        paused={paused !== null}
         onSubmit={(draft) =>
           openAssistant({
             kind: "workspace",
@@ -116,6 +121,7 @@ export function OrchestratorComposer({ compact = false }: { compact?: boolean })
         }
       />
       <Unavailable assistant={assistant} />
+      {paused ? <p className="text-xs text-muted-foreground">{paused}</p> : null}
     </section>
   );
 }

@@ -112,7 +112,7 @@ interface ChatSessionProps {
   /** Text for the composer, from a Discuss button. */
   draft?: ComposerDraft | null;
   /** A `send` draft was taken over by the chat; it must not be sent again. */
-  onDraftSent?: () => void;
+  onDraftSent?: (held: boolean) => void;
 }
 
 /**
@@ -195,7 +195,7 @@ export function AssistantPanelBody({
   onDraftSent,
 }: Omit<AssistantPanelProps, "onClose" | "selection"> & {
   chatId: string;
-  onDraftSent?: () => void;
+  onDraftSent?: (held: boolean) => void;
 }) {
   const { status, error, refresh } = useAssistantStatus(open);
   if (!status) {
@@ -256,12 +256,20 @@ export default function AssistantPanel({
 
   // Until the selection is applied the chat on screen is still the previous
   // one, which must not receive (or send) the new draft.
-  const [sentSeq, setSentSeq] = useState<number | null>(null);
+  const [taken, setTaken] = useState<{ seq: number; held: boolean } | null>(null);
   const draftApplies =
     selectionSeq === undefined || (applied?.seq === selectionSeq && applied.chatId === chatId);
-  const draftSpent = draft?.send === true && sentSeq !== null && sentSeq === selectionSeq;
-  const chatDraft = draftApplies && !draftSpent ? draft : null;
-  const onDraftSent = useCallback(() => setSentSeq(selectionSeq ?? null), [selectionSeq]);
+  let chatDraft = draftApplies ? draft : null;
+  if (chatDraft?.send && taken && taken.seq === selectionSeq) {
+    // Sent: gone. Held by a usage limit: still unsent, so it refills the composer.
+    chatDraft = taken.held ? { ...chatDraft, send: false } : null;
+  }
+  const onDraftSent = useCallback(
+    (held: boolean) => {
+      if (selectionSeq !== undefined) setTaken({ seq: selectionSeq, held });
+    },
+    [selectionSeq],
+  );
 
   const startNewChat = useCallback(() => {
     setChatId(newChatId());
