@@ -99,24 +99,33 @@ export class AgentSessionStore {
   }
 
   /**
-   * Record a delegated session. A newer delegation of the same issue replaces
-   * any older pending one.
+   * Record a delegated session. A newer session of the same issue replaces any
+   * older pending one.
    *
-   * @returns `false` when the session was already recorded (a redelivery)
+   * @returns The ids of the replaced sessions, which the caller still has to
+   *   close in Linear; `null` when the session was already recorded (a
+   *   redelivery)
    */
-  open(sessionId: string, taskKey: string, team: string, now: number = Date.now()): boolean {
+  open(
+    sessionId: string,
+    taskKey: string,
+    team: string,
+    now: number = Date.now(),
+  ): string[] | null {
     return this.db.transaction(() => {
-      if (this.get(sessionId)) return false;
-      this.db.run(
-        `UPDATE agent_sessions SET status = 'settled'
-         WHERE task_key = ? AND team = ? AND status = 'pending'`,
-        [taskKey, team],
-      );
+      if (this.get(sessionId)) return null;
+      const replaced = this.db
+        .query(
+          `UPDATE agent_sessions SET status = 'settled'
+           WHERE task_key = ? AND team = ? AND status = 'pending'
+           RETURNING session_id`,
+        )
+        .all(taskKey, team) as Array<Pick<SessionRow, "session_id">>;
       this.db.run(
         `INSERT INTO agent_sessions (session_id, task_key, team, created_at) VALUES (?, ?, ?, ?)`,
         [sessionId, taskKey, team, now],
       );
-      return true;
+      return replaced.map((row) => row.session_id);
     })();
   }
 

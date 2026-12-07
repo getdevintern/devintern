@@ -243,6 +243,26 @@ describe("delegation handlers", () => {
     expect(store.listPending()).toEqual([]);
   });
 
+  test("a newer session closes the one it replaces, once", async () => {
+    const posts: string[] = [];
+    const record = api.post;
+    api.post = async (sessionId, content) => {
+      posts.push(`${sessionId}:${content.type}`);
+    };
+    try {
+      const target = handlers({ result: "interrupted" });
+      await deliver(target);
+      const newer = envelope({ ref: { task: "ENG-42", agentSession: "session-2" } });
+      await target.acknowledgeDelegation(newer);
+      await target.acknowledgeDelegation(newer);
+
+      expect(posts).toEqual(["session-1:thought", "session-2:thought", "session-1:response"]);
+      expect(store.listPending().map((session) => session.sessionId)).toEqual(["session-2"]);
+    } finally {
+      api.post = record;
+    }
+  });
+
   test("a stop request drops the pending delegation", async () => {
     const target = handlers({ result: "waiting" });
     await deliver(target);
@@ -395,6 +415,20 @@ describe("run activities", () => {
     await runTask("failed");
     expect(posted.map((content) => content.type)).toEqual(["action", "error"]);
     expect(posted[1]?.body).toBe("DevIntern could not finish this issue: tests failed");
+  });
+
+  test("a session opened during a run gets the outcome; the replaced one is not reported twice", async () => {
+    const taskKey = `ENG-${crypto.randomUUID().slice(0, 8)}`;
+    const first = crypto.randomUUID();
+    const second = crypto.randomUUID();
+    expect(store.open(first, taskKey, "", 1)).toEqual([]);
+    beginRun({ origin: "task", taskKey });
+    await reportAgentSessionStarted();
+    expect(store.open(second, taskKey, "", 2)).toEqual([first]);
+    await finishTaskRun("succeeded");
+
+    expect(posted.map((content) => content.type)).toEqual(["action", "response"]);
+    expect(store.get(second)?.status).toBe("settled");
   });
 
   test("activity failures never fail the run", async () => {

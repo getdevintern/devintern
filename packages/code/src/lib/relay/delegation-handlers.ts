@@ -18,6 +18,7 @@ import { toRoutableTask } from "../workspace/router";
 import type { RelayEnvelope } from "./acquirer";
 import { connectSession, latestWorkRun } from "./delegation-types";
 import type { DelegationHandlerOptions, DelegationSource } from "./delegation-types";
+import { createSessionActivities } from "./session-activities";
 import { createSessionReplyHandlers } from "./session-reply-handlers";
 
 /** A delegation that still cannot start after this long is given up. */
@@ -28,23 +29,10 @@ export function createDelegationHandlers(options: DelegationHandlerOptions) {
   const now = options.now ?? Date.now;
   const running = new Set<string>();
   const replies = createSessionReplyHandlers(options);
+  const { answer, progress, closeReplaced } = createSessionActivities(store);
 
   const pullRequestOf = ({ taskKey, team }: AgentSession) =>
     options.taskRuns(taskKey, team).find((run) => run.prUrl)?.prUrl;
-
-  const answer = async (
-    api: AgentSessionApi,
-    sessionId: string,
-    type: "response" | "error" | "elicitation",
-    body: string,
-  ) => {
-    store.settle(sessionId);
-    await api.post(sessionId, { type, body });
-  };
-
-  const progress = async (api: AgentSessionApi, sessionId: string, body: string) => {
-    if (store.note(sessionId, body)) await api.post(sessionId, { type: "thought", body });
-  };
 
   /** Turn a run result into the activity the run itself could not post. */
   const settleResult = async (
@@ -122,7 +110,7 @@ export function createDelegationHandlers(options: DelegationHandlerOptions) {
       onUnrouted: (reason) => {
         unrouted = reason;
       },
-      // A newer delegation of the issue takes the queued run over.
+      // A newer session of the issue takes the queued run over.
       isCancelled: () => !store.pendingForTask(taskKey, team),
     });
     if (!unrouted) return settleResult(api, session, result);
@@ -182,8 +170,10 @@ export function createDelegationHandlers(options: DelegationHandlerOptions) {
       "Run `devintern worker connect linear --team <name>`.";
     console.warn(`⚠️  [relay] ignoring delegation of ${task}: ${why}`);
     const api = matches.map((source) => source.api()).find((candidate) => candidate !== null);
-    if (!api || !store.open(sessionId, task, "", now())) return;
+    const replaced = api && store.open(sessionId, task, "", now());
+    if (!api || !replaced) return;
     await answer(api, sessionId, "error", `DevIntern cannot start ${task}: ${why}`);
+    await closeReplaced(api, replaced);
   };
 
   return {
@@ -194,11 +184,13 @@ export function createDelegationHandlers(options: DelegationHandlerOptions) {
       try {
         const connection = connectSession(options, envelope.team);
         if (!connection) return await refuseUnowned(envelope, task, agentSession);
-        if (!store.open(agentSession, task, connection.source.team, now())) return;
+        const replaced = store.open(agentSession, task, connection.source.team, now());
+        if (!replaced) return;
         await connection.api.post(agentSession, {
           type: "thought",
           body: `Picked up by DevIntern on ${options.workerLabel}; starting shortly.`,
         });
+        await closeReplaced(connection.api, replaced);
       } catch (error) {
         console.warn(
           `⚠️  [relay] could not acknowledge delegation of ${task}: ${(error as Error).message}`,
