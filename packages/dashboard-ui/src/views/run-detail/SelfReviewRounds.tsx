@@ -3,7 +3,7 @@ import { ChevronDown, ChevronRight } from "lucide-react";
 
 import { ReviewItemList } from "@/components/StageDetailFields";
 import type { RunStageRecord, TaskArtifactContent, TaskArtifactFile } from "@/lib/api";
-import { Markdown } from "@/lib/markdown";
+import { Markdown, MarkdownText } from "@/lib/markdown";
 import {
   roundArtifacts,
   roundsFromFeedbackArtifacts,
@@ -71,9 +71,9 @@ export function RoundBody({ round }: { round: SelfReviewRound }) {
   return (
     <div className="mt-1.5 mb-3 space-y-3 pl-7">
       {round.summary ? (
-        <p className="max-w-[72ch] whitespace-pre-wrap break-words text-[0.8125rem] leading-[1.55] text-foreground/90">
+        <MarkdownText className="max-w-[72ch] text-[0.8125rem] leading-[1.55] text-foreground/90">
           {round.summary}
-        </p>
+        </MarkdownText>
       ) : null}
       {round.items.length > 0 ? (
         <section>

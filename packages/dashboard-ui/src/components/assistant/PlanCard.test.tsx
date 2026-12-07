@@ -48,7 +48,8 @@ test("renders the goal, the dependency outline, the warnings and the contract", 
   expect(text).toContain("Checkout retries");
   expect(text).toContain("Retry failed checkout calls");
   expect(text).toContain("the brief is short");
-  expect(text).toContain("Use `RetryPolicy`.");
+  expect(text).toContain("Use RetryPolicy.");
+  expect(page.body.textContent).not.toContain("`");
   const tasks = [...page.body.querySelectorAll("[data-task]")];
   // Dependencies come first, dependents are indented one level.
   expect(tasks.map((el) => [el.getAttribute("data-task"), el.getAttribute("data-depth")])).toEqual([

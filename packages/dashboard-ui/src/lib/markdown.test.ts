@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { test, expect } from "bun:test";
 
-import { Markdown, isSafeUrl } from "@/lib/markdown";
+import { Markdown, MarkdownText, isSafeUrl } from "@/lib/markdown";
 
 function render(md: string): string {
   return renderToStaticMarkup(createElement(Markdown, null, md));
@@ -136,4 +136,25 @@ test("remote images are not rendered (no tracking pixel loads)", () => {
   expect(html).not.toContain("<img");
   expect(html).not.toContain("evil.example");
   expect(html).not.toContain("src=");
+});
+
+function renderText(md: string, inline = false): string {
+  return renderToStaticMarkup(
+    createElement(MarkdownText, { inline } as Parameters<typeof MarkdownText>[0], md),
+  );
+}
+
+test("short fields keep HTML-looking text visible and inert, and hide comments", () => {
+  const html = renderText("<script>x()</script>\n\nReturn List<string> to <repo> <!-- hidden -->");
+  expect(html).not.toContain("<script");
+  expect(html).toContain("&lt;script&gt;");
+  expect(html).toContain("List&lt;string&gt;");
+  expect(html).toContain("&lt;repo&gt;");
+  expect(html).not.toContain("hidden");
+});
+
+test("inline mode formats text without block elements", () => {
+  const html = renderText("## Retried `api`: **flaky** stub", true);
+  expect(html).toMatch(/^Retried <code[^>]*>api<\/code>: <strong/);
+  expect(html).not.toMatch(/<(div|p|h2)/);
 });

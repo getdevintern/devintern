@@ -7,9 +7,11 @@
  * Remote images are disallowed (agent markdown must not trigger external loads).
  */
 import ReactMarkdown from "react-markdown";
-import type { Components } from "react-markdown";
+import type { Components, Options } from "react-markdown";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
+
+import { cn } from "@/lib/utils";
 
 /** Same rule as the previous hand-rolled renderer: http(s) or relative only. */
 export function isSafeUrl(url: string): boolean {
@@ -215,17 +217,74 @@ const components: Components = {
   del: ({ children }) => <del className="text-muted-foreground line-through">{children}</del>,
 };
 
+const rendererProps = {
+  remarkPlugins: [remarkGfm],
+  rehypePlugins: [[rehypeSanitize, sanitizeSchema], rehypeTableLabels],
+  urlTransform,
+  components,
+} satisfies Options;
+
 export function Markdown({ children }: { children: string }) {
   return (
     <div className="max-w-[72ch] text-[0.875rem] leading-[1.6] text-foreground/90 [&>:first-child]:mt-0 [&>:last-child]:mb-0">
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        rehypePlugins={[[rehypeSanitize, sanitizeSchema], rehypeTableLabels]}
-        urlTransform={urlTransform}
-        components={components}
-      >
-        {children}
-      </ReactMarkdown>
+      <ReactMarkdown {...rendererProps}>{children}</ReactMarkdown>
+    </div>
+  );
+}
+
+type MdastNode = { type: string; value?: string; children?: MdastNode[] };
+
+/** Show HTML-looking text (`List<string>`, `<repo>`) literally; comments stay hidden. */
+function remarkLiteralHtml() {
+  const visit = (node: MdastNode): void => {
+    node.children = node.children?.map((child) => {
+      if (child.type !== "html" || child.value?.startsWith("<!--")) {
+        visit(child);
+        return child;
+      }
+      const text = { type: "text", value: child.value };
+      // A block of HTML needs its own paragraph to keep it apart from its neighbors.
+      return ["root", "blockquote", "listItem"].includes(node.type)
+        ? { type: "paragraph", children: [text] }
+        : text;
+    });
+  };
+  return visit;
+}
+
+const INLINE_ELEMENTS = ["a", "code", "del", "em", "strong"];
+
+/**
+ * Markdown for short fields (goals, questions, findings, one-line reasons). It
+ * takes its size and color from the surrounding element, and keeps
+ * HTML-looking text visible. `inline` renders only inline formatting, with no
+ * wrapper, for use inside a sentence.
+ */
+export function MarkdownText({
+  children,
+  className,
+  inline = false,
+}: {
+  children: string;
+  className?: string;
+  inline?: boolean;
+}) {
+  const content = (
+    <ReactMarkdown
+      {...rendererProps}
+      remarkPlugins={[remarkGfm, remarkLiteralHtml]}
+      allowedElements={inline ? INLINE_ELEMENTS : undefined}
+      unwrapDisallowed={inline}
+    >
+      {children}
+    </ReactMarkdown>
+  );
+  if (inline) return content;
+  return (
+    <div
+      className={cn("min-w-0 break-words [&>:first-child]:mt-0 [&>:last-child]:mb-0", className)}
+    >
+      {content}
     </div>
   );
 }

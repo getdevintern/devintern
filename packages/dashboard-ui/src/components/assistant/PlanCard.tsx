@@ -9,6 +9,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ListTree } from "lucide-react";
 
+import { Response } from "@/components/ai/response";
 import { PlanStatusPill } from "@/components/plans/plan-status";
 import { Button } from "@/components/ui/button";
 import { useAccessGate } from "@/lib/access";
@@ -81,9 +82,9 @@ export function PlanCard({ plan }: { plan: PlanProposal }) {
       </header>
       <div>
         <p className="text-sm font-medium">{plan.title}</p>
-        <p className="mt-0.5 whitespace-pre-wrap text-[0.8125rem] text-foreground/90">
+        <Response mode="static" className="mt-0.5 [&_p]:whitespace-pre-wrap">
           {plan.goal}
-        </p>
+        </Response>
       </div>
       <ul aria-label="Tasks" className="space-y-1 text-xs">
         {dependencyOutline(plan.tasks).map(({ task, depth }) => (
@@ -118,7 +119,9 @@ export function PlanCard({ plan }: { plan: PlanProposal }) {
       ) : null}
       <details className="text-xs">
         <summary className="cursor-pointer text-muted-foreground">Shared contract</summary>
-        <pre className="mt-1 whitespace-pre-wrap leading-relaxed">{plan.contract}</pre>
+        <Response mode="static" className="mt-1 text-xs [&_p]:whitespace-pre-wrap">
+          {plan.contract}
+        </Response>
       </details>
       {result ? (
         <p

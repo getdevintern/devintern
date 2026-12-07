@@ -101,7 +101,8 @@ test("the plan page shows goal, collapsible contract, tasks, warnings and timeli
   );
   expect(html).toContain("Retry failed checkout calls");
   expect(html).toContain("<details");
-  expect(html).toContain("Use `RetryPolicy` from `src/retry.ts`.");
+  expect(html).toMatch(/<code[^>]*>RetryPolicy<\/code>/);
+  expect(html).toMatch(/<code[^>]*>src\/retry\.ts<\/code>/);
   expect(html).toContain("Tasks a and b may conflict");
   // Task links: the run and the pull request.
   expect(html).toContain('href="#/runs/41"');

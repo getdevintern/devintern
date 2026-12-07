@@ -9,6 +9,7 @@ import { useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { FileDiff, GitPullRequest, ListPlus, Play } from "lucide-react";
 
+import { Response } from "@/components/ai/response";
 import { DiffBlock } from "@/components/ai/code-block";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -176,7 +177,9 @@ function ProposalFrame({
         {title}
       </header>
       {proposal.rationale ? (
-        <p className="text-[0.8125rem] leading-relaxed text-foreground/90">{proposal.rationale}</p>
+        <Response mode="static" className="[&_p]:whitespace-pre-wrap">
+          {proposal.rationale}
+        </Response>
       ) : null}
       {children}
       {outcome ? <OutcomeNotice outcome={outcome} runLink={runLink} /> : null}
