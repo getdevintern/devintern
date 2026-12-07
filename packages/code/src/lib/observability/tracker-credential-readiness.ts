@@ -13,7 +13,6 @@ import {
 
 import { workspaceFlagFor } from "../account/worker-pilot";
 import { trackerRequiredEnv } from "../trackers/manager";
-import type { TeamConfig } from "../workspace/config";
 import { workspaceConfigPath } from "../workspace/paths";
 import { credentialFailure } from "./github-token-readiness";
 import {
@@ -21,6 +20,8 @@ import {
   linearAuthorizeStep,
   linearReauthorizeStep,
 } from "./linear-credential-check";
+import { withTimeout } from "./polled-sources";
+import type { PolledSource } from "./polled-sources";
 import type { ReadinessCheck } from "./readiness";
 
 type Env = Record<string, string | undefined>;
@@ -28,33 +29,6 @@ type Env = Record<string, string | undefined>;
 /** Error message without a stack trace. */
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-/** Reject after `ms` so one hung API call cannot stall the whole report. */
-export async function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${what} timed out after ${ms / 1000}s`)), ms);
-  });
-  try {
-    return await Promise.race([promise, timeout]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-
-/** One tracker source the worker polls: a `[[teams]]` entry or `[defaults]`. */
-export interface PolledSource {
-  tracker: string;
-  team?: TeamConfig;
-  query: string;
-  env: Env;
-  /** Display label, e.g. `jira (team "platform")`. */
-  name: string;
-  /** Where credentials should be added for this source. */
-  credentialHint: string;
-  /** Where this source's credentials live, for a rejected-credential hint. */
-  credentialLocation: string;
 }
 
 /** Cheap authenticated call; a Linear OAuth connection may refresh its token. */

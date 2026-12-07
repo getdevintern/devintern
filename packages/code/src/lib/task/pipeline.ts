@@ -288,6 +288,31 @@ async function runImplementation(input: ImplementationInput): Promise<void> {
 }
 
 /**
+ * Mark a markdown task actioned, re-reading the file this run read: ad-hoc and
+ * automation task files live outside `MARKDOWN_TASKS_DIR`, where the key alone
+ * does not resolve.
+ */
+async function recordMarkdownTaskActioned(
+  tracker: TaskTrackerClient,
+  task: ImplementationInput["task"],
+  taskKey: string,
+): Promise<void> {
+  const workerState = new WorkerState();
+  try {
+    await recordTaskActioned({
+      workerState,
+      source: actionedSourceKeyFromEnv(),
+      tracker,
+      taskKey,
+      rereadRef: (task.raw as MarkdownTaskRaw | undefined)?.filePath,
+      fallbackTask: task,
+    });
+  } finally {
+    workerState.close();
+  }
+}
+
+/**
  * Finish the run record after the agent session and clear the active task
  * context: mark a markdown task Done only on success, record the ticket as
  * actioned, and end the run with the disposition from the agent's outcome
@@ -352,18 +377,7 @@ export async function settleImplementationRun(input: {
     // no-op for them; record the file (Done, or left open when blocked) as
     // actioned here so a sweep does not re-implement it until the file changes.
     if (isMarkdownTaskTracker(tracker)) {
-      const workerState = new WorkerState();
-      try {
-        await recordTaskActioned({
-          workerState,
-          source: actionedSourceKeyFromEnv(),
-          tracker,
-          taskKey: workflowKey,
-          fallbackTask: task,
-        });
-      } finally {
-        workerState.close();
-      }
+      await recordMarkdownTaskActioned(tracker, task, workflowKey);
     } else {
       await recordActionedWithoutPr({
         tracker,

@@ -26,7 +26,8 @@ import type { GitHubCliToken } from "./github-cli-token";
 import type { FirstTaskDeps } from "./worker-init-first-task";
 import type { DevinternLabelOpsFactory } from "./worker-init-label";
 import type { GitHubAppWaitDeps, GitHubAppWaitResult } from "./worker-init-github-app-wait";
-import type { AppliedWrite, Plan, PlanDraft } from "./worker-init-noninteractive-plan";
+import type { AppliedWrite } from "./worker-init-noninteractive-apply";
+import type { Plan, PlanDraft } from "./worker-init-noninteractive-plan";
 import type {
   Env,
   InitCheck,
@@ -241,6 +242,8 @@ export interface SetupOutcome {
   licenseFailure?: string | null;
   /** What keeps the worker from running, from the readiness step. */
   blockers: ReadinessBlocker[];
+  /** Tasks the readiness step's query check found; undefined when it did not run. */
+  queryMatches?: number;
   service: ServiceStepResult;
 }
 

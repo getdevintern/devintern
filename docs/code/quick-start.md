@@ -111,7 +111,7 @@ After "Try it on this repo first" you already watched a run, so the wizard skips
 | Markdown          | A task file in your tasks folder (setup creates the folder) with the fields your query filters on (`status=todo`) |
 | Any other tracker | An ad-hoc task queued with [`devintern worker add`](./delegation.md); no ticket                             |
 
-It then waits up to two minutes for the worker to start the task and prints the dashboard link to the run. Answer `n` and nothing is created. If your query selects on something setup cannot set (an assignee, a milestone), the wizard tells you to make the ticket match it yourself. `worker init --non-interactive` never creates a sample; it lists the command as the optional `try-first-task` next step, which `worker doctor --json` and `worker login --complete --json` also return once setup is ready.
+It then waits up to two minutes for the worker to start the task and prints the dashboard link to the run. Answer `n` and nothing is created. If your query selects on something setup cannot set (an assignee, a milestone), the wizard tells you to make the ticket match it yourself. `worker init --non-interactive` never creates a sample; it lists the command as the optional `try-first-task` next step, which `worker doctor --json` and `worker login --complete --json` also return once setup is ready. The sample is offered only while nothing matches your query: when tasks are already waiting, the worker starts on those instead.
 
 To try your own ticket, make it match your query, for example by adding the `devintern` label to a GitHub issue. Within a minute or two the worker picks it up. Follow it in:
 

@@ -18,7 +18,7 @@ import type { StatusTone } from "@/components/shared";
 import { FieldBlocks, FieldChips, splitFields } from "@/components/StageDetailFields";
 import { Button } from "@/components/ui/button";
 import type { RunRecord, RunStageRecord, StageStatus, TaskArtifactFile } from "@/lib/api";
-import { Markdown } from "@/lib/markdown";
+import { CodeAndLinks, Markdown } from "@/lib/markdown";
 import { verificationDrift, verificationDriftNote } from "@/lib/run-verification";
 import { shortSha } from "@/lib/sha";
 import { parseStageDetail, stageCommitSha } from "@/lib/stage-detail";
@@ -143,7 +143,7 @@ function StageBody({
 function SummaryText({ text }: { text: string }) {
   return (
     <p className="max-w-[72ch] whitespace-pre-wrap break-words text-[0.875rem] leading-[1.6] text-foreground/90">
-      {text}
+      <CodeAndLinks>{text}</CodeAndLinks>
     </p>
   );
 }
@@ -232,7 +232,7 @@ function StageRow({
               !open && "line-clamp-2",
             )}
           >
-            {stage.summary}
+            <CodeAndLinks>{stage.summary ?? ""}</CodeAndLinks>
           </p>
         ) : null}
         {expandable && open ? (

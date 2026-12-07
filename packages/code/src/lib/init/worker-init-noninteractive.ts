@@ -27,6 +27,7 @@ import {
   runForegroundStep,
   serviceStep,
   tryFirstTaskStep,
+  waitingTasksHint,
 } from "../observability/readiness-json";
 import type { ReadinessResult } from "../observability/readiness-json";
 import { parseGitLabHostAliases, parseGitRemoteUrl } from "../code-host/index";
@@ -36,7 +37,7 @@ import { resolveWorkspaceDir, workspaceEnvPath } from "../workspace/paths";
 import { addRunFirstTask, removeFlagsTryTasks } from "./worker-init-try";
 import { errorMessage } from "./worker-init-fs";
 import { CREATED_TASKS_DIR_WARNING, removeCreatedTasksDirs } from "./markdown-tasks-dir";
-import { rollbackWrites } from "./worker-init-noninteractive-plan";
+import { rollbackWrites } from "./worker-init-noninteractive-apply";
 import type { Plan } from "./worker-init-noninteractive-plan";
 import {
   WORKER_INIT_JSON_SCHEMA,
@@ -364,6 +365,7 @@ async function finishReport(run: FlagsRun): Promise<void> {
     checks: report.checks,
     checkSteps: run.checkSteps,
     relayConnected: run.outcome.relayConnected,
+    queryMatches: run.outcome.queryMatches,
     start: report.start?.result,
     serviceSteps: report.service?.nextSteps ?? [],
     env,
@@ -472,6 +474,8 @@ function nextStepsFor(options: {
   relayCapable: boolean;
   /** The relay step found a pairing: no `connect` step. */
   relayConnected: boolean;
+  /** Tasks the query already matches: no `try-first-task` step when there are any. */
+  queryMatches?: number;
   /** `--start` outcome: an installed (or deferred) service needs no `service` step. */
   start?: InitStartResult;
   /** Steps the `--start` install reported (e.g. check that the worker finished starting). */
@@ -601,7 +605,8 @@ function nextStepsFor(options: {
   const linearPending = options.checks.some(
     (check) => check.name === "credentials" && check.status === "action",
   );
-  if (options.hasRepo && !signInPending && !linearPending) {
+  const tasksWaiting = waitingTasksHint(options.queryMatches);
+  if (options.hasRepo && !signInPending && !linearPending && !tasksWaiting) {
     steps.push(tryFirstTaskStep(workspaceDir, options.sampleRepo, home));
   }
   return steps;

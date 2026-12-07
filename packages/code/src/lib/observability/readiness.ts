@@ -49,6 +49,8 @@ export interface ReadinessCheck {
   items?: string[];
   /** The fix for a failed check, when the generic one for its id does not apply. */
   nextStep?: { id: string; message: string; command: string; url?: string };
+  /** Tasks a `query` check's dry run found; absent when it was skipped or failed. */
+  matches?: number;
 }
 
 export interface ReadinessUserLike {

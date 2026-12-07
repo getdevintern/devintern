@@ -287,6 +287,34 @@ export function tryFirstTaskStep(workspaceDir: string, repo?: string, home?: str
   };
 }
 
+/**
+ * Tasks waiting according to the `query` checks, summed over the sources that
+ * ran. Undefined when none did (skipped, failed, or nothing is polled).
+ */
+export function queryMatchCount(checks: readonly ReadinessCheck[]): number | undefined {
+  const counts = checks.flatMap((check) =>
+    check.id === "query" && check.matches !== undefined ? [check.matches] : [],
+  );
+  return counts.length > 0 ? counts.reduce((sum, count) => sum + count, 0) : undefined;
+}
+
+/**
+ * The line shown instead of the sample task when the query already matches
+ * tasks. Undefined with 0 or an unknown count: offer the sample then.
+ */
+export function waitingTasksHint(
+  matches: number | undefined,
+  options: { running?: boolean } = {},
+): string | undefined {
+  if (!matches) return undefined;
+  const one = matches === 1;
+  const tasks = `${matches} task${one ? " matches" : "s match"} your query`;
+  const them = one ? "it" : "them";
+  return options.running
+    ? `${tasks}; the worker picks ${them} up.`
+    : `${tasks}; the worker starts on ${them} once it runs.`;
+}
+
 /** The `--repo` the sample task needs: the first repository when there are several. */
 export function sampleRepoFor(repos: readonly string[]): string | undefined {
   return repos.length > 1 ? repos[0] : undefined;
@@ -576,10 +604,12 @@ export function buildWorkerDoctorReport(
         : serviceStep(options.workspaceDir, options.home),
     );
   }
-  // Optional and last: setup is done and there is a repository to try it on.
+  // Optional and last: setup is done, there is a repository to try it on, and
+  // no real task is already waiting.
   const { setup } = setupStateFor(checks);
   const repos = options.plan?.repos.map((repo) => repo.name) ?? [];
-  if ((setup === "ready" || setup === "complete") && repos.length > 0) {
+  const waiting = waitingTasksHint(queryMatchCount(checks));
+  if ((setup === "ready" || setup === "complete") && repos.length > 0 && !waiting) {
     nextSteps.push(tryFirstTaskStep(options.workspaceDir, sampleRepoFor(repos), options.home));
   }
   const code = failureCodeFor(reportChecks);

@@ -169,6 +169,12 @@ export async function recordTaskActioned(input: {
   source: string;
   tracker: TaskTrackerClient;
   taskKey: string;
+  /**
+   * What to pass to the tracker's `getTask` when the key alone does not
+   * resolve (a markdown task run from a file path). Defaults to `taskKey`,
+   * which still names the marker.
+   */
+  rereadRef?: string;
   fallbackTask?: Task;
   transitioned?: boolean;
   transitionStatus?: string;
@@ -179,7 +185,12 @@ export async function recordTaskActioned(input: {
   let task: Task | undefined;
   let verified = false;
   try {
-    task = await rereadTask(tracker, taskKey, REREAD_ATTEMPTS, input.rereadDelayMs);
+    task = await rereadTask(
+      tracker,
+      input.rereadRef ?? taskKey,
+      REREAD_ATTEMPTS,
+      input.rereadDelayMs,
+    );
     verified = true;
   } catch (error) {
     task = input.fallbackTask;

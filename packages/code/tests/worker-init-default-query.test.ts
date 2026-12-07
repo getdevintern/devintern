@@ -7,7 +7,7 @@
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execSync } from "child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
@@ -261,7 +261,31 @@ describe("worker init --non-interactive default query", () => {
     expect(query?.hint).toContain("No open ticket is labeled devintern yet");
   });
 
-  test("trackers without a default still report missing_input", async () => {
+  test("a new markdown workspace without --task-query uses status=todo, and a re-run is unchanged", async () => {
+    const logs: string[] = [];
+    const deps = {
+      processEnv: { MARKDOWN_TASKS_DIR: join(root, "tasks") },
+      log: (line: string) => logs.push(line),
+    };
+    const first = await run({ tracker: "markdown" }, deps);
+    expect(first.error).toBeUndefined();
+    expect(first.result).toBe("success");
+    expect(first.taskQuery).toBe("status=todo");
+    expect(first.checks.some((check) => check.name === "label")).toBe(false);
+    expect(logs).toContain("ℹ️  No --task-query: picking up tasks that match status=todo");
+    const configPath = join(workspaceDir, "workspace.toml");
+    expect(loadWorkspaceConfig(configPath).defaults.taskQuery).toBe("status=todo");
+    const files = () =>
+      [configPath, join(workspaceDir, ".env")].map((path) => readFileSync(path, "utf8"));
+    const before = files();
+
+    const second = await run({ tracker: "markdown" }, deps);
+    expect(second.result).toBe("unchanged");
+    expect(second.taskQuery).toBe("status=todo");
+    expect(files()).toEqual(before);
+  });
+
+  test("asana has no default and still reports missing_input", async () => {
     const report = await run(
       { tracker: "asana" },
       { processEnv: { ASANA_API_TOKEN: "x".repeat(20) } },

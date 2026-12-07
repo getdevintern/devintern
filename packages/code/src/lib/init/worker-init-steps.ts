@@ -28,7 +28,7 @@ import { hasReachedFunnelStep } from "../observability/setup-funnel";
 import { humanText } from "../observability/next-steps-text";
 import { renderReadinessReport } from "../observability/readiness";
 import type { ReadinessCheck } from "../observability/readiness";
-import { toReportCheck } from "../observability/readiness-json";
+import { toReportCheck, queryMatchCount } from "../observability/readiness-json";
 import { collectWorkerDoctorChecks } from "../observability/worker-readiness";
 import type { WorkerDoctorDeps } from "../observability/worker-readiness";
 import {
@@ -79,10 +79,9 @@ import {
 import {
   applyPlan,
   planChangesNothing,
-  planQuery,
-  planWorkspace,
   renderPlannedConfig,
-} from "./worker-init-noninteractive-plan";
+} from "./worker-init-noninteractive-apply";
+import { planQuery, planWorkspace } from "./worker-init-noninteractive-plan";
 import type { PlanFailure } from "./worker-init-noninteractive-plan";
 import type { InitCheck, NonInteractiveInitArgs } from "./worker-init-noninteractive-types";
 import {
@@ -775,6 +774,7 @@ async function readinessStep(run: SetupRun): Promise<boolean> {
       checks = undefined;
     }
   }
+  run.outcome.queryMatches = queryMatchCount(checks ?? []);
   run.outcome.blockers = readinessBlockers(checks, run.outcome.licenseFailure).map((blocker) =>
     installAgentBlocker(blocker, checks, run),
   );
@@ -824,6 +824,7 @@ async function runFlagsChecks(run: FlagsRun): Promise<InitCheck[]> {
     { processEnv: deps.processEnv ?? process.env, probeTimeoutMs: timeoutMs, ...doctorDeps },
   );
 
+  run.outcome.queryMatches = queryMatchCount(readiness);
   const checks: InitCheck[] = [auth];
   const label = authFailed ? undefined : await labelCheck(run, timeoutMs);
   if (label) checks.push(label);
