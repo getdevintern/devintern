@@ -270,10 +270,19 @@ describe("runNonInteractiveWorkerInit", () => {
     expect(step?.message).toContain("no systemd user session is running (boom)");
   });
 
+  test("tasks already matching the query leave out try-first-task", async () => {
+    const report = await run(
+      { tracker: "jira", taskQuery: "project = APP", repoFromCwd: true },
+      { processEnv: { ...JIRA_ENV } },
+    );
+    expect(report.result).toBe("success");
+    expect(report.nextSteps.map((step) => step.id)).toEqual(["service", "connect"]);
+  });
+
   test("happy path: writes tracker, task_query, and repo, and every check passes", async () => {
     const report = await run(
       { tracker: "jira", taskQuery: "project = APP AND labels = ai", repoFromCwd: true },
-      { processEnv: { ...JIRA_ENV } },
+      { processEnv: { ...JIRA_ENV }, doctorOverrides: { dryRunQuery: async () => 0 } },
     );
     expect(report.error).toBeUndefined();
     expect(report.result).toBe("success");
@@ -297,7 +306,7 @@ describe("runNonInteractiveWorkerInit", () => {
     const byName = Object.fromEntries(report.checks.map((check) => [check.name, check.status]));
     expect(byName).toMatchObject({
       "tracker-auth": "pass",
-      query: "pass",
+      query: "warn",
       repo: "pass",
       entitlement: "pass",
     });
@@ -1414,7 +1423,7 @@ describe("runNonInteractiveWorkerInit", () => {
 
     const updated = await run(
       { tracker: "jira", taskQuery: "project = APP", repoFromCwd: true, yes: true },
-      { processEnv: { ...JIRA_ENV } },
+      { processEnv: { ...JIRA_ENV }, doctorOverrides: { dryRunQuery: async () => 0 } },
     );
     expect(updated.result).toBe("success");
     const text = readFileSync(configPath, "utf8");

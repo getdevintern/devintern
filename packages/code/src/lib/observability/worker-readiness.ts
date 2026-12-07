@@ -26,14 +26,16 @@ import {
 } from "@devintern/agent-harness";
 import { WorkspaceConfigError, parseWorkspaceConfig } from "../workspace/config";
 import { workerWorkspaceView } from "../workspace/manual-only";
-import { automationPromptFileChecks } from "../automation/prompt";
-import type { RepoConfig, TeamConfig, WorkspaceConfig } from "../workspace/config";
 import {
-  buildRepoCredentialEnv,
-  buildTeamEnv,
-  gitHubSlugFromRemote,
-  parseEnvFile,
-} from "../workspace/env";
+  DEFAULT_PROBE_TIMEOUT_MS,
+  defaultDryRunQuery,
+  polledSources,
+  withTimeout,
+} from "./polled-sources";
+import type { PolledSource } from "./polled-sources";
+import { automationPromptFileChecks } from "../automation/prompt";
+import type { RepoConfig, WorkspaceConfig } from "../workspace/config";
+import { buildRepoCredentialEnv, gitHubSlugFromRemote, parseEnvFile } from "../workspace/env";
 import { resolveWorkspaceDir, workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 import { defaultProbe, githubTokenGrantHint } from "@devintern/task-trackers";
 import { WORKER_PILOT_OFFER, signInCommand, workerLoginCommandFor } from "../account/worker-pilot";
@@ -42,7 +44,7 @@ import { entitlementCheck } from "./worker-entitlement";
 import type { WorkerEntitlementLike } from "./worker-entitlement";
 import { defaultQueryZeroMatchHint } from "../trackers/capabilities";
 import { trackerRepoNotice } from "../trackers/github/tracker-repo-notice";
-import { createTrackerClient, trackerRequiredEnv } from "../trackers/manager";
+import { trackerRequiredEnv } from "../trackers/manager";
 import { redactUrlCredentials } from "./dashboard-workspace";
 import {
   gitCredentialEnv,
@@ -72,7 +74,6 @@ import type { PushProbeOutcome } from "./repo-push-probe";
 type Env = Record<string, string | undefined>;
 
 /** Per-probe timeout for query dry-runs and repository checks. */
-const DEFAULT_PROBE_TIMEOUT_MS = 30_000;
 
 export type { WorkerEntitlementLike } from "./worker-entitlement";
 export { entitlementCheck } from "./worker-entitlement";
@@ -153,24 +154,10 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Reject after `ms` so one hung API call cannot stall the whole report. */
-async function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${what} timed out after ${ms / 1000}s`)), ms);
-  });
-  try {
-    return await Promise.race([promise, timeout]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-
 function plural(count: number, noun: string, pluralNoun = `${noun}s`): string {
   return `${count} ${count === 1 ? noun : pluralNoun}`;
 }
 
-/** Default dry-run: build an isolated tracker client and run the query once. */
 /**
  * Hint for a Markdown source whose `MARKDOWN_TASKS_DIR` folder does not exist:
  * the fix is the folder, not `task_query`. Resolved against this process's
@@ -182,12 +169,6 @@ function missingMarkdownTasksDirHint(tracker: string, env: Env): string | undefi
   const absolute = resolve(dir);
   if (existsSync(absolute)) return undefined;
   return `Create the folder ${absolute}, or set MARKDOWN_TASKS_DIR to an existing folder that holds the task files`;
-}
-
-async function defaultDryRunQuery(tracker: string, env: Env, query: string): Promise<number> {
-  const client = createTrackerClient(tracker, env);
-  const result = await client.searchTasks(query);
-  return result.tasks.length;
 }
 
 /**
@@ -578,58 +559,6 @@ function loadWorkspace(
   }
 }
 
-/** One tracker source the worker polls: a `[[teams]]` entry or `[defaults]`. */
-interface PolledSource {
-  tracker: string;
-  team?: TeamConfig;
-  query: string;
-  env: Env;
-  /** Display label, e.g. `jira (team "platform")`. */
-  name: string;
-  /** Where credentials should be added for this source. */
-  credentialHint: string;
-  /** Where this source's credentials live, for a rejected-credential hint. */
-  credentialLocation: string;
-}
-
-/** Sources the daemon would poll, with credentials layered like the daemon does. */
-function polledSources(
-  config: WorkspaceConfig,
-  workspaceDir: string,
-  processEnv: Env,
-): PolledSource[] {
-  if (isAutomationsOnly(config)) return [];
-  if (config.teams.length > 0) {
-    return config.teams.map((team) => {
-      const location = team.envFile
-        ? `the workspace .env, ${team.envFile}, or [teams.env] for "${team.name}"`
-        : `the workspace .env, a team env_file, or [teams.env] for "${team.name}"`;
-      return {
-        tracker: team.tracker,
-        team,
-        query: team.taskQuery ?? "",
-        env: buildTeamEnv(team, workspaceDir),
-        name: `${team.tracker} (team "${team.name}")`,
-        credentialHint: `Add the missing variables to ${location}`,
-        credentialLocation: location,
-      };
-    });
-  }
-  if (!config.defaults.taskQuery || !config.defaults.tracker) return [];
-  return [
-    {
-      tracker: config.defaults.tracker,
-      query: config.defaults.taskQuery,
-      // Single-defaults mode builds its client from `process.env` after the
-      // workspace `.env` is applied on top.
-      env: { ...processEnv, ...parseEnvFile(workspaceEnvPath(workspaceDir)) },
-      name: `${config.defaults.tracker} ([defaults])`,
-      credentialHint: `Add the missing variables to ${workspaceEnvPath(workspaceDir)}`,
-      credentialLocation: workspaceEnvPath(workspaceDir),
-    },
-  ];
-}
-
 /** Checks that need a parsed config: work sources, credentials, queries, repos. */
 async function collectConfigScopedChecks(
   ctx: {
@@ -749,6 +678,7 @@ async function collectConfigScopedChecks(
         label: "Task query",
         // 0 matches is valid (nothing is ready yet), but worth a second look.
         status: count === 0 ? "warn" : "ok",
+        matches: count,
         detail: `${source.name}: ${plural(count, "task")} match${count === 1 ? "es" : ""}`,
         ...(count === 0
           ? {

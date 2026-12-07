@@ -38,6 +38,17 @@ describe("try-first-task", () => {
     expect(complete.nextSteps[0]?.command).toContain("--repo app");
   });
 
+  test.each([
+    { name: "0 matches", matches: [0], offered: true },
+    { name: "1 match", matches: [1], offered: false },
+    { name: "matches in one of two sources", matches: [0, 3], offered: false },
+    { name: "an unknown count", matches: [undefined], offered: true },
+  ])("with $name is offered: $offered", ({ matches, offered }) => {
+    const queries = matches.map((count) => ({ ...ok("query"), matches: count }));
+    const report = buildWorkerDoctorReport(queries, withRepos("app"));
+    expect(report.nextSteps.some((step) => step.id === "try-first-task")).toBe(offered);
+  });
+
   test("is absent without a repository, and for action_required and not_ready", () => {
     expect(buildWorkerDoctorReport([ok("repo")], options).nextSteps.map((s) => s.id)).toEqual([
       "service",

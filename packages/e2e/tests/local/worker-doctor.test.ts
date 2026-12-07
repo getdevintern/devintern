@@ -363,3 +363,44 @@ test.skipIf(!builtCli)(
   },
   120_000,
 );
+
+test.skipIf(!builtCli)(
+  "worker doctor offers try-first-task only while no markdown task matches the query",
+  async () => {
+    const worker = new WorkerFixture({
+      rootPrefix: "devintern-e2e-doctor-waiting-task-",
+      // A bare key right after the fixture's `[defaults]` lines joins that table.
+      workspaceTomlExtra: 'task_query = "status=todo"',
+    });
+    try {
+      await worker.prepare();
+      const tasksDir = join(worker.root, "tasks");
+      mkdirSync(tasksDir);
+      writeFileSync(join(worker.workspaceDir, ".env"), `MARKDOWN_TASKS_DIR=${tasksDir}\n`, {
+        mode: 0o600,
+      });
+      const doctor = async () => {
+        const json = await worker.runCli(["worker", "doctor", "--json"]);
+        expect(json.exitCode, json.stdout + json.stderr).toBe(0);
+        const document = JSON.parse(json.stdout) as { nextSteps: Array<{ id: string }> };
+        const text = await worker.runCli(["worker", "doctor"]);
+        return { ids: document.nextSteps.map((step) => step.id), text: text.stdout };
+      };
+
+      const empty = await doctor();
+      expect(empty.ids).toContain("try-first-task");
+      expect(empty.text).toContain("Optional first task: ");
+
+      writeFileSync(join(tasksDir, "waiting.md"), "---\nstatus: todo\n---\n\n# Waiting task\n");
+      const waiting = await doctor();
+      expect(waiting.ids).not.toContain("try-first-task");
+      expect(waiting.text).toContain(
+        "1 task matches your query; the worker starts on it once it runs.",
+      );
+      expect(waiting.text).not.toContain("Optional first task");
+    } finally {
+      await worker.dispose();
+    }
+  },
+  120_000,
+);

@@ -27,6 +27,7 @@ import {
   runForegroundStep,
   serviceStep,
   tryFirstTaskStep,
+  waitingTasksHint,
 } from "../observability/readiness-json";
 import type { ReadinessResult } from "../observability/readiness-json";
 import { parseGitLabHostAliases, parseGitRemoteUrl } from "../code-host/index";
@@ -363,6 +364,7 @@ async function finishReport(run: FlagsRun): Promise<void> {
     signIn: report.signIn,
     checks: report.checks,
     relayConnected: run.outcome.relayConnected,
+    queryMatches: run.outcome.queryMatches,
     start: report.start?.result,
     serviceSteps: report.service?.nextSteps ?? [],
     env,
@@ -468,6 +470,8 @@ function nextStepsFor(options: {
   relayCapable: boolean;
   /** The relay step found a pairing: no `connect` step. */
   relayConnected: boolean;
+  /** Tasks the query already matches: no `try-first-task` step when there are any. */
+  queryMatches?: number;
   /** `--start` outcome: an installed (or deferred) service needs no `service` step. */
   start?: InitStartResult;
   /** Steps the `--start` install reported (e.g. check that the worker finished starting). */
@@ -594,7 +598,7 @@ function nextStepsFor(options: {
   }
   // Optional and last, once nothing but starting the worker is left; flags
   // mode never creates a sample automatically.
-  if (options.hasRepo && !signInPending) {
+  if (options.hasRepo && !signInPending && !waitingTasksHint(options.queryMatches)) {
     steps.push(tryFirstTaskStep(workspaceDir, options.sampleRepo, home));
   }
   return steps;
