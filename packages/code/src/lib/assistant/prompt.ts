@@ -7,7 +7,7 @@
 import { untrustedContentBlock } from "../prompts/untrusted-content";
 import type { InstalledSkill } from "./skills";
 import { subjectLabel } from "./subject";
-import type { ChatSubject, WireContext } from "./subject";
+import type { ChatSubject, RepoCheckout, WireContext } from "./subject";
 import { messageText } from "./ui-message";
 import type { UIMessage } from "./ui-message";
 
@@ -34,6 +34,8 @@ export interface FirstTurnPromptInput {
   subject?: ChatSubject;
   /** The subject repo's checkout (read-only), when it has one. */
   subjectCheckout?: string;
+  /** Set for a confined plan chat: the checkouts it may read. */
+  planChatCheckouts?: readonly RepoCheckout[];
 }
 
 function skillsSection(skills: readonly InstalledSkill[]): string[] {
@@ -181,7 +183,36 @@ function pagePreamble(input: FirstTurnPromptInput, subject: ChatSubject): string
   ].join("\n");
 }
 
-/** What the person wants when a workspace chat is opened from an Orchestrator page. */
+function planChatPreamble(input: FirstTurnPromptInput, checkouts: readonly RepoCheckout[]): string {
+  return [
+    "You are the DevIntern dashboard assistant, in a chat from the Orchestrator pages. Help the",
+    "user plan work and follow or steer their plans. Answer concisely in Markdown.",
+    "",
+    "Environment:",
+    "- You run on the worker host inside the agent sandbox, in your own chat directory",
+    `  (${input.chatDir}). You may write only this directory.`,
+    ...(checkouts.length > 0
+      ? [
+          "- The registered repositories (use these names in plans and tasks); their checkouts are",
+          "  readable, not writable:",
+          ...checkouts.map((repo) => `  ${repo.name}: ${repo.path}`),
+        ]
+      : []),
+    "- Nothing else in the DevIntern workspace home (config, env files, state) is readable.",
+    ...skillsSection(input.skills ?? []),
+    "",
+    "Dashboard rules (these override the guides):",
+    "- Store a plan with `propose_plan` (goal, shared contract, tasks with self-contained briefs",
+    "  and `dependsOn`), or a single task with `propose_task`. The person enqueues it from its",
+    "  card. Show any warnings and fix the ones that point at real problems.",
+    "- Read a plan with `get_plan`, and pass a change to a running plan on with",
+    "  `instruct_plan_supervisor`.",
+    "- You cannot change the workspace configuration in this chat; that needs admin access.",
+    "- Never ask for, print or store secret values (tokens, API keys, passwords).",
+  ].join("\n");
+}
+
+/** What the person wants when a chat is opened from an Orchestrator page. */
 function orchestratorGuidance(context: WireContext | undefined): string | null {
   switch (context?.kind) {
     case "orchestrator":
@@ -244,7 +275,11 @@ export function compactTranscript(messages: readonly UIMessage[]): string {
 export function buildFirstTurnPrompt(input: FirstTurnPromptInput): string {
   const sections = input.subject
     ? [pagePreamble(input, input.subject), subjectSection(input.subject)]
-    : [preamble(input)];
+    : [
+        input.planChatCheckouts
+          ? planChatPreamble(input, input.planChatCheckouts)
+          : preamble(input),
+      ];
   if (input.pageContext && !input.subject) {
     sections.push(
       "The user is looking at this dashboard page:\n" +

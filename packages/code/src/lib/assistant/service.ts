@@ -39,7 +39,12 @@ import { selectAssistantHarness, workerHarnessChain, workspaceFileView } from ".
 import type { AssistantWorkspaceView } from "./selection";
 import { AssistantChatStore, ChatKindConflictError, chatTitle } from "./store";
 import type { AssistantChat, NewChatKind } from "./store";
-import { isFocusContext, isSubjectWireContext, workspaceSubjectResolver } from "./subject";
+import {
+  isFocusContext,
+  isSubjectWireContext,
+  registeredCheckouts,
+  workspaceSubjectResolver,
+} from "./subject";
 import { assistantPolicy } from "./turn-policy";
 import type { ChatSubject, SubjectResolver } from "./subject";
 import { messageText } from "./ui-message";
@@ -195,8 +200,13 @@ export class AssistantService {
    * an existing chat (a later message's context never changes them), else
    * from the message's page context, validated. A run, PR or automation
    * context makes a page chat; anything else (or no context) a workspace chat.
+   * An Orchestrator context from a caller without `admin` (`confined`) makes a
+   * page chat without a subject: the plan chat.
    */
-  chatTarget(request: Pick<ChatRequest, "chatId" | "context">): TargetOutcome {
+  chatTarget(
+    request: Pick<ChatRequest, "chatId" | "context">,
+    options: { confined?: boolean } = {},
+  ): TargetOutcome {
     const stored = this.store.getChat(request.chatId);
     if (stored) {
       return {
@@ -210,6 +220,9 @@ export class AssistantService {
       };
     }
     const context = request.context;
+    if (options.confined && isFocusContext(context)) {
+      return { ok: true, target: { kind: "page", subject: null, existing: false } };
+    }
     if (!context || !isSubjectWireContext(context)) {
       return { ok: true, target: { kind: "workspace", subject: null, existing: false } };
     }
@@ -424,28 +437,37 @@ export class AssistantService {
     const userText = messageText(request.message);
     const resumable = chat.sessionId && chat.harness === turn.harness.name ? chat.sessionId : null;
     // A page chat's subject is fixed: later page contexts are not passed on.
-    const pageContext = target.subject ? undefined : request.pageContext;
+    const confined = target.kind === "page";
+    const pageContext = confined ? undefined : request.pageContext;
     // The UI sends an Orchestrator context once; a replacement session needs it again.
-    const focus = isFocusContext(request.context) ? request.context : chat.focus;
+    const focus = !confined && isFocusContext(request.context) ? request.context : chat.focus;
+    const planCheckouts = isPlanChat(target)
+      ? registeredCheckouts(this.options.workspaceDir)
+      : undefined;
     const firstPrompt = (history?: UIMessage[]): string =>
       buildFirstTurnPrompt({
         userText,
         workspaceDir: this.options.workspaceDir,
         workspaceConfigPath: workspaceConfigPath(this.options.workspaceDir),
         chatDir: chat.cwd,
-        skills: this.installSkills(chat.cwd, target.subject ? PAGE_CHAT_SKILLS : ASSISTANT_SKILLS),
+        skills: this.installSkills(chat.cwd, confined ? PAGE_CHAT_SKILLS : ASSISTANT_SKILLS),
         autoApply: view.settings.autoApply === true,
         ...(pageContext ? { pageContext } : {}),
         ...(focus ? { context: focus } : {}),
         ...(target.subject ? { subject: target.subject } : {}),
         ...(target.checkoutPath ? { subjectCheckout: target.checkoutPath } : {}),
+        ...(planCheckouts ? { planChatCheckouts: planCheckouts } : {}),
         ...(history && history.length > 0 ? { history } : {}),
       });
     try {
       let outcome: AttemptOutcome;
       if (resumable) {
         outcome = await this.attempt(turn, context, {
-          prompt: buildResumedTurnPrompt(userText, pageContext, request.context),
+          prompt: buildResumedTurnPrompt(
+            userText,
+            pageContext,
+            confined ? undefined : request.context,
+          ),
           resumeSessionId: resumable,
         });
         if (outcome === "resume-failed") {
@@ -552,7 +574,12 @@ export class AssistantService {
           console.warn(`⚠️  Assistant event handling failed: ${(error as Error).message}`);
         });
     };
-    const profile: McpToolProfile = context.target.kind === "page" ? "page" : "workspace";
+    const planChat = isPlanChat(context.target);
+    const profile: McpToolProfile = planChat
+      ? "plan"
+      : context.target.kind === "page"
+        ? "page"
+        : "workspace";
     const bridge = await (this.options.mcpBridge ?? defaultMcpBridge)(
       this.options.workspaceDir,
       profile,
@@ -569,12 +596,12 @@ export class AssistantService {
         ...(view.settings.model ? { model: view.settings.model } : {}),
         ...(view.settings.effort ? { effort: view.settings.effort } : {}),
         policy: {
-          ...assistantPolicy(
-            this.options.workspaceDir,
-            this.chatDir(turn.chatId),
-            view,
-            context.target,
-          ),
+          ...assistantPolicy(this.options.workspaceDir, this.chatDir(turn.chatId), view, {
+            ...context.target,
+            ...(planChat
+              ? { checkoutPaths: registeredCheckouts(this.options.workspaceDir).map((r) => r.path) }
+              : {}),
+          }),
           unixSockets: [bridge.socketPath],
         },
         mcpServers: { [DEVINTERN_MCP_SERVER]: devinternMcpServer(bridge) },
@@ -626,6 +653,11 @@ export class AssistantService {
     }
     turn.end();
   }
+}
+
+/** A page chat without a subject is the Orchestrator's confined plan chat. */
+function isPlanChat(target: Pick<ChatTarget, "kind" | "subject">): boolean {
+  return target.kind === "page" && !target.subject;
 }
 
 /** What a turn was started with. */

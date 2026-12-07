@@ -1,9 +1,10 @@
 /**
  * Chat kinds and subjects. A chat started from a run, PR or automation page
  * ("Ask") is a `page` chat about that subject; every other chat is a
- * `workspace` chat, including one started from the Orchestrator tab or a plan
- * page (those contexts only focus the prompt). Both are fixed by the chat's first message and never
- * change.
+ * `workspace` chat, including one an `admin` starts from the Orchestrator tab
+ * or a plan page (those contexts only focus the prompt). Without `admin`, those
+ * two start a confined plan chat instead: a `page` chat with no subject. Kind
+ * and subject are fixed by the chat's first message and never change.
  *
  * The UI sends the page it was opened from as the first message's
  * `metadata.context` (see the dashboard's `assistant-context.ts`). It is
@@ -193,6 +194,24 @@ export function repoSlugsByName(workspaceDir: string): Map<string, string> {
     // An unreadable config only drops the slugs; the chats are still listed.
   }
   return slugs;
+}
+
+/** A registered repo's `[[repos]] name` and checkout. */
+export interface RepoCheckout {
+  name: string;
+  path: string;
+}
+
+/** Every registered repo's checkout; empty when the config cannot be loaded. */
+export function registeredCheckouts(workspaceDir: string): RepoCheckout[] {
+  try {
+    return loadWorkspaceConfig(workspaceConfigPath(workspaceDir)).repos.map((repo) => ({
+      name: repo.name,
+      path: repoCheckout(workspaceDir, repo),
+    }));
+  } catch {
+    return [];
+  }
 }
 
 /** A validated subject and the checkout of its repo, when it has one. */

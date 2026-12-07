@@ -11,9 +11,12 @@ import { workspaceConfigPath } from "../workspace/paths";
  * Which tools the server exposes: `workspace` (every tool; `devintern mcp`
  * and the workspace assistant) or `page` (a dashboard chat about one run, PR
  * or automation: read tools, `get_task`, `propose_task` and
- * `propose_pr_feedback`; nothing that changes the config or acts directly).
+ * `propose_pr_feedback`; nothing that changes the config or acts directly) or
+ * `plan` (an Orchestrator chat below `admin`: read tools, `get_task`,
+ * `propose_task`, `propose_plan`, `get_plan`, `list_plans` and
+ * `instruct_plan_supervisor`).
  */
-export type McpToolProfile = "workspace" | "page";
+export type McpToolProfile = "workspace" | "page" | "plan";
 
 /** What every tool works against. */
 export interface McpContext {

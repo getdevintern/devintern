@@ -111,7 +111,7 @@ test("a failed status probe is not reported as a missing setup", async () => {
 test("the composer names the access it lacks", async () => {
   for (const [level, expected] of [
     ["read", "read-only access"],
-    ["act", "needs admin access"],
+    ["act", "needs admin access, or page_chat_level"],
   ] as const) {
     page = new AssistantHarness(backend());
     await page.render(withAccess(level, createElement(OrchestratorComposer)));
@@ -178,6 +178,34 @@ test("Ask about this plan opens the assistant with the plan as context", async (
       pageContext: { kind: "plan", planId: "plan_1", title: "Checkout retries" },
     },
   ]);
+});
+
+test("act can plan when the worker opens agent chats to act", async () => {
+  page = new AssistantHarness(backend());
+  await page.render(
+    createElement(
+      AccessProvider,
+      {
+        value: {
+          caller: { kind: "tailscale", login: "a@b.c", name: "A" },
+          level: "act",
+          pageChatLevel: "act",
+        },
+      },
+      launcherWithComposer(),
+    ),
+  );
+  await page.type(page.body.querySelector("form textarea"), "Add checkout retries");
+  await page.click(page.button("Plan it"));
+  await page.settle();
+  await page.settle();
+  expect(sends()).toHaveLength(1);
+  // Sending clears the context chip; the drawer must still show the chat.
+  expect(document.querySelector(".assistant-panel textarea")).not.toBeNull();
+  expect(document.querySelector('[data-testid="assistant-needs-access"]')).toBeNull();
+  expect(document.querySelector(".assistant-panel")?.textContent).not.toContain(
+    "needs admin access",
+  );
 });
 
 const launcherWithComposer = () =>

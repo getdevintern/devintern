@@ -53,12 +53,16 @@ export function isMcpProfile(value: string): value is McpProfile {
  * returns the server itself.
  */
 export function profileRegistrar(server: McpServer, profile: McpProfile): McpServer {
-  if (profile === "full") return server;
+  return profile === "full" ? server : toolRegistrar(server, DELEGATE_TOOLS);
+}
+
+/** Wrap `server` so only the tools named in `tools` get registered. */
+export function toolRegistrar(server: McpServer, tools: ReadonlySet<string>): McpServer {
   return new Proxy(server, {
     get(target, prop, receiver) {
       if (prop === "registerTool") {
         return (name: string, ...rest: unknown[]) => {
-          if (!DELEGATE_TOOLS.has(name)) return undefined;
+          if (!tools.has(name)) return undefined;
           return (target.registerTool as (...args: unknown[]) => unknown).call(
             target,
             name,

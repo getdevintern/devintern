@@ -31,14 +31,16 @@ import type { AssistantWorkspaceView } from "./selection";
 export interface TurnPolicyTarget {
   kind: "page" | "workspace";
   checkoutPath?: string;
+  /** A plan chat's checkouts: every registered repo's, to write briefs from. */
+  checkoutPaths?: readonly string[];
 }
 
 /**
  * Policy grants of one turn. A workspace chat (admin only) reads the
  * workspace home and every checkout, but not the env files: the masked MCP
  * tools report credential state instead. A page chat reads, inside the
- * workspace home, only its chat directory and its subject repo's checkout;
- * see {@link pageChatDeniedPaths}.
+ * workspace home, only its chat directory and its subject repo's checkout
+ * (every registered checkout for a plan chat); see {@link pageChatDeniedPaths}.
  */
 export function assistantPolicy(
   workspaceDir: string,
@@ -49,14 +51,12 @@ export function assistantPolicy(
   const envDenies = [join(workspaceDir, ".env"), join(workspaceDir, "env")];
   const writable = { writablePaths: [chatDir], fileToolWritablePaths: [chatDir] };
   if (target.kind === "page") {
+    const checkoutPaths =
+      target.checkoutPaths ?? (target.checkoutPath ? [target.checkoutPath] : []);
     return {
       ...writable,
-      readablePaths: [chatDir, ...(target.checkoutPath ? [target.checkoutPath] : [])],
-      denyReadPaths: pageChatDeniedPaths({
-        workspaceDir,
-        chatDir,
-        ...(target.checkoutPath ? { checkoutPath: target.checkoutPath } : {}),
-      }),
+      readablePaths: [chatDir, ...checkoutPaths],
+      denyReadPaths: pageChatDeniedPaths({ workspaceDir, chatDir, checkoutPaths }),
     };
   }
   return {
@@ -70,15 +70,15 @@ export function assistantPolicy(
 export interface PageChatPaths {
   workspaceDir: string;
   chatDir: string;
-  checkoutPath?: string;
+  checkoutPaths?: readonly string[];
   home?: string;
   claudeDir?: string;
 }
 
 /**
  * Paths a page chat must not read. Everything in the workspace home is denied
- * except the chat directory, the subject checkout and that checkout's git
- * directory: the env files, workspace.toml (inline env secrets) and its
+ * except the chat directory, the granted checkouts and their git
+ * directories: the env files, workspace.toml (inline env secrets) and its
  * backups, the relay token, auth session and queue DB under `state/`, other
  * chats' directories, other repos and worktrees, and the legacy
  * `.devintern-code/`. Outside it, Claude Code's transcripts of every session
@@ -91,9 +91,9 @@ export interface PageChatPaths {
 export function pageChatDeniedPaths(paths: PageChatPaths): string[] {
   const { workspaceDir, chatDir } = paths;
   const keep = [chatDir];
-  if (paths.checkoutPath) {
-    keep.push(paths.checkoutPath);
-    const gitDir = checkoutGitDir(paths.checkoutPath);
+  for (const checkout of paths.checkoutPaths ?? []) {
+    keep.push(checkout);
+    const gitDir = checkoutGitDir(checkout);
     if (gitDir) keep.push(gitDir);
   }
   const fixed = [

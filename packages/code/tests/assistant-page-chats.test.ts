@@ -969,3 +969,98 @@ describe("propose_pr_feedback", () => {
     expect(chats.findChatIdForProposal("p_none")).toBeNull();
   });
 });
+
+describe("plan chats below admin", () => {
+  const ORCHESTRATOR = { kind: "orchestrator" };
+  const send = (routes: AssistantRoutes, access: AssistantRequestAccess, chatId: string) =>
+    call(
+      routes,
+      "POST",
+      "/api/assistant/chat",
+      access,
+      chatBody(chatId, "Add checkout retries", ORCHESTRATOR),
+    );
+
+  test("act is refused by default and read always", async () => {
+    const capture: Capture = { calls: [], profiles: [] };
+    const routes = new AssistantRoutes(service(capture));
+    for (const access of [ACT, READ_OPEN]) {
+      expect((await send(routes, access, "refused")).status).toBe(403);
+    }
+    expect(capture.calls).toEqual([]);
+    expect(new AssistantChatStore(dbPath).getChat("refused")).toBeNull();
+  });
+
+  test("with page_chat_level = act, it gets a confined chat with the plan tools", async () => {
+    const capture: Capture = { calls: [], profiles: [] };
+    const routes = new AssistantRoutes(service(capture));
+    await (await send(routes, ACT_OPEN, "plan1")).text();
+    expect(new AssistantChatStore(dbPath).getChat("plan1")).toMatchObject({
+      kind: "page",
+      subject: null,
+      focus: ORCHESTRATOR,
+    });
+    // A follow-up claiming another context does not widen the chat.
+    await (
+      await call(
+        routes,
+        "POST",
+        "/api/assistant/chat",
+        ACT_OPEN,
+        chatBody("plan1", "Now the config", { kind: "workspace" }, "m2"),
+      )
+    ).text();
+    expect(capture.profiles).toEqual(["plan", "plan"]);
+    const [turn] = capture.calls;
+    expect(turn?.pageChat).toBe(true);
+    expect(turn?.policy?.readablePaths).toContain(checkout);
+    expect(turn?.policy?.denyReadPaths).toContain(workspaceConfigPath(workspaceDir));
+    expect(turn?.prompt).toContain(`web: ${checkout}`);
+    expect(turn?.prompt).toContain("`propose_plan`");
+    expect(turn?.prompt).not.toContain("propose_workspace_change");
+  });
+
+  test("an admin keeps the workspace chat, which act cannot open", async () => {
+    const capture: Capture = { calls: [], profiles: [] };
+    const routes = new AssistantRoutes(service(capture));
+    await (await send(routes, LOCAL, "admin1")).text();
+    expect(capture.profiles).toEqual(["workspace"]);
+    expect((await call(routes, "GET", "/api/assistant/chats/admin1", ACT_OPEN)).status).toBe(403);
+    expect((await send(routes, ACT_OPEN, "admin1")).status).toBe(403);
+  });
+
+  test("the plan tool set has no way to enqueue, cancel or configure", async () => {
+    const server = createDevinternMcpServer({ workspaceDir, profile: "plan" });
+    const client = new Client({ name: "test", version: "1.0.0" });
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverSide);
+    await client.connect(clientSide);
+    const names = (await client.listTools()).tools.map((tool) => tool.name);
+    await client.close();
+    for (const name of [
+      "propose_plan",
+      "propose_task",
+      "get_plan",
+      "list_plans",
+      "instruct_plan_supervisor",
+      "get_task",
+    ]) {
+      expect(names).toContain(name);
+    }
+    for (const name of [
+      "enqueue_plan",
+      "cancel_plan",
+      "pause_plan",
+      "answer_plan_question",
+      "delegate_task",
+      "cancel_task",
+      "update_task",
+      "get_workspace_config",
+      "propose_workspace_change",
+      "propose_run_automation",
+      "propose_pr_feedback",
+    ]) {
+      expect(names).not.toContain(name);
+    }
+  });
+});

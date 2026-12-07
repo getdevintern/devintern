@@ -7,13 +7,14 @@
  * of the chat, paused disables the input. The current chat's id is kept in
  * localStorage and its stored messages are loaded before the chat mounts.
  *
- * A chat is a workspace chat (needs admin) or a page chat about one run, PR
- * or automation (needs the page-chat level), fixed by its first message: an Ask button opens
+ * A chat is a workspace chat (needs admin) or a page chat (needs the page-chat
+ * level) about one run, PR or automation, or for planning from the Orchestrator
+ * without admin, fixed by its first message: an Ask button opens
  * a new chat whose chip is its subject. "Chats" lists earlier chats with a
  * subject badge.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import type { UIMessage } from "ai";
@@ -117,15 +118,19 @@ interface ChatSessionProps {
 
 /**
  * The kind of the chat on screen: the stored one, else what its first
- * message will make it (a subject chip from an Ask button: a page chat).
+ * message will make it (a subject chip from an Ask button, or an Orchestrator
+ * context without admin: a page chat).
  */
 export function displayedChatKind(
   stored: ChatSummary | null,
   context: AssistantContext | null,
   asSubject: boolean,
+  admin = true,
 ): ChatKind {
   if (stored) return stored.kind;
-  return asSubject && isSubjectContext(context) ? "page" : "workspace";
+  if (asSubject && isSubjectContext(context)) return "page";
+  const orchestrator = context?.kind === "orchestrator" || context?.kind === "plan";
+  return orchestrator && !admin ? "page" : "workspace";
 }
 
 function ChatSession({
@@ -141,11 +146,19 @@ function ChatSession({
   const [history, retry] = useChatHistory(chatId);
   const pausedNotice = usePausedNotice(status);
   const me = useAccess();
+  // Sending clears the context chip; the new chat keeps the kind it started as.
+  const startedFrom = useRef(context);
   if (history.state === "loading") return <PanelLoading />;
   if (history.state === "error")
     return <AssistantUnavailable error={history.error} onRetry={retry} />;
-  const kind = displayedChatKind(history.chat, context, asSubject);
-  if (kind === "workspace" && !accessAllows(me, "admin")) return <WorkspaceNeedsAdmin />;
+  const admin = accessAllows(me, "admin");
+  const kind = displayedChatKind(
+    history.chat,
+    admin ? context : (context ?? startedFrom.current),
+    asSubject,
+    admin,
+  );
+  if (kind === "workspace" && !admin) return <WorkspaceNeedsAdmin />;
   if (kind === "page" && !accessAllows(me, pageChatLevelOf(me))) return <PageChatNeedsAccess />;
   return (
     <AssistantChat

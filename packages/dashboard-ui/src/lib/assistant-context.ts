@@ -25,7 +25,8 @@
  *
  * The first message's context also fixes the chat's kind on the server: a
  * run, PR or automation context starts a page chat about that subject (needs
- * `act`), anything else a workspace chat (needs `admin`).
+ * `act`), anything else a workspace chat (needs `admin`). Without `admin`, an
+ * orchestrator or plan context starts a confined plan chat (a page chat).
  */
 
 import type { Route } from "./routes";

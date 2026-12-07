@@ -29,7 +29,8 @@ export function ChatEmptyState({
   onPick: (text: string) => void;
 }) {
   const icon = <Sparkles className="size-5 text-primary" aria-hidden="true" />;
-  if (pageChat) {
+  const orchestrator = context?.kind === "orchestrator" || context?.kind === "plan";
+  if (pageChat && !orchestrator) {
     return (
       <ConversationEmptyState>
         {icon}

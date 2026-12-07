@@ -251,6 +251,11 @@ function registerProposePrFeedback(server: McpServer, ctx: McpContext): void {
   );
 }
 
+/** Register only `propose_task` (the confined plan chat's single-task path). */
+export function registerTaskProposalTool(server: McpServer, ctx: McpContext): void {
+  registerProposeTask(server, ctx);
+}
+
 /** Register the proposal tools of the page-chat profile: tasks and PR feedback. */
 export function registerPageProposalTools(server: McpServer, ctx: McpContext): void {
   registerProposeTask(server, ctx);

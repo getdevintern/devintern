@@ -22,7 +22,7 @@ A plan belongs to the workspace, not to a chat. A dashboard chat and a terminal 
 
 ## Propose a plan
 
-Open **Orchestrator** in the dashboard, describe the work under **What should the orchestrator do?**, and press **Plan it**. The [dashboard assistant](dashboard-assistant.md) opens a new chat with your request and proposes the plan, or a single task if that is all the work needs. This needs the assistant set up and `admin` access.
+Open **Orchestrator** in the dashboard, describe the work under **What should the orchestrator do?**, and press **Plan it**. The [dashboard assistant](dashboard-assistant.md) opens a new chat with your request and proposes the plan, or a single task if that is all the work needs. This needs the assistant set up and `admin` access. With [`page_chat_level = "act"`](dashboard-access.md#who-gets-which-level), `act` access is enough: the chat then reads your repositories and plans, but cannot change the configuration, and runs only on Claude Code with a nono or native sandbox.
 
 You can also ask a coding agent connected to [`devintern mcp`](agent-skills.md#delegate-tasks-through-mcp) to plan the work. Either way, the agent calls `propose_plan`, which stores a **draft** and returns the plan id and any warnings. Nothing runs yet.
 
@@ -88,7 +88,7 @@ The same state is on `get_plan` (`supervisor.state`), and the **Orchestrator** l
 
 ### Instruct the supervisor
 
-Type an instruction in the panel (needs `act` access), for example "retry api, then tell ui to use the new client". A terminal agent or the dashboard assistant relays the same request with `instruct_plan_supervisor`. To discuss it first, press **Ask about this plan** on the plan page (needs `admin` access): the assistant opens with the plan as context, answers questions, and passes your changes on.
+Type an instruction in the panel (needs `act` access), for example "retry api, then tell ui to use the new client". A terminal agent or the dashboard assistant relays the same request with `instruct_plan_supervisor`. To discuss it first, press **Ask about this plan** on the plan page (same access as **Plan it**, [above](#propose-a-plan)): the assistant opens with the plan as context, answers questions, and passes your changes on.
 
 - The instruction is recorded with who gave it and handled in the next supervisor turn. A turn that is already running is not interrupted; the instruction waits for the next one.
 - The supervisor uses the same tools and rules as always. An instruction does not widen them: a request to cancel a running task, merge or close a PR, change config, or touch tasks outside the plan becomes a question for you.

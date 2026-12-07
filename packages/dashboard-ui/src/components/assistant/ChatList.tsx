@@ -11,7 +11,7 @@ import { fetchChats, subjectBadge } from "@/lib/assistant-api";
 import type { ChatSummary } from "@/lib/assistant-api";
 import { cn, formatAge } from "@/lib/utils";
 
-/** The badge on a chat row: its subject, or "Workspace". */
+/** The badge on a chat row: its subject, "Plans" (a plan chat), or "Workspace". */
 export function ChatBadge({ chat }: { chat: ChatSummary }) {
   const page = chat.kind === "page" && chat.subject;
   return (
@@ -24,7 +24,11 @@ export function ChatBadge({ chat }: { chat: ChatSummary }) {
       )}
       data-testid="chat-subject-badge"
     >
-      {page && chat.subject ? subjectBadge(chat.subject) : "Workspace"}
+      {page && chat.subject
+        ? subjectBadge(chat.subject)
+        : chat.kind === "page"
+          ? "Plans"
+          : "Workspace"}
     </span>
   );
 }

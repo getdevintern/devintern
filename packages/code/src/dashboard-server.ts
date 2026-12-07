@@ -170,7 +170,7 @@ function logAllowedOrigins(
   );
   if (pageChatLevel === "act") {
     console.warn(
-      '   ⚠️  page_chat_level = "act": page chats run an agent with shell access on this machine ' +
+      '   ⚠️  page_chat_level = "act": page and plan chats run an agent with shell access on this machine ' +
         "for every caller with act, and asking for PR changes posts a PR comment with the repo's GITHUB_TOKEN.",
     );
   }

@@ -4,8 +4,10 @@
  * `act`. One URL serves both chat kinds, so the kind's own level is checked
  * here once the chat is known: a workspace chat (create, read, stream, stop)
  * needs `admin`, a page chat `[dashboard.access] page_chat_level` (`admin` by
- * default). Applying or discarding a config proposal needs `admin` too; task
- * and PR feedback proposals need the page-chat level.
+ * default). A caller without `admin` who starts a chat from an Orchestrator page
+ * gets a page chat with the plan tools only, so it needs the page-chat level.
+ * Applying or discarding a config proposal needs `admin` too; task and PR
+ * feedback proposals need the page-chat level.
  *
  * | Method | Path                              | Purpose                                         |
  * | ------ | --------------------------------- | ----------------------------------------------- |
@@ -84,7 +86,7 @@ function kindForbidden(kind: ChatKind, access: AssistantRequestAccess): Response
       error:
         kind === "workspace"
           ? "forbidden: the workspace assistant needs admin access; use Ask on a run or PR to discuss it"
-          : `forbidden: chats about a run or PR need ${level} access`,
+          : `forbidden: chats about a run, PR or plan need ${level} access`,
       requiredLevel: level,
     },
   });
@@ -209,7 +211,9 @@ export class AssistantRoutes {
     if (!parsed.ok) return json({ status: 400, body: { error: parsed.error } });
     // A caller who may use no chat kind learns nothing about runs or PRs.
     if (allowedKinds(access).length === 0) return kindForbidden("page", access);
-    const target = this.service.chatTarget(parsed.value);
+    const target = this.service.chatTarget(parsed.value, {
+      confined: !mayUseKind("workspace", access),
+    });
     if (!target.ok) return json({ status: 400, body: { error: target.error } });
     const { kind } = target.target;
     if (!mayUseKind(kind, access)) return kindForbidden(kind, access);

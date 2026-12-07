@@ -1,11 +1,11 @@
 /**
- * Whether the Orchestrator pages can open the assistant on a plan. Both the
- * composer and "Ask about this plan" start a workspace chat (the one with the
- * plan tools), which the server only serves to `admin`.
+ * Whether the Orchestrator pages can open the assistant on a plan. For `admin`
+ * the composer and "Ask about this plan" start a workspace chat; below that, a
+ * confined plan chat, which needs the page-chat level.
  */
 
 import { useAssistantStatus } from "@/components/assistant/use-assistant-status";
-import { accessAllows, useAccess } from "@/lib/access";
+import { accessAllows, pageChatLevelOf, useAccess } from "@/lib/access";
 import { isPaused, pausedMessage } from "@/lib/assistant-api";
 
 export type PlanAssistant =
@@ -25,10 +25,10 @@ export function usePlanAssistant(): PlanAssistant {
   if (!accessAllows(me, "act")) {
     return { state: "no-access", reason: "You have read-only access from this device." };
   }
-  if (!accessAllows(me, "admin")) {
+  if (!accessAllows(me, pageChatLevelOf(me))) {
     return {
       state: "no-access",
-      reason: "Planning uses the workspace assistant, which needs admin access.",
+      reason: 'Planning from this device needs admin access, or page_chat_level = "act".',
     };
   }
   if (status?.enabled) {

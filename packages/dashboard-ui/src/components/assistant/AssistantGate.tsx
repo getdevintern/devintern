@@ -93,7 +93,9 @@ export function WorkspaceNeedsAdmin() {
 export function PageChatNeedsAccess() {
   return (
     <div className="flex flex-col gap-2 p-4 text-[0.8125rem]" data-testid="assistant-needs-access">
-      <p className="font-semibold text-foreground">Chats about a run or PR need more access</p>
+      <p className="font-semibold text-foreground">
+        Chats about a run, PR or plan need more access
+      </p>
       <p className="leading-relaxed text-muted-foreground">
         They run an agent on the machine hosting the worker. The worker owner can open them to this
         device with page_chat_level in [dashboard.access].

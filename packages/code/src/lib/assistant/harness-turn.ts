@@ -162,7 +162,7 @@ export function assistantConfinement(
 function pageChatRefusal(name: string, harnessName: string): string | undefined {
   if (harnessName !== "claude-code") {
     return (
-      "Chats about a run, PR or automation run only on Claude Code: other agents keep the " +
+      "Chats about a run, PR or automation (and plan chats without admin) run only on Claude Code: other agents keep the " +
       "transcripts of every session, including workspace chats that read the workspace's " +
       `secrets, where the chat could read them. Set \`[assistant] harness = "claude-code"\`.`
     );
@@ -173,7 +173,7 @@ function pageChatRefusal(name: string, harnessName: string): string | undefined 
       ? "no agent sandbox is in use"
       : `the ${name} sandbox does not restrict what the agent reads`;
   return (
-    "Chats about a run, PR or automation need a sandbox that keeps the agent out of the " +
+    "Chats about a run, PR or automation (and plan chats without admin) need a sandbox that keeps the agent out of the " +
     `workspace's secrets, and ${current}. Install nono (${SANDBOX_DOCS}#providers), or use ` +
     "the native sandbox. `allow_unsandboxed` does not apply to these chats."
   );

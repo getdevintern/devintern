@@ -19,7 +19,7 @@ const DASHBOARD_KEYS = new Set(["allowed_origins", "tailscale_autodetect", "acce
  * Parse `[dashboard.access]`: per-level lists of Tailscale logins or `"*"`.
  * A level that is not set keeps its default (`read`/`act`: `["*"]`, `admin`:
  * loopback only). `page_chat_level` (`"admin"` by default, or `"act"`) is the level
- * assistant chats about a run or PR need.
+ * assistant chats about a run, PR or plan need.
  */
 export function parseDashboardAccessSection(
   value: unknown,
