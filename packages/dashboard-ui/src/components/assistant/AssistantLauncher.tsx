@@ -128,7 +128,6 @@ function AssistantEntry({ route }: { route: Route }) {
       >
         <Sparkles size={17} aria-hidden="true" />
         <span>Assistant</span>
-        <kbd className="dashboard-assistant-kbd">{shortcut}</kbd>
       </button>
       {loaded ? (
         <Suspense fallback={null}>

@@ -50,25 +50,11 @@
   outline-offset: 3px;
 }
 
-.dashboard-assistant-kbd {
-  padding: 1px 6px;
-  border-radius: 5px;
-  background: color-mix(in srgb, var(--primary-foreground) 12%, transparent);
-  color: var(--primary-foreground);
-  font-family: var(--font-mono);
-  font-size: 0.6875rem;
-  font-weight: 500;
-}
-
-/* Phones: no keyboard, and less room. */
+/* Phones: less room. */
 @media (max-width: 900px) {
   .dashboard-assistant-button {
     right: 16px;
     bottom: 16px;
-  }
-
-  .dashboard-assistant-kbd {
-    display: none;
   }
 }
 
