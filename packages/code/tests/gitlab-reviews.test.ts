@@ -312,6 +312,29 @@ describe("GitLabReviewsClient", () => {
     expect(context.noteIds).toEqual([1, 2]);
   });
 
+  test("a failed membership lookup (503) propagates instead of dropping the notes", async () => {
+    const fetch = async (input: string | URL | Request): Promise<Response> => {
+      const url = String(input);
+      if (url.endsWith("/user")) return json({ id: 7, username: "devintern-bot" });
+      if (url.includes("/members/all/")) return json({ message: "unavailable" }, { status: 503 });
+      if (url.includes("/projects/acme%2Fwidgets")) {
+        return json({
+          id: 42,
+          path_with_namespace: "acme/widgets",
+          permissions: { project_access: { access_level: 30 } },
+        });
+      }
+      if (url.endsWith("/merge_requests/17")) return json(fixture());
+      if (url.includes("/repository/branches/")) return json({ can_push: true });
+      if (url.includes("/discussions?")) {
+        return json([{ id: "d1", individual_note: false, notes: [note(1)] }]);
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    };
+    const client = new GitLabReviewsClient("token", "https://gitlab.com", { fetch });
+    await expect(client.getReviewContext("acme/widgets", 17)).rejects.toThrow();
+  });
+
   test("polling exposes only unresolved human discussion roots and reviewer ids", async () => {
     const { client } = clientFor(
       [

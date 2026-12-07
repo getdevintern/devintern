@@ -127,9 +127,6 @@
     "max-lines-per-function": 1,
     "max-params": 2
   },
-  "packages/code/src/lib/code-host/github/review-mention.ts": {
-    "max-params": 1
-  },
   "packages/code/src/lib/code-host/github/reviews.ts": {
     "max-lines": 1
   },

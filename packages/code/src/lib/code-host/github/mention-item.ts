@@ -1,8 +1,20 @@
+import type { AuthorGate } from "../../review/author-gate";
 import { isBotAuthored } from "../../review/mention-trigger";
 import type { CommentMentionTrigger } from "../../review/mention-trigger";
 import { isGitHubNotFound } from "./github-errors";
 import type { GitHubReviewsClient } from "./reviews";
-import type { FeedbackReview } from "./review-adapter";
+
+/**
+ * Metadata of the review a run will act on.
+ */
+export interface FeedbackReview {
+  reviewId: number;
+  reviewer: string;
+  body: string | null;
+  submittedAt: string;
+  /** GitHub REST review state (`CHANGES_REQUESTED` or `COMMENTED`). */
+  state: string;
+}
 
 /** The comment or review that @mentioned the bot, as fetched by the run. */
 export interface MentionItem {
@@ -80,12 +92,11 @@ async function fetchMention(
  */
 export async function loadMention(
   client: GitHubReviewsClient,
-  owner: string,
-  repo: string,
-  prNumber: number,
+  pr: { owner: string; repo: string; prNumber: number },
   trigger: CommentMentionTrigger,
   botNames: string[],
 ): Promise<MentionItem | null> {
+  const { owner, repo, prNumber } = pr;
   const label = MENTION_KIND_LABEL[trigger.kind];
   let item: Awaited<ReturnType<typeof fetchMention>>;
   try {
@@ -108,4 +119,14 @@ export async function loadMention(
   }
   const { user: _user, prUrl: _prUrl, ...mentionItem } = item;
   return mentionItem;
+}
+
+/** Whether the mention's author may steer a run; logs why not. */
+export async function mentionAuthorized(gate: AuthorGate, item: MentionItem): Promise<boolean> {
+  if (await gate.authorizeOrThrow(item.author)) return true;
+  console.log(
+    `⛔ Ignoring ${MENTION_KIND_LABEL[item.trigger.kind]} ${item.trigger.id} by @${item.author}: ` +
+      "no write access to the repository",
+  );
+  return false;
 }
