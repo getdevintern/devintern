@@ -114,6 +114,7 @@ test("the plan page shows goal, collapsible contract, tasks, warnings and timeli
   expect(html).toContain("Proposed by cli");
   expect(html).toContain("Enqueued 2 tasks");
   expect(html).toContain("Cancel plan");
+  expect(html).toContain("Ask about this plan");
 });
 
 test("a settled plan has no cancel button", () => {

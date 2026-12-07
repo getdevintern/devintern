@@ -98,7 +98,12 @@ function AssistantEntry({ route }: { route: Route }) {
         );
         setAsSubject(request.kind === "ask");
         const text = request.kind === "chat" ? undefined : request.draft;
-        setDraft(text ? (current) => ({ seq: (current?.seq ?? 0) + 1, text }) : null);
+        const send = request.kind === "workspace" && request.send === true;
+        setDraft(
+          text
+            ? (current) => ({ seq: (current?.seq ?? 0) + 1, text, ...(send && { send }) })
+            : null,
+        );
         setOpen(true);
         setLoaded(true);
       }),

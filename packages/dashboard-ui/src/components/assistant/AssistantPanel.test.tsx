@@ -7,7 +7,7 @@ import { afterEach, expect, test } from "bun:test";
 import { createElement } from "react";
 
 import { AssistantPanelBody } from "@/components/assistant/AssistantPanel";
-import { STARTER_PROMPTS } from "@/components/assistant/AssistantChat";
+import { STARTER_PROMPTS } from "@/components/assistant/ChatEmptyState";
 import { demoAssistantFetch, demoTiming } from "@/lib/assistant-demo";
 import { pausedMessage } from "@/lib/assistant-api";
 

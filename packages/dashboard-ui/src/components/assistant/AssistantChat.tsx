@@ -12,9 +12,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport } from "ai";
 import type { UIMessage } from "ai";
-import { Settings2, Sparkles } from "lucide-react";
+import { Settings2 } from "lucide-react";
 
-import { Conversation, ConversationEmptyState } from "@/components/ai/conversation";
+import { Conversation } from "@/components/ai/conversation";
 import { PromptInput } from "@/components/ai/prompt-input";
 import { Suggestion, Suggestions } from "@/components/ai/suggestion";
 import { Button } from "@/components/ui/button";
@@ -32,20 +32,11 @@ import {
 import type { AssistantContext } from "@/lib/assistant-context";
 import type { Proposal } from "@/lib/assistant-proposals";
 
+import { ChatEmptyState } from "./ChatEmptyState";
 import { ContextChip } from "./ContextChip";
 import { AssistantMessage } from "./MessageParts";
 import { appliedFollowUp, outcomesFromMessages, ProposalStoreContext } from "./proposal-store";
 import type { ProposalStore } from "./proposal-store";
-
-/** Chips on an empty chat: common workspace setup, automation and troubleshooting asks. */
-export const STARTER_PROMPTS = [
-  "Add a weekly dependency-update automation",
-  "Suggest automations for my repositories",
-  "Add a new repository to my workspace",
-  "Connect another task tracker",
-  "Route frontend tickets to a different repo",
-  "Why wasn't my last task picked up?",
-] as const;
 
 export interface AssistantChatProps {
   chatId: string;
@@ -63,6 +54,8 @@ export interface AssistantChatProps {
   autoFocus?: boolean;
   /** Put this text in the composer when its `seq` changes (a Discuss button). */
   draft?: ComposerDraft | null;
+  /** Called once a `send` draft was sent, or `held` in the composer while paused. */
+  onDraftSent?: (held: boolean) => void;
 }
 
 /** Grows whenever the visible conversation does, to keep it scrolled down. */
@@ -162,16 +155,44 @@ function ChipHeader({
   );
 }
 
-/** Put a Discuss button's text in the composer whenever a new draft arrives. */
+/**
+ * Take a new draft: a Discuss button's text goes into the composer; a `send`
+ * draft is sent as a message, unless the assistant is paused.
+ */
 function useComposerDraft(
   draft: ComposerDraft | null | undefined,
-  setInput: (text: string) => void,
+  options: {
+    setInput: (text: string) => void;
+    send: (text: string) => void;
+    paused: boolean;
+    onSent?: (held: boolean) => void;
+  },
 ): void {
+  const latest = useRef(options);
+  latest.current = options;
+  // A draft is sent once, however often the effect runs for it.
+  const sent = useRef<number | null>(null);
   const seq = draft?.seq;
   const text = draft?.text;
+  const autoSend = draft?.send === true;
   useEffect(() => {
-    if (seq !== undefined && text) setInput(text);
-  }, [seq, text, setInput]);
+    if (seq === undefined || !text) return;
+    if (!autoSend) {
+      latest.current.setInput(text);
+      return;
+    }
+    if (sent.current === seq) return;
+    // Deferred: StrictMode's simulated unmount stops the chat, which would
+    // cancel a message sent straight from the effect.
+    const timer = setTimeout(() => {
+      const { setInput, send, paused, onSent } = latest.current;
+      sent.current = seq;
+      if (paused) setInput(text);
+      else send(text);
+      onSent?.(paused);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [seq, text, autoSend]);
 }
 
 export function AssistantChat({
@@ -184,6 +205,7 @@ export function AssistantChat({
   onClearContext,
   autoFocus = false,
   draft,
+  onDraftSent,
 }: AssistantChatProps) {
   const transport = useMemo(
     () =>
@@ -194,14 +216,16 @@ export function AssistantChat({
       }),
     [],
   );
+  // A chat that opens to send a message has no reply to resume, and a resume
+  // finishing late would reset the new turn's status.
+  const resume = useRef(draft?.send !== true);
   const { messages, sendMessage, status, stop, error, clearError, regenerate } = useChat({
     id: chatId,
     messages: initialMessages,
     transport,
-    resume: true,
+    resume: resume.current,
   });
   const [input, setInput] = useState("");
-  useComposerDraft(draft, setInput);
   const busy = status === "submitted" || status === "streaming";
   const paused = pausedNotice !== null;
   const contextRef = useRef(context);
@@ -218,6 +242,7 @@ export function AssistantChat({
     },
     [sendMessage, onClearContext],
   );
+  useComposerDraft(draft, { setInput, send, paused, onSent: onDraftSent });
   const pageChat = kind === "page";
   const starters =
     pageChat && messages.length === 0 && isSubjectContext(context)
@@ -238,31 +263,8 @@ export function AssistantChat({
   return (
     <ProposalStoreContext.Provider value={store}>
       <Conversation contentKey={contentSize(messages)}>
-        {messages.length === 0 && pageChat ? (
-          <ConversationEmptyState>
-            <Sparkles className="size-5 text-primary" aria-hidden="true" />
-            <p className="text-sm font-semibold text-foreground">
-              {context ? `Ask about ${contextLabel(context)}` : "Ask about this page"}
-            </p>
-            <p className="max-w-[34ch] text-xs text-muted-foreground">
-              The assistant reads the run, its logs and the pull request, and proposes tasks or PR
-              changes for you to send.
-            </p>
-          </ConversationEmptyState>
-        ) : messages.length === 0 ? (
-          <ConversationEmptyState>
-            <Sparkles className="size-5 text-primary" aria-hidden="true" />
-            <p className="text-sm font-semibold text-foreground">Ask about your workspace</p>
-            <p className="max-w-[32ch] text-xs text-muted-foreground">
-              The assistant reads your configuration and runs, and proposes changes for you to
-              apply.
-            </p>
-            <Suggestions className="mt-3">
-              {STARTER_PROMPTS.map((prompt) => (
-                <Suggestion key={prompt} suggestion={prompt} disabled={paused} onPick={send} />
-              ))}
-            </Suggestions>
-          </ConversationEmptyState>
+        {messages.length === 0 ? (
+          <ChatEmptyState pageChat={pageChat} context={context} paused={paused} onPick={send} />
         ) : (
           messages.map((message) => (
             <AssistantMessage
