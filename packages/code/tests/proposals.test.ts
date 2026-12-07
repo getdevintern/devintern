@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "os";
 import { join } from "path";
 
+import { buildWorkspaceConfigDocument } from "../src/lib/mcp/workspace-tools";
 import { applyProposal, discardProposal } from "../src/lib/proposals/apply";
 import { runWorkerProposals } from "../src/lib/proposals/cli";
 import {
@@ -642,5 +643,127 @@ describe("devintern worker proposals", () => {
     expect(JSON.parse((await cli(["list", "--all", "--json"])).stdout).proposals).toHaveLength(1);
     expect((await cli(["discard", "p_missing"])).code).toBe(1);
     expect((await cli(["bogus"])).code).toBe(1);
+  });
+});
+
+describe("plain env settings", () => {
+  const GITHUB_TEAM_TOML = `[workspace]
+dashboard = false
+
+[[repos]]
+name = "demo"
+remote = "git@github.com:acme/demo.git"
+
+[[teams]]
+name = "demo-github"
+tracker = "github"
+repo = "demo"
+
+[teams.env]
+GITHUB_REPO = "acme/demo"
+`;
+
+  test("shows a GITHUB_REPO that is also part of the remote", () => {
+    expect(redactWorkspaceText(GITHUB_TEAM_TOML)).toMatchObject({
+      text: GITHUB_TEAM_TOML,
+      redactedSecrets: 0,
+      withheldBy: [],
+    });
+  });
+
+  test("replaces tokens and unknown keys next to plain settings", () => {
+    const { text } = redactWorkspaceText(
+      `${GITHUB_TEAM_TOML}AGENT_HARNESS = "claude-code"\nGITHUB_TOKEN = "${SECRET}"\nSOMETHING_NEW = "unknown-value"\n`,
+    );
+    expect(text).toContain('GITHUB_REPO = "acme/demo"');
+    expect(text).toContain('AGENT_HARNESS = "claude-code"');
+    expect(text).toMatch(/GITHUB_TOKEN = "__DEVINTERN_SECRET_\d+__"/);
+    expect(text).toMatch(/SOMETHING_NEW = "__DEVINTERN_SECRET_\d+__"/);
+  });
+
+  test("redacts URL credentials inside a plain setting", () => {
+    const text = `${GITHUB_TEAM_TOML}JIRA_BASE_URL = "https://bot:s3cr3t-pass@jira.example.com"\n`;
+    const redacted = redactWorkspaceText(text).text;
+    expect(redacted).toMatch(
+      /JIRA_BASE_URL = "https:\/\/__DEVINTERN_SECRET_1__@jira\.example\.com"/,
+    );
+    expect(new SecretMap().learn(text).restore(redacted ?? "")).toEqual({ ok: true, text });
+  });
+
+  test("hides a plain setting whose credentials URL redaction cannot cover", () => {
+    for (const value of ["https://bot:p@ss-word@jira.example.com", "bot:pass-word@jira"]) {
+      const { text } = redactWorkspaceText(`${GITHUB_TEAM_TOML}JIRA_BASE_URL = "${value}"\n`);
+      expect(text).not.toContain("ss-word");
+    }
+  });
+
+  test("withholds the text and names the key, not the value", () => {
+    writeFileSync(
+      configPath,
+      `${GITHUB_TEAM_TOML}GITHUB_TOKEN = "${SECRET}"\n# old token: ${SECRET}\n`,
+    );
+    const document = buildWorkspaceConfigDocument(workspaceDir);
+    expect(document.text).toBeNull();
+    expect(document.textNote).toContain("teams[name=demo-github].env.GITHUB_TOKEN");
+    expect(document.textNote).not.toContain(SECRET);
+  });
+
+  test("masks a secret that is part of an entry name in the note", () => {
+    const text = `${GITHUB_TEAM_TOML}API_TOKEN = "demo"\n`;
+    expect(redactWorkspaceText(text).withheldBy).toEqual(["teams[name=***-github].env.API_TOKEN"]);
+  });
+
+  test("validates and stores a proposal that adds a second GitHub team", () => {
+    const config = GITHUB_TEAM_TOML.replace(
+      'repo = "demo"\n',
+      'repo = "demo"\ntask_query = "label:ready"\n',
+    );
+    writeFileSync(configPath, `${config}GITHUB_TOKEN = "${SECRET}"\n`);
+    const edit = assistantEdit(
+      (text) =>
+        `${text}
+[[repos]]
+name = "docs"
+remote = "git@github.com:acme/docs.git"
+
+[[teams]]
+name = "docs-github"
+tracker = "github"
+repo = "docs"
+task_query = "label:ready"
+
+[teams.env]
+GITHUB_REPO = "acme/docs"
+`,
+    );
+    expect(validateWorkspaceConfigText(workspaceDir, edit.toml)).toMatchObject({ ok: true });
+    const outcome = proposeWorkspaceChange({ workspaceDir, store }, edit);
+    if (!outcome.ok) throw new Error(outcome.errors.join("\n"));
+    const proposal = store.get(outcome.proposal.id);
+    if (proposal?.kind !== "workspace_config") throw new Error("expected a config proposal");
+    expect(proposal.payload.diff).toContain('+GITHUB_REPO = "acme/docs"');
+    expect(proposal.payload.diff).not.toContain(SECRET);
+    expect(proposal.payload.text).toContain(`GITHUB_TOKEN = "${SECRET}"`);
+  });
+
+  test("refuses a secret copied into a plain setting", () => {
+    const outcome = proposeWorkspaceChange(
+      { workspaceDir, store },
+      assistantEdit((text) => {
+        const placeholder = /"__DEVINTERN_SECRET_\d+__"/.exec(text)?.[0] ?? "";
+        return text.replace("[repos.env]\n", `[repos.env]\nPR_LABELS = ${placeholder}\n`);
+      }),
+    );
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) expect(outcome.errors.join("\n")).toContain("used somewhere new");
+    expect(store.list()).toEqual([]);
+  });
+
+  test("accepts an unchanged value shared by a secret and a plain setting", () => {
+    writeFileSync(
+      configPath,
+      WORKSPACE_TOML.replace("[repos.env]\n", `[repos.env]\nPR_LABELS = "${SECRET}"\n`),
+    );
+    proposeTtlChange();
   });
 });

@@ -5,7 +5,8 @@
  * can hold secrets inline (`[repos.env]`, `[teams.env]`, `[error_monitors.env]`
  * tables and `user:token@` URL credentials). Those values are swapped for
  * numbered placeholders (`"__DEVINTERN_SECRET_1__"`) before the text leaves
- * the process, and swapped back when a proposal is stored. Restoring needs the
+ * the process (env keys known to be plain settings stay as written, see
+ * `plain-env-keys.ts`), and swapped back when a proposal is stored. Restoring needs the
  * exact base text the placeholders were numbered against, which is why a
  * proposal must name the `baseHash` of the file it edited.
  */
@@ -14,6 +15,7 @@ import { createHash } from "crypto";
 import { readFileSync } from "fs";
 
 import { parseToml } from "../workspace/toml";
+import { isPlainEnvValue } from "./plain-env-keys";
 
 /** sha256 (hex) of a `workspace.toml` text, the proposal `baseHash`. */
 export function hashWorkspaceText(text: string): string {
@@ -54,10 +56,16 @@ interface SecretEntry {
 /** Numbered secret occurrences shared by every text redacted with it. */
 export class SecretMap {
   private readonly entries: SecretEntry[] = [];
+  /** Env values shown as written, kept so {@link relocated} sees their use. */
+  private readonly plain: { value: string; location: string }[] = [];
 
   /** Learn the secrets in `text` (env table values and URL credentials). */
   learn(text: string): this {
-    for (const { value, location } of envValues(text)) {
+    for (const { value, location, plain } of envValues(text)) {
+      if (plain) {
+        this.plain.push({ value, location });
+        continue;
+      }
       for (const raw of quotedForms(value)) {
         if (text.includes(raw)) this.add(raw, value, true, location);
       }
@@ -79,15 +87,36 @@ export class SecretMap {
     this.entries.push({ raw, value, quoted, placeholder, locations: new Set([location]) });
   }
 
-  /** Every location a secret value is used at, across its occurrence forms. */
+  /**
+   * Every location a value is used at: secrets across their occurrence forms,
+   * plus env values shown as written.
+   */
   private locationsByValue(): Map<string, Set<string>> {
     const byValue = new Map<string, Set<string>>();
+    const record = (value: string, location: string): void => {
+      byValue.set(value, (byValue.get(value) ?? new Set<string>()).add(location));
+    };
     for (const entry of this.entries) {
-      const locations = byValue.get(entry.value) ?? new Set<string>();
-      for (const location of entry.locations) locations.add(location);
-      byValue.set(entry.value, locations);
+      for (const location of entry.locations) record(entry.value, location);
     }
+    for (const { value, location } of this.plain) record(value, location);
     return byValue;
+  }
+
+  /** Replace every learned secret form with its placeholder. */
+  private substitute(text: string): string {
+    let redacted = text;
+    // Longest first, so a token never matches inside a longer one.
+    const ordered = [...this.entries].sort((a, b) => b.raw.length - a.raw.length);
+    for (const entry of ordered) redacted = redacted.split(entry.raw).join(entry.placeholder);
+    return redacted;
+  }
+
+  /** Secrets whose value would still show after {@link substitute}. */
+  private leaking(redacted: string): SecretEntry[] {
+    return this.entries.filter(
+      (entry) => entry.value.length >= 4 && redacted.includes(entry.value),
+    );
   }
 
   /**
@@ -97,14 +126,30 @@ export class SecretMap {
    *   (a form this redaction does not understand, such as a multi-line string).
    */
   redact(text: string): string | null {
-    let redacted = text;
-    // Longest first, so a token never matches inside a longer one.
-    const ordered = [...this.entries].sort((a, b) => b.raw.length - a.raw.length);
-    for (const entry of ordered) redacted = redacted.split(entry.raw).join(entry.placeholder);
-    const leaked = this.entries.some(
-      (entry) => entry.value.length >= 4 && redacted.includes(entry.value),
+    const redacted = this.substitute(text);
+    return this.leaking(redacted).length > 0 ? null : redacted;
+  }
+
+  /**
+   * Where the secrets that make {@link redact} withhold `text` are set: env key
+   * paths or URL hosts, never a value.
+   */
+  withheldBy(text: string): string[] {
+    const places = this.leaking(this.substitute(text)).flatMap((entry) =>
+      [...entry.locations].map((location) =>
+        location.startsWith("env:")
+          ? location.slice("env:".length)
+          : `credentials of a ${location.slice("url:".length)} URL`,
+      ),
     );
-    return leaked ? null : redacted;
+    // A path holds entry names, which can themselves contain a secret value.
+    const masked = places.map((place) =>
+      this.entries.reduce(
+        (label, { value }) => (value.length >= 4 ? label.split(value).join("***") : label),
+        place,
+      ),
+    );
+    return [...new Set(masked)];
   }
 
   /** Hide learned secrets in a message (validation errors can quote values). */
@@ -156,12 +201,14 @@ export class SecretMap {
    * GitHub token to another host, so it must be refused.
    */
   relocated(text: string): string[] {
+    const secrets = new Set(this.entries.map((entry) => entry.value));
     const before = this.locationsByValue();
     const after = new SecretMap().learn(text).locationsByValue();
     const moved = new Set<string>();
     for (const [value, locations] of after) {
       const allowed = before.get(value);
-      if (!allowed || [...locations].every((location) => allowed.has(location))) continue;
+      if (!secrets.has(value) || !allowed) continue;
+      if ([...locations].every((location) => allowed.has(location))) continue;
       for (const entry of this.entries) if (entry.value === value) moved.add(entry.placeholder);
     }
     return [...moved];
@@ -178,31 +225,45 @@ function itemLabel(item: unknown, index: number): string {
   return `[${index}]`;
 }
 
+/** One string in an `env` table. */
+interface EnvValue {
+  value: string;
+  /** `env:<table path>.<key>`. */
+  location: string;
+  /** Whether it may be shown as written. */
+  plain: boolean;
+}
+
 /** String values of every `env` table anywhere in the document, with their key path. */
-function envValues(text: string): { value: string; location: string }[] {
+function envValues(text: string): EnvValue[] {
   let document: Record<string, unknown>;
   try {
     document = parseToml(text);
   } catch {
     return [];
   }
-  const values: { value: string; location: string }[] = [];
-  const walk = (node: unknown, path: string, inEnv: boolean): void => {
+  const values: EnvValue[] = [];
+  // `key` is set only for a direct entry of an env table.
+  const walk = (node: unknown, path: string, depth: number, key?: string): void => {
     if (Array.isArray(node)) {
-      node.forEach((item, index) => walk(item, `${path}${itemLabel(item, index)}`, inEnv));
+      node.forEach((item, index) => walk(item, `${path}${itemLabel(item, index)}`, depth));
       return;
     }
     if (node === null || typeof node !== "object") {
-      if (inEnv && typeof node === "string" && node !== "") {
-        values.push({ value: node, location: `env:${path}` });
+      if (depth > 0 && typeof node === "string" && node !== "") {
+        const plain = key !== undefined && isPlainEnvValue(key, node);
+        values.push({ value: node, location: `env:${path}`, plain });
       }
       return;
     }
-    for (const [key, child] of Object.entries(node)) {
-      walk(child, path ? `${path}.${key}` : key, inEnv || key === "env");
+    for (const [name, child] of Object.entries(node)) {
+      const childPath = path ? `${path}.${name}` : name;
+      // depth: 0 outside env, 1 in an env table, 2 or more nested below one.
+      const childDepth = depth > 0 ? depth + 1 : name === "env" ? 1 : 0;
+      walk(child, childPath, childDepth, depth === 1 ? name : undefined);
     }
   };
-  walk(document, "", false);
+  walk(document, "", 0);
   return values;
 }
 
@@ -233,6 +294,8 @@ export interface RedactedWorkspaceText {
   baseHash: string;
   /** How many distinct secret placeholders the text holds. */
   redactedSecrets: number;
+  /** Where the secrets that withheld the text are set (empty when it is shown). */
+  withheldBy: string[];
 }
 
 /** Redact a `workspace.toml` text for the assistant. */
@@ -240,5 +303,10 @@ export function redactWorkspaceText(text: string): RedactedWorkspaceText {
   const map = new SecretMap().learn(text);
   const redacted = map.redact(text);
   const count = redacted === null ? 0 : new Set(redacted.match(PLACEHOLDER_PATTERN)).size;
-  return { text: redacted, baseHash: hashWorkspaceText(text), redactedSecrets: count };
+  return {
+    text: redacted,
+    baseHash: hashWorkspaceText(text),
+    redactedSecrets: count,
+    withheldBy: redacted === null ? map.withheldBy(text) : [],
+  };
 }

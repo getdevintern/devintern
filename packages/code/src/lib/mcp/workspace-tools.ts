@@ -59,6 +59,16 @@ const UsageStatusOutput = z.looseObject({
 const TEXT_NOTE =
   'Inline secrets are shown as "__DEVINTERN_SECRET_<n>__" placeholders; keep them unchanged in proposals and they are restored.';
 
+/** Why the text is withheld and which settings to fix. */
+function withheldNote(withheldBy: string[]): string {
+  return (
+    "The text is withheld: it holds secrets in a form that cannot be redacted. " +
+    `The secret value set at ${withheldBy.join(", ")} also appears in a form that cannot be ` +
+    "hidden (for example inside a longer string or a comment); remove the repeat from " +
+    "workspace.toml."
+  );
+}
+
 /** `get_workspace_config` document. */
 export function buildWorkspaceConfigDocument(workspaceDir: string): Record<string, unknown> {
   const configPath = workspaceConfigPath(workspaceDir);
@@ -81,7 +91,7 @@ export function buildWorkspaceConfigDocument(workspaceDir: string): Record<strin
     baseHash: redacted?.baseHash ?? null,
     redactedSecrets: redacted?.redactedSecrets ?? 0,
     ...(redacted && redacted.text === null
-      ? { textNote: "The text is withheld: it holds secrets in a form that cannot be redacted." }
+      ? { textNote: withheldNote(redacted.withheldBy) }
       : { textNote: TEXT_NOTE }),
     summary,
     lastApplied: record
