@@ -31,7 +31,10 @@ import {
   handleWorkerStatus,
 } from "./lib/observability/dashboard-api";
 import { handleOverview } from "./lib/observability/dashboard-overview";
-import { handleAgentPrDiff } from "./lib/observability/dashboard-pr-diff";
+import {
+  DIFF_ROUTE_IDLE_TIMEOUT_SECONDS,
+  handleAgentPrDiff,
+} from "./lib/observability/dashboard-pr-diff";
 import { routeRunSuggestions } from "./lib/observability/dashboard-run-suggestions";
 import { DashboardPlans } from "./lib/observability/dashboard-plans";
 import { DashboardNotifications } from "./lib/observability/dashboard-notifications";
@@ -282,8 +285,13 @@ async function readLeafRoute(
   data: DashboardData,
   pathname: string,
   params: URLSearchParams,
+  setIdleTimeout: (seconds: number) => void,
 ): Promise<ApiResponse | null> {
-  if (pathname === "/api/agent-prs/diff") return handleAgentPrDiff(data, params);
+  if (pathname === "/api/agent-prs/diff") {
+    // Reading a diff waits on the code host, past Bun's 10s default.
+    setIdleTimeout(DIFF_ROUTE_IDLE_TIMEOUT_SECONDS);
+    return handleAgentPrDiff(data, params);
+  }
   if (pathname === "/api/tasks/options") return handleTaskOptions();
   const detail = /^\/api\/tasks\/([^/]+)$/.exec(pathname);
   if (detail) return handleGetTask(data, detail[1]!);
@@ -521,7 +529,7 @@ export function startDashboardServer(
   const server = Bun.serve({
     port,
     hostname: host,
-    async fetch(request): Promise<Response> {
+    async fetch(request, bunServer): Promise<Response> {
       const url = new URL(request.url);
       const { pathname } = url;
       if (isTailscaleFunnelRequest(request)) {
@@ -593,7 +601,9 @@ export function startDashboardServer(
         if (pathname === "/api/workspace") {
           return json(handleWorkspace(data));
         }
-        const taskRead = await readLeafRoute(data, pathname, url.searchParams);
+        const taskRead = await readLeafRoute(data, pathname, url.searchParams, (seconds) =>
+          bunServer.timeout(request, seconds),
+        );
         if (taskRead) return json(taskRead);
         if (pathname === "/api/agent-prs") {
           return json(handleAgentPrs(data, url.searchParams));

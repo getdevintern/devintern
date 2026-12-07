@@ -10,8 +10,8 @@ export const MAX_DIFF_FILES = 300;
 export const MAX_DIFF_FILE_BYTES = 200 * 1024;
 /** Patch bytes returned for one change, across all files. */
 export const MAX_DIFF_TOTAL_BYTES = 2 * 1024 * 1024;
-/** Time allowed for one request to a code host. */
-const HOST_TIMEOUT_MS = 20_000;
+/** Time allowed to read one change, shared by every request it takes. */
+export const DIFF_READ_TIMEOUT_MS = 45_000;
 
 export type ChangeDiffStatus = "added" | "modified" | "deleted" | "renamed";
 
@@ -61,16 +61,18 @@ function hostStatusHint(status: number): string {
  * Run one request against a code host.
  *
  * @param host - Display name used in errors
+ * @param deadline - Abort signal for the whole diff read
  * @param send - Performs the request with the given abort signal
  * @throws {ChangeDiffHostError} on network failures and non-2xx answers
  */
 export async function requestHost(
   host: string,
+  deadline: AbortSignal,
   send: (signal: AbortSignal) => Promise<Response>,
 ): Promise<Response> {
   let response: Response;
   try {
-    response = await send(AbortSignal.timeout(HOST_TIMEOUT_MS));
+    response = await send(deadline);
   } catch {
     throw new ChangeDiffHostError(`Could not reach ${host}.`);
   }

@@ -53,9 +53,10 @@ export async function fetchGitHubPrDiff(
   token: string,
   repo: string,
   prNumber: number,
+  deadline: AbortSignal,
 ): Promise<ChangeDiff> {
   const get = async (path: string): Promise<unknown> => {
-    const response = await requestHost("GitHub", (signal) =>
+    const response = await requestHost("GitHub", deadline, (signal) =>
       fetch(`${API_URL}/repos/${repo}/pulls/${prNumber}${path}`, {
         signal,
         headers: {

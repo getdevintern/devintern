@@ -8,7 +8,11 @@
  * errors carry only a status and our own wording.
  */
 
-import { ChangeDiffHostError, applyDiffLimits } from "../code-host/change-diff";
+import {
+  ChangeDiffHostError,
+  DIFF_READ_TIMEOUT_MS,
+  applyDiffLimits,
+} from "../code-host/change-diff";
 import type { ChangeDiff } from "../code-host/change-diff";
 import { fetchBitbucketPrDiff } from "../code-host/bitbucket/pr-diff";
 import { GitHubAppAuth } from "../code-host/github/app-auth";
@@ -31,6 +35,18 @@ export type AgentPrDiffResponse =
   | ({ available: true; prUrl: string } & ChangeDiff)
   /** The diff cannot be read with this configuration; open the PR on the host. */
   | { available: false; prUrl: string; reason: string };
+
+/**
+ * Idle timeout the server must allow this route: past the read deadline, so a
+ * slow host still gets an answer instead of Bun closing the connection.
+ */
+export const DIFF_ROUTE_IDLE_TIMEOUT_SECONDS = DIFF_READ_TIMEOUT_MS / 1000 + 15;
+
+const HOST_NAMES: Record<CodeHostProvider, string> = {
+  github: "GitHub",
+  gitlab: "GitLab",
+  bitbucket: "Bitbucket",
+};
 
 type Env = Record<string, string | undefined>;
 
@@ -96,23 +112,43 @@ async function githubToken(env: Env, repo: string): Promise<string | Unavailable
   }
 }
 
-async function readDiff(pr: AgentPr, env: Env): Promise<ChangeDiff | Unavailable> {
+async function readDiff(
+  pr: AgentPr,
+  env: Env,
+  deadline: AbortSignal,
+): Promise<ChangeDiff | Unavailable> {
   if (pr.provider === "github") {
     const token = await githubToken(env, pr.projectPath);
     if (typeof token !== "string") return token;
-    return fetchGitHubPrDiff(token, pr.projectPath, pr.changeNumber);
+    return fetchGitHubPrDiff(token, pr.projectPath, pr.changeNumber, deadline);
   }
   if (pr.provider === "gitlab") {
     // Also refuses when the stored instance is not the configured one, so the
     // token is never sent anywhere else.
     const config = resolveGitLabCodeHostConfig(pr.instanceUrl, env);
     if (!config.ok) return { reason: config.message };
-    return fetchGitLabMrDiff(config, pr.projectId ?? pr.projectPath, pr.changeNumber);
+    const project = pr.projectId ?? pr.projectPath;
+    return fetchGitLabMrDiff(config, project, pr.changeNumber, deadline);
   }
   if (!env.BITBUCKET_TOKEN) {
     return { reason: "No BITBUCKET_TOKEN is configured for this repository." };
   }
-  return fetchBitbucketPrDiff(env.BITBUCKET_TOKEN, pr.projectPath, pr.changeNumber);
+  return fetchBitbucketPrDiff(env.BITBUCKET_TOKEN, pr.projectPath, pr.changeNumber, deadline);
+}
+
+/**
+ * {@link readDiff} under one overall deadline. The race also bounds steps that
+ * take no abort signal, such as GitHub App token requests.
+ */
+function readDiffInTime(
+  pr: AgentPr,
+  env: Env,
+  deadline: AbortSignal,
+): Promise<ChangeDiff | Unavailable> {
+  const expired = new Promise<never>((_, reject) => {
+    deadline.addEventListener("abort", () => reject(deadline.reason), { once: true });
+  });
+  return Promise.race([readDiff(pr, env, deadline), expired]);
 }
 
 /** Message for a failure that may quote host data, which is never passed on. */
@@ -137,8 +173,9 @@ export async function handleAgentPrDiff(
   const pr = data.findAgentPr(query);
   if (!pr) return { status: 404, body: { error: "no such agent PR" } };
 
+  const deadline = AbortSignal.timeout(DIFF_READ_TIMEOUT_MS);
   try {
-    const result = await readDiff(pr, repoCredentialEnv(data.workspaceDir, pr));
+    const result = await readDiffInTime(pr, repoCredentialEnv(data.workspaceDir, pr), deadline);
     const body: AgentPrDiffResponse =
       "reason" in result
         ? { available: false, prUrl: pr.webUrl, reason: result.reason }
@@ -150,9 +187,11 @@ export async function handleAgentPrDiff(
           };
     return { status: 200, body };
   } catch (error) {
-    return {
-      status: 502,
-      body: { error: failureMessage(pr.provider, error), prUrl: pr.webUrl },
-    };
+    // An expired deadline surfaces as whatever step it interrupted (connect,
+    // response body, parse), so it is reported from the signal, not the error.
+    const message = deadline.aborted
+      ? `${HOST_NAMES[pr.provider]} did not answer in time.`
+      : failureMessage(pr.provider, error);
+    return { status: 502, body: { error: message, prUrl: pr.webUrl } };
   }
 }

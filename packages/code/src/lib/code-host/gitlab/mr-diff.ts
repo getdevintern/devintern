@@ -57,13 +57,14 @@ export async function fetchGitLabMrDiff(
   options: GitLabApiOptions,
   project: string,
   iid: number,
+  deadline: AbortSignal,
 ): Promise<ChangeDiff> {
   const api = new GitLabApi(options);
   const base = `/projects/${encodeURIComponent(project)}/merge_requests/${iid}/diffs`;
   const files: ChangeDiffFile[] = [];
   let page = "1";
   while (page && files.length < MAX_DIFF_FILES) {
-    const response = await requestHost("GitLab", (signal) =>
+    const response = await requestHost("GitLab", deadline, (signal) =>
       api.request(`${base}?per_page=${PAGE_SIZE}&page=${page}`, { signal }, { maxRetries: 0 }),
     );
     files.push(...diffsSchema.parse(await response.json()).map(toDiffFile));

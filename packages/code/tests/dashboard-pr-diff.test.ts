@@ -4,7 +4,11 @@ import { tmpdir } from "os";
 import { join } from "path";
 
 import { startDashboardServer } from "../src/dashboard-server";
-import { MAX_DIFF_FILES, MAX_DIFF_FILE_BYTES } from "../src/lib/code-host/change-diff";
+import {
+  DIFF_READ_TIMEOUT_MS,
+  MAX_DIFF_FILES,
+  MAX_DIFF_FILE_BYTES,
+} from "../src/lib/code-host/change-diff";
 import { defaultDashboardAccessSettings } from "../src/lib/observability/dashboard-access";
 import type { AgentPrDiffResponse } from "../src/lib/observability/dashboard-pr-diff";
 import { WorkerState } from "../src/lib/state/worker-state";
@@ -291,6 +295,44 @@ describe("GET /api/agent-prs/diff", () => {
 
     expect(status).toBe(502);
     expect(text).not.toContain(GITHUB_TOKEN);
+  });
+
+  test("the route may stay open past the read deadline", async () => {
+    const timeout = spyOn(server, "timeout");
+    host = githubHost([githubFile("src/a.ts")]);
+
+    await getDiff(GITHUB_QUERY);
+
+    expect(timeout).toHaveBeenCalledTimes(1);
+    expect(timeout.mock.calls[0]?.[1]).toBeGreaterThan(DIFF_READ_TIMEOUT_MS / 1000);
+  });
+
+  test.each([
+    ["before the host answers", GITHUB_QUERY, "GitHub", false],
+    ["in a GitHub response body", GITHUB_QUERY, "GitHub", true],
+    ["in a GitLab response body", "provider=gitlab&repo=acme/web&number=8", "GitLab", true],
+    ["in a Bitbucket raw diff", "provider=bitbucket&repo=acme/legacy&number=9", "Bitbucket", true],
+  ])("the deadline expiring %s is reported as a timeout", async (_, query, name, answers) => {
+    const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+    const timeout = spyOn(AbortSignal, "timeout").mockImplementation(() => realTimeout(50));
+    // A body that stalls until the request's signal aborts it, as fetch does.
+    const stalled = (signal: AbortSignal) =>
+      new ReadableStream({
+        start(controller) {
+          signal.addEventListener("abort", () => controller.error(signal.reason));
+        },
+      });
+    host = (url, init) => {
+      if (!answers) return new Promise<Response>(() => {}) as unknown as Response;
+      if (url.pathname.endsWith("/diffstat")) return Response.json({ values: [] });
+      return new Response(stalled(init!.signal!));
+    };
+
+    const { status, body } = await getDiff(query);
+    timeout.mockRestore();
+
+    expect(status).toBe(502);
+    expect(body.error).toBe(`${name} did not answer in time.`);
   });
 
   test("missing credentials are an unavailable state with the PR link", async () => {

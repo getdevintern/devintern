@@ -102,10 +102,11 @@ export async function fetchBitbucketPrDiff(
   token: string,
   projectPath: string,
   prNumber: number,
+  deadline: AbortSignal,
 ): Promise<ChangeDiff> {
   const base = `${API_URL}/repositories/${projectPath}/pullrequests/${prNumber}`;
   const get = (url: string, accept: string): Promise<Response> =>
-    requestHost("Bitbucket", (signal) =>
+    requestHost("Bitbucket", deadline, (signal) =>
       fetch(url, { signal, headers: { Authorization: `Bearer ${token}`, Accept: accept } }),
     );
 
