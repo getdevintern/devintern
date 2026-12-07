@@ -1,65 +1,70 @@
-/* ---------- Assistant: sidebar entry point ---------- */
+/* ---------- Assistant: floating entry point ----------
+ * Bottom right on every page, on the same side the drawer opens from. The
+ * open drawer (z-index 40) covers it, so there is one control per state. */
 .dashboard-assistant-button {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 30;
   display: flex;
   align-items: center;
   gap: 10px;
-  min-height: 34px;
-  margin-top: 14px;
-  padding: 0 10px;
-  border: 1px solid var(--sidebar-border);
-  border-radius: 7px;
-  background: color-mix(in srgb, var(--sidebar-primary) 8%, transparent);
-  color: var(--foreground);
+  min-height: 48px;
+  padding: 0 18px 0 16px;
+  border: 1px solid color-mix(in srgb, var(--primary) 70%, white);
+  border-radius: 999px;
+  background: var(--primary);
+  box-shadow:
+    0 0 0 4px color-mix(in srgb, var(--primary) 18%, transparent),
+    0 10px 28px rgb(0 0 0 / 0.45);
+  color: var(--primary-foreground);
   font: inherit;
-  font-size: 0.8125rem;
-  font-weight: 500;
-  text-align: left;
+  font-size: 0.875rem;
+  font-weight: 600;
   cursor: pointer;
   transition:
-    background-color 150ms ease-out,
-    border-color 150ms ease-out;
+    transform 150ms ease-out,
+    box-shadow 150ms ease-out,
+    background-color 150ms ease-out;
 }
 
 .dashboard-assistant-button svg {
   flex: none;
-  color: var(--sidebar-primary);
+  color: var(--primary-foreground);
 }
 
-.dashboard-assistant-button:hover,
+.dashboard-assistant-button:hover {
+  transform: translateY(-1px);
+  background: color-mix(in srgb, var(--primary) 88%, white);
+  box-shadow:
+    0 0 0 6px color-mix(in srgb, var(--primary) 24%, transparent),
+    0 14px 32px rgb(0 0 0 / 0.5);
+}
+
 .dashboard-assistant-button-active {
-  border-color: color-mix(in srgb, var(--sidebar-primary) 40%, transparent);
-  background: color-mix(in srgb, var(--sidebar-primary) 14%, transparent);
+  background: color-mix(in srgb, var(--primary) 80%, var(--background));
 }
 
 .dashboard-assistant-button:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
-}
-
-.dashboard-assistant-label {
-  flex: 1;
+  outline: 2px solid var(--foreground);
+  outline-offset: 3px;
 }
 
 .dashboard-assistant-kbd {
-  color: var(--subtle-foreground);
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--primary-foreground) 12%, transparent);
+  color: var(--primary-foreground);
   font-family: var(--font-mono);
   font-size: 0.6875rem;
+  font-weight: 500;
 }
 
-/* Phones: the sidebar is a tab row, so the entry point floats bottom right. */
+/* Phones: no keyboard, and less room. */
 @media (max-width: 900px) {
   .dashboard-assistant-button {
-    position: fixed;
     right: 16px;
     bottom: 16px;
-    z-index: 30;
-    margin: 0;
-    min-height: 44px;
-    padding: 0 16px;
-    border-color: var(--border-strong);
-    border-radius: 999px;
-    background: var(--raised);
-    box-shadow: 0 6px 20px rgb(0 0 0 / 0.35);
   }
 
   .dashboard-assistant-kbd {
