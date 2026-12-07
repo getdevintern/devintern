@@ -449,14 +449,15 @@ export function createGitHelpers(ctx: FinalizeContext) {
         return prResult;
       } else {
         console.log(`⚠️  PR creation failed: ${prResult.message}`);
-        // The pipeline records the run as failed (pushed, no PR).
-        // prResult.message can quote API errors; captureError redacts
-        // token-like substrings.
-        captureError(new Error(prResult.message || "PR creation failed"), {
-          taskKey,
-          stage: "create-pr",
-        });
+        // An `origin` on no supported code host is the user's setup, not a
+        // fault: nothing to report, flag, or comment on.
         if (!prResult.unsupportedPlatform) {
+          // prResult.message can quote API errors; captureError redacts
+          // token-like substrings.
+          captureError(new Error(prResult.message || "PR creation failed"), {
+            taskKey,
+            stage: "create-pr",
+          });
           await notePrCreationFailure(prResult.message || "PR creation failed", {
             branch: branchForPr,
             permanent: prResult.permanent === true,
