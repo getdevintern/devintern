@@ -11,7 +11,12 @@ import { PROBE_TIMEOUT_MS, defaultProbe, withTimeout } from "@devintern/task-tra
 import { upsertEnvVars } from "@devintern/utils";
 
 import { redactUrlCredentials } from "../observability/dashboard-workspace";
-import { DEVINTERN_LABEL, defaultTaskQuery } from "../trackers/capabilities";
+import {
+  DEVINTERN_LABEL,
+  TRACKER_CAPABILITIES,
+  defaultTaskQuery,
+  isDefaultTaskQuery,
+} from "../trackers/capabilities";
 import { trackerRequiredEnv } from "../trackers/manager";
 import { Utils } from "../utils";
 import { detectCheckoutBranches } from "../workspace/checkout-branches";
@@ -488,6 +493,23 @@ function githubTokenFailureFields(
 }
 
 /**
+ * Query for a new workspace (or one an interrupted run left without a query):
+ * open tickets labeled devintern, or the wizard's Enter query where the tracker
+ * has no label default (markdown).
+ */
+function newWorkspaceQuery(tracker: string | undefined): string | undefined {
+  if (!tracker) return undefined;
+  return defaultTaskQuery(tracker) ?? TRACKER_CAPABILITIES[tracker]?.enterQuery;
+}
+
+/** Text-output note naming the query used in place of `--task-query`. */
+function fallbackQueryNote(tracker: string, query: string): string {
+  return isDefaultTaskQuery(tracker, query)
+    ? `ℹ️  No --task-query: picking up open tickets labeled ${DEVINTERN_LABEL} (${query})`
+    : `ℹ️  No --task-query: picking up tasks that match ${query}`;
+}
+
+/**
  * Query step: the query and the credentials it runs with complete the plan
  * (every missing flag and variable is reported at once). Touches nothing on disk.
  */
@@ -502,10 +524,7 @@ export async function planQuery(
   const tracker = flagTracker ?? existing?.defaults.tracker;
   const flagQuery = args.taskQuery?.trim();
   const savedQuery = existing?.defaults.taskQuery;
-  // A new workspace (or one an interrupted run left without a query) falls
-  // back to the tracker's default: open tickets labeled devintern.
-  const fallbackQuery =
-    tracker && !flagQuery && !savedQuery ? defaultTaskQuery(tracker) : undefined;
+  const fallbackQuery = flagQuery || savedQuery ? undefined : newWorkspaceQuery(tracker);
   const taskQuery = flagQuery || savedQuery || fallbackQuery;
   // Same parser the worker and `worker doctor` use, so all three agree.
   const workspaceEnv = parseEnvFile(workspaceEnvPath(ctx.workspaceDir));
@@ -535,11 +554,7 @@ export async function planQuery(
 
   const missing = missingInputs(tracker, taskQuery, credentialEnv);
   if (missing.length > 0) return missingInputFailure(tracker, missing);
-  if (fallbackQuery) {
-    notes.push(
-      `ℹ️  No --task-query: picking up open tickets labeled ${DEVINTERN_LABEL} (${fallbackQuery})`,
-    );
-  }
+  if (fallbackQuery) notes.push(fallbackQueryNote(tracker!, fallbackQuery));
 
   const wrongLanguage = wrongQueryLanguage(tracker!, taskQuery!);
   if (wrongLanguage) {

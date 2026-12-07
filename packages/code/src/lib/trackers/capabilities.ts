@@ -17,15 +17,16 @@ export interface TrackerCapabilities {
   /** Example query shown in error/help text when relevant. */
   queryExample?: string;
   /**
-   * Ready-tasks query the interactive wizard's Enter selects when the tracker
-   * has no {@link defaultQuery}. Not a default for non-interactive setup.
+   * Ready-tasks query `worker init` uses when the tracker has no
+   * {@link defaultQuery}: the wizard's Enter, and non-interactive setup
+   * without `--task-query`.
    */
   enterQuery?: string;
   /**
-   * Ready-tasks query `worker init` uses when none is given: open tickets
+   * Label-based ready-tasks query `worker init` uses when none is given: open tickets
    * carrying the {@link DEVINTERN_LABEL} label (or the tracker's equivalent).
    * Undefined when the query language has no label filter (Asana) or when the
-   * tracker keeps its own selection (Markdown `status=todo`).
+   * tracker selects without a label (Markdown, see {@link enterQuery}).
    */
   defaultQuery?: string;
   /** How a user puts the label on a ticket, for "0 tasks match" hints. */

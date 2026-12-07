@@ -89,6 +89,41 @@ cliTest(
 );
 
 cliTest(
+  "worker init --non-interactive: markdown without --task-query saves status=todo, and a re-run is unchanged",
+  async () => {
+    await withFixture(async (fixture) => {
+      const args = [
+        "worker",
+        "init",
+        "--non-interactive",
+        "--tracker",
+        "markdown",
+        "--repo-from-cwd",
+        "--json",
+      ];
+      const env = { MARKDOWN_TASKS_DIR: fixture.tasksDir };
+      const first = await fixture.run(args, { env });
+      expect(first.exitCode, first.stderr).toBe(0);
+      expect(parseReport(first.stdout)).toMatchObject({
+        result: "success",
+        taskQuery: "status=todo",
+      });
+      expect(fixture.config().defaults).toMatchObject({ task_query: "status=todo" });
+      const hashes = () => [fixture.configPath, fixture.envPath].map((path) => fixture.hash(path));
+      const before = hashes();
+
+      const again = await fixture.run(args, { env });
+      expect(again.exitCode, again.stderr).toBe(0);
+      expect(parseReport(again.stdout)).toMatchObject({
+        result: "unchanged",
+        taskQuery: "status=todo",
+      });
+      expect(hashes()).toEqual(before);
+    });
+  },
+);
+
+cliTest(
   "worker init --non-interactive: markdown happy path writes the workspace and doctor agrees",
   async () => {
     await withFixture(async (fixture) => {
