@@ -7,6 +7,8 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { z } from "zod";
 
+import { overviewDescription, proposalDescription } from "./shared-descriptions";
+
 /** Profile names `devintern mcp --profile` accepts. */
 export const MCP_PROFILES = ["full", "delegate"] as const;
 
@@ -65,19 +67,20 @@ const TASK_KEY_TEXT: ToolText = {
 
 /**
  * Replaces the shared tool text on `delegate` wherever it names a tool that
- * profile does not register. Update an entry along with the text it replaces.
+ * profile does not register.
  */
 const DELEGATE_TOOL_TEXT: ReadonlyMap<string, ToolText> = new Map<string, ToolText>([
   [
     "get_overview",
     {
-      description: [
-        "How is the worker doing? Start here: returns capacity, harness chain health, config status,",
-        "and tracker poll freshness in one call. For detail, use the CLI: `devintern worker queue --json`",
-        "for queue contents, `devintern worker status --json` for daemon and process health,",
-        "`devintern worker stats --json` for throughput and cost over time, and",
-        "`devintern worker doctor --json` for missing credentials or tools.",
-      ].join(" "),
+      description: overviewDescription(
+        [
+          "For detail, use the CLI: `devintern worker queue --json`",
+          "for queue contents, `devintern worker status --json` for daemon and process health,",
+          "`devintern worker stats --json` for throughput and cost over time, and",
+          "`devintern worker doctor --json` for missing credentials or tools.",
+        ].join(" "),
+      ),
     },
   ],
   [
@@ -93,14 +96,7 @@ const DELEGATE_TOOL_TEXT: ReadonlyMap<string, ToolText> = new Map<string, ToolTe
   [
     "get_proposal",
     {
-      description:
-        "One proposal with its kind, status, timestamps, and outcome: outcome.state is pending, " +
-        "applying, applied, discarded, failed (pending after a failed apply; outcome.error says " +
-        "why, e.g. a baseHash conflict) or stale (an interrupted apply). Applied task proposals " +
-        "carry outcome.taskKey, config changes outcome.configHash and outcome.reload. A started " +
-        "automation run is reported as applied with its summary; the run id is not known when " +
-        "the run is triggered, so find it with `devintern worker runs --automation <id> --json`. " +
-        "Read-only; a person applies or discards.",
+      description: proposalDescription("`devintern worker runs --automation <id> --json`"),
     },
   ],
   ["get_task", TASK_KEY_TEXT],
@@ -110,7 +106,7 @@ const DELEGATE_TOOL_TEXT: ReadonlyMap<string, ToolText> = new Map<string, ToolTe
     "delegate_task",
     {
       fields: {
-        repo: "[[repos]] name; an unknown one fails with unknown_repo, whose nextSteps name the closest repo",
+        repo: "[[repos]] name; an unknown one fails with unknown_repo, and the error message lists the valid repos",
       },
     },
   ],
