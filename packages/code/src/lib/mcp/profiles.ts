@@ -18,8 +18,8 @@ export const MCP_PROFILE_ENV = "DEVINTERN_MCP_PROFILE";
 
 /**
  * The `delegate` tool set. The plan tools are included because handing off
- * dependent work (`propose_plan` / `enqueue_plan`, tracked with `get_plan`,
- * `list_plans`, `cancel_plan`) is part of the same hand-off flow as
+ * dependent work (`propose_plan` / `enqueue_plan`, then following and steering
+ * the plan with `get_plan`, `wait_for_plan`, `pause_plan`, and so on) is part of the same hand-off flow as
  * `delegate_task`. `get_proposal` / `list_proposals` follow up on `propose_task`.
  */
 const DELEGATE_TOOLS: ReadonlySet<string> = new Set([
@@ -38,6 +38,8 @@ const DELEGATE_TOOLS: ReadonlySet<string> = new Set([
   "get_plan",
   "list_plans",
   "cancel_plan",
+  "pause_plan",
+  "resume_plan",
   "wait_for_plan",
   "list_plan_questions",
   "answer_plan_question",
@@ -89,9 +91,11 @@ const DELEGATE_INSTRUCTIONS = [
   "a pending task (pass expectedEditCount from get_task), and cancel_task to stop one.",
   "For multi-task work with dependencies, propose_plan stores a draft plan (goal, shared contract,",
   "tasks with briefs and dependsOn); a person enqueues it from the dashboard, or enqueue_plan does",
-  "once they agree. Track it with get_plan, list_plans, and cancel_plan. Stay attached with",
-  "wait_for_plan (bounded waits): it returns on completion, on a new question, or on timeout; relay",
-  "open questions to the person (list_plan_questions) and pass their answer to answer_plan_question.",
+  "once they agree. Track it with get_plan, list_plans, and cancel_plan; pause_plan and resume_plan",
+  "stop and restart its supervisor, and instruct_plan_supervisor relays the person's changes to it.",
+  "Stay attached with wait_for_plan (bounded waits): it returns on completion, on a new question, or",
+  "on timeout; relay open questions to the person (list_plan_questions) and pass their answer to",
+  "answer_plan_question.",
   'Call get_overview for "how is the worker doing?" (queue, daemon health, and agent rate limits:',
   "when allPaused is true the agent subscription is rate-limited). This profile has no workspace",
   "config, run, log, or stats tools; restart the server with --profile full to inspect or configure the worker.",
