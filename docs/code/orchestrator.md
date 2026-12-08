@@ -70,7 +70,7 @@ Once a plan is enqueued, a supervisor in the worker keeps it moving without you 
 | A conformance review found gaps in a task's PR                            | Starts a supervisor turn with the unmet requirements (see [Conformance review](#conformance-review)). |
 | Every task settled                                                        | Completes the plan and writes the [final report](#final-report).                               |
 
-In a turn the supervisor can retry a failed task, rewrite the brief of a pending task, add a dependency, append one small fix-up task (at most five per plan), and amend the contract, which is re-appended to every pending task's brief. It runs in the same sandbox as the dashboard assistant, so it needs the same setup ([sandboxing](sandboxing.md)).
+In a turn the supervisor can retry a failed task, rewrite the brief of a pending task, add a dependency, append one small fix-up task (at most five per plan), and amend the contract, which is re-appended to every pending task's brief. It can also accept a conformance review's gaps when nothing needs to change. It runs in the same sandbox as the dashboard assistant, so it needs the same setup ([sandboxing](sandboxing.md)).
 
 **What it asks you about.** It never cancels a running task, changes config, closes or merges PRs, or touches tasks outside the plan. For those, and whenever it is unsure, it records a question on the plan. A request for something it may not do becomes a question too.
 
@@ -100,7 +100,7 @@ Type an instruction in the panel (needs `act` access), for example "retry api, t
 
 ## Conformance review
 
-When a plan task opens a pull request, a reviewer agent checks it against the task's brief and the shared contract. It reads the brief, the contract, and the PR's diff (fetched with `gh pr diff`, so the GitHub CLI must be signed in on the worker), and returns a verdict (the diff is handed to it as a file, so nothing is cut off):
+When a plan task opens a pull request, a reviewer agent checks it against the task's brief and the shared contract. It reads the brief, the contract, the task's implementation report (including what it verified), and the PR's diff (fetched with `gh pr diff`, so the GitHub CLI must be signed in on the worker), and returns a verdict:
 
 | Verdict             | Meaning                                                              |
 | ------------------- | -------------------------------------------------------------------- |
@@ -108,9 +108,9 @@ When a plan task opens a pull request, a reviewer agent checks it against the ta
 | `gaps`              | Something the brief asks for is missing or done differently.         |
 | `violates_contract` | The PR breaks the shared contract (a name or interface other tasks rely on). |
 
-Each requirement is listed as `met`, `missing`, or `deviates`, with evidence from the diff. The verdict shows on the plan page under the task and is stored on the plan's timeline. The review is read-only and uses the supervisor's harness; it does not count as a supervisor turn. An answer that is not a valid verdict, or a diff that cannot be read, is recorded on the timeline and the task is not reviewed.
+Each requirement is listed as `met`, `missing`, or `deviates`, with evidence from the diff, or from the report for checks the task ran. The verdict shows on the plan page under the task and is stored on the plan's timeline. The review is read-only and uses the supervisor's harness; it does not count as a supervisor turn. An answer that is not a valid verdict, or a diff that cannot be read, is recorded on the timeline and the task is not reviewed.
 
-On `gaps` or `violates_contract` the supervisor decides what to do: append a fix-up task, amend the contract, or ask you. This uses a normal supervisor turn, so `max_turns_per_task` and `max_supervisor_turns` apply: past a cap it asks you instead. Turn the review off with `conformance_review = false`.
+On `gaps` or `violates_contract` the supervisor decides what to do: append a fix-up task, amend the contract, accept the verdict (gaps the report or PR shows are not real, or cosmetic ones; the reason is on the timeline), or ask you. This uses a normal supervisor turn, so `max_turns_per_task` and `max_supervisor_turns` apply: past a cap it asks you instead. Turn the review off with `conformance_review = false`.
 
 ## Final report
 

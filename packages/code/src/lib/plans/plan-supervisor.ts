@@ -687,7 +687,9 @@ export class PlanSupervisor {
   ): void {
     if (toolbox.applied + toolbox.asked + toolbox.refused > 0) return;
     const { triggers, instructions } = work;
-    for (const instruction of instructions) {
+    const { accepted } = toolbox;
+    // Accepting a verdict answers an instruction and that task's gaps, nothing else.
+    for (const instruction of accepted.size > 0 ? [] : instructions) {
       this.askQuestion(context, plan, {
         question:
           `The supervisor did not act on ${instruction.actor}'s instruction${summary ? ` ("${summary}")` : ""}.\n` +
@@ -697,6 +699,9 @@ export class PlanSupervisor {
     }
     for (const trigger of triggers) {
       if (!ACTIONABLE.has(trigger.kind)) continue;
+      const gapsAccepted =
+        trigger.kind === CONFORMANCE_GAPS_TRIGGER && accepted.has(trigger.taskKey ?? "");
+      if (gapsAccepted) continue;
       this.askQuestion(context, plan, {
         question:
           `The supervisor looked at this and changed nothing${summary ? ` ("${summary}")` : ""}. ` +

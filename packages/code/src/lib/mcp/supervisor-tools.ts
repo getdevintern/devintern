@@ -25,6 +25,9 @@ const DESCRIPTIONS: Record<SupervisorToolName, string> = {
   add_plan_task: "Append one small fix-up task to the plan. Applied directly.",
   amend_contract:
     "Record a new contract and re-append it to every pending task's brief. Applied directly.",
+  accept_verdict:
+    "Record that a conformance review's gaps for a task are not real, or are acceptable, and " +
+    "need no change. Not for real contract deviations: ask about those.",
   ask_question:
     "Ask the person a question about this plan (with optional answer options). Use it for " +
     "anything you may not do yourself and whenever you are unsure.",
