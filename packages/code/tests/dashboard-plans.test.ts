@@ -128,7 +128,7 @@ describe("supervision routes", () => {
     expect(await paused.json()).toEqual({ planId: id, paused: true, changed: true });
     expect(await (await fetch(`${base}/api/plans/${id}`)).json()).toMatchObject({
       paused: true,
-      supervisor: { turns: 0, maxTurns: 10, maxTurnsPerTask: 3 },
+      supervisor: { turns: 0, maxTurns: 40, personTurns: 0, maxTurnsPerTask: 5 },
     });
     expect(await (await post(`/api/plans/${id}/pause`)).json()).toMatchObject({ changed: false });
     const resumed = await post(`/api/plans/${id}/resume`);

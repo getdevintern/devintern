@@ -50,9 +50,10 @@ function plan(overrides: Partial<PlanView> = {}): PlanView {
     supervisor: {
       state: "waiting_for_answer",
       turns: 3,
-      maxTurns: 10,
-      maxTurnsPerTask: 3,
-      maxAutoRetries: 2,
+      maxTurns: 40,
+      personTurns: 0,
+      maxTurnsPerTask: 5,
+      maxAutoRetries: 3,
       instructions: [],
     },
     questions: [question()],
@@ -215,7 +216,7 @@ test("the page shows the turn count against the cap", async () => {
   page = new AssistantHarness(server(() => plan()));
   await page.render(createElement(PlanDetailView, { planId: "plan_1" }));
   expect(page.body.querySelector("[data-testid=supervisor-usage]")?.textContent).toContain(
-    "3 of 10 turns used",
+    "3 of 40 turns used",
   );
 });
 
@@ -528,7 +529,7 @@ test("the panel explains the supervisor, lists its latest actions, and shows the
     server(() =>
       withState(
         "idle",
-        { busiestTask: { localId: "api", turns: 2 } },
+        { busiestTask: { localId: "api", turns: 4 } },
         {
           events: [
             event("task_started", { localId: "api" }, "worker"),
@@ -542,7 +543,7 @@ test("the panel explains the supervisor, lists its latest actions, and shows the
   await page.render(createElement(PlanDetailView, { planId: "plan_1" }));
   const panel = page.body.querySelector("[data-testid=supervisor-panel]")!;
   expect(panel.textContent).toContain("retries, reviews and asks when unsure");
-  expect(panel.textContent).toContain("api: 2 of 3 turns for one task");
+  expect(panel.textContent).toContain("api: 4 of 5 turns for one task");
   const actions = [...panel.querySelectorAll("[data-supervisor-action]")];
   expect(actions.map((row) => row.getAttribute("data-supervisor-action"))).toEqual([
     "retry_scheduled",
@@ -696,4 +697,12 @@ test("the list badges an active plan's supervisor state", () => {
   expect(row("usage_limited", "active")).toContain("usage-limited");
   expect(row("idle", "active")).not.toContain('data-testid="supervisor-badge"');
   expect(row("inactive", "completed")).not.toContain('data-testid="supervisor-badge"');
+});
+
+test("person-initiated turns are shown apart from the charged ones", async () => {
+  page = new AssistantHarness(server(() => withState("idle", { personTurns: 2 })));
+  await page.render(createElement(PlanDetailView, { planId: "plan_1" }));
+  expect(page.body.querySelector("[data-testid=supervisor-usage]")?.textContent).toContain(
+    "3 of 40 turns used · 2 more for your answers and instructions (not counted)",
+  );
 });

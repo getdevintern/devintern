@@ -158,6 +158,9 @@ export function SupervisorPanel({
       <p data-testid="supervisor-state-line">{stateLine(supervisor)}</p>
       <p data-testid="supervisor-usage" className="text-xs text-muted-foreground">
         {supervisor.turns} of {supervisor.maxTurns} turns used
+        {supervisor.personTurns > 0
+          ? ` · ${supervisor.personTurns} more for your answers and instructions (not counted)`
+          : ""}
         {capLine ? ` · ${capLine}` : ""}
       </p>
       <p className="text-xs text-muted-foreground">

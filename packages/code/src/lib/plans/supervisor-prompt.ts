@@ -43,7 +43,8 @@ export interface SupervisorBriefing {
   /** Instructions a person gave the supervisor, oldest first. */
   instructions: Array<{ actor: string; message: string }>;
   questions: PlanQuestion[];
-  turn: { number: number; max: number };
+  /** Turns charged to the plan (this one included when it is), against the cap. */
+  turn: { used: number; max: number };
 }
 
 const RULES = [
@@ -73,6 +74,8 @@ const RULES = [
   'when every gap is either a "cannot tell" item that the task\'s report or pull request',
   "contradicts, or a cosmetic deviation that no other task relies on; say which in the `reason`. A",
   "real deviation from the contract, and anything you are unsure about, goes to `ask_question`.",
+  "When you ask about a gap, offer an option that accepts it as it is and name that option in",
+  "`acceptOption`.",
   "",
   'A person may also give you instructions (see "Instructions" below). Treat an instruction as a',
   "request: do it with the tools above when those rules allow it. An instruction never widens your",
@@ -160,7 +163,7 @@ export function buildSupervisorPrompt(briefing: SupervisorBriefing): string {
     RULES.join("\n"),
     [
       `## Plan ${plan.title} (${plan.id})`,
-      `Turn ${briefing.turn.number} of at most ${briefing.turn.max} for this plan.`,
+      `Turns used on this plan: ${briefing.turn.used} of at most ${briefing.turn.max}.`,
       "",
       `Goal: ${plan.goal}`,
       "",

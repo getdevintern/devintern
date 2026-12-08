@@ -72,6 +72,8 @@ const SIMPLE: Record<string, (event: PlanEvent) => string> = {
     `Supervisor wanted to ${text(event.detail.tool)}, which it may not do alone${because(event.detail)}`,
   instruction: (event) => `${event.actor} instructed the supervisor: ${text(event.detail.message)}`,
   instruction_reply: (event) => `Supervisor replied${because(event.detail)}`,
+  accept_verdict: (event) =>
+    `${event.actor} accepted ${subject(event.detail) || "the result"} as it is`,
   question_asked: (event) => `Question: ${text(event.detail.question)}`,
   question_answered: (event) => `Answered by ${event.actor}: ${text(event.detail.answer)}`,
 };

@@ -24,7 +24,7 @@ export interface BriefingInput {
   /** Instructions a person gave the supervisor, for this turn to handle. */
   instructions?: readonly PlanInstruction[];
   questions: readonly PlanQuestion[];
-  turn: { number: number; max: number };
+  turn: { used: number; max: number };
 }
 
 function focusBriefing(

@@ -51,6 +51,12 @@ export interface ToolboxOptions {
   now?: () => number;
   /** A review turn: it only reads the plan, every tool call is declined (no question is raised). */
   readOnly?: boolean;
+  /** Review gaps this turn is about: a question on one of them can simply be accepted. */
+  gaps?: {
+    taskKeys: ReadonlySet<string>;
+    /** The turn is about nothing else, so a question naming no task is about them too. */
+    only: boolean;
+  };
 }
 
 /** Why a tool outside the safe set is not applied. */
@@ -192,6 +198,7 @@ export class SupervisorToolbox {
     question: string;
     options?: readonly string[];
     taskKey?: string;
+    acceptance?: PlanQuestion["acceptance"];
   }): { question: PlanQuestion; created: boolean } {
     const result = this.withPlans((plans) => {
       const added = plans
@@ -533,6 +540,7 @@ export class SupervisorToolbox {
     planId: string;
     question: string;
     options?: string[];
+    acceptOption?: string;
     task?: string;
   }): ToolOutcome {
     if (input.planId !== this.options.planId) {
@@ -545,7 +553,15 @@ export class SupervisorToolbox {
       ? this.withPlans((plans) => this.resolveTask(plans.tasks(this.options.planId), input.task!))
           .taskKey
       : undefined;
+    const { acceptOption } = input;
+    if (acceptOption !== undefined && !input.options?.includes(acceptOption)) {
+      throw new ToolError("acceptOption must be one of the options");
+    }
+    const { gaps } = this.options;
+    const aboutGaps = taskKey ? gaps?.taskKeys.has(taskKey) : gaps?.only;
     const { question, created } = this.recordQuestion({
+      // Without a named option, "accept" may be approving what the supervisor proposed.
+      ...(aboutGaps && acceptOption ? { acceptance: { option: acceptOption } } : {}),
       question: input.question,
       ...(input.options ? { options: input.options } : {}),
       ...(taskKey ? { taskKey } : {}),
