@@ -3,12 +3,13 @@ import type { Session, User } from "@supabase/supabase-js";
 import {
   AUTH_CALLBACK_TIMEOUT_MS,
   createAuthCallbackServer,
-  DEFAULT_REMOTE_AUTH_CALLBACK_PORT,
   EMAIL_AUTH_CALLBACK_TIMEOUT_MS,
   parsePastedCallback,
 } from "./auth-callback";
 import type { AuthCallbackServer } from "./auth-callback";
 import { createEmailSignInLink } from "./email-link";
+import { createHandOff, handOffIdFrom, pollHandOff } from "./hand-off";
+import type { HandOffResult, PollHandOffOptions } from "./hand-off";
 import { loginMethodLabel, watchStdinLines } from "./login-provider";
 import type { ResolvedLogin, OAuthProvider } from "./login-provider";
 import {
@@ -27,7 +28,6 @@ import {
   openBrowser,
   readTextFileIfExists,
   removeFileIfExists,
-  resolveAuthCallbackPort,
   writeTextFile,
 } from "./runtime";
 import type { AuthenticatedUser, SupabaseAuthConfig } from "./types";
@@ -55,6 +55,15 @@ export {
   parsePastedCallback,
   type PastedCallback,
 } from "./auth-callback";
+export {
+  HAND_OFF_CALLBACK_URL,
+  HAND_OFF_PICKUP_URL,
+  createHandOff,
+  handOffIdFrom,
+  pollHandOff,
+  type HandOff,
+  type HandOffResult,
+} from "./hand-off";
 export {
   canOpenBrowser,
   isRemoteCliSession,
@@ -136,6 +145,17 @@ export interface LoginHooks {
    * sign-in. Reads stdin, so leave it unset in hosts without a terminal.
    */
   skipCommand?: string;
+  /** Hand-off endpoints and polling (tests). */
+  handOff?: HandOffOverrides;
+}
+
+/** Test overrides for the devintern.com sign-in hand-off. */
+export interface HandOffOverrides extends Pick<
+  PollHandOffOptions,
+  "pickupUrl" | "fetchImpl" | "intervalMs"
+> {
+  /** Page sign-ins land on. */
+  callbackUrl?: string;
 }
 
 /** Thrown by a login whose wait the user skipped (see {@link LoginHooks.skipCommand}). */
@@ -173,8 +193,8 @@ const SIGN_IN_LINK_NOTE = "(DevIntern sign-in, hosted by our sign-in provider Su
 const EMAIL_LINK_NOTE = "(on devintern.com)";
 
 const PASTE_CALLBACK_HINT = [
-  "Signing in from another machine? When the browser ends on a 127.0.0.1 page that",
-  "does not load, copy that page's full address and paste it here, then press Enter.",
+  "This terminal continues on its own once you sign in, in a browser on any machine.",
+  "If it does not, paste the address the browser ends on here and press Enter.",
 ].join("\n");
 
 /** Whether a login should read pasted callback addresses from stdin. */
@@ -303,40 +323,26 @@ async function exchangeCodeAndPersist(
 }
 
 /**
- * Print how to complete a browser sign-in when the CLI has no local GUI (SSH/mosh).
- *
- * Pasting the address the laptop browser lands on works everywhere, including
- * mosh. SSH can instead LocalForward the fixed callback port so the laptop
- * browser reaches this process directly.
+ * Print the sign-in address when no browser can be opened on this host
+ * (SSH/mosh): the person opens it on their laptop or phone, and the hand-off
+ * brings the result back here.
  */
 function printRemoteLoginHints(
   onStatus: (message: string) => void,
-  port: number,
   start: BrowserSignInStart,
   acceptPaste: boolean,
 ): void {
-  const tunnel = `ssh -N -L ${port}:127.0.0.1:${port} user@this-host`;
   onStatus(
     [
-      "Remote shell detected (SSH/mosh): a browser on this host will not complete login.",
-      "",
-      `Open this ${start.linkName} in your laptop browser ${start.linkNote}:`,
+      "Remote shell detected (SSH/mosh): open this " +
+        `${start.linkName} in a browser on your laptop or phone ${start.linkNote}:`,
       start.url,
-      "",
-      ...(acceptPaste
-        ? [
-            "The browser then ends on a 127.0.0.1 page that does not load. Copy that page's",
-            "full address and paste it here, then press Enter.",
-            "",
-            "Or tunnel the callback before opening the URL (ssh only; mosh cannot forward ports):",
-          ]
-        : ["Tunnel the callback before opening the URL (ssh only; mosh cannot forward ports):"]),
-      `  ${tunnel}`,
+      ...(acceptPaste ? ["", PASTE_CALLBACK_HINT] : []),
     ].join("\n"),
   );
 }
 
-/** A browser sign-in, started for a given local callback address. */
+/** A browser sign-in, started for a given redirect address. */
 interface BrowserSignInStart {
   /** Address to open in a browser. */
   url: string;
@@ -367,16 +373,17 @@ async function loginInBrowser(
   const onStatus = hooks?.onStatus ?? console.log;
   const acceptPaste = acceptsPastedCallback(hooks);
   const remote = isRemoteCliSession();
-  const callbackPort = resolveAuthCallbackPort();
-  const callback = await createAuthCallbackServer(
-    callbackPort === undefined ? {} : { port: callbackPort },
-  );
+  // No browser reaches this server any more (sign-ins land on devintern.com);
+  // it only receives pasted addresses and the skip key.
+  const callback = await createAuthCallbackServer();
+  const handOff = createHandOff(hooks?.handOff?.callbackUrl);
+  const stopPolling = new AbortController();
 
   let stopPaste = () => {};
   try {
-    const start = await begin(callback.redirectTo);
+    const start = await begin(handOff.redirectTo);
     if (remote) {
-      printRemoteLoginHints(onStatus, callback.port, start, acceptPaste);
+      printRemoteLoginHints(onStatus, start, acceptPaste);
     } else if (!hooks?.openUrl && !canOpenBrowser()) {
       // Headless host without SSH: nothing to launch, so just print the address.
       onStatus(`Open this address in a browser to sign in with ${start.label}:\n${start.url}`);
@@ -396,16 +403,31 @@ async function loginInBrowser(
     stopPaste = watchLoginInput(callback, onStatus, acceptPaste, hooks?.skipCommand);
     onStatus(`${start.waitingText} (up to ${describeWait(start.timeoutMs)})...`);
 
-    const code = await callback.waitForCode(start.timeoutMs);
+    const handedOff = pollHandOff(handOff.id, { ...hooks?.handOff, signal: stopPolling.signal })
+      .then(codeFromHandOff)
+      .catch((error: unknown) => {
+        // Polling stops when the pasted address or a timeout settles the race.
+        if (stopPolling.signal.aborted) return new Promise<never>(() => {});
+        throw error;
+      });
+    const code = await Promise.race([callback.waitForCode(start.timeoutMs), handedOff]);
     return await exchangeCodeAndPersist(config, start.client, code);
   } finally {
+    stopPolling.abort();
     stopPaste();
     callback.stop().catch(() => {});
   }
 }
 
+/** The code from a hand-off, or the provider's error as an exception. */
+function codeFromHandOff(result: HandOffResult): string {
+  if ("error" in result) throw new Error(`Sign-in was not completed: ${result.error}`);
+  return result.code;
+}
+
 /**
- * Sign in via Supabase OAuth (PKCE) using a local browser callback server.
+ * Sign in via Supabase OAuth (PKCE). The browser lands on devintern.com,
+ * which hands the code back to this process.
  *
  * @param config - Supabase auth configuration.
  * @param provider - OAuth provider (`github`, `google`, or `x`).
@@ -445,7 +467,7 @@ export async function loginWithOAuth(
 /**
  * Sign in with an emailed link (PKCE). Opens the devintern.com email sign-in
  * page, which asks for the address behind a captcha and has the link sent;
- * opening the emailed link completes auth through the local callback server.
+ * opening the emailed link completes the sign-in through the hand-off.
  *
  * @param config - Supabase auth configuration.
  * @param email - Address to prefill on the page; the person can change it there.
@@ -552,24 +574,38 @@ export const PENDING_LOGIN_REUSE_MIN_REMAINING_MS = 5 * 60_000;
 
 /** Options for {@link startPendingLogin} and {@link completePendingLogin}. */
 export interface PendingLoginOptions {
-  /** Callback port in the redirect address (default: `DEVINTERN_AUTH_CALLBACK_PORT` or 17865). */
-  port?: number;
   /** Current time in ms (tests). */
   now?: () => number;
   /** Command shown in errors to start a sign-in again. */
   startCommand?: string;
+  /** Command shown to wait for the sign-in again (default `devintern login --complete`). */
+  completeCommand?: string;
   /** Start a new sign-in even when one for the same method is still waiting. */
   fresh?: boolean;
+  /**
+   * How long {@link completePendingLogin} without an address waits for the
+   * browser (default {@link PENDING_LOGIN_WAIT_MS}, never past the expiry).
+   */
+  waitMs?: number;
+  /** Hand-off endpoints and polling (tests). */
+  handOff?: HandOffOverrides;
 }
 
 /**
- * The waiting sign-in to show again for this request, or `null`: same method,
- * address, and redirect, with enough time left. Never throws.
+ * How long `--complete` without an address waits for the browser before it
+ * gives up; running it again keeps waiting until the sign-in expires.
+ */
+export const PENDING_LOGIN_WAIT_MS = 10 * 60_000;
+
+/**
+ * The waiting sign-in to show again for this request, or `null`: same method
+ * and address, handed off through devintern.com, with enough time left.
+ * Never throws.
  */
 async function reusablePendingLogin(
   config: SupabaseAuthConfig,
   resolved: ResolvedLogin,
-  redirectTo: string,
+  callbackUrl: string | undefined,
   now: number,
 ): Promise<StartedPendingLogin | null> {
   let pending: PendingLogin;
@@ -578,7 +614,9 @@ async function reusablePendingLogin(
   } catch {
     return null;
   }
-  if (pending.method !== resolved.method || pending.redirectTo !== redirectTo) return null;
+  if (pending.method !== resolved.method) return null;
+  // A sign-in an older CLI started redirects to 127.0.0.1; start a new one.
+  if (!handOffIdFrom(pending.redirectTo, callbackUrl)) return null;
   const email = resolved.method === "email" ? resolved.email?.trim() : undefined;
   if ((pending.email ?? undefined) !== email) return null;
   if (!pending.url) return null;
@@ -593,12 +631,40 @@ async function reusablePendingLogin(
   };
 }
 
+/** Sign-in address and PKCE verifier for a new pending sign-in. */
+async function beginPendingSignIn(
+  config: SupabaseAuthConfig,
+  resolved: ResolvedLogin,
+  redirectTo: string,
+): Promise<{ url: string; codeVerifier: string }> {
+  if (resolved.method === "email") {
+    return createEmailSignInLink(redirectTo, resolved.email?.trim() || undefined);
+  }
+  const items = new Map<string, string>();
+  const client = createPkceClientWithStorage(config, items);
+  const { data, error } = await client.auth.signInWithOAuth({
+    provider: resolved.method,
+    options: { redirectTo, skipBrowserRedirect: true },
+  });
+  if (error) {
+    throw new Error(`Could not start ${loginMethodLabel(resolved.method)} login: ${error.message}`);
+  }
+  if (!data.url) throw new Error("Supabase did not return an OAuth URL.");
+  // Supabase stores JSON-encoded values; keep the plain verifier on disk.
+  const stored = items.get(PENDING_VERIFIER_KEY);
+  const codeVerifier = stored ? (JSON.parse(stored) as unknown) : undefined;
+  if (typeof codeVerifier !== "string" || !codeVerifier) {
+    throw new Error("Supabase did not create a PKCE code verifier.");
+  }
+  return { url: data.url, codeVerifier };
+}
+
 /**
  * Start a sign-in without waiting for it: build the sign-in address (for
- * email, the devintern.com page that sends the link), save the PKCE verifier to an owner-only pending file next
- * to the session file, and return. {@link completePendingLogin} finishes it
- * with the address the browser lands on. No local server is started; the
- * browser's `127.0.0.1` page will not load, and that is expected.
+ * email, the devintern.com page that sends the link), save the PKCE verifier
+ * to an owner-only pending file next to the session file, and return. The
+ * browser lands on devintern.com, and {@link completePendingLogin} collects
+ * the code from there (or takes the address the browser landed on).
  *
  * Starting again while an unexpired sign-in for the same method is waiting
  * returns that one (`reused: true`) instead of invalidating the address
@@ -606,7 +672,7 @@ async function reusablePendingLogin(
  *
  * @param config - Supabase auth configuration.
  * @param resolved - Login method (for email, an optional address to fill in).
- * @param options - Port and clock overrides.
+ * @param options - Clock and test overrides.
  * @returns The address to open and the expiry.
  * @throws When Supabase rejects the OAuth request.
  */
@@ -615,46 +681,18 @@ export async function startPendingLogin(
   resolved: ResolvedLogin,
   options: PendingLoginOptions = {},
 ): Promise<StartedPendingLogin> {
-  const port =
-    options.port ?? resolveAuthCallbackPort(process.env, true) ?? DEFAULT_REMOTE_AUTH_CALLBACK_PORT;
-  const redirectTo = `http://127.0.0.1:${port}/auth/callback`;
   if (!options.fresh) {
     const reused = await reusablePendingLogin(
       config,
       resolved,
-      redirectTo,
+      options.handOff?.callbackUrl,
       options.now?.() ?? Date.now(),
     );
     if (reused) return reused;
   }
-  let url: string;
-  let codeVerifier: string;
-  let email: string | undefined;
-  if (resolved.method === "email") {
-    email = resolved.email?.trim() || undefined;
-    ({ url, codeVerifier } = createEmailSignInLink(redirectTo, email));
-  } else {
-    const items = new Map<string, string>();
-    const client = createPkceClientWithStorage(config, items);
-    const { data, error } = await client.auth.signInWithOAuth({
-      provider: resolved.method,
-      options: { redirectTo, skipBrowserRedirect: true },
-    });
-    if (error) {
-      throw new Error(
-        `Could not start ${loginMethodLabel(resolved.method)} login: ${error.message}`,
-      );
-    }
-    if (!data.url) throw new Error("Supabase did not return an OAuth URL.");
-    url = data.url;
-    // Supabase stores JSON-encoded values; keep the plain verifier on disk.
-    const stored = items.get(PENDING_VERIFIER_KEY);
-    const verifier = stored ? (JSON.parse(stored) as unknown) : undefined;
-    if (typeof verifier !== "string" || !verifier) {
-      throw new Error("Supabase did not create a PKCE code verifier.");
-    }
-    codeVerifier = verifier;
-  }
+  const { redirectTo } = createHandOff(options.handOff?.callbackUrl);
+  const email = resolved.method === "email" ? resolved.email?.trim() || undefined : undefined;
+  const { url, codeVerifier } = await beginPendingSignIn(config, resolved, redirectTo);
   const now = options.now?.() ?? Date.now();
   const expiresAt = new Date(now + PENDING_LOGIN_TTL_MS).toISOString();
   await writePendingLogin(pendingLoginPath(config), {
@@ -671,46 +709,98 @@ export async function startPendingLogin(
 }
 
 /**
- * Finish a sign-in started with {@link startPendingLogin}: exchange the code
- * in the pasted address with the saved verifier, save the session exactly as
- * an interactive login does, and delete the pending file.
+ * Wait for the browser to finish a pending sign-in, collecting the code from
+ * devintern.com.
  *
- * @param config - Supabase auth configuration.
- * @param address - The address the browser landed on (or its `code=...` query).
- * @param options - Clock and command overrides.
- * @returns The signed-in user.
- * @throws {PendingLoginError} When nothing is pending, it expired, the address
- *   is not a sign-in address or belongs to another sign-in, or the exchange fails.
+ * @throws {PendingLoginError} `bad-address` for a sign-in an older CLI started
+ *   (it needs the pasted address), `not-finished` when the wait ends first.
  */
-export async function completePendingLogin(
-  config: SupabaseAuthConfig,
+async function waitForPendingHandOff(
+  pending: PendingLogin,
+  options: PendingLoginOptions,
+  now: number,
+): Promise<HandOffResult> {
+  const id = handOffIdFrom(pending.redirectTo, options.handOff?.callbackUrl);
+  if (!id) {
+    throw new PendingLoginError(
+      "bad-address",
+      "This sign-in ends on a 127.0.0.1 page. Pass the full address the browser landed on " +
+        "(it contains `code=`).",
+    );
+  }
+  const left = Date.parse(pending.expiresAt) - now;
+  const waitMs = Math.max(0, Math.min(options.waitMs ?? PENDING_LOGIN_WAIT_MS, left));
+  try {
+    return await pollHandOff(id, { ...options.handOff, signal: AbortSignal.timeout(waitMs) });
+  } catch {
+    const again = options.completeCommand ?? "devintern login --complete";
+    throw new PendingLoginError(
+      "not-finished",
+      `Nobody has finished signing in yet. Open ${pending.url ?? "the sign-in address"} in a ` +
+        `browser and sign in, then run \`${again}\` again. ` +
+        `The sign-in stays valid until ${pending.expiresAt}.`,
+    );
+  }
+}
+
+/** The code from a pasted address, checked against the pending sign-in. */
+async function codeFromPastedAddress(
   address: string,
-  options: PendingLoginOptions = {},
-): Promise<AuthenticatedUser> {
-  const startCommand = options.startCommand ?? "devintern login github --no-wait";
-  const path = pendingLoginPath(config);
-  const pending = await readPendingLogin(path, startCommand, options.now?.() ?? Date.now());
+  pending: PendingLogin,
+): Promise<HandOffResult> {
   const parsed = parsePastedCallback(address);
   if (!parsed) {
     throw new PendingLoginError(
       "bad-address",
       "That is not a sign-in address. Pass the full address the browser landed on " +
-        "(a 127.0.0.1 page that does not load; it contains `code=`).",
+        "(it contains `code=`), or run `--complete` without one to wait for the browser.",
     );
   }
-  if ("error" in parsed) {
+  if ("code" in parsed) {
+    const mismatch = pastedAddressMismatch(address, pending);
+    if (mismatch) throw new PendingLoginError("mismatch", mismatch);
+  }
+  return parsed;
+}
+
+/**
+ * Finish a sign-in started with {@link startPendingLogin}: take the code from
+ * the pasted address, or (without one) wait for the browser and collect it
+ * from devintern.com; exchange it with the saved verifier, save the session
+ * exactly as an interactive login does, and delete the pending file.
+ *
+ * @param config - Supabase auth configuration.
+ * @param address - The address the browser landed on (or its `code=...`
+ *   query); omit it to wait for the browser instead.
+ * @param options - Clock, wait, and command overrides.
+ * @returns The signed-in user.
+ * @throws {PendingLoginError} When nothing is pending, it expired, the address
+ *   is not a sign-in address or belongs to another sign-in, nobody finished
+ *   signing in before the wait ended, or the exchange fails.
+ */
+export async function completePendingLogin(
+  config: SupabaseAuthConfig,
+  address: string | undefined,
+  options: PendingLoginOptions = {},
+): Promise<AuthenticatedUser> {
+  const startCommand = options.startCommand ?? "devintern login github --no-wait";
+  const path = pendingLoginPath(config);
+  const now = options.now?.() ?? Date.now();
+  const pending = await readPendingLogin(path, startCommand, now);
+  const result = address?.trim()
+    ? await codeFromPastedAddress(address, pending)
+    : await waitForPendingHandOff(pending, options, now);
+  if ("error" in result) {
     await removePendingLogin(path);
     throw new PendingLoginError(
       "oauth-error",
-      `Sign-in was not completed: ${parsed.error}. Start again with \`${startCommand}\`.`,
+      `Sign-in was not completed: ${result.error}. Start again with \`${startCommand}\`.`,
     );
   }
-  const mismatch = pastedAddressMismatch(address, pending);
-  if (mismatch) throw new PendingLoginError("mismatch", mismatch);
 
   const items = new Map([[PENDING_VERIFIER_KEY, JSON.stringify(pending.codeVerifier)]]);
   const client = createPkceClientWithStorage(config, items);
-  const { data, error } = await client.auth.exchangeCodeForSession(parsed.code);
+  const { data, error } = await client.auth.exchangeCodeForSession(result.code);
   if (error || !data.session || !data.user) {
     // Keep the pending file: a mistyped code can be retried until it expires.
     throw new PendingLoginError(

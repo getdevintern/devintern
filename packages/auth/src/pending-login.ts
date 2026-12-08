@@ -29,9 +29,12 @@ export interface PendingLogin {
   method: LoginMethod;
   /** Address the sign-in link was sent to (email only). */
   email?: string;
-  /** Redirect address the browser lands on (`http://127.0.0.1:<port>/auth/callback`). */
+  /**
+   * Redirect address the browser lands on: `https://devintern.com/auth/cli-callback?id=<id>`,
+   * or `http://127.0.0.1:<port>/auth/callback` for a sign-in an older CLI started.
+   */
   redirectTo: string;
-  /** Sign-in address that was shown (OAuth only), so a repeated start can show it again. */
+  /** Sign-in address that was shown, so a repeated start can show it again. */
   url?: string;
   /** Supabase storage value for the PKCE code verifier. */
   codeVerifier: string;
@@ -48,6 +51,7 @@ export type PendingLoginErrorCode =
   | "bad-address"
   | "mismatch"
   | "oauth-error"
+  | "not-finished"
   | "exchange-failed";
 
 /** Error from {@link readPendingLogin} or completing a pending sign-in. */
@@ -203,7 +207,8 @@ export async function readPendingLogin(
 
 /**
  * Check that a pasted address belongs to this pending sign-in: a full address
- * must point at the same `127.0.0.1` port and path the sign-in redirected to.
+ * must point at the same page the sign-in redirected to, with the same
+ * hand-off id when it has one.
  * A bare query string (`code=...`) is accepted as is.
  *
  * @param input - Pasted text.
@@ -221,7 +226,11 @@ export function pastedAddressMismatch(input: string, pending: PendingLogin): str
   } catch {
     return null;
   }
-  if (pasted.origin === expected.origin && pasted.pathname === expected.pathname) return null;
+  const expectedId = expected.searchParams.get("id");
+  const sameId = !expectedId || pasted.searchParams.get("id") === expectedId;
+  if (pasted.origin === expected.origin && pasted.pathname === expected.pathname && sameId) {
+    return null;
+  }
   return (
     `That address (${pasted.origin}${pasted.pathname}) is not from the sign-in waiting on this host, ` +
     `which ends on ${pending.redirectTo}. Paste the address from the latest sign-in link.`

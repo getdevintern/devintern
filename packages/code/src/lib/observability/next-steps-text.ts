@@ -80,9 +80,8 @@ const HUMAN_MESSAGES: Record<string, string> = {
     `${OTHER_LOGIN_METHODS}) and opens your browser. A paid LICENSE_KEY in the workspace .env ` +
     "works instead",
   "complete-sign-in":
-    "Open the sign-in address in any browser and sign in. The browser then lands on a " +
-    "127.0.0.1 page that does not load: paste that page's full address into this command on " +
-    "this host",
+    "Open the sign-in address in any browser and sign in, then run this command on this host. " +
+    "It waits until the sign-in is done",
   connect:
     "Optional, after signing in: pair the relay for instant GitHub events (polling works " +
     "without it). Approve the GitHub App in your browser when it asks",

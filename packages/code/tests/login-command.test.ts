@@ -48,6 +48,14 @@ describe("parseLoginArgs", () => {
     });
   });
 
+  test("--complete without an address waits for the browser", () => {
+    expect(parseLoginArgs(["--complete"], CMD)).toMatchObject({ ok: true, args: { complete: "" } });
+    expect(parseLoginArgs(["--complete", "--json"], CMD)).toMatchObject({
+      ok: true,
+      args: { complete: "", json: true },
+    });
+  });
+
   test("--no-wait, --complete, and --json", () => {
     expect(parseLoginArgs(["github", "--no-wait", "--json"], CMD)).toMatchObject({
       ok: true,
@@ -80,7 +88,6 @@ describe("parseLoginArgs", () => {
     [["facebook"], 'Unknown sign-in method "facebook"'],
     [["github", "google"], "Two sign-in methods"],
     [["--no-wait"], "--no-wait needs a sign-in method"],
-    [["--complete"], "--complete needs the address"],
     [["github", "--complete", "code=1"], "pass it on its own"],
     [["--json"], "--json cannot answer the method prompt"],
     [["--email", "nope"], "--email needs an address"],
@@ -183,7 +190,7 @@ describe("executeLogin", () => {
       url: started.url,
       method: "github",
       expiresAt: started.expiresAt,
-      complete: `${CMD} --complete '<address>'`,
+      complete: `${CMD} --complete`,
     });
   });
 
@@ -200,7 +207,7 @@ describe("executeLogin", () => {
     );
     expect(code).toBe(0);
     const doc = JSON.parse(stdout.join(""));
-    expect(doc.complete).toBe(`${CMD} --complete '<address>' --no-relay`);
+    expect(doc.complete).toBe(`${CMD} --complete --no-relay`);
     expect(doc.relay).toBeUndefined();
   });
 
@@ -214,8 +221,26 @@ describe("executeLogin", () => {
     expect(code).toBe(0);
     const text = logs.join("\n");
     expect(text).toContain(started.url!);
-    expect(text).toContain(`${CMD} --complete '<address>'`);
-    expect(text).toContain("works once, only on this host");
+    expect(text).toContain(`${CMD} --complete`);
+    expect(text).toContain("It waits until you have signed in");
+  });
+
+  test("--complete without an address waits for the browser", async () => {
+    const seen: unknown[] = [];
+    const code = await executeLogin(
+      { complete: "", noWait: false, json: true, help: false, noRelay: true },
+      config,
+      CMD,
+      {
+        writeStdout,
+        completePendingLogin: async (_cfg, address, options) => {
+          seen.push(address, options?.completeCommand);
+          return user;
+        },
+      },
+    );
+    expect(code).toBe(0);
+    expect(seen).toEqual([undefined, `${CMD} --complete --no-relay`]);
   });
 
   test("--complete --json reports the user without tokens", async () => {
@@ -227,7 +252,7 @@ describe("executeLogin", () => {
       {
         writeStdout,
         completePendingLogin: async (_cfg, address, options) => {
-          seen.push(address, options?.startCommand ?? "");
+          seen.push(address ?? "(wait)", options?.startCommand ?? "");
           return user;
         },
       },
@@ -450,12 +475,12 @@ describe("worker-pilot helpers", () => {
       url: "u",
       method: "email",
       expiresAt: "e",
-      complete: `${CMD} --complete '<address>'`,
+      complete: `${CMD} --complete`,
     });
     expect(
       pendingSignInSummary({ method: "github", url: "u", redirectTo: "r", expiresAt: "e" }, CMD, {
         noRelay: true,
       }).complete,
-    ).toBe(`${CMD} --complete '<address>' --no-relay`);
+    ).toBe(`${CMD} --complete --no-relay`);
   });
 });

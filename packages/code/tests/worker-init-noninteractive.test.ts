@@ -852,7 +852,7 @@ describe("runNonInteractiveWorkerInit", () => {
         },
       );
       expect(calls).toEqual([{ dir: workspaceDir, login: { method: "github" } }]);
-      const complete = `devintern worker login --workspace ${join(workspaceDir, "workspace.toml")} --complete '<address>'`;
+      const complete = `devintern worker login --workspace ${join(workspaceDir, "workspace.toml")} --complete`;
       expect(report.signIn).toEqual({
         url: "https://example.supabase.co/auth/v1/authorize?provider=github",
         method: "github",
@@ -1022,7 +1022,7 @@ describe("runNonInteractiveWorkerInit", () => {
         expect(text).toContain("that also installs and starts the worker service");
         // The person-facing message keeps the relay and service note.
         expect(text).toContain(
-          "into this command on this host. It also pairs the relay and installs and starts the worker service",
+          "It waits until the sign-in is done. It also pairs the relay and installs and starts the worker service",
         );
       });
 
@@ -1094,7 +1094,7 @@ describe("runNonInteractiveWorkerInit", () => {
             startSignIn: fakeStart([]),
           },
         );
-        expect(report.signIn?.complete).toEndWith("--complete '<address>' --no-relay");
+        expect(report.signIn?.complete).toEndWith("--complete --no-relay");
         expect(loadWorkerStartIntent(workspaceDir)).toMatchObject({ relay: false });
         expect(report.nextSteps[0].message).not.toContain("pairs the relay");
 

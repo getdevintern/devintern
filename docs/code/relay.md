@@ -142,15 +142,9 @@ Workers on CLIs without relay identities keep receiving the account-wide event s
 
 ## Signing in over SSH or mosh
 
-Browser sign-in redirects to `127.0.0.1` on the machine running the CLI. On a remote host or in a container, run `devintern worker login github` (or `google`, `x`, `email`) and open the printed URL in your laptop browser. After you sign in, the browser lands on a `127.0.0.1` page that does not load. Copy that page's full address, paste it into the waiting terminal, and press Enter. This works over SSH, mosh, and `docker run -it`. Email sign-in works the same way: the printed address is a devintern.com page where you enter your email, and the link it sends ends on the same `127.0.0.1` page.
+On a remote host or in a container, run `devintern worker login github` (or `google`, `x`, `email`) and open the printed URL in a browser on your laptop or phone. After you sign in, the browser lands on a devintern.com page, and the waiting terminal finishes on its own. This works over SSH, mosh, and `docker run -it`. For email, the printed address is a devintern.com page where you enter your email; open the link it sends anywhere. If the terminal keeps waiting (for example when the host cannot reach devintern.com), paste the address the browser landed on into it and press Enter.
 
-With no terminal at all (a coding agent, a script, `docker exec` without `-it`), split it in two: `devintern worker login github --no-wait` prints the URL and exits, and `devintern worker login --complete '<address>'` on the same host finishes it. See [Signing in without a terminal](./worker-setup.md#signing-in-without-a-terminal).
-
-Over SSH you can instead forward the callback port before opening the URL (mosh cannot forward ports):
-
-```bash
-ssh -N -L 17865:127.0.0.1:17865 user@host
-```
+With no terminal at all (a coding agent, a script, `docker exec` without `-it`), split it in two: `devintern worker login github --no-wait` prints the URL and exits, and `devintern worker login --complete` on the same host waits for the sign-in and finishes it. See [Signing in without a terminal](./worker-setup.md#signing-in-without-a-terminal).
 
 You can also copy `~/.devintern/state/code/.auth-session.json` from a machine where you are already signed in.
 
