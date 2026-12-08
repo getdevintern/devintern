@@ -120,14 +120,15 @@ export async function handleTaskFailure(error: unknown, attempt: TaskAttempt): P
   // Captured before the run ends so a defect report can be attached to it.
   const failedRunId = getActiveRunContext()?.id;
   const failedStep = currentRunStep();
-  // An exception reaching here is a DevIntern step failing (or the
-  // environment), unless the step that halted already classified it.
-  await finishUnfinishedRun("failed", err.message, failureFromError(err, failedStep));
-
   // A failed run may still have pushed a branch and opened a PR itself (agents
   // sometimes run `gh pr create`). Register and label it so review polling and
   // PR metadata stay correct; the run remains failed.
+  // Before the run ends, so its Linear agent session still takes the link.
   await adoptAgentCreatedChangeRequest({ taskKey });
+
+  // An exception reaching here is a DevIntern step failing (or the
+  // environment), unless the step that halted already classified it.
+  await finishUnfinishedRun("failed", err.message, failureFromError(err, failedStep));
 
   const taskPrefix = totalTasks > 1 ? `[${taskIndex + 1}/${totalTasks}] ` : "";
   console.error(`${taskPrefix}❌ Error processing ${taskKey}: ${err.message}`);

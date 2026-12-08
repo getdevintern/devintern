@@ -101,11 +101,18 @@ export function acquireTicketLocks(
   return { ok: true, locks: { release } };
 }
 
-/** Whether another run holds the ticket's lock right now. */
+/**
+ * Whether another run holds the ticket's lock right now. Read-only: taking the
+ * lock to find out could refuse a run that starts at the same moment.
+ */
 export function isTicketLocked(taskKey: string, workspaceDir: string): boolean {
-  const result = acquireTicketLocks([{ key: taskKey }], workspaceDir);
-  if (result.ok) result.locks.release();
-  return !result.ok;
+  const status = LockManager.readLockStatus(
+    ticketLocksDir(workspaceDir),
+    ticketLockFileName(taskKey),
+    // Like `acquire`, never expire a lock taken in another PID namespace.
+    { staleMs: null },
+  );
+  return status !== null && status.running !== false;
 }
 
 /** Release several lock holders together, ignoring absent ones. */

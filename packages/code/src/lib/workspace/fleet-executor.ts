@@ -23,6 +23,8 @@ import { withoutPrFlags } from "../automation/config";
 import { isAutomationsOnly } from "./worker-mode";
 import { INJECTED_CREATED_AT_ENV, PICKUP_RUN_ID_ENV } from "../state/session-pickup";
 import { actionedSourceKey } from "../task/actioned-state";
+import { reportingHeldDeferral } from "../task/agent-session-report";
+import { WORKER_REPORTS_DEFERRAL_ENV } from "../state/agent-sessions";
 import { QUEUE_CLAIM_ENV } from "./queue-failure-reason";
 import { workspaceDbPath } from "./paths";
 import { RunStore } from "../state/run-recorder";
@@ -404,8 +406,11 @@ export type FleetExecutorOptions = {
    * queue to persist the pid for interrupt recovery.
    */
   onChildSpawn?: (pid: number) => void;
-  /** Extra environment for the task subprocess. */
-  childEnv?: Record<string, string>;
+  /**
+   * The caller posts the Linear agent session thought of a deferred run;
+   * otherwise the executor does.
+   */
+  callerReportsDeferral?: boolean;
   /** Why a run was deferred before its task subprocess could start. */
   onDeferred?: (reason: "claimed" | "no_agent") => void;
   /** Called when routing picks no single repo, before the task is skipped. */
@@ -671,7 +676,7 @@ export function createGatedFleetTaskExecutor(
           }
           const childEnv = {
             ...env,
-            ...options.childEnv,
+            [WORKER_REPORTS_DEFERRAL_ENV]: "1",
             [RUN_ORIGIN_ENV]: options.runOrigin ?? "worker",
             [QUEUE_CLAIM_ENV]: options.queueClaim,
             // Always set (possibly to undefined) so a value never leaks from
@@ -717,16 +722,24 @@ export function createGatedFleetTaskExecutor(
           activeTaskWorktrees.add(worktree);
           let ok: TaskExecutionResult;
           try {
-            ok = await runTask(options.taskRef ?? taskKey, repoTaskArgs(extraArgs, repo), {
-              cwd: worktree,
+            const deferral = {
+              taskKey,
               env: childEnv,
-              signal: mergeAbortSignals(signal, options.signal),
-              isDraining: () => supervisor.isDraining(),
-              ...(options.onChildSpawn ? { onChildSpawn: options.onChildSpawn } : {}),
-              ...(options.agentSelection?.harness
-                ? { harnessPin: options.agentSelection.harness }
-                : {}),
-            });
+              dbPath: workspaceDbPath(workspaceDir),
+              callerReports: options.callerReportsDeferral,
+            };
+            ok = await reportingHeldDeferral(deferral, () =>
+              runTask(options.taskRef ?? taskKey, repoTaskArgs(extraArgs, repo), {
+                cwd: worktree,
+                env: childEnv,
+                signal: mergeAbortSignals(signal, options.signal),
+                isDraining: () => supervisor.isDraining(),
+                ...(options.onChildSpawn ? { onChildSpawn: options.onChildSpawn } : {}),
+                ...(options.agentSelection?.harness
+                  ? { harnessPin: options.agentSelection.harness }
+                  : {}),
+              }),
+            );
           } finally {
             activeTaskWorktrees.delete(worktree);
           }

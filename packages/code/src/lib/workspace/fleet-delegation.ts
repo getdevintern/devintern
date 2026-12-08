@@ -3,7 +3,7 @@
  * timer that retries delegations the poller cannot see.
  */
 
-import { AgentSessionStore, WORKER_REPORTS_DEFERRAL_ENV } from "../state/agent-sessions";
+import { AgentSessionStore } from "../state/agent-sessions";
 import { isTicketLocked } from "../task/ticket-lock";
 import { getWorkerFailover } from "../worker/failover";
 import { RunStore } from "../state/run-recorder";
@@ -70,7 +70,7 @@ export function buildFleetDelegation(options: FleetDelegationOptions) {
           {
             source: team ? `delegation:linear:${team.name}` : "delegation:linear",
             dependencyGate: source.dependencyGate,
-            childEnv: { [WORKER_REPORTS_DEFERRAL_ENV]: "1" },
+            callerReportsDeferral: true,
             ...hooks,
           },
         )(taskKey, routable),

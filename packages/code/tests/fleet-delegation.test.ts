@@ -3,19 +3,32 @@
  * repo manager, task runner, and Linear API.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "fs";
+import { existsSync, mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { saveLinearOAuthCredential } from "@devintern/task-trackers";
 
 import type { RelayEnvelope } from "../src/lib/relay/acquirer";
-import { acquireTicketLocks } from "../src/lib/task/ticket-lock";
+import { AgentSessionStore } from "../src/lib/state/agent-sessions";
+import { reportAgentSessionOutcome } from "../src/lib/task/agent-session-report";
+import { acquireTicketLocks, isTicketLocked, ticketLocksDir } from "../src/lib/task/ticket-lock";
+import {
+  cliResultToTaskResult,
+  resetWorkerFailover,
+  runWithFailover,
+  startWorkerFailover,
+} from "../src/lib/worker/failover";
+import { HARNESS_UNAVAILABLE_EXIT_CODE } from "../src/lib/worker/usage-limit-protocol";
 import type { TaskTrackerClient } from "../src/lib/trackers/client";
 import { createTaskSupervisor } from "../src/lib/worker/supervisor";
 import { parseWorkspaceConfig } from "../src/lib/workspace/config";
 import { buildFleetDelegation } from "../src/lib/workspace/fleet-delegation";
-import { createWorkspaceTaskAcquirer } from "../src/lib/workspace/fleet-executor";
+import {
+  createGatedFleetTaskExecutor,
+  createWorkspaceTaskAcquirer,
+} from "../src/lib/workspace/fleet-executor";
 import type { RepoManagerLike } from "../src/lib/workspace/fleet-executor";
+import { toRoutableTask } from "../src/lib/workspace/router";
 import { openWorkspaceState } from "../src/lib/workspace/state";
 
 const CONFIG = `
@@ -178,6 +191,64 @@ describe("fleet delegation wiring", () => {
     }
     expect(activities.at(-1)?.body).toBe("Another run holds this issue; DevIntern will retry.");
     expect(runEnvs[0]?.DEVINTERN_WORKER_REPORTS_DEFERRAL).toBe("1");
+  });
+
+  test("a polled run with a two-agent failover chain posts one deferral per retry", async () => {
+    await startWorkerFailover({ raw: "claude-code,codex", checkInstalled: false });
+    const store = new AgentSessionStore(state.dbPath);
+    store.open("session-ENG-3", "ENG-3", "");
+    const children: string[] = [];
+    // What each task child does when its agent cannot start: hold the thought
+    // and exit; real failover then starts the next agent.
+    const failingChild = async (
+      _key: string,
+      _args: string[],
+      opts: { env: Record<string, string | undefined> },
+    ) => {
+      const result = await runWithFailover(async (env) => {
+        const agent = env.AGENT_HARNESS!;
+        children.push(agent);
+        await reportAgentSessionOutcome(
+          { id: children.length, origin: "task", taskKey: "ENG-3" },
+          "deferred",
+          `${agent} could not start`,
+          { env: { ...env, TASK_TRACKER: "linear" }, dbPath: state.dbPath },
+        );
+        return HARNESS_UNAVAILABLE_EXIT_CODE;
+      }, opts.env);
+      return cliResultToTaskResult(result);
+    };
+    const execute = createGatedFleetTaskExecutor(
+      {
+        config: parseWorkspaceConfig(CONFIG),
+        workspaceDir: dir,
+        skips: state.skips,
+        repoManager,
+        runTask: failingChild,
+        isHarnessExhausted: () => false,
+      },
+      { source: "poll:linear" },
+    );
+    const routable = toRoutableTask({ key: "ENG-3", labels: ["backend"], components: [] });
+    try {
+      expect(await execute("ENG-3", routable)).toBe("deferred");
+      expect(children).toEqual(["claude-code", "codex"]);
+      expect(activities).toEqual([
+        { type: "thought", body: "Paused: codex could not start. DevIntern will retry." },
+      ]);
+    } finally {
+      resetWorkerFailover();
+      store.close();
+    }
+  });
+
+  test("checking a ticket lock does not take it", () => {
+    expect(isTicketLocked("ENG-1", dir)).toBe(false);
+    expect(existsSync(join(ticketLocksDir(dir), "ENG-1.lock"))).toBe(false);
+    const taken = acquireTicketLocks([{ key: "ENG-1" }], dir);
+    if (!taken.ok) throw new Error("lock not taken");
+    expect(isTicketLocked("ENG-1", dir)).toBe(true);
+    taken.locks.release();
   });
 
   test("reports an issue no routing rule matches", async () => {

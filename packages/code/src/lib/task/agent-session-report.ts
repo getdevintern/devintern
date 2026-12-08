@@ -4,6 +4,8 @@
  * ends. Every function is best-effort and never fails the run.
  */
 
+import { existsSync } from "fs";
+
 import { redactText } from "@devintern/utils";
 
 import { isShuttingDown } from "../cli/shutdown-state";
@@ -11,6 +13,7 @@ import {
   AgentSessionStore,
   DEFERRAL_HELD,
   DEFERRAL_POSTED,
+  heldDeferral,
   WORKER_REPORTS_DEFERRAL_ENV,
 } from "../state/agent-sessions";
 import type { AgentSession } from "../state/agent-sessions";
@@ -31,6 +34,13 @@ export interface AgentSessionReportDeps {
   env?: Record<string, string | undefined>;
   dbPath?: string;
   api?: AgentSessionApi | null;
+}
+
+export interface HeldDeferralContext {
+  taskKey: string;
+  env: Record<string, string | undefined>;
+  dbPath: string;
+  callerReports?: boolean;
 }
 
 /** First line of a failure reason, without credentials or local paths, bounded. */
@@ -143,4 +153,49 @@ export async function reportAgentSessionOutcome(
           },
     );
   });
+}
+
+/**
+ * For the worker: run one task execution and, when it ends deferred, post the
+ * thought its task runs held back. Once, however many agents failover started.
+ *
+ * @param env - The task runs' environment
+ * @param callerReports - The caller posts the thought itself
+ */
+export async function reportingHeldDeferral<T>(
+  { taskKey, env, dbPath, callerReports }: HeldDeferralContext,
+  execute: () => Promise<T>,
+): Promise<T> {
+  // Without the state database there is no agent session to report into.
+  if (callerReports || !existsSync(dbPath)) return execute();
+  const withStore = <R>(read: (store: AgentSessionStore) => R): R | undefined => {
+    let store: AgentSessionStore | undefined;
+    try {
+      store = new AgentSessionStore(dbPath);
+      return read(store);
+    } catch (error) {
+      console.warn(`⚠️  Could not update the Linear agent session: ${(error as Error).message}`);
+      return undefined;
+    } finally {
+      store?.close();
+    }
+  };
+  const pending = (store: AgentSessionStore) =>
+    store.pendingForTask(taskKey, env.DEVINTERN_WORKSPACE_TEAM ?? "");
+
+  const before = withStore((store) => pending(store)?.note);
+  const result = await execute();
+  if (result !== "deferred") return result;
+  const held = withStore((store) => {
+    const session = pending(store);
+    const body = heldDeferral(session?.note, before);
+    if (!session || !body) return undefined;
+    store.note(session.sessionId, `${DEFERRAL_POSTED}worker`);
+    return { sessionId: session.sessionId, body };
+  });
+  // `post` never throws.
+  if (held) {
+    await createAgentSessionApi(env)?.post(held.sessionId, { type: "thought", body: held.body });
+  }
+  return result;
 }

@@ -6,6 +6,7 @@ import { saveLinearOAuthCredential } from "@devintern/task-trackers";
 import type { LinearAgentActivityContent, LinearAgentPrompt } from "@devintern/task-trackers";
 
 import type { TaskPollOutcome } from "../src/lib/acquirers/task-polling";
+import { adoptAgentCreatedChangeRequest } from "../src/lib/agent/adopt-change-request";
 import { RelayAcquirer } from "../src/lib/relay/acquirer";
 import type { RelayEnvelope } from "../src/lib/relay/acquirer";
 import { createDelegationHandlers } from "../src/lib/relay/delegation-handlers";
@@ -500,6 +501,33 @@ describe("run activities", () => {
 
   test("the pull request becomes the session's external URL", async () => {
     const sessionId = await runTask("succeeded", PR_URL);
+    expect(updates).toEqual([
+      { id: sessionId, input: { externalUrls: [{ label: "Pull request", url: PR_URL }] } },
+    ]);
+  });
+
+  test("a pull request adopted after a failed run is linked too", async () => {
+    const sessionId = crypto.randomUUID();
+    const taskKey = `ENG-${sessionId.slice(0, 8)}`;
+    store.open(sessionId, taskKey, "");
+    beginRun({ origin: "task", taskKey });
+    await adoptAgentCreatedChangeRequest({
+      taskKey,
+      branch: "feature/x",
+      labels: [],
+      manager: {
+        findOpenChangeRequest: async () => ({
+          provider: "github",
+          instanceUrl: "https://github.com",
+          projectPath: "acme/webapp",
+          number: 7,
+          webUrl: PR_URL,
+        }),
+        applyLabelsToChangeRequest: async () => {},
+      },
+      record: () => {},
+    });
+    await finishTaskRun("failed", "tests failed");
     expect(updates).toEqual([
       { id: sessionId, input: { externalUrls: [{ label: "Pull request", url: PR_URL }] } },
     ]);

@@ -17,6 +17,7 @@ import type { ChangeRequestIdentity } from "../code-host/provider";
 import { PRManager } from "../code-host/manager";
 import { parsePrLabels } from "../code-host/shared";
 import { recordAgentPrFromUrl } from "../state/worker-state";
+import { reportAgentSessionPullRequest } from "../task/agent-session-report";
 
 /** Minimal manager surface, injected in tests. */
 export interface ChangeRequestAdopter {
@@ -91,6 +92,11 @@ export async function adoptAgentCreatedChangeRequest(
     } else {
       recordAgentPrFromUrl(identity.webUrl, branch, options.taskKey, identity);
     }
+
+    await reportAgentSessionPullRequest(
+      identity.webUrl,
+      identity.provider === "gitlab" ? "Merge request" : "Pull request",
+    );
 
     const noun = identity.provider === "gitlab" ? "merge request" : "pull request";
     console.log(

@@ -284,13 +284,14 @@ export class LockManager {
    *
    * @param lockDir - Directory holding the lock file
    * @param lockFileName - Lock file name (e.g. `.worker.lock`)
-   * @param options - `probes` overrides the OS liveness seams (tests)
+   * @param options - `probes` overrides the OS liveness seams (tests);
+   *                  `staleMs` is passed to {@link LockManager.probeLiveness}
    * @returns Lock status, or `null` when no lock file exists (or it is unreadable)
    */
   static readLockStatus(
     lockDir: string,
     lockFileName: string,
-    options: { probes?: LockProbes } = {},
+    options: { probes?: LockProbes; staleMs?: number | null } = {},
   ): LockStatus | null {
     const lockFilePath = join(resolve(lockDir), lockFileName);
     if (!existsSync(lockFilePath)) {
@@ -310,6 +311,7 @@ export class LockManager {
           pidNamespace,
           LockManager.heartbeatOf(lockData),
           options.probes ?? {},
+          options.staleMs,
         ),
         pid,
         ...(pidNamespace ? { pidNamespace } : {}),

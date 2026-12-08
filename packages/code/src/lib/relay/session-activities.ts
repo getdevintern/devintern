@@ -3,7 +3,7 @@
  * paired with the store update that keeps it from being posted twice.
  */
 
-import { DEFERRAL_HELD, DEFERRAL_POSTED } from "../state/agent-sessions";
+import { DEFERRAL_POSTED, heldDeferral } from "../state/agent-sessions";
 import type { AgentSessionStore } from "../state/agent-sessions";
 import type { AgentSessionApi } from "../trackers/linear/agent-session";
 
@@ -45,11 +45,7 @@ export function createSessionActivities(store: AgentSessionStore) {
       before: string | undefined,
       reason: "claimed" | "no_agent" | undefined,
     ): Promise<void> {
-      const note = store.get(sessionId)?.note;
-      const fromRun =
-        note !== before && note?.startsWith(DEFERRAL_HELD)
-          ? note.slice(note.indexOf("\n") + 1)
-          : undefined;
+      const fromRun = heldDeferral(store.get(sessionId)?.note, before);
       store.note(sessionId, `${DEFERRAL_POSTED}worker`);
       const body = fromRun ?? DEFERRAL_BODIES[reason ?? "unknown"];
       await api.post(sessionId, { type: "thought", body });
