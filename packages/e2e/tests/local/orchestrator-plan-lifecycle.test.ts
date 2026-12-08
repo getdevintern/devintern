@@ -1,7 +1,7 @@
 /**
  * Orchestrator plans end to end, offline (`docs/code/orchestrator.md`): a real
  * `devintern worker` with the deterministic agent, driven through
- * `devintern mcp`.
+ * `devintern mcp`, and once through the `devintern worker plans` subcommands.
  *
  * Dependency mode: the fixture repo is a local bare remote, so plan tasks wait
  * for the merge (`merged`). Tasks run without `--create-pr`, and a dependency
@@ -14,7 +14,8 @@
  */
 
 import { expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { listNotifications, waitForDashboardHealth } from "../../helpers/dashboard";
 import { toolJson, toolText } from "../../helpers/mcp-client";
 import { notificationRows } from "../../helpers/notification-delivery";
@@ -36,6 +37,7 @@ import {
   cliRun,
   cliRuns,
   pollCli,
+  singleJson,
   waitForSettledRun,
 } from "../../helpers/worker-cli-state";
 
@@ -331,4 +333,54 @@ cliTest(
       },
     ),
   120_000,
+);
+
+cliTest(
+  "CLI plan: propose, enqueue with direct delegation off, and wait to the end",
+  () =>
+    withPlanFixture(
+      { workspaceTomlExtra: "[mcp]\nallow_direct_delegation = false" },
+      async (worker) => {
+        const plans = async <T>(args: string[], exitCode = 0): Promise<T> => {
+          const result = await worker.runCli(["worker", "plans", ...args, "--json"]);
+          expect(result.exitCode, `${args.join(" ")}\n${result.stderr}`).toBe(exitCode);
+          return singleJson<T>(result);
+        };
+        const file = join(worker.root, "plan.json");
+        writeFileSync(file, JSON.stringify(chainPlan(worker.repoName, "CLI plan", CONTRACT)));
+
+        const { planId, ...proposed } = await plans<{ planId: string }>([
+          "propose",
+          "--file",
+          file,
+        ]);
+        expect(proposed).toEqual({ ok: true, status: "draft", warnings: [] });
+
+        expect(await plans(["enqueue", planId])).toMatchObject({
+          status: "active",
+          alreadyEnqueued: false,
+          tasks: [{ localId: "a" }, { localId: "b" }],
+        });
+        expect(await plans(["wait", planId, "--timeout", "1"])).toMatchObject({
+          reason: "timeout",
+          timedOut: true,
+          status: "active",
+        });
+
+        worker.start();
+        await worker.waitForReady();
+        expect(await plans(["wait", planId, "--timeout", "150"])).toMatchObject({
+          reason: "completed",
+          timedOut: false,
+          progress: { total: 2, done: 2 },
+          report: expect.stringContaining("# Plan report: CLI plan"),
+        });
+
+        expect(await plans(["instruct", planId, "--message", "retry a"], 1)).toMatchObject({
+          errorCode: "conflict",
+          nextSteps: [expect.objectContaining({ id: "show-plan" })],
+        });
+      },
+    ),
+  240_000,
 );

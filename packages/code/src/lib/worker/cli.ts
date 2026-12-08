@@ -626,6 +626,10 @@ async function runWorkerDaemon(args: string[]): Promise<void> {
         "  proposals           Review and apply changes proposed through `devintern mcp`",
       );
       console.log("");
+      console.log("Orchestrator plans (`devintern worker plans --help`):");
+      const { PLAN_ACTION_HELP_LINES } = await import("./plans-command");
+      for (const line of PLAN_ACTION_HELP_LINES) console.log(line);
+      console.log("");
       console.log("Read-only dashboard data (no dashboard, worker, or network needed; --json");
       console.log("prints the matching /api response body):");
       const { WORKER_READ_HELP_LINES } = await import("./dashboard-read-cli");
@@ -833,6 +837,28 @@ async function runWorkerRestartSubcommand(args: string[]): Promise<never> {
 }
 
 /**
+ * The read-only dashboard commands, and the `plans` subcommands that change or
+ * wait on a plan.
+ */
+async function runWorkerDashboardSubcommand(subcommand: string, args: string[]): Promise<never> {
+  const [action, ...actionArgs] = args;
+  if (subcommand === "plans") {
+    const { isPlanAction, runWorkerPlanAction } = await import("./plans-command");
+    if (isPlanAction(action)) {
+      if (actionArgs.includes("--json")) {
+        // stdout carries only the JSON object; route library chatter to stderr.
+        console.log = console.info = console.debug = console.error;
+      }
+      return exitAfterFlush(await runWorkerPlanAction(action, actionArgs));
+    }
+  }
+  const { isWorkerReadCommand, runWorkerReadCommand } = await import("./dashboard-read-cli");
+  // `WORKER_READ_SUBCOMMANDS` mirrors `WORKER_READ_COMMANDS`, so this always holds.
+  if (!isWorkerReadCommand(subcommand)) throw new Error(`Unknown worker command: ${subcommand}`);
+  return exitAfterFlush(runWorkerReadCommand(subcommand, args));
+}
+
+/**
  * Dispatch `devintern worker <subcommand>`.
  *
  * Each subcommand owns its argument parsing and exits on completion; the
@@ -867,10 +893,7 @@ export async function runWorkerCli(args: string[]): Promise<void> {
     return exitAfterFlush(await runWorkerServiceCommand(rest));
   }
   if (subcommand && WORKER_READ_SUBCOMMANDS.has(subcommand)) {
-    const { isWorkerReadCommand, runWorkerReadCommand } = await import("./dashboard-read-cli");
-    if (isWorkerReadCommand(subcommand)) {
-      return exitAfterFlush(runWorkerReadCommand(subcommand, rest));
-    }
+    return runWorkerDashboardSubcommand(subcommand, rest);
   }
   return runWorkerDaemon(args);
 }
