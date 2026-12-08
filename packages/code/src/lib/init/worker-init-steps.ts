@@ -820,7 +820,7 @@ async function runFlagsChecks(run: FlagsRun): Promise<InitCheck[]> {
     doctorDeps.dryRunQuery = () => Promise.reject(new Error("skipped"));
   }
   const readiness = await collectWorkerDoctorChecks(
-    { workspacePath: workspaceConfigPath(workspaceDir) },
+    { workspacePath: workspaceConfigPath(workspaceDir), noRelay: run.args.noRelay },
     { processEnv: deps.processEnv ?? process.env, probeTimeoutMs: timeoutMs, ...doctorDeps },
   );
 

@@ -20,6 +20,11 @@ import {
 } from "@devintern/task-trackers";
 
 import {
+  LINEAR_OAUTH_UNAVAILABLE,
+  LINEAR_OAUTH_UNAVAILABLE_CODE,
+  markLinearOAuthUnavailable,
+} from "./linear-oauth-availability";
+import {
   connectRequest,
   ensureRelayToken,
   relayConfigDir,
@@ -82,7 +87,10 @@ export function linearConnectMode(
 }
 
 /** The `connect linear` command for this team and workspace, for follow-up hints. */
-export function linearConnectCommand(options: LinearOAuthOptions, team = options.team): string {
+export function linearConnectCommand(
+  options: Pick<LinearOAuthOptions, "team" | "workspaceFlag">,
+  team = options.team,
+): string {
   const teamFlag = team ? ` --team ${team}` : "";
   return `devintern worker connect linear${teamFlag}${options.workspaceFlag ?? ""}`;
 }
@@ -261,11 +269,11 @@ export async function startLinearAuthorization(
   );
   if (!response.ok) {
     const error = await relayResponseError(response);
-    if (response.status === 400 && error.message.includes("unsupported action")) {
-      throw new LinearAuthorizationError(
-        `This relay does not support Linear OAuth yet. Use \`${linearConnectCommand(options)} --api-key\`.`,
-        "oauth_unsupported",
-      );
+    const unsupported = response.status === 400 && error.message.includes("unsupported action");
+    if (unsupported || response.status === 503) {
+      // A 503 can pass, so it does not prove the relay has no Linear OAuth.
+      markLinearOAuthUnavailable(currentRelayUrl(options), unsupported ? "no" : "unknown");
+      throw new LinearAuthorizationError(LINEAR_OAUTH_UNAVAILABLE, LINEAR_OAUTH_UNAVAILABLE_CODE);
     }
     throw error;
   }

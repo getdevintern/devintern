@@ -31,6 +31,7 @@ import { isolatedEnvironment } from "../../helpers/environment";
 import { cliPath } from "../../helpers/fixture-workspace";
 import { checkedCommand, command } from "../../helpers/process";
 import type { CommandResult } from "../../helpers/process";
+import { startCapabilitiesRelay } from "../../helpers/capabilities-relay";
 import { FakeSentryServer } from "../../providers/fake-sentry";
 
 const cliTest = test.skipIf(!existsSync(cliPath));
@@ -525,11 +526,15 @@ cliTest(
 );
 
 cliTest(
-  "worker connect --json without a sign-in is action_required with the sign-in step and reaches no relay",
+  "worker connect --json without a sign-in is action_required with the sign-in step and registers nothing",
   async () => {
     const fixture = new ConnectFixture();
     try {
       await fixture.bootstrap();
+      // Only a relay with Linear sign-in gets as far as asking for the DevIntern one.
+      const relay = startCapabilitiesRelay(true);
+      fixture.own(() => relay.cleanup());
+      fixture.env.WORKER_RELAY_URL = relay.url;
 
       const result = await fixture.run(["worker", "connect", "linear", "--json"]);
 

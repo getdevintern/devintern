@@ -16,6 +16,8 @@ import {
   parseLinearCallback,
 } from "../src/lib/relay/linear-oauth";
 import { describeWorkerConflicts } from "../src/lib/relay/worker-identity";
+import { resetLinearOAuthAvailability } from "../src/lib/relay/linear-oauth-availability";
+import { startMockRelay } from "./helpers/mock-linear-relay";
 
 let workspaceDir: string;
 let output: string[];
@@ -44,6 +46,7 @@ remote = "git@github.com:acme/api.git"
     },
     workspaceDir,
   );
+  resetLinearOAuthAvailability();
   output = [];
   spies = (["log", "warn", "error"] as const).map((method) =>
     spyOn(console, method).mockImplementation((...values: unknown[]) => {
@@ -63,6 +66,10 @@ function backend(
     polls?: unknown[];
     registerStatus?: number[];
     viewerStatus?: number[];
+    /** What `GET /v1/capabilities` does; defaults to Linear sign-in enabled. */
+    capabilities?: "disabled" | "older" | "timeout" | "network" | "error";
+    /** Make `linear-oauth-start` answer with this status and error. */
+    start?: { status: number; error: string };
     /** Set to make the relay support per-worker routing. */
     workerId?: string;
   } = {},
@@ -96,9 +103,29 @@ function backend(
     if (url.endsWith("/v1/worker/register") && options.workerId) {
       return Response.json({ worker: { workerId: options.workerId }, cursor: 0 });
     }
+    if (url.endsWith("/v1/capabilities")) {
+      if (options.capabilities === "older") return new Response("not found", { status: 404 });
+      if (options.capabilities === "error") return new Response("boom", { status: 500 });
+      if (options.capabilities === "network") throw new TypeError("fetch failed");
+      if (options.capabilities === "timeout") {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+        });
+      }
+      return Response.json({ linearOAuth: options.capabilities !== "disabled" });
+    }
     if (!url.endsWith("/v1/connect")) return new Response("not found", { status: 404 });
     const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
     calls.relay.push(body);
+    if (body.action === "register-source") {
+      return Response.json({
+        ingestUrl: "https://relay.test/v1/in/linear",
+        registrations: [{ kind: "source", key: "linear", createdAt: 1, lastEventAt: null }],
+      });
+    }
+    if (body.action === "linear-oauth-start" && options.start) {
+      return Response.json({ error: options.start.error }, { status: options.start.status });
+    }
     if (body.action === "linear-oauth-start") {
       return Response.json({
         authorizeUrl: `https://linear.app/oauth/authorize?state=${String(body.state)}`,
@@ -390,7 +417,187 @@ describe("devintern worker connect linear", () => {
   });
 });
 
+describe("connect linear on a relay without Linear sign-in", () => {
+  const NOT_AVAILABLE = "Linear sign-in isn't available on this relay yet";
+  const saved = process.env.LINEAR_API_KEY;
+  let webhooks: string[];
+
+  beforeEach(() => {
+    delete process.env.LINEAR_API_KEY;
+    webhooks = [];
+    // The webhook is created with the global fetch.
+    spies.push(
+      spyOn(globalThis, "fetch").mockImplementation((async (
+        _input: unknown,
+        init?: RequestInit,
+      ) => {
+        webhooks.push(String(init?.body));
+        return Response.json({
+          data: { webhookCreate: { success: true, webhook: { id: "wh-1" } } },
+        });
+      }) as typeof fetch),
+    );
+  });
+
+  afterEach(() => {
+    if (saved === undefined) delete process.env.LINEAR_API_KEY;
+    else process.env.LINEAR_API_KEY = saved;
+  });
+
+  /** The relay definitely has no Linear OAuth. */
+  const cases = [
+    ["linearOAuth false", { capabilities: "disabled" }],
+    ["an older relay (404)", { capabilities: "older" }],
+    ["an unsupported action", { start: { status: 400, error: "unsupported action" } }],
+  ] as const;
+
+  /** The relay gave no answer, so it may well have Linear OAuth. */
+  const unknownCases = [
+    ["a timeout", { capabilities: "timeout" }],
+    ["a network error", { capabilities: "network" }],
+    ["a 500 from capabilities", { capabilities: "error" }],
+    ["a 503 from the start", { start: { status: 503, error: "not configured" } }],
+  ] as const;
+
+  /** A failed run that registered neither a relay source nor a Linear webhook. */
+  async function expectRefused(options: Parameters<typeof backend>[0], code: string) {
+    const { fetchImpl, calls } = backend(options);
+
+    const run = await runJson(["--no-wait"], fetchImpl);
+
+    expect(run.code).toBe(1);
+    expect(run.doc).toMatchObject({ result: "failure", code });
+    expect(run.doc.error).toContain("devintern worker connect linear --workspace");
+    expect(run.doc.error).toContain("--api-key");
+    expect(run.doc.nextSteps).toBeUndefined();
+    expect(calls.relay.map((body) => body.action)).not.toContain("register-source");
+    expect(webhooks).toHaveLength(0);
+    expect(loadPendingLinearAuthorization(workspaceDir)).toBeNull();
+    return run.doc.error as string;
+  }
+
+  test.each(cases)(
+    "%s fails with linear_oauth_unavailable without a key",
+    async (_name, options) => {
+      const error = await expectRefused(options, "linear_oauth_unavailable");
+
+      expect(error).toStartWith(`${NOT_AVAILABLE}. Set LINEAR_API_KEY and run`);
+    },
+  );
+
+  test.each(cases)("%s registers the webhook with LINEAR_API_KEY", async (_name, options) => {
+    process.env.LINEAR_API_KEY = "lin_api_set";
+    const { fetchImpl, calls } = backend(options);
+
+    const { code, doc } = await runJson([], fetchImpl);
+
+    expect(code).toBe(0);
+    expect(doc.result).toBe("connected");
+    expect(doc.warnings).toEqual([
+      `${NOT_AVAILABLE}; registering a webhook with LINEAR_API_KEY instead.`,
+    ]);
+    expect(calls.relay.map((body) => body.action)).toContain("register-source");
+    expect(webhooks).toHaveLength(1);
+    expect(output.join("\n")).not.toContain("lin_api_set");
+  });
+
+  describe.each(["", "lin_api_set"])("with LINEAR_API_KEY=%p", (key) => {
+    test.each(unknownCases)(
+      "%s asks to retry and registers nothing",
+      async (_name, options) => {
+        if (key) process.env.LINEAR_API_KEY = key;
+
+        const error = await expectRefused(options, "linear_oauth_unknown");
+
+        expect(error).toStartWith("Could not check whether this relay offers Linear sign-in.");
+        expect(error).toContain("Try again later");
+      },
+      15_000,
+    );
+  });
+
+  test.each([...cases, ...unknownCases])(
+    "%s keeps a saved OAuth connection instead of registering a webhook",
+    async (_name, options) => {
+      await runJson([], backend().fetchImpl);
+      expect(loadLinearOAuthCredential({ workspaceDir })).not.toBeNull();
+      resetLinearOAuthAvailability();
+      process.env.LINEAR_API_KEY = "lin_api_set";
+      const { fetchImpl, calls } = backend(options);
+
+      const { code, doc } = await runJson([], fetchImpl);
+
+      expect(code).toBe(1);
+      expect(doc.error).toContain("A Linear OAuth connection is already saved");
+      expect(calls.relay.map((body) => body.action)).not.toContain("register-source");
+      expect(webhooks).toHaveLength(0);
+    },
+    15_000,
+  );
+
+  test("a signed-out run without a key still says sign-in is unavailable", async () => {
+    let stdout = "";
+    const code = await runWorkerConnectCommand(["linear", "--json"], {
+      workspaceDir,
+      relayUrl: "https://relay.test",
+      fetchImpl: backend({ capabilities: "disabled" }).fetchImpl,
+      getAccessToken: async () => {
+        throw new Error("Not authenticated");
+      },
+      writeStdout: (text) => {
+        stdout += text;
+      },
+      writeStderr: () => {},
+    });
+
+    expect(code).toBe(1);
+    expect(JSON.parse(stdout).code).toBe("linear_oauth_unavailable");
+  });
+
+  test("a takeover step after the fallback keeps --api-key", async () => {
+    process.env.LINEAR_API_KEY = "lin_api_set";
+    const { fetchImpl } = backend({ capabilities: "disabled", workerId: `wkr_${"a".repeat(32)}` });
+    const conflicted = (async (input: unknown, init?: RequestInit) =>
+      String(input).endsWith("/v1/worker/register")
+        ? Response.json({
+            worker: { workerId: `wkr_${"a".repeat(32)}` },
+            cursor: 0,
+            conflicts: [
+              {
+                kind: "source",
+                key: "linear",
+                ownerWorkerId: `wkr_${"b".repeat(32)}`,
+                ownerLabel: "other-host",
+                lastSeenAt: 1_700_000_000_000,
+              },
+            ],
+          })
+        : fetchImpl(input as string, init)) as typeof fetch;
+
+    const { doc } = await runJson([], conflicted);
+
+    expect(doc.nextSteps[0].command).toStartWith(
+      "devintern worker connect linear --api-key --takeover --json",
+    );
+  });
+
+  test("--status still finishes an authorization already started", async () => {
+    await runJson(["--no-wait"], backend().fetchImpl);
+    resetLinearOAuthAvailability();
+
+    const done = await runJson(["--status"], backend({ capabilities: "disabled" }).fetchImpl);
+
+    expect(done.doc.result).toBe("connected");
+  });
+});
+
 describe("worker doctor with Linear OAuth", () => {
+  let relay: ReturnType<typeof startMockRelay>;
+  beforeEach(() => {
+    relay = startMockRelay("available");
+  });
+  afterEach(() => relay.stop());
+
   const doctor = (probeError?: Error) =>
     collectWorkerDoctorChecks(
       { offline: !probeError },
@@ -398,7 +605,7 @@ describe("worker doctor with Linear OAuth", () => {
         probeCredentials: async () => {
           if (probeError) throw probeError;
         },
-        processEnv: {},
+        processEnv: { WORKER_RELAY_URL: relay.url },
         resolveWorkspaceDir: () => workspaceDir,
         checkHarness: async () => ({ id: "harness", label: "Agent", status: "ok" }),
         checkSandbox: async () => ({ id: "sandbox", label: "Sandbox", status: "ok" }),
@@ -528,7 +735,7 @@ describe("takeover next step after a Linear ownership conflict", () => {
     const { fetchImpl } = backend({ workerId: `wkr_${"a".repeat(32)}` });
     return (async (input: unknown, init?: RequestInit) => {
       const url = String(input);
-      const body = url.includes("/v1/") ? JSON.parse(String(init?.body)) : {};
+      const body = url.includes("/v1/") && init?.body ? JSON.parse(String(init.body)) : {};
       if (at === "identity" && url.endsWith("/v1/worker/register") && !body.takeover) {
         return Response.json({
           worker: { workerId: `wkr_${"a".repeat(32)}` },

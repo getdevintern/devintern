@@ -19,6 +19,8 @@ import {
   defaultTaskQuery,
   isDefaultTaskQuery,
 } from "../trackers/capabilities";
+import { linearOAuthAvailability } from "../relay/linear-oauth-availability";
+import { resolveRelayUrl } from "../relay/state";
 import { trackerRequiredEnv } from "../trackers/manager";
 import { Utils } from "../utils";
 import { detectCheckoutBranches } from "../workspace/checkout-branches";
@@ -199,14 +201,18 @@ function readExistingWorkspace(workspaceDir: string):
 }
 
 /**
- * With `--no-relay` Linear cannot be connected after setup, so the API key is
- * required unless every source already has a credential.
+ * Without Linear sign-in (`--no-relay`, or a relay that lacks it) Linear cannot
+ * be connected after setup, so the API key is required unless every source
+ * already has a credential.
  */
-function needsLinearApiKey(
+async function linearKeyRequired(
+  tracker: string | undefined,
+  args: { noRelay?: boolean },
   credentialEnv: Env,
   existing: WorkspaceConfig | undefined,
   workspaceDir: string,
-): boolean {
+): Promise<boolean> {
+  if (tracker !== "linear" || credentialEnv.LINEAR_API_KEY) return false;
   const teams = existing?.teams.filter((team) => team.tracker === "linear") ?? [];
   const sources =
     teams.length > 0
@@ -218,7 +224,9 @@ function needsLinearApiKey(
             DEVINTERN_WORKSPACE_TEAM: undefined,
           },
         ];
-  return sources.some((env) => !resolveLinearAuth(env));
+  if (sources.every((env) => resolveLinearAuth(env))) return false;
+  const relayUrl = resolveRelayUrl(credentialEnv);
+  return !(await linearOAuthAvailability(relayUrl, { noRelay: args.noRelay }));
 }
 
 /** Every missing flag and tracker variable, in one list. */
@@ -226,7 +234,7 @@ function missingInputs(
   tracker: string | undefined,
   taskQuery: string | undefined,
   credentialEnv: Env,
-  linearKeyRequired: () => boolean,
+  linearKeyRequired: boolean,
 ): string[] {
   const missing: string[] = [];
   if (!tracker) missing.push("--tracker");
@@ -235,7 +243,7 @@ function missingInputs(
     for (const key of trackerRequiredEnv(tracker)) {
       if (credentialEnv[key]) continue;
       // Linear can be connected with OAuth after setup: the checks ask for that.
-      if (key !== "LINEAR_API_KEY" || linearKeyRequired()) missing.push(key);
+      if (key !== "LINEAR_API_KEY" || linearKeyRequired) missing.push(key);
     }
   }
   return missing;
@@ -575,7 +583,7 @@ export async function planQuery(
     tracker,
     taskQuery,
     credentialEnv,
-    () => args.noRelay === true && needsLinearApiKey(credentialEnv, existing, ctx.workspaceDir),
+    await linearKeyRequired(tracker, args, credentialEnv, existing, ctx.workspaceDir),
   );
   if (missing.length > 0) return missingInputFailure(tracker, missing);
   if (fallbackQuery) notes.push(fallbackQueryNote(tracker!, fallbackQuery));
