@@ -40,9 +40,13 @@ import {
 } from "../src/lib/observability/dashboard-api";
 import type { ApiResponse } from "../src/lib/observability/dashboard-api";
 import { handleOverview } from "../src/lib/observability/dashboard-overview";
+import { DashboardPlans } from "../src/lib/observability/dashboard-plans";
 import { harnessLogFileName, harnessLogsDir } from "../src/lib/observability/harness-logs";
 import { handleQueuedWork } from "../src/lib/observability/queued-work";
+import { enqueuePlan } from "../src/lib/plans/enqueue-plan";
+import { proposePlan } from "../src/lib/plans/propose-plan";
 import { InjectedTaskStore } from "../src/lib/state/injected-tasks";
+import { PlanStore } from "../src/lib/state/plans";
 import { RunStore } from "../src/lib/state/run-recorder";
 import { ScheduledRetryStore } from "../src/lib/state/run-retry";
 import { WorkerState } from "../src/lib/state/worker-state";
@@ -775,6 +779,176 @@ describe("devintern worker runs on a read-only state directory", () => {
     const body = JSON.parse(stdout);
     expect(body.run.id).toBe(id);
     expect(stdout).toBe(`${JSON.stringify(body)}\n`);
+  });
+});
+
+const PLAN_BRIEF =
+  "## Goal\nAdd retries to the checkout client.\n\nKeep the change inside the checkout module and " +
+  "follow the existing error handling style. Add tests next to the code you change and keep the " +
+  "diff small enough that a reviewer can read it in one sitting without context from this chat.\n\n" +
+  "## Acceptance\n- covered by a test\n";
+
+/** An enqueued two-task plan with one open question; returns its id. */
+function seedPlan(workspaceDir: string): string {
+  const proposal = proposePlan(
+    workspaceDir,
+    {
+      title: "Retries",
+      goal: "Retry checkout",
+      contract: Array.from({ length: 12 }, (_, i) => `Rule ${i + 1}.`).join("\n"),
+      tasks: [
+        { localId: "a", title: "First", brief: PLAN_BRIEF, repo: "web" },
+        { localId: "b", title: "Second", brief: PLAN_BRIEF, repo: "web", dependsOn: ["a"] },
+      ],
+    },
+    "cli",
+  );
+  if (!proposal.ok) throw new Error(proposal.errors.join("; "));
+  const planId = proposal.plan.id;
+  const enqueued = enqueuePlan({ workspaceDir, planId, actor: "tester" });
+  if (!enqueued.ok) throw new Error(enqueued.error);
+  const plans = new PlanStore(workspaceDbPath(workspaceDir));
+  plans.supervision().addQuestion({
+    planId,
+    taskKey: enqueued.tasks[0]!.taskKey,
+    question: "Retry on 429 too?",
+    options: ["Yes", "No"],
+    askedBy: "supervisor",
+  });
+  plans.close();
+  return planId;
+}
+
+describe("devintern worker plans", () => {
+  let workspaceDir: string;
+  let savedWorkspaceEnv: string | undefined;
+
+  beforeEach(() => {
+    workspaceDir = mkdtempSync(join(tmpdir(), "worker-read-plans-"));
+    savedWorkspaceEnv = process.env.DEVINTERN_WORKSPACE_DIR;
+    process.env.DEVINTERN_WORKSPACE_DIR = workspaceDir;
+    writeFileSync(join(workspaceDir, "workspace.toml"), WORKSPACE_TOML);
+    setSystemTime(new Date("2026-11-17T12:00:00Z"));
+  });
+
+  afterEach(() => {
+    setSystemTime();
+    if (savedWorkspaceEnv === undefined) delete process.env.DEVINTERN_WORKSPACE_DIR;
+    else process.env.DEVINTERN_WORKSPACE_DIR = savedWorkspaceEnv;
+    rmSync(workspaceDir, { recursive: true, force: true });
+  });
+
+  function route(path: string, query = ""): unknown {
+    const plans = new DashboardPlans(workspaceDir);
+    return wire(plans.routeGet(path, new URLSearchParams(query))!);
+  }
+
+  test("--json prints exactly the plan route bodies", () => {
+    const id = seedPlan(workspaceDir);
+    const list = run("plans", ["--json"]);
+    expect(list.stderr).toBe("");
+    expect(JSON.parse(list.stdout)).toEqual(route("/api/plans"));
+    expect(JSON.parse(list.stdout).plans).toHaveLength(1);
+    expect(JSON.parse(run("plans", ["--status", "draft", "--json"]).stdout)).toEqual(
+      route("/api/plans", "status=draft"),
+    );
+    const detail = run("plans", ["show", id, "--json"]);
+    expect(detail.code).toBe(0);
+    expect(JSON.parse(detail.stdout)).toEqual(route(`/api/plans/${id}`));
+    expect(JSON.parse(detail.stdout).tasks).toHaveLength(2);
+  });
+
+  test("human output lists plans and shows one with its open question", () => {
+    const id = seedPlan(workspaceDir);
+    const list = run("plans", []);
+    expect(list.code).toBe(0);
+    expect(list.stdout).toContain("ID");
+    expect(list.stdout).toMatch(new RegExp(`${id}\\s+active\\s+0/2 done\\s+1 open\\s+Retries`));
+
+    const detail = run("plans", ["show", id]);
+    expect(detail.code).toBe(0);
+    for (const text of [
+      `Plan ${id}: Retries`,
+      "Status:     active",
+      "Retry checkout",
+      "Open questions (1):",
+      "[a] Retry on 429 too?",
+      "- Yes",
+      "- No",
+      "a  [pending] First  (web)",
+      "b  [pending] Second  (web)",
+      "After: a",
+      "Rule 8.",
+      "4 more line(s) (--json)",
+      "proposed by cli",
+    ]) {
+      expect(detail.stdout).toContain(text);
+    }
+    expect(detail.stdout).not.toContain("Rule 9.");
+  });
+
+  test("an invalid --status names the flag; an unknown or malformed id is not_found", () => {
+    seedPlan(workspaceDir);
+    const status = run("plans", ["--status", "bogus"]);
+    expect(status.code).toBe(1);
+    expect(status.stdout).toBe("");
+    expect(status.stderr).toContain("--status must be one of draft, active, completed, cancelled");
+    expect(status.stderr).toContain("devintern worker plans --help");
+
+    for (const id of ["plan_abc123", "nope", "plan_abc123/cancel"]) {
+      const json = run("plans", ["show", id, "--json"]);
+      expect(json.code).toBe(1);
+      expect(json.stderr).toContain(`plan ${id} not found`);
+      expect(JSON.parse(json.stdout)).toEqual({
+        error: `plan ${id} not found`,
+        errorCode: "not_found",
+        nextSteps: [expect.objectContaining({ id: "list-plans" })],
+      });
+      const text = run("plans", ["show", id]);
+      expect({ code: text.code, stdout: text.stdout }).toEqual({ code: 1, stdout: "" });
+    }
+  });
+
+  test("a workspace without a database has no plans, and nothing is created", () => {
+    const list = run("plans", ["--json"]);
+    expect(list.code).toBe(0);
+    expect(JSON.parse(list.stdout)).toEqual({ plans: [] });
+    expect(run("plans", []).stdout).toBe("No plans.\n");
+    expect(run("plans", ["show", "plan_abc123"]).stderr).toContain("plan plan_abc123 not found");
+    expect(existsSync(workspaceStateDir(workspaceDir))).toBe(false);
+  });
+
+  test("a database without plan tables has no plans", () => {
+    const runs = new RunStore(workspaceDbPath(workspaceDir));
+    runs.createRun({ origin: "task", taskKey: "PROJ-1" });
+    runs.close();
+    expect(JSON.parse(run("plans", ["--json"]).stdout)).toEqual({ plans: [] });
+  });
+
+  test("never writes the state directory, even when it is read-only", () => {
+    const id = seedPlan(workspaceDir);
+    const stateDir = workspaceStateDir(workspaceDir);
+    // Keep a connection open so the WAL and shm files exist, as with a live worker.
+    const holder = new Database(workspaceDbPath(workspaceDir));
+    holder.query("SELECT count(*) FROM plans").get();
+    try {
+      for (const name of readdirSync(stateDir)) chmodSync(join(stateDir, name), 0o444);
+      chmodSync(stateDir, 0o555);
+      const before = snapshotStateDir(stateDir);
+      for (const args of [["--json"], ["show", id, "--json"], [], ["show", id]]) {
+        const result = run("plans", args);
+        expect({ args, code: result.code, stderr: result.stderr }).toEqual({
+          args,
+          code: 0,
+          stderr: "",
+        });
+      }
+      expect(snapshotStateDir(stateDir)).toEqual(before);
+    } finally {
+      chmodSync(stateDir, 0o755);
+      for (const name of readdirSync(stateDir)) chmodSync(join(stateDir, name), 0o644);
+      holder.close();
+    }
   });
 });
 

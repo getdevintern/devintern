@@ -128,7 +128,7 @@ export class FakeGitHubPulls {
   }
 
   /** Removing a label the PR lacks is a 404 the client tolerates. */
-  private isExpected404(entry: FakeGitHubPullsRequest): boolean {
+  protected isExpected404(entry: FakeGitHubPullsRequest): boolean {
     return entry.method === "DELETE" && entry.path.includes("/labels/");
   }
 

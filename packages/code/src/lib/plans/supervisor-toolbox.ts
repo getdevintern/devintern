@@ -1,7 +1,8 @@
 /**
  * What a supervisor turn may do to its plan, applied directly and recorded as
  * plan events with the reason: retry a failed task, amend a pending task's
- * brief, add a dependency, append a small fix-up task, amend the contract.
+ * brief, add a dependency, append a small fix-up task, amend the contract, or
+ * accept a conformance verdict as needing no change.
  *
  * Everything else is refused and becomes an open question for a person: a
  * tool outside this set (cancelling a running task, changing config, closing
@@ -22,6 +23,7 @@ import { enqueueInjectedTask, InjectedTaskDependencyError } from "../workspace/i
 import { workspaceDbPath } from "../workspace/paths";
 import { InjectedTaskEditError, updateInjectedTask } from "../workspace/task-update";
 import { planTaskIdempotencyKey } from "./enqueue-plan";
+import { CONFORMANCE_VERDICT_EVENT, parseStoredVerdict } from "./conformance";
 import { composeTaskBody } from "./plan-brief";
 import { loadPlanPolicy } from "./plan-policy";
 import type { PlanPolicy } from "./plan-policy";
@@ -49,6 +51,12 @@ export interface ToolboxOptions {
   now?: () => number;
   /** A review turn: it only reads the plan, every tool call is declined (no question is raised). */
   readOnly?: boolean;
+  /** Review gaps this turn is about: a question on one of them can simply be accepted. */
+  gaps?: {
+    taskKeys: ReadonlySet<string>;
+    /** The turn is about nothing else, so a question naming no task is about them too. */
+    only: boolean;
+  };
 }
 
 /** Why a tool outside the safe set is not applied. */
@@ -83,6 +91,8 @@ export class SupervisorToolbox {
   asked = 0;
   /** Calls it refused. */
   refused = 0;
+  /** Task keys whose conformance gaps it accepted: a decision, but not a change. */
+  readonly accepted = new Set<string>();
   private readonly actor: string;
 
   constructor(private readonly options: ToolboxOptions) {
@@ -121,7 +131,7 @@ export class SupervisorToolbox {
     }
     try {
       const outcome = this.dispatch(name, parsed.data as never);
-      if (outcome.ok && name !== "ask_question") this.applied += 1;
+      if (outcome.ok && name !== "ask_question" && name !== "accept_verdict") this.applied += 1;
       return outcome;
     } catch (error) {
       if (error instanceof ToolError && error.refused)
@@ -142,6 +152,8 @@ export class SupervisorToolbox {
         return this.addTask(input);
       case "amend_contract":
         return this.amendContract(input);
+      case "accept_verdict":
+        return this.acceptVerdict(input);
       case "ask_question":
         return this.askQuestion(input);
     }
@@ -186,6 +198,7 @@ export class SupervisorToolbox {
     question: string;
     options?: readonly string[];
     taskKey?: string;
+    acceptance?: PlanQuestion["acceptance"];
   }): { question: PlanQuestion; created: boolean } {
     const result = this.withPlans((plans) => {
       const added = plans
@@ -500,10 +513,34 @@ export class SupervisorToolbox {
     }
   }
 
+  private acceptVerdict(input: { task: string; reason: string }): ToolOutcome {
+    return this.withPlans((plans) => {
+      const { tasks } = this.loadPlan(plans);
+      const task = this.resolveTask(tasks, input.task);
+      const latest = plans
+        .eventsOfKind(this.options.planId, CONFORMANCE_VERDICT_EVENT)
+        .filter((event) => event.detail.taskKey === task.taskKey)
+        .at(-1);
+      const verdict = latest ? parseStoredVerdict(latest)?.verdict : undefined;
+      if (!verdict || verdict === "conforms") {
+        throw new ToolError(`${task.localId} has no conformance gaps to accept`);
+      }
+      this.event(plans, "supervisor_accept_verdict", {
+        taskKey: task.taskKey,
+        localId: task.localId,
+        verdict,
+        reason: input.reason,
+      });
+      this.accepted.add(task.taskKey);
+      return { ok: true as const, message: `${task.localId}'s review gaps were accepted` };
+    });
+  }
+
   private askQuestion(input: {
     planId: string;
     question: string;
     options?: string[];
+    acceptOption?: string;
     task?: string;
   }): ToolOutcome {
     if (input.planId !== this.options.planId) {
@@ -516,7 +553,15 @@ export class SupervisorToolbox {
       ? this.withPlans((plans) => this.resolveTask(plans.tasks(this.options.planId), input.task!))
           .taskKey
       : undefined;
+    const { acceptOption } = input;
+    if (acceptOption !== undefined && !input.options?.includes(acceptOption)) {
+      throw new ToolError("acceptOption must be one of the options");
+    }
+    const { gaps } = this.options;
+    const aboutGaps = taskKey ? gaps?.taskKeys.has(taskKey) : gaps?.only;
     const { question, created } = this.recordQuestion({
+      // Without a named option, "accept" may be approving what the supervisor proposed.
+      ...(aboutGaps && acceptOption ? { acceptance: { option: acceptOption } } : {}),
       question: input.question,
       ...(input.options ? { options: input.options } : {}),
       ...(taskKey ? { taskKey } : {}),

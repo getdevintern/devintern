@@ -4,7 +4,7 @@ sidebarLabel: "Dashboard assistant"
 description: "Use when you want to chat with an agent in the worker dashboard to configure the workspace and automations or ask about runs and PRs, or when the assistant is disabled or paused."
 section: "Automation"
 order: 4.1
-dateModified: 2026-12-03
+dateModified: 2026-12-08
 ---
 
 # Dashboard Assistant
@@ -26,6 +26,12 @@ An empty chat offers a few starter prompts. Some practical requests:
 | Hand off work          | "Create a task to fix the flaky checkout test in web-app."                 |
 
 The assistant proposes configuration changes and tasks as cards you review and apply. It never needs your tokens: when a tracker or repository needs credentials, it tells you which credentials are missing and points you to `devintern worker connect`.
+
+## Attach files
+
+Attach specs, documents, logs, or screenshots with the paperclip button in the chat or the Orchestrator composer, or paste a screenshot into the message. A message needs some text and takes up to 10 files, 10 MB each and 25 MB together. The files are kept in `~/.devintern/assistant/uploads/`, outside your repositories.
+
+The workers that implement a task do not see the chat. The assistant names the files a task or plan needs in its description, brief, or contract, and each of those tasks gets its own copy. Check for the file path on the proposal before you apply it.
 
 ## What it can do
 

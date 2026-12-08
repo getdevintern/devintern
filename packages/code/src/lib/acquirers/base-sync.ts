@@ -117,7 +117,7 @@ export interface BaseSyncSettings {
   quietPeriodSeconds?: number;
   maxConcurrentBaseSyncs?: number | (() => number);
   runStore?: Pick<RunStore, "createRun" | "finishRun">;
-  harness?: string | (() => string | undefined);
+  harness?: string | ((repo: string) => string | undefined);
   now?: () => number;
 }
 
@@ -443,7 +443,9 @@ export class BaseSyncScheduler {
           prNumber: run.prNumber,
           prUrl: `https://github.com/${run.repo}/pull/${run.prNumber}`,
           branch: run.branch,
-          harness: runHarnessForRecording(typeof harness === "function" ? harness() : harness),
+          harness: runHarnessForRecording(
+            typeof harness === "function" ? harness(run.repo) : harness,
+          ),
           attempt,
         }) ?? null
       );

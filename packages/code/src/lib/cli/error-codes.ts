@@ -1,7 +1,7 @@
 /**
  * Stable error codes for the delegation and queue commands (`worker add`,
  * `worker wait`, `worker task show|update`, `worker cancel`,
- * `worker harness clear-limit`, `worker runs show|logs|artifacts`) and the
+ * `worker harness clear-limit`, `worker runs show|logs|artifacts`, `worker plans show`) and the
  * `devintern mcp` tools that wrap them.
  *
  * A failure carries one {@link ErrorCode} and its {@link NextStep}s, so a
@@ -105,10 +105,14 @@ export const ERROR_CODES = {
     nextStep: "Enqueue without `--after`, or fix the workspace setting the message names.",
   },
   not_found: {
-    meaning: "No ad-hoc task, run, log, or artifact with that key or id.",
+    meaning: "No ad-hoc task, run, log, artifact, or plan with that key or id.",
     nextStep:
-      "List what exists with `devintern worker queue --json` or `devintern worker runs --json`.",
-    steps: (ctx, { missing }) => [missing === "run" ? listRunsStep(ctx) : listTasksStep(ctx)],
+      "List what exists with `devintern worker queue --json`, `devintern worker runs --json`, " +
+      "or `devintern worker plans --json`.",
+    steps: (ctx, { missing }) => {
+      if (missing === "plan") return [listPlansStep(ctx)];
+      return [missing === "run" ? listRunsStep(ctx) : listTasksStep(ctx)];
+    },
   },
   not_pending: {
     meaning: "The task is no longer pending (running or settled), so it cannot be edited.",
@@ -280,6 +284,14 @@ function listRunsStep(ctx: StepContext): NextStep {
   };
 }
 
+function listPlansStep(ctx: StepContext): NextStep {
+  return {
+    id: "list-plans",
+    message: "List orchestrator plans and their ids.",
+    command: workerCommand(ctx, "plans --json"),
+  };
+}
+
 function doctorStep(ctx: StepContext): NextStep {
   return {
     id: "doctor",
@@ -301,7 +313,7 @@ export interface StepSubject {
   /** The task the failure is about. */
   taskKey?: string;
   /** What was not found (`not_found`). */
-  missing?: "task" | "run";
+  missing?: "task" | "run" | "plan";
   /** The command that failed, for `--help` (`worker add`, `worker wait`, ...). */
   command?: string;
 }

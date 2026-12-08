@@ -1,31 +1,22 @@
 import { useRef, useState } from "react";
-import type { ChangeEvent, ClipboardEvent, FormEvent, KeyboardEvent, Ref } from "react";
-import { CircleCheck, Info, Paperclip, Send, X } from "lucide-react";
+import type { ClipboardEvent, FormEvent, KeyboardEvent, Ref } from "react";
+import { CircleCheck, Info, Send, X } from "lucide-react";
 
+import { AttachButton, AttachmentList } from "@/components/Attachments";
 import { Button } from "@/components/ui/button";
 import { AdvancedTaskOptions } from "@/components/NewTaskAdvancedOptions";
 import {
-  attachmentsError,
   buildCreateTaskInput,
   emptyTaskDraft,
   fixedTeamsByRepo,
-  formatBytes,
   isSubmitShortcut,
   isTaskDraftDirty,
-  MAX_TASK_ATTACHMENT_BYTES,
-  MAX_TASK_ATTACHMENTS,
   MAX_TASK_BODY_CHARS,
   newIdempotencyKey,
   taskDraftError,
   teamChoices,
 } from "@/components/new-task-draft";
-import type {
-  DraftAttachment,
-  FixedTeams,
-  TaskDraft,
-  TaskLineage,
-  TaskPrefill,
-} from "@/components/new-task-draft";
+import type { FixedTeams, TaskDraft, TaskLineage, TaskPrefill } from "@/components/new-task-draft";
 import {
   Dialog,
   DialogContent,
@@ -51,6 +42,13 @@ import { usePoll, WORKSPACE_URL } from "@/lib/api";
 import type { RunsResponse } from "@/lib/api";
 import type { WorkspaceResponse } from "@/lib/api-workspace";
 import { RUNS_HASH, runHash } from "@/lib/routes";
+import {
+  attachmentsError,
+  formatBytes,
+  MAX_TASK_ATTACHMENT_BYTES,
+  MAX_TASK_ATTACHMENTS,
+  pastedFiles,
+} from "@/lib/attachments";
 import { cn } from "@/lib/utils";
 
 const DISCARD_PROMPT = "Discard this task draft?";
@@ -102,46 +100,17 @@ export function NewTaskForm({
   taskOptions,
 }: NewTaskFormProps) {
   const formRef = useRef<HTMLFormElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  // Stable React keys for attached files (the same file may be attached twice).
-  const fileKeys = useRef(new WeakMap<DraftAttachment, number>());
-  const nextFileKey = useRef(0);
-  const fileKey = (file: DraftAttachment) => {
-    let key = fileKeys.current.get(file);
-    if (key === undefined) {
-      key = ++nextFileKey.current;
-      fileKeys.current.set(file, key);
-    }
-    return key;
-  };
   const attachments = draft.attachments ?? [];
   const addFiles = (files: readonly File[]) => {
     if (files.length === 0) return;
     onDraftChange({ ...draft, attachments: [...attachments, ...files] });
   };
-  const onFilesPicked = (event: ChangeEvent<HTMLInputElement>) => {
-    addFiles(Array.from(event.target.files ?? []));
-    // Allow picking the same file again after removing it.
-    event.target.value = "";
-  };
   // A pasted screenshot becomes an attachment instead of being dropped.
   const onBodyPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
-    const files = Array.from(event.clipboardData.files);
+    const files = pastedFiles(event.clipboardData);
     if (files.length === 0) return;
     event.preventDefault();
-    addFiles(
-      files.map((file, index) =>
-        file.name && file.name !== "image.png"
-          ? file
-          : new File(
-              [file],
-              `pasted-${Date.now()}-${index + 1}.${file.type.split("/")[1] || "png"}`,
-              {
-                type: file.type,
-              },
-            ),
-      ),
-    );
+    addFiles(files);
   };
   const removeAttachment = (index: number) =>
     onDraftChange({ ...draft, attachments: attachments.filter((_, at) => at !== index) });
@@ -292,56 +261,14 @@ export function NewTaskForm({
               {attachments.length} / {MAX_TASK_ATTACHMENTS}
             </span>
           </div>
-          <input
-            ref={fileInputRef}
-            id="new-task-files"
-            type="file"
-            multiple
-            className="sr-only"
-            onChange={onFilesPicked}
-            disabled={submitting}
-          />
-          {attachments.length > 0 ? (
-            <ul className="flex flex-col gap-1" aria-label="Attached files">
-              {attachments.map((file, index) => (
-                <li
-                  key={fileKey(file)}
-                  className="flex items-center gap-2 rounded-md border border-border px-2 py-1 text-xs"
-                >
-                  <Paperclip
-                    className="size-3.5 shrink-0 text-muted-foreground"
-                    aria-hidden="true"
-                  />
-                  <span className="min-w-0 flex-1 truncate font-mono">{file.name}</span>
-                  <span className="shrink-0 text-subtle-foreground tabular-nums">
-                    {formatBytes(file.size)}
-                  </span>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-sm"
-                    className="size-6"
-                    onClick={() => removeAttachment(index)}
-                    disabled={submitting}
-                    aria-label={`Remove ${file.name}`}
-                  >
-                    <X aria-hidden="true" />
-                  </Button>
-                </li>
-              ))}
-            </ul>
-          ) : null}
+          <AttachmentList files={attachments} disabled={submitting} onRemove={removeAttachment} />
           <div>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => fileInputRef.current?.click()}
+            <AttachButton
+              id="new-task-files"
+              label="Attach files"
               disabled={submitting || attachments.length >= MAX_TASK_ATTACHMENTS}
-            >
-              <Paperclip aria-hidden="true" />
-              Attach files
-            </Button>
+              onAdd={addFiles}
+            />
           </div>
           <FieldDescription>
             Screenshots, logs, or specs the agent should look at. They are saved with the task, not

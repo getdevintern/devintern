@@ -3,7 +3,6 @@ import { createGitHubCiProvider } from "../code-host/github/ci-provider";
 import { parseEnvInteger } from "../config/env-integer";
 import { RunStore } from "../state/run-recorder";
 import { settleInProgressCiFixRun } from "../state/orphaned-follow-ups";
-import type { MergeStateAnswer } from "../dependencies/gate";
 import type { TaskExecutionResult } from "../acquirers/task-polling";
 import type {
   ConflictWindowStatus,
@@ -108,13 +107,31 @@ export function fleetGitHubTokenForRepo(
   workspaceDir: string,
   slug: string,
 ): string | undefined {
-  const repo = config.repos.find(
+  const repo = findRepoBySlug(config, slug);
+  if (!repo) return process.env.GITHUB_TOKEN;
+  return buildFleetEventEnv(config, repo, workspaceDir).GITHUB_TOKEN;
+}
+
+function findRepoBySlug(config: WorkspaceConfig, slug: string) {
+  return config.repos.find(
     (candidate) =>
       (candidate.env.GITHUB_REPO ?? gitHubSlugFromRemote(candidate.remote))?.toLowerCase() ===
       slug.toLowerCase(),
   );
-  if (!repo) return process.env.GITHUB_TOKEN;
-  return buildFleetEventEnv(config, repo, workspaceDir).GITHUB_TOKEN;
+}
+
+/** Harness to record on a PR run the worker opens for `slug`. */
+function fleetRunHarness(
+  config: WorkspaceConfig,
+  workspaceDir: string,
+  slug: string,
+  pinned: string | undefined,
+): string {
+  const repo = pinned ? undefined : findRepoBySlug(config, slug);
+  return runHarnessForRecording(
+    pinned,
+    repo ? buildFleetEventEnv(config, repo, workspaceDir) : undefined,
+  );
 }
 
 /**
@@ -298,9 +315,9 @@ async function buildAutoMergeWatcher(params: {
     runStore: params.runStore,
     // Only a run that can reach the agent review names a harness: the pinned
     // review agent, otherwise the failover entry that is active right now.
-    harness: () =>
+    harness: (repo) =>
       config.workspace.autoMerge.review
-        ? runHarnessForRecording(config.workspace.autoMerge.agent?.harness)
+        ? fleetRunHarness(config, workspaceDir, repo, config.workspace.autoMerge.agent?.harness)
         : undefined,
     policyFingerprint: (slug) => fleetAutoMergePolicyFingerprint(config, slug, workspaceDir),
     recheckOnPush: () => config.workspace.autoMerge.recheckOnPush,
@@ -570,7 +587,8 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
       workerState: state.workerState,
       queue: state.queue,
       // Read at run time so a live reload of the conflict agent applies.
-      harness: () => config.workspace.conflictAgent?.harness,
+      harness: (repo) =>
+        fleetRunHarness(config, workspaceDir, repo, config.workspace.conflictAgent?.harness),
       github: {
         fetchPr: async (repo, n, etag) => {
           try {
@@ -940,54 +958,4 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
   }
 
   return { acquirers, controls };
-}
-
-/**
- * Build the injected-task acquirer's merge-state lookup: ask GitHub whether a
- * dependency PR the gate waits on (closed with an unknown reason, or still
- * `open` in the registry, or merged without a host merge time the gate needs
- * to order stacked merges) merged or closed, and record the answer (with
- * GitHub's `merged_at` and base ref for a merge) in `agent_prs`, so the
- * dependency gate (and later readers) never ask again.
- * The open case covers workspaces where no review poller watches the PR
- * (e.g. no fleet GitHub credentials). An open PR returns `null`.
- *
- * Only GitHub repos are looked up; GitLab pollers record the outcome when they
- * observe the close, and anything unresolvable (e.g. Bitbucket) stays unknown
- * (the dependent keeps waiting). Auth follows the mode the event wiring chose
- * (`token-only` for relay-hosted workspaces, else `app-first`).
- */
-export function createDependencyMergeStateResolver(options: {
-  config: WorkspaceConfig;
-  workspaceDir: string;
-  workerState: Pick<WorkerState, "markAgentPrClosed">;
-}): (lookup: { repo: string; pr: { number: number } }) => Promise<MergeStateAnswer | null> {
-  const { config, workspaceDir, workerState } = options;
-  let resolver: ((slug: string) => FleetGitHubClient) | undefined;
-  return async ({ repo, pr }) => {
-    const repoConfig = config.repos.find((candidate) => candidate.name === repo);
-    const slug = repoConfig
-      ? (repoConfig.env.GITHUB_REPO ?? gitHubSlugFromRemote(repoConfig.remote))
-      : undefined;
-    if (!slug) return null;
-    const { GITHUB_AUTH_MODE_ENV, GitHubReviewsClient } =
-      await import("../code-host/github/reviews");
-    const { closeReasonFromPr, mergeDetailsFromPr } = await import("../review/agent-pr-reconciler");
-    resolver ??= createFleetGitHubClientResolver(
-      config,
-      workspaceDir,
-      process.env[GITHUB_AUTH_MODE_ENV] === "token-only",
-      GitHubReviewsClient,
-    );
-    const [owner = "", name = ""] = slug.split("/");
-    const result = await resolver(slug).conditionalGet<
-      import("../review/agent-pr-reconciler").PolledPr
-    >(`/repos/${slug}/pulls/${pr.number}`, owner, name);
-    if (!result.data) return null;
-    const reason = closeReasonFromPr("closed", result.data);
-    if (!reason || result.data.state === "open") return null;
-    const merge = reason === "merged" ? mergeDetailsFromPr(result.data) : undefined;
-    workerState.markAgentPrClosed(slug, pr.number, reason, merge);
-    return { state: reason, ...merge };
-  };
 }

@@ -84,6 +84,7 @@ Runtime and services:
 - [coverage/services.md](coverage/services.md): auth, licensing, Sentry monitors, telemetry, and update checks.
 - [coverage/dashboard.md](coverage/dashboard.md): standalone and worker-embedded dashboard.
 - [coverage/webhook.md](coverage/webhook.md): `devintern webhook serve`.
+- [coverage/orchestrator.md](coverage/orchestrator.md): orchestrator plans, the plan supervisor, and the final report.
 
 Commands:
 
