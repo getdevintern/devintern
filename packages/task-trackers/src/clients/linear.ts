@@ -12,6 +12,7 @@
 
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
+import { fetchWithRetry } from "@devintern/utils";
 import type { LinearClientAuth } from "../linear-oauth/resolve.ts";
 import {
   createLinearAgentActivity,
@@ -239,17 +240,26 @@ export class LinearClient {
    * @param query - GraphQL document string.
    * @param variables - Optional GraphQL variables map.
    * @returns The `data` payload from a successful response.
-   * @throws When HTTP fails or GraphQL returns errors.
+   * @throws When HTTP fails or GraphQL returns errors. Queries retry transient
+   *   failures; mutations are sent once, so a retry cannot duplicate a write.
+   *   Network failures are kept out of error tracking either way.
    */
   private async request<T>(query: string, variables?: Record<string, unknown>): Promise<T> {
-    const response = await (this.fetchImpl ?? fetch)(this.baseUrl, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: await this.authorizationHeader(),
+    const response = await fetchWithRetry(
+      this.baseUrl,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: await this.authorizationHeader(),
+        },
+        body: JSON.stringify({ query, variables }),
       },
-      body: JSON.stringify({ query, variables }),
-    });
+      {
+        fetchImpl: this.fetchImpl,
+        maxRetries: query.trimStart().startsWith("mutation") ? 0 : undefined,
+      },
+    );
 
     if (!response.ok) {
       const errorText = await response.text();
