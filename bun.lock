@@ -215,6 +215,7 @@
       "dependencies": {
         "@devintern/text-formatter": "workspace:*",
         "@devintern/utils": "workspace:*",
+        "@devintern/workspace": "workspace:*",
       },
       "devDependencies": {
         "@types/bun": "1.4.5",

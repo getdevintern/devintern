@@ -256,7 +256,11 @@ describe("assistant chat over HTTP", () => {
       expect(first.prompt).toContain("Hi there");
       expect(first.policy.writablePaths).toEqual([first.cwd]);
       expect(first.policy.readablePaths).toEqual([dir]);
-      expect(first.policy.denyReadPaths).toEqual([join(dir, ".env"), join(dir, "env")]);
+      expect(first.policy.denyReadPaths).toEqual([
+        join(dir, ".env"),
+        join(dir, "env"),
+        join(dir, "credentials"),
+      ]);
       expect(first.allowUnsandboxed).toBe(false);
 
       const detail = await fetch(`${base}/api/assistant/chats/chat1`);
@@ -359,7 +363,11 @@ describe("assistant service", () => {
     const chatDir = join(dir, "assistant", "chats", "c1");
     expect(spec.policy.writablePaths).toEqual([chatDir]);
     expect(spec.policy.fileToolWritablePaths).toEqual([chatDir]);
-    expect(spec.policy.denyReadPaths).toEqual([join(dir, ".env"), join(dir, "env")]);
+    expect(spec.policy.denyReadPaths).toEqual([
+      join(dir, ".env"),
+      join(dir, "env"),
+      join(dir, "credentials"),
+    ]);
     // workspace.toml is never writable, by the agent or through the MCP grants.
     const configPath = join(dir, "workspace.toml");
     expect(spec.policy.writablePaths).not.toContain(configPath);
@@ -1038,7 +1046,7 @@ describe("harness launcher", () => {
           writablePaths: [chatDir],
           fileToolWritablePaths: [chatDir],
           readablePaths: [dir],
-          denyReadPaths: [join(dir, ".env"), join(dir, "env")],
+          denyReadPaths: [join(dir, ".env"), join(dir, "env"), join(dir, "credentials")],
         },
         allowUnsandboxed: false,
         onEvent: () => {},

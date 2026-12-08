@@ -9,7 +9,7 @@
  * TTY, a real wizard, or real environment mutation.
  */
 
-import { PromptAttemptsExceededError } from "@devintern/task-trackers";
+import { PromptAttemptsExceededError, withoutOAuthSatisfiedKeys } from "@devintern/task-trackers";
 import type { LogFn } from "@devintern/task-trackers";
 import { isPromptAbort, promptAbortReason } from "../cli/prompt-abort";
 import { trackSetupDeclined, trackSetupFailed } from "../observability/analytics";
@@ -43,7 +43,11 @@ export function missingTrackerEnv(
   if (!capabilities) {
     return [{ trackerType, displayName: trackerType, missing: ["TASK_TRACKER"] }];
   }
-  const missing = capabilities.requiredEnv.filter((key) => !env[key]);
+  const missing = withoutOAuthSatisfiedKeys(
+    trackerType,
+    capabilities.requiredEnv.filter((key) => !env[key]),
+    env,
+  );
   return missing.length > 0
     ? [{ trackerType, displayName: capabilities.displayName, missing }]
     : [];

@@ -47,6 +47,8 @@ import {
   pollGitHubPairing,
   startGitHubRepoPairing,
 } from "./github-pairing";
+import { connectLinearOAuth } from "./linear-connect";
+import type { LinearTargetDeps } from "./linear-connect";
 
 export {
   DEFAULT_RELAY_URL,
@@ -105,7 +107,7 @@ export type RelayConnectTarget =
   | "jira"
   | "status";
 
-export interface WorkspaceRelayConnectDeps extends RelayConnectDeps {
+export interface WorkspaceRelayConnectDeps extends RelayConnectDeps, LinearTargetDeps {
   workingDir: string;
   /** Single GitHub repository selected from workspace.toml (legacy callers). */
   repo?: string;
@@ -134,7 +136,7 @@ export interface WorkspaceRelayConnectDeps extends RelayConnectDeps {
   };
   /** Explicit tracker credentials for a selected workspace team. */
   env?: Record<string, string | undefined>;
-  /** GitHub: begin the App pairing, record it, and return without waiting for the browser. */
+  /** GitHub and Linear: begin the authorization, record it, and return without waiting. */
   noWait?: boolean;
   /** GitHub: check (once) the pairing recorded by an earlier `--no-wait`/interrupted run. */
   githubStatus?: boolean;
@@ -971,6 +973,9 @@ export async function connectRelayTarget(
     return deps.githubStatus
       ? connectGitHubStatus(deps, connectOpts)
       : connectGitHubTarget(repos, deps, connectOpts);
+  }
+  if (target === "linear" && !deps.linearApiKey) {
+    return connectLinearOAuth(connectOpts, deps);
   }
   return TRACKER_CONNECT_HANDLERS[target as TrackerRelayTarget]({
     env,

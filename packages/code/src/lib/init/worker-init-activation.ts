@@ -457,7 +457,12 @@ async function defaultConnectRelay(
     options.log("   No GitLab remote detected; skipping GitLab relay registration.");
   }
   if (options.trackerType !== "github" && options.trackerType !== "markdown") {
-    await connect(options.trackerType);
+    // The wizard collects LINEAR_API_KEY, so Linear keeps the webhook
+    // registration; OAuth would wait here for a workspace admin.
+    await connect(
+      options.trackerType,
+      options.trackerType === "linear" ? { linearApiKey: true } : {},
+    );
   }
   return results.every(Boolean);
 }

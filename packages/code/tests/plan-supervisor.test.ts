@@ -842,6 +842,17 @@ describe("limits", () => {
     expect(withPlans((plans) => plans.supervision().state(planId).turnCount)).toBe(turnCount);
   });
 
+  test("a turn cannot read env files or stored OAuth tokens", async () => {
+    enqueueDefaultPlan();
+    const { supervisor, turns } = makeSupervisor();
+    settle("failed", "typecheck failed");
+    await supervisor.tick();
+    await supervisor.idle();
+    expect(turns[0]?.policy.denyReadPaths).toEqual(
+      [".env", "env", "credentials"].map((name) => join(dir, name)),
+    );
+  });
+
   test("turns are serialized per plan", async () => {
     const { planId } = enqueueDefaultPlan();
     let release: () => void = () => {};

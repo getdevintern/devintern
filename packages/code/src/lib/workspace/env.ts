@@ -11,6 +11,7 @@
 import { existsSync, readFileSync } from "fs";
 import { isAbsolute, join } from "path";
 
+import { withoutOAuthSatisfiedKeys } from "@devintern/task-trackers";
 import { parseEnvText, repoCredentialEnv } from "@devintern/workspace";
 
 import {
@@ -34,6 +35,12 @@ import {
 
 export const WORKSPACE_REPO_ENV = "DEVINTERN_WORKSPACE_REPO";
 export const WORKSPACE_TEAM_ENV = "DEVINTERN_WORKSPACE_TEAM";
+
+/**
+ * Team whose stored Linear connection a run borrowing that team's credentials
+ * uses. Separate from {@link WORKSPACE_TEAM_ENV}, which attributes the run.
+ */
+const LINEAR_CREDENTIAL_TEAM_ENV = "DEVINTERN_LINEAR_CREDENTIAL_TEAM";
 
 /**
  * Absolute path of a repository's workspace-level pipeline override.
@@ -306,6 +313,7 @@ function composeRepoEnv(
   // `buildTeamTaskEnv` sets the team after layering; a non-team repo env must
   // never inherit a team name leaked from the shell.
   delete env[WORKSPACE_TEAM_ENV];
+  delete env[LINEAR_CREDENTIAL_TEAM_ENV];
   if (options.actionedSource) {
     env[ACTIONED_SOURCE_ENV] = options.actionedSource;
   }
@@ -585,6 +593,7 @@ export function buildRepoRunEnv(
   });
   env[WORKSPACE_REPO_ENV] = repo.name;
   delete env[WORKSPACE_TEAM_ENV];
+  if (team.tracker === "linear") env[LINEAR_CREDENTIAL_TEAM_ENV] = team.name;
   return env;
 }
 
@@ -701,14 +710,33 @@ function pinWorkerRuntimeEnv(env: Record<string, string | undefined>, workspaceD
   env[WORKER_SUBPROCESS_ENV] = "1";
 }
 
+/**
+ * A team's credential env plus the workspace and team it belongs to, so a
+ * tracker client built from it finds the team's stored OAuth connection.
+ */
+export function teamTrackerEnv(
+  team: Parameters<typeof buildTeamEnv>[0],
+  workspaceDir: string,
+): Record<string, string> {
+  return {
+    ...buildTeamEnv(team, workspaceDir),
+    DEVINTERN_WORKSPACE_DIR: workspaceDir,
+    [WORKSPACE_TEAM_ENV]: team.name,
+  };
+}
+
 /** Env for a team's tracker client; throws naming the variables a team still lacks. */
 export function requireTeamTrackerEnv(
   team: Parameters<typeof buildTeamEnv>[0],
   workspaceDir: string,
   required: string[],
 ): ReturnType<typeof buildTeamEnv> {
-  const env = buildTeamEnv(team, workspaceDir);
-  const missing = required.filter((key) => !env[key]);
+  const env = teamTrackerEnv(team, workspaceDir);
+  const missing = withoutOAuthSatisfiedKeys(
+    team.tracker,
+    required.filter((key) => !env[key]),
+    env,
+  );
   if (missing.length > 0) {
     throw new Error(
       `Team "${team.name}" (${team.tracker}) is missing required variables: ${missing.join(", ")}. ` +

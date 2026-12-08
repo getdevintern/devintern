@@ -1,4 +1,5 @@
 import { LinearClient } from "@devintern/task-trackers";
+import type { LinearClientAuth } from "@devintern/task-trackers";
 import type { CreatedTask, LabelListResult, ProjectInfo, TaskBackend } from "./types";
 
 /**
@@ -19,12 +20,10 @@ export class LinearBackend implements TaskBackend {
   /**
    * Create a Linear backend from API credentials.
    *
-   * @param config - Linear API key and optional default team key.
+   * @param config - API key or OAuth token source, and optional default team key.
    */
-  constructor(config: { apiKey: string; defaultTeamKey?: string }) {
-    this.client = new LinearClient({
-      apiKey: config.apiKey,
-    });
+  constructor(config: LinearClientAuth & { defaultTeamKey?: string }) {
+    this.client = new LinearClient(config);
     this.defaultTeamKey = config.defaultTeamKey;
   }
 

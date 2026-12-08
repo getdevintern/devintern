@@ -96,7 +96,7 @@ describe("devintern doctor in a registered checkout", () => {
 
     const output = runCli(["doctor"]);
 
-    expect(output).toContain(`✅ Task tracker — Linear (${repoEnvPath})`);
+    expect(output).toContain(`✅ Task tracker — Linear: API key (${repoEnvPath})`);
     expect(output).not.toContain("missing LINEAR_API_KEY");
     expect(output).not.toContain("JIRA");
   });
