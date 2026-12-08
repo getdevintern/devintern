@@ -6,6 +6,8 @@
 import type { TaskPollOutcome } from "../acquirers/task-polling";
 import type { DashboardFeedbackTrigger } from "../review/mention-trigger";
 import { AgentSessionStore } from "../state/agent-sessions";
+import { isTicketLocked } from "../task/ticket-lock";
+import { getWorkerFailover } from "../worker/failover";
 import { RunStore } from "../state/run-recorder";
 import type { AgentPr } from "../state/worker-state";
 import { createDelegationHandlers } from "../relay/delegation-handlers";
@@ -78,12 +80,15 @@ export function buildFleetDelegation(options: FleetDelegationOptions) {
           {
             source: team ? `delegation:linear:${team.name}` : "delegation:linear",
             dependencyGate: source.dependencyGate,
+            callerReportsDeferral: true,
             ...hooks,
           },
         )(taskKey, routable),
       isTaskActionedUnchanged: source.isTaskActionedUnchanged,
       heldTaskKeys: source.heldTaskKeys,
       activeRun: (taskKey) => findTaskClaim(workspaceDir, team?.name, taskKey),
+      ticketLocked: (taskKey) => isTicketLocked(taskKey, workspaceDir),
+      agentsExhausted: () => getWorkerFailover()?.allExhausted() ?? false,
     };
   };
 

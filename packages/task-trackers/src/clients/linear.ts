@@ -15,10 +15,15 @@ import { basename } from "node:path";
 import type { LinearClientAuth } from "../linear-oauth/resolve.ts";
 import {
   createLinearAgentActivity,
+  setLinearAgentSessionExternalUrls,
   isLinearIssueDelegatedToViewer,
   listLinearAgentPrompts,
 } from "./linear-agent-session.ts";
-import type { LinearAgentActivityContent, LinearAgentPrompt } from "./linear-agent-session.ts";
+import type {
+  LinearAgentActivityContent,
+  LinearAgentExternalUrl,
+  LinearAgentPrompt,
+} from "./linear-agent-session.ts";
 import { mimeTypeFromFilename } from "./mime.ts";
 
 export interface LinearTeam {
@@ -167,6 +172,18 @@ export class LinearClient {
     content: LinearAgentActivityContent,
   ): Promise<void> {
     await createLinearAgentActivity(this.request.bind(this), agentSessionId, content);
+  }
+
+  /**
+   * Replace the external links of an Agent Session.
+   *
+   * @throws When Linear rejects the update.
+   */
+  async setAgentSessionExternalUrls(
+    agentSessionId: string,
+    externalUrls: LinearAgentExternalUrl[],
+  ): Promise<void> {
+    await setLinearAgentSessionExternalUrls(this.request.bind(this), agentSessionId, externalUrls);
   }
 
   /** Whether an issue (id or identifier) is delegated to the connected app. */

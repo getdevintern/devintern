@@ -6,6 +6,7 @@ import { saveLinearOAuthCredential } from "@devintern/task-trackers";
 import type { LinearAgentActivityContent, LinearAgentPrompt } from "@devintern/task-trackers";
 
 import type { TaskPollOutcome } from "../src/lib/acquirers/task-polling";
+import { adoptAgentCreatedChangeRequest } from "../src/lib/agent/adopt-change-request";
 import { RelayAcquirer } from "../src/lib/relay/acquirer";
 import type { RelayEnvelope } from "../src/lib/relay/acquirer";
 import { createDelegationHandlers } from "../src/lib/relay/delegation-handlers";
@@ -18,7 +19,11 @@ import type { RunRecord } from "../src/lib/state/run-recorder";
 import { finishTaskRun } from "../src/lib/state/task-run";
 import { WebhookQueue } from "../src/lib/state/webhook-queue";
 import { WorkerState } from "../src/lib/state/worker-state";
-import { reportAgentSessionStarted, shortReason } from "../src/lib/task/agent-session-report";
+import {
+  reportAgentSessionPullRequest,
+  reportAgentSessionStarted,
+  shortReason,
+} from "../src/lib/task/agent-session-report";
 import { createAgentSessionApi } from "../src/lib/trackers/linear/agent-session";
 import type { AgentSessionApi } from "../src/lib/trackers/linear/agent-session";
 
@@ -75,6 +80,7 @@ describe("delegation handlers", () => {
       events.push(content.type);
       activities.push(content);
     },
+    setExternalUrls: async () => {},
     prompts: async () => prompts,
     isDelegated: async () => delegated,
   };
@@ -86,6 +92,10 @@ describe("delegation handlers", () => {
       actioned?: boolean;
       unrouted?: boolean;
       addressResult?: TaskPollOutcome;
+      deferral?: "claimed" | "no_agent";
+      childReason?: () => string;
+      ticketLocked?: () => boolean;
+      agentsExhausted?: () => boolean;
     } = {},
   ) {
     const deps: DelegationHandlerOptions = {
@@ -95,9 +105,13 @@ describe("delegation handlers", () => {
           team: "",
           api: () => (options.oauth === false ? null : api),
           getTask: async (key) => ({ key, labels: [] }),
-          execute: async (key, routable, { onUnrouted }) => {
+          ticketLocked: options.ticketLocked,
+          agentsExhausted: options.agentsExhausted,
+          execute: async (key, routable, { onUnrouted, onDeferred }) => {
             events.push(`execute:${key}:${routable.labels.length} labels`);
             if (options.unrouted) onUnrouted("unrouted");
+            if (options.deferral) onDeferred(options.deferral);
+            if (options.childReason) store.note("session-1", options.childReason());
             const result = options.result ?? true;
             return typeof result === "function" ? result() : result;
           },
@@ -116,6 +130,7 @@ describe("delegation handlers", () => {
         return options.addressResult ?? true;
       },
       workerLabel: "build-box",
+      delegateCheckTimeoutMs: 20,
     };
     return createDelegationHandlers(deps);
   }
@@ -161,6 +176,88 @@ describe("delegation handlers", () => {
     await target.drain();
     expect(activities.at(-1)?.type).toBe("response");
     expect(store.listPending()).toEqual([]);
+  });
+
+  /** Thoughts after the first, "picked up" one. */
+  const waits = () => activities.flatMap((a) => (a.type === "thought" ? [a.body] : [])).slice(1);
+
+  test.each([
+    ["another run holds the ticket", { deferral: "claimed" as const }, /^Another run holds/],
+    ["no agent is free", { deferral: "no_agent" as const }, /^No agent slot is free/],
+    ["the cause is unknown", {}, /^DevIntern could not start a run yet/],
+  ])("posts one thought per deferred retry when %s", async (_name, options, body) => {
+    const target = handlers({ ...options, result: "deferred" });
+    await deliver(target);
+    expect(waits()).toHaveLength(1);
+    await target.drain();
+    expect(waits()).toEqual([expect.stringMatching(body), expect.stringMatching(body)]);
+  });
+
+  test("a deferred run's own reason is the only thought of that retry", async () => {
+    let run = 0;
+    const body = "Paused: agent could not start. DevIntern will retry.";
+    const target = handlers({ result: "deferred", childReason: () => `held:${++run}\n${body}` });
+    await deliver(target);
+    await target.drain();
+    expect(waits()).toEqual([body, body]);
+  });
+
+  test.each(["ticketLocked", "agentsExhausted"] as const)(
+    "does not retry while %s still holds",
+    async (gate) => {
+      let blocked = false;
+      const target = handlers({
+        result: () => {
+          blocked = true;
+          return "deferred";
+        },
+        [gate]: () => blocked,
+      });
+      await deliver(target);
+      await target.drain();
+      expect(events.filter((event) => event.startsWith("execute"))).toHaveLength(1);
+      expect(waits()).toHaveLength(1);
+      blocked = false;
+      await target.drain();
+      expect(waits()).toHaveLength(2);
+    },
+  );
+
+  test("a failed delegate check posts nothing until it succeeds", async () => {
+    const check = api.isDelegated;
+    api.isDelegated = async () => {
+      throw new Error("linear is down");
+    };
+    const target = handlers();
+    try {
+      await deliver(target);
+      expect(events).toEqual([]);
+    } finally {
+      api.isDelegated = check;
+    }
+    await target.drain();
+    expect(events.slice(0, 2)).toEqual(["thought", "execute:ENG-42:0 labels"]);
+  });
+
+  test("a hung delegate check does not hold up the first activity", async () => {
+    const check = api.isDelegated;
+    api.isDelegated = () => new Promise<boolean>(() => {});
+    const target = handlers();
+    try {
+      await target.acknowledgeDelegation(envelope());
+    } finally {
+      api.isDelegated = check;
+    }
+    expect(activities).toEqual([
+      { type: "thought", body: "Received by DevIntern on build-box; checking this issue." },
+    ]);
+
+    await target.delegateTask(envelope());
+    expect(activities[1]).toEqual({
+      type: "thought",
+      body: "Picked up by DevIntern on build-box; starting shortly.",
+    });
+    expect(events[2]).toBe("execute:ENG-42:0 labels");
   });
 
   test.each([
@@ -309,7 +406,7 @@ describe("delegation handlers", () => {
   test("a mention on an issue that is not delegated starts nothing", async () => {
     delegated = false;
     await deliver(handlers());
-    expect(events).toEqual(["thought", "elicitation"]);
+    expect(events).toEqual(["elicitation"]);
     expect(store.listPending()).toEqual([]);
   });
 
@@ -423,6 +520,8 @@ describe("run activities", () => {
   let saved: Record<string, string | undefined>;
   let posted: Array<{ type: string; body?: string; action?: string }>;
   let failPosts: boolean;
+  let failUpdates: boolean;
+  let updates: unknown[];
   let store: AgentSessionStore;
 
   beforeEach(async () => {
@@ -445,9 +544,17 @@ describe("run activities", () => {
     );
     posted = [];
     failPosts = false;
+    failUpdates = false;
+    updates = [];
     globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
       if (failPosts) throw new Error("linear is down");
-      posted.push(JSON.parse(String(init?.body)).variables.input.content);
+      const { query, variables } = JSON.parse(String(init?.body));
+      if (query.includes("agentSessionUpdate")) {
+        if (failUpdates) return Response.json({ errors: [{ message: "rejected" }] });
+        updates.push(variables);
+        return Response.json({ data: { agentSessionUpdate: { success: true } } });
+      }
+      posted.push(variables.input.content);
       return Response.json({ data: { agentActivityCreate: { success: true } } });
     }) as typeof fetch;
     // The recorder keeps its first store, so share the preload's queue DB.
@@ -469,7 +576,10 @@ describe("run activities", () => {
     store.open(sessionId, taskKey, "");
     beginRun({ origin: "task", taskKey });
     await reportAgentSessionStarted();
-    if (prUrl) recordRunPr({ url: prUrl });
+    if (prUrl) {
+      recordRunPr({ url: prUrl });
+      await reportAgentSessionPullRequest(prUrl, "Pull request");
+    }
     await finishTaskRun(status, status === "failed" ? "tests failed\nstack" : undefined);
     return sessionId;
   }
@@ -479,6 +589,69 @@ describe("run activities", () => {
     expect(posted.map((content) => content.type)).toEqual(["action", "response"]);
     expect(posted[1]?.body).toContain(PR_URL);
     expect(store.get(sessionId)?.status).toBe("settled");
+  });
+
+  test("the pull request becomes the session's external URL", async () => {
+    const sessionId = await runTask("succeeded", PR_URL);
+    expect(updates).toEqual([
+      { id: sessionId, input: { externalUrls: [{ label: "Pull request", url: PR_URL }] } },
+    ]);
+  });
+
+  test("a pull request adopted after a failed run is linked too", async () => {
+    const sessionId = crypto.randomUUID();
+    const taskKey = `ENG-${sessionId.slice(0, 8)}`;
+    store.open(sessionId, taskKey, "");
+    beginRun({ origin: "task", taskKey });
+    await adoptAgentCreatedChangeRequest({
+      taskKey,
+      branch: "feature/x",
+      labels: [],
+      manager: {
+        findOpenChangeRequest: async () => ({
+          provider: "github",
+          instanceUrl: "https://github.com",
+          projectPath: "acme/webapp",
+          number: 7,
+          webUrl: PR_URL,
+        }),
+        applyLabelsToChangeRequest: async () => {},
+      },
+      record: () => {},
+    });
+    await finishTaskRun("failed", "tests failed");
+    expect(updates).toEqual([
+      { id: sessionId, input: { externalUrls: [{ label: "Pull request", url: PR_URL }] } },
+    ]);
+  });
+
+  test("a rejected external URL update does not fail the run", async () => {
+    failUpdates = true;
+    const sessionId = await runTask("succeeded", PR_URL);
+    expect(updates).toEqual([]);
+    expect(posted.map((content) => content.type)).toEqual(["action", "response"]);
+    expect(store.get(sessionId)?.status).toBe("settled");
+  });
+
+  test.each([
+    ["posts its own deferral once per run", "", ["action", "thought", "action", "thought"]],
+    ["leaves its deferral to the delegating worker", "1", ["action", "action"]],
+  ])("a deferred run %s", async (_name, held, types) => {
+    const sessionId = crypto.randomUUID();
+    const taskKey = `ENG-${sessionId.slice(0, 8)}`;
+    store.open(sessionId, taskKey, "");
+    process.env.DEVINTERN_WORKER_REPORTS_DEFERRAL = held;
+    try {
+      for (let retry = 0; retry < 2; retry++) {
+        beginRun({ origin: "task", taskKey });
+        await reportAgentSessionStarted();
+        await finishTaskRun("deferred", "agent could not start");
+      }
+    } finally {
+      delete process.env.DEVINTERN_WORKER_REPORTS_DEFERRAL;
+    }
+    expect(posted.map((content) => content.type)).toEqual(types);
+    expect(store.get(sessionId)?.note).toStartWith(held ? "held:" : "deferred:");
   });
 
   test("failure posts an action, then a short error", async () => {

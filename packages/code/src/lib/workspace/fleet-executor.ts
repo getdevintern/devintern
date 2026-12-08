@@ -24,6 +24,8 @@ import { withoutPrFlags } from "../automation/config";
 import { isAutomationsOnly } from "./worker-mode";
 import { INJECTED_CREATED_AT_ENV, PICKUP_RUN_ID_ENV } from "../state/session-pickup";
 import { actionedSourceKey } from "../task/actioned-state";
+import { reportingHeldDeferral } from "../task/agent-session-report";
+import { WORKER_REPORTS_DEFERRAL_ENV } from "../state/agent-sessions";
 import { QUEUE_CLAIM_ENV } from "./queue-failure-reason";
 import { workspaceDbPath } from "./paths";
 import { RunStore } from "../state/run-recorder";
@@ -421,6 +423,13 @@ export type FleetExecutorOptions = {
    * queue to persist the pid for interrupt recovery.
    */
   onChildSpawn?: (pid: number) => void;
+  /**
+   * The caller posts the Linear agent session thought of a deferred run;
+   * otherwise the executor does.
+   */
+  callerReportsDeferral?: boolean;
+  /** Why a run was deferred before its task subprocess could start. */
+  onDeferred?: (reason: "claimed" | "no_agent") => void;
   /** Called when routing picks no single repo, before the task is skipped. */
   onUnrouted?: (reason: "ambiguous" | "unrouted") => void;
   /**
@@ -578,6 +587,7 @@ function buildTaskChildEnv(
   }
   return {
     ...env,
+    [WORKER_REPORTS_DEFERRAL_ENV]: "1",
     [RUN_ORIGIN_ENV]: options.runOrigin ?? "worker",
     [QUEUE_CLAIM_ENV]: options.queueClaim,
     // Always set (possibly to undefined) so a value never leaks from the
@@ -708,7 +718,10 @@ export function createGatedFleetTaskExecutor(
     const blocked = pinnedHarness
       ? harnessLimitedUntil(pinnedHarness) !== null
       : unpinnedRunBlocked(repo, team ?? options.credentialTeam);
-    if (blocked) return "deferred";
+    if (blocked) {
+      options.onDeferred?.("no_agent");
+      return "deferred";
+    }
 
     let stackedOn: StackBase | undefined;
     if (options.dependencyGate) {
@@ -761,16 +774,24 @@ export function createGatedFleetTaskExecutor(
           activeTaskWorktrees.add(worktree);
           let ok: TaskExecutionResult;
           try {
-            ok = await runTask(options.taskRef ?? taskKey, repoTaskArgs(extraArgs, repo), {
-              cwd: worktree,
+            const deferral = {
+              taskKey,
               env: childEnv,
-              signal: mergeAbortSignals(signal, options.signal),
-              isDraining: () => supervisor.isDraining(),
-              ...(options.onChildSpawn ? { onChildSpawn: options.onChildSpawn } : {}),
-              ...(options.agentSelection?.harness
-                ? { harnessPin: options.agentSelection.harness }
-                : {}),
-            });
+              dbPath: workspaceDbPath(workspaceDir),
+              callerReports: options.callerReportsDeferral,
+            };
+            ok = await reportingHeldDeferral(deferral, () =>
+              runTask(options.taskRef ?? taskKey, repoTaskArgs(extraArgs, repo), {
+                cwd: worktree,
+                env: childEnv,
+                signal: mergeAbortSignals(signal, options.signal),
+                isDraining: () => supervisor.isDraining(),
+                ...(options.onChildSpawn ? { onChildSpawn: options.onChildSpawn } : {}),
+                ...(options.agentSelection?.harness
+                  ? { harnessPin: options.agentSelection.harness }
+                  : {}),
+              }),
+            );
           } finally {
             activeTaskWorktrees.delete(worktree);
           }
@@ -791,7 +812,10 @@ export function createGatedFleetTaskExecutor(
 
   return async (taskKey, routable) => {
     const held = claimTask(workspaceDir, deps.team?.name, taskKey, sourceOf(deps.team));
-    if (!held) return "deferred";
+    if (!held) {
+      options.onDeferred?.("claimed");
+      return "deferred";
+    }
     try {
       return await execute(taskKey, routable, held.claim);
     } finally {

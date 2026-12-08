@@ -7,18 +7,21 @@
 import { resolveLinearAuth } from "@devintern/task-trackers";
 import type {
   LinearAgentActivityContent,
+  LinearAgentExternalUrl,
   LinearAgentPrompt,
   LinearClientAuth,
 } from "@devintern/task-trackers";
 
 import { LinearTaskTrackerClient } from "./linear-task-tracker-client";
 
-/** Longest one activity post may hold up a run. */
+/** Longest one session write may hold up a run. */
 const POST_TIMEOUT_MS = 8_000;
 
 export interface AgentSessionApi {
   /** Post an activity. Never throws: a failure is logged and the caller carries on. */
   post(sessionId: string, content: LinearAgentActivityContent): Promise<void>;
+  /** Replace the session's external links. Never throws, like {@link post}. */
+  setExternalUrls(sessionId: string, urls: LinearAgentExternalUrl[]): Promise<void>;
   /** Whether the issue is delegated to this app. */
   isDelegated(issueKey: string): Promise<boolean>;
   /** The session's user messages, oldest first. */
@@ -31,7 +34,10 @@ export interface AgentSessionApiDeps {
     auth: LinearClientAuth,
   ) => Pick<
     LinearTaskTrackerClient,
-    "createAgentActivity" | "getAgentSessionPrompts" | "isIssueDelegatedToViewer"
+    | "createAgentActivity"
+    | "setAgentSessionExternalUrls"
+    | "getAgentSessionPrompts"
+    | "isIssueDelegatedToViewer"
   >;
   timeoutMs?: number;
 }
@@ -48,27 +54,33 @@ export function createAgentSessionApi(
   const auth = resolveLinearAuth(env);
   if (auth?.kind !== "oauth") return null;
   const client = (deps.createClient ?? ((a) => new LinearTaskTrackerClient(a)))(auth.clientAuth);
+  const bestEffort = async (what: string, write: () => Promise<void>): Promise<void> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        write(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error("timed out")),
+            deps.timeoutMs ?? POST_TIMEOUT_MS,
+          );
+        }),
+      ]);
+    } catch (error) {
+      console.warn(`⚠️  Could not ${what}: ${(error as Error).message}`);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
   return {
-    async post(sessionId, content) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        await Promise.race([
-          client.createAgentActivity(sessionId, content),
-          new Promise<never>((_, reject) => {
-            timer = setTimeout(
-              () => reject(new Error("timed out")),
-              deps.timeoutMs ?? POST_TIMEOUT_MS,
-            );
-          }),
-        ]);
-      } catch (error) {
-        console.warn(
-          `⚠️  Could not post a Linear agent ${content.type} activity: ${(error as Error).message}`,
-        );
-      } finally {
-        clearTimeout(timer);
-      }
-    },
+    post: (sessionId, content) =>
+      bestEffort(`post a Linear agent ${content.type} activity`, () =>
+        client.createAgentActivity(sessionId, content),
+      ),
+    setExternalUrls: (sessionId, urls) =>
+      bestEffort("set the Linear agent session links", () =>
+        client.setAgentSessionExternalUrls(sessionId, urls),
+      ),
     isDelegated: (issueKey) => client.isIssueDelegatedToViewer(issueKey),
     prompts: (sessionId) => client.getAgentSessionPrompts(sessionId),
   };

@@ -4,10 +4,18 @@
  * ends. Every function is best-effort and never fails the run.
  */
 
+import { existsSync } from "fs";
+
 import { redactText } from "@devintern/utils";
 
 import { isShuttingDown } from "../cli/shutdown-state";
-import { AgentSessionStore } from "../state/agent-sessions";
+import {
+  AgentSessionStore,
+  DEFERRAL_HELD,
+  DEFERRAL_POSTED,
+  heldDeferral,
+  WORKER_REPORTS_DEFERRAL_ENV,
+} from "../state/agent-sessions";
 import type { AgentSession } from "../state/agent-sessions";
 import { getActiveRunContext, RunStore } from "../state/run-recorder";
 import type { ActiveRunContext, RunStatus } from "../state/run-recorder";
@@ -26,6 +34,13 @@ export interface AgentSessionReportDeps {
   env?: Record<string, string | undefined>;
   dbPath?: string;
   api?: AgentSessionApi | null;
+}
+
+export interface HeldDeferralContext {
+  taskKey: string;
+  env: Record<string, string | undefined>;
+  dbPath: string;
+  callerReports?: boolean;
 }
 
 /** First line of a failure reason, without credentials or local paths, bounded. */
@@ -85,6 +100,19 @@ function pullRequestUrl(runId: number, dbPath: string | undefined): string | und
   }
 }
 
+/** Link the pull request from the session itself, next to the closing response. */
+export async function reportAgentSessionPullRequest(
+  url: string,
+  label: string,
+  deps: AgentSessionReportDeps = {},
+): Promise<void> {
+  const run = getActiveRunContext();
+  if (!run) return;
+  await withSession(run, deps, async (session, api) => {
+    await api.setExternalUrls(session.sessionId, [{ label, url }]);
+  });
+}
+
 /**
  * A run ended. A deferred run keeps the session open for its retry; a run
  * stopped by a worker shutdown says nothing, because it is retried too.
@@ -98,11 +126,11 @@ export async function reportAgentSessionOutcome(
   if (isShuttingDown()) return;
   await withSession(run, deps, async (session, api, store) => {
     if (status === "deferred") {
-      if (store.note(session.sessionId, "deferred")) {
-        await api.post(session.sessionId, {
-          type: "thought",
-          body: `Paused: ${shortReason(reason)}. DevIntern will retry.`,
-        });
+      const body = `Paused: ${shortReason(reason)}. DevIntern will retry.`;
+      if ((deps.env ?? process.env)[WORKER_REPORTS_DEFERRAL_ENV] === "1") {
+        store.note(session.sessionId, `${DEFERRAL_HELD}${run.id}\n${body}`);
+      } else if (store.note(session.sessionId, `${DEFERRAL_POSTED}${run.id}`)) {
+        await api.post(session.sessionId, { type: "thought", body });
       }
       return;
     }
@@ -125,4 +153,49 @@ export async function reportAgentSessionOutcome(
           },
     );
   });
+}
+
+/**
+ * For the worker: run one task execution and, when it ends deferred, post the
+ * thought its task runs held back. Once, however many agents failover started.
+ *
+ * @param env - The task runs' environment
+ * @param callerReports - The caller posts the thought itself
+ */
+export async function reportingHeldDeferral<T>(
+  { taskKey, env, dbPath, callerReports }: HeldDeferralContext,
+  execute: () => Promise<T>,
+): Promise<T> {
+  // Without the state database there is no agent session to report into.
+  if (callerReports || !existsSync(dbPath)) return execute();
+  const withStore = <R>(read: (store: AgentSessionStore) => R): R | undefined => {
+    let store: AgentSessionStore | undefined;
+    try {
+      store = new AgentSessionStore(dbPath);
+      return read(store);
+    } catch (error) {
+      console.warn(`⚠️  Could not update the Linear agent session: ${(error as Error).message}`);
+      return undefined;
+    } finally {
+      store?.close();
+    }
+  };
+  const pending = (store: AgentSessionStore) =>
+    store.pendingForTask(taskKey, env.DEVINTERN_WORKSPACE_TEAM ?? "");
+
+  const before = withStore((store) => pending(store)?.note);
+  const result = await execute();
+  if (result !== "deferred") return result;
+  const held = withStore((store) => {
+    const session = pending(store);
+    const body = heldDeferral(session?.note, before);
+    if (!session || !body) return undefined;
+    store.note(session.sessionId, `${DEFERRAL_POSTED}worker`);
+    return { sessionId: session.sessionId, body };
+  });
+  // `post` never throws.
+  if (held) {
+    await createAgentSessionApi(env)?.post(held.sessionId, { type: "thought", body: held.body });
+  }
+  return result;
 }

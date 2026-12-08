@@ -91,7 +91,7 @@ Files on `uploads.linear.app` are downloaded for the agent; other links (Figma, 
 
 ## Delegate an issue to DevIntern
 
-In Linear, set DevIntern as the issue's delegate. The running [worker](./worker.md) picks it up and reports progress in the issue's agent session: that it picked the issue up, that implementation started, then the pull request link or why it could not finish.
+In Linear, set DevIntern as the issue's delegate. The running [worker](./worker.md) picks it up and reports progress in the issue's agent session: that it picked the issue up, that implementation started, then the pull request link or why it could not finish. The pull request is also linked from the session itself. If DevIntern has to wait (for example because another run holds the issue, or no coding agent is available), the session says why.
 
 Delegation needs the [OAuth connection](#connect-with-oauth-recommended), which a Linear workspace admin approves once to install the app. Restart a running worker after connecting. It does not work with an API key alone.
 

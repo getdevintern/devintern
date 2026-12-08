@@ -6,6 +6,7 @@ import { isFinalPrDeliveryAttempt, MAX_PR_DELIVERY_ATTEMPTS } from "../task/acti
 import { loadProjectSettings } from "../config/project-settings";
 import { applyActionedTransition } from "../task/actioned-transition";
 import { recordRunPr, recordRunPrFailure } from "../state/run-recorder";
+import { reportAgentSessionPullRequest } from "../task/agent-session-report";
 import { markPullRequestOpened } from "../observability/setup-funnel";
 import { parseGitHubPrUrl, recordAgentPrFromUrl } from "../state/worker-state";
 import type { TaskTrackerClient } from "../trackers/client";
@@ -421,6 +422,7 @@ export function createGitHelpers(ctx: FinalizeContext) {
               }
             : parseGitHubPrUrl(prResult.url);
           recordRunPr({ ...runChange, url: prResult.url });
+          await reportAgentSessionPullRequest(prResult.url, changeLabel);
         }
 
         if (taskKey && tracker) {
