@@ -465,7 +465,8 @@ describe("devintern worker connect linear", () => {
   });
 
   test("a failed organization lookup keeps the tokens for --status", async () => {
-    const { fetchImpl, calls } = backend({ viewerStatus: [503] });
+    // 400: a retryable status would be absorbed by the client's own retry.
+    const { fetchImpl, calls } = backend({ viewerStatus: [400] });
     await runJson(["--no-wait"], fetchImpl);
     const { state } = pending();
     const file = join(workspaceDir, "credentials", "pending-linear.json");
