@@ -1,5 +1,36 @@
 # @devintern/code Changelog
 
+## [2.43.0] - 2026-12-08
+
+Linear app release: you can connect DevIntern to Linear with OAuth instead of an API key, delegate an issue to DevIntern's app user, and follow the run in the Linear agent session, where replies steer the PR and **Stop** halts the run. Sign-in now finishes through a devintern.com hand-off, so it works over SSH and on headless workers, the supervisor gets larger plan-aware limits, and `devintern worker plans` can propose, enqueue and steer plans.
+
+### Added
+
+- **Connect with Linear (OAuth)**: `devintern worker connect linear` authorizes DevIntern as a Linear app on a laptop, over SSH or headless (`--no-wait` returns a `linear_authorize` step), and the worker refreshes the tokens itself through the relay. `worker init` and the setup skill offer it before an API key and keep a key you already saved. A team's own connection wins, then `LINEAR_API_KEY`, then the workspace connection. When the relay does not offer Linear sign-in, setup falls back to the API key. `devpm` keeps using only its API key. See `docs/code/linear-integration.md#connect-with-oauth-recommended`
+- **Delegate a Linear issue to DevIntern**: delegating an issue to DevIntern's app user runs it without the ready label. The agent session gets a first activity within 8 seconds, a plan ("Check the issue is ready", "Implement", "Open pull request") that advances with the run, progress and the feasibility assessment, and the PR as its external link. An issue that is not ready ends with a question in the session. Replies are applied to the issue's open GitHub PR or GitLab MR, **Stop** cancels a running run, and the guidance set by Linear admins reaches the agent. Without an `in_progress_status`, a delegated issue moves to the team's first started state. See `docs/code/linear-integration.md#delegate-an-issue-to-devintern`
+- **PR link on the ticket**: once a PR is created or adopted, it is linked from the task on every remote tracker (a Jira remote link, a Linear attachment, or a single comment), and linking the same PR again adds nothing
+- **Plan commands in the CLI**: `devintern worker plans` adds `propose`, `enqueue`, `pause`, `resume`, `cancel`, `wait`, `questions`, `answer` and `instruct`, with the same validation, JSON and error codes as the MCP plan tools, so an agent without the MCP server can run a plan
+- **Attach files in the Orchestrator and assistant**: the Orchestrator composer and assistant chat accept picked or pasted files (10 files, 10 MB each, 25 MB in total). A task or plan that names a file gets its own copy. See `docs/code/dashboard-assistant.md#attach-files`
+- **Configurable supervisor limits**: `[orchestrator] max_supervisor_turns` now defaults to 4 per plan task with a minimum of 40, per-task turns to 5 and automatic retries to 3. The new `max_added_tasks` caps tasks the supervisor adds on its own (default `max(10, plan tasks)`). Turns and tasks you asked for in answers or instructions are not charged, and a plain "accept" closes without a model turn. See `docs/code/orchestrator.md#pause-resume-and-limits`
+
+### Fixed
+
+- **Sign-in works over SSH and on headless workers**: browser sign-in finishes through a devintern.com hand-off instead of `127.0.0.1`, so the CLI completes on its own without a pasted address or tunnel; `login --complete` without an address waits up to 10 minutes. Email sign-in opens a devintern.com page instead of requesting the link directly, since magic links now need a captcha
+- **Headless sign-in pairs the relay**: `devintern worker login --complete '<address>' --json` no longer reports `Relay pairing did not run: Maximum call stack size exceeded`
+- **A repo's `AGENT_HARNESS` is honored**: a repo or team `AGENT_HARNESS` that differs from the workspace one is now used for its runs and fails over only within itself, instead of being replaced by the worker's failover chain. See `docs/code/agent-harness.md#per-repository-harness`
+- **Conformance review sees the whole picture**: PR diffs are fetched with the task repo's own `GH_TOKEN`/`GITHUB_TOKEN`, so private repos are no longer recorded as `conformance_skipped`. The reviewer gets the full task report, including Verification, and the supervisor can accept a verdict instead of asking you
+- **`worker plans` argument handling**: flags may come before the action, a mistyped action or a non-`workspace.toml` `--workspace` file fails cleanly, and refusals point at the relevant plan or question
+- **`delegate` MCP profile names only its own tools**: tool descriptions and the `devintern-delegate` skill no longer point at `full`-only tools, and the profile now includes `pause_plan` and `resume_plan`
+- **Push rejected with a bare `failed` is retried**: GitHub's occasional `(failed)` push rejection is retried once after 5 seconds, and if it repeats the message says it is usually a temporary GitHub error
+- **Linear requests retry network errors**: Linear queries retry transient failures, and network errors that persist are no longer sent to error tracking (DEVINTERN-1E)
+
+### Technical
+
+- MCP plan tools and CLI plan commands are generated from one set of plan operation definitions, with a CLI/MCP parity test
+- The clarity check, estimation, webhook review and git-hook fixer share one agent process runner, and the conflict resolver is split into smaller modules
+- Tests never open the developer's real browser
+- Offline e2e coverage for `LICENSE_KEY` validation and offline grace, Bitbucket Cloud PR delivery, and signed-in worker relay connect
+
 ## [2.42.0] - 2026-12-07
 
 Orchestrator release: once you enqueue a plan, a supervisor in the worker keeps it moving. It retries temporary failures, runs agent turns on real failures, checks each task's PR against its brief and the shared contract, asks you questions, and writes a final report. You can start, follow and steer plans from the dashboard's new **Orchestrator** tab or with `devintern worker plans`. Review feedback from bot accounts now steers a run only when the bot is trusted.
