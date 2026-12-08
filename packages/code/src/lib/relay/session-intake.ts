@@ -9,10 +9,37 @@ import { connectSession } from "./delegation-types";
 import type { DelegationHandlerOptions } from "./delegation-types";
 import { createSessionActivities } from "./session-activities";
 
+/** Leaves room to post within the 10 seconds Linear allows for a first activity. */
+const DELEGATE_CHECK_TIMEOUT_MS = 4_000;
+
+class DelegateCheckTimeout extends Error {}
+
+/** `api` with a delegate check that gives up after `timeoutMs`. */
+function withBoundedCheck(api: AgentSessionApi, timeoutMs: number): AgentSessionApi {
+  return {
+    ...api,
+    isDelegated: async (issueKey) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          api.isDelegated(issueKey),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new DelegateCheckTimeout("timed out")), timeoutMs);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+  };
+}
+
 export function createSessionIntake(options: DelegationHandlerOptions) {
   const { store } = options;
   const now = options.now ?? Date.now;
   const { answer, progress, closeReplaced } = createSessionActivities(store);
+  const checkTimeoutMs = options.delegateCheckTimeoutMs ?? DELEGATE_CHECK_TIMEOUT_MS;
+  const checking = `Received by DevIntern on ${options.workerLabel}; checking this issue.`;
 
   /**
    * Say whether the session leads to work. A mention opens a session too, and
@@ -34,8 +61,8 @@ export function createSessionIntake(options: DelegationHandlerOptions) {
       );
       return false;
     }
-    // Any note means the session has already heard from the worker.
-    if (!session.note) {
+    // Any other note means the session has already heard how the work stands.
+    if (!session.note || session.note === checking) {
       const body = `Picked up by DevIntern on ${options.workerLabel}; starting shortly.`;
       await progress(api, sessionId, body);
     }
@@ -73,8 +100,12 @@ export function createSessionIntake(options: DelegationHandlerOptions) {
       const replaced = store.open(agentSession, task, connection.source.team, now());
       if (!replaced) return;
       // A failed delegate check is retried by `delegateTask`, which greets then.
-      await greet(connection.api, agentSession, task).catch((error: unknown) => {
+      const api = withBoundedCheck(connection.api, checkTimeoutMs);
+      await greet(api, agentSession, task).catch(async (error: unknown) => {
         console.warn(`⚠️  [relay] could not check the delegate of ${task}: ${String(error)}`);
+        if (!(error instanceof DelegateCheckTimeout)) return;
+        if (store.get(agentSession)?.status !== "pending") return;
+        await progress(connection.api, agentSession, checking);
       });
       await closeReplaced(connection.api, replaced);
     } catch (error) {

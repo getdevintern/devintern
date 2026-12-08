@@ -122,6 +122,7 @@ describe("delegation handlers", () => {
         return options.addressResult ?? true;
       },
       workerLabel: "build-box",
+      delegateCheckTimeoutMs: 20,
     };
     return createDelegationHandlers(deps);
   }
@@ -228,6 +229,27 @@ describe("delegation handlers", () => {
     }
     await target.drain();
     expect(events.slice(0, 2)).toEqual(["thought", "execute:ENG-42:0 labels"]);
+  });
+
+  test("a hung delegate check does not hold up the first activity", async () => {
+    const check = api.isDelegated;
+    api.isDelegated = () => new Promise<boolean>(() => {});
+    const target = handlers();
+    try {
+      await target.acknowledgeDelegation(envelope());
+    } finally {
+      api.isDelegated = check;
+    }
+    expect(activities).toEqual([
+      { type: "thought", body: "Received by DevIntern on build-box; checking this issue." },
+    ]);
+
+    await target.delegateTask(envelope());
+    expect(activities[1]).toEqual({
+      type: "thought",
+      body: "Picked up by DevIntern on build-box; starting shortly.",
+    });
+    expect(events[2]).toBe("execute:ENG-42:0 labels");
   });
 
   test.each([

@@ -57,6 +57,8 @@ export interface DelegationHandlerOptions {
   workerLabel: string;
   verbose?: boolean;
   now?: () => number;
+  /** Longest the first activity waits for the delegate check. Injected for tests. */
+  delegateCheckTimeoutMs?: number;
 }
 
 /** Source and session access for an envelope or row; `null` means ignore it. */
