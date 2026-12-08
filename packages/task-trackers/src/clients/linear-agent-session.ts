@@ -41,6 +41,29 @@ export async function createLinearAgentActivity(
   }
 }
 
+/** A link Linear shows on the session, e.g. the pull request. */
+export interface LinearAgentExternalUrl {
+  label: string;
+  url: string;
+}
+
+/** Replaces the session's whole list of external links. */
+export async function setLinearAgentSessionExternalUrls(
+  request: LinearRequest,
+  agentSessionId: string,
+  externalUrls: LinearAgentExternalUrl[],
+): Promise<void> {
+  const data = await request<{ agentSessionUpdate: { success: boolean } }>(
+    `mutation AgentSessionUpdate($id: String!, $input: AgentSessionUpdateInput!) {
+      agentSessionUpdate(id: $id, input: $input) { success }
+    }`,
+    { id: agentSessionId, input: { externalUrls } },
+  );
+  if (!data.agentSessionUpdate.success) {
+    throw new Error("Linear agent session update did not succeed");
+  }
+}
+
 /** Whether the issue's delegate is the token's own (app) user. */
 export async function isLinearIssueDelegatedToViewer(
   request: LinearRequest,

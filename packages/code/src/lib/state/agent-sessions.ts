@@ -12,6 +12,17 @@ import { Database } from "bun:sqlite";
 import { configureSqliteConnection } from "./sqlite";
 import { prepareQueueDbDirectory, resolveQueueDbPath } from "./webhook-queue";
 
+/**
+ * Set on task runs whose deferral the worker reports itself: one retry can
+ * start several agents (failover), but gets one thought.
+ */
+export const WORKER_REPORTS_DEFERRAL_ENV = "DEVINTERN_WORKER_REPORTS_DEFERRAL";
+
+/** `note` prefix once a session was told why its run is deferred. */
+export const DEFERRAL_POSTED = "deferred:";
+/** `note` prefix of a run's deferral thought that the worker still has to post. */
+export const DEFERRAL_HELD = "held:";
+
 export interface AgentSession {
   sessionId: string;
   taskKey: string;
@@ -19,7 +30,7 @@ export interface AgentSession {
   team: string;
   /** `pending` until a run, a refusal, or a stop request answers it. */
   status: "pending" | "settled";
-  /** Last progress note posted, so a retry loop does not repeat it. */
+  /** Last progress note, so a retry loop does not repeat it. */
   note?: string;
   runId?: number;
   createdAt: number;

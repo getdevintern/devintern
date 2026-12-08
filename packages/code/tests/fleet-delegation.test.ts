@@ -9,6 +9,7 @@ import { join } from "path";
 import { saveLinearOAuthCredential } from "@devintern/task-trackers";
 
 import type { RelayEnvelope } from "../src/lib/relay/acquirer";
+import { acquireTicketLocks } from "../src/lib/task/ticket-lock";
 import type { TaskTrackerClient } from "../src/lib/trackers/client";
 import { createTaskSupervisor } from "../src/lib/worker/supervisor";
 import { parseWorkspaceConfig } from "../src/lib/workspace/config";
@@ -41,6 +42,8 @@ describe("fleet delegation wiring", () => {
   let activities: Array<{ type: string; body?: string }>;
   let worktrees: string[];
   let runs: string[];
+  let runEnvs: Array<Record<string, string | undefined>>;
+  let runTaskResult: true | "deferred";
   let finishRun: ReturnType<typeof Promise.withResolvers<void>>;
 
   const repoManager: RepoManagerLike = {
@@ -56,10 +59,15 @@ describe("fleet delegation wiring", () => {
     sweepStaleWorktrees: async () => [],
   };
 
-  const runTask = async (key: string) => {
+  const runTask = async (
+    key: string,
+    _args?: string[],
+    opts?: { env: Record<string, string | undefined> },
+  ) => {
     runs.push(key);
+    runEnvs.push(opts?.env ?? {});
     await finishRun.promise;
-    return true;
+    return runTaskResult;
   };
 
   beforeEach(async () => {
@@ -68,6 +76,8 @@ describe("fleet delegation wiring", () => {
     activities = [];
     worktrees = [];
     runs = [];
+    runEnvs = [];
+    runTaskResult = true;
     finishRun = Promise.withResolvers<void>();
     await saveLinearOAuthCredential(
       {
@@ -154,6 +164,20 @@ describe("fleet delegation wiring", () => {
     await delegate(handlers);
     expect(runs).toEqual(["ENG-1"]);
     expect(activities.map((activity) => activity.type)).toEqual(["thought", "response"]);
+  });
+
+  test("says another run holds a ticket locked outside the worker", async () => {
+    const taken = acquireTicketLocks([{ key: "ENG-1" }], dir);
+    if (!taken.ok) throw new Error("lock not taken");
+    runTaskResult = "deferred";
+    finishRun.resolve();
+    try {
+      await delegate(setup().handlers);
+    } finally {
+      taken.locks.release();
+    }
+    expect(activities.at(-1)?.body).toBe("Another run holds this issue; DevIntern will retry.");
+    expect(runEnvs[0]?.DEVINTERN_WORKER_REPORTS_DEFERRAL).toBe("1");
   });
 
   test("reports an issue no routing rule matches", async () => {

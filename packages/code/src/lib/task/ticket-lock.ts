@@ -101,6 +101,13 @@ export function acquireTicketLocks(
   return { ok: true, locks: { release } };
 }
 
+/** Whether another run holds the ticket's lock right now. */
+export function isTicketLocked(taskKey: string, workspaceDir: string): boolean {
+  const result = acquireTicketLocks([{ key: taskKey }], workspaceDir);
+  if (result.ok) result.locks.release();
+  return !result.ok;
+}
+
 /** Release several lock holders together, ignoring absent ones. */
 export function combineLocks(...holders: Array<HeldLocks | null | undefined>): HeldLocks {
   return {

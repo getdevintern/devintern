@@ -27,12 +27,17 @@ export interface DelegationSource {
     hooks: {
       onUnrouted: (reason: "ambiguous" | "unrouted") => void;
       isCancelled: () => boolean;
+      onDeferred: (reason: "claimed" | "no_agent") => void;
     },
   ): Promise<TaskPollOutcome>;
   /** The queued or running run of a task, whichever path started it. */
   activeRun?: (taskKey: string) => TaskClaim | undefined;
   isTaskActionedUnchanged?: (taskKey: string, updated?: string) => Promise<boolean>;
   heldTaskKeys?: () => ReadonlySet<string>;
+  /** Whether another process (e.g. a manual run) holds the ticket. */
+  ticketLocked?: (taskKey: string) => boolean;
+  /** Whether every coding agent is usage-limited or cooling down. */
+  agentsExhausted?: () => boolean;
 }
 
 export interface DelegationHandlerOptions {

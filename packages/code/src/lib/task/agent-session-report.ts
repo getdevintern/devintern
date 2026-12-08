@@ -7,7 +7,12 @@
 import { redactText } from "@devintern/utils";
 
 import { isShuttingDown } from "../cli/shutdown-state";
-import { AgentSessionStore } from "../state/agent-sessions";
+import {
+  AgentSessionStore,
+  DEFERRAL_HELD,
+  DEFERRAL_POSTED,
+  WORKER_REPORTS_DEFERRAL_ENV,
+} from "../state/agent-sessions";
 import type { AgentSession } from "../state/agent-sessions";
 import { getActiveRunContext, RunStore } from "../state/run-recorder";
 import type { ActiveRunContext, RunStatus } from "../state/run-recorder";
@@ -85,6 +90,19 @@ function pullRequestUrl(runId: number, dbPath: string | undefined): string | und
   }
 }
 
+/** Link the pull request from the session itself, next to the closing response. */
+export async function reportAgentSessionPullRequest(
+  url: string,
+  label: string,
+  deps: AgentSessionReportDeps = {},
+): Promise<void> {
+  const run = getActiveRunContext();
+  if (!run) return;
+  await withSession(run, deps, async (session, api) => {
+    await api.setExternalUrls(session.sessionId, [{ label, url }]);
+  });
+}
+
 /**
  * A run ended. A deferred run keeps the session open for its retry; a run
  * stopped by a worker shutdown says nothing, because it is retried too.
@@ -98,11 +116,11 @@ export async function reportAgentSessionOutcome(
   if (isShuttingDown()) return;
   await withSession(run, deps, async (session, api, store) => {
     if (status === "deferred") {
-      if (store.note(session.sessionId, "deferred")) {
-        await api.post(session.sessionId, {
-          type: "thought",
-          body: `Paused: ${shortReason(reason)}. DevIntern will retry.`,
-        });
+      const body = `Paused: ${shortReason(reason)}. DevIntern will retry.`;
+      if ((deps.env ?? process.env)[WORKER_REPORTS_DEFERRAL_ENV] === "1") {
+        store.note(session.sessionId, `${DEFERRAL_HELD}${run.id}\n${body}`);
+      } else if (store.note(session.sessionId, `${DEFERRAL_POSTED}${run.id}`)) {
+        await api.post(session.sessionId, { type: "thought", body });
       }
       return;
     }

@@ -404,6 +404,10 @@ export type FleetExecutorOptions = {
    * queue to persist the pid for interrupt recovery.
    */
   onChildSpawn?: (pid: number) => void;
+  /** Extra environment for the task subprocess. */
+  childEnv?: Record<string, string>;
+  /** Why a run was deferred before its task subprocess could start. */
+  onDeferred?: (reason: "claimed" | "no_agent") => void;
   /** Called when routing picks no single repo, before the task is skipped. */
   onUnrouted?: (reason: "ambiguous" | "unrouted") => void;
   /**
@@ -620,6 +624,7 @@ export function createGatedFleetTaskExecutor(
     // even when the chain is exhausted.
     const pinnedHarness = options.agentSelection?.harness;
     if (pinnedHarness ? harnessLimitedUntil(pinnedHarness) !== null : isHarnessExhausted()) {
+      options.onDeferred?.("no_agent");
       return "deferred";
     }
 
@@ -666,6 +671,7 @@ export function createGatedFleetTaskExecutor(
           }
           const childEnv = {
             ...env,
+            ...options.childEnv,
             [RUN_ORIGIN_ENV]: options.runOrigin ?? "worker",
             [QUEUE_CLAIM_ENV]: options.queueClaim,
             // Always set (possibly to undefined) so a value never leaks from
@@ -741,7 +747,10 @@ export function createGatedFleetTaskExecutor(
 
   return async (taskKey, routable) => {
     const held = claimTask(workspaceDir, deps.team?.name, taskKey, sourceOf(deps.team));
-    if (!held) return "deferred";
+    if (!held) {
+      options.onDeferred?.("claimed");
+      return "deferred";
+    }
     try {
       return await execute(taskKey, routable, held.claim);
     } finally {
