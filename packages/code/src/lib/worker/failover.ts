@@ -10,6 +10,8 @@
  * signal a limit with {@link USAGE_LIMIT_EXIT_CODE} or a startup failure with
  * {@link HARNESS_UNAVAILABLE_EXIT_CODE}; this module retries the same spawn on
  * the next chain entry, or reports `deferred` when the chain is exhausted.
+ * A run whose repo or team env names its own chain follows that one instead
+ * ({@link harnessRoute}).
  */
 
 import { mkdtempSync, rmSync } from "fs";
@@ -34,9 +36,11 @@ import { AGENT_START_RETRY_BASE_MS, agentStartRetryDelayMs } from "../agent/agen
 import { HarnessFailover } from "../agent/harness-failover";
 import type { FailoverOutcome } from "../agent/harness-failover";
 import { HARNESS_CHAIN_ENV, resolveAgentModel } from "../agent/model";
-import { pinnedHarnessChildEnv } from "../agent/selection";
+import { runHarnessChain } from "../agent/run-harness-chain";
+import { dropForeignHarnessCliPaths, pinnedHarnessChildEnv } from "../agent/selection";
 import { resetSandboxResolutionCache } from "../agent/sandbox";
 import type { WebhookQueue } from "../state/webhook-queue";
+import { harnessRoute } from "./harness-route";
 import {
   AUTOMATION_ACCESS_EXIT_CODE,
   HARNESS_UNAVAILABLE_EXIT_CODE,
@@ -238,21 +242,25 @@ export class WorkerFailover {
 
   /**
    * Environment overlay for a CLI child: pin `AGENT_HARNESS` to the active
-   * entry so one-shot resolution uses that harness, keep the configured chain
-   * so model resolution can tell a fallback from the primary, and point at a
-   * hint file.
+   * entry (or the first usable entry of the run's own chain) so one-shot
+   * resolution uses that harness, keep the configured chain so model
+   * resolution can tell a fallback from the primary, and point at a hint file.
    */
   childEnv(
     base: Record<string, string | undefined>,
     hintPath: string,
   ): Record<string, string | undefined> {
-    return {
+    const own = runHarnessChain(base);
+    const harness = own ? (this.manager.selectFrom(own) ?? own[0]!) : this.manager.activeName;
+    const env = {
       ...base,
-      AGENT_HARNESS: this.manager.activeName,
-      [HARNESS_CHAIN_ENV]: this.chain.parsed.join(","),
+      AGENT_HARNESS: harness,
+      [HARNESS_CHAIN_ENV]: (own ?? this.chain.parsed).join(","),
       [WORKER_CHILD_ENV]: "1",
       [USAGE_LIMIT_FILE_ENV]: hintPath,
     };
+    if (own) dropForeignHarnessCliPaths(env, harness, own[0]!);
+    return env;
   }
 
   /**
@@ -556,12 +564,32 @@ export function getWorkerFailover(): WorkerFailover | null {
  * `AGENT_HARNESS[0]` alone mislabels runs that failed over to a fallback.
  *
  * @param pinned - Harness explicitly pinned by the job, when it has one
+ * @param env - Composed run env, for a repo or team with its own chain
  * @returns Harness id for the run record
  */
-export function runHarnessForRecording(pinned?: string): string {
-  return (
-    pinned ?? getWorkerFailover()?.activeName ?? parseHarnessList(process.env.AGENT_HARNESS)[0]
-  );
+export function runHarnessForRecording(
+  pinned?: string,
+  env: Record<string, string | undefined> = {},
+): string {
+  if (pinned) return pinned;
+  const failover = getWorkerFailover();
+  const own = runHarnessChain(env);
+  if (own) return failover?.manager.selectFrom(own) ?? own[0]!;
+  return failover?.activeName ?? parseHarnessList(process.env.AGENT_HARNESS)[0];
+}
+
+/**
+ * {@link harnessChainBlockedUntil} for one run: judged on the run's own chain
+ * when its env names one.
+ */
+export function harnessRunBlockedUntil(
+  env: Record<string, string | undefined> | undefined,
+  failover: WorkerFailover | null = getWorkerFailover(),
+  now: number = Date.now(),
+): number | undefined {
+  const own = env && runHarnessChain(env);
+  if (!own) return harnessChainBlockedUntil(failover, now);
+  return failover?.manager.usableAtMs(own) ?? undefined;
 }
 
 /**
@@ -676,19 +704,17 @@ export async function runWithFailover(
     return code === 0 ? "ok" : "failed";
   }
 
-  const attempts = Math.max(1, failover.chain.entries.length);
+  const route = harnessRoute(failover, baseEnv);
+  const attempts = Math.max(1, route.size);
   for (let attempt = 0; attempt < attempts; attempt++) {
-    if (failover.allExhausted()) {
-      return "deferred";
-    }
-    // A cooldown may have expired on a higher-priority entry while we were
-    // parked on a fallback; make sure this attempt uses a usable entry.
-    failover.manager.ensureAvailableActive();
-    const hintDir = mkdtempSync(join(tmpdir(), "devintern-usage-limit-"));
-    const hintPath = join(hintDir, "hint.json");
     // Captured before the spawn: concurrent runs can fail over while this
     // child runs, and its exit must be charged to the harness it ran on.
-    const harness = failover.activeName;
+    const harness = route.next();
+    if (harness === undefined) {
+      return "deferred";
+    }
+    const hintDir = mkdtempSync(join(tmpdir(), "devintern-usage-limit-"));
+    const hintPath = join(hintDir, "hint.json");
     try {
       const code = await spawnOnce(failover.childEnv(baseEnv, hintPath));
       if (code === AUTOMATION_ACCESS_EXIT_CODE) return "deferred";
@@ -697,8 +723,7 @@ export async function runWithFailover(
       if (code === HARNESS_UNAVAILABLE_EXIT_CODE) {
         // The child never started: skip this entry for the process and try
         // the next one without recording a usage-limit window.
-        const outcome = failover.reportStartFailure(harness);
-        if (outcome.kind === "exhausted") {
+        if (route.startFailure(harness)) {
           return "deferred";
         }
         continue;
@@ -707,9 +732,7 @@ export async function runWithFailover(
         if (code === 0) failover.recordSuccess(harness);
         return code === 0 ? "ok" : "failed";
       }
-      const hint = readUsageLimitHint(hintPath);
-      const outcome = failover.reportFromHint(hint, harness);
-      if (outcome.kind === "exhausted") {
+      if (route.usageLimit(harness, readUsageLimitHint(hintPath))) {
         return "deferred";
       }
     } finally {

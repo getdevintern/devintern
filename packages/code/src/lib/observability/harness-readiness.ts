@@ -24,14 +24,24 @@
  * resolving each fallback the way its pinned subprocess does (there the
  * global `AGENT_CLI_PATH` applies to whichever entry is active).
  *
+ * A repository or team whose layers set a different `AGENT_HARNESS` runs that
+ * chain instead (`agent/run-harness-chain`): it is checked on its own and
+ * listed in the detail.
+ *
  * A configured path that does not resolve is reported with its key, value,
  * and the file that set it.
  */
 
 import { existsSync } from "fs";
 import { isAbsolute, join } from "path";
-import { resolveExecutablePath, resolveHarnessChainSync } from "@devintern/agent-harness";
+import {
+  getHarness,
+  parseHarnessList,
+  resolveExecutablePath,
+  resolveHarnessChainSync,
+} from "@devintern/agent-harness";
 import type { HarnessChainEntry } from "@devintern/agent-harness";
+import { applyRunHarnessChain, runHarnessChain } from "../agent/run-harness-chain";
 import type { TeamConfig, WorkspaceConfig } from "../workspace/config";
 import { namespacedTeamEnv, parseEnvFile } from "../workspace/env";
 import { effectiveRoutingRules } from "../workspace/router";
@@ -149,6 +159,15 @@ export function harnessEnvScopes(
 function scopeFromLayers(layers: HarnessEnvLayer[], repo?: string, team?: string): HarnessEnvScope {
   const env: Env = {};
   for (const layer of layers) Object.assign(env, layer.values);
+  if (repo) {
+    // The first two layers are the workspace level: process env and `.env`.
+    const merge = (part: HarnessEnvLayer[]): Env =>
+      Object.assign({}, ...part.map((layer) => layer.values));
+    applyRunHarnessChain(env, {
+      layers: merge(layers.slice(2)),
+      workspaceHarness: merge(layers.slice(0, 2)).AGENT_HARNESS,
+    });
+  }
   return { ...(repo ? { repo } : {}), ...(team ? { team } : {}), env, layers };
 }
 
@@ -187,6 +206,23 @@ function whereSet(scope: HarnessEnvScope, key: string, value: string): string {
     [...scope.layers].reverse().find((layer) => layer.values[key] === value)?.source ??
     PROCESS_ENV_SOURCE;
   return source === PROCESS_ENV_SOURCE ? "in the environment" : `in ${source}`;
+}
+
+/** Verdict for a repo or team that runs its own `AGENT_HARNESS` chain. */
+async function evaluateOwnChain(scope: HarnessEnvScope, chain: string[]): Promise<ScopeVerdict> {
+  const raw = chain.join(",");
+  const where = whereSet(scope, "AGENT_HARNESS", scope.env.AGENT_HARNESS ?? "");
+  const hint = `Install the agent CLI, or change AGENT_HARNESS ${where}`;
+  const unknown = chain.filter((name) => !getHarness(name));
+  if (unknown.length > 0) {
+    return {
+      status: "fail",
+      detail: `Unknown agent harness "${unknown.join(",")}" in AGENT_HARNESS (set ${where})`,
+      hint: `Fix AGENT_HARNESS ${where}`,
+    };
+  }
+  const verdict = await evaluateScope(scope, raw, { ownChain: true });
+  return verdict.status === "ok" ? verdict : { ...verdict, hint };
 }
 
 /** A configured (not default) path that does not resolve, with where it was set. */
@@ -248,6 +284,7 @@ async function selectWorkerEntries(
 async function evaluateScope(
   scope: HarnessEnvScope,
   rawHarness: string | undefined,
+  options: { ownChain?: boolean } = {},
 ): Promise<ScopeVerdict> {
   const unreadable = scope.layers.find((layer) => layer.readError !== undefined);
   if (unreadable) {
@@ -279,7 +316,8 @@ async function evaluateScope(
       hint: "Remove or install the skipped AGENT_HARNESS entries in the workspace .env",
     });
   }
-  const fallback = await fallbackPathProblem(scope, chain.entries);
+  // An own chain's fallbacks never receive `AGENT_CLI_PATH`.
+  const fallback = options.ownChain ? undefined : await fallbackPathProblem(scope, chain.entries);
   if (fallback) warnings.push(fallback);
   if (warnings.length === 0) return { status: "ok", detail: names };
   return {
@@ -352,9 +390,26 @@ export async function defaultCheckHarness(
       verdicts.push(worker.verdict);
       scopeLabels.push(undefined);
     }
+    const ownChains = new Set<string>();
     for (const scope of scopes) {
-      verdicts.push(await evaluateScope(scope, worker.selected));
+      const own = runHarnessChain(scope.env);
+      if (own) {
+        ownChains.add(
+          `${scopeLabel(scope)} runs ${own.join(", ")} ` +
+            `(worker default: ${parseHarnessList(env.AGENT_HARNESS).join(", ")})`,
+        );
+      }
+      const verdict = own
+        ? await evaluateOwnChain(scope, own)
+        : await evaluateScope(scope, worker.selected);
+      // A healthy own chain is already described by its listing.
+      if (own && verdict.status === "ok") continue;
+      verdicts.push(verdict);
       scopeLabels.push(scopeLabel(scope));
+    }
+    if (verdicts.length === 0) {
+      verdicts.push({ status: "ok", detail: parseHarnessList(worker.selected).join(", ") });
+      scopeLabels.push(undefined);
     }
     const worst = Math.max(...verdicts.map((verdict) => SEVERITY[verdict.status]));
     const status = verdicts.find((verdict) => SEVERITY[verdict.status] === worst)?.status ?? "ok";
@@ -370,11 +425,12 @@ export async function defaultCheckHarness(
             .map(({ verdict, label }) => (label ? `${label}: ${verdict.detail}` : verdict.detail))
             .join("; ");
     const hint = shown[0]?.verdict.hint;
+    const listed = [detail, ...ownChains].filter(Boolean).join("; ");
     return {
       id: "harness",
       label,
       status,
-      ...(detail ? { detail } : {}),
+      ...(listed ? { detail: listed } : {}),
       ...(hint ? { hint } : {}),
     };
   } catch (error) {

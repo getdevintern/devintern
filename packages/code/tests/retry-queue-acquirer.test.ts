@@ -414,4 +414,28 @@ describe("RetryQueueAcquirer", () => {
 
     expect(calls).toEqual(["PROJ-1"]);
   });
+
+  test("holds only retries whose harness chain cannot run", async () => {
+    store.schedule({ taskKey: "PROJ-1", repo: "limited", actor: "a@x.com" });
+    store.schedule({ taskKey: "PROJ-2", repo: "plain", actor: "a@x.com" });
+    store.schedule({ taskKey: "PROJ-3", repo: "own", actor: "a@x.com" });
+    const calls: string[] = [];
+    const acquirer = new RetryQueueAcquirer({
+      store,
+      execute: async (taskKey) => {
+        calls.push(taskKey);
+        return true;
+      },
+      intervalSeconds: 3600,
+      isPaused: () => true,
+      ownChainWait: (retry) =>
+        retry.repo === "plain" ? undefined : retry.repo === "own" ? null : Date.now() + 60_000,
+    });
+
+    await acquirer.tick();
+
+    expect(calls).toEqual(["PROJ-3"]);
+    expect(store.hasActive("PROJ-1")).toBe(true);
+    expect(store.hasActive("PROJ-2")).toBe(true);
+  });
 });
