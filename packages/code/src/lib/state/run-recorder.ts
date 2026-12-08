@@ -990,6 +990,19 @@ function warnOnce(action: string, error: unknown): void {
 }
 
 /**
+ * Drop the cached store and active run. Tests only: test files share this
+ * module, and a store opened by an earlier one may point at a deleted database.
+ */
+export function resetRunRecorder(): void {
+  currentStore?.close();
+  currentStore = null;
+  currentRunId = null;
+  currentRunMeta = null;
+  pendingFailure = null;
+  restoreRunIdentity();
+}
+
+/**
  * Start recording a run. Replaces any dangling previous context.
  *
  * @param meta - Run origin and metadata

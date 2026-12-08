@@ -157,6 +157,8 @@ if (gatePath) {
     await Bun.sleep(50);
   }
 }
+// Opt-in hang for one mode, so a test can interrupt the run during that turn.
+if (mode === process.env.E2E_AGENT_HANG_MODE) await Bun.sleep(60_000);
 // Clarity assessment (a run that does not pass --skip-clarity-check): approve, change nothing.
 if (agentInput.includes('"isImplementable"')) {
   console.log(

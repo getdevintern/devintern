@@ -15,6 +15,7 @@ import { runAgentHarness } from "../agent/run-harness";
 import { delegatedRunContext, reportAgentSessionStarted } from "./agent-session-report";
 import { appendLinearGuidance } from "./linear-guidance";
 import { moveToInProgress } from "./in-progress-transition";
+import { isShuttingDown } from "../cli/shutdown-state";
 import { runContext } from "../cli/context";
 import { GitHubAppAuth } from "../code-host/github/app-auth";
 import { resolveOutputDir } from "../config/output-dir";
@@ -317,25 +318,11 @@ async function recordMarkdownTaskActioned(
 }
 
 /**
- * Finish the run record after the agent session and clear the active task
- * context: mark a markdown task Done only on success, record the ticket as
- * actioned, and end the run with the disposition from the agent's outcome
- * marker and any PR delivery failure the harness left on
- * `runContext.activeTaskContext`. Exported for pipeline-level tests.
+ * The run's disposition when delivery was not halted.
+ *
+ * @param outcome - The agent's outcome marker, when it wrote one
  */
-export async function settleImplementationRun(input: {
-  tracker: TaskTrackerClient;
-  task: ImplementationInput["task"];
-  workflowKey: string;
-  taskDir: string;
-  incomplete: boolean;
-  outcome: ReturnType<typeof readImplementationReport>["outcome"];
-}): Promise<void> {
-  const { tracker, task, workflowKey, taskDir, outcome } = input;
-  // The in-memory halt flag backs up the incomplete-summary file, which may
-  // have failed to write.
-  const implementationIncomplete =
-    input.incomplete || runContext.activeTaskContext?.deliveryHalt !== undefined;
+function settledRunDisposition(outcome: ReturnType<typeof readImplementationReport>["outcome"]) {
   // The agent's own outcome marker decides between success and escalation
   // for a clean run, and a requested PR that failed after the push turns it
   // into a failure. Resolve it before any tracker transition so a blocked or
@@ -355,6 +342,38 @@ export async function settleImplementationRun(input: {
       : { status: "succeeded", reason: noopDeliveryReason },
     runContext.activeTaskContext?.prDeliveryFailure?.message,
   );
+  return disposition;
+}
+
+/**
+ * Finish the run record after the agent session and clear the active task
+ * context: mark a markdown task Done only on success, record the ticket as
+ * actioned, and end the run with the disposition from the agent's outcome
+ * marker and any PR delivery failure the harness left on
+ * `runContext.activeTaskContext`. Exported for pipeline-level tests.
+ */
+export async function settleImplementationRun(input: {
+  tracker: TaskTrackerClient;
+  task: ImplementationInput["task"];
+  workflowKey: string;
+  taskDir: string;
+  incomplete: boolean;
+  outcome: ReturnType<typeof readImplementationReport>["outcome"];
+}): Promise<void> {
+  const { tracker, task, workflowKey, taskDir, outcome } = input;
+  // The in-memory halt flag backs up the incomplete-summary file, which may
+  // have failed to write.
+  const implementationIncomplete =
+    input.incomplete || runContext.activeTaskContext?.deliveryHalt !== undefined;
+  const disposition = settledRunDisposition(outcome);
+  // A closed stacked base escalates even without the incomplete summary (skipped during shutdown).
+  const stackBlocked = runContext.activeTaskContext?.stackBlocked;
+  // A stopped or interrupted run never settles as delivered: a halted step
+  // (verification) can still resolve to here. As in `handleTaskFailure`, the
+  // shutdown handler reports and exits; returning would race its exit.
+  if (isShuttingDown() && !implementationIncomplete && !stackBlocked) {
+    return new Promise<never>(() => {});
+  }
   if (
     isMarkdownTaskTracker(tracker) &&
     disposition.status === "succeeded" &&
@@ -362,8 +381,6 @@ export async function settleImplementationRun(input: {
   ) {
     await tracker.markDoneIfSuccessful(workflowKey, taskDir);
   }
-  // A closed stacked base escalates even without the incomplete summary (skipped during shutdown).
-  const stackBlocked = runContext.activeTaskContext?.stackBlocked;
   if (implementationIncomplete || stackBlocked) {
     // Default classes for this path; a failure noted where it happened (the
     // verify machinery, a push) wins and names its stage and cause instead.
