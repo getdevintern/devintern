@@ -4,7 +4,7 @@
  * setup with only `LINEAR_API_KEY` has no session access at all.
  */
 
-import { resolveLinearAuth } from "@devintern/task-trackers";
+import { resolveLinearAuthForApi } from "./auth";
 import type {
   LinearAgentActivityContent,
   LinearAgentExternalUrl,
@@ -55,7 +55,7 @@ export function createAgentSessionApi(
   env: Record<string, string | undefined>,
   deps: AgentSessionApiDeps = {},
 ): AgentSessionApi | null {
-  const auth = resolveLinearAuth(env);
+  const auth = resolveLinearAuthForApi(env);
   if (auth?.kind !== "oauth") return null;
   const client = (deps.createClient ?? ((a) => new LinearTaskTrackerClient(a)))(auth.clientAuth);
   const limitMs = deps.timeoutMs ?? POST_TIMEOUT_MS;

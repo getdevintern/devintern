@@ -13,7 +13,6 @@
 import {
   azureDevOpsFakeBaseUrl,
   isMarkdownFilePath,
-  resolveLinearAuth,
   withoutOAuthSatisfiedKeys,
 } from "@devintern/task-trackers";
 import type { TaskTrackerClient } from "./client";
@@ -22,6 +21,7 @@ import { AsanaTaskTrackerClient } from "./asana/asana-task-tracker-client";
 import { AzureDevOpsTaskTrackerClient } from "./azure-devops/azure-devops-task-tracker-client";
 import { GitHubTaskTrackerClient } from "./github/github-task-tracker-client";
 import { GitLabTaskTrackerClient } from "./gitlab/gitlab-task-tracker-client";
+import { resolveLinearAuthForApi } from "./linear/auth";
 import { LinearTaskTrackerClient } from "./linear/linear-task-tracker-client";
 import { MarkdownTaskTrackerClient } from "./markdown/markdown-task-tracker-client";
 import { TrelloTaskTrackerClient } from "./trello/trello-task-tracker-client";
@@ -92,7 +92,7 @@ export function createTrackerClient(
     }
 
     case "linear": {
-      const auth = resolveLinearAuth(env);
+      const auth = resolveLinearAuthForApi(env);
 
       if (!auth) {
         throw new Error(

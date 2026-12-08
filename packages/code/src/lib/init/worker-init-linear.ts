@@ -16,6 +16,7 @@ import { workspaceFlagFor } from "../account/worker-pilot";
 import { isPromptAbort } from "../cli/prompt-abort";
 import { connectRelayTarget, resolveRelayUrl } from "../relay/connect";
 import { linearOAuthAvailability } from "../relay/linear-oauth-availability";
+import { resolveLinearAuthForApi } from "../trackers/linear/auth";
 import { parseEnvFile } from "../workspace/env";
 import {
   ensureWorkspaceCodeState,
@@ -49,7 +50,7 @@ function storedConnection(workspaceDir: string): LinearWizardConnection | null {
 }
 
 async function connectedTeams(workspaceDir: string): Promise<LinearTeam[]> {
-  const auth = resolveLinearAuth({ ...process.env, DEVINTERN_WORKSPACE_DIR: workspaceDir });
+  const auth = resolveLinearAuthForApi({ ...process.env, DEVINTERN_WORKSPACE_DIR: workspaceDir });
   return auth ? new LinearClient(auth.clientAuth).getTeams() : [];
 }
 

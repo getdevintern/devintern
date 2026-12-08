@@ -1,8 +1,10 @@
 /**
  * Linear OAuth (PKCE) pairing through the relay: start the authorization,
  * remember it so `--status`/`--complete` can finish it later, poll for the
- * code, exchange it with Linear, and register the workspace's organization.
- * The relay never sees the verifier and stores no Linear tokens.
+ * code, and ask the relay to exchange it and register the workspace's
+ * organization. The relay holds the client secret this app needs, runs the
+ * exchange and refresh, and stores no Linear tokens; the CLI keeps the PKCE
+ * verifier until the exchange.
  */
 
 import { createHash, randomBytes } from "crypto";
@@ -15,7 +17,6 @@ import {
   LinearReauthRequiredError,
   LinearTokenError,
   loadLinearOAuthCredential,
-  requestLinearToken,
   saveLinearOAuthCredential,
 } from "@devintern/task-trackers";
 
@@ -25,6 +26,7 @@ import {
   LINEAR_OAUTH_UNAVAILABLE_CODE,
   markLinearOAuthUnavailable,
 } from "./linear-oauth-availability";
+import { createRelayLinearRefresh, exchangeLinearOAuthToken } from "./linear-oauth-token";
 import {
   connectRequest,
   ensureRelayToken,
@@ -349,31 +351,50 @@ export async function pollLinearAuthorization(
   return data.status === "expired" ? { status: "expired" } : { status: "pending" };
 }
 
-/** Trade the code for tokens. */
+/** Trade the code for tokens through the relay that holds it and the client secret. */
 async function exchangeCode(
   pending: PendingLinearAuthorization,
-  code: string,
   options: LinearOAuthOptions,
 ): Promise<LinearTokenSet> {
   try {
-    return await requestLinearToken(
-      {
-        grant_type: "authorization_code",
-        code,
-        code_verifier: pending.codeVerifier,
-        client_id: pending.clientId,
-        redirect_uri: pending.redirectUri,
-      },
-      { fetchImpl: options.fetchImpl },
-    );
+    return await exchangeLinearOAuthToken(pending, {
+      accessToken: options.accessToken,
+      workingDir: options.workingDir,
+      fetchImpl: options.fetchImpl,
+    });
   } catch (error) {
-    // A refused code never starts working; other failures can be retried.
-    if (error instanceof LinearTokenError && error.status < 500 && error.status !== 429) {
-      clearPendingLinearAuthorization(options.workingDir, pending);
-      throw new LinearAuthorizationError(
-        `${error.message}. Run \`${linearConnectCommand(options, pending.team)}\` again.`,
-        "token_exchange_failed",
-      );
+    if (error instanceof LinearTokenError) {
+      // A relay that predates the token actions cannot exchange anything yet:
+      // keep the approval, since updating the relay (or using the API key) fixes it.
+      if (error.code === "relay_too_old") {
+        throw new LinearAuthorizationError(
+          `${error.message} The approval is saved; after updating the relay, run ` +
+            `\`${linearConnectCommand(options, pending.team)} --status\`.`,
+          "relay_too_old",
+        );
+      }
+      // An expired DevIntern session is renewed by signing in; the approval stays.
+      if (error.status === 401) {
+        throw new LinearAuthorizationError(
+          "The relay refused the DevIntern session. Run `devintern worker login`, then " +
+            `\`${linearConnectCommand(options, pending.team)} --status\` to finish this approval.`,
+          "relay_login_required",
+        );
+      }
+      // A spent code, an unknown attempt, or a denial never starts working;
+      // relay trouble (5xx, network) can be retried by `--status`.
+      if (
+        error.status === 400 ||
+        error.status === 403 ||
+        error.status === 404 ||
+        error.status === 409
+      ) {
+        clearPendingLinearAuthorization(options.workingDir, pending);
+        throw new LinearAuthorizationError(
+          `${error.message}. Run \`${linearConnectCommand(options, pending.team)}\` again.`,
+          "token_exchange_failed",
+        );
+      }
     }
     throw error;
   }
@@ -389,10 +410,11 @@ async function exchangeAndSave(
   options: LinearOAuthOptions,
 ): Promise<void> {
   // Keep the code so `--status` can retry after `--complete` too.
-  savePendingLinearAuthorization({ ...pending, code }, options.workingDir);
+  const attempt = { ...pending, code };
+  savePendingLinearAuthorization(attempt, options.workingDir);
   let tokens = loadExchangedTokens(pending, options.workingDir);
   if (!tokens) {
-    tokens = await exchangeCode(pending, code, options);
+    tokens = await exchangeCode(attempt, options);
     saveExchangedTokens(tokens, pending, options.workingDir);
   } else if (tokens.expiresAt <= Date.now()) {
     clearPendingLinearAuthorization(options.workingDir, pending);
@@ -487,8 +509,15 @@ export async function finishLinearAuthorization(
   }
   let linearAccessToken: string;
   try {
-    // A late retry may need a refreshed token.
-    linearAccessToken = await getLinearAccessToken({ ...scope, fetchImpl: options.fetchImpl });
+    // A late retry may need a refreshed token; the relay refreshes it.
+    linearAccessToken = await getLinearAccessToken({
+      ...scope,
+      refreshTokens: createRelayLinearRefresh({
+        accessToken: options.accessToken,
+        relayUrl: pending.relayUrl,
+        fetchImpl: options.fetchImpl,
+      }),
+    });
   } catch (error) {
     if (error instanceof LinearReauthRequiredError) {
       clearPendingLinearAuthorization(options.workingDir, pending);
