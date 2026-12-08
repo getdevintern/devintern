@@ -16,7 +16,7 @@ test("failure text, trigger details and answers are framed as untrusted data", (
         answeredBy: "cli",
       } as never,
     ],
-    turn: { number: 1, max: 5 },
+    turn: { used: 1, max: 5 },
     focus: [
       {
         localId: "api",

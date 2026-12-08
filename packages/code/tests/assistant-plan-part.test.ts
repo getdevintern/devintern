@@ -19,9 +19,10 @@ const PLAN: PlanView = {
   supervisor: {
     state: "idle",
     turns: 0,
-    maxTurns: 10,
-    maxTurnsPerTask: 3,
-    maxAutoRetries: 2,
+    maxTurns: 40,
+    personTurns: 0,
+    maxTurnsPerTask: 5,
+    maxAutoRetries: 3,
     instructions: [],
   },
   questions: [],
