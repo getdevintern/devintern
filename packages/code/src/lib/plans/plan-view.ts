@@ -11,6 +11,7 @@ import type { InjectedTask } from "../state/injected-tasks";
 import type { PlanInstruction, PlanQuestion } from "../state/plan-supervision";
 import { PlanStore } from "../state/plans";
 import type { Plan, PlanEvent, PlanReportOutcome, PlanStatus, PlanTask } from "../state/plans";
+import { effectiveMaxSupervisorTurns } from "../workspace/config-orchestrator";
 import { workspaceDbPath } from "../workspace/paths";
 import { readDelegatedTaskResult, taskResultOptions } from "../workspace/task-result";
 import { CONFORMANCE_VERDICT_EVENT, parseStoredVerdict } from "./conformance";
@@ -18,6 +19,7 @@ import type { StoredVerdict } from "./conformance";
 import { readOrchestratorSettings } from "./plan-settings";
 import { readSupervisorStatus } from "./supervisor-state";
 import type { SupervisorStatus } from "./supervisor-state";
+import { isChargedTurn } from "./turn-charges";
 import type { ReadTaskResultOptions } from "../workspace/task-result";
 
 /** Where a plan task stands in the queue. */
@@ -61,9 +63,12 @@ export interface PlanProgress {
 
 /** What the supervisor has used, against its limits. */
 export interface SupervisorView extends SupervisorStatus {
-  /** Supervisor turns used. */
+  /** Supervisor turns charged to the plan's cap. */
   turns: number;
+  /** The cap in force: `max_supervisor_turns`, or the default for the plan's size. */
   maxTurns: number;
+  /** Turns a person's answers and instructions started; not charged. */
+  personTurns: number;
   maxTurnsPerTask: number;
   maxAutoRetries: number;
   /** The task with the most supervisor turns, once any has one. */
@@ -356,11 +361,15 @@ export function readPlanView(
       ...(state.pausedBy ? { pausedBy: state.pausedBy } : {}),
       supervisor: {
         ...readSupervisorStatus(plans, plan.id, Date.now()),
-        turns: state.turnCount,
-        maxTurns: settings.maxSupervisorTurns,
+        turns: state.turnCount - state.personTurnCount,
+        maxTurns: effectiveMaxSupervisorTurns(settings, planTasks.length),
+        personTurns: state.personTurnCount,
         maxTurnsPerTask: settings.maxTurnsPerTask,
         maxAutoRetries: settings.maxAutoRetries,
-        ...busiestTask(plans.eventsOfKind(plan.id, "supervisor_turn"), planTasks),
+        ...busiestTask(
+          plans.eventsOfKind(plan.id, "supervisor_turn").filter(isChargedTurn),
+          planTasks,
+        ),
         instructions: supervision.instructions(plan.id).map(instructionView),
       },
       questions: supervision.questions(plan.id).map((question) => {

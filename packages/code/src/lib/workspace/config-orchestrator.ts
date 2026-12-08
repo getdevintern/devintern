@@ -9,12 +9,16 @@ import { getHarness } from "@devintern/agent-harness";
 import { asTable, readOptionalBoolean, readOptionalInteger, readString } from "./config-readers";
 import type { OrchestratorSettings } from "./config-types";
 
-/** Default supervisor turns one plan may use. */
-export const DEFAULT_MAX_SUPERVISOR_TURNS = 10;
+/** Smallest default of the supervisor turns one plan may use. */
+export const DEFAULT_MIN_SUPERVISOR_TURNS = 40;
+/** The default plan cap grows by this many turns per plan task. */
+export const DEFAULT_SUPERVISOR_TURNS_PER_PLAN_TASK = 4;
+/** Hard ceiling of turns one plan may run for a person's answers and instructions alone. */
+export const MAX_PERSON_SUPERVISOR_TURNS = 100;
 /** Default supervisor turns one plan task may use. */
-export const DEFAULT_MAX_TURNS_PER_TASK = 3;
+export const DEFAULT_MAX_TURNS_PER_TASK = 5;
 /** Default automatic retries of one task after a temporary failure. */
-export const DEFAULT_MAX_AUTO_RETRIES = 2;
+export const DEFAULT_MAX_AUTO_RETRIES = 3;
 
 /** Whether each finished plan task is checked against its brief by default. */
 export const DEFAULT_CONFORMANCE_REVIEW = true;
@@ -26,6 +30,22 @@ const ORCHESTRATOR_KEYS = new Set([
   "harness",
   "conformance_review",
 ]);
+
+/**
+ * The turn cap in force for a plan: `max_supervisor_turns` when set, else a
+ * default that grows with the plan.
+ *
+ * @param taskCount - Tasks of the plan, including those the supervisor added
+ */
+export function effectiveMaxSupervisorTurns(
+  settings: Pick<OrchestratorSettings, "maxSupervisorTurns">,
+  taskCount: number,
+): number {
+  return (
+    settings.maxSupervisorTurns ??
+    Math.max(DEFAULT_MIN_SUPERVISOR_TURNS, DEFAULT_SUPERVISOR_TURNS_PER_PLAN_TASK * taskCount)
+  );
+}
 
 /** Parse the optional `[orchestrator]` table; every key is optional. */
 export function parseOrchestratorSection(
@@ -57,9 +77,10 @@ export function parseOrchestratorSection(
     "[orchestrator]",
     errors,
   );
+  const maxSupervisorTurns = integer("max_supervisor_turns", 1000);
   return {
     conformanceReview: conformanceReview ?? DEFAULT_CONFORMANCE_REVIEW,
-    maxSupervisorTurns: integer("max_supervisor_turns", 1000) ?? DEFAULT_MAX_SUPERVISOR_TURNS,
+    ...(maxSupervisorTurns !== undefined ? { maxSupervisorTurns } : {}),
     maxTurnsPerTask: integer("max_turns_per_task", 100) ?? DEFAULT_MAX_TURNS_PER_TASK,
     maxAutoRetries: integer("max_auto_retries", 20) ?? DEFAULT_MAX_AUTO_RETRIES,
     ...(canonicalHarness ? { harness: canonicalHarness } : {}),

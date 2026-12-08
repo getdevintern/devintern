@@ -37,6 +37,12 @@ export interface PlanQuestion {
   createdAt: number;
   answeredAt?: number;
   answeredBy?: string;
+  /**
+   * Set when a plain acceptance may close the question without a turn (review
+   * gaps, a turn that changed nothing); `option` is the offered answer that
+   * accepts.
+   */
+  acceptance?: { option?: string };
 }
 
 /** A request for a supervisor turn on one plan. */
@@ -79,8 +85,23 @@ export interface PlanSupervisionState {
   pausedBy?: string;
   /** Id of the last `plan_events` row the rules layer has handled. */
   eventCursor: number;
-  /** Supervisor turns the plan has used. */
+  /** Supervisor turns the plan has run. */
   turnCount: number;
+  /** How many of them a person started; those are not charged to the turn cap. */
+  personTurnCount: number;
+}
+
+/** Add a column a database created by an older version lacks. */
+function addColumn(db: Database, table: string, definition: string): void {
+  const name = definition.split(" ", 1)[0];
+  const columns = db.query(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  if (columns.some((column) => column.name === name)) return;
+  try {
+    db.run(`ALTER TABLE ${table} ADD COLUMN ${definition}`);
+  } catch (error) {
+    // Another process added it between the check and here.
+    if (!String(error).includes("duplicate column")) throw error;
+  }
 }
 
 /** Create the supervision tables. Safe to run concurrently and repeatedly. */
@@ -91,7 +112,8 @@ export function initSupervisionSchema(db: Database): void {
       paused INTEGER NOT NULL DEFAULT 0,
       paused_by TEXT,
       event_cursor INTEGER NOT NULL DEFAULT 0,
-      turn_count INTEGER NOT NULL DEFAULT 0
+      turn_count INTEGER NOT NULL DEFAULT 0,
+      person_turn_count INTEGER NOT NULL DEFAULT 0
     )
   `);
   db.run(`
@@ -106,7 +128,9 @@ export function initSupervisionSchema(db: Database): void {
       asked_by TEXT NOT NULL,
       created_at INTEGER NOT NULL,
       answered_at INTEGER,
-      answered_by TEXT
+      answered_by TEXT,
+      acceptable INTEGER NOT NULL DEFAULT 0,
+      accept_option TEXT
     )
   `);
   db.run(`
@@ -138,6 +162,9 @@ export function initSupervisionSchema(db: Database): void {
       label TEXT NOT NULL
     )
   `);
+  addColumn(db, "plan_supervisor", "person_turn_count INTEGER NOT NULL DEFAULT 0");
+  addColumn(db, "plan_questions", "acceptable INTEGER NOT NULL DEFAULT 0");
+  addColumn(db, "plan_questions", "accept_option TEXT");
   db.run("CREATE INDEX IF NOT EXISTS idx_plan_instructions_plan ON plan_instructions(plan_id, id)");
   db.run("CREATE INDEX IF NOT EXISTS idx_plan_questions_plan ON plan_questions(plan_id, status)");
   db.run("CREATE INDEX IF NOT EXISTS idx_plan_triggers_plan ON plan_triggers(plan_id, handled_at)");
@@ -158,7 +185,9 @@ function parseQuestionRow(value: unknown): PlanQuestion {
   } catch {
     // Malformed options read as free text only.
   }
+  const acceptOption = optionalString(row, "accept_option", QUESTION_CONTEXT);
   return {
+    ...(row.acceptable === 1 ? { acceptance: acceptOption ? { option: acceptOption } : {} } : {}),
     id: requireNumber(row, "id", QUESTION_CONTEXT),
     planId: requireString(row, "plan_id", QUESTION_CONTEXT),
     ...(taskKey ? { taskKey } : {}),
@@ -202,7 +231,12 @@ function parseInstructionRow(value: unknown): PlanInstruction {
   };
 }
 
-const EMPTY_STATE: PlanSupervisionState = { paused: false, eventCursor: 0, turnCount: 0 };
+const EMPTY_STATE: PlanSupervisionState = {
+  paused: false,
+  eventCursor: 0,
+  turnCount: 0,
+  personTurnCount: 0,
+};
 
 /** Reads and writes the supervision tables of the plan store's database. */
 export class PlanSupervisionStore {
@@ -234,6 +268,7 @@ export class PlanSupervisionStore {
       ...(pausedBy ? { pausedBy } : {}),
       eventCursor: Number(row.event_cursor ?? 0),
       turnCount: Number(row.turn_count ?? 0),
+      personTurnCount: Number(row.person_turn_count ?? 0),
     };
   }
 
@@ -262,14 +297,18 @@ export class PlanSupervisionStore {
     ]);
   }
 
-  /** Count one supervisor turn against the plan (`-1` refunds one); returns the new total. */
-  incrementTurns(planId: string, delta = 1): number {
+  /**
+   * Count one supervisor turn of the plan (`delta: -1` refunds one), noting
+   * whether a person started it; returns the new total.
+   */
+  incrementTurns(planId: string, delta = 1, byPerson = false): number {
     const db = this.write();
     this.ensureRow(db, planId);
-    db.run("UPDATE plan_supervisor SET turn_count = MAX(0, turn_count + ?) WHERE plan_id = ?", [
-      delta,
-      planId,
-    ]);
+    db.run(
+      `UPDATE plan_supervisor SET turn_count = MAX(0, turn_count + ?),
+         person_turn_count = MAX(0, person_turn_count + ?) WHERE plan_id = ?`,
+      [delta, byPerson ? delta : 0, planId],
+    );
     return this.state(planId).turnCount;
   }
 
@@ -286,6 +325,7 @@ export class PlanSupervisionStore {
       question: string;
       options?: readonly string[];
       askedBy: string;
+      acceptance?: PlanQuestion["acceptance"];
     },
     now: number = Date.now(),
   ): { question: PlanQuestion; created: boolean } {
@@ -299,8 +339,9 @@ export class PlanSupervisionStore {
     if (existing) return { question: parseQuestionRow(existing), created: false };
     const row = db
       .query(
-        `INSERT INTO plan_questions (plan_id, task_key, question, options, asked_by, created_at)
-         VALUES (?, ?, ?, ?, ?, ?) RETURNING *`,
+        `INSERT INTO plan_questions
+           (plan_id, task_key, question, options, asked_by, created_at, acceptable, accept_option)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
       )
       .get(
         input.planId,
@@ -309,6 +350,8 @@ export class PlanSupervisionStore {
         JSON.stringify(input.options ?? []),
         input.askedBy,
         now,
+        input.acceptance ? 1 : 0,
+        input.acceptance?.option ?? null,
       );
     return { question: parseQuestionRow(row), created: true };
   }
@@ -331,14 +374,16 @@ export class PlanSupervisionStore {
   }
 
   /**
-   * Answer an open question and ask for a supervisor turn that carries the
-   * answer. Returns null when the question is unknown or already answered.
+   * Answer an open question and, unless `turn` is false, ask for a supervisor
+   * turn that carries the answer. Returns null when the question is unknown or
+   * already answered.
    */
   answerQuestion(
     id: number,
     answer: string,
     actor: string,
     now: number = Date.now(),
+    { turn = true }: { turn?: boolean } = {},
   ): PlanQuestion | null {
     const db = this.write();
     return db.transaction(() => {
@@ -350,6 +395,7 @@ export class PlanSupervisionStore {
         .get(answer, actor, now, id);
       if (!row) return null;
       const question = parseQuestionRow(row);
+      if (!turn) return question;
       db.run(
         `INSERT INTO plan_triggers (plan_id, kind, task_key, detail, created_at)
          VALUES (?, 'answer', ?, ?, ?)`,

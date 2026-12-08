@@ -337,11 +337,10 @@ export class InjectedTaskStore {
    *   is requeued but must not be re-claimed immediately, or it would starve
    *   newer pending tasks for other repos; callers pass the ids already seen.
    * @param now Claim time; rows backing off until after it are skipped.
-   * @param pinnedOnly Claim only harness-pinned rows (the chain is paused).
    */
-  claimNext(excludeIds: readonly number[] = [], now = Date.now(), pinnedOnly = false) {
+  claimNext(excludeIds: readonly number[] = [], now = Date.now()) {
     const params: number[] = [now, now];
-    let exclusion = pinnedOnly ? " AND agent_harness IS NOT NULL" : "";
+    let exclusion = "";
     if (excludeIds.length > 0) {
       exclusion += ` AND id NOT IN (${excludeIds.map(() => "?").join(", ")})`;
       params.push(...excludeIds);
@@ -833,12 +832,14 @@ export class InjectedTaskStore {
     return rows.map(rowToInjectedTask);
   }
 
-  /** Whether any pending task (or, with `pinnedOnly`, any harness-pinned one) exists. */
-  hasPending(options: { pinnedOnly?: boolean } = {}): boolean {
-    const pinned = options.pinnedOnly ? " AND agent_harness IS NOT NULL" : "";
+  /** Whether any pending task outside `excludeIds` exists. */
+  hasPending(options: { excludeIds?: readonly number[] } = {}): boolean {
+    const excluded = options.excludeIds ?? [];
+    const exclusion =
+      excluded.length > 0 ? ` AND id NOT IN (${excluded.map(() => "?").join(", ")})` : "";
     const row = this.ensureDb()
-      .query(`SELECT 1 AS one FROM injected_tasks WHERE status = 'pending'${pinned} LIMIT 1`)
-      .get() as { one: number } | null;
+      .query(`SELECT 1 AS one FROM injected_tasks WHERE status = 'pending'${exclusion} LIMIT 1`)
+      .get(...excluded) as { one: number } | null;
     return row !== null;
   }
 

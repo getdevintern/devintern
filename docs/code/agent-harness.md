@@ -107,6 +107,24 @@ GROK_MODEL=grok-4.7
 
 `AGENT_CLI_PATH` and `AGENT_MODEL` apply **only to the first entry**, because model IDs and paths are specific to each provider. Give each fallback its own `<HARNESS>_MODEL` and, if needed, `<HARNESS>_CLI_PATH`.
 
+## Per-repository harness
+
+To run one repository on a different agent than the rest of the worker, set `AGENT_HARNESS`, and optionally `AGENT_MODEL`, in its `[repos.env]` or `env_file`. A team's `env_file` or `[teams.env]` works the same way.
+
+```toml
+[[repos]]
+name = "backend"
+remote = "git@github.com:acme/backend.git"
+  [repos.env]
+  AGENT_HARNESS = "opencode"
+  AGENT_MODEL = "opencode-go/deepseek-v4.1-flash"
+```
+
+- The value replaces the worker's chain for those runs. A list such as `opencode,claude-code` fails over within itself; when every entry is limited, the work waits and never moves to the worker's chain.
+- If the first entry differs from the worker's, the workspace-level `AGENT_MODEL`, `AGENT_EFFORT`, and `AGENT_CLI_PATH` don't apply. Set them next to `AGENT_HARNESS`, or use `<HARNESS>_MODEL` and `<HARNESS>_CLI_PATH`.
+- A harness chosen for one job (`worker add --harness`, a plan task's or automation's `harness`) still wins.
+- `devintern worker doctor` lists these repositories and flags a harness that is unknown or not installed.
+
 ## Per-task overrides
 
 A task description can choose the harness, model, and effort for that one task:

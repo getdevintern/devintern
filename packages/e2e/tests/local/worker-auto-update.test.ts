@@ -54,13 +54,18 @@ test.skipIf(!existsSync(cliPath))(
 test.skipIf(!existsSync(cliPath))(
   "a busy worker installs only after its task settles",
   async () => {
-    const worker = idleWorker({ env: { E2E_AGENT_DELAY_MS: "6000" } });
+    const worker = idleWorker();
+    const agentGate = join(worker.root, "agent-gate");
+    worker.env.E2E_AGENT_GATE = agentGate;
     try {
       await boot(worker);
       // The 1 s update tick starts before the injected-task poller claims
       // anything, so an update that is already due would install while the
       // queued task is still unclaimed. Hold the check off with a fresh cache
-      // entry, and make it due only once the task is positively running.
+      // entry, and make it due only once the agent is running. A `running` row
+      // is too early: the task's CLI process runs its own startup update check
+      // against the same cache (and the real registry, as it has no preload),
+      // so removing the entry before then lets it write one that is not due.
       const cachePath = join(worker.root, "home", ".devintern", "update-check.json");
       mkdirSync(join(worker.root, "home", ".devintern"), { recursive: true });
       writeFileSync(
@@ -72,8 +77,8 @@ test.skipIf(!existsSync(cliPath))(
       const task = await worker.addTask({ title: "Stay busy", body: "Change the greeting." });
       worker.start();
       await worker.waitFor(
-        `injected task #${task.id} to be running`,
-        () => (worker.injectedTask(task.id)?.status === "running" ? true : undefined),
+        "the agent to start",
+        () => (worker.agentInvocations().length > 0 ? true : undefined),
         40_000,
       );
       expect(worker.npmCalls()).toEqual([]);
@@ -83,7 +88,12 @@ test.skipIf(!existsSync(cliPath))(
         40_000,
         "busy wait",
       );
-      expect(worker.npmCalls()).toEqual([]);
+      // Two more 1 s ticks with the agent still held: nothing may install.
+      await Bun.sleep(2_000);
+      expect(worker.injectedTask(task.id)?.status, worker.tail()).toBe("running");
+      expect(worker.npmCalls(), worker.tail()).toEqual([]);
+      expect(worker.registry.requests).toEqual([]);
+      writeFileSync(agentGate, "");
       // Do not poll for the settled row first: the update lands within one
       // 1 s tick of the task finishing and the worker then exits, so a poll
       // can find the daemon gone. The row stays readable after exit.

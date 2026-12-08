@@ -9,9 +9,8 @@ describe("[orchestrator]", () => {
   test("defaults apply when the table is absent", () => {
     expect(parseWorkspaceConfig(BASE).orchestrator).toEqual({
       conformanceReview: true,
-      maxSupervisorTurns: 10,
-      maxTurnsPerTask: 3,
-      maxAutoRetries: 2,
+      maxTurnsPerTask: 5,
+      maxAutoRetries: 3,
     });
   });
 

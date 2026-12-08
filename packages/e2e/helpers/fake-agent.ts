@@ -146,6 +146,17 @@ recordInvocation();
 if (Number.isFinite(delayMs) && delayMs > 0) {
   await Bun.sleep(delayMs);
 }
+// Opt-in gate for tests that must observe the worker while it is busy: stay
+// running until the test creates this file, so no fixed delay has to outlast
+// the observation. The cap only stops an abandoned run from living forever.
+const gatePath = process.env.E2E_AGENT_GATE;
+if (gatePath) {
+  const deadline = Date.now() + 90_000;
+  while (!existsSync(gatePath)) {
+    if (Date.now() >= deadline) throw new Error(`E2E_AGENT_GATE was never opened: ${gatePath}`);
+    await Bun.sleep(50);
+  }
+}
 // Clarity assessment (a run that does not pass --skip-clarity-check): approve, change nothing.
 if (agentInput.includes('"isImplementable"')) {
   console.log(

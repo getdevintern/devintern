@@ -8,13 +8,14 @@ import type { PickupGate } from "../worker/schedule";
 import type { WebhookQueue } from "../state/webhook-queue";
 import type { WorkerState } from "../state/worker-state";
 import type { RoutingSkipStore } from "./state";
-import { getWorkerFailover, harnessChainBlockedUntil } from "../worker/failover";
+import { getWorkerFailover } from "../worker/failover";
 import { createTaskSupervisor, JobNotStartedError } from "../worker/supervisor";
 import { hostMemorySupervisorOptions } from "../worker/host-memory";
 import type { TaskSupervisor } from "../worker/supervisor";
 import { findRepo, findTeam, resolveWorkspacePipelinePath } from "./config";
 import type { RepoConfig, TeamConfig, WorkspaceConfig } from "./config";
 import { buildRepoRunEnv, buildTeamTaskEnv } from "./env";
+import { repoHarnessWait, sourceHarnessBlockedUntil } from "./repo-harness";
 import { effectiveRoutingRules, routeTask, routeTaskWithRules, toRoutableTask } from "./router";
 import type { RoutableTask } from "./router";
 import { RUN_ORIGIN_ENV } from "../observability/analytics";
@@ -282,6 +283,7 @@ export function createWorkspaceTaskAcquirer(deps: WorkspaceTaskAcquirerDeps): Ta
     team,
     verbose,
   } = deps;
+  const unpinnedRunBlocked = unpinnedHarnessGate(deps);
   const execute = createGatedFleetTaskExecutor(deps, {
     source: team ? `poll:${team.tracker}:${team.name}` : `poll:${config.defaults.tracker}`,
     dependencyGate: deps.dependencyGate,
@@ -296,6 +298,18 @@ export function createWorkspaceTaskAcquirer(deps: WorkspaceTaskAcquirerDeps): Ta
       taskKey,
       routables.get(taskKey) ?? toRoutableTask({ key: taskKey, labels: [], components: [] }),
     );
+
+  // One source can feed repos on different harness chains, so the source-wide
+  // pause is not enough: judge each task by the repo it routes to.
+  const isTaskHarnessBlocked = (taskKey: string): boolean => {
+    const routable = routables.get(taskKey);
+    if (!routable) return false;
+    const current = currentTeam(config, team);
+    const decision = routeFleetTask(config, routable, current);
+    if (decision.kind !== "routed") return false;
+    const repo = findRepo(config, decision.repo);
+    return repo !== undefined && unpinnedRunBlocked(repo, current);
+  };
 
   const supervisor = deps.supervisor;
   const capacity = supervisor
@@ -336,7 +350,10 @@ export function createWorkspaceTaskAcquirer(deps: WorkspaceTaskAcquirerDeps): Ta
     executeTask,
     capacity,
     verbose,
-    harnessBlockedUntil: deps.harnessBlockedUntil ?? (() => harnessChainBlockedUntil()),
+    harnessBlockedUntil:
+      deps.harnessBlockedUntil ??
+      (() => sourceHarnessBlockedUntil(config, deps.workspaceDir, team)),
+    isTaskHarnessBlocked,
     isTaskActionedUnchanged: deps.isTaskActionedUnchanged
       ? (task) => deps.isTaskActionedUnchanged!(task.key, task.updated)
       : undefined,
@@ -487,6 +504,36 @@ async function pruneDebugWorktrees(
   }
 }
 
+/** The acquiring team as the live config has it. */
+function currentTeam(config: WorkspaceConfig, team: TeamConfig | undefined) {
+  return team ? (findTeam(config, team.name) ?? team) : undefined;
+}
+
+/** Which repo a polled task belongs to, under its team's routing rules. */
+function routeFleetTask(
+  config: WorkspaceConfig,
+  routable: RoutableTask,
+  team: TeamConfig | undefined,
+) {
+  if (!team) return routeTask(routable, config);
+  const rules = team.repo ? [] : effectiveRoutingRules(config, team.name);
+  const onlyRepo = team.repo ?? (config.repos.length === 1 ? config.repos[0]!.name : undefined);
+  return routeTaskWithRules(routable, rules, onlyRepo);
+}
+
+/**
+ * Whether an unpinned run of a repo cannot start now: its own chain is judged
+ * when it has one, else the worker's.
+ */
+function unpinnedHarnessGate(deps: FleetExecutorDeps) {
+  const isHarnessExhausted =
+    deps.isHarnessExhausted ?? (() => getWorkerFailover()?.allExhausted() ?? false);
+  return (repo: RepoConfig, team: TeamConfig | undefined): boolean => {
+    const ownWait = repoHarnessWait(repo, team, deps.workspaceDir);
+    return ownWait === undefined ? isHarnessExhausted() : ownWait !== null;
+  };
+}
+
 /**
  * {@link createFleetTaskExecutor} with an optional native-blocker gate
  * (`options.dependencyGate`): a held-back ticket resolves to `"waiting"`.
@@ -497,8 +544,7 @@ export function createGatedFleetTaskExecutor(
 ): (taskKey: string, routable: RoutableTask) => Promise<TaskPollOutcome> {
   const { config, workspaceDir, skips, repoManager } = deps;
   const runTask = deps.runTask ?? runTaskViaCli;
-  const isHarnessExhausted =
-    deps.isHarnessExhausted ?? (() => getWorkerFailover()?.allExhausted() ?? false);
+  const unpinnedRunBlocked = unpinnedHarnessGate(deps);
   const harnessLimitedUntil =
     deps.harnessLimitedUntil ??
     ((harness: string) => getWorkerFailover()?.limitedUntil(harness) ?? null);
@@ -521,14 +567,10 @@ export function createGatedFleetTaskExecutor(
       typeof configuredArgs === "function"
         ? configuredArgs()
         : (configuredArgs ?? fleetTaskArgs(config));
-    const team = deps.team ? (findTeam(config, deps.team.name) ?? deps.team) : undefined;
-    const rules = team?.repo ? [] : effectiveRoutingRules(config, team?.name);
-    const onlyRepo = team?.repo ?? (config.repos.length === 1 ? config.repos[0]!.name : undefined);
+    const team = currentTeam(config, deps.team);
     const decision = options.repo
       ? { kind: "routed" as const, repo: options.repo, matchedRules: [] }
-      : team
-        ? routeTaskWithRules(routable, rules, onlyRepo)
-        : routeTask(routable, config);
+      : routeFleetTask(config, routable, team);
     const scope = team ? `[fleet:${team.name}]` : "[fleet]";
 
     if (decision.kind !== "routed") {
@@ -562,11 +604,12 @@ export function createGatedFleetTaskExecutor(
     // leak one disposable worktree per tick until the limit window ends.
     // A pinned run never fails over, so only its own harness's window matters:
     // a limited pin defers even when the chain is free, and a free pin runs
-    // even when the chain is exhausted.
+    // even when the chain is exhausted. A repo/team chain is judged likewise.
     const pinnedHarness = options.agentSelection?.harness;
-    if (pinnedHarness ? harnessLimitedUntil(pinnedHarness) !== null : isHarnessExhausted()) {
-      return "deferred";
-    }
+    const blocked = pinnedHarness
+      ? harnessLimitedUntil(pinnedHarness) !== null
+      : unpinnedRunBlocked(repo, team ?? options.credentialTeam);
+    if (blocked) return "deferred";
 
     let stackedOn: StackBase | undefined;
     if (options.dependencyGate) {

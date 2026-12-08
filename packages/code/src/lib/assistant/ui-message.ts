@@ -7,6 +7,8 @@
  * the subset of the protocol the assistant emits is modelled here.
  */
 
+import type { InjectedAttachment } from "../workspace/attachment-files";
+import { parseMessageFiles } from "./message-files";
 import { parseWireContext } from "./subject";
 import type { WireContext } from "./subject";
 
@@ -86,6 +88,8 @@ export interface ChatRequest {
   chatId: string;
   /** The last user message, the only one the server takes from the client. */
   message: UIMessage;
+  /** Bytes of the message's new file parts, still to be written to disk. */
+  uploads?: InjectedAttachment[];
   /** Page context the UI sends with the first turn (free text, capped). */
   pageContext?: string;
   /**
@@ -111,23 +115,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Keep the user-authored parts the assistant reads: text and file references. */
-function parseUserPart(value: unknown): UIMessagePart | null {
+/** A user-authored text part (file parts are parsed together, see `parseMessageFiles`). */
+function parseTextPart(value: unknown): UIMessagePart | null {
   if (!isRecord(value)) return null;
   if (value.type === "text" && typeof value.text === "string") {
     return { type: "text", text: value.text.slice(0, MAX_TEXT_CHARS) };
-  }
-  if (
-    value.type === "file" &&
-    typeof value.mediaType === "string" &&
-    typeof value.url === "string"
-  ) {
-    return {
-      type: "file",
-      mediaType: value.mediaType,
-      url: value.url,
-      ...(typeof value.filename === "string" ? { filename: value.filename } : {}),
-    };
   }
   return null;
 }
@@ -158,9 +150,13 @@ export function parseChatRequest(body: unknown): Parsed<ChatRequest> {
   if (!isAssistantId(last.id)) {
     return { ok: false, error: "message id must be 1-100 letters, digits, '_' or '-'" };
   }
-  const parts = Array.isArray(last.parts)
-    ? last.parts.map(parseUserPart).filter((part): part is UIMessagePart => part !== null)
-    : [];
+  const rawParts: unknown[] = Array.isArray(last.parts) ? last.parts : [];
+  const files = parseMessageFiles(last.id, rawParts);
+  if (!files.ok) return files;
+  const parts = [
+    ...rawParts.map(parseTextPart).filter((part): part is UIMessagePart => part !== null),
+    ...files.value.parts,
+  ];
   const message: UIMessage = { id: last.id, role: "user", parts };
   if (!messageText(message).trim()) {
     return { ok: false, error: "the last user message has no text" };
@@ -174,6 +170,7 @@ export function parseChatRequest(body: unknown): Parsed<ChatRequest> {
     value: {
       chatId: body.id,
       message,
+      ...(files.value.uploads.length > 0 ? { uploads: files.value.uploads } : {}),
       ...(pageContext ? { pageContext } : {}),
       ...(context.value ? { context: context.value } : {}),
     },

@@ -838,6 +838,32 @@ describe("InjectedTaskAcquirer", () => {
       await waitFor(() => store.list().every((task) => task.status !== "running"));
     }
   });
+
+  test("a paused worker chain still runs rows whose repo has its own harness", async () => {
+    enqueue("worker-chain", "plain");
+    enqueue("own-free", "own");
+    enqueue("own-limited", "limited");
+    const until = Date.now() + 3_600_000;
+    const calls: string[] = [];
+    const acquirer = new InjectedTaskAcquirer({
+      store,
+      execute: async (task) => {
+        calls.push(task.taskKey);
+        return true;
+      },
+      intervalSeconds: 3600,
+      isPaused: () => true,
+      ownChainWait: (task) =>
+        task.repo === "plain" ? undefined : task.repo === "own" ? null : until,
+    });
+
+    await acquirer.tick();
+
+    expect(calls).toEqual(["own-free"]);
+    const pending = new Map(store.listPending().map((task) => [task.taskKey, task]));
+    expect([...pending.keys()].sort()).toEqual(["own-limited", "worker-chain"]);
+    expect(pending.get("own-limited")!.notBefore).toBe(until);
+  });
 });
 
 /** Poll a synchronous condition; replace fixed sleeps in concurrency tests. */

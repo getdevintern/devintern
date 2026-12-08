@@ -17,11 +17,7 @@ import { DASHBOARD_FEEDBACK_ENV, formatMentionArg } from "../review/mention-trig
 import type { MentionTrigger } from "../review/mention-trigger";
 import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
 import type { TaskExecutionResult } from "./task-polling";
-import {
-  cliResultToTaskResult,
-  harnessChainBlockedUntil,
-  runWithFailover,
-} from "../worker/failover";
+import { cliResultToTaskResult, harnessRunBlockedUntil, runWithFailover } from "../worker/failover";
 import {
   AUTOMATION_ACCESS_EXIT_CODE,
   HARNESS_UNAVAILABLE_EXIT_CODE,
@@ -271,7 +267,7 @@ async function runResolveWithFailover(
     return spawned.code;
   }, opts.env ?? process.env);
   if (status === "deferred") {
-    const retryAt = harnessChainBlockedUntil();
+    const retryAt = harnessRunBlockedUntil(opts.env);
     return {
       outcome: "deferred",
       message: "agent usage limit; waiting for a harness to become available",

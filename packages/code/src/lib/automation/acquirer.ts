@@ -217,7 +217,9 @@ interface ActiveAutomationRun {
  * Default harness gate: while every chain entry is usage-limited or cooling
  * down, a spawned run would only fail within seconds and re-report the limit.
  */
-export function defaultHarnessBlockedUntil(automation: AutomationConfig): number | null {
+export function defaultHarnessBlockedUntil(
+  automation: Pick<AutomationConfig, "harness">,
+): number | null {
   const failover = getWorkerFailover();
   if (!failover) return null;
   if (automation.harness) {

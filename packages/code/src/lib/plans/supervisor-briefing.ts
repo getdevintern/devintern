@@ -4,7 +4,12 @@ import type { InjectedTaskStore } from "../state/injected-tasks";
 import type { PlanInstruction, PlanQuestion, PlanTrigger } from "../state/plan-supervision";
 import type { Plan, PlanTask } from "../state/plans";
 import { workspaceDbPath } from "../workspace/paths";
-import { readDelegatedTaskResult, taskResultOptions } from "../workspace/task-result";
+import {
+  readDelegatedTaskResult,
+  readTaskImplementationReport,
+  taskResultOptions,
+} from "../workspace/task-result";
+import { CONFORMANCE_GAPS_TRIGGER } from "./conformance";
 import { readPlanView } from "./plan-view";
 import { readLogExcerpt } from "./supervisor-facts";
 import type { SupervisorBriefing, TaskBriefing } from "./supervisor-prompt";
@@ -19,7 +24,7 @@ export interface BriefingInput {
   /** Instructions a person gave the supervisor, for this turn to handle. */
   instructions?: readonly PlanInstruction[];
   questions: readonly PlanQuestion[];
-  turn: { number: number; max: number };
+  turn: { used: number; max: number };
 }
 
 function focusBriefing(
@@ -36,6 +41,12 @@ function focusBriefing(
         taskResultOptions(input.workspaceDir, task.repo),
       )
     : undefined;
+  // Judging a review's gaps takes the whole report, not its short summary.
+  const report =
+    settled && triggers.some((trigger) => trigger.kind === CONFORMANCE_GAPS_TRIGGER)
+      ? readTaskImplementationReport(workspaceDbPath(input.workspaceDir), row)
+      : undefined;
+  const summary = report ?? result?.summary;
   const logExcerpt = task.taskKey ? readLogExcerpt(input.workspaceDir, task.taskKey) : undefined;
   return {
     localId: task.localId,
@@ -50,7 +61,7 @@ function focusBriefing(
             outcome: result.outcome,
             ...(result.prUrl ? { prUrl: result.prUrl } : {}),
             ...(result.error ? { error: result.error } : {}),
-            ...(result.summary ? { summary: result.summary } : {}),
+            ...(summary ? { summary } : {}),
             ...(result.verification.length > 0 ? { verification: result.verification } : {}),
           },
         }

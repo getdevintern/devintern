@@ -22,6 +22,7 @@ import { devinternSession, startMcpBridge } from "../mcp/bridge";
 import type { McpBridge } from "../mcp/bridge";
 import type { McpToolProfile } from "../mcp/tool-result";
 import { ProposalStore } from "../state/proposals";
+import { chatUploadsDir, saveMessageUploads } from "../workspace/chat-uploads";
 import { workspaceConfigPath, workspaceDbPath } from "../workspace/paths";
 import { ActiveTurn, refusalResponse } from "./active-turn";
 import { assistantSandboxStatus, launchHarnessTurn } from "./harness-turn";
@@ -30,6 +31,7 @@ import type {
   AssistantSandboxCheck,
   AssistantTurnLauncher,
 } from "./harness-turn";
+import { attachmentNote, withAttachmentNotes } from "./message-files";
 import { buildFirstTurnPrompt, buildResumedTurnPrompt } from "./prompt";
 import { AssistantProposals } from "./proposal-actions";
 import { readPlanView } from "../plans/plan-view";
@@ -348,6 +350,12 @@ export class AssistantService {
     let chat: AssistantChat;
     try {
       mkdirSync(chatDir, { recursive: true, mode: 0o700 });
+      saveMessageUploads(
+        this.options.workspaceDir,
+        request.chatId,
+        request.message.id,
+        request.uploads ?? [],
+      );
       chat = this.store.beginTurn({
         chatId: request.chatId,
         cwd: chatDir,
@@ -421,7 +429,9 @@ export class AssistantService {
     context: TurnContext,
   ): Promise<void> {
     const { view, target } = context;
-    const userText = messageText(request.message);
+    const { workspaceDir } = this.options;
+    const note = attachmentNote(workspaceDir, chat.id, request.message);
+    const userText = [messageText(request.message), note].filter(Boolean).join("\n\n");
     const resumable = chat.sessionId && chat.harness === turn.harness.name ? chat.sessionId : null;
     // A page chat's subject is fixed: later page contexts are not passed on.
     const pageContext = target.subject ? undefined : request.pageContext;
@@ -439,7 +449,9 @@ export class AssistantService {
         ...(focus ? { context: focus } : {}),
         ...(target.subject ? { subject: target.subject } : {}),
         ...(target.checkoutPath ? { subjectCheckout: target.checkoutPath } : {}),
-        ...(history && history.length > 0 ? { history } : {}),
+        ...(history && history.length > 0
+          ? { history: withAttachmentNotes(workspaceDir, chat.id, history) }
+          : {}),
       });
     try {
       let outcome: AttemptOutcome;
@@ -569,12 +581,10 @@ export class AssistantService {
         ...(view.settings.model ? { model: view.settings.model } : {}),
         ...(view.settings.effort ? { effort: view.settings.effort } : {}),
         policy: {
-          ...assistantPolicy(
-            this.options.workspaceDir,
-            this.chatDir(turn.chatId),
-            view,
-            context.target,
-          ),
+          ...assistantPolicy(this.options.workspaceDir, this.chatDir(turn.chatId), view, {
+            ...context.target,
+            uploadsDir: chatUploadsDir(this.options.workspaceDir, turn.chatId),
+          }),
           unixSockets: [bridge.socketPath],
         },
         mcpServers: { [DEVINTERN_MCP_SERVER]: devinternMcpServer(bridge) },

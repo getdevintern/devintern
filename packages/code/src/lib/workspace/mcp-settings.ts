@@ -27,6 +27,14 @@ export interface McpSettings {
 
 const MCP_KEYS = new Set(["allow_direct_delegation"]);
 
+/** Longest single wait of `wait_for_tasks` and `wait_for_plan`; longer requests are cut to this. */
+export const MAX_MCP_WAIT_SECONDS = 600;
+
+const DIRECT_DELEGATION_OFF =
+  "Direct delegation is turned off for this workspace ([mcp] allow_direct_delegation = false " +
+  "in workspace.toml). Use propose_task instead: it stores the task as a proposal that a " +
+  "person applies with `devintern worker proposals apply <id>`.";
+
 /**
  * Parse the `[mcp]` table of a `workspace.toml` document.
  *
@@ -71,4 +79,24 @@ export function loadWorkspaceMcpSettings(workspaceDir: string): McpSettingsResul
   const settings = parseMcpSettings(document.mcp, errors);
   if (errors.length > 0) return { ok: false, error: `Invalid ${configPath}: ${errors.join(" ")}` };
   return { ok: true, settings };
+}
+
+/** Why direct enqueueing is refused, with its error code. */
+export interface DelegationRefusal {
+  code: "workspace_invalid" | "delegation_disabled";
+  message: string;
+}
+
+/** Why delegation is refused in this workspace, or undefined when it may enqueue directly. */
+export function directDelegationRefusal(workspaceDir: string): DelegationRefusal | undefined {
+  const policy = loadWorkspaceMcpSettings(workspaceDir);
+  if (!policy.ok) {
+    return {
+      code: "workspace_invalid",
+      message: `${policy.error}\nFix the [mcp] table, or use propose_task meanwhile.`,
+    };
+  }
+  return policy.settings.allowDirectDelegation
+    ? undefined
+    : { code: "delegation_disabled", message: DIRECT_DELEGATION_OFF };
 }
