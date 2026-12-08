@@ -136,7 +136,7 @@ Everything under the output directory is a write-only debug artifact. Durable st
 
 ## Running tests
 
-Always run tests through `bun run test` from `packages/code`. The script runs `tests/run-tests.ts`, which launches `bun test` with `cwd: tests/`, the guard preloads, worker-env stripping, and the env pins (`GIT_CEILING_DIRECTORIES`, `WEBHOOK_QUEUE_DB`, `DEVINTERN_WORKSPACE_DIR`, `SENTRY_DISABLED`, `DASHBOARD_TAILSCALE_AUTODETECT`). Extra arguments are forwarded to `bun test`:
+Always run tests through `bun run test` from `packages/code`. The script runs `tests/run-tests.ts`, which launches `bun test` with `cwd: tests/`, the guard preloads, worker-env stripping, and the env pins (`GIT_CEILING_DIRECTORIES`, `WEBHOOK_QUEUE_DB`, `DEVINTERN_WORKSPACE_DIR`, `SENTRY_DISABLED`, `DASHBOARD_TAILSCALE_AUTODETECT`, `DEVINTERN_NO_BROWSER`). Extra arguments are forwarded to `bun test`:
 
 ```bash
 bun run test                           # full suite

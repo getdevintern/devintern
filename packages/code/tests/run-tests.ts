@@ -161,6 +161,8 @@ const child = Bun.spawn(["bun", "test", "--timeout=30000", ...GUARD_PRELOADS, ..
     SENTRY_DISABLED: "1",
     // Test dashboards never shell out to the developer's real `tailscale`.
     DASHBOARD_TAILSCALE_AUTODETECT: "0",
+    // Code under test never opens the developer's real browser.
+    DEVINTERN_NO_BROWSER: "1",
   },
   stdin: "inherit",
   stdout: "inherit",

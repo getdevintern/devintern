@@ -20,4 +20,7 @@ stripWorkerInjectedEnv(process.env);
 // real `tailscale` (Serve auto-detection) or inherit a shell's allowlist.
 // Tests that exercise detection inject a probe and re-enable it explicitly.
 process.env.DASHBOARD_TAILSCALE_AUTODETECT = "0";
+// Authorization flows (Linear OAuth, GitHub App) must not open the developer's
+// real browser; tests that check the open inject their own opener.
+process.env.DEVINTERN_NO_BROWSER = "1";
 delete process.env.DASHBOARD_ALLOWED_ORIGINS;

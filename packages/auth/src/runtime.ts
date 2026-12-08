@@ -52,11 +52,14 @@ export function isRemoteCliSession(env: NodeJS.ProcessEnv = process.env): boolea
  * True when a local browser can plausibly be launched: not an SSH-style
  * session, and on Linux a display server is available. Headless hosts have no
  * `xdg-open` to run, so callers print the address instead of trying.
+ * `DEVINTERN_NO_BROWSER` turns it off (the test runner sets it so tests never
+ * open the developer's real browser).
  */
 export function canOpenBrowser(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
 ): boolean {
+  if (env.DEVINTERN_NO_BROWSER) return false;
   if (isRemoteCliSession(env)) return false;
   if (platform === "linux") {
     // WSL has no display variables but wslu's xdg-open reaches the Windows browser.
