@@ -5,9 +5,10 @@
  *
  * `propose_plan` only stores a draft. `enqueue_plan` is the confirmation step:
  * it enqueues every task atomically behind the caller's own approval (like
- * `delegate_task`) and respects `[mcp] allow_direct_delegation`, so a person
- * can apply plans from the dashboard card instead. The same library functions
- * back the dashboard's plan routes.
+ * `delegate_task`). Over MCP it respects `[mcp] allow_direct_delegation`, so a
+ * person can apply plans from the dashboard card instead; the operator's own
+ * `worker plans enqueue` is not gated. The same library functions back the
+ * dashboard's plan routes.
  */
 
 import { z } from "zod";
@@ -26,7 +27,7 @@ import { listPlanSummaries, readPlanView } from "./plan-view";
 import { proposePlan } from "./propose-plan";
 
 /** Audit identity of plan actions taken by the operator's own host or shell. */
-const OPERATOR_ACTOR = "cli";
+export const OPERATOR_ACTOR = "cli";
 
 const PlanId = z.string().min(1).max(100).describe("Plan id (`plan_…`) from propose_plan");
 
@@ -102,8 +103,8 @@ const enqueueOperation = definePlanOperation({
     "invalid_arguments",
     "unexpected_error",
   ],
-  run: ({ planId }, { workspaceDir, env }, fail) => {
-    const refusal = directDelegationRefusal(workspaceDir);
+  run: ({ planId }, { workspaceDir, env, enforcesDelegationPolicy }, fail) => {
+    const refusal = enforcesDelegationPolicy ? directDelegationRefusal(workspaceDir) : undefined;
     if (refusal) return fail(refusal.code, refusal.message);
     const runId = parseRunId(env[RUN_ID_ENV]);
     const outcome = enqueuePlan({

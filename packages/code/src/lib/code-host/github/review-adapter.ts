@@ -11,6 +11,7 @@ import { GitHubReviewsClient, resolveGitHubAuthMode } from "./reviews";
 import { GitHubAppAuth } from "./app-auth";
 import { botMentionCandidates, mentionsAnyBot, mentionsBot } from "../../acquirers/mention-sweep";
 import {
+  dashboardConversationComment,
   dashboardFeedbackReply,
   feedbackCallerLabel,
   feedbackOriginLabel,
@@ -424,18 +425,6 @@ async function postDashboardReply(
     // The change is already pushed; a missing reply must not fail the run.
     console.warn(`   ⚠️  Could not post the dashboard feedback reply: ${(error as Error).message}`);
   }
-}
-
-/** The dashboard request as the conversation comment the agent reads. */
-function dashboardConversationComment(
-  request: DashboardFeedbackTrigger,
-): ProcessedConversationComment {
-  return {
-    id: 0,
-    body: request.body,
-    author: feedbackCallerLabel(request.actor),
-    createdAt: new Date().toISOString(),
-  };
 }
 
 /** Assemble the feedback a run addresses plus its run-record stage. */

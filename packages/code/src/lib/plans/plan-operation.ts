@@ -1,13 +1,14 @@
 /**
  * What a plan operation is, independent of the surface that exposes it. Each
  * operation is defined once (`plan-operations.ts`) with its name, texts, input
- * and output schemas, hints, error codes and handler; the MCP plan tools are
- * generated from those definitions. Nothing here knows about the MCP SDK.
+ * and output schemas, hints, error codes and handler; the MCP plan tools and the
+ * `devintern worker plans` subcommands are generated from those definitions.
+ * Nothing here knows about the MCP SDK or the CLI.
  */
 
 import { z } from "zod";
 
-import type { ErrorCode } from "../cli/error-codes";
+import type { ErrorCode, StepSubject } from "../cli/error-codes";
 
 /** What a handler works against, supplied by the surface that calls it. */
 export interface PlanOperationContext {
@@ -17,6 +18,11 @@ export interface PlanOperationContext {
   env: NodeJS.ProcessEnv;
   /** Who answers and instructions are recorded as. */
   answerActor: string;
+  /**
+   * Whether `[mcp] allow_direct_delegation` gates enqueueing. True for a
+   * connected agent, false for the workspace operator's own shell.
+   */
+  enforcesDelegationPolicy: boolean;
   /** Aborted when the caller gives up on a long wait. */
   signal?: AbortSignal;
   /** How often a wait re-reads the plan (default 1 s). */
@@ -54,6 +60,14 @@ export class PlanOperationError extends Error {
     super(message);
     this.name = "PlanOperationError";
   }
+}
+
+/** What the next steps of a failed operation refer to, the same on every surface. */
+export function planStepSubject(input: Record<string, unknown>): StepSubject {
+  return {
+    missing: "plan",
+    ...(typeof input.planId === "string" ? { planId: input.planId } : {}),
+  };
 }
 
 /** One plan operation, as every surface sees it. */

@@ -19,6 +19,7 @@ import {
   startWorkerFailover,
 } from "../src/lib/worker/failover";
 import { HARNESS_UNAVAILABLE_EXIT_CODE } from "../src/lib/worker/usage-limit-protocol";
+import { RunStore } from "../src/lib/state/run-recorder";
 import type { TaskTrackerClient } from "../src/lib/trackers/client";
 import { createTaskSupervisor } from "../src/lib/worker/supervisor";
 import { parseWorkspaceConfig } from "../src/lib/workspace/config";
@@ -58,6 +59,7 @@ describe("fleet delegation wiring", () => {
   let runEnvs: Array<Record<string, string | undefined>>;
   let runTaskResult: true | "deferred";
   let finishRun: ReturnType<typeof Promise.withResolvers<void>>;
+  let promptSignal: string | null;
 
   const repoManager: RepoManagerLike = {
     ensureBareClone: async () => "",
@@ -92,6 +94,7 @@ describe("fleet delegation wiring", () => {
     runEnvs = [];
     runTaskResult = true;
     finishRun = Promise.withResolvers<void>();
+    promptSignal = "stop";
     await saveLinearOAuthCredential(
       {
         version: 1,
@@ -115,9 +118,9 @@ describe("fleet delegation wiring", () => {
       }
       if (query.includes("AgentSessionPrompts")) {
         const node = {
-          id: "stop-1",
+          id: "prompt-1",
           createdAt: new Date().toISOString(),
-          signal: "stop",
+          signal: promptSignal,
           user: null,
           content: { __typename: "AgentActivityPromptContent", body: "Stop" },
         };
@@ -133,7 +136,10 @@ describe("fleet delegation wiring", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  function setup(labels = ["backend"]) {
+  function setup(
+    labels = ["backend"],
+    addressMr?: Parameters<typeof buildFleetDelegation>[0]["addressMr"],
+  ) {
     const config = parseWorkspaceConfig(CONFIG);
     const supervisor = createTaskSupervisor({ maxConcurrency: 1, maxConcurrencyPerRepo: 1 });
     const delegation = buildFleetDelegation({
@@ -153,6 +159,7 @@ describe("fleet delegation wiring", () => {
       ],
       intervalSeconds: 60,
       runTask,
+      addressMr,
     })!;
     return { config, supervisor, handlers: delegation.handlers };
   }
@@ -275,6 +282,34 @@ describe("fleet delegation wiring", () => {
     await Promise.all([first, second]);
     expect(runs).toEqual(["ENG-1"]);
     expect(worktrees).toEqual(["ENG-1"]);
+  });
+
+  test("a reply reaches the registered open GitLab merge request", async () => {
+    const webUrl = "https://gitlab.com/acme/api/-/merge_requests/3";
+    state.workerState.recordAgentChangeRequest(
+      {
+        provider: "gitlab",
+        instanceUrl: "https://gitlab.com",
+        projectPath: "acme/api",
+        number: 3,
+        webUrl,
+      },
+      { taskKey: "ENG-1" },
+    );
+    const runs = new RunStore(state.dbPath);
+    const runId = runs.createRun({ origin: "task", taskKey: "ENG-1", prUrl: webUrl });
+    runs.finishRun(runId, "succeeded");
+    promptSignal = null;
+    const applied: Array<[number, string]> = [];
+    const { handlers } = setup(["backend"], async (mr, trigger) => {
+      applied.push([mr.changeNumber, trigger.body]);
+      return true;
+    });
+
+    await handlers.promptTask(envelope("task.prompted"));
+
+    expect(applied).toEqual([[3, "Stop"]]);
+    expect(activities.at(-1)?.body).toBe(`Handled your reply on ${webUrl}`);
   });
 
   test("the poller leaves a delegated issue alone while its run is in flight", async () => {

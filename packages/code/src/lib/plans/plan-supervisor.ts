@@ -607,6 +607,8 @@ export class PlanSupervisor {
       const toolbox = new SupervisorToolbox({
         workspaceDir: this.options.workspaceDir,
         planId: plan.id,
+        settings: this.options.settings(),
+        personRequested: triggers.length === 0 && instructions.length > 0,
         gaps: {
           taskKeys: new Set(gaps.flatMap((t) => (t.taskKey ? [t.taskKey] : []))),
           only: gaps.length > 0 && gaps.length === triggers.length && instructions.length === 0,

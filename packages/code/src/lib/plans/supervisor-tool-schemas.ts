@@ -89,6 +89,3 @@ export type SupervisorToolName = keyof typeof SUPERVISOR_TOOL_SCHEMAS;
 export function isSupervisorTool(name: string): name is SupervisorToolName {
   return Object.hasOwn(SUPERVISOR_TOOL_SCHEMAS, name);
 }
-
-/** Most fix-up tasks the supervisor may add to one plan on its own. */
-export const MAX_SUPERVISOR_ADDED_TASKS = 5;

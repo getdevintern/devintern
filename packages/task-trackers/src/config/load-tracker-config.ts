@@ -1,7 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { findEnvFile } from "@devintern/utils";
 import { DEFAULT_GITLAB_BASE_URL } from "../clients/gitlab.ts";
-import { resolveLinearAuth } from "../linear-oauth/resolve.ts";
 import { getMissingRequiredEnv, isTrackerId } from "./tracker-meta.ts";
 import type { TrackerConfig, TrackerType } from "./types.ts";
 
@@ -235,8 +234,7 @@ export function parseTrackerConfigFromEnv(): TrackerConfig {
 
   if (backendType === "linear") {
     linearConfig = {
-      // An OAuth connection wins over LINEAR_API_KEY.
-      ...resolveLinearAuth(process.env)!.clientAuth,
+      apiKey: process.env.LINEAR_API_KEY!,
       defaultTeamKey: process.env.LINEAR_DEFAULT_TEAM_KEY,
     };
   }

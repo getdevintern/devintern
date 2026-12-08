@@ -18,6 +18,7 @@ import type { InjectedTask } from "../state/injected-tasks";
 import { PlanStore } from "../state/plans";
 import type { Plan, PlanTask } from "../state/plans";
 import type { PlanQuestion } from "../state/plan-supervision";
+import type { OrchestratorSettings } from "../workspace/config-types";
 import { interruptedChildStillRunning } from "../workspace/injected-recovery";
 import { enqueueInjectedTask, InjectedTaskDependencyError } from "../workspace/injected-enqueue";
 import { workspaceDbPath } from "../workspace/paths";
@@ -28,12 +29,9 @@ import { composeTaskBody } from "./plan-brief";
 import { loadPlanPolicy } from "./plan-policy";
 import type { PlanPolicy } from "./plan-policy";
 import { findPlanCycle, planTaskAgent } from "./plan-validation";
-import {
-  isSupervisorTool,
-  MAX_SUPERVISOR_ADDED_TASKS,
-  SUPERVISOR_TOOL_SCHEMAS,
-} from "./supervisor-tool-schemas";
+import { isSupervisorTool, SUPERVISOR_TOOL_SCHEMAS } from "./supervisor-tool-schemas";
 import type { SupervisorToolName } from "./supervisor-tool-schemas";
+import { addedTaskUsage } from "./turn-charges";
 
 /** Result of one tool call. */
 export type ToolOutcome =
@@ -51,6 +49,10 @@ export interface ToolboxOptions {
   now?: () => number;
   /** A review turn: it only reads the plan, every tool call is declined (no question is raised). */
   readOnly?: boolean;
+  /** Settings holding the added-task cap; unset means the plan-sized default. */
+  settings?: Pick<OrchestratorSettings, "maxAddedTasks">;
+  /** The turn is for a person's instructions alone: tasks it adds are theirs, not capped. */
+  personRequested?: boolean;
   /** Review gaps this turn is about: a question on one of them can simply be accepted. */
   gaps?: {
     taskKeys: ReadonlySet<string>;
@@ -384,6 +386,29 @@ export class SupervisorToolbox {
     return `fix-${n}`;
   }
 
+  /** Refuse an addition past the cap; a cap of 0 asks even for a person's instruction. */
+  private checkAddedTaskCap(
+    plans: PlanStore,
+    tasks: readonly PlanTask[],
+    personRequested: boolean,
+  ): void {
+    const { added, max } = addedTaskUsage(
+      this.options.settings ?? {},
+      plans.eventsOfKind(this.options.planId, "supervisor_add_task"),
+      tasks.length,
+    );
+    if (max === 0) {
+      throw new ToolError("[orchestrator] max_added_tasks is 0, so it always asks", true);
+    }
+    if (!personRequested && added >= max) {
+      throw new ToolError(
+        `the supervisor already added ${added} tasks to this plan on its own, the most it adds ` +
+          "alone ([orchestrator] max_added_tasks)",
+        true,
+      );
+    }
+  }
+
   private addTask(input: {
     localId?: string;
     title: string;
@@ -399,13 +424,8 @@ export class SupervisorToolbox {
       return queue.immediateTransactionOn((db) => {
         const plans = PlanStore.attach(db);
         const { plan, tasks } = this.loadPlan(plans);
-        const added = plans.countEvents(plan.id, "supervisor_add_task");
-        if (added >= MAX_SUPERVISOR_ADDED_TASKS) {
-          throw new ToolError(
-            `the supervisor already added ${added} tasks to this plan, the most it adds alone`,
-            true,
-          );
-        }
+        const personRequested = this.options.personRequested === true;
+        this.checkAddedTaskCap(plans, tasks, personRequested);
         const localId = input.localId ?? this.nextFixUpId(tasks);
         if (tasks.some((task) => task.localId === localId)) {
           throw new ToolError(`the plan already has a task "${localId}"`);
@@ -457,6 +477,7 @@ export class SupervisorToolbox {
           title: draft.title,
           dependsOn: draft.dependsOn,
           reason: input.reason,
+          personRequested,
         });
         return {
           ok: true as const,

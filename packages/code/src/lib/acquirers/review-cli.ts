@@ -14,7 +14,7 @@ import { pinnedHarnessChildEnv } from "../agent/selection";
 import { parseEnvInteger } from "../config/env-integer";
 import { childOutputMode, forwardChildOutput } from "../observability/child-output";
 import { DASHBOARD_FEEDBACK_ENV, formatMentionArg } from "../review/mention-trigger";
-import type { MentionTrigger } from "../review/mention-trigger";
+import type { DashboardFeedbackTrigger, MentionTrigger } from "../review/mention-trigger";
 import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
 import type { TaskExecutionResult } from "./task-polling";
 import { cliResultToTaskResult, harnessRunBlockedUntil, runWithFailover } from "../worker/failover";
@@ -137,19 +137,24 @@ export function runAddressReviewViaCli(
   } = {},
 ): Promise<TaskExecutionResult> {
   const { mention, ...rest } = opts;
+  return serializePrRun(repo, prNumber, () =>
+    runSubcommandViaCli("address-review", repo, prNumber, withMention(rest, mention)),
+  );
+}
+
+/** Subprocess options that hand a run its trigger. */
+function withMention<T extends { env?: Record<string, string | undefined> }>(
+  opts: T,
+  mention: MentionTrigger | undefined,
+): T & { extraArgs: string[] } {
+  if (!mention) return { ...opts, extraArgs: [] };
   // Dashboard feedback has no comment to re-fetch, so its text goes through
   // the environment (argv would expose it to `ps`).
   const env =
-    mention?.kind === "dashboard"
-      ? { ...(rest.env ?? process.env), [DASHBOARD_FEEDBACK_ENV]: JSON.stringify(mention) }
-      : rest.env;
-  return serializePrRun(repo, prNumber, () =>
-    runSubcommandViaCli("address-review", repo, prNumber, {
-      ...rest,
-      ...(env ? { env } : {}),
-      extraArgs: mention ? ["--mention", formatMentionArg(mention)] : [],
-    }),
-  );
+    mention.kind === "dashboard"
+      ? { ...(opts.env ?? process.env), [DASHBOARD_FEEDBACK_ENV]: JSON.stringify(mention) }
+      : opts.env;
+  return { ...opts, env, extraArgs: ["--mention", formatMentionArg(mention)] };
 }
 
 /** Run manual feedback addressing for an already canonical change-request URL. */
@@ -160,12 +165,18 @@ export function runAddressReviewUrlViaCli(
     cwd?: string;
     env?: Record<string, string | undefined>;
     signal?: AbortSignal;
+    /** Typed feedback to address (GitLab has no @mention triggers). */
+    mention?: DashboardFeedbackTrigger;
     entrypoint?: string;
     outputStdio?: "inherit" | "ignore";
   } = {},
 ): Promise<TaskExecutionResult> {
+  const { mention, ...rest } = opts;
   return serializePrRun(serializationKey, 0, () =>
-    runSubcommandViaCli("address-review", serializationKey, 0, { ...opts, webUrl }),
+    runSubcommandViaCli("address-review", serializationKey, 0, {
+      ...withMention(rest, mention),
+      webUrl,
+    }),
   );
 }
 

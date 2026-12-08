@@ -1,5 +1,3 @@
-import type { LinearClientAuth } from "../linear-oauth/resolve.ts";
-
 export type TrackerType =
   | "jira"
   | "markdown"
@@ -23,7 +21,8 @@ export interface TrackerConfig {
     defaultProjectKey: string;
     verbose?: boolean;
   };
-  linear?: LinearClientAuth & {
+  linear?: {
+    apiKey: string;
     defaultTeamKey?: string;
   };
   trello?: {

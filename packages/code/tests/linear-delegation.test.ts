@@ -28,6 +28,7 @@ import { createAgentSessionApi } from "../src/lib/trackers/linear/agent-session"
 import type { AgentSessionApi } from "../src/lib/trackers/linear/agent-session";
 
 const PR_URL = "https://github.com/acme/webapp/pull/7";
+const MR_URL = "https://gitlab.com/acme/webapp/-/merge_requests/3";
 
 function envelope(overrides: Partial<RelayEnvelope> = {}): RelayEnvelope {
   return {
@@ -56,6 +57,7 @@ describe("delegation handlers", () => {
   let events: string[];
   let activities: LinearAgentActivityContent[];
   let triggers: DashboardFeedbackTrigger[];
+  let mrReplies: Array<{ url: string; trigger: DashboardFeedbackTrigger }>;
   let prompts: LinearAgentPrompt[];
   let runs: Array<Partial<RunRecord>>;
   let delegated: boolean;
@@ -65,6 +67,7 @@ describe("delegation handlers", () => {
     events = [];
     activities = [];
     triggers = [];
+    mrReplies = [];
     prompts = [];
     runs = [];
     delegated = true;
@@ -119,6 +122,11 @@ describe("delegation handlers", () => {
       isAgentPrOpen: (slug, number) => slug === "acme/webapp" && number === 7,
       addressPr: async (_slug, _number, trigger) => {
         triggers.push(trigger);
+        return options.addressResult ?? true;
+      },
+      isAgentMrOpen: (url) => url === MR_URL,
+      addressMr: async (url, trigger) => {
+        mrReplies.push({ url, trigger });
         return options.addressResult ?? true;
       },
       workerLabel: "build-box",
@@ -320,17 +328,79 @@ describe("delegation handlers", () => {
     expect(triggers).toHaveLength(1);
   });
 
-  test("a reply on a GitLab merge request says replies are not supported there", async () => {
-    const url = "https://gitlab.com/acme/webapp/-/merge_requests/3";
-    runs = [{ status: "succeeded", prUrl: url }];
+  test("a reply goes to the issue's open GitLab merge request once", async () => {
+    runs = [{ status: "succeeded", prUrl: MR_URL }];
     prompts = [reply()];
-    await handlers().promptTask(prompted());
-    expect(activities).toEqual([
+    const target = handlers();
+    await target.promptTask(prompted());
+    await target.promptTask(prompted());
+
+    expect(mrReplies).toEqual([
       {
-        type: "elicitation",
-        body: `DevIntern can apply replies to GitHub pull requests only. Comment on ${url} instead.`,
+        url: MR_URL,
+        trigger: {
+          kind: "dashboard",
+          proposalId: "linear-activity-1",
+          body: "Rename the flag",
+          actor: "linear:Sam",
+        },
       },
     ]);
+    expect(triggers).toEqual([]);
+    expect(activities).toEqual([
+      { type: "thought", body: `Applying your reply to ${MR_URL}` },
+      { type: "response", body: `Handled your reply on ${MR_URL}` },
+    ]);
+  });
+
+  test("a failed merge request reply is reported", async () => {
+    runs = [{ status: "succeeded", prUrl: MR_URL }];
+    prompts = [reply()];
+    await handlers({ addressResult: false }).promptTask(prompted());
+
+    expect(activities.at(-1)).toEqual({
+      type: "error",
+      body: `DevIntern could not apply your reply to ${MR_URL}`,
+    });
+    expect(store.listQueuedPrompts()).toEqual([]);
+  });
+
+  test.each(["deferred", "interrupted"] as const)(
+    "a %s merge request reply stays queued and is retried",
+    async (outcome) => {
+      runs = [{ status: "succeeded", prUrl: MR_URL }];
+      prompts = [reply()];
+      await handlers({ addressResult: outcome }).promptTask(prompted());
+      expect(events).toEqual(["thought"]);
+      expect(store.listQueuedPrompts()).toHaveLength(1);
+
+      await handlers().drain();
+      expect(events).toEqual(["thought", "response"]);
+      expect(store.listQueuedPrompts()).toEqual([]);
+    },
+  );
+
+  test("a stop request drops a queued merge request reply", async () => {
+    runs = [{ status: "succeeded", prUrl: MR_URL }];
+    prompts = [reply()];
+    const target = handlers({ addressResult: "deferred" });
+    await target.promptTask(prompted());
+    prompts = [reply({ id: "activity-2", signal: "stop", body: "Stop" })];
+    await target.promptTask(prompted());
+    await target.drain();
+
+    expect(mrReplies).toHaveLength(1);
+    expect(store.listQueuedPrompts()).toEqual([]);
+  });
+
+  test("a reply on a closed merge request asks what to do", async () => {
+    runs = [{ status: "succeeded", prUrl: "https://gitlab.com/acme/webapp/-/merge_requests/2" }];
+    prompts = [reply()];
+    await handlers().promptTask(prompted());
+
+    expect(events).toEqual(["elicitation"]);
+    expect(JSON.stringify(activities)).not.toContain("only");
+    expect(mrReplies).toEqual([]);
   });
 
   test("a mention on an issue that is not delegated starts nothing", async () => {

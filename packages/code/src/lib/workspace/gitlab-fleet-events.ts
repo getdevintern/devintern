@@ -1,6 +1,8 @@
 import { randomUUID } from "crypto";
 import type { Acquirer } from "../../worker";
+import type { TaskExecutionResult } from "../acquirers/task-polling";
 import { createGitLabCiProvider } from "../code-host/gitlab/ci-provider";
+import type { DashboardFeedbackTrigger } from "../review/mention-trigger";
 import { JobNotStartedError } from "../worker/supervisor";
 import type { JobKind, TaskSupervisor } from "../worker/supervisor";
 import { RunStore } from "../state/run-recorder";
@@ -140,6 +142,9 @@ export async function buildGitLabFleetAcquirers(options: {
     });
     return remote?.provider === "gitlab" && resolveGitLabCodeHostConfig(remote.instanceUrl, env).ok;
   });
+  let addressGitLabMr:
+    | ((mr: AgentPr, mention?: DashboardFeedbackTrigger) => Promise<TaskExecutionResult>)
+    | undefined;
   let reconcileGitLabRelay:
     | ((
         envelope: import("../relay/acquirer").RelayEnvelope & {
@@ -172,33 +177,34 @@ export async function buildGitLabFleetAcquirers(options: {
         return null;
       }
     };
+    // Polled feedback and Linear session replies share this job, so both queue
+    // behind other work on the same MR.
+    const addressMr = async (mr: AgentPr, mention?: DashboardFeedbackTrigger) => {
+      const repo = resolveGitLabRepo(mr);
+      if (!repo) return false;
+      const invoke = async (base: string, signal?: AbortSignal) => {
+        return runAddressReviewUrlViaCli(mr.webUrl, gitLabMrExclusiveKey(mr), {
+          cwd: base,
+          signal,
+          env: prJobEnv(config, buildFleetEventEnv(config, repo, workspaceDir)),
+          ...(mention ? { mention } : {}),
+        });
+      };
+      try {
+        return await runJob(repo, mr, "review", "gitlab:feedback", invoke);
+      } catch (error) {
+        if (error instanceof JobNotStartedError) return "deferred";
+        throw error;
+      }
+    };
+    addressGitLabMr = addressMr;
     const gitlabPoller = new GitLabReviewPollingAcquirer({
       intervalSeconds,
       workerState: state.workerState,
       queue: state.queue,
       allowed: (mr) => Boolean(resolveGitLabRepo(mr)),
       clientFor: clientForGitLabMr,
-      addressMr: async (mr) => {
-        const repo = resolveGitLabRepo(mr);
-        if (!repo) return false;
-        const invoke = async (base: string, signal?: AbortSignal) => {
-          return runAddressReviewUrlViaCli(
-            mr.webUrl,
-            `${mr.instanceUrl}:${mr.projectPath}!${mr.changeNumber}`,
-            {
-              cwd: base,
-              signal,
-              env: prJobEnv(config, buildFleetEventEnv(config, repo, workspaceDir)),
-            },
-          );
-        };
-        try {
-          return await runJob(repo, mr, "review", "gitlab:feedback", invoke);
-        } catch (error) {
-          if (error instanceof JobNotStartedError) return "deferred";
-          throw error;
-        }
-      },
+      addressMr: (mr) => addressMr(mr),
       // Scheduled GitLab conflict windows need provider-neutral durable
       // scheduling state; until that lands, never violate a scheduled policy.
       shouldResolve: () => config.workspace.conflictResolution === "auto",
@@ -349,5 +355,5 @@ export async function buildGitLabFleetAcquirers(options: {
     };
   }
 
-  return { acquirers, reconcile: reconcileGitLabRelay };
+  return { acquirers, reconcile: reconcileGitLabRelay, addressMr: addressGitLabMr };
 }
