@@ -142,7 +142,7 @@ function describeLinearPending(
       {
         id: "linear_authorize",
         message:
-          "A Linear workspace admin opens the url and approves DevIntern; then run the command to finish",
+          'A Linear workspace admin opens the url, approves DevIntern in Linear, then clicks "Connect Linear" on the DevIntern page; then run the command to finish',
         command: `devintern worker connect linear${team} --status --json${workspaceSuffix}`,
         url: outcome.authorizeUrl,
       },

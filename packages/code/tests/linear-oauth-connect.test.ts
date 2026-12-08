@@ -1,5 +1,15 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "fs";
+import {
+  chmodSync,
+  existsSync,
+  linkSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
@@ -217,6 +227,10 @@ describe("devintern worker connect linear", () => {
     });
     expect(loadRelayState(workspaceDir)?.sources).toEqual([{ source: "linear" }]);
     expect(loadPendingLinearAuthorization(workspaceDir)).toBeNull();
+    expect(output.join("\n")).toContain('then click "Connect Linear" on the DevIntern page');
+    expect(output.join("\n")).toContain(
+      'Waiting for the approval in Linear and the "Connect Linear" click...',
+    );
     expect(output.join("\n")).not.toContain("lin-access");
   });
 
@@ -233,6 +247,7 @@ describe("devintern worker connect linear", () => {
       expect.objectContaining({
         id: "linear_authorize",
         url: pending().authorizeUrl,
+        message: expect.stringContaining('clicks "Connect Linear" on the DevIntern page'),
         command: expect.stringContaining("devintern worker connect linear --status --json"),
       }),
     ]);
@@ -249,6 +264,25 @@ describe("devintern worker connect linear", () => {
     expect(done.doc.result).toBe("connected");
     expect(existsSync(file)).toBe(false);
     expect(stored()?.accessToken).toBe("lin-access");
+  });
+
+  test("replaces the pending authorization atomically with mode 0600", async () => {
+    const { fetchImpl } = backend();
+    const dir = join(workspaceDir, "state", "code");
+    const file = join(dir, "linear-oauth.json");
+    await runJson(["--no-wait"], fetchImpl);
+    chmodSync(file, 0o644);
+    // A hard link keeps the old contents only if the file is replaced, not rewritten.
+    const previous = join(workspaceDir, "previous.json");
+    linkSync(file, previous);
+    const before = readFileSync(previous, "utf8");
+
+    await runJson(["--no-wait"], fetchImpl);
+
+    expect(readFileSync(previous, "utf8")).toBe(before);
+    expect(readFileSync(file, "utf8")).not.toBe(before);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(readdirSync(dir).filter((name) => name.endsWith(".tmp"))).toEqual([]);
   });
 
   test("--complete exchanges the pasted code only for the matching state", async () => {

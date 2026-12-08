@@ -163,7 +163,6 @@ describe("Linear credential precedence", () => {
     expect(resolveLinearAuth(env({ LINEAR_API_KEY: "key" }))?.kind).toBe("api-key");
     await saveLinearOAuthCredential(credential(), { workspaceDir });
     expect(resolveLinearAuth(env({ LINEAR_API_KEY: "key" }))?.kind).toBe("oauth");
-    expect(getMissingRequiredEnv("linear", env())).toEqual([]);
   });
 
   test("a team prefers its own connection, then its key, then the workspace one", async () => {
@@ -210,18 +209,21 @@ describe("Linear credential precedence", () => {
     expect(resolveLinearAuth(env())?.kind).toBe("oauth");
   });
 
-  test("tracker config hands out an OAuth token source", async () => {
+  test("the shared tracker config ignores the worker's connection", async () => {
     const saved = { ...process.env };
     try {
       await saveLinearOAuthCredential(credential(), { workspaceDir });
       process.env.TASK_TRACKER = "linear";
       process.env.DEVINTERN_WORKSPACE_DIR = workspaceDir;
       delete process.env.DEVINTERN_WORKSPACE_TEAM;
+      process.env.LINEAR_API_KEY = "key";
+
+      expect(parseTrackerConfigFromEnv().linear).toMatchObject({ apiKey: "key" });
+      expect(parseTrackerConfigFromEnv().linear).not.toHaveProperty("getAccessToken");
+
       delete process.env.LINEAR_API_KEY;
-
-      const linear = parseTrackerConfigFromEnv().linear!;
-
-      expect("getAccessToken" in linear && (await linear.getAccessToken())).toBe("access-1");
+      expect(() => parseTrackerConfigFromEnv()).toThrow(/LINEAR_API_KEY/);
+      expect(getMissingRequiredEnv("linear", process.env)).toEqual(["LINEAR_API_KEY"]);
     } finally {
       process.env = saved;
     }
