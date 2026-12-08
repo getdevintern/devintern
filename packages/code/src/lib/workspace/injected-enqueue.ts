@@ -27,57 +27,15 @@ import type {
 } from "../state/injected-tasks";
 import { injectedAttachmentsDir } from "../state/injected-task-files";
 import { extractDependsOn } from "../utils/general";
+import { uniqueAttachmentNames } from "./attachment-files";
+import type { InjectedAttachment } from "./attachment-files";
+import { referencedChatUploads } from "./chat-uploads";
 import { injectedTasksDir } from "./paths";
 
 /** Maximum body size accepted (matches the run recorder's description cap). */
 export const MAX_INJECTED_BODY_CHARS = 20_000;
 
-/** Most files one ad-hoc task can carry. */
-export const MAX_INJECTED_ATTACHMENTS = 10;
-
-/** Largest single attached file, in bytes. */
-export const MAX_INJECTED_ATTACHMENT_BYTES = 10 * 1024 * 1024;
-
-/** Largest total size of one task's attached files, in bytes. */
-export const MAX_INJECTED_ATTACHMENTS_TOTAL_BYTES = 25 * 1024 * 1024;
-
-/** A file (screenshot, log, spec) handed to the agent with the task. */
-export interface InjectedAttachment {
-  /** Original file name; sanitized before it touches the filesystem. */
-  name: string;
-  data: Uint8Array;
-}
-
 const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg"]);
-
-/**
- * A filesystem-safe version of an uploaded file name: no directories, no
- * leading dots, only portable characters, and at most 100 characters.
- */
-export function sanitizeAttachmentName(name: string): string {
-  const base = name.split(/[\\/]/).pop() ?? "";
-  const cleaned = base
-    .replace(/[^A-Za-z0-9._-]+/g, "_")
-    .replace(/^[._]+/, "")
-    .slice(-100);
-  return cleaned || "attachment";
-}
-
-/** Unique sanitized names, in upload order (`a.png`, `a-2.png`, ...). */
-function uniqueAttachmentNames(attachments: readonly InjectedAttachment[]): string[] {
-  const used = new Set<string>();
-  return attachments.map(({ name }) => {
-    const safe = sanitizeAttachmentName(name);
-    const ext = extname(safe);
-    const stem = safe.slice(0, safe.length - ext.length);
-    let candidate = safe;
-    for (let suffix = 2; used.has(candidate.toLowerCase()); suffix++) {
-      candidate = `${stem}-${suffix}${ext}`;
-    }
-    used.add(candidate.toLowerCase());
-    return candidate;
-  });
-}
 
 /**
  * Write a task's attachments into `dir` (owner-only) and return the Markdown
@@ -105,6 +63,29 @@ function writeInjectedAttachments(
     "",
     ...lines,
   ].join("\n");
+}
+
+/**
+ * Write a task's files (those passed in, plus a copy of every chat upload its
+ * body names) and return the body pointing at the task's own copies.
+ */
+function writeTaskAttachments(
+  workspaceDir: string,
+  dir: string,
+  request: Pick<InjectedTaskRequest, "body" | "attachments">,
+): string {
+  const uploads = referencedChatUploads(workspaceDir, request.body);
+  const passed = request.attachments ?? [];
+  const files = [...passed, ...uploads.map((upload) => upload.attachment)];
+  const names = uniqueAttachmentNames(files);
+  const copies = new Map(
+    uploads.map((upload, index) => [upload.path, join(dir, names[passed.length + index]!)]),
+  );
+  // Longest first, so one upload path that prefixes another is not cut short.
+  const body = [...copies.keys()]
+    .sort((a, b) => b.length - a.length)
+    .reduce((text, path) => text.replaceAll(path, copies.get(path)!), request.body);
+  return withAttachmentsSection(body, writeInjectedAttachments(dir, files));
 }
 
 /** Append the attachments section to a task body. */
@@ -223,7 +204,8 @@ export interface InjectedTaskRequest {
   agent?: AgentSelection;
   /**
    * Files saved next to the prompt and listed in an `## Attachments` section
-   * of the body. Callers enforce the count and size limits.
+   * of the body. Callers enforce the count and size limits. Chat uploads the
+   * body names are copied and listed there too.
    */
   attachments?: readonly InjectedAttachment[];
 }
@@ -430,10 +412,7 @@ export function enqueueInjectedTask(
     const attachmentsDir = injectedAttachmentsDir(taskFile);
     let body: string;
     try {
-      body = withAttachmentsSection(
-        request.body,
-        writeInjectedAttachments(attachmentsDir, request.attachments),
-      );
+      body = writeTaskAttachments(workspaceDir, attachmentsDir, request);
       writeFileSync(taskFile, buildInjectedTaskMarkdown({ taskKey, title: request.title, body }), {
         encoding: "utf8",
         mode: 0o600,
