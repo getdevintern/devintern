@@ -4,7 +4,7 @@ sidebarLabel: "Orchestrator"
 description: "Use when a piece of work needs several dependent DevIntern tasks. An agent proposes a plan with a goal, a shared contract, and tasks; you enqueue it in one step, a supervisor keeps it moving, and you follow it in the dashboard."
 section: "Automation"
 order: 1.6
-dateModified: 2026-12-07
+dateModified: 2026-12-08
 tags: ["plans", "orchestrator", "supervisor", "delegation", "dashboard", "mcp", "dependencies"]
 ---
 
@@ -24,7 +24,7 @@ A plan belongs to the workspace, not to a chat. A dashboard chat and a terminal 
 
 Open **Orchestrator** in the dashboard, describe the work under **What should the orchestrator do?**, and press **Plan it**. The [dashboard assistant](dashboard-assistant.md) opens a new chat with your request and proposes the plan, or a single task if that is all the work needs. This needs the assistant set up and `admin` access.
 
-You can also ask a coding agent connected to [`devintern mcp`](agent-skills.md#delegate-tasks-through-mcp) to plan the work. Either way, the agent calls `propose_plan`, which stores a **draft** and returns the plan id and any warnings. Nothing runs yet.
+You can also ask a coding agent connected to [`devintern mcp`](agent-skills.md#delegate-tasks-through-mcp) to plan the work. Either way, the agent calls `propose_plan`, which stores a **draft** and returns the plan id and any warnings. Nothing runs yet. Without MCP, `devintern worker plans propose --file plan.json` (or `--file -`) takes the same JSON object.
 
 A plan is rejected when a repo is not registered, a dependency names an unknown task, the dependencies form a cycle, or a brief is over the 20,000-character limit once the contract is appended. These warnings do not block the plan, but fix them when you can:
 
@@ -36,6 +36,8 @@ A plan is rejected when a repo is not registered, a dependency names an unknown 
 - **In the dashboard:** the assistant shows the plan as a card with its tasks, dependencies, and warnings. Press **Enqueue** (needs `act` access), then **Open in Orchestrator** to follow it.
 - **From a terminal agent:** the agent calls `enqueue_plan` after you agree. Your agent host's tool approval is the confirmation. With `[mcp] allow_direct_delegation = false` the tool is refused and you enqueue from the dashboard instead.
 
+- **From the command line:** `devintern worker plans enqueue <planId>`. You are the operator here, so `allow_direct_delegation` does not apply.
+
 Enqueueing is all or nothing: every task is queued, or none is. Repeating it changes nothing. Each task gets the contract under the heading "Shared contract for plan <title>". A task that depends on another starts once the other task's PR is open (`stacked`, the default for repos where DevIntern maintains stacked PRs) or once it has merged (`merged`, set per task with `dependencyMode`). Merging follows each repo's normal auto-merge rules; plans add no hold. See [Dependent Delegated Tasks](delegation-dependencies.md).
 
 ## Follow and cancel
@@ -44,14 +46,20 @@ Open **Orchestrator** in the dashboard for each plan's progress (for example "3/
 
 From a terminal, `devintern worker plans` and `devintern worker plans show <id>` [read the same progress and open questions](dashboard.md#read-dashboard-data-from-the-command-line) without the dashboard.
 
-| Tool          | Purpose                                                                                   |
-| ------------- | ----------------------------------------------------------------------------------------- |
-| `get_plan`    | The plan, its tasks with live status, results, PRs, and conformance verdicts, recent events, open questions, the final report once the plan ended, the supervisor's state (`supervisor.state`) and its instructions with replies. |
-| `list_plans`  | Plans, newest first, optionally of one status (`draft`, `active`, `completed`, `cancelled`). |
-| `cancel_plan` | Withdraws pending tasks and leaves running ones alone; stop one with `cancel_task`.       |
-| `pause_plan`, `resume_plan` | Stop and restart the supervisor (see below).                                |
-| `instruct_plan_supervisor` | Give the supervisor an instruction (see [below](#instruct-the-supervisor)). |
-| `list_plan_questions`, `answer_plan_question`, `wait_for_plan` | Stay attached from a terminal agent (see [below](#attach-from-a-terminal-agent)). |
+Each MCP tool has a command under `devintern worker plans`. Add `--json` for one JSON object (failures carry [`errorCode` and `nextSteps`](delegation-errors.md)).
+
+| MCP tool | Command | Purpose |
+| --- | --- | --- |
+| `propose_plan` | `propose --file <plan.json>` | Store a draft. |
+| `enqueue_plan` | `enqueue <planId>` | Queue its tasks. |
+| `get_plan` | `show <planId>` | The plan, its tasks with live status, results, PRs, and conformance verdicts, recent events, open questions, the final report once the plan ended, the supervisor's state (`supervisor.state`) and its instructions with replies. |
+| `list_plans` | (no subcommand) | Plans, newest first, optionally of one status (`draft`, `active`, `completed`, `cancelled`). |
+| `cancel_plan` | `cancel <planId> [--reason <text>]` | Withdraws pending tasks and leaves running ones alone; stop one with `cancel_task`. |
+| `pause_plan`, `resume_plan` | `pause <planId>`, `resume <planId>` | Stop and restart the supervisor (see below). |
+| `instruct_plan_supervisor` | `instruct <planId> --message <text>` | Give the supervisor an instruction (see [below](#instruct-the-supervisor)). |
+| `wait_for_plan` | `wait <planId> [--timeout <seconds>]` | Wait for the end, a question, or the timeout (default and maximum 600 seconds). |
+| `list_plan_questions` | `questions <planId>` | Open questions (`--status answered\|all` for others). |
+| `answer_plan_question` | `answer <planId> <questionId> --answer <text>` | Answer one. |
 
 A plan is **completed** once every task has settled, whether it succeeded, failed, or was cancelled, and nothing is waiting for an answer. Completion is done by the worker's supervisor, so a plan stays `active` while no worker runs. A paused plan stays open too, until you resume it and the supervisor has handled its pending task events.
 
@@ -122,7 +130,7 @@ The report shows on the plan page, comes back from `get_plan`, and is sent as a 
 
 Open questions show on the plan page as cards with answer buttons, or a free-text box (needs `act` access). Your answer goes to the next supervisor turn, which starts right away. An open question also appears in the dashboard [inbox](notifications.md), and reaches Slack, email, or a webhook if you configured them. A plan stays open while a question waits.
 
-A question can be answered from the dashboard or through MCP; whichever comes first closes it everywhere, and the plan records who answered (for example `dashboard:…` or `mcp`).
+A question can be answered from the dashboard, through MCP, or with `devintern worker plans answer`; whichever comes first closes it everywhere, and the plan records who answered (for example `dashboard:…`, `mcp`, or `cli`).
 
 ## Attach from a terminal agent
 
@@ -132,6 +140,8 @@ A coding agent connected to [`devintern mcp`](agent-skills.md#delegate-tasks-thr
 2. `list_plan_questions` shows the open questions with their options. The agent asks you, then calls `answer_plan_question` with your answer.
 3. The supervisor acts on the answer right away, and the agent waits again.
 4. When you want to change the running plan, the agent calls `instruct_plan_supervisor` with your words instead of editing tasks itself.
+
+An agent without MCP runs the same loop with `worker plans wait`, `questions`, `answer`, and `instruct`. `wait` exits `0` on timeout too, so read `reason`.
 
 The `devintern-delegate` [skill](agent-skills.md) teaches an agent when to use a plan instead of single tasks (three or more related tasks, or a shared contract), how to write the contract, and this loop.
 

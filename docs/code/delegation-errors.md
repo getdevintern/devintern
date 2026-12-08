@@ -19,7 +19,7 @@ When a delegation or queue command fails with `--json`, stdout still carries exa
 
 A command with no failure object of its own prints `{ "error": "...", "errorCode": "...", "nextSteps": [...] }`. Human-readable lines still go to stderr.
 
-This applies to `worker add`, `worker wait`, `worker task show|update`, `worker cancel`, `worker harness clear-limit`, `worker runs show|logs|artifacts`, and `worker plans show`. A task that ran and failed, was cancelled, or was still running when the wait timed out also carries `errorCode` and `nextSteps`.
+This applies to `worker add`, `worker wait`, `worker task show|update`, `worker cancel`, `worker harness clear-limit`, `worker runs show|logs|artifacts`, `worker plans show`, and the [`worker plans` actions](orchestrator.md#follow-and-cancel). A task that ran and failed, was cancelled, or was still running when the wait timed out also carries `errorCode` and `nextSteps`.
 
 ```json
 {
@@ -59,7 +59,7 @@ The [`devintern mcp`](./agent-skills.md#use-devintern-from-your-coding-agent-mcp
 | `not_pending`          | The task is no longer pending (running or settled), so it cannot be edited.                    | Cancel it with `devintern worker cancel`, or re-queue it with `devintern worker add --resume`. |
 | `not_resumable`        | `--resume` cannot re-queue this task (cancelled before it ran, or its agent is still running). | Enqueue it again with `devintern worker add`, or wait for the old agent to exit.               |
 | `already_finished`     | The task already finished, so there is nothing to cancel.                                      | Read its result with `devintern worker task show <key> --json`.                                |
-| `conflict`             | The task changed while the request ran (edited or claimed meanwhile).                          | Re-read it with `devintern worker task show <key> --json` and retry.                           |
+| `conflict`             | The task or plan changed meanwhile, or its state does not allow the request (a question already answered, a paused plan). | Re-read it with `devintern worker task show <key> --json` or `devintern worker plans show <id> --json`, then retry. |
 | `no_worker`            | No worker is running for this workspace.                                                       | Start it with `devintern worker service start` (or `worker service install`).                  |
 | `request_failed`       | The running worker could not apply the control request.                                        | Check the worker with `devintern worker status --json` and retry.                              |
 | `task_failed`          | The awaited task ran and failed.                                                               | Read it with `devintern worker task show <key> --json`; resume with `worker add --resume`.     |
