@@ -16,7 +16,10 @@ export interface LoginArgs {
   email?: string;
   /** Start the sign-in, print the address, and exit without waiting. */
   noWait: boolean;
-  /** Finish a `--no-wait` sign-in with the address the browser landed on. */
+  /**
+   * Finish a `--no-wait` sign-in: the address the browser landed on, or `""`
+   * to wait for the browser and collect the code from devintern.com.
+   */
   complete?: string;
   /** Print one JSON document on stdout. */
   json: boolean;
@@ -45,7 +48,8 @@ const FLAG_ADVICE: Record<string, string> = {
   "--no-browser":
     "The sign-in address is always printed. To print it and exit without waiting, use --no-wait.",
   "--headless": "To print the sign-in address and exit without waiting, use --no-wait.",
-  "--code": "Pass the address the browser landed on with --complete '<address>'.",
+  "--code":
+    "Run --complete to wait for the browser, or pass the address it landed on: --complete '<address>'.",
 };
 
 /** Read flags into `args`; method names and addresses go to `positionals`. */
@@ -73,14 +77,8 @@ function readFlags(
     else if (flag === "--no-relay" && commandName.startsWith(WORKER_LOGIN_COMMAND)) {
       args.noRelay = true;
     } else if (flag === "--complete") {
-      const value = takeValue()?.trim();
-      if (!value) {
-        return {
-          ok: false,
-          error: `--complete needs the address the browser landed on, in quotes: ${commandName} --complete 'http://127.0.0.1:17865/auth/callback?code=...'`,
-        };
-      }
-      args.complete = value;
+      // Without an address, wait for the browser.
+      args.complete = takeValue()?.trim() ?? "";
     } else if (flag === "--provider" || flag === "--email") {
       const value = takeValue();
       if (!value) return { ok: false, error: `${flag} needs a value. ${usage}` };
@@ -138,7 +136,7 @@ function checkCombination(args: LoginArgs, commandName: string): Failure | null 
   if (args.complete !== undefined && (args.method || args.noWait)) {
     return {
       ok: false,
-      error: `--complete finishes the sign-in that \`--no-wait\` started; pass it on its own: ${commandName} --complete '<address>'`,
+      error: `--complete finishes the sign-in that \`--no-wait\` started; pass it on its own: ${commandName} --complete`,
     };
   }
   if (args.noWait && !args.method) {

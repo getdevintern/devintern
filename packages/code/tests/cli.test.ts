@@ -154,7 +154,7 @@ describe.concurrent("CLI Argument Handling", () => {
     const result = await runCLI(["worker", "login", "--help"]);
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain("--no-wait");
-    expect(result.stdout).toContain("--complete <address>");
+    expect(result.stdout).toContain("--complete [<address>]");
     expect(result.stdout).toContain("14-day free Worker Pilot, no card required");
   });
 

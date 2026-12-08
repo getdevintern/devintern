@@ -30,8 +30,8 @@ The shortest headless setup is two commands with a person opening one address in
 ```bash
 devintern worker init --non-interactive --tracker jira --task-query '<query>' \
   --repo-from-cwd --sign-in github --start --json      # prints signIn.url
-# a person opens signIn.url and signs in, then on the worker host:
-devintern worker login --complete '<address>' --json   # signs in, pairs the relay, starts the worker
+# on the worker host; it waits while a person opens signIn.url and signs in:
+devintern worker login --complete --json   # signs in, pairs the relay, starts the worker
 ```
 
 | Flag                | Default            | What it does                                                                                          |
@@ -94,8 +94,8 @@ A signed-in account without an entitlement (for example a Pilot already used), o
   "changed": true,
   "persisted": true,
   "warnings": ["/home/me/devintern.env still holds the credentials; they are saved in /home/me/.devintern/.env now. ..."],
-  "nextSteps": [{ "id": "complete-sign-in", "message": "A person opens the sign-in url ...", "command": "devintern worker login --complete '<address>'", "url": "https://..." }],
-  "signIn": { "url": "https://...supabase.co/auth/v1/authorize?provider=github&...", "method": "github", "expiresAt": "2026-11-26T12:30:00.000Z", "complete": "devintern worker login --complete '<address>'" }
+  "nextSteps": [{ "id": "complete-sign-in", "message": "A person opens the sign-in url ...", "command": "devintern worker login --complete", "url": "https://..." }],
+  "signIn": { "url": "https://...supabase.co/auth/v1/authorize?provider=github&...", "method": "github", "expiresAt": "2026-11-26T12:30:00.000Z", "complete": "devintern worker login --complete" }
 }
 ```
 
@@ -117,14 +117,14 @@ Every `nextSteps` entry has `id`, `message`, and `command`, plus `url` when a pe
 
 ### Signing in without a terminal
 
-The Worker Pilot belongs to your DevIntern account, so the worker host needs a sign-in even when nobody sits at it. Start it with `--no-wait`, open the printed address in any browser, and finish on the worker host:
+The Worker Pilot belongs to your DevIntern account, so the worker host needs a sign-in even when nobody sits at it. Start it with `--no-wait`, open the printed address in any browser (on your laptop or phone), and finish on the worker host:
 
 ```bash
 devintern worker login github --no-wait          # or google, x, email; add --json for a document
-devintern worker login --complete 'http://127.0.0.1:17865/auth/callback?code=...'
+devintern worker login --complete                # waits until you have signed in in the browser
 ```
 
-After you sign in, the browser lands on a `127.0.0.1` page that does not load. That is expected: copy its full address into `--complete`. The address works once, only on the host that started the sign-in, and the pending sign-in expires after 30 minutes. `worker init --non-interactive --sign-in <method>` runs the first step for you. Running the first step again while a sign-in for the same method is waiting (with more than 5 minutes left) prints the same address again (`"reused": true`), so an address you already shared keeps working. With `--json`, `worker login` prints `{"result": "pending", "url", "method", "expiresAt", "complete"}`, `{"result": "signed_in", "user"}`, or `{"result": "failure", "error"}`.
+After you sign in, the browser lands on a devintern.com page that says you're signed in, and `--complete` picks the sign-in up from there. It waits up to 10 minutes; run it again to keep waiting. The sign-in finishes only on the host that started it, and it expires after 30 minutes. If the worker host cannot reach devintern.com, pass the address the browser landed on instead: `devintern worker login --complete '<address>'`. `worker init --non-interactive --sign-in <method>` runs the first step for you. Running the first step again while a sign-in for the same method is waiting (with more than 5 minutes left) prints the same address again (`"reused": true`), so an address you already shared keeps working. With `--json`, `worker login` prints `{"result": "pending", "url", "method", "expiresAt", "complete"}`, `{"result": "signed_in", "user"}`, or `{"result": "failure", "error"}`.
 
 Once signed in, `worker login` pairs the workspace with the [relay](./relay.md), the same as `devintern worker connect --no-wait`: it never waits for the GitHub App approval. A `--no-wait` login while a session already exists pairs with that session too. When a `worker init --non-interactive --start` was waiting for the sign-in, the completed login then installs and starts the background service, the same as `worker service install`. Pass `--no-relay` to skip pairing. The JSON document gains `relay` (the `worker connect --json` document, or `{"result": "skipped", "code": "no_relay" | "no_relay_sources"}`), `service` (the `worker service install --json` document, when the service was started), and `nextSteps` (for example the GitHub App address to approve, then `devintern worker connect github --status --json`). The sign-in result does not depend on them: a relay or service problem still exits 0 with `result: "signed_in"`.
 

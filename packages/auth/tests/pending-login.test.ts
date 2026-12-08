@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { completePendingLogin, startPendingLogin } from "../src/index";
+import { completePendingLogin, loginWithOAuth, startPendingLogin } from "../src/index";
 import {
   PENDING_LOGIN_TTL_MS,
   PendingLoginError,
@@ -12,6 +12,7 @@ import {
   pastedAddressMismatch,
   pendingLoginPath,
   readPendingLogin,
+  writePendingLogin,
 } from "../src/pending-login";
 import type { PendingLogin } from "../src/pending-login";
 import type { SupabaseAuthConfig } from "../src/types";
@@ -23,6 +24,9 @@ interface FakeRequest {
 }
 let requests: FakeRequest[] = [];
 let exchangeOk = true;
+/** Results the browser left on the devintern.com hand-off page, by id. */
+let handOffs = new Map<string, { code: string } | { error: string }>();
+let pickups: string[] = [];
 let server: ReturnType<typeof Bun.serve>;
 
 beforeAll(() => {
@@ -32,6 +36,17 @@ beforeAll(() => {
     async fetch(request) {
       const url = new URL(request.url);
       const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      if (url.pathname.startsWith("/api/cli-auth/")) {
+        // devintern.com pickup stand-in: hand each result out once.
+        const id = url.pathname.slice("/api/cli-auth/".length);
+        pickups.push(id);
+        const result = handOffs.get(id);
+        if (!result) return Response.json({ status: "pending" }, { status: 202 });
+        handOffs.delete(id);
+        return Response.json(
+          "code" in result ? { status: "complete", ...result } : { status: "error", ...result },
+        );
+      }
       requests.push({ path: `${url.pathname}${url.search}`, body });
       if (url.pathname === "/auth/v1/otp") return Response.json({});
       if (url.pathname === "/auth/v1/token") {
@@ -68,10 +83,21 @@ afterAll(() => {
 
 let dir: string;
 let config: SupabaseAuthConfig;
+/** Pending-login options pointing the hand-off at the fake server. */
+let H: { handOff: { callbackUrl: string; pickupUrl: string; intervalMs: number } };
 
 beforeEach(() => {
   requests = [];
   exchangeOk = true;
+  handOffs = new Map();
+  pickups = [];
+  H = {
+    handOff: {
+      callbackUrl: `https://devintern.example/auth/cli-callback`,
+      pickupUrl: `http://127.0.0.1:${server.port}/api/cli-auth`,
+      intervalMs: 5,
+    },
+  };
   dir = mkdtempSync(join(tmpdir(), "auth-pending-"));
   config = {
     url: `http://127.0.0.1:${server.port}`,
@@ -84,17 +110,35 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+/** Redirect of a sign-in an older CLI started. */
 const CALLBACK = "http://127.0.0.1:17865/auth/callback";
+
+/** The pending sign-in's redirect, as saved. */
+function pendingRedirect(): string {
+  return parsePendingLogin(readFileSync(pendingLoginPath(config), "utf8"))!.redirectTo;
+}
+
+/** The address the browser lands on for the pending sign-in, with `query` added. */
+function landed(query: string): string {
+  return `${pendingRedirect()}&${query}`;
+}
+
+/** The hand-off id of the pending sign-in. */
+function pendingId(): string {
+  return new URL(pendingRedirect()).searchParams.get("id")!;
+}
 
 describe("startPendingLogin", () => {
   test("OAuth: returns the provider URL and saves an owner-only pending file", async () => {
-    const started = await startPendingLogin(config, { method: "github" }, { port: 17865 });
+    const started = await startPendingLogin(config, { method: "github" }, H);
     expect(started.method).toBe("github");
-    expect(started.redirectTo).toBe(CALLBACK);
+    expect(started.redirectTo).toMatch(
+      /^https:\/\/devintern\.example\/auth\/cli-callback\?id=[A-Za-z0-9_-]{43}$/,
+    );
     const url = new URL(started.url!);
     expect(url.pathname).toBe("/auth/v1/authorize");
     expect(url.searchParams.get("provider")).toBe("github");
-    expect(url.searchParams.get("redirect_to")).toBe(CALLBACK);
+    expect(url.searchParams.get("redirect_to")).toBe(started.redirectTo);
     expect(url.searchParams.get("code_challenge_method")).toBe("s256");
     // No network call is needed to build an OAuth URL.
     expect(requests).toEqual([]);
@@ -103,7 +147,7 @@ describe("startPendingLogin", () => {
     expect(statSync(path).mode & 0o777).toBe(0o600);
     const saved = parsePendingLogin(readFileSync(path, "utf8"))!;
     expect(saved.method).toBe("github");
-    expect(saved.redirectTo).toBe(CALLBACK);
+    expect(saved.redirectTo).toBe(started.redirectTo);
     expect(saved.codeVerifier.length).toBeGreaterThan(20);
     // The challenge in the URL is derived from the saved verifier, not the verifier itself.
     expect(url.searchParams.get("code_challenge")).not.toBe(saved.codeVerifier);
@@ -114,12 +158,12 @@ describe("startPendingLogin", () => {
     const started = await startPendingLogin(
       config,
       { method: "email", email: "me@example.com" },
-      { port: 17865 },
+      H,
     );
     expect(started.email).toBe("me@example.com");
     const url = new URL(started.url);
     expect(`${url.origin}${url.pathname}`).toBe("https://devintern.com/auth/cli-email");
-    expect(url.searchParams.get("redirect_to")).toBe(CALLBACK);
+    expect(url.searchParams.get("redirect_to")).toBe(started.redirectTo);
     expect(url.searchParams.get("email")).toBe("me@example.com");
     const saved = parsePendingLogin(readFileSync(pendingLoginPath(config), "utf8"))!;
     expect(saved.url).toBe(started.url);
@@ -130,16 +174,16 @@ describe("startPendingLogin", () => {
   });
 
   test("email without an address starts too; the page asks for it", async () => {
-    const started = await startPendingLogin(config, { method: "email" }, { port: 17865 });
+    const started = await startPendingLogin(config, { method: "email" }, H);
     expect(new URL(started.url).searchParams.has("email")).toBe(false);
     expect(started.email).toBeUndefined();
     expect(existsSync(pendingLoginPath(config))).toBe(true);
   });
 
   test("a new start replaces the earlier pending sign-in", async () => {
-    await startPendingLogin(config, { method: "github" }, { port: 17865 });
+    await startPendingLogin(config, { method: "github" }, H);
     const first = readFileSync(pendingLoginPath(config), "utf8");
-    await startPendingLogin(config, { method: "google" }, { port: 17865 });
+    await startPendingLogin(config, { method: "google" }, H);
     const second = parsePendingLogin(readFileSync(pendingLoginPath(config), "utf8"))!;
     expect(second.method).toBe("google");
     expect(second.codeVerifier).not.toBe(parsePendingLogin(first)!.codeVerifier);
@@ -150,13 +194,13 @@ describe("startPendingLogin", () => {
     const first = await startPendingLogin(
       config,
       { method: "github" },
-      { port: 17865, now: () => start },
+      { ...H, now: () => start },
     );
     const saved = readFileSync(pendingLoginPath(config), "utf8");
     const again = await startPendingLogin(
       config,
       { method: "github" },
-      { port: 17865, now: () => start + 60_000 },
+      { ...H, now: () => start + 60_000 },
     );
     expect(again).toEqual({ ...first, reused: true });
     // The verifier behind the shown address is untouched, so it still completes.
@@ -168,19 +212,19 @@ describe("startPendingLogin", () => {
     const first = await startPendingLogin(
       config,
       { method: "github" },
-      { port: 17865, now: () => start },
+      { ...H, now: () => start },
     );
     const late = await startPendingLogin(
       config,
       { method: "github" },
-      { port: 17865, now: () => start + PENDING_LOGIN_TTL_MS - 60_000 },
+      { ...H, now: () => start + PENDING_LOGIN_TTL_MS - 60_000 },
     );
     expect(late.reused).toBeUndefined();
     expect(late.url).not.toBe(first.url);
     const fresh = await startPendingLogin(
       config,
       { method: "github" },
-      { port: 17865, now: () => start + PENDING_LOGIN_TTL_MS - 50_000, fresh: true },
+      { ...H, now: () => start + PENDING_LOGIN_TTL_MS - 50_000, fresh: true },
     );
     expect(fresh.reused).toBeUndefined();
     expect(fresh.url).not.toBe(late.url);
@@ -190,19 +234,19 @@ describe("startPendingLogin", () => {
     const first = await startPendingLogin(
       config,
       { method: "email", email: "me@example.com" },
-      { port: 17865 },
+      H,
     );
     const again = await startPendingLogin(
       config,
       { method: "email", email: "me@example.com" },
-      { port: 17865 },
+      H,
     );
     expect(again.reused).toBe(true);
     expect(again.url).toBe(first.url);
     const other = await startPendingLogin(
       config,
       { method: "email", email: "you@example.com" },
-      { port: 17865 },
+      H,
     );
     expect(other.reused).toBeUndefined();
     expect(other.url).not.toBe(first.url);
@@ -210,18 +254,75 @@ describe("startPendingLogin", () => {
 });
 
 describe("completePendingLogin", () => {
-  test("email: the emailed link's code is exchanged with the CLI's own verifier", async () => {
-    await startPendingLogin(config, { method: "email" }, { port: 17865 });
+  test("without an address it waits for the browser and collects the code from devintern.com", async () => {
+    await startPendingLogin(config, { method: "github" }, H);
     const verifier = parsePendingLogin(readFileSync(pendingLoginPath(config), "utf8"))!.codeVerifier;
-    await completePendingLogin(config, `${CALLBACK}?code=from-email`);
+    const id = pendingId();
+    // The browser finishes a moment after the CLI starts waiting.
+    setTimeout(() => handOffs.set(id, { code: "handed-off" }), 30);
+    const user = await completePendingLogin(config, undefined, H);
+    expect(user).toMatchObject({ id: "user-1" });
+    expect(pickups.length).toBeGreaterThan(1);
+    expect(pickups.every((p) => p === id)).toBe(true);
+    const token = requests.find((r) => r.path.startsWith("/auth/v1/token"))!;
+    expect(token.body).toEqual({ auth_code: "handed-off", code_verifier: verifier });
+    expect(existsSync(pendingLoginPath(config))).toBe(false);
+  });
+
+  test("waiting ends with not-finished and keeps the sign-in for another try", async () => {
+    await startPendingLogin(config, { method: "github" }, H);
+    const error = await completePendingLogin(config, undefined, {
+      ...H,
+      waitMs: 40,
+      completeCommand: "devintern worker login --complete",
+    }).catch((e: unknown) => e);
+    expect((error as PendingLoginError).code).toBe("not-finished");
+    expect((error as Error).message).toContain("devintern worker login --complete");
+    expect(existsSync(pendingLoginPath(config))).toBe(true);
+    expect(requests).toEqual([]);
+  });
+
+  test("a provider error handed off ends the pending sign-in", async () => {
+    await startPendingLogin(config, { method: "github" }, H);
+    handOffs.set(pendingId(), { error: "User denied" });
+    const error = await completePendingLogin(config, undefined, H).catch((e: unknown) => e);
+    expect((error as PendingLoginError).code).toBe("oauth-error");
+    expect((error as Error).message).toContain("User denied");
+    expect(existsSync(pendingLoginPath(config))).toBe(false);
+  });
+
+  test("a sign-in an older CLI started (127.0.0.1) needs the pasted address", async () => {
+    const now = Date.now();
+    const legacy: PendingLogin = {
+      version: 1,
+      method: "github",
+      redirectTo: CALLBACK,
+      url: "https://supabase.example/authorize",
+      codeVerifier: "verifier-value",
+      createdAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + 60_000).toISOString(),
+    };
+    await writePendingLogin(pendingLoginPath(config), legacy);
+    const error = await completePendingLogin(config, undefined, H).catch((e: unknown) => e);
+    expect((error as PendingLoginError).code).toBe("bad-address");
+    // It is not reused either: a new start gets a hand-off redirect.
+    const started = await startPendingLogin(config, { method: "github" }, H);
+    expect(started.reused).toBeUndefined();
+    expect(started.redirectTo).toStartWith(H.handOff.callbackUrl);
+  });
+
+  test("email: the emailed link's code is exchanged with the CLI's own verifier", async () => {
+    await startPendingLogin(config, { method: "email" }, H);
+    const verifier = parsePendingLogin(readFileSync(pendingLoginPath(config), "utf8"))!.codeVerifier;
+    await completePendingLogin(config, landed("code=from-email"));
     const token = requests.find((r) => r.path.startsWith("/auth/v1/token"))!;
     expect(token.body).toEqual({ auth_code: "from-email", code_verifier: verifier });
   });
 
   test("exchanges the code with the saved verifier, saves the session, deletes the pending file", async () => {
-    await startPendingLogin(config, { method: "github" }, { port: 17865 });
+    await startPendingLogin(config, { method: "github" }, H);
     const verifier = parsePendingLogin(readFileSync(pendingLoginPath(config), "utf8"))!.codeVerifier;
-    const user = await completePendingLogin(config, `${CALLBACK}?code=abc-123`);
+    const user = await completePendingLogin(config, landed("code=abc-123"));
     expect(user).toMatchObject({ id: "user-1", email: "me@example.com" });
 
     const token = requests.find((r) => r.path.startsWith("/auth/v1/token"))!;
@@ -238,7 +339,7 @@ describe("completePendingLogin", () => {
   });
 
   test("a bare code= query works too", async () => {
-    await startPendingLogin(config, { method: "github" }, { port: 17865 });
+    await startPendingLogin(config, { method: "github" }, H);
     await completePendingLogin(config, "code=abc-123");
     expect(existsSync(config.sessionFilePath)).toBe(true);
   });
@@ -255,8 +356,8 @@ describe("completePendingLogin", () => {
 
   test("expired: refused, the file is deleted, and no exchange is attempted", async () => {
     const start = Date.now();
-    await startPendingLogin(config, { method: "github" }, { port: 17865, now: () => start });
-    const error = await completePendingLogin(config, `${CALLBACK}?code=x`, {
+    await startPendingLogin(config, { method: "github" }, { ...H, now: () => start });
+    const error = await completePendingLogin(config, landed("code=x"), {
       now: () => start + PENDING_LOGIN_TTL_MS + 1,
     }).catch((e: unknown) => e);
     expect((error as PendingLoginError).code).toBe("expired");
@@ -264,30 +365,30 @@ describe("completePendingLogin", () => {
     expect(requests).toEqual([]);
   });
 
-  test("an address from another sign-in (different port) is refused and the pending file kept", async () => {
-    await startPendingLogin(config, { method: "github" }, { port: 17865 });
+  test("an address from another sign-in (another id) is refused and the pending file kept", async () => {
+    await startPendingLogin(config, { method: "github" }, H);
     const error = await completePendingLogin(
       config,
-      "http://127.0.0.1:40000/auth/callback?code=x",
+      `${H.handOff.callbackUrl}?id=${"x".repeat(43)}&code=x`,
     ).catch((e: unknown) => e);
     expect((error as PendingLoginError).code).toBe("mismatch");
-    expect((error as Error).message).toContain(CALLBACK);
+    expect((error as Error).message).toContain(pendingRedirect());
     expect(existsSync(pendingLoginPath(config))).toBe(true);
     expect(requests).toEqual([]);
   });
 
   test("text that is not an address is refused and the pending file kept", async () => {
-    await startPendingLogin(config, { method: "github" }, { port: 17865 });
+    await startPendingLogin(config, { method: "github" }, H);
     const error = await completePendingLogin(config, "hello").catch((e: unknown) => e);
     expect((error as PendingLoginError).code).toBe("bad-address");
     expect(existsSync(pendingLoginPath(config))).toBe(true);
   });
 
   test("an OAuth error address ends the pending sign-in", async () => {
-    await startPendingLogin(config, { method: "github" }, { port: 17865 });
+    await startPendingLogin(config, { method: "github" }, H);
     const error = await completePendingLogin(
       config,
-      `${CALLBACK}?error=access_denied&error_description=User+denied`,
+      landed("error=access_denied&error_description=User+denied"),
     ).catch((e: unknown) => e);
     expect((error as PendingLoginError).code).toBe("oauth-error");
     expect((error as Error).message).toContain("User denied");
@@ -296,8 +397,8 @@ describe("completePendingLogin", () => {
 
   test("a code the server rejects fails cleanly; no session is written", async () => {
     exchangeOk = false;
-    await startPendingLogin(config, { method: "github" }, { port: 17865 });
-    const error = await completePendingLogin(config, `${CALLBACK}?code=bogus`).catch(
+    await startPendingLogin(config, { method: "github" }, H);
+    const error = await completePendingLogin(config, landed("code=bogus")).catch(
       (e: unknown) => e,
     );
     expect((error as PendingLoginError).code).toBe("exchange-failed");
@@ -345,12 +446,52 @@ describe("readPendingLogin", () => {
     expect(parsePendingLogin(JSON.stringify({ ...pending, codeVerifier: "" }))).toBeNull();
   });
 
-  test("pastedAddressMismatch compares origin and path only", () => {
+  test("pastedAddressMismatch compares origin, path, and the hand-off id", () => {
+    const handedOff = { ...pending, redirectTo: `https://devintern.com/auth/cli-callback?id=${"a".repeat(43)}` };
+    expect(pastedAddressMismatch(`${handedOff.redirectTo}&code=1`, handedOff)).toBeNull();
+    expect(
+      pastedAddressMismatch(`https://devintern.com/auth/cli-callback?id=${"b".repeat(43)}&code=1`, handedOff),
+    ).not.toBeNull();
     expect(pastedAddressMismatch(`${CALLBACK}?code=1`, pending)).toBeNull();
     expect(pastedAddressMismatch("code=1", pending)).toBeNull();
     expect(pastedAddressMismatch("http://localhost:17865/auth/callback?code=1", pending)).toContain(
       "not from the sign-in waiting on this host",
     );
     expect(pastedAddressMismatch("http://127.0.0.1:17865/other?code=1", pending)).not.toBeNull();
+  });
+});
+
+describe("loginWithOAuth", () => {
+  test("finishes on its own when the browser lands on the devintern.com hand-off page", async () => {
+    const statuses: string[] = [];
+    const user = await loginWithOAuth(config, "github", {
+      onStatus: (message) => statuses.push(message),
+      acceptPastedCallback: false,
+      // The "browser" signs in and the hand-off page stores the code.
+      openUrl: async (url) => {
+        const redirect = new URL(new URL(url).searchParams.get("redirect_to")!);
+        expect(`${redirect.origin}${redirect.pathname}`).toBe(H.handOff.callbackUrl);
+        handOffs.set(redirect.searchParams.get("id")!, { code: "interactive" });
+      },
+      handOff: H.handOff,
+    });
+    expect(user).toMatchObject({ id: "user-1" });
+    const token = requests.find((r) => r.path.startsWith("/auth/v1/token"))!;
+    expect(token.body.auth_code).toBe("interactive");
+    expect(existsSync(config.sessionFilePath)).toBe(true);
+  });
+
+  test("a provider error handed off fails the login", async () => {
+    const error = await loginWithOAuth(config, "github", {
+      onStatus: () => {},
+      acceptPastedCallback: false,
+      openUrl: async (url) => {
+        const redirect = new URL(new URL(url).searchParams.get("redirect_to")!);
+        handOffs.set(redirect.searchParams.get("id")!, { error: "User denied" });
+      },
+      handOff: H.handOff,
+    }).catch((e: unknown) => e);
+    expect((error as Error).message).toContain("User denied");
+    expect(existsSync(config.sessionFilePath)).toBe(false);
   });
 });

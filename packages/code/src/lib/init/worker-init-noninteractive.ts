@@ -503,8 +503,8 @@ function nextStepsFor(options: {
     steps.push({
       id: "complete-sign-in",
       message:
-        "A person opens the sign-in url in any browser and signs in. The browser then lands on a " +
-        "127.0.0.1 page that does not load: pass that page's full address to this command on this host" +
+        "A person opens the sign-in url in any browser and signs in. Run this command on this host " +
+        "to wait for that and finish the sign-in" +
         (afterSignIn.length > 0 ? `. It also ${afterSignIn.join(" and ")}` : ""),
       command: options.signIn.complete,
       ...(options.signIn.url ? { url: options.signIn.url } : {}),

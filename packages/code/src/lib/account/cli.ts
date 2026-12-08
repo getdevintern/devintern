@@ -36,7 +36,7 @@ function loginUsage(commandName: string): string {
   return [
     `Usage: ${commandName} [method] [options]${worker ? " [--workspace <path>]" : ""}`,
     `       ${commandName} <method> --no-wait [--json]`,
-    `       ${commandName} --complete '<address>' [--json]`,
+    `       ${commandName} --complete ['<address>'] [--json]`,
     "",
     worker
       ? `Sign in for the worker workspace (starts your ${WORKER_PILOT_OFFER}).`
@@ -50,8 +50,8 @@ function loginUsage(commandName: string): string {
     "  --provider <method>     OAuth provider or 'email'",
     "  --email <address>       Email sign-in with this address filled in",
     "  --no-wait               Print the sign-in address and exit; finish with --complete",
-    "  --complete <address>    Finish a --no-wait sign-in with the address the browser",
-    "                          landed on (a 127.0.0.1 page that does not load)",
+    "  --complete [<address>]  Finish a --no-wait sign-in: waits until you sign in in",
+    "                          the browser, or takes the address the browser landed on",
     "  --json                  Print one JSON document on stdout",
     ...(worker
       ? [
@@ -103,7 +103,7 @@ export function pendingSignInSummary(
     url: started.url,
     method: started.method,
     expiresAt: started.expiresAt,
-    complete: `${commandName} --complete '<address>'${options.noRelay ? " --no-relay" : ""}`,
+    complete: `${commandName} --complete${options.noRelay ? " --no-relay" : ""}`,
     ...(started.reused ? { reused: true } : {}),
   };
 }
@@ -129,11 +129,10 @@ export function renderPendingSignIn(signIn: PendingSignIn): string[] {
       : []),
     ...first,
     "",
-    "The browser then lands on a 127.0.0.1 page that does not load. That is expected.",
-    "Copy that page's full address and run this on this host:",
+    "Then run this on this host. It waits until you have signed in:",
     `  ${signIn.complete}`,
     "",
-    `The address works once, only on this host, until ${signIn.expiresAt}.`,
+    `The sign-in finishes only on this host and is valid until ${signIn.expiresAt}.`,
   ];
 }
 
@@ -189,6 +188,32 @@ function signedInDoc(user: AuthenticatedUser) {
 }
 
 /**
+ * Finish a `--no-wait` sign-in: from the pasted address, or by waiting for
+ * the browser when `--complete` has none.
+ *
+ * @returns The signed-in user, and when the pending sign-in began if known.
+ */
+async function completeSignIn(
+  args: LoginArgs,
+  config: SupabaseAuthConfig,
+  commandName: string,
+  deps: LoginCommandDeps,
+): Promise<{ user: AuthenticatedUser; startedAt?: string }> {
+  // Read-only: `completePendingLogin` owns rejecting or deleting the file.
+  const startedAt = pendingSignInStartedAt(config);
+  const completeCommand = `${commandName} --complete${args.noRelay ? " --no-relay" : ""}`;
+  if (!args.complete && !args.json) {
+    console.log("Waiting for you to finish signing in in the browser...");
+  }
+  const user = await (deps.completePendingLogin ?? completePendingLogin)(
+    config,
+    args.complete || undefined,
+    { startCommand: `${commandName} github --no-wait`, completeCommand },
+  );
+  return { user, ...(startedAt !== undefined ? { startedAt } : {}) };
+}
+
+/**
  * Run a parsed `login` command and report the result.
  *
  * @param args - Parsed arguments.
@@ -205,17 +230,10 @@ export async function executeLogin(
 ): Promise<number> {
   const writeStdout = deps.writeStdout ?? writeTrackedStdout;
   const worker = commandName.startsWith(WORKER_LOGIN_COMMAND);
-  const startCommand = `${commandName} github --no-wait`;
   let method: string | undefined = args.method;
   try {
     if (args.complete !== undefined) {
-      // Read-only: `completePendingLogin` owns rejecting or deleting the file.
-      const startedAt = pendingSignInStartedAt(config);
-      const user = await (deps.completePendingLogin ?? completePendingLogin)(
-        config,
-        args.complete,
-        { startCommand },
-      );
+      const { user, startedAt } = await completeSignIn(args, config, commandName, deps);
       await reportSignedIn(user, args, worker, writeStdout, deps.afterSignIn, startedAt);
       await trackLoginResult({ outcome: "succeeded" });
       return 0;
