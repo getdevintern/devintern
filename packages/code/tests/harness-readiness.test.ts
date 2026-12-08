@@ -312,3 +312,40 @@ describe("defaultCheckHarness PATH detection", () => {
     expect(row.detail).toContain('[repos.env] of "bad"');
   });
 });
+
+describe("defaultCheckHarness per-repository harness", () => {
+  const repoWith = (harness: string) =>
+    ({
+      repos: [{ name: "app", env: { AGENT_HARNESS: harness } } as unknown as RepoConfig],
+      teams: [],
+      routing: [],
+    }) as Parameters<typeof harnessEnvScopes>[2];
+
+  const check = (harness: string) => {
+    const env = { AGENT_HARNESS: "claude-code", PATH: `${binDir}:/usr/bin:/bin` };
+    return defaultCheckHarness(env, harnessEnvScopes(env, workspaceDir, repoWith(harness)));
+  };
+
+  test("lists a repo whose harness differs from the worker default", async () => {
+    fakeCli("claude");
+    fakeCli("opencode");
+    const row = await check("opencode");
+    expect(row.status).toBe("ok");
+    expect(row.detail).toBe('claude-code; repo "app" runs opencode (worker default: claude-code)');
+  });
+
+  test("flags an uninstalled repo harness", async () => {
+    fakeCli("claude");
+    const row = await check("opencode");
+    expect(row.status).toBe("fail");
+    expect(row.detail).toContain('Harness "opencode" is not installed');
+    expect(row.hint).toContain('[repos.env] of "app"');
+  });
+
+  test("flags an unknown repo harness even with a usable fallback", async () => {
+    fakeCli("claude");
+    const row = await check("nope,claude-code");
+    expect(row.status).toBe("fail");
+    expect(row.detail).toContain('Unknown agent harness "nope"');
+  });
+});

@@ -335,8 +335,8 @@ describe("plan status", () => {
       settings: () => ({
         conformanceReview: true,
         maxSupervisorTurns: 10,
-        maxTurnsPerTask: 3,
-        maxAutoRetries: 2,
+        maxTurnsPerTask: 5,
+        maxAutoRetries: 3,
       }),
       log: () => {},
     });

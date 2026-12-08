@@ -16,9 +16,10 @@ import { readRunOutcomeHint, RUN_OUTCOME_FILE_ENV } from "../worker/run-outcome-
 import type { RunOutcomeHint } from "../worker/run-outcome-protocol";
 import {
   getWorkerFailover,
-  harnessChainBlockedUntil,
+  harnessRunBlockedUntil,
   pinnedChildEnvWithHint,
 } from "../worker/failover";
+import { harnessRoute } from "../worker/harness-route";
 import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
 import type { WorkerFailover } from "../worker/failover";
 import {
@@ -160,14 +161,13 @@ export function spawnAutomationProcess(
         // A harness pinned by the entry opts out of workspace failover, so an
         // explicit selection never silently runs a different agent.
         if (!options.harnessPin && failover) {
-          const outcome =
+          const route = harnessRoute(failover, options.env);
+          const harness = env.AGENT_HARNESS ?? failover.activeName;
+          const exhausted =
             code === USAGE_LIMIT_EXIT_CODE
-              ? failover.reportFromHint(
-                  readUsageLimitHint(env[USAGE_LIMIT_FILE_ENV]),
-                  env.AGENT_HARNESS ?? failover.activeName,
-                )
-              : failover.reportStartFailure(env.AGENT_HARNESS ?? failover.activeName);
-          if (outcome.kind !== "exhausted") {
+              ? route.usageLimit(harness, readUsageLimitHint(env[USAGE_LIMIT_FILE_ENV]))
+              : route.startFailure(harness);
+          if (!exhausted) {
             cleanupHint();
             const nextEnv = pinAutomationEnv(options.env, options.harnessPin);
             hintDir = nextEnv.hintDir;
@@ -224,7 +224,7 @@ function usageLimitDeferral(
   const harness = harnessPin ?? env.AGENT_HARNESS ?? failover?.activeName;
   const untilMs =
     pinnedUntil ??
-    (harnessPin ? undefined : harnessChainBlockedUntil(failover, now)) ??
+    (harnessPin ? undefined : harnessRunBlockedUntil(env, failover, now)) ??
     usageLimitRetryAt(readUsageLimitHint(env[USAGE_LIMIT_FILE_ENV]), now);
   return { untilMs, ...(harness ? { harness } : {}) };
 }

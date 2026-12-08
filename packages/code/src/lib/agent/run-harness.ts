@@ -494,7 +494,7 @@ async function haltOnOpenQuestions(halt: SessionHalt, stdout: string): Promise<b
 function recordCompletedImplementation(input: RunAgentHarnessOptions, startedAt: number): void {
   const taskDir = input.taskKey ? join(resolveOutputDir(), input.taskKey.toLowerCase()) : undefined;
   if (!taskDir) return;
-  const { incomplete, report } = readImplementationReport(taskDir, startedAt);
+  const { incomplete, report, briefing } = readImplementationReport(taskDir, startedAt);
   const model = resolveAgentModel(input.harness.name);
   const effort = resolveAgentEffort();
   recordRunStage("implementation", {
@@ -509,20 +509,26 @@ function recordCompletedImplementation(input: RunAgentHarnessOptions, startedAt:
       ...(effort === undefined ? {} : { effort }),
       durationMs: Date.now() - startedAt,
       ...(report === undefined ? {} : { report }),
+      ...(briefing === undefined ? {} : { briefing }),
     },
   });
 }
 
 /** Report and agent duration from an already-recorded implementation stage. */
-function recordedImplementation(): { report?: string; durationMs?: number } {
+function recordedImplementation(): { report?: string; briefing?: string; durationMs?: number } {
   const detail = latestRunStage("implementation")?.detail;
   if (!detail) return {};
   try {
-    const parsed = JSON.parse(detail) as { report?: unknown; durationMs?: unknown };
+    const parsed = JSON.parse(detail) as {
+      report?: unknown;
+      briefing?: unknown;
+      durationMs?: unknown;
+    };
     return {
       ...(typeof parsed.report === "string" && parsed.report.trim()
         ? { report: parsed.report }
         : {}),
+      ...(typeof parsed.briefing === "string" ? { briefing: parsed.briefing } : {}),
       ...(typeof parsed.durationMs === "number" ? { durationMs: parsed.durationMs } : {}),
     };
   } catch {
@@ -555,9 +561,10 @@ function recordHaltedImplementation(
 ): void {
   const taskDir = input.taskKey ? join(resolveOutputDir(), input.taskKey.toLowerCase()) : undefined;
   if (!taskDir || !hasRunStage("implementation")) return;
-  const { report } = readImplementationReport(taskDir, startedAt);
+  const fresh = readImplementationReport(taskDir, startedAt);
   const recorded = recordedImplementation();
-  const preservedReport = report ?? recorded.report;
+  // The briefing belongs to the report it was cut from.
+  const { report: preservedReport, briefing } = fresh.report === undefined ? recorded : fresh;
   const reason = error instanceof Error ? error.message : String(error);
   const model = resolveAgentModel(input.harness.name);
   const effort = resolveAgentEffort();
@@ -573,6 +580,7 @@ function recordHaltedImplementation(
       // run up to the delivery halt.
       durationMs: recorded.durationMs ?? Date.now() - startedAt,
       ...(preservedReport === undefined ? {} : { report: preservedReport }),
+      ...(briefing === undefined ? {} : { briefing }),
       deliveryError: reason,
     },
   });

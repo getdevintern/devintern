@@ -116,7 +116,7 @@ By default the server registers every tool (`--profile full`). A coding agent th
 | Profile    | Tools                                                                                                                                                                  |
 | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `full`     | Everything in the table below. The default.                                                                                                                            |
-| `delegate` | `delegate_task`, `wait_for_tasks`, `get_task`, `list_my_tasks`, `update_task`, `cancel_task`, `get_overview`, `propose_task`, `get_proposal`, `list_proposals`, and the plan tools (`propose_plan`, `enqueue_plan`, `get_plan`, `list_plans`, `cancel_plan`) |
+| `delegate` | `delegate_task`, `wait_for_tasks`, `get_task`, `list_my_tasks`, `update_task`, `cancel_task`, `get_overview`, `propose_task`, `get_proposal`, `list_proposals`, and the plan tools (`propose_plan`, `enqueue_plan`, `get_plan`, `list_plans`, `pause_plan`, `resume_plan`, `cancel_plan`, `wait_for_plan`, `list_plan_questions`, `answer_plan_question`, `instruct_plan_supervisor`) |
 
 Set the profile with the flag or with `DEVINTERN_MCP_PROFILE`, so a client config can pick it without changing its arguments. An unknown name fails with `errorCode: "invalid_arguments"` and the valid profiles in `nextSteps`.
 

@@ -311,7 +311,9 @@ cliTest(
           expect(toolText(result)).toContain("The plan was not stored");
           expect(toolText(result)).toContain(message);
         }
-        expect(toolJson(await client.callTool("list_plans"))).toEqual({ plans: [] });
+        expect(toolJson<{ plans: unknown[] }>(await client.callTool("list_plans"))).toEqual({
+          plans: [],
+        });
 
         const thin = await proposePlan(client, {
           ...base,

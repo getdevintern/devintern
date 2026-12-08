@@ -60,6 +60,7 @@ describe("supervisor-scoped MCP server", () => {
   test("exposes the plan tools and the refused ones, not the full devintern tool set", async () => {
     const { tools } = await client.listTools();
     expect(tools.map((tool) => tool.name).sort()).toEqual([
+      "accept_verdict",
       "add_plan_dependency",
       "add_plan_task",
       "amend_contract",
