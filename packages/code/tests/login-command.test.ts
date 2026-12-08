@@ -7,7 +7,7 @@ import { PendingLoginError } from "@devintern/auth";
 import type { StartedPendingLogin, SupabaseAuthConfig } from "@devintern/auth";
 
 import { executeLogin, pendingSignInSummary } from "../src/lib/account/cli";
-import { parseLoginArgs } from "../src/lib/account/login-args";
+import { parseLoginArgs, parseSignInMethod } from "../src/lib/account/login-args";
 import { describePilotEnd, workerLoginCommandFor } from "../src/lib/account/worker-pilot";
 
 const CMD = "devintern worker login";
@@ -80,7 +80,6 @@ describe("parseLoginArgs", () => {
     [["facebook"], 'Unknown sign-in method "facebook"'],
     [["github", "google"], "Two sign-in methods"],
     [["--no-wait"], "--no-wait needs a sign-in method"],
-    [["email", "--no-wait"], "needs the address"],
     [["--complete"], "--complete needs the address"],
     [["github", "--complete", "code=1"], "pass it on its own"],
     [["--json"], "--json cannot answer the method prompt"],
@@ -89,6 +88,18 @@ describe("parseLoginArgs", () => {
     const parsed = parseLoginArgs(argv, CMD);
     expect(parsed.ok).toBe(false);
     if (!parsed.ok) expect(parsed.error).toContain(message);
+  });
+
+  test("email needs no address: the sign-in page asks for it", () => {
+    expect(parseLoginArgs(["email", "--no-wait"], CMD)).toMatchObject({
+      ok: true,
+      args: { method: "email", noWait: true },
+    });
+    expect(parseSignInMethod("email")).toEqual({ ok: true, login: { method: "email" } });
+    expect(parseSignInMethod("me@acme.test")).toEqual({
+      ok: true,
+      login: { method: "email", email: "me@acme.test" },
+    });
   });
 
   test("--help is accepted with anything else", () => {
@@ -432,11 +443,11 @@ describe("worker-pilot helpers", () => {
   test("pendingSignInSummary", () => {
     expect(
       pendingSignInSummary(
-        { method: "email", email: "me@acme.test", url: null, redirectTo: "r", expiresAt: "e" },
+        { method: "email", email: "me@acme.test", url: "u", redirectTo: "r", expiresAt: "e" },
         CMD,
       ),
     ).toEqual({
-      url: null,
+      url: "u",
       method: "email",
       expiresAt: "e",
       complete: `${CMD} --complete '<address>'`,

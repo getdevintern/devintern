@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -109,23 +110,30 @@ describe("startPendingLogin", () => {
     expect(Date.parse(started.expiresAt) - Date.parse(saved.createdAt)).toBe(PENDING_LOGIN_TTL_MS);
   });
 
-  test("email: sends the link with the redirect and has no URL to open", async () => {
+  test("email: returns the devintern.com page with the saved verifier's challenge and sends nothing", async () => {
     const started = await startPendingLogin(
       config,
       { method: "email", email: "me@example.com" },
       { port: 17865 },
     );
-    expect(started.url).toBeNull();
     expect(started.email).toBe("me@example.com");
-    const otp = requests.find((r) => r.path.startsWith("/auth/v1/otp"))!;
-    expect(otp.path).toContain(`redirect_to=${encodeURIComponent(CALLBACK)}`);
-    expect(otp.body.email).toBe("me@example.com");
-    expect(typeof otp.body.code_challenge).toBe("string");
+    const url = new URL(started.url);
+    expect(`${url.origin}${url.pathname}`).toBe("https://devintern.com/auth/cli-email");
+    expect(url.searchParams.get("redirect_to")).toBe(CALLBACK);
+    expect(url.searchParams.get("email")).toBe("me@example.com");
+    const saved = parsePendingLogin(readFileSync(pendingLoginPath(config), "utf8"))!;
+    expect(saved.url).toBe(started.url);
+    const challenge = createHash("sha256").update(saved.codeVerifier).digest("base64url");
+    expect(url.searchParams.get("challenge")).toBe(challenge);
+    // The page asks Supabase for the link; the CLI makes no request.
+    expect(requests).toEqual([]);
   });
 
-  test("email without an address is rejected before anything is saved", async () => {
-    await expect(startPendingLogin(config, { method: "email" })).rejects.toThrow("needs the address");
-    expect(existsSync(pendingLoginPath(config))).toBe(false);
+  test("email without an address starts too; the page asks for it", async () => {
+    const started = await startPendingLogin(config, { method: "email" }, { port: 17865 });
+    expect(new URL(started.url).searchParams.has("email")).toBe(false);
+    expect(started.email).toBeUndefined();
+    expect(existsSync(pendingLoginPath(config))).toBe(true);
   });
 
   test("a new start replaces the earlier pending sign-in", async () => {
@@ -178,26 +186,38 @@ describe("startPendingLogin", () => {
     expect(fresh.url).not.toBe(late.url);
   });
 
-  test("email reuse needs the same address and does not send another link", async () => {
-    await startPendingLogin(config, { method: "email", email: "me@example.com" }, { port: 17865 });
+  test("email reuse needs the same address and returns the same page", async () => {
+    const first = await startPendingLogin(
+      config,
+      { method: "email", email: "me@example.com" },
+      { port: 17865 },
+    );
     const again = await startPendingLogin(
       config,
       { method: "email", email: "me@example.com" },
       { port: 17865 },
     );
     expect(again.reused).toBe(true);
-    expect(requests.filter((r) => r.path.startsWith("/auth/v1/otp"))).toHaveLength(1);
+    expect(again.url).toBe(first.url);
     const other = await startPendingLogin(
       config,
       { method: "email", email: "you@example.com" },
       { port: 17865 },
     );
     expect(other.reused).toBeUndefined();
-    expect(requests.filter((r) => r.path.startsWith("/auth/v1/otp"))).toHaveLength(2);
+    expect(other.url).not.toBe(first.url);
   });
 });
 
 describe("completePendingLogin", () => {
+  test("email: the emailed link's code is exchanged with the CLI's own verifier", async () => {
+    await startPendingLogin(config, { method: "email" }, { port: 17865 });
+    const verifier = parsePendingLogin(readFileSync(pendingLoginPath(config), "utf8"))!.codeVerifier;
+    await completePendingLogin(config, `${CALLBACK}?code=from-email`);
+    const token = requests.find((r) => r.path.startsWith("/auth/v1/token"))!;
+    expect(token.body).toEqual({ auth_code: "from-email", code_verifier: verifier });
+  });
+
   test("exchanges the code with the saved verifier, saves the session, deletes the pending file", async () => {
     await startPendingLogin(config, { method: "github" }, { port: 17865 });
     const verifier = parsePendingLogin(readFileSync(pendingLoginPath(config), "utf8"))!.codeVerifier;

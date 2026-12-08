@@ -8,7 +8,6 @@ import {
   parsePendingLogin,
   PendingLoginError,
   pendingLoginPath,
-  promptForEmail,
   promptForLoginMethod,
   startPendingLogin,
 } from "@devintern/auth";
@@ -45,11 +44,11 @@ function loginUsage(commandName: string): string {
     "",
     "Methods:",
     "  github | google | x     OAuth provider (browser sign-in)",
-    "  email <address>         Email sign-in link",
+    "  email [address]         Email sign-in link (enter the address on devintern.com)",
     "",
     "Options:",
     "  --provider <method>     OAuth provider or 'email'",
-    "  --email <address>       Sign in with an email address",
+    "  --email <address>       Email sign-in with this address filled in",
     "  --no-wait               Print the sign-in address and exit; finish with --complete",
     "  --complete <address>    Finish a --no-wait sign-in with the address the browser",
     "                          landed on (a 127.0.0.1 page that does not load)",
@@ -77,7 +76,7 @@ function loginUsage(commandName: string): string {
 
 /** JSON summary of a started `--no-wait` sign-in (also embedded by `worker init`). */
 export interface PendingSignIn {
-  url: string | null;
+  url: string;
   method: StartedPendingLogin["method"];
   expiresAt: string;
   /** Command that finishes the sign-in on this host. */
@@ -113,13 +112,17 @@ export function pendingSignInSummary(
  * Text instructions for a started sign-in.
  *
  * @param signIn - Summary from {@link pendingSignInSummary}.
- * @param email - Where an email link was sent.
  * @returns Lines to print.
  */
-export function renderPendingSignIn(signIn: PendingSignIn, email?: string): string[] {
-  const first = signIn.url
-    ? ["Open this address in a browser on any machine and sign in:", `  ${signIn.url}`]
-    : [`Sign-in link sent to ${email ?? "your inbox"}. Open it in a browser on any machine.`];
+export function renderPendingSignIn(signIn: PendingSignIn): string[] {
+  const first =
+    signIn.method === "email"
+      ? [
+          "Open this address in a browser on any machine, enter your email, and open the",
+          "sign-in link we send:",
+          `  ${signIn.url}`,
+        ]
+      : ["Open this address in a browser on any machine and sign in:", `  ${signIn.url}`];
   return [
     ...(signIn.reused
       ? ["A sign-in started earlier is still waiting; this is the same address, still valid.", ""]
@@ -140,7 +143,6 @@ export interface LoginCommandDeps {
   startPendingLogin?: typeof startPendingLogin;
   completePendingLogin?: typeof completePendingLogin;
   promptForLoginMethod?: typeof promptForLoginMethod;
-  promptForEmail?: typeof promptForEmail;
   /** stdout writer for the JSON document. */
   writeStdout?: (text: string) => void;
   /**
@@ -172,10 +174,7 @@ export interface AfterSignInContext {
 async function resolveMethod(args: LoginArgs, deps: LoginCommandDeps): Promise<ResolvedLogin> {
   if (!args.method) return (deps.promptForLoginMethod ?? promptForLoginMethod)();
   if (args.method === "email") {
-    return {
-      method: "email",
-      email: args.email ?? (await (deps.promptForEmail ?? promptForEmail)()),
-    };
+    return { method: "email", ...(args.email ? { email: args.email } : {}) };
   }
   return { method: args.method };
 }
@@ -229,7 +228,7 @@ export async function executeLogin(
         noRelay: args.noRelay === true,
       });
       if (!args.json) {
-        console.log(renderPendingSignIn(summary, started.email).join("\n"));
+        console.log(renderPendingSignIn(summary).join("\n"));
       }
       // Already signed in: that session pairs the relay now.
       const existing = deps.afterSignIn ? await currentUserOrNull(deps) : null;
@@ -264,7 +263,7 @@ export async function executeLogin(
     const noTerminal = (error as Error).name === "AbortError";
     const hint = noTerminal
       ? `No terminal to answer the prompt. Pass it as arguments: \`${commandName} github\` ` +
-        `(or google, x) or \`${commandName} email you@company.com\`.`
+        `(or google, x) or \`${commandName} email\`.`
       : undefined;
     if (args.json) {
       writeStdout(

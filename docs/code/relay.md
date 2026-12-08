@@ -4,7 +4,7 @@ sidebarLabel: "Relay & Connections"
 description: "Use when the worker should receive PR and tracker events in seconds through the DevIntern relay instead of polling or self-hosted webhooks."
 section: "Automation"
 order: 5
-dateModified: 2026-12-07
+dateModified: 2026-12-08
 ---
 
 # Relay (Instant Events)
@@ -16,7 +16,7 @@ If the relay is unreachable, the worker's regular [polling](./worker.md#polling-
 ## Quick start
 
 ```bash
-devintern worker login github   # sign in for the worker workspace (or google, x, email you@company.com)
+devintern worker login github   # sign in for the worker workspace (or google, x, email)
 devintern worker connect   # pair every GitHub and GitLab repository in the workspace
 devintern worker service install   # (re)start the worker; it connects to the relay alongside polling
 ```
@@ -142,7 +142,7 @@ Workers on CLIs without relay identities keep receiving the account-wide event s
 
 ## Signing in over SSH or mosh
 
-Browser sign-in redirects to `127.0.0.1` on the machine running the CLI. On a remote host or in a container, run `devintern worker login github` (or `google`, `x`, `email you@company.com`) and open the printed URL in your laptop browser. After you sign in, the browser lands on a `127.0.0.1` page that does not load. Copy that page's full address, paste it into the waiting terminal, and press Enter. This works over SSH, mosh, and `docker run -it`. An email sign-in link works the same way.
+Browser sign-in redirects to `127.0.0.1` on the machine running the CLI. On a remote host or in a container, run `devintern worker login github` (or `google`, `x`, `email`) and open the printed URL in your laptop browser. After you sign in, the browser lands on a `127.0.0.1` page that does not load. Copy that page's full address, paste it into the waiting terminal, and press Enter. This works over SSH, mosh, and `docker run -it`. Email sign-in works the same way: the printed address is a devintern.com page where you enter your email, and the link it sends ends on the same `127.0.0.1` page.
 
 With no terminal at all (a coding agent, a script, `docker exec` without `-it`), split it in two: `devintern worker login github --no-wait` prints the URL and exits, and `devintern worker login --complete '<address>'` on the same host finishes it. See [Signing in without a terminal](./worker-setup.md#signing-in-without-a-terminal).
 

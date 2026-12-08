@@ -102,7 +102,7 @@ console.log("RESULT:" + JSON.stringify(await ${fn}()));`],
     });
   });
 
-  test.each(["promptForLoginMethod", "promptForEmail"])(
+  test.each(["promptForLoginMethod"])(
     "%s rejects with an AbortError when stdin closes",
     async (fn) => {
       const proc = Bun.spawn(
@@ -121,10 +121,14 @@ try { await ${fn}(); } catch (e) { console.log("RESULT:" + JSON.stringify([e.nam
     },
   );
 
-  test("promptForEmail accepts an address from stdin", async () => {
-    expect(JSON.parse(await runPrompt("promptForEmail", "you@company.com\n"))).toBe(
-      "you@company.com",
-    );
+  test("choosing email does not ask for the address (the sign-in page does)", async () => {
+    expect(JSON.parse(await runPrompt("promptForLoginMethod", "4\n"))).toEqual({
+      method: "email",
+    });
+    expect(JSON.parse(await runPrompt("promptForLoginMethod", "me@acme.test\n"))).toEqual({
+      method: "email",
+      email: "me@acme.test",
+    });
   });
 });
 
