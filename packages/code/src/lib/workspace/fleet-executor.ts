@@ -288,7 +288,6 @@ export function createWorkspaceTaskAcquirer(deps: WorkspaceTaskAcquirerDeps): Ta
     verbose,
   } = deps;
   const source = team ? `poll:${team.tracker}:${team.name}` : `poll:${config.defaults.tracker}`;
-  const unpinnedRunBlocked = unpinnedHarnessGate(deps);
   const execute = createGatedFleetTaskExecutor(deps, {
     source,
     dependencyGate: deps.dependencyGate,
@@ -308,12 +307,7 @@ export function createWorkspaceTaskAcquirer(deps: WorkspaceTaskAcquirerDeps): Ta
   // pause is not enough: judge each task by the repo it routes to.
   const isTaskHarnessBlocked = (taskKey: string): boolean => {
     const routable = routables.get(taskKey);
-    if (!routable) return false;
-    const current = currentTeam(config, team);
-    const decision = routeFleetTask(config, routable, current);
-    if (decision.kind !== "routed") return false;
-    const repo = findRepo(config, decision.repo);
-    return repo !== undefined && unpinnedRunBlocked(repo, current);
+    return routable !== undefined && isRoutedAgentBlocked(deps, routable);
   };
 
   const supervisor = deps.supervisor;
@@ -545,16 +539,41 @@ function routeFleetTask(
 }
 
 /**
- * Whether an unpinned run of a repo cannot start now: its own chain is judged
- * when it has one, else the worker's.
+ * Whether no agent a run may use can start now. A pinned run never fails over,
+ * so only its own harness's window matters: a limited pin blocks it even when
+ * the chain is free, and a free pin runs even when the chain is exhausted. An
+ * unpinned run of a repo is judged by its own chain when it has one, else by
+ * the worker's.
  */
-function unpinnedHarnessGate(deps: FleetExecutorDeps) {
-  const isHarnessExhausted =
-    deps.isHarnessExhausted ?? (() => getWorkerFailover()?.allExhausted() ?? false);
-  return (repo: RepoConfig, team: TeamConfig | undefined): boolean => {
-    const ownWait = repoHarnessWait(repo, team, deps.workspaceDir);
-    return ownWait === undefined ? isHarnessExhausted() : ownWait !== null;
-  };
+function isAgentBlocked(
+  deps: FleetExecutorDeps,
+  pinnedHarness: string | undefined,
+  run?: { repo: RepoConfig; team: TeamConfig | undefined },
+): boolean {
+  if (pinnedHarness) {
+    const until = deps.harnessLimitedUntil
+      ? deps.harnessLimitedUntil(pinnedHarness)
+      : (getWorkerFailover()?.limitedUntil(pinnedHarness) ?? null);
+    return until !== null;
+  }
+  const ownWait = run ? repoHarnessWait(run.repo, run.team, deps.workspaceDir) : undefined;
+  if (ownWait !== undefined) return ownWait !== null;
+  return deps.isHarnessExhausted?.() ?? getWorkerFailover()?.allExhausted() ?? false;
+}
+
+/**
+ * {@link isAgentBlocked} for a task not yet started, judged by the repo it
+ * routes to. An unrouted task is judged by its pin or the worker's chain.
+ */
+export function isRoutedAgentBlocked(
+  deps: FleetExecutorDeps,
+  routable: RoutableTask | undefined,
+  pinnedHarness?: string,
+): boolean {
+  const team = currentTeam(deps.config, deps.team);
+  const decision = routable ? routeFleetTask(deps.config, routable, team) : undefined;
+  const repo = decision?.kind === "routed" ? findRepo(deps.config, decision.repo) : undefined;
+  return isAgentBlocked(deps, pinnedHarness, repo ? { repo, team } : undefined);
 }
 
 /** Environment of a routed run's task subprocess. */
@@ -645,10 +664,6 @@ export function createGatedFleetTaskExecutor(
 ): (taskKey: string, routable: RoutableTask) => Promise<TaskPollOutcome> {
   const { config, workspaceDir, skips, repoManager } = deps;
   const runTask = deps.runTask ?? runTaskViaCli;
-  const unpinnedRunBlocked = unpinnedHarnessGate(deps);
-  const harnessLimitedUntil =
-    deps.harnessLimitedUntil ??
-    ((harness: string) => getWorkerFailover()?.limitedUntil(harness) ?? null);
   const supervisor =
     deps.supervisor ??
     createTaskSupervisor(
@@ -711,14 +726,9 @@ export function createGatedFleetTaskExecutor(
     // or cooling down, the CLI child would exit without starting work, yet the
     // worktree created for it is kept "for debugging". Poll retries would then
     // leak one disposable worktree per tick until the limit window ends.
-    // A pinned run never fails over, so only its own harness's window matters:
-    // a limited pin defers even when the chain is free, and a free pin runs
-    // even when the chain is exhausted. A repo/team chain is judged likewise.
+    // A repo or team with its own harness chain is judged by that chain.
     const pinnedHarness = options.agentSelection?.harness;
-    const blocked = pinnedHarness
-      ? harnessLimitedUntil(pinnedHarness) !== null
-      : unpinnedRunBlocked(repo, team ?? options.credentialTeam);
-    if (blocked) {
+    if (isAgentBlocked(deps, pinnedHarness, { repo, team: team ?? options.credentialTeam })) {
       options.onDeferred?.("no_agent");
       return "deferred";
     }

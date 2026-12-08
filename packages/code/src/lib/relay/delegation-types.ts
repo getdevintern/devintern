@@ -36,8 +36,11 @@ export interface DelegationSource {
   heldTaskKeys?: () => ReadonlySet<string>;
   /** Whether another process (e.g. a manual run) holds the ticket. */
   ticketLocked?: (taskKey: string) => boolean;
-  /** Whether every coding agent is usage-limited or cooling down. */
-  agentsExhausted?: () => boolean;
+  /**
+   * Whether no coding agent this delegation may use can start: its pinned one
+   * is usage-limited, or unpinned, the whole chain is limited or cooling down.
+   */
+  agentsExhausted?: (taskKey: string) => boolean;
 }
 
 export interface DelegationHandlerOptions {
@@ -61,8 +64,6 @@ export interface DelegationHandlerOptions {
   workerLabel: string;
   verbose?: boolean;
   now?: () => number;
-  /** Longest the first activity waits for the delegate check. Injected for tests. */
-  delegateCheckTimeoutMs?: number;
 }
 
 /** Source and session access for an envelope or row; `null` means ignore it. */

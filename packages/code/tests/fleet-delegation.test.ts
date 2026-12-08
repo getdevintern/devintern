@@ -138,7 +138,10 @@ describe("fleet delegation wiring", () => {
 
   function setup(
     labels = ["backend"],
-    addressMr?: Parameters<typeof buildFleetDelegation>[0]["addressMr"],
+    overrides: Pick<
+      Parameters<typeof buildFleetDelegation>[0],
+      "addressMr" | "agentSelection"
+    > = {},
   ) {
     const config = parseWorkspaceConfig(CONFIG);
     const supervisor = createTaskSupervisor({ maxConcurrency: 1, maxConcurrencyPerRepo: 1 });
@@ -159,7 +162,7 @@ describe("fleet delegation wiring", () => {
       ],
       intervalSeconds: 60,
       runTask,
-      addressMr,
+      ...overrides,
     })!;
     return { config, supervisor, handlers: delegation.handlers };
   }
@@ -249,6 +252,32 @@ describe("fleet delegation wiring", () => {
     }
   });
 
+  test.each([
+    // [limited harness, runs after two attempts, waiting thoughts]
+    ["codex", 0, 1],
+    ["claude-code", 2, 2],
+  ])(
+    "a delegation pinned to codex waits on codex's own window (%s limited)",
+    async (limited, started, thoughts) => {
+      const failover = await startWorkerFailover({ raw: "claude-code", checkInstalled: false });
+      failover.recordLimit(limited);
+      runTaskResult = "deferred";
+      finishRun.resolve();
+      try {
+        const { handlers } = setup(["backend"], { agentSelection: { harness: "codex" } });
+        await delegate(handlers);
+        await handlers.delegateTask(envelope("task.delegated"));
+      } finally {
+        resetWorkerFailover();
+      }
+      expect(runs).toHaveLength(started);
+      // The first thought is the "picked up" one.
+      expect(activities.filter((activity) => activity.type === "thought")).toHaveLength(
+        1 + thoughts,
+      );
+    },
+  );
+
   test("checking a ticket lock does not take it", () => {
     expect(isTicketLocked("ENG-1", dir)).toBe(false);
     expect(existsSync(join(ticketLocksDir(dir), "ENG-1.lock"))).toBe(false);
@@ -301,9 +330,11 @@ describe("fleet delegation wiring", () => {
     runs.finishRun(runId, "succeeded");
     promptSignal = null;
     const applied: Array<[number, string]> = [];
-    const { handlers } = setup(["backend"], async (mr, trigger) => {
-      applied.push([mr.changeNumber, trigger.body]);
-      return true;
+    const { handlers } = setup(["backend"], {
+      addressMr: async (mr, trigger) => {
+        applied.push([mr.changeNumber, trigger.body]);
+        return true;
+      },
     });
 
     await handlers.promptTask(envelope("task.prompted"));

@@ -4,10 +4,10 @@
  */
 
 import type { TaskPollOutcome } from "../acquirers/task-polling";
+import type { AgentSelection } from "../agent/selection";
 import type { DashboardFeedbackTrigger } from "../review/mention-trigger";
 import { AgentSessionStore } from "../state/agent-sessions";
 import { isTicketLocked } from "../task/ticket-lock";
-import { getWorkerFailover } from "../worker/failover";
 import { RunStore } from "../state/run-recorder";
 import type { AgentPr } from "../state/worker-state";
 import { createDelegationHandlers } from "../relay/delegation-handlers";
@@ -17,7 +17,11 @@ import type { TaskSupervisor } from "../worker/supervisor";
 import type { Acquirer } from "../../worker";
 import type { WorkspaceConfig } from "./config";
 import { teamTrackerEnv } from "./env";
-import { createGatedFleetTaskExecutor, resolveActionedSource } from "./fleet-executor";
+import {
+  createGatedFleetTaskExecutor,
+  isRoutedAgentBlocked,
+  resolveActionedSource,
+} from "./fleet-executor";
 import type { FleetExecutorDeps, RepoManagerLike } from "./fleet-executor";
 import type { RelayTaskSourceRuntime } from "./fleet-event-acquirers";
 import type { openWorkspaceState } from "./state";
@@ -38,6 +42,8 @@ export interface FleetDelegationOptions {
   intervalSeconds: number;
   workerLabel?: string;
   verbose?: boolean;
+  /** Pins delegated runs to one agent. No workspace setting provides it yet. */
+  agentSelection?: AgentSelection;
   /** Injected for tests; the fleet executor's defaults otherwise. */
   runTask?: FleetExecutorDeps["runTask"];
 }
@@ -56,6 +62,18 @@ export function buildFleetDelegation(options: FleetDelegationOptions) {
 
   const toSource = (source: FleetDelegationOptions["sources"][number]): DelegationSource => {
     const { team, getTracker } = source;
+    const deps: FleetExecutorDeps = {
+      config,
+      workspaceDir,
+      skips: state.skips,
+      repoManager: options.repoManager,
+      team,
+      actionedSource: resolveActionedSource(config, team),
+      supervisor: options.supervisor,
+      runTask: options.runTask,
+    };
+    // Where each attempted task routes, for the retry check below.
+    const routables = new Map<string, Parameters<typeof isRoutedAgentBlocked>[1]>();
     return {
       team: team?.name ?? "",
       api: () =>
@@ -65,30 +83,27 @@ export function buildFleetDelegation(options: FleetDelegationOptions) {
             : { ...process.env, DEVINTERN_WORKSPACE_DIR: workspaceDir },
         ),
       getTask: async (taskKey) => getTracker!().getTask(taskKey),
-      execute: (taskKey, routable, hooks) =>
-        createGatedFleetTaskExecutor(
-          {
-            config,
-            workspaceDir,
-            skips: state.skips,
-            repoManager: options.repoManager,
-            team,
-            actionedSource: resolveActionedSource(config, team),
-            supervisor: options.supervisor,
-            runTask: options.runTask,
-          },
-          {
-            source: team ? `delegation:linear:${team.name}` : "delegation:linear",
-            dependencyGate: source.dependencyGate,
-            callerReportsDeferral: true,
-            ...hooks,
-          },
-        )(taskKey, routable),
+      execute: (taskKey, routable, hooks) => {
+        routables.set(taskKey, routable);
+        return createGatedFleetTaskExecutor(deps, {
+          source: team ? `delegation:linear:${team.name}` : "delegation:linear",
+          dependencyGate: source.dependencyGate,
+          callerReportsDeferral: true,
+          agentSelection: options.agentSelection,
+          ...hooks,
+        })(taskKey, routable);
+      },
       isTaskActionedUnchanged: source.isTaskActionedUnchanged,
       heldTaskKeys: source.heldTaskKeys,
       activeRun: (taskKey) => findTaskClaim(workspaceDir, team?.name, taskKey),
       ticketLocked: (taskKey) => isTicketLocked(taskKey, workspaceDir),
-      agentsExhausted: () => getWorkerFailover()?.allExhausted() ?? false,
+      agentsExhausted: (taskKey) => {
+        const pinned = options.agentSelection?.harness;
+        const routable = routables.get(taskKey);
+        // Repo unknown (after a restart): attempt it, and the executor judges.
+        if (!pinned && !routable) return false;
+        return isRoutedAgentBlocked(deps, routable, pinned);
+      },
     };
   };
 

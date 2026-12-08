@@ -144,7 +144,7 @@ export function createDelegationHandlers(options: DelegationHandlerOptions) {
     if (latestWorkRun(options, taskKey, session.team)?.status === "in_progress") return;
 
     // Already told why it waits, and that still holds: not worth a retry yet.
-    const stillBlocked = () => source.agentsExhausted?.() || source.ticketLocked?.(taskKey);
+    const stillBlocked = () => source.agentsExhausted?.(taskKey) || source.ticketLocked?.(taskKey);
     if (session.note?.startsWith(DEFERRAL_POSTED) && stillBlocked()) return;
 
     running.add(sessionId);

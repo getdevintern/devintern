@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -88,6 +88,7 @@ describe("delegation handlers", () => {
   function handlers(
     options: {
       oauth?: boolean;
+      sessionApi?: AgentSessionApi;
       result?: TaskPollOutcome | (() => TaskPollOutcome);
       actioned?: boolean;
       unrouted?: boolean;
@@ -103,7 +104,7 @@ describe("delegation handlers", () => {
       sources: () => [
         {
           team: "",
-          api: () => (options.oauth === false ? null : api),
+          api: () => (options.oauth === false ? null : (options.sessionApi ?? api)),
           getTask: async (key) => ({ key, labels: [] }),
           ticketLocked: options.ticketLocked,
           agentsExhausted: options.agentsExhausted,
@@ -130,7 +131,6 @@ describe("delegation handlers", () => {
         return options.addressResult ?? true;
       },
       workerLabel: "build-box",
-      delegateCheckTimeoutMs: 20,
     };
     return createDelegationHandlers(deps);
   }
@@ -223,42 +223,93 @@ describe("delegation handlers", () => {
     },
   );
 
-  test("a failed delegate check posts nothing until it succeeds", async () => {
+  const received = "Received by DevIntern on build-box; checking this issue.";
+  const pickedUp = "Picked up by DevIntern on build-box; starting shortly.";
+
+  test("a failed delegate check still posts a first activity, then goes on", async () => {
     const check = api.isDelegated;
     api.isDelegated = async () => {
-      throw new Error("linear is down");
+      throw new Error("linear returned 503");
     };
     const target = handlers();
     try {
-      await deliver(target);
-      expect(events).toEqual([]);
-    } finally {
-      api.isDelegated = check;
-    }
-    await target.drain();
-    expect(events.slice(0, 2)).toEqual(["thought", "execute:ENG-42:0 labels"]);
-  });
-
-  test("a hung delegate check does not hold up the first activity", async () => {
-    const check = api.isDelegated;
-    api.isDelegated = () => new Promise<boolean>(() => {});
-    const target = handlers();
-    try {
       await target.acknowledgeDelegation(envelope());
+      expect(activities).toEqual([{ type: "thought", body: received }]);
     } finally {
       api.isDelegated = check;
     }
-    expect(activities).toEqual([
-      { type: "thought", body: "Received by DevIntern on build-box; checking this issue." },
-    ]);
-
     await target.delegateTask(envelope());
-    expect(activities[1]).toEqual({
-      type: "thought",
-      body: "Picked up by DevIntern on build-box; starting shortly.",
-    });
+    expect(activities[1]).toEqual({ type: "thought", body: pickedUp });
     expect(events[2]).toBe("execute:ENG-42:0 labels");
   });
+
+  test.each([
+    ["a hung check", undefined, 5_000, received],
+    ["a slow check that answers", 4_000, 4_000, pickedUp],
+  ])(
+    "the first activity takes at most 8s with %s and a hung post",
+    async (_name, checkMs, postedAt, body) => {
+      await saveLinearOAuthCredential(
+        {
+          version: 1,
+          accessToken: "access",
+          refreshToken: "refresh",
+          expiresAt: Date.now() + 12 * 3_600_000,
+          organizationId: "org",
+          organizationName: "Acme",
+          appUserId: "app",
+          scopes: ["read", "write"],
+          clientId: "client",
+        },
+        { workspaceDir: dir },
+      );
+      jest.useFakeTimers();
+      try {
+        const posts: Array<{ at: number; body?: string }> = [];
+        const start = Date.now();
+        const sessionApi = createAgentSessionApi(
+          { DEVINTERN_WORKSPACE_DIR: dir },
+          {
+            createClient: () => ({
+              createAgentActivity: (_sessionId, content) => {
+                posts.push({
+                  at: Date.now() - start,
+                  body: "body" in content ? content.body : undefined,
+                });
+                return new Promise<void>(() => {});
+              },
+              setAgentSessionExternalUrls: async () => {},
+              getAgentSessionPrompts: async () => [],
+              isIssueDelegatedToViewer: () =>
+                new Promise<boolean>((resolve) => {
+                  if (checkMs !== undefined) setTimeout(() => resolve(true), checkMs);
+                }),
+            }),
+          },
+        )!;
+        let done = false;
+        const acknowledged = handlers({ sessionApi })
+          .acknowledgeDelegation(envelope())
+          .then(() => {
+            done = true;
+          });
+        const advance = async (ms: number) => {
+          jest.advanceTimersByTime(ms);
+          for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+        };
+
+        await advance(postedAt);
+        expect(posts).toEqual([{ at: postedAt, body }]);
+        await advance(7_999 - postedAt);
+        expect(done).toBe(false);
+        await advance(1);
+        expect(done).toBe(true);
+        await acknowledged;
+      } finally {
+        jest.useRealTimers();
+      }
+    },
+  );
 
   test.each([
     ["a failed run that reported nothing", { result: false as const }, "error"],
