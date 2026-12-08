@@ -29,7 +29,7 @@ function shQuote(value: string): string {
  * @returns Path of the log with one line of argv per git call.
  */
 export function installGitlabGitRewrite(
-  worker: WorkerFixture,
+  worker: Pick<WorkerFixture, "root" | "remote" | "env">,
   gitBin: string,
   httpUrl: string,
 ): string {
