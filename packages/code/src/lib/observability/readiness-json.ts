@@ -27,7 +27,7 @@ import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 import type { ReadinessCheck } from "./readiness";
 import type { WorkerPlan } from "./worker-plan";
 
-/** `action`: nothing is broken, one step for the user is left (signing in). */
+/** `action`: nothing is broken, a step for the user is left (signing in, connecting Linear). */
 export type CheckStatus = "pass" | "warn" | "action" | "fail" | "skipped";
 
 /** `action_required` is exit code 2: only a step for the user is left. */
@@ -475,6 +475,11 @@ export function blockerNextSteps(
       add(check.nextStep ?? fixStep(check, options, fixes));
     }
   }
+  // Connecting Linear goes through the relay, so signing in comes first.
+  if (steps.some((step) => step.id === "sign-in")) {
+    const isLinear = (step: NextStep) => step.id === "linear_authorize";
+    return [...steps.filter((step) => !isLinear(step)), ...steps.filter(isLinear)];
+  }
   return steps;
 }
 
@@ -503,10 +508,15 @@ export function setupStateFor(
       summary: `${failed.length} check${failed.length === 1 ? "" : "s"} failed (${labels}).`,
     };
   }
-  if (checks.some((check) => check.status === "action")) {
+  const actions = checks.filter((check) => check.status === "action");
+  if (actions.length > 0) {
+    const left = [
+      ...(actions.some((check) => check.id === "entitlement") ? ["signing in"] : []),
+      ...(actions.some((check) => check.id === "credentials") ? ["connecting Linear"] : []),
+    ];
     return {
       setup: "action_required",
-      summary: "only signing in is left; nothing is broken.",
+      summary: `only ${left.join(" and ")} ${left.length > 1 ? "are" : "is"} left; nothing is broken.`,
     };
   }
   const warnings = checks.filter((check) => check.status === "warn").length;

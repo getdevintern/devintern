@@ -19,6 +19,12 @@ export type ConnectOutcome =
   | { kind: "connected"; target: string; repos?: string[]; relayUrl?: string }
   | { kind: "pending"; target: "github"; pairing: PendingGitHubPairing }
   | {
+      /** The relay has no Linear OAuth, so the API key webhook flow runs instead. */
+      kind: "linear_api_key_fallback";
+      target: "linear";
+      notice: string;
+    }
+  | {
       kind: "linear_pending";
       target: "linear";
       authorizeUrl: string;

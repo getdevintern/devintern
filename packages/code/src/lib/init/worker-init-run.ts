@@ -26,7 +26,8 @@ import type { GitHubCliToken } from "./github-cli-token";
 import type { FirstTaskDeps } from "./worker-init-first-task";
 import type { DevinternLabelOpsFactory } from "./worker-init-label";
 import type { GitHubAppWaitDeps, GitHubAppWaitResult } from "./worker-init-github-app-wait";
-import type { AppliedWrite, Plan, PlanDraft } from "./worker-init-noninteractive-plan";
+import type { AppliedWrite } from "./worker-init-noninteractive-apply";
+import type { Plan, PlanDraft } from "./worker-init-noninteractive-plan";
 import type {
   Env,
   InitCheck,
@@ -48,7 +49,7 @@ export interface WorkerInitResult {
   ok: boolean;
   /** No failing readiness check (or license problem) is left after setup. */
   ready?: boolean;
-  /** Not ready, but only signing in remains (no failing check): exit code 2. */
+  /** Not ready, but only steps for a person remain (no failing check): exit code 2. */
   signInOnly?: boolean;
 }
 
@@ -104,6 +105,8 @@ export interface WorkerInitDeps {
     promptSecret: PromptFn;
     log: LogFn;
   }) => Promise<boolean>;
+  /** Teams of the connected Linear organization; defaults to the Linear API. */
+  linearTeams?: () => Promise<{ id: string; key: string; name: string }[]>;
   /** Validates the settings asked again after going back; defaults to the tracker credential probe. */
   trackerProbe?: (trackerId: string, env: Record<string, string>) => Promise<void>;
   /** Reads a signed-in GitHub CLI token for tracker setup; defaults to `gh`. */
@@ -218,6 +221,8 @@ export interface HostReport {
 export interface ReadinessBlocker {
   text: string;
   action: boolean;
+  /** The step is connecting Linear, not signing in. */
+  linear?: boolean;
 }
 
 export interface ServiceStepResult {
@@ -324,6 +329,8 @@ export interface FlagsRun {
   entitlement?: Promise<WorkerEntitlementLike>;
   /** A `--sign-in` that could not start, appended after the readiness checks. */
   signInCheck?: InitCheck;
+  /** Next steps the readiness checks carry themselves (`linear_authorize`), by report row. */
+  checkSteps?: Map<InitCheck, NextStep>;
   /** The agent flags mode picked because Claude Code was not usable. */
   agentCheck?: InitCheck;
   outcome: SetupOutcome;

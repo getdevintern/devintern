@@ -20,7 +20,7 @@ import {
   startPendingLogin,
 } from "@devintern/auth";
 import type { ResolvedLogin, StartedPendingLogin } from "@devintern/auth";
-import { PromptAttemptsExceededError } from "@devintern/task-trackers";
+import { PromptAttemptsExceededError, resolveLinearAuth } from "@devintern/task-trackers";
 
 import { pendingSignInSummary } from "../account/cli";
 import {
@@ -121,7 +121,8 @@ export async function licenseStep(run: SetupRun): Promise<boolean> {
     // The one sign-in question: it starts the Pilot and lets the relay pair.
     // Not asked when the license is already OK (nothing to start).
     let pilotStarted = false;
-    if (failure !== null && !signedIn && !process.env.LICENSE_KEY) {
+    // Not asked again when connecting Linear already got a "no" in this run.
+    if (failure !== null && !signedIn && !process.env.LICENSE_KEY && !run.signInDeclined) {
       if (await askYesNo(run, "Sign in with GitHub now to start the Worker Pilot? [Y/n]: ", true)) {
         const user = await signInOnce(run, workspaceDir);
         if (user && failure !== undefined && failure !== null && run.deps.checkAutomationLicense) {
@@ -333,7 +334,10 @@ function workerSignInCommand(workspaceDir?: string): string {
  * Run the sign-in flow once. Ctrl+C stops setup (rethrown); a skipped or
  * failed sign-in is reported and returns null.
  */
-async function signInOnce(ctx: PromptRun, workspaceDir: string): Promise<InitUserLike | null> {
+export async function signInOnce(
+  ctx: PromptRun,
+  workspaceDir: string,
+): Promise<InitUserLike | null> {
   const signIn = ctx.deps.signIn ?? defaultSignIn;
   void trackFunnelStep("sign_in", { result: "started" });
   try {
@@ -456,9 +460,16 @@ async function defaultConnectRelay(
   if (gitlabProjects.length === 0) {
     options.log("   No GitLab remote detected; skipping GitLab relay registration.");
   }
-  if (options.trackerType !== "github" && options.trackerType !== "markdown") {
-    // The wizard collects LINEAR_API_KEY, so Linear keeps the webhook
-    // registration; OAuth would wait here for a workspace admin.
+  const linearOAuth =
+    options.trackerType === "linear" &&
+    resolveLinearAuth({ ...process.env, DEVINTERN_WORKSPACE_DIR: options.workspaceDir })?.kind ===
+      "oauth";
+  if (linearOAuth) {
+    // The OAuth connect already registered the organization with the relay.
+    options.log("   Linear is connected with OAuth; no webhook to register.");
+  } else if (options.trackerType !== "github" && options.trackerType !== "markdown") {
+    // A Linear API key keeps the webhook registration; OAuth would wait here
+    // for a workspace admin.
     await connect(
       options.trackerType,
       options.trackerType === "linear" ? { linearApiKey: true } : {},
@@ -468,7 +479,10 @@ async function defaultConnectRelay(
 }
 
 /** The signed-in user for the workspace, or null (lookup errors count as signed out). */
-async function currentUser(ctx: PromptRun, workspaceDir: string): Promise<InitUserLike | null> {
+export async function currentUser(
+  ctx: PromptRun,
+  workspaceDir: string,
+): Promise<InitUserLike | null> {
   const getUser = ctx.deps.getUser ?? defaultGetUser;
   try {
     return await getUser(ctx.projectRoot, workspaceDir);

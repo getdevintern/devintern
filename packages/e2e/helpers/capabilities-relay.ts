@@ -1,0 +1,24 @@
+/** A loopback relay that only answers `GET /v1/capabilities`. */
+
+export interface CapabilitiesRelay {
+  url: string;
+  cleanup(): Promise<void>;
+}
+
+/** `linearOAuth: null` is an older relay without the route (404). */
+export function startCapabilitiesRelay(linearOAuth: boolean | null): CapabilitiesRelay {
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: (request) =>
+      linearOAuth !== null && new URL(request.url).pathname === "/v1/capabilities"
+        ? Response.json({ linearOAuth })
+        : new Response("not found", { status: 404 }),
+  });
+  return {
+    url: `http://127.0.0.1:${server.port}`,
+    cleanup: async () => {
+      await server.stop(true);
+    },
+  };
+}

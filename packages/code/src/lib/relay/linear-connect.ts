@@ -17,6 +17,7 @@ import {
   pollLinearAuthorization,
   startLinearAuthorization,
 } from "./linear-oauth";
+import { LINEAR_OAUTH_UNAVAILABLE_CODE } from "./linear-oauth-availability";
 import { loadLinearOAuthCredential } from "@devintern/task-trackers";
 import type { LinearOAuthOptions, PendingLinearAuthorization } from "./linear-oauth";
 
@@ -26,6 +27,8 @@ const POLL_INTERVAL_MS = 2000;
 export interface LinearTargetDeps {
   /** Register a per-workspace webhook with `LINEAR_API_KEY` instead of OAuth. */
   linearApiKey?: boolean;
+  /** Never fall back to the API key: the caller asks for one itself. */
+  linearOAuthOnly?: boolean;
   /** `--status`: finish the recorded authorization. */
   linearStatus?: boolean;
   /** `--complete`: the pasted callback address. */
@@ -250,12 +253,13 @@ function retryHint(options: LinearOAuthOptions): string | null {
  * Run the OAuth form of `connect linear`.
  *
  * @returns 0 connected (or still pending on `--status`), 2 when `--no-wait`
- *          left a step for a person, 1 on failure
+ *          left a step for a person, 1 on failure, or `unavailable` (nothing
+ *          reported) when the relay refused to start an authorization
  */
 export async function connectLinearOAuth(
   connectOptions: LinearOAuthOptions,
   deps: LinearTargetDeps,
-): Promise<number> {
+): Promise<number | "unavailable"> {
   const options = { ...connectOptions, workspaceFlag: deps.workspaceFlag };
   try {
     if (deps.linearComplete !== undefined) {
@@ -263,6 +267,9 @@ export async function connectLinearOAuth(
     }
     return await (deps.linearStatus ? checkStatus(options, deps) : startAndWait(options, deps));
   } catch (error) {
+    if (error instanceof LinearAuthorizationError && error.code === LINEAR_OAUTH_UNAVAILABLE_CODE) {
+      return "unavailable";
+    }
     const retry = retryHint(options);
     console.error(`❌ Linear connect failed: ${(error as Error).message}`);
     if (retry) console.error(`   ${retry}`);

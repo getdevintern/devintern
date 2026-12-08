@@ -88,6 +88,8 @@ export interface WorkerDoctorOptions {
   workspacePath?: string;
   /** Skip every network-touching probe (`--offline`). */
   offline?: boolean;
+  /** `worker init --no-relay`: never suggest connecting through the relay. */
+  noRelay?: boolean;
   /** Send a test message through each configured notification channel (`--test-notifications`). */
   testNotifications?: boolean;
 }
@@ -561,6 +563,7 @@ async function collectConfigScopedChecks(
     workspaceDir: string;
     processEnv: Env;
     offline: boolean;
+    noRelay?: boolean;
     timeoutMs: number;
     deps: WorkerDoctorDeps;
     manualOnlyRepos?: string[];
@@ -576,11 +579,14 @@ async function collectConfigScopedChecks(
   const credentialed: PolledSource[] = [];
   // Sources whose credentials are present but were rejected by the probe.
   const failedProbe = new Set<PolledSource>();
+  // Sources waiting for a person to connect them (Linear without a credential).
+  const unconnected = new Set<PolledSource>();
   for (const source of sources) {
     const result = await credentialCheck(source, ctx);
     checks.push(result.check);
     if (result.outcome === "ok") credentialed.push(source);
     else if (result.outcome === "rejected") failedProbe.add(source);
+    else if (result.outcome === "unconnected") unconnected.add(source);
   }
 
   // 2a. GitHub Issues in a repository the worker does not open PRs in: legitimate, so info only.
@@ -607,6 +613,16 @@ async function collectConfigScopedChecks(
         status: "warn",
         detail: `${source.name}: skipped (--offline)`,
         hint: "Rerun `devintern worker doctor` without --offline to dry-run the query",
+      });
+      continue;
+    }
+    if (unconnected.has(source)) {
+      checks.push({
+        id: "query",
+        label: "Task query",
+        status: "warn",
+        detail: `${source.name}: not run (Linear is not connected yet)`,
+        hint: "Rerun `devintern worker doctor` after connecting Linear to dry-run the query",
       });
       continue;
     }
@@ -779,7 +795,16 @@ export async function collectWorkerDoctorChecks(
   if (config) {
     try {
       await collectConfigScopedChecks(
-        { config, workspaceDir, processEnv, offline, timeoutMs, deps, manualOnlyRepos },
+        {
+          config,
+          workspaceDir,
+          processEnv,
+          offline,
+          noRelay: options.noRelay,
+          timeoutMs,
+          deps,
+          manualOnlyRepos,
+        },
         checks,
       );
     } catch (error) {

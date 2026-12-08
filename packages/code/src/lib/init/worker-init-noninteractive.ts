@@ -37,7 +37,7 @@ import { resolveWorkspaceDir, workspaceEnvPath } from "../workspace/paths";
 import { addRunFirstTask, removeFlagsTryTasks } from "./worker-init-try";
 import { errorMessage } from "./worker-init-fs";
 import { CREATED_TASKS_DIR_WARNING, removeCreatedTasksDirs } from "./markdown-tasks-dir";
-import { rollbackWrites } from "./worker-init-noninteractive-plan";
+import { rollbackWrites } from "./worker-init-noninteractive-apply";
 import type { Plan } from "./worker-init-noninteractive-plan";
 import {
   WORKER_INIT_JSON_SCHEMA,
@@ -363,6 +363,7 @@ async function finishReport(run: FlagsRun): Promise<void> {
     persisted: report.persisted,
     signIn: report.signIn,
     checks: report.checks,
+    checkSteps: run.checkSteps,
     relayConnected: run.outcome.relayConnected,
     queryMatches: run.outcome.queryMatches,
     start: report.start?.result,
@@ -426,8 +427,9 @@ function removeCreatedDirs(run: FlagsRun): void {
 }
 
 /** A report check as a readiness row, for the shared next-step builder. */
-function asReadinessCheck(check: InitCheck): ReadinessCheck {
+function asReadinessCheck(check: InitCheck, nextStep?: InitNextStep): ReadinessCheck {
   return {
+    ...(nextStep ? { nextStep } : {}),
     id: check.name,
     label: check.label,
     status:
@@ -466,6 +468,8 @@ function nextStepsFor(options: {
   persisted: boolean;
   /** The report's checks: a failed check withholds `service` and `connect`. */
   checks: readonly InitCheck[];
+  /** Steps some checks carry themselves (`linear_authorize`). */
+  checkSteps?: ReadonlyMap<InitCheck, InitNextStep>;
   /** A registered repository lives on GitHub or GitLab: `connect` has nothing to pair otherwise. */
   relayCapable: boolean;
   /** The relay step found a pairing: no `connect` step. */
@@ -511,7 +515,7 @@ function nextStepsFor(options: {
     .filter(
       (check) => !(options.signIn && check.name === "entitlement" && check.status === "action"),
     )
-    .map(asReadinessCheck);
+    .map((check) => asReadinessCheck(check, options.checkSteps?.get(check)));
   const blockerSteps = blockerNextSteps(blockers, {
     workspaceDir,
     env: options.env,
@@ -598,7 +602,11 @@ function nextStepsFor(options: {
   }
   // Optional and last, once nothing but starting the worker is left; flags
   // mode never creates a sample automatically.
-  if (options.hasRepo && !signInPending && !waitingTasksHint(options.queryMatches)) {
+  const linearPending = options.checks.some(
+    (check) => check.name === "credentials" && check.status === "action",
+  );
+  const tasksWaiting = waitingTasksHint(options.queryMatches);
+  if (options.hasRepo && !signInPending && !linearPending && !tasksWaiting) {
     steps.push(tryFirstTaskStep(workspaceDir, options.sampleRepo, home));
   }
   return steps;

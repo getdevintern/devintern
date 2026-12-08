@@ -221,8 +221,8 @@ export function hasGitLabRelayRegistration(
 }
 
 /** Resolve the relay URL: env override, else the hosted default. */
-export function resolveRelayUrl(): string {
-  return (process.env.WORKER_RELAY_URL || DEFAULT_RELAY_URL).replace(/\/+$/, "");
+export function resolveRelayUrl(env: Record<string, string | undefined> = process.env): string {
+  return (env.WORKER_RELAY_URL || DEFAULT_RELAY_URL).replace(/\/+$/, "");
 }
 
 export function relayConfigDir(workingDir: string): string {

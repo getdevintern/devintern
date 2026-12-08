@@ -8,7 +8,13 @@
 import { existsSync, mkdirSync, readFileSync } from "fs";
 import { dirname, resolve } from "path";
 
-import { createPromptAttempts, defaultProbe, parseEnvContent } from "@devintern/task-trackers";
+import {
+  createPromptAttempts,
+  defaultProbe,
+  parseEnvContent,
+  resolveLinearAuth,
+  withoutOAuthSatisfiedKeys,
+} from "@devintern/task-trackers";
 import { findProjectRoot } from "@devintern/utils";
 
 import { TRACKER_CAPABILITIES } from "../trackers/capabilities";
@@ -21,6 +27,9 @@ import { findWorkspaceRepoForCheckout } from "../workspace/manual-run";
 import { resolveWorkspaceDir, workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 import type { GitHubCliToken } from "./github-cli-token";
 import { originGitHubSlug } from "./worker-init-github-token";
+import { chooseLinearCredential, reauthorizeLinear } from "./linear-credential-prompt";
+import type { LinearWizardConnect } from "./linear-credential-prompt";
+import { linearWizardConnect } from "./worker-init-linear";
 import type { LogFn, PromptFn } from "./worker-init-policy";
 import type { PromptRun } from "./worker-init-run";
 import { runTrackerSetup, updateTrackerCredentials } from "./wizard";
@@ -77,6 +86,7 @@ export async function reconfigureTracker(run: PromptRun): Promise<boolean> {
   }
   const workspaceDir = run.workspaceDir || resolveWorkspaceDir();
   const envPath = workspaceEnvPath(workspaceDir);
+  if (run.trackerType === "linear" && (await reconnectLinear(run, envPath))) return true;
   const sharedBy = sharedEnvUsers(workspaceDir);
   if (sharedBy) {
     run.log(`   ⚠️  ${envPath} is shared by ${sharedBy}: a change here applies to all of them.`);
@@ -99,6 +109,73 @@ export async function reconfigureTracker(run: PromptRun): Promise<boolean> {
   // The new values must win over the ones applied earlier in this run.
   for (const [key, value] of Object.entries(values)) process.env[key] = value;
   return true;
+}
+
+/**
+ * Going back with Linear on OAuth, or with no credential at all: authorize
+ * again, or offer the two ways to connect.
+ *
+ * @returns false when Linear uses an API key, which the normal prompts update
+ */
+async function reconnectLinear(run: PromptRun, envPath: string): Promise<boolean> {
+  const linear = linearWizardConnect(run);
+  // Any OAuth connection, revoked ones included: it wins over a pasted key.
+  const connection = linear.connection();
+  if (connection) {
+    await reauthorizeLinear(linear, connection, run);
+    return true;
+  }
+  const saved = existsSync(envPath) ? parseEnvContent(readFileSync(envPath, "utf8")) : {};
+  if (saved.LINEAR_API_KEY || process.env.LINEAR_API_KEY) return false;
+  await ensureLinearCredential(linear, envPath, run);
+  return true;
+}
+
+/**
+ * A saved Linear setup without a credential (an unfinished connect, or
+ * `--non-interactive` waiting for one): connect it now, or save a pasted key.
+ * Linear `[[teams]]` each have their own credential, and a workspace-wide one
+ * added here would change which they use: the readiness checks cover them.
+ */
+async function ensureLinearCredential(
+  linear: LinearWizardConnect | undefined,
+  envPath: string,
+  io: { cwd: string; prompt: PromptFn; promptSecret: PromptFn; log: LogFn },
+): Promise<void> {
+  if (!linear) return;
+  if (hasLinearTeams(dirname(envPath))) {
+    io.log("   Linear connects per [[teams]] entry; `devintern worker doctor` checks each one.");
+    return;
+  }
+  const auth = resolveLinearAuth(linearAuthEnv(dirname(envPath)));
+  if (auth && !(auth.kind === "oauth" && auth.credential.needsReauth)) return;
+  if ((await chooseLinearCredential(linear, io.prompt, io.log)) === "oauth") return;
+  const values = await updateTrackerCredentials({
+    trackerId: "linear",
+    envPath,
+    cwd: io.cwd,
+    prompt: io.prompt,
+    promptSecret: io.promptSecret,
+    log: io.log,
+    probe: defaultProbe,
+    offerPrToken: false,
+  });
+  Object.assign(process.env, values);
+}
+
+function linearAuthEnv(workspaceDir: string): Record<string, string | undefined> {
+  return { ...process.env, DEVINTERN_WORKSPACE_DIR: workspaceDir };
+}
+
+function hasLinearTeams(workspaceDir: string): boolean {
+  const configPath = workspaceConfigPath(workspaceDir);
+  try {
+    if (!existsSync(configPath)) return false;
+    return loadWorkspaceConfig(configPath).teams.some((team) => team.tracker === "linear");
+  } catch {
+    // An unreadable workspace is reported by the workspace step.
+    return false;
+  }
 }
 
 /**
@@ -189,9 +266,24 @@ export async function defaultEnsureTracker(
     githubCliToken?: () => GitHubCliToken | null;
     /** Offer "Try it on this repo first" with this tasks folder; `onChosen` runs when picked. */
     tryMode?: { folder: string; onChosen: () => void };
+    /** Offer "Connect with Linear" when the tracker is Linear. */
+    linear?: LinearWizardConnect;
   } = {},
 ): Promise<string | null> {
-  const { githubCliToken, tryMode } = options;
+  const { githubCliToken, tryMode, linear } = options;
+  const saved = async (tracker: string): Promise<string> => {
+    if (tracker === "linear") {
+      const workspaceDir = resolveWorkspaceDir();
+      const envPath = workspaceEnvPath(workspaceDir);
+      // `devintern init` may have saved a key for this checkout only. A stored
+      // OAuth connection wins, and Linear `[[teams]]` keep their own credentials.
+      if (!hasLinearTeams(workspaceDir) && !resolveLinearAuth(linearAuthEnv(workspaceDir))) {
+        await reuseCheckoutTrackerEnv(cwd, workspaceDir, envPath, log, "linear");
+      }
+      await ensureLinearCredential(linear, envPath, { cwd, prompt, promptSecret, log });
+    }
+    return tracker;
+  };
   // A legacy checkout `.env` is reused once; `add-repo` merges it into the
   // workspace env in the next step.
   const projectRoot = findProjectRoot({ startDir: cwd });
@@ -204,7 +296,7 @@ export async function defaultEnsureTracker(
   // An existing workspace that already names a tracker needs no setup.
   const sharedEnvPath = workspaceEnvPath(resolveWorkspaceDir());
   const shared = applyEnvFile(sharedEnvPath);
-  if (shared.TASK_TRACKER) return shared.TASK_TRACKER.toLowerCase();
+  if (shared.TASK_TRACKER) return saved(shared.TASK_TRACKER.toLowerCase());
 
   // `worker init --non-interactive` records the tracker in `[defaults].tracker`
   // (workspace.toml is the source of truth) and its credentials in the workspace
@@ -214,19 +306,20 @@ export async function defaultEnsureTracker(
   const configured = existsSync(configPath) ? loadWorkspaceConfig(configPath).defaults.tracker : "";
   if (
     configured &&
-    trackerRequiredEnv(configured).every((key) => shared[key] || process.env[key])
+    (configured === "linear" ||
+      trackerRequiredEnv(configured).every((key) => shared[key] || process.env[key]))
   ) {
     log(`   Using ${configured} from ${configPath}`);
     // The later steps (query dry run, readiness) build their client from this.
     process.env.TASK_TRACKER ??= configured.toLowerCase();
-    return configured.toLowerCase();
+    return saved(configured.toLowerCase());
   }
 
   // `devintern init` saved this checkout's tracker in its own env file
   // (`~/.devintern/env/<repo>.env`). The worker polls with the workspace
   // `.env`, so copy those settings there instead of asking for them again.
   const reused = await reuseCheckoutTrackerEnv(cwd, workspaceDir, sharedEnvPath, log);
-  if (reused) return reused;
+  if (reused) return saved(reused);
 
   log("   No tracker config yet — running that subset of `devintern init`.");
   const originSlug = await originGitHubSlug(cwd);
@@ -239,6 +332,7 @@ export async function defaultEnsureTracker(
     offerPrToken: false,
     ...(githubCliToken ? { githubCliToken } : {}),
     ...(tryMode ? { tryMode: { folder: tryMode.folder } } : {}),
+    ...(linear ? { linear } : {}),
     writeEnv: async (envContent) => {
       mergeIntoSharedEnv(sharedEnvPath, envContent, log);
       return sharedEnvPath;
@@ -256,6 +350,7 @@ export async function defaultEnsureTracker(
  * Reuse the tracker settings `devintern init` saved for the checkout at `cwd`
  * (its `[[repos]]` entry's `env_file`): when they name a tracker and hold its
  * required keys, merge them into the workspace `.env` and apply them.
+ * `only` limits the reuse to that tracker.
  *
  * @returns The tracker id, or null when the checkout has no usable settings
  */
@@ -264,6 +359,7 @@ async function reuseCheckoutTrackerEnv(
   workspaceDir: string,
   sharedEnvPath: string,
   log: LogFn,
+  only?: string,
 ): Promise<string | null> {
   let envFile: string | undefined;
   try {
@@ -277,7 +373,13 @@ async function reuseCheckoutTrackerEnv(
   const content = readFileSync(envPath, "utf8");
   const env = parseEnvContent(content);
   const tracker = env.TASK_TRACKER?.toLowerCase();
-  if (!tracker || !trackerRequiredEnv(tracker).every((key) => env[key])) return null;
+  if (!tracker || (only && tracker !== only)) return null;
+  const missing = withoutOAuthSatisfiedKeys(
+    tracker,
+    trackerRequiredEnv(tracker).filter((key) => !env[key]),
+    { ...env, DEVINTERN_WORKSPACE_DIR: workspaceDir },
+  );
+  if (missing.length > 0) return null;
   log(`   Using ${trackerDisplayName(tracker)} from ${envPath} (saved by \`devintern init\`).`);
   mergeIntoSharedEnv(sharedEnvPath, content, log);
   applyEnvFile(sharedEnvPath);

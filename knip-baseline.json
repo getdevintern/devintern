@@ -26,7 +26,6 @@
   "exports packages/code/src/lib/relay/connect.ts gitLabRelayRepository",
   "exports packages/code/src/lib/relay/connect.ts issueRelayToken",
   "exports packages/code/src/lib/relay/connect.ts pollGitHubPairing",
-  "exports packages/code/src/lib/relay/connect.ts resolveRelayUrl",
   "exports packages/code/src/lib/relay/connect.ts savePendingGitHubPairing",
   "exports packages/code/src/lib/relay/connect.ts startGitHubRepoPairing",
   "exports packages/code/src/lib/relay/connect.ts verifyGitHubReposWithSession",

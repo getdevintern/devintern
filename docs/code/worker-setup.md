@@ -65,6 +65,8 @@ With the default query on GitHub or GitLab, setup checks for the label and warns
 
 On GitHub and GitLab, setup also checks every `label:` term in your `--task-query` after the dry run (`-label:` exclusions are ignored). A label the repository lacks, usually a typo, gives a `query-labels` warning and a `fix-query` next step. Setup still succeeds, because you can create the label later.
 
+**Linear** needs no variable here: without `LINEAR_API_KEY`, setup is saved and the `linear_authorize` next step [connects it with OAuth](./linear-integration.md#connect-with-oauth-recommended) after sign-in.
+
 **Credentials.** Set the tracker's variables (for example `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`; see the tracker's integration page) and `GITHUB_TOKEN` in the environment, or put them in a file and pass `--env-file` (`KEY=value` lines; quotes and a leading `export` are allowed). Secrets are never accepted as flags. If the file is readable by others, the command refuses it; fix it with `chmod 600 <file>`. When something is missing, the error lists every missing flag and variable. If `GITHUB_TOKEN` is missing and the [GitHub CLI](https://cli.github.com) is signed in, this command uses `gh auth token` automatically after validating it with the same repository-access probe as a pasted token; `--json` reports where a saved token came from as `tokenSource` (`env` for the process environment, `env-file` for `--env-file`, a registered repo's `env_file`, or an already-saved workspace `.env` token, or `gh`), and omits the field when no token was saved. A token the probe rejects is not saved: for the GitHub tracker setup fails with the `fix-credentials` next step, while for another tracker it is only the optional PR token, so setup warns and continues — unless the repository check needs it, such as a private HTTPS GitHub remote, which fails and restores the files. The saved token is a copy and does not refresh when `gh` re-authenticates; update it in the workspace `.env` or re-run with `--env-file`.
 
 **Output.** The checks have the same verdicts as `worker doctor`:
@@ -73,7 +75,7 @@ On GitHub and GitLab, setup also checks every `label:` term in your `--task-quer
 | ----------------- | --------- | --------------------------------------------------------------------------------------------- |
 | `success`         | 0         | Every check passed or warned. The worker can start                                            |
 | `unchanged`       | 0         | The workspace already had exactly this setup and every check passed; nothing was written     |
-| `action_required` | 2         | The configuration is saved and nothing is broken; nobody is signed in yet. Sign in to start the Worker Pilot, then run `worker doctor` |
+| `action_required` | 2         | The configuration is saved and nothing is broken; a step for you is left: sign in to start the Worker Pilot, or connect Linear. Follow `nextSteps`, then run `worker doctor` |
 | `failure`         | 1         | A check failed, or the input was invalid. `error` or the failed check says why, and `code` names it. `persisted` says whether the configuration was kept |
 
 A signed-in account without an entitlement (for example a Pilot already used), or a `LICENSE_KEY` that does not validate, is a `failure`. With `--json`, stdout holds only this document. `version` changes only when the shape breaks; new `result` and `status` values can be added, so treat any value you do not know as not ready:
@@ -105,6 +107,7 @@ Every `nextSteps` entry has `id`, `message`, and `command`, plus `url` when a pe
 | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
 | `sign-in`, `complete-sign-in`                           | Start the Worker Pilot sign-in, or finish one `--sign-in` started (`url` is the page to open)      |
 | `install-agent`                                         | Install the agent CLI: npm when it is on `PATH`, otherwise a standalone installer or `bun install -g` |
+| `linear_authorize` | Connect Linear: it prints an address for a workspace admin and the `--status` command that finishes. Needs sign-in first |
 | `fix-credentials`, `fix-query`, `fix-repo-access`, `fix-…` | The fix for a failed check: a corrected re-run of this command, or the page to change token access |
 | `update`, `retry`                                       | Re-run with `--yes` to change an existing workspace, or re-run after the fixes above               |
 | `add-repo`, `service`, `connect`                        | Register a repository, install the background service (left out once `--start` installed it or deferred it to the sign-in), pair the relay (only when you are signed in already and not paired) |
