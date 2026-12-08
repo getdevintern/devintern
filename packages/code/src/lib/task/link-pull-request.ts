@@ -26,10 +26,8 @@ export async function linkPullRequestToTask(input: {
       url,
       title: `PR${number ? ` #${number}` : ""}: ${title}`,
     });
-    console.log(`🔗 Attached the pull request to ${taskKey}`);
+    console.log(`🔗 Pull request linked to ${taskKey}`);
   } catch (error) {
-    console.warn(
-      `⚠️  Failed to attach the pull request to ${taskKey}: ${(error as Error).message}`,
-    );
+    console.warn(`⚠️  Failed to link the pull request to ${taskKey}: ${(error as Error).message}`);
   }
 }

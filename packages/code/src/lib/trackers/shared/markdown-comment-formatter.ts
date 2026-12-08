@@ -7,6 +7,7 @@
  * {@link JiraFormatter}'s ADF builders so automation comments read the same
  * across trackers.
  */
+import { PR_LINK_COMMENT_MARKER } from "@devintern/task-trackers";
 
 /** Heading identifying a processing-failure comment (crash / usage limit / interrupt). */
 export const PROCESSING_FAILURE_MARKER = "Automated implementation did not complete";
@@ -22,6 +23,7 @@ export const DEVINTERN_MARKERS = [
   "Automated Story Points Estimation",
   PROCESSING_FAILURE_MARKER,
   AGENT_INPUT_NEEDED_MARKER,
+  PR_LINK_COMMENT_MARKER,
 ];
 
 /** Marker identifying an automated estimation comment (find/update flows). */

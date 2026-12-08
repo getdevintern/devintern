@@ -50,6 +50,8 @@ devintern --query "is:open label:bug assignee:@me" --create-pr
 
 Files embedded in the issue (`/uploads/...`) are downloaded for the agent. Use `--skip-clarity-check` to skip the feasibility check and `--skip-comments` to skip comments and label changes. `--estimate` posts a comment only; see [Story Points Estimation](./story-points-estimation.md).
 
+The merge or pull request shows up on the issue: GitLab links a merge request in the same project whose description references the issue (`#123`), otherwise DevIntern posts one comment with the link.
+
 ## Status mapping
 
 Statuses map to labels. Create the labels in the project, then configure them under `[trackers]` in `~/.devintern/workspace.toml`, keyed by the project path. A status of `closed` or `done` closes the issue; moving back to an open status reopens it.

@@ -43,6 +43,9 @@ export type {
   GitLabUser,
 } from "./gitlab.ts";
 
+export { PR_LINK_COMMENT_MARKER } from "./pull-request-link.ts";
+export type { PullRequestLink } from "./pull-request-link.ts";
+
 export type {
   LinearAgentActivityContent,
   LinearAgentExternalUrl,

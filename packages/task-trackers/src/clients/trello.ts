@@ -16,6 +16,7 @@
  *   - Create attachment: POST /1/cards/{id}/attachments
  */
 
+import type { PullRequestLink } from "./pull-request-link.ts";
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { fetchWithRetry } from "@devintern/utils";
@@ -363,6 +364,18 @@ export class TrelloClient {
       url,
       name: name || "Linked issue",
     });
+  }
+
+  /**
+   * Attach a pull request URL to a card, once per URL.
+   *
+   * @throws When the Trello API request fails.
+   */
+  async linkPullRequest(cardId: string, link: PullRequestLink): Promise<void> {
+    const attachments = await this.getCardAttachments(cardId);
+    if (attachments.some((attachment) => attachment.url === link.url)) return;
+    // Trello caps attachment names at 256 characters.
+    await this.addAttachment(cardId, link.url, link.title.slice(0, 256));
   }
 
   /**

@@ -10,7 +10,11 @@
  */
 
 import { AzureDevOpsClient } from "@devintern/task-trackers";
-import type { AzureDevOpsComment, AzureDevOpsWorkItemDetail } from "@devintern/task-trackers";
+import type {
+  AzureDevOpsComment,
+  AzureDevOpsWorkItemDetail,
+  PullRequestLink,
+} from "@devintern/task-trackers";
 import { markdownToHtmlDescription } from "@devintern/text-formatter";
 import type {
   Comment,
@@ -351,6 +355,10 @@ export class AzureDevOpsTaskTrackerClient implements TaskTrackerClient {
   // ------------------------------------------------------------------
   // Comments (markdown converted to HTML)
   // ------------------------------------------------------------------
+
+  async linkPullRequest(taskKey: string, link: PullRequestLink): Promise<void> {
+    await this.azureClient.linkPullRequest(this.toWorkItemId(taskKey), link);
+  }
 
   async postComment(taskKey: string, content: TaskTrackerCommentContent): Promise<void> {
     const html = content.format === "html" ? content.body : markdownToHtmlDescription(content.body);

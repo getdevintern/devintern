@@ -8,6 +8,8 @@
  * - List repositories: https://docs.github.com/en/rest/repos/repos#list-repositories-for-the-authenticated-user
  * - List repository labels: https://docs.github.com/en/rest/issues/labels#list-labels-for-a-repository
  */
+import { mentionsUrl, pullRequestLinkComment, referencesIssue } from "./pull-request-link.ts";
+import type { PullRequestLink } from "./pull-request-link.ts";
 
 export interface GitHubIssue {
   number: number;
@@ -500,13 +502,47 @@ export class GitHubClient {
    * List comments on an issue (oldest first).
    *
    * @param issueNumber - Target issue number.
+   * @param page - 1-based page of 100 comments.
    * @returns Up to 100 comment records.
    * @throws When the GitHub API request fails.
    */
-  async listIssueComments(issueNumber: number): Promise<GitHubIssueComment[]> {
+  async listIssueComments(issueNumber: number, page: number = 1): Promise<GitHubIssueComment[]> {
     return this.request<GitHubIssueComment[]>(
-      `/repos/${this.owner}/${this.repo}/issues/${issueNumber}/comments?per_page=100`,
+      `/repos/${this.owner}/${this.repo}/issues/${issueNumber}/comments?per_page=100${page > 1 ? `&page=${page}` : ""}`,
     );
+  }
+
+  /**
+   * Link a pull request from an issue with one comment. Nothing is posted when
+   * GitHub links them itself (same repository, issue referenced in the
+   * description) or when a comment already has the URL.
+   *
+   * @throws When reading the comments or posting fails.
+   */
+  async linkPullRequest(issueNumber: number, link: PullRequestLink): Promise<void> {
+    if (await this.isReferencedByPullRequest(issueNumber, link.url)) return;
+    for (let page = 1; ; page += 1) {
+      const comments = await this.listIssueComments(issueNumber, page);
+      if (comments.some((comment) => mentionsUrl(comment.body ?? "", link.url))) return;
+      if (comments.length < 100) break;
+    }
+    await this.createIssueComment(issueNumber, pullRequestLinkComment(link));
+  }
+
+  /** Whether `url` is a pull request of this repository that references the issue. */
+  private async isReferencedByPullRequest(issueNumber: number, url: string): Promise<boolean> {
+    const projectPath = `${this.owner}/${this.repo}`;
+    const projectUrl = `https://github.com/${projectPath}`;
+    const prefix = `${projectUrl}/pull/`.toLowerCase();
+    if (!url.toLowerCase().startsWith(prefix)) return false;
+    try {
+      // A pull request is also an issue, so this needs no extra permission.
+      const pull = await this.getIssue(Number.parseInt(url.slice(prefix.length), 10));
+      return referencesIssue(pull.body ?? "", { number: issueNumber, projectPath, projectUrl });
+    } catch {
+      // Unknown: a comment is better than no link.
+      return false;
+    }
   }
 
   /**

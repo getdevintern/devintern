@@ -197,7 +197,7 @@ export class FakeTrelloTracker implements TrackerFixture {
   private readonly cards = new Map<string, FakeTrelloCard>();
   private readonly actions: FakeTrelloAction[] = [];
   private readonly checklists = new Map<string, FakeTrelloChecklist>();
-  private readonly attachments: FakeTrelloAttachment[] = [];
+  readonly attachments: FakeTrelloAttachment[] = [];
   private nextCardNumber = 1;
   private nextActionNumber = 1;
   private nextLabelNumber = 1;

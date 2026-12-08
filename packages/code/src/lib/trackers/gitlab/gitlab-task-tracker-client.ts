@@ -13,7 +13,7 @@ import { transitionIssueStatus } from "../shared/issue-status-policy";
  */
 
 import { GitLabClient, sanitizeGitlabBaseUrl } from "@devintern/task-trackers";
-import type { GitLabIssue, GitLabLinkedIssue } from "@devintern/task-trackers";
+import type { GitLabIssue, GitLabLinkedIssue, PullRequestLink } from "@devintern/task-trackers";
 import type {
   Comment,
   DetailedRelatedIssue,
@@ -283,6 +283,10 @@ export class GitLabTaskTrackerClient implements TaskTrackerClient {
   // ------------------------------------------------------------------
   // Comments
   // ------------------------------------------------------------------
+
+  async linkPullRequest(taskKey: string, link: PullRequestLink): Promise<void> {
+    await this.gitlabClient.linkPullRequest(this.toIssueIid(taskKey), link);
+  }
 
   async postComment(taskKey: string, content: TaskTrackerCommentContent): Promise<void> {
     await this.gitlabClient.createIssueComment(this.toIssueIid(taskKey), content.body);
