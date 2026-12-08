@@ -8,14 +8,18 @@ import { parseTrackerConfigFromEnv } from "./src/config/load-tracker-config.ts";
 import { getMissingRequiredEnv } from "./src/config/tracker-meta.ts";
 import {
   getLinearAccessToken,
-  LINEAR_TOKEN_URL,
   LinearReauthRequiredError,
   linearOAuthCredentialPath,
+  LinearTokenError,
   loadLinearOAuthCredential,
   resolveLinearAuth,
   saveLinearOAuthCredential,
 } from "./src/linear-oauth/index.ts";
-import type { LinearOAuthCredential } from "./src/linear-oauth/index.ts";
+import type {
+  LinearOAuthCredential,
+  LinearTokenRefresh,
+  LinearTokenSet,
+} from "./src/linear-oauth/index.ts";
 
 const HOUR = 60 * 60 * 1000;
 let workspaceDir: string;
@@ -43,19 +47,22 @@ function credential(overrides: Partial<LinearOAuthCredential> = {}): LinearOAuth
   };
 }
 
-/** A token endpoint that records each form body it receives. */
-function tokenEndpoint(status = 200, body?: unknown) {
-  const requests: URLSearchParams[] = [];
-  const fetchImpl = (async (url: unknown, init?: RequestInit) => {
-    expect(String(url)).toBe(LINEAR_TOKEN_URL);
-    requests.push(new URLSearchParams(String(init?.body)));
+const REFRESHED: LinearTokenSet = {
+  accessToken: "access-2",
+  refreshToken: "refresh-2",
+  expiresAt: Date.now() + 24 * HOUR,
+  scopes: [],
+};
+
+/** A refresh that records each credential it receives and rotates the pair. */
+function refreshing(tokens: LinearTokenSet | (() => Promise<LinearTokenSet>) = REFRESHED) {
+  const calls: LinearOAuthCredential[] = [];
+  const refreshTokens: LinearTokenRefresh = async (credential) => {
+    calls.push(credential);
     await new Promise((resolve) => setTimeout(resolve, 20));
-    return Response.json(
-      body ?? { access_token: "access-2", refresh_token: "refresh-2", expires_in: 86_400 },
-      { status },
-    );
-  }) as typeof fetch;
-  return { fetchImpl, requests };
+    return typeof tokens === "function" ? tokens() : tokens;
+  };
+  return { refreshTokens, calls };
 }
 
 describe("Linear OAuth token store", () => {
@@ -84,20 +91,20 @@ describe("Linear OAuth token store", () => {
     await saveLinearOAuthCredential(credential({ expiresAt: Date.now() + 2 * HOUR }), {
       workspaceDir,
     });
-    const { fetchImpl, requests } = tokenEndpoint();
+    const { refreshTokens, calls } = refreshing();
 
-    expect(await getLinearAccessToken({ workspaceDir, fetchImpl })).toBe("access-1");
-    expect(requests).toHaveLength(0);
+    expect(await getLinearAccessToken({ workspaceDir, refreshTokens })).toBe("access-1");
+    expect(calls).toHaveLength(0);
   });
 
   test("persists the rotated pair before the access token is used", async () => {
     await saveLinearOAuthCredential(credential({ expiresAt: Date.now() + HOUR / 2 }), {
       workspaceDir,
     });
-    const { fetchImpl, requests } = tokenEndpoint();
+    const { refreshTokens, calls } = refreshing();
     let storedAtUse: LinearOAuthCredential | null = null;
     const client = new LinearClient({
-      getAccessToken: () => getLinearAccessToken({ workspaceDir, fetchImpl }),
+      getAccessToken: () => getLinearAccessToken({ workspaceDir, refreshTokens }),
       fetchImpl: (async (_url: unknown, init?: RequestInit) => {
         storedAtUse = loadLinearOAuthCredential({ workspaceDir });
         expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer access-2");
@@ -108,24 +115,21 @@ describe("Linear OAuth token store", () => {
     await client.getViewer();
 
     expect(storedAtUse!).toMatchObject({ accessToken: "access-2", refreshToken: "refresh-2" });
-    expect(Object.fromEntries(requests[0]!)).toEqual({
-      grant_type: "refresh_token",
-      refresh_token: "refresh-1",
-      client_id: "client-1",
-    });
+    expect(calls[0]!.refreshToken).toBe("refresh-1");
+    expect(calls[0]!.organizationId).toBe("org-1");
   });
 
-  test("two concurrent refreshes make one network refresh", async () => {
+  test("two concurrent refreshes make one refresh", async () => {
     await saveLinearOAuthCredential(credential({ expiresAt: Date.now() - 1 }), { workspaceDir });
-    const { fetchImpl, requests } = tokenEndpoint();
+    const { refreshTokens, calls } = refreshing();
 
     const tokens = await Promise.all([
-      getLinearAccessToken({ workspaceDir, fetchImpl }),
-      getLinearAccessToken({ workspaceDir, fetchImpl }),
+      getLinearAccessToken({ workspaceDir, refreshTokens }),
+      getLinearAccessToken({ workspaceDir, refreshTokens }),
     ]);
 
     expect(tokens).toEqual(["access-2", "access-2"]);
-    expect(requests).toHaveLength(1);
+    expect(calls).toHaveLength(1);
   });
 
   test("invalid_grant marks the credential and says how to reconnect", async () => {
@@ -133,23 +137,59 @@ describe("Linear OAuth token store", () => {
       workspaceDir,
       team: "growth",
     });
-    const { fetchImpl, requests } = tokenEndpoint(400, { error: "invalid_grant" });
-    const refresh = () => getLinearAccessToken({ workspaceDir, team: "growth", fetchImpl });
+    const { refreshTokens } = refreshing(() => {
+      throw new LinearTokenError(400, "invalid_grant");
+    });
+    const refresh = () => getLinearAccessToken({ workspaceDir, team: "growth", refreshTokens });
 
     await expect(refresh()).rejects.toThrow("devintern worker connect linear --team growth");
     expect(loadLinearOAuthCredential({ workspaceDir, team: "growth" })?.needsReauth).toBe(true);
     await expect(refresh()).rejects.toBeInstanceOf(LinearReauthRequiredError);
-    expect(requests).toHaveLength(1);
+  });
+
+  test("an unregistered organization (403) needs re-authorization", async () => {
+    await saveLinearOAuthCredential(credential({ expiresAt: Date.now() - 1 }), { workspaceDir });
+    const { refreshTokens } = refreshing(() => {
+      throw new LinearTokenError(403, "organization_not_registered");
+    });
+
+    await expect(getLinearAccessToken({ workspaceDir, refreshTokens })).rejects.toBeInstanceOf(
+      LinearReauthRequiredError,
+    );
+    expect(loadLinearOAuthCredential({ workspaceDir })?.needsReauth).toBe(true);
   });
 
   test("a transient refresh failure keeps a still-valid token", async () => {
     await saveLinearOAuthCredential(credential({ expiresAt: Date.now() + HOUR / 2 }), {
       workspaceDir,
     });
-    const { fetchImpl } = tokenEndpoint(503, {});
+    const { refreshTokens } = refreshing(() => {
+      throw new LinearTokenError(502, "linear_unavailable");
+    });
 
-    expect(await getLinearAccessToken({ workspaceDir, fetchImpl })).toBe("access-1");
+    expect(await getLinearAccessToken({ workspaceDir, refreshTokens })).toBe("access-1");
     expect(loadLinearOAuthCredential({ workspaceDir })?.needsReauth).toBeUndefined();
+  });
+
+  test("a transient failure after expiry is thrown", async () => {
+    await saveLinearOAuthCredential(credential({ expiresAt: Date.now() - 1 }), { workspaceDir });
+    const { refreshTokens } = refreshing(() => {
+      throw new LinearTokenError(502, "linear_unavailable");
+    });
+
+    await expect(getLinearAccessToken({ workspaceDir, refreshTokens })).rejects.toMatchObject({
+      status: 502,
+    });
+  });
+
+  test("without a relay refresh it fails transiently instead of calling Linear", async () => {
+    await saveLinearOAuthCredential(credential({ expiresAt: Date.now() - 1 }), { workspaceDir });
+
+    await expect(getLinearAccessToken({ workspaceDir })).rejects.toMatchObject({
+      status: 503,
+      code: "relay_unavailable",
+    });
+    await expect(getLinearAccessToken({ workspaceDir })).rejects.toThrow("DevIntern relay");
   });
 });
 

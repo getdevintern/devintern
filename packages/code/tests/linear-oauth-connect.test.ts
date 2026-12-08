@@ -70,7 +70,7 @@ afterEach(() => {
   rmSync(workspaceDir, { recursive: true, force: true });
 });
 
-/** Mock relay + Linear token endpoint + Linear GraphQL. */
+/** Mock relay + Linear GraphQL. The relay exchanges and refreshes Linear tokens. */
 function backend(
   options: {
     polls?: unknown[];
@@ -82,26 +82,34 @@ function backend(
     start?: { status: number; error: string };
     /** Set to make the relay support per-worker routing. */
     workerId?: string;
+    /** `linear-oauth-token` responses, in order; the default returns a token pair. */
+    token?: Array<{ status?: number; body?: unknown }>;
+    /** `linear-oauth-refresh` responses, in order; the default rotates the pair. */
+    refresh?: Array<{ status?: number; body?: unknown }>;
   } = {},
 ) {
   const viewerStatus = [...(options.viewerStatus ?? [])];
   const polls = [...(options.polls ?? [{ status: "authorized", code: "code-1" }])];
   const registerStatus = [...(options.registerStatus ?? [])];
+  const tokenResponses = [...(options.token ?? [])];
+  const refreshResponses = [...(options.refresh ?? [])];
   const calls = {
     relay: [] as Array<Record<string, unknown>>,
-    token: [] as URLSearchParams[],
+    /** Direct use of Linear's token endpoint; must stay empty. */
+    directToken: [] as string[],
   };
+  const defaultToken = (action: string) => ({
+    accessToken: action === "linear-oauth-token" ? "lin-access" : "lin-access-2",
+    refreshToken: "lin-refresh",
+    expiresIn: 86_400,
+    scope: "read write app:assignable app:mentionable",
+    tokenType: "Bearer",
+  });
   const fetchImpl = (async (input: unknown, init?: RequestInit) => {
     const url = String(input);
     if (url === "https://api.linear.app/oauth/token") {
-      calls.token.push(new URLSearchParams(String(init?.body)));
-      const rotated = calls.token.at(-1)?.get("grant_type") === "refresh_token";
-      return Response.json({
-        access_token: rotated ? "lin-access-2" : "lin-access",
-        refresh_token: "lin-refresh",
-        expires_in: 86_400,
-        scope: "read write app:assignable app:mentionable",
-      });
+      calls.directToken.push(url);
+      return new Response("Linear's token endpoint must not be called", { status: 500 });
     }
     if (url.includes("api.linear.app/graphql")) {
       const failure = viewerStatus.shift();
@@ -145,6 +153,14 @@ function backend(
       });
     }
     if (body.action === "linear-oauth-poll") return Response.json(polls.shift());
+    if (body.action === "linear-oauth-token" || body.action === "linear-oauth-refresh") {
+      const queue = body.action === "linear-oauth-token" ? tokenResponses : refreshResponses;
+      const next = queue.shift();
+      if (next?.status && next.status !== 200) {
+        return Response.json(next.body ?? {}, { status: next.status });
+      }
+      return Response.json(next?.body ?? defaultToken(body.action));
+    }
     const status = registerStatus.shift() ?? 200;
     if (status !== 200) return Response.json({ error: "relay down" }, { status });
     return Response.json({
@@ -154,6 +170,13 @@ function backend(
     });
   }) as typeof fetch;
   return { fetchImpl, calls };
+}
+
+/** The relay actions that asked it to exchange a Linear authorization code. */
+function tokenExchanges(
+  calls: ReturnType<typeof backend>["calls"],
+): Array<Record<string, unknown>> {
+  return calls.relay.filter((body) => body.action === "linear-oauth-token");
 }
 
 async function runJson(args: string[], fetchImpl: typeof fetch) {
@@ -232,15 +255,11 @@ describe("devintern worker connect linear", () => {
     expect(code).toBe(0);
     const start = calls.relay[0]!;
     expect(opened).toEqual([`https://linear.app/oauth/authorize?state=${String(start.state)}`]);
-    const exchange = Object.fromEntries(calls.token[0]!);
-    expect(exchange).toMatchObject({
-      grant_type: "authorization_code",
-      code: "code-1",
-      client_id: "client-1",
-      redirect_uri: "https://relay.test/v1/linear/callback",
-    });
-    expect(codeChallengeFor(exchange.code_verifier!)).toBe(String(start.codeChallenge));
-    expect(exchange.client_secret).toBeUndefined();
+    const exchange = tokenExchanges(calls)[0]!;
+    expect(exchange).toMatchObject({ state: start.state });
+    expect(codeChallengeFor(String(exchange.codeVerifier))).toBe(String(start.codeChallenge));
+    expect(exchange.clientSecret).toBeUndefined();
+    expect(calls.directToken).toEqual([]);
     expect(stored()).toMatchObject({
       accessToken: "lin-access",
       refreshToken: "lin-refresh",
@@ -320,11 +339,47 @@ describe("devintern worker connect linear", () => {
     const wrong = await runJson(["--complete", "https://x/cb?code=c&state=other"], fetchImpl);
     expect(wrong.code).toBe(1);
     expect(wrong.doc.code).toBe("state_mismatch");
-    expect(calls.token).toHaveLength(0);
+    expect(tokenExchanges(calls)).toHaveLength(0);
 
     const done = await runJson(["--complete", `https://x/cb?code=c&state=${state}`], fetchImpl);
     expect(done.code).toBe(0);
-    expect(calls.token[0]!.get("code")).toBe("c");
+    expect(tokenExchanges(calls)[0]).toMatchObject({ state });
+  });
+
+  test("a permanent relay exchange failure forgets the attempt", async () => {
+    const { fetchImpl, calls } = backend({
+      token: [{ status: 400, body: { error: "invalid_client", status: 400 } }],
+    });
+    await runJson(["--no-wait"], fetchImpl);
+
+    const result = await runJson(["--status"], fetchImpl);
+
+    expect(result.code).toBe(1);
+    expect(result.doc.code).toBe("token_exchange_failed");
+    expect(result.doc.error).toContain("invalid_client");
+    expect(result.doc.error).toContain("devintern worker connect linear");
+    expect(loadPendingLinearAuthorization(workspaceDir)).toBeNull();
+    expect(stored()).toBeNull();
+    expect(calls.directToken).toEqual([]);
+  });
+
+  test("a transient relay exchange failure keeps the approval for --status", async () => {
+    const { fetchImpl, calls } = backend({
+      token: [{ status: 502, body: { error: "linear_unavailable" } }, {}],
+    });
+    await runJson(["--no-wait"], fetchImpl);
+
+    const failed = await runJson(["--status"], fetchImpl);
+    expect(failed.code).toBe(1);
+    expect(failed.doc.error).toContain("Linear token exchange failed");
+    expect(failed.doc.error).toContain("The approval is saved");
+    expect(pending().code).toBe("code-1");
+
+    const done = await runJson(["--status"], fetchImpl);
+    expect(done.code).toBe(0);
+    expect(stored()?.accessToken).toBe("lin-access");
+    expect(tokenExchanges(calls)).toHaveLength(2);
+    expect(calls.directToken).toEqual([]);
   });
 
   test("a failed registration is retried by --status without a new authorization", async () => {
@@ -335,7 +390,7 @@ describe("devintern worker connect linear", () => {
     expect(failed.code).toBe(1);
     expect(failed.doc.error).toContain("The approval is saved");
     expect((await runJson(["--status"], fetchImpl)).code).toBe(0);
-    expect(calls.token).toHaveLength(1);
+    expect(tokenExchanges(calls)).toHaveLength(1);
   });
 
   test("a failed organization lookup keeps the tokens for --status", async () => {
@@ -349,12 +404,12 @@ describe("devintern worker connect linear", () => {
     expect(statSync(file).mode & 0o777).toBe(0o600);
 
     expect((await runJson(["--status"], fetchImpl)).code).toBe(0);
-    expect(calls.token).toHaveLength(1);
+    expect(tokenExchanges(calls)).toHaveLength(1);
     expect(stored()?.accessToken).toBe("lin-access");
     expect(existsSync(file)).toBe(false);
   });
 
-  test("a late registration retry sends a refreshed token", async () => {
+  test("a late registration retry refreshes through the relay", async () => {
     const { fetchImpl, calls } = backend({ registerStatus: [503] });
     await runJson(["--no-wait"], fetchImpl);
     await runJson(["--status"], fetchImpl);
@@ -362,6 +417,12 @@ describe("devintern worker connect linear", () => {
 
     expect((await runJson(["--status"], fetchImpl)).code).toBe(0);
     expect(calls.relay.at(-1)).toMatchObject({ accessToken: "lin-access-2" });
+    const refreshed = calls.relay.find((body) => body.action === "linear-oauth-refresh")!;
+    expect(refreshed).toMatchObject({
+      refreshToken: "lin-refresh",
+      organizationId: "org-1",
+    });
+    expect(calls.directToken).toEqual([]);
   });
 
   test("a denied authorization fails and forgets the attempt", async () => {
@@ -400,7 +461,7 @@ describe("devintern worker connect linear", () => {
     const code = await waitWhile(fetchImpl, () => completePending(fetchImpl));
 
     expect(code).toBe(0);
-    expect(calls.token).toHaveLength(1);
+    expect(tokenExchanges(calls)).toHaveLength(1);
     expect(output.join("\n")).not.toContain("Linear connect failed");
   });
 

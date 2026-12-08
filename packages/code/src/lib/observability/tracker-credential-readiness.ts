@@ -19,6 +19,7 @@ import {
   linearOAuthAvailability,
 } from "../relay/linear-oauth-availability";
 import { resolveRelayUrl } from "../relay/state";
+import { resolveLinearAuthForApi } from "../trackers/linear/auth";
 import { trackerRequiredEnv } from "../trackers/manager";
 import { workspaceConfigPath } from "../workspace/paths";
 import { credentialFailure } from "./github-token-readiness";
@@ -40,7 +41,7 @@ export function errorMessage(error: unknown): string {
 
 /** Cheap authenticated call; a Linear OAuth connection may refresh its token. */
 async function probeTrackerCredentials(tracker: string, env: Env): Promise<void> {
-  const linear = tracker === "linear" ? resolveLinearAuth(env) : null;
+  const linear = tracker === "linear" ? resolveLinearAuthForApi(env) : null;
   if (linear?.kind === "oauth") {
     await new LinearClient(linear.clientAuth).getTeams();
     return;

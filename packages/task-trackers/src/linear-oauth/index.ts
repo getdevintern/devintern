@@ -6,11 +6,10 @@ export {
 export type { LinearCredentialScope, LinearOAuthCredential } from "./store.ts";
 export {
   getLinearAccessToken,
-  LINEAR_TOKEN_URL,
+  LINEAR_REFRESH_UNAVAILABLE,
   LinearReauthRequiredError,
   LinearTokenError,
-  requestLinearToken,
 } from "./token.ts";
-export type { LinearTokenSet } from "./token.ts";
+export type { LinearTokenRefresh, LinearTokenSet } from "./token.ts";
 export { resolveLinearAuth, withoutOAuthSatisfiedKeys } from "./resolve.ts";
-export type { LinearAuth, LinearClientAuth } from "./resolve.ts";
+export type { LinearAuth, LinearAuthOptions, LinearClientAuth } from "./resolve.ts";

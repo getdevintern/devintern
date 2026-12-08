@@ -13,8 +13,14 @@ import type { WorkspaceTeam } from "@devintern/workspace";
 import { loadLinearOAuthCredential } from "./store.ts";
 import type { LinearCredentialScope, LinearOAuthCredential } from "./store.ts";
 import { getLinearAccessToken } from "./token.ts";
+import type { LinearTokenRefresh } from "./token.ts";
 
 type EnvLike = Record<string, string | undefined>;
+
+/** How to obtain fresh OAuth tokens; the CLI passes a relay-backed refresh. */
+export interface LinearAuthOptions {
+  refreshTokens?: LinearTokenRefresh;
+}
 
 /** How {@link LinearClient} authenticates. */
 export type LinearClientAuth = { apiKey: string } | { getAccessToken: () => Promise<string> };
@@ -30,6 +36,7 @@ export type LinearAuth =
 
 function storedConnection(
   scope: LinearCredentialScope,
+  options: LinearAuthOptions,
 ): Extract<LinearAuth, { kind: "oauth" }> | null {
   let credential: LinearOAuthCredential | null;
   try {
@@ -42,7 +49,13 @@ function storedConnection(
     kind: "oauth",
     scope,
     credential,
-    clientAuth: { getAccessToken: () => getLinearAccessToken(scope) },
+    clientAuth: {
+      getAccessToken: () =>
+        getLinearAccessToken({
+          ...scope,
+          ...(options.refreshTokens ? { refreshTokens: options.refreshTokens } : {}),
+        }),
+    },
   };
 }
 
@@ -78,22 +91,24 @@ function impliedLinearTeam(teams: WorkspaceTeam[], repo: string | undefined): st
  * A connection that needs re-authorization still wins, so DevIntern never
  * silently switches to another identity.
  */
-export function resolveLinearAuth(env: EnvLike): LinearAuth | null {
+export function resolveLinearAuth(
+  env: EnvLike,
+  options: LinearAuthOptions = {},
+): LinearAuth | null {
   const workspaceDir = env.DEVINTERN_WORKSPACE_DIR?.trim() || resolveWorkspaceDir();
   const team = env.DEVINTERN_WORKSPACE_TEAM?.trim() || env.DEVINTERN_LINEAR_CREDENTIAL_TEAM?.trim();
   const apiKey = env.LINEAR_API_KEY?.trim();
   const keyAuth: LinearAuth | null = apiKey ? { kind: "api-key", clientAuth: { apiKey } } : null;
+  const stored = (scope: LinearCredentialScope) => storedConnection(scope, options);
   if (team) {
-    return (
-      storedConnection({ workspaceDir, team }) ?? keyAuth ?? storedConnection({ workspaceDir })
-    );
+    return stored({ workspaceDir, team }) ?? keyAuth ?? stored({ workspaceDir });
   }
   const teams = linearTeams(workspaceDir);
   const implied = impliedLinearTeam(teams, env.DEVINTERN_WORKSPACE_REPO?.trim());
-  const own = implied ? storedConnection({ workspaceDir, team: implied }) : null;
+  const own = implied ? stored({ workspaceDir, team: implied }) : null;
   if (own) return own;
   if (teams.length > 0 && keyAuth) return keyAuth;
-  return storedConnection({ workspaceDir }) ?? keyAuth;
+  return stored({ workspaceDir }) ?? keyAuth;
 }
 
 /**
