@@ -59,7 +59,7 @@ Each MCP tool has a command under `devintern worker plans`. Add `--json` for one
 | `cancel_plan` | `cancel <planId> [--reason <text>]` | Withdraws pending tasks and leaves running ones alone; stop one with `cancel_task`. |
 | `pause_plan`, `resume_plan` | `pause <planId>`, `resume <planId>` | Stop and restart the supervisor (see below). |
 | `instruct_plan_supervisor` | `instruct <planId> --message <text>` | Give the supervisor an instruction (see [below](#instruct-the-supervisor)). |
-| `wait_for_plan` | `wait <planId> [--timeout <seconds>]` | Wait for the end, a question, or the timeout (default and maximum 600 seconds). |
+| `wait_for_plan` | `wait <planId> [--timeout <seconds>] [--after-question-id <id>]` | Wait for the end, a question, or the timeout (default and maximum 600 seconds). `--after-question-id` skips questions you have already seen, up to that id. |
 | `list_plan_questions` | `questions <planId>` | Open questions (`--status answered\|all` for others). |
 | `answer_plan_question` | `answer <planId> <questionId> --answer <text>` | Answer one. |
 

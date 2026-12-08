@@ -53,7 +53,7 @@ export function registerPlanOperation(
         return jsonResult(document);
       } catch (error) {
         if (error instanceof PlanOperationError) {
-          return codedError(ctx, error.code, error.message, planStepSubject(input));
+          return codedError(ctx, error.code, error.message, planStepSubject(input, error));
         }
         throw error;
       }

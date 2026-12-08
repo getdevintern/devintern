@@ -846,21 +846,26 @@ async function runWorkerRestartSubcommand(args: string[]): Promise<never> {
  * wait on a plan.
  */
 async function runWorkerDashboardSubcommand(subcommand: string, args: string[]): Promise<never> {
-  const [action, ...actionArgs] = args;
+  let readArgs = args;
   if (subcommand === "plans") {
-    const { isPlanAction, runWorkerPlanAction } = await import("./plans-command");
-    if (isPlanAction(action)) {
-      if (actionArgs.includes("--json")) {
+    const plans = await import("./plans-command");
+    const route = plans.routePlansArgs(args);
+    if (route.kind === "unknown") {
+      return exitAfterFlush(plans.reportUnknownPlanAction(route.name, route.args));
+    }
+    if (route.kind === "action") {
+      if (route.args.includes("--json")) {
         // stdout carries only the JSON object; route library chatter to stderr.
         console.log = console.info = console.debug = console.error;
       }
-      return exitAfterFlush(await runWorkerPlanAction(action, actionArgs));
+      return exitAfterFlush(await plans.runWorkerPlanAction(route.name, route.args));
     }
+    readArgs = route.args;
   }
   const { isWorkerReadCommand, runWorkerReadCommand } = await import("./dashboard-read-cli");
   // `WORKER_READ_SUBCOMMANDS` mirrors `WORKER_READ_COMMANDS`, so this always holds.
   if (!isWorkerReadCommand(subcommand)) throw new Error(`Unknown worker command: ${subcommand}`);
-  return exitAfterFlush(runWorkerReadCommand(subcommand, args));
+  return exitAfterFlush(runWorkerReadCommand(subcommand, readArgs));
 }
 
 /**

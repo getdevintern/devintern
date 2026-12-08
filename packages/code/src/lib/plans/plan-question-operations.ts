@@ -97,6 +97,7 @@ const answerQuestionOperation = definePlanOperation({
             ? "conflict"
             : "invalid_arguments",
         outcome.error,
+        outcome.questionMissing ? { missing: "question" } : {},
       );
     }
     return { planId, questionId, status: "answered", answeredBy: answerActor };
@@ -130,6 +131,9 @@ const instructOperation = definePlanOperation({
             ? "invalid_arguments"
             : "conflict",
         outcome.error,
+        outcome.code === "not_active" && outcome.status === "draft"
+          ? { refusedBy: "draft_plan" }
+          : {},
       );
     }
     return {
@@ -191,7 +195,9 @@ const waitOperation = definePlanOperation({
       if (outcome.kind === "draft") {
         return fail(
           "invalid_arguments",
-          `plan ${planId} is a draft; enqueue it (enqueue_plan) before waiting for it`,
+          `plan ${planId} is a draft; enqueue it first (enqueue_plan, or ` +
+            `devintern worker plans enqueue ${planId}), then wait for it`,
+          { refusedBy: "draft_plan" },
         );
       }
       const view = readPlanView(workspaceDir, planId, 0);

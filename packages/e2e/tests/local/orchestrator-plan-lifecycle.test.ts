@@ -356,7 +356,19 @@ cliTest(
         ]);
         expect(proposed).toEqual({ ok: true, status: "draft", warnings: [] });
 
-        expect(await plans(["enqueue", planId])).toMatchObject({
+        // A draft cannot be waited on, and a mistyped action names the valid ones.
+        expect(await plans(["wait", planId], 1)).toMatchObject({
+          errorCode: "invalid_arguments",
+          message: expect.stringContaining(`devintern worker plans enqueue ${planId}`),
+          nextSteps: [{ id: "show-plan" }, { id: "enqueue" }, { id: "help" }],
+        });
+        expect(await plans(["enque", planId], 1)).toMatchObject({
+          errorCode: "invalid_arguments",
+          message: expect.stringContaining("Valid actions: show, propose, enqueue"),
+        });
+
+        // Flags may precede the action.
+        expect(await plans(["--workspace", worker.workspaceDir, "enqueue", planId])).toMatchObject({
           status: "active",
           alreadyEnqueued: false,
           tasks: [{ localId: "a" }, { localId: "b" }],
