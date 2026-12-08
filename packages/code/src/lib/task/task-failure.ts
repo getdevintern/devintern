@@ -124,7 +124,18 @@ export async function handleTaskFailure(error: unknown, attempt: TaskAttempt): P
   // sometimes run `gh pr create`). Register and label it so review polling and
   // PR metadata stay correct; the run remains failed.
   // Before the run ends, so its Linear agent session still takes the link.
-  await adoptAgentCreatedChangeRequest({ taskKey });
+  const context = runContext.activeTaskContext;
+  await adoptAgentCreatedChangeRequest({
+    taskKey,
+    ticket: context
+      ? {
+          tracker: context.tracker,
+          taskKey: context.taskKey,
+          summary: context.summary ?? "",
+          skipComments: options.skipComments,
+        }
+      : undefined,
+  });
 
   // An exception reaching here is a DevIntern step failing (or the
   // environment), unless the step that halted already classified it.

@@ -46,6 +46,9 @@ import path from "path";
 /** URL pattern for Linear-hosted uploads embedded in issue/comment markdown. */
 const LINEAR_UPLOAD_URL_REGEX = /https:\/\/uploads\.linear\.app\/[^\s)"'\]]+/g;
 
+/** State types an issue is not moved out of when work starts. */
+const SETTLED_STATE_TYPES = new Set(["started", "completed", "canceled"]);
+
 /**
  * Extract a Linear issue identifier (e.g. `ENG-42`) from a raw CLI argument,
  * accepting bare identifiers and linear.app issue URLs.
@@ -159,6 +162,31 @@ export class LinearTaskTrackerClient implements TaskTrackerClient {
     }
 
     await this.linearClient.updateIssueState(issue.id, target.id);
+  }
+
+  /** The team's `started` state with the lowest position. */
+  async transitionToStarted(taskKey: string): Promise<string | null> {
+    const issue = await this.requireIssue(taskKey);
+    if (SETTLED_STATE_TYPES.has(issue.state?.type ?? "")) return null;
+    if (!issue.team) {
+      throw new TaskTrackerError(`Cannot resolve team for ${taskKey} to look up workflow states.`);
+    }
+
+    const states = await this.linearClient.getWorkflowStates(issue.team.id);
+    const [target] = states
+      .filter((s) => s.type === "started")
+      .sort((a, b) => a.position - b.position);
+    if (!target) {
+      throw new TaskTrackerError(`Team ${issue.team.key} has no workflow state of type "started".`);
+    }
+
+    await this.linearClient.updateIssueState(issue.id, target.id);
+    return target.name;
+  }
+
+  async linkPullRequest(taskKey: string, link: { url: string; title: string }): Promise<void> {
+    const issueId = await this.requireIssueId(taskKey);
+    await this.linearClient.attachPullRequest(issueId, link);
   }
 
   extractDescriptionText(task: Task): string {

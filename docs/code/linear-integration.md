@@ -96,6 +96,8 @@ In Linear, set DevIntern as the issue's delegate. The running [worker](./worker.
 Delegation needs the [OAuth connection](#connect-with-oauth-recommended), which a Linear workspace admin approves once to install the app. Restart a running worker after connecting. It does not work with an API key alone.
 
 - A delegated issue does not need to match `task_query`, so no ready label is required. The label trigger keeps working.
+- When implementation starts and the team has no [`in_progress_status`](#status-mapping), the issue moves to the team's first started state, unless it is already started, completed, or canceled.
+- The pull request is attached to the issue. This also happens for issues picked up by label or run manually, with OAuth or an API key.
 - Routing rules, issue dependencies, and concurrency limits still apply. A blocked issue starts once its blockers are done.
 - Mentioning DevIntern on an issue that is not delegated to it starts nothing.
 - If the issue gets a new agent session (for example from a mention) while DevIntern is still working on it, the earlier session is closed and progress continues in the new one.

@@ -17,6 +17,8 @@
  */
 
 import { SearchRejections, linearAuthenticationError, linearValidationError } from "./fake-auth";
+import { applyAttachmentCreate } from "./fake-linear-attachments";
+import type { FakeLinearAttachment } from "./fake-linear-attachments";
 import { compileDateCondition, compileEqualityCondition } from "./fake-linear-filter";
 import type { TrackerComment, TrackerFixture, TrackerTicket, TrackerTicketState } from "./tracker";
 
@@ -48,6 +50,7 @@ interface FakeLinearIssue {
   createdAt: string;
   updatedAt: string;
   comments: FakeLinearComment[];
+  attachments: FakeLinearAttachment[];
 }
 
 /**
@@ -267,6 +270,7 @@ export class FakeLinearTracker implements TrackerFixture {
       createdAt: timestamp,
       updatedAt: timestamp,
       comments: [],
+      attachments: [],
     };
     this.issues.set(identifier.toUpperCase(), issue);
     return { key: identifier, url: issue.url };
@@ -479,6 +483,8 @@ export class FakeLinearTracker implements TrackerFixture {
         return this.issueComments(variables);
       case "TeamStates":
         return this.teamStates(variables);
+      case "AttachmentCreate":
+        return this.attachmentCreate(variables);
       case "CommentCreate":
         return this.commentCreate(variables);
       case "CommentUpdate":
@@ -618,11 +624,26 @@ export class FakeLinearTracker implements TrackerFixture {
               id: state.id,
               name: state.name,
               type: state.type,
+              position: this.states.indexOf(state),
             })),
           },
         },
       },
     });
+  }
+
+  private attachmentCreate(variables: Record<string, unknown>): Response {
+    const invalid = applyAttachmentCreate(
+      variables.input,
+      (id) => this.findIssue(id),
+      () => this.timestamp(),
+    );
+    if (invalid) return this.unexpected(invalid);
+    return json({ data: { attachmentCreate: { success: true } } });
+  }
+
+  attachments(ticketKey: string): FakeLinearAttachment[] {
+    return this.requireIssue(ticketKey).attachments.map((attachment) => ({ ...attachment }));
   }
 
   private commentCreate(variables: Record<string, unknown>): Response {
@@ -791,7 +812,7 @@ export class FakeLinearTracker implements TrackerFixture {
       labels: {
         nodes: issue.labels.map((label) => ({ id: label.id, name: label.name })),
       },
-      attachments: { nodes: [] },
+      attachments: { nodes: issue.attachments },
     };
   }
 

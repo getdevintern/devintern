@@ -13,6 +13,7 @@ import { getAgentRuntimeOverrides, setAgentRuntimeOverrides } from "../agent/run
 import type { AgentRuntimeOverrides } from "../agent/runtime-overrides";
 import { runAgentHarness } from "../agent/run-harness";
 import { reportAgentSessionStarted } from "./agent-session-report";
+import { moveToInProgress } from "./in-progress-transition";
 import { runContext } from "../cli/context";
 import { GitHubAppAuth } from "../code-host/github/app-auth";
 import { resolveOutputDir } from "../config/output-dir";
@@ -476,6 +477,7 @@ async function prepareTask(input: {
     taskKey: workflowKey,
     tracker,
     projectKey,
+    summary: task.summary,
     movedToInProgress: false,
   };
 
@@ -1048,23 +1050,13 @@ async function transitionToInProgress(input: {
       }
     }
   } else if (!options.skipComments) {
-    const inProgressStatus = getInProgressStatusForProject(projectKey, projectSettings);
-    if (inProgressStatus && inProgressStatus.trim()) {
-      try {
-        console.log(`\n🔄 Transitioning ${workflowKey} to '${inProgressStatus}'...`);
-        await tracker.transitionStatus(workflowKey, inProgressStatus.trim());
-        console.log(`✅ Task moved to '${inProgressStatus}'`);
-        if (runContext.activeTaskContext && runContext.activeTaskContext.taskKey === workflowKey) {
-          runContext.activeTaskContext.movedToInProgress = true;
-        }
-      } catch (statusError) {
-        console.warn(
-          `⚠️  Failed to transition task to '${inProgressStatus}': ${
-            (statusError as Error).message
-          }`,
-        );
-        console.log("   Continuing with task processing...");
-      }
+    const moved = await moveToInProgress({
+      tracker,
+      taskKey: workflowKey,
+      configuredStatus: getInProgressStatusForProject(projectKey, projectSettings),
+    });
+    if (moved && runContext.activeTaskContext?.taskKey === workflowKey) {
+      runContext.activeTaskContext.movedToInProgress = true;
     }
   }
 }

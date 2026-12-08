@@ -24,6 +24,7 @@ import type {
   LinearAgentExternalUrl,
   LinearAgentPrompt,
 } from "./linear-agent-session.ts";
+import { attachLinearPullRequest, createLinearAttachment } from "./linear-attachments.ts";
 import { mimeTypeFromFilename } from "./mime.ts";
 
 export interface LinearTeam {
@@ -42,6 +43,8 @@ export interface LinearWorkflowState {
   id: string;
   name: string;
   type: string;
+  /** Order within the state's type group; lower comes first. */
+  position: number;
 }
 
 export interface LinearLabel {
@@ -692,28 +695,21 @@ export class LinearClient {
       throw new Error(`Linear file PUT failed (${putResponse.status}): ${errorText}`);
     }
 
-    const attachData = await this.request<{
-      attachmentCreate: { success: boolean };
-    }>(
-      `
-      mutation AttachmentCreate($input: AttachmentCreateInput!) {
-        attachmentCreate(input: $input) {
-          success
-        }
-      }
-      `,
-      {
-        input: {
-          issueId,
-          title: filename,
-          url: assetUrl,
-        },
-      },
-    );
+    await createLinearAttachment(this.request.bind(this), {
+      issueId,
+      title: filename,
+      url: assetUrl,
+    });
+  }
 
-    if (!attachData.attachmentCreate.success) {
-      throw new Error("Linear attachmentCreate mutation failed");
-    }
+  /**
+   * Attach a pull or merge request to an issue (once per URL).
+   *
+   * @param issueId - Issue UUID.
+   * @throws When the attachment cannot be created.
+   */
+  async attachPullRequest(issueId: string, link: { url: string; title: string }): Promise<void> {
+    await attachLinearPullRequest(this.request.bind(this), { issueId, ...link });
   }
 
   /**
@@ -763,6 +759,7 @@ export class LinearClient {
               id
               name
               type
+              position
             }
           }
         }

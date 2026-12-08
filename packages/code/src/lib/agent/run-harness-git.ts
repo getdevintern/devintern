@@ -5,6 +5,7 @@ import { PRManager } from "../code-host";
 import { isFinalPrDeliveryAttempt, MAX_PR_DELIVERY_ATTEMPTS } from "../task/actioned-without-pr";
 import { loadProjectSettings } from "../config/project-settings";
 import { applyActionedTransition } from "../task/actioned-transition";
+import { linkPullRequestToTask } from "../task/link-pull-request";
 import { recordRunPr, recordRunPrFailure } from "../state/run-recorder";
 import { reportAgentSessionPullRequest } from "../task/agent-session-report";
 import { markPullRequestOpened } from "../observability/setup-funnel";
@@ -423,6 +424,16 @@ export function createGitHelpers(ctx: FinalizeContext) {
             : parseGitHubPrUrl(prResult.url);
           recordRunPr({ ...runChange, url: prResult.url });
           await reportAgentSessionPullRequest(prResult.url, changeLabel);
+          // Before the actioned transition, whose marker must include this write.
+          if (taskKey && tracker) {
+            await linkPullRequestToTask({
+              tracker,
+              taskKey,
+              summary: task.summary,
+              url: prResult.url,
+              skipComments,
+            });
+          }
         }
 
         if (taskKey && tracker) {
