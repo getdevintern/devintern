@@ -67,7 +67,7 @@ function backend(
     registerStatus?: number[];
     viewerStatus?: number[];
     /** What `GET /v1/capabilities` does; defaults to Linear sign-in enabled. */
-    capabilities?: "disabled" | "older" | "timeout" | "network";
+    capabilities?: "disabled" | "older" | "timeout" | "network" | "error";
     /** Make `linear-oauth-start` answer with this status and error. */
     start?: { status: number; error: string };
     /** Set to make the relay support per-worker routing. */
@@ -105,6 +105,7 @@ function backend(
     }
     if (url.endsWith("/v1/capabilities")) {
       if (options.capabilities === "older") return new Response("not found", { status: 404 });
+      if (options.capabilities === "error") return new Response("boom", { status: 500 });
       if (options.capabilities === "network") throw new TypeError("fetch failed");
       if (options.capabilities === "timeout") {
         return new Promise<Response>((_resolve, reject) => {
@@ -443,50 +444,93 @@ describe("connect linear on a relay without Linear sign-in", () => {
     else process.env.LINEAR_API_KEY = saved;
   });
 
+  /** The relay definitely has no Linear OAuth. */
   const cases = [
     ["linearOAuth false", { capabilities: "disabled" }],
     ["an older relay (404)", { capabilities: "older" }],
-    ["a timeout", { capabilities: "timeout" }],
-    ["a network error", { capabilities: "network" }],
-    ["a 503 from the start", { start: { status: 503, error: "not configured" } }],
     ["an unsupported action", { start: { status: 400, error: "unsupported action" } }],
   ] as const;
+
+  /** The relay gave no answer, so it may well have Linear OAuth. */
+  const unknownCases = [
+    ["a timeout", { capabilities: "timeout" }],
+    ["a network error", { capabilities: "network" }],
+    ["a 500 from capabilities", { capabilities: "error" }],
+    ["a 503 from the start", { start: { status: 503, error: "not configured" } }],
+  ] as const;
+
+  /** A failed run that registered neither a relay source nor a Linear webhook. */
+  async function expectRefused(options: Parameters<typeof backend>[0], code: string) {
+    const { fetchImpl, calls } = backend(options);
+
+    const run = await runJson(["--no-wait"], fetchImpl);
+
+    expect(run.code).toBe(1);
+    expect(run.doc).toMatchObject({ result: "failure", code });
+    expect(run.doc.error).toContain("devintern worker connect linear --workspace");
+    expect(run.doc.error).toContain("--api-key");
+    expect(run.doc.nextSteps).toBeUndefined();
+    expect(calls.relay.map((body) => body.action)).not.toContain("register-source");
+    expect(webhooks).toHaveLength(0);
+    expect(loadPendingLinearAuthorization(workspaceDir)).toBeNull();
+    return run.doc.error as string;
+  }
 
   test.each(cases)(
     "%s fails with linear_oauth_unavailable without a key",
     async (_name, options) => {
-      const { fetchImpl, calls } = backend(options);
+      const error = await expectRefused(options, "linear_oauth_unavailable");
 
-      const { code, doc } = await runJson(["--no-wait"], fetchImpl);
-
-      expect(code).toBe(1);
-      expect(doc).toMatchObject({ result: "failure", code: "linear_oauth_unavailable" });
-      expect(doc.error).toStartWith(`${NOT_AVAILABLE}. Set LINEAR_API_KEY and run`);
-      expect(doc.error).toContain("devintern worker connect linear --workspace");
-      expect(doc.error).toContain("--api-key");
-      expect(doc.nextSteps).toBeUndefined();
-      expect(calls.relay.map((body) => body.action)).not.toContain("register-source");
-      expect(loadPendingLinearAuthorization(workspaceDir)).toBeNull();
+      expect(error).toStartWith(`${NOT_AVAILABLE}. Set LINEAR_API_KEY and run`);
     },
-    15_000,
   );
 
-  test.each(cases)(
-    "%s registers the webhook with LINEAR_API_KEY",
+  test.each(cases)("%s registers the webhook with LINEAR_API_KEY", async (_name, options) => {
+    process.env.LINEAR_API_KEY = "lin_api_set";
+    const { fetchImpl, calls } = backend(options);
+
+    const { code, doc } = await runJson([], fetchImpl);
+
+    expect(code).toBe(0);
+    expect(doc.result).toBe("connected");
+    expect(doc.warnings).toEqual([
+      `${NOT_AVAILABLE}; registering a webhook with LINEAR_API_KEY instead.`,
+    ]);
+    expect(calls.relay.map((body) => body.action)).toContain("register-source");
+    expect(webhooks).toHaveLength(1);
+    expect(output.join("\n")).not.toContain("lin_api_set");
+  });
+
+  describe.each(["", "lin_api_set"])("with LINEAR_API_KEY=%p", (key) => {
+    test.each(unknownCases)(
+      "%s asks to retry and registers nothing",
+      async (_name, options) => {
+        if (key) process.env.LINEAR_API_KEY = key;
+
+        const error = await expectRefused(options, "linear_oauth_unknown");
+
+        expect(error).toStartWith("Could not check whether this relay offers Linear sign-in.");
+        expect(error).toContain("Try again later");
+      },
+      15_000,
+    );
+  });
+
+  test.each([...cases, ...unknownCases])(
+    "%s keeps a saved OAuth connection instead of registering a webhook",
     async (_name, options) => {
+      await runJson([], backend().fetchImpl);
+      expect(loadLinearOAuthCredential({ workspaceDir })).not.toBeNull();
+      resetLinearOAuthAvailability();
       process.env.LINEAR_API_KEY = "lin_api_set";
       const { fetchImpl, calls } = backend(options);
 
       const { code, doc } = await runJson([], fetchImpl);
 
-      expect(code).toBe(0);
-      expect(doc.result).toBe("connected");
-      expect(doc.warnings).toEqual([
-        `${NOT_AVAILABLE}; registering a webhook with LINEAR_API_KEY instead.`,
-      ]);
-      expect(calls.relay.map((body) => body.action)).toContain("register-source");
-      expect(webhooks).toHaveLength(1);
-      expect(output.join("\n")).not.toContain("lin_api_set");
+      expect(code).toBe(1);
+      expect(doc.error).toContain("A Linear OAuth connection is already saved");
+      expect(calls.relay.map((body) => body.action)).not.toContain("register-source");
+      expect(webhooks).toHaveLength(0);
     },
     15_000,
   );

@@ -271,7 +271,8 @@ export async function startLinearAuthorization(
     const error = await relayResponseError(response);
     const unsupported = response.status === 400 && error.message.includes("unsupported action");
     if (unsupported || response.status === 503) {
-      markLinearOAuthUnavailable(currentRelayUrl(options));
+      // A 503 can pass, so it does not prove the relay has no Linear OAuth.
+      markLinearOAuthUnavailable(currentRelayUrl(options), unsupported ? "no" : "unknown");
       throw new LinearAuthorizationError(LINEAR_OAUTH_UNAVAILABLE, LINEAR_OAUTH_UNAVAILABLE_CODE);
     }
     throw error;

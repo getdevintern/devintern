@@ -933,8 +933,8 @@ export async function connectRelayTarget(
   const workingDir = deps.workingDir;
   const resolvedDeps: RelayConnectDeps = { ...deps, workingDir };
 
-  const withApiKey = () =>
-    linearApiKeyFallback(env, deps)
+  const withApiKey = async () =>
+    (await linearApiKeyFallback(env, deps))
       ? connectRelayTarget(target, { ...deps, linearApiKey: true })
       : 1;
   if (await startsUnavailableLinearOAuth(target, deps)) return withApiKey();

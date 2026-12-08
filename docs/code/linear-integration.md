@@ -20,7 +20,7 @@ DevIntern Code reads a Linear issue (description, labels, attachments, comments)
 
 ## Connect with OAuth (recommended)
 
-Linear sign-in needs a relay with it enabled; otherwise DevIntern asks for, or uses, an [API key](#use-an-api-key-instead).
+Linear sign-in needs a relay with it enabled; otherwise DevIntern asks for, or uses, an [API key](#use-an-api-key-instead). `worker connect linear` does not switch to the key on its own when it cannot check the relay or an OAuth connection is already saved: try again, or add `--api-key`.
 
 `devintern worker init` offers this first when you pick Linear: choose **Connect with Linear**, sign in to DevIntern if asked, and a **Linear workspace admin** approves in the browser. It then takes the default team key from your organization, or asks for it when there are several teams.
 
