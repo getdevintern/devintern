@@ -23,7 +23,7 @@ describe("createHandOff / handOffIdFrom", () => {
 describe("pollHandOff", () => {
   let server: ReturnType<typeof Bun.serve>;
   let replies: Response[] = [];
-  let calls: { method: string; path: string }[] = [];
+  let calls: { method: string; path: string; contentType: string | null }[] = [];
 
   beforeAll(() => {
     server = Bun.serve({
@@ -31,14 +31,21 @@ describe("pollHandOff", () => {
       port: 0,
       fetch(request) {
         const url = new URL(request.url);
-        calls.push({ method: request.method, path: url.pathname });
+        calls.push({
+          method: request.method,
+          path: url.pathname,
+          contentType: request.headers.get("content-type"),
+        });
         return replies.shift() ?? Response.json({ status: "pending" }, { status: 202 });
       },
     });
   });
   afterAll(() => server.stop(true));
 
-  const options = () => ({ pickupUrl: `http://127.0.0.1:${server.port}/api/cli-auth`, intervalMs: 5 });
+  const options = () => ({
+    pickupUrl: `http://127.0.0.1:${server.port}/api/cli-auth`,
+    intervalMs: 5,
+  });
 
   test("keeps asking through pending and errors until the code arrives", async () => {
     calls = [];
@@ -51,6 +58,8 @@ describe("pollHandOff", () => {
     expect(await pollHandOff("id-1", options())).toEqual({ code: "the-code" });
     expect(calls).toHaveLength(4);
     expect(calls.every((c) => c.method === "POST" && c.path === "/api/cli-auth/id-1")).toBe(true);
+    // Astro rejects a POST without a JSON content type as a cross-site form.
+    expect(calls.every((c) => c.contentType === "application/json")).toBe(true);
   });
 
   test("returns the provider's error", async () => {

@@ -95,7 +95,10 @@ async function takeHandOff(
   try {
     response = await fetchImpl(`${pickupUrl}/${id}`, {
       method: "POST",
-      headers: { accept: "application/json" },
+      // Astro's origin check rejects a POST without a JSON content type as a
+      // cross-site form submission, so send an explicit empty JSON body.
+      headers: { accept: "application/json", "content-type": "application/json" },
+      body: "{}",
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
   } catch {
