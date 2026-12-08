@@ -161,6 +161,7 @@ export function SupervisorPanel({
         {supervisor.personTurns > 0
           ? ` · ${supervisor.personTurns} more for your answers and instructions (not counted)`
           : ""}
+        {` · ${supervisor.addedTasks} of ${supervisor.maxAddedTasks} tasks added on its own`}
         {capLine ? ` · ${capLine}` : ""}
       </p>
       <p className="text-xs text-muted-foreground">

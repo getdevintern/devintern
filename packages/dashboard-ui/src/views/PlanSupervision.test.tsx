@@ -53,6 +53,8 @@ function plan(overrides: Partial<PlanView> = {}): PlanView {
       maxTurns: 40,
       personTurns: 0,
       maxTurnsPerTask: 5,
+      addedTasks: 0,
+      maxAddedTasks: 10,
       maxAutoRetries: 3,
       instructions: [],
     },
@@ -701,5 +703,13 @@ test("person-initiated turns are shown apart from the charged ones", async () =>
   await page.render(createElement(PlanDetailView, { planId: "plan_1" }));
   expect(page.body.querySelector("[data-testid=supervisor-usage]")?.textContent).toContain(
     "3 of 40 turns used · 2 more for your answers and instructions (not counted)",
+  );
+});
+
+test("tasks the supervisor added on its own are shown against their cap", async () => {
+  page = new AssistantHarness(server(() => withState("idle", { addedTasks: 3 })));
+  await page.render(createElement(PlanDetailView, { planId: "plan_1" }));
+  expect(page.body.querySelector("[data-testid=supervisor-usage]")?.textContent).toContain(
+    "3 of 10 tasks added on its own",
   );
 });

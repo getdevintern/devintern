@@ -22,6 +22,8 @@ const PLAN: PlanView = {
     maxTurns: 40,
     personTurns: 0,
     maxTurnsPerTask: 5,
+    addedTasks: 0,
+    maxAddedTasks: 10,
     maxAutoRetries: 3,
     instructions: [],
   },
