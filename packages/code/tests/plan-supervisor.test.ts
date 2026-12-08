@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
@@ -16,8 +16,10 @@ import { decideForEvent, retryBackoffMs } from "../src/lib/plans/plan-rules";
 import type { RuleEnv, TaskFacts } from "../src/lib/plans/plan-rules";
 import type { SupervisorToolbox } from "../src/lib/plans/supervisor-toolbox";
 import type { SupervisorTurnSpec } from "../src/lib/plans/supervisor-turn";
+import { injectedAttachmentsDir } from "../src/lib/state/injected-task-files";
 import { InjectedTaskStore } from "../src/lib/state/injected-tasks";
 import { PlanStore } from "../src/lib/state/plans";
+import { chatUploadsDir, saveMessageUploads } from "../src/lib/workspace/chat-uploads";
 import { DEFAULT_ASSISTANT_MAX_CONCURRENT_TURNS } from "../src/lib/workspace/config-assistant";
 import type { OrchestratorSettings } from "../src/lib/workspace/config-types";
 import { workspaceDbPath } from "../src/lib/workspace/paths";
@@ -442,6 +444,28 @@ describe("dependencies and completion", () => {
 });
 
 describe("supervisor turns", () => {
+  test("amending a contract keeps each pending task's copy of a chat upload", async () => {
+    saveMessageUploads(dir, "chat1", "msg1", [{ name: "spec.md", data: Buffer.from("# Spec") }]);
+    const upload = join(chatUploadsDir(dir, "chat1"), "msg1", "spec.md");
+    const { api, ui } = enqueueDefaultPlan();
+    const { supervisor } = makeSupervisor((toolbox) => {
+      toolbox.call("amend_contract", { contract: `Follow ${upload}`, reason: "spec attached" });
+    });
+    settle("failed", "typecheck failed in src/api.ts");
+    await supervisor.tick();
+    await supervisor.idle();
+
+    withQueue((queue) => {
+      expect(queue.getByTaskKey(api)!.status).toBe("failed");
+      const row = queue.getByTaskKey(ui)!;
+      const copy = join(injectedAttachmentsDir(row.taskFile), "spec.md");
+      expect(row.body).toContain(`Follow ${copy}`);
+      expect(row.body).toContain("## Attachments");
+      expect(row.body).not.toContain(upload);
+      expect(readFileSync(copy, "utf8")).toBe("# Spec");
+    });
+  });
+
   test("safe actions are applied directly and recorded with their reasons", async () => {
     const { planId, api, ui } = enqueueDefaultPlan();
     const results: Record<string, unknown> = {};

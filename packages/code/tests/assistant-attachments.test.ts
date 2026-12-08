@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
@@ -11,6 +19,7 @@ import { InjectedTaskStore } from "../src/lib/state/injected-tasks";
 import { MAX_INJECTED_ATTACHMENTS } from "../src/lib/workspace/attachment-files";
 import { chatUploadsDir, saveMessageUploads } from "../src/lib/workspace/chat-uploads";
 import { enqueueInjectedTask } from "../src/lib/workspace/injected-enqueue";
+import { updateInjectedTask } from "../src/lib/workspace/task-update";
 
 let workspaceDir: string;
 
@@ -112,6 +121,46 @@ describe("tasks naming a chat upload", () => {
     expect(prompt).toContain(`Follow ${copy}. Again: \`${copy}\``);
     expect(prompt).toContain("## Attachments");
     expect(prompt).not.toContain(upload);
+  });
+
+  test("an edited body keeps the attached files and copies newly named uploads", () => {
+    saveMessageUploads(workspaceDir, "chat1", "msg1", [
+      { name: "spec.md", data: Buffer.from("# Spec") },
+    ]);
+    saveMessageUploads(workspaceDir, "chat1", "msg2", [
+      { name: "spec.md", data: Buffer.from("# Newer") },
+    ]);
+    const first = join(chatUploadsDir(workspaceDir, "chat1"), "msg1", "spec.md");
+    const second = join(chatUploadsDir(workspaceDir, "chat1"), "msg2", "spec.md");
+    const store = new InjectedTaskStore(join(workspaceDir, "queue.db"));
+    try {
+      const { task } = enqueueInjectedTask(store, workspaceDir, {
+        repo: "web",
+        title: "Build it",
+        body: `Read ${first}`,
+        attachments: [{ name: "shot.png", data: Buffer.from("png") }],
+      });
+      const dir = injectedAttachmentsDir(task.taskFile);
+      const edit = (body: string) =>
+        updateInjectedTask(store, task.taskKey, { body }, { actor: "cli" }).task!.body;
+
+      // A rebuilt body (the plan supervisor's) still names the upload.
+      const rebuilt = edit(`Read ${first} v2`);
+      expect(rebuilt).toStartWith(`Read ${join(dir, "spec.md")} v2\n\n## Attachments`);
+      expect(rebuilt).toContain(`- \`${join(dir, "shot.png")}\` (image)`);
+      expect(readdirSync(dir).sort()).toEqual(["shot.png", "spec.md"]);
+
+      // An edit of the stored body, plus another upload with the same name.
+      const extended = edit(`${rebuilt}\nAlso ${second}`);
+      expect(extended).toContain(`Also ${join(dir, "spec-2.md")}`);
+      expect(extended.match(/## Attachments/g)).toHaveLength(1);
+      expect(extended.match(/^- `/gm)).toHaveLength(3);
+      expect(readFileSync(join(dir, "spec.md"), "utf8")).toBe("# Spec");
+      expect(readFileSync(join(dir, "spec-2.md"), "utf8")).toBe("# Newer");
+      expect(readFileSync(task.taskFile, "utf8")).toContain(extended.trimEnd());
+    } finally {
+      store.close();
+    }
   });
 
   test("never copies a link or a path that leaves the uploads", () => {

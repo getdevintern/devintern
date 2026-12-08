@@ -13,7 +13,15 @@
  */
 
 import { randomBytes } from "crypto";
-import { mkdirSync, rmSync, unlinkSync, writeFileSync } from "fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "fs";
 import { extname, join } from "path";
 
 import type { AgentSelection } from "../agent/selection";
@@ -27,7 +35,7 @@ import type {
 } from "../state/injected-tasks";
 import { injectedAttachmentsDir } from "../state/injected-task-files";
 import { extractDependsOn } from "../utils/general";
-import { uniqueAttachmentNames } from "./attachment-files";
+import { sanitizeAttachmentName } from "./attachment-files";
 import type { InjectedAttachment } from "./attachment-files";
 import { referencedChatUploads } from "./chat-uploads";
 import { injectedTasksDir } from "./paths";
@@ -37,62 +45,88 @@ export const MAX_INJECTED_BODY_CHARS = 20_000;
 
 const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg"]);
 
+/** Opening of the generated section that lists a task's files. */
+const ATTACHMENTS_HEADING = [
+  "## Attachments",
+  "",
+  "Files attached to this task. They are outside the repository: open them from these paths, " +
+    "and do not copy them into the repository unless the task asks for it.",
+  "",
+  "",
+].join("\n");
+
 /**
- * Write a task's attachments into `dir` (owner-only) and return the Markdown
- * section that points the agent at them, or "" when there are none.
+ * Save one file in `dir` (owner-only) under its sanitized name, suffixed when
+ * that name holds other content. An identical file already there is reused.
+ *
+ * @returns The file's path
  */
-function writeInjectedAttachments(
-  dir: string,
-  attachments: readonly InjectedAttachment[] | undefined,
-): string {
-  if (!attachments || attachments.length === 0) return "";
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const names = uniqueAttachmentNames(attachments);
-  const lines = attachments.map((attachment, index) => {
-    const name = names[index]!;
-    const path = join(dir, name);
-    writeFileSync(path, attachment.data, { mode: 0o600 });
-    const kind = IMAGE_EXTENSIONS.has(extname(name).toLowerCase()) ? " (image)" : "";
+function storeAttachment(dir: string, { name, data }: InjectedAttachment): string {
+  const safe = sanitizeAttachmentName(name);
+  const ext = extname(safe);
+  const stem = safe.slice(0, safe.length - ext.length);
+  for (let suffix = 1; ; suffix++) {
+    const path = join(dir, suffix === 1 ? safe : `${stem}-${suffix}${ext}`);
+    if (!existsSync(path)) {
+      writeFileSync(path, data, { mode: 0o600 });
+      return path;
+    }
+    if (readFileSync(path).equals(data)) return path;
+  }
+}
+
+/** Remove the section listing the files in `dir`, so an edited body never lists them twice. */
+function withoutAttachmentsSection(body: string, dir: string): string {
+  const start = body.indexOf(`${ATTACHMENTS_HEADING}- \`${dir}/`);
+  if (start === -1) return body;
+  const lines = body.slice(start + ATTACHMENTS_HEADING.length).split("\n");
+  const end = lines.findIndex((line) => !line.startsWith(`- \`${dir}/`));
+  const rest = end === -1 ? "" : lines.slice(end).join("\n").trim();
+  return [body.slice(0, start).trimEnd(), rest].filter(Boolean).join("\n\n");
+}
+
+/** Append the section listing `paths` to a task body. */
+function withAttachmentsSection(body: string, paths: readonly string[]): string {
+  const lines = paths.map((path) => {
+    const kind = IMAGE_EXTENSIONS.has(extname(path).toLowerCase()) ? " (image)" : "";
     return `- \`${path}\`${kind}`;
   });
-  return [
-    "## Attachments",
-    "",
-    "Files attached to this task. They are outside the repository: open them from these paths, " +
-      "and do not copy them into the repository unless the task asks for it.",
-    "",
-    ...lines,
-  ].join("\n");
+  const section = `${ATTACHMENTS_HEADING}${lines.join("\n")}`;
+  const trimmed = body.trimEnd();
+  return trimmed ? `${trimmed}\n\n${section}\n` : `${section}\n`;
 }
 
 /**
  * Write a task's files (those passed in, plus a copy of every chat upload its
- * body names) and return the body pointing at the task's own copies.
+ * body names) into `dir`, and return the body pointing at the task's own
+ * copies. Files already in `dir` stay listed, so an edited body keeps them.
  */
-function writeTaskAttachments(
+export function writeTaskAttachments(
   workspaceDir: string,
   dir: string,
   request: Pick<InjectedTaskRequest, "body" | "attachments">,
 ): string {
+  const kept = existsSync(dir)
+    ? readdirSync(dir)
+        .sort()
+        .map((name) => join(dir, name))
+    : [];
   const uploads = referencedChatUploads(workspaceDir, request.body);
   const passed = request.attachments ?? [];
-  const files = [...passed, ...uploads.map((upload) => upload.attachment)];
-  const names = uniqueAttachmentNames(files);
-  const copies = new Map(
-    uploads.map((upload, index) => [upload.path, join(dir, names[passed.length + index]!)]),
-  );
+  if (kept.length + passed.length + uploads.length === 0) return request.body;
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const added = passed.map((attachment) => storeAttachment(dir, attachment));
   // Longest first, so one upload path that prefixes another is not cut short.
-  const body = [...copies.keys()]
-    .sort((a, b) => b.length - a.length)
-    .reduce((text, path) => text.replaceAll(path, copies.get(path)!), request.body);
-  return withAttachmentsSection(body, writeInjectedAttachments(dir, files));
-}
-
-/** Append the attachments section to a task body. */
-function withAttachmentsSection(body: string, section: string): string {
-  if (!section) return body;
-  const trimmed = body.trimEnd();
-  return trimmed ? `${trimmed}\n\n${section}\n` : `${section}\n`;
+  const body = uploads
+    .sort((a, b) => b.path.length - a.path.length)
+    .reduce((text, upload) => {
+      const copy = storeAttachment(dir, upload.attachment);
+      added.push(copy);
+      return text.replaceAll(upload.path, copy);
+    }, request.body);
+  return withAttachmentsSection(withoutAttachmentsSection(body, dir), [
+    ...new Set([...kept, ...added]),
+  ]);
 }
 
 /** Bound the re-derive/retry loop if many callers race the same title. */
