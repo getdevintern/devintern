@@ -50,6 +50,20 @@ export interface TaskTrackerClient {
   /** Transition a task to a named workflow status. */
   transitionStatus(taskKey: string, statusName: string): Promise<void>;
 
+  /**
+   * Move a task that is not started or finished yet to the workflow's first
+   * "started" status, whatever it is named.
+   *
+   * @returns The status name moved to, or `null` when the task stayed put
+   */
+  transitionToStarted?(taskKey: string): Promise<string | null>;
+
+  /**
+   * Show a pull request on the task itself. Calling it again for the same URL
+   * must not add a second link.
+   */
+  linkPullRequest?(taskKey: string, link: { url: string; title: string }): Promise<void>;
+
   /** Status labels replaced by a GitHub/GitLab issue transition, when applicable. */
   actionedStatusLabels?(): string[];
 

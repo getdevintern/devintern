@@ -11,6 +11,7 @@ import {
   isTransientPrFailure,
   parsePrAttribution,
   parsePrLabels,
+  pullRequestTitle,
   resolveGitLabCodeHostConfig,
 } from "./shared";
 import type { PRInfo, PRResult } from "./shared";
@@ -117,7 +118,7 @@ export class PRManager {
     const taskSummary = (task as Task).summary || (task as JiraIssue).fields?.summary || "Unknown";
 
     const prInfo: PRInfo = {
-      title: this.createPRTitle(taskKey, taskSummary),
+      title: pullRequestTitle(taskKey, taskSummary),
       body: this.createPRBody(task, implementationSummary, options.openReviewFindings),
       sourceBranch,
       artifactComment: options.artifactComment,
@@ -363,11 +364,6 @@ export class PRManager {
       unsupportedPlatform: true,
       message: "Unsupported repository platform.",
     };
-  }
-
-  /** @inheritdoc PRClient.createPRTitle */
-  private createPRTitle(taskKey: string, taskSummary: string): string {
-    return `[${taskKey}] ${taskSummary}`;
   }
 
   /** Build the structured PR body template from task metadata and the summary. */

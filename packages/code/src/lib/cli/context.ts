@@ -10,6 +10,8 @@ export interface ActiveTaskContext {
   taskKey: string;
   tracker: TaskTrackerClient;
   projectKey: string;
+  /** Ticket title, for linking a pull request found after a failure. */
+  summary?: string;
   movedToInProgress: boolean;
   /**
    * Status a deferred run (usage limit, agent CLI that could not start) hands

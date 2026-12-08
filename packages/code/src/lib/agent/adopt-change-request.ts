@@ -18,6 +18,8 @@ import { PRManager } from "../code-host/manager";
 import { parsePrLabels } from "../code-host/shared";
 import { recordAgentPrFromUrl } from "../state/worker-state";
 import { reportAgentSessionPullRequest } from "../task/agent-session-report";
+import { linkPullRequestToTask } from "../task/link-pull-request";
+import type { TaskTrackerClient } from "../trackers/client";
 
 /** Minimal manager surface, injected in tests. */
 export interface ChangeRequestAdopter {
@@ -35,6 +37,14 @@ export interface AdoptChangeRequestOptions {
   branch?: string;
   /** Labels to apply; defaults to `PR_LABELS` from the environment. */
   labels?: string[];
+  /** Ticket to link the change request from; omitted when there is none. */
+  ticket?: {
+    tracker: TaskTrackerClient;
+    /** The tracker's own key; {@link taskKey} may be a URL. */
+    taskKey: string;
+    summary: string;
+    skipComments?: boolean;
+  };
   /** Manager override (tests). */
   manager?: ChangeRequestAdopter;
   /** Registration override (tests). */
@@ -97,6 +107,12 @@ export async function adoptAgentCreatedChangeRequest(
       identity.webUrl,
       identity.provider === "gitlab" ? "Merge request" : "Pull request",
     );
+    // Only a branch named after the ticket: a run can fail while the checkout
+    // is still on an unrelated branch with its own pull request.
+    const { ticket } = options;
+    if (ticket && branch.toLowerCase().includes(ticket.taskKey.toLowerCase())) {
+      await linkPullRequestToTask({ ...ticket, url: identity.webUrl });
+    }
 
     const noun = identity.provider === "gitlab" ? "merge request" : "pull request";
     console.log(

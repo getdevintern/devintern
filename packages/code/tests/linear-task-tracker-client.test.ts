@@ -82,8 +82,8 @@ describe("LinearTaskTrackerClient.transitionStatus", () => {
     const adapter = makeAdapter({
       getIssueByIdentifier: async () => makeIssue(),
       getWorkflowStates: async () => [
-        { id: "s1", name: "Todo", type: "unstarted" },
-        { id: "s2", name: "In Progress", type: "started" },
+        { id: "s1", name: "Todo", type: "unstarted", position: 0 },
+        { id: "s2", name: "In Progress", type: "started", position: 0 },
       ],
       updateIssueState: async (_id: string, stateId: string) => {
         movedTo = stateId;
@@ -98,8 +98,8 @@ describe("LinearTaskTrackerClient.transitionStatus", () => {
     const adapter = makeAdapter({
       getIssueByIdentifier: async () => makeIssue(),
       getWorkflowStates: async () => [
-        { id: "s1", name: "Todo", type: "unstarted" },
-        { id: "s2", name: "Done", type: "completed" },
+        { id: "s1", name: "Todo", type: "unstarted", position: 0 },
+        { id: "s2", name: "Done", type: "completed", position: 0 },
       ],
     });
 

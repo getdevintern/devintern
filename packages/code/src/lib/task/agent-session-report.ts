@@ -53,6 +53,34 @@ export function shortReason(reason: string | undefined): string {
   return line.length > MAX_REASON_CHARS ? `${line.slice(0, MAX_REASON_CHARS)}…` : line;
 }
 
+/** The pending agent session this run was delegated through, if any. */
+function pendingSession(
+  store: AgentSessionStore,
+  run: ActiveRunContext,
+  env: Record<string, string | undefined>,
+): AgentSession | null {
+  // Estimations, error fixes, and ad-hoc tasks are not the delegated work.
+  if (env.TASK_TRACKER !== "linear" || !run.taskKey || run.origin !== "task") return null;
+  return store.pendingForTask(run.taskKey, env.DEVINTERN_WORKSPACE_TEAM ?? "");
+}
+
+/** Whether the active run implements an issue delegated to DevIntern in Linear. */
+export function isDelegatedRun(deps: AgentSessionReportDeps = {}): boolean {
+  const run = getActiveRunContext();
+  const env = deps.env ?? process.env;
+  if (!run || env.TASK_TRACKER !== "linear") return false;
+  let store: AgentSessionStore | undefined;
+  try {
+    store = new AgentSessionStore(deps.dbPath);
+    return pendingSession(store, run, env) !== null;
+  } catch (error) {
+    console.warn(`⚠️  Could not read the Linear agent session: ${(error as Error).message}`);
+    return false;
+  } finally {
+    store?.close();
+  }
+}
+
 /** Run `report` for the pending session of a tracker run, if there is one. */
 async function withSession(
   run: ActiveRunContext,
@@ -60,13 +88,12 @@ async function withSession(
   report: (session: AgentSession, api: AgentSessionApi, store: AgentSessionStore) => Promise<void>,
 ): Promise<void> {
   const env = deps.env ?? process.env;
-  // Estimations, error fixes, and ad-hoc tasks are not the delegated work.
-  if (env.TASK_TRACKER !== "linear" || !run.taskKey) return;
-  if (run.origin !== "task") return;
+  // Checked before opening the state database, which other trackers do not need.
+  if (env.TASK_TRACKER !== "linear") return;
   let store: AgentSessionStore | undefined;
   try {
     store = new AgentSessionStore(deps.dbPath);
-    const session = store.pendingForTask(run.taskKey, env.DEVINTERN_WORKSPACE_TEAM ?? "");
+    const session = pendingSession(store, run, env);
     if (!session) return;
     const api = deps.api === undefined ? createAgentSessionApi(env) : deps.api;
     if (api) await report(session, api, store);
