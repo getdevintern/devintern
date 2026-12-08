@@ -542,7 +542,7 @@ test.skipIf(!builtCli)(
       expect(badStatus.stderr).toContain("devintern worker plans --help");
       const unknown = await worker.runCli(["worker", "plans", "show", "plan_0000", "--json"]);
       expect(unknown.exitCode).toBe(1);
-      expect(singleJson(unknown)).toEqual({
+      expect(singleJson<Record<string, unknown>>(unknown)).toEqual({
         error: "plan plan_0000 not found",
         errorCode: "not_found",
         nextSteps: [expect.objectContaining({ id: "list-plans" })],
