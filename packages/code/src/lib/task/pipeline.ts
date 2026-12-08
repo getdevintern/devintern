@@ -3,7 +3,7 @@ import { basename, join } from "path";
 import { UsageLimitError } from "@devintern/agent-harness";
 import { isMarkdownFilePath } from "@devintern/task-trackers";
 import { runAnalysisWithFallback } from "../agent/analysis-mode";
-import { runClarityCheck } from "../agent/clarity";
+import { postClarityComment, runClarityCheck } from "../agent/clarity";
 import { resolveExecutionPreferences } from "../agent/execution-preferences";
 import type { EffectiveExecutionPreferences } from "../agent/execution-preferences";
 import type { readImplementationReport } from "../agent/implementation-report";
@@ -146,7 +146,9 @@ async function runFeasibilityCheck(input: FeasibilityCheckInput): Promise<void> 
           `\n⚠️  Task ${workflowKey} failed clarity assessment but continuing with batch processing...`,
         );
       } else {
-        await reportAgentSessionNeedsDetails(assessment);
+        if (!(await reportAgentSessionNeedsDetails(assessment)) && !options.skipComments) {
+          await postClarityComment(tracker, workflowKey, assessment);
+        }
         await finishTaskRun("abandoned", "failed feasibility assessment", {
           failure: { outcomeClass: "agent", stage: "feasibility" },
         });

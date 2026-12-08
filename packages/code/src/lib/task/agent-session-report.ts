@@ -199,19 +199,23 @@ export async function reportAgentSessionUnassessed(
 /**
  * The issue is not ready: ask for what is missing, which ends the session, so
  * the run's outcome adds no error after the question.
+ *
+ * @returns False when a session's question did not post, so the caller must put
+ *   the missing details elsewhere
  */
 export async function reportAgentSessionNeedsDetails(
   assessment: ClarityAssessment,
   deps: AgentSessionReportDeps = {},
-): Promise<void> {
+): Promise<boolean> {
+  let lost = false;
   await withActiveSession(deps, async (session, api, store) => {
+    lost = true;
     store.settle(session.sessionId);
     await cancelSessionPlan(store, api, session.sessionId);
-    await api.post(session.sessionId, {
-      type: "elicitation",
-      body: formatMissingDetails(session.taskKey, assessment),
-    });
+    const body = formatMissingDetails(session.taskKey, assessment);
+    lost = (await api.post(session.sessionId, { type: "elicitation", body })) === false;
   });
+  return !lost;
 }
 
 /** The agent is about to implement the delegated issue. */

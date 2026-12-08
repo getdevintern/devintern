@@ -33,7 +33,7 @@ let savedContext: Pick<typeof runContext, "options" | "resolvedAgent">;
 let activities: Activity[];
 let plans: string[][];
 let comments: ClarityAssessment[];
-let refuse: "plan" | "thought" | undefined;
+let refuse: "plan" | "thought" | "elicitation" | undefined;
 let spies: Array<{ mockRestore(): void }>;
 
 /** Records what reaches Linear's GraphQL API. */
@@ -48,7 +48,7 @@ async function fakeLinear(_url: unknown, init?: RequestInit): Promise<Response> 
     plans.push(input.plan.map((step) => step.status));
     return Response.json({ data: { agentSessionUpdate: { success: true } } });
   }
-  if (refuse === "thought" && input.content.type === "thought") return refused();
+  if (refuse === input.content?.type) return refused();
   activities.push(input);
   return Response.json({ data: { agentActivityCreate: { success: true } } });
 }
@@ -256,11 +256,33 @@ describe("feasibility assessment", () => {
     expect(activities).toEqual([]);
   });
 
+  test("an issue that is not ready and has no session is commented once", async () => {
+    spies.push(spyOn(process, "exit").mockImplementation((() => {}) as typeof process.exit));
+    await assess({ isImplementable: false, clarityScore: 2 });
+    expect(comments).toHaveLength(1);
+  });
+
   test("falls back to a comment when Linear refuses the thought", async () => {
     openSession();
     refuse = "thought";
     await assess({});
     expect(comments).toHaveLength(1);
+  });
+
+  test("comments the missing details when Linear refuses the elicitation", async () => {
+    openSession();
+    refuse = "elicitation";
+    spies.push(spyOn(process, "exit").mockImplementation((() => {}) as typeof process.exit));
+
+    await assess({
+      isImplementable: false,
+      clarityScore: 2,
+      recommendations: ["Name the columns"],
+    });
+
+    expect(comments).toHaveLength(1);
+    expect(comments[0]?.recommendations).toEqual(["Name the columns"]);
+    expect(sessionStatus()).toBe("settled");
   });
 
   test("an issue that is not ready ends with an elicitation", async () => {
