@@ -23,10 +23,12 @@ import {
   listHarnesses,
   parseAgentEffort,
 } from "@devintern/agent-harness";
+import { dirname } from "path";
 
 import type { AgentSelection } from "../agent/selection";
 import { evaluateDependencyGate, findDependencyCycle } from "../dependencies/gate";
 import type { DependencyMode } from "../dependencies/gate";
+import { injectedAttachmentsDir } from "../state/injected-task-files";
 import type {
   InjectedTask,
   InjectedTaskStore,
@@ -38,6 +40,7 @@ import {
   dependencySupportError,
   MAX_INJECTED_BODY_CHARS,
   rewriteInjectedTaskFile,
+  writeTaskAttachments,
 } from "./injected-enqueue";
 
 /** Upper bound on one dependency key (matches the dashboard request parser). */
@@ -362,6 +365,16 @@ export function updateInjectedTask(
   return report;
 }
 
+/**
+ * A replacement body with the task's files, as at enqueue: new chat uploads it
+ * names are copied, and files already attached stay listed.
+ */
+function attachedBody(task: InjectedTask, body: string): string {
+  // Prompts live in `<workspace>/injected/` (see `injectedTasksDir`).
+  const workspaceDir = dirname(dirname(task.taskFile));
+  return writeTaskAttachments(workspaceDir, injectedAttachmentsDir(task.taskFile), { body });
+}
+
 /** Validate and write one edit (runs inside the caller's transaction). */
 function applyEdit(
   store: InjectedTaskStore,
@@ -394,6 +407,7 @@ function applyEdit(
     edit.dependsOn !== undefined ? gateState(store, task.repo, edit) : undefined;
   const result = store.updatePending(taskKey, {
     ...edit,
+    ...(edit.body !== undefined ? { body: attachedBody(task, edit.body) } : {}),
     ...(dependencyState !== null && dependencyState !== undefined
       ? {
           dependencyState: dependencyState.state,

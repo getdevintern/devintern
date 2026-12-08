@@ -24,6 +24,8 @@ A plan belongs to the workspace, not to a chat. A dashboard chat and a terminal 
 
 Open **Orchestrator** in the dashboard, describe the work under **What should the orchestrator do?**, and press **Plan it**. The [dashboard assistant](dashboard-assistant.md) opens a new chat with your request and proposes the plan, or a single task if that is all the work needs. This needs the assistant set up and `admin` access.
 
+To plan from a spec or design document, [attach it](dashboard-assistant.md#attach-files) to your request. The tasks whose brief or contract names the file get a copy of it.
+
 You can also ask a coding agent connected to [`devintern mcp`](agent-skills.md#delegate-tasks-through-mcp) to plan the work. Either way, the agent calls `propose_plan`, which stores a **draft** and returns the plan id and any warnings. Nothing runs yet. Without MCP, `devintern worker plans propose --file plan.json` (or `--file -`) takes the same JSON object.
 
 A plan is rejected when a repo is not registered, a dependency names an unknown task, the dependencies form a cycle, or a brief is over the 20,000-character limit once the contract is appended. These warnings do not block the plan, but fix them when you can:
