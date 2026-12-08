@@ -1,0 +1,234 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
+
+import {
+  getWorkerFailover,
+  harnessRunBlockedUntil,
+  resetWorkerFailover,
+  runHarnessForRecording,
+  runWithFailover,
+  startWorkerFailover,
+} from "../src/lib/worker/failover";
+import { HARNESS_CHAIN_ENV, resolveAgentModel } from "../src/lib/agent/model";
+import { automationRunEnv } from "../src/lib/automation/acquirer";
+import { spawnAutomationProcess } from "../src/lib/automation/automation-process";
+import {
+  HARNESS_UNAVAILABLE_EXIT_CODE,
+  USAGE_LIMIT_EXIT_CODE,
+} from "../src/lib/worker/usage-limit-protocol";
+import { findRepo, parseWorkspaceConfig } from "../src/lib/workspace/config";
+import { buildRepoRunEnv, buildTeamTaskEnv } from "../src/lib/workspace/env";
+import {
+  automationHarnessBlockedUntil,
+  sourceHarnessBlockedUntil,
+} from "../src/lib/workspace/repo-harness";
+
+/** A repo's or team's own `AGENT_HARNESS` against a `claude-code` worker. */
+
+const CONFIG = parseWorkspaceConfig(`
+[defaults]
+tracker = "markdown"
+task_query = "is:open"
+
+[[teams]]
+name = "codex-team"
+tracker = "github"
+  [teams.env]
+  AGENT_HARNESS = "codex"
+
+[[repos]]
+name = "own"
+remote = "git@github.com:acme/own.git"
+  [repos.env]
+  AGENT_HARNESS = "opencode"
+
+[[repos]]
+name = "chained"
+remote = "git@github.com:acme/chained.git"
+  [repos.env]
+  AGENT_HARNESS = "opencode,claude-code"
+
+[[repos]]
+name = "plain"
+remote = "git@github.com:acme/plain.git"
+
+[[repos]]
+name = "file"
+remote = "git@github.com:acme/file.git"
+env_file = "env/file.env"
+
+[[routing.rules]]
+repo = "plain"
+labels = ["plain"]
+`);
+
+const HOUR = 3_600_000;
+let workspaceDir: string;
+let savedHarness: string | undefined;
+
+beforeEach(async () => {
+  savedHarness = process.env.AGENT_HARNESS;
+  process.env.AGENT_HARNESS = "claude-code";
+  workspaceDir = mkdtempSync(join(tmpdir(), "repo-harness-"));
+  mkdirSync(join(workspaceDir, "env"));
+  writeFileSync(
+    join(workspaceDir, ".env"),
+    "AGENT_HARNESS=claude-code\nAGENT_MODEL=opus\nAGENT_CLI_PATH=/opt/claude\n",
+  );
+  writeFileSync(
+    join(workspaceDir, "env", "file.env"),
+    "AGENT_HARNESS=opencode\nAGENT_MODEL=some/model\n",
+  );
+  await startWorkerFailover({ checkInstalled: false, sandboxName: "none", log: () => {} });
+});
+
+afterEach(() => {
+  resetWorkerFailover();
+  if (savedHarness === undefined) delete process.env.AGENT_HARNESS;
+  else process.env.AGENT_HARNESS = savedHarness;
+  rmSync(workspaceDir, { recursive: true, force: true });
+});
+
+const repo = (name: string) => findRepo(CONFIG, name)!;
+const runEnv = (name: string, agentSelection?: { harness: string }) =>
+  buildRepoRunEnv(repo(name), undefined, workspaceDir, { agentSelection });
+
+async function spawned(
+  env: Record<string, string | undefined>,
+  exits: number[] = [0],
+  harnessPin?: string,
+) {
+  const seen: Record<string, string | undefined>[] = [];
+  const result = await runWithFailover(
+    async (child) => {
+      seen.push(child);
+      return exits[seen.length - 1] ?? 0;
+    },
+    env,
+    harnessPin ? { harnessPin } : {},
+  );
+  return { result, seen, harnesses: seen.map((child) => child.AGENT_HARNESS) };
+}
+
+function withModelEnv<T>(env: Record<string, string | undefined>, read: () => T): T {
+  const keys = ["AGENT_MODEL", "AGENT_HARNESS", HARNESS_CHAIN_ENV];
+  const saved = keys.map((key) => [key, process.env[key]] as const);
+  const apply = (entries: ReadonlyArray<readonly [string, string | undefined]>) => {
+    for (const [key, value] of entries) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  };
+  apply(keys.map((key) => [key, env[key]] as const));
+  try {
+    return read();
+  } finally {
+    apply(saved);
+  }
+}
+
+describe("repo AGENT_HARNESS", () => {
+  test("runs the repo's harness without the workspace model or CLI path", async () => {
+    const { result, seen } = await spawned(runEnv("own"));
+    expect(result).toBe("ok");
+    expect(seen[0]!.AGENT_HARNESS).toBe("opencode");
+    expect(seen[0]![HARNESS_CHAIN_ENV]).toBe("opencode");
+    expect(seen[0]!.AGENT_MODEL).toBeUndefined();
+    expect(seen[0]!.AGENT_CLI_PATH).toBeUndefined();
+  });
+
+  test("keeps the model set by the same layer", async () => {
+    const { seen } = await spawned(runEnv("file"));
+    expect(seen[0]!.AGENT_HARNESS).toBe("opencode");
+    expect(withModelEnv(seen[0]!, () => resolveAgentModel("opencode"))).toBe("some/model");
+  });
+
+  test("a team layer counts too", async () => {
+    const team = CONFIG.teams[0]!;
+    const env = buildTeamTaskEnv(repo("plain"), team, workspaceDir);
+    expect((await spawned(env)).harnesses).toEqual(["codex"]);
+  });
+
+  test("fails over within the repo chain", async () => {
+    const { result, seen, harnesses } = await spawned(runEnv("chained"), [USAGE_LIMIT_EXIT_CODE]);
+    expect(result).toBe("ok");
+    expect(harnesses).toEqual(["opencode", "claude-code"]);
+    // The claude path belongs to the workspace primary, not to this chain.
+    expect(seen[1]!.AGENT_CLI_PATH).toBeUndefined();
+    expect(getWorkerFailover()!.limitedUntil("opencode")).not.toBeNull();
+    expect(runHarnessForRecording(undefined, runEnv("chained"))).toBe("claude-code");
+  });
+
+  test("defers a fully limited repo chain instead of using the worker chain", async () => {
+    getWorkerFailover()!.setLimit("opencode", Date.now() + HOUR);
+    const { result, seen } = await spawned(runEnv("own"));
+    expect(result).toBe("deferred");
+    expect(seen).toEqual([]);
+    expect(harnessRunBlockedUntil(runEnv("own"))).toBeGreaterThan(Date.now());
+    expect(getWorkerFailover()!.activeName).toBe("claude-code");
+  });
+
+  test("a start failure cools down the repo harness only", async () => {
+    const { result } = await spawned(runEnv("own"), [HARNESS_UNAVAILABLE_EXIT_CODE]);
+    expect(result).toBe("deferred");
+    expect(getWorkerFailover()!.allExhausted()).toBe(false);
+    expect((await spawned(runEnv("own"))).seen).toEqual([]);
+  });
+
+  test("runs while the worker chain is exhausted", async () => {
+    getWorkerFailover()!.setLimit("claude-code", Date.now() + HOUR);
+    expect((await spawned(runEnv("own"))).harnesses).toEqual(["opencode"]);
+    expect((await spawned(runEnv("plain"))).seen).toEqual([]);
+    expect(sourceHarnessBlockedUntil(CONFIG, workspaceDir)).toBeUndefined();
+  });
+
+  test("an explicit pin beats the repo value", async () => {
+    const env = runEnv("own", { harness: "codex" });
+    expect((await spawned(env, [0], "codex")).harnesses).toEqual(["codex"]);
+    expect((await spawned(env)).harnesses).toEqual(["claude-code"]);
+  });
+
+  test("a repo without an override follows the worker chain unchanged", async () => {
+    const env = runEnv("plain");
+    const { seen } = await spawned(env);
+    expect(seen[0]!.AGENT_HARNESS).toBe("claude-code");
+    expect(seen[0]!.AGENT_MODEL).toBe("opus");
+    expect(seen[0]!.AGENT_CLI_PATH).toBe("/opt/claude");
+    expect(runHarnessForRecording(undefined, env)).toBe("claude-code");
+    expect(runHarnessForRecording(undefined, runEnv("own"))).toBe("opencode");
+  });
+});
+
+describe("automation on a repo with its own harness", () => {
+  const automation = { id: "nightly", repo: "own", prompt: "x", openPr: false };
+
+  test("spawns the repo harness", async () => {
+    const run = spawnAutomationProcess(
+      process.execPath,
+      ["-e", 'process.exit(process.env.AGENT_HARNESS === "opencode" ? 0 : 1)'],
+      { cwd: workspaceDir, env: automationRunEnv(automation as never, runEnv("own")) },
+    );
+    expect(await run.completion).toBe(true);
+  });
+
+  test("is gated on the repo chain", async () => {
+    const gate = () => automationHarnessBlockedUntil(CONFIG, workspaceDir, automation as never);
+    getWorkerFailover()!.setLimit("claude-code", Date.now() + HOUR);
+    expect(gate()).toBeNull();
+    getWorkerFailover()!.setLimit("opencode", Date.now() + HOUR);
+    expect(gate()).toBeGreaterThan(Date.now());
+  });
+
+  test("defers on its own harness when the repo chain is limited mid-run", async () => {
+    const run = spawnAutomationProcess(
+      process.execPath,
+      ["-e", `process.exit(${USAGE_LIMIT_EXIT_CODE})`],
+      { cwd: workspaceDir, env: runEnv("own") },
+    );
+    expect(await run.completion).toBe(false);
+    expect(run.deferral?.()?.harness).toBe("opencode");
+    expect(getWorkerFailover()!.allExhausted()).toBe(false);
+  });
+});

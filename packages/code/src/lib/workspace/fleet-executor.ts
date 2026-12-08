@@ -8,13 +8,14 @@ import type { PickupGate } from "../worker/schedule";
 import type { WebhookQueue } from "../state/webhook-queue";
 import type { WorkerState } from "../state/worker-state";
 import type { RoutingSkipStore } from "./state";
-import { getWorkerFailover, harnessChainBlockedUntil } from "../worker/failover";
+import { getWorkerFailover } from "../worker/failover";
 import { createTaskSupervisor, JobNotStartedError } from "../worker/supervisor";
 import { hostMemorySupervisorOptions } from "../worker/host-memory";
 import type { TaskSupervisor } from "../worker/supervisor";
 import { findRepo, findTeam, resolveWorkspacePipelinePath } from "./config";
 import type { RepoConfig, TeamConfig, WorkspaceConfig } from "./config";
 import { buildRepoRunEnv, buildTeamTaskEnv } from "./env";
+import { repoHarnessWait, sourceHarnessBlockedUntil } from "./repo-harness";
 import { effectiveRoutingRules, routeTask, routeTaskWithRules, toRoutableTask } from "./router";
 import type { RoutableTask } from "./router";
 import { RUN_ORIGIN_ENV } from "../observability/analytics";
@@ -336,7 +337,9 @@ export function createWorkspaceTaskAcquirer(deps: WorkspaceTaskAcquirerDeps): Ta
     executeTask,
     capacity,
     verbose,
-    harnessBlockedUntil: deps.harnessBlockedUntil ?? (() => harnessChainBlockedUntil()),
+    harnessBlockedUntil:
+      deps.harnessBlockedUntil ??
+      (() => sourceHarnessBlockedUntil(config, deps.workspaceDir, team)),
     isTaskActionedUnchanged: deps.isTaskActionedUnchanged
       ? (task) => deps.isTaskActionedUnchanged!(task.key, task.updated)
       : undefined,
@@ -512,6 +515,11 @@ export function createGatedFleetTaskExecutor(
       hostMemorySupervisorOptions(),
     );
 
+  const unpinnedRunBlocked = (repo: RepoConfig, team: TeamConfig | undefined): boolean => {
+    const ownWait = repoHarnessWait(repo, team, workspaceDir);
+    return ownWait === undefined ? isHarnessExhausted() : ownWait !== null;
+  };
+
   return async (taskKey, routable) => {
     // Read per run: live config reloads must apply to subsequent work.
     // Explicit overrides can also be factories (dashboard retries prepend
@@ -562,11 +570,12 @@ export function createGatedFleetTaskExecutor(
     // leak one disposable worktree per tick until the limit window ends.
     // A pinned run never fails over, so only its own harness's window matters:
     // a limited pin defers even when the chain is free, and a free pin runs
-    // even when the chain is exhausted.
+    // even when the chain is exhausted. A repo/team chain is judged likewise.
     const pinnedHarness = options.agentSelection?.harness;
-    if (pinnedHarness ? harnessLimitedUntil(pinnedHarness) !== null : isHarnessExhausted()) {
-      return "deferred";
-    }
+    const blocked = pinnedHarness
+      ? harnessLimitedUntil(pinnedHarness) !== null
+      : unpinnedRunBlocked(repo, team ?? options.credentialTeam);
+    if (blocked) return "deferred";
 
     let stackedOn: StackBase | undefined;
     if (options.dependencyGate) {

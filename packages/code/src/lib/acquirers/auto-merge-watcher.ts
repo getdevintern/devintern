@@ -104,7 +104,7 @@ export interface AutoMergeWatcherOptions {
   runStore?: Pick<RunStore, "createRun" | "finishRun" | "discardRun"> &
     Partial<Pick<RunStore, "startStep">>;
   /** Harness recorded on runs; undefined when no agent review can run. */
-  harness?: () => string | undefined;
+  harness?: (repo: string) => string | undefined;
   /**
    * Fingerprint of the effective policy for a repo. Part of the decision
    * key, so a policy change re-evaluates PRs decided under the old one.
@@ -918,7 +918,7 @@ export class AutoMergeWatcherAcquirer implements Acquirer {
     const { runStore } = this.options;
     if (!runStore) return null;
     try {
-      const harness = this.options.harness?.();
+      const harness = this.options.harness?.(repo);
       return runStore.createRun({
         origin: "auto_merge",
         repo,

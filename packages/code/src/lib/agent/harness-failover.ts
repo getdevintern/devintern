@@ -288,10 +288,13 @@ export class HarnessFailover {
    * @returns What the failover decided.
    */
   reportHarnessUnavailable(untilMs: number, harness: string = this.activeName): FailoverOutcome {
-    const from = this.entries.find((entry) => entry.name === harness) ?? this.active;
+    const from = this.entries.find((entry) => entry.name === harness);
     const previous = this.active;
-    const existing = this.unavailable.get(from.name) ?? 0;
-    this.unavailable.set(from.name, Math.max(existing, untilMs));
+    const existing = this.unavailable.get(harness) ?? 0;
+    this.unavailable.set(harness, Math.max(existing, untilMs));
+    // A repo's own chain can name a harness outside this one: cool it down
+    // without moving this chain.
+    if (!from) return { kind: "stayed", entry: previous.name, untilMs };
 
     const target = this.selectAvailable();
     if (!target) {
@@ -399,11 +402,24 @@ export class HarnessFailover {
    * becomes usable when the later of its two windows ends.
    */
   availableAtMs(): number | null {
-    if (!this.noneAvailable()) return null;
+    return this.usableAtMs(this.entries.map((entry) => entry.name));
+  }
+
+  /**
+   * First of `names` that is neither limited nor unavailable. The names need
+   * not be in this chain: windows and cooldowns are keyed by harness name.
+   */
+  selectFrom(names: readonly string[]): string | undefined {
+    return names.find((name) => !this.isLimited(name) && !this.isUnavailable(name));
+  }
+
+  /** {@link availableAtMs} for any list of harness names. */
+  usableAtMs(names: readonly string[]): number | null {
+    if (this.selectFrom(names) !== undefined) return null;
     const nowMs = this.now();
-    const usableAt = this.entries.map((entry) => {
-      const limit = this.limited.get(entry.name) ?? 0;
-      const cooldown = this.unavailable.get(entry.name) ?? 0;
+    const usableAt = names.map((name) => {
+      const limit = this.limited.get(name) ?? 0;
+      const cooldown = this.unavailable.get(name) ?? 0;
       return Math.max(limit, cooldown, nowMs);
     });
     return Math.min(...usableAt);
