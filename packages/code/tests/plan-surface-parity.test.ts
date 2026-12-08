@@ -24,6 +24,7 @@ setDefaultTimeout(30_000);
  */
 const EXEMPT: Readonly<Record<string, string>> = {
   get_plan: "covered by the read command `plans show`",
+  list_plans: "covered by the read command `plans`",
 };
 
 const WORKSPACE_TOML = `[workspace]
@@ -86,14 +87,18 @@ async function cliAction(action: PlanActionName, args: string[], stdin = "") {
   return { failed: exitCode !== 0, body: JSON.parse(stdout.join("")) };
 }
 
-/** `devintern worker plans show <planId> --json`. */
-function cliShow(planId: string) {
+/** `devintern worker plans [show <planId>] --json`. */
+function cliRead(args: string[]) {
   let stdout = "";
-  const exitCode = runWorkerReadCommand("plans", ["show", planId, "--json", "--workspace", dir], {
+  const exitCode = runWorkerReadCommand("plans", [...args, "--json", "--workspace", dir], {
     stdout: (text) => (stdout += text),
     stderr: () => {},
   });
   return { failed: exitCode !== 0, body: JSON.parse(stdout) };
+}
+
+function cliShow(planId: string) {
+  return cliRead(["show", planId]);
 }
 
 /** A document with its plan ids and timestamps blanked. */
@@ -109,8 +114,9 @@ describe("plan operations on MCP and the CLI", () => {
   test("every MCP plan tool has a `worker plans` subcommand or an exemption", async () => {
     const tools = (await client.listTools()).tools
       .map((tool) => tool.name)
-      .filter((name) => name.endsWith("_plan") || name.includes("_plan_"));
+      .filter((name) => /(^|_)plans?(_|$)/.test(name));
     expect(tools).toContain("propose_plan");
+    expect(tools).toContain("list_plans");
 
     const missing = tools.filter(
       (tool) => !PLAN_ACTION_BY_OPERATION.has(tool) && !Object.hasOwn(EXEMPT, tool),
@@ -121,7 +127,7 @@ describe("plan operations on MCP and the CLI", () => {
     expect({ missing, stale }).toEqual({ missing: [], stale: [] });
   });
 
-  test("propose and get return the same documents", async () => {
+  test("propose, get and list return the same documents", async () => {
     const viaMcp = await mcp("propose_plan", PLAN);
     const viaCli = await cliAction("propose", ["--file", "-"], JSON.stringify(PLAN));
     expect([viaMcp.failed, viaCli.failed]).toEqual([false, false]);
@@ -137,6 +143,11 @@ describe("plan operations on MCP and the CLI", () => {
       expect([got.failed, shown.failed]).toEqual([false, false]);
       expect(shown.body).toEqual(got.body);
     }
+    const listed = await mcp("list_plans", {});
+    const cliListed = cliRead([]);
+    expect([listed.failed, cliListed.failed]).toEqual([false, false]);
+    expect(listed.body.plans).toHaveLength(2);
+    expect(cliListed.body).toEqual(listed.body);
     // And what each surface stored is the same plan.
     expect(comparable(cliShow(cliPlanId).body)).toEqual(comparable(cliShow(mcpPlanId).body));
   });
