@@ -246,6 +246,9 @@ function event(
 }
 
 test("the timeline shows supervisor actions with their reasons", () => {
+  expect(
+    describeEvent(event("supervisor_accept_verdict", { localId: "api", reason: "report has it" })),
+  ).toBe("Supervisor accepted the review gaps of api — report has it");
   expect(describeEvent(event("supervisor_retry", { localId: "api", reason: "flaky stub" }))).toBe(
     "Supervisor retried api — flaky stub",
   );
