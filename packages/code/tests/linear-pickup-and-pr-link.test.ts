@@ -223,8 +223,12 @@ describe("pull request attachment", () => {
       });
 
     await adopt("feature/unrelated");
+    await adopt("feature/dan-70");
+    await adopt("feature/jordan-7");
     expect(sent("AttachmentLinkGitHubPR")).toEqual([]);
     await adopt("feature/dan-7");
     expect(sent("AttachmentLinkGitHubPR")).toHaveLength(1);
+    await adopt("feature/dan-7-attempt-2");
+    expect(sent("AttachmentLinkGitHubPR")).toHaveLength(2);
   });
 });

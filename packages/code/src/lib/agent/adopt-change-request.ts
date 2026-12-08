@@ -16,6 +16,7 @@ import { spawnSync } from "child_process";
 import type { ChangeRequestIdentity } from "../code-host/provider";
 import { PRManager } from "../code-host/manager";
 import { parsePrLabels } from "../code-host/shared";
+import { escapeRegExp } from "../report/redact";
 import { recordAgentPrFromUrl } from "../state/worker-state";
 import { reportAgentSessionPullRequest } from "../task/agent-session-report";
 import { linkPullRequestToTask } from "../task/link-pull-request";
@@ -72,6 +73,18 @@ function currentBranch(cwd: string): string | undefined {
 }
 
 /**
+ * Whether a branch names the task as a whole token, so `DAN-7` matches
+ * `feature/dan-7-attempt-2` but not `feature/dan-70`.
+ *
+ * @param branch - Git branch name.
+ * @param taskKey - The tracker's own task key.
+ */
+function branchNamesTask(branch: string, taskKey: string): boolean {
+  const key = escapeRegExp(taskKey);
+  return new RegExp(`(^|[^a-z0-9])${key}($|[^a-z0-9])`, "i").test(branch);
+}
+
+/**
  * Label and register an agent-created change request after a failed run.
  *
  * Best-effort: every failure is logged and swallowed, because this runs on the
@@ -110,7 +123,7 @@ export async function adoptAgentCreatedChangeRequest(
     // Only a branch named after the ticket: a run can fail while the checkout
     // is still on an unrelated branch with its own pull request.
     const { ticket } = options;
-    if (ticket && branch.toLowerCase().includes(ticket.taskKey.toLowerCase())) {
+    if (ticket && branchNamesTask(branch, ticket.taskKey)) {
       await linkPullRequestToTask({ ...ticket, url: identity.webUrl });
     }
 
