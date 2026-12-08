@@ -124,7 +124,7 @@ describe("parseNonInteractiveInitArgs", () => {
     expect(parsed).toMatchObject({ ok: false, json: true });
   });
 
-  test("--sign-in takes an OAuth provider or an email address", () => {
+  test("--sign-in takes an OAuth provider, email, or an email address", () => {
     expect(parseNonInteractiveInitArgs(["--sign-in", "github"])).toMatchObject({
       ok: true,
       args: { signIn: { method: "github" } },
@@ -137,12 +137,12 @@ describe("parseNonInteractiveInitArgs", () => {
       ok: true,
       args: { signIn: { method: "email", email: "me@acme.test" } },
     });
-    for (const bad of [
-      ["--sign-in", "email"],
-      ["--sign-in"],
-      ["--sign-in", "--json"],
-      ["--sign-in", "facebook"],
-    ]) {
+    // The email sign-in page asks for the address.
+    expect(parseNonInteractiveInitArgs(["--sign-in", "email"])).toMatchObject({
+      ok: true,
+      args: { signIn: { method: "email" } },
+    });
+    for (const bad of [["--sign-in"], ["--sign-in", "--json"], ["--sign-in", "facebook"]]) {
       const parsed = parseNonInteractiveInitArgs(bad);
       expect(parsed.ok).toBe(false);
       if (!parsed.ok) expect(parsed.error).toContain("--sign-in");

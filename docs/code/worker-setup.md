@@ -4,7 +4,7 @@ sidebarLabel: "Worker Headless Setup"
 description: "Use when setting up the worker non-interactively with flags (coding agents, scripts, SSH) or signing in to the Worker Pilot on a host without a terminal."
 section: "Automation"
 order: 2.1
-dateModified: 2026-12-07
+dateModified: 2026-12-08
 ---
 
 # Worker Setup Without a Terminal
@@ -44,7 +44,7 @@ devintern worker login --complete '<address>' --json   # signs in, pairs the rel
 | `--remove-env-file` | off                | Delete the `--env-file` once its values are saved. Never deleted when the command fails |
 | `--create-label`    | off                | Create the `devintern` label if the tracker lacks it (`github`, `gitlab`). Without it, a missing label is only a warning; setup never creates one on its own |
 | `--yes`             | off                | Update an existing `workspace.toml`: only the tracker, query, and repository named by the flags change. Not needed to re-run with the same flags |
-| `--sign-in <method>` | off               | If nobody is signed in, start the sign-in without waiting: `github`, `google`, `x`, or your email address. The output carries the address to open |
+| `--sign-in <method>` | off               | If nobody is signed in, start the sign-in without waiting: `github`, `google`, `x`, or `email`. The output carries the address to open |
 | `--start`           | off                | Install and start the background service when the checks pass. When only signing in is left, the completing `worker login` does it. Cannot be combined with `--no-service` |
 | `--no-relay`        | off                | Leave relay pairing out: no `connect` next step, and the completing `worker login` skips pairing |
 | `--json`            | off                | Print one JSON document on stdout instead of text                                                     |
@@ -120,7 +120,7 @@ Every `nextSteps` entry has `id`, `message`, and `command`, plus `url` when a pe
 The Worker Pilot belongs to your DevIntern account, so the worker host needs a sign-in even when nobody sits at it. Start it with `--no-wait`, open the printed address in any browser, and finish on the worker host:
 
 ```bash
-devintern worker login github --no-wait          # or google, x, email you@company.com; add --json for a document
+devintern worker login github --no-wait          # or google, x, email; add --json for a document
 devintern worker login --complete 'http://127.0.0.1:17865/auth/callback?code=...'
 ```
 

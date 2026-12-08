@@ -8,7 +8,8 @@ import {
   parsePastedCallback,
 } from "./auth-callback";
 import type { AuthCallbackServer } from "./auth-callback";
-import { loginMethodLabel, promptForEmail, watchStdinLines } from "./login-provider";
+import { createEmailSignInLink } from "./email-link";
+import { loginMethodLabel, watchStdinLines } from "./login-provider";
 import type { ResolvedLogin, OAuthProvider } from "./login-provider";
 import {
   PENDING_LOGIN_TTL_MS,
@@ -38,7 +39,6 @@ export {
   loginMethodLabel,
   oauthProviderLabel,
   parseOAuthProvider,
-  promptForEmail,
   promptForLoginMethod,
   promptForOAuthProvider,
   resolveLogin,
@@ -168,6 +168,9 @@ function describeWait(ms: number): string {
  * its host is not devintern.com; say so wherever the address is shown.
  */
 const SIGN_IN_LINK_NOTE = "(DevIntern sign-in, hosted by our sign-in provider Supabase)";
+
+/** The email sign-in page is on devintern.com; the emailed link starts at Supabase. */
+const EMAIL_LINK_NOTE = "(on devintern.com)";
 
 const PASTE_CALLBACK_HINT = [
   "Signing in from another machine? When the browser ends on a 127.0.0.1 page that",
@@ -300,7 +303,7 @@ async function exchangeCodeAndPersist(
 }
 
 /**
- * Print how to complete browser OAuth when the CLI has no local GUI (SSH/mosh).
+ * Print how to complete a browser sign-in when the CLI has no local GUI (SSH/mosh).
  *
  * Pasting the address the laptop browser lands on works everywhere, including
  * mosh. SSH can instead LocalForward the fixed callback port so the laptop
@@ -309,7 +312,7 @@ async function exchangeCodeAndPersist(
 function printRemoteLoginHints(
   onStatus: (message: string) => void,
   port: number,
-  url: string,
+  start: BrowserSignInStart,
   acceptPaste: boolean,
 ): void {
   const tunnel = `ssh -N -L ${port}:127.0.0.1:${port} user@this-host`;
@@ -317,8 +320,8 @@ function printRemoteLoginHints(
     [
       "Remote shell detected (SSH/mosh): a browser on this host will not complete login.",
       "",
-      `Open this sign-in link in your laptop browser ${SIGN_IN_LINK_NOTE}:`,
-      url,
+      `Open this ${start.linkName} in your laptop browser ${start.linkNote}:`,
+      start.url,
       "",
       ...(acceptPaste
         ? [
@@ -331,6 +334,74 @@ function printRemoteLoginHints(
       `  ${tunnel}`,
     ].join("\n"),
   );
+}
+
+/** A browser sign-in, started for a given local callback address. */
+interface BrowserSignInStart {
+  /** Address to open in a browser. */
+  url: string;
+  /** Client holding the PKCE verifier that redeems the callback code. */
+  client: ReturnType<typeof createSupabaseClient>;
+  /** "GitHub", "Google", "X", or "email". */
+  label: string;
+  /** What the address is, for messages ("sign-in link", "email sign-in page"). */
+  linkName: string;
+  /** Where the address points, shown next to it. */
+  linkNote: string;
+  /** How long to wait for the callback. */
+  timeoutMs: number;
+  /** Shown while waiting, before the time limit. */
+  waitingText: string;
+}
+
+/**
+ * Open (or print) a sign-in address, then wait for the browser to land on the
+ * local callback or for its address to be pasted, and save the session.
+ */
+async function loginInBrowser(
+  config: SupabaseAuthConfig,
+  begin: (redirectTo: string) => Promise<BrowserSignInStart>,
+  hooks?: LoginHooks,
+): Promise<AuthenticatedUser> {
+  const openUrl = hooks?.openUrl ?? openBrowser;
+  const onStatus = hooks?.onStatus ?? console.log;
+  const acceptPaste = acceptsPastedCallback(hooks);
+  const remote = isRemoteCliSession();
+  const callbackPort = resolveAuthCallbackPort();
+  const callback = await createAuthCallbackServer(
+    callbackPort === undefined ? {} : { port: callbackPort },
+  );
+
+  let stopPaste = () => {};
+  try {
+    const start = await begin(callback.redirectTo);
+    if (remote) {
+      printRemoteLoginHints(onStatus, callback.port, start, acceptPaste);
+    } else if (!hooks?.openUrl && !canOpenBrowser()) {
+      // Headless host without SSH: nothing to launch, so just print the address.
+      onStatus(`Open this address in a browser to sign in with ${start.label}:\n${start.url}`);
+      if (acceptPaste) onStatus(PASTE_CALLBACK_HINT);
+    } else {
+      onStatus(`Opening ${start.label} login in your browser...`);
+      onStatus(`If the browser does not open, visit this link ${start.linkNote}:\n${start.url}`);
+      try {
+        await openUrl(start.url);
+      } catch (error) {
+        onStatus(
+          `Could not open the browser automatically (${(error as Error).message}). Open the URL above.`,
+        );
+        if (acceptPaste) onStatus(PASTE_CALLBACK_HINT);
+      }
+    }
+    stopPaste = watchLoginInput(callback, onStatus, acceptPaste, hooks?.skipCommand);
+    onStatus(`${start.waitingText} (up to ${describeWait(start.timeoutMs)})...`);
+
+    const code = await callback.waitForCode(start.timeoutMs);
+    return await exchangeCodeAndPersist(config, start.client, code);
+  } finally {
+    stopPaste();
+    callback.stop().catch(() => {});
+  }
 }
 
 /**
@@ -346,132 +417,63 @@ export async function loginWithOAuth(
   provider: OAuthProvider,
   hooks?: LoginHooks,
 ): Promise<AuthenticatedUser> {
-  const openUrl = hooks?.openUrl ?? openBrowser;
-  const onStatus = hooks?.onStatus ?? console.log;
-  const acceptPaste = acceptsPastedCallback(hooks);
-  const client = createSupabaseClient(config);
-  const providerName = loginMethodLabel(provider);
-  const remote = isRemoteCliSession();
-  const callbackPort = resolveAuthCallbackPort();
-  const callback = await createAuthCallbackServer(
-    callbackPort === undefined ? {} : { port: callbackPort },
+  return loginInBrowser(
+    config,
+    async (redirectTo) => {
+      const client = createSupabaseClient(config);
+      const label = loginMethodLabel(provider);
+      const { data, error } = await client.auth.signInWithOAuth({
+        provider,
+        options: { redirectTo },
+      });
+      if (error) throw new Error(`Could not start ${label} login: ${error.message}`);
+      if (!data.url) throw new Error("Supabase did not return an OAuth URL.");
+      return {
+        url: data.url,
+        client,
+        label,
+        linkName: "sign-in link",
+        linkNote: SIGN_IN_LINK_NOTE,
+        timeoutMs: AUTH_CALLBACK_TIMEOUT_MS,
+        waitingText: "Waiting for authentication callback",
+      };
+    },
+    hooks,
   );
-
-  let stopPaste = () => {};
-  try {
-    const { data, error } = await client.auth.signInWithOAuth({
-      provider,
-      options: {
-        redirectTo: callback.redirectTo,
-      },
-    });
-
-    if (error) {
-      throw new Error(`Could not start ${providerName} login: ${error.message}`);
-    }
-    if (!data.url) {
-      throw new Error("Supabase did not return an OAuth URL.");
-    }
-
-    if (remote) {
-      printRemoteLoginHints(onStatus, callback.port, data.url, acceptPaste);
-    } else if (!hooks?.openUrl && !canOpenBrowser()) {
-      // Headless host without SSH: nothing to launch, so just print the address.
-      onStatus(`Open this address in a browser to sign in with ${providerName}:\n${data.url}`);
-      if (acceptPaste) onStatus(PASTE_CALLBACK_HINT);
-    } else {
-      onStatus(`Opening ${providerName} login in your browser...`);
-      onStatus(`If the browser does not open, visit this link ${SIGN_IN_LINK_NOTE}:\n${data.url}`);
-      try {
-        await openUrl(data.url);
-      } catch (error) {
-        onStatus(
-          `Could not open the browser automatically (${(error as Error).message}). Open the URL above.`,
-        );
-        if (acceptPaste) onStatus(PASTE_CALLBACK_HINT);
-      }
-    }
-    stopPaste = watchLoginInput(callback, onStatus, acceptPaste, hooks?.skipCommand);
-    onStatus(
-      `Waiting for authentication callback (up to ${describeWait(AUTH_CALLBACK_TIMEOUT_MS)})...`,
-    );
-
-    const code = await callback.waitForCode(AUTH_CALLBACK_TIMEOUT_MS);
-    return await exchangeCodeAndPersist(config, client, code);
-  } finally {
-    stopPaste();
-    callback.stop().catch(() => {});
-  }
 }
 
 /**
- * Sign in via email magic link (PKCE). Sends a link to the user's inbox;
- * clicking it completes auth through the local callback server.
+ * Sign in with an emailed link (PKCE). Opens the devintern.com email sign-in
+ * page, which asks for the address behind a captcha and has the link sent;
+ * opening the emailed link completes auth through the local callback server.
  *
  * @param config - Supabase auth configuration.
- * @param email - Optional email address; prompts interactively when omitted.
- * @returns Authenticated user after the magic link is opened.
- * @throws When email is missing, OTP send fails, the callback times out, or code exchange fails.
+ * @param email - Address to prefill on the page; the person can change it there.
+ * @returns Authenticated user after the emailed link is opened.
+ * @throws When the callback times out or the code exchange fails.
  */
 export async function loginWithEmail(
   config: SupabaseAuthConfig,
   email?: string,
   hooks?: LoginHooks,
 ): Promise<AuthenticatedUser> {
-  const onStatus = hooks?.onStatus ?? console.log;
-  const address = email?.trim() || (await promptForEmail());
-  if (!address) {
-    throw new Error("Email is required.");
-  }
-
-  const acceptPaste = acceptsPastedCallback(hooks);
-  const client = createSupabaseClient(config);
-  const remote = isRemoteCliSession();
-  const callbackPort = resolveAuthCallbackPort();
-  const callback = await createAuthCallbackServer(
-    callbackPort === undefined ? {} : { port: callbackPort },
+  return loginInBrowser(
+    config,
+    async (redirectTo) => {
+      const link = createEmailSignInLink(redirectTo, email);
+      const items = new Map([[PENDING_VERIFIER_KEY, JSON.stringify(link.codeVerifier)]]);
+      return {
+        url: link.url,
+        client: createPkceClientWithStorage(config, items),
+        label: "email",
+        linkName: "email sign-in page",
+        linkNote: EMAIL_LINK_NOTE,
+        timeoutMs: EMAIL_AUTH_CALLBACK_TIMEOUT_MS,
+        waitingText: "Enter your email on that page, then open the link we send",
+      };
+    },
+    hooks,
   );
-
-  let stopPaste = () => {};
-  try {
-    const { error } = await client.auth.signInWithOtp({
-      email: address,
-      options: {
-        emailRedirectTo: callback.redirectTo,
-      },
-    });
-
-    if (error) {
-      throw new Error(`Could not send sign-in email: ${error.message}`);
-    }
-
-    onStatus(`Sign-in link sent to ${address}.`);
-    if (acceptPaste) {
-      onStatus(
-        [
-          "Opening the link on another device or over SSH? It ends on a 127.0.0.1 page that",
-          "does not load. Copy that page's full address and paste it here, then press Enter.",
-        ].join("\n"),
-      );
-    } else if (remote) {
-      onStatus(
-        [
-          "Remote shell detected: open the email link on your laptop after tunneling:",
-          `  ssh -N -L ${callback.port}:127.0.0.1:${callback.port} user@this-host`,
-        ].join("\n"),
-      );
-    }
-    stopPaste = watchLoginInput(callback, onStatus, acceptPaste, hooks?.skipCommand);
-    onStatus(
-      `Check your email and open the link (waiting up to ${describeWait(EMAIL_AUTH_CALLBACK_TIMEOUT_MS)})...`,
-    );
-
-    const code = await callback.waitForCode(EMAIL_AUTH_CALLBACK_TIMEOUT_MS);
-    return await exchangeCodeAndPersist(config, client, code);
-  } finally {
-    stopPaste();
-    callback.stop().catch(() => {});
-  }
 }
 
 /**
@@ -527,10 +529,10 @@ function createPkceClientWithStorage(config: SupabaseAuthConfig, items: Map<stri
 /** A sign-in started with {@link startPendingLogin}. */
 export interface StartedPendingLogin {
   method: ResolvedLogin["method"];
-  /** Set for email sign-in: where the link was sent. */
+  /** Set for email sign-in when an address was given: filled in on the page. */
   email?: string;
-  /** Address to open in a browser; `null` for email (the link is in the inbox). */
-  url: string | null;
+  /** Address to open in a browser (for email, the page that sends the link). */
+  url: string;
   /** Address the browser lands on after sign-in. */
   redirectTo: string;
   /** When the pending sign-in stops being accepted (ISO 8601). */
@@ -579,12 +581,12 @@ async function reusablePendingLogin(
   if (pending.method !== resolved.method || pending.redirectTo !== redirectTo) return null;
   const email = resolved.method === "email" ? resolved.email?.trim() : undefined;
   if ((pending.email ?? undefined) !== email) return null;
-  if (resolved.method !== "email" && !pending.url) return null;
+  if (!pending.url) return null;
   if (Date.parse(pending.expiresAt) - now < PENDING_LOGIN_REUSE_MIN_REMAINING_MS) return null;
   return {
     method: pending.method,
     ...(pending.email ? { email: pending.email } : {}),
-    url: pending.url ?? null,
+    url: pending.url,
     redirectTo: pending.redirectTo,
     expiresAt: pending.expiresAt,
     reused: true,
@@ -592,8 +594,8 @@ async function reusablePendingLogin(
 }
 
 /**
- * Start a sign-in without waiting for it: build the sign-in address (or send
- * the email link), save the PKCE verifier to an owner-only pending file next
+ * Start a sign-in without waiting for it: build the sign-in address (for
+ * email, the devintern.com page that sends the link), save the PKCE verifier to an owner-only pending file next
  * to the session file, and return. {@link completePendingLogin} finishes it
  * with the address the browser lands on. No local server is started; the
  * browser's `127.0.0.1` page will not load, and that is expected.
@@ -603,10 +605,10 @@ async function reusablePendingLogin(
  * already shown, unless `options.fresh` is set.
  *
  * @param config - Supabase auth configuration.
- * @param resolved - Login method (email needs the address).
+ * @param resolved - Login method (for email, an optional address to fill in).
  * @param options - Port and clock overrides.
  * @returns The address to open and the expiry.
- * @throws When the email address is missing or Supabase rejects the request.
+ * @throws When Supabase rejects the OAuth request.
  */
 export async function startPendingLogin(
   config: SupabaseAuthConfig,
@@ -625,21 +627,15 @@ export async function startPendingLogin(
     );
     if (reused) return reused;
   }
-  const items = new Map<string, string>();
-  const client = createPkceClientWithStorage(config, items);
-  let url: string | null = null;
+  let url: string;
+  let codeVerifier: string;
   let email: string | undefined;
   if (resolved.method === "email") {
-    email = resolved.email?.trim();
-    if (!email) {
-      throw new Error("Email sign-in needs the address, for example `email you@company.com`.");
-    }
-    const { error } = await client.auth.signInWithOtp({
-      email,
-      options: { emailRedirectTo: redirectTo },
-    });
-    if (error) throw new Error(`Could not send sign-in email: ${error.message}`);
+    email = resolved.email?.trim() || undefined;
+    ({ url, codeVerifier } = createEmailSignInLink(redirectTo, email));
   } else {
+    const items = new Map<string, string>();
+    const client = createPkceClientWithStorage(config, items);
     const { data, error } = await client.auth.signInWithOAuth({
       provider: resolved.method,
       options: { redirectTo, skipBrowserRedirect: true },
@@ -651,12 +647,13 @@ export async function startPendingLogin(
     }
     if (!data.url) throw new Error("Supabase did not return an OAuth URL.");
     url = data.url;
-  }
-  // Supabase stores JSON-encoded values; keep the plain verifier on disk.
-  const stored = items.get(PENDING_VERIFIER_KEY);
-  const codeVerifier = stored ? (JSON.parse(stored) as unknown) : undefined;
-  if (typeof codeVerifier !== "string" || !codeVerifier) {
-    throw new Error("Supabase did not create a PKCE code verifier.");
+    // Supabase stores JSON-encoded values; keep the plain verifier on disk.
+    const stored = items.get(PENDING_VERIFIER_KEY);
+    const verifier = stored ? (JSON.parse(stored) as unknown) : undefined;
+    if (typeof verifier !== "string" || !verifier) {
+      throw new Error("Supabase did not create a PKCE code verifier.");
+    }
+    codeVerifier = verifier;
   }
   const now = options.now?.() ?? Date.now();
   const expiresAt = new Date(now + PENDING_LOGIN_TTL_MS).toISOString();
@@ -665,7 +662,7 @@ export async function startPendingLogin(
     method: resolved.method,
     ...(email ? { email } : {}),
     redirectTo,
-    ...(url ? { url } : {}),
+    url,
     codeVerifier,
     createdAt: new Date(now).toISOString(),
     expiresAt,

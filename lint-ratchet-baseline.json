@@ -18,7 +18,6 @@
     "complexity": 1
   },
   "packages/auth/src/index.ts": {
-    "complexity": 1,
     "max-lines": 1
   },
   "packages/code/src/dashboard-server.ts": {
