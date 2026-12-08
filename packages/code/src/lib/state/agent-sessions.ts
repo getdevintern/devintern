@@ -43,6 +43,15 @@ export interface AgentSession {
   note?: string;
   runId?: number;
   createdAt: number;
+  context?: AgentSessionContext;
+}
+
+/** What Linear sent with a new session for the coding agent, already bounded. */
+export interface AgentSessionContext {
+  /** Instructions the workspace and team admins configured for agents. */
+  guidance?: string;
+  /** Linear's rendering of the issue and its discussion. */
+  promptContext?: string;
 }
 
 export interface AgentSessionPrompt {
@@ -62,6 +71,7 @@ interface SessionRow {
   note: string | null;
   run_id: number | null;
   created_at: number;
+  context: string | null;
 }
 
 interface PromptRow {
@@ -82,6 +92,7 @@ function toSession(row: SessionRow): AgentSession {
     ...(row.note ? { note: row.note } : {}),
     ...(row.run_id === null ? {} : { runId: row.run_id }),
     createdAt: row.created_at,
+    ...(row.context ? { context: JSON.parse(row.context) as AgentSessionContext } : {}),
   };
 }
 
@@ -100,9 +111,17 @@ export class AgentSessionStore {
         status TEXT NOT NULL DEFAULT 'pending',
         note TEXT,
         run_id INTEGER,
-        created_at INTEGER NOT NULL
+        created_at INTEGER NOT NULL,
+        context TEXT
       )
     `);
+    // Additive migration for databases created before the context column.
+    const columns = this.db.query("PRAGMA table_info(agent_sessions)").all() as Array<{
+      name: string;
+    }>;
+    if (!columns.some((column) => column.name === "context")) {
+      this.db.run("ALTER TABLE agent_sessions ADD COLUMN context TEXT");
+    }
     // `body` is cleared once the reply is handled; the row stays for dedupe.
     this.db.run(`
       CREATE TABLE IF NOT EXISTS agent_session_prompts (
@@ -131,6 +150,7 @@ export class AgentSessionStore {
     taskKey: string,
     team: string,
     now: number = Date.now(),
+    context?: AgentSessionContext,
   ): string[] | null {
     return this.db.transaction(() => {
       if (this.get(sessionId)) return null;
@@ -142,8 +162,9 @@ export class AgentSessionStore {
         )
         .all(taskKey, team) as Array<Pick<SessionRow, "session_id">>;
       this.db.run(
-        `INSERT INTO agent_sessions (session_id, task_key, team, created_at) VALUES (?, ?, ?, ?)`,
-        [sessionId, taskKey, team, now],
+        `INSERT INTO agent_sessions (session_id, task_key, team, created_at, context)
+         VALUES (?, ?, ?, ?, ?)`,
+        [sessionId, taskKey, team, now, context ? JSON.stringify(context) : null],
       );
       return replaced.map((row) => row.session_id);
     })();

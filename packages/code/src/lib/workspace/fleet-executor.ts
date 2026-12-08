@@ -96,6 +96,22 @@ function recordSetupFailedRun(input: {
   }
 }
 
+/** SIGTERM → SIGKILL grace for a stopped task; the `worker cancel` default. */
+const STOP_GRACE_MS = 30_000;
+
+/** Settle a stopped task's run `abandoned`, as `worker cancel` does. Best-effort. */
+function abandonStoppedRun(dbPath: string, taskKey: string, notBefore: number): void {
+  let runs: RunStore | undefined;
+  try {
+    runs = new RunStore(dbPath);
+    runs.cancelRunForTask(taskKey, { reason: "stopped from Linear", notBefore });
+  } catch (error) {
+    console.warn(`⚠️  could not record the stop of ${taskKey}: ${(error as Error).message}`);
+  } finally {
+    runs?.close();
+  }
+}
+
 /** Task shape the fleet acquirer needs (structural subset of `Task`). */
 export interface FleetTask {
   key: string;
@@ -779,7 +795,10 @@ export function createGatedFleetTaskExecutor(
             return "interrupted";
           }
           console.log(`🏗️  ${scope} ${taskKey} → ${repo.name} (${worktree})`);
+          const stopper = new AbortController();
+          claim.stop = () => stopper.abort({ cancelGraceMs: STOP_GRACE_MS });
           claim.started = true;
+          const startedAt = Date.now();
 
           activeTaskWorktrees.add(worktree);
           let ok: TaskExecutionResult;
@@ -794,7 +813,10 @@ export function createGatedFleetTaskExecutor(
               runTask(options.taskRef ?? taskKey, repoTaskArgs(extraArgs, repo), {
                 cwd: worktree,
                 env: childEnv,
-                signal: mergeAbortSignals(signal, options.signal),
+                signal: mergeAbortSignals(
+                  signal,
+                  mergeAbortSignals(stopper.signal, options.signal),
+                ),
                 isDraining: () => supervisor.isDraining(),
                 ...(options.onChildSpawn ? { onChildSpawn: options.onChildSpawn } : {}),
                 ...(options.agentSelection?.harness
@@ -806,6 +828,9 @@ export function createGatedFleetTaskExecutor(
             activeTaskWorktrees.delete(worktree);
           }
 
+          if (stopper.signal.aborted) {
+            abandonStoppedRun(workspaceDbPath(workspaceDir), taskKey, startedAt);
+          }
           const finished = { repo: repo.name, path: worktree, taskKey };
           await settleTaskWorktree(repoManager, finished, scope, ok);
           return ok;

@@ -8,6 +8,7 @@ import type { RelayEnvelope } from "./acquirer";
 import { connectSession } from "./delegation-types";
 import type { DelegationHandlerOptions } from "./delegation-types";
 import { createSessionActivities } from "./session-activities";
+import { parseSessionContext } from "./session-context";
 
 /** Longest from envelope to first activity; Linear gives up on a session after 10 seconds. */
 const FIRST_ACTIVITY_BUDGET_MS = 8_000;
@@ -100,7 +101,8 @@ export function createSessionIntake(options: DelegationHandlerOptions) {
     try {
       const connection = connectSession(options, envelope.team);
       if (!connection) return await refuseUnowned(envelope, task, agentSession);
-      const replaced = store.open(agentSession, task, connection.source.team, now());
+      const context = parseSessionContext(envelope);
+      const replaced = store.open(agentSession, task, connection.source.team, now(), context);
       if (!replaced) return;
       // A failed delegate check is retried by `delegateTask`, which greets then.
       const api = withDeadline(connection.api, deadline, now);

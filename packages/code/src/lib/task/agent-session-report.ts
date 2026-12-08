@@ -16,7 +16,7 @@ import {
   heldDeferral,
   WORKER_REPORTS_DEFERRAL_ENV,
 } from "../state/agent-sessions";
-import type { AgentSession } from "../state/agent-sessions";
+import type { AgentSession, AgentSessionContext } from "../state/agent-sessions";
 import { getActiveRunContext, RunStore } from "../state/run-recorder";
 import type { ActiveRunContext, RunStatus } from "../state/run-recorder";
 import { createAgentSessionApi } from "../trackers/linear/agent-session";
@@ -64,21 +64,33 @@ function pendingSession(
   return store.pendingForTask(run.taskKey, env.DEVINTERN_WORKSPACE_TEAM ?? "");
 }
 
-/** Whether the active run implements an issue delegated to DevIntern in Linear. */
-export function isDelegatedRun(deps: AgentSessionReportDeps = {}): boolean {
+/** The pending session that delegated the active run's issue, if any. */
+function activeDelegation(deps: AgentSessionReportDeps): AgentSession | null {
   const run = getActiveRunContext();
   const env = deps.env ?? process.env;
-  if (!run || env.TASK_TRACKER !== "linear") return false;
+  if (!run || env.TASK_TRACKER !== "linear") return null;
   let store: AgentSessionStore | undefined;
   try {
     store = new AgentSessionStore(deps.dbPath);
-    return pendingSession(store, run, env) !== null;
+    return pendingSession(store, run, env);
   } catch (error) {
     console.warn(`⚠️  Could not read the Linear agent session: ${(error as Error).message}`);
-    return false;
+    return null;
   } finally {
     store?.close();
   }
+}
+
+/** Whether the active run implements an issue delegated to DevIntern in Linear. */
+export function isDelegatedRun(deps: AgentSessionReportDeps = {}): boolean {
+  return activeDelegation(deps) !== null;
+}
+
+/** What Linear sent with the session that delegated the active run's issue. */
+export function delegatedRunContext(
+  deps: AgentSessionReportDeps = {},
+): AgentSessionContext | undefined {
+  return activeDelegation(deps)?.context;
 }
 
 /** Run `report` for the pending session of a tracker run, if there is one. */

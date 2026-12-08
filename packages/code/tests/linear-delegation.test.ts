@@ -492,6 +492,12 @@ describe("delegation handlers", () => {
     expect(triggers).toEqual([]);
   });
 
+  test("keeps the guidance the envelope carries with its session", async () => {
+    await handlers().acknowledgeDelegation(envelope({ guidance: [{ body: "Use the api repo." }] }));
+
+    expect(store.get("session-1")?.context).toEqual({ guidance: "Use the api repo." });
+  });
+
   test("a Linear reply is not quoted on the pull request", () => {
     const body = dashboardFeedbackReply(
       { kind: "dashboard", proposalId: "linear-1", body: "secret plan", actor: "linear:Sam" },

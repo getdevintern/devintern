@@ -70,6 +70,10 @@ export interface RelayEnvelope {
   };
   deliveryId: string;
   ts: string;
+  /** `task.delegated`: Linear's agent guidance rules, as the webhook sent them. */
+  guidance?: unknown;
+  /** `task.delegated`: Linear's formatted prompt context, as the webhook sent it. */
+  promptContext?: unknown;
 }
 
 export interface RelayHandlers {

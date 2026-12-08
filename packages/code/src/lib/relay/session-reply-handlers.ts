@@ -128,7 +128,7 @@ export function createSessionReplyHandlers(options: DelegationHandlerOptions) {
   const stopOutcome = (source: DelegationSource, { taskKey, team }: AgentSessionPrompt) => {
     const claim = source.activeRun?.(taskKey);
     if (claim?.started || latestWorkRun(options, taskKey, team)?.status === "in_progress") {
-      return "A run that already started cannot be stopped from Linear and will finish.";
+      return "DevIntern cannot stop this run from this session; it will finish.";
     }
     const queuedElsewhere =
       (claim && !claim.source.startsWith("delegation:")) || source.heldTaskKeys?.().has(taskKey);
@@ -138,17 +138,34 @@ export function createSessionReplyHandlers(options: DelegationHandlerOptions) {
       : "Stopped. Nothing further is queued for this session.";
   };
 
-  /** A user asked the agent to stop: drop what has not started. */
+  /** What a stopped run leaves behind. */
+  const stoppedOutcome = ({ taskKey, team }: AgentSessionPrompt) => {
+    const url = options.taskRuns(taskKey, team).find((run) => run.prUrl)?.prUrl;
+    return url
+      ? `Stopped. The existing pull request was left as is: ${url}`
+      : "Stopped. No pull request was opened.";
+  };
+
+  /** A user asked the agent to stop: drop what has not started, halt what has. */
   const stop = async (
     { source, api }: { source: DelegationSource; api: AgentSessionApi },
     prompt: AgentSessionPrompt,
   ): Promise<void> => {
-    // Settling is what cancels a queued delegated run.
+    const claim = source.activeRun?.(prompt.taskKey);
+    // Only a pending session owns the running task: a replaced or answered one does not.
+    const running = store.get(prompt.sessionId)?.status === "pending" && claim?.stop;
+    // Settling is what cancels a queued delegated run, and mutes a running one.
     store.settle(prompt.sessionId);
     for (const queued of store.listQueuedPrompts()) {
       if (queued.sessionId === prompt.sessionId) store.finishPrompt(queued.activityId);
     }
-    await api.post(prompt.sessionId, { type: "response", body: stopOutcome(source, prompt) });
+    if (running) {
+      claim.stop!();
+      // The answer says what was left behind, so wait for the process to be gone.
+      await claim.released;
+    }
+    const body = running ? stoppedOutcome(prompt) : stopOutcome(source, prompt);
+    await api.post(prompt.sessionId, { type: "response", body });
   };
 
   return {

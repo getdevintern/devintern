@@ -32,7 +32,6 @@ import {
   tagOutcomeClass,
 } from "../state/run-outcome";
 import type { RunFailure } from "../state/run-outcome";
-import { postImplementationComment } from "../task/implementation-comment";
 import { Utils } from "../utils";
 import { isCommitAlreadyComplete, runAgentHarnessToFixGitHook } from "./git-hook-fixer";
 import { resolveAgentEffort, resolveAgentModel } from "./model";
@@ -49,7 +48,7 @@ import type { TaskStep, TaskStepResult } from "../task/step-runner";
 import type { ReviewFeedback, ReviewPriority } from "../../types/auto-review";
 import type { PipelineContext } from "../task/pipeline-registry";
 import { buildRepairPrompt, verifyDependencies, verifyImplementation } from "./verify";
-import { extractImplementationSummary, withImplementationSummary } from "./implementation-summary";
+import { withImplementationSummary } from "./implementation-summary";
 import {
   noopOutcomeReason,
   parseImplementationOutcome,
@@ -60,6 +59,7 @@ import { resolveRunIdentity } from "../task/run-identity";
 import { describeMissingStackBase, ensureStackBase } from "./stack-base-guard";
 import type { RunStackDeps } from "../dependencies/stack-run";
 import { recordDeliveredHead } from "./run-delivery-head";
+import { postDeliverySummary } from "./run-delivery-summary-comment";
 
 type GitHelpers = ReturnType<typeof createGitHelpers>;
 
@@ -531,10 +531,16 @@ async function notePushFailure(result: {
   noteRunFailure(failureFromError(error, "publish"));
 }
 
+const INTERRUPTED_BEFORE_PUBLISH: TaskStepResult = {
+  kind: "halt",
+  haltKind: "stop",
+  reason: "Interrupted before publishing",
+};
+
 /** Push, comment, and create a PR after the commit/review phases. */
 export async function publishImplementation(state: DeliveryState): Promise<TaskStepResult | void> {
   const ctx = state.context;
-  const { taskKey, taskSummary, tracker, skipComments } = ctx;
+  const { taskKey, taskSummary } = ctx;
   if (!(ctx.enableGit && taskKey && taskSummary)) return;
   if (ctx.createPr && ctx.task) {
     if (!state.hookValidated) {
@@ -546,6 +552,7 @@ export async function publishImplementation(state: DeliveryState): Promise<TaskS
       }
       state.hookValidated = true;
     }
+    if (isShuttingDown()) return INTERRUPTED_BEFORE_PUBLISH;
     const pushed = await state.helpers.pushWithHookRetry();
     if (!pushed.success) {
       await notePushFailure(pushed.result);
@@ -555,35 +562,9 @@ export async function publishImplementation(state: DeliveryState): Promise<TaskS
     await recordDeliveredHead();
   }
 
-  if (
-    !(state.planRetry && !ctx.createPr) &&
-    taskKey &&
-    tracker &&
-    state.output.trim() &&
-    !skipComments
-  ) {
-    try {
-      if (!state.planRetry) console.log("\n💬 Posting implementation summary to task tracker...");
-      await postImplementationComment(
-        tracker,
-        taskKey,
-        extractImplementationSummary(state.briefing.render(state.output)),
-        taskSummary,
-      );
-    } catch (error) {
-      console.warn(`⚠️  Failed to post implementation comment: ${error}`);
-      if (!state.planRetry) {
-        console.log(
-          ctx.createPr
-            ? "   Push succeeded, but task tracker comment failed"
-            : "   Commit succeeded, but task tracker comment failed",
-        );
-      }
-    }
-  } else if (skipComments && taskKey && !state.planRetry) {
-    console.log("\n⏭️  Skipping task tracker comment posting (--skip-comments)");
-  }
+  await postDeliverySummary(ctx, state);
   if (ctx.createPr && ctx.task) {
+    if (isShuttingDown()) return INTERRUPTED_BEFORE_PUBLISH;
     const comment = await prepareArtifactPublication(state);
     const result = await state.helpers.createPrAndTransition(
       state.briefing.render(state.output),

@@ -30,6 +30,7 @@
  */
 
 import { isWorkerTaskProcess, runContext } from "../cli/context";
+import { isShuttingDown } from "../cli/shutdown-state";
 import type { Git } from "../dependencies/stack-git";
 import { getActiveRunContext, hasRunStage } from "../state/run-recorder";
 import { finishTaskRun } from "../state/task-run";
@@ -292,7 +293,9 @@ export async function finishUnfinishedRun(
 ): Promise<void> {
   let note: string | undefined;
   let work: RunWork | undefined;
-  if (runContext.options?.git && isWorkerTaskProcess() && hasRunStage("implementation")) {
+  // A stopped or interrupted run publishes nothing; its worktree is kept.
+  const preserve = !isShuttingDown() && runContext.options?.git && isWorkerTaskProcess();
+  if (preserve && hasRunStage("implementation")) {
     try {
       const run = getActiveRunContext();
       const preserved = await preserveUnfinishedWork({
