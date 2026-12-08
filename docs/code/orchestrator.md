@@ -94,7 +94,7 @@ Type an instruction in the panel (needs `act` access), for example "retry api, t
 
 - The instruction is recorded with who gave it and handled in the next supervisor turn. A turn that is already running is not interrupted; the instruction waits for the next one.
 - The supervisor uses the same tools and rules as always. An instruction does not widen them: a request to cancel a running task, merge or close a PR, change config, or touch tasks outside the plan becomes a question for you.
-- It counts as a supervisor turn under `max_supervisor_turns`. Past the cap it records a question instead of running.
+- A turn for your instructions is not charged to the [turn limits](#pause-resume-and-limits). With `max_supervisor_turns = 0` it records a question instead of running.
 - Its reply (what it did, or why it did not) shows under the instruction in the panel and on the timeline.
 - It is refused with a 409 (an error in MCP) on a draft, completed, or cancelled plan, and on a paused plan: resume it first. Each instruction is one turn and one reply, not a chat.
 
@@ -122,6 +122,8 @@ The report shows on the plan page, comes back from `get_plan`, and is sent as a 
 
 Open questions show on the plan page as cards with answer buttons, or a free-text box (needs `act` access). Your answer goes to the next supervisor turn, which starts right away. An open question also appears in the dashboard [inbox](notifications.md), and reaches Slack, email, or a webhook if you configured them. A plan stays open while a question waits.
 
+To leave a review gap, or something the supervisor looked at and did not change, as it is, answer `accept` or `accept, no fix-up` (or pick the question's accept option). The question closes, the acceptance goes on the timeline, and no turn runs. Any other answer starts a turn.
+
 A question can be answered from the dashboard or through MCP; whichever comes first closes it everywhere, and the plan records who answered (for example `dashboard:…` or `mcp`).
 
 ## Attach from a terminal agent
@@ -139,7 +141,12 @@ The `devintern-delegate` [skill](agent-skills.md) teaches an agent when to use a
 
 **Pause supervisor** on the plan page (or `pause_plan`) stops retries and turns for that plan until you resume it. Tasks already queued keep running. The supervisor also pauses while its harness is usage-limited, and it never runs two turns on one plan at once.
 
-A plan may use `max_supervisor_turns` turns, and one task `max_turns_per_task`. Past a cap the supervisor asks you instead of acting. The plan page shows the turns used.
+The turn limits stop a supervisor that keeps acting on its own. A plan may use `max_supervisor_turns` turns, and one task `max_turns_per_task`. Past a limit the supervisor asks you instead of acting.
+
+- Unless you set it, `max_supervisor_turns` follows the plan's size: 4 per task, and at least 40. Tasks the supervisor adds count.
+- A turn started only by your answers or instructions is not charged to either limit. A turn that also handles something else, such as a failed task, is charged. As a safeguard, one plan runs at most 100 uncharged turns.
+
+The plan page and `get_plan` show the charged turns against the limit in force, and your turns separately.
 
 ## Settings
 
@@ -148,17 +155,17 @@ All keys are optional and apply on the next worker reload.
 ```toml
 [orchestrator]
 conformance_review = true
-max_supervisor_turns = 10
-max_turns_per_task = 3
-max_auto_retries = 2
+max_supervisor_turns = 60 # unset: sized to the plan
+max_turns_per_task = 5
+max_auto_retries = 3
 ```
 
 | Key                    | Default                       | What it does                                                                                  |
 | ---------------------- | ----------------------------- | --------------------------------------------------------------------------------------------- |
 | `conformance_review`   | `true`                        | Check each finished plan task's PR against its brief and the contract.                         |
-| `max_supervisor_turns` | `10`                          | Supervisor turns one plan may use. `0` makes it always ask.                                    |
-| `max_turns_per_task`   | `3`                           | Supervisor turns one task may use.                                                            |
-| `max_auto_retries`     | `2`                           | Automatic retries after a temporary failure. `0` turns them off.                              |
+| `max_supervisor_turns` | 4 per plan task, at least 40  | Turns the supervisor may start on its own for one plan. `0` makes it always ask.               |
+| `max_turns_per_task`   | `5`                           | Turns it may start on its own for one task.                                                    |
+| `max_auto_retries`     | `3`                           | Automatic retries after a temporary failure. `0` turns them off.                              |
 | `harness`              | the dashboard assistant's one | Agent that runs supervisor turns: **Claude Code** or **Codex**. Defaults to `[assistant] harness`, then your `AGENT_HARNESS` chain. |
 
 ## Troubleshooting

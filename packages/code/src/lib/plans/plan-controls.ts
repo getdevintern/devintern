@@ -14,6 +14,7 @@ import {
   resolvePlanQuestionNotification,
 } from "./plan-notifications";
 import { getPlanSupervisor } from "./plan-supervisor-registry";
+import { ACCEPT_VERDICT_EVENT, isPlainAcceptance } from "./plain-acceptance";
 
 /** Longest answer accepted. */
 export const MAX_ANSWER_CHARS = 2_000;
@@ -64,7 +65,8 @@ export type AnswerOutcome =
 /**
  * Answer an open question. The answer goes to the next supervisor turn,
  * which starts right away when the supervisor runs in this process (and
- * within seconds on the worker otherwise).
+ * within seconds on the worker otherwise). A plain acceptance of review gaps
+ * or an unchanged result is only recorded: no turn runs for it.
  *
  * @param actor - Audit identity
  */
@@ -97,11 +99,23 @@ export function answerPlanQuestion(
         error: `question ${questionId} not found on ${planId}`,
       };
     }
-    const answered = supervision.answerQuestion(questionId, text, actor);
+    const accepted = isPlainAcceptance(existing, text);
+    const answered = supervision.answerQuestion(questionId, text, actor, Date.now(), {
+      turn: !accepted,
+    });
     if (!answered) {
       return { ok: false, code: "not_open", error: `question ${questionId} was already answered` };
     }
     plans.appendEvent(planId, "question_answered", actor, { questionId, answer: text });
+    if (accepted) {
+      const { taskKey } = answered;
+      const localId = plans.tasks(planId).find((task) => task.taskKey === taskKey)?.localId;
+      plans.appendEvent(planId, ACCEPT_VERDICT_EVENT, actor, {
+        questionId,
+        ...(taskKey ? { taskKey } : {}),
+        ...(localId ? { localId } : {}),
+      });
+    }
     queue.immediateTransactionOn((db) => {
       resolvePlanQuestionNotification(db, questionId);
       if (supervision.questions(planId, "open").length === 0) {

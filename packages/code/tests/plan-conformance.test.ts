@@ -8,6 +8,7 @@ import { buildConformancePrompt, parseConformanceVerdict } from "../src/lib/plan
 import { cancelPlan } from "../src/lib/plans/cancel-plan";
 import { publishPlanReport } from "../src/lib/plans/plan-report";
 import { enqueuePlan } from "../src/lib/plans/enqueue-plan";
+import { answerPlanQuestion } from "../src/lib/plans/plan-controls";
 import { PlanSupervisor } from "../src/lib/plans/plan-supervisor";
 import type { PlanSupervisorOptions } from "../src/lib/plans/plan-supervisor";
 import { readPlanView } from "../src/lib/plans/plan-view";
@@ -134,8 +135,8 @@ function settings(overrides: Partial<OrchestratorSettings> = {}): OrchestratorSe
   return {
     conformanceReview: true,
     maxSupervisorTurns: 10,
-    maxTurnsPerTask: 3,
-    maxAutoRetries: 2,
+    maxTurnsPerTask: 5,
+    maxAutoRetries: 3,
     ...overrides,
   };
 }
@@ -606,5 +607,67 @@ describe("final report", () => {
     const { planId } = enqueueDefaultPlan();
     expect(publishPlanReport(dir, planId)).toBeNull();
     expect(reportOf(planId)).toBeUndefined();
+  });
+});
+
+describe("accepting review gaps", () => {
+  const question = (planId: string) => readPlanView(dir, planId)!.questions[0]!;
+
+  async function askAboutGaps(accept: string) {
+    const { planId } = enqueueDefaultPlan();
+    const fixture = makeSupervisor((spec, index) => {
+      if (index === 0) {
+        says(spec, GAPS);
+        return;
+      }
+      if (index === 1) {
+        spec.toolbox.call("ask_question", {
+          planId,
+          question: "The retry test is missing. Add a fix-up?",
+          options: ["Add a fix-up", "Ship it without the test"],
+          acceptOption: "Ship it without the test",
+          task: "api",
+        });
+      }
+    });
+    finishNext(API_PR);
+    await pass(fixture.supervisor);
+    await pass(fixture.supervisor);
+    expect(answerPlanQuestion(dir, planId, question(planId).id, accept, "dashboard").ok).toBe(true);
+    await pass(fixture.supervisor);
+    return { planId, ...fixture };
+  }
+
+  test.each(["accept", "Accept, no fix-up.", "Ship it without the test"])(
+    "%j closes the question without a turn",
+    async (answer) => {
+      const { planId, turns } = await askAboutGaps(answer);
+      expect(turns).toHaveLength(2);
+      expect(question(planId)).toMatchObject({ status: "answered", answer });
+      const accepted = readPlanView(dir, planId, 200)!.events.find(
+        (event) => event.kind === "accept_verdict",
+      )!;
+      expect(accepted).toMatchObject({ actor: "dashboard", detail: { localId: "api" } });
+    },
+  );
+
+  test.each(["Add a fix-up", "accept, but add a test later"])("%j runs a turn", async (answer) => {
+    const { planId, turns } = await askAboutGaps(answer);
+    expect(turns).toHaveLength(3);
+    expect(kinds(planId)).not.toContain("accept_verdict");
+  });
+
+  test("a turn that changed nothing about the gaps asks a question that can be accepted", async () => {
+    const { planId } = enqueueDefaultPlan();
+    const { supervisor, turns } = makeSupervisor((spec, index) => {
+      if (index === 0) says(spec, GAPS);
+    });
+    finishNext(API_PR);
+    await pass(supervisor);
+    await pass(supervisor);
+    answerPlanQuestion(dir, planId, question(planId).id, "accept, no fix-up", "mcp");
+    await pass(supervisor);
+    expect(turns).toHaveLength(2);
+    expect(kinds(planId)).toContain("accept_verdict");
   });
 });
