@@ -31,6 +31,7 @@ GITHUB_REPO=acme/my-app
 | -------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GITHUB_REPO`  | yes      | The repository as `owner/repo`. All issues are created here.                                                                                                                                                                                             |
 | `GITHUB_TOKEN` | yes      | Recommended: a [fine-grained token](https://github.com/settings/personal-access-tokens/new) with access to the repo and **Issues: Read and write**. Or a [classic token](https://github.com/settings/tokens/new) with `repo` (private) or `public_repo`. |
+| `GITHUB_OWNER` | no       | Legacy: the owner to use when `GITHUB_REPO` is only a repository name.                                                                                                                                                                                   |
 
 For organization repos, an org admin may need to approve a fine-grained token before it works.
 

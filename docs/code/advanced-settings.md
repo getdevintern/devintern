@@ -41,6 +41,7 @@ The same setting covers CLI runs, workers, and the webhook server. Workers can a
 | Variable                                | Default | Effect                                                                    |
 | --------------------------------------- | ------- | ------------------------------------------------------------------------- |
 | `DEVINTERN_VERBOSE`                     | unset   | `1` logs every API call, response, and retry to the console               |
+| `DEVINTERN_NO_BROWSER`                  | unset   | `1` stops sign-in and connect commands opening a browser (set in your shell) |
 | `DEVINTERN_HARNESS_LOGS`                | on      | `0` turns off agent run transcripts                                       |
 | `DEVINTERN_HARNESS_LOG_MAX_FILE_MB`     | `10`    | A transcript is truncated at this size                                    |
 | `DEVINTERN_HARNESS_LOG_RETENTION_DAYS`  | `30`    | Transcripts older than this are deleted                                   |

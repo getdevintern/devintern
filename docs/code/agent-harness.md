@@ -27,7 +27,7 @@ Usually `AGENT_HARNESS` is all you need. DevIntern finds the harness's standard 
 | `claude-code` (alias `claude`) | `claude`       | Default                                                                                                                      |
 | `codex`                        | `codex`        |                                                                                                                              |
 | `opencode`                     | `opencode`     |                                                                                                                              |
-| `cursor`                       | `cursor-agent` | Enable the CLI in Cursor's settings, or set `CURSOR_API_KEY`. `--max-turns` has no effect                                                             |
+| `cursor`                       | `cursor-agent` | Enable the CLI in Cursor's settings, or set `CURSOR_API_KEY`. `--max-turns` has no effect                                    |
 | `grok`                         | `grok`         | Grok Build, from [x.ai/cli](https://x.ai/cli). Log in through the browser or set `XAI_API_KEY`. `--max-turns` has no effect  |
 | `deepseek` (alias `dsh`)       | `dsh`          | Experimental: DeepSeek's official DeepSeek Harness. See [DeepSeek Harness](#deepseek-harness)                                |
 | `reasonix`                     | `reasonix`     | `npm i -g reasonix`, then set `DEEPSEEK_API_KEY` or run `reasonix setup`. `--max-turns` has no effect                        |
@@ -58,11 +58,11 @@ The `deepseek` harness runs DeepSeek's [DeepSeek Harness](https://github.com/dee
 2. Set `DEEPSEEK_API_KEY` in `~/.devintern/env/<repo>.env` or `$DSH_HOME/.env`. Headless mode ignores credentials saved by the dsh GUI; to reuse them, see the [headless bundle docs](https://github.com/deepseek-ai/deepseek-harness/tree/master/packages/bundle/headless#credentials).
 3. Set `AGENT_HARNESS=deepseek`.
 
-| Setting               | Behavior                                                                                                                                                                                                                                   |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Model and effort      | Set in the dsh profile (`agent-default-model` in `$DSH_HOME/profiles/headless/cordis.patch.yml`; default `deepseek-flash`). `AGENT_MODEL` and `AGENT_EFFORT` are ignored with a warning                                                    |
-| `--max-turns`         | No headless equivalent. A non-default value prints a warning                                                                                                                                                                               |
-| `DSH_PERMISSION_MODE` | Unattended runs default to `danger-full-access`, because headless dsh can't answer approval prompts. Set `workspace-write` to keep dsh's own sandbox; work that needs escalation is then rejected                                          |
+| Setting               | Behavior                                                                                                                                                                                                                                          |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Model and effort      | Set in the dsh profile (`agent-default-model` in `$DSH_HOME/profiles/headless/cordis.patch.yml`; default `deepseek-flash`). `AGENT_MODEL` and `AGENT_EFFORT` are ignored with a warning                                                           |
+| `--max-turns`         | No headless equivalent. A non-default value prints a warning                                                                                                                                                                                      |
+| `DSH_PERMISSION_MODE` | Unattended runs default to `danger-full-access`, because headless dsh can't answer approval prompts. Set `workspace-write` to keep dsh's own sandbox; work that needs escalation is then rejected                                                 |
 | `DSH_HOME`            | Honored from the environment or `~/.devintern/env/<repo>.env`. Under nono, only a `~/.dsh*` directory or one inside the workspace is granted; set `DEVINTERN_SANDBOX_ALLOW_CUSTOM_DSH_HOME=1` in the launch environment to trust another location |
 
 ## CLI path
