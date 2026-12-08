@@ -10,7 +10,14 @@
  */
 export type LinearAgentActivityContent =
   | { type: "thought" | "response" | "error" | "elicitation"; body: string }
-  | { type: "action"; action: string; parameter: string; result?: string };
+  | {
+      type: "action";
+      action: string;
+      parameter: string;
+      result?: string;
+      /** Replaced by the session's next activity. */
+      ephemeral?: boolean;
+    };
 
 /** A message a user wrote into an Agent Session. */
 export interface LinearAgentPrompt {
@@ -28,13 +35,15 @@ type LinearRequest = <T>(query: string, variables?: Record<string, unknown>) => 
 export async function createLinearAgentActivity(
   request: LinearRequest,
   agentSessionId: string,
-  content: LinearAgentActivityContent,
+  activity: LinearAgentActivityContent,
 ): Promise<void> {
+  // `ephemeral` belongs to the activity input, not to its content.
+  const { ephemeral, ...content }: Record<string, unknown> & { ephemeral?: boolean } = activity;
   const data = await request<{ agentActivityCreate: { success: boolean } }>(
     `mutation AgentActivityCreate($input: AgentActivityCreateInput!) {
       agentActivityCreate(input: $input) { success }
     }`,
-    { input: { agentSessionId, content } },
+    { input: { agentSessionId, content, ...(ephemeral ? { ephemeral } : {}) } },
   );
   if (!data.agentActivityCreate.success) {
     throw new Error("Linear agent activity creation did not succeed");
@@ -58,6 +67,29 @@ export async function setLinearAgentSessionExternalUrls(
       agentSessionUpdate(id: $id, input: $input) { success }
     }`,
     { id: agentSessionId, input: { externalUrls } },
+  );
+  if (!data.agentSessionUpdate.success) {
+    throw new Error("Linear agent session update did not succeed");
+  }
+}
+
+/** One step of the checklist Linear shows on a session. */
+export interface LinearAgentPlanStep {
+  content: string;
+  status: "pending" | "inProgress" | "completed" | "canceled";
+}
+
+/** Replaces the session's whole plan. A technology preview in Linear's API. */
+export async function setLinearAgentSessionPlan(
+  request: LinearRequest,
+  agentSessionId: string,
+  plan: LinearAgentPlanStep[],
+): Promise<void> {
+  const data = await request<{ agentSessionUpdate: { success: boolean } }>(
+    `mutation AgentSessionUpdate($id: String!, $input: AgentSessionUpdateInput!) {
+      agentSessionUpdate(id: $id, input: $input) { success }
+    }`,
+    { id: agentSessionId, input: { plan } },
   );
   if (!data.agentSessionUpdate.success) {
     throw new Error("Linear agent session update did not succeed");

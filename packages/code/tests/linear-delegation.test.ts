@@ -80,6 +80,9 @@ describe("delegation handlers", () => {
       events.push(content.type);
       activities.push(content);
     },
+    setPlan: async (_sessionId, plan) => {
+      events.push(`plan:${plan.map((step) => step.status).join()}`);
+    },
     setExternalUrls: async () => {},
     prompts: async () => prompts,
     isDelegated: async () => delegated,
@@ -279,6 +282,7 @@ describe("delegation handlers", () => {
                 return new Promise<void>(() => {});
               },
               setAgentSessionExternalUrls: async () => {},
+              setAgentSessionPlan: async () => {},
               getAgentSessionPrompts: async () => [],
               isIssueDelegatedToViewer: () =>
                 new Promise<boolean>((resolve) => {
@@ -492,6 +496,19 @@ describe("delegation handlers", () => {
     expect(triggers).toEqual([]);
   });
 
+  test("a stop request cancels the plan step under way", async () => {
+    const target = handlers({ result: "waiting" });
+    await deliver(target);
+    store.setPlan("session-1", [
+      { content: "Implement", status: "inProgress" },
+      { content: "Open pull request", status: "pending" },
+    ]);
+    prompts = [reply({ signal: "stop", body: "Stop" })];
+    await target.promptTask(prompted());
+
+    expect(events.slice(-2)).toEqual(["plan:canceled,pending", "response"]);
+  });
+
   test("keeps the guidance the envelope carries with its session", async () => {
     await handlers().acknowledgeDelegation(envelope({ guidance: [{ body: "Use the api repo." }] }));
 
@@ -608,7 +625,8 @@ describe("run activities", () => {
       const { query, variables } = JSON.parse(String(init?.body));
       if (query.includes("agentSessionUpdate")) {
         if (failUpdates) return Response.json({ errors: [{ message: "rejected" }] });
-        updates.push(variables);
+        // Plan updates are covered in linear-session-progress.test.ts.
+        if (variables.input.externalUrls) updates.push(variables);
         return Response.json({ data: { agentSessionUpdate: { success: true } } });
       }
       posted.push(variables.input.content);

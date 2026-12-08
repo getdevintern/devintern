@@ -18,6 +18,10 @@ import { agentSandboxPolicy, getSandbox } from "./sandbox";
 import { harnessSpawnEnv } from "./spawn";
 import { resolveOutputDir } from "../config/output-dir";
 import { createHarnessLogSink } from "../observability/harness-logs";
+import {
+  reportAgentSessionAssessment,
+  reportAgentSessionUnassessed,
+} from "../task/agent-session-report";
 import type { TaskTrackerClient } from "../trackers/client";
 
 export interface ClarityAssessment {
@@ -42,7 +46,7 @@ interface ClarityTask {
 }
 
 /**
- * Run a short agent session to assess task clarity and post results to JIRA.
+ * Run a short agent session to assess task clarity and share the results.
  *
  * @param clarityFile - Path to the clarity assessment prompt file
  * @param harness - Agent harness configuration
@@ -215,9 +219,23 @@ function saveAssessment(taskKey: string, assessment: ClarityAssessment): void {
   }
 }
 
-/** Print the verdict and post it to the tracker unless comments are skipped. */
-async function reportAssessment(task: ClarityTask, assessment: ClarityAssessment): Promise<void> {
+/**
+ * Share the assessment: in the Linear agent session of a delegated issue, else
+ * as a tracker comment unless comments are skipped.
+ */
+async function shareAssessment(task: ClarityTask, assessment: ClarityAssessment): Promise<void> {
+  if (await reportAgentSessionAssessment(assessment)) return;
   const { key: taskKey, tracker, skipComments } = task;
+  if (tracker && !skipComments) {
+    console.log("\n💬 Posting feasibility assessment to task tracker...");
+    await postClarityComment(tracker, taskKey, assessment);
+  } else {
+    console.log("\n⏭️  Skipping feasibility assessment comment (--skip-comments)");
+  }
+}
+
+/** Print the verdict and share it. */
+async function reportAssessment(task: ClarityTask, assessment: ClarityAssessment): Promise<void> {
   if (assessment.isImplementable) {
     console.log("\n✅ Task feasibility assessment passed");
     console.log(`📊 Clarity Score: ${assessment.clarityScore}/10 (threshold: 4/10)`);
@@ -226,13 +244,8 @@ async function reportAssessment(task: ClarityTask, assessment: ClarityAssessment
       console.log("💡 Note: Some details may need to be inferred from existing codebase");
     }
 
-    // Post successful assessment to task tracker as well for feedback
-    if (tracker && !skipComments) {
-      console.log("\n💬 Posting feasibility assessment to task tracker...");
-      await postClarityComment(tracker, taskKey, assessment);
-    } else {
-      console.log("\n⏭️  Skipping feasibility assessment comment (--skip-comments)");
-    }
+    // A passing assessment is shared too, as feedback.
+    await shareAssessment(task, assessment);
   } else {
     console.log("\n❌ Task feasibility assessment failed");
     console.log(`📊 Clarity Score: ${assessment.clarityScore}/10 (threshold: 4/10)`);
@@ -254,12 +267,7 @@ async function reportAssessment(task: ClarityTask, assessment: ClarityAssessment
       });
     }
 
-    // Post comment to task tracker with clarity issues
-    if (tracker && !skipComments) {
-      await postClarityComment(tracker, taskKey, assessment);
-    } else {
-      console.log("\n⏭️  Skipping failed assessment comment (--skip-comments)");
-    }
+    await shareAssessment(task, assessment);
 
     console.log("\n🛑 Stopping execution - fundamental requirements unclear");
     console.log("   Please address the critical issues and run again");
@@ -274,7 +282,7 @@ async function reportUnusableAssessment(
   { stdout, stderr }: { stdout: string; stderr: string },
   parseError: unknown,
 ): Promise<void> {
-  const { key: taskKey, tracker, skipComments } = task;
+  const { key: taskKey, tracker } = task;
   console.warn("Failed to parse clarity assessment response:", parseError);
   console.log("Raw Agent output:", stdout);
 
@@ -289,6 +297,9 @@ async function reportUnusableAssessment(
   } catch (saveError) {
     console.warn(`⚠️  Failed to save assessment output: ${saveError}`);
   }
+
+  // A delegated issue hears about it in its session instead of a comment.
+  const skipComments = (await reportAgentSessionUnassessed()) || task.skipComments;
 
   // Check if Agent reached max turns or had other issues
   if (detectMaxTurnsReached(stdout, stderr, harness.supportsMaxTurns === true)) {

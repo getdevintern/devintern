@@ -1,13 +1,15 @@
 /**
- * Report a task run into the Linear agent session that delegated its issue:
- * `action` when the agent starts, then `response` or `error` when the run
- * ends. Every function is best-effort and never fails the run.
+ * Report a task run into the Linear agent session that delegated its issue: a
+ * plan, an `action` at each phase, the feasibility assessment as a `thought`,
+ * then `response`, `error`, or `elicitation` when the run ends. Every function
+ * is best-effort and never fails the run.
  */
 
 import { existsSync } from "fs";
 
 import { redactText } from "@devintern/utils";
 
+import type { ClarityAssessment } from "../agent/clarity";
 import { isShuttingDown } from "../cli/shutdown-state";
 import {
   AgentSessionStore,
@@ -21,6 +23,9 @@ import { getActiveRunContext, RunStore } from "../state/run-recorder";
 import type { ActiveRunContext, RunStatus } from "../state/run-recorder";
 import { createAgentSessionApi } from "../trackers/linear/agent-session";
 import type { AgentSessionApi } from "../trackers/linear/agent-session";
+import { WORKSPACE_REPO_ENV } from "../workspace/env";
+import { formatAssessmentThought, formatMissingDetails } from "./agent-session-assessment";
+import { cancelSessionPlan, finishedPlan, planAt, writeSessionPlan } from "./agent-session-plan";
 
 const MAX_REASON_CHARS = 300;
 
@@ -116,16 +121,124 @@ async function withSession(
   }
 }
 
+/** {@link withSession} for the active run, unless it is being shut down. */
+async function withActiveSession(
+  deps: AgentSessionReportDeps,
+  report: Parameters<typeof withSession>[2],
+): Promise<void> {
+  const run = getActiveRunContext();
+  if (run && !isShuttingDown()) await withSession(run, deps, report);
+}
+
+/** What a phase's action works on: the repository, else the issue. */
+function workTarget(session: AgentSession, deps: AgentSessionReportDeps): string {
+  return (deps.env ?? process.env)[WORKSPACE_REPO_ENV] || session.taskKey;
+}
+
+/** A run of the delegated issue began: show its plan from the first step. */
+export async function reportAgentSessionRunStarted(
+  deps: AgentSessionReportDeps = {},
+): Promise<void> {
+  await withActiveSession(deps, async (session, api, store) => {
+    await writeSessionPlan(store, api, session.sessionId, planAt("check"));
+  });
+}
+
+/** The feasibility assessment is running; the next activity replaces this one. */
+export async function reportAgentSessionChecking(deps: AgentSessionReportDeps = {}): Promise<void> {
+  await withActiveSession(deps, async (session, api) => {
+    await api.post(session.sessionId, {
+      type: "action",
+      action: "Checking",
+      parameter: session.taskKey,
+      ephemeral: true,
+    });
+  });
+}
+
+/**
+ * Share a feasibility assessment in the session.
+ *
+ * @returns Whether the session has it, so the issue needs no comment
+ */
+export async function reportAgentSessionAssessment(
+  assessment: ClarityAssessment,
+  deps: AgentSessionReportDeps = {},
+): Promise<boolean> {
+  let shared = false;
+  await withActiveSession(deps, async (session, api) => {
+    const verdict = assessment.isImplementable ? "Ready" : "Not ready";
+    await api.post(session.sessionId, {
+      type: "action",
+      action: "Checking",
+      parameter: session.taskKey,
+      result: `${verdict} (clarity ${assessment.clarityScore}/10)`,
+    });
+    const body = formatAssessmentThought(assessment);
+    shared = (await api.post(session.sessionId, { type: "thought", body })) !== false;
+  });
+  return shared;
+}
+
+/**
+ * The assessment produced no verdict; implementation continues.
+ *
+ * @returns Like {@link reportAgentSessionAssessment}
+ */
+export async function reportAgentSessionUnassessed(
+  deps: AgentSessionReportDeps = {},
+): Promise<boolean> {
+  let shared = false;
+  await withActiveSession(deps, async (session, api) => {
+    const body = "The feasibility assessment gave no result. Continuing with implementation.";
+    shared = (await api.post(session.sessionId, { type: "thought", body })) !== false;
+  });
+  return shared;
+}
+
+/**
+ * The issue is not ready: ask for what is missing, which ends the session, so
+ * the run's outcome adds no error after the question.
+ */
+export async function reportAgentSessionNeedsDetails(
+  assessment: ClarityAssessment,
+  deps: AgentSessionReportDeps = {},
+): Promise<void> {
+  await withActiveSession(deps, async (session, api, store) => {
+    store.settle(session.sessionId);
+    await cancelSessionPlan(store, api, session.sessionId);
+    await api.post(session.sessionId, {
+      type: "elicitation",
+      body: formatMissingDetails(session.taskKey, assessment),
+    });
+  });
+}
+
 /** The agent is about to implement the delegated issue. */
 export async function reportAgentSessionStarted(deps: AgentSessionReportDeps = {}): Promise<void> {
   const run = getActiveRunContext();
   if (!run) return;
   await withSession(run, deps, async (session, api, store) => {
     store.setRun(session.sessionId, run.id);
+    await writeSessionPlan(store, api, session.sessionId, planAt("implement"));
     await api.post(session.sessionId, {
       type: "action",
       action: "Implementing",
-      parameter: session.taskKey,
+      parameter: workTarget(session, deps),
+    });
+  });
+}
+
+/** The work is committed; the branch is about to be pushed for review. */
+export async function reportAgentSessionOpeningPullRequest(
+  deps: AgentSessionReportDeps = {},
+): Promise<void> {
+  await withActiveSession(deps, async (session, api, store) => {
+    await writeSessionPlan(store, api, session.sessionId, planAt("pullRequest"));
+    await api.post(session.sessionId, {
+      type: "action",
+      action: "Opening pull request",
+      parameter: workTarget(session, deps),
     });
   });
 }
@@ -177,6 +290,10 @@ export async function reportAgentSessionOutcome(
     store.settle(session.sessionId);
     const url = pullRequestUrl(run.id, deps.dbPath);
     const link = url ? `\n\nPull request: ${url}` : "";
+    if (session.plan) {
+      const plan = finishedPlan(session.plan, status === "succeeded", Boolean(url));
+      await writeSessionPlan(store, api, session.sessionId, plan);
+    }
     await api.post(
       session.sessionId,
       status === "succeeded"
