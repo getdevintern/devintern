@@ -13,15 +13,17 @@
  * - `disabled`: the PR is left alone.
  * - `scheduled`: the conflict waits outside the window; an open window resolves it.
  *
+ * Base churn (`auto`): a hook in the bare remote advances the base again while
+ * the resolution is being pushed. The same run merges the new tip, and gives up
+ * as `base-churn` when the base is still moving after three merge rounds.
+ *
  * Every scenario also asserts the product called no route the fake lacks.
  */
 
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync } from "node:fs";
 import { GitHubOfflineWorker } from "../../helpers/github-offline-worker";
 import { cliPath } from "../../helpers/fixture-workspace";
-import { checkedCommand } from "../../helpers/process";
 
 const cliTest = test.skipIf(!existsSync(cliPath));
 
@@ -41,8 +43,12 @@ afterEach(async () => {
   if (residue.length > 0) console.error(`Cleanup left residue:\n${residue.join("\n")}`);
 });
 
-/** Open PR #7 under `[workspace]` `toml`, then advance the base with a conflicting commit. */
-async function conflictingPr(toml: string[]) {
+/**
+ * Open PR #7 under `[workspace]` `toml`, then advance the base with a
+ * conflicting commit. `churn` further conflicting base commits land one per
+ * resolution push.
+ */
+async function conflictingPr(toml: string[], churn = 0) {
   const fixture = new GitHubOfflineWorker({
     workspaceToml: ["ci_failure_fix = false", ...toml],
     deriveMergeability: true,
@@ -54,25 +60,18 @@ async function conflictingPr(toml: string[]) {
   const { branch, detail } = await fixture.openAgentPr();
   const headBefore = fixture.remoteSha(branch)!;
 
-  // Advance the base from the seed checkout (its `origin` is the bare remote).
-  const git = (...args: string[]) =>
-    checkedCommand(
-      [
-        Bun.which("git") ?? "git",
-        "-c",
-        "user.name=E2E",
-        "-c",
-        "user.email=e2e@example.com",
-        ...args,
-      ],
-      worker.seed,
-      worker.env,
+  // Build the conflicting base commits off-branch, arm the hook, and only then
+  // publish the first one, so the worker cannot push before the hook exists.
+  const bases: string[] = [];
+  for (let i = 0; i <= churn; i++) {
+    const content = i === 0 ? BASE_GREETING : `export const greeting = "Hello, base ${i}!";\n`;
+    bases.push(
+      await fixture.commitForBase("src/greeting.ts", content, `refs/e2e/base-${i}`, bases.at(-1)),
     );
-  writeFileSync(join(worker.seed, "src/greeting.ts"), BASE_GREETING);
-  await git("add", "src/greeting.ts");
-  await git("commit", "-m", "Base greeting");
-  await git("push", "origin", worker.baseBranch);
-  const baseAfter = fixture.remoteSha(worker.baseBranch)!;
+  }
+  if (churn > 0) fixture.advanceBaseOnPush(branch, bases.slice(1));
+  const baseAfter = bases[0]!;
+  fixture.setBaseTip(baseAfter);
 
   const conflictRuns = () => worker.agentInvocations().filter((i) => i.mode === "conflict").length;
   const noForcePush = () =>
@@ -93,11 +92,17 @@ async function conflictingPr(toml: string[]) {
     branch,
     detail,
     headBefore,
+    bases,
     baseAfter,
     conflictRuns,
     noForcePush,
     quietPolls,
   };
+}
+
+/** Run records of the automatic conflict resolutions the worker started. */
+function conflictRunRecords(worker: GitHubOfflineWorker["worker"]) {
+  return worker.runRecords().filter((r) => r.origin === "conflict_resolution");
 }
 
 /** Assert the PR branch got the base merged in by a fast-forward push. */
@@ -189,4 +194,71 @@ cliTest(
     expect(github.unexpectedRequests, detail()).toEqual([]);
   },
   300_000,
+);
+
+cliTest(
+  "a base that advances during the resolution push is merged again by the same run",
+  async () => {
+    const s = await conflictingPr(['conflict_resolution = "auto"'], 1);
+    const { fixture, worker, github, branch, detail, headBefore, bases, conflictRuns } = s;
+    const [firstBase, secondBase] = bases as [string, string];
+
+    await worker.waitFor(
+      "the second merge round to settle",
+      () => (worker.logs.includes("verified conflict-free on the PR") ? true : undefined),
+      150_000,
+    );
+    const headAfter = fixture.remoteSha(branch)!;
+    expect(worker.logs, detail()).toContain(
+      `${worker.baseBranch} advanced (${firstBase.slice(0, 7)} → ${secondBase.slice(0, 7)}) ` +
+        "while the provider still reports conflicts; merging the new tip (round 2/3)",
+    );
+    expect(fixture.remoteSha(worker.baseBranch)).toBe(secondBase);
+    for (const ancestor of [headBefore, firstBase, secondBase]) {
+      await Bun.$`git --git-dir=${worker.remote} merge-base --is-ancestor ${ancestor} ${headAfter}`.quiet();
+    }
+    s.noForcePush();
+
+    await s.quietPolls();
+    expect(github.pr.mergeableState, detail()).toBe("clean");
+    // Two agent turns (one per round) inside a single conflict-resolution run.
+    expect(conflictRuns(), detail()).toBe(2);
+    expect(conflictRunRecords(worker), detail()).toHaveLength(1);
+    expect(fixture.remoteSha(branch)).toBe(headAfter);
+    expect(github.unexpectedRequests, detail()).toEqual([]);
+    expect(worker.running, detail()).toBe(true);
+  },
+  300_000,
+);
+
+cliTest(
+  "a base that keeps advancing past three merge rounds fails the run as base churn",
+  async () => {
+    const s = await conflictingPr(['conflict_resolution = "auto"'], 3);
+    const { fixture, worker, github, branch, detail, bases, conflictRuns } = s;
+
+    await worker.waitFor(
+      "the base-churn failure comment",
+      () => (github.comments.some((c) => c.body.includes("kept advancing")) ? true : undefined),
+      200_000,
+    );
+    await worker.waitFor(
+      "the failed run record",
+      () => (conflictRunRecords(worker)[0]?.finished_at ? true : undefined),
+      30_000,
+    );
+    expect(worker.logs, detail()).toContain("merging the new tip (round 3/3)");
+    expect(conflictRuns(), detail()).toBe(3);
+    const [record] = conflictRunRecords(worker);
+    expect(record?.status, detail()).toBe("failed");
+    expect(record?.outcome_class, detail()).toBe("environment");
+    expect(record?.outcome_reason, detail()).toContain("still conflicting after 3 merge rounds");
+    // The last merge stays on the branch; the base moved once more after it.
+    await Bun.$`git --git-dir=${worker.remote} merge-base --is-ancestor ${bases[2]!} ${branch}`.quiet();
+    expect(fixture.remoteSha(worker.baseBranch)).toBe(bases[3]!);
+    s.noForcePush();
+    expect(github.unexpectedRequests, detail()).toEqual([]);
+    expect(worker.running, detail()).toBe(true);
+  },
+  360_000,
 );

@@ -1,5 +1,5 @@
 /**
- * Read-only `devintern worker <runs|stats|automations|prs|queue|status|overview|logs>`
+ * Read-only `devintern worker <runs|stats|automations|prs|queue|status|overview|logs|plans>`
  * commands: the dashboard's GET API without HTTP.
  *
  * Sandboxed agents cannot reach the worker dashboard on `localhost:4400` (a
@@ -61,6 +61,7 @@ import {
   renderStats,
   renderStatus,
 } from "./dashboard-read-render";
+import { PLANS_SHOW_SPEC, PLANS_SPEC } from "./dashboard-read-plans";
 
 /** Top-level `devintern worker` subcommands handled here. */
 export const WORKER_READ_COMMANDS = [
@@ -72,6 +73,7 @@ export const WORKER_READ_COMMANDS = [
   "status",
   "overview",
   "logs",
+  "plans",
 ] as const;
 
 export type WorkerReadCommand = (typeof WORKER_READ_COMMANDS)[number];
@@ -95,7 +97,7 @@ const PROCESS_IO: WorkerReadIo = {
 type OptionSpec = { type: "string" | "boolean"; short?: string };
 type ParsedValues = Record<string, string | boolean | undefined>;
 
-interface CommandSpec {
+export interface CommandSpec {
   /** Usage line after `devintern worker `. */
   usage: string;
   /** Route served by the dashboard (shown in help). */
@@ -248,6 +250,8 @@ const SPECS: Record<string, CommandSpec> = {
   "runs logs": RUNS_LOGS_SPEC,
   "runs artifacts": RUNS_ARTIFACTS_SPEC,
   "runs suggestions": RUNS_SUGGESTIONS_SPEC,
+  plans: PLANS_SPEC,
+  "plans show": PLANS_SHOW_SPEC,
   stats: {
     usage: "stats [--window 7d|30d|90d|all] [--tz <zone>]",
     route: "GET /api/stats",
@@ -334,7 +338,11 @@ const SPECS: Record<string, CommandSpec> = {
   },
 };
 
-const RUNS_SUBCOMMANDS = new Set(["show", "logs", "artifacts", "suggestions"]);
+/** Commands with subcommands (`runs show`, `plans show`, ...). */
+const SUBCOMMANDS: Partial<Record<WorkerReadCommand, ReadonlySet<string>>> = {
+  runs: new Set(["show", "logs", "artifacts", "suggestions"]),
+  plans: new Set(["show"]),
+};
 
 /** Usage text for one command. */
 function commandHelp(spec: CommandSpec): string {
@@ -358,6 +366,9 @@ function commandHelp(spec: CommandSpec): string {
           "  runs suggestions <id>             Follow-up suggestions the run reported",
         ]
       : []),
+    ...(spec === PLANS_SPEC
+      ? ["", "Subcommands:", "  plans show <planId>  Tasks, dependencies, and open questions"]
+      : []),
     "",
   ].join("\n");
 }
@@ -372,6 +383,7 @@ export const WORKER_READ_HELP_LINES = [
   "  status              Worker liveness, queue counts, poll cursors",
   "  overview            Capacity, harness chain health, tracker freshness",
   "  logs                Recent worker log entries (--lines N, --level)",
+  "  plans               Orchestrator plans (`plans show <id>` for one plan)",
 ];
 
 /**
@@ -418,17 +430,22 @@ export function createWorkerDashboardData(workspaceDir: string): DashboardData {
 
 /** Resolve the command spec and the remaining args (`runs show 5` → `runs show`, `[5]`). */
 function selectSpec(command: WorkerReadCommand, args: string[]): { key: string; rest: string[] } {
-  if (command === "runs" && args[0] !== undefined && RUNS_SUBCOMMANDS.has(args[0])) {
-    return { key: `runs ${args[0]}`, rest: args.slice(1) };
+  if (args[0] !== undefined && SUBCOMMANDS[command]?.has(args[0])) {
+    return { key: `${command} ${args[0]}`, rest: args.slice(1) };
   }
   return { key: command, rest: args };
 }
 
 /**
  * Commands whose `--json` failures print one `{ error, errorCode, nextSteps }`
- * object on stdout (the run-detail reads a delegating agent follows up with).
+ * object on stdout (the run and plan detail reads a delegating agent follows up with).
  */
-const JSON_ERROR_KEYS: ReadonlySet<string> = new Set(["runs show", "runs logs", "runs artifacts"]);
+const JSON_ERROR_KEYS: ReadonlySet<string> = new Set([
+  "runs show",
+  "runs logs",
+  "runs artifacts",
+  "plans show",
+]);
 
 /** Where a read command's failure next steps point. */
 function readStepContext(workspaceDir: string): StepContext {
@@ -445,7 +462,7 @@ function failRead(
   for (const hint of failure.hints ?? []) io.stderr(`${hint}\n`);
   if (target.json && JSON_ERROR_KEYS.has(target.key)) {
     const details = errorDetails(failure.code, readStepContext(target.workspaceDir), {
-      missing: "run",
+      missing: target.key.startsWith("plans") ? "plan" : "run",
       command: `worker ${target.key}`,
     });
     io.stdout(`${JSON.stringify({ error: failure.message, ...details })}\n`);
@@ -560,13 +577,14 @@ export function flagNamedMessage(
   return flag === undefined ? message : `--${flag}${message.slice(space)}`;
 }
 
-/** Read-only command keys: the top-level commands plus `runs show|logs|artifacts`. */
+/** Read-only command keys: the top-level commands plus the `runs` and `plans` subcommands. */
 export type WorkerReadKey =
   | WorkerReadCommand
   | "runs show"
   | "runs logs"
   | "runs artifacts"
-  | "runs suggestions";
+  | "runs suggestions"
+  | "plans show";
 
 function isWorkerReadKey(key: string): key is WorkerReadKey {
   return Object.hasOwn(SPECS, key);
@@ -622,8 +640,10 @@ export function readWorkerDocument(
   const dbProbe = probeDatabase(workspaceDbPath(workspaceDir));
   // `status` still answers before the first successful start: a worker that
   // failed its license check never created the database, and saying why it
-  // is stopped matters more than empty queue counts.
-  if (dbProbe.kind !== "ok" && !(dbProbe.kind === "missing" && key === "status")) {
+  // is stopped matters more than empty queue counts. Plan reads answer too:
+  // a workspace without a database simply has no plans.
+  const answersWithoutDb = key === "status" || key === "plans" || key === "plans show";
+  if (dbProbe.kind !== "ok" && !(dbProbe.kind === "missing" && answersWithoutDb)) {
     return {
       ok: false,
       error: dbProbe.message,

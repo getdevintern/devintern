@@ -42,6 +42,11 @@ export interface RetryQueueAcquirerOptions {
    * worker failover state.
    */
   isPaused?: () => boolean;
+  /**
+   * State of the retry's own repo/team harness chain: `undefined` when it
+   * follows the worker's chain (and {@link isPaused}), `null` when it can run.
+   */
+  ownChainWait?: (retry: ScheduledRetry) => number | null | undefined;
   verbose?: boolean;
 }
 
@@ -85,16 +90,17 @@ export class RetryQueueAcquirer implements Acquirer {
     if (this.busy) {
       return;
     }
-    // Exhausted harness chain: claim nothing and log nothing until the pause
-    // ends. The executor keeps its own pre-git guard for work that starts
-    // between this check and the run.
-    if (this.isPaused()) {
+    // Exhausted harness chain: claim nothing that follows it and log nothing
+    // until the pause ends. The executor keeps its own pre-git guard for work
+    // that starts between this check and the run.
+    const paused = this.isPaused();
+    if (paused && !this.options.ownChainWait) {
       return;
     }
     this.busy = true;
     try {
       for (;;) {
-        const retry = this.options.store.claimNext();
+        const retry = this.options.store.claimNext(this.heldRetryIds(paused));
         if (!retry) {
           return;
         }
@@ -105,6 +111,19 @@ export class RetryQueueAcquirer implements Acquirer {
     } finally {
       this.busy = false;
     }
+  }
+
+  /** Pending retries whose harness chain (own or the worker's) cannot run now. */
+  private heldRetryIds(paused: boolean): number[] {
+    const { store, ownChainWait } = this.options;
+    if (!ownChainWait) return [];
+    return store
+      .listPending()
+      .filter((retry) => {
+        const wait = ownChainWait(retry);
+        return wait === undefined ? paused : wait !== null;
+      })
+      .map((retry) => retry.id);
   }
 
   /** Whether the harness chain is exhausted and the drain must stay idle. */
