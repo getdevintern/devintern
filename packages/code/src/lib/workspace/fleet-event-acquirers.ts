@@ -90,13 +90,31 @@ export function fleetGitHubTokenForRepo(
   workspaceDir: string,
   slug: string,
 ): string | undefined {
-  const repo = config.repos.find(
+  const repo = findRepoBySlug(config, slug);
+  if (!repo) return process.env.GITHUB_TOKEN;
+  return buildFleetEventEnv(config, repo, workspaceDir).GITHUB_TOKEN;
+}
+
+function findRepoBySlug(config: WorkspaceConfig, slug: string) {
+  return config.repos.find(
     (candidate) =>
       (candidate.env.GITHUB_REPO ?? gitHubSlugFromRemote(candidate.remote))?.toLowerCase() ===
       slug.toLowerCase(),
   );
-  if (!repo) return process.env.GITHUB_TOKEN;
-  return buildFleetEventEnv(config, repo, workspaceDir).GITHUB_TOKEN;
+}
+
+/** Harness to record on a PR run the worker opens for `slug`. */
+function fleetRunHarness(
+  config: WorkspaceConfig,
+  workspaceDir: string,
+  slug: string,
+  pinned: string | undefined,
+): string {
+  const repo = pinned ? undefined : findRepoBySlug(config, slug);
+  return runHarnessForRecording(
+    pinned,
+    repo ? buildFleetEventEnv(config, repo, workspaceDir) : undefined,
+  );
 }
 
 /**
@@ -280,9 +298,9 @@ async function buildAutoMergeWatcher(params: {
     runStore: params.runStore,
     // Only a run that can reach the agent review names a harness: the pinned
     // review agent, otherwise the failover entry that is active right now.
-    harness: () =>
+    harness: (repo) =>
       config.workspace.autoMerge.review
-        ? runHarnessForRecording(config.workspace.autoMerge.agent?.harness)
+        ? fleetRunHarness(config, workspaceDir, repo, config.workspace.autoMerge.agent?.harness)
         : undefined,
     policyFingerprint: (slug) => fleetAutoMergePolicyFingerprint(config, slug, workspaceDir),
     recheckOnPush: () => config.workspace.autoMerge.recheckOnPush,
@@ -557,7 +575,8 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
       workerState: state.workerState,
       queue: state.queue,
       // Read at run time so a live reload of the conflict agent applies.
-      harness: () => config.workspace.conflictAgent?.harness,
+      harness: (repo) =>
+        fleetRunHarness(config, workspaceDir, repo, config.workspace.conflictAgent?.harness),
       github: {
         fetchPr: async (repo, n, etag) => {
           try {

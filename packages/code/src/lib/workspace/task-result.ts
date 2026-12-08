@@ -14,6 +14,7 @@ import { Database } from "bun:sqlite";
 import { existsSync } from "fs";
 
 import { deliveredVerificationCaveats } from "../agent/delivery-summary";
+import { IMPLEMENTATION_REPORT_EXCERPT_LENGTH } from "../agent/implementation-report";
 import { extractImplementationSummary } from "../agent/implementation-summary";
 import { parseSummary } from "../code-host/pr-body";
 import type { InjectedTask } from "../state/injected-tasks";
@@ -90,6 +91,8 @@ export interface DelegatedTaskResultInput {
 
 interface ImplementationDetail {
   report?: string;
+  /** The whole final briefing, when `report` was cut. */
+  briefing?: string;
   model?: string;
 }
 
@@ -104,10 +107,17 @@ function implementationDetail(stages: readonly RunStageRecord[]): Implementation
     const stage = stages[i];
     if (stage.stage !== "implementation" || !stage.detail) continue;
     try {
-      const parsed = JSON.parse(stage.detail) as { report?: unknown; model?: unknown };
+      const parsed = JSON.parse(stage.detail) as {
+        report?: unknown;
+        briefing?: unknown;
+        model?: unknown;
+      };
       return {
         ...(typeof parsed.report === "string" && parsed.report.trim()
           ? { report: parsed.report }
+          : {}),
+        ...(typeof parsed.briefing === "string" && parsed.briefing.trim()
+          ? { briefing: parsed.briefing }
           : {}),
         ...(typeof parsed.model === "string" && parsed.model ? { model: parsed.model } : {}),
       };
@@ -230,6 +240,9 @@ function readPrState(dbPath: string, prUrl: string): DelegatedPrState | undefine
   }
 }
 
+/** The row fields that identify a task's runs. */
+type TaskRunRow = SettledTaskFacts & Pick<InjectedTask, "taskKey" | "repo"> & Partial<InjectedTask>;
+
 /** Options of {@link readDelegatedTaskResult}. */
 export interface ReadTaskResultOptions {
   /** Dashboard base URL, or null when the dashboard is off. */
@@ -270,6 +283,43 @@ function claimRun(runs: readonly RunRecord[], task: SettledTaskFacts): RunRecord
   return latest.startedAt >= task.startedAt ? latest : undefined;
 }
 
+/** The task's runs, newest first, and the run of its latest claim. */
+function taskRuns(store: RunStore, task: TaskRunRow): { runs: RunRecord[]; run?: RunRecord } {
+  const scope = injectedRunScope(task);
+  const runs = store
+    .listRuns({ taskKey: task.taskKey, limit: 50, offset: 0 })
+    .filter((run) => run.origin === scope.origin && run.repo === scope.repo);
+  return { runs, run: claimRun(runs, task) };
+}
+
+/**
+ * The whole implementation report of a task's latest claim, "Verification"
+ * included, for a reader that judges the work (not the short `summary` of
+ * {@link readDelegatedTaskResult}). Any part that was not recorded is named in
+ * the text. Undefined when the run left no report.
+ *
+ * @param dbPath - Workspace `queue.db`
+ * @param task - The settled row
+ */
+export function readTaskImplementationReport(dbPath: string, task: TaskRunRow): string | undefined {
+  let store: RunStore | undefined;
+  try {
+    store = new RunStore(dbPath, { readonly: true });
+    const { run } = taskRuns(store, task);
+    if (!run) return undefined;
+    const { report, briefing } = implementationDetail(store.listStages(run.id));
+    if (briefing) return briefing;
+    // Rows recorded before briefings were kept hold the cut excerpt alone.
+    return report && report.length >= IMPLEMENTATION_REPORT_EXCERPT_LENGTH
+      ? `${report}\n\n[Only the first ${IMPLEMENTATION_REPORT_EXCERPT_LENGTH} characters of this report were recorded]`
+      : report;
+  } catch {
+    return undefined;
+  } finally {
+    store?.close();
+  }
+}
+
 /**
  * Read the result of a settled ad-hoc task from the workspace database.
  * Best-effort: an unreadable run history yields a result with only the
@@ -281,7 +331,7 @@ function claimRun(runs: readonly RunRecord[], task: SettledTaskFacts): RunRecord
  */
 export function readDelegatedTaskResult(
   dbPath: string,
-  task: SettledTaskFacts & Pick<InjectedTask, "taskKey" | "repo"> & Partial<InjectedTask>,
+  task: TaskRunRow,
   options: ReadTaskResultOptions = {},
 ): DelegatedTaskResult {
   let store: RunStore | undefined;
@@ -291,11 +341,7 @@ export function readDelegatedTaskResult(
   };
   try {
     store = new RunStore(dbPath, { readonly: true });
-    const scope = injectedRunScope(task);
-    const runs = store
-      .listRuns({ taskKey: task.taskKey, limit: 50, offset: 0 })
-      .filter((run) => run.origin === scope.origin && run.repo === scope.repo);
-    const run = claimRun(runs, task);
+    const { runs, run } = taskRuns(store, task);
     if (run) {
       input.run = run;
       input.stages = store.listStages(run.id);
