@@ -10,8 +10,8 @@
  * internals to bypass the TTY check; the flag-driven `--org`/`--project` mode
  * needs no terminal and runs over plain pipes.
  *
- * Relay targets (`github`, `gitlab`, tracker webhooks, `status`) need a
- * signed-in relay session and stay in the live/opt-in suites.
+ * Relay targets need a signed-in session and are not covered here: `status` is
+ * in `worker-connect-status.test.ts`, `gitlab` in the live relay suite.
  */
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
