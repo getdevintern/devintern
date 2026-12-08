@@ -100,7 +100,7 @@ Type an instruction in the panel (needs `act` access), for example "retry api, t
 
 ## Conformance review
 
-When a plan task opens a pull request, a reviewer agent checks it against the task's brief and the shared contract. It reads the brief, the contract, the task's implementation report (including what it verified), and the PR's diff (fetched with `gh pr diff`, so the GitHub CLI must be signed in on the worker), and returns a verdict:
+When a plan task opens a pull request, a reviewer agent checks it against the task's brief and the shared contract. It reads the brief, the contract, the task's implementation report (including what it verified), and the PR's diff (fetched with `gh pr diff`, using the `GITHUB_TOKEN` or `GH_TOKEN` of the task's repository or team when one is set, and otherwise the worker's own token or GitHub CLI login), and returns a verdict (the diff is handed to it as a file, so nothing is cut off):
 
 | Verdict             | Meaning                                                              |
 | ------------------- | -------------------------------------------------------------------- |
@@ -169,4 +169,4 @@ max_auto_retries = 2
 | The plan does not move and shows "paused"         | Press **Resume supervisor**.                                                                                |
 | An instruction is refused                         | The plan is a draft, ended, or paused. Enqueue or resume it first.                                          |
 | The plan stays active though every task finished  | It waits for an open question; answer it.                                                                   |
-| A task shows no conformance verdict               | The review was off, the task opened no PR, or the diff could not be read: see the plan's timeline. Check `gh auth status` on the worker. |
+| A task shows no conformance verdict               | The review was off, the task opened no PR, or the diff could not be read: see the plan's timeline. It names the credentials tried: check that they can read the repository. |

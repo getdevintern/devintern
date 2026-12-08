@@ -34,7 +34,7 @@ import { workspaceDbPath } from "../workspace/paths";
 import {
   CONFORMANCE_GAPS_TRIGGER,
   CONFORMANCE_REVIEW_TRIGGER,
-  fetchPrDiffWithGh,
+  createGhDiffFetcher,
 } from "./conformance";
 import type { DiffFetcher } from "./conformance";
 import { runConformanceReviews } from "./conformance-review";
@@ -525,7 +525,7 @@ export class PlanSupervisor {
       harness: selection.harness,
       ownHarness: selection.ownHarness,
       assistant: view,
-      fetchDiff: this.options.fetchDiff ?? fetchPrDiffWithGh,
+      fetchDiff: this.options.fetchDiff ?? createGhDiffFetcher(this.options.workspaceDir),
       ...(this.options.launcher ? { launcher: this.options.launcher } : {}),
       ...(this.options.startBridge ? { startBridge: this.options.startBridge } : {}),
       signal: this.abort.signal,

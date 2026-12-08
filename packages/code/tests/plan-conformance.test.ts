@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
@@ -6,6 +7,7 @@ import { join } from "path";
 import { readImplementationReport } from "../src/lib/agent/implementation-report";
 import type { AssistantUsageLimits } from "../src/lib/assistant/usage-limits";
 import { buildConformancePrompt, parseConformanceVerdict } from "../src/lib/plans/conformance";
+import type { DiffFetcher } from "../src/lib/plans/conformance";
 import { cancelPlan } from "../src/lib/plans/cancel-plan";
 import { publishPlanReport } from "../src/lib/plans/plan-report";
 import { enqueuePlan } from "../src/lib/plans/enqueue-plan";
@@ -174,7 +176,7 @@ function makeSupervisor(script: Script, overrides: Partial<PlanSupervisorOptions
     usageLimits,
     now: () => NOW,
     log: () => {},
-    fetchDiff: async (prUrl) => {
+    fetchDiff: async ({ prUrl }) => {
       diffs.push(prUrl);
       return "diff --git a/src/retry.ts b/src/retry.ts\n+export const retry = () => {};";
     },
@@ -465,6 +467,24 @@ describe("conformance review", () => {
       (event) => event.kind === "conformance_skipped",
     )!;
     expect(String(skipped.detail.reason)).toContain("not logged in");
+  });
+
+  test("the diff is requested for the task's repo and team", async () => {
+    enqueueDefaultPlan();
+    const requests: Parameters<DiffFetcher>[0][] = [];
+    const { supervisor } = makeSupervisor((spec) => says(spec, CONFORMS), {
+      fetchDiff: async (request) => {
+        requests.push(request);
+        return "diff --git a/a b/a";
+      },
+    });
+    const taskKey = finishNext(API_PR);
+    // Plan enqueueing sets no team, so put one on the queued row directly.
+    const db = new Database(workspaceDbPath(dir));
+    db.run("UPDATE injected_tasks SET team = 'platform' WHERE task_key = ?", [taskKey]);
+    db.close();
+    await pass(supervisor);
+    expect(requests).toEqual([{ prUrl: API_PR, repo: "backend", team: "platform" }]);
   });
 
   test("a task that opened no PR is not reviewed", async () => {

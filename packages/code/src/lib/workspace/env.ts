@@ -408,7 +408,7 @@ export function namespacedTeamEnv(
  * (for example `GITLAB_PLATFORM_PROJECT`) would poll one tracker project and
  * then act on the repo-derived one.
  */
-function teamOverlayEnv(
+export function teamOverlayEnv(
   workspaceEnv: Record<string, string>,
   team: TeamConfig,
   workspaceDir: string,
