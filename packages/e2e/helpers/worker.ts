@@ -387,14 +387,14 @@ export class WorkerFixture {
   }
 
   /** Records written by the deterministic agent, one per invocation. */
-  agentInvocations(): Array<{ mode: string; automation?: string }> {
+  agentInvocations(): Array<{ mode: string; promptMarkers?: string[]; automation?: string }> {
     const path = this.env.E2E_AGENT_INVOCATIONS;
     if (!path || !existsSync(path)) return [];
     return readFileSync(path, "utf8")
       .trim()
       .split("\n")
       .filter(Boolean)
-      .map((line) => JSON.parse(line) as { mode: string; automation?: string });
+      .map((line) => JSON.parse(line) as ReturnType<WorkerFixture["agentInvocations"]>[number]);
   }
 
   /** Sentinel path a running daemon consumes for one manual drain. */
