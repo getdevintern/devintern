@@ -54,6 +54,11 @@ export const AmendContractInput = z.object({
   reason: Reason,
 });
 
+export const AcceptVerdictInput = z.object({
+  task: TaskRef.describe("The reviewed task whose conformance gaps need no change"),
+  reason: Reason,
+});
+
 export const AskQuestionInput = z.object({
   planId: z.string().min(1).max(100),
   question: z.string().min(1).max(1000),
@@ -74,6 +79,7 @@ export const SUPERVISOR_TOOL_SCHEMAS = {
   add_plan_dependency: AddPlanDependencyInput,
   add_plan_task: AddPlanTaskInput,
   amend_contract: AmendContractInput,
+  accept_verdict: AcceptVerdictInput,
   ask_question: AskQuestionInput,
 } as const;
 

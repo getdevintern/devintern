@@ -1,7 +1,8 @@
 /**
  * What a supervisor turn may do to its plan, applied directly and recorded as
  * plan events with the reason: retry a failed task, amend a pending task's
- * brief, add a dependency, append a small fix-up task, amend the contract.
+ * brief, add a dependency, append a small fix-up task, amend the contract, or
+ * accept a conformance verdict as needing no change.
  *
  * Everything else is refused and becomes an open question for a person: a
  * tool outside this set (cancelling a running task, changing config, closing
@@ -23,6 +24,7 @@ import { enqueueInjectedTask, InjectedTaskDependencyError } from "../workspace/i
 import { workspaceDbPath } from "../workspace/paths";
 import { InjectedTaskEditError, updateInjectedTask } from "../workspace/task-update";
 import { planTaskIdempotencyKey } from "./enqueue-plan";
+import { CONFORMANCE_VERDICT_EVENT, parseStoredVerdict } from "./conformance";
 import { composeTaskBody } from "./plan-brief";
 import { loadPlanPolicy } from "./plan-policy";
 import type { PlanPolicy } from "./plan-policy";
@@ -91,6 +93,8 @@ export class SupervisorToolbox {
   asked = 0;
   /** Calls it refused. */
   refused = 0;
+  /** Task keys whose conformance gaps it accepted: a decision, but not a change. */
+  readonly accepted = new Set<string>();
   private readonly actor: string;
 
   constructor(private readonly options: ToolboxOptions) {
@@ -129,7 +133,7 @@ export class SupervisorToolbox {
     }
     try {
       const outcome = this.dispatch(name, parsed.data as never);
-      if (outcome.ok && name !== "ask_question") this.applied += 1;
+      if (outcome.ok && name !== "ask_question" && name !== "accept_verdict") this.applied += 1;
       return outcome;
     } catch (error) {
       if (error instanceof ToolError && error.refused)
@@ -150,6 +154,8 @@ export class SupervisorToolbox {
         return this.addTask(input);
       case "amend_contract":
         return this.amendContract(input);
+      case "accept_verdict":
+        return this.acceptVerdict(input);
       case "ask_question":
         return this.askQuestion(input);
     }
@@ -526,6 +532,29 @@ export class SupervisorToolbox {
     } finally {
       queue.close();
     }
+  }
+
+  private acceptVerdict(input: { task: string; reason: string }): ToolOutcome {
+    return this.withPlans((plans) => {
+      const { tasks } = this.loadPlan(plans);
+      const task = this.resolveTask(tasks, input.task);
+      const latest = plans
+        .eventsOfKind(this.options.planId, CONFORMANCE_VERDICT_EVENT)
+        .filter((event) => event.detail.taskKey === task.taskKey)
+        .at(-1);
+      const verdict = latest ? parseStoredVerdict(latest)?.verdict : undefined;
+      if (!verdict || verdict === "conforms") {
+        throw new ToolError(`${task.localId} has no conformance gaps to accept`);
+      }
+      this.event(plans, "supervisor_accept_verdict", {
+        taskKey: task.taskKey,
+        localId: task.localId,
+        verdict,
+        reason: input.reason,
+      });
+      this.accepted.add(task.taskKey);
+      return { ok: true as const, message: `${task.localId}'s review gaps were accepted` };
+    });
   }
 
   private askQuestion(input: {

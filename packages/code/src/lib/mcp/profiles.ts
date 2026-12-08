@@ -5,6 +5,9 @@
  */
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { z } from "zod";
+
+import { overviewDescription, proposalDescription } from "./shared-descriptions";
 
 /** Profile names `devintern mcp --profile` accepts. */
 export const MCP_PROFILES = ["full", "delegate"] as const;
@@ -50,21 +53,101 @@ export function isMcpProfile(value: string): value is McpProfile {
   return (MCP_PROFILES as readonly string[]).includes(value);
 }
 
+interface ToolText {
+  description?: string;
+  /** Input field name to its `.describe()` text. */
+  fields?: Record<string, string>;
+}
+
+const TASK_KEY_TEXT: ToolText = {
+  fields: {
+    taskKey:
+      "Ad-hoc task key (`local-…`), from delegate_task, list_my_tasks, or " +
+      "`devintern worker queue --json`",
+  },
+};
+
 /**
- * Wrap `server` so only the tools a profile includes get registered. `full`
- * returns the server itself.
+ * Replaces the shared tool text on `delegate` wherever it names a tool that
+ * profile does not register.
+ */
+const DELEGATE_TOOL_TEXT: ReadonlyMap<string, ToolText> = new Map<string, ToolText>([
+  [
+    "get_overview",
+    {
+      description: overviewDescription(
+        [
+          "For detail, use the CLI: `devintern worker queue --json`",
+          "for queue contents, `devintern worker status --json` for daemon and process health,",
+          "`devintern worker stats --json` for throughput and cost over time, and",
+          "`devintern worker doctor --json` for missing credentials or tools.",
+        ].join(" "),
+      ),
+    },
+  ],
+  [
+    "propose_task",
+    {
+      fields: {
+        suggestionId:
+          "id from `devintern worker runs suggestions <parentRunId> --json` when the task delegates " +
+          "one of that run's suggestions (needs parentRunId); applying marks it delegated",
+      },
+    },
+  ],
+  [
+    "get_proposal",
+    {
+      description: proposalDescription("`devintern worker runs --automation <id> --json`"),
+    },
+  ],
+  ["get_task", TASK_KEY_TEXT],
+  ["update_task", TASK_KEY_TEXT],
+  ["cancel_task", TASK_KEY_TEXT],
+  [
+    "delegate_task",
+    {
+      fields: {
+        repo: "[[repos]] name; an unknown one fails with unknown_repo, and the error message lists the valid repos",
+      },
+    },
+  ],
+]);
+
+interface ToolConfig {
+  description?: string;
+  inputSchema?: Record<string, z.ZodType>;
+}
+
+/** `config` with the `delegate` profile's text for `name` applied. */
+function delegateConfig(name: string, config: ToolConfig): ToolConfig {
+  const text = DELEGATE_TOOL_TEXT.get(name);
+  if (!text) return config;
+  const inputSchema = { ...config.inputSchema };
+  for (const [field, description] of Object.entries(text.fields ?? {})) {
+    const schema = inputSchema[field];
+    if (!schema) throw new Error(`delegate text for unknown input ${name}.${field}`);
+    inputSchema[field] = schema.describe(description);
+  }
+  return { ...config, description: text.description ?? config.description, inputSchema };
+}
+
+/**
+ * Wrap `server` so only the tools a profile includes get registered, with that
+ * profile's text. `full` returns the server itself.
  */
 export function profileRegistrar(server: McpServer, profile: McpProfile): McpServer {
   if (profile === "full") return server;
   return new Proxy(server, {
     get(target, prop, receiver) {
       if (prop === "registerTool") {
-        return (name: string, ...rest: unknown[]) => {
+        return (name: string, config: ToolConfig, handler: unknown) => {
           if (!DELEGATE_TOOLS.has(name)) return undefined;
           return (target.registerTool as (...args: unknown[]) => unknown).call(
             target,
             name,
-            ...rest,
+            delegateConfig(name, config),
+            handler,
           );
         };
       }

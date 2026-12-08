@@ -59,6 +59,8 @@ const SIMPLE: Record<string, (event: PlanEvent) => string> = {
     `Supervisor added task ${subject(event.detail)}${because(event.detail)}`,
   supervisor_amend_contract: (event) =>
     `Supervisor amended the contract (${count(event.detail.updated)} pending brief(s) updated)${because(event.detail)}`,
+  supervisor_accept_verdict: (event) =>
+    `Supervisor accepted the review gaps of ${subject(event.detail)}${because(event.detail)}`,
   conformance_verdict: (event) =>
     `Conformance review of ${subject(event.detail)}: ${text(event.detail.verdict).replace("_", " ")}`,
   conformance_failed: (event) =>

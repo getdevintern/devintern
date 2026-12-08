@@ -250,12 +250,6 @@
     "complexity": 3,
     "max-statements": 1
   },
-  "packages/code/src/lib/review/conflict-resolver.ts": {
-    "complexity": 3,
-    "max-lines": 1,
-    "max-lines-per-function": 2,
-    "max-statements": 1
-  },
   "packages/code/src/lib/state/injected-tasks.ts": {
     "complexity": 1,
     "max-lines": 1
