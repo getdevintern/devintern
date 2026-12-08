@@ -5,6 +5,7 @@
  */
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { z } from "zod";
 
 /** Profile names `devintern mcp --profile` accepts. */
 export const MCP_PROFILES = ["full", "delegate"] as const;
@@ -48,21 +49,107 @@ export function isMcpProfile(value: string): value is McpProfile {
   return (MCP_PROFILES as readonly string[]).includes(value);
 }
 
+interface ToolText {
+  description?: string;
+  /** Input field name to its `.describe()` text. */
+  fields?: Record<string, string>;
+}
+
+const TASK_KEY_TEXT: ToolText = {
+  fields: {
+    taskKey:
+      "Ad-hoc task key (`local-…`), from delegate_task, list_my_tasks, or " +
+      "`devintern worker queue --json`",
+  },
+};
+
 /**
- * Wrap `server` so only the tools a profile includes get registered. `full`
- * returns the server itself.
+ * Replaces the shared tool text on `delegate` wherever it names a tool that
+ * profile does not register. Update an entry along with the text it replaces.
+ */
+const DELEGATE_TOOL_TEXT: ReadonlyMap<string, ToolText> = new Map<string, ToolText>([
+  [
+    "get_overview",
+    {
+      description: [
+        "How is the worker doing? Start here: returns capacity, harness chain health, config status,",
+        "and tracker poll freshness in one call. For detail, use the CLI: `devintern worker queue --json`",
+        "for queue contents, `devintern worker status --json` for daemon and process health,",
+        "`devintern worker stats --json` for throughput and cost over time, and",
+        "`devintern worker doctor --json` for missing credentials or tools.",
+      ].join(" "),
+    },
+  ],
+  [
+    "propose_task",
+    {
+      fields: {
+        suggestionId:
+          "id from `devintern worker runs suggestions <parentRunId> --json` when the task delegates " +
+          "one of that run's suggestions (needs parentRunId); applying marks it delegated",
+      },
+    },
+  ],
+  [
+    "get_proposal",
+    {
+      description:
+        "One proposal with its kind, status, timestamps, and outcome: outcome.state is pending, " +
+        "applying, applied, discarded, failed (pending after a failed apply; outcome.error says " +
+        "why, e.g. a baseHash conflict) or stale (an interrupted apply). Applied task proposals " +
+        "carry outcome.taskKey, config changes outcome.configHash and outcome.reload. A started " +
+        "automation run is reported as applied with its summary; the run id is not known when " +
+        "the run is triggered, so find it with `devintern worker runs --automation <id> --json`. " +
+        "Read-only; a person applies or discards.",
+    },
+  ],
+  ["get_task", TASK_KEY_TEXT],
+  ["update_task", TASK_KEY_TEXT],
+  ["cancel_task", TASK_KEY_TEXT],
+  [
+    "delegate_task",
+    {
+      fields: {
+        repo: "[[repos]] name; an unknown one fails with unknown_repo, whose nextSteps name the closest repo",
+      },
+    },
+  ],
+]);
+
+interface ToolConfig {
+  description?: string;
+  inputSchema?: Record<string, z.ZodType>;
+}
+
+/** `config` with the `delegate` profile's text for `name` applied. */
+function delegateConfig(name: string, config: ToolConfig): ToolConfig {
+  const text = DELEGATE_TOOL_TEXT.get(name);
+  if (!text) return config;
+  const inputSchema = { ...config.inputSchema };
+  for (const [field, description] of Object.entries(text.fields ?? {})) {
+    const schema = inputSchema[field];
+    if (!schema) throw new Error(`delegate text for unknown input ${name}.${field}`);
+    inputSchema[field] = schema.describe(description);
+  }
+  return { ...config, description: text.description ?? config.description, inputSchema };
+}
+
+/**
+ * Wrap `server` so only the tools a profile includes get registered, with that
+ * profile's text. `full` returns the server itself.
  */
 export function profileRegistrar(server: McpServer, profile: McpProfile): McpServer {
   if (profile === "full") return server;
   return new Proxy(server, {
     get(target, prop, receiver) {
       if (prop === "registerTool") {
-        return (name: string, ...rest: unknown[]) => {
+        return (name: string, config: ToolConfig, handler: unknown) => {
           if (!DELEGATE_TOOLS.has(name)) return undefined;
           return (target.registerTool as (...args: unknown[]) => unknown).call(
             target,
             name,
-            ...rest,
+            delegateConfig(name, config),
+            handler,
           );
         };
       }

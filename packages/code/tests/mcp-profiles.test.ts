@@ -70,6 +70,20 @@ describe("MCP profiles", () => {
     expect(instructions).toContain("delegate_task");
   });
 
+  test("delegate tool and input descriptions only name registered tools", async () => {
+    const full = await toolNames(await connect("full"));
+    const fullOnly = full.filter((tool) => !DELEGATE.includes(tool));
+    const { tools } = await (await connect("delegate")).listTools();
+    const offenders = tools.flatMap((tool) => {
+      const text = JSON.stringify([tool.description, tool.inputSchema]);
+      // Whole names only: `get_run` must not match inside a longer identifier.
+      return fullOnly
+        .filter((name) => new RegExp(`(?<![a-z_])${name}(?![a-z_])`).test(text))
+        .map((name) => `${tool.name}: ${name}`);
+    });
+    expect(offenders).toEqual([]);
+  });
+
   test("an unknown profile exits with errorCode and the valid profiles", async () => {
     const writes: string[] = [];
     const realWrite = process.stderr.write;
