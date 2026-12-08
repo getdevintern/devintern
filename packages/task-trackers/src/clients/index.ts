@@ -49,6 +49,7 @@ export type { PullRequestLink } from "./pull-request-link.ts";
 export type {
   LinearAgentActivityContent,
   LinearAgentExternalUrl,
+  LinearAgentPlanStep,
   LinearAgentPrompt,
 } from "./linear-agent-session.ts";
 export { LinearClient } from "./linear.ts";

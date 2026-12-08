@@ -10,6 +10,7 @@ import {
 import { captureError } from "@devintern/utils";
 import { runContext } from "../cli/context";
 import { isShuttingDown } from "../cli/shutdown-state";
+import { reportAgentSessionOpeningPullRequest } from "../task/agent-session-report";
 import { uploadSelectedArtifacts } from "../artifacts/upload";
 import { RunArtifactRegistry } from "../artifacts/registry";
 import { buildArtifactComment } from "../artifacts/publication";
@@ -543,6 +544,7 @@ export async function publishImplementation(state: DeliveryState): Promise<TaskS
   const { taskKey, taskSummary } = ctx;
   if (!(ctx.enableGit && taskKey && taskSummary)) return;
   if (ctx.createPr && ctx.task) {
+    await reportAgentSessionOpeningPullRequest();
     if (!state.hookValidated) {
       console.log("\n🔍 Validating pre-push hook locally (before pushing)...");
       const validation = await state.helpers.validatePrePushHook("pre-publish validation");

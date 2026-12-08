@@ -8,6 +8,7 @@
  */
 
 import { Database } from "bun:sqlite";
+import type { LinearAgentPlanStep } from "@devintern/task-trackers";
 
 import { configureSqliteConnection } from "./sqlite";
 import { prepareQueueDbDirectory, resolveQueueDbPath } from "./webhook-queue";
@@ -44,6 +45,8 @@ export interface AgentSession {
   runId?: number;
   createdAt: number;
   context?: AgentSessionContext;
+  /** The plan last written to the session; Linear replaces it as a whole. */
+  plan?: LinearAgentPlanStep[];
 }
 
 /** What Linear sent with a new session for the coding agent, already bounded. */
@@ -72,6 +75,7 @@ interface SessionRow {
   run_id: number | null;
   created_at: number;
   context: string | null;
+  plan: string | null;
 }
 
 interface PromptRow {
@@ -93,6 +97,7 @@ function toSession(row: SessionRow): AgentSession {
     ...(row.run_id === null ? {} : { runId: row.run_id }),
     createdAt: row.created_at,
     ...(row.context ? { context: JSON.parse(row.context) as AgentSessionContext } : {}),
+    ...(row.plan ? { plan: JSON.parse(row.plan) as LinearAgentPlanStep[] } : {}),
   };
 }
 
@@ -112,15 +117,18 @@ export class AgentSessionStore {
         note TEXT,
         run_id INTEGER,
         created_at INTEGER NOT NULL,
-        context TEXT
+        context TEXT,
+        plan TEXT
       )
     `);
-    // Additive migration for databases created before the context column.
+    // Additive migration for databases created before these columns.
     const columns = this.db.query("PRAGMA table_info(agent_sessions)").all() as Array<{
       name: string;
     }>;
-    if (!columns.some((column) => column.name === "context")) {
-      this.db.run("ALTER TABLE agent_sessions ADD COLUMN context TEXT");
+    for (const added of ["context", "plan"]) {
+      if (!columns.some((column) => column.name === added)) {
+        this.db.run(`ALTER TABLE agent_sessions ADD COLUMN ${added} TEXT`);
+      }
     }
     // `body` is cleared once the reply is handled; the row stays for dedupe.
     this.db.run(`
@@ -202,6 +210,13 @@ export class AgentSessionStore {
 
   setRun(sessionId: string, runId: number): void {
     this.db.run(`UPDATE agent_sessions SET run_id = ? WHERE session_id = ?`, [runId, sessionId]);
+  }
+
+  setPlan(sessionId: string, plan: LinearAgentPlanStep[]): void {
+    this.db.run(`UPDATE agent_sessions SET plan = ? WHERE session_id = ?`, [
+      JSON.stringify(plan),
+      sessionId,
+    ]);
   }
 
   /** @returns Whether the note differs from the last one (so it is worth posting). */

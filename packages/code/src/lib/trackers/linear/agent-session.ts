@@ -8,6 +8,7 @@ import { resolveLinearAuthForApi } from "./auth";
 import type {
   LinearAgentActivityContent,
   LinearAgentExternalUrl,
+  LinearAgentPlanStep,
   LinearAgentPrompt,
   LinearClientAuth,
 } from "@devintern/task-trackers";
@@ -20,12 +21,19 @@ const POST_TIMEOUT_MS = 8_000;
 export interface AgentSessionApi {
   /**
    * Post an activity. Never throws: a failure is logged and the caller carries on.
+   * Resolves `false` when Linear did not take it.
    *
    * @param timeoutMs - Wait less than the usual limit for Linear to answer
    */
-  post(sessionId: string, content: LinearAgentActivityContent, timeoutMs?: number): Promise<void>;
+  post(
+    sessionId: string,
+    content: LinearAgentActivityContent,
+    timeoutMs?: number,
+  ): Promise<boolean | void>;
+  /** Replace the session's plan. Never throws, like {@link post}. */
+  setPlan(sessionId: string, plan: LinearAgentPlanStep[]): Promise<boolean | void>;
   /** Replace the session's external links. Never throws, like {@link post}. */
-  setExternalUrls(sessionId: string, urls: LinearAgentExternalUrl[]): Promise<void>;
+  setExternalUrls(sessionId: string, urls: LinearAgentExternalUrl[]): Promise<boolean | void>;
   /** Whether the issue is delegated to this app. */
   isDelegated(issueKey: string): Promise<boolean>;
   /** The session's user messages, oldest first. */
@@ -40,6 +48,7 @@ export interface AgentSessionApiDeps {
     LinearTaskTrackerClient,
     | "createAgentActivity"
     | "setAgentSessionExternalUrls"
+    | "setAgentSessionPlan"
     | "getAgentSessionPrompts"
     | "isIssueDelegatedToViewer"
   >;
@@ -63,7 +72,7 @@ export function createAgentSessionApi(
     what: string,
     write: () => Promise<void>,
     timeoutMs = limitMs,
-  ): Promise<void> => {
+  ): Promise<boolean> => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
@@ -72,8 +81,10 @@ export function createAgentSessionApi(
           timer = setTimeout(() => reject(new Error("timed out")), Math.min(timeoutMs, limitMs));
         }),
       ]);
+      return true;
     } catch (error) {
       console.warn(`⚠️  Could not ${what}: ${(error as Error).message}`);
+      return false;
     } finally {
       clearTimeout(timer);
     }
@@ -84,6 +95,10 @@ export function createAgentSessionApi(
         `post a Linear agent ${content.type} activity`,
         () => client.createAgentActivity(sessionId, content),
         timeoutMs,
+      ),
+    setPlan: (sessionId, plan) =>
+      bestEffort("set the Linear agent session plan", () =>
+        client.setAgentSessionPlan(sessionId, plan),
       ),
     setExternalUrls: (sessionId, urls) =>
       bestEffort("set the Linear agent session links", () =>

@@ -10,6 +10,7 @@
 import { LINEAR_ACTOR_PREFIX } from "../review/dashboard-feedback";
 import type { DashboardFeedbackTrigger } from "../review/mention-trigger";
 import type { AgentSessionPrompt } from "../state/agent-sessions";
+import { cancelSessionPlan } from "../task/agent-session-plan";
 import type { AgentSessionApi } from "../trackers/linear/agent-session";
 import type { RelayEnvelope } from "./acquirer";
 import { connectSession, latestWorkRun } from "./delegation-types";
@@ -164,6 +165,7 @@ export function createSessionReplyHandlers(options: DelegationHandlerOptions) {
       // The answer says what was left behind, so wait for the process to be gone.
       await claim.released;
     }
+    await cancelSessionPlan(store, api, prompt.sessionId);
     const body = running ? stoppedOutcome(prompt) : stopOutcome(source, prompt);
     await api.post(prompt.sessionId, { type: "response", body });
   };

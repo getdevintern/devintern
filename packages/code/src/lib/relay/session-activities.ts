@@ -5,6 +5,7 @@
 
 import { DEFERRAL_POSTED, heldDeferral } from "../state/agent-sessions";
 import type { AgentSessionStore } from "../state/agent-sessions";
+import { cancelSessionPlan } from "../task/agent-session-plan";
 import type { AgentSessionApi } from "../trackers/linear/agent-session";
 
 const DEFERRAL_BODIES = {
@@ -25,6 +26,8 @@ export function createSessionActivities(store: AgentSessionStore) {
       body: string,
     ): Promise<void> {
       store.settle(sessionId);
+      // A run that stopped without reporting can leave a step under way.
+      await cancelSessionPlan(store, api, sessionId);
       await api.post(sessionId, { type, body });
     },
 
@@ -54,6 +57,7 @@ export function createSessionActivities(store: AgentSessionStore) {
     /** Sessions a newer one replaced get no run report, so end them here. */
     async closeReplaced(api: AgentSessionApi, sessionIds: string[]): Promise<void> {
       for (const sessionId of sessionIds) {
+        await cancelSessionPlan(store, api, sessionId);
         await api.post(sessionId, {
           type: "response",
           body: "DevIntern continues with this issue in a newer agent session.",

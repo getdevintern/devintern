@@ -3,7 +3,7 @@ import { basename, join } from "path";
 import { UsageLimitError } from "@devintern/agent-harness";
 import { isMarkdownFilePath } from "@devintern/task-trackers";
 import { runAnalysisWithFallback } from "../agent/analysis-mode";
-import { runClarityCheck } from "../agent/clarity";
+import { postClarityComment, runClarityCheck } from "../agent/clarity";
 import { resolveExecutionPreferences } from "../agent/execution-preferences";
 import type { EffectiveExecutionPreferences } from "../agent/execution-preferences";
 import type { readImplementationReport } from "../agent/implementation-report";
@@ -12,7 +12,13 @@ import { resolveAgentEffort, resolveAgentModel } from "../agent/model";
 import { getAgentRuntimeOverrides, setAgentRuntimeOverrides } from "../agent/runtime-overrides";
 import type { AgentRuntimeOverrides } from "../agent/runtime-overrides";
 import { runAgentHarness } from "../agent/run-harness";
-import { delegatedRunContext, reportAgentSessionStarted } from "./agent-session-report";
+import {
+  delegatedRunContext,
+  reportAgentSessionChecking,
+  reportAgentSessionNeedsDetails,
+  reportAgentSessionRunStarted,
+  reportAgentSessionStarted,
+} from "./agent-session-report";
 import { appendLinearGuidance } from "./linear-guidance";
 import { moveToInProgress } from "./in-progress-transition";
 import { isShuttingDown } from "../cli/shutdown-state";
@@ -115,6 +121,7 @@ async function runFeasibilityCheck(input: FeasibilityCheckInput): Promise<void> 
   );
 
   const feasibilityStartedAt = Date.now();
+  await reportAgentSessionChecking();
   try {
     const assessment = await runAnalysisWithFallback(resolvedAgent.harness, 10, (runOptions) =>
       runClarityCheck(
@@ -139,6 +146,9 @@ async function runFeasibilityCheck(input: FeasibilityCheckInput): Promise<void> 
           `\n⚠️  Task ${workflowKey} failed clarity assessment but continuing with batch processing...`,
         );
       } else {
+        if (!(await reportAgentSessionNeedsDetails(assessment)) && !options.skipComments) {
+          await postClarityComment(tracker, workflowKey, assessment);
+        }
         await finishTaskRun("abandoned", "failed feasibility assessment", {
           failure: { outcomeClass: "agent", stage: "feasibility" },
         });
@@ -537,6 +547,7 @@ async function prepareTask(input: {
     ticketUrl:
       markdownInput || scheduledAutomationId ? undefined : buildTicketUrl(trackerName, workflowKey),
   });
+  await reportAgentSessionRunStarted();
 
   if (!isMarkdownTaskTracker(tracker)) {
     console.log("🔗 Extracting linked resources...");

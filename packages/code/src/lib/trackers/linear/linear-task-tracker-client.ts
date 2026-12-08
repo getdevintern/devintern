@@ -11,6 +11,7 @@ import { LinearClient } from "@devintern/task-trackers";
 import type {
   LinearAgentActivityContent,
   LinearAgentExternalUrl,
+  LinearAgentPlanStep,
   LinearAgentPrompt,
   LinearClientAuth,
   LinearComment,
@@ -80,6 +81,10 @@ export class LinearTaskTrackerClient implements TaskTrackerClient {
     content: LinearAgentActivityContent,
   ): Promise<void> {
     await this.linearClient.createAgentActivity(agentSessionId, content);
+  }
+
+  async setAgentSessionPlan(agentSessionId: string, plan: LinearAgentPlanStep[]): Promise<void> {
+    await this.linearClient.setAgentSessionPlan(agentSessionId, plan);
   }
 
   async setAgentSessionExternalUrls(

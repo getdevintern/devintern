@@ -16,12 +16,14 @@ import type { LinearClientAuth } from "../linear-oauth/resolve.ts";
 import {
   createLinearAgentActivity,
   setLinearAgentSessionExternalUrls,
+  setLinearAgentSessionPlan,
   isLinearIssueDelegatedToViewer,
   listLinearAgentPrompts,
 } from "./linear-agent-session.ts";
 import type {
   LinearAgentActivityContent,
   LinearAgentExternalUrl,
+  LinearAgentPlanStep,
   LinearAgentPrompt,
 } from "./linear-agent-session.ts";
 import { attachLinearPullRequest, createLinearAttachment } from "./linear-attachments.ts";
@@ -187,6 +189,15 @@ export class LinearClient {
     externalUrls: LinearAgentExternalUrl[],
   ): Promise<void> {
     await setLinearAgentSessionExternalUrls(this.request.bind(this), agentSessionId, externalUrls);
+  }
+
+  /**
+   * Replace the plan of an Agent Session.
+   *
+   * @throws When Linear rejects the update.
+   */
+  async setAgentSessionPlan(agentSessionId: string, plan: LinearAgentPlanStep[]): Promise<void> {
+    await setLinearAgentSessionPlan(this.request.bind(this), agentSessionId, plan);
   }
 
   /** Whether an issue (id or identifier) is delegated to the connected app. */
