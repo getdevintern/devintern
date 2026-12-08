@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { execSync } from "child_process";
 import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
@@ -86,6 +86,43 @@ describe("pushCurrentBranch lease rewrite", () => {
     expect(result.message).toContain(rewrittenSha.slice(0, 7));
     expect(git(remoteDir, "rev-parse feature/dev-1")).toBe(rewrittenSha);
   });
+
+  test.each([
+    { failures: 1, success: true },
+    { failures: 2, success: false },
+  ])(
+    "retries a lease push once after $failures bare 'failed' rejection(s)",
+    async ({ failures, success }) => {
+      const publishedSha = git(repoDir, "rev-parse HEAD");
+      amendPublishedCommit();
+      const executeGitCommand = Utils.executeGitCommand;
+      let pushes = 0;
+      const gitCommands = spyOn(Utils, "executeGitCommand").mockImplementation((args, options) => {
+        if (args[0] === "push" && ++pushes <= failures) {
+          return Promise.resolve({
+            success: false,
+            output: "",
+            error: " ! [remote rejected] HEAD -> feature/dev-1 (failed)",
+          });
+        }
+        return executeGitCommand(args, options);
+      });
+      try {
+        const result = await Utils.pushCurrentBranch({
+          cwd: repoDir,
+          lease: { branch: "feature/dev-1", sha: publishedSha },
+          transientRetryDelayMs: 0,
+        });
+
+        expect(result.success).toBe(success);
+        expect(result.hookError).toBeUndefined();
+        expect(result.remoteRejection?.reason).toBe(success ? undefined : "failed");
+        expect(pushes).toBe(2);
+      } finally {
+        gitCommands.mockRestore();
+      }
+    },
+  );
 
   test("refuses a lease rewrite that only deletes published commits", async () => {
     const baseSha = git(repoDir, "rev-parse HEAD");

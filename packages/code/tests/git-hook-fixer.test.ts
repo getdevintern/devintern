@@ -333,15 +333,53 @@ describe("verifyPushHookFix", () => {
     expect(result.hookError).toBeUndefined();
   });
 
-  function stubPushOutput(stderr: string) {
+  function stubPushOutput(stderr: string, failures = Number.POSITIVE_INFINITY) {
     const executeGitCommand = Utils.executeGitCommand;
+    let pushes = 0;
     return spyOn(Utils, "executeGitCommand").mockImplementation((args, options) => {
-      if (args[0] === "push") {
+      if (args[0] === "push" && ++pushes <= failures) {
         return Promise.resolve({ success: false, output: "", error: stderr });
       }
       return executeGitCommand(args, options);
     });
   }
+
+  const pushCount = (gitCommands: ReturnType<typeof stubPushOutput>) =>
+    gitCommands.mock.calls.filter(([args]) => args[0] === "push").length;
+
+  const BARE_FAILURE =
+    "To https://github.com/acme/repo\n ! [remote rejected] feature/dev-74 -> feature/dev-74 (failed)\nerror: failed to push some refs to 'https://github.com/acme/repo'";
+
+  test("pushCurrentBranch retries a bare 'failed' rejection once and succeeds", async () => {
+    git(repoDir, "commit --allow-empty -m 'local-only commit'");
+    const gitCommands = stubPushOutput(BARE_FAILURE, 1);
+    try {
+      const result = await Utils.pushCurrentBranch({ cwd: repoDir, transientRetryDelayMs: 0 });
+
+      expect(result.success).toBe(true);
+      expect(pushCount(gitCommands)).toBe(2);
+      expect(git(remoteDir, "rev-parse feature/dev-74")).toBe(git(repoDir, "rev-parse HEAD"));
+    } finally {
+      gitCommands.mockRestore();
+    }
+  });
+
+  test("pushCurrentBranch reports a repeated bare 'failed' rejection as temporary", async () => {
+    git(repoDir, "commit --allow-empty -m 'local-only commit'");
+    const gitCommands = stubPushOutput(BARE_FAILURE);
+    try {
+      const result = await Utils.pushCurrentBranch({ cwd: repoDir, transientRetryDelayMs: 0 });
+
+      expect(result.success).toBe(false);
+      expect(result.remoteRejection?.reason).toBe("failed");
+      expect(result.hookError).toBeUndefined();
+      expect(result.message).toContain("temporary GitHub error");
+      expect(result.message).not.toContain("server-side rule");
+      expect(pushCount(gitCommands)).toBe(2);
+    } finally {
+      gitCommands.mockRestore();
+    }
+  });
 
   test("pushCurrentBranch does not send GitHub's workflow scope rejection to the hook fixer", async () => {
     git(repoDir, "commit --allow-empty -m 'local-only commit'");
@@ -364,6 +402,7 @@ describe("verifyPushHookFix", () => {
       expect(result.message).toContain("Workflows read and write");
       expect(result.message).toContain(".github/workflows/onboarding-golden-path.yml");
       expect(result.message).not.toMatch(/^[^:]*: To https/);
+      expect(pushCount(gitCommands)).toBe(1);
       expect(result.message.startsWith("Push of 'feature/dev-74' rejected by the remote")).toBe(
         true,
       );
@@ -389,6 +428,7 @@ describe("verifyPushHookFix", () => {
       expect(result.hookError).toBeUndefined();
       expect(result.remoteRejection?.reason).toBe(reason);
       expect(result.message).toContain(reason);
+      expect(pushCount(gitCommands)).toBe(1);
     } finally {
       gitCommands.mockRestore();
     }

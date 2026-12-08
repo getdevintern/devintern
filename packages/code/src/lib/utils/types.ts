@@ -121,6 +121,7 @@ export interface UtilsSurface {
     expectedBranch?: string;
     expectedRemoteSha?: string;
     lease?: { branch: string; sha: string };
+    transientRetryDelayMs?: number;
   }): Promise<{
     success: boolean;
     message: string;
