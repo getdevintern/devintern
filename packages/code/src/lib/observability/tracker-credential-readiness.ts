@@ -6,12 +6,19 @@
 import {
   defaultProbe,
   LinearClient,
+  linearOAuthCredentialPath,
   LinearReauthRequiredError,
   resolveLinearAuth,
   withoutOAuthSatisfiedKeys,
 } from "@devintern/task-trackers";
+import type { LinearAuth } from "@devintern/task-trackers";
 
 import { workspaceFlagFor } from "../account/worker-pilot";
+import {
+  LINEAR_OAUTH_UNAVAILABLE,
+  linearOAuthAvailability,
+} from "../relay/linear-oauth-availability";
+import { resolveRelayUrl } from "../relay/state";
 import { trackerRequiredEnv } from "../trackers/manager";
 import { workspaceConfigPath } from "../workspace/paths";
 import { credentialFailure } from "./github-token-readiness";
@@ -63,6 +70,23 @@ function linearOAuthFailure(
   };
 }
 
+/** The failed row for a dead OAuth connection that cannot be renewed on this relay. */
+function linearOAuthUnrenewable(
+  source: PolledSource,
+  detail: string,
+  credentialFile: string,
+): ReadinessCheck {
+  return {
+    id: "credentials",
+    label: "Tracker credentials",
+    status: "fail",
+    detail: `${source.name}: ${detail}`,
+    hint:
+      `${LINEAR_OAUTH_UNAVAILABLE}. To use an API key instead, delete ${credentialFile} ` +
+      `and set LINEAR_API_KEY in ${source.credentialLocation}`,
+  };
+}
+
 /** Whether a probe error means Linear refused the authorization itself. */
 function isLinearAuthRejection(error: unknown): boolean {
   return (
@@ -92,6 +116,43 @@ function linearProbeFailure(
   };
 }
 
+/** What the relay questions need from the doctor run. */
+interface RelayContext {
+  workspaceDir: string;
+  offline: boolean;
+  noRelay?: boolean;
+  processEnv?: Env;
+}
+
+/** `--offline` cannot ask the relay, so it keeps offering sign-in. */
+async function linearSignInUnavailable(source: PolledSource, ctx: RelayContext): Promise<boolean> {
+  if (ctx.noRelay) return true;
+  if (ctx.offline) return false;
+  // A team's env has no shell values; the shell wins, as in `worker connect`.
+  const relayUrl = resolveRelayUrl({
+    WORKER_RELAY_URL: ctx.processEnv?.WORKER_RELAY_URL || source.env.WORKER_RELAY_URL,
+  });
+  return !(await linearOAuthAvailability(relayUrl));
+}
+
+/** The failed row for an OAuth connection that is revoked or whose probe failed. */
+async function linearOAuthRejection(
+  source: PolledSource,
+  linear: Extract<LinearAuth, { kind: "oauth" }>,
+  probe: { probeError?: string; authRejected: boolean },
+  ctx: RelayContext,
+): Promise<ReadinessCheck> {
+  const { needsReauth } = linear.credential;
+  const reason = probe.probeError && !needsReauth ? `: ${probe.probeError}` : "";
+  const detail = `${describeLinearAuth(linear)}${reason}`;
+  if (!needsReauth && !probe.authRejected) {
+    return linearProbeFailure(source, detail, ctx.workspaceDir);
+  }
+  return (await linearSignInUnavailable(source, ctx))
+    ? linearOAuthUnrenewable(source, detail, linearOAuthCredentialPath(linear.scope))
+    : linearOAuthFailure(source, detail, ctx.workspaceDir);
+}
+
 /**
  * The row for Linear with neither an OAuth connection nor an API key: nothing
  * is broken, a person still has to connect it.
@@ -115,9 +176,7 @@ function linearNotConnected(source: PolledSource, workspaceDir: string): Readine
 /** One source's "Tracker credentials" row. */
 export async function credentialCheck(
   source: PolledSource,
-  ctx: {
-    workspaceDir: string;
-    offline: boolean;
+  ctx: RelayContext & {
     timeoutMs: number;
     deps: { probeCredentials?: (tracker: string, env: Env) => Promise<void> };
   },
@@ -128,7 +187,11 @@ export async function credentialCheck(
     trackerRequiredEnv(source.tracker).filter((key) => !source.env[key]),
     source.env,
   );
-  if (source.tracker === "linear" && missing.includes("LINEAR_API_KEY")) {
+  if (
+    source.tracker === "linear" &&
+    missing.includes("LINEAR_API_KEY") &&
+    !(await linearSignInUnavailable(source, ctx))
+  ) {
     return { outcome: "unconnected", check: linearNotConnected(source, ctx.workspaceDir) };
   }
   if (missing.length > 0) {
@@ -161,13 +224,8 @@ export async function credentialCheck(
   // Re-read: the probe may have refreshed the token or found it revoked.
   const linear = linearAuth();
   if (linear?.kind === "oauth" && (linear.credential.needsReauth || probeError)) {
-    const { needsReauth } = linear.credential;
-    const reason = probeError && !needsReauth ? `: ${probeError}` : "";
-    const failure = needsReauth || authRejected ? linearOAuthFailure : linearProbeFailure;
-    return {
-      outcome: "rejected",
-      check: failure(source, `${describeLinearAuth(linear)}${reason}`, ctx.workspaceDir),
-    };
+    const check = await linearOAuthRejection(source, linear, { probeError, authRejected }, ctx);
+    return { outcome: "rejected", check };
   }
   if (probeError) {
     return {

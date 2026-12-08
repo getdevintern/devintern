@@ -9,6 +9,7 @@ import { createPromptAttempts, promptSteps } from "@devintern/task-trackers";
 import type { LinearTeam, LogFn, PromptFn } from "@devintern/task-trackers";
 
 import { trackFunnelStep } from "../observability/analytics";
+import { LINEAR_OAUTH_UNAVAILABLE } from "../relay/linear-oauth-availability";
 import { TRACKER_SETUP } from "./scaffold";
 import { askYesNo } from "./worker-init-policy";
 
@@ -30,6 +31,8 @@ export interface LinearWizardConnect {
   connection: () => LinearWizardConnection | null;
   /** Run `connect linear` and wait for the approval; absent with `--no-relay`. */
   connect?: () => Promise<boolean>;
+  /** Whether the relay offers Linear sign-in; only asked when `connect` is set. */
+  available: () => Promise<boolean>;
   /** Teams of the connected organization. */
   teams: () => Promise<LinearTeam[]>;
 }
@@ -61,6 +64,11 @@ export async function chooseLinearCredential(
     log("   --no-relay: connecting with Linear uses the relay, so paste an API key instead.");
     return "api-key";
   }
+  const apiKeyOnly = () => {
+    log(`   ${LINEAR_OAUTH_UNAVAILABLE}, so paste an API key instead.`);
+    return "api-key" as const;
+  };
+  if (!(await linear.available())) return apiKeyOnly();
   const reject = createPromptAttempts("Linear connection");
   for (;;) {
     log("\nHow should DevIntern connect to Linear?");
@@ -80,6 +88,8 @@ export async function chooseLinearCredential(
       return "oauth";
     }
     void trackFunnelStep("credentials_checked", { result: "failed", tracker: "linear" });
+    // The relay can still refuse the start after saying it has OAuth.
+    if (!(await linear.available())) return apiKeyOnly();
     log("   Linear is not connected yet.");
     reject("Linear did not connect; run `devintern worker init` again, or paste an API key");
   }
@@ -95,15 +105,21 @@ export async function reauthorizeLinear(
   connection: LinearWizardConnection,
   io: { prompt: PromptFn; log: LogFn },
 ): Promise<void> {
+  let unavailable = linear.connect !== undefined && !(await linear.available());
   if (
+    !unavailable &&
     linear.connect &&
     !connection.team &&
-    (await askYesNo(io, "Authorize Linear again? [Y/n]: ", true)) &&
-    (await linear.connect())
+    (await askYesNo(io, "Authorize Linear again? [Y/n]: ", true))
   ) {
-    return;
+    if (await linear.connect()) return;
+    unavailable = !(await linear.available());
   }
-  io.log(`   Authorize it again with \`${connection.command}\` (uses the DevIntern relay).`);
+  io.log(
+    unavailable
+      ? `   ${LINEAR_OAUTH_UNAVAILABLE}.`
+      : `   Authorize it again with \`${connection.command}\` (uses the DevIntern relay).`,
+  );
   io.log("   An API key is not used while this connection is saved. To use a key instead,");
   io.log(`   delete ${connection.credentialFile} and run \`devintern worker init\` again.`);
 }

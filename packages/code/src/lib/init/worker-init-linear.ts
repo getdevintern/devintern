@@ -14,11 +14,14 @@ import type { LinearTeam } from "@devintern/task-trackers";
 
 import { workspaceFlagFor } from "../account/worker-pilot";
 import { isPromptAbort } from "../cli/prompt-abort";
-import { connectRelayTarget } from "../relay/connect";
+import { connectRelayTarget, resolveRelayUrl } from "../relay/connect";
+import { linearOAuthAvailability } from "../relay/linear-oauth-availability";
+import { parseEnvFile } from "../workspace/env";
 import {
   ensureWorkspaceCodeState,
   resolveWorkspaceDir,
   workspaceConfigPath,
+  workspaceEnvPath,
 } from "../workspace/paths";
 import type { LinearWizardConnect, LinearWizardConnection } from "./linear-credential-prompt";
 import {
@@ -71,7 +74,11 @@ async function ensureSignedIn(run: PromptRun, workspaceDir: string): Promise<boo
 }
 
 /** `connect linear` against the default workspace, which may not have a config yet. */
-async function connectLinear(run: PromptRun, workspaceDir: string): Promise<boolean> {
+async function connectLinear(
+  run: PromptRun,
+  workspaceDir: string,
+  relayUrl: string,
+): Promise<boolean> {
   ensureWorkspaceCodeState(workspaceDir);
   if (!(await ensureSignedIn(run, workspaceDir))) return false;
   const runConnect = run.deps.runRelayConnect ?? connectRelayTarget;
@@ -79,6 +86,8 @@ async function connectLinear(run: PromptRun, workspaceDir: string): Promise<bool
     const code = await run.guard(
       runConnect("linear", {
         workingDir: workspaceDir,
+        relayUrl,
+        linearOAuthOnly: true,
         workspaceFlag: workspaceFlagFor(workspaceConfigPath(workspaceDir)),
         getAccessToken: async () => {
           const user = await requireAuthenticatedUser(
@@ -100,9 +109,14 @@ async function connectLinear(run: PromptRun, workspaceDir: string): Promise<bool
 /** The wizard's Linear connection for this run. */
 export function linearWizardConnect(run: PromptRun): LinearWizardConnect {
   const workspaceDir = run.workspaceDir || resolveWorkspaceDir();
+  const relayUrl = resolveRelayUrl({
+    ...parseEnvFile(workspaceEnvPath(workspaceDir)),
+    ...process.env,
+  });
   return {
     connection: () => storedConnection(workspaceDir),
-    ...(run.deps.noRelay ? {} : { connect: () => connectLinear(run, workspaceDir) }),
+    ...(run.deps.noRelay ? {} : { connect: () => connectLinear(run, workspaceDir, relayUrl) }),
+    available: () => linearOAuthAvailability(relayUrl, { noRelay: run.deps.noRelay }),
     teams: run.deps.linearTeams ?? (() => connectedTeams(workspaceDir)),
   };
 }

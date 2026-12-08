@@ -10,7 +10,7 @@
  * recording proxy catches any request that tries to leave the machine.
  */
 import { expect, test } from "bun:test";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { cliPath } from "../../helpers/fixture-workspace";
 import { randomToken } from "../../helpers/worker-doctor";
 import { parseReport } from "../../helpers/worker-init";
@@ -22,6 +22,7 @@ import {
   withInitFixture,
   writeEnvFile,
 } from "../../helpers/worker-init-trackers";
+import { startCapabilitiesRelay } from "../../helpers/capabilities-relay";
 import { FakeGitLabIssues } from "../../providers/fake-gitlab-issues";
 import { FakeJiraTracker } from "../../providers/fake-jira";
 import { FakeLinearTracker } from "../../providers/fake-linear";
@@ -226,7 +227,9 @@ cliTest(
   "worker init --non-interactive on Linear without an API key: setup is saved, action_required, and the linear_authorize command runs as written",
   async () => {
     const tracker = new FakeLinearTracker({ apiKey: randomToken("lin_api_e2eunused") });
-    await withInitFixture([tracker], async (fixture) => {
+    const relay = startCapabilitiesRelay(true);
+    await withInitFixture([tracker, relay], async (fixture) => {
+      fixture.env.WORKER_RELAY_URL = relay.url;
       const envFile = writeEnvFile(fixture, {});
       const init = await initTracker(fixture, "linear", envFile, []);
       expect(init.exitCode, init.stdout).toBe(2);
@@ -255,6 +258,46 @@ cliTest(
       expect(connect.exitCode, connect.stdout).toBe(2);
       expect(JSON.parse(connect.stdout)).toMatchObject({ result: "action_required" });
       expect(tracker.unauthorizedRequests).toBe(0);
+    });
+  },
+  240_000,
+);
+
+cliTest(
+  "Linear on a relay without Linear sign-in: init reports LINEAR_API_KEY missing and connect linear fails with linear_oauth_unavailable",
+  async () => {
+    const apiKey = randomToken("lin_api_e2e");
+    const tracker = new FakeLinearTracker({ apiKey });
+    // An older relay has no capabilities route at all.
+    const older = startCapabilitiesRelay(null);
+    const disabled = startCapabilitiesRelay(false);
+    await withInitFixture([tracker, older, disabled], async (fixture) => {
+      const envFile = writeEnvFile(fixture, {});
+      for (const relay of [older, disabled]) {
+        fixture.env.WORKER_RELAY_URL = relay.url;
+        const init = await initTracker(fixture, "linear", envFile, []);
+        expect(init.exitCode, init.stdout).toBe(1);
+        const report = parseReport(init.stdout);
+        expect(report).toMatchObject({ result: "failure", filesWritten: [] });
+        expect(init.stdout).toContain("missing: LINEAR_API_KEY");
+        expect(init.stdout).not.toContain("linear_authorize");
+      }
+
+      // A saved key sets up the workspace; connect without one then explains itself.
+      fixture.env.LINEAR_API_URL = tracker.environment().LINEAR_API_URL!;
+      const keyFile = writeEnvFile(fixture, { LINEAR_API_KEY: apiKey });
+      const query = JSON.stringify({ title: { containsIgnoreCase: "ready" } });
+      const ok = await initTracker(fixture, "linear", keyFile, ["--task-query", query]);
+      expect(ok.exitCode, ok.stdout).toBe(0);
+      writeFileSync(fixture.envPath, "", { mode: 0o600 });
+
+      const connect = await fixture.run(["worker", "connect", "linear", "--json"]);
+      expect(connect.exitCode, connect.stdout).toBe(1);
+      expect(JSON.parse(connect.stdout)).toMatchObject({
+        result: "failure",
+        code: "linear_oauth_unavailable",
+        error: expect.stringContaining("Linear sign-in isn't available on this relay yet"),
+      });
     });
   },
   240_000,

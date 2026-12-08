@@ -48,6 +48,7 @@ import {
   startGitHubRepoPairing,
 } from "./github-pairing";
 import { connectLinearOAuth } from "./linear-connect";
+import { linearApiKeyFallback, startsUnavailableLinearOAuth } from "./linear-fallback";
 import type { LinearTargetDeps } from "./linear-connect";
 
 export {
@@ -897,6 +898,17 @@ async function connectGitHubStatus(
   }
 }
 
+function signInFailure(target: string, error: Error, deps: WorkspaceRelayConnectDeps): number {
+  const { message } = error;
+  console.error(`❌ ${message}`);
+  deps.onOutcome?.(
+    message.startsWith("Not authenticated")
+      ? { kind: "not_signed_in", target, error: message }
+      : { kind: "failed", target, error: message },
+  );
+  return 1;
+}
+
 /**
  * Connect one relay target using workspace-scoped state.
  *
@@ -921,18 +933,17 @@ export async function connectRelayTarget(
   const workingDir = deps.workingDir;
   const resolvedDeps: RelayConnectDeps = { ...deps, workingDir };
 
+  const withApiKey = () =>
+    linearApiKeyFallback(env, deps)
+      ? connectRelayTarget(target, { ...deps, linearApiKey: true })
+      : 1;
+  if (await startsUnavailableLinearOAuth(target, deps)) return withApiKey();
+
   let accessToken: string;
   try {
     accessToken = await resolveAccessToken(resolvedDeps);
   } catch (error) {
-    const message = (error as Error).message;
-    console.error(`❌ ${message}`);
-    deps.onOutcome?.(
-      message.startsWith("Not authenticated")
-        ? { kind: "not_signed_in", target, error: message }
-        : { kind: "failed", target, error: message },
-    );
-    return 1;
+    return signInFailure(target, error as Error, deps);
   }
 
   const identity = await connectWorkerIdentity(target, {
@@ -975,7 +986,8 @@ export async function connectRelayTarget(
       : connectGitHubTarget(repos, deps, connectOpts);
   }
   if (target === "linear" && !deps.linearApiKey) {
-    return connectLinearOAuth(connectOpts, deps);
+    const code = await connectLinearOAuth(connectOpts, deps);
+    return code === "unavailable" ? withApiKey() : code;
   }
   return TRACKER_CONNECT_HANDLERS[target as TrackerRelayTarget]({
     env,

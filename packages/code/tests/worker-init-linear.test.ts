@@ -1,7 +1,8 @@
 /**
  * "Connect with Linear" in `devintern worker init`: the wizard's OAuth choice
  * (the connect itself is mocked) and the `--non-interactive` path that leaves
- * a `linear_authorize` step. Nothing here talks to Linear or the relay.
+ * a `linear_authorize` step, plus the API key fallback for a relay without
+ * Linear sign-in. Nothing here talks to Linear or the hosted relay.
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
@@ -25,6 +26,8 @@ import { collectWorkerDoctorChecks } from "../src/lib/observability/worker-readi
 import type { WorkerDoctorDeps } from "../src/lib/observability/worker-readiness";
 import { workspaceConfigPath } from "../src/lib/workspace/paths";
 import { registerManualCheckout } from "../src/lib/workspace/register-checkout";
+import { startMockRelay, UNAVAILABLE_MODES } from "./helpers/mock-linear-relay";
+import type { CapabilityMode } from "./helpers/mock-linear-relay";
 
 const CONNECT_CHOICE = "Enter 1 or 2 [1]: ";
 const REAUTHORIZE = "Authorize Linear again? [Y/n]: ";
@@ -36,11 +39,14 @@ const ENV_KEYS = [
   "LINEAR_DEFAULT_TEAM_KEY",
   "GITHUB_TOKEN",
   "LICENSE_KEY",
+  "WORKER_RELAY_URL",
 ];
+const NOT_AVAILABLE = "Linear sign-in isn't available on this relay yet";
 
 let root: string;
 let workspaceDir: string;
 let repoDir: string;
+let relay: ReturnType<typeof startMockRelay>;
 const saved: Record<string, string | undefined> = {};
 
 beforeEach(() => {
@@ -56,6 +62,7 @@ beforeEach(() => {
     delete process.env[key];
   }
   process.env.DEVINTERN_WORKSPACE_DIR = workspaceDir;
+  useRelay("available");
 });
 
 afterEach(() => {
@@ -63,8 +70,18 @@ afterEach(() => {
     if (saved[key] === undefined) delete process.env[key];
     else process.env[key] = saved[key];
   }
+  relay.stop();
   rmSync(root, { recursive: true, force: true });
 });
+
+function useRelay(mode: CapabilityMode): void {
+  relay?.stop();
+  relay = startMockRelay(mode);
+  process.env.WORKER_RELAY_URL = relay.url;
+}
+
+/** The flags-mode `processEnv`, pointing at the mock relay. */
+const relayEnv = () => ({ WORKER_RELAY_URL: relay.url });
 
 /** `devintern init` for this checkout: the key lands in `env/<repo>.env` only. */
 async function saveCheckoutKey(): Promise<void> {
@@ -235,6 +252,41 @@ describe("worker init wizard with Linear", () => {
     expect(workspaceEnv()).not.toMatch(/^LINEAR_API_KEY=/m);
   });
 
+  test.each(UNAVAILABLE_MODES)(
+    "a %s relay asks for the API key without offering OAuth",
+    async (mode) => {
+      useRelay(mode);
+      const originalFetch = globalThis.fetch;
+      globalThis.fetch = ((input, init) =>
+        String(input).startsWith(relay.url)
+          ? originalFetch(input, init)
+          : Promise.resolve(Response.json({ data: { teams: { nodes: [] } } }))) as typeof fetch;
+      try {
+        await runWorkerInit(wizard([]));
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
+      expect(questions).not.toContain(CONNECT_CHOICE);
+      expect(logs.filter((line) => line.includes(NOT_AVAILABLE))).toHaveLength(1);
+      expect(workspaceEnv()).toContain("LINEAR_API_KEY=lin_api_pasted");
+      expect(connects.filter((call) => !call.linearApiKey)).toEqual([]);
+    },
+    15_000,
+  );
+
+  test.each(UNAVAILABLE_MODES)(
+    "a revoked connection on a %s relay is not offered for re-authorization",
+    async (mode) => {
+      useRelay(mode);
+      await connectStoredCredential({ needsReauth: true });
+      await runWorkerInit(wizard([]));
+      expect(questions).not.toContain(REAUTHORIZE);
+      expect(logs.join("\n")).toContain(NOT_AVAILABLE);
+      expect(logs.join("\n")).not.toContain("Authorize it again with");
+    },
+    15_000,
+  );
+
   test("--no-relay asks for the API key without offering OAuth", async () => {
     savedSetup();
     const originalFetch = globalThis.fetch;
@@ -400,7 +452,7 @@ describe("worker init --non-interactive with Linear and no API key", () => {
       {
         cwd: repoDir,
         workspaceDir,
-        processEnv: {},
+        processEnv: relayEnv(),
         probe: async () => {
           throw new Error("no API key to probe");
         },
@@ -456,7 +508,7 @@ describe("worker init --non-interactive with Linear and no API key", () => {
     const doctor = buildWorkerDoctorReport(
       await collectWorkerDoctorChecks(
         { workspacePath: workspaceConfigPath(workspaceDir) },
-        { processEnv: {}, ...doctorStubs() },
+        { processEnv: relayEnv(), ...doctorStubs() },
       ),
       { workspaceDir, offline: false, env: {} },
     );
@@ -467,6 +519,78 @@ describe("worker init --non-interactive with Linear and no API key", () => {
     });
     expect(doctor.nextSteps.map((s) => s.id)).toEqual(["linear_authorize"]);
   });
+
+  test.each(UNAVAILABLE_MODES)(
+    "a %s relay reports LINEAR_API_KEY as missing and saves nothing",
+    async (mode) => {
+      useRelay(mode);
+      const report = await init();
+
+      expect(report.result).toBe("failure");
+      expect(initExitCode(report.result)).toBe(1);
+      expect(report.persisted).toBe(false);
+      expect(JSON.stringify(report)).toContain("missing: LINEAR_API_KEY");
+      expect(report.nextSteps.map((s) => s.id)).not.toContain("linear_authorize");
+    },
+    15_000,
+  );
+
+  /** `worker doctor` for a saved Linear workspace, on the current relay. */
+  async function doctorReport() {
+    const checks = await collectWorkerDoctorChecks(
+      { workspacePath: workspaceConfigPath(workspaceDir) },
+      { processEnv: relayEnv(), ...doctorStubs(), probeCredentials: async () => {} },
+    );
+    return {
+      row: checks.find((check) => check.id === "credentials"),
+      report: buildWorkerDoctorReport(checks, { workspaceDir, offline: false, env: {} }),
+    };
+  }
+
+  test.each(UNAVAILABLE_MODES)(
+    "doctor on a %s relay never suggests linear_authorize",
+    async (mode) => {
+      await init();
+      useRelay(mode);
+
+      const unconnected = await doctorReport();
+      expect(unconnected.row).toMatchObject({
+        status: "fail",
+        detail: "linear ([defaults]): missing LINEAR_API_KEY",
+      });
+      expect(unconnected.report.nextSteps.map((s) => s.id)).toEqual([
+        "fix-credentials",
+        "fix-query",
+      ]);
+
+      await connectStoredCredential({ needsReauth: true });
+      const revoked = await doctorReport();
+      expect(revoked.row?.hint).toContain(NOT_AVAILABLE);
+      const steps = revoked.report.nextSteps.map((s) => s.id);
+      expect(steps).toContain("fix-credentials");
+      expect(steps).not.toContain("linear_authorize");
+    },
+    15_000,
+  );
+
+  test.each([...UNAVAILABLE_MODES, "available" as const])(
+    "an API key setup reads as complete on a %s relay",
+    async (mode) => {
+      useRelay(mode);
+      await saveCheckoutKey();
+      const report = await init({
+        probe: async () => {},
+        doctor: { ...doctorStubs(), probeCredentials: async () => {} },
+      });
+      expect(report.result).toBe("success");
+
+      const { row, report: doctor } = await doctorReport();
+      expect(row).toMatchObject({ status: "ok", detail: "linear ([defaults]): API key" });
+      expect(doctor.nextSteps.map((s) => s.id)).not.toContain("linear_authorize");
+      // Nothing asked the relay about OAuth.
+      expect(relay.requests).toEqual([]);
+    },
+  );
 
   test("signing in comes before connecting Linear", async () => {
     const report = await init({

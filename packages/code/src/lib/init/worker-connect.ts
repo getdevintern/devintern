@@ -89,7 +89,8 @@ Linear (OAuth by default; a workspace admin approves it):
   --status             Finish the recorded authorization (alias: --resume)
   --complete <address> Finish from the pasted address of the page Linear sent
                        you to, when that page does not load
-  --api-key            Register a webhook with LINEAR_API_KEY instead
+  --api-key            Register a webhook with LINEAR_API_KEY instead (used
+                       automatically when the relay has no Linear sign-in)
 
 Sentry without a terminal (token from SENTRY_AUTH_TOKEN or --env-file, never a flag):
   --org <slug>         Sentry organization slug
@@ -924,7 +925,13 @@ async function runParsedConnect(
         errorLines: deps.sink.errors.slice(errorsBefore),
         workspaceSuffix: workspaceSuffix(configPath),
         workerId: loadRelayState(workspaceDir)?.worker?.workerId,
-        linearMode: (team) => linearConnectMode(workspaceDir, team, parsed),
+        linearMode: (team) =>
+          linearConnectMode(workspaceDir, team, {
+            ...parsed,
+            apiKey:
+              parsed.apiKey ||
+              outcomes.some((outcome) => outcome.kind === "linear_api_key_fallback"),
+          }),
       }),
     );
   }

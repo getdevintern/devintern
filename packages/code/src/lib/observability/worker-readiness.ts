@@ -88,6 +88,8 @@ export interface WorkerDoctorOptions {
   workspacePath?: string;
   /** Skip every network-touching probe (`--offline`). */
   offline?: boolean;
+  /** `worker init --no-relay`: never suggest connecting through the relay. */
+  noRelay?: boolean;
   /** Send a test message through each configured notification channel (`--test-notifications`). */
   testNotifications?: boolean;
 }
@@ -561,6 +563,7 @@ async function collectConfigScopedChecks(
     workspaceDir: string;
     processEnv: Env;
     offline: boolean;
+    noRelay?: boolean;
     timeoutMs: number;
     deps: WorkerDoctorDeps;
     manualOnlyRepos?: string[];
@@ -792,7 +795,16 @@ export async function collectWorkerDoctorChecks(
   if (config) {
     try {
       await collectConfigScopedChecks(
-        { config, workspaceDir, processEnv, offline, timeoutMs, deps, manualOnlyRepos },
+        {
+          config,
+          workspaceDir,
+          processEnv,
+          offline,
+          noRelay: options.noRelay,
+          timeoutMs,
+          deps,
+          manualOnlyRepos,
+        },
         checks,
       );
     } catch (error) {

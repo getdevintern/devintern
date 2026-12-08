@@ -122,7 +122,12 @@ export function buildTargetDocument(input: TargetDocumentInput): ConnectTargetJs
     linear?.kind === "linear_pending"
       ? describeLinearPending(linear, input.workspaceSuffix)
       : describeTarget(input);
-  return input.workerId ? { ...doc, workerId: input.workerId } : doc;
+  const fallback = input.outcomes.find((outcome) => outcome.kind === "linear_api_key_fallback");
+  return {
+    ...doc,
+    ...(fallback?.kind === "linear_api_key_fallback" ? { warnings: [fallback.notice] } : {}),
+    ...(input.workerId ? { workerId: input.workerId } : {}),
+  };
 }
 
 function describeLinearPending(

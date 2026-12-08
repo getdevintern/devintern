@@ -16,6 +16,7 @@ import { expect, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FakeAzureDevOpsTracker } from "../../providers/fake-azure-devops";
+import { startCapabilitiesRelay } from "../../helpers/capabilities-relay";
 import { FakeLinearTracker } from "../../providers/fake-linear";
 import { FakeTrelloTracker } from "../../providers/fake-trello";
 import { cliPath } from "../../helpers/worker";
@@ -40,13 +41,15 @@ test.skipIf(!builtCli)(
     const filter = { title: { containsIgnoreCase: marker } };
     const tracker = new FakeLinearTracker({ apiKey });
     const label = "linear ([defaults])";
+    const withSignIn = startCapabilitiesRelay(true);
+    const withoutSignIn = startCapabilitiesRelay(false);
     await withDoctorWorker(
       {
         prefix: "devintern-e2e-doctor-linear-",
         tracker: "linear",
         taskQuery: JSON.stringify(filter),
       },
-      [tracker],
+      [tracker, withSignIn, withoutSignIn],
       async (worker) => {
         const envPath = join(worker.workspaceDir, ".env");
         const { LINEAR_API_URL } = tracker.environment();
@@ -97,9 +100,20 @@ test.skipIf(!builtCli)(
         expect(tracker.unauthorizedRequests).toBe(1);
         expect(filters()).toEqual([filter, filter]);
 
-        // No Linear credential: a step for a person (exit 2), and no request at all.
-        writeEnv({});
         const operations = tracker.operations.length;
+
+        // No Linear credential on a relay without Linear sign-in: the key is missing.
+        writeEnv({ WORKER_RELAY_URL: withoutSignIn.url });
+        const unavailable = await doctor();
+        expect(unavailable.exitCode, unavailable.stdout).toBe(1);
+        expectLines(unavailable, [
+          `❌ Tracker credentials — ${label}: missing LINEAR_API_KEY`,
+          NOT_READY,
+        ]);
+        expect(unavailable.stdout).not.toContain("connect linear");
+
+        // With Linear sign-in: a step for a person (exit 2), and no request to Linear.
+        writeEnv({ WORKER_RELAY_URL: withSignIn.url });
         const missing = await doctor();
         expect(missing.exitCode, missing.stdout).toBe(2);
         expectLines(missing, [
