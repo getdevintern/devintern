@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -7,6 +7,7 @@ import {
   getWorkerFailover,
   harnessRunBlockedUntil,
   resetWorkerFailover,
+  WorkerFailover,
   runHarnessForRecording,
   runWithFailover,
   startWorkerFailover,
@@ -24,6 +25,8 @@ import {
   automationHarnessBlockedUntil,
   sourceHarnessBlockedUntil,
 } from "../src/lib/workspace/repo-harness";
+import { createWorkspaceTaskAcquirer } from "../src/lib/workspace/fleet-executor";
+import { openWorkspaceState } from "../src/lib/workspace/state";
 
 /** A repo's or team's own `AGENT_HARNESS` against a `claude-code` worker. */
 
@@ -62,6 +65,10 @@ env_file = "env/file.env"
 [[routing.rules]]
 repo = "plain"
 labels = ["plain"]
+
+[[routing.rules]]
+repo = "own"
+labels = ["own"]
 `);
 
 const HOUR = 3_600_000;
@@ -198,6 +205,109 @@ describe("repo AGENT_HARNESS", () => {
     expect(seen[0]!.AGENT_CLI_PATH).toBe("/opt/claude");
     expect(runHarnessForRecording(undefined, env)).toBe("claude-code");
     expect(runHarnessForRecording(undefined, runEnv("own"))).toBe("opencode");
+  });
+});
+
+describe("polling a source that mixes harness chains", () => {
+  test("holds the blocked repo's task without claiming it, then runs it", async () => {
+    const state = openWorkspaceState(workspaceDir);
+    const logs = spyOn(console, "log");
+    const ran: string[] = [];
+    const worktrees: string[] = [];
+    let changed = true;
+    let searches = 0;
+    const acquirer = createWorkspaceTaskAcquirer({
+      config: CONFIG,
+      workspaceDir,
+      workerState: state.workerState,
+      queue: state.queue,
+      skips: state.skips,
+      repoManager: {
+        ensureBareClone: async () => workspaceDir,
+        fetch: async () => {},
+        createTaskWorktree: async (_repo, key) => {
+          worktrees.push(key);
+          return workspaceDir;
+        },
+        ensureBaseWorktree: async () => workspaceDir,
+        ensurePrJobWorktree: async () => workspaceDir,
+        removeTaskWorktree: async () => {},
+        sweepStaleWorktrees: async () => [],
+      },
+      detector: {
+        source: "test:mixed",
+        changesSince: async () => ({ changed, nextCursor: "1" }),
+      },
+      searchTasks: async () => {
+        searches++;
+        return {
+          tasks: [
+            { key: "PLAIN-1", updated: "u1", labels: ["plain"] },
+            { key: "OWN-1", updated: "u1", labels: ["own"] },
+          ],
+        };
+      },
+      query: "is:open",
+      intervalSeconds: 3600,
+      runTask: async (key) => {
+        ran.push(key);
+        return true;
+      },
+    });
+    const logged = (text: string) =>
+      logs.mock.calls.filter((call) => String(call[0]).includes(text)).length;
+
+    try {
+      getWorkerFailover()!.setLimit("claude-code", Date.now() + HOUR);
+      await acquirer.tick();
+      expect(ran).toEqual(["OWN-1"]);
+      expect(worktrees).toEqual(["OWN-1"]);
+      expect(state.workerState.getCursor("test:mixed")?.cursorValue).toBe("1");
+
+      // Quiet ticks: the held task forces no search; a changed source re-lists it silently.
+      changed = false;
+      await acquirer.tick();
+      expect(searches).toBe(1);
+      changed = true;
+      await acquirer.tick();
+      expect(logged("picking up PLAIN-1")).toBe(0);
+      expect(logged("PLAIN-1 deferred")).toBe(0);
+      expect(logged("PLAIN-1 waits for its agent harness")).toBe(1);
+
+      changed = false;
+      getWorkerFailover()!.clearLimit("claude-code");
+      await acquirer.tick();
+      expect(ran).toEqual(["OWN-1", "PLAIN-1"]);
+    } finally {
+      logs.mockRestore();
+      state.close();
+    }
+  });
+});
+
+describe("a repo harness limit across a worker restart", () => {
+  test("stays limited on a harness outside the worker chain", () => {
+    const state = openWorkspaceState(workspaceDir);
+    const start = () =>
+      new WorkerFailover({
+        queue: state.queue,
+        raw: "claude-code",
+        checkInstalled: false,
+        log: () => {},
+      });
+    const first = start();
+    const until = first.recordLimit("opencode", { untilMs: Date.now() + HOUR });
+    first.stop();
+
+    const second = start();
+    try {
+      expect(second.limitedUntil("opencode")).toBe(until);
+      expect(second.manager.selectFrom(["opencode"])).toBeUndefined();
+      expect(second.allExhausted()).toBe(false);
+    } finally {
+      second.stop();
+      state.close();
+    }
   });
 });
 

@@ -122,9 +122,9 @@ export class HarnessFailover {
   /**
    * Seed state from persisted per-harness windows (queue DB) after a restart.
    *
-   * Future windows for harnesses still in the chain are restored; expired
-   * windows and windows for harnesses no longer in the chain (list reordered
-   * or shortened) are dropped from persistence as stale state. Selection
+   * Future windows are restored for every harness, in the chain or not: a
+   * repo's own chain or a pinned run may use one outside it. Expired windows
+   * are dropped from persistence as stale state. Selection
    * afterwards is priority-driven: the highest-priority entry without an
    * open window becomes active, so a still-limited primary is never retried
    * and a fallback from before the restart is kept when it is the best
@@ -148,13 +148,6 @@ export class HarnessFailover {
     const savedLeftChain = Boolean(activeName) && !this.entries.some((e) => e.name === activeName);
 
     for (const [harness, untilMs] of Object.entries(windows)) {
-      if (!this.entries.some((e) => e.name === harness)) {
-        warnings.push(
-          `Failover state references harness "${harness}", which is not in the current AGENT_HARNESS chain; ignoring its limit window.`,
-        );
-        this.clearPersistedLimit?.(harness);
-        continue;
-      }
       if (untilMs > nowMs) {
         this.limited.set(harness, untilMs);
       } else {
@@ -476,20 +469,15 @@ export class HarnessFailover {
    * failover decision (an automation's `harness`), so other jobs and later
    * pinned runs can see the limit.
    *
-   * Windows for chain entries are persisted like {@link reportUsageLimit}'s.
-   * A harness outside the chain is tracked in memory only: {@link restore}
-   * drops windows for harnesses that are not in the chain.
+   * The window is persisted like {@link reportUsageLimit}'s, also for a
+   * harness outside the chain, so a restart still sees it.
    *
    * @param harness - Harness the limited child ran on.
    * @param untilMs - Epoch ms when its window ends.
    * @returns The window now stored for `harness` (the furthest reset).
    */
   recordWindow(harness: string, untilMs: number): number {
-    if (this.entries.some((entry) => entry.name === harness)) {
-      this.setWindow(harness, untilMs);
-    } else {
-      this.limited.set(harness, Math.max(this.limited.get(harness) ?? 0, untilMs));
-    }
+    this.setWindow(harness, untilMs);
     return this.limited.get(harness) as number;
   }
 
