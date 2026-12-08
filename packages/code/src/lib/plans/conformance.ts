@@ -8,6 +8,7 @@
 import { z } from "zod";
 
 import { untrustedContentBlock } from "../prompts/untrusted-content";
+import { resolveGitHubCliCredentials } from "../workspace/github-cli-credentials";
 
 /** Trigger kind that asks for a conformance review of one task. */
 export const CONFORMANCE_REVIEW_TRIGGER = "conformance_review";
@@ -180,19 +181,36 @@ export function describeGaps(localId: string, prUrl: string, verdict: Conformanc
   ].join("\n");
 }
 
+/** The pull request to read and the workspace repo (and team) of the task that opened it. */
+export interface DiffRequest {
+  prUrl: string;
+  /** `[[repos]]` name of the plan task. */
+  repo: string;
+  /** Team the task was enqueued with, when it named one. */
+  team?: string;
+}
+
 /** Gets a pull request's diff; tests inject a fake. */
-export type DiffFetcher = (prUrl: string) => Promise<string>;
+export type DiffFetcher = (request: DiffRequest) => Promise<string>;
+
+/** What one `gh` call produced. */
+export interface GhResult {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+/** Runs `gh` with exactly this environment; tests inject a fake. */
+export type GhRunner = (
+  args: string[],
+  env: Record<string, string | undefined>,
+) => Promise<GhResult>;
 
 /** Longest `gh pr diff` call. */
 const DIFF_TIMEOUT_MS = 60_000;
 
-/** The default fetcher: `gh pr diff <url>`. Throws with gh's message when it fails. */
-export const fetchPrDiffWithGh: DiffFetcher = async (prUrl) => {
-  const child = Bun.spawn(["gh", "pr", "diff", prUrl], {
-    stdout: "pipe",
-    stderr: "pipe",
-    env: { ...process.env, GH_PAGER: "", NO_COLOR: "1" },
-  });
+const spawnGh: GhRunner = async (args, env) => {
+  const child = Bun.spawn(["gh", ...args], { stdout: "pipe", stderr: "pipe", env });
   const timer = setTimeout(() => child.kill(), DIFF_TIMEOUT_MS);
   try {
     const [stdout, stderr, code] = await Promise.all([
@@ -200,12 +218,27 @@ export const fetchPrDiffWithGh: DiffFetcher = async (prUrl) => {
       new Response(child.stderr).text(),
       child.exited,
     ]);
-    if (code !== 0) throw new Error(stderr.trim().slice(0, 300) || `gh exited with ${code}`);
-    return stdout;
+    return { code, stdout, stderr };
   } finally {
     clearTimeout(timer);
   }
 };
+
+/**
+ * The default fetcher: `gh pr diff <url>` with the GitHub credentials a run in
+ * the task's repo would use. Throws with gh's message and the credentials that
+ * were tried (their source, never a token) when it fails.
+ */
+export function createGhDiffFetcher(workspaceDir: string, run: GhRunner = spawnGh): DiffFetcher {
+  return async ({ prUrl, repo, team }) => {
+    const credentials = resolveGitHubCliCredentials(workspaceDir, repo, team);
+    const env = { ...credentials.env, GH_PAGER: "", NO_COLOR: "1" };
+    const { code, stdout, stderr } = await run(["pr", "diff", prUrl], env);
+    if (code === 0) return stdout;
+    const message = credentials.redact(stderr.trim()).slice(0, 300) || `gh exited with ${code}`;
+    throw new Error(`${message} (tried ${credentials.source}; ${credentials.hint})`);
+  };
+}
 
 /** A verdict as the plan views show it: the verdict, where and when it was given. */
 export interface StoredVerdict extends ConformanceVerdict {

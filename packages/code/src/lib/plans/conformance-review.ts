@@ -90,7 +90,11 @@ async function reviewOne(
   }
   let diff: string;
   try {
-    diff = await run.fetchDiff(prUrl);
+    diff = await run.fetchDiff({
+      prUrl,
+      repo: task.repo,
+      ...(row.team ? { team: row.team } : {}),
+    });
   } catch (error) {
     note(
       "conformance_skipped",

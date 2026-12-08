@@ -173,7 +173,7 @@ function makeSupervisor(script: Script, overrides: Partial<PlanSupervisorOptions
     usageLimits,
     now: () => NOW,
     log: () => {},
-    fetchDiff: async (prUrl) => {
+    fetchDiff: async ({ prUrl }) => {
       diffs.push(prUrl);
       return "diff --git a/src/retry.ts b/src/retry.ts\n+export const retry = () => {};";
     },
