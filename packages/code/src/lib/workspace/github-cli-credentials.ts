@@ -4,8 +4,7 @@
  *
  * `gh` prefers `GH_TOKEN`/`GITHUB_TOKEN` over its keyring login, and the
  * worker's own environment carries the workspace-wide token, which may not see
- * the repo. The token values come from {@link buildRepoRunEnv}, so the call
- * authenticates like a run in that repo.
+ * the repo. The repo and team layers rank as they do for a run in that repo.
  */
 
 import { isAbsolute, join } from "path";
@@ -13,7 +12,7 @@ import { isAbsolute, join } from "path";
 import { loadWorkspaceConfig } from "./config";
 import type { RepoConfig, TeamConfig } from "./config";
 import { findRepo, resolveCredentialTeam } from "./config-lookup";
-import { buildRepoRunEnv, parseEnvFile, teamOverlayEnv } from "./env";
+import { parseEnvFile, teamOverlayEnv } from "./env";
 import { workspaceConfigPath, workspaceEnvPath } from "./paths";
 
 /** In the order `gh` prefers them. */
@@ -32,25 +31,41 @@ export interface GitHubCliCredentials {
   redact: (text: string) => string;
 }
 
-/** Which repo or team layer sets `key`, strongest first; undefined when neither does. */
-function ownLayer(
-  key: TokenKey,
+/** The token variables of one config layer, and the layer's name. */
+interface TokenLayer {
+  name: string;
+  tokens: Partial<Record<TokenKey, string>>;
+}
+
+/**
+ * The strongest repo or team layer that sets a token; undefined when none does.
+ * Layers are ranked before key names, so a repo's `GH_TOKEN` never outranks its
+ * team's `GITHUB_TOKEN`.
+ */
+function tokenLayer(
   repo: RepoConfig,
   team: TeamConfig | undefined,
   workspaceDir: string,
-): string | undefined {
+): TokenLayer | undefined {
+  const layers: Array<{ name: string; values: Record<string, string> }> = [];
   if (team) {
-    const overlay = teamOverlayEnv(
-      parseEnvFile(workspaceEnvPath(workspaceDir)),
-      team,
-      workspaceDir,
-    );
-    if (overlay[key]) return `team ${team.name} credentials`;
+    const workspaceEnv = parseEnvFile(workspaceEnvPath(workspaceDir));
+    layers.push({
+      name: `team ${team.name} credentials`,
+      values: teamOverlayEnv(workspaceEnv, team, workspaceDir),
+    });
   }
-  if (repo.env[key]) return `repo ${repo.name} [repos.env]`;
-  if (!repo.envFile) return undefined;
-  const path = isAbsolute(repo.envFile) ? repo.envFile : join(workspaceDir, repo.envFile);
-  return parseEnvFile(path)[key] ? `repo ${repo.name} env_file` : undefined;
+  layers.push({ name: `repo ${repo.name} [repos.env]`, values: repo.env });
+  if (repo.envFile) {
+    const path = isAbsolute(repo.envFile) ? repo.envFile : join(workspaceDir, repo.envFile);
+    layers.push({ name: `repo ${repo.name} env_file`, values: parseEnvFile(path) });
+  }
+  for (const { name, values } of layers) {
+    const set = TOKEN_KEYS.filter((key) => values[key]);
+    if (set.length === 0) continue;
+    return { name, tokens: Object.fromEntries(set.map((key) => [key, values[key]])) };
+  }
+  return undefined;
 }
 
 function describe(
@@ -96,8 +111,9 @@ function configuredRepo(
 
 /**
  * Credentials for a `gh` call about a pull request of `repoName`. A `GH_TOKEN`
- * or `GITHUB_TOKEN` set by the repo or its credential team replaces the
- * worker's; without one the worker's environment is returned unchanged.
+ * or `GITHUB_TOKEN` set by the credential team, `[repos.env]` or the repo's
+ * `env_file` (the first of these that has one) replaces the worker's; without
+ * one the worker's environment is returned unchanged.
  *
  * @param workspaceDir - Workspace home
  * @param repoName - `[[repos]]` name
@@ -110,21 +126,15 @@ export function resolveGitHubCliCredentials(
 ): GitHubCliCredentials {
   const target = configuredRepo(workspaceDir, repoName, teamName);
   if (!target) return workerCredentials();
-  const { repo, team } = target;
-  const own = TOKEN_KEYS.flatMap((key) => {
-    const layer = ownLayer(key, repo, team, workspaceDir);
-    return layer ? [{ key, layer }] : [];
-  });
-  const used = own[0];
-  if (!used) return workerCredentials();
-  const runEnv = buildRepoRunEnv(repo, team, workspaceDir);
+  const layer = tokenLayer(target.repo, target.team, workspaceDir);
+  if (!layer) return workerCredentials();
   const env = { ...process.env };
-  // An inherited GH_TOKEN would outrank the repo's GITHUB_TOKEN.
-  delete env.GH_TOKEN;
-  for (const { key } of own) env[key] = runEnv[key];
+  // Any other token, inherited or from a weaker layer, could outrank the layer's.
+  for (const key of TOKEN_KEYS) delete env[key];
+  Object.assign(env, layer.tokens);
   return describe(
     env,
-    `${used.key} from ${used.layer}`,
+    `${TOKEN_KEYS.find((key) => layer.tokens[key])} from ${layer.name}`,
     "check that this token can read the repository",
   );
 }

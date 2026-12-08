@@ -62,20 +62,24 @@ afterEach(() => {
 });
 
 /** Fetch with a fake `gh` and return the environment it was given. */
-async function envFor(repo: string): Promise<Record<string, string | undefined>> {
+async function envFor(repo: string, team?: string): Promise<Record<string, string | undefined>> {
   let seen: Record<string, string | undefined> = {};
   const run: GhRunner = async (args, env) => {
     expect(args).toEqual(["pr", "diff", PR]);
     seen = env;
     return { code: 0, stdout: "diff", stderr: "" };
   };
-  expect(await createGhDiffFetcher(dir, run)({ prUrl: PR, repo })).toBe("diff");
+  expect(await createGhDiffFetcher(dir, run)({ prUrl: PR, repo, team })).toBe("diff");
   return seen;
 }
 
-async function failureFor(repo: string, stderr = "GraphQL: not found"): Promise<string> {
+async function failureFor(
+  repo: string,
+  stderr = "GraphQL: not found",
+  team?: string,
+): Promise<string> {
   const fetch = createGhDiffFetcher(dir, async () => ({ code: 1, stdout: "", stderr }));
-  return fetch({ prUrl: PR, repo }).then(
+  return fetch({ prUrl: PR, repo, team }).then(
     () => "",
     (error: Error) => error.message,
   );
@@ -95,6 +99,19 @@ describe("conformance diff credentials", () => {
 
   test("the repo's credential team wins over its env file, as for a run", async () => {
     expect((await envFor("teamed")).GITHUB_TOKEN).toBe("team-token");
+  });
+
+  test("the task's team is used for a repo it is not fixed to", async () => {
+    expect((await envFor("private", "platform")).GITHUB_TOKEN).toBe("team-token");
+  });
+
+  test("a team's GITHUB_TOKEN wins over a repo's GH_TOKEN", async () => {
+    const env = await envFor("inline", "platform");
+    expect(env.GITHUB_TOKEN).toBe("team-token");
+    expect(env.GH_TOKEN).toBeUndefined();
+    expect(await failureFor("inline", "not found", "platform")).toContain(
+      "GITHUB_TOKEN from team platform credentials",
+    );
   });
 
   test.each(["plain", "unregistered"])("%s: the environment is unchanged", async (repo) => {
