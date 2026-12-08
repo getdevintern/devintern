@@ -17,10 +17,11 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 ### `worker connect` relay targets (`github`, `gitlab`, `linear`, `asana`, `trello`, `azure-devops`, `jira`, `status`)
 
 - Surface: External dependency: relay, auth, licensing, and observability services
-- Status: `gap`
-- Evidence: `gitlab` only: `tests/code/gitlab-relay.test.ts` (`live`)
-- Missing: Needs a signed-in relay session (`devintern worker login`); `status` exits "Not authenticated" without one, so there is no loopback-only path.
-- Last reviewed: 2026-11-17
+- Status: `partial`
+- Evidence: `status` offline by default (gap `e2e-relay-worker-connect-status`): `tests/local/worker-connect-status.test.ts` (built CLI, fake Supabase auth, loopback relay; `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`). `gitlab` live only: `tests/code/gitlab-relay.test.ts`
+- Missing: `github`, `linear`, `asana`, `trello`, `azure-devops`, and `jira` connect flows; offline `gitlab`. For `status`: refreshing an expired session, the "Unverified workspace repositories" and GitLab project footer lines (the fixture workspace has no repositories), and an unreachable relay.
+- Observed (unconfirmed intent), not asserted beyond the error text and exit code: when the relay rejects the stored relay token, `status` reuses it and prints only `Relay status failed: <relay error>`. No product caller passes `force` to `ensureRelayToken`, so a new token is not requested and no recovery step is named.
+- Last reviewed: 2026-12-08
 
 ### Relay instant events
 
@@ -207,6 +208,41 @@ reach its prompt. The test proves:
   that egress check to the tests in `worker-relay-gitlab-events.test.ts` too.
 
 Prerequisite: the built CLI only.
+
+```sh
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test
+```
+
+### `worker connect status` (offline)
+
+`tests/local/worker-connect-status.test.ts` runs the built CLI in a workspace
+made by `worker scaffold`, with a session file at
+`<workspace>/state/code/.auth-session.json`. `helpers/supabase-redirect-preload.cjs`
+(loaded through `BUN_OPTIONS`) rewrites the hardcoded Supabase origin onto
+`providers/fake-supabase-auth.ts`, which accepts one fake JWT on
+`GET /auth/v1/user`. `WORKER_RELAY_URL` points at `helpers/fake-relay.ts`, which
+now also mints a relay token (`POST /v1/connect`, `issue-token`), takes a
+scripted `/v1/status` body or error, and rejects a wrong bearer token there. The
+test proves:
+
+- signed in with no stored relay token: one token is minted and saved `0600`,
+  and the output has the relay URL, customer and license source, this worker's
+  label and id, worker count, upgrade notice, buffered envelopes, and both
+  registration lines (team, buffered count, "served by this worker" against
+  "served by <other label>");
+- a stored token is reused, and an empty registration list prints
+  `No registrations yet. Run: devintern worker connect`;
+- a rejected relay token (401) and a failing status endpoint (503) exit 1 with
+  `Relay status failed:`;
+- with no session file, and with a session Supabase rejects, the command exits 1
+  naming `devintern worker login` and the relay receives nothing. Without a
+  session, `--json` exits 2 with `code: "not_signed_in"`;
+- no access, refresh, or relay token (raw or URL-encoded) appears in stdout,
+  stderr, or any fixture file other than the session and `relay.json`, and the
+  refusing proxy (`helpers/recording-proxy.ts`) records no request.
+
+Prerequisite: the built CLI only. No account, relay, or network access.
 
 ```sh
 bun run --filter @getdevintern/code build
