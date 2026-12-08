@@ -882,6 +882,7 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
         sources: taskSources,
         supervisor: options.supervisor,
         addressPr,
+        addressMr: gitlabEvents.addressMr,
         runtime,
         intervalSeconds,
         workerLabel: relayWorker.label,

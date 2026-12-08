@@ -95,7 +95,7 @@ Delegation needs the [OAuth connection](#connect-with-oauth-recommended), which 
 - Routing rules, issue dependencies, and concurrency limits still apply. A blocked issue starts once its blockers are done.
 - Mentioning DevIntern on an issue that is not delegated to it starts nothing.
 - If the issue gets a new agent session (for example from a mention) while DevIntern is still working on it, the earlier session is closed and progress continues in the new one.
-- Reply in the agent session to change DevIntern's open GitHub pull request for the issue. Replies are not applied to GitLab merge requests; comment on the merge request instead. A reply sent during a run is applied after it. Anyone who can reply in the session can request changes, without needing GitHub access.
+- Reply in the agent session to change DevIntern's open GitHub pull request or GitLab merge request for the issue. A reply sent during a run is applied after it. Anyone who can reply in the session can request changes, without needing GitHub or GitLab access.
 - Stopping the session cancels delegated work that has not started; a run already in progress finishes. If the issue also matches `task_query`, remove the label too, or the worker still picks it up.
 - The first message normally appears within seconds. It can be late while the worker is very busy or retrying earlier relay events.
 

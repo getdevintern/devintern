@@ -9,6 +9,7 @@
  * discussion never leaks into the repository.
  */
 
+import type { ProcessedConversationComment } from "../../types/github-webhooks";
 import type { DashboardFeedbackTrigger } from "./mention-trigger";
 
 /** Longest quote of the request in the PR reply; the run record keeps the full text. */
@@ -69,6 +70,18 @@ export function dashboardFeedbackReply(
   const marker = dashboardReplyMarker(request.proposalId);
   if (request.actor?.startsWith(LINEAR_ACTOR_PREFIX)) return [`${head}.`, "", marker].join("\n");
   return [`${head}:`, "", quoteRequest(request.body), "", marker].join("\n");
+}
+
+/** The request as the conversation comment the agent reads. It has no comment id on the host. */
+export function dashboardConversationComment(
+  request: DashboardFeedbackTrigger,
+): ProcessedConversationComment {
+  return {
+    id: 0,
+    body: request.body,
+    author: feedbackCallerLabel(request.actor),
+    createdAt: new Date().toISOString(),
+  };
 }
 
 /** One request to run feedback typed in the dashboard through the worker. */

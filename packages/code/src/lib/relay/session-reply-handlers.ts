@@ -2,12 +2,13 @@
  * Relay handler for a reply in a Linear agent session (`task.prompted`).
  *
  * Envelopes carry references only, so the text is read from Linear. It is
- * applied to the issue's open pull request through the same feedback pipeline
- * an @mention uses. A reply that arrives while a run is unfinished stays
- * queued until the run has a pull request.
+ * applied to the issue's open pull request or GitLab merge request through the
+ * same feedback pipeline review comments use. A reply that arrives while a run
+ * is unfinished stays queued until the run has one.
  */
 
 import { LINEAR_ACTOR_PREFIX } from "../review/dashboard-feedback";
+import type { DashboardFeedbackTrigger } from "../review/mention-trigger";
 import type { AgentSessionPrompt } from "../state/agent-sessions";
 import type { AgentSessionApi } from "../trackers/linear/agent-session";
 import type { RelayEnvelope } from "./acquirer";
@@ -20,28 +21,42 @@ const PROMPT_MATCH_SLACK_MS = 60_000;
 const PROMPT_FALLBACK_WINDOW_MS = 15 * 60_000;
 
 const GITHUB_PR_URL = /^https:\/\/[^/]+\/([^/]+\/[^/]+)\/pull\/(\d+)/;
+const GITLAB_MR_URL = /\/-\/merge_requests\/\d+/;
 
-/** The newest open GitHub pull request of a task that DevIntern can change. */
-function openPullRequest(options: DelegationHandlerOptions, taskKey: string, team: string) {
+/** The newest open pull or merge request of a task that DevIntern can change. */
+function openChange(options: DelegationHandlerOptions, taskKey: string, team: string) {
+  const { addressPr, addressMr } = options;
   for (const { prUrl } of options.taskRuns(taskKey, team)) {
-    const match = GITHUB_PR_URL.exec(prUrl ?? "");
-    if (!prUrl || !match) continue;
-    const pr = { url: prUrl, slug: match[1]!, prNumber: Number(match[2]) };
-    if (options.isAgentPrOpen(pr.slug, pr.prNumber)) return pr;
+    if (!prUrl) continue;
+    const match = GITHUB_PR_URL.exec(prUrl);
+    if (match) {
+      const slug = match[1]!;
+      const prNumber = Number(match[2]);
+      if (addressPr && options.isAgentPrOpen(slug, prNumber)) {
+        const apply = (trigger: DashboardFeedbackTrigger) => addressPr(slug, prNumber, trigger);
+        return { url: prUrl, apply };
+      }
+    } else if (addressMr && options.isAgentMrOpen(prUrl)) {
+      const apply = (trigger: DashboardFeedbackTrigger) => addressMr(prUrl, trigger);
+      return { url: prUrl, apply };
+    }
   }
   return null;
 }
 
-/** What to tell a user whose reply cannot be applied to any pull request. */
+/** What to tell a user whose reply cannot be applied to any pull or merge request. */
 function nothingToChange(options: DelegationHandlerOptions, taskKey: string, team: string) {
   const url = options.taskRuns(taskKey, team).find((run) => run.prUrl)?.prUrl;
-  if (url && !GITHUB_PR_URL.test(url)) {
-    return `DevIntern can apply replies to GitHub pull requests only. Comment on ${url} instead.`;
+  if (url && !GITHUB_PR_URL.test(url) && !GITLAB_MR_URL.test(url)) {
+    return (
+      "DevIntern can apply replies to GitHub pull requests and GitLab merge requests only. " +
+      `Comment on ${url} instead.`
+    );
   }
   return (
     `DevIntern has no active run or open pull request for ${taskKey} that it can change. ` +
-    "Delegate the issue to DevIntern to have it implemented; once its GitHub pull request " +
-    "is open, reply here with the changes you want."
+    "Delegate the issue to DevIntern to have it implemented; once its pull request or merge " +
+    "request is open, reply here with the changes you want."
   );
 }
 
@@ -50,13 +65,10 @@ export function createSessionReplyHandlers(options: DelegationHandlerOptions) {
   const now = options.now ?? Date.now;
   const applying = new Set<string>();
 
-  const sendToPullRequest = async (
-    api: AgentSessionApi,
-    prompt: AgentSessionPrompt,
-  ): Promise<void> => {
+  const sendToChange = async (api: AgentSessionApi, prompt: AgentSessionPrompt): Promise<void> => {
     const { activityId, sessionId, taskKey, team } = prompt;
-    const pr = openPullRequest(options, taskKey, team);
-    if (!pr || !options.addressPr) {
+    const change = openChange(options, taskKey, team);
+    if (!change) {
       store.finishPrompt(activityId);
       await api.post(sessionId, {
         type: "elicitation",
@@ -65,9 +77,9 @@ export function createSessionReplyHandlers(options: DelegationHandlerOptions) {
       return;
     }
     if (store.notePrompt(activityId, "applying")) {
-      await api.post(sessionId, { type: "thought", body: `Applying your reply to ${pr.url}` });
+      await api.post(sessionId, { type: "thought", body: `Applying your reply to ${change.url}` });
     }
-    const result = await options.addressPr(pr.slug, pr.prNumber, {
+    const result = await change.apply({
       kind: "dashboard",
       proposalId: `linear-${activityId}`,
       body: prompt.body,
@@ -79,8 +91,8 @@ export function createSessionReplyHandlers(options: DelegationHandlerOptions) {
     await api.post(
       sessionId,
       result === false
-        ? { type: "error", body: `DevIntern could not apply your reply to ${pr.url}` }
-        : { type: "response", body: `Handled your reply on ${pr.url}` },
+        ? { type: "error", body: `DevIntern could not apply your reply to ${change.url}` }
+        : { type: "response", body: `Handled your reply on ${change.url}` },
     );
   };
 
@@ -98,7 +110,7 @@ export function createSessionReplyHandlers(options: DelegationHandlerOptions) {
         latestWorkRun(options, taskKey, team)?.status === "in_progress" ||
         store.pendingForTask(taskKey, team) !== null;
       if (!unfinished) {
-        await sendToPullRequest(api, prompt);
+        await sendToChange(api, prompt);
       } else if (store.notePrompt(activityId, "queued")) {
         await api.post(sessionId, {
           type: "thought",
