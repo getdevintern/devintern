@@ -53,7 +53,7 @@ The issue type step lists the types configured in your project. Press `Ctrl+P` t
 
 ## Troubleshooting
 
-**"Jira backend selected but … configuration is missing"**: set all four `JIRA_*` variables.
+**"Missing required environment variables: …"**: set all four `JIRA_*` variables.
 
 **"Jira API error (401)"**: the token is invalid or revoked, has extra spaces, or `JIRA_EMAIL` is not the account that created it.
 

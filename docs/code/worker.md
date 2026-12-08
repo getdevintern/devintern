@@ -120,7 +120,7 @@ A dashboard retry follows the same rules. A stacked ticket is retried on its blo
 
 ## Agent failover and sandboxing
 
-Set `AGENT_HARNESS=codex,grok` (priority first) in the workspace `.env` so the worker keeps going when one agent hits a usage limit. Failover covers every worker job except schedules that pin their own `harness` ([details](./automations.md#choosing-the-agent-per-schedule)). When every harness is limited, task pickup pauses and due automations and estimations skip that occurrence. See [Failover across multiple harnesses](./agent-harness.md#failover-across-multiple-harnesses).
+Set `AGENT_HARNESS=codex,grok` (priority first) in the workspace `.env` so the worker keeps going when one agent hits a usage limit. Failover covers every worker job except schedules that pin their own `harness` ([details](./automations.md#choosing-the-agent-per-schedule)) and repositories or teams with [their own `AGENT_HARNESS`](./agent-harness.md#per-repository-harness). When every harness is limited, task pickup pauses, due automations [wait and catch up after the reset](./automations.md#choosing-the-agent-per-schedule) by default, and estimations skip that occurrence. See [Failover across multiple harnesses](./agent-harness.md#failover-across-multiple-harnesses).
 
 Unattended runs are where sandboxing matters most. Set `AGENT_SANDBOX=auto` in the workspace `.env`; see [Sandboxing the Agent](./sandboxing.md).
 

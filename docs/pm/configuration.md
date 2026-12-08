@@ -9,24 +9,24 @@ dateModified: 2026-11-18
 
 # DevIntern PM Configuration
 
-DevIntern PM reads per-project settings from `.devintern-pm/.env`. Run `devpm init` in your project for a guided setup: it asks which tracker you use, links to the token page, validates the connection, and writes the file (and adds it to `.gitignore`). For CI or hand editing, `devpm init --yes` writes a template instead.
+DevIntern PM reads per-project settings from `.devintern-pm/.env`. Run `devpm init` in your project for a guided setup: it asks which tracker you use, links to the token page, validates the connection, and writes the file (and adds it to `.gitignore`). For CI or hand editing, `devpm init --yes` (or `--no-interactive`) writes a template instead.
 
-devpm looks for `.devintern-pm/.env` in the current directory and its parents, up to the nearest `.git` directory or your home directory, so you can run it from any subdirectory. DevIntern PM is free under the FSL license and needs no license key.
+devpm looks for `.devintern-pm/.env` in the current directory and its parents, up to the nearest `.git` directory or your home directory, so you can run it from any subdirectory. DevIntern PM is free under the FSL license and needs no license key, except for the [chat bot](./chat-bot.md) (`devpm serve`).
 
 ## Select a Backend
 
 Set `TASK_TRACKER` (default `jira`) and the variables for that tracker only; other trackers' variables are ignored.
 
-| `TASK_TRACKER` | Required variables                                                          | Optional                                                                           | Guide                                         |
-| -------------- | --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- | --------------------------------------------- |
-| `jira`         | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_DEFAULT_PROJECT_KEY` |                                                                                    | [Jira](./jira-integration.md)                 |
-| `linear`       | `LINEAR_API_KEY`                                                            | `LINEAR_DEFAULT_TEAM_KEY`                                                          | [Linear](./linear-integration.md)             |
-| `trello`       | `TRELLO_API_TOKEN`                                                          | `TRELLO_DEFAULT_BOARD_ID`, `TRELLO_DEFAULT_LIST_NAME`, `TRELLO_API_KEY`            | [Trello](./trello-integration.md)             |
-| `azure-devops` | `AZURE_DEVOPS_ORG`, `AZURE_DEVOPS_PAT`, `AZURE_DEVOPS_PROJECT`              |                                                                                    | [Azure DevOps](./azure-devops-integration.md) |
-| `asana`        | `ASANA_API_TOKEN`                                                           | `ASANA_DEFAULT_PROJECT_GID`                                                        | [Asana](./asana-integration.md)               |
-| `github`       | `GITHUB_TOKEN`, `GITHUB_REPO`                                               |                                                                                    | [GitHub Issues](./github-integration.md)      |
-| `gitlab`       | `GITLAB_TOKEN`, `GITLAB_PROJECT`                                            | `GITLAB_BASE_URL` (self-hosted)                                                    | [GitLab](./gitlab-integration.md)             |
-| `markdown`     | none                                                                        | `MARKDOWN_TASKS_DIR` (default `.devintern-pm/tasks`, relative to the project root) |                                               |
+| `TASK_TRACKER` | Required variables                                                          | Optional                                                                                | Guide                                         |
+| -------------- | --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- | --------------------------------------------- |
+| `jira`         | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_DEFAULT_PROJECT_KEY` |                                                                                         | [Jira](./jira-integration.md)                 |
+| `linear`       | `LINEAR_API_KEY`                                                            | `LINEAR_DEFAULT_TEAM_KEY`                                                               | [Linear](./linear-integration.md)             |
+| `trello`       | `TRELLO_API_TOKEN`                                                          | `TRELLO_DEFAULT_BOARD_ID`, `TRELLO_DEFAULT_LIST_NAME`, `TRELLO_API_KEY`                 | [Trello](./trello-integration.md)             |
+| `azure-devops` | `AZURE_DEVOPS_ORG`, `AZURE_DEVOPS_PAT`, `AZURE_DEVOPS_PROJECT`              |                                                                                         | [Azure DevOps](./azure-devops-integration.md) |
+| `asana`        | `ASANA_API_TOKEN`                                                           | `ASANA_DEFAULT_PROJECT_GID`                                                             | [Asana](./asana-integration.md)               |
+| `github`       | `GITHUB_TOKEN`, `GITHUB_REPO`                                               |                                                                                         | [GitHub Issues](./github-integration.md)      |
+| `gitlab`       | `GITLAB_TOKEN`, `GITLAB_PROJECT`                                            | `GITLAB_BASE_URL` (self-hosted)                                                         | [GitLab](./gitlab-integration.md)             |
+| `markdown`     | none                                                                        | `MARKDOWN_TASKS_DIR` (default `.devintern-pm/tasks`, relative to the current directory) |                                               |
 
 ```bash
 # .devintern-pm/.env
@@ -102,6 +102,7 @@ AGENT_HARNESS=opencode,grok
 | Variable                                                         | Default | Purpose                                                                         |
 | ---------------------------------------------------------------- | ------- | ------------------------------------------------------------------------------- |
 | `DEVINTERN_VERBOSE=1` (or `--verbose`, `-v`)                     | off     | Log every API request, status, and retry. Useful for auth and network problems. |
+| `DEVINTERN_NO_BROWSER=1`                                         | off     | Don't open a browser during `devpm login` (set in your shell).                  |
 | `SENTRY_DISABLED=1`                                              | off     | Stop sending error reports (see below).                                         |
 | `DEVPM_NO_UPDATE=1` / `DEVINTERN_NO_UPDATE=1` (or `--no-update`) | off     | Skip the daily update check.                                                    |
 | `DEVPM_AUTO_UPDATE=1` / `DEVINTERN_AUTO_UPDATE=1`                | off     | Install updates without prompting, including in CI.                             |

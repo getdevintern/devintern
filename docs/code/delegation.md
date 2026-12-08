@@ -159,7 +159,7 @@ explain why.
 
 While every harness in the worker's `AGENT_HARNESS` chain (the workspace `.env`
 wins over the process environment) has an open usage-limit window persisted in
-`queue.db`, the worker defers all new agent work and the task cannot start yet.
+`queue.db`, the worker defers new agent work, so the task cannot start yet unless it is [pinned](./delegation-control.md) to another harness or its repository or team has [its own `AGENT_HARNESS`](./agent-harness.md#per-repository-harness).
 `worker add` still enqueues the task and exits `0`, but instead of "The worker
 picks it up on its next poll." it prints:
 
@@ -181,7 +181,10 @@ unchanged and `harnessPausedUntil` is absent. Startup-failure cooldowns are not
 persisted and are not considered.
 
 Delegating agents should report a task with `harnessPausedUntil` as queued
-behind a usage limit until that time, not as about to start. If the reset time
+behind a usage limit until that time, not as about to start. The exception is a
+task with its own or a pinned harness: it gets the same warning and field, which
+reflect only the worker's chain, so check `worker task show` for its status
+instead of assuming it waits. If the reset time
 is wrong (the quota came back early, or the limit was detected by mistake),
 clear it without a restart with `devintern worker harness clear-limit <harness>`;
 see [Clear a harness usage limit](./delegation-control.md#clear-a-harness-usage-limit).

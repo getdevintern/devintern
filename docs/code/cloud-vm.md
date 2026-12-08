@@ -31,7 +31,7 @@ Install the agent CLI as the worker user, then sign in over SSH. No browser is n
 
 | Agent       | Sign in                                                                                       |
 | ----------- | --------------------------------------------------------------------------------------------- |
-| Claude Code | Run `claude`, open the address it prints, and paste the code back. Or set `ANTHROPIC_API_KEY` |
+| Claude Code | Run `claude`, open the address it prints, and paste the code back. Or set `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` |
 | Codex       | `codex login --device-auth`, then enter the code on any device with your ChatGPT account. Or `printenv OPENAI_API_KEY \| codex login --with-api-key` |
 
 Other agents are listed in [Agent Harness](./agent-harness.md#supported-harnesses). Set `AGENT_HARNESS` in `~/.devintern/.env` when you don't use Claude Code.

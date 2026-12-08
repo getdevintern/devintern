@@ -104,7 +104,7 @@ DevIntern's write permissions (working directory, output directory, state direct
 
 **nono.** Wraps the whole agent process, so it works with every harness and with worktree-based flows such as `address-review`. On Linux it works without extra profile setup, and PTY tools such as lefthook work. Codex's own sandbox can't start inside nono, so DevIntern turns it off under nono on macOS and Linux (and Muse's on macOS); nono is the boundary there. Codex's read-only runs (plans, clarity checks, estimates) stay read-only: nono grants their working directory read-only, unless it is under the temp directory, which nono keeps writable.
 
-**docker.** The agent runs in a Linux microVM with your project directory mounted. Paths under `/tmp` aren't mounted, so review worktree flows don't work; use `nono`, or move `DEVINTERN_OUTPUT_DIR` out of `/tmp`. DevIntern adds network rules for each run (open, or your `AGENT_SANDBOX_ALLOWED_DOMAINS`) and removes them afterwards, leaving your global `sbx` policy as it was.
+**docker.** The agent runs in a Linux microVM with your project directory mounted. Paths under `/tmp` aren't mounted, so review worktree flows don't work; use `nono`, or set `DEVINTERN_REVIEW_WORKTREE_PATH` (the base path for review worktrees) outside the temp directory. DevIntern adds network rules for each run (open, or your `AGENT_SANDBOX_ALLOWED_DOMAINS`) and removes them afterwards, leaving your global `sbx` policy as it was.
 
 **Git over SSH.** Works out of the box under `nono` on Linux. On macOS, Seatbelt blocks `~/.ssh` keys. Load your key into the agent with `ssh-add`, whose socket is forwarded into the sandbox, and allow `known_hosts` with a profile like this, selected with `AGENT_SANDBOX_NONO_PROFILE=claude-code-ssh`:
 

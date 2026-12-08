@@ -45,7 +45,9 @@ See the [Telegram](./telegram-integration.md) and [Slack](./slack-integration.md
 devpm serve
 ```
 
-It needs the same setup as the CLI: a configured tracker and an installed agent (see [Configuration](./configuration.md)). With both platforms connected, `--platform slack` or `--platform telegram` runs just one.
+It needs the same setup as the CLI: a configured tracker and an installed agent (see [Configuration](./configuration.md)). With both platforms connected, `--platform slack` or `--platform telegram` runs just one, and `--model` and `--effort` override `AGENT_MODEL` and `AGENT_EFFORT`.
+
+`devpm serve` also needs a license: set `LICENSE_KEY` in `.devintern-pm/.env`, or sign in with `devpm login` using an account that has one (`devpm whoami` shows the session, `devpm logout` ends it).
 
 ## Running it long-term
 

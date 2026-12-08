@@ -62,7 +62,7 @@ devintern worker connect github --status --json    # finishes local registration
 
 With several GitHub accounts, each needs its own approval: run `--no-wait`, approve, `--status`, then repeat until nothing is left.
 
-`--json` prints `{"schema": "devintern.worker-connect", "version": 1, "target", "result", ...}`. `result` is `connected` (exit 0), `pending` (exit 0: `pairing` has `id`, `state`, `installUrl`, `expiresAt`, and, when the relay provides them, `authorizeUrl` and `appInstalled`; `nextSteps` lists the URL to open (the `authorizeUrl` when the App is already installed) and the `--status` command), `action_required` (exit 2: nobody is signed in, `code` is `not_signed_in`, and `nextSteps` holds the `devintern worker login github --no-wait --json` command), or `failure` (exit 1: `error` and often a `code` such as `pairing_expired`, `no_pending_pairing`, `relay_unauthorized`, `relay_unavailable`, or `registration_owned_by_other_worker`). With a current relay every document also has `workerId`, this worker's relay identity. A `registration_owned_by_other_worker` failure lists `conflicts` (`kind`, `key`, optional `team`, `ownerWorkerId`, `ownerLabel`, and `lastSeenAt` as an ISO timestamp) and a `takeover` next step. Every next step has `id`, `message`, and `command` (for the page to open, `command` and `url` are the address). `devintern worker connect` with no target returns one document with a `targets` array and every target's `nextSteps` at the top level. Treat an unknown `result` as not finished.
+`--json` prints `{"schema": "devintern.worker-connect", "version": 1, "target", "result", ...}`. `result` is `connected` (exit 0), `pending` (exit 0: `pairing` has `id`, `state`, `installUrl`, `expiresAt`, and, when the relay provides them, `authorizeUrl` and `appInstalled`; `nextSteps` lists the URL to open (the `authorizeUrl` when the App is already installed) and the `--status` command), `action_required` (exit 2: nobody is signed in, `code` is `not_signed_in`, and `nextSteps` holds the `devintern worker login github --no-wait --json` command; or `connect linear` is waiting for approval, with an `authorization` object and a `linear_authorize` step), or `failure` (exit 1: `error` and often a `code` such as `pairing_expired`, `no_pending_pairing`, `relay_unauthorized`, `relay_unavailable`, or `registration_owned_by_other_worker`). With a current relay every document also has `workerId`, this worker's relay identity. A `registration_owned_by_other_worker` failure lists `conflicts` (`kind`, `key`, optional `team`, `ownerWorkerId`, `ownerLabel`, and `lastSeenAt` as an ISO timestamp) and a `takeover` next step. Every next step has `id`, `message`, and `command` (for the page to open, `command` and `url` are the address). `devintern worker connect` with no target returns one document with a `targets` array and every target's `nextSteps` at the top level. Treat an unknown `result` as not finished.
 
 ## Environment variables
 
@@ -71,7 +71,6 @@ With several GitHub accounts, each needs its own approval: run `--no-wait`, appr
 | (signed-in session)   | Connect  | Run `devintern worker login` first; stored in `~/.devintern/state/code/.auth-session.json` |
 | `LICENSE_KEY`         | Worker   | Automation license for unattended runs; not needed during the [Worker Pilot](./worker.md#worker-pilot-and-licenses) |
 | `WORKER_RELAY_URL`    | No       | Relay base URL (default `https://relay.devintern.com`)                         |
-| `DEVINTERN_AUTH_CALLBACK_PORT` | No | Fixed OAuth callback port for remote sign-in (default `17865`)              |
 
 Each target uses the credentials you already set for that tracker or code host. They are listed on its integration page.
 
@@ -89,11 +88,11 @@ The worker still needs the normal tracker credentials to fetch ticket bodies aft
 
 ### Multi-team workspaces
 
-`devintern worker connect linear --team growth` uses that team's credential layers (`env_file`, inline `[teams.env]`) and registers a separate, stable ingest URL for the team. `--team` is optional when exactly one team uses the tracker, and required when several do. It is not accepted for `github`, `gitlab`, or `status`. A shared `.env` may namespace credentials as `<TRACKER>_<TEAM>_<SETTING>`, for example `JIRA_PLATFORM_API_TOKEN` for team `platform`. Team-scoped registration needs an up-to-date relay; older relays return an actionable error.
+`devintern worker connect linear --team growth` uses that team's credential layers (`env_file`, inline `[teams.env]`) and makes a separate connection for the team: a Linear OAuth approval, or with `--api-key` (and for other trackers) a stable ingest URL. `--team` is optional when exactly one team uses the tracker, and required when several do. It is not accepted for `github`, `gitlab`, or `status`. A shared `.env` may namespace credentials as `<TRACKER>_<TEAM>_<SETTING>`, for example `JIRA_PLATFORM_API_TOKEN` for team `platform`. Team-scoped registration needs an up-to-date relay; older relays return an actionable error.
 
 ## What the relay sees
 
-An envelope is a reference, not a payload:
+An envelope is normally a reference, not a payload:
 
 ```json
 {
@@ -106,7 +105,7 @@ An envelope is a reference, not a payload:
 }
 ```
 
-The relay never receives diffs, file contents, ticket bodies, comment text, CI logs, agent prompts or output, or credentials. When an envelope arrives, the worker fetches the real data with your local credentials and runs everything on your machine.
+The relay never receives diffs, file contents, ticket bodies, comment text, CI logs, agent prompts or output, or credentials, except with [Linear OAuth](./linear-integration.md#connect-with-oauth-recommended): token exchange, refresh, and registration pass Linear tokens through the relay, and delegation events carry Linear's agent guidance and prompt context. When an envelope arrives, the worker fetches the real data with your local credentials and runs everything on your machine.
 
 - **GitHub** uses the central DevIntern AI App. Its private key never reaches the worker; the worker reads and writes with its local `GITHUB_TOKEN`, so customer-owned App credentials are ignored in this mode. Connections created before verified pairing need `devintern worker connect github` once more.
 - **GitLab** hooks are created with your local token, which stays on your machine. Self-Managed instances need only outbound HTTPS to `relay.devintern.com`.
@@ -118,7 +117,7 @@ Pairing state and this worker's relay identity are stored in owner-only `~/.devi
 
 - Reviews on the agent's own PRs are addressed automatically, as in polling mode.
 - PR comments and reviews that mention `@devintern-ai` are acted on, on any PR, only for users with push access. See [Mention the bot on any PR](./pr-follow-up.md#mention-the-bot-on-any-pr).
-- Tracker events re-run your configured ready-tasks query before acting, so "ready" still means what your query says.
+- Tracker events re-run your configured ready-tasks query before acting, so "ready" still means what your query says. A Linear issue [delegated to DevIntern](./linear-integration.md#delegate-an-issue-to-devintern) runs without that check.
 - GitLab events are hints: the worker re-fetches MR, discussion, and CI state before acting.
 
 ## Multiple workers on one account

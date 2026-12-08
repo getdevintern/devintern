@@ -61,6 +61,7 @@ devpm --prompt <text> [options]
 | `--confirm`           | Confirm each subtask before it is created.                                                                                                            |
 | `--verbose, -v`       | Log API calls (same as `DEVINTERN_VERBOSE=1`).                                                                                                        |
 | `--no-update`         | Skip the update check for this run.                                                                                                                   |
+| `--version, -V`       | Show the version.                                                                                                                                     |
 | `--help, -h`          | Show help.                                                                                                                                            |
 
 ### Examples

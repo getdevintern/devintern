@@ -9,7 +9,7 @@ dateModified: 2026-11-26
 
 # Sentry Auto-fixes
 
-The workspace [worker](./worker.md) can poll Sentry projects for unresolved error groups and run actionable errors through the normal fix pipeline: isolated worktree, coding agent, tests, commit, and pull request. Sentry is an extra work source; the worker still needs its normal tracker and ready-tasks query.
+The workspace [worker](./worker.md) can poll Sentry projects for unresolved error groups and run actionable errors through the normal fix pipeline: isolated worktree, coding agent, tests, commit, and pull request. Sentry is a work source of its own: it runs alongside a tracker query, or without one.
 
 ## Prerequisites
 
