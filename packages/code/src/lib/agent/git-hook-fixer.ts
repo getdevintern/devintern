@@ -17,7 +17,7 @@ import { resolveAgentEffort, resolveAgentModel } from "./model";
 import { agentSandboxPolicy, getSandbox } from "./sandbox";
 import { createHarnessLogSink } from "../observability/harness-logs";
 import { Utils } from "../utils";
-import { headOnlyRemovesPublishedCommit } from "../utils/git-commit-push";
+import { headOnlyRemovesPublishedCommit } from "../utils/git-remote-branch";
 import { hasUncommittedWork, stageWorkTreeChanges } from "../utils/git-stage";
 import { resolveOutputDir } from "../config/output-dir";
 

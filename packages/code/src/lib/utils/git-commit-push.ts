@@ -1,8 +1,14 @@
 import { executeGitCommandWithConfigLockRetry, hasConfigLockError } from "./git-exec";
 import { hasUncommittedWork, realWorkStashArgs, stageWorkTreeChanges } from "./git-stage";
 import { classifyCommitConfigError } from "./git-identity";
-import { describeRemotePushRejection, findRemotePushRejection } from "./git-push-rejection";
+import {
+  findRemotePushRejection,
+  isTransientPushRejection,
+  remoteRejectionFailure,
+} from "./git-push-rejection";
 import type { RemotePushRejection } from "./git-push-rejection";
+import { pushWithTransientRetry } from "./git-push-retry";
+import { headOnlyRemovesPublishedCommit, readRemoteBranchTip } from "./git-remote-branch";
 import { Utils } from "./registry";
 import type { GitCommandResult } from "./types";
 
@@ -390,78 +396,16 @@ function isRemotePushRejection(output: string): boolean {
 /** Outcome of {@link rewritePublishedBranchWithLease}. */
 type LeaseRewrite =
   | { kind: "not-applicable" }
-  | { kind: "done"; result: { success: boolean; message: string; hookError?: string } }
+  | {
+      kind: "done";
+      result: {
+        success: boolean;
+        message: string;
+        hookError?: string;
+        remoteRejection?: RemotePushRejection;
+      };
+    }
   | { kind: "origin-moved"; pushResult: GitCommandResult };
-
-/**
- * Pick the commit for exactly `ref` out of `git ls-remote` output.
- *
- * `git ls-remote --heads origin <ref>` patterns match ref tails, so a longer
- * ref such as `aaa/refs/heads/<ref>` can supply an earlier line and shadow the
- * real branch. Keep only the line whose ref field equals the ref that was
- * queried.
- *
- * @param output - Combined stdout of `git ls-remote`
- * @param ref - Full ref name, such as `refs/heads/feature/x`
- * @returns The commit SHA for that exact ref, or `undefined` when absent
- */
-export function findRemoteRefSha(output: string, ref: string): string | undefined {
-  for (const line of output.split("\n")) {
-    const [sha, name] = line.trim().split(/\s+/);
-    if (name === ref) return sha;
-  }
-  return undefined;
-}
-
-/**
- * Read the commit `origin` has for exactly `refs/heads/<branch>`.
- *
- * Query the full ref and keep only the line whose ref field is that exact ref,
- * because `git ls-remote --heads origin <branch>` also matches longer refs
- * such as `aaa/refs/heads/<branch>`.
- *
- * @param branch - Branch name without the `refs/heads/` prefix
- * @param options - Optional verbosity and git working directory
- * @returns The remote commit SHA, or `undefined` when origin has no such branch
- */
-async function readRemoteBranchTip(
-  branch: string,
-  options?: { verbose?: boolean; cwd?: string },
-): Promise<string | undefined> {
-  const ref = `refs/heads/${branch}`;
-  const result = await Utils.executeGitCommand(["ls-remote", "--heads", "origin", ref], {
-    verbose: options?.verbose,
-    cwd: options?.cwd,
-  });
-  if (!result.success) return undefined;
-  return findRemoteRefSha(result.output, ref);
-}
-
-/**
- * Whether publishing HEAD under a lease would only delete published commits.
- *
- * A legitimate amend/rebase leaves HEAD as a rewritten sibling of the
- * published commit. A reset back to an earlier commit makes HEAD a strict
- * ancestor of it: force-pushing that state would remove commits origin already
- * has, which is exactly the non-fast-forward update the lease must not allow.
- *
- * @param publishedSha - Commit origin currently has for the branch
- * @param cwd - Optional git working directory
- * @returns `true` when HEAD is behind (a strict ancestor of) `publishedSha`
- */
-export async function headOnlyRemovesPublishedCommit(
-  publishedSha: string,
-  cwd?: string,
-): Promise<boolean> {
-  const head = await Utils.executeGitCommand(["rev-parse", "HEAD"], { cwd });
-  if (!head.success || head.output.trim() === publishedSha) return false;
-
-  const ancestor = await Utils.executeGitCommand(
-    ["merge-base", "--is-ancestor", "HEAD", publishedSha],
-    { cwd },
-  );
-  return ancestor.success;
-}
 
 /**
  * Rewrite `origin/<branch>` with a lease when the run started at exactly the
@@ -485,8 +429,9 @@ async function rewritePublishedBranchWithLease(input: {
   remoteTip: string | undefined;
   verbose: boolean;
   cwd?: string;
+  transientRetryDelayMs?: number;
 }): Promise<LeaseRewrite> {
-  const { branch, lease, remoteTip, verbose, cwd } = input;
+  const { branch, lease, remoteTip, verbose, cwd, transientRetryDelayMs } = input;
   if (
     !lease ||
     remoteTip !== lease.sha ||
@@ -526,14 +471,15 @@ async function rewritePublishedBranchWithLease(input: {
   // lease value makes Git reject a concurrent update between the two calls.
   const head = await Utils.executeGitCommand(["rev-parse", "HEAD"], { cwd });
   const newSha = head.success ? head.output.trim() : "";
-  const pushResult = await Utils.executeGitCommand(
+  const pushResult = await pushWithTransientRetry(
     [
       "push",
       `--force-with-lease=refs/heads/${branch}:${leaseRemoteSha}`,
       "origin",
       `HEAD:refs/heads/${branch}`,
     ],
-    { verbose, cwd },
+    branch,
+    { verbose, cwd, transientRetryDelayMs },
   );
   if (pushResult.success) {
     const oldSha = leaseRemoteSha.slice(0, 7);
@@ -559,6 +505,10 @@ async function rewritePublishedBranchWithLease(input: {
   const afterFailureSha = await readRemoteBranchTip(branch, { cwd });
   if (afterFailureSha === leaseRemoteSha) {
     const fullError = [pushResult.error, pushResult.output].filter(Boolean).join("\n").trim();
+    const rejection = findRemotePushRejection(fullError, branch);
+    if (rejection && isTransientPushRejection(rejection)) {
+      return { kind: "done", result: remoteRejectionFailure(rejection, branch) };
+    }
     if (isRemotePushRejection(fullError)) {
       return {
         kind: "done",
@@ -588,7 +538,8 @@ async function rewritePublishedBranchWithLease(input: {
  * @param options - Push safety, verbose logging, and working directory.
  *   `lease` names the branch and commit this run started from; a task run may
  *   rewrite that branch when origin still points at exactly that commit and
- *   HEAD no longer contains it.
+ *   HEAD no longer contains it. `transientRetryDelayMs` overrides the pause
+ *   before the single retry of a push the remote refused with a bare `failed`.
  */
 export async function pushCurrentBranch(options?: {
   verbose?: boolean;
@@ -596,6 +547,7 @@ export async function pushCurrentBranch(options?: {
   expectedBranch?: string;
   expectedRemoteSha?: string;
   lease?: { branch: string; sha: string };
+  transientRetryDelayMs?: number;
 }): Promise<{
   success: boolean;
   message: string;
@@ -608,6 +560,7 @@ export async function pushCurrentBranch(options?: {
   const expectedBranch = options?.expectedBranch;
   const expectedRemoteSha = options?.expectedRemoteSha;
   const lease = options?.lease;
+  const transientRetryDelayMs = options?.transientRetryDelayMs;
 
   try {
     // Get current branch name (from the specified working directory)
@@ -682,6 +635,7 @@ export async function pushCurrentBranch(options?: {
       remoteTip,
       verbose,
       cwd,
+      transientRetryDelayMs,
     });
     if (leaseRewrite.kind === "done") {
       return leaseRewrite.result;
@@ -695,9 +649,10 @@ export async function pushCurrentBranch(options?: {
       // Conflict-resolution and review paths do not pass `lease`, so
       // a normal push keeps their remote history untouched. A concurrent
       // update is rejected by Git and handled as divergence below.
-      pushResult = await Utils.executeGitCommand(["push", "origin", currentBranch], {
+      pushResult = await pushWithTransientRetry(["push", "origin", currentBranch], currentBranch, {
         verbose,
         cwd,
+        transientRetryDelayMs,
       });
       if (pushResult.success) {
         return {
@@ -707,10 +662,11 @@ export async function pushCurrentBranch(options?: {
       }
     } else {
       // Remote branch doesn't exist, push with -u flag to set upstream
-      pushResult = await Utils.executeGitCommand(["push", "-u", "origin", currentBranch], {
-        verbose,
-        cwd,
-      });
+      pushResult = await pushWithTransientRetry(
+        ["push", "-u", "origin", currentBranch],
+        currentBranch,
+        { verbose, cwd, transientRetryDelayMs },
+      );
       if (pushResult.success) {
         // `push -u` exits 0 even when recording the upstream lost the shared
         // config lock to a concurrent task. Nothing here depends on the
@@ -763,11 +719,7 @@ export async function pushCurrentBranch(options?: {
     // edit can satisfy that, so do not hand it to the hook-fix agent.
     const rejection = findRemotePushRejection(fullError, currentBranch);
     if (rejection) {
-      return {
-        success: false,
-        message: describeRemotePushRejection(rejection, currentBranch),
-        remoteRejection: rejection,
-      };
+      return remoteRejectionFailure(rejection, currentBranch);
     }
 
     // Treat other push failures as potential hook/fixable errors

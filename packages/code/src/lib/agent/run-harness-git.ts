@@ -13,7 +13,7 @@ import { parseGitHubPrUrl, recordAgentPrFromUrl } from "../state/worker-state";
 import type { TaskTrackerClient } from "../trackers/client";
 import type { Task } from "../../types/task-tracker";
 import { Utils } from "../utils";
-import { findRemoteRefSha } from "../utils/git-commit-push";
+import { findRemoteRefSha } from "../utils/git-remote-branch";
 import { runAgentHarnessToFixGitHook } from "./git-hook-fixer";
 import { logHookErrorToFile } from "./plan";
 import type { VerifyConfig } from "./verify";
