@@ -10,7 +10,7 @@
  */
 
 import { AsanaClient, parseAsanaTaskFilters } from "@devintern/task-trackers";
-import type { AsanaTaskDetail } from "@devintern/task-trackers";
+import type { AsanaTaskDetail, PullRequestLink } from "@devintern/task-trackers";
 import type {
   Comment,
   DetailedRelatedIssue,
@@ -265,6 +265,10 @@ export class AsanaTaskTrackerClient implements TaskTrackerClient {
   // ------------------------------------------------------------------
   // Comments (stories)
   // ------------------------------------------------------------------
+
+  async linkPullRequest(taskKey: string, link: PullRequestLink): Promise<void> {
+    await this.asanaClient.linkPullRequest(this.toTaskGid(taskKey), link);
+  }
 
   async postComment(taskKey: string, content: TaskTrackerCommentContent): Promise<void> {
     await this.asanaClient.createStory(this.toTaskGid(taskKey), content.body);

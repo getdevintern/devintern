@@ -43,6 +43,8 @@ devintern --query "project = PROJ AND status = 'To Do'" --create-pr   # JQL batc
 
 DevIntern posts a comment for the feasibility assessment, a completed or incomplete implementation, and story-point estimates. For AI estimation (`--estimate`, `story_points_field`), see [Story Points Estimation](./story-points-estimation.md).
 
+The pull request appears in the issue's **Web links** (needs the **Link issues** permission and issue linking enabled in Jira).
+
 ## Status mapping
 
 Configure transitions under `[trackers]` in `~/.devintern/workspace.toml`, keyed by the project key (`PROJ` in `PROJ-123`). Status names must match your workflow exactly; omit a field to skip that transition.

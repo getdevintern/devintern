@@ -275,6 +275,8 @@ async function pickUp(s: Scenario) {
     { provider: "gitlab", web_url: webUrl, branch: s.branch },
   ]);
   expect(summaryNotes(s), s.detail()).toHaveLength(1);
+  const linkNotes = s.tracker.notesOf(s.iid).filter((note) => note.body.includes("linked by"));
+  expect(linkNotes, s.detail()).toHaveLength(1);
   expect(w.logs, s.detail()).toContain(`Recorded ${s.key} as actioned`);
   expect(w.logs, s.detail()).not.toContain(`Recorded ${s.key} as actioned (no PR)`);
   return { mr, webUrl };

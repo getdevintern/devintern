@@ -13,7 +13,7 @@ import { transitionIssueStatus } from "../shared/issue-status-policy";
  */
 
 import { GitHubClient } from "@devintern/task-trackers";
-import type { GitHubIssue } from "@devintern/task-trackers";
+import type { GitHubIssue, PullRequestLink } from "@devintern/task-trackers";
 import type {
   Comment,
   DetailedRelatedIssue,
@@ -262,6 +262,10 @@ export class GitHubTaskTrackerClient implements TaskTrackerClient {
   // ------------------------------------------------------------------
   // Comments
   // ------------------------------------------------------------------
+
+  async linkPullRequest(taskKey: string, link: PullRequestLink): Promise<void> {
+    await this.githubClient.linkPullRequest(this.toIssueNumber(taskKey), link);
+  }
 
   async postComment(taskKey: string, content: TaskTrackerCommentContent): Promise<void> {
     await this.githubClient.createIssueComment(this.toIssueNumber(taskKey), content.body);

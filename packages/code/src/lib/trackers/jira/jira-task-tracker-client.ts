@@ -14,7 +14,7 @@ import {
   formatIssueDetails,
   getRelatedWorkItems,
 } from "@devintern/task-trackers";
-import type { JiraIssue } from "@devintern/task-trackers";
+import type { JiraIssue, PullRequestLink } from "@devintern/task-trackers";
 import { markdownToADFContent } from "@devintern/text-formatter";
 import {
   isAutomationFailureCommentText,
@@ -166,6 +166,10 @@ export class JiraTaskTrackerClient implements TaskTrackerClient {
   // ------------------------------------------------------------------
   // Comments
   // ------------------------------------------------------------------
+
+  async linkPullRequest(taskKey: string, link: PullRequestLink): Promise<void> {
+    await this.jiraClient.linkPullRequest(taskKey, link);
+  }
 
   async postComment(taskKey: string, content: TaskTrackerCommentContent): Promise<void> {
     if (content.format === "markdown") {

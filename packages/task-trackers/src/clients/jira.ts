@@ -12,6 +12,8 @@
  * - Get project: https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-projects/#api-rest-api-3-project-projectidorkey-get
  */
 
+import { createHash } from "node:crypto";
+import type { PullRequestLink } from "./pull-request-link.ts";
 import { extractTextFromADF } from "@devintern/text-formatter";
 import { writeFileSync, mkdirSync, readFileSync } from "fs";
 import path from "path";
@@ -706,6 +708,22 @@ export class JiraClient {
     } else {
       return `Basic ${Buffer.from(`${this.email}:${this.apiToken}`).toString("base64")}`;
     }
+  }
+
+  /**
+   * Show a pull request in the issue's web links. The `globalId` comes from the
+   * URL, so Jira updates the existing link instead of adding another one.
+   *
+   * @throws When the Jira API request fails.
+   */
+  async linkPullRequest(issueKey: string, link: PullRequestLink): Promise<void> {
+    // Jira caps `globalId` and `title` at 255 characters.
+    const globalId =
+      link.url.length <= 255 ? link.url : createHash("sha256").update(link.url).digest("hex");
+    await this.jiraApiCall("POST", `/rest/api/3/issue/${issueKey}/remotelink`, {
+      globalId,
+      object: { url: link.url, title: link.title.slice(0, 255) },
+    });
   }
 
   /**

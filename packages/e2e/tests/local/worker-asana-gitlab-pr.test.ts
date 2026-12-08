@@ -209,6 +209,10 @@ async function pickUp(s: Scenario) {
     comments.filter((comment) => comment.body.includes(IMPLEMENTATION_COMMENT_MARKER)),
     s.detail(),
   ).toHaveLength(1);
+  expect(
+    comments.filter((comment) => comment.body.includes(mr.webUrl)),
+    s.detail(),
+  ).toHaveLength(1);
   expect(w.logs, s.detail()).toContain(`Recorded ${s.key} as actioned`);
   expect(w.logs, s.detail()).not.toContain(`Recorded ${s.key} as actioned (no PR)`);
   return { mr, comments: comments.length };

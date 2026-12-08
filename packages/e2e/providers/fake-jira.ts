@@ -15,6 +15,7 @@
  * logs them, and never makes outbound requests.
  */
 
+import { FakeJiraRemoteLinks } from "./fake-jira-remote-links";
 import type { TrackerComment, TrackerFixture, TrackerTicket, TrackerTicketState } from "./tracker";
 
 /** ADF node subset used for issue descriptions and comment bodies. */
@@ -248,6 +249,10 @@ export class FakeJiraTracker implements TrackerFixture {
   private failBlockerReadsValue = false;
   private readonly rejectedSearches: Array<{ fragment: string; message: string }> = [];
   private now = Date.parse("2026-01-01T00:00:00.000Z");
+  readonly remoteLinks = new FakeJiraRemoteLinks(
+    (key) => this.issues.get(key),
+    () => this.timestamp(),
+  );
   private readonly wallClock: boolean;
 
   constructor(options: FakeJiraOptions = {}) {
@@ -261,7 +266,8 @@ export class FakeJiraTracker implements TrackerFixture {
     this.server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
-      fetch: (request) => this.rejectUnauthorized(request) ?? this.handle(request),
+      fetch: (request) =>
+        this.rejectUnauthorized(request) ?? this.remoteLinks.route(request) ?? this.handle(request),
     });
     this.baseUrl = `http://127.0.0.1:${this.server.port}`;
   }
