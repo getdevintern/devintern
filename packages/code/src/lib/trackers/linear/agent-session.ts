@@ -18,8 +18,12 @@ import { LinearTaskTrackerClient } from "./linear-task-tracker-client";
 const POST_TIMEOUT_MS = 8_000;
 
 export interface AgentSessionApi {
-  /** Post an activity. Never throws: a failure is logged and the caller carries on. */
-  post(sessionId: string, content: LinearAgentActivityContent): Promise<void>;
+  /**
+   * Post an activity. Never throws: a failure is logged and the caller carries on.
+   *
+   * @param timeoutMs - Wait less than the usual limit for Linear to answer
+   */
+  post(sessionId: string, content: LinearAgentActivityContent, timeoutMs?: number): Promise<void>;
   /** Replace the session's external links. Never throws, like {@link post}. */
   setExternalUrls(sessionId: string, urls: LinearAgentExternalUrl[]): Promise<void>;
   /** Whether the issue is delegated to this app. */
@@ -54,16 +58,18 @@ export function createAgentSessionApi(
   const auth = resolveLinearAuth(env);
   if (auth?.kind !== "oauth") return null;
   const client = (deps.createClient ?? ((a) => new LinearTaskTrackerClient(a)))(auth.clientAuth);
-  const bestEffort = async (what: string, write: () => Promise<void>): Promise<void> => {
+  const limitMs = deps.timeoutMs ?? POST_TIMEOUT_MS;
+  const bestEffort = async (
+    what: string,
+    write: () => Promise<void>,
+    timeoutMs = limitMs,
+  ): Promise<void> => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
         write(),
         new Promise<never>((_, reject) => {
-          timer = setTimeout(
-            () => reject(new Error("timed out")),
-            deps.timeoutMs ?? POST_TIMEOUT_MS,
-          );
+          timer = setTimeout(() => reject(new Error("timed out")), Math.min(timeoutMs, limitMs));
         }),
       ]);
     } catch (error) {
@@ -73,9 +79,11 @@ export function createAgentSessionApi(
     }
   };
   return {
-    post: (sessionId, content) =>
-      bestEffort(`post a Linear agent ${content.type} activity`, () =>
-        client.createAgentActivity(sessionId, content),
+    post: (sessionId, content, timeoutMs) =>
+      bestEffort(
+        `post a Linear agent ${content.type} activity`,
+        () => client.createAgentActivity(sessionId, content),
+        timeoutMs,
       ),
     setExternalUrls: (sessionId, urls) =>
       bestEffort("set the Linear agent session links", () =>

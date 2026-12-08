@@ -10,7 +10,7 @@ import type { AgentSessionApi } from "../trackers/linear/agent-session";
 const DEFERRAL_BODIES = {
   claimed: "Another run holds this issue; DevIntern will retry.",
   no_agent:
-    "No agent slot is free: every coding agent is at its usage limit or cooling down. " +
+    "No agent slot is free: no coding agent for this issue is available (usage limit or cooldown). " +
     "DevIntern will retry.",
   unknown: "DevIntern could not start a run yet; it will retry.",
 };

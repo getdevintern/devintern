@@ -133,7 +133,7 @@ describe("fleet delegation wiring", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  function setup(labels = ["backend"]) {
+  function setup(labels = ["backend"], agentSelection?: { harness: "codex" }) {
     const config = parseWorkspaceConfig(CONFIG);
     const supervisor = createTaskSupervisor({ maxConcurrency: 1, maxConcurrencyPerRepo: 1 });
     const delegation = buildFleetDelegation({
@@ -153,6 +153,7 @@ describe("fleet delegation wiring", () => {
       ],
       intervalSeconds: 60,
       runTask,
+      agentSelection,
     })!;
     return { config, supervisor, handlers: delegation.handlers };
   }
@@ -241,6 +242,32 @@ describe("fleet delegation wiring", () => {
       store.close();
     }
   });
+
+  test.each([
+    // [limited harness, runs after two attempts, waiting thoughts]
+    ["codex", 0, 1],
+    ["claude-code", 2, 2],
+  ])(
+    "a delegation pinned to codex waits on codex's own window (%s limited)",
+    async (limited, started, thoughts) => {
+      const failover = await startWorkerFailover({ raw: "claude-code", checkInstalled: false });
+      failover.recordLimit(limited);
+      runTaskResult = "deferred";
+      finishRun.resolve();
+      try {
+        const { handlers } = setup(["backend"], { harness: "codex" });
+        await delegate(handlers);
+        await handlers.delegateTask(envelope("task.delegated"));
+      } finally {
+        resetWorkerFailover();
+      }
+      expect(runs).toHaveLength(started);
+      // The first thought is the "picked up" one.
+      expect(activities.filter((activity) => activity.type === "thought")).toHaveLength(
+        1 + thoughts,
+      );
+    },
+  );
 
   test("checking a ticket lock does not take it", () => {
     expect(isTicketLocked("ENG-1", dir)).toBe(false);

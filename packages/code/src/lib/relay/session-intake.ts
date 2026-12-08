@@ -9,22 +9,25 @@ import { connectSession } from "./delegation-types";
 import type { DelegationHandlerOptions } from "./delegation-types";
 import { createSessionActivities } from "./session-activities";
 
-/** Leaves room to post within the 10 seconds Linear allows for a first activity. */
-const DELEGATE_CHECK_TIMEOUT_MS = 4_000;
+/** Longest from envelope to first activity; Linear gives up on a session after 10 seconds. */
+const FIRST_ACTIVITY_BUDGET_MS = 8_000;
+/** Part of the budget the delegate check must leave for posting. */
+const POST_RESERVE_MS = 3_000;
 
-class DelegateCheckTimeout extends Error {}
-
-/** `api` with a delegate check that gives up after `timeoutMs`. */
-function withBoundedCheck(api: AgentSessionApi, timeoutMs: number): AgentSessionApi {
+/** `api` whose delegate check and posts together end by `deadline`. */
+function withDeadline(api: AgentSessionApi, deadline: number, now: () => number): AgentSessionApi {
+  const left = () => Math.max(0, deadline - now());
   return {
     ...api,
+    post: (sessionId, content) => api.post(sessionId, content, left()),
     isDelegated: async (issueKey) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         return await Promise.race([
           api.isDelegated(issueKey),
           new Promise<never>((_, reject) => {
-            timer = setTimeout(() => reject(new DelegateCheckTimeout("timed out")), timeoutMs);
+            const wait = Math.max(0, left() - POST_RESERVE_MS);
+            timer = setTimeout(() => reject(new Error("timed out")), wait);
           }),
         ]);
       } finally {
@@ -38,7 +41,6 @@ export function createSessionIntake(options: DelegationHandlerOptions) {
   const { store } = options;
   const now = options.now ?? Date.now;
   const { answer, progress, closeReplaced } = createSessionActivities(store);
-  const checkTimeoutMs = options.delegateCheckTimeoutMs ?? DELEGATE_CHECK_TIMEOUT_MS;
   const checking = `Received by DevIntern on ${options.workerLabel}; checking this issue.`;
 
   /**
@@ -94,18 +96,18 @@ export function createSessionIntake(options: DelegationHandlerOptions) {
   const acknowledgeDelegation = async (envelope: RelayEnvelope): Promise<void> => {
     const { task, agentSession } = envelope.ref;
     if (envelope.source !== "linear" || !task || !agentSession) return;
+    const deadline = now() + FIRST_ACTIVITY_BUDGET_MS;
     try {
       const connection = connectSession(options, envelope.team);
       if (!connection) return await refuseUnowned(envelope, task, agentSession);
       const replaced = store.open(agentSession, task, connection.source.team, now());
       if (!replaced) return;
       // A failed delegate check is retried by `delegateTask`, which greets then.
-      const api = withBoundedCheck(connection.api, checkTimeoutMs);
+      const api = withDeadline(connection.api, deadline, now);
       await greet(api, agentSession, task).catch(async (error: unknown) => {
         console.warn(`⚠️  [relay] could not check the delegate of ${task}: ${String(error)}`);
-        if (!(error instanceof DelegateCheckTimeout)) return;
         if (store.get(agentSession)?.status !== "pending") return;
-        await progress(connection.api, agentSession, checking);
+        await progress(api, agentSession, checking);
       });
       await closeReplaced(connection.api, replaced);
     } catch (error) {

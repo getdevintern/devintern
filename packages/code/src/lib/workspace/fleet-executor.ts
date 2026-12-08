@@ -439,6 +439,24 @@ export type FleetExecutorOptions = {
   isCancelled?: () => boolean;
 };
 
+/**
+ * Whether no agent a run may use can start now. A pinned run never fails over,
+ * so only its own harness's window matters: a limited pin blocks it even when
+ * the chain is free, and a free pin runs even when the chain is exhausted.
+ */
+export function isAgentBlocked(
+  pinnedHarness: string | undefined,
+  gates: Pick<FleetExecutorDeps, "isHarnessExhausted" | "harnessLimitedUntil"> = {},
+): boolean {
+  if (!pinnedHarness) {
+    return gates.isHarnessExhausted?.() ?? getWorkerFailover()?.allExhausted() ?? false;
+  }
+  const until = gates.harnessLimitedUntil
+    ? gates.harnessLimitedUntil(pinnedHarness)
+    : (getWorkerFailover()?.limitedUntil(pinnedHarness) ?? null);
+  return until !== null;
+}
+
 /** Combine the supervisor's drain signal with a caller's cancellation signal. */
 function mergeAbortSignals(primary: AbortSignal, secondary?: AbortSignal): AbortSignal {
   if (!secondary) return primary;
@@ -553,11 +571,6 @@ export function createGatedFleetTaskExecutor(
 ): (taskKey: string, routable: RoutableTask) => Promise<TaskPollOutcome> {
   const { config, workspaceDir, skips, repoManager } = deps;
   const runTask = deps.runTask ?? runTaskViaCli;
-  const isHarnessExhausted =
-    deps.isHarnessExhausted ?? (() => getWorkerFailover()?.allExhausted() ?? false);
-  const harnessLimitedUntil =
-    deps.harnessLimitedUntil ??
-    ((harness: string) => getWorkerFailover()?.limitedUntil(harness) ?? null);
   const supervisor =
     deps.supervisor ??
     createTaskSupervisor(
@@ -624,11 +637,7 @@ export function createGatedFleetTaskExecutor(
     // or cooling down, the CLI child would exit without starting work, yet the
     // worktree created for it is kept "for debugging". Poll retries would then
     // leak one disposable worktree per tick until the limit window ends.
-    // A pinned run never fails over, so only its own harness's window matters:
-    // a limited pin defers even when the chain is free, and a free pin runs
-    // even when the chain is exhausted.
-    const pinnedHarness = options.agentSelection?.harness;
-    if (pinnedHarness ? harnessLimitedUntil(pinnedHarness) !== null : isHarnessExhausted()) {
+    if (isAgentBlocked(options.agentSelection?.harness, deps)) {
       options.onDeferred?.("no_agent");
       return "deferred";
     }
