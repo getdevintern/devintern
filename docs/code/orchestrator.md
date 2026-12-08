@@ -72,7 +72,7 @@ Once a plan is enqueued, a supervisor in the worker keeps it moving without you 
 | A conformance review found gaps in a task's PR                            | Starts a supervisor turn with the unmet requirements (see [Conformance review](#conformance-review)). |
 | Every task settled                                                        | Completes the plan and writes the [final report](#final-report).                               |
 
-In a turn the supervisor can retry a failed task, rewrite the brief of a pending task, add a dependency, append one small fix-up task (at most five per plan), and amend the contract, which is re-appended to every pending task's brief. It can also accept a conformance review's gaps when nothing needs to change. It runs in the same sandbox as the dashboard assistant, so it needs the same setup ([sandboxing](sandboxing.md)).
+In a turn the supervisor can retry a failed task, rewrite the brief of a pending task, add a dependency, append one small fix-up task (up to the [added-task limit](#pause-resume-and-limits)), and amend the contract, which is re-appended to every pending task's brief. It can also accept a conformance review's gaps when nothing needs to change. It runs in the same sandbox as the dashboard assistant, so it needs the same setup ([sandboxing](sandboxing.md)).
 
 **What it asks you about.** It never cancels a running task, changes config, closes or merges PRs, or touches tasks outside the plan. For those, and whenever it is unsure, it records a question on the plan. A request for something it may not do becomes a question too.
 
@@ -150,6 +150,13 @@ The turn limits stop a supervisor that keeps acting on its own. A plan may use `
 
 The plan page and `get_plan` show the charged turns against the limit in force, and your turns separately.
 
+`max_added_tasks` limits the tasks the supervisor adds to a plan on its own. Past it, it asks you.
+
+- Unless you set it, the limit is the number of tasks the plan started with, and at least 10.
+- Tasks added in a turn for your instructions alone do not count and are not held back. With `max_added_tasks = 0` the supervisor asks even then.
+
+The plan page and `get_plan` show the tasks it added on its own against the limit.
+
 ## Settings
 
 All keys are optional and apply on the next worker reload.
@@ -160,6 +167,7 @@ conformance_review = true
 max_supervisor_turns = 60 # unset: sized to the plan
 max_turns_per_task = 5
 max_auto_retries = 3
+max_added_tasks = 15 # unset: sized to the plan
 ```
 
 | Key                    | Default                       | What it does                                                                                  |
@@ -168,6 +176,7 @@ max_auto_retries = 3
 | `max_supervisor_turns` | 4 per plan task, at least 40  | Turns the supervisor may start on its own for one plan. `0` makes it always ask.               |
 | `max_turns_per_task`   | `5`                           | Turns it may start on its own for one task.                                                    |
 | `max_auto_retries`     | `3`                           | Automatic retries after a temporary failure. `0` turns them off.                              |
+| `max_added_tasks`      | one per original task, at least 10 | Tasks the supervisor may add to one plan on its own. `0` makes it always ask. |
 | `harness`              | the dashboard assistant's one | Agent that runs supervisor turns: **Claude Code** or **Codex**. Defaults to `[assistant] harness`, then your `AGENT_HARNESS` chain. |
 
 ## Troubleshooting

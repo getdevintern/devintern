@@ -984,10 +984,7 @@ describe("turn caps and charges", () => {
     });
   }
 
-  test.each([
-    [5, 40],
-    [15, 60],
-  ])("a %i-task plan gets %i turns by default; a setting wins", (tasks, cap) => {
+  function proposeSized(tasks: number): string {
     const proposed = proposePlan(
       dir,
       {
@@ -1004,12 +1001,20 @@ describe("turn caps and charges", () => {
       "cli",
     );
     if (!proposed.ok) throw new Error(proposed.errors.join("; "));
-    expect(usage(proposed.plan.id).maxTurns).toBe(cap);
+    return proposed.plan.id;
+  }
+
+  test.each([
+    [5, 40],
+    [15, 60],
+  ])("a %i-task plan gets %i turns by default; a setting wins", (tasks, cap) => {
+    const planId = proposeSized(tasks);
+    expect(usage(planId).maxTurns).toBe(cap);
     writeFileSync(
       join(dir, "workspace.toml"),
       `${WORKSPACE_TOML}\n[orchestrator]\nmax_supervisor_turns = 7\n`,
     );
-    expect(usage(proposed.plan.id).maxTurns).toBe(7);
+    expect(usage(planId).maxTurns).toBe(7);
   });
 
   test("answer- and instruction-only turns are not charged, even past the cap", async () => {
@@ -1079,6 +1084,125 @@ describe("turn caps and charges", () => {
     expect(usage(planId).instructions[0]!.reply).toContain("100 person-initiated turns");
     expect(readPlanView(dir, planId)!.questions).toHaveLength(0);
     expect(kinds(planId)).toContain("supervisor_capped");
+  });
+
+  /** Additions recorded before `personRequested` existed, each with its task. */
+  function oldAdditions(planId: string, count: number): void {
+    withPlans((plans) => {
+      for (let i = 0; i < count; i++) {
+        const localId = `old-${i}`;
+        plans.addTask(planId, {
+          localId,
+          title: localId,
+          brief: BRIEF(localId),
+          repo: "backend",
+          dependsOn: [],
+          taskKey: `key-${localId}`,
+        });
+        plans.appendEvent(planId, "supervisor_add_task", "supervisor", { localId });
+      }
+    });
+  }
+
+  const addFix = (toolbox: SupervisorToolbox) =>
+    toolbox.call("add_plan_task", {
+      title: "Fix up",
+      brief: BRIEF("Fix it"),
+      repo: "backend",
+      reason: "needed",
+    });
+
+  const additionEvents = (planId: string) =>
+    withPlans((plans) => plans.eventsOfKind(planId, "supervisor_add_task"));
+
+  test("an instruction-only turn adds tasks past the cap without counting them", async () => {
+    const { planId } = enqueueDefaultPlan();
+    oldAdditions(planId, 10);
+    const results: unknown[] = [];
+    const { supervisor } = makeSupervisor((toolbox) => {
+      results.push(addFix(toolbox), addFix(toolbox));
+    });
+    instruct(planId);
+    await pass(supervisor);
+    expect(results).toMatchObject([{ ok: true }, { ok: true }]);
+    expect(
+      additionEvents(planId)
+        .slice(-2)
+        .map((event) => event.detail.personRequested),
+    ).toEqual([true, true]);
+    expect(usage(planId)).toMatchObject({ addedTasks: 10, maxAddedTasks: 10 });
+    expect(readPlanView(dir, planId)!.questions).toHaveLength(0);
+  });
+
+  test.each([
+    ["a failure", () => void settle("failed", "typecheck failed")],
+    [
+      "a failure and an instruction",
+      (planId: string) => {
+        settle("failed", "typecheck failed");
+        instruct(planId);
+      },
+    ],
+    ["an answer", (planId: string) => answerTrigger(planId)],
+  ])("at the cap, a turn for %s asks instead of adding", async (_, trigger) => {
+    const { planId } = enqueueDefaultPlan();
+    oldAdditions(planId, 10);
+    const results: unknown[] = [];
+    const { supervisor } = makeSupervisor((toolbox) => {
+      results.push(addFix(toolbox));
+    });
+    trigger(planId);
+    await pass(supervisor);
+    expect(results).toMatchObject([{ ok: false, refused: true }]);
+    expect(additionEvents(planId)).toHaveLength(10);
+    expect(
+      readPlanView(dir, planId)!.questions.some((q) =>
+        q.question.includes("already added 10 tasks"),
+      ),
+    ).toBe(true);
+  });
+
+  test("old additions count, and the configured cap wins", async () => {
+    const { planId } = enqueueDefaultPlan();
+    oldAdditions(planId, 1);
+    const results: unknown[] = [];
+    const { supervisor, opts } = makeSupervisor((toolbox) => {
+      results.push(addFix(toolbox), addFix(toolbox));
+    });
+    opts.settings = settings({ maxAddedTasks: 2 });
+    settle("failed", "typecheck failed");
+    await pass(supervisor);
+    expect(results).toMatchObject([{ ok: true }, { ok: false, refused: true }]);
+    expect(additionEvents(planId).at(-1)!.detail.personRequested).toBe(false);
+  });
+
+  test("max_added_tasks = 0 asks even for an instruction", async () => {
+    const { planId } = enqueueDefaultPlan();
+    const results: unknown[] = [];
+    const { supervisor, opts } = makeSupervisor((toolbox) => {
+      results.push(addFix(toolbox));
+    });
+    opts.settings = settings({ maxAddedTasks: 0 });
+    instruct(planId);
+    await pass(supervisor);
+    expect(results).toMatchObject([{ ok: false, refused: true }]);
+    expect(additionEvents(planId)).toHaveLength(0);
+  });
+
+  test.each([
+    [5, 10],
+    [15, 15],
+  ])("a %i-task plan may add %i tasks by default; a setting wins", (tasks, cap) => {
+    const planId = proposeSized(tasks);
+    expect(enqueuePlan({ workspaceDir: dir, planId, actor: "cli" }).ok).toBe(true);
+    // Added tasks do not grow the default: it follows the original plan.
+    oldAdditions(planId, 3);
+    expect(usage(planId)).toMatchObject({ addedTasks: 3, maxAddedTasks: cap });
+    writeFileSync(
+      join(dir, "workspace.toml"),
+      `${WORKSPACE_TOML}\n[orchestrator]\nmax_added_tasks = 4\n`,
+    );
+    expect(usage(planId).maxAddedTasks).toBe(4);
   });
 
   test("a database from before person turns were counted gains the new columns", () => {
