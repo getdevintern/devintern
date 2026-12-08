@@ -263,6 +263,11 @@ export function isPlanAction(name: string | undefined): name is PlanActionName {
   return name !== undefined && Object.hasOwn(PLAN_ACTIONS, name);
 }
 
+/** The subcommand that runs each plan operation, by operation (MCP tool) name. */
+export const PLAN_ACTION_BY_OPERATION: ReadonlyMap<string, string> = new Map(
+  Object.entries(PLAN_ACTIONS).map(([name, action]) => [action.operation, name]),
+);
+
 /** Help lines listing these subcommands. */
 export const PLAN_ACTION_HELP_LINES: readonly string[] = Object.values(PLAN_ACTIONS).flatMap(
   (action) => [`  plans ${action.usage}`, `                      ${action.summary}`],
