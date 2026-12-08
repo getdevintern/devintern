@@ -251,6 +251,7 @@ Most settings apply on reload, including repos, routing rules, queries, team `re
 - `[defaults].tracker` and tracker credentials in the workspace `.env`
 - `[worker.schedule]`
 - `[workspace].dashboard` and `dashboard_port`
+- `[dashboard]` `allowed_origins` and `tailscale_autodetect` (`[dashboard.access]` applies live)
 - `[workspace].mode`
 
 A reload that changes a restart-only setting is rejected as a whole.

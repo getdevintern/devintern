@@ -135,7 +135,7 @@ Dismiss and Delegate need `act` access; with `read` access the cards show withou
 
 ## Choosing the agent per schedule
 
-By default every run uses the workspace `AGENT_HARNESS`, `AGENT_MODEL`, and `AGENT_EFFORT`. An `[[automations]]` or `[[estimations]]` entry can override them, so a cheap model can do daily triage while a stronger one does release work:
+By default a run uses `AGENT_HARNESS`, `AGENT_MODEL`, and `AGENT_EFFORT` from the workspace, or from its repository or team when they [set their own harness](./agent-harness.md#per-repository-harness). An `[[automations]]` or `[[estimations]]` entry can override them, so a cheap model can do daily triage while a stronger one does release work:
 
 ```toml
 [[automations]]

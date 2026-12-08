@@ -44,7 +44,7 @@ It cannot read `~/.devintern/.env` or `~/.devintern/env/`, and it cannot edit `~
 
 ## Proposals and Apply
 
-The assistant changes nothing by itself. It proposes, and you decide in the chat:
+Configuration changes, new tasks, automation runs, and PR change requests are proposals that you decide on in the chat. When you ask in a workspace chat, the assistant can also act directly, for example edit or cancel a queued task, clear a usage limit, or instruct a plan's supervisor.
 
 | Proposal             | What it can change                                                                                                                           | Button           | Result shown on the card                                                |
 | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- | ----------------------------------------------------------------------- |

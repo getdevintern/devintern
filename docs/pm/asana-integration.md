@@ -29,7 +29,7 @@ ASANA_API_TOKEN=your-asana-pat
 | Variable                    | Required | Where to find it                                                                                                                                |
 | --------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ASANA_API_TOKEN`           | yes      | [Asana developer console](https://app.asana.com/0/developer-console) → new **Personal access token**.                                           |
-| `ASANA_DEFAULT_PROJECT_GID` | no       | The number right after `/project/` in the project URL (not the workspace ID before it or the view ID after it). Defaults to your first project. |
+| `ASANA_DEFAULT_PROJECT_GID` | no       | The number right after `/project/` in the project URL (not the workspace ID before it or the view ID after it). No default: without it, pick a project with `Ctrl+P` in `--interactive` mode. |
 
 ```
 https://app.asana.com/1/1111111111111111/project/2222222222222222/list/3333333333333333
@@ -52,7 +52,7 @@ Asana has no Jira-style issue types, so that step is skipped.
 
 ## Troubleshooting
 
-**"Asana backend selected but ASANA_API_TOKEN is missing"**: create a token and set `ASANA_API_TOKEN`.
+**"Missing required environment variables: …"**: create a token and set `ASANA_API_TOKEN`.
 
 **"Asana API error (401)"**: the token is invalid, revoked, or has extra spaces.
 

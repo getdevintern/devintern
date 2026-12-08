@@ -159,7 +159,7 @@ explain why.
 
 While every harness in the worker's `AGENT_HARNESS` chain (the workspace `.env`
 wins over the process environment) has an open usage-limit window persisted in
-`queue.db`, the worker defers all new agent work and the task cannot start yet.
+`queue.db`, the worker defers new agent work, so the task cannot start yet unless its repository or team has [its own `AGENT_HARNESS`](./agent-harness.md#per-repository-harness).
 `worker add` still enqueues the task and exits `0`, but instead of "The worker
 picks it up on its next poll." it prints:
 

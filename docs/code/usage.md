@@ -71,7 +71,7 @@ The agent harness, model, and reasoning effort are set in your environment, not 
 | `devintern auto-merge`                   | Merge a PR if it is green and safe.                                           |
 | `devintern sandbox`                      | Show available sandbox providers and what the next run will do.               |
 | `devintern report`                       | File a redacted bug report. See [Reporting Bugs](./reporting-bugs.md).        |
-| `devintern login` / `logout` / `whoami`  | Manage your DevIntern sign-in.                                                |
+| `devintern login` / `logout` / `whoami`  | Manage your DevIntern sign-in. `login --provider <method>` picks the method.  |
 
 Run `devintern <subcommand> --help` for subcommand options.
 

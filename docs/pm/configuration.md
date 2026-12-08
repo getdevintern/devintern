@@ -9,9 +9,9 @@ dateModified: 2026-11-18
 
 # DevIntern PM Configuration
 
-DevIntern PM reads per-project settings from `.devintern-pm/.env`. Run `devpm init` in your project for a guided setup: it asks which tracker you use, links to the token page, validates the connection, and writes the file (and adds it to `.gitignore`). For CI or hand editing, `devpm init --yes` writes a template instead.
+DevIntern PM reads per-project settings from `.devintern-pm/.env`. Run `devpm init` in your project for a guided setup: it asks which tracker you use, links to the token page, validates the connection, and writes the file (and adds it to `.gitignore`). For CI or hand editing, `devpm init --yes` (or `--no-interactive`) writes a template instead.
 
-devpm looks for `.devintern-pm/.env` in the current directory and its parents, up to the nearest `.git` directory or your home directory, so you can run it from any subdirectory. DevIntern PM is free under the FSL license and needs no license key.
+devpm looks for `.devintern-pm/.env` in the current directory and its parents, up to the nearest `.git` directory or your home directory, so you can run it from any subdirectory. DevIntern PM is free under the FSL license and needs no license key, except for the [chat bot](./chat-bot.md) (`devpm serve`).
 
 ## Select a Backend
 
@@ -26,7 +26,7 @@ Set `TASK_TRACKER` (default `jira`) and the variables for that tracker only; oth
 | `asana`        | `ASANA_API_TOKEN`                                                           | `ASANA_DEFAULT_PROJECT_GID`                                                        | [Asana](./asana-integration.md)               |
 | `github`       | `GITHUB_TOKEN`, `GITHUB_REPO`                                               |                                                                                    | [GitHub Issues](./github-integration.md)      |
 | `gitlab`       | `GITLAB_TOKEN`, `GITLAB_PROJECT`                                            | `GITLAB_BASE_URL` (self-hosted)                                                    | [GitLab](./gitlab-integration.md)             |
-| `markdown`     | none                                                                        | `MARKDOWN_TASKS_DIR` (default `.devintern-pm/tasks`, relative to the project root) |                                               |
+| `markdown`     | none                                                                        | `MARKDOWN_TASKS_DIR` (default `.devintern-pm/tasks`, relative to the current directory) |                                               |
 
 ```bash
 # .devintern-pm/.env
