@@ -149,6 +149,9 @@ export interface SupervisorUsage {
   personTurns: number;
   maxTurnsPerTask: number;
   maxAutoRetries: number;
+  /** Tasks added on the supervisor's own initiative, against their cap. */
+  addedTasks: number;
+  maxAddedTasks: number;
 }
 
 export interface PlanEvent {

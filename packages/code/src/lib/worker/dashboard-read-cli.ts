@@ -62,6 +62,7 @@ import {
   renderStatus,
 } from "./dashboard-read-render";
 import { PLANS_SHOW_SPEC, PLANS_SPEC } from "./dashboard-read-plans";
+import { PLAN_ACTION_HELP_LINES } from "./plans-command";
 
 /** Top-level `devintern worker` subcommands handled here. */
 export const WORKER_READ_COMMANDS = [
@@ -367,7 +368,14 @@ function commandHelp(spec: CommandSpec): string {
         ]
       : []),
     ...(spec === PLANS_SPEC
-      ? ["", "Subcommands:", "  plans show <planId>  Tasks, dependencies, and open questions"]
+      ? [
+          "",
+          "Subcommands:",
+          "  plans show <planId>  Tasks, dependencies, and open questions (read-only)",
+          "",
+          "Subcommands that change or wait on a plan (`plans <name> --help` for options):",
+          ...PLAN_ACTION_HELP_LINES,
+        ]
       : []),
     "",
   ].join("\n");

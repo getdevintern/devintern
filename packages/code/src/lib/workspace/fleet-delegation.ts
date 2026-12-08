@@ -3,10 +3,13 @@
  * timer that retries delegations the poller cannot see.
  */
 
+import type { TaskPollOutcome } from "../acquirers/task-polling";
 import type { AgentSelection } from "../agent/selection";
+import type { DashboardFeedbackTrigger } from "../review/mention-trigger";
 import { AgentSessionStore } from "../state/agent-sessions";
 import { isTicketLocked } from "../task/ticket-lock";
 import { RunStore } from "../state/run-recorder";
+import type { AgentPr } from "../state/worker-state";
 import { createDelegationHandlers } from "../relay/delegation-handlers";
 import type { DelegationHandlerOptions, DelegationSource } from "../relay/delegation-types";
 import { createAgentSessionApi } from "../trackers/linear/agent-session";
@@ -33,6 +36,8 @@ export interface FleetDelegationOptions {
   sources: RelayTaskSourceRuntime[];
   supervisor?: TaskSupervisor;
   addressPr?: DelegationHandlerOptions["addressPr"];
+  /** The GitLab MR follow-up job; absent without GitLab credentials. */
+  addressMr?: (mr: AgentPr, trigger: DashboardFeedbackTrigger) => Promise<TaskPollOutcome>;
   runtime?: WorkerReloadRegistry;
   intervalSeconds: number;
   workerLabel?: string;
@@ -49,6 +54,11 @@ export function buildFleetDelegation(options: FleetDelegationOptions) {
   const { config, workspaceDir, state } = options;
   const store = new AgentSessionStore(state.dbPath);
   const runs = new RunStore(state.dbPath);
+  const openMr = (url: string) =>
+    state.workerState
+      .listOpenAgentChangeRequests()
+      .find((mr) => mr.provider === "gitlab" && mr.webUrl === url);
+  const { addressMr } = options;
 
   const toSource = (source: FleetDelegationOptions["sources"][number]): DelegationSource => {
     const { team, getTracker } = source;
@@ -113,6 +123,14 @@ export function buildFleetDelegation(options: FleetDelegationOptions) {
     isAgentPrOpen: (slug, prNumber) =>
       state.workerState.listOpenAgentPrs(slug).some((pr) => pr.prNumber === prNumber),
     addressPr: options.addressPr,
+    isAgentMrOpen: (url) => openMr(url) !== undefined,
+    addressMr:
+      addressMr &&
+      (async (url, trigger) => {
+        // Closed since it was picked: the reply stays queued and the retry says so.
+        const mr = openMr(url);
+        return mr ? addressMr(mr, trigger) : "deferred";
+      }),
     workerLabel: options.workerLabel ?? "this worker",
     verbose: options.verbose,
   });

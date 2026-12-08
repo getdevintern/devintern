@@ -7,7 +7,7 @@
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
-import { PlanOperationError } from "../plans/plan-operation";
+import { PlanOperationError, planStepSubject } from "../plans/plan-operation";
 import type { PlanOperation } from "../plans/plan-operation";
 import { PLAN_CONTROL_OPERATIONS } from "../plans/plan-operations";
 import { startWaitProgress } from "./delegation-tools";
@@ -43,6 +43,7 @@ export function registerPlanOperation(
           workspaceDir: ctx.workspaceDir,
           env: ctx.env ?? process.env,
           answerActor: MCP_ANSWERER,
+          enforcesDelegationPolicy: true,
           signal: extra.signal,
           ...(ctx.waitPollIntervalMs !== undefined
             ? { waitPollIntervalMs: ctx.waitPollIntervalMs }
@@ -51,7 +52,9 @@ export function registerPlanOperation(
         });
         return jsonResult(document);
       } catch (error) {
-        if (error instanceof PlanOperationError) return codedError(ctx, error.code, error.message);
+        if (error instanceof PlanOperationError) {
+          return codedError(ctx, error.code, error.message, planStepSubject(input));
+        }
         throw error;
       }
     },

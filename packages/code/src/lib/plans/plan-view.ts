@@ -19,7 +19,7 @@ import type { StoredVerdict } from "./conformance";
 import { readOrchestratorSettings } from "./plan-settings";
 import { readSupervisorStatus } from "./supervisor-state";
 import type { SupervisorStatus } from "./supervisor-state";
-import { isChargedTurn } from "./turn-charges";
+import { addedTaskUsage, isChargedTurn } from "./turn-charges";
 import type { ReadTaskResultOptions } from "../workspace/task-result";
 
 /** Where a plan task stands in the queue. */
@@ -71,6 +71,10 @@ export interface SupervisorView extends SupervisorStatus {
   personTurns: number;
   maxTurnsPerTask: number;
   maxAutoRetries: number;
+  /** Tasks the supervisor added on its own; those a person instructed are not counted. */
+  addedTasks: number;
+  /** The cap in force: `max_added_tasks`, or the default for the plan's size. */
+  maxAddedTasks: number;
   /** The task with the most supervisor turns, once any has one. */
   busiestTask?: { localId: string; turns: number };
   /** The latest instructions given to the supervisor, oldest first, with its replies. */
@@ -346,6 +350,11 @@ export function readPlanView(
     const supervision = plans.supervision();
     const state = supervision.state(plan.id);
     const settings = readOrchestratorSettings(workspaceDir);
+    const additions = addedTaskUsage(
+      settings,
+      plans.eventsOfKind(plan.id, "supervisor_add_task"),
+      planTasks.length,
+    );
     const localIdOf = new Map(planTasks.map((task) => [task.taskKey, task.localId]));
     return {
       id: plan.id,
@@ -366,6 +375,8 @@ export function readPlanView(
         personTurns: state.personTurnCount,
         maxTurnsPerTask: settings.maxTurnsPerTask,
         maxAutoRetries: settings.maxAutoRetries,
+        addedTasks: additions.added,
+        maxAddedTasks: additions.max,
         ...busiestTask(
           plans.eventsOfKind(plan.id, "supervisor_turn").filter(isChargedTurn),
           planTasks,

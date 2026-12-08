@@ -20,6 +20,9 @@ export const DEFAULT_MAX_TURNS_PER_TASK = 5;
 /** Default automatic retries of one task after a temporary failure. */
 export const DEFAULT_MAX_AUTO_RETRIES = 3;
 
+/** Smallest default of the tasks the supervisor may add to one plan on its own. */
+export const DEFAULT_MIN_ADDED_TASKS = 10;
+
 /** Whether each finished plan task is checked against its brief by default. */
 export const DEFAULT_CONFORMANCE_REVIEW = true;
 
@@ -27,6 +30,7 @@ const ORCHESTRATOR_KEYS = new Set([
   "max_supervisor_turns",
   "max_turns_per_task",
   "max_auto_retries",
+  "max_added_tasks",
   "harness",
   "conformance_review",
 ]);
@@ -45,6 +49,19 @@ export function effectiveMaxSupervisorTurns(
     settings.maxSupervisorTurns ??
     Math.max(DEFAULT_MIN_SUPERVISOR_TURNS, DEFAULT_SUPERVISOR_TURNS_PER_PLAN_TASK * taskCount)
   );
+}
+
+/**
+ * The added-task cap in force for a plan: `max_added_tasks` when set, else a
+ * default that grows with the plan.
+ *
+ * @param originalTaskCount - Tasks of the plan, without those the supervisor added
+ */
+export function effectiveMaxAddedTasks(
+  settings: Pick<OrchestratorSettings, "maxAddedTasks">,
+  originalTaskCount: number,
+): number {
+  return settings.maxAddedTasks ?? Math.max(DEFAULT_MIN_ADDED_TASKS, originalTaskCount);
 }
 
 /** Parse the optional `[orchestrator]` table; every key is optional. */
@@ -78,11 +95,13 @@ export function parseOrchestratorSection(
     errors,
   );
   const maxSupervisorTurns = integer("max_supervisor_turns", 1000);
+  const maxAddedTasks = integer("max_added_tasks", 1000);
   return {
     conformanceReview: conformanceReview ?? DEFAULT_CONFORMANCE_REVIEW,
     ...(maxSupervisorTurns !== undefined ? { maxSupervisorTurns } : {}),
     maxTurnsPerTask: integer("max_turns_per_task", 100) ?? DEFAULT_MAX_TURNS_PER_TASK,
     maxAutoRetries: integer("max_auto_retries", 20) ?? DEFAULT_MAX_AUTO_RETRIES,
+    ...(maxAddedTasks !== undefined ? { maxAddedTasks } : {}),
     ...(canonicalHarness ? { harness: canonicalHarness } : {}),
   };
 }

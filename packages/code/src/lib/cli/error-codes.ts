@@ -1,7 +1,8 @@
 /**
  * Stable error codes for the delegation and queue commands (`worker add`,
  * `worker wait`, `worker task show|update`, `worker cancel`,
- * `worker harness clear-limit`, `worker runs show|logs|artifacts`, `worker plans show`) and the
+ * `worker harness clear-limit`, `worker runs show|logs|artifacts`, `worker plans show` and
+ * the `worker plans` actions) and the
  * `devintern mcp` tools that wrap them.
  *
  * A failure carries one {@link ErrorCode} and its {@link NextStep}s, so a
@@ -130,9 +131,14 @@ export const ERROR_CODES = {
     steps: (ctx, { taskKey }) => (taskKey ? [showTaskStep(ctx, taskKey)] : []),
   },
   conflict: {
-    meaning: "The task changed while the request ran (edited or claimed meanwhile).",
-    nextStep: "Re-read it with `devintern worker task show <key> --json` and retry.",
-    steps: (ctx, { taskKey }) => (taskKey ? [showTaskStep(ctx, taskKey)] : []),
+    meaning:
+      "The task or plan changed meanwhile, or its state does not allow the request (a question already answered, a paused plan).",
+    nextStep:
+      "Re-read it with `devintern worker task show <key> --json` or `devintern worker plans show <id> --json`, then retry.",
+    steps: (ctx, { taskKey, planId }) => {
+      if (taskKey) return [showTaskStep(ctx, taskKey)];
+      return planId ? [showPlanStep(ctx, planId)] : [];
+    },
   },
   no_worker: {
     meaning: "No worker is running for this workspace.",
@@ -292,6 +298,14 @@ function listPlansStep(ctx: StepContext): NextStep {
   };
 }
 
+function showPlanStep(ctx: StepContext, planId: string): NextStep {
+  return {
+    id: "show-plan",
+    message: `Read ${planId}'s status, tasks, and open questions.`,
+    command: workerCommand(ctx, `plans show ${shellQuote(planId)} --json`),
+  };
+}
+
 function doctorStep(ctx: StepContext): NextStep {
   return {
     id: "doctor",
@@ -312,6 +326,8 @@ function workerStatusStep(ctx: StepContext): NextStep {
 export interface StepSubject {
   /** The task the failure is about. */
   taskKey?: string;
+  /** The plan the failure is about. */
+  planId?: string;
   /** What was not found (`not_found`). */
   missing?: "task" | "run" | "plan";
   /** The command that failed, for `--help` (`worker add`, `worker wait`, ...). */

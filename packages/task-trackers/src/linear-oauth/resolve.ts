@@ -1,6 +1,10 @@
 /**
- * Which Linear credential an environment uses. An OAuth connection wins over
- * `LINEAR_API_KEY`.
+ * Which Linear credential a DevIntern Code environment uses. An OAuth
+ * connection wins over `LINEAR_API_KEY`.
+ *
+ * Only `@getdevintern/code` calls this. The shared tracker config
+ * (`parseTrackerConfigFromEnv`, used by devpm and pm-desktop) reads
+ * `LINEAR_API_KEY` alone, so the worker's connection never replaces their key.
  */
 
 import { readWorkspaceFile, resolveWorkspaceDir } from "@devintern/workspace";
