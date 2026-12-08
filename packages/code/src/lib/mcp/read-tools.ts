@@ -13,6 +13,7 @@ import { z } from "zod";
 import { RUN_ORIGINS, RUN_STATUSES } from "../observability/dashboard-run-filters";
 import { readWorkerDocument } from "../worker/dashboard-read-cli";
 import type { WorkerReadKey, WorkerReadValues } from "../worker/dashboard-read-cli";
+import { overviewDescription } from "./shared-descriptions";
 import { codedError, jsonResult, READ_ONLY, withToolError } from "./tool-result";
 import type { McpContext } from "./tool-result";
 
@@ -276,13 +277,14 @@ const READ_TOOLS: ReadTool[] = [
   readTool({
     name: "get_overview",
     title: "Get overview",
-    description: [
-      "How is the worker doing? Start here: returns capacity, harness chain health, config status,",
-      "and tracker poll freshness in one call. Then call a narrower tool for detail: get_queue for",
-      "queue contents, get_worker_status for daemon and process health, get_stats for throughput and",
-      "cost over time, get_env_status for missing credentials or tools, get_usage_status for agent",
-      "rate limits.",
-    ].join(" "),
+    description: overviewDescription(
+      [
+        "Then call a narrower tool for detail: get_queue for",
+        "queue contents, get_worker_status for daemon and process health, get_stats for throughput and",
+        "cost over time, get_env_status for missing credentials or tools, get_usage_status for agent",
+        "rate limits.",
+      ].join(" "),
+    ),
     input: {},
     output: z.looseObject({
       ...ENVELOPE,

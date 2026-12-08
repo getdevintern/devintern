@@ -139,6 +139,12 @@ export interface TaskPollingAcquirerOptions {
    * limit clears. Wired to the worker failover state; omitted in focused tests.
    */
   harnessBlockedUntil?: () => number | undefined;
+  /**
+   * Per-task harness gate for a source whose tasks run on different chains:
+   * `true` while this task's chain cannot run. The task is left unclaimed and
+   * pending, without holding back the cursor or other tasks.
+   */
+  isTaskHarnessBlocked?: (taskKey: string) => boolean;
   /** Clock for the waiting re-check backoff (injected for tests). */
   now?: () => number;
   verbose?: boolean;
@@ -362,6 +368,8 @@ export class TaskPollingAcquirer implements Acquirer {
   private readonly gateErrors = new Set<string>();
   /** Resume time of the harness-chain pause last logged, so it is logged once. */
   private pausedUntil: number | undefined;
+  /** Keys the per-task harness gate is holding, so each hold is logged once. */
+  private readonly harnessHeldKeys = new Set<string>();
 
   constructor(options: TaskPollingAcquirerOptions) {
     this.options = options;
@@ -472,7 +480,7 @@ export class TaskPollingAcquirer implements Acquirer {
         const actionedSkips: string[] = [];
         const heldSkips: string[] = [];
         const missingStamp: string[] = [];
-        /** Held-back keys whose backoff has not elapsed: kept pending, not re-gated. */
+        /** Keys left unclaimed this tick (see holdUnclaimed): kept pending. */
         const backedOff = new Set<string>();
         let pickedUp = 0;
 
@@ -512,16 +520,8 @@ export class TaskPollingAcquirer implements Acquirer {
             skipped.push(task.key);
             continue;
           }
-          if (this.waitingNotDue(task.key, externalId, this.now())) {
+          if (this.holdUnclaimed(detector.source, task.key, externalId)) {
             backedOff.add(task.key);
-            continue;
-          }
-          if (this.inFlightKeys.has(task.key)) {
-            // The same task is still running (it was edited mid-run). Advance
-            // the cursor past the edit instead of holding it, and persist the
-            // unclaimed stamp so the settled run (or a restart) re-admits it
-            // exactly once, rather than running one task twice concurrently.
-            this.rememberPendingRescan(detector.source, task.key, externalId);
             continue;
           }
           // This stamp is being admitted now: drop any pending marker for it.
@@ -764,6 +764,35 @@ export class TaskPollingAcquirer implements Acquirer {
     return false;
   }
 
+  /** Whether this task's own harness chain cannot run right now. */
+  private taskHarnessBlocked(key: string): boolean {
+    const blocked = this.options.isTaskHarnessBlocked;
+    return blocked ? this.scheduleGuard(() => blocked(key), false) : false;
+  }
+
+  /** Whether a ready task must stay unclaimed for a later tick. */
+  private holdUnclaimed(source: string, key: string, externalId: string): boolean {
+    if (this.waitingNotDue(key, externalId, this.now())) return true;
+    if (this.inFlightKeys.has(key)) {
+      // The same task is still running (it was edited mid-run). Advance the
+      // cursor past the edit instead of holding it, and persist the unclaimed
+      // stamp so the settled run (or a restart) re-admits it exactly once,
+      // rather than running one task twice concurrently.
+      this.rememberPendingRescan(source, key, externalId);
+      return true;
+    }
+    if (!this.taskHarnessBlocked(key)) {
+      this.harnessHeldKeys.delete(key);
+      return false;
+    }
+    if (!this.harnessHeldKeys.has(key)) {
+      this.harnessHeldKeys.add(key);
+      console.log(`⏳ [${this.name}] ${key} waits for its agent harness to be available`);
+    }
+    this.rememberPendingRescan(source, key, externalId);
+    return true;
+  }
+
   /** Keys another acquirer owns right now; a lookup failure holds nothing. */
   private heldKeys(): ReadonlySet<string> {
     const resolve = this.options.heldTaskKeys;
@@ -776,10 +805,13 @@ export class TaskPollingAcquirer implements Acquirer {
     return (this.options.now ?? Date.now)();
   }
 
-  /** A pending re-admission is ready once its run settled and any wait backoff elapsed. */
+  /** A pending re-admission is ready once nothing holds it: run, retry, backoff, or harness. */
   private pendingReady(key: string, now: number, held: ReadonlySet<string>): boolean {
     return (
-      !this.inFlightKeys.has(key) && !held.has(key) && !this.waitingNotDue(key, undefined, now)
+      !this.inFlightKeys.has(key) &&
+      !held.has(key) &&
+      !this.waitingNotDue(key, undefined, now) &&
+      !this.taskHarnessBlocked(key)
     );
   }
 
@@ -946,7 +978,7 @@ export class TaskPollingAcquirer implements Acquirer {
     // would be a duplicate run of the same ticket.
     if (heldSkips.length > 0) {
       console.log(
-        `⏭️  [${this.name}] skipping ${heldSkips.join(", ")} (a scheduled retry owns it; re-checking once it settles)`,
+        `⏭️  [${this.name}] skipping ${heldSkips.join(", ")} (another run or a scheduled retry owns it; re-checking once it settles)`,
       );
     }
 

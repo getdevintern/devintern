@@ -462,20 +462,30 @@ export class ScheduledRetryStore {
    * Claim the oldest pending retry atomically (safe against concurrent
    * claimers): the subquery only matches a still-pending row.
    */
-  claimNext(): ScheduledRetry | null {
+  claimNext(excludeIds: readonly number[] = []): ScheduledRetry | null {
     const db = this.ensureDb();
+    const exclusion =
+      excludeIds.length > 0 ? ` AND id NOT IN (${excludeIds.map(() => "?").join(", ")})` : "";
     const row = db
       .query(
         `UPDATE scheduled_retries
          SET status = 'running', started_at = ?
          WHERE id = (
-           SELECT id FROM scheduled_retries WHERE status = 'pending'
+           SELECT id FROM scheduled_retries WHERE status = 'pending'${exclusion}
            ORDER BY created_at ASC, id ASC LIMIT 1
          )
          RETURNING *`,
       )
-      .get(Date.now()) as ScheduledRetryRow | null;
+      .get(Date.now(), ...excludeIds) as ScheduledRetryRow | null;
     return row ? rowToScheduledRetry(row) : null;
+  }
+
+  /** Every retry still waiting to be claimed. */
+  listPending(): ScheduledRetry[] {
+    const rows = this.ensureDb()
+      .query(`SELECT * FROM scheduled_retries WHERE status = 'pending'`)
+      .all() as ScheduledRetryRow[];
+    return rows.map(rowToScheduledRetry);
   }
 
   /** Mark a claimed retry finished (`done` or `failed` with a message). */

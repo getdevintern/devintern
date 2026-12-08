@@ -142,10 +142,16 @@ export interface SupervisorUsage {
   until?: number;
   busiestTask?: { localId: string; turns: number };
   instructions: SupervisorInstruction[];
+  /** Turns charged to the cap. */
   turns: number;
   maxTurns: number;
+  /** Turns a person's answers and instructions started; not charged. */
+  personTurns: number;
   maxTurnsPerTask: number;
   maxAutoRetries: number;
+  /** Tasks added on the supervisor's own initiative, against their cap. */
+  addedTasks: number;
+  maxAddedTasks: number;
 }
 
 export interface PlanEvent {

@@ -1,13 +1,17 @@
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
+import { readImplementationReport } from "../src/lib/agent/implementation-report";
 import type { AssistantUsageLimits } from "../src/lib/assistant/usage-limits";
 import { buildConformancePrompt, parseConformanceVerdict } from "../src/lib/plans/conformance";
+import type { DiffFetcher } from "../src/lib/plans/conformance";
 import { cancelPlan } from "../src/lib/plans/cancel-plan";
 import { publishPlanReport } from "../src/lib/plans/plan-report";
 import { enqueuePlan } from "../src/lib/plans/enqueue-plan";
+import { answerPlanQuestion } from "../src/lib/plans/plan-controls";
 import { PlanSupervisor } from "../src/lib/plans/plan-supervisor";
 import type { PlanSupervisorOptions } from "../src/lib/plans/plan-supervisor";
 import { readPlanView } from "../src/lib/plans/plan-view";
@@ -110,16 +114,19 @@ describe("verdict parsing", () => {
     expect(parseConformanceVerdict(text).ok).toBe(false);
   });
 
-  test("the prompt carries the brief, the contract and the diff as untrusted data", () => {
+  test("the prompt points at the diff file instead of carrying the diff", () => {
     const prompt = buildConformancePrompt({
       plan: { id: "plan_1", title: "Checkout", goal: "Retry", contract: "Use RetryPolicy" },
       task: { localId: "api", title: "API", brief: "Add retry" },
       prUrl: API_PR,
-      diff: "+ retry()",
+      diff: "diff --git a/src/retry.ts b/src/retry.ts\n+retry()",
+      diffFile: "/tmp/turn/pr.diff",
     });
     expect(prompt).toContain("Add retry");
     expect(prompt).toContain("Use RetryPolicy");
-    expect(prompt).toContain("+ retry()");
+    expect(prompt).toContain("/tmp/turn/pr.diff");
+    expect(prompt).toContain("line 1: a/src/retry.ts");
+    expect(prompt).not.toContain("+retry()");
     expect(prompt).toContain("untrusted");
     expect(prompt).toContain(API_PR);
   });
@@ -131,8 +138,8 @@ function settings(overrides: Partial<OrchestratorSettings> = {}): OrchestratorSe
   return {
     conformanceReview: true,
     maxSupervisorTurns: 10,
-    maxTurnsPerTask: 3,
-    maxAutoRetries: 2,
+    maxTurnsPerTask: 5,
+    maxAutoRetries: 3,
     ...overrides,
   };
 }
@@ -170,7 +177,7 @@ function makeSupervisor(script: Script, overrides: Partial<PlanSupervisorOptions
     usageLimits,
     now: () => NOW,
     log: () => {},
-    fetchDiff: async (prUrl) => {
+    fetchDiff: async ({ prUrl }) => {
       diffs.push(prUrl);
       return "diff --git a/src/retry.ts b/src/retry.ts\n+export const retry = () => {};";
     },
@@ -225,8 +232,11 @@ function enqueueDefaultPlan() {
   return { planId: proposed.plan.id };
 }
 
-/** Claim the next task and finish it, opening `prUrl` in its run when given. */
-function finishNext(prUrl?: string): string {
+/**
+ * Claim the next task and finish it, opening `prUrl` in its run when given;
+ * `implementation` is the detail of the run's implementation stage.
+ */
+function finishNext(prUrl?: string, implementation?: object): string {
   const queue = new InjectedTaskStore(workspaceDbPath(dir));
   const runs = new RunStore(workspaceDbPath(dir));
   try {
@@ -239,6 +249,9 @@ function finishNext(prUrl?: string): string {
         repo: claimed.repo,
       });
       runs.setRunPr(id, { url: prUrl, prNumber: 12 });
+      if (implementation) {
+        runs.addStage(id, "implementation", "succeeded", "done", JSON.stringify(implementation));
+      }
       runs.finishRun(id, "succeeded");
     }
     queue.finish(claimed.id, "done");
@@ -257,9 +270,41 @@ async function pass(supervisor: PlanSupervisor): Promise<void> {
 const kinds = (planId: string) => readPlanView(dir, planId, 500)!.events.map((e) => e.kind);
 
 describe("conformance review", () => {
-  test("a task with a PR is reviewed on its brief, the contract and the diff; a conforming verdict is stored", async () => {
+  test("the diff reaches the reviewer whole, as a file in its turn directory", async () => {
+    enqueueDefaultPlan();
+    const diff = [
+      "diff --git a/src/big.ts b/src/big.ts",
+      "+x".repeat(100_000),
+      "diff --git a/tests/retry.test.ts b/tests/retry.test.ts",
+      "+last line of the diff",
+    ].join("\n");
+    let path = "";
+    let seen = "";
+    const { supervisor, turns } = makeSupervisor(
+      (spec) => {
+        path = join(spec.cwd, "pr.diff");
+        seen = readFileSync(path, "utf8");
+        says(spec, CONFORMS);
+      },
+      { fetchDiff: async () => diff },
+    );
+    finishNext(API_PR);
+    await pass(supervisor);
+
+    expect(seen).toBe(diff);
+    expect(turns[0]!.prompt).toContain(path);
+    expect(turns[0]!.prompt).toContain("line 3: a/tests/retry.test.ts");
+    expect(turns[0]!.prompt).not.toContain("+last line of the diff");
+    expect(existsSync(path)).toBe(false);
+  });
+
+  test("a task with a PR is reviewed on its brief, the contract and the diff file; a conforming verdict is stored", async () => {
     const { planId } = enqueueDefaultPlan();
-    const { supervisor, turns, diffs } = makeSupervisor((spec) => says(spec, CONFORMS));
+    let reviewed = "";
+    const { supervisor, turns, diffs } = makeSupervisor((spec) => {
+      reviewed = readFileSync(join(spec.cwd, "pr.diff"), "utf8");
+      says(spec, CONFORMS);
+    });
     finishNext(API_PR);
     await pass(supervisor);
 
@@ -267,7 +312,9 @@ describe("conformance review", () => {
     expect(turns).toHaveLength(1);
     expect(turns[0]!.prompt).toContain("Add retry to the API");
     expect(turns[0]!.prompt).toContain("Use `RetryPolicy` from `src/retry.ts`.");
-    expect(turns[0]!.prompt).toContain("+export const retry");
+    expect(turns[0]!.prompt).toContain("pr.diff");
+    expect(turns[0]!.prompt).not.toContain("+export const retry");
+    expect(reviewed).toContain("+export const retry");
     const view = readPlanView(dir, planId, 200)!;
     const api = view.tasks.find((task) => task.localId === "api")!;
     expect(api.conformance).toMatchObject({ verdict: "conforms", prUrl: API_PR });
@@ -423,6 +470,24 @@ describe("conformance review", () => {
     expect(String(skipped.detail.reason)).toContain("not logged in");
   });
 
+  test("the diff is requested for the task's repo and team", async () => {
+    enqueueDefaultPlan();
+    const requests: Parameters<DiffFetcher>[0][] = [];
+    const { supervisor } = makeSupervisor((spec) => says(spec, CONFORMS), {
+      fetchDiff: async (request) => {
+        requests.push(request);
+        return "diff --git a/a b/a";
+      },
+    });
+    const taskKey = finishNext(API_PR);
+    // Plan enqueueing sets no team, so put one on the queued row directly.
+    const db = new Database(workspaceDbPath(dir));
+    db.run("UPDATE injected_tasks SET team = 'platform' WHERE task_key = ?", [taskKey]);
+    db.close();
+    await pass(supervisor);
+    expect(requests).toEqual([{ prUrl: API_PR, repo: "backend", team: "platform" }]);
+  });
+
   test("a task that opened no PR is not reviewed", async () => {
     const { planId } = enqueueDefaultPlan();
     const { supervisor, turns } = makeSupervisor((spec) => says(spec, CONFORMS));
@@ -450,6 +515,158 @@ describe("conformance review", () => {
       1,
     );
     expect(turns).toHaveLength(1);
+  });
+});
+
+const VERIFICATION = [
+  "## Verification",
+  "- `bun run typecheck && bun run lint`: passed",
+  "- `cd packages/code && bun run test`: 0 fail",
+  "- e2e: tests/local/orchestrator-plan-lifecycle.test.ts passed",
+].join("\n");
+
+function briefingOf(whatChanged: string): string {
+  return `## Why\nRetries.\n## What changed\n${whatChanged}\n${VERIFICATION}`;
+}
+
+/** The stage detail the worker records for an agent that wrote `output`. */
+function recorded(output: string): object {
+  writeFileSync(join(dir, "implementation-summary.md"), output);
+  const { report, briefing } = readImplementationReport(dir, 0);
+  return { report, ...(briefing ? { briefing } : {}) };
+}
+
+/** Review the first task once; returns the prompt and the report file, when one was written. */
+async function reviewWith(implementation?: object) {
+  enqueueDefaultPlan();
+  let file: string | undefined;
+  let path = "";
+  const { supervisor, turns } = makeSupervisor((spec) => {
+    path = join(spec.cwd, "report.md");
+    if (existsSync(path)) file = readFileSync(path, "utf8");
+    says(spec, CONFORMS);
+  });
+  finishNext(API_PR, implementation);
+  await pass(supervisor);
+  return { prompt: turns[0]!.prompt, file, path };
+}
+
+describe("the task's report in a review", () => {
+  test("a short report reaches the prompt intact, Verification included", async () => {
+    const report = briefingOf("Added retry.");
+    const { prompt, file } = await reviewWith({ report });
+    expect(prompt).toContain(report);
+    expect(file).toBeUndefined();
+  });
+
+  test("a report over the inline limit is written to a file and referenced", async () => {
+    const report = briefingOf("x".repeat(9_000));
+    const { prompt, file, path } = await reviewWith({ report });
+    expect(file).toBe(report);
+    expect(prompt).toContain(path);
+    expect(prompt).not.toContain(VERIFICATION);
+    expect(existsSync(path)).toBe(false);
+  });
+
+  test("progress output past the recorded excerpt does not cost the reviewer the briefing", async () => {
+    const briefing = briefingOf("Added retry.");
+    const output =
+      `${"working...\n".repeat(2_000)}<!-- devintern:summary:start -->\n${briefing}\n` +
+      "<!-- devintern:summary:end -->\n";
+    const { prompt } = await reviewWith(recorded(output));
+    expect(prompt).toContain(briefing);
+  });
+
+  test("a briefing too long to record says what was left out and keeps Verification", async () => {
+    const { file } = await reviewWith(recorded(briefingOf("x".repeat(40_000))));
+    expect(file).toContain("characters of this report were left out");
+    expect(file).toEndWith(VERIFICATION);
+  });
+
+  test("a run that left no report is named as such", async () => {
+    const { prompt } = await reviewWith();
+    expect(prompt).toContain("The run left no report.");
+  });
+});
+
+describe("accepting a verdict", () => {
+  const questions = (planId: string) => readPlanView(dir, planId)!.questions;
+
+  async function handleGaps(act: (toolbox: SupervisorToolbox, planId: string) => void) {
+    const { planId } = enqueueDefaultPlan();
+    const { supervisor, turns } = makeSupervisor((spec, index) => {
+      if (index === 0) says(spec, GAPS);
+      else act(spec.toolbox, planId);
+    });
+    finishNext(API_PR, { report: briefingOf("Added retry.") });
+    await pass(supervisor);
+    await pass(supervisor);
+    expect(turns).toHaveLength(2);
+    return { planId, prompt: turns[1]!.prompt };
+  }
+
+  test("accept_verdict records the reason on the plan and opens no question", async () => {
+    const { planId, prompt } = await handleGaps((toolbox) => {
+      expect(
+        toolbox.call("accept_verdict", { task: "api", reason: "the report lists it" }),
+      ).toEqual(expect.objectContaining({ ok: true }));
+    });
+    expect(prompt).toContain(VERIFICATION);
+    expect(questions(planId)).toEqual([]);
+    const event = readPlanView(dir, planId, 200)!.events.find(
+      (entry) => entry.kind === "supervisor_accept_verdict",
+    )!;
+    expect(event.detail).toMatchObject({
+      localId: "api",
+      verdict: "gaps",
+      reason: "the report lists it",
+    });
+  });
+
+  test("a gaps turn with no action still asks a question", async () => {
+    const { planId } = await handleGaps(() => {});
+    expect(questions(planId)).toHaveLength(1);
+    expect(questions(planId)[0]!.question).toContain("changed nothing");
+  });
+
+  test("a task without gaps cannot be accepted, so the guard still asks", async () => {
+    const { planId } = await handleGaps((toolbox) => {
+      expect(toolbox.call("accept_verdict", { task: "ui", reason: "x" })).toEqual(
+        expect.objectContaining({ ok: false }),
+      );
+    });
+    expect(questions(planId)).toHaveLength(1);
+  });
+
+  test("accepting a verdict does not silence a failure handled in the same turn", async () => {
+    const { planId } = enqueueDefaultPlan();
+    const { supervisor } = makeSupervisor((spec, index) => {
+      if (index === 0) says(spec, GAPS);
+      else spec.toolbox.call("accept_verdict", { task: "api", reason: "cosmetic" });
+    });
+    const taskKey = finishNext(API_PR);
+    await pass(supervisor);
+    const plans = new PlanStore(workspaceDbPath(dir));
+    plans
+      .supervision()
+      .addTrigger({ planId, kind: "verify_rejected", taskKey, detail: "verify said no" });
+    plans.close();
+    await pass(supervisor);
+    expect(questions(planId)).toHaveLength(1);
+    expect(questions(planId)[0]!.question).toContain("verify said no");
+  });
+
+  test("accepted gaps are not listed as unresolved in the final report", async () => {
+    const { planId } = await handleGaps((toolbox) => {
+      toolbox.call("accept_verdict", { task: "api", reason: "cosmetic" });
+    });
+    const plans = new PlanStore(workspaceDbPath(dir));
+    plans.transition(planId, ["active"], "completed");
+    plans.close();
+    publishPlanReport(dir, planId);
+    const markdown = readPlanView(dir, planId, 500)!.report!.markdown;
+    expect(markdown).toContain("accept verdict api: cosmetic");
+    expect(markdown).not.toContain("unresolved conformance findings");
   });
 });
 
@@ -569,5 +786,86 @@ describe("final report", () => {
     const { planId } = enqueueDefaultPlan();
     expect(publishPlanReport(dir, planId)).toBeNull();
     expect(reportOf(planId)).toBeUndefined();
+  });
+});
+
+describe("accepting review gaps", () => {
+  const question = (planId: string) => readPlanView(dir, planId)!.questions[0]!;
+
+  async function askAboutGaps(
+    answer: string,
+    asked: { options?: string[]; acceptOption?: string; task?: string } = {
+      options: ["Add a fix-up", "Ship it without the test"],
+      acceptOption: "Ship it without the test",
+      task: "api",
+    },
+  ) {
+    const { planId } = enqueueDefaultPlan();
+    const fixture = makeSupervisor((spec, index) => {
+      if (index === 0) {
+        says(spec, GAPS);
+        return;
+      }
+      if (index === 1) {
+        spec.toolbox.call("ask_question", {
+          planId,
+          question: "The retry test is missing. Add a fix-up?",
+          ...asked,
+        });
+      }
+    });
+    finishNext(API_PR);
+    await pass(fixture.supervisor);
+    await pass(fixture.supervisor);
+    expect(answerPlanQuestion(dir, planId, question(planId).id, answer, "dashboard").ok).toBe(true);
+    await pass(fixture.supervisor);
+    return { planId, ...fixture };
+  }
+
+  test.each(["accept", "Accept, no fix-up.", "Ship it without the test"])(
+    "%j closes the question without a turn",
+    async (answer) => {
+      const { planId, turns } = await askAboutGaps(answer);
+      expect(turns).toHaveLength(2);
+      expect(question(planId)).toMatchObject({ status: "answered", answer });
+      const accepted = readPlanView(dir, planId, 200)!.events.find(
+        (event) => event.kind === "accept_verdict",
+      )!;
+      expect(accepted).toMatchObject({ actor: "dashboard", detail: { localId: "api" } });
+    },
+  );
+
+  test.each(["Add a fix-up", "accept, but add a test later"])("%j runs a turn", async (answer) => {
+    const { planId, turns } = await askAboutGaps(answer);
+    expect(turns).toHaveLength(3);
+    expect(kinds(planId)).not.toContain("accept_verdict");
+  });
+
+  test.each([
+    ["with options but no accept option", { options: ["Accept", "Reject"], task: "api" }],
+    ["with no options", { task: "api" }],
+    ["about no task", { options: ["Accept", "Reject"] }],
+    [
+      "where it is not the accept option",
+      { options: ["Accept", "Leave it"], acceptOption: "Leave it", task: "api" },
+    ],
+  ])("approving a proposal %s runs a turn", async (_name, asked) => {
+    const { planId, turns } = await askAboutGaps("Accept", asked);
+    expect(turns).toHaveLength(3);
+    expect(kinds(planId)).not.toContain("accept_verdict");
+  });
+
+  test("a turn that changed nothing about the gaps asks a question that can be accepted", async () => {
+    const { planId } = enqueueDefaultPlan();
+    const { supervisor, turns } = makeSupervisor((spec, index) => {
+      if (index === 0) says(spec, GAPS);
+    });
+    finishNext(API_PR);
+    await pass(supervisor);
+    await pass(supervisor);
+    answerPlanQuestion(dir, planId, question(planId).id, "accept, no fix-up", "mcp");
+    await pass(supervisor);
+    expect(turns).toHaveLength(2);
+    expect(kinds(planId)).toContain("accept_verdict");
   });
 });

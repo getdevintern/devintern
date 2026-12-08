@@ -202,7 +202,7 @@ export interface ReviewPollingAcquirerOptions {
    * one. A getter keeps a live reload of the pin reflected in run records;
    * without a pin the run records the failover entry that will run it.
    */
-  harness?: string | (() => string | undefined);
+  harness?: string | ((repo: string) => string | undefined);
   now?: () => number;
   /**
    * Repo slugs (`owner/repo`) this worker manages. Open registry rows for

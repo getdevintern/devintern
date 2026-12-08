@@ -47,7 +47,9 @@ function printAuthorizeInstructions(
   options: LinearOAuthOptions,
 ): void {
   const command = linearConnectCommand(options, pending.team);
-  console.log("Open this URL to authorize DevIntern in Linear (a workspace admin must approve):");
+  console.log(
+    'Open this URL, approve DevIntern in Linear, then click "Connect Linear" on the DevIntern page (a workspace admin must approve):',
+  );
   console.log(`   ${pending.authorizeUrl}`);
   console.log(`If the page after approval does not load, copy its address and run:`);
   console.log(`   ${command} --complete '<address>'`);
@@ -123,7 +125,7 @@ async function startAndWait(options: LinearOAuthOptions, deps: LinearTargetDeps)
   if (deps.openUrl || canOpenBrowser()) {
     await (deps.openUrl ?? openBrowser)(pending.authorizeUrl).catch(() => {});
   }
-  console.log("Waiting for the Linear authorization...");
+  console.log('Waiting for the approval in Linear and the "Connect Linear" click...');
   return waitForApproval(pending, options, deps);
 }
 

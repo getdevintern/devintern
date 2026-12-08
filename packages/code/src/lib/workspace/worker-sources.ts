@@ -20,8 +20,9 @@ import type { TaskSupervisor } from "../worker/supervisor";
 import { findRepo, findTeam, requireInjectedTaskTeam } from "./config";
 import type { WorkspaceConfig } from "./config";
 import { buildErrorMonitorEnv } from "./env";
+import { queuedHarnessWait } from "./repo-harness";
 import type { FleetSourceRuntime } from "./fleet-event-acquirers";
-import { createDependencyMergeStateResolver } from "./fleet-event-acquirers";
+import { createDependencyMergeStateResolver } from "./dependency-merge-state";
 import {
   createFleetTaskExecutor,
   createWorkspaceTaskAcquirer,
@@ -119,6 +120,7 @@ export function buildInjectedTaskAcquirer(
     maxConcurrencyPerRepo: () => deps.config.workspace.execution.maxConcurrencyPerRepo,
     isDraining: () => deps.supervisor?.isDraining() ?? false,
     isPaused: isHarnessChainPaused,
+    ownChainWait: (task) => queuedHarnessWait(deps.config, deps.workspaceDir, task),
     verbose,
   });
 }
@@ -238,6 +240,8 @@ export async function buildTrackerTaskAcquirers(
     // Share the gate with the relay task evaluator so a relayed change caused
     // by the worker's own post-PR transition is not re-implemented either.
     source.isTaskActionedUnchanged = actionedGate;
+    source.getTracker = getTracker;
+    source.heldTaskKeys = () => deps.retryQueue.activeTaskKeys(source.team?.name);
     const dependencyDeps = trackerDependencyDeps({
       config,
       workspaceDir,

@@ -52,7 +52,10 @@ export interface AddressReviewOptions {
   ciFeedbackPath?: string;
   /** Internal worker guard: refuse stale feedback after the MR head moves. */
   expectedHeadSha?: string;
-  /** Internal worker mode: the @mention that triggered this run (GitHub only). */
+  /**
+   * Internal worker mode: what triggered this run. An @mention comment is
+   * GitHub only; typed feedback also applies to GitLab MRs.
+   */
   mention?: MentionTrigger;
 }
 
@@ -802,7 +805,7 @@ export async function addressReview(
   console.log(`   Repository: ${repoSlug}`);
   console.log(`   ${changeKind} #${prNumber}`);
 
-  if (options.mention && identity.provider !== "github") {
+  if (options.mention && options.mention.kind !== "dashboard" && identity.provider !== "github") {
     console.warn("⚠️  --mention applies to GitHub PRs only; ignoring it.");
   }
   const adapter = await createReviewAdapter(identity, verbose, { mention: options.mention });

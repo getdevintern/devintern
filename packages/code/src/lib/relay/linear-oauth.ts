@@ -6,7 +6,7 @@
  */
 
 import { createHash, randomBytes } from "crypto";
-import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { mkdirSync, readFileSync, rmSync } from "fs";
 import { dirname, join } from "path";
 
 import {
@@ -19,6 +19,7 @@ import {
   saveLinearOAuthCredential,
 } from "@devintern/task-trackers";
 
+import { writeFileAtomic } from "../init/worker-init-fs";
 import {
   LINEAR_OAUTH_UNAVAILABLE,
   LINEAR_OAUTH_UNAVAILABLE_CODE,
@@ -151,8 +152,8 @@ function savePendingLinearAuthorization(
 ): void {
   const path = pendingPath(workingDir, pending.team);
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `${JSON.stringify(pending, null, 2)}\n`, { mode: 0o600 });
-  chmodSync(path, 0o600);
+  // Atomic: a waiting command reads this while another one rewrites it.
+  writeFileAtomic(path, `${JSON.stringify(pending, null, 2)}\n`, 0o600);
 }
 
 /** The unfinished authorization, or null when none was recorded or it is unreadable. */
@@ -193,8 +194,7 @@ function saveExchangedTokens(
 ): void {
   const path = exchangedTokensPath(workingDir, pending.team);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  writeFileSync(path, JSON.stringify({ state: pending.state, tokens }), { mode: 0o600 });
-  chmodSync(path, 0o600);
+  writeFileAtomic(path, JSON.stringify({ state: pending.state, tokens }), 0o600);
 }
 
 /** Tokens an earlier attempt at this authorization already received. */

@@ -130,6 +130,12 @@ export interface InjectedTaskAcquirerOptions {
    * exhausted but its harness is free. Defaults to the worker failover state.
    */
   harnessLimitedUntil?: (harness: string) => number | null;
+  /**
+   * State of an unpinned row's own repo/team harness chain: `undefined` when
+   * it follows the worker's chain (and {@link isPaused}), `null` when it can
+   * run, else when it can. Gated like a pin.
+   */
+  ownChainWait?: (task: InjectedTask) => number | null | undefined;
   /** Consecutive-deferral budget (defaults to {@link MAX_INJECTED_DEFERRALS}). */
   maxDeferrals?: number;
   /** Backoff after a deferral (defaults to {@link injectedDeferBackoffMs}). */
@@ -314,17 +320,18 @@ export class InjectedTaskAcquirer implements Acquirer {
     if (this.stopped || this.claiming || this.options.store.isClosed()) {
       return;
     }
-    // Exhausted harness chain: claim no unpinned row and log nothing until the
-    // pause ends. Rows pinned to a harness follow that harness's own window
-    // (below). The executor keeps its own pre-git guard for work that starts
-    // between this check and the run.
+    // Exhausted harness chain: claim no row that follows it and log nothing
+    // until the pause ends. Rows pinned to a harness, or whose repo/team names
+    // its own chain, follow those windows (below). The executor keeps its own
+    // pre-git guard for work that starts between this check and the run.
     const paused = this.isPaused();
-    if (paused && !this.options.store.hasPending({ pinnedOnly: true })) {
+    const heldByPause = paused ? this.rowsOnWorkerChain() : [];
+    if (paused && !this.options.store.hasPending({ excludeIds: heldByPause })) {
       return;
     }
     this.claiming = true;
     const executions: Promise<void>[] = [];
-    const excluded: number[] = [];
+    const excluded: number[] = [...heldByPause];
     const lookups: Promise<boolean>[] = [];
     try {
       // Dependency gate: rows still waiting on (or blocked by) a dependency
@@ -332,8 +339,8 @@ export class InjectedTaskAcquirer implements Acquirer {
       // and never touch the deferral budget. The gate is synchronous: code-host
       // lookups it needs start in the background (collected in `lookups`) so
       // a slow or hung host never holds the claim section.
-      // While paused only pinned rows are claimed; they are gated inline below
-      // so a paused drain makes no code-host lookups for rows it cannot run.
+      // While paused only rows with their own harness are claimed; they are
+      // gated inline below so a paused drain makes no code-host lookups for rows it cannot run.
       const ready = paused
         ? new Map<number, DependencyGateDecision>()
         : this.gatePendingDependencies(excluded, lookups);
@@ -345,22 +352,13 @@ export class InjectedTaskAcquirer implements Acquirer {
         if (this.options.store.isClosed()) {
           break;
         }
-        const task = this.options.store.claimNext(excluded, this.now(), paused);
+        const task = this.options.store.claimNext(excluded, this.now());
         if (!task) {
           break;
         }
         // Avoid re-claiming a row we requeue in this same drain.
         excluded.push(task.id);
-        const pinned = task.agent?.harness;
-        const limitedUntil = pinned ? this.harnessLimitedUntil(pinned) : null;
-        if (limitedUntil !== null) {
-          this.options.store.requeue(task.id, limitedUntil);
-          console.log(
-            `⏳ [${this.name}] ${task.taskKey} waits for ${pinned}'s usage limit to reset ` +
-              `(${new Date(limitedUntil).toISOString()})`,
-          );
-          continue;
-        }
+        if (this.holdForOwnHarness(task)) continue;
         let decision = ready.get(task.id);
         if (task.dependsOn.length > 0 && !decision) {
           // Enqueued after the gate pass above: gate it now.
@@ -602,6 +600,30 @@ export class InjectedTaskAcquirer implements Acquirer {
   /** Whether the harness chain is exhausted and the drain must stay idle. */
   private isPaused(): boolean {
     return this.options.isPaused?.() ?? getWorkerFailover()?.allExhausted() ?? false;
+  }
+
+  /** Pending rows that run on the worker's chain (no pin, no repo/team chain). */
+  private rowsOnWorkerChain(): number[] {
+    return this.options.store
+      .listPending(-1)
+      .filter((task) => !task.agent?.harness && this.options.ownChainWait?.(task) === undefined)
+      .map((task) => task.id);
+  }
+
+  /** Requeue a claimed row while its pinned harness or own chain cannot run. */
+  private holdForOwnHarness(task: InjectedTask): boolean {
+    const pinned = task.agent?.harness;
+    const until = pinned
+      ? this.harnessLimitedUntil(pinned)
+      : (this.options.ownChainWait?.(task) ?? null);
+    if (until === null) return false;
+    this.options.store.requeue(task.id, until);
+    console.log(
+      `⏳ [${this.name}] ${task.taskKey} waits ` +
+        (pinned ? `for ${pinned}'s usage limit to reset ` : "for its repo's agent harness ") +
+        `(${new Date(until).toISOString()})`,
+    );
+    return true;
   }
 
   /** Window end for a pinned harness's usage limit, or `null` when it can run. */

@@ -22,6 +22,8 @@ export interface CommandFailure {
   subject?: StepSubject;
   /** Explicit next steps, replacing the code's defaults. */
   nextSteps?: NextStep[];
+  /** Further fields of the JSON object. */
+  fields?: Record<string, unknown>;
   /** Process exit code (default 1). */
   exitCode?: number;
 }
@@ -58,7 +60,13 @@ export function reportCommandFailure(
   sinks.error(`❌ ${failure.message}`);
   for (const hint of failure.hints ?? []) sinks.error(hint);
   if (sinks.json) {
-    sinks.log(JSON.stringify({ error: failure.message, ...failureDetails(failure, ctx) }));
+    sinks.log(
+      JSON.stringify({
+        error: failure.message,
+        ...failure.fields,
+        ...failureDetails(failure, ctx),
+      }),
+    );
   }
   return failure.exitCode ?? 1;
 }

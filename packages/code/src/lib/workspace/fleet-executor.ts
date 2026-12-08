@@ -8,13 +8,14 @@ import type { PickupGate } from "../worker/schedule";
 import type { WebhookQueue } from "../state/webhook-queue";
 import type { WorkerState } from "../state/worker-state";
 import type { RoutingSkipStore } from "./state";
-import { getWorkerFailover, harnessChainBlockedUntil } from "../worker/failover";
+import { getWorkerFailover } from "../worker/failover";
 import { createTaskSupervisor, JobNotStartedError } from "../worker/supervisor";
 import { hostMemorySupervisorOptions } from "../worker/host-memory";
 import type { TaskSupervisor } from "../worker/supervisor";
 import { findRepo, findTeam, resolveWorkspacePipelinePath } from "./config";
 import type { RepoConfig, TeamConfig, WorkspaceConfig } from "./config";
 import { buildRepoRunEnv, buildTeamTaskEnv } from "./env";
+import { repoHarnessWait, sourceHarnessBlockedUntil } from "./repo-harness";
 import { effectiveRoutingRules, routeTask, routeTaskWithRules, toRoutableTask } from "./router";
 import type { RoutableTask } from "./router";
 import { RUN_ORIGIN_ENV } from "../observability/analytics";
@@ -33,6 +34,8 @@ import { worktreeKeepReason } from "../utils/worktree-keep";
 import { failureFromError } from "../state/run-outcome";
 import type { TrackerDependencyGate } from "./tracker-dependency-gate";
 import type { AgentSelection } from "../agent/selection";
+import { claimTask, tasksClaimedElsewhere } from "./task-claims";
+import type { TaskClaim } from "./task-claims";
 
 /** Cap the description snapshot read from an ad-hoc task file. */
 const MAX_SETUP_FAILURE_DESCRIPTION = 20_000;
@@ -282,8 +285,10 @@ export function createWorkspaceTaskAcquirer(deps: WorkspaceTaskAcquirerDeps): Ta
     team,
     verbose,
   } = deps;
+  const source = team ? `poll:${team.tracker}:${team.name}` : `poll:${config.defaults.tracker}`;
+  const unpinnedRunBlocked = unpinnedHarnessGate(deps);
   const execute = createGatedFleetTaskExecutor(deps, {
-    source: team ? `poll:${team.tracker}:${team.name}` : `poll:${config.defaults.tracker}`,
+    source,
     dependencyGate: deps.dependencyGate,
   });
 
@@ -296,6 +301,18 @@ export function createWorkspaceTaskAcquirer(deps: WorkspaceTaskAcquirerDeps): Ta
       taskKey,
       routables.get(taskKey) ?? toRoutableTask({ key: taskKey, labels: [], components: [] }),
     );
+
+  // One source can feed repos on different harness chains, so the source-wide
+  // pause is not enough: judge each task by the repo it routes to.
+  const isTaskHarnessBlocked = (taskKey: string): boolean => {
+    const routable = routables.get(taskKey);
+    if (!routable) return false;
+    const current = currentTeam(config, team);
+    const decision = routeFleetTask(config, routable, current);
+    if (decision.kind !== "routed") return false;
+    const repo = findRepo(config, decision.repo);
+    return repo !== undefined && unpinnedRunBlocked(repo, current);
+  };
 
   const supervisor = deps.supervisor;
   const capacity = supervisor
@@ -336,11 +353,18 @@ export function createWorkspaceTaskAcquirer(deps: WorkspaceTaskAcquirerDeps): Ta
     executeTask,
     capacity,
     verbose,
-    harnessBlockedUntil: deps.harnessBlockedUntil ?? (() => harnessChainBlockedUntil()),
+    harnessBlockedUntil:
+      deps.harnessBlockedUntil ??
+      (() => sourceHarnessBlockedUntil(config, deps.workspaceDir, team)),
+    isTaskHarnessBlocked,
     isTaskActionedUnchanged: deps.isTaskActionedUnchanged
       ? (task) => deps.isTaskActionedUnchanged!(task.key, task.updated)
       : undefined,
-    heldTaskKeys: deps.heldTaskKeys,
+    heldTaskKeys: () =>
+      new Set([
+        ...(deps.heldTaskKeys?.() ?? []),
+        ...tasksClaimedElsewhere(deps.workspaceDir, team?.name, source),
+      ]),
   });
 }
 
@@ -397,6 +421,8 @@ export type FleetExecutorOptions = {
    * queue to persist the pid for interrupt recovery.
    */
   onChildSpawn?: (pid: number) => void;
+  /** Called when routing picks no single repo, before the task is skipped. */
+  onUnrouted?: (reason: "ambiguous" | "unrouted") => void;
   /**
    * Native-blocker gate, run after routing and before any git or tracker
    * side effect. A ticket it holds back returns `"waiting"`; a stacked
@@ -414,6 +440,11 @@ export type FleetExecutorOptions = {
    * drain signal is combined with it, so either one stops the child.
    */
   signal?: AbortSignal;
+  /**
+   * `true` once the work was withdrawn (a stopped agent session). Checked up
+   * to the moment the task process starts; a running task is left alone.
+   */
+  isCancelled?: () => boolean;
 };
 
 /** Combine the supervisor's drain signal with a caller's cancellation signal. */
@@ -487,9 +518,116 @@ async function pruneDebugWorktrees(
   }
 }
 
+/** The acquiring team as the live config has it. */
+function currentTeam(config: WorkspaceConfig, team: TeamConfig | undefined) {
+  return team ? (findTeam(config, team.name) ?? team) : undefined;
+}
+
+/** Which repo a polled task belongs to, under its team's routing rules. */
+function routeFleetTask(
+  config: WorkspaceConfig,
+  routable: RoutableTask,
+  team: TeamConfig | undefined,
+) {
+  if (!team) return routeTask(routable, config);
+  const rules = team.repo ? [] : effectiveRoutingRules(config, team.name);
+  const onlyRepo = team.repo ?? (config.repos.length === 1 ? config.repos[0]!.name : undefined);
+  return routeTaskWithRules(routable, rules, onlyRepo);
+}
+
+/**
+ * Whether an unpinned run of a repo cannot start now: its own chain is judged
+ * when it has one, else the worker's.
+ */
+function unpinnedHarnessGate(deps: FleetExecutorDeps) {
+  const isHarnessExhausted =
+    deps.isHarnessExhausted ?? (() => getWorkerFailover()?.allExhausted() ?? false);
+  return (repo: RepoConfig, team: TeamConfig | undefined): boolean => {
+    const ownWait = repoHarnessWait(repo, team, deps.workspaceDir);
+    return ownWait === undefined ? isHarnessExhausted() : ownWait !== null;
+  };
+}
+
+/** Environment of a routed run's task subprocess. */
+function buildTaskChildEnv(
+  deps: FleetExecutorDeps,
+  options: FleetExecutorOptions,
+  run: { repo: RepoConfig; team: TeamConfig | undefined; stackedOn: StackBase | undefined },
+) {
+  const { config, workspaceDir } = deps;
+  const { repo, team, stackedOn } = run;
+  // Read per run so a live-reloaded `[defaults].pipeline_file` applies to
+  // subsequent tasks.
+  const pipelineDefaultFile = config.defaults.pipelineFile
+    ? resolveWorkspacePipelinePath(workspaceDir, config.defaults.pipelineFile)
+    : undefined;
+  const envOptions = {
+    actionedSource: deps.actionedSource,
+    pipelineDefaultFile,
+    agentSelection: options.agentSelection,
+  };
+  const env = team
+    ? buildTeamTaskEnv(repo, team, workspaceDir, envOptions)
+    : buildRepoRunEnv(repo, options.credentialTeam, workspaceDir, envOptions);
+  if (options.runOrigin === "local") {
+    // An injected task is never an automation run. A marker leaked from the
+    // worker's parent env would make the pipeline record a `scheduled`
+    // origin/automationId, which no longer matches the local scope startup
+    // recovery looks runs up by.
+    delete env[AUTOMATION_ID_ENV];
+  }
+  return {
+    ...env,
+    [RUN_ORIGIN_ENV]: options.runOrigin ?? "worker",
+    [QUEUE_CLAIM_ENV]: options.queueClaim,
+    // Always set (possibly to undefined) so a value never leaks from the
+    // worker's own environment into an unstacked run.
+    [STACKED_ON_ENV]: stackedOn ? encodeStackBaseEnv(stackedOn) : undefined,
+    ...(options.pickupRunId !== undefined
+      ? { [PICKUP_RUN_ID_ENV]: String(options.pickupRunId) }
+      : {}),
+    ...(options.injectedCreatedAt !== undefined
+      ? { [INJECTED_CREATED_AT_ENV]: String(options.injectedCreatedAt) }
+      : {}),
+  };
+}
+
+/**
+ * Remove a finished run's worktree, or keep it when it is needed: for
+ * debugging a failed run, or because it holds work that could not be pushed.
+ */
+async function settleTaskWorktree(
+  repoManager: RepoManagerLike,
+  worktree: { repo: string; path: string; taskKey: string },
+  scope: string,
+  result: TaskExecutionResult,
+): Promise<void> {
+  const { repo, path, taskKey } = worktree;
+  // A retry-gate skip is a clean outcome: no run was started, so the
+  // disposable worktree holds no work to debug.
+  if (result !== true && result !== "skipped") {
+    console.warn(`⚠️  ${scope} keeping worktree for debugging: ${path}`);
+    await pruneDebugWorktrees(repoManager, repo, taskKey, scope);
+    return;
+  }
+  // An escalated run also exits 0; one whose unfinished work could not be
+  // pushed marks its worktree to be kept (see preserve-work.ts).
+  const keepReason = await worktreeKeepReason(path);
+  if (keepReason) {
+    console.warn(
+      `⚠️  ${scope} keeping worktree with ${taskKey}'s unsaved work: ${path} (${keepReason})`,
+    );
+    return;
+  }
+  await repoManager.removeTaskWorktree(repo, path);
+}
+
 /**
  * {@link createFleetTaskExecutor} with an optional native-blocker gate
  * (`options.dependencyGate`): a held-back ticket resolves to `"waiting"`.
+ *
+ * A ticket another run already holds (see `task-claims.ts`) resolves to
+ * `"deferred"` without starting, and a cancelled one to `"interrupted"`.
  */
 export function createGatedFleetTaskExecutor(
   deps: FleetExecutorDeps,
@@ -497,8 +635,7 @@ export function createGatedFleetTaskExecutor(
 ): (taskKey: string, routable: RoutableTask) => Promise<TaskPollOutcome> {
   const { config, workspaceDir, skips, repoManager } = deps;
   const runTask = deps.runTask ?? runTaskViaCli;
-  const isHarnessExhausted =
-    deps.isHarnessExhausted ?? (() => getWorkerFailover()?.allExhausted() ?? false);
+  const unpinnedRunBlocked = unpinnedHarnessGate(deps);
   const harnessLimitedUntil =
     deps.harnessLimitedUntil ??
     ((harness: string) => getWorkerFailover()?.limitedUntil(harness) ?? null);
@@ -512,7 +649,14 @@ export function createGatedFleetTaskExecutor(
       hostMemorySupervisorOptions(),
     );
 
-  return async (taskKey, routable) => {
+  const sourceOf = (team: TeamConfig | undefined) =>
+    options.source ?? options.runOrigin ?? (team ? `poll:${team.name}` : "worker");
+
+  const execute = async (
+    taskKey: string,
+    routable: RoutableTask,
+    claim: TaskClaim,
+  ): Promise<TaskPollOutcome> => {
     // Read per run: live config reloads must apply to subsequent work.
     // Explicit overrides can also be factories (dashboard retries prepend
     // `--force` while still following live worker_task_args).
@@ -521,14 +665,10 @@ export function createGatedFleetTaskExecutor(
       typeof configuredArgs === "function"
         ? configuredArgs()
         : (configuredArgs ?? fleetTaskArgs(config));
-    const team = deps.team ? (findTeam(config, deps.team.name) ?? deps.team) : undefined;
-    const rules = team?.repo ? [] : effectiveRoutingRules(config, team?.name);
-    const onlyRepo = team?.repo ?? (config.repos.length === 1 ? config.repos[0]!.name : undefined);
+    const team = currentTeam(config, deps.team);
     const decision = options.repo
       ? { kind: "routed" as const, repo: options.repo, matchedRules: [] }
-      : team
-        ? routeTaskWithRules(routable, rules, onlyRepo)
-        : routeTask(routable, config);
+      : routeFleetTask(config, routable, team);
     const scope = team ? `[fleet:${team.name}]` : "[fleet]";
 
     if (decision.kind !== "routed") {
@@ -545,6 +685,7 @@ export function createGatedFleetTaskExecutor(
           ? `⚠️  ${scope} ${taskKey} matches rules for multiple repos (${candidates.join(", ")}); skipping - fix the routing rules. Recorded in routing skips.`
           : `⚠️  ${scope} ${taskKey} matches no routing rule; skipping. Recorded in routing skips.`,
       );
+      options.onUnrouted?.(decision.kind);
       // Handled: dedupe keeps it out until the task is updated again.
       return true;
     }
@@ -562,11 +703,12 @@ export function createGatedFleetTaskExecutor(
     // leak one disposable worktree per tick until the limit window ends.
     // A pinned run never fails over, so only its own harness's window matters:
     // a limited pin defers even when the chain is free, and a free pin runs
-    // even when the chain is exhausted.
+    // even when the chain is exhausted. A repo/team chain is judged likewise.
     const pinnedHarness = options.agentSelection?.harness;
-    if (pinnedHarness ? harnessLimitedUntil(pinnedHarness) !== null : isHarnessExhausted()) {
-      return "deferred";
-    }
+    const blocked = pinnedHarness
+      ? harnessLimitedUntil(pinnedHarness) !== null
+      : unpinnedRunBlocked(repo, team ?? options.credentialTeam);
+    if (blocked) return "deferred";
 
     let stackedOn: StackBase | undefined;
     if (options.dependencyGate) {
@@ -578,50 +720,14 @@ export function createGatedFleetTaskExecutor(
     try {
       return await supervisor.schedule({
         id: randomUUID(),
-        source: options.source ?? options.runOrigin ?? (team ? `poll:${team.name}` : "worker"),
+        source: sourceOf(team),
         repo: repo.name,
         kind: "task",
         label: taskKey,
         checkoutClass: "task_worktree",
         run: async (signal) => {
-          // Read per run so a live-reloaded `[defaults].pipeline_file` applies
-          // to subsequent tasks.
-          const pipelineDefaultFile = config.defaults.pipelineFile
-            ? resolveWorkspacePipelinePath(workspaceDir, config.defaults.pipelineFile)
-            : undefined;
-
-          const env = team
-            ? buildTeamTaskEnv(repo, team, workspaceDir, {
-                actionedSource: deps.actionedSource,
-                pipelineDefaultFile,
-                agentSelection: options.agentSelection,
-              })
-            : buildRepoRunEnv(repo, options.credentialTeam, workspaceDir, {
-                actionedSource: deps.actionedSource,
-                pipelineDefaultFile,
-                agentSelection: options.agentSelection,
-              });
-          if (options.runOrigin === "local") {
-            // An injected task is never an automation run. A marker leaked from
-            // the worker's parent env would make the pipeline record a
-            // `scheduled` origin/automationId, which no longer matches the
-            // local scope startup recovery looks runs up by.
-            delete env[AUTOMATION_ID_ENV];
-          }
-          const childEnv = {
-            ...env,
-            [RUN_ORIGIN_ENV]: options.runOrigin ?? "worker",
-            [QUEUE_CLAIM_ENV]: options.queueClaim,
-            // Always set (possibly to undefined) so a value never leaks from
-            // the worker's own environment into an unstacked run.
-            [STACKED_ON_ENV]: stackedOn ? encodeStackBaseEnv(stackedOn) : undefined,
-            ...(options.pickupRunId !== undefined
-              ? { [PICKUP_RUN_ID_ENV]: String(options.pickupRunId) }
-              : {}),
-            ...(options.injectedCreatedAt !== undefined
-              ? { [INJECTED_CREATED_AT_ENV]: String(options.injectedCreatedAt) }
-              : {}),
-          };
+          if (options.isCancelled?.()) return "interrupted";
+          const childEnv = buildTaskChildEnv(deps, options, { repo, team, stackedOn });
 
           let worktree: string;
           try {
@@ -645,7 +751,12 @@ export function createGatedFleetTaskExecutor(
             });
             throw error;
           }
+          if (options.isCancelled?.()) {
+            await repoManager.removeTaskWorktree(repo.name, worktree);
+            return "interrupted";
+          }
           console.log(`🏗️  ${scope} ${taskKey} → ${repo.name} (${worktree})`);
+          claim.started = true;
 
           activeTaskWorktrees.add(worktree);
           let ok: TaskExecutionResult;
@@ -664,22 +775,8 @@ export function createGatedFleetTaskExecutor(
             activeTaskWorktrees.delete(worktree);
           }
 
-          // A retry-gate skip is a clean outcome: no run was started, so the
-          // disposable worktree holds no work to debug.
-          // An escalated run also exits 0; one whose unfinished work could
-          // not be pushed marks its worktree to be kept (see preserve-work.ts).
-          const keepReason =
-            ok === true || ok === "skipped" ? await worktreeKeepReason(worktree) : undefined;
-          if (keepReason) {
-            console.warn(
-              `⚠️  ${scope} keeping worktree with ${taskKey}'s unsaved work: ${worktree} (${keepReason})`,
-            );
-          } else if (ok === true || ok === "skipped") {
-            await repoManager.removeTaskWorktree(repo.name, worktree);
-          } else {
-            console.warn(`⚠️  ${scope} keeping worktree for debugging: ${worktree}`);
-            await pruneDebugWorktrees(repoManager, repo.name, taskKey, scope);
-          }
+          const finished = { repo: repo.name, path: worktree, taskKey };
+          await settleTaskWorktree(repoManager, finished, scope, ok);
           return ok;
         },
       });
@@ -689,6 +786,16 @@ export function createGatedFleetTaskExecutor(
         `❌ ${scope} ${taskKey} failed in repo "${repo.name}": ${(error as Error).message}`,
       );
       return false;
+    }
+  };
+
+  return async (taskKey, routable) => {
+    const held = claimTask(workspaceDir, deps.team?.name, taskKey, sourceOf(deps.team));
+    if (!held) return "deferred";
+    try {
+      return await execute(taskKey, routable, held.claim);
+    } finally {
+      held.release();
     }
   };
 }

@@ -21,6 +21,7 @@ import {
 } from "./config";
 import type { ErrorMonitorConfig, RepoConfig, TeamConfig, WorkspaceConfig } from "./config";
 import { resolveWorkspaceDir, workspaceDbPath, workspaceEnvPath } from "./paths";
+import { applyRunHarnessChain, RUN_HARNESS_CHAIN_ENV } from "../agent/run-harness-chain";
 import { applyAgentSelectionEnv } from "../agent/selection";
 import type { AgentSelection } from "../agent/selection";
 import { ANALYTICS_CONFIG_DIR_ENV } from "../observability/analytics";
@@ -161,6 +162,10 @@ interface ComposedRepoEnv {
   derivedGitLabProject: string | null;
   /** Explicit repo-layer `GITLAB_PROJECT` (`env_file` or `[repos.env]`). */
   explicitGitLabProject: string | undefined;
+  /** Repo `env_file` and `[repos.env]` values alone. */
+  repoLayers: Record<string, string>;
+  /** `AGENT_HARNESS` of the workspace `.env`, else the process. */
+  workspaceHarness: string | undefined;
 }
 
 /**
@@ -270,7 +275,13 @@ export function buildRepoEnv(
     agentSelection?: AgentSelection;
   } = {},
 ): Record<string, string | undefined> {
-  return composeRepoEnv(repo, workspaceDir, options).env;
+  const { env, repoLayers, workspaceHarness } = composeRepoEnv(repo, workspaceDir, options);
+  applyRunHarnessChain(env, {
+    layers: repoLayers,
+    workspaceHarness,
+    selection: options.agentSelection,
+  });
+  return env;
 }
 
 /** Compose one repo's environment plus the GitLab pin metadata callers re-derive. */
@@ -340,7 +351,13 @@ function composeRepoEnv(
 
   applyAgentSelectionEnv(env, options.agentSelection);
 
-  return { env, derivedGitLabProject, explicitGitLabProject };
+  return {
+    env,
+    derivedGitLabProject,
+    explicitGitLabProject,
+    repoLayers: { ...repoFileEnv, ...repo.env },
+    workspaceHarness: workspaceEnv.AGENT_HARNESS ?? process.env.AGENT_HARNESS,
+  };
 }
 
 /**
@@ -416,7 +433,7 @@ export function namespacedTeamEnv(
  * (for example `GITLAB_PLATFORM_PROJECT`) would poll one tracker project and
  * then act on the repo-derived one.
  */
-function teamOverlayEnv(
+export function teamOverlayEnv(
   workspaceEnv: Record<string, string>,
   team: TeamConfig,
   workspaceDir: string,
@@ -486,11 +503,8 @@ export function buildTeamTaskEnv(
     agentSelection?: AgentSelection;
   } = {},
 ): Record<string, string | undefined> {
-  const { env, derivedGitLabProject, explicitGitLabProject } = composeRepoEnv(
-    repo,
-    workspaceDir,
-    options,
-  );
+  const composed = composeRepoEnv(repo, workspaceDir, options);
+  const { env, derivedGitLabProject, explicitGitLabProject } = composed;
   // Include the namespaced workspace team values here too, exactly as the
   // worker's own tracker client (`buildTeamEnv`) does; otherwise the poller and
   // the subprocess would resolve different tracker projects.
@@ -511,6 +525,11 @@ export function buildTeamTaskEnv(
   });
   // Re-apply the entry selection so a team layer cannot re-route the agent.
   applyAgentSelectionEnv(env, options.agentSelection);
+  applyRunHarnessChain(env, {
+    layers: { ...composed.repoLayers, ...teamEnv },
+    workspaceHarness: composed.workspaceHarness,
+    selection: options.agentSelection,
+  });
   env.TASK_TRACKER = team.tracker;
   env[WORKSPACE_TEAM_ENV] = team.name;
   return env;
@@ -545,12 +564,9 @@ export function buildRepoRunEnv(
   workspaceDir: string = resolveWorkspaceDir(),
   options: Parameters<typeof buildRepoEnv>[2] = {},
 ): Record<string, string | undefined> {
-  const { env, derivedGitLabProject, explicitGitLabProject } = composeRepoEnv(
-    repo,
-    workspaceDir,
-    options,
-  );
-  if (!team) return env;
+  if (!team) return buildRepoEnv(repo, workspaceDir, options);
+  const composed = composeRepoEnv(repo, workspaceDir, options);
+  const { env, derivedGitLabProject, explicitGitLabProject } = composed;
   const kept = { TASK_TRACKER: env.TASK_TRACKER, GITHUB_REPO: env.GITHUB_REPO };
   // Same team overlay as buildTeamTaskEnv, so an ad-hoc run or automation
   // borrowing a team's credentials resolves the same tracker project and
@@ -570,6 +586,11 @@ export function buildRepoRunEnv(
     previouslyPinned: derivedGitLabProject,
   });
   applyAgentSelectionEnv(env, options.agentSelection);
+  applyRunHarnessChain(env, {
+    layers: { ...composed.repoLayers, ...teamEnv },
+    workspaceHarness: composed.workspaceHarness,
+    selection: options.agentSelection,
+  });
   env[WORKSPACE_REPO_ENV] = repo.name;
   delete env[WORKSPACE_TEAM_ENV];
   if (team.tracker === "linear") env[LINEAR_CREDENTIAL_TEAM_ENV] = team.name;
@@ -633,6 +654,7 @@ export function buildWorkspaceContextEnv(
   options: { agentSelection?: AgentSelection } = {},
 ): Record<string, string | undefined> {
   const env: Record<string, string | undefined> = { ...process.env };
+  delete env[RUN_HARNESS_CHAIN_ENV];
   pinWorkerRuntimeEnv(env, workspaceDir);
   applyAgentSelectionEnv(env, options.agentSelection);
   return env;
@@ -669,6 +691,12 @@ export function buildTeamWorkspaceContextEnv(
   pinWorkerRuntimeEnv(env, workspaceDir);
   delete env[WORKSPACE_REPO_ENV];
   applyAgentSelectionEnv(env, options.agentSelection);
+  const workspaceEnv = parseEnvFile(workspaceEnvPath(workspaceDir));
+  applyRunHarnessChain(env, {
+    layers: teamOverlayEnv(workspaceEnv, team, workspaceDir),
+    workspaceHarness: workspaceEnv.AGENT_HARNESS ?? process.env.AGENT_HARNESS,
+    selection: options.agentSelection,
+  });
   env.TASK_TRACKER = team.tracker;
   env[WORKSPACE_TEAM_ENV] = team.name;
   return env;

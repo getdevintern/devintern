@@ -8,7 +8,6 @@
  * from `requiredEnv`).
  */
 
-import { withoutOAuthSatisfiedKeys } from "../linear-oauth/resolve.ts";
 import type { TrackerType } from "./types.ts";
 
 export type TrackerId = TrackerType;
@@ -120,8 +119,7 @@ export function getMissingRequiredEnv(
   env: Record<string, string | undefined>,
 ): string[] {
   if (!isTrackerId(trackerId)) return [];
-  const missing = TRACKER_META[trackerId].requiredEnv.filter((key) => !env[key]?.trim());
-  return withoutOAuthSatisfiedKeys(trackerId, missing, env);
+  return TRACKER_META[trackerId].requiredEnv.filter((key) => !env[key]?.trim());
 }
 
 /**

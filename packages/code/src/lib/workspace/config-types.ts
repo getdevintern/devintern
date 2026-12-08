@@ -406,12 +406,21 @@ export interface AssistantSettings {
 export interface OrchestratorSettings {
   /** Check each finished plan task against its brief and the contract (`conformance_review`, default true). */
   conformanceReview: boolean;
-  /** Supervisor turns one plan may use before it asks a person (`max_supervisor_turns`, default 10). */
-  maxSupervisorTurns: number;
-  /** Supervisor turns one plan task may use (`max_turns_per_task`, default 3). */
+  /**
+   * Supervisor turns one plan may start on its own before it asks a person
+   * (`max_supervisor_turns`). Unset: sized by the plan, see
+   * `effectiveMaxSupervisorTurns`.
+   */
+  maxSupervisorTurns?: number;
+  /** Supervisor turns one plan task may use (`max_turns_per_task`, default 5). */
   maxTurnsPerTask: number;
-  /** Automatic retries of a task after a temporary failure (`max_auto_retries`, default 2). */
+  /** Automatic retries of a task after a temporary failure (`max_auto_retries`, default 3). */
   maxAutoRetries: number;
+  /**
+   * Tasks the supervisor may add to one plan on its own before it asks a person
+   * (`max_added_tasks`). Unset: sized by the plan, see `effectiveMaxAddedTasks`.
+   */
+  maxAddedTasks?: number;
   /** Harness for supervisor turns (canonical name); unset follows the assistant's selection. */
   harness?: string;
 }
