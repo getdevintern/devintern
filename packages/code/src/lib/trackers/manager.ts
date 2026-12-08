@@ -10,7 +10,12 @@
  * team (isolated credentials) without mutating `process.env`.
  */
 
-import { azureDevOpsFakeBaseUrl, isMarkdownFilePath } from "@devintern/task-trackers";
+import {
+  azureDevOpsFakeBaseUrl,
+  isMarkdownFilePath,
+  resolveLinearAuth,
+  withoutOAuthSatisfiedKeys,
+} from "@devintern/task-trackers";
 import type { TaskTrackerClient } from "./client";
 import { JiraTaskTrackerClient } from "./jira/jira-task-tracker-client";
 import { AsanaTaskTrackerClient } from "./asana/asana-task-tracker-client";
@@ -47,7 +52,8 @@ export function trackerEnvComplete(
   if (!keys) {
     return false;
   }
-  return keys.every((key) => Boolean(env[key]));
+  const missing = keys.filter((key) => !env[key]);
+  return withoutOAuthSatisfiedKeys(trackerType, missing, env).length === 0;
 }
 
 /** Names of the variables a tracker requires, for error messages. */
@@ -86,15 +92,16 @@ export function createTrackerClient(
     }
 
     case "linear": {
-      const apiKey = env.LINEAR_API_KEY;
+      const auth = resolveLinearAuth(env);
 
-      if (!apiKey) {
+      if (!auth) {
         throw new Error(
-          "Missing required Linear credentials. Set the LINEAR_API_KEY environment variable.",
+          "Missing required Linear credentials. Run `devintern worker connect linear` or set the LINEAR_API_KEY environment variable. " +
+            "With several Linear teams, a team's connection applies only to its own runs and fixed repo; set LINEAR_API_KEY elsewhere.",
         );
       }
 
-      return new LinearTaskTrackerClient(apiKey);
+      return new LinearTaskTrackerClient(auth.clientAuth);
     }
 
     case "asana": {

@@ -416,6 +416,11 @@ export interface OrchestratorSettings {
   maxTurnsPerTask: number;
   /** Automatic retries of a task after a temporary failure (`max_auto_retries`, default 3). */
   maxAutoRetries: number;
+  /**
+   * Tasks the supervisor may add to one plan on its own before it asks a person
+   * (`max_added_tasks`). Unset: sized by the plan, see `effectiveMaxAddedTasks`.
+   */
+  maxAddedTasks?: number;
   /** Harness for supervisor turns (canonical name); unset follows the assistant's selection. */
   harness?: string;
 }

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { createElement, StrictMode } from "react";
+import { act, createElement, StrictMode } from "react";
 import type { ReactElement } from "react";
 
 import { AssistantHarness } from "@/components/assistant/assistant-fixtures.test-helpers";
@@ -264,4 +264,32 @@ test("a submitted request is sent once, in a new chat, even after the drawer was
   await page.click(page.button("Chats"));
   await page.settle();
   expect(sends()).toHaveLength(1);
+});
+
+test("Plan it hands attached files to the assistant, which sends them with the request", async () => {
+  page = new AssistantHarness(backend());
+  await page.render(launcherWithComposer());
+  const input = page.body.querySelector('input[type="file"]') as HTMLInputElement;
+  const spec = new File(["# Spec"], "spec.md", { type: "text/markdown" });
+  Object.defineProperty(input, "files", { configurable: true, value: [spec] });
+  await act(async () => {
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(page.body.querySelector('[aria-label="Attached files"]')?.textContent).toContain(
+    "spec.md",
+  );
+  await page.type(page.body.querySelector("form textarea"), "Build this spec");
+  await page.click(page.button("Plan it"));
+  await page.waitFor(() => sends().length > 0);
+  await page.settle();
+
+  const sent = sends()[0]!.body as { messages: Array<{ parts: unknown[] }> };
+  expect(sent.messages[0]!.parts).toContainEqual({
+    type: "file",
+    mediaType: expect.stringContaining("text/markdown"),
+    filename: "spec.md",
+    url: expect.stringContaining(`base64,${btoa("# Spec")}`),
+  });
+  // The drawer shows what went with the message.
+  expect(document.querySelector(".assistant-panel")?.textContent).toContain("spec.md");
 });

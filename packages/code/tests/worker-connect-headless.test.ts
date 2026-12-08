@@ -362,7 +362,7 @@ remote = "git@github.com:acme/api.git"
       expect(await run(["github", "--no-wait", "--status", "--json"])).toBe(1);
       expect(doc().error).toContain("cannot be combined");
       stdout.length = 0;
-      expect(await run(["linear", "--no-wait", "--json"])).toBe(1);
+      expect(await run(["jira", "--no-wait", "--json"])).toBe(1);
       expect(doc().error).toContain("--no-wait is only valid for the GitHub");
       stdout.length = 0;
       expect(await run(["github", "--org", "acme", "--json"])).toBe(1);

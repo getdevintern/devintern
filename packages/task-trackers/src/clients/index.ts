@@ -43,6 +43,7 @@ export type {
   GitLabUser,
 } from "./gitlab.ts";
 
+export type { LinearAgentActivityContent, LinearAgentPrompt } from "./linear-agent-session.ts";
 export { LinearClient } from "./linear.ts";
 export type {
   LinearAttachment,

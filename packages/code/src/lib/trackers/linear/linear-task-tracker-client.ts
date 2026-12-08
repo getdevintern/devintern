@@ -8,7 +8,13 @@
  */
 
 import { LinearClient } from "@devintern/task-trackers";
-import type { LinearComment, LinearIssueDetail } from "@devintern/task-trackers";
+import type {
+  LinearAgentActivityContent,
+  LinearAgentPrompt,
+  LinearClientAuth,
+  LinearComment,
+  LinearIssueDetail,
+} from "@devintern/task-trackers";
 import type {
   Comment,
   DetailedRelatedIssue,
@@ -57,11 +63,27 @@ export function parseLinearIssueReference(value: string): string | null {
 
 export class LinearTaskTrackerClient implements TaskTrackerClient {
   private linearClient: LinearClient;
-  private apiKey: string;
+  constructor(auth: LinearClientAuth) {
+    this.linearClient = new LinearClient(auth);
+  }
 
-  constructor(apiKey: string) {
-    this.apiKey = apiKey;
-    this.linearClient = new LinearClient({ apiKey });
+  // ------------------------------------------------------------------
+  // Agent sessions (issues delegated to the OAuth app)
+  // ------------------------------------------------------------------
+
+  async createAgentActivity(
+    agentSessionId: string,
+    content: LinearAgentActivityContent,
+  ): Promise<void> {
+    await this.linearClient.createAgentActivity(agentSessionId, content);
+  }
+
+  async isIssueDelegatedToViewer(issueKey: string): Promise<boolean> {
+    return this.linearClient.isIssueDelegatedToViewer(issueKey);
+  }
+
+  async getAgentSessionPrompts(agentSessionId: string): Promise<LinearAgentPrompt[]> {
+    return this.linearClient.getAgentSessionPrompts(agentSessionId);
   }
 
   // ------------------------------------------------------------------
@@ -246,7 +268,7 @@ export class LinearTaskTrackerClient implements TaskTrackerClient {
   ): Promise<string | null> {
     try {
       const response = await fetch(url, {
-        headers: { Authorization: this.apiKey },
+        headers: { Authorization: await this.linearClient.authorizationHeader() },
       });
       if (!response.ok) return null;
       const buffer = await response.arrayBuffer();

@@ -10,7 +10,12 @@ import type {
 import { GitHubReviewsClient, resolveGitHubAuthMode } from "./reviews";
 import { GitHubAppAuth } from "./app-auth";
 import { botMentionCandidates, mentionsAnyBot, mentionsBot } from "../../acquirers/mention-sweep";
-import { dashboardFeedbackReply, feedbackCallerLabel } from "../../review/dashboard-feedback";
+import {
+  dashboardConversationComment,
+  dashboardFeedbackReply,
+  feedbackCallerLabel,
+  feedbackOriginLabel,
+} from "../../review/dashboard-feedback";
 import type { DashboardFeedbackOutcome } from "../../review/dashboard-feedback";
 import type {
   CommentMentionTrigger,
@@ -422,18 +427,6 @@ async function postDashboardReply(
   }
 }
 
-/** The dashboard request as the conversation comment the agent reads. */
-function dashboardConversationComment(
-  request: DashboardFeedbackTrigger,
-): ProcessedConversationComment {
-  return {
-    id: 0,
-    body: request.body,
-    author: feedbackCallerLabel(request.actor),
-    createdAt: new Date().toISOString(),
-  };
-}
-
 /** Assemble the feedback a run addresses plus its run-record stage. */
 function buildFeedbackSelection(input: {
   pr: { title: string; head: { ref: string } };
@@ -468,7 +461,7 @@ function buildFeedbackSelection(input: {
     conversationComments: conversationComments.length > 0 ? conversationComments : undefined,
   };
   const mentionSummary = dashboard
-    ? " (requested from the DevIntern dashboard)"
+    ? ` (requested from ${feedbackOriginLabel(dashboard.actor)})`
     : mentionItem
       ? ` (triggered by an @mention in a ${MENTION_KIND_LABEL[mentionItem.trigger.kind]})`
       : "";

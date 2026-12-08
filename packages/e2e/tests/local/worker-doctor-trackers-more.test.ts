@@ -64,7 +64,7 @@ test.skipIf(!builtCli)(
         const ready = await doctor();
         expect(ready.exitCode, ready.stdout).toBe(0);
         expectLines(ready, [
-          `✅ Tracker credentials — ${label}`,
+          `✅ Tracker credentials — ${label}: API key`,
           `✅ Task query — ${label}: 2 tasks match`,
           "✅ Everything looks good — start the worker with `devintern worker`.",
         ]);
@@ -76,7 +76,7 @@ test.skipIf(!builtCli)(
         const rejected = await doctor();
         expect(rejected.exitCode, rejected.stdout).toBe(1);
         expectLines(rejected, [
-          `✅ Tracker credentials — ${label}`,
+          `✅ Tracker credentials — ${label}: API key`,
           `❌ Task query — ${label}: Linear API error (400): `,
           invalid.replaceAll('"', '\\"'),
           DEFAULTS_HINT,

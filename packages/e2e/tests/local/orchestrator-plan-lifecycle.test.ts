@@ -132,7 +132,7 @@ cliTest(
       expect(plan).toMatchObject({
         status: "completed",
         progress: { total: 2, done: 2, settled: 2 },
-        supervisor: { turns: 0 },
+        supervisor: { turns: 0, addedTasks: 0, maxAddedTasks: 10 },
         questions: [],
         report: { outcome: "completed" },
       });

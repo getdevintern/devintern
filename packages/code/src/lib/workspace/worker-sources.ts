@@ -22,7 +22,7 @@ import type { WorkspaceConfig } from "./config";
 import { buildErrorMonitorEnv } from "./env";
 import { queuedHarnessWait } from "./repo-harness";
 import type { FleetSourceRuntime } from "./fleet-event-acquirers";
-import { createDependencyMergeStateResolver } from "./fleet-event-acquirers";
+import { createDependencyMergeStateResolver } from "./dependency-merge-state";
 import {
   createFleetTaskExecutor,
   createWorkspaceTaskAcquirer,
@@ -240,6 +240,8 @@ export async function buildTrackerTaskAcquirers(
     // Share the gate with the relay task evaluator so a relayed change caused
     // by the worker's own post-PR transition is not re-implemented either.
     source.isTaskActionedUnchanged = actionedGate;
+    source.getTracker = getTracker;
+    source.heldTaskKeys = () => deps.retryQueue.activeTaskKeys(source.team?.name);
     const dependencyDeps = trackerDependencyDeps({
       config,
       workspaceDir,

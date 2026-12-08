@@ -6,7 +6,9 @@
 import { OTHER_LOGIN_METHODS } from "../account/worker-pilot";
 import { pairingNextUrl } from "../relay/github-pairing";
 import type { ConnectOutcome } from "../relay/connect";
+import type { RelayRegistrationRef } from "../relay/state";
 import { takeoverCommand } from "../relay/worker-identity";
+import type { LinearConnectMode } from "../relay/worker-identity";
 import type { SentryMonitorReport } from "./worker-sentry-noninteractive";
 
 export const CONNECT_JSON_SCHEMA = "devintern.worker-connect";
@@ -61,6 +63,8 @@ export interface ConnectTargetJson {
   repos?: string[];
   relayUrl?: string;
   pairing?: ConnectPairingJson;
+  /** Linear OAuth authorization that is not finished yet. */
+  authorization?: { state: "pending"; authorizeUrl: string; expiresAt: string };
   monitors?: SentryMonitorReport[];
   warnings?: string[];
   /** Flags or variables that were not supplied. */
@@ -107,12 +111,50 @@ export interface TargetDocumentInput {
   workspaceSuffix: string;
   /** Relay worker id after the run, when registered. */
   workerId?: string;
+  /** How to repeat `connect linear` for a team, for its takeover step. */
+  linearMode?: (team: string | undefined) => LinearConnectMode;
 }
 
 /** Describe what one connect target did. */
 export function buildTargetDocument(input: TargetDocumentInput): ConnectTargetJson {
-  const doc = describeTarget(input);
+  const linear = input.outcomes.find((outcome) => outcome.kind === "linear_pending");
+  const doc =
+    linear?.kind === "linear_pending"
+      ? describeLinearPending(linear, input.workspaceSuffix)
+      : describeTarget(input);
   return input.workerId ? { ...doc, workerId: input.workerId } : doc;
+}
+
+function describeLinearPending(
+  outcome: Extract<ConnectOutcome, { kind: "linear_pending" }>,
+  workspaceSuffix: string,
+): ConnectTargetJson {
+  const team = outcome.team ? ` --team ${outcome.team}` : "";
+  return {
+    target: outcome.target,
+    result: outcome.actionRequired ? "action_required" : "pending",
+    authorization: {
+      state: "pending",
+      authorizeUrl: outcome.authorizeUrl,
+      expiresAt: new Date(outcome.expiresAt).toISOString(),
+    },
+    nextSteps: [
+      {
+        id: "linear_authorize",
+        message:
+          'A Linear workspace admin opens the url, approves DevIntern in Linear, then clicks "Connect Linear" on the DevIntern page; then run the command to finish',
+        command: `devintern worker connect linear${team} --status --json${workspaceSuffix}`,
+        url: outcome.authorizeUrl,
+      },
+    ],
+  };
+}
+
+/** An agent runs this step, so a new Linear authorization must not wait for the browser. */
+function takeoverStepCommand(ref: RelayRegistrationRef, input: TargetDocumentInput): string {
+  if (ref.kind !== "source" || ref.key !== "linear") return takeoverCommand(ref);
+  const mode = input.linearMode?.(ref.team) ?? "oauth";
+  return `${takeoverCommand(ref, mode)}${mode === "oauth" ? " --no-wait" : ""}`;
 }
 
 function describeTarget(input: TargetDocumentInput): ConnectTargetJson {
@@ -158,7 +200,7 @@ function describeTarget(input: TargetDocumentInput): ConnectTargetJson {
                 id: "takeover",
                 message:
                   "Another worker owns these registrations. Move them to this worker only when that worker is retired or should stop receiving these events",
-                command: `${takeoverCommand(conflicts[0]!)} --json${input.workspaceSuffix}`,
+                command: `${takeoverStepCommand(conflicts[0]!, input)} --json${input.workspaceSuffix}`,
               },
             ],
           }

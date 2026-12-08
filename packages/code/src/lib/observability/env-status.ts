@@ -10,6 +10,7 @@
 
 import { isAbsolute, join } from "path";
 
+import { withoutOAuthSatisfiedKeys } from "@devintern/task-trackers";
 import { TRACKER_CAPABILITIES } from "../trackers/capabilities";
 import { loadWorkspaceConfig } from "../workspace/config";
 import type { RepoConfig, WorkspaceConfig } from "../workspace/config";
@@ -18,6 +19,7 @@ import {
   buildTeamEnv,
   gitHubSlugFromRemote,
   parseEnvFile,
+  teamTrackerEnv,
 } from "../workspace/env";
 import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 import { isAutomationsOnly } from "../workspace/worker-mode";
@@ -123,26 +125,39 @@ function credential(
   return { kind, subject, requires, keys, satisfied };
 }
 
+/** A tracker's row; a stored Linear OAuth connection stands in for `LINEAR_API_KEY`. */
+function trackerCredential(
+  tracker: string,
+  subject: string,
+  env: Record<string, string | undefined>,
+): CredentialStatus {
+  const status = credential(
+    "tracker",
+    subject,
+    TRACKER_CAPABILITIES[tracker]?.requiredEnv ?? [],
+    env,
+  );
+  const unset = status.keys.filter((key) => !key.set).map((key) => key.name);
+  return { ...status, satisfied: withoutOAuthSatisfiedKeys(tracker, unset, env).length === 0 };
+}
+
 function trackerCredentials(config: WorkspaceConfig, workspaceDir: string): CredentialStatus[] {
   if (config.teams.length > 0) {
     return config.teams.map((team) =>
-      credential(
-        "tracker",
+      trackerCredential(
+        team.tracker,
         `${team.tracker} (team ${team.name})`,
-        TRACKER_CAPABILITIES[team.tracker]?.requiredEnv ?? [],
-        buildTeamEnv(team, workspaceDir),
+        teamTrackerEnv(team, workspaceDir),
       ),
     );
   }
   if (isAutomationsOnly(config)) return [];
   const tracker = config.defaults.tracker;
   return [
-    credential(
-      "tracker",
-      tracker,
-      TRACKER_CAPABILITIES[tracker]?.requiredEnv ?? [],
-      parseEnvFile(workspaceEnvPath(workspaceDir)),
-    ),
+    trackerCredential(tracker, tracker, {
+      ...parseEnvFile(workspaceEnvPath(workspaceDir)),
+      DEVINTERN_WORKSPACE_DIR: workspaceDir,
+    }),
   ];
 }
 

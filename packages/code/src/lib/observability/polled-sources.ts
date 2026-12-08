@@ -8,7 +8,7 @@ import { dirname } from "path";
 import { createTrackerClient } from "../trackers/manager";
 import { loadWorkspaceConfig } from "../workspace/config";
 import type { TeamConfig, WorkspaceConfig } from "../workspace/config";
-import { buildTeamEnv, parseEnvFile } from "../workspace/env";
+import { parseEnvFile, teamTrackerEnv } from "../workspace/env";
 import { workspaceEnvPath } from "../workspace/paths";
 import { isAutomationsOnly } from "../workspace/worker-mode";
 
@@ -70,7 +70,7 @@ export function polledSources(
         tracker: team.tracker,
         team,
         query: team.taskQuery ?? "",
-        env: buildTeamEnv(team, workspaceDir),
+        env: teamTrackerEnv(team, workspaceDir),
         name: `${team.tracker} (team "${team.name}")`,
         credentialHint: `Add the missing variables to ${location}`,
         credentialLocation: location,
@@ -84,7 +84,12 @@ export function polledSources(
       query: config.defaults.taskQuery,
       // Single-defaults mode builds its client from `process.env` after the
       // workspace `.env` is applied on top.
-      env: { ...processEnv, ...parseEnvFile(workspaceEnvPath(workspaceDir)) },
+      env: {
+        ...processEnv,
+        ...parseEnvFile(workspaceEnvPath(workspaceDir)),
+        DEVINTERN_WORKSPACE_DIR: workspaceDir,
+        DEVINTERN_WORKSPACE_TEAM: undefined,
+      },
       name: `${config.defaults.tracker} ([defaults])`,
       credentialHint: `Add the missing variables to ${workspaceEnvPath(workspaceDir)}`,
       credentialLocation: workspaceEnvPath(workspaceDir),
