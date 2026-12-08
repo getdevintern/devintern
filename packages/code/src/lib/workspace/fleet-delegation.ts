@@ -16,7 +16,7 @@ import type { WorkspaceConfig } from "./config";
 import { teamTrackerEnv } from "./env";
 import {
   createGatedFleetTaskExecutor,
-  isAgentBlocked,
+  isRoutedAgentBlocked,
   resolveActionedSource,
 } from "./fleet-executor";
 import type { FleetExecutorDeps, RepoManagerLike } from "./fleet-executor";
@@ -52,6 +52,18 @@ export function buildFleetDelegation(options: FleetDelegationOptions) {
 
   const toSource = (source: FleetDelegationOptions["sources"][number]): DelegationSource => {
     const { team, getTracker } = source;
+    const deps: FleetExecutorDeps = {
+      config,
+      workspaceDir,
+      skips: state.skips,
+      repoManager: options.repoManager,
+      team,
+      actionedSource: resolveActionedSource(config, team),
+      supervisor: options.supervisor,
+      runTask: options.runTask,
+    };
+    // Where each attempted task routes, for the retry check below.
+    const routables = new Map<string, Parameters<typeof isRoutedAgentBlocked>[1]>();
     return {
       team: team?.name ?? "",
       api: () =>
@@ -61,31 +73,22 @@ export function buildFleetDelegation(options: FleetDelegationOptions) {
             : { ...process.env, DEVINTERN_WORKSPACE_DIR: workspaceDir },
         ),
       getTask: async (taskKey) => getTracker!().getTask(taskKey),
-      execute: (taskKey, routable, hooks) =>
-        createGatedFleetTaskExecutor(
-          {
-            config,
-            workspaceDir,
-            skips: state.skips,
-            repoManager: options.repoManager,
-            team,
-            actionedSource: resolveActionedSource(config, team),
-            supervisor: options.supervisor,
-            runTask: options.runTask,
-          },
-          {
-            source: team ? `delegation:linear:${team.name}` : "delegation:linear",
-            dependencyGate: source.dependencyGate,
-            callerReportsDeferral: true,
-            agentSelection: options.agentSelection,
-            ...hooks,
-          },
-        )(taskKey, routable),
+      execute: (taskKey, routable, hooks) => {
+        routables.set(taskKey, routable);
+        return createGatedFleetTaskExecutor(deps, {
+          source: team ? `delegation:linear:${team.name}` : "delegation:linear",
+          dependencyGate: source.dependencyGate,
+          callerReportsDeferral: true,
+          agentSelection: options.agentSelection,
+          ...hooks,
+        })(taskKey, routable);
+      },
       isTaskActionedUnchanged: source.isTaskActionedUnchanged,
       heldTaskKeys: source.heldTaskKeys,
       activeRun: (taskKey) => findTaskClaim(workspaceDir, team?.name, taskKey),
       ticketLocked: (taskKey) => isTicketLocked(taskKey, workspaceDir),
-      agentsExhausted: () => isAgentBlocked(options.agentSelection?.harness),
+      agentsExhausted: (taskKey) =>
+        isRoutedAgentBlocked(deps, routables.get(taskKey), options.agentSelection?.harness),
     };
   };
 

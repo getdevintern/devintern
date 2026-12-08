@@ -3,14 +3,13 @@ import { join } from "path";
 import {
   buildHarnessInvocation,
   buildPromptArgs,
-  detectUsageLimit,
   isConstrainedMode,
-  reapTree,
   resolveExecutablePathWithRetry,
-  spawnAgent,
   UsageLimitError,
 } from "@devintern/agent-harness";
 import type { AgentHarness, AgentRunOptions } from "@devintern/agent-harness";
+import { agentTimeoutMinutes, runAgentProcess } from "../agent/agent-process";
+import type { AgentProcessExit } from "../agent/agent-process";
 import { ReadonlyAnalysisError } from "../agent/analysis-mode";
 import { parseAgentJsonObject } from "../agent/json";
 import { agentSandboxPolicy, getSandbox } from "../agent/sandbox";
@@ -105,264 +104,202 @@ export interface RunEstimationOptions {
 export async function runEstimation(
   options: RunEstimationOptions,
 ): Promise<EstimationOutcome | null> {
-  const {
-    estimationFile,
-    harness,
-    executablePath,
-    taskKey,
-    task,
-    tracker,
-    settings,
-    skipComments,
-    existingCommentId,
-    runOptions,
-  } = options;
+  const { estimationFile, harness, executablePath, taskKey, runOptions } = options;
   // Wait out any in-progress CLI auto-update swap before spawning, so a
   // transient `spawn ENOENT` doesn't abort the estimation.
   const resolvedPath = await resolveExecutablePathWithRetry(executablePath, {
     displayName: harness.displayName,
   });
 
-  return new Promise((resolve, reject) => {
-    (async () => {
-      if (!existsSync(estimationFile)) {
-        reject(new Error(`Estimation file not found: ${estimationFile}`));
-        return;
-      }
+  if (!existsSync(estimationFile)) {
+    throw new Error(`Estimation file not found: ${estimationFile}`);
+  }
 
-      const estimationContent = readFileSync(estimationFile, "utf8");
-      const timeoutMinutes = parseInt(process.env.AGENT_HARNESS_TIMEOUT_MINUTES || "60", 10);
+  const estimationContent = readFileSync(estimationFile, "utf8");
 
-      const { args: estimationArgs, env: estimationEnv } = await buildHarnessInvocation(
+  const { args: estimationArgs, env: estimationEnv } = await buildHarnessInvocation(
+    harness,
+    resolvedPath,
+    runOptions,
+  );
+  console.log(`📊 Running story points estimation with ${harness.displayName}...`);
+  console.log(`   Command: ${executablePath} ${estimationArgs.join(" ")}`);
+
+  const estimationSpawnArgs = [...estimationArgs, ...buildPromptArgs(harness, estimationContent)];
+  const exit = await runAgentProcess(
+    {
+      resolvedPath,
+      args: estimationSpawnArgs,
+      spawnOptions: { stdio: ["ignore", "pipe", "pipe"], env: harnessSpawnEnv(estimationEnv) },
+      sandbox: await getSandbox(harness.name),
+      policy: agentSandboxPolicy(),
+      sink: createHarnessLogSink({
         harness,
-        resolvedPath,
-        runOptions,
+        label: "estimation",
+        origin: "estimate",
+        taskKey,
+        cwd: process.cwd(),
+        command: [resolvedPath, ...estimationSpawnArgs],
+      }),
+    },
+    { harness, timeoutMinutes: agentTimeoutMinutes(), activity: "estimation" },
+  );
+  const stdout = successfulEstimationOutput(exit, harness, executablePath);
+
+  try {
+    return await recordEstimation(options, stdout);
+  } catch (parseError) {
+    // See runClarityCheck: let the fallback retry read-only failures in
+    // default mode instead of counting the task as failed.
+    if (isConstrainedMode(runOptions.mode)) {
+      throw new ReadonlyAnalysisError(
+        `Estimation output unusable in read-only mode: ${parseError}`,
       );
-      console.log(`📊 Running story points estimation with ${harness.displayName}...`);
-      console.log(`   Command: ${executablePath} ${estimationArgs.join(" ")}`);
+    }
+    console.warn("Failed to parse estimation response:", parseError);
+    console.log("Raw Agent output:", stdout);
+    return null;
+  }
+}
 
-      let stdoutOutput = "";
-      let stderrOutput = "";
-      let timedOut = false;
-      let usageLimit: ReturnType<typeof detectUsageLimit> | undefined;
-
-      const estimationSpawnArgs = [
-        ...estimationArgs,
-        ...buildPromptArgs(harness, estimationContent),
-      ];
-      const { child: estimationAgent, cleanup: sandboxCleanup } = await spawnAgent({
-        resolvedPath,
-        args: estimationSpawnArgs,
-        spawnOptions: { stdio: ["ignore", "pipe", "pipe"], env: harnessSpawnEnv(estimationEnv) },
-        sandbox: await getSandbox(harness.name),
-        policy: agentSandboxPolicy(),
-        sink: createHarnessLogSink({
-          harness,
-          label: "estimation",
-          origin: "estimate",
-          taskKey,
-          cwd: process.cwd(),
-          command: [resolvedPath, ...estimationSpawnArgs],
-        }),
-      });
-
-      const stopOnUsageLimit = (): void => {
-        if (usageLimit?.limited) return;
-        const detected = detectUsageLimit(stdoutOutput, stderrOutput);
-        if (detected.limited) {
-          usageLimit = detected;
-          reapTree(estimationAgent, "SIGTERM");
-        }
-      };
-
-      const timeout = setTimeout(
-        () => {
-          timedOut = true;
-          console.error(
-            `\n⏰ ${harness.displayName} estimation timed out after ${timeoutMinutes} minutes, killing...`,
-          );
-          reapTree(estimationAgent, "SIGTERM");
-          setTimeout(() => {
-            if (!estimationAgent.killed) {
-              reapTree(estimationAgent, "SIGKILL");
-            }
-            sandboxCleanup().catch(() => {});
-          }, 10_000);
-        },
-        timeoutMinutes * 60 * 1000,
+/**
+ * The agent's stdout when its process succeeded.
+ *
+ * @throws When the process could not run, timed out, hit a usage limit, or
+ *   exited non-zero
+ */
+function successfulEstimationOutput(
+  exit: AgentProcessExit,
+  harness: AgentHarness,
+  executablePath: string,
+): string {
+  if (exit.kind === "spawn_error") {
+    if (exit.error.code === "ENOENT") {
+      throw new Error(
+        `${harness.displayName} CLI not found at: ${executablePath}\nPlease install ${harness.displayName} or specify the correct path with --agent-path`,
       );
+    }
+    throw new Error(`Failed to run ${harness.displayName} estimation: ${exit.error.message}`);
+  }
+  if (exit.kind === "timed_out") {
+    throw new Error(`Agent estimation timed out after ${exit.timeoutMinutes} minutes`);
+  }
+  if (exit.kind === "usage_limited") {
+    if (exit.usage.matchedLine) {
+      console.log(`   Matched output: ${exit.usage.matchedLine}`);
+    }
+    throw new UsageLimitError(exit.usage.resetsAt, exit.usage.period);
+  }
+  if (exit.code !== 0) {
+    throw new Error(`Agent estimation exited with code ${exit.code}`);
+  }
+  return exit.stdout;
+}
 
-      if (estimationAgent.stdout) {
-        estimationAgent.stdout.on("data", (data: Buffer) => {
-          stdoutOutput += data.toString();
-          stopOnUsageLimit();
-        });
+/** Parse the agent's estimate, write it to the tracker, and save a copy. */
+async function recordEstimation(
+  options: RunEstimationOptions,
+  output: string,
+): Promise<EstimationOutcome> {
+  const { taskKey, task, tracker, settings, skipComments, existingCommentId } = options;
+
+  // Parse JSON from Agent's response
+  const result = parseEstimationResponse(output);
+  printEstimation(taskKey, result);
+
+  // Discover or use configured estimation field
+  // Same resolver as the rest of the pipeline: Azure DevOps keys are
+  // numeric IDs, so the project comes from AZURE_DEVOPS_PROJECT.
+  const projectKey = resolveProjectKey(taskKey, task);
+  const configuredField = getStoryPointsFieldForProject(projectKey, settings);
+  if (configuredField) {
+    console.log(`📊 Using configured story points field: ${configuredField}`);
+  }
+  const fieldId = configuredField || (await tracker.discoverEstimationField(taskKey));
+  const fieldAttempted = Boolean(fieldId);
+  let wroteField = false;
+  let wroteComment = false;
+
+  // Update story points
+  if (fieldId) {
+    try {
+      await tracker.updateEstimation(taskKey, fieldId, result.storyPoints);
+      wroteField = true;
+    } catch (updateError) {
+      console.warn(`⚠️  Failed to set story points field: ${updateError}`);
+    }
+  } else {
+    console.log("⚠️  No story points field found — skipping field update");
+    console.log(
+      '   Set story_points_field under [trackers] in ~/.devintern/workspace.toml or ensure your tracker has a "Story Points" field',
+    );
+  }
+
+  // Post or update estimation comment
+  if (!skipComments) {
+    try {
+      if (existingCommentId) {
+        await tracker.updateEstimationComment(taskKey, existingCommentId, result);
+      } else {
+        await tracker.postEstimationComment(taskKey, result);
       }
+      wroteComment = true;
+    } catch (commentError) {
+      console.warn(
+        `⚠️  Failed to ${existingCommentId ? "update" : "post"} estimation comment: ${commentError}`,
+      );
+    }
+  } else {
+    console.log("⏭️  Skipping estimation comment (--skip-comments)");
+  }
 
-      if (estimationAgent.stderr) {
-        estimationAgent.stderr.on("data", (data: Buffer) => {
-          stderrOutput += data.toString();
-          stopOnUsageLimit();
-        });
-      }
+  const wroteTracker = wroteField || wroteComment;
+  // A stale comment must not be trusted as the baseline: `needsEstimation`
+  // compares the comment timestamp with the durable state, so recording
+  // the post-field-write state would hide the failed comment update. The
+  // same applies in reverse: a comment-only success must not settle the
+  // baseline when the resolved field write failed, or the stale/missing
+  // field would never be retried.
+  const canSettleBaseline = (!fieldAttempted || wroteField) && (skipComments || wroteComment);
 
-      estimationAgent.on("error", (error: NodeJS.ErrnoException) => {
-        clearTimeout(timeout);
-        if (error.code === "ENOENT") {
-          reject(
-            new Error(
-              `${harness.displayName} CLI not found at: ${executablePath}\nPlease install ${harness.displayName} or specify the correct path with --agent-path`,
-            ),
-          );
-        } else {
-          reject(new Error(`Failed to run ${harness.displayName} estimation: ${error.message}`));
-        }
-      });
+  // Save estimation result to task directory
+  try {
+    const baseOutputDir = resolveOutputDir();
+    const taskDir = join(baseOutputDir, taskKey.toLowerCase());
+    mkdirSync(taskDir, { recursive: true });
+    const resultFile = join(taskDir, "estimation-result.json");
+    writeFileSync(resultFile, JSON.stringify(result, null, 2), "utf8");
+    console.log(`💾 Saved estimation result to: ${resultFile}`);
+  } catch (saveError) {
+    console.warn(`⚠️  Failed to save estimation result: ${saveError}`);
+  }
 
-      estimationAgent.on("close", async (code: number | null) => {
-        clearTimeout(timeout);
-        sandboxCleanup().catch(() => {});
+  return { result, wroteTracker, fieldAttempted, wroteField, wroteComment, canSettleBaseline };
+}
 
-        if (timedOut) {
-          reject(new Error(`Agent estimation timed out after ${timeoutMinutes} minutes`));
-          return;
-        }
+function printEstimation(taskKey: string, result: EstimationResult): void {
+  console.log(`\n📊 Estimation Result for ${taskKey}:`);
+  console.log(`   Story Points: ${result.storyPoints}`);
+  console.log(`   Confidence: ${result.confidence}`);
+  const implLabel =
+    result.implementationConfidence >= 9
+      ? "Almost certain"
+      : result.implementationConfidence >= 7
+        ? "High chance"
+        : result.implementationConfidence >= 5
+          ? "May need guidance"
+          : result.implementationConfidence >= 3
+            ? "Significant ambiguity"
+            : "Needs human judgment";
+  console.log(`   AI Can Implement: ${result.implementationConfidence}/10 — ${implLabel}`);
+  console.log(`   Summary: ${result.summary}`);
 
-        const usage = usageLimit ?? detectUsageLimit(stdoutOutput, stderrOutput);
-        if (usage.limited) {
-          if (usage.matchedLine) {
-            console.log(`   Matched output: ${usage.matchedLine}`);
-          }
-          reject(new UsageLimitError(usage.resetsAt, usage.period));
-          return;
-        }
-
-        if (code !== 0) {
-          reject(new Error(`Agent estimation exited with code ${code}`));
-          return;
-        }
-
-        try {
-          // Parse JSON from Agent's response
-          const result = parseEstimationResponse(stdoutOutput);
-
-          console.log(`\n📊 Estimation Result for ${taskKey}:`);
-          console.log(`   Story Points: ${result.storyPoints}`);
-          console.log(`   Confidence: ${result.confidence}`);
-          const implLabel =
-            result.implementationConfidence >= 9
-              ? "Almost certain"
-              : result.implementationConfidence >= 7
-                ? "High chance"
-                : result.implementationConfidence >= 5
-                  ? "May need guidance"
-                  : result.implementationConfidence >= 3
-                    ? "Significant ambiguity"
-                    : "Needs human judgment";
-          console.log(`   AI Can Implement: ${result.implementationConfidence}/10 — ${implLabel}`);
-          console.log(`   Summary: ${result.summary}`);
-
-          if (result.risks.length > 0) {
-            console.log(`   Risks: ${result.risks.join("; ")}`);
-          }
-          if (result.unclearAreas.length > 0) {
-            console.log(`   Unclear Areas: ${result.unclearAreas.join("; ")}`);
-          }
-
-          // Discover or use configured estimation field
-          // Same resolver as the rest of the pipeline: Azure DevOps keys are
-          // numeric IDs, so the project comes from AZURE_DEVOPS_PROJECT.
-          const projectKey = resolveProjectKey(taskKey, task);
-          const configuredField = getStoryPointsFieldForProject(projectKey, settings);
-          if (configuredField) {
-            console.log(`📊 Using configured story points field: ${configuredField}`);
-          }
-          const fieldId = configuredField || (await tracker.discoverEstimationField(taskKey));
-          const fieldAttempted = Boolean(fieldId);
-          let wroteField = false;
-          let wroteComment = false;
-
-          // Update story points
-          if (fieldId) {
-            try {
-              await tracker.updateEstimation(taskKey, fieldId, result.storyPoints);
-              wroteField = true;
-            } catch (updateError) {
-              console.warn(`⚠️  Failed to set story points field: ${updateError}`);
-            }
-          } else {
-            console.log("⚠️  No story points field found — skipping field update");
-            console.log(
-              '   Set story_points_field under [trackers] in ~/.devintern/workspace.toml or ensure your tracker has a "Story Points" field',
-            );
-          }
-
-          // Post or update estimation comment
-          if (!skipComments) {
-            try {
-              if (existingCommentId) {
-                await tracker.updateEstimationComment(taskKey, existingCommentId, result);
-              } else {
-                await tracker.postEstimationComment(taskKey, result);
-              }
-              wroteComment = true;
-            } catch (commentError) {
-              console.warn(
-                `⚠️  Failed to ${existingCommentId ? "update" : "post"} estimation comment: ${commentError}`,
-              );
-            }
-          } else {
-            console.log("⏭️  Skipping estimation comment (--skip-comments)");
-          }
-
-          const wroteTracker = wroteField || wroteComment;
-          // A stale comment must not be trusted as the baseline: `needsEstimation`
-          // compares the comment timestamp with the durable state, so recording
-          // the post-field-write state would hide the failed comment update. The
-          // same applies in reverse: a comment-only success must not settle the
-          // baseline when the resolved field write failed, or the stale/missing
-          // field would never be retried.
-          const canSettleBaseline =
-            (!fieldAttempted || wroteField) && (skipComments || wroteComment);
-
-          // Save estimation result to task directory
-          try {
-            const baseOutputDir = resolveOutputDir();
-            const taskDir = join(baseOutputDir, taskKey.toLowerCase());
-            mkdirSync(taskDir, { recursive: true });
-            const resultFile = join(taskDir, "estimation-result.json");
-            writeFileSync(resultFile, JSON.stringify(result, null, 2), "utf8");
-            console.log(`💾 Saved estimation result to: ${resultFile}`);
-          } catch (saveError) {
-            console.warn(`⚠️  Failed to save estimation result: ${saveError}`);
-          }
-
-          resolve({
-            result,
-            wroteTracker,
-            fieldAttempted,
-            wroteField,
-            wroteComment,
-            canSettleBaseline,
-          });
-        } catch (parseError) {
-          // See runClarityCheck: let the fallback retry read-only failures in
-          // default mode instead of counting the task as failed.
-          if (isConstrainedMode(runOptions.mode)) {
-            reject(
-              new ReadonlyAnalysisError(
-                `Estimation output unusable in read-only mode: ${parseError}`,
-              ),
-            );
-            return;
-          }
-          console.warn("Failed to parse estimation response:", parseError);
-          console.log("Raw Agent output:", stdoutOutput);
-          resolve(null);
-        }
-      });
-    })().catch(reject);
-  });
+  if (result.risks.length > 0) {
+    console.log(`   Risks: ${result.risks.join("; ")}`);
+  }
+  if (result.unclearAreas.length > 0) {
+    console.log(`   Unclear Areas: ${result.unclearAreas.join("; ")}`);
+  }
 }
 
 /**

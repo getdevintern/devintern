@@ -40,7 +40,7 @@ export interface DelegationSource {
    * Whether no coding agent this delegation may use can start: its pinned one
    * is usage-limited, or unpinned, the whole chain is limited or cooling down.
    */
-  agentsExhausted?: () => boolean;
+  agentsExhausted?: (taskKey: string) => boolean;
 }
 
 export interface DelegationHandlerOptions {

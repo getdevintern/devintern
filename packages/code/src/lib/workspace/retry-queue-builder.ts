@@ -6,7 +6,7 @@
 import { parseEnvInteger } from "../config/env-integer";
 import type { ScheduledRetryStore } from "../state/run-retry";
 import { getWorkerFailover } from "../worker/failover";
-import { findTeam } from "./config";
+import { findRepo, findTeam } from "./config";
 import {
   createGatedFleetTaskExecutor,
   fleetTaskArgs,
@@ -14,6 +14,7 @@ import {
 } from "./fleet-executor";
 import type { FleetExecutorDeps } from "./fleet-executor";
 import { workspaceDbPath } from "./paths";
+import { repoHarnessWait } from "./repo-harness";
 import { RetryQueueAcquirer } from "./retry-acquirer";
 import type { TrackerDependencyGate } from "./tracker-dependency-gate";
 
@@ -75,6 +76,11 @@ export function buildRetryQueueAcquirer(
     },
     intervalSeconds: parseEnvInteger("WORKER_RETRY_INTERVAL_SECONDS", 5, { min: 1 }),
     isPaused: () => getWorkerFailover()?.allExhausted() ?? false,
+    ownChainWait: (retry) => {
+      const repo = retry.repo ? findRepo(deps.config, retry.repo) : undefined;
+      const team = retry.team ? findTeam(deps.config, retry.team) : undefined;
+      return repo ? repoHarnessWait(repo, team, deps.workspaceDir) : undefined;
+    },
     verbose,
   });
 }

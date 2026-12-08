@@ -22,7 +22,7 @@ import { RunStore } from "../src/lib/state/run-recorder";
 import type { RunStatus } from "../src/lib/state/run-recorder";
 import { WorkerState } from "../src/lib/state/worker-state";
 import { parseWorkspaceConfig } from "../src/lib/workspace/config";
-import { createDependencyMergeStateResolver } from "../src/lib/workspace/fleet-event-acquirers";
+import { createDependencyMergeStateResolver } from "../src/lib/workspace/dependency-merge-state";
 import { InjectedTaskAcquirer } from "../src/lib/workspace/injected-acquirer";
 import type { UnknownMergeStateLookup } from "../src/lib/workspace/injected-acquirer";
 import { mergeUnobservableRepos } from "../src/lib/workspace/dependency-hosts";

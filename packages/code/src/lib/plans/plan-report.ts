@@ -27,6 +27,7 @@ const ACTION_KINDS = new Set([
   "supervisor_add_dependency",
   "supervisor_add_task",
   "supervisor_amend_contract",
+  "supervisor_accept_verdict",
   "retry_scheduled",
   "retry_after_limit",
   "dependents_blocked",
@@ -137,6 +138,16 @@ function describeAction(event: PlanEvent): string {
   return `${stamp(event.at)} ${label}${subject ? ` ${subject}` : ""}${reason ? `: ${reason}` : ""}`;
 }
 
+/** Whether the supervisor accepted the verdict given at `since`. */
+function gapsAccepted(view: PlanView, taskKey: string | undefined, since: number): boolean {
+  return view.events.some(
+    (event) =>
+      event.kind === "supervisor_accept_verdict" &&
+      event.detail.taskKey === taskKey &&
+      event.at >= since,
+  );
+}
+
 function followUps(view: PlanView): string[] {
   const lines: string[] = [];
   for (const question of view.questions.filter((entry) => entry.status === "open")) {
@@ -150,7 +161,11 @@ function followUps(view: PlanView): string[] {
     } else if (task.status !== "done") {
       lines.push(`${task.localId} did not run (${taskOutcome(task)})`);
     }
-    if (task.conformance && task.conformance.verdict !== "conforms") {
+    if (
+      task.conformance &&
+      task.conformance.verdict !== "conforms" &&
+      !gapsAccepted(view, task.taskKey, task.conformance.at)
+    ) {
       lines.push(
         `${task.localId} has unresolved conformance findings (${task.conformance.verdict.replace("_", " ")})`,
       );

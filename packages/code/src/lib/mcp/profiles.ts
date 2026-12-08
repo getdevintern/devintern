@@ -5,6 +5,9 @@
  */
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { z } from "zod";
+
+import { overviewDescription, proposalDescription } from "./shared-descriptions";
 
 /** Profile names `devintern mcp --profile` accepts. */
 export const MCP_PROFILES = ["full", "delegate"] as const;
@@ -18,8 +21,8 @@ export const MCP_PROFILE_ENV = "DEVINTERN_MCP_PROFILE";
 
 /**
  * The `delegate` tool set. The plan tools are included because handing off
- * dependent work (`propose_plan` / `enqueue_plan`, tracked with `get_plan`,
- * `list_plans`, `cancel_plan`) is part of the same hand-off flow as
+ * dependent work (`propose_plan` / `enqueue_plan`, then following and steering
+ * the plan with `get_plan`, `wait_for_plan`, `pause_plan`, and so on) is part of the same hand-off flow as
  * `delegate_task`. `get_proposal` / `list_proposals` follow up on `propose_task`.
  */
 const DELEGATE_TOOLS: ReadonlySet<string> = new Set([
@@ -38,6 +41,8 @@ const DELEGATE_TOOLS: ReadonlySet<string> = new Set([
   "get_plan",
   "list_plans",
   "cancel_plan",
+  "pause_plan",
+  "resume_plan",
   "wait_for_plan",
   "list_plan_questions",
   "answer_plan_question",
@@ -48,21 +53,101 @@ export function isMcpProfile(value: string): value is McpProfile {
   return (MCP_PROFILES as readonly string[]).includes(value);
 }
 
+interface ToolText {
+  description?: string;
+  /** Input field name to its `.describe()` text. */
+  fields?: Record<string, string>;
+}
+
+const TASK_KEY_TEXT: ToolText = {
+  fields: {
+    taskKey:
+      "Ad-hoc task key (`local-…`), from delegate_task, list_my_tasks, or " +
+      "`devintern worker queue --json`",
+  },
+};
+
 /**
- * Wrap `server` so only the tools a profile includes get registered. `full`
- * returns the server itself.
+ * Replaces the shared tool text on `delegate` wherever it names a tool that
+ * profile does not register.
+ */
+const DELEGATE_TOOL_TEXT: ReadonlyMap<string, ToolText> = new Map<string, ToolText>([
+  [
+    "get_overview",
+    {
+      description: overviewDescription(
+        [
+          "For detail, use the CLI: `devintern worker queue --json`",
+          "for queue contents, `devintern worker status --json` for daemon and process health,",
+          "`devintern worker stats --json` for throughput and cost over time, and",
+          "`devintern worker doctor --json` for missing credentials or tools.",
+        ].join(" "),
+      ),
+    },
+  ],
+  [
+    "propose_task",
+    {
+      fields: {
+        suggestionId:
+          "id from `devintern worker runs suggestions <parentRunId> --json` when the task delegates " +
+          "one of that run's suggestions (needs parentRunId); applying marks it delegated",
+      },
+    },
+  ],
+  [
+    "get_proposal",
+    {
+      description: proposalDescription("`devintern worker runs --automation <id> --json`"),
+    },
+  ],
+  ["get_task", TASK_KEY_TEXT],
+  ["update_task", TASK_KEY_TEXT],
+  ["cancel_task", TASK_KEY_TEXT],
+  [
+    "delegate_task",
+    {
+      fields: {
+        repo: "[[repos]] name; an unknown one fails with unknown_repo, and the error message lists the valid repos",
+      },
+    },
+  ],
+]);
+
+interface ToolConfig {
+  description?: string;
+  inputSchema?: Record<string, z.ZodType>;
+}
+
+/** `config` with the `delegate` profile's text for `name` applied. */
+function delegateConfig(name: string, config: ToolConfig): ToolConfig {
+  const text = DELEGATE_TOOL_TEXT.get(name);
+  if (!text) return config;
+  const inputSchema = { ...config.inputSchema };
+  for (const [field, description] of Object.entries(text.fields ?? {})) {
+    const schema = inputSchema[field];
+    if (!schema) throw new Error(`delegate text for unknown input ${name}.${field}`);
+    inputSchema[field] = schema.describe(description);
+  }
+  return { ...config, description: text.description ?? config.description, inputSchema };
+}
+
+/**
+ * Wrap `server` so only the tools a profile includes get registered, with that
+ * profile's text. `full` returns the server itself.
  */
 export function profileRegistrar(server: McpServer, profile: McpProfile): McpServer {
   if (profile === "full") return server;
   return new Proxy(server, {
     get(target, prop, receiver) {
       if (prop === "registerTool") {
-        return (name: string, ...rest: unknown[]) => {
+        return (name: string, config: ToolConfig, handler: unknown) => {
           if (!DELEGATE_TOOLS.has(name)) return undefined;
           return (target.registerTool as (...args: unknown[]) => unknown).call(
             target,
             name,
-            ...rest,
+            delegateConfig(name, config),
+            handler,
           );
         };
       }
@@ -89,9 +174,11 @@ const DELEGATE_INSTRUCTIONS = [
   "a pending task (pass expectedEditCount from get_task), and cancel_task to stop one.",
   "For multi-task work with dependencies, propose_plan stores a draft plan (goal, shared contract,",
   "tasks with briefs and dependsOn); a person enqueues it from the dashboard, or enqueue_plan does",
-  "once they agree. Track it with get_plan, list_plans, and cancel_plan. Stay attached with",
-  "wait_for_plan (bounded waits): it returns on completion, on a new question, or on timeout; relay",
-  "open questions to the person (list_plan_questions) and pass their answer to answer_plan_question.",
+  "once they agree. Track it with get_plan, list_plans, and cancel_plan; pause_plan and resume_plan",
+  "stop and restart its supervisor, and instruct_plan_supervisor relays the person's changes to it.",
+  "Stay attached with wait_for_plan (bounded waits): it returns on completion, on a new question, or",
+  "on timeout; relay open questions to the person (list_plan_questions) and pass their answer to",
+  "answer_plan_question.",
   'Call get_overview for "how is the worker doing?" (queue, daemon health, and agent rate limits:',
   "when allPaused is true the agent subscription is rate-limited). This profile has no workspace",
   "config, run, log, or stats tools; restart the server with --profile full to inspect or configure the worker.",

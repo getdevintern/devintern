@@ -7,6 +7,9 @@
  * any other judgment call (so the per-task turn cap applies to it).
  */
 
+import { mkdirSync, rmSync, writeFileSync } from "fs";
+import { join } from "path";
+
 import type { AgentHarness, UsageLimitError } from "@devintern/agent-harness";
 
 import type { AssistantWorkspaceView } from "../assistant/selection";
@@ -15,18 +18,19 @@ import type { PlanTrigger } from "../state/plan-supervision";
 import { PlanStore } from "../state/plans";
 import type { Plan, PlanTask } from "../state/plans";
 import { workspaceDbPath } from "../workspace/paths";
-import { readDelegatedTaskResult, taskResultOptions } from "../workspace/task-result";
+import { readTaskImplementationReport } from "../workspace/task-result";
 import {
   buildConformancePrompt,
   CONFORMANCE_GAPS_TRIGGER,
   CONFORMANCE_VERDICT_EVENT,
   describeGaps,
+  MAX_INLINE_REPORT_CHARS,
   parseConformanceVerdict,
 } from "./conformance";
 import type { DiffFetcher } from "./conformance";
 import { readTaskRunFacts } from "./supervisor-facts";
 import { SupervisorToolbox } from "./supervisor-toolbox";
-import { inheritedAssistantFields, runSupervisorTurn } from "./supervisor-turn";
+import { inheritedAssistantFields, runSupervisorTurn, supervisorTurnDir } from "./supervisor-turn";
 import type { SupervisorBridgeStarter, SupervisorTurnLauncher } from "./supervisor-turn";
 
 /** Actor recorded on conformance events. */
@@ -54,6 +58,44 @@ export interface ConformanceRun {
 /** One finished review, as far as the batch is concerned. */
 type ReviewEnd = "done" | "stop";
 
+/**
+ * Put a file (the diff, a long report) in the turn's directory. An earlier turn could write there, so
+ * whatever sits at the path (a symlink, say) is removed, never written through.
+ */
+function writeTurnFile(turnDir: string, name: string, content: string): string {
+  mkdirSync(turnDir, { recursive: true, mode: 0o700 });
+  const path = join(turnDir, name);
+  rmSync(path, { recursive: true, force: true });
+  writeFileSync(path, content, { flag: "wx", mode: 0o600 });
+  return path;
+}
+
+/** One review's prompt, and the files it points to (remove them after the turn). */
+function stageReview(
+  run: ConformanceRun,
+  task: PlanTask,
+  work: { prUrl: string; diff: string; report: string | undefined },
+): { prompt: string; files: string[] } {
+  const { plan } = run;
+  const { prUrl, diff, report } = work;
+  const turnDir = supervisorTurnDir(run.workspaceDir, plan.id);
+  const diffFile = writeTurnFile(turnDir, "pr.diff", diff);
+  const reportFile =
+    report && report.length > MAX_INLINE_REPORT_CHARS
+      ? writeTurnFile(turnDir, "report.md", report)
+      : undefined;
+  const prompt = buildConformancePrompt({
+    plan: { id: plan.id, title: plan.title, goal: plan.goal, contract: plan.contract },
+    task: { localId: task.localId, title: task.title, brief: task.brief },
+    prUrl,
+    ...(report ? { report } : {}),
+    ...(reportFile ? { reportFile } : {}),
+    diff,
+    diffFile,
+  });
+  return { prompt, files: reportFile ? [diffFile, reportFile] : [diffFile] };
+}
+
 async function reviewOne(
   run: ConformanceRun,
   plans: PlanStore,
@@ -75,7 +117,11 @@ async function reviewOne(
   }
   let diff: string;
   try {
-    diff = await run.fetchDiff(prUrl);
+    diff = await run.fetchDiff({
+      prUrl,
+      repo: task.repo,
+      ...(row.team ? { team: row.team } : {}),
+    });
   } catch (error) {
     note(
       "conformance_skipped",
@@ -83,17 +129,10 @@ async function reviewOne(
     );
     return "done";
   }
-  const report = readDelegatedTaskResult(
-    dbPath,
-    row,
-    taskResultOptions(run.workspaceDir, task.repo),
-  ).summary;
-  const prompt = buildConformancePrompt({
-    plan: { id: plan.id, title: plan.title, goal: plan.goal, contract: plan.contract },
-    task: { localId: task.localId, title: task.title, brief: task.brief },
+  const { prompt, files } = stageReview(run, task, {
     prUrl,
-    ...(report ? { report } : {}),
     diff,
+    report: readTaskImplementationReport(dbPath, row),
   });
   const result = await runSupervisorTurn({
     workspaceDir: run.workspaceDir,
@@ -111,6 +150,7 @@ async function reviewOne(
     ...(run.startBridge ? { startBridge: run.startBridge } : {}),
     signal: run.signal,
   });
+  for (const file of files) rmSync(file, { force: true });
   if (!result.ok && "usageLimit" in result) {
     run.onUsageLimit(result.usageLimit);
     return "stop";

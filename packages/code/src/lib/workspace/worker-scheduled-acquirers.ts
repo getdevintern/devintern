@@ -21,6 +21,7 @@ import {
   resolveWorkspaceAutomationContext,
   resolveWorkspaceEstimationContext,
 } from "./schedule-context";
+import { automationHarnessBlockedUntil, estimationHarnessBlockedUntil } from "./repo-harness";
 import { scheduledEstimations } from "./worker-mode";
 import { resolveFleetAutomations } from "./worker-reload";
 import type { WorkerReloadRegistry } from "./worker-runtime";
@@ -119,6 +120,8 @@ export function buildScheduledAcquirers(options: {
     // `worker_task_args` (`--create-pr --auto-review`) applies only when the
     // schedule opts in, and off/omitted runs get `--no-git` instead.
     automationArgs: (automation) => automationTaskArgs(automation, fleetTaskArgs(config)),
+    harnessBlockedUntil: (automation) =>
+      automationHarnessBlockedUntil(config, workspaceDir, automation),
     resolveContext: async (automation) => {
       const repo = automation.repo
         ? findRepo(config, automation.repo)
@@ -141,6 +144,8 @@ export function buildScheduledAcquirers(options: {
   const estimations = new EstimationAcquirer({
     estimations: scheduledEstimations(config),
     dbPath,
+    harnessBlockedUntil: (estimation) =>
+      estimationHarnessBlockedUntil(config, workspaceDir, estimation),
     resolveContext: (estimation) =>
       withSupervisorSlot(
         // `config` is the live instance reloads mutate, and the acquirer

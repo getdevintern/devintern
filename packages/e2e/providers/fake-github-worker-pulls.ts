@@ -10,12 +10,15 @@
  *   remote on every request, so a push by the worker is visible at once.
  * - `GET /repos/:o/:r` serves the repository metadata (default branch, push access).
  * - `GET .../collaborators/:login/permission` answers `write` for everyone (the
- *   review author gate only lets people with write access steer a run).
+ *   review author gate only lets people with write access steer a run), `read`
+ *   for {@link readOnlyLogins}, and the HTTP error set in
+ *   {@link permissionStatus}.
  * - `GET .../commits/<base>/status|check-runs` answer empty (the CI-permission probe).
  * - `GET .../pulls/7/reviews` and `.../pulls/7/comments` serve reviews and
  *   inline review comments the test adds with {@link addReview} and
  *   {@link addReviewComment}; `POST .../comments/:id/replies` and the review
  *   comment / issue comment `reactions` routes record the worker's answers.
+ *   The review list carries an ETag, so an unchanged list revalidates as 304.
  *
  * CI state for the worker's CI-repair loop is set per head SHA with
  * {@link failCommitStatus} and {@link failWorkflowRun}; it serves the combined
@@ -31,6 +34,7 @@
  */
 
 import { FAKE_GITHUB_LOGIN, FakeGitHubPulls } from "./fake-github-pulls";
+import type { FakeGitHubPullsRequest } from "./fake-github-pulls";
 
 /** A review submitted on the PR. */
 export interface FakeReview {
@@ -91,6 +95,14 @@ export interface FakeFeedIssueComment {
 /** Login of the human reviewer the tests act as; never the token's user. */
 export const FAKE_REVIEWER_LOGIN = "e2e-reviewer";
 
+/** Author of a review or comment; GitHub reports Apps as `Bot` with a `[bot]` login. */
+export interface FakeAuthor {
+  login: string;
+  type: "User" | "Bot";
+}
+
+const REVIEWER: FakeAuthor = { login: FAKE_REVIEWER_LOGIN, type: "User" };
+
 export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
   reviews: FakeReview[] = [];
   reviewComments: FakeReviewComment[] = [];
@@ -107,6 +119,8 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
   prAuthor: string | undefined;
   /** Logins whose collaborator permission is `read` instead of `write`. */
   readOnlyLogins = new Set<string>();
+  /** Logins whose permission lookup fails with this HTTP status (404, 502, …). */
+  permissionStatus = new Map<string, number>();
   /** Logins whose collaborator permission was probed, in request order. */
   permissionProbes: string[] = [];
   private readonly failedStatuses = new Map<string, FakeFailedStatus[]>();
@@ -131,21 +145,34 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
     });
   }
 
-  /** Submit a review by the human reviewer. */
-  addReview(state: FakeReview["state"], body: string): FakeReview {
+  /** Submit a review, by default as the human reviewer. */
+  addReview(
+    state: FakeReview["state"],
+    body: string,
+    author: FakeAuthor = REVIEWER,
+    submittedAt = new Date().toISOString(),
+  ): FakeReview {
     const review: FakeReview = {
       id: this.nextId++,
       state,
       body,
-      user: { login: FAKE_REVIEWER_LOGIN, type: "User" },
-      submitted_at: new Date().toISOString(),
+      user: { ...author },
+      submitted_at: submittedAt,
     };
     this.reviews.push(review);
     return review;
   }
 
-  /** Add an inline comment by the human reviewer, optionally belonging to `review`. */
-  addReviewComment(body: string, path: string, review?: FakeReview): FakeReviewComment {
+  /**
+   * Add an inline comment, optionally belonging to `review`. The author
+   * defaults to the review's author, else the human reviewer.
+   */
+  addReviewComment(
+    body: string,
+    path: string,
+    review?: FakeReview,
+    author: { login: string; type: string } = review?.user ?? REVIEWER,
+  ): FakeReviewComment {
     const comment: FakeReviewComment = {
       id: this.nextId++,
       body,
@@ -153,7 +180,7 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
       line: 1,
       side: "RIGHT",
       diff_hunk: "@@ -1 +1 @@\n-old\n+new",
-      user: { login: FAKE_REVIEWER_LOGIN, type: "User" },
+      user: { ...author },
       created_at: new Date().toISOString(),
       ...(review ? { pull_request_review_id: review.id } : {}),
     };
@@ -208,6 +235,27 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
     return this.reviewComments.filter((c) => c.user.login === FAKE_GITHUB_LOGIN);
   }
 
+  /** HTTP statuses of the review-list reads, in request order (304 = ETag matched). */
+  reviewListStatuses(): number[] {
+    return this.requests
+      .filter((r) => r.method === "GET" && r.path.endsWith(`/pulls/${this.number}/reviews`))
+      .map((r) => r.status);
+  }
+
+  /** `since` of each review-comment read, in request order (unfiltered reads are skipped). */
+  reviewCommentCursors(): string[] {
+    return this.requests
+      .filter((r) => r.method === "GET" && r.path.endsWith(`/pulls/${this.number}/comments`))
+      .flatMap((r) => new URLSearchParams(r.query).get("since") ?? []);
+  }
+
+  /** A permission-lookup 404 the test configured is not an unknown route. */
+  protected override isExpected404(entry: FakeGitHubPullsRequest): boolean {
+    const login = /\/collaborators\/(.+)\/permission$/.exec(entry.path)?.[1];
+    if (login && this.permissionStatus.get(login) === 404) return true;
+    return super.isExpected404(entry);
+  }
+
   protected override extraRoute(
     request: Request,
     rest: string,
@@ -247,7 +295,7 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
     if (ci) return ci;
     const pull = `/pulls/${this.number}`;
     if (method === "GET" && rest === "/pulls") return this.listPulls(url);
-    if (method === "GET" && rest === `${pull}/reviews`) return pageOf(this.reviews, url);
+    if (method === "GET" && rest === `${pull}/reviews`) return this.listReviews(request, url);
     if (method === "GET" && rest === `${pull}/comments`) return this.listReviewComments(url);
     const reply = new RegExp(`^${pull}/comments/(\\d+)/replies$`).exec(rest);
     if (method === "POST" && reply) return this.reply(Number(reply[1]), body);
@@ -264,12 +312,20 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
     return undefined;
   }
 
-  /** `GET collaborators/:login/permission`: `write` unless the login is in {@link readOnlyLogins}. */
+  /**
+   * `GET collaborators/:login/permission`: the {@link permissionStatus} error
+   * when set, else `read` for {@link readOnlyLogins} and `write` for the rest.
+   */
   private permissionRoute(request: Request, rest: string): Response | undefined {
     const collaborator = /^\/collaborators\/([^/]+)\/permission$/.exec(rest);
     if (request.method !== "GET" || !collaborator) return undefined;
     const login = decodeURIComponent(collaborator[1]!);
     this.permissionProbes.push(login);
+    const status = this.permissionStatus.get(login);
+    if (status !== undefined) {
+      const message = status === 404 ? "Not Found" : "Server Error";
+      return Response.json({ message }, { status });
+    }
     const level = this.readOnlyLogins.has(login) ? "read" : "write";
     return Response.json({ permission: level, role_name: level });
   }
@@ -468,6 +524,12 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
       author_association: "OWNER",
       user: { login: FAKE_GITHUB_LOGIN },
     };
+  }
+
+  /** Later pages stay empty; an unchanged list revalidates as 304. */
+  private listReviews(request: Request, url: URL): Response {
+    const first = Number(url.searchParams.get("page") ?? "1") <= 1;
+    return withEtag(request, first ? this.reviews : []);
   }
 
   private listReviewComments(url: URL): Response {
