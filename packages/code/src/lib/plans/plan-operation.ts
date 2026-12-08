@@ -51,11 +51,15 @@ export const WRITES: PlanOperationHints = {
   idempotent: false,
 };
 
+/** What a handler knows about a refusal that the input alone does not say. */
+export type PlanRefusal = Pick<StepSubject, "missing" | "refusedBy">;
+
 /** A refusal the caller can branch on; anything else a handler throws is a bug or an I/O fault. */
 export class PlanOperationError extends Error {
   constructor(
     readonly code: ErrorCode,
     message: string,
+    readonly subject: PlanRefusal = {},
   ) {
     super(message);
     this.name = "PlanOperationError";
@@ -63,10 +67,14 @@ export class PlanOperationError extends Error {
 }
 
 /** What the next steps of a failed operation refer to, the same on every surface. */
-export function planStepSubject(input: Record<string, unknown>): StepSubject {
+export function planStepSubject(
+  input: Record<string, unknown>,
+  error: PlanOperationError,
+): StepSubject {
   return {
     missing: "plan",
     ...(typeof input.planId === "string" ? { planId: input.planId } : {}),
+    ...error.subject,
   };
 }
 
@@ -91,7 +99,7 @@ export interface PlanOperation {
 }
 
 /** Raise one of the operation's declared error codes. */
-type Fail<Code extends ErrorCode> = (code: Code, message: string) => never;
+type Fail<Code extends ErrorCode> = (code: Code, message: string, subject?: PlanRefusal) => never;
 
 /**
  * Define an operation with its input typed from `inputShape`, and with `fail`
@@ -115,8 +123,8 @@ export function definePlanOperation<
   ) => object | Promise<object>;
 }): PlanOperation {
   const { run, ...described } = definition;
-  const fail: Fail<Code> = (code, message) => {
-    throw new PlanOperationError(code, message);
+  const fail: Fail<Code> = (code, message, subject) => {
+    throw new PlanOperationError(code, message, subject);
   };
   return {
     ...described,

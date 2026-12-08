@@ -38,6 +38,14 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Route parity for active, completed, and cancelled plans.
 - Last reviewed: 2026-12-07
 
+### CLI plan actions: `worker plans propose`, `enqueue`, and `wait`
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/orchestrator-plan-lifecycle.test.ts` (`bun run --filter @devintern/e2e test`): `propose --file`, `wait` refused on a draft with its next steps, a mistyped action, `enqueue` behind a leading `--workspace` with `allow_direct_delegation = false`, `wait` timing out and then returning `completed` with the report, and `instruct` refused on the completed plan
+- Missing: `pause`, `resume`, `cancel`, `questions`, and `answer` through the CLI, and `--file -` (unit tests only).
+- Last reviewed: 2026-12-08
+
 ## Backlog
 
 Priority numbers are the global ranking from the

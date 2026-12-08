@@ -121,6 +121,7 @@ const enqueueOperation = definePlanOperation({
             ? "invalid_arguments"
             : "unexpected_error",
         outcome.error,
+        outcome.code === "invalid" ? { refusedBy: "plan_state" } : {},
       );
     }
     return {
@@ -196,7 +197,11 @@ const cancelOperation = definePlanOperation({
   run: ({ planId, reason }, { workspaceDir }, fail) => {
     const outcome = cancelPlan(workspaceDir, planId, OPERATOR_ACTOR, reason?.trim() || undefined);
     if (!outcome.ok) {
-      return fail(outcome.code === "not_found" ? "not_found" : "invalid_arguments", outcome.error);
+      return fail(
+        outcome.code === "not_found" ? "not_found" : "invalid_arguments",
+        outcome.error,
+        outcome.code === "not_cancellable" ? { refusedBy: "plan_state" } : {},
+      );
     }
     return {
       planId: outcome.plan.id,
@@ -226,6 +231,9 @@ function pauseOperation(paused: boolean): PlanOperation {
         return fail(
           outcome.code === "not_found" ? "not_found" : "invalid_arguments",
           outcome.error,
+          outcome.code === "not_active"
+            ? { refusedBy: outcome.status === "draft" ? "draft_plan" : "plan_state" }
+            : {},
         );
       }
       return { planId, paused, changed: outcome.changed };

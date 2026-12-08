@@ -1,11 +1,15 @@
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
 import { PlanStore } from "../src/lib/state/plans";
 import { runWorkerReadCommand } from "../src/lib/worker/dashboard-read-cli";
-import { runWorkerPlanAction } from "../src/lib/worker/plans-command";
+import {
+  reportUnknownPlanAction,
+  routePlansArgs,
+  runWorkerPlanAction,
+} from "../src/lib/worker/plans-command";
 import type { PlanActionName } from "../src/lib/worker/plans-command";
 import { workspaceConfigPath, workspaceDbPath } from "../src/lib/workspace/paths";
 
@@ -157,10 +161,26 @@ describe("devintern worker plans actions", () => {
     expect((await json("resume", [planId])).body).toEqual({ planId, paused: false, changed: true });
   });
 
-  test("pause and resume refuse a draft", async () => {
+  test("pause and resume refuse a draft and point at it and at enqueue", async () => {
     const planId = await draft();
-    await expectFailure("pause", [planId], "invalid_arguments", ["help"]);
-    await expectFailure("resume", [planId], "invalid_arguments", ["help"]);
+    const steps = ["show-plan", "enqueue", "help"];
+    const body = await expectFailure("pause", [planId], "invalid_arguments", steps);
+    expect(body.nextSteps[1].command).toStartWith(
+      `devintern worker plans enqueue ${planId} --json`,
+    );
+    await expectFailure("resume", [planId], "invalid_arguments", steps);
+    await expectFailure("instruct", [planId, "--message", "retry a"], "conflict", [
+      "show-plan",
+      "enqueue",
+    ]);
+  });
+
+  test("a settled plan refusal points at the plan, not at enqueue", async () => {
+    const planId = await activePlan();
+    store((plans) => plans.transition(planId, ["active"], "completed"));
+    for (const action of ["pause", "cancel"] as const) {
+      await expectFailure(action, [planId], "invalid_arguments", ["show-plan", "help"]);
+    }
   });
 
   test("cancel withdraws pending tasks and records the reason", async () => {
@@ -197,7 +217,12 @@ describe("devintern worker plans actions", () => {
 
   test("wait caps the timeout and rejects a bad one or a draft", async () => {
     const planId = await draft();
-    await expectFailure("wait", [planId], "invalid_arguments", ["help"]);
+    const refused = await expectFailure("wait", [planId], "invalid_arguments", [
+      "show-plan",
+      "enqueue",
+      "help",
+    ]);
+    expect(refused.message).toContain(`enqueue_plan, or devintern worker plans enqueue ${planId}`);
     const bad = await expectFailure("wait", [planId, "--timeout", "0"], "invalid_arguments", [
       "help",
     ]);
@@ -234,6 +259,19 @@ describe("devintern worker plans actions", () => {
     await expectFailure("answer", args, "conflict", ["show-plan"]);
   });
 
+  test("an unknown question on an existing plan points at its questions", async () => {
+    const planId = await activePlan();
+    const body = await expectFailure("answer", [planId, "999", "--answer", "linear"], "not_found", [
+      "list-plan-questions",
+    ]);
+    expect(body.nextSteps[0].command).toStartWith(
+      `devintern worker plans questions ${planId} --status all --json`,
+    );
+    await expectFailure("answer", ["plan_missing", "999", "--answer", "x"], "not_found", [
+      "list-plans",
+    ]);
+  });
+
   test("instruct records the message for an active plan", async () => {
     const planId = await activePlan();
     const { body } = await json("instruct", [planId, "--message", "retry a"]);
@@ -249,6 +287,78 @@ describe("devintern worker plans actions", () => {
   test("a missing workspace is no_workspace", async () => {
     rmSync(workspaceConfigPath(dir));
     await expectFailure("enqueue", ["plan_missing"], "no_workspace", ["scaffold"]);
+  });
+
+  test("an explicit --workspace file that is not a workspace.toml touches nothing", async () => {
+    const other = mkdtempSync(join(tmpdir(), "worker-plans-other-"));
+    try {
+      const file = join(other, "other.toml");
+      writeFileSync(file, WORKSPACE_TOML);
+      // Also with a real workspace.toml next to it, which must not stand in.
+      for (const sibling of [false, true]) {
+        if (sibling) writeFileSync(workspaceConfigPath(other), WORKSPACE_TOML);
+        const stdout: string[] = [];
+        const exitCode = await runWorkerPlanAction(
+          "propose",
+          ["--file", "-", "--json", "--workspace", file],
+          {
+            log: (message) => stdout.push(message),
+            error: () => {},
+            readStdin: () => JSON.stringify(PLAN),
+          },
+        );
+        expect(exitCode).toBe(1);
+        expect(JSON.parse(stdout[0]!)).toMatchObject({
+          errorCode: "no_workspace",
+          message: `${file} is not a workspace.toml.`,
+        });
+        expect(existsSync(workspaceDbPath(other))).toBe(false);
+      }
+    } finally {
+      rmSync(other, { recursive: true, force: true });
+    }
+  });
+
+  test("the subcommand is found after leading flags", () => {
+    expect(routePlansArgs(["--json", "enqueue", "plan_1"])).toEqual({
+      kind: "action",
+      name: "enqueue",
+      args: ["--json", "plan_1"],
+    });
+    expect(routePlansArgs(["--workspace", "show", "--json", "enqueue", "plan_1"])).toEqual({
+      kind: "action",
+      name: "enqueue",
+      args: ["--workspace", "show", "--json", "plan_1"],
+    });
+    expect(routePlansArgs([`--workspace=${dir}`, "--status", "all", "questions", "p"])).toEqual({
+      kind: "action",
+      name: "questions",
+      args: [`--workspace=${dir}`, "--status", "all", "p"],
+    });
+    expect(routePlansArgs(["--json", "show", "plan_1"])).toEqual({
+      kind: "read",
+      args: ["show", "--json", "plan_1"],
+    });
+    for (const args of [[], ["--json"], ["--status", "draft", "--workspace", dir], ["-h"]]) {
+      expect(routePlansArgs(args)).toEqual({ kind: "read", args });
+    }
+  });
+
+  test("a mistyped subcommand is a coded failure naming the valid ones", () => {
+    const route = routePlansArgs(["enque", "plan_1", "--json"]);
+    if (route.kind !== "unknown") throw new Error(route.kind);
+    const stdout: string[] = [];
+    const exitCode = reportUnknownPlanAction(route.name, route.args, {
+      log: (message) => stdout.push(message),
+      error: () => {},
+    });
+    expect(exitCode).toBe(1);
+    expect(stdout).toHaveLength(1);
+    const body = JSON.parse(stdout[0]!);
+    expect(body.errorCode).toBe("invalid_arguments");
+    expect(body.message).toContain('"enque"');
+    expect(body.message).toContain("show, propose, enqueue, pause, resume, cancel, wait");
+    expect(body.nextSteps).toMatchObject([{ command: "devintern worker plans --help" }]);
   });
 
   test("without --json a failure goes to stderr only", async () => {

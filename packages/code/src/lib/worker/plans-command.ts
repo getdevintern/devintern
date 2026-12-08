@@ -12,12 +12,12 @@
  * tool), 1 on failure.
  */
 
-import { existsSync, readFileSync } from "fs";
+import { existsSync, readFileSync, statSync } from "fs";
 import { dirname, join, resolve } from "path";
 import { parseArgs } from "util";
 import { z } from "zod";
 
-import { reportCommandFailure, stepContextFor } from "../cli/command-failure";
+import { rawWorkspaceFlag, reportCommandFailure, stepContextFor } from "../cli/command-failure";
 import type { CommandFailure, FailureSinks } from "../cli/command-failure";
 import { workerCommand } from "../cli/error-codes";
 import type { StepContext } from "../cli/error-codes";
@@ -259,8 +259,42 @@ const PLAN_ACTIONS = {
 export type PlanActionName = keyof typeof PLAN_ACTIONS;
 
 /** Whether `name` is a `worker plans` subcommand handled here. */
-export function isPlanAction(name: string | undefined): name is PlanActionName {
+function isPlanAction(name: string | undefined): name is PlanActionName {
   return name !== undefined && Object.hasOwn(PLAN_ACTIONS, name);
+}
+
+/** Where `devintern worker plans <args>` goes. */
+export type PlansRoute =
+  | { kind: "action"; name: PlanActionName; args: string[] }
+  | { kind: "read"; args: string[] }
+  | { kind: "unknown"; name: string; args: string[] };
+
+/** Flags that take a value, so the value is not mistaken for the subcommand. */
+const VALUE_FLAGS = [
+  "workspace",
+  "file",
+  ...Object.values(PLAN_ACTIONS).flatMap((action) => Object.keys(action.flags)),
+];
+
+/**
+ * Find the subcommand: the first positional, whatever flags precede it. `show`
+ * and no subcommand are read commands, which expect `show` first.
+ */
+export function routePlansArgs(args: string[]): PlansRoute {
+  const { tokens } = parseArgs({
+    args,
+    strict: false,
+    tokens: true,
+    options: Object.fromEntries(VALUE_FLAGS.map((flag) => [flag, { type: "string" as const }])),
+  });
+  const found = tokens.find((token) => token.kind === "positional");
+  if (!found) return { kind: "read", args };
+  const name = found.value;
+  const rest = args.filter((_, index) => index !== found.index);
+  if (name === "show") return { kind: "read", args: [name, ...rest] };
+  return isPlanAction(name)
+    ? { kind: "action", name, args: rest }
+    : { kind: "unknown", name, args: rest };
 }
 
 /** Help lines listing these subcommands. */
@@ -390,14 +424,78 @@ function inputErrorMessage(action: PlanAction, error: z.ZodError): string {
   return `Invalid input:\n${problems.join("\n")}`;
 }
 
-/** The workspace `--workspace` selects: a `workspace.toml` or its directory. */
-function selectWorkspace(flag: string | undefined): StepContext {
-  const configPath = flag === undefined ? undefined : resolveWorkspaceArgPath(flag);
-  if (configPath) return { workspaceDir: dirname(configPath), configPath };
-  // Nothing there: name the file that was expected, also when a directory was given.
-  const expected =
-    flag === undefined || flag.endsWith(".toml") ? flag : join(flag, "workspace.toml");
-  return stepContextFor(expected);
+/**
+ * The workspace `--workspace` selects (a `workspace.toml` or its directory), or
+ * the default one. `problem` says why there is none to work on.
+ */
+function selectWorkspace(flag: string | undefined): { steps: StepContext; problem?: string } {
+  if (flag === undefined) {
+    const steps = stepContextFor(undefined);
+    return existsSync(steps.configPath)
+      ? { steps }
+      : { steps, problem: `No workspace.toml at ${steps.configPath}.` };
+  }
+  const configPath = resolveWorkspaceArgPath(flag);
+  if (configPath) return { steps: { workspaceDir: dirname(configPath), configPath } };
+  // The handlers only get the directory, so another file there must not stand in.
+  if (statSync(flag, { throwIfNoEntry: false })?.isFile()) {
+    return {
+      steps: stepContextFor(join(dirname(flag), "workspace.toml")),
+      problem: `${resolve(flag)} is not a workspace.toml.`,
+    };
+  }
+  const steps = stepContextFor(flag.endsWith(".toml") ? flag : join(flag, "workspace.toml"));
+  return { steps, problem: `No workspace.toml at ${steps.configPath}.` };
+}
+
+/** Report a `worker plans <name>` that names no subcommand. */
+export function reportUnknownPlanAction(
+  name: string,
+  args: string[],
+  options: WorkerPlanActionOptions = {},
+): number {
+  const valid = ["show", ...Object.keys(PLAN_ACTIONS)].join(", ");
+  return reportInvalidArguments(
+    `Unknown plans action "${name}". Valid actions: ${valid}.`,
+    "worker plans",
+    failureSinks(args, options),
+    stepContextFor(rawWorkspaceFlag(args)),
+  );
+}
+
+function failureSinks(args: string[], options: WorkerPlanActionOptions): FailureSinks {
+  return {
+    json: args.includes("--json"),
+    log: options.log ?? ((message: string) => writeStdout(`${message}\n`)),
+    error: options.error ?? ((message: string) => writeStderr(`${message}\n`)),
+  };
+}
+
+/** The delegation commands' failure object, plus the MCP tools' `message`. */
+function reportPlanFailure(
+  failure: CommandFailure,
+  sinks: FailureSinks,
+  steps: StepContext,
+): number {
+  return reportCommandFailure({ ...failure, fields: { message: failure.message } }, sinks, steps);
+}
+
+function reportInvalidArguments(
+  message: string,
+  command: string,
+  sinks: FailureSinks,
+  steps: StepContext,
+): number {
+  return reportPlanFailure(
+    {
+      code: "invalid_arguments",
+      message,
+      hints: [`   Run \`devintern ${command} --help\` for usage.`],
+      subject: { command },
+    },
+    sinks,
+    steps,
+  );
 }
 
 /**
@@ -413,11 +511,10 @@ export async function runWorkerPlanAction(
   args: string[],
   options: WorkerPlanActionOptions = {},
 ): Promise<number> {
-  const log = options.log ?? ((message: string) => writeStdout(`${message}\n`));
-  const error = options.error ?? ((message: string) => writeStderr(`${message}\n`));
+  const sinks = failureSinks(args, options);
+  const { log, error } = sinks;
   const action: PlanAction = PLAN_ACTIONS[name];
   const operation = operationNamed(action.operation);
-  const sinks: FailureSinks = { json: args.includes("--json"), log, error };
   const command = `worker plans ${name}`;
 
   const parsed = parseActionArgs(action, args);
@@ -425,22 +522,13 @@ export async function runWorkerPlanAction(
     log(actionHelp(action, operation));
     return 0;
   }
-  const steps = selectWorkspace(parsed.kind === "run" ? parsed.workspace : undefined);
-  /** The delegation commands' failure object, plus the MCP tools' `message`. */
-  const fail = (failure: CommandFailure): number =>
-    reportCommandFailure({ ...failure, fields: { message: failure.message } }, sinks, steps);
+  const { steps, problem } = selectWorkspace(parsed.kind === "run" ? parsed.workspace : undefined);
+  const fail = (failure: CommandFailure): number => reportPlanFailure(failure, sinks, steps);
   const invalid = (message: string): number =>
-    fail({
-      code: "invalid_arguments",
-      message,
-      hints: [`   Run \`devintern ${command} --help\` for usage.`],
-      subject: { command },
-    });
+    reportInvalidArguments(message, command, sinks, steps);
 
   if (parsed.kind === "error") return invalid(parsed.message);
-  if (!existsSync(steps.configPath)) {
-    return fail({ code: "no_workspace", message: `No workspace.toml at ${steps.configPath}.` });
-  }
+  if (problem) return fail({ code: "no_workspace", message: problem });
   let raw = parsed.input;
   if (parsed.file) {
     const read = readInputFile(parsed.file, options.readStdin ?? (() => readFileSync(0, "utf8")));
@@ -472,7 +560,7 @@ export async function runWorkerPlanAction(
       return fail({
         code: thrown.code,
         message: thrown.message,
-        subject: { ...planStepSubject(input.data), command },
+        subject: { ...planStepSubject(input.data, thrown), command },
       });
     }
     return fail({ code: "unexpected_error", message: (thrown as Error).message });

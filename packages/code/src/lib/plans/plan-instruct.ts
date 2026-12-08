@@ -8,6 +8,7 @@
 import { z } from "zod";
 
 import { PlanStore } from "../state/plans";
+import type { PlanStatus } from "../state/plans";
 import type { PlanInstruction } from "../state/plan-supervision";
 import { workspaceDbPath } from "../workspace/paths";
 import { getPlanSupervisor } from "./plan-supervisor-registry";
@@ -28,7 +29,8 @@ const InstructionBody = z.object({ message: InstructionMessage });
 /** Result of {@link instructPlanSupervisor}. */
 export type InstructOutcome =
   | { ok: true; instruction: PlanInstruction }
-  | { ok: false; code: "not_found" | "not_active" | "paused" | "invalid"; error: string };
+  | { ok: false; code: "not_found" | "paused" | "invalid"; error: string }
+  | { ok: false; code: "not_active"; status: PlanStatus; error: string };
 
 /**
  * Record an instruction for a plan's supervisor and ask for a pass.
@@ -55,6 +57,7 @@ export function instructPlanSupervisor(
       return {
         ok: false,
         code: "not_active",
+        status: plan.status,
         error: `plan ${planId} is ${plan.status}; only an active plan can be instructed${hint}`,
       };
     }

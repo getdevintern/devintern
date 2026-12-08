@@ -7,7 +7,7 @@
 import { InjectedTaskStore } from "../state/injected-tasks";
 import type { PlanQuestion } from "../state/plan-supervision";
 import { PlanStore } from "../state/plans";
-import type { Plan } from "../state/plans";
+import type { Plan, PlanStatus } from "../state/plans";
 import { workspaceDbPath } from "../workspace/paths";
 import {
   resolvePlanBlockedNotification,
@@ -22,7 +22,8 @@ export const MAX_ANSWER_CHARS = 2_000;
 /** Result of {@link setPlanPaused}. */
 export type PauseOutcome =
   | { ok: true; plan: Plan; paused: boolean; changed: boolean }
-  | { ok: false; code: "not_found" | "not_active"; error: string };
+  | { ok: false; code: "not_found"; error: string }
+  | { ok: false; code: "not_active"; status: PlanStatus; error: string };
 
 /**
  * Pause or resume a plan's supervisor. A paused plan gets no retries and no
@@ -45,6 +46,7 @@ export function setPlanPaused(
       return {
         ok: false,
         code: "not_active",
+        status: plan.status,
         error: `plan ${planId} is ${plan.status}; only an active plan can be paused or resumed`,
       };
     }
@@ -60,7 +62,13 @@ export function setPlanPaused(
 /** Result of {@link answerPlanQuestion}. */
 export type AnswerOutcome =
   | { ok: true; question: PlanQuestion }
-  | { ok: false; code: "not_found" | "not_open" | "invalid"; error: string };
+  | {
+      ok: false;
+      code: "not_found" | "not_open" | "invalid";
+      error: string;
+      /** The plan exists; only the question does not. */
+      questionMissing?: boolean;
+    };
 
 /**
  * Answer an open question. The answer goes to the next supervisor turn,
@@ -97,6 +105,7 @@ export function answerPlanQuestion(
         ok: false,
         code: "not_found",
         error: `question ${questionId} not found on ${planId}`,
+        questionMissing: plans.get(planId) !== null,
       };
     }
     const accepted = isPlainAcceptance(existing, text);

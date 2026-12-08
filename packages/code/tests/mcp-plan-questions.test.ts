@@ -199,7 +199,11 @@ describe("wait_for_plan", () => {
     if (!draft.ok) throw new Error("draft");
     const result = await call("wait_for_plan", { planId: draft.plan.id, timeoutSeconds: 1 });
     expect(result.isError).toBe(true);
-    expect(result.structuredContent).toMatchObject({ errorCode: "invalid_arguments" });
+    expect(result.structuredContent).toMatchObject({
+      errorCode: "invalid_arguments",
+      message: expect.stringContaining(`devintern worker plans enqueue ${draft.plan.id}`),
+      nextSteps: [{ id: "show-plan" }, { id: "enqueue" }],
+    });
   });
 });
 
@@ -262,7 +266,15 @@ describe("question routing", () => {
     const planId = activePlan();
     expect((await call("list_plan_questions", { planId: "plan_abc123" })).isError).toBe(true);
     const missing = await call("answer_plan_question", { planId, questionId: 999, answer: "x" });
-    expect(missing.structuredContent).toMatchObject({ errorCode: "not_found" });
+    expect(missing.structuredContent).toMatchObject({
+      errorCode: "not_found",
+      nextSteps: [
+        {
+          id: "list-plan-questions",
+          command: expect.stringContaining(`plans questions ${planId} --status all`),
+        },
+      ],
+    });
     const empty = await client
       .callTool({
         name: "answer_plan_question",
