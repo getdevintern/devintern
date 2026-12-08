@@ -24,6 +24,7 @@ import { buildWorkerDoctorReport } from "../src/lib/observability/readiness-json
 import { collectWorkerDoctorChecks } from "../src/lib/observability/worker-readiness";
 import type { WorkerDoctorDeps } from "../src/lib/observability/worker-readiness";
 import { workspaceConfigPath } from "../src/lib/workspace/paths";
+import { registerManualCheckout } from "../src/lib/workspace/register-checkout";
 
 const CONNECT_CHOICE = "Enter 1 or 2 [1]: ";
 const REAUTHORIZE = "Authorize Linear again? [Y/n]: ";
@@ -64,6 +65,16 @@ afterEach(() => {
   }
   rmSync(root, { recursive: true, force: true });
 });
+
+/** `devintern init` for this checkout: the key lands in `env/<repo>.env` only. */
+async function saveCheckoutKey(): Promise<void> {
+  const registered = await registerManualCheckout(
+    repoDir,
+    "TASK_TRACKER=linear\nLINEAR_API_KEY=lin_api_saved\nLINEAR_DEFAULT_TEAM_KEY=ENG\n",
+    () => {},
+  );
+  expect(registered.ok).toBe(true);
+}
 
 function connectStoredCredential(
   options: { team?: string; needsReauth?: boolean } = {},
@@ -314,6 +325,52 @@ describe("worker init wizard with Linear", () => {
     expect(attempts).toBe(2);
   });
 
+  test("a key saved by devintern init is reused without a credential question", async () => {
+    await saveCheckoutKey();
+    expect(readFileSync(workspaceConfigPath(workspaceDir), "utf8")).toContain('"linear"');
+
+    const result = await runWorkerInit(wizard([]));
+
+    expect(result.ok).toBe(true);
+    expect(askedForCredential()).toEqual([]);
+    expect(connects.filter((c) => !c.linearApiKey)).toEqual([]);
+    expect(workspaceEnv()).toContain("LINEAR_API_KEY=lin_api_saved");
+    expect(workspaceEnv()).toContain("LINEAR_DEFAULT_TEAM_KEY=ENG");
+  });
+
+  test("a saved key is reused when the workspace .env only names Linear", async () => {
+    await saveCheckoutKey();
+    writeFileSync(path.join(workspaceDir, ".env"), "TASK_TRACKER=linear\n");
+    await runWorkerInit(wizard([]));
+    expect(askedForCredential()).toEqual([]);
+    expect(workspaceEnv()).toContain("LINEAR_API_KEY=lin_api_saved");
+    expect(workspaceEnv()).toContain("LINEAR_DEFAULT_TEAM_KEY=ENG");
+  });
+
+  test.each([
+    ["working", false],
+    ["revoked", true],
+  ])("a %s OAuth connection wins over the saved key", async (_name, needsReauth) => {
+    await saveCheckoutKey();
+    await connectStoredCredential({ needsReauth });
+    await runWorkerInit(wizard([]));
+    expect(askedForCredential()).toEqual([]);
+    expect(questions.includes(REAUTHORIZE)).toBe(needsReauth);
+    expect(connects.filter((c) => c.linearApiKey)).toEqual([]);
+  });
+
+  test("Linear teams do not take the checkout's key", async () => {
+    await saveCheckoutKey();
+    const configPath = workspaceConfigPath(workspaceDir);
+    writeFileSync(
+      configPath,
+      `${readFileSync(configPath, "utf8")}\n[[teams]]\nname = "a"\ntracker = "linear"\ntask_query = "q"\n`,
+    );
+    await runWorkerInit(wizard([]));
+    expect(askedForCredential()).toEqual([]);
+    expect(workspaceEnv()).not.toMatch(/^LINEAR_API_KEY=/m);
+  });
+
   test("a saved Linear setup without a credential offers to connect", async () => {
     mkdirSync(workspaceDir, { recursive: true });
     writeFileSync(path.join(workspaceDir, ".env"), "TASK_TRACKER=linear\n");
@@ -426,6 +483,31 @@ describe("worker init --non-interactive with Linear and no API key", () => {
     const ids = report.nextSteps.map((s) => s.id);
     expect(ids.indexOf("sign-in")).toBeGreaterThanOrEqual(0);
     expect(ids.indexOf("linear_authorize")).toBeGreaterThan(ids.indexOf("sign-in"));
+  });
+
+  test.each([
+    ["with the relay", {}],
+    ["with --no-relay", { noRelay: true }],
+    ["without --tracker", { tracker: undefined }],
+  ])("reuses a key saved by devintern init %s", async (_name, args) => {
+    await saveCheckoutKey();
+    const report = await runNonInteractiveWorkerInit(
+      { tracker: "linear", repoFromCwd: true, json: true, yes: true, ...args },
+      {
+        cwd: repoDir,
+        workspaceDir,
+        processEnv: {},
+        probe: async () => {},
+        githubCliToken: () => null,
+        checkServiceManager: async () => ({ available: true }),
+        doctor: { ...doctorStubs(), probeCredentials: async () => {} },
+      },
+    );
+    expect(report.result).toBe("success");
+    expect(report.nextSteps.map((s) => s.id)).not.toContain("linear_authorize");
+    const env = readFileSync(path.join(workspaceDir, ".env"), "utf8");
+    expect(env).toContain("LINEAR_API_KEY=lin_api_saved");
+    expect(env).toContain("LINEAR_DEFAULT_TEAM_KEY=ENG");
   });
 
   test("an OAuth connection satisfies setup without an API key", async () => {
