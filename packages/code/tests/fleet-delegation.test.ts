@@ -77,12 +77,14 @@ describe("fleet delegation wiring", () => {
   const runTask = async (
     key: string,
     _args?: string[],
-    opts?: { env: Record<string, string | undefined> },
+    opts?: { env: Record<string, string | undefined>; signal?: AbortSignal },
   ) => {
     runs.push(key);
     runEnvs.push(opts?.env ?? {});
-    await finishRun.promise;
-    return runTaskResult;
+    // Like the real runner: an aborted signal ends the child as `interrupted`.
+    const aborted = Promise.withResolvers<"interrupted">();
+    opts?.signal?.addEventListener("abort", () => aborted.resolve("interrupted"));
+    return Promise.race([finishRun.promise.then(() => runTaskResult), aborted.promise]);
   };
 
   beforeEach(async () => {
@@ -311,6 +313,34 @@ describe("fleet delegation wiring", () => {
     await Promise.all([first, second]);
     expect(runs).toEqual(["ENG-1"]);
     expect(worktrees).toEqual(["ENG-1"]);
+  });
+
+  test.each([
+    [undefined, "Stopped. No pull request was opened."],
+    [
+      "https://github.com/acme/api/pull/4",
+      "Stopped. The existing pull request was left as is: https://github.com/acme/api/pull/4",
+    ],
+  ])("stop cancels a running delegated run (earlier PR: %s)", async (prUrl, body) => {
+    const { handlers } = setup();
+    const records = new RunStore(state.dbPath);
+    if (prUrl) {
+      records.finishRun(
+        records.createRun({ origin: "task", taskKey: "ENG-1", prUrl }),
+        "succeeded",
+      );
+    }
+    const delegated = delegate(handlers);
+    await Bun.sleep(20);
+    const runId = records.createRun({ origin: "task", taskKey: "ENG-1" });
+
+    await handlers.promptTask(envelope("task.prompted"));
+    await delegated;
+
+    expect(records.getRun(runId)?.status).toBe("abandoned");
+    expect(activities.map((activity) => activity.type)).toEqual(["thought", "response"]);
+    expect(activities.at(-1)?.body).toBe(body);
+    records.close();
   });
 
   test("a reply reaches the registered open GitLab merge request", async () => {

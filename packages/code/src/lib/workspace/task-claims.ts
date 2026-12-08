@@ -11,6 +11,10 @@ export interface TaskClaim {
   source: string;
   /** Whether the task process has been started. */
   started: boolean;
+  /** Stop the task process like `worker cancel` does; set once it has started. */
+  stop?: () => void;
+  /** Resolves when the claim is released, with the run over either way. */
+  released: Promise<void>;
 }
 
 const claims = new Map<string, TaskClaim>();
@@ -27,9 +31,14 @@ export function claimTask(
 ): { claim: TaskClaim; release: () => void } | null {
   const key = prefix(workspaceDir, team) + taskKey;
   if (claims.has(key)) return null;
-  const claim: TaskClaim = { source, started: false };
+  const { promise: released, resolve } = Promise.withResolvers<void>();
+  const claim: TaskClaim = { source, started: false, released };
   claims.set(key, claim);
-  return { claim, release: () => void claims.delete(key) };
+  const release = () => {
+    claims.delete(key);
+    resolve();
+  };
+  return { claim, release };
 }
 
 export function findTaskClaim(

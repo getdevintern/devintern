@@ -102,7 +102,8 @@ Delegation needs the [OAuth connection](#connect-with-oauth-recommended), which 
 - Mentioning DevIntern on an issue that is not delegated to it starts nothing.
 - If the issue gets a new agent session (for example from a mention) while DevIntern is still working on it, the earlier session is closed and progress continues in the new one.
 - Reply in the agent session to change DevIntern's open GitHub pull request or GitLab merge request for the issue. A reply sent during a run is applied after it. Anyone who can reply in the session can request changes, without needing GitHub or GitLab access.
-- Stopping the session cancels delegated work that has not started; a run already in progress finishes. If the issue also matches `task_query`, remove the label too, or the worker still picks it up.
+- Stopping the session cancels delegated work, including a run in progress: nothing more is pushed, no pull request is opened, and an existing one is left as is. The issue gets the usual comment saying processing was interrupted. A manual run or a pull request follow-up already under way finishes. If the issue also matches `task_query`, remove the label too, or the worker can pick it up again.
+- Agent guidance set for the workspace or team in Linear is passed to the coding agent (up to 4,000 characters).
 - The first message normally appears within seconds. It can be late while the worker is very busy or retrying earlier relay events.
 
 ## Status mapping

@@ -13,6 +13,7 @@ import {
 import { HarnessUnavailableError } from "../agent/harness-startup";
 import { flushAnalyticsAndExit } from "../cli/bootstrap";
 import { isWorkerTaskProcess, runContext } from "../cli/context";
+import { isShuttingDown } from "../cli/shutdown-state";
 import { getActiveTrackerType } from "../config/project-settings";
 import { readAgentStartFailureStreak } from "../observability/agent-start-health";
 import { flushAnalytics, trackInteractiveTaskRun } from "../observability/analytics";
@@ -42,6 +43,11 @@ export interface TaskAttempt {
  * other errors record tracker feedback and either rethrow (batch) or exit.
  */
 export async function handleTaskFailure(error: unknown, attempt: TaskAttempt): Promise<never> {
+  // A termination signal kills the agent too, so its failure is not the task's.
+  // The shutdown handler reports the interruption and exits; reporting, saving,
+  // or pushing from here would race it.
+  if (isShuttingDown()) return new Promise<never>(() => {});
+
   const { taskKey, taskIndex, totalTasks } = attempt;
   const options = runContext.options;
 

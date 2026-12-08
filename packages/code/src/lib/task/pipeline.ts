@@ -12,7 +12,8 @@ import { resolveAgentEffort, resolveAgentModel } from "../agent/model";
 import { getAgentRuntimeOverrides, setAgentRuntimeOverrides } from "../agent/runtime-overrides";
 import type { AgentRuntimeOverrides } from "../agent/runtime-overrides";
 import { runAgentHarness } from "../agent/run-harness";
-import { reportAgentSessionStarted } from "./agent-session-report";
+import { delegatedRunContext, reportAgentSessionStarted } from "./agent-session-report";
+import { appendLinearGuidance } from "./linear-guidance";
 import { moveToInProgress } from "./in-progress-transition";
 import { runContext } from "../cli/context";
 import { GitHubAppAuth } from "../code-host/github/app-auth";
@@ -934,6 +935,7 @@ async function materializeTaskPrompt(input: {
       retryContext,
     );
   }
+  appendLinearGuidance(outputFile, delegatedRunContext());
   return { taskDir, outputFile, attachmentMap };
 }
 
