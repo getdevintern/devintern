@@ -3,6 +3,10 @@
  * proposal): who asked, and the reply the worker leaves on the PR once the
  * run is done. The reply carries a worker marker, so no mention gate treats
  * it as a request itself.
+ *
+ * A reply written in a Linear agent session travels the same way, with a
+ * `linear:<name>` actor. Its text is not quoted on the PR, so ticket
+ * discussion never leaks into the repository.
  */
 
 import type { DashboardFeedbackTrigger } from "./mention-trigger";
@@ -10,8 +14,21 @@ import type { DashboardFeedbackTrigger } from "./mention-trigger";
 /** Longest quote of the request in the PR reply; the run record keeps the full text. */
 export const MAX_REPLY_QUOTE_CHARS = 500;
 
+/** Actor prefix of a request that came from a Linear agent session. */
+export const LINEAR_ACTOR_PREFIX = "linear:";
+
+/** Where a request was typed, for PR replies and run records. */
+export function feedbackOriginLabel(actor: string | undefined): string {
+  return actor?.startsWith(LINEAR_ACTOR_PREFIX)
+    ? "a Linear agent session"
+    : "the DevIntern dashboard";
+}
+
 /** Who asked, for the PR reply: the dashboard caller without its `dashboard:` prefix. */
 export function feedbackCallerLabel(actor: string | undefined): string {
+  if (actor?.startsWith(LINEAR_ACTOR_PREFIX)) {
+    return `${actor.slice(LINEAR_ACTOR_PREFIX.length)} (Linear)`;
+  }
   if (!actor || actor === "cli") return "the worker owner (CLI)";
   if (actor === "dashboard:local") return "the worker owner (local dashboard)";
   return actor.replace(/^dashboard:/, "");
@@ -44,13 +61,14 @@ export function dashboardFeedbackReply(
   outcome: DashboardFeedbackOutcome,
 ): string {
   const caller = `\`${feedbackCallerLabel(request.actor).replace(/`/g, "'")}\``;
+  const origin = feedbackOriginLabel(request.actor);
   const head =
     outcome === "addressed"
-      ? `Addressed feedback requested from the DevIntern dashboard by ${caller}:`
-      : `The agent made no changes for feedback requested from the DevIntern dashboard by ${caller}:`;
-  return [head, "", quoteRequest(request.body), "", dashboardReplyMarker(request.proposalId)].join(
-    "\n",
-  );
+      ? `Addressed feedback requested from ${origin} by ${caller}`
+      : `The agent made no changes for feedback requested from ${origin} by ${caller}`;
+  const marker = dashboardReplyMarker(request.proposalId);
+  if (request.actor?.startsWith(LINEAR_ACTOR_PREFIX)) return [`${head}.`, "", marker].join("\n");
+  return [`${head}:`, "", quoteRequest(request.body), "", marker].join("\n");
 }
 
 /** One request to run feedback typed in the dashboard through the worker. */

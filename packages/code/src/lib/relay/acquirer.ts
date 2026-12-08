@@ -36,6 +36,8 @@ export type RelayEventType =
   | "pr.review_submitted"
   | "pr.comment_created"
   | "task.changed"
+  | "task.delegated"
+  | "task.prompted"
   | "change.feedback"
   | "change.changed"
   | "ci.changed";
@@ -63,6 +65,8 @@ export interface RelayEnvelope {
     change?: number;
     branch?: string;
     headSha?: string;
+    /** Linear agent session id (`task.delegated`, `task.prompted`). */
+    agentSession?: string;
   };
   deliveryId: string;
   ts: string;
@@ -114,6 +118,16 @@ export interface RelayHandlers {
   ): Promise<boolean | "deferred" | "skipped" | "interrupted">;
   /** Tracker task changed → re-evaluate the matching team/default source. */
   evaluateTask(taskKey: string, trackerSource: string, team?: string): Promise<void>;
+  /**
+   * Called as soon as a `task.delegated` envelope arrives, ahead of anything
+   * queued for the same task: Linear expects the first agent activity within
+   * 10 seconds. Safe to call again on redelivery; never rejects.
+   */
+  acknowledgeDelegation?(envelope: RelayEnvelope): Promise<void>;
+  /** An issue was delegated to the app → run it without the query/label check. */
+  delegateTask?(envelope: RelayEnvelope): Promise<void>;
+  /** A user replied in an agent session → apply it, or say what is possible. */
+  promptTask?(envelope: RelayEnvelope): Promise<void>;
   /** Provider-neutral change hint; implementation must re-fetch authoritative state. */
   reconcileCodeHost?(envelope: RelayEnvelope & { codeHost: RelayCodeHostIdentity }): Promise<void>;
 }
@@ -175,6 +189,10 @@ const MAX_IN_FLIGHT_DISPATCHES = 32;
  * dispatched one after another, in arrival order.
  */
 function subjectKey(envelope: RelayEnvelope): string {
+  // A reply must not wait behind the run it is about.
+  if (envelope.eventType === "task.prompted" && envelope.ref.agentSession) {
+    return `agent-session:${envelope.ref.agentSession}`;
+  }
   if (envelope.repo && envelope.ref.pr !== undefined) {
     return `pr:${envelope.repo.toLowerCase()}#${envelope.ref.pr}`;
   }
@@ -337,7 +355,11 @@ export class RelayAcquirer implements Acquirer {
     this.window.start(envelope.seq);
     const key = subjectKey(envelope);
     const previous = this.subjects.get(key) ?? Promise.resolve();
-    const run = previous.then(() => this.dispatchTracked(envelope));
+    const acknowledged =
+      envelope.eventType === "task.delegated"
+        ? this.options.handlers.acknowledgeDelegation?.(envelope)
+        : undefined;
+    const run = Promise.all([previous, acknowledged]).then(() => this.dispatchTracked(envelope));
     this.subjects.set(key, run);
     this.dispatches.add(run);
     void run.finally(() => {
@@ -563,6 +585,20 @@ export class RelayAcquirer implements Acquirer {
         );
         return;
       }
+      default:
+        await this.runOtherHandler(envelope);
+    }
+  }
+
+  /** Agent session envelopes; anything else is unknown and ignored. */
+  private async runOtherHandler(envelope: RelayEnvelope): Promise<void> {
+    switch (envelope.eventType) {
+      case "task.delegated":
+        await this.options.handlers.delegateTask?.(envelope);
+        return;
+      case "task.prompted":
+        await this.options.handlers.promptTask?.(envelope);
+        return;
       default:
         if (this.options.verbose) {
           console.log(`   [relay] ignoring unknown event type ${envelope.eventType as string}`);

@@ -34,6 +34,8 @@ import { worktreeKeepReason } from "../utils/worktree-keep";
 import { failureFromError } from "../state/run-outcome";
 import type { TrackerDependencyGate } from "./tracker-dependency-gate";
 import type { AgentSelection } from "../agent/selection";
+import { claimTask, tasksClaimedElsewhere } from "./task-claims";
+import type { TaskClaim } from "./task-claims";
 
 /** Cap the description snapshot read from an ad-hoc task file. */
 const MAX_SETUP_FAILURE_DESCRIPTION = 20_000;
@@ -283,9 +285,10 @@ export function createWorkspaceTaskAcquirer(deps: WorkspaceTaskAcquirerDeps): Ta
     team,
     verbose,
   } = deps;
+  const source = team ? `poll:${team.tracker}:${team.name}` : `poll:${config.defaults.tracker}`;
   const unpinnedRunBlocked = unpinnedHarnessGate(deps);
   const execute = createGatedFleetTaskExecutor(deps, {
-    source: team ? `poll:${team.tracker}:${team.name}` : `poll:${config.defaults.tracker}`,
+    source,
     dependencyGate: deps.dependencyGate,
   });
 
@@ -357,7 +360,11 @@ export function createWorkspaceTaskAcquirer(deps: WorkspaceTaskAcquirerDeps): Ta
     isTaskActionedUnchanged: deps.isTaskActionedUnchanged
       ? (task) => deps.isTaskActionedUnchanged!(task.key, task.updated)
       : undefined,
-    heldTaskKeys: deps.heldTaskKeys,
+    heldTaskKeys: () =>
+      new Set([
+        ...(deps.heldTaskKeys?.() ?? []),
+        ...tasksClaimedElsewhere(deps.workspaceDir, team?.name, source),
+      ]),
   });
 }
 
@@ -414,6 +421,8 @@ export type FleetExecutorOptions = {
    * queue to persist the pid for interrupt recovery.
    */
   onChildSpawn?: (pid: number) => void;
+  /** Called when routing picks no single repo, before the task is skipped. */
+  onUnrouted?: (reason: "ambiguous" | "unrouted") => void;
   /**
    * Native-blocker gate, run after routing and before any git or tracker
    * side effect. A ticket it holds back returns `"waiting"`; a stacked
@@ -431,6 +440,11 @@ export type FleetExecutorOptions = {
    * drain signal is combined with it, so either one stops the child.
    */
   signal?: AbortSignal;
+  /**
+   * `true` once the work was withdrawn (a stopped agent session). Checked up
+   * to the moment the task process starts; a running task is left alone.
+   */
+  isCancelled?: () => boolean;
 };
 
 /** Combine the supervisor's drain signal with a caller's cancellation signal. */
@@ -534,9 +548,86 @@ function unpinnedHarnessGate(deps: FleetExecutorDeps) {
   };
 }
 
+/** Environment of a routed run's task subprocess. */
+function buildTaskChildEnv(
+  deps: FleetExecutorDeps,
+  options: FleetExecutorOptions,
+  run: { repo: RepoConfig; team: TeamConfig | undefined; stackedOn: StackBase | undefined },
+) {
+  const { config, workspaceDir } = deps;
+  const { repo, team, stackedOn } = run;
+  // Read per run so a live-reloaded `[defaults].pipeline_file` applies to
+  // subsequent tasks.
+  const pipelineDefaultFile = config.defaults.pipelineFile
+    ? resolveWorkspacePipelinePath(workspaceDir, config.defaults.pipelineFile)
+    : undefined;
+  const envOptions = {
+    actionedSource: deps.actionedSource,
+    pipelineDefaultFile,
+    agentSelection: options.agentSelection,
+  };
+  const env = team
+    ? buildTeamTaskEnv(repo, team, workspaceDir, envOptions)
+    : buildRepoRunEnv(repo, options.credentialTeam, workspaceDir, envOptions);
+  if (options.runOrigin === "local") {
+    // An injected task is never an automation run. A marker leaked from the
+    // worker's parent env would make the pipeline record a `scheduled`
+    // origin/automationId, which no longer matches the local scope startup
+    // recovery looks runs up by.
+    delete env[AUTOMATION_ID_ENV];
+  }
+  return {
+    ...env,
+    [RUN_ORIGIN_ENV]: options.runOrigin ?? "worker",
+    [QUEUE_CLAIM_ENV]: options.queueClaim,
+    // Always set (possibly to undefined) so a value never leaks from the
+    // worker's own environment into an unstacked run.
+    [STACKED_ON_ENV]: stackedOn ? encodeStackBaseEnv(stackedOn) : undefined,
+    ...(options.pickupRunId !== undefined
+      ? { [PICKUP_RUN_ID_ENV]: String(options.pickupRunId) }
+      : {}),
+    ...(options.injectedCreatedAt !== undefined
+      ? { [INJECTED_CREATED_AT_ENV]: String(options.injectedCreatedAt) }
+      : {}),
+  };
+}
+
+/**
+ * Remove a finished run's worktree, or keep it when it is needed: for
+ * debugging a failed run, or because it holds work that could not be pushed.
+ */
+async function settleTaskWorktree(
+  repoManager: RepoManagerLike,
+  worktree: { repo: string; path: string; taskKey: string },
+  scope: string,
+  result: TaskExecutionResult,
+): Promise<void> {
+  const { repo, path, taskKey } = worktree;
+  // A retry-gate skip is a clean outcome: no run was started, so the
+  // disposable worktree holds no work to debug.
+  if (result !== true && result !== "skipped") {
+    console.warn(`⚠️  ${scope} keeping worktree for debugging: ${path}`);
+    await pruneDebugWorktrees(repoManager, repo, taskKey, scope);
+    return;
+  }
+  // An escalated run also exits 0; one whose unfinished work could not be
+  // pushed marks its worktree to be kept (see preserve-work.ts).
+  const keepReason = await worktreeKeepReason(path);
+  if (keepReason) {
+    console.warn(
+      `⚠️  ${scope} keeping worktree with ${taskKey}'s unsaved work: ${path} (${keepReason})`,
+    );
+    return;
+  }
+  await repoManager.removeTaskWorktree(repo, path);
+}
+
 /**
  * {@link createFleetTaskExecutor} with an optional native-blocker gate
  * (`options.dependencyGate`): a held-back ticket resolves to `"waiting"`.
+ *
+ * A ticket another run already holds (see `task-claims.ts`) resolves to
+ * `"deferred"` without starting, and a cancelled one to `"interrupted"`.
  */
 export function createGatedFleetTaskExecutor(
   deps: FleetExecutorDeps,
@@ -558,7 +649,14 @@ export function createGatedFleetTaskExecutor(
       hostMemorySupervisorOptions(),
     );
 
-  return async (taskKey, routable) => {
+  const sourceOf = (team: TeamConfig | undefined) =>
+    options.source ?? options.runOrigin ?? (team ? `poll:${team.name}` : "worker");
+
+  const execute = async (
+    taskKey: string,
+    routable: RoutableTask,
+    claim: TaskClaim,
+  ): Promise<TaskPollOutcome> => {
     // Read per run: live config reloads must apply to subsequent work.
     // Explicit overrides can also be factories (dashboard retries prepend
     // `--force` while still following live worker_task_args).
@@ -587,6 +685,7 @@ export function createGatedFleetTaskExecutor(
           ? `⚠️  ${scope} ${taskKey} matches rules for multiple repos (${candidates.join(", ")}); skipping - fix the routing rules. Recorded in routing skips.`
           : `⚠️  ${scope} ${taskKey} matches no routing rule; skipping. Recorded in routing skips.`,
       );
+      options.onUnrouted?.(decision.kind);
       // Handled: dedupe keeps it out until the task is updated again.
       return true;
     }
@@ -621,50 +720,14 @@ export function createGatedFleetTaskExecutor(
     try {
       return await supervisor.schedule({
         id: randomUUID(),
-        source: options.source ?? options.runOrigin ?? (team ? `poll:${team.name}` : "worker"),
+        source: sourceOf(team),
         repo: repo.name,
         kind: "task",
         label: taskKey,
         checkoutClass: "task_worktree",
         run: async (signal) => {
-          // Read per run so a live-reloaded `[defaults].pipeline_file` applies
-          // to subsequent tasks.
-          const pipelineDefaultFile = config.defaults.pipelineFile
-            ? resolveWorkspacePipelinePath(workspaceDir, config.defaults.pipelineFile)
-            : undefined;
-
-          const env = team
-            ? buildTeamTaskEnv(repo, team, workspaceDir, {
-                actionedSource: deps.actionedSource,
-                pipelineDefaultFile,
-                agentSelection: options.agentSelection,
-              })
-            : buildRepoRunEnv(repo, options.credentialTeam, workspaceDir, {
-                actionedSource: deps.actionedSource,
-                pipelineDefaultFile,
-                agentSelection: options.agentSelection,
-              });
-          if (options.runOrigin === "local") {
-            // An injected task is never an automation run. A marker leaked from
-            // the worker's parent env would make the pipeline record a
-            // `scheduled` origin/automationId, which no longer matches the
-            // local scope startup recovery looks runs up by.
-            delete env[AUTOMATION_ID_ENV];
-          }
-          const childEnv = {
-            ...env,
-            [RUN_ORIGIN_ENV]: options.runOrigin ?? "worker",
-            [QUEUE_CLAIM_ENV]: options.queueClaim,
-            // Always set (possibly to undefined) so a value never leaks from
-            // the worker's own environment into an unstacked run.
-            [STACKED_ON_ENV]: stackedOn ? encodeStackBaseEnv(stackedOn) : undefined,
-            ...(options.pickupRunId !== undefined
-              ? { [PICKUP_RUN_ID_ENV]: String(options.pickupRunId) }
-              : {}),
-            ...(options.injectedCreatedAt !== undefined
-              ? { [INJECTED_CREATED_AT_ENV]: String(options.injectedCreatedAt) }
-              : {}),
-          };
+          if (options.isCancelled?.()) return "interrupted";
+          const childEnv = buildTaskChildEnv(deps, options, { repo, team, stackedOn });
 
           let worktree: string;
           try {
@@ -688,7 +751,12 @@ export function createGatedFleetTaskExecutor(
             });
             throw error;
           }
+          if (options.isCancelled?.()) {
+            await repoManager.removeTaskWorktree(repo.name, worktree);
+            return "interrupted";
+          }
           console.log(`🏗️  ${scope} ${taskKey} → ${repo.name} (${worktree})`);
+          claim.started = true;
 
           activeTaskWorktrees.add(worktree);
           let ok: TaskExecutionResult;
@@ -707,22 +775,8 @@ export function createGatedFleetTaskExecutor(
             activeTaskWorktrees.delete(worktree);
           }
 
-          // A retry-gate skip is a clean outcome: no run was started, so the
-          // disposable worktree holds no work to debug.
-          // An escalated run also exits 0; one whose unfinished work could
-          // not be pushed marks its worktree to be kept (see preserve-work.ts).
-          const keepReason =
-            ok === true || ok === "skipped" ? await worktreeKeepReason(worktree) : undefined;
-          if (keepReason) {
-            console.warn(
-              `⚠️  ${scope} keeping worktree with ${taskKey}'s unsaved work: ${worktree} (${keepReason})`,
-            );
-          } else if (ok === true || ok === "skipped") {
-            await repoManager.removeTaskWorktree(repo.name, worktree);
-          } else {
-            console.warn(`⚠️  ${scope} keeping worktree for debugging: ${worktree}`);
-            await pruneDebugWorktrees(repoManager, repo.name, taskKey, scope);
-          }
+          const finished = { repo: repo.name, path: worktree, taskKey };
+          await settleTaskWorktree(repoManager, finished, scope, ok);
           return ok;
         },
       });
@@ -732,6 +786,16 @@ export function createGatedFleetTaskExecutor(
         `❌ ${scope} ${taskKey} failed in repo "${repo.name}": ${(error as Error).message}`,
       );
       return false;
+    }
+  };
+
+  return async (taskKey, routable) => {
+    const held = claimTask(workspaceDir, deps.team?.name, taskKey, sourceOf(deps.team));
+    if (!held) return "deferred";
+    try {
+      return await execute(taskKey, routable, held.claim);
+    } finally {
+      held.release();
     }
   };
 }

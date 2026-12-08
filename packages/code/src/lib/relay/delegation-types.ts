@@ -1,0 +1,74 @@
+/**
+ * What the Linear agent session handlers need from the workspace worker (see
+ * `delegation-handlers.ts` and `session-reply-handlers.ts`).
+ */
+
+import type { TaskPollOutcome } from "../acquirers/task-polling";
+import type { DashboardFeedbackTrigger } from "../review/mention-trigger";
+import type { AgentSessionStore } from "../state/agent-sessions";
+import type { RunRecord } from "../state/run-recorder";
+import type { AgentSessionApi } from "../trackers/linear/agent-session";
+import type { RoutableTask } from "../workspace/router";
+import type { TaskClaim } from "../workspace/task-claims";
+
+/** The tracker source one delegation runs through. */
+export interface DelegationSource {
+  /** Team name; empty for a workspace without teams. */
+  team: string;
+  /** Session access, or `null` without an OAuth connection. */
+  api(): AgentSessionApi | null;
+  getTask(
+    taskKey: string,
+  ): Promise<{ key: string; updated?: string; labels?: string[]; components?: string[] }>;
+  /** The fleet executor: routing, dependency gate, and concurrency limits apply. */
+  execute(
+    taskKey: string,
+    routable: RoutableTask,
+    hooks: {
+      onUnrouted: (reason: "ambiguous" | "unrouted") => void;
+      isCancelled: () => boolean;
+    },
+  ): Promise<TaskPollOutcome>;
+  /** The queued or running run of a task, whichever path started it. */
+  activeRun?: (taskKey: string) => TaskClaim | undefined;
+  isTaskActionedUnchanged?: (taskKey: string, updated?: string) => Promise<boolean>;
+  heldTaskKeys?: () => ReadonlySet<string>;
+}
+
+export interface DelegationHandlerOptions {
+  store: AgentSessionStore;
+  /** The Linear sources of a team (`undefined`: all of them). */
+  sources(team: string | undefined): DelegationSource[];
+  /** A team's runs of a task, newest first. */
+  taskRuns(taskKey: string, team: string): RunRecord[];
+  isAgentPrOpen(slug: string, prNumber: number): boolean;
+  /** Absent without GitHub credentials. */
+  addressPr?: (
+    slug: string,
+    prNumber: number,
+    trigger: DashboardFeedbackTrigger,
+  ) => Promise<TaskPollOutcome>;
+  /** The relay worker label shown in the first activity. */
+  workerLabel: string;
+  verbose?: boolean;
+  now?: () => number;
+}
+
+/** Source and session access for an envelope or row; `null` means ignore it. */
+export function connectSession(
+  options: Pick<DelegationHandlerOptions, "sources">,
+  team: string | undefined,
+): { source: DelegationSource; api: AgentSessionApi } | null {
+  const [source, ...others] = options.sources(team);
+  const api = others.length === 0 ? source?.api() : null;
+  return source && api ? { source, api } : null;
+}
+
+/** The newest run of a task that could have produced code (not an estimation). */
+export function latestWorkRun(
+  options: Pick<DelegationHandlerOptions, "taskRuns">,
+  taskKey: string,
+  team: string,
+): RunRecord | undefined {
+  return options.taskRuns(taskKey, team).find((run) => run.origin !== "estimate");
+}

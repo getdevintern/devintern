@@ -12,6 +12,7 @@ import { resolveAgentEffort, resolveAgentModel } from "../agent/model";
 import { getAgentRuntimeOverrides, setAgentRuntimeOverrides } from "../agent/runtime-overrides";
 import type { AgentRuntimeOverrides } from "../agent/runtime-overrides";
 import { runAgentHarness } from "../agent/run-harness";
+import { reportAgentSessionStarted } from "./agent-session-report";
 import { runContext } from "../cli/context";
 import { GitHubAppAuth } from "../code-host/github/app-auth";
 import { resolveOutputDir } from "../config/output-dir";
@@ -232,6 +233,7 @@ async function runImplementation(input: ImplementationInput): Promise<void> {
 
   console.log(`\n🤖 Running ${resolvedAgent.harness.displayName} with task details...`);
   const implementationStartedAt = Date.now();
+  await reportAgentSessionStarted();
   await runAgentHarness({
     taskFile: outputFile,
     harness: resolvedAgent.harness,
