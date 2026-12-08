@@ -319,6 +319,21 @@ describe("devintern worker plans actions", () => {
     }
   });
 
+  test("a --workspace path that cannot be inspected is no_workspace", async () => {
+    const path = join(workspaceConfigPath(dir), "sub");
+    const stdout: string[] = [];
+    const exitCode = await runWorkerPlanAction(
+      "enqueue",
+      ["plan_missing", "--json", "--workspace", path],
+      { log: (message) => stdout.push(message), error: () => {} },
+    );
+    expect(exitCode).toBe(1);
+    expect(JSON.parse(stdout[0]!)).toMatchObject({
+      errorCode: "no_workspace",
+      message: `No workspace.toml at ${join(path, "workspace.toml")}.`,
+    });
+  });
+
   test("the subcommand is found after leading flags", () => {
     expect(routePlansArgs(["--json", "enqueue", "plan_1"])).toEqual({
       kind: "action",

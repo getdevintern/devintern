@@ -875,6 +875,7 @@ describe("devintern worker plans", () => {
       "[a] Retry on 429 too?",
       "- Yes",
       "- No",
+      `devintern worker plans answer ${id} <questionId> --answer <text>`,
       "a  [pending] First  (web)",
       "b  [pending] Second  (web)",
       "After: a",

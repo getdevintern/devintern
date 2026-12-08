@@ -424,6 +424,15 @@ function inputErrorMessage(action: PlanAction, error: z.ZodError): string {
   return `Invalid input:\n${problems.join("\n")}`;
 }
 
+/** False also for a path that cannot be inspected (`file/sub`, an unreadable directory). */
+function isFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The workspace `--workspace` selects (a `workspace.toml` or its directory), or
  * the default one. `problem` says why there is none to work on.
@@ -438,7 +447,7 @@ function selectWorkspace(flag: string | undefined): { steps: StepContext; proble
   const configPath = resolveWorkspaceArgPath(flag);
   if (configPath) return { steps: { workspaceDir: dirname(configPath), configPath } };
   // The handlers only get the directory, so another file there must not stand in.
-  if (statSync(flag, { throwIfNoEntry: false })?.isFile()) {
+  if (isFile(flag)) {
     return {
       steps: stepContextFor(join(dirname(flag), "workspace.toml")),
       problem: `${resolve(flag)} is not a workspace.toml.`,

@@ -65,7 +65,10 @@ function openQuestionLines(plan: PlanView): string[] {
     lines.push(`  #${question.id}${about} ${question.question}`);
     for (const option of question.options) lines.push(`      - ${option}`);
   }
-  lines.push("  Answer in the dashboard (Orchestrator) or with the answer_plan_question MCP tool.");
+  lines.push(
+    "  Answer in the dashboard (Orchestrator), with the answer_plan_question MCP tool, or with:",
+    `    devintern worker plans answer ${plan.id} <questionId> --answer <text>`,
+  );
   return lines;
 }
 
