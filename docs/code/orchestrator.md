@@ -122,7 +122,7 @@ The report shows on the plan page, comes back from `get_plan`, and is sent as a 
 
 Open questions show on the plan page as cards with answer buttons, or a free-text box (needs `act` access). Your answer goes to the next supervisor turn, which starts right away. An open question also appears in the dashboard [inbox](notifications.md), and reaches Slack, email, or a webhook if you configured them. A plan stays open while a question waits.
 
-To leave a review gap, or something the supervisor looked at and did not change, as it is, answer `accept` or `accept, no fix-up` (or pick the question's accept option). The question closes, the acceptance goes on the timeline, and no turn runs. Any other answer starts a turn.
+To leave a review gap, or something the supervisor looked at and did not change, as it is, pick the question's accept option, or answer `accept` or `accept, no fix-up`. The question closes, the acceptance goes on the timeline, and no turn runs. Any other answer starts a turn, as does any answer to a question the supervisor wrote without an accept option.
 
 A question can be answered from the dashboard or through MCP; whichever comes first closes it everywhere, and the plan records who answered (for example `dashboard:…` or `mcp`).
 

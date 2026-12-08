@@ -19,14 +19,17 @@ function normalize(text: string): string {
 
 /**
  * Whether `answer` is nothing but an acceptance of `question`. Only questions
- * about review gaps or a turn that changed nothing can be accepted this way.
+ * about review gaps or a turn that changed nothing can be accepted this way,
+ * and picking any other offered option never is.
  */
 export function isPlainAcceptance(
-  question: Pick<PlanQuestion, "acceptance">,
+  question: Pick<PlanQuestion, "acceptance" | "options">,
   answer: string,
 ): boolean {
   if (!question.acceptance) return false;
   const { option } = question.acceptance;
-  const accepting = [...ACCEPTANCE_PHRASES, ...(option ? [normalize(option)] : [])];
-  return accepting.includes(normalize(answer));
+  const given = normalize(answer);
+  if (option && given === normalize(option)) return true;
+  const offered = question.options?.some((candidate) => normalize(candidate) === given);
+  return !offered && ACCEPTANCE_PHRASES.includes(given);
 }

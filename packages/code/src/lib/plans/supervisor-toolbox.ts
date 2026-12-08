@@ -531,7 +531,8 @@ export class SupervisorToolbox {
     const { gaps } = this.options;
     const aboutGaps = taskKey ? gaps?.taskKeys.has(taskKey) : gaps?.only;
     const { question, created } = this.recordQuestion({
-      ...(aboutGaps ? { acceptance: acceptOption ? { option: acceptOption } : {} } : {}),
+      // Without a named option, "accept" may be approving what the supervisor proposed.
+      ...(aboutGaps && acceptOption ? { acceptance: { option: acceptOption } } : {}),
       question: input.question,
       ...(input.options ? { options: input.options } : {}),
       ...(taskKey ? { taskKey } : {}),

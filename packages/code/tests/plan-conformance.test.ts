@@ -613,7 +613,14 @@ describe("final report", () => {
 describe("accepting review gaps", () => {
   const question = (planId: string) => readPlanView(dir, planId)!.questions[0]!;
 
-  async function askAboutGaps(accept: string) {
+  async function askAboutGaps(
+    answer: string,
+    asked: { options?: string[]; acceptOption?: string; task?: string } = {
+      options: ["Add a fix-up", "Ship it without the test"],
+      acceptOption: "Ship it without the test",
+      task: "api",
+    },
+  ) {
     const { planId } = enqueueDefaultPlan();
     const fixture = makeSupervisor((spec, index) => {
       if (index === 0) {
@@ -624,16 +631,14 @@ describe("accepting review gaps", () => {
         spec.toolbox.call("ask_question", {
           planId,
           question: "The retry test is missing. Add a fix-up?",
-          options: ["Add a fix-up", "Ship it without the test"],
-          acceptOption: "Ship it without the test",
-          task: "api",
+          ...asked,
         });
       }
     });
     finishNext(API_PR);
     await pass(fixture.supervisor);
     await pass(fixture.supervisor);
-    expect(answerPlanQuestion(dir, planId, question(planId).id, accept, "dashboard").ok).toBe(true);
+    expect(answerPlanQuestion(dir, planId, question(planId).id, answer, "dashboard").ok).toBe(true);
     await pass(fixture.supervisor);
     return { planId, ...fixture };
   }
@@ -653,6 +658,20 @@ describe("accepting review gaps", () => {
 
   test.each(["Add a fix-up", "accept, but add a test later"])("%j runs a turn", async (answer) => {
     const { planId, turns } = await askAboutGaps(answer);
+    expect(turns).toHaveLength(3);
+    expect(kinds(planId)).not.toContain("accept_verdict");
+  });
+
+  test.each([
+    ["with options but no accept option", { options: ["Accept", "Reject"], task: "api" }],
+    ["with no options", { task: "api" }],
+    ["about no task", { options: ["Accept", "Reject"] }],
+    [
+      "where it is not the accept option",
+      { options: ["Accept", "Leave it"], acceptOption: "Leave it", task: "api" },
+    ],
+  ])("approving a proposal %s runs a turn", async (_name, asked) => {
+    const { planId, turns } = await askAboutGaps("Accept", asked);
     expect(turns).toHaveLength(3);
     expect(kinds(planId)).not.toContain("accept_verdict");
   });
