@@ -343,7 +343,24 @@ describe("devintern worker connect linear", () => {
 
     const done = await runJson(["--complete", `https://x/cb?code=c&state=${state}`], fetchImpl);
     expect(done.code).toBe(0);
-    expect(tokenExchanges(calls)[0]).toMatchObject({ state });
+    // The relay may not have stored the code when the callback never reached it.
+    expect(tokenExchanges(calls)[0]).toMatchObject({ state, code: "c" });
+  });
+
+  test("a relay that still has no code for the state fails cleanly", async () => {
+    const { fetchImpl } = backend({
+      token: [{ status: 400, body: { error: "no code for this state" } }],
+    });
+    await runJson(["--no-wait"], fetchImpl);
+    const { state } = pending();
+
+    const result = await runJson(["--complete", `https://x/cb?code=c&state=${state}`], fetchImpl);
+
+    expect(result.code).toBe(1);
+    expect(result.doc.code).toBe("token_exchange_failed");
+    expect(result.doc.error).toContain("no code for this state");
+    expect(loadPendingLinearAuthorization(workspaceDir)).toBeNull();
+    expect(stored()).toBeNull();
   });
 
   test("a permanent relay exchange failure forgets the attempt", async () => {
@@ -381,6 +398,60 @@ describe("devintern worker connect linear", () => {
     expect(tokenExchanges(calls)).toHaveLength(2);
     expect(calls.directToken).toEqual([]);
   });
+
+  test("an older relay without the token actions keeps the approval", async () => {
+    const { fetchImpl, calls } = backend({
+      token: [{ status: 400, body: { error: "unsupported action: linear-oauth-token" } }],
+    });
+    await runJson(["--no-wait"], fetchImpl);
+
+    const failed = await runJson(["--status"], fetchImpl);
+
+    expect(failed.code).toBe(1);
+    expect(failed.doc.code).toBe("relay_too_old");
+    expect(failed.doc.error).toContain("Update the relay");
+    expect(failed.doc.error).toContain("LINEAR_API_KEY");
+    expect(pending().code).toBe("code-1");
+    expect(stored()).toBeNull();
+    expect(calls.directToken).toEqual([]);
+  });
+
+  test("a 401 from the relay asks for a new session and keeps the approval", async () => {
+    const { fetchImpl, calls } = backend({
+      token: [{ status: 401, body: { error: "unauthorized" } }, {}],
+    });
+    await runJson(["--no-wait"], fetchImpl);
+
+    const failed = await runJson(["--status"], fetchImpl);
+    expect(failed.code).toBe(1);
+    expect(failed.doc.code).toBe("relay_login_required");
+    expect(failed.doc.error).toContain("devintern worker login");
+    expect(pending().code).toBe("code-1");
+    expect(stored()).toBeNull();
+
+    expect((await runJson(["--status"], fetchImpl)).code).toBe(0);
+    expect(stored()?.accessToken).toBe("lin-access");
+    expect(tokenExchanges(calls)).toHaveLength(2);
+    expect(calls.directToken).toEqual([]);
+  });
+
+  test.each([403, 404, 409])(
+    "a %i from the relay is permanent and forgets the attempt",
+    async (status) => {
+      const { fetchImpl } = backend({
+        token: [{ status, body: { error: `refused_${status}` } }],
+      });
+      await runJson(["--no-wait"], fetchImpl);
+
+      const result = await runJson(["--status"], fetchImpl);
+
+      expect(result.code).toBe(1);
+      expect(result.doc.code).toBe("token_exchange_failed");
+      expect(result.doc.error).toContain(`refused_${status}`);
+      expect(loadPendingLinearAuthorization(workspaceDir)).toBeNull();
+      expect(stored()).toBeNull();
+    },
+  );
 
   test("a failed registration is retried by --status without a new authorization", async () => {
     const { fetchImpl, calls } = backend({ registerStatus: [503] });

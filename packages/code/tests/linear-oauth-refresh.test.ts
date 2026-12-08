@@ -168,6 +168,40 @@ describe("Linear OAuth refresh through the relay", () => {
     expect(saved()?.needsReauth).toBe(true);
   });
 
+  test("an older relay without the refresh action does not need re-authorization", async () => {
+    await saveLinearOAuthCredential(credential({ expiresAt: Date.now() + HOUR / 2 }), {
+      workspaceDir,
+    });
+    const { fetchImpl } = relayFetch({
+      status: 400,
+      body: { error: "unsupported action: linear-oauth-refresh" },
+    });
+
+    expect(
+      await getLinearAccessToken({
+        workspaceDir,
+        refreshTokens: createRelayLinearRefresh({ accessToken: "session", fetchImpl }),
+      }),
+    ).toBe("access-1");
+    expect(saved()?.needsReauth).toBeUndefined();
+  });
+
+  test("an older relay names the fix when the token is already spent", async () => {
+    await saveLinearOAuthCredential(credential({ expiresAt: Date.now() - 1 }), { workspaceDir });
+    const { fetchImpl } = relayFetch({
+      status: 400,
+      body: { error: "unsupported action: linear-oauth-refresh" },
+    });
+
+    await expect(
+      getLinearAccessToken({
+        workspaceDir,
+        refreshTokens: createRelayLinearRefresh({ accessToken: "session", fetchImpl }),
+      }),
+    ).rejects.toThrow(/Update the relay/);
+    expect(saved()?.needsReauth).toBeUndefined();
+  });
+
   test("a 502 inside the margin keeps the current token", async () => {
     await saveLinearOAuthCredential(credential({ expiresAt: Date.now() + HOUR / 2 }), {
       workspaceDir,

@@ -25,12 +25,35 @@ export interface PendingLinearTokenExchange {
   codeVerifier: string;
   /** The relay that started the authorization and holds its code. */
   relayUrl: string;
+  /** The pasted callback code, when the callback did not reach the relay. */
+  code?: string;
+}
+
+/**
+ * An older relay rejects the token actions with `unsupported action` instead
+ * of running them. That is not a spent authorization: updating the relay (or
+ * using an API key) is what fixes it, so it must read as transient.
+ */
+function isUnsupportedAction(status: number, code: string | undefined): boolean {
+  return (
+    (status === 400 || status === 404) &&
+    typeof code === "string" &&
+    code.includes("unsupported action")
+  );
 }
 
 /** A token request the relay may refuse for good or only temporarily. */
 async function tokenError(response: Response, action: "exchange" | "refresh"): Promise<never> {
   const body = (await response.json().catch(() => null)) as { error?: unknown } | null;
   const code = typeof body?.error === "string" ? body.error : undefined;
+  if (isUnsupportedAction(response.status, code)) {
+    throw new LinearTokenError(
+      503,
+      "relay_too_old",
+      "This relay cannot exchange or refresh Linear tokens yet. Update the relay, or use " +
+        "LINEAR_API_KEY instead.",
+    );
+  }
   const detail = code ? ` (${code})` : "";
   throw new LinearTokenError(response.status, code, `Linear token ${action} failed${detail}`);
 }
@@ -87,7 +110,8 @@ async function readTokenResponse(
  * Trade the pending authorization's code for tokens at the relay.
  *
  * The relay holds both the code (from the callback or `linear-oauth-poll`) and
- * the client secret; the CLI sends only the state and its verifier.
+ * the client secret; the CLI sends its state and verifier, plus the pasted code
+ * when `--complete` received it and the callback never reached the relay.
  */
 export async function exchangeLinearOAuthToken(
   pending: PendingLinearTokenExchange,
@@ -99,6 +123,7 @@ export async function exchangeLinearOAuthToken(
       action: "linear-oauth-token",
       state: pending.state,
       codeVerifier: pending.codeVerifier,
+      ...(pending.code ? { code: pending.code } : {}),
     },
     {
       ...deps,

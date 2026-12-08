@@ -134,6 +134,7 @@ pr_status = "In Review"
 | Delegated issue gets no reply in Linear           | Check that the worker is running and connected with OAuth (`devintern worker doctor`); its log says why a delegation was ignored. |
 | `Linear authorization expired or was revoked`     | Run `devintern worker connect linear` again (add `--team <name>` for a team).                                    |
 | `Linear OAuth tokens are refreshed through the DevIntern relay` | Sign in with `devintern worker login` and check that the worker can reach the relay; use `LINEAR_API_KEY` where the relay is unavailable. |
+| `This relay cannot exchange or refresh Linear tokens yet` | Update the relay (or use the hosted relay), or use `LINEAR_API_KEY`; a saved approval stays valid, so `--status` finishes it after the update. |
 | Issue does not change state                       | Check the state names, and that the `[trackers]` key is the team key from the identifier.            |
 | `Workflow state "In Progress" not found for team` | Fix the spelling; the error lists the team's available states.                                           |
 | `Invalid Linear IssueFilter JSON`                 | Wrap the JSON in single quotes and validate it in the [Linear GraphQL explorer](https://studio.linear.app/graphql). |
