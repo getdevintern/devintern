@@ -4,7 +4,7 @@ sidebarLabel: "Orchestrator"
 description: "Use when a piece of work needs several dependent DevIntern tasks. An agent proposes a plan with a goal, a shared contract, and tasks; you enqueue it in one step, a supervisor keeps it moving, and you follow it in the dashboard."
 section: "Automation"
 order: 1.6
-dateModified: 2026-12-07
+dateModified: 2026-12-08
 tags: ["plans", "orchestrator", "supervisor", "delegation", "dashboard", "mcp", "dependencies"]
 ---
 
@@ -23,6 +23,8 @@ A plan belongs to the workspace, not to a chat. A dashboard chat and a terminal 
 ## Propose a plan
 
 Open **Orchestrator** in the dashboard, describe the work under **What should the orchestrator do?**, and press **Plan it**. The [dashboard assistant](dashboard-assistant.md) opens a new chat with your request and proposes the plan, or a single task if that is all the work needs. This needs the assistant set up and `admin` access.
+
+To plan from a spec or design document, [attach it](dashboard-assistant.md#attach-files) to your request. The tasks whose brief or contract names the file get a copy of it.
 
 You can also ask a coding agent connected to [`devintern mcp`](agent-skills.md#delegate-tasks-through-mcp) to plan the work. Either way, the agent calls `propose_plan`, which stores a **draft** and returns the plan id and any warnings. Nothing runs yet.
 

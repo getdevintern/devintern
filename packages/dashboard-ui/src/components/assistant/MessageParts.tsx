@@ -5,6 +5,7 @@
  */
 
 import type { UIMessage } from "ai";
+import { Paperclip } from "lucide-react";
 
 import { Message, MessageContent } from "@/components/ai/message";
 import { Reasoning } from "@/components/ai/reasoning";
@@ -29,6 +30,14 @@ function PartView({ part, role, streaming }: { part: Part; role: string; streami
   if (part.type === "text") {
     if (role === "user") return <span>{part.text}</span>;
     return <Response isAnimating={streaming && part.state === "streaming"}>{part.text}</Response>;
+  }
+  if (part.type === "file") {
+    return (
+      <span className="flex items-center gap-1 text-xs text-muted-foreground">
+        <Paperclip className="size-3.5 shrink-0" aria-hidden="true" />
+        <span className="min-w-0 truncate font-mono">{part.filename ?? "attachment"}</span>
+      </span>
+    );
   }
   if (part.type === "reasoning") {
     return <Reasoning text={part.text} isStreaming={streaming && part.state === "streaming"} />;

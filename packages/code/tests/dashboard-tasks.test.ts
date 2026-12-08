@@ -29,9 +29,9 @@ import { injectedAttachmentsDir } from "../src/lib/state/injected-task-files";
 import {
   MAX_INJECTED_ATTACHMENT_BYTES,
   MAX_INJECTED_ATTACHMENTS,
-  MAX_INJECTED_BODY_CHARS,
   sanitizeAttachmentName,
-} from "../src/lib/workspace/injected-enqueue";
+} from "../src/lib/workspace/attachment-files";
+import { MAX_INJECTED_BODY_CHARS } from "../src/lib/workspace/injected-enqueue";
 import { injectedTasksDir, workspaceConfigPath } from "../src/lib/workspace/paths";
 
 const WORKSPACE_TOML = `[workspace]

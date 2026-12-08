@@ -8,17 +8,11 @@ import { hasAdvancedOptions, parseAfterKeys } from "@/components/NewTaskAdvanced
 import type { AdvancedTaskFields } from "@/components/NewTaskAdvancedOptions";
 import type { CreateTaskInput, TaskAttachmentInput } from "@/lib/api-create-task";
 import type { WorkspaceTeamView } from "@/lib/api-workspace";
+import { attachmentsError, fileToBase64 } from "@/lib/attachments";
+import type { DraftAttachment } from "@/lib/attachments";
 
 /** Mirrors the server's body cap (`MAX_INJECTED_BODY_CHARS`). */
 export const MAX_TASK_BODY_CHARS = 20_000;
-
-/** Mirror the server's attachment limits (`MAX_INJECTED_ATTACHMENTS*`). */
-export const MAX_TASK_ATTACHMENTS = 10;
-export const MAX_TASK_ATTACHMENT_BYTES = 10 * 1024 * 1024;
-export const MAX_TASK_ATTACHMENTS_TOTAL_BYTES = 25 * 1024 * 1024;
-
-/** A file picked or pasted into the form; only `name`/`size` are read before submit. */
-export type DraftAttachment = Pick<File, "name" | "size"> & Partial<Pick<File, "arrayBuffer">>;
 
 /** The run (and suggestion) a task from the run page follows up on. */
 export interface TaskLineage {
@@ -38,32 +32,6 @@ export interface TaskDraft extends AdvancedTaskFields {
   body: string;
   /** Files handed to the agent with the task. */
   attachments?: readonly DraftAttachment[];
-}
-
-/** Human file size (`812 B`, `4.2 KB`, `3.1 MB`). */
-export function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-/** Why the attachments cannot be sent, or null when they fit the limits. */
-export function attachmentsError(
-  attachments: readonly DraftAttachment[] | undefined,
-): string | null {
-  const files = attachments ?? [];
-  if (files.length > MAX_TASK_ATTACHMENTS) {
-    return `Attach at most ${MAX_TASK_ATTACHMENTS} files.`;
-  }
-  const large = files.find((file) => file.size > MAX_TASK_ATTACHMENT_BYTES);
-  if (large) {
-    return `${large.name} is larger than ${formatBytes(MAX_TASK_ATTACHMENT_BYTES)}.`;
-  }
-  const total = files.reduce((sum, file) => sum + file.size, 0);
-  if (total > MAX_TASK_ATTACHMENTS_TOTAL_BYTES) {
-    return `Attachments add up to more than ${formatBytes(MAX_TASK_ATTACHMENTS_TOTAL_BYTES)}.`;
-  }
-  return null;
 }
 
 /** Same grammar the server and the task-description `Model:` line accept. */
@@ -128,18 +96,6 @@ export function taskDraftError(
     return "The model must be a single name or identifier, without spaces.";
   }
   return null;
-}
-
-/** Base64 of a file's bytes, for the JSON request body. */
-async function fileToBase64(file: DraftAttachment): Promise<string> {
-  if (!file.arrayBuffer) throw new Error(`could not read ${file.name}`);
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  let binary = "";
-  const chunk = 0x8000;
-  for (let index = 0; index < bytes.length; index += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(index, index + chunk));
-  }
-  return btoa(binary);
 }
 
 /**
