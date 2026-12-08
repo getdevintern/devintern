@@ -87,8 +87,13 @@ export function buildFleetDelegation(options: FleetDelegationOptions) {
       heldTaskKeys: source.heldTaskKeys,
       activeRun: (taskKey) => findTaskClaim(workspaceDir, team?.name, taskKey),
       ticketLocked: (taskKey) => isTicketLocked(taskKey, workspaceDir),
-      agentsExhausted: (taskKey) =>
-        isRoutedAgentBlocked(deps, routables.get(taskKey), options.agentSelection?.harness),
+      agentsExhausted: (taskKey) => {
+        const pinned = options.agentSelection?.harness;
+        const routable = routables.get(taskKey);
+        // Repo unknown (after a restart): attempt it, and the executor judges.
+        if (!pinned && !routable) return false;
+        return isRoutedAgentBlocked(deps, routable, pinned);
+      },
     };
   };
 
