@@ -73,6 +73,10 @@ export function humanText(text: string, options: HumanNextStepOptions = {}): str
   return humanMessage(keepNoWait ? text : text.replace(NO_TERMINAL_SENTENCE, ""), options);
 }
 
+/** Opens the `complete-sign-in` message on a failed init: fix first, the re-run reuses the sign-in. */
+export const COMPLETE_SIGN_IN_AFTER_FIX =
+  "Only after the fixes above and a successful re-run: the re-run reuses this sign-in.";
+
 /** Messages for a person, by step id, when the JSON one is written for a program. */
 const HUMAN_MESSAGES: Record<string, string> = {
   "sign-in":
@@ -117,7 +121,10 @@ export function humanNextStep<T extends NextStep>(step: T, options: HumanNextSte
   // A kept --no-wait means the user wants the url-and-complete flow the JSON
   // message describes.
   if (message && !human.command.includes("--no-wait")) {
-    human.message = message + (TRAILING_NOTE.exec(human.message)?.[0] ?? "");
+    const lead = step.message.startsWith(COMPLETE_SIGN_IN_AFTER_FIX)
+      ? `${COMPLETE_SIGN_IN_AFTER_FIX} `
+      : "";
+    human.message = lead + message + (TRAILING_NOTE.exec(human.message)?.[0] ?? "");
   }
   return human;
 }
