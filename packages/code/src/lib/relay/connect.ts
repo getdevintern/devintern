@@ -39,16 +39,18 @@ import type {
 import { connectWorkerIdentity, failureOutcome } from "./connect-worker";
 import type { ConnectOutcome } from "./connect-worker";
 import {
-  clearPendingGitHubPairing,
   connectGitHubRepo,
-  describeGitHubPairingFailure,
   describePairingInstructions,
-  loadPendingGitHubPairing,
-  pollGitHubPairing,
   startGitHubRepoPairing,
 } from "./github-pairing";
+import { connectGitHubStatus } from "./github-status";
+import { connectJiraOAuth } from "./jira-connect";
+import { disconnectJira } from "./jira-disconnect";
+import { jiraApiTokenNotice, planJiraConnect } from "./jira-fallback";
+import type { JiraPlan } from "./jira-fallback";
 import { connectLinearOAuth } from "./linear-connect";
 import { linearApiKeyFallback, startsUnavailableLinearOAuth } from "./linear-fallback";
+import type { JiraTargetDeps } from "./jira-connect";
 import type { LinearTargetDeps } from "./linear-connect";
 
 export {
@@ -108,7 +110,8 @@ export type RelayConnectTarget =
   | "jira"
   | "status";
 
-export interface WorkspaceRelayConnectDeps extends RelayConnectDeps, LinearTargetDeps {
+export interface WorkspaceRelayConnectDeps
+  extends RelayConnectDeps, LinearTargetDeps, JiraTargetDeps {
   workingDir: string;
   /** Single GitHub repository selected from workspace.toml (legacy callers). */
   repo?: string;
@@ -701,6 +704,11 @@ async function connectJiraTarget(ctx: TrackerConnectContext): Promise<number> {
     console.log("   4. Save. Issue events now relay instantly.");
     console.log("");
     console.log("   Keep the URL secret; it authenticates deliveries for your account.");
+    ctx.onOutcome?.({
+      kind: "connected",
+      target: "jira",
+      jira: { credentialKind: "api-token" },
+    });
     return 0;
   } catch (error) {
     return trackerFailure(ctx, "jira", "Jira", error);
@@ -824,80 +832,6 @@ async function connectGitHubTarget(
   }
 }
 
-/** Check the pairing a previous `--no-wait` (or interrupted) run recorded, once. */
-async function connectGitHubStatus(
-  deps: WorkspaceRelayConnectDeps,
-  connectOpts: RelayConnectOptions,
-): Promise<number> {
-  const fail = (error: string, code: string): number => {
-    console.error(`❌ ${error}`);
-    deps.onOutcome?.({ kind: "failed", target: "github", error, code });
-    return 1;
-  };
-  const pairing = loadPendingGitHubPairing(connectOpts.workingDir);
-  if (!pairing) {
-    return fail(
-      "No pending GitHub pairing. Start one with `devintern worker connect github --no-wait`.",
-      "no_pending_pairing",
-    );
-  }
-  try {
-    const relayUrl = (connectOpts.relayUrl ?? resolveRelayUrl()).replace(/\/+$/, "");
-    const polled = await pollGitHubPairing({
-      pairing,
-      accessToken: connectOpts.accessToken,
-      relayToken: loadRelayState(connectOpts.workingDir)?.relayToken,
-      workingDir: connectOpts.workingDir,
-      relayUrl,
-      fetchImpl: connectOpts.fetchImpl,
-    });
-    if (polled.kind === "complete") {
-      clearPendingGitHubPairing(connectOpts.workingDir);
-      const verified = new Set(
-        verifiedGitHubRelayRepositories(polled.state).map((repository) => repository.repo),
-      );
-      const connected = pairing.repos.filter((repo) => verified.has(repo));
-      const missing = pairing.repos.filter((repo) => !verified.has(repo));
-      if (missing.length > 0) {
-        return fail(
-          `The installation did not grant: ${missing.join(", ")}. Add them to the App installation, then run \`devintern worker connect github\` again.`,
-          "repositories_not_granted",
-        );
-      }
-      console.log(`✅ Connected ${connected.join(", ")} to the relay.`);
-      deps.onOutcome?.({
-        kind: "connected",
-        target: "github",
-        repos: connected,
-        relayUrl: polled.state.relayUrl,
-      });
-      return 0;
-    }
-    if (polled.kind === "expired" || Date.now() >= pairing.expiresAt) {
-      clearPendingGitHubPairing(connectOpts.workingDir);
-      return fail(
-        "The GitHub pairing expired. Start again with `devintern worker connect github --no-wait`.",
-        "pairing_expired",
-      );
-    }
-    if (polled.kind === "failure") {
-      return fail(describeGitHubPairingFailure(polled), polled.code);
-    }
-    console.log("⏳ Waiting for the GitHub App authorization.");
-    for (const line of describePairingInstructions(pairing)) console.log(line);
-    if (!pairing.authorizeUrl) {
-      console.log(
-        "   If GitHub showed the App's settings page instead of an install, saving there won't finish pairing.",
-      );
-    }
-    console.log("   Re-run `devintern worker connect github` to verify without a browser.");
-    deps.onOutcome?.({ kind: "pending", target: "github", pairing });
-    return 0;
-  } catch (error) {
-    return fail((error as Error).message, "relay_error");
-  }
-}
-
 function signInFailure(target: string, error: Error, deps: WorkspaceRelayConnectDeps): number {
   const { message } = error;
   console.error(`❌ ${message}`);
@@ -907,6 +841,42 @@ function signInFailure(target: string, error: Error, deps: WorkspaceRelayConnect
       : { kind: "failed", target, error: message },
   );
   return 1;
+}
+
+/** Inputs of {@link connectTrackerTarget}. */
+interface TrackerTargetRun {
+  deps: WorkspaceRelayConnectDeps;
+  env: Record<string, string | undefined>;
+  connectOpts: RelayConnectOptions;
+  /** How `connect jira` runs, once planned. */
+  jiraPlan?: JiraPlan;
+  /** Continue as the Linear API-key webhook flow. */
+  withApiKey: () => Promise<number>;
+}
+
+/**
+ * Linear and Jira sign in through the relay when it offers that; the other
+ * trackers, and the API-key and API-token forms, register a webhook.
+ */
+async function connectTrackerTarget(
+  target: TrackerRelayTarget,
+  run: TrackerTargetRun,
+): Promise<number> {
+  const { deps, connectOpts } = run;
+  if (target === "linear" && !deps.linearApiKey) {
+    const code = await connectLinearOAuth(connectOpts, deps);
+    return code === "unavailable" ? run.withApiKey() : code;
+  }
+  if (target === "jira" && run.jiraPlan === "oauth") {
+    const code = await connectJiraOAuth(connectOpts, deps);
+    if (code !== "unavailable") return code;
+    jiraApiTokenNotice({ ...deps, workingDir: connectOpts.workingDir });
+  }
+  return TRACKER_CONNECT_HANDLERS[target]({
+    env: run.env,
+    connectOpts,
+    onOutcome: deps.onOutcome,
+  });
 }
 
 /**
@@ -938,6 +908,8 @@ export async function connectRelayTarget(
       ? connectRelayTarget(target, { ...deps, linearApiKey: true })
       : 1;
   if (await startsUnavailableLinearOAuth(target, deps)) return withApiKey();
+  const jiraPlan = await planJiraConnect(target, env, deps);
+  if (jiraPlan === "failed") return 1;
 
   let accessToken: string;
   try {
@@ -945,6 +917,8 @@ export async function connectRelayTarget(
   } catch (error) {
     return signInFailure(target, error as Error, deps);
   }
+
+  if (jiraPlan === "disconnect") return disconnectJira(accessToken, deps);
 
   const identity = await connectWorkerIdentity(target, {
     ...deps,
@@ -985,13 +959,11 @@ export async function connectRelayTarget(
       ? connectGitHubStatus(deps, connectOpts)
       : connectGitHubTarget(repos, deps, connectOpts);
   }
-  if (target === "linear" && !deps.linearApiKey) {
-    const code = await connectLinearOAuth(connectOpts, deps);
-    return code === "unavailable" ? withApiKey() : code;
-  }
-  return TRACKER_CONNECT_HANDLERS[target as TrackerRelayTarget]({
+  return connectTrackerTarget(target as TrackerRelayTarget, {
+    deps,
     env,
     connectOpts,
-    onOutcome: deps.onOutcome,
+    jiraPlan,
+    withApiKey,
   });
 }

@@ -67,7 +67,30 @@ story_points_field = "customfield_10016"
 ## Worker notes
 
 - The [worker](./worker.md#polling-mode) uses your JQL as `[defaults].task_query`. Moving issues to `pr_status` removes them from a `status = 'To Do'` query; the worker also marks PR'd issues as actioned so they are not re-implemented. See [Tickets already actioned after a PR](./worker-troubleshooting.md#tickets-already-actioned-after-a-pr).
-- For instant pickup, run `devintern worker connect jira` and paste the printed ingest URL into a Jira admin webhook. See [Relay](./relay.md).
+- For instant pickup and sign-in without an API token, run `devintern worker connect jira`. See [Connect with OAuth](#connect-with-oauth-jira-cloud). With `--api-token` it prints an ingest URL to paste into a Jira admin webhook instead. See [Relay](./relay.md).
+
+## Connect with OAuth (Jira Cloud)
+
+`devintern worker connect jira` signs DevIntern in to Jira Cloud through the relay, so the worker needs no `JIRA_EMAIL` or `JIRA_API_TOKEN`. You need `devintern worker login` first and a relay with Jira sign-in. The command opens the Atlassian approval page, waits, then saves the connection under `~/.devintern/credentials/`.
+
+**Comments, transitions and other actions appear as the Atlassian account that approves it.** Approve with a dedicated bot account, not your own.
+
+| Command                                           | What it does                                                               |
+| ------------------------------------------------- | -------------------------------------------------------------------------- |
+| `devintern worker connect jira`                   | Start the authorization and wait for the approval                          |
+| `... --no-wait --json`                            | Print the URL and exit `2`; `nextSteps` has a `jira_authorize` command to run later |
+| `... --status`                                    | Finish a recorded authorization (exit `0`; still waiting prints the URL again) |
+| `... --complete '<address>'`                      | Finish from the address of the page Atlassian sent you to, when it did not load |
+| `... --site <url>`                                | Pick the site when the account authorized several                          |
+| `... --team <name>`                               | Connect one team (its own credential file)                                 |
+| `... --api-token`                                 | Use the API token and ingest-URL webhook flow                              |
+| `... --disconnect`                                | Remove the relay route and delete the stored connection                    |
+
+With several sites and no `--site`, a terminal asks you to pick; `--json` exits `2` with one `jira_site` step per site (run its command to finish, no new approval needed).
+
+Which credential wins: a team's OAuth connection, then the team's `JIRA_<TEAM>_*` token, then the workspace's OAuth connection, then `JIRA_*`. The connected site's URL is used for ticket links. Tokens refresh through the relay; if Atlassian revokes the grant (or 90 days pass unused), `devintern worker doctor` reports it and `devintern worker connect jira` authorizes again.
+
+The command uses the API-token flow instead, with a message, for Jira Data Center and Server (a `JIRA_BASE_URL` that is not `*.atlassian.net`) and for relays without Jira sign-in.
 
 ## Troubleshooting
 
