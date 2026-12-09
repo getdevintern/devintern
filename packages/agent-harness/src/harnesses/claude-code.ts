@@ -65,20 +65,30 @@ import type {
 
 /**
  * Built-in tools an unattended run keeps when `dontAsk` replaces
- * `--dangerously-skip-permissions` (read-only tools need no rule).
+ * `--dangerously-skip-permissions` (read-only tools need no rule). This is a
+ * fixed snapshot of Claude Code's tool names; a tool added by a newer CLI is
+ * denied in these runs until it is listed here. Unknown names are harmless.
  */
 const UNATTENDED_BUILTIN_TOOLS = [
   "Bash",
   "BashOutput",
   "KillShell",
   "Edit",
+  "MultiEdit",
   "Write",
   "NotebookEdit",
+  "NotebookRead",
   "WebFetch",
   "WebSearch",
   "Task",
   "Agent",
   "TodoWrite",
+  "TaskCreate",
+  "TaskUpdate",
+  "TaskGet",
+  "TaskList",
+  "TaskOutput",
+  "TaskStop",
   "Skill",
 ];
 

@@ -39,6 +39,9 @@ describe("claude-code MCP tool allow-list", () => {
       "mcp__figma__get_metadata",
     ]);
     expect(rules).toContain("Bash");
+    for (const tool of ["MultiEdit", "NotebookRead", "TaskCreate", "TaskUpdate", "Agent", "Edit", "Write"]) {
+      expect(rules).toContain(tool);
+    }
     expect(args).toContain("--mcp-config");
   });
 

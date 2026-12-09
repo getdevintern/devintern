@@ -65,7 +65,7 @@ A server is left out of the run, with the reason in the worker log and in `devin
 
 Your own MCP servers stay available, with these limits:
 
-- **Claude Code.** A run with a `tools` list can no longer use `--dangerously-skip-permissions`, because that mode ignores allow rules. It runs in `dontAsk` mode with the built-in tools (shell, edit, write, web, subagents) pre-approved. Every other MCP tool is denied, **including your own MCP servers**. A run whose servers all set `allow_all_tools = true` keeps the unattended mode, and your servers keep working.
+- **Claude Code.** A run with a `tools` list can no longer use `--dangerously-skip-permissions`, because that mode ignores allow rules. It runs in `dontAsk` mode with the built-in tools (shell, edit, write, web, subagents) pre-approved (a fixed list; a built-in tool added by a newer Claude Code release is denied until DevIntern lists it). Every other MCP tool is denied, **including your own MCP servers**. A run whose servers all set `allow_all_tools = true` keeps the unattended mode, and your servers keep working.
 - **Codex.** Your servers from `config.toml` keep loading next to the declared ones. A Codex that predates `enabled_tools` stops at startup with "unknown configuration field" instead of dropping the allow-list: upgrade Codex.
 
 ## Sandboxes
