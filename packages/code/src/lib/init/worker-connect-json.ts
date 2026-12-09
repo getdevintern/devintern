@@ -8,7 +8,8 @@ import { pairingNextUrl } from "../relay/github-pairing";
 import type { ConnectOutcome } from "../relay/connect";
 import type { RelayRegistrationRef } from "../relay/state";
 import { takeoverCommand } from "../relay/worker-identity";
-import type { LinearConnectMode } from "../relay/worker-identity";
+import type { JiraConnectMode, LinearConnectMode } from "../relay/worker-identity";
+import { describeJiraOutcome } from "./worker-connect-json-jira";
 import type { SentryMonitorReport } from "./worker-sentry-noninteractive";
 
 export const CONNECT_JSON_SCHEMA = "devintern.worker-connect";
@@ -63,7 +64,13 @@ export interface ConnectTargetJson {
   repos?: string[];
   relayUrl?: string;
   pairing?: ConnectPairingJson;
-  /** Linear OAuth authorization that is not finished yet. */
+  /** Jira: the Atlassian site that was connected. */
+  site?: { url: string; name: string; cloudId?: string };
+  /** Jira: the Atlassian account that authorized; actions appear as it. */
+  account?: { id: string; name: string };
+  /** Jira: which credential serves the connection. */
+  credential?: { kind: "oauth" | "api-token" };
+  /** Linear or Jira OAuth authorization that is not finished yet. */
   authorization?: { state: "pending"; authorizeUrl: string; expiresAt: string };
   monitors?: SentryMonitorReport[];
   warnings?: string[];
@@ -113,6 +120,8 @@ export interface TargetDocumentInput {
   workerId?: string;
   /** How to repeat `connect linear` for a team, for its takeover step. */
   linearMode?: (team: string | undefined) => LinearConnectMode;
+  /** The same for `connect jira`. */
+  jiraMode?: (team: string | undefined) => JiraConnectMode;
 }
 
 /** Describe what one connect target did. */
@@ -121,11 +130,17 @@ export function buildTargetDocument(input: TargetDocumentInput): ConnectTargetJs
   const doc =
     linear?.kind === "linear_pending"
       ? describeLinearPending(linear, input.workspaceSuffix)
-      : describeTarget(input);
-  const fallback = input.outcomes.find((outcome) => outcome.kind === "linear_api_key_fallback");
+      : (describeJiraOutcome(input.outcomes, input.workspaceSuffix) ?? describeTarget(input));
+  const fallback = input.outcomes.find(
+    (outcome) =>
+      outcome.kind === "linear_api_key_fallback" || outcome.kind === "jira_api_token_fallback",
+  );
   return {
     ...doc,
-    ...(fallback?.kind === "linear_api_key_fallback" ? { warnings: [fallback.notice] } : {}),
+    ...(fallback &&
+    (fallback.kind === "linear_api_key_fallback" || fallback.kind === "jira_api_token_fallback")
+      ? { warnings: [fallback.notice] }
+      : {}),
     ...(input.workerId ? { workerId: input.workerId } : {}),
   };
 }
@@ -155,10 +170,13 @@ function describeLinearPending(
   };
 }
 
-/** An agent runs this step, so a new Linear authorization must not wait for the browser. */
+/** An agent runs this step, so a new Linear or Jira authorization must not wait for the browser. */
 function takeoverStepCommand(ref: RelayRegistrationRef, input: TargetDocumentInput): string {
-  if (ref.kind !== "source" || ref.key !== "linear") return takeoverCommand(ref);
-  const mode = input.linearMode?.(ref.team) ?? "oauth";
+  if (ref.kind !== "source" || (ref.key !== "linear" && ref.key !== "jira")) {
+    return takeoverCommand(ref);
+  }
+  const mode =
+    (ref.key === "linear" ? input.linearMode?.(ref.team) : input.jiraMode?.(ref.team)) ?? "oauth";
   return `${takeoverCommand(ref, mode)}${mode === "oauth" ? " --no-wait" : ""}`;
 }
 

@@ -1,6 +1,7 @@
 import { unlinkSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
+import { resolveJiraSiteUrl } from "../trackers/jira/auth";
 import { UsageLimitError } from "@devintern/agent-harness";
 import { isMarkdownFilePath } from "@devintern/task-trackers";
 import { captureError, flushErrorTracking } from "@devintern/utils";
@@ -217,7 +218,11 @@ export async function runEstimationBatch(input: EstimationBatchInput): Promise<v
 
       // Create estimation prompt file
       const estimationFile = join(tmpdir(), `estimation-${taskKey.toLowerCase()}-${Date.now()}.md`);
-      TaskFormatter.saveEstimationPrompt(taskDetails, estimationFile, process.env.JIRA_BASE_URL!);
+      TaskFormatter.saveEstimationPrompt(
+        taskDetails,
+        estimationFile,
+        resolveJiraSiteUrl(process.env)!,
+      );
 
       // Run estimation
       const outcome = await runAnalysisWithFallback(resolvedAgent.harness, 10, (runOptions) =>

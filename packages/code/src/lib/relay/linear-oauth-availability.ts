@@ -4,6 +4,8 @@
  * before offering OAuth and falls back to the API key.
  */
 
+import { createCapabilityProbe } from "./capability-probe";
+import type { CapabilityOptions, CapabilitySupport } from "./capability-probe";
 import { resolveRelayUrl } from "./state";
 
 export const LINEAR_OAUTH_UNAVAILABLE = "Linear sign-in isn't available on this relay yet";
@@ -13,29 +15,9 @@ export const LINEAR_OAUTH_UNAVAILABLE_CODE = "linear_oauth_unavailable";
 export const LINEAR_OAUTH_UNKNOWN_CODE = "linear_oauth_unknown";
 
 /** `unknown`: the relay did not give an answer (timeout, network error, 5xx). */
-export type LinearOAuthSupport = "yes" | "no" | "unknown";
+export type LinearOAuthSupport = CapabilitySupport;
 
-const PROBE_TIMEOUT_MS = 3000;
-
-const answers = new Map<string, Promise<LinearOAuthSupport>>();
-
-function normalize(relayUrl: string): string {
-  return relayUrl.replace(/\/+$/, "");
-}
-
-async function probe(relayUrl: string, fetchImpl: typeof fetch): Promise<LinearOAuthSupport> {
-  try {
-    const response = await fetchImpl(`${relayUrl}/v1/capabilities`, {
-      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
-    });
-    if (response.status === 404) return "no";
-    if (!response.ok) return "unknown";
-    const body = (await response.json()) as { linearOAuth?: unknown } | null;
-    return body?.linearOAuth === true ? "yes" : "no";
-  } catch {
-    return "unknown";
-  }
-}
+const capability = createCapabilityProbe("linearOAuth");
 
 /**
  * Ask the relay once per process whether it offers Linear OAuth. A 404 (older
@@ -46,16 +28,9 @@ async function probe(relayUrl: string, fetchImpl: typeof fetch): Promise<LinearO
  */
 export function linearOAuthSupport(
   relayUrl: string = resolveRelayUrl(),
-  options: { noRelay?: boolean; fetchImpl?: typeof fetch } = {},
+  options: CapabilityOptions = {},
 ): Promise<LinearOAuthSupport> {
-  if (options.noRelay) return Promise.resolve("no");
-  const url = normalize(relayUrl);
-  let answer = answers.get(url);
-  if (!answer) {
-    answer = probe(url, options.fetchImpl ?? fetch);
-    answers.set(url, answer);
-  }
-  return answer;
+  return capability.support(relayUrl, options);
 }
 
 /**
@@ -64,17 +39,17 @@ export function linearOAuthSupport(
  */
 export async function linearOAuthAvailability(
   relayUrl?: string,
-  options?: { noRelay?: boolean; fetchImpl?: typeof fetch },
+  options?: CapabilityOptions,
 ): Promise<boolean> {
   return (await linearOAuthSupport(relayUrl, options)) === "yes";
 }
 
 /** The relay refused to start an authorization: stop offering OAuth. */
 export function markLinearOAuthUnavailable(relayUrl: string, support: "no" | "unknown"): void {
-  answers.set(normalize(relayUrl), Promise.resolve(support));
+  capability.mark(relayUrl, support);
 }
 
 /** Forget cached answers (tests). */
 export function resetLinearOAuthAvailability(): void {
-  answers.clear();
+  capability.reset();
 }
