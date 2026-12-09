@@ -68,6 +68,8 @@ import { DEFAULT_MARKDOWN_TASKS_DIR, createMarkdownTasksDir } from "./markdown-t
 import type { GitHubCliToken } from "./github-cli-token";
 import { askLinearTeamKey, chooseLinearCredential } from "./linear-credential-prompt";
 import type { LinearWizardConnect } from "./linear-credential-prompt";
+import { askJiraCredential } from "./jira-credential-prompt";
+import type { JiraWizardConnect } from "./jira-credential-prompt";
 import { TRACKER_CAPABILITIES } from "../trackers/capabilities";
 import { gitHubSlugFromRemote } from "../workspace/env";
 import { workspaceCodeStateDir, workspaceConfigPath } from "../workspace/paths";
@@ -510,8 +512,9 @@ async function collectTrackerCredentials(options: {
   stepDefaults?: Record<string, string>;
   envLabel?: string;
   linear?: LinearWizardConnect;
+  jira?: JiraWizardConnect;
 }): Promise<void> {
-  const { trackerId, values, reusedExisting, linear } = options;
+  const { trackerId, values, reusedExisting, linear, jira } = options;
   const { prompt, promptSecret, log, probe, readGh } = options.io;
   if (
     trackerId === "linear" &&
@@ -520,6 +523,14 @@ async function collectTrackerCredentials(options: {
     (await chooseLinearCredential(linear, prompt, log)) === "oauth"
   ) {
     await askLinearTeamKey(linear, { prompt, log }, values);
+    return;
+  }
+  if (
+    trackerId === "jira" &&
+    !reusedExisting &&
+    jira &&
+    (await askJiraCredential(jira, { prompt, promptSecret, log }, options.steps, values))
+  ) {
     return;
   }
 
@@ -542,9 +553,12 @@ async function collectTrackerCredentials(options: {
         probe,
       });
     }
-    const stepsToPrompt = values.GITHUB_TOKEN
-      ? prompted.filter((step) => step.key !== "GITHUB_TOKEN")
-      : prompted;
+    // Already asked: the GitHub token from `gh`, the Jira site URL that decides OAuth.
+    const stepsToPrompt = prompted.filter(
+      (step) =>
+        !(step.key === "GITHUB_TOKEN" && values.GITHUB_TOKEN) &&
+        !(trackerId === "jira" && jira && step.key === "JIRA_BASE_URL" && values.JIRA_BASE_URL),
+    );
     await promptSteps(stepsToPrompt, prompt, log, values, promptSecret);
   }
 
@@ -598,6 +612,8 @@ export async function runTrackerSetup(
     tryMode?: { folder: string };
     /** Offer "Connect with Linear" before the API key prompt (`worker init`). */
     linear?: LinearWizardConnect;
+    /** Offer "Connect with Atlassian" for Jira Cloud before the API token prompts (`worker init`). */
+    jira?: JiraWizardConnect;
   },
 ): Promise<{
   trackerId: string;
@@ -713,6 +729,7 @@ export async function runTrackerSetup(
     stepDefaults: options.stepDefaults,
     envLabel: options.envLabel,
     linear: options.linear,
+    jira: options.jira,
   });
 
   // Optional PR-integration token when the tracker itself is not GitHub.

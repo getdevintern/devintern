@@ -92,6 +92,20 @@ export interface FakeRelayOptions {
    * `/v1/connect` is an unexpected request.
    */
   accessToken?: string;
+  /**
+   * Answer `GET /v1/capabilities` with these flags (for example `jiraOAuth`).
+   * Without it the route is an unexpected request.
+   */
+  capabilities?: Record<string, boolean>;
+  /**
+   * Answer `POST /v1/connect` actions other than `issue-token` (the OAuth
+   * start, poll, token and registration actions). Returning undefined leaves
+   * the action rejected with 400. Needs {@link FakeRelayOptions.accessToken}.
+   */
+  connectActions?: (
+    action: string,
+    body: Record<string, unknown>,
+  ) => { status?: number; body: unknown } | undefined;
 }
 
 /** One received `GET /v1/status` or `POST /v1/connect`. */
@@ -146,6 +160,8 @@ export class FakeRelay {
   private readonly legacy: boolean;
   private identityCursor: number | null = null;
   private readonly accessToken: string | undefined;
+  private readonly capabilities: Record<string, boolean> | undefined;
+  private readonly connectActions: FakeRelayOptions["connectActions"];
   private statusOverrides: Record<string, unknown> = {};
   private statusFailure: { status: number; error: string } | null = null;
 
@@ -155,6 +171,8 @@ export class FakeRelay {
     this.startAtHead = options.startAtHead ?? false;
     this.legacy = options.legacy ?? false;
     this.accessToken = options.accessToken;
+    this.capabilities = options.capabilities;
+    this.connectActions = options.connectActions;
     this.server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -327,10 +345,21 @@ export class FakeRelay {
 
   private async handleConnect(request: Request): Promise<Response> {
     const authorized = request.headers.get("authorization") === `Bearer ${this.accessToken}`;
-    const body = (await request.json().catch(() => null)) as { action?: unknown } | null;
+    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
     const action = typeof body?.action === "string" ? body.action : null;
-    const status = !authorized ? 401 : action === "issue-token" ? 200 : 400;
+    const scripted =
+      authorized && action && action !== "issue-token"
+        ? this.connectActions?.(action, body ?? {})
+        : undefined;
+    const status = !authorized
+      ? 401
+      : action === "issue-token"
+        ? 200
+        : scripted
+          ? (scripted.status ?? 200)
+          : 400;
     this.connectRequests.push({ authorized, status, action });
+    if (scripted) return Response.json(scripted.body, { status });
     if (status !== 200) return Response.json({ error: "rejected" }, { status });
     return Response.json({
       customerId: "e2e-customer",
@@ -342,6 +371,9 @@ export class FakeRelay {
   private async handle(request: Request): Promise<Response> {
     const url = new URL(request.url);
     this.received.push(`${request.method} ${url.pathname}`);
+    if (request.method === "GET" && url.pathname === "/v1/capabilities" && this.capabilities) {
+      return Response.json(this.capabilities);
+    }
     if (request.method === "POST" && url.pathname === "/v1/connect" && this.accessToken) {
       return this.handleConnect(request);
     }

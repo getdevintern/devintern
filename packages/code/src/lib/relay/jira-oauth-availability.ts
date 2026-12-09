@@ -26,6 +26,14 @@ export function jiraOAuthSupport(
   return capability.support(relayUrl, options);
 }
 
+/** Whether to offer sign-in: `unknown` reads as no, for callers that change nothing on Jira. */
+export async function jiraOAuthAvailability(
+  relayUrl?: string,
+  options?: CapabilityOptions,
+): Promise<boolean> {
+  return (await jiraOAuthSupport(relayUrl, options)) === "yes";
+}
+
 /** The relay refused to start an authorization: stop offering OAuth. */
 export function markJiraOAuthUnavailable(relayUrl: string, support: "no" | "unknown"): void {
   capability.mark(relayUrl, support);

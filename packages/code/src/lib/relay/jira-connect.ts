@@ -36,6 +36,8 @@ export interface JiraTargetDeps {
   jiraStatus?: boolean;
   /** `--complete`: the pasted callback address. */
   jiraComplete?: string;
+  /** `worker init` already chose OAuth: an unavailable relay is a failure, not a token flow. */
+  jiraOAuthOnly?: boolean;
   /** `--site`: the Atlassian site to connect when the account has several. */
   jiraSite?: string;
   /** `--disconnect`: drop the relay route and delete the stored credential. */
