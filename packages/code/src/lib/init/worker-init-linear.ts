@@ -55,7 +55,11 @@ async function connectedTeams(workspaceDir: string): Promise<LinearTeam[]> {
 }
 
 /** The relay needs the DevIntern session; ask for it when there is none. */
-async function ensureSignedIn(run: PromptRun, workspaceDir: string): Promise<boolean> {
+export async function ensureSignedIn(
+  run: PromptRun,
+  workspaceDir: string,
+  tracker = "Linear",
+): Promise<boolean> {
   try {
     copyProjectSessionToWorkspace(run.projectRoot, workspaceDir);
   } catch {
@@ -66,7 +70,7 @@ async function ensureSignedIn(run: PromptRun, workspaceDir: string): Promise<boo
     run.user = signedIn;
     return true;
   }
-  run.log("   Connecting Linear goes through the DevIntern relay, which needs your sign-in.");
+  run.log(`   Connecting ${tracker} goes through the DevIntern relay, which needs your sign-in.`);
   if (!(await askYesNo(run, "Sign in with GitHub now? [Y/n]: ", true))) {
     run.signInDeclined = true;
     return false;

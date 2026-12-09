@@ -19,6 +19,8 @@ import {
   LINEAR_OAUTH_UNAVAILABLE,
   linearOAuthAvailability,
 } from "../relay/linear-oauth-availability";
+import { isJiraCloudSite } from "../relay/jira-fallback";
+import { jiraOAuthAvailability } from "../relay/jira-oauth-availability";
 import { resolveRelayUrl } from "../relay/state";
 import { resolveJiraAuthForApi } from "../trackers/jira/auth";
 import { resolveLinearAuthForApi } from "../trackers/linear/auth";
@@ -30,7 +32,12 @@ import {
   linearAuthorizeStep,
   linearReauthorizeStep,
 } from "./linear-credential-check";
-import { jiraNeedsReauth, jiraOAuthRow, probeJiraOAuth } from "./jira-credential-check";
+import {
+  jiraNeedsReauth,
+  jiraNotConnected,
+  jiraOAuthRow,
+  probeJiraOAuth,
+} from "./jira-credential-check";
 import { withTimeout } from "./polled-sources";
 import type { PolledSource } from "./polled-sources";
 import type { ReadinessCheck } from "./readiness";
@@ -182,6 +189,21 @@ async function linearSignInUnavailable(source: PolledSource, ctx: RelayContext):
   return !(await linearOAuthAvailability(relayUrl));
 }
 
+/**
+ * Whether Jira sign-in is not an option for this source: a Data Center site,
+ * or a relay without it.
+ */
+async function jiraSignInUnavailable(source: PolledSource, ctx: RelayContext): Promise<boolean> {
+  const site = source.env.JIRA_BASE_URL?.trim();
+  if (site && !isJiraCloudSite(site)) return true;
+  // `--offline` cannot ask the relay, and missing token variables stay a failure there.
+  if (ctx.noRelay || ctx.offline) return true;
+  const relayUrl = resolveRelayUrl({
+    WORKER_RELAY_URL: ctx.processEnv?.WORKER_RELAY_URL || source.env.WORKER_RELAY_URL,
+  });
+  return !(await jiraOAuthAvailability(relayUrl));
+}
+
 /** The failed row for an OAuth connection that is revoked or whose probe failed. */
 async function linearOAuthRejection(
   source: PolledSource,
@@ -285,6 +307,16 @@ export async function credentialCheck(
     !(await linearSignInUnavailable(source, ctx))
   ) {
     return { outcome: "unconnected", check: linearNotConnected(source, ctx.workspaceDir) };
+  }
+  // Only a source with no token at all waits for a person: a half-set token is a mistake.
+  if (
+    source.tracker === "jira" &&
+    missing.length > 0 &&
+    !source.env.JIRA_EMAIL &&
+    !source.env.JIRA_API_TOKEN &&
+    !(await jiraSignInUnavailable(source, ctx))
+  ) {
+    return { outcome: "unconnected", check: jiraNotConnected(source, ctx.workspaceDir) };
   }
   if (missing.length > 0) {
     return {

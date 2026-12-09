@@ -870,6 +870,7 @@ async function connectTrackerTarget(
   if (target === "jira" && run.jiraPlan === "oauth") {
     const code = await connectJiraOAuth(connectOpts, deps);
     if (code !== "unavailable") return code;
+    if (deps.jiraOAuthOnly) return 1;
     jiraApiTokenNotice({ ...deps, workingDir: connectOpts.workingDir });
   }
   return TRACKER_CONNECT_HANDLERS[target]({

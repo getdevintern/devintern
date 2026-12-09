@@ -78,6 +78,39 @@ export function jiraReauthorizeStep(flags = "") {
   };
 }
 
+/**
+ * The `jira_authorize` step for a workspace that has no Jira credential yet.
+ *
+ * @param flags - ` --team …` / ` --workspace …` for the command
+ */
+export function jiraConnectStep(flags = "") {
+  return {
+    ...jiraReauthorizeStep(flags),
+    message:
+      "Connect Jira (needs the DevIntern sign-in; comments and transitions appear as the approving " +
+      "account, so use a bot account). The command prints a url to approve and the command to " +
+      "finish. Or set JIRA_BASE_URL, JIRA_EMAIL and JIRA_API_TOKEN instead",
+  };
+}
+
+/**
+ * The row for Jira with neither an OAuth connection nor an API token: nothing
+ * is broken, a person still has to connect it.
+ */
+export function jiraNotConnected(source: PolledSource, workspaceDir: string): ReadinessCheck {
+  const team = source.team ? ` --team ${source.team.name}` : "";
+  const flags = `${team}${workspaceFlagFor(workspaceConfigPath(workspaceDir))}`;
+  return {
+    ...ROW,
+    status: "action",
+    detail: `${source.name}: Jira is not connected yet`,
+    hint:
+      `Run \`devintern worker connect jira${flags}\` (approve with an Atlassian account, ideally a bot), ` +
+      `or set JIRA_BASE_URL, JIRA_EMAIL and JIRA_API_TOKEN in ${source.credentialLocation}`,
+    nextStep: jiraConnectStep(flags),
+  };
+}
+
 /** Whether a probe error means the token refresh could not reach the relay at all. */
 function isRelayLoginFailure(error: unknown): boolean {
   return (

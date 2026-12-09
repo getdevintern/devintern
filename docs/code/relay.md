@@ -39,7 +39,7 @@ For trackers, set the tracker credentials (see the table below), then run `devin
 | `devintern worker connect asana`               | Register an Asana webhook for task events                                 |
 | `devintern worker connect trello`              | Register a Trello webhook for card events                                 |
 | `devintern worker connect azure-devops`        | Register work item service hooks                                          |
-| `devintern worker connect jira`                | Authorize Jira Cloud with OAuth (`--api-token` prints the manual webhook steps; `--disconnect` removes it) |
+| `devintern worker connect jira`                | Authorize Jira Cloud with OAuth and register its webhook (`--api-token` prints the manual webhook steps for Data Center or a relay without Jira sign-in; `--disconnect` removes it) |
 | `devintern worker connect sentry`              | Add a Sentry auto-fix project (polled directly; not sent through the relay). See [Sentry Auto-fixes](./sentry-integration.md) |
 | `devintern worker connect status`              | Show relay status and repositories still awaiting verification            |
 | `devintern worker connect <target> --takeover` | Move registrations another worker on your account serves to this worker. See [Multiple workers](#multiple-workers-on-one-account) |
@@ -105,11 +105,11 @@ An envelope is normally a reference, not a payload:
 }
 ```
 
-The relay never receives diffs, file contents, ticket bodies, comment text, CI logs, agent prompts or output, or credentials, except with [Linear OAuth](./linear-integration.md#connect-with-oauth-recommended): token exchange, refresh, and registration pass Linear tokens through the relay, and delegation events carry Linear's agent guidance and prompt context. When an envelope arrives, the worker fetches the real data with your local credentials and runs everything on your machine.
+The relay never receives diffs, file contents, ticket bodies, comment text, CI logs, agent prompts or output, or credentials, except with OAuth: with [Linear](./linear-integration.md#connect-with-oauth-recommended) and [Jira Cloud](./jira-integration.md#connect-with-oauth-jira-cloud) the token exchange and refresh pass through the relay (it keeps the OAuth app's secret but stores no Jira tokens), Linear registration passes Linear tokens too, and delegation events carry Linear's agent guidance and prompt context. When an envelope arrives, the worker fetches the real data with your local credentials and runs everything on your machine.
 
 - **GitHub** uses the central DevIntern AI App. Its private key never reaches the worker; the worker reads and writes with its local `GITHUB_TOKEN`, so customer-owned App credentials are ignored in this mode. Connections created before verified pairing need `devintern worker connect github` once more.
 - **GitLab** hooks are created with your local token, which stays on your machine. Self-Managed instances need only outbound HTTPS to `relay.devintern.com`.
-- **Linear** and **Asana** deliveries are signature-verified. **Trello**, **Azure DevOps**, and **Jira** deliveries are authenticated by the unguessable ingest URL, so keep it secret.
+- **Linear**, **Asana**, and **Jira with OAuth** deliveries are signature-verified. **Trello**, **Azure DevOps**, and **Jira with `--api-token`** deliveries are authenticated by the unguessable ingest URL, so keep it secret.
 
 Pairing state and this worker's relay identity are stored in owner-only `~/.devintern/state/code/relay.json`.
 

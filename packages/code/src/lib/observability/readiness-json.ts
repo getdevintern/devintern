@@ -477,7 +477,8 @@ export function blockerNextSteps(
   }
   // Connecting Linear goes through the relay, so signing in comes first.
   if (steps.some((step) => step.id === "sign-in")) {
-    const isLinear = (step: NextStep) => step.id === "linear_authorize";
+    const isLinear = (step: NextStep) =>
+      step.id === "linear_authorize" || step.id === "jira_authorize";
     return [...steps.filter((step) => !isLinear(step)), ...steps.filter(isLinear)];
   }
   return steps;
@@ -512,7 +513,12 @@ export function setupStateFor(
   if (actions.length > 0) {
     const left = [
       ...(actions.some((check) => check.id === "entitlement") ? ["signing in"] : []),
-      ...(actions.some((check) => check.id === "credentials") ? ["connecting Linear"] : []),
+      ...actions
+        .filter((check) => check.id === "credentials")
+        .map((check) =>
+          check.nextStep?.id === "jira_authorize" ? "connecting Jira" : "connecting Linear",
+        )
+        .slice(0, 1),
     ];
     return {
       setup: "action_required",
