@@ -25,6 +25,7 @@ import {
 import { resolveAgentEffort, resolveAgentModel } from "../agent/model";
 import { parseChangeRequestUrl } from "../code-host/index";
 import { agentSandboxPolicy, getSandbox } from "../agent/sandbox";
+import { shouldEchoAgentOutput } from "../observability/child-output";
 import { createHarnessLogSink } from "../observability/harness-logs";
 import { redactSecrets, stripAnsi } from "../observability/worker-logs";
 import { beginRun, currentRunStep, endRun, recordRunStage } from "../state/run-recorder";
@@ -166,6 +167,15 @@ export async function runAgent(
       let timedOut = false;
       let usageLimited = false;
 
+      const logSink = createHarnessLogSink({
+        harness,
+        label: log.label ?? "address-review",
+        ...(log.origin ? { origin: log.origin } : {}),
+        cwd: workDir,
+        command: [resolvedPath, ...agentArgs],
+      });
+      const echoAgent = shouldEchoAgentOutput(logSink !== undefined);
+
       const { child: agent, cleanup: sandboxCleanup } = await spawnAgent({
         resolvedPath,
         args: agentArgs,
@@ -176,13 +186,7 @@ export async function runAgent(
         },
         sandbox: await getSandbox(harness.name),
         policy: agentSandboxPolicy(),
-        sink: createHarnessLogSink({
-          harness,
-          label: log.label ?? "address-review",
-          ...(log.origin ? { origin: log.origin } : {}),
-          cwd: workDir,
-          command: [resolvedPath, ...agentArgs],
-        }),
+        sink: logSink,
       });
 
       const stopOnUsageLimit = (): void => {
@@ -215,7 +219,7 @@ export async function runAgent(
           const text = data.toString();
           stdoutOutput += text;
           stopOnUsageLimit();
-          process.stdout.write(text);
+          if (echoAgent) process.stdout.write(text);
         });
       }
 
@@ -224,7 +228,7 @@ export async function runAgent(
           const text = data.toString();
           stderrOutput += text;
           stopOnUsageLimit();
-          process.stderr.write(text);
+          if (echoAgent) process.stderr.write(text);
         });
       }
 
