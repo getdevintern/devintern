@@ -79,7 +79,7 @@ lib/
 - `PR_LABELS` - Optional comma-separated labels applied to created PRs (GitHub only). Set per repo in workspace.toml (`pr_labels`) for fleet mode
 - `PR_ATTRIBUTION` - Optional toggle for the DevIntern footer on created PR/MR bodies (on by default). Set per repo in workspace.toml (`pr_attribution`) for fleet mode
 - `WEBHOOK_SECRET` - GitHub webhook verification
-- `DEVINTERN_OUTPUT_DIR` - Output directory (default: `/tmp/devintern-tasks`)
+- `DEVINTERN_OUTPUT_DIR` - Output directory (default: `<tmpdir>/devintern-tasks-<uid>`)
 - `DEVINTERN_HARNESS_LOGS` - Per-execution agent transcripts under `<workspace>/logs/harness/` (on by default; `0` disables). Set by `lib/observability/harness-logs.ts`; every `spawnAgent` call attaches a sink
 - `DEVINTERN_HARNESS_LOG_RETENTION_DAYS` / `DEVINTERN_HARNESS_LOG_MAX_FILES` / `DEVINTERN_HARNESS_LOG_MAX_TOTAL_MB` - Retention window (default 30 days), file cap (default 500), and directory byte budget (default 256 MB) for harness logs
 - `DEVINTERN_HARNESS_LOG_MAX_FILE_MB` - Per-transcript body cap (default 10 MB); a longer run is truncated with a footer marker

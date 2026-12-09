@@ -1,4 +1,4 @@
-import { mkdirSync, unlinkSync } from "fs";
+import { chmodSync, mkdirSync, unlinkSync } from "fs";
 import { basename, join } from "path";
 import { UsageLimitError } from "@devintern/agent-harness";
 import { isMarkdownFilePath } from "@devintern/task-trackers";
@@ -24,7 +24,7 @@ import { moveToInProgress } from "./in-progress-transition";
 import { isShuttingDown } from "../cli/shutdown-state";
 import { runContext } from "../cli/context";
 import { GitHubAppAuth } from "../code-host/github/app-auth";
-import { resolveOutputDir } from "../config/output-dir";
+import { ensureOutputDir } from "../config/output-dir";
 import {
   getInProgressStatusForProject,
   loadProjectSettings,
@@ -860,12 +860,12 @@ async function materializeTaskPrompt(input: {
   const { task, taskDetails, tracker, relatedIssues, workflowKey, priorRetryState, pickup } = input;
 
   // Create unified task-specific directory structure
-  const baseOutputDir = resolveOutputDir();
+  const baseOutputDir = ensureOutputDir();
   const taskDir = join(baseOutputDir, workflowKey.toLowerCase());
   const taskFileName = "task-details.md";
 
   // Create task directory if it doesn't exist
-  mkdirSync(taskDir, { recursive: true });
+  mkdirSync(taskDir, { recursive: true, mode: 0o700 });
 
   const outputFile = join(taskDir, taskFileName);
   const attachmentDir = join(taskDir, "attachments");
@@ -964,6 +964,8 @@ async function materializeTaskPrompt(input: {
     );
   }
   appendLinearGuidance(outputFile, delegatedRunContext());
+  // A rewritten file keeps its old mode; the prompt holds ticket content.
+  chmodSync(outputFile, 0o600);
   return { taskDir, outputFile, attachmentMap };
 }
 

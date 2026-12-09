@@ -201,7 +201,7 @@ devintern PROJ-123
 ### Scenario 2: Custom Output Location and Agent Options
 
 ```bash
-# Save task artifacts to a custom directory (default: /tmp/devintern-tasks)
+# Save task artifacts to a custom directory (default: <tmpdir>/devintern-tasks-<uid>)
 DEVINTERN_OUTPUT_DIR=~/tasks/devintern devintern PROJ-123
 
 # Use custom agent CLI path
@@ -263,10 +263,10 @@ devintern PROJ-123 PROJ-124 PROJ-125
 # With additional options
 devintern PROJ-123 PROJ-124 PROJ-125 --create-pr --max-turns 500
 
-# Each task gets its own output directory under DEVINTERN_OUTPUT_DIR (default: /tmp/devintern-tasks):
-# - /tmp/devintern-tasks/proj-123/task-details.md
-# - /tmp/devintern-tasks/proj-124/task-details.md
-# - /tmp/devintern-tasks/proj-125/task-details.md
+# Each task gets its own output directory under DEVINTERN_OUTPUT_DIR (default: <tmpdir>/devintern-tasks-<uid>):
+# - <tmpdir>/devintern-tasks-<uid>/proj-123/task-details.md
+# - <tmpdir>/devintern-tasks-<uid>/proj-124/task-details.md
+# - <tmpdir>/devintern-tasks-<uid>/proj-125/task-details.md
 ```
 
 ### Scenario 6: JQL Query Processing

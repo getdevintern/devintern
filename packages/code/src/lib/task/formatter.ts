@@ -546,7 +546,7 @@ If you need clarification on any requirements or if the task description is uncl
       richContentConverter,
       retryContext,
     );
-    writeFileSync(outputPath, formattedContent, "utf8");
+    writeFileSync(outputPath, formattedContent, { encoding: "utf8", mode: 0o600 });
     return outputPath;
   }
 
@@ -852,7 +852,7 @@ If you need clarification on any requirements or if the task description is uncl
       undefined,
       promptOptions,
     );
-    writeFileSync(outputPath, formattedContent, "utf8");
+    writeFileSync(outputPath, formattedContent, { encoding: "utf8", mode: 0o600 });
     return outputPath;
   }
 
@@ -951,7 +951,7 @@ If you need clarification on any requirements or if the task description is uncl
       undefined,
       promptOptions,
     );
-    writeFileSync(outputPath, formattedContent, "utf8");
+    writeFileSync(outputPath, formattedContent, { encoding: "utf8", mode: 0o600 });
     return outputPath;
   }
 }

@@ -1,4 +1,6 @@
-import { unlinkSync, writeFileSync } from "fs";
+import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
 import { UsageLimitError } from "@devintern/agent-harness";
 import { captureError } from "@devintern/utils";
 import { GitHubReviewsClient } from "../code-host/github/reviews";
@@ -447,6 +449,26 @@ async function processReviewAsync(
 }
 
 /**
+ * Write the prompt to a fresh private temp directory (outside the worktree to
+ * avoid git issues), run the agent against it, and remove the directory.
+ */
+async function runAgentWithPromptFile(
+  prompt: string,
+  prNumber: number,
+  worktreePath: string,
+): ReturnType<typeof runAgentHarnessForReview> {
+  const promptDir = mkdtempSync(join(tmpdir(), `devintern-review-prompt-${prNumber}-`));
+  try {
+    const promptFile = join(promptDir, "prompt.md");
+    writeFileSync(promptFile, prompt, { encoding: "utf8", mode: 0o600 });
+    console.log(`💾 Saved review prompt to: ${promptFile}`);
+    return await runAgentHarnessForReview(promptFile, worktreePath);
+  } finally {
+    rmSync(promptDir, { recursive: true, force: true });
+  }
+}
+
+/**
  * Process a `changes_requested` review: worktree, agent, commit, push, reactions.
  *
  * @param event - Pull request review webhook payload
@@ -608,21 +630,9 @@ async function processOpenPrReviewAsync(
     // Format prompt for Agent
     const prompt = formatReviewPrompt(feedback);
 
-    // Save prompt to file (outside worktree to avoid git issues)
-    const promptFile = `/tmp/devintern-review-prompt-${prNumber}.md`;
-    writeFileSync(promptFile, prompt, "utf8");
-    console.log(`💾 Saved review prompt to: ${promptFile}`);
-
     // Run Agent to address the feedback
     console.log("🤖 Running Agent to address review feedback...");
-    const agentResult = await runAgentHarnessForReview(promptFile, worktreePath);
-
-    // Clean up prompt file
-    try {
-      unlinkSync(promptFile);
-    } catch {
-      // Ignore cleanup errors
-    }
+    const agentResult = await runAgentWithPromptFile(prompt, prNumber, worktreePath);
 
     const hitMaxTurns = agentResult.maxTurnsReached === true;
 

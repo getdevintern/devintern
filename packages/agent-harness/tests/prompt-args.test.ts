@@ -9,7 +9,7 @@ import { buildPromptArgs, MAX_PROMPT_ARG_BYTES } from "../src/prompt-args.js";
 
 /** Pull the temp prompt path out of the bootstrap prompt. */
 function promptFilePath(argv: string[]): string {
-  const match = argv.join("\n").match(/\/\S*devintern-prompts\/[0-9a-f]{16}\.md/);
+  const match = argv.join("\n").match(/\/\S*devintern-prompts-[^/]+\/[0-9a-f]{16}\.md/);
   if (!match) {
     throw new Error(`no oversized-prompt path in: ${argv.join(" | ")}`);
   }
