@@ -250,9 +250,7 @@
     "complexity": 1,
     "max-lines": 1
   },
-  "packages/code/src/lib/state/run-recorder.ts": {
-    "complexity": 1,
-    "max-lines": 1,
+  "packages/code/src/lib/state/run-store.ts": {
     "max-params": 2
   },
   "packages/code/src/lib/state/session-pickup.ts": {
