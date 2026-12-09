@@ -64,5 +64,6 @@ export function describeJiraOutcome(
     ...(jira.accountId
       ? { account: { id: jira.accountId, name: jira.accountName ?? jira.accountId } }
       : {}),
+    ...(jira.webhook ? { webhook: jira.webhook } : {}),
   };
 }

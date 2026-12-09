@@ -12,6 +12,8 @@ import {
   writeCredentialFile,
 } from "../credential-store/index.ts";
 
+import type { JiraWebhookState } from "./webhooks.ts";
+
 /** Contents of one stored Jira Cloud OAuth connection. */
 export interface JiraOAuthCredential {
   version: 1;
@@ -34,6 +36,10 @@ export interface JiraOAuthCredential {
   authorizationState?: string;
   /** Atlassian rejected the refresh token; the user has to connect again. */
   needsReauth?: boolean;
+  /** The dynamic webhook the worker registered for this site, with its expiry. */
+  webhook?: JiraWebhookState;
+  /** Last webhook registration or refresh failure; the worker keeps polling. Cleared on success. */
+  webhookError?: { message: string; at: number };
 }
 
 /** Which stored credential: a workspace, and optionally one of its teams. */
@@ -103,5 +109,24 @@ export async function saveJiraOAuthCredential(
 ): Promise<void> {
   await withJiraCredentialLock(scope, async () => {
     writeJiraOAuthCredential(credential, scope);
+  });
+}
+
+/**
+ * Change one stored credential in place under the lock, so a concurrent token
+ * refresh is never overwritten with a stale copy. Does nothing when none is stored.
+ *
+ * @returns The credential as written, or null when there was none
+ */
+export async function updateJiraOAuthCredential(
+  scope: JiraCredentialScope,
+  change: (credential: JiraOAuthCredential) => JiraOAuthCredential,
+): Promise<JiraOAuthCredential | null> {
+  return withJiraCredentialLock(scope, async () => {
+    const current = loadJiraOAuthCredential(scope);
+    if (!current) return null;
+    const next = change(current);
+    writeJiraOAuthCredential(next, scope);
+    return next;
   });
 }

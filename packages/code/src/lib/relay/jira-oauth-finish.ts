@@ -1,8 +1,9 @@
 /**
  * Finishing a Jira authorization: exchange the approval for tokens at the
  * relay, find the Atlassian site and account, save the credential, and bind the
- * site to this customer/team/worker at the relay. Webhook ids stay an empty
- * list here; the worker registers the dynamic webhook with the next task.
+ * site to this customer/team/worker at the relay. The dynamic webhook is
+ * registered (or kept, or replaced) first, so its ids go to the relay with the
+ * binding; `jira-webhook.ts` owns that step.
  */
 
 import { mkdirSync, readFileSync, rmSync } from "fs";
@@ -29,6 +30,9 @@ import {
 } from "./jira-oauth";
 import type { JiraOAuthOptions, JiraSite, PendingJiraAuthorization } from "./jira-oauth";
 import { createRelayJiraRefresh, exchangeJiraOAuthToken } from "./jira-oauth-token";
+import { jiraWebhookProjectKeys } from "./jira-webhook-projects";
+import { deleteJiraWebhook, syncJiraWebhook } from "./jira-webhook";
+import type { JiraWebhookSync } from "./jira-webhook";
 import {
   connectRequest,
   ensureRelayToken,
@@ -48,6 +52,8 @@ export interface JiraConnection {
   accountId: string;
   accountName: string;
   relayUrl: string;
+  /** What happened to the dynamic webhook; a failure leaves polling in charge. */
+  webhook?: JiraWebhookSync;
 }
 
 function saveExchangedTokens(
@@ -249,6 +255,15 @@ async function exchangeAndSave(
   const sites = await listJiraSites(tokens.accessToken, options);
   const site = await chooseSite(sites, pending, options);
   const account = await fetchAccount(site.cloudId, tokens.accessToken, options);
+  const scope = { workspaceDir: options.workingDir, team: pending.team };
+  const previous = loadJiraOAuthCredential(scope);
+  const keepsWebhook = previous?.webhook && previous.cloudId === site.cloudId;
+  if (previous?.webhook && !keepsWebhook) {
+    // Another site: its webhook is no longer ours to keep alive, so remove it while the old token lasts.
+    await deleteJiraWebhook({ scope, getAccessToken: async () => previous.accessToken }).catch(
+      () => {},
+    );
+  }
   await saveJiraOAuthCredential(
     {
       version: 1,
@@ -260,8 +275,10 @@ async function exchangeAndSave(
       ...account,
       clientId: pending.clientId,
       authorizationState: pending.state,
+      // A reconnect to the same site keeps its webhook, so it is not registered twice.
+      ...(keepsWebhook ? { webhook: previous.webhook } : {}),
     },
-    { workspaceDir: options.workingDir, team: pending.team },
+    scope,
   );
   rmSync(exchangedTokensPath(options.workingDir, pending.team), { force: true });
 }
@@ -270,17 +287,19 @@ async function exchangeAndSave(
 async function registerJiraApp(
   jiraAccessToken: string,
   cloudId: string,
+  webhook: (relayUrl: string) => Promise<JiraWebhookSync>,
   options: JiraOAuthOptions,
-): Promise<RelayConnectState> {
+): Promise<{ state: RelayConnectState; webhook: JiraWebhookSync }> {
   const deps = jiraRelayDeps(options);
   const { state } = await ensureRelayToken(options.accessToken, deps);
+  const synced = await webhook(state.relayUrl);
   const response = await connectRequest(
     options.accessToken,
     {
       action: "register-jira-app",
       accessToken: jiraAccessToken,
       cloudId,
-      webhookIds: [],
+      webhookIds: synced.ids,
       team: options.team,
       ...workerFields(deps),
     },
@@ -301,7 +320,7 @@ async function registerJiraApp(
   sources.push({ source: "jira", ...(options.team ? { team: options.team } : {}) });
   const next = { ...state, registrations: data.registrations, sources };
   saveRelayState(next, options.workingDir);
-  return next;
+  return { state: next, webhook: synced };
 }
 
 /**
@@ -356,10 +375,19 @@ export async function finishJiraAuthorization(
     }
     throw error;
   }
-  const state = await registerJiraApp(jiraAccessToken, credential.cloudId, {
-    ...options,
-    takeover,
-  });
+  const { state, webhook } = await registerJiraApp(
+    jiraAccessToken,
+    credential.cloudId,
+    (relayUrl) =>
+      syncJiraWebhook({
+        scope,
+        relayUrl,
+        projectKeys: jiraWebhookProjectKeys(options.workingDir, pending.team),
+        getAccessToken: async () => jiraAccessToken,
+        fetchImpl: options.fetchImpl,
+      }),
+    { ...options, takeover },
+  );
   clearPendingJiraAuthorization(options.workingDir, pending);
   return {
     siteUrl: credential.siteUrl,
@@ -368,5 +396,6 @@ export async function finishJiraAuthorization(
     accountId: credential.accountId,
     accountName: credential.accountName,
     relayUrl: state.relayUrl,
+    webhook,
   };
 }
