@@ -4,7 +4,7 @@
  * person's earlier answers. Task text and logs are untrusted data.
  */
 
-import { untrustedContentBlock } from "../prompts/untrusted-content";
+import { singleLineText, untrustedContentBlock } from "../prompts/untrusted-content";
 import type { PlanQuestion } from "../state/plan-supervision";
 
 /** One task a turn is about. */
@@ -97,14 +97,14 @@ function listTasks(briefing: SupervisorBriefing): string {
     .map((task) => {
       const after = task.dependsOn.length > 0 ? ` (after ${task.dependsOn.join(", ")})` : "";
       const pr = task.prUrl ? ` — ${task.prUrl}` : "";
-      return `- ${task.localId}: ${task.status}${after} — ${task.title}${pr}`;
+      return `- ${task.localId}: ${task.status}${after} — ${singleLineText(task.title)}${pr}`;
     })
     .join("\n");
 }
 
 function focusSection(task: TaskBriefing): string {
   const lines = [
-    `### ${task.localId} — ${task.title} (${task.status})`,
+    `### ${task.localId} — ${singleLineText(task.title)} (${task.status})`,
     ...task.triggers.flatMap((t) => [
       `Why you are called (${t.kind}):`,
       untrustedContentBlock(t.detail, `trigger (${t.kind}) of ${task.localId}`),
@@ -125,7 +125,13 @@ function focusSection(task: TaskBriefing): string {
         ? ["", untrustedContentBlock(result.summary, `report of ${task.localId}`)]
         : []),
       ...(result.verification && result.verification.length > 0
-        ? ["Verification caveats:", ...result.verification.map((c) => `- ${c}`)]
+        ? [
+            "Verification caveats:",
+            untrustedContentBlock(
+              result.verification.map((c) => `- ${c}`).join("\n"),
+              `verification caveats of ${task.localId}`,
+            ),
+          ]
         : []),
     );
   }
@@ -162,10 +168,11 @@ export function buildSupervisorPrompt(briefing: SupervisorBriefing): string {
   const sections = [
     RULES.join("\n"),
     [
-      `## Plan ${plan.title} (${plan.id})`,
+      `## Plan ${singleLineText(plan.title)} (${plan.id})`,
       `Turns used on this plan: ${briefing.turn.used} of at most ${briefing.turn.max}.`,
       "",
-      `Goal: ${plan.goal}`,
+      "Goal:",
+      untrustedContentBlock(plan.goal, "plan goal"),
       "",
       "Shared contract (appended to every brief):",
       untrustedContentBlock(plan.contract || "(none)", "plan contract"),
