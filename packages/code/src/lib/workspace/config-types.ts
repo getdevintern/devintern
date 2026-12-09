@@ -453,4 +453,6 @@ export interface WorkspaceConfig {
    * (status names, story-points field), in the `settings.json` shape.
    */
   trackerSettings?: import("../../types/settings").ProjectSettings;
+  /** Extra MCP servers for worker runs (`[mcp_servers.<name>]`). */
+  mcpServers?: import("./mcp-servers").WorkerMcpServer[];
 }

@@ -38,6 +38,15 @@
  * tool from a second injected server outside `mcp__devintern__*` is denied,
  * an allowed one runs, no file is written).
  *
+ * Per-server tool allow-lists (`McpServerConfig.allowedTools`) become
+ * `--allowedTools mcp__<server>__<tool>` rules (`mcp__<server>` for `"all"`).
+ * An unattended run (`--dangerously-skip-permissions`) would ignore them, so
+ * when any server lists tools the run uses `--permission-mode dontAsk`
+ * instead, with the built-in tools pre-approved: every MCP tool outside the
+ * rules, including the user's own MCP servers, is then denied. Servers that
+ * allow `"all"` keep the unattended mode. `keepUserMcpServers` drops
+ * `--strict-mcp-config` so the user's servers still load.
+ *
  * @see https://docs.anthropic.com/en/docs/claude-code/cli
  * @see https://code.claude.com/docs/en/permission-modes
  */
@@ -53,6 +62,47 @@ import type {
   HarnessProbe,
   McpServerConfig,
 } from "../types.js";
+
+/**
+ * Built-in tools an unattended run keeps when `dontAsk` replaces
+ * `--dangerously-skip-permissions` (read-only tools need no rule).
+ */
+const UNATTENDED_BUILTIN_TOOLS = [
+  "Bash",
+  "BashOutput",
+  "KillShell",
+  "Edit",
+  "Write",
+  "NotebookEdit",
+  "WebFetch",
+  "WebSearch",
+  "Task",
+  "Agent",
+  "TodoWrite",
+  "Skill",
+];
+
+/** `--allowedTools` rules for the injected servers' allow-lists. */
+function mcpAllowRules(servers: Readonly<Record<string, McpServerConfig>> | undefined): string[] {
+  const rules: string[] = [];
+  for (const [name, server] of Object.entries(servers ?? {})) {
+    if (server.allowedTools === "all") {
+      rules.push(`mcp__${name}`);
+    } else if (server.allowedTools) {
+      rules.push(...server.allowedTools.map((tool) => `mcp__${name}__${tool}`));
+    }
+  }
+  return rules;
+}
+
+/** Whether some injected server lists tools, so the run must deny the rest. */
+function restrictsMcpTools(
+  servers: Readonly<Record<string, McpServerConfig>> | undefined,
+): boolean {
+  return Object.values(servers ?? {}).some(
+    (server) => server.allowedTools !== undefined && server.allowedTools !== "all",
+  );
+}
 
 /**
  * Permission args for constrained runs with injected MCP servers; see the
@@ -81,7 +131,10 @@ function assistantArgs(options: AgentRunOptions, context: HarnessBuildContext): 
         "Claude Code mcpServers need a config file; build the invocation with buildHarnessInvocation.",
       );
     }
-    args.push("--mcp-config", context.mcpConfigPath, "--strict-mcp-config");
+    args.push("--mcp-config", context.mcpConfigPath);
+    if (!options.keepUserMcpServers) {
+      args.push("--strict-mcp-config");
+    }
   }
   return args;
 }
@@ -104,6 +157,8 @@ export class ClaudeCodeHarness implements AgentHarness {
   readonly supportsStreamEvents = true;
   readonly supportsResume = true;
   readonly supportsMcpConfig = true;
+  /** Allow-lists render as `--allowedTools` rules; see the module comment. */
+  readonly supportsMcpToolAllowList = true;
   /** See the module comment: dontAsk + `--tools ""` + strict MCP config. */
   readonly readonlyModeAllowsInjectedMcpTools = true;
 
@@ -115,7 +170,13 @@ export class ClaudeCodeHarness implements AgentHarness {
   renderMcpConfigFile(servers: Readonly<Record<string, McpServerConfig>>): string {
     const mcpServers: Record<string, McpServerConfig & { type: "stdio" }> = {};
     for (const [name, server] of Object.entries(servers)) {
-      mcpServers[name] = { type: "stdio", ...server };
+      // Only what the CLI reads: the allow-list is applied through CLI flags.
+      mcpServers[name] = {
+        type: "stdio",
+        command: server.command,
+        args: server.args,
+        ...(server.env ? { env: server.env } : {}),
+      };
     }
     return JSON.stringify({ mcpServers }, null, 2);
   }
@@ -138,8 +199,9 @@ export class ClaudeCodeHarness implements AgentHarness {
     assertModeSupported(this, options.mode);
     const args: string[] = [];
 
+    const mcpRules = mcpAllowRules(options.mcpServers);
     if (isConstrainedMode(options.mode) && options.mcpServers) {
-      args.push(...injectedMcpReadonlyArgs(options.allowedTools));
+      args.push(...injectedMcpReadonlyArgs([...(options.allowedTools ?? []), ...mcpRules]));
     } else if (isConstrainedMode(options.mode)) {
       // Claude's plan permission mode is read-only for source edits.
       args.push("--permission-mode", "plan");
@@ -147,6 +209,10 @@ export class ClaudeCodeHarness implements AgentHarness {
       // mode doesn't lose access to docs linked from task descriptions.
       const allowed = ["WebFetch", "WebSearch", ...(options.allowedTools ?? [])];
       args.push("--allowedTools", allowed.join(","));
+    } else if (effectiveSkipPermissions(options) && restrictsMcpTools(options.mcpServers)) {
+      // Bypass mode would ignore the allow rules; dontAsk denies the rest.
+      const allowed = [...UNATTENDED_BUILTIN_TOOLS, ...(options.allowedTools ?? []), ...mcpRules];
+      args.push("--permission-mode", "dontAsk", "--allowedTools", allowed.join(","));
     } else if (effectiveSkipPermissions(options)) {
       args.push("--dangerously-skip-permissions");
     }

@@ -149,7 +149,7 @@ To let analysis runs use extra tools, such as an MCP server during the clarity c
 AGENT_ANALYSIS_ALLOWED_TOOLS=mcp__notion,mcp__figma__get_design_context
 ```
 
-This only applies to harnesses that support read-only mode.
+This only applies to harnesses that support read-only mode. To give every worker run (implementation and analysis) extra MCP servers with a per-server tool allow-list, declare them once in `workspace.toml`: see [MCP Servers for Worker Runs](./worker-mcp-servers.md).
 
 ## Related settings
 

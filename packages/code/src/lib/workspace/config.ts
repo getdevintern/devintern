@@ -7,6 +7,7 @@ import { parseWorkerScheduleSection } from "../worker/schedule";
 import { parseToml } from "./toml";
 import { isAutomationsOnly, validateAutomationsOnly } from "./worker-mode";
 import { parseMcpSettings } from "./mcp-settings";
+import { parseMcpServers } from "./mcp-servers";
 import { parseReportingSettings } from "./reporting-settings";
 import { parseTrackerSettings } from "./tracker-settings";
 import { validateManualOnlyReferences, workerWorkspaceView } from "./manual-only";
@@ -208,6 +209,7 @@ export function parseWorkspaceConfig(
   parseReportingSettings(document.reporting, errors);
   // Validated here so a bad table is flagged; read per tool call by loadWorkspaceMcpSettings.
   parseMcpSettings(document.mcp, errors);
+  const mcpServers = parseMcpServers(document.mcp_servers, new Set(repoNames), errors);
 
   if (errors.length > 0) {
     throw new WorkspaceConfigError(`Invalid ${sourceLabel}:\n- ${errors.join("\n- ")}`, errors);
@@ -228,6 +230,7 @@ export function parseWorkspaceConfig(
     automations: automationResult.automations,
     estimations,
     trackerSettings,
+    mcpServers,
   };
 }
 

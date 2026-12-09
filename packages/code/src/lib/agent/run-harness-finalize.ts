@@ -1,7 +1,6 @@
 import { writeFileSync } from "fs";
 import { dirname, join } from "path";
 import {
-  buildHarnessInvocation,
   buildPromptArgs,
   resolveExecutablePathWithRetry,
   spawnAgent,
@@ -60,6 +59,7 @@ import { resolveRunIdentity } from "../task/run-identity";
 import { describeMissingStackBase, ensureStackBase } from "./stack-base-guard";
 import type { RunStackDeps } from "../dependencies/stack-run";
 import { recordDeliveredHead } from "./run-delivery-head";
+import { buildWorkerInvocation } from "./worker-mcp";
 import { postDeliverySummary } from "./run-delivery-summary-comment";
 
 type GitHelpers = ReturnType<typeof createGitHelpers>;
@@ -158,7 +158,11 @@ async function implementPlan(
   const resolvedPath = await resolveExecutablePathWithRetry(ctx.executablePath, {
     displayName: ctx.harness.displayName,
   });
-  const { args, env: agentEnv } = await buildHarnessInvocation(ctx.harness, resolvedPath, {
+  const {
+    args,
+    env: agentEnv,
+    cleanup: releaseInvocation,
+  } = await buildWorkerInvocation(ctx.harness, resolvedPath, {
     maxTurns: ctx.maxTurns,
     skipPermissions: true,
     workingDir: process.cwd(),
@@ -190,11 +194,13 @@ async function implementPlan(
     });
     child.stderr?.on("data", (data: Buffer) => process.stderr.write(data.toString()));
     child.on("error", (error: Error) => {
+      releaseInvocation?.();
       cleanup().catch(() => {});
       console.error(`❌ Failed to re-run Agent: ${error.message}`);
       resolve(undefined);
     });
     child.on("close", (code: number | null) => {
+      releaseInvocation?.();
       cleanup().catch(() => {});
       console.log("\n" + "=".repeat(60));
       if (code !== 0) {

@@ -1,7 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { join } from "path";
 import {
-  buildHarnessInvocation,
   buildPromptArgs,
   isConstrainedMode,
   resolveExecutablePathWithRetry,
@@ -14,6 +13,7 @@ import { ReadonlyAnalysisError } from "../agent/analysis-mode";
 import { parseAgentJsonObject } from "../agent/json";
 import { agentSandboxPolicy, getSandbox } from "../agent/sandbox";
 import { harnessSpawnEnv } from "../agent/spawn";
+import { buildWorkerInvocation } from "../agent/worker-mcp";
 import { createHarnessLogSink } from "../observability/harness-logs";
 import { resolveOutputDir } from "../config/output-dir";
 import { getStoryPointsFieldForProject, resolveProjectKey } from "../config/project-settings";
@@ -117,11 +117,11 @@ export async function runEstimation(
 
   const estimationContent = readFileSync(estimationFile, "utf8");
 
-  const { args: estimationArgs, env: estimationEnv } = await buildHarnessInvocation(
-    harness,
-    resolvedPath,
-    runOptions,
-  );
+  const {
+    args: estimationArgs,
+    env: estimationEnv,
+    cleanup: releaseInvocation,
+  } = await buildWorkerInvocation(harness, resolvedPath, runOptions);
   console.log(`📊 Running story points estimation with ${harness.displayName}...`);
   console.log(`   Command: ${executablePath} ${estimationArgs.join(" ")}`);
 
@@ -143,7 +143,7 @@ export async function runEstimation(
       }),
     },
     { harness, timeoutMinutes: agentTimeoutMinutes(), activity: "estimation" },
-  );
+  ).finally(() => releaseInvocation?.());
   const stdout = successfulEstimationOutput(exit, harness, executablePath);
 
   try {
