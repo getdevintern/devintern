@@ -7,7 +7,11 @@
 
 import { rmSync } from "fs";
 
-import { jiraOAuthCredentialPath, loadJiraOAuthCredential } from "@devintern/task-trackers";
+import {
+  getJiraAccessToken,
+  jiraOAuthCredentialPath,
+  loadJiraOAuthCredential,
+} from "@devintern/task-trackers";
 
 import { failureOutcome } from "./connect-worker";
 import type { ConnectOutcome } from "./connect-worker";
@@ -18,6 +22,8 @@ import {
   loadPendingJiraAuthorization,
 } from "./jira-oauth";
 import type { JiraOAuthOptions } from "./jira-oauth";
+import { createRelayJiraRefresh } from "./jira-oauth-token";
+import { deleteJiraWebhook } from "./jira-webhook";
 import {
   connectRequest,
   loadRelayState,
@@ -68,7 +74,22 @@ export async function disconnectJira(
       return 0;
     }
     let registrations: RelayRegistration[] | undefined;
+    let webhookWarning: string | null = null;
     if (credential) {
+      // Delete the webhook while the credential still works; the relay drops the route next.
+      webhookWarning = await deleteJiraWebhook({
+        scope,
+        fetchImpl: options.fetchImpl,
+        getAccessToken: () =>
+          getJiraAccessToken({
+            ...scope,
+            refreshTokens: createRelayJiraRefresh({
+              accessToken: options.accessToken,
+              relayUrl: options.relayUrl,
+              fetchImpl: options.fetchImpl,
+            }),
+          }),
+      }).catch((error: Error) => error.message);
       const relayDeps = jiraRelayDeps(options);
       const response = await connectRequest(
         options.accessToken,
@@ -95,6 +116,17 @@ export async function disconnectJira(
     console.log(
       `✅ Disconnected Jira${credential ? ` (${credential.siteName})` : ""}; the stored credential was deleted.`,
     );
+    if (credential?.webhook) {
+      console.log(
+        webhookWarning
+          ? `⚠️  The Jira webhook could not be deleted (${webhookWarning}); Atlassian removes it when it expires${
+              credential.webhook.expiresAt
+                ? ` (${new Date(credential.webhook.expiresAt).toISOString()})`
+                : ""
+            }.`
+          : "   Deleted the Jira webhook.",
+      );
+    }
     console.log(
       "   Revoke DevIntern in Atlassian too: https://id.atlassian.com/manage-profile/apps",
     );

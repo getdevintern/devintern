@@ -96,6 +96,20 @@ function reportPending(
   });
 }
 
+function printWebhook({ webhook }: JiraConnection): void {
+  if (!webhook) return;
+  if (webhook.status === "failed") {
+    console.log(`⚠️  Jira webhook not registered; the worker keeps polling: ${webhook.error}`);
+    console.log("   Fix the cause and run `devintern worker connect jira` again.");
+    return;
+  }
+  const expiry = webhook.expiresAt
+    ? ` (valid until ${new Date(webhook.expiresAt).toISOString()})`
+    : "";
+  const verb = { registered: "registered", replaced: "replaced", unchanged: "already in place" };
+  console.log(`🔔 Jira webhook ${verb[webhook.status]}${expiry}; the worker refreshes it daily.`);
+}
+
 function reportConnected(connection: JiraConnection, deps: JiraTargetDeps): number {
   console.log(
     `✅ Connected Jira (${connection.siteName}, ${connection.siteUrl}) with OAuth as ${connection.accountName}.`,
@@ -104,6 +118,7 @@ function reportConnected(connection: JiraConnection, deps: JiraTargetDeps): numb
     `   Comments, transitions and other actions appear as ${connection.accountName}; ` +
       "a dedicated bot account is recommended.",
   );
+  printWebhook(connection);
   console.log("   Restart a running worker so it uses this connection.");
   console.log(
     "   Set up an ingest-URL webhook with --api-token before? Delete it in Jira: " +
@@ -120,6 +135,17 @@ function reportConnected(connection: JiraConnection, deps: JiraTargetDeps): numb
       cloudId: connection.cloudId,
       accountId: connection.accountId,
       accountName: connection.accountName,
+      ...(connection.webhook
+        ? {
+            webhook: {
+              status: connection.webhook.status,
+              ...(connection.webhook.expiresAt
+                ? { expiresAt: new Date(connection.webhook.expiresAt).toISOString() }
+                : {}),
+              ...(connection.webhook.error ? { error: connection.webhook.error } : {}),
+            },
+          }
+        : {}),
     },
   });
   return 0;

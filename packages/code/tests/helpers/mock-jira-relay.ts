@@ -36,6 +36,17 @@ export interface MockJiraOptions {
   disconnect?: Queued[];
   /** Set to make the relay support per-worker routing. */
   workerId?: string;
+  /** Make Atlassian's webhook endpoints answer this status (default: they work). */
+  webhookStatus?: number;
+}
+
+/** A dynamic webhook as the mock Atlassian stores it. */
+export interface MockWebhook {
+  id: number;
+  url: string;
+  jqlFilter: string;
+  events: string[];
+  expirationDate: string;
 }
 
 export function mockJiraBackend(options: MockJiraOptions = {}) {
@@ -53,9 +64,46 @@ export function mockJiraBackend(options: MockJiraOptions = {}) {
     atlassian: [] as Array<{ path: string; authorization: string | null }>,
     /** Direct use of Atlassian's token endpoint; must stay empty. */
     directToken: [] as string[],
+    /** Webhook calls Atlassian saw: method, path after `/webhook`, parsed body. */
+    webhooks: [] as Array<{ method: string; path: string; body: unknown }>,
   };
+  const webhooks = new Map<number, MockWebhook>();
+  let nextWebhookId = 1000;
+  const webhookExpiry = () => new Date(Date.now() + 30 * 86_400_000).toISOString();
   const sites = options.sites ?? [ACME];
   let refreshes = 0;
+  const mockWebhookCall = (hook: RegExpExecArray, path: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    calls.webhooks.push({ method, path: path.slice(path.indexOf("/webhook")), body });
+    if (options.webhookStatus) {
+      return new Response("webhook refused", { status: options.webhookStatus });
+    }
+    if (method === "POST") {
+      const created = (body.webhooks as Array<{ jqlFilter: string; events: string[] }>).map(
+        (entry) => {
+          const id = nextWebhookId++;
+          webhooks.set(id, { id, url: body.url, expirationDate: webhookExpiry(), ...entry });
+          return { createdWebhookId: id };
+        },
+      );
+      return Response.json({ webhookRegistrationResult: created }, { status: 200 });
+    }
+    if (method === "GET") {
+      return Response.json({ values: [...webhooks.values()], isLast: true });
+    }
+    if (method === "PUT" && hook[1]) {
+      const ids = body.webhookIds as number[];
+      if (ids.some((id) => !webhooks.has(id))) return new Response("gone", { status: 400 });
+      for (const id of ids) webhooks.get(id)!.expirationDate = webhookExpiry();
+      return Response.json({ expirationDate: webhookExpiry() });
+    }
+    if (method === "DELETE") {
+      for (const id of body.webhookIds as number[]) webhooks.delete(id);
+      return new Response(null, { status: 202 });
+    }
+    return new Response("not found", { status: 404 });
+  };
   const fetchImpl = (async (input: unknown, init?: RequestInit) => {
     const url = String(input);
     if (url === "https://auth.atlassian.com/oauth/token") {
@@ -71,6 +119,8 @@ export function mockJiraBackend(options: MockJiraOptions = {}) {
           sites.map((site) => ({ ...site, scopes: ["read:jira-work", "write:jira-work"] })),
         );
       }
+      const hook = /\/rest\/api\/3\/webhook(\/refresh)?(\?.*)?$/.exec(path);
+      if (hook) return mockWebhookCall(hook, path, init);
       if (path.endsWith("/rest/api/3/myself")) {
         return Response.json({ accountId: "acct-1", displayName: "DevIntern Bot" });
       }
@@ -132,7 +182,7 @@ export function mockJiraBackend(options: MockJiraOptions = {}) {
     if (action === "disconnect-jira-app") return Response.json({ ok: true });
     return Response.json({ error: `unsupported action: ${action}` }, { status: 400 });
   }) as typeof fetch;
-  return { fetchImpl, calls, reset: resetJiraOAuthAvailability };
+  return { fetchImpl, calls, webhooks, reset: resetJiraOAuthAvailability };
 }
 
 /** The relay calls of one action. */
