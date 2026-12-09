@@ -7,7 +7,7 @@
 
 import { z } from "zod";
 
-import { untrustedContentBlock } from "../prompts/untrusted-content";
+import { singleLineText, untrustedContentBlock } from "../prompts/untrusted-content";
 import { resolveGitHubCliCredentials } from "../workspace/github-cli-credentials";
 
 /** Trigger kind that asks for a conformance review of one task. */
@@ -167,14 +167,15 @@ export function buildConformancePrompt(briefing: ConformanceBriefing): string {
   return [
     RULES.join("\n"),
     [
-      `## Plan ${plan.title} (${plan.id})`,
-      `Goal: ${plan.goal}`,
+      `## Plan ${singleLineText(plan.title)} (${plan.id})`,
+      "Goal:",
+      untrustedContentBlock(plan.goal, "plan goal"),
       "",
       "Shared contract:",
       untrustedContentBlock(plan.contract || "(none)", "plan contract"),
     ].join("\n"),
     [
-      `## Task ${task.localId} — ${task.title}`,
+      `## Task ${task.localId} — ${singleLineText(task.title)}`,
       `Pull request: ${briefing.prUrl}`,
       "",
       "Its brief:",
