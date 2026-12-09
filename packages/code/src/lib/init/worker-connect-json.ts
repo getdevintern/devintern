@@ -15,8 +15,13 @@ import type { SentryMonitorReport } from "./worker-sentry-noninteractive";
 export const CONNECT_JSON_SCHEMA = "devintern.worker-connect";
 export const CONNECT_JSON_VERSION = 1;
 
-/** `connected` and `pending` exit 0, `action_required` exits 2, `failure` exits 1. */
-export type ConnectJsonResult = "connected" | "pending" | "action_required" | "failure";
+/** `connected`, `disconnected` and `pending` exit 0, `action_required` exits 2, `failure` exits 1. */
+export type ConnectJsonResult =
+  | "connected"
+  | "disconnected"
+  | "pending"
+  | "action_required"
+  | "failure";
 
 /**
  * One step, the shared next-step shape (`id`, `message`, `command`): `command`
