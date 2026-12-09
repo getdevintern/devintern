@@ -419,6 +419,8 @@ describe("--disconnect", () => {
     const result = await runJson(["--disconnect"], fetchImpl);
 
     expect(result.code).toBe(0);
+    expect(result.doc).toMatchObject({ target: "jira", result: "disconnected" });
+    expect(result.doc.credential).toBeUndefined();
     expect(relayCalls(calls, "disconnect-jira-app")[0]).toMatchObject({ cloudId: ACME.id });
     expect(stored()).toBeNull();
     expect(existsSync(join(workspaceDir, "credentials", "jira.json"))).toBe(false);

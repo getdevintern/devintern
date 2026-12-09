@@ -47,6 +47,9 @@ export function describeJiraOutcome(
       };
     }
   }
+  if (outcomes.some((outcome) => outcome.kind === "disconnected")) {
+    return { target: "jira", result: "disconnected" };
+  }
   const connected = outcomes.find((outcome) => outcome.kind === "connected");
   if (connected?.kind !== "connected" || !connected.jira) return undefined;
   const { jira } = connected;
