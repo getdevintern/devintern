@@ -95,10 +95,10 @@ async function refreshLocked(
     }
     tokens = await options.refreshTokens(credential, options);
   } catch (error) {
-    if (
-      error instanceof JiraTokenError &&
-      (error.status === 400 || error.status === 403 || error.code === "invalid_grant")
-    ) {
+    // Only an explicit invalid_grant proves the grant is dead. A bare 400/403 may come from the
+    // relay or license layer (expired DevIntern session, entitlement), which a reconnect to Jira
+    // cannot fix and which must not permanently lock the connection.
+    if (error instanceof JiraTokenError && error.code === "invalid_grant") {
       markNeedsReauth(credential, options);
     }
     // A transient failure inside the margin: the current token still works.

@@ -154,6 +154,22 @@ describe("getJiraAccessToken", () => {
     expect(calls).toHaveLength(1);
   });
 
+  test("a 403 without invalid_grant is transient and does not lock the connection", async () => {
+    await saveJiraOAuthCredential(credential({ expiresAt: Date.now() - 1 }), { workspaceDir });
+    const { refreshTokens } = refreshing(async () => {
+      throw new JiraTokenError(403, "license_required");
+    });
+
+    const error = await getJiraAccessToken({ workspaceDir, refreshTokens }).catch((e) => e);
+    expect(error).toBeInstanceOf(JiraTokenError);
+    expect(loadJiraOAuthCredential({ workspaceDir })?.needsReauth).toBeUndefined();
+
+    const recovered = refreshing();
+    expect(await getJiraAccessToken({ workspaceDir, refreshTokens: recovered.refreshTokens })).toBe(
+      "access-2",
+    );
+  });
+
   test("a transient failure keeps using a token that has not expired", async () => {
     await saveJiraOAuthCredential(credential({ expiresAt: Date.now() + 5 * MINUTE }), {
       workspaceDir,
