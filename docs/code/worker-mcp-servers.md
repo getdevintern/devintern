@@ -61,6 +61,8 @@ A server is left out of the run, with the reason in the worker log and in `devin
 | `codex`       | yes             | yes                     | `-c mcp_servers.<name>.enabled_tools=[…]`; env forwarded by name (verified with Codex 0.175)     |
 | all others    | no              | no                      | Left out, with the reason                                                                        |
 
+**Read-only analysis runs.** With read-only analysis on (see [Agent Harness](./agent-harness.md)), the first clarity and estimation attempt runs read-only. A read-only Claude Code run cannot keep its built-in file tools next to injected servers, so the servers are left out of that attempt, with a warning in the worker log. If the agent needs to write, the run falls back to the normal mode and gets the servers there. Codex read-only runs keep the servers.
+
 Your own MCP servers stay available, with these limits:
 
 - **Claude Code.** A run with a `tools` list can no longer use `--dangerously-skip-permissions`, because that mode ignores allow rules. It runs in `dontAsk` mode with the built-in tools (shell, edit, write, web, subagents) pre-approved. Every other MCP tool is denied, **including your own MCP servers**. A run whose servers all set `allow_all_tools = true` keeps the unattended mode, and your servers keep working.
