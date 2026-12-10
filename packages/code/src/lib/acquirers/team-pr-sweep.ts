@@ -81,6 +81,8 @@ export interface TeamPrSweepHost {
   fetchPr(repo: string, prNumber: number, etag?: string): Promise<ConditionalResult<PolledPr>>;
   /** Run the poller's base-sync path for an eligible teammate PR. */
   syncBase(repo: string, prNumber: number, pr: PolledPr): Promise<void>;
+  /** A watched PR closed or merged: cancel its running base sync. */
+  cancelBaseSync?(repo: string, prNumber: number): void;
   /** Clear a worker-restart exhaustion row when the PR leaves the watch. */
   resolveBaseSync?(repo: string, prNumber: number): void;
   /** A request stage completed (credential recovery bookkeeping). */
@@ -222,6 +224,10 @@ export class TeamPrSweeper {
     const prefix = `${repoKey}#`;
     for (const key of this.watched) {
       if (!key.startsWith(prefix) || listed.has(key)) continue;
+      // A truncated list cannot tell a closed PR from one pushed off the page.
+      if (items.length < OPEN_PR_LIST_PAGE_SIZE) {
+        host.cancelBaseSync?.(repo, Number(key.slice(prefix.length)));
+      }
       this.unwatch(key, host);
       console.log(`👋 [${this.logName}] ${key} left the open-PR list; no longer watching`);
     }
@@ -269,6 +275,9 @@ export class TeamPrSweeper {
     if (pr.draft === true || lifecycle === "closed" || lifecycle === "merged") {
       // Closed/merged/draft PRs drop out of the watch set via the list.
       this.prCache.delete(key);
+      if (lifecycle === "closed" || lifecycle === "merged") {
+        host.cancelBaseSync?.(repo, prNumber);
+      }
       host.resolveBaseSync?.(repo, prNumber);
       return;
     }
