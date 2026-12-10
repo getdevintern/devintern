@@ -40,8 +40,8 @@ Linear (OAuth by default; a workspace admin approves it):
   --api-key            Register a webhook with LINEAR_API_KEY instead (used
                        automatically when the relay has no Linear sign-in)
 
-Jira Cloud (OAuth by default; comments and transitions appear as the account that
-authorizes, so use a dedicated bot account):
+Jira Cloud (OAuth by default; comments and status changes appear as the Atlassian
+account that approves):
   --no-wait            Print the authorize URL, record it, and exit 2
   --status             Finish the recorded authorization (alias: --resume)
   --complete <address> Finish from the pasted address of the page Atlassian sent

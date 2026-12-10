@@ -79,8 +79,8 @@ export async function chooseJiraCredential(
   const reject = createPromptAttempts("Jira connection");
   for (;;) {
     log("\nHow should DevIntern connect to Jira?");
-    log("   1. Connect with Atlassian (recommended; comments appear as the account you approve,");
-    log("      so use a dedicated bot account)");
+    log("   1. Connect with Atlassian (recommended; comments and status changes will appear as");
+    log("      the Atlassian account that approves)");
     log("   2. Use an API token");
     const answer = (await prompt("Enter 1 or 2 [1]: ")).trim();
     if (answer === "2") return "api-token";

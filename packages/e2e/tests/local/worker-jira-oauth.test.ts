@@ -170,7 +170,7 @@ test.skipIf(!existsSync(cliPath))(
       const [authorize] = pending.nextSteps;
       expect(authorize).toMatchObject({ id: "jira_authorize" });
       expect(authorize.url).toStartWith("https://auth.atlassian.com/authorize");
-      expect(authorize.message).toContain("bot");
+      expect(authorize.message).toContain("appear as the Atlassian account that approves");
       expect(started.stdout).not.toContain(site.accessToken);
 
       // Not approved yet: `--status` waits and prints the url again, nothing is connected.

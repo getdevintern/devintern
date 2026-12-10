@@ -189,7 +189,8 @@ describe("worker init wizard with Jira", () => {
     expect(result.ok).toBe(true);
     const output = logs.join("\n");
     expect(output).toContain("1. Connect with Atlassian (recommended");
-    expect(output).toContain("dedicated bot account");
+    expect(output).toContain("the Atlassian account that approves");
+    expect(output).not.toContain("bot account");
     expect(output).toContain("2. Use an API token");
     // The URL given first is the site to connect; one OAuth connect, OAuth only.
     expect(connects).toEqual([{ jiraSite: CLOUD_URL, jiraOAuthOnly: true }]);

@@ -110,7 +110,7 @@ Every `nextSteps` entry has `id`, `message`, and `command`, plus `url` when a pe
 | `sign-in`, `complete-sign-in`                           | Start the Worker Pilot sign-in, or finish one `--sign-in` started (`url` is the page to open)      |
 | `install-agent`                                         | Install the agent CLI: npm when it is on `PATH`, otherwise a standalone installer or `bun install -g` |
 | `linear_authorize` | Connect Linear: it prints an address for a workspace admin and the `--status` command that finishes. Needs sign-in first |
-| `jira_authorize` | Connect Jira Cloud: it prints an address to approve (use a bot account) and the `--status` command that finishes. Needs sign-in first |
+| `jira_authorize` | Connect Jira Cloud: it prints an address to approve (actions appear as the approving Atlassian account) and the `--status` command that finishes. Needs sign-in first |
 | `fix-credentials`, `fix-query`, `fix-repo-access`, `fix-…` | The fix for a failed check: a corrected re-run of this command, or the page to change token access |
 | `update`, `retry`                                       | Re-run with `--yes` to change an existing workspace, or re-run after the fixes above               |
 | `add-repo`, `service` or `run-foreground`, `connect`    | Register a repository, install the background service or run the worker in the foreground (left out once `--start` installed the service or deferred it to the sign-in), pair the relay (only when you are signed in already and not paired) |

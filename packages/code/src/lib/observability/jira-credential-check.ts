@@ -72,8 +72,8 @@ export function jiraReauthorizeStep(flags = "") {
   return {
     id: "jira_authorize",
     message:
-      "Authorize Jira again. The command prints a url to approve (comments and transitions appear as " +
-      "the approving account, so use a bot account) and the command to finish",
+      "Authorize Jira again. The command prints a url to approve (comments and status changes will " +
+      "appear as the Atlassian account that approves) and the command to finish",
     command: `devintern worker connect jira --no-wait --json${flags}`,
   };
 }
@@ -87,8 +87,8 @@ export function jiraConnectStep(flags = "") {
   return {
     ...jiraReauthorizeStep(flags),
     message:
-      "Connect Jira (needs the DevIntern sign-in; comments and transitions appear as the approving " +
-      "account, so use a bot account). The command prints a url to approve and the command to " +
+      "Connect Jira (needs the DevIntern sign-in; comments and status changes will appear as the " +
+      "Atlassian account that approves). The command prints a url to approve and the command to " +
       "finish. Or set JIRA_BASE_URL, JIRA_EMAIL and JIRA_API_TOKEN instead",
   };
 }

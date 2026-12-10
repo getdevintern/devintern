@@ -16,7 +16,7 @@ DevIntern Code reads a Jira issue (description, human comments, attachments), ch
 ## Prerequisites
 
 - `@getdevintern/code` installed and a Git repository for your project
-- Jira Cloud: an Atlassian account to approve the connection, ideally a dedicated bot account (see [Connect with OAuth](#connect-with-oauth-jira-cloud)). Or an [API token](https://id.atlassian.com/manage-profile/security/api-tokens), which Data Center also needs
+- Jira Cloud: an Atlassian account to approve the connection (see [Connect with OAuth](#connect-with-oauth-jira-cloud)). Or an [API token](https://id.atlassian.com/manage-profile/security/api-tokens), which Data Center also needs
 - Jira permissions: **Browse projects**, **Add comments** (unless you use `--skip-comments`), **Transition issues** (for status changes), **Edit issues** (for `--estimate`)
 
 ## Setup
@@ -78,7 +78,7 @@ story_points_field = "customfield_10016"
 
 OAuth is the default for Jira Cloud. `devintern worker init` offers it first, and `devintern worker connect jira` runs it on an existing worker. It signs DevIntern in to Jira Cloud through the relay, so the worker needs no `JIRA_EMAIL` or `JIRA_API_TOKEN`. You need `devintern worker login` first and a relay with Jira sign-in. The command opens the Atlassian approval page, waits, then saves the connection under `~/.devintern/credentials/`.
 
-**Comments, transitions and other actions appear as the Atlassian account that approves it.** Approve with a dedicated bot account, not your own.
+**Comments, status changes and other actions appear as the Atlassian account that approves the connection**, so your own account works. Teams that want them to read as DevIntern, or want the connection to outlive one person's access, can approve with a separate Atlassian user (it uses a Jira seat).
 
 | Command                                           | What it does                                                               |
 | ------------------------------------------------- | -------------------------------------------------------------------------- |

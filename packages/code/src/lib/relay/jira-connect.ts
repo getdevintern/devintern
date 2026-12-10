@@ -77,8 +77,7 @@ function printAuthorizeInstructions(
     'Open this URL, approve DevIntern in Atlassian, then confirm on the DevIntern page ("Connect Jira"):',
   );
   console.log(`   ${pending.authorizeUrl}`);
-  console.log("Comments and transitions will appear as the Atlassian account that approves it;");
-  console.log("   use a dedicated bot account for a clear audit trail.");
+  console.log("Comments and status changes will appear as the Atlassian account that approves.");
   console.log(`If the page after approval does not load, copy its address and run:`);
   console.log(`   ${command} --complete '<address>'`);
 }
@@ -116,10 +115,7 @@ function reportConnected(connection: JiraConnection, deps: JiraTargetDeps): numb
   console.log(
     `✅ Connected Jira (${connection.siteName}, ${connection.siteUrl}) with OAuth as ${connection.accountName}.`,
   );
-  console.log(
-    `   Comments, transitions and other actions appear as ${connection.accountName}; ` +
-      "a dedicated bot account is recommended.",
-  );
+  console.log(`   Comments and status changes will appear as ${connection.accountName}.`);
   printWebhook(connection);
   console.log("   Restart a running worker so it uses this connection.");
   console.log(
