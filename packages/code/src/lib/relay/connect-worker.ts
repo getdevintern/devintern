@@ -23,6 +23,13 @@ export interface JiraConnectedInfo {
   cloudId?: string;
   accountId?: string;
   accountName?: string;
+  /** OAuth: the dynamic webhook; `failed` means the worker keeps polling. */
+  webhook?: {
+    status: "registered" | "replaced" | "unchanged" | "failed";
+    /** ISO time Atlassian stops delivering unless the worker refreshes it. */
+    expiresAt?: string;
+    error?: string;
+  };
 }
 
 /** Structured result of one relay connect attempt. */

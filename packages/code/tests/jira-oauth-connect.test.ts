@@ -27,6 +27,7 @@ beforeEach(() => {
     join(workspaceDir, "workspace.toml"),
     `[defaults]
 tracker = "jira"
+task_query = "project = DEV"
 
 [[repos]]
 name = "api"
@@ -137,7 +138,7 @@ describe("devintern worker connect jira (OAuth)", () => {
     expect(relayCalls(calls, "register-jira-app")[0]).toMatchObject({
       accessToken: "jira-access",
       cloudId: ACME.id,
-      webhookIds: [],
+      webhookIds: [1000],
     });
     expect(loadRelayState(workspaceDir)?.sources).toEqual([{ source: "jira" }]);
     expect(loadPendingJiraAuthorization(workspaceDir)).toBeNull();

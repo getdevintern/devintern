@@ -84,13 +84,19 @@ story_points_field = "customfield_10016"
 | `... --site <url>`                                | Pick the site when the account authorized several                          |
 | `... --team <name>`                               | Connect one team (its own credential file)                                 |
 | `... --api-token`                                 | Use the API token and ingest-URL webhook flow                              |
-| `... --disconnect`                                | Remove the relay route and delete the stored connection                    |
+| `... --disconnect`                                | Delete the webhook, remove the relay route and delete the stored connection |
 
 With several sites and no `--site`, a terminal asks you to pick; `--json` exits `2` with one `jira_site` step per site (run its command to finish, no new approval needed).
 
 Which credential wins: a team's OAuth connection, then the team's `JIRA_<TEAM>_*` token, then the workspace's OAuth connection, then `JIRA_*`. The connected site's URL is used for ticket links. Tokens refresh through the relay; if Atlassian revokes the grant (or 90 days pass unused), `devintern worker doctor` reports it and `devintern worker connect jira` authorizes again.
 
 The command uses the API-token flow instead, with a message, for Jira Data Center and Server (a `JIRA_BASE_URL` that is not `*.atlassian.net`) and for relays without Jira sign-in.
+
+### Instant pickup with a webhook
+
+Connecting also registers one Jira webhook for you, so changes reach the worker at once and nobody has to set up a webhook in Jira admin. It covers issue created, issue updated and comment created in your project keys: the projects in the team's (or `[defaults]`) `task_query`, else `JIRA_DEFAULT_PROJECT_KEY`, else the projects under `[trackers.jira.projects]`. Connecting again keeps the webhook when the projects did not change and replaces it when they did.
+
+Jira expires webhooks after 30 days. The running worker renews any that expire in under 10 days at startup and once a day, and `devintern worker doctor` shows the expiry. If registering or renewing fails, the worker logs it, keeps polling as before, and doctor warns; fix the cause and run `devintern worker connect jira` again. `--disconnect` deletes the webhook first. A site with no project key to filter on connects without a webhook.
 
 ## Troubleshooting
 

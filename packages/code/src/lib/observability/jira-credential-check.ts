@@ -1,7 +1,7 @@
 /** What the doctors say about the Jira credential a source uses. */
 
 import { JiraTokenError, resolveJiraAuth } from "@devintern/task-trackers";
-import type { JiraAuth } from "@devintern/task-trackers";
+import type { JiraAuth, JiraOAuthCredential } from "@devintern/task-trackers";
 
 import { workspaceFlagFor } from "../account/worker-pilot";
 import { workspaceConfigPath } from "../workspace/paths";
@@ -19,6 +19,48 @@ export function describeJiraAuth(auth: JiraAuth): string {
   return needsReauth
     ? `OAuth, ${who}, needs re-authorization (access token expiry ${expiry})`
     : `OAuth, ${who}, access token expires ${expiry}`;
+}
+
+/** Webhooks that expire in under this are called out; the worker refreshes them from 10 days. */
+const WEBHOOK_WARN_MS = 3 * 24 * 60 * 60 * 1000;
+
+/**
+ * What the doctor says about the connection's dynamic webhook: its expiry,
+ * and a warning when the last registration or refresh failed or it is about
+ * to lapse. Without a webhook the worker polls, which is not a problem.
+ */
+export function describeJiraWebhook(
+  credential: JiraOAuthCredential,
+  now = Date.now(),
+): { detail: string; warning?: string } {
+  const { webhook, webhookError } = credential;
+  if (!webhook) {
+    return webhookError
+      ? {
+          detail: "no webhook (polling)",
+          warning: `Jira webhook not registered: ${webhookError.message}`,
+        }
+      : { detail: "no webhook (polling)" };
+  }
+  const expiry = new Date(webhook.expiresAt).toISOString();
+  if (webhook.expiresAt <= now) {
+    return {
+      detail: `webhook expired ${expiry}`,
+      warning: `Jira webhook expired ${expiry}; polling only${webhookError ? ` (${webhookError.message})` : ""}`,
+    };
+  }
+  if (webhookError) {
+    return {
+      detail: `webhook expires ${expiry}`,
+      warning: `Jira webhook refresh failed, polling continues: ${webhookError.message}`,
+    };
+  }
+  return webhook.expiresAt - now < WEBHOOK_WARN_MS
+    ? {
+        detail: `webhook expires ${expiry}`,
+        warning: `Jira webhook expires ${expiry} and was not refreshed; is the worker running?`,
+      }
+    : { detail: `webhook expires ${expiry}` };
 }
 
 /**
@@ -116,7 +158,20 @@ export function jiraOAuthRow(
       },
     };
   }
-  return { ok: true, check: { ...ROW, status: "ok", detail: label } };
+  const webhook = describeJiraWebhook(auth.credential);
+  return {
+    ok: true,
+    check: {
+      ...ROW,
+      status: webhook.warning ? "warn" : "ok",
+      detail: `${label}, ${webhook.detail}`,
+      ...(webhook.warning
+        ? {
+            hint: `${webhook.warning}. Run \`devintern worker connect jira${team}\` to register it again`,
+          }
+        : {}),
+    },
+  };
 }
 
 /** Cheap authenticated call through a stored connection; it may refresh the token. */
