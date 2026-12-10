@@ -1,12 +1,33 @@
 # @devintern/code Changelog
 
-## [Unreleased]
+## [2.45.0] - 2026-12-10
+
+Jira OAuth release: on Jira Cloud you can now connect DevIntern with Atlassian OAuth through the relay instead of an email and API token, and the worker keeps a dynamic Jira webhook alive so issues are picked up without polling. This release also stops signed-in workers from pausing every few hours, keeps tracker credentials on tracker hosts when downloading attachments, and makes the merge-safety review see the task the operator asked for.
+
+### Added
+
+- **Connect Jira Cloud with OAuth**: `devintern worker connect jira` authorizes DevIntern through the relay on a laptop, over SSH or headless (`--no-wait --json` returns a `jira_authorize` step, and a `jira_site` step when several sites are available). The worker refreshes the tokens itself through the relay. `--site`, `--status`, `--complete`, `--takeover`, `--disconnect` and `--api-token` are supported. Data Center, `--no-relay` and a relay without Jira OAuth keep using the API token. Actions appear under the Atlassian account that approves the connection. See `docs/code/jira-integration.md`
+- **Jira OAuth in `worker init` and the setup skill**: `worker init` asks for the site URL first and offers "Connect with Atlassian" before an API token on Jira Cloud. Headless init no longer requires `JIRA_EMAIL` and `JIRA_API_TOKEN` when the relay offers Jira OAuth; it exits 2 with a `jira_authorize` next step instead
+- **Instant Jira pickup with a dynamic webhook**: connecting Jira with OAuth registers a webhook for the workspace's Jira projects, and the worker refreshes it at startup and every 24 hours before Atlassian's 30-day expiry. `--disconnect` deletes it. If registration fails, the worker keeps polling, and `worker doctor` warns when the webhook failed, expired or is within 3 days of expiry
+- **`worker doctor` reports the Jira connection**: the Jira credentials row shows the credential kind, site, account, whether re-authorization is needed, and the webhook expiry
 
 ### Fixed
 
+- **Signed-in workers no longer pause every few hours**: the sign-in token is refreshed when 5 minutes or less are left, concurrent refreshes share one request, session file writes are locked and atomic, and a license check rejected with 401 refreshes and retries once
+- **Tracker credentials stay on tracker hosts (security)**: Linear attachment downloads send the Linear credential only to `https://uploads.linear.app`. Jira, Asana, Azure DevOps and GitLab downloads likewise send their credentials only to the tracker's own hosts, including across redirects, and an attachment title can no longer write outside the attachment directory
+- **Merge-safety review sees the operator's task**: when a person wrote the task behind a PR, the auto-merge review gets its title and description, so a default change the operator asked for is no longer held. The PR comment says "Reviewed with the operator's task"
+- **Supervisor follow-ups stack on the PR they fix**: a follow-up task that names a plan task's PR now depends on it, starts from that PR's branch and targets it. A run that only moved onto commits another branch already has no longer delivers them as its own work
+- **Doctor names the right tracker**: when an OAuth source is not connected yet, `worker doctor` and `worker init --json` name that source's tracker (for example "Jira is not connected yet") and give its `devintern worker connect` command
+- **Dashboard Overview is readable on phones**: busy rows in **By repository** keep the repo name visible, and expanded **Queued** rows stack the title above the kind and time
 - **Agents no longer report a run blocked because they could not comment on the ticket**: when DevIntern will post the final summary to a tracker ticket, the implementation prompt now says so and asks the agent to put anything meant for the ticket in that summary
 - **A ticket run that needed no changes now comments its summary**: with `--allow-no-changes`, a run that changes nothing posts the agent's final summary on the ticket (unless `--skip-comments`)
 - **Escalated tracker and ad-hoc runs show as escalated in the worker log**: the worker logs `🛑 [poll:<tracker>] <key> escalated: <reason>` instead of `✅ … completed`, and logs the same kind of line for an ad-hoc task. A polled run recorded as failed (for example, pushed but the PR could not be created) logs `❌ … failed: <reason>`
+
+### Technical
+
+- Linear and Jira OAuth share one credential store (per-credential lock, atomic 0600 writes), relay capability probe and OAuth relay helpers
+- Offline e2e coverage for headless Jira OAuth connect, webhook registration and a worker run from a relayed Jira delivery
+- Scheduled lint-ratchet cleanup
 
 ## [2.44.0] - 2026-12-09
 
