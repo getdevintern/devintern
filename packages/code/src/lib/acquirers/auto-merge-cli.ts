@@ -10,7 +10,11 @@ import { tmpdir } from "os";
 import { join } from "path";
 
 import { pinnedHarnessChildEnv } from "../agent/selection";
-import { childOutputMode, forwardChildOutput } from "../observability/child-output";
+import {
+  childOutputMode,
+  forwardChildOutput,
+  forwardedOutputEnv,
+} from "../observability/child-output";
 import { harnessLogRunEnv } from "../observability/harness-logs";
 import { AUTO_MERGE_OUTCOMES } from "../review/auto-merge";
 import type { AutoMergeOutcome, AutoMergePolicy, AutoMergeResult } from "../review/auto-merge";
@@ -167,6 +171,7 @@ function spawnOnce(
       {
         ...opts.env,
         DEVINTERN_RESULT_FD: "3",
+        ...forwardedOutputEnv(stdout),
         ...(opts.runId !== undefined ? harnessLogRunEnv(opts.runId) : {}),
       },
     );

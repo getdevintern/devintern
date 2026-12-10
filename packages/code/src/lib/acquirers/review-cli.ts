@@ -12,7 +12,11 @@ import { captureError } from "@devintern/utils";
 
 import { pinnedHarnessChildEnv } from "../agent/selection";
 import { parseEnvInteger } from "../config/env-integer";
-import { childOutputMode, forwardChildOutput } from "../observability/child-output";
+import {
+  childOutputMode,
+  forwardChildOutput,
+  forwardedOutputEnv,
+} from "../observability/child-output";
 import { DASHBOARD_FEEDBACK_ENV, formatMentionArg } from "../review/mention-trigger";
 import type { DashboardFeedbackTrigger, MentionTrigger } from "../review/mention-trigger";
 import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
@@ -406,7 +410,7 @@ function spawnResolveOnce(
     const job = jobMemorySpawn(
       process.execPath,
       [opts.entrypoint ?? process.argv[1], "resolve-conflicts", prUrl, ...extraArgs],
-      { ...(opts.env ?? process.env), DEVINTERN_RESULT_FD: "3" },
+      { ...(opts.env ?? process.env), DEVINTERN_RESULT_FD: "3", ...forwardedOutputEnv(output) },
     );
     const child = spawn(job.command, job.args, {
       detached: true,
@@ -528,7 +532,7 @@ async function runSubcommandViaCli(
         const job = jobMemorySpawn(
           process.execPath,
           [opts.entrypoint ?? process.argv[1], subcommand, prUrl, ...(opts.extraArgs ?? [])],
-          env,
+          { ...env, ...forwardedOutputEnv(output) },
         );
         const child = spawn(job.command, job.args, {
           stdio: ["inherit", output, output],

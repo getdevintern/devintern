@@ -1,0 +1,116 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, readdirSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import path from "path";
+import { AzureDevOpsClient, JiraClient } from "@devintern/task-trackers";
+import { AsanaTaskTrackerClient } from "../src/lib/trackers/asana/asana-task-tracker-client";
+import { GitLabTaskTrackerClient } from "../src/lib/trackers/gitlab/gitlab-task-tracker-client";
+import { TrelloTaskTrackerClient } from "../src/lib/trackers/trello/trello-task-tracker-client";
+
+const originalFetch = globalThis.fetch;
+let root: string;
+let outputDir: string;
+let calls: Array<{ url: string; headers: Headers }>;
+
+beforeEach(() => {
+  root = mkdtempSync(path.join(tmpdir(), "tracker-attachments-"));
+  outputDir = path.join(root, "a", "b");
+  calls = [];
+});
+
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+  rmSync(root, { recursive: true, force: true });
+});
+
+function mockFetch(respond: (url: string) => Response = () => new Response("bytes")): void {
+  globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+    calls.push({ url: String(url), headers: new Headers(init?.headers) });
+    return respond(String(url));
+  }) as typeof fetch;
+}
+
+describe("attachment downloads keep credentials on the tracker's host", () => {
+  test("Asana sends no token to a download URL on another host", async () => {
+    mockFetch();
+    const adapter = new AsanaTaskTrackerClient("secret");
+    (adapter as unknown as { asanaClient: object }).asanaClient = {
+      getAttachments: async () => [
+        { gid: "1", name: "../../evil.sh", download_url: "https://files.example/x" },
+      ],
+    };
+
+    await adapter.downloadAttachments("1200000000000001", outputDir);
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0].headers.get("Authorization")).toBeNull();
+    expect(readdirSync(outputDir)).toEqual(["evil.sh"]);
+  });
+
+  test("Trello keeps a traversing attachment name inside the output directory", async () => {
+    mockFetch();
+    const adapter = new TrelloTaskTrackerClient("k", "t");
+    (adapter as unknown as { trelloClient: object }).trelloClient = {
+      getCardAttachments: async () => [{ name: "../../evil.sh", url: "https://files.example/x" }],
+    };
+
+    await adapter.downloadAttachments("abc12345", outputDir);
+
+    expect(readdirSync(outputDir)).toEqual(["evil.sh"]);
+  });
+
+  test("GitLab keeps encoded traversal inside the output directory", async () => {
+    mockFetch();
+    const adapter = new GitLabTaskTrackerClient("pat", "acme/webapp");
+
+    await adapter.downloadAttachmentsFromContent(
+      "https://gitlab.com/acme/webapp/uploads/hash/..%2F..%2Fevil.sh",
+      outputDir,
+    );
+
+    expect(readdirSync(outputDir)).toEqual(["evil.sh"]);
+  });
+
+  test("GitLab drops PRIVATE-TOKEN when redirected off the instance", async () => {
+    mockFetch((url) =>
+      url.startsWith("https://gitlab.com/")
+        ? new Response(null, { status: 302, headers: { Location: "https://cdn.example/a.png" } })
+        : new Response("bytes"),
+    );
+    const adapter = new GitLabTaskTrackerClient("pat", "acme/webapp");
+
+    await adapter.downloadAttachmentsFromContent(
+      "https://gitlab.com/acme/webapp/uploads/hash/a.png",
+      outputDir,
+    );
+
+    expect(calls.map((c) => c.headers.get("PRIVATE-TOKEN"))).toEqual(["pat", null]);
+  });
+
+  test("Jira ignores attachment links to other hosts in content", async () => {
+    mockFetch();
+    const client = new JiraClient("https://acme.atlassian.net", "a@example.com", "token");
+
+    const result = await client.downloadAttachmentsFromContent(
+      "https://attacker.example/rest/api/3/attachment/content/1",
+      outputDir,
+    );
+
+    expect(result.size).toBe(0);
+    expect(calls).toEqual([]);
+  });
+
+  test("Azure DevOps sends the PAT only to the organization's hosts", async () => {
+    mockFetch();
+    const client = new AzureDevOpsClient({ organization: "acme", pat: "pat", defaultProject: "p" });
+
+    await expect(client.downloadAttachment("https://attacker.example/a")).rejects.toThrow(
+      "outside Azure DevOps",
+    );
+    expect(calls).toEqual([]);
+
+    await client.downloadAttachment("https://dev.azure.com/acme/_apis/wit/attachments/1");
+    await client.downloadAttachment("https://acme.visualstudio.com/_apis/wit/attachments/1");
+    expect(calls.every((c) => c.headers.has("Authorization"))).toBe(true);
+  });
+});

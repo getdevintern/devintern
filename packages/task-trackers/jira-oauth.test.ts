@@ -257,6 +257,39 @@ describe("JiraClient OAuth mode", () => {
     expect(seen[0]!.headers.get("Authorization")).toBe("Bearer tok-1");
   });
 
+  test("downloads attachments only from this site, through the gateway", async () => {
+    const attachment = (content: string) => ({
+      id: "1",
+      filename: "a.txt",
+      size: 2,
+      mimeType: "text/plain",
+      content,
+      created: "",
+      author: { displayName: "Bot" },
+    });
+    const gateway = "https://api.atlassian.com/ex/jira/cloud-1/rest/api/3/attachment/content/1";
+    const seen = await capture(async (client) => {
+      await client.downloadAttachment(
+        attachment("https://acme.atlassian.net/rest/api/3/attachment/content/1"),
+        workspaceDir,
+      );
+      await client.downloadAttachment(attachment(gateway), workspaceDir);
+      for (const url of [
+        "https://api.atlassian.com/ex/jira/other-cloud/rest/api/3/attachment/content/1",
+        "https://attacker.example/rest/api/3/attachment/content/1",
+      ]) {
+        await expect(client.downloadAttachment(attachment(url), workspaceDir)).rejects.toThrow(
+          "outside the Jira site",
+        );
+      }
+    });
+    expect(seen.map((s) => s.url)).toEqual([gateway, gateway]);
+    expect(seen.map((s) => s.headers.get("Authorization"))).toEqual([
+      "Bearer tok-1",
+      "Bearer tok-1",
+    ]);
+  });
+
   test("basic mode is unchanged", async () => {
     const original = globalThis.fetch;
     let seen: { url: string; auth: string | null } | undefined;
