@@ -498,7 +498,10 @@ describe("worker init --non-interactive with Linear and no API key", () => {
     expect(report.persisted).toBe(true);
     expect(report.repo?.name).toBe("app");
     expect(report.checks.find((check) => check.name === "credentials")?.status).toBe("action");
-    expect(report.checks.find((check) => check.name === "query")?.status).toBe("warn");
+    const query = report.checks.find((check) => check.name === "query");
+    expect(query?.status).toBe("warn");
+    expect(query?.message).toBe("linear ([defaults]): not run (Linear is not connected yet)");
+    expect(query?.hint).toContain("after connecting Linear (`devintern worker connect linear");
     const step = report.nextSteps.find((s) => s.id === "linear_authorize");
     expect(step?.command).toStartWith("devintern worker connect linear --no-wait --json");
     expect(step?.command).toContain("--workspace");
