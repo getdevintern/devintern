@@ -14,6 +14,9 @@ import {
 } from "../src/lib/agent/implementation-outcome";
 import { readImplementationReport } from "../src/lib/agent/implementation-report";
 import { withImplementationSummary } from "../src/lib/agent/implementation-summary";
+import { willPostTicketComment } from "../src/lib/agent/run-delivery-summary-comment";
+import type { TaskTrackerClient } from "../src/lib/trackers/client";
+import { MarkdownTaskTrackerClient } from "../src/lib/trackers/markdown/markdown-task-tracker-client";
 import {
   RUN_OUTCOME_FILE_ENV,
   readRunOutcomeHint,
@@ -368,6 +371,40 @@ describe("prompt instruction", () => {
     expect(prompt).not.toContain("temporary git worktree");
     // The only mention of stash is the prohibition.
     expect(prompt.match(/git stash/g)).toHaveLength(1);
+  });
+
+  test("a run with a ticket comment is told DevIntern posts it", () => {
+    const prompt = withImplementationSummary("Do the task.", { postsTicketComment: true });
+    expect(prompt).toContain("DevIntern posts your final summary to the ticket as a comment");
+    expect(prompt).toContain("Do not post tracker comments yourself.");
+    expect(prompt).toContain("never report blocked because you could not post it");
+  });
+
+  test("a run without a ticket comment gets no ticket comment instruction", () => {
+    const prompt = withImplementationSummary("Do the task.");
+    expect(prompt).not.toContain("ticket comment");
+    expect(prompt).not.toContain("Do not post tracker comments");
+  });
+
+  test("the ticket comment is promised only when delivery will post it", () => {
+    const run = {
+      enableGit: true,
+      taskKey: "ENG-1",
+      taskSummary: "Fix it",
+      tracker: {} as TaskTrackerClient,
+      skipComments: false,
+    };
+    expect(willPostTicketComment(run)).toBe(true);
+    // --skip-comments
+    expect(willPostTicketComment({ ...run, skipComments: true })).toBe(false);
+    // No ticket.
+    expect(willPostTicketComment({ ...run, taskKey: undefined })).toBe(false);
+    expect(willPostTicketComment({ ...run, tracker: undefined })).toBe(false);
+    // Delivery, and so the comment, never runs without git.
+    expect(willPostTicketComment({ ...run, enableGit: false })).toBe(false);
+    // Automations and ad-hoc tasks run from markdown files.
+    const markdown = new MarkdownTaskTrackerClient({ tasksDirectory: tmpdir() });
+    expect(willPostTicketComment({ ...run, tracker: markdown })).toBe(false);
   });
 
   test("the example marker in the prompt parses as blocked", () => {

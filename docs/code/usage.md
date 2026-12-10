@@ -44,7 +44,7 @@ You can mix a tracker task with local files: `devintern PROJ-123 ./extra-context
 | `--no-git`                          | off             | Skip branch creation.                                                                                                                   |
 | `--no-auto-commit`                  | off             | Do not commit after the agent finishes.                                                                                                 |
 | `--hook-retries <n>`                | `10`            | Times the agent may repair a failing git hook before the commit is retried through the hooks (never `--no-verify`). `0` disables repair. |
-| `--allow-no-changes`                | off             | Treat a run that changes nothing as a successful no-op.                                                                                 |
+| `--allow-no-changes`                | off             | Treat a run that changes nothing as a successful no-op. The summary is still commented on the ticket.                                   |
 | `--max-turns <n>`                   | `500`           | Maximum agent turns for very large tasks.                                                                                               |
 | `--skip-clarity-check`              | off             | Skip the feasibility assessment before implementation.                                                                                  |
 | `--skip-comments`                   | off             | Post no tracker comments and make no Trello list transitions.                                                                           |

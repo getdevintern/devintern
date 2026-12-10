@@ -22,13 +22,15 @@ export function RepoSection({
       title="By repository"
       meta={perRepoMax !== null ? `up to ${perRepoMax} runs per repo` : undefined}
     >
-      <ul className={cn(PANEL, "divide-y divide-border")}>
+      <ul className={cn(PANEL, "@container divide-y divide-border")}>
         {busy.map((repo) => (
           <li
             key={repo.repo}
-            className="grid min-h-11 grid-cols-[minmax(0,1fr)_minmax(5rem,11rem)_3rem] items-center gap-4 px-4 py-2 text-[0.8125rem]"
+            // Narrow panel: the meter moves to its own line so the name keeps its width,
+            // and badges wrap under a name too long to share the line with them.
+            className="grid min-h-11 grid-cols-[minmax(0,1fr)_minmax(5rem,11rem)_3rem] items-center gap-4 px-4 py-2 text-[0.8125rem] @max-lg:grid-cols-[minmax(0,1fr)_3rem] @max-lg:gap-y-1.5"
           >
-            <span className="flex min-w-0 items-center gap-2">
+            <span className="flex min-w-0 items-center gap-2 @max-lg:flex-wrap @max-lg:gap-y-1">
               <span className="truncate font-medium text-foreground" title={repo.repo}>
                 {repo.repo}
               </span>
@@ -40,15 +42,17 @@ export function RepoSection({
               {stalled ? null : <CapacityBadge running={repo.running} max={repo.maxConcurrency} />}
             </span>
             {repo.maxConcurrency !== null ? (
-              <Meter
-                running={repo.running}
-                max={repo.maxConcurrency}
-                label={`${repo.repo} capacity`}
-                size="sm"
-                stalled={stalled}
-              />
+              <div className="@max-lg:col-span-full @max-lg:row-start-2">
+                <Meter
+                  running={repo.running}
+                  max={repo.maxConcurrency}
+                  label={`${repo.repo} capacity`}
+                  size="sm"
+                  stalled={stalled}
+                />
+              </div>
             ) : (
-              <span />
+              <span className="@max-lg:hidden" />
             )}
             <span className="text-right font-semibold text-foreground tabular-nums">
               {repo.running}

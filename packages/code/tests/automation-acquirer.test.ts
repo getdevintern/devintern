@@ -9,7 +9,6 @@ import {
   AutomationAcquirer,
   MANUAL_ORIGIN_ENV_VALUE,
   MAX_TIMER_DELAY_MS,
-  automationCompletionMessage,
   automationRunEnv,
   defaultHarnessBlockedUntil,
   nextAutomationDue,
@@ -26,7 +25,7 @@ import {
   resetWorkerFailover,
   startWorkerFailover,
 } from "../src/lib/worker/failover";
-import { RUN_OUTCOME_FILE_ENV } from "../src/lib/worker/run-outcome-protocol";
+import { RUN_OUTCOME_FILE_ENV, runCompletionMessage } from "../src/lib/worker/run-outcome-protocol";
 import {
   HARNESS_UNAVAILABLE_EXIT_CODE,
   USAGE_LIMIT_FILE_ENV,
@@ -365,7 +364,7 @@ describe("AutomationAcquirer", () => {
 
   test("logs a clean exit recorded as failed as a failure, not as completed", () => {
     expect(
-      automationCompletionMessage("automation:release", true, {
+      runCompletionMessage("automation:release", true, {
         status: "failed",
         reason: "pushed but PR creation failed: GitHub PR creation failed: Not Found",
       }),
@@ -376,29 +375,24 @@ describe("AutomationAcquirer", () => {
 
   test("logs an escalated clean exit with the escalation wording, not as completed", () => {
     expect(
-      automationCompletionMessage("automation:release", true, {
+      runCompletionMessage("automation:release", true, {
         status: "escalated",
         reason: "blocked: push to main was refused",
       }),
     ).toBe("🛑 [automation:release] escalated: blocked: push to main was refused");
     expect(
-      automationCompletionMessage(
-        "automation:release",
-        true,
-        { status: "escalated" },
-        "manual run ",
-      ),
+      runCompletionMessage("automation:release", true, { status: "escalated" }, "manual run "),
     ).toBe("🛑 [automation:release] manual run escalated: handed back to a human");
     expect(
-      automationCompletionMessage("automation:release", true, {
+      runCompletionMessage("automation:release", true, {
         status: "succeeded",
         reason: "partial: one of two tickets created",
       }),
     ).toBe("✅ [automation:release] completed");
-    expect(automationCompletionMessage("automation:release", true, undefined)).toBe(
+    expect(runCompletionMessage("automation:release", true, undefined)).toBe(
       "✅ [automation:release] completed",
     );
-    expect(automationCompletionMessage("automation:release", false, undefined)).toBe(
+    expect(runCompletionMessage("automation:release", false, undefined)).toBe(
       "⚠️  [automation:release] did not complete cleanly",
     );
   });

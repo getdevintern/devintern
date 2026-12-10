@@ -37,9 +37,15 @@ export interface FakeRelayEnvelope {
     change?: number;
     branch?: string;
     headSha?: string;
+    /** Linear agent session id (`task.delegated`, `task.prompted`). */
+    agentSession?: string;
   };
   deliveryId: string;
   ts: string;
+  /** `task.delegated`: Linear's agent guidance rules. */
+  guidance?: unknown;
+  /** `task.delegated`: Linear's formatted prompt context. */
+  promptContext?: unknown;
 }
 
 /** Code-host identity a v2 envelope carries (mirrors `RelayCodeHostIdentity`). */
@@ -200,6 +206,38 @@ export class FakeRelay {
       ref: { task: input.task },
       deliveryId: input.deliveryId,
       ts: new Date().toISOString(),
+    };
+    this.envelopes.push(envelope);
+    this.wakeHolds();
+    return envelope;
+  }
+
+  /**
+   * Buffer one Linear agent-session envelope: `task.delegated` when an issue
+   * is delegated to the app, `task.prompted` for a user reply in the session.
+   *
+   * @returns The published envelope, with its assigned `seq`
+   */
+  publishAgentSessionEvent(input: {
+    eventType: "task.delegated" | "task.prompted";
+    task: string;
+    agentSession: string;
+    deliveryId: string;
+    team?: string;
+    guidance?: unknown;
+    promptContext?: unknown;
+  }): FakeRelayEnvelope {
+    const envelope: FakeRelayEnvelope = {
+      version: 1,
+      seq: this.nextSeq++,
+      source: "linear",
+      ...(input.team ? { team: input.team } : {}),
+      eventType: input.eventType,
+      ref: { task: input.task, agentSession: input.agentSession },
+      deliveryId: input.deliveryId,
+      ts: new Date().toISOString(),
+      ...(input.guidance === undefined ? {} : { guidance: input.guidance }),
+      ...(input.promptContext === undefined ? {} : { promptContext: input.promptContext }),
     };
     this.envelopes.push(envelope);
     this.wakeHolds();

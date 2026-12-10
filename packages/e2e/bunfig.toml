@@ -4,4 +4,5 @@
 # NO_PROXY/no_proxy so fixture health polls and API fetches against
 # `http://[::1]:<port>` never go through an ambient HTTP proxy. Proxy variables
 # themselves are left intact for suites that talk to remote endpoints.
-preload = ["./tests/setup/loopback-no-proxy.ts"]
+# stale-cli.ts fails the run when packages/code/dist predates its sources.
+preload = ["./tests/setup/loopback-no-proxy.ts", "./tests/setup/stale-cli.ts"]

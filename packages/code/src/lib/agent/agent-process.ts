@@ -1,4 +1,5 @@
 import { detectUsageLimit, reapTree, spawnAgent } from "@devintern/agent-harness";
+import { shouldEchoAgentOutput } from "../observability/child-output";
 import type { AgentHarness, SpawnAgentOptions } from "@devintern/agent-harness";
 
 type UsageLimit = ReturnType<typeof detectUsageLimit>;
@@ -22,7 +23,10 @@ interface RunAgentProcessOptions {
   timeoutMinutes: number;
   /** What the timeout message says timed out. Default `process`. */
   activity?: string;
-  /** Mirror the agent's stdout/stderr to this process's streams as it arrives. */
+  /**
+   * Mirror the agent's stdout/stderr to this process's streams as it arrives.
+   * Skipped in worker-forwarded children when the transcript goes to a harness log.
+   */
   echo?: boolean;
 }
 
@@ -47,7 +51,8 @@ export async function runAgentProcess(
   spawnOptions: SpawnAgentOptions,
   options: RunAgentProcessOptions,
 ): Promise<AgentProcessExit> {
-  const { harness, timeoutMinutes, activity = "process", echo = false } = options;
+  const { harness, timeoutMinutes, activity = "process" } = options;
+  const echo = (options.echo ?? false) && shouldEchoAgentOutput(spawnOptions.sink !== undefined);
   const { child, cleanup: sandboxCleanup } = await spawnAgent(spawnOptions);
 
   return new Promise<AgentProcessExit>((resolve) => {

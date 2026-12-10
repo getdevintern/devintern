@@ -63,6 +63,28 @@ describe("InjectedTaskAcquirer", () => {
     expect(store.hasPending()).toBe(false);
   });
 
+  test("logs a run recorded as escalated", async () => {
+    enqueue("local-a");
+    const acquirer = new InjectedTaskAcquirer({
+      store,
+      execute: async (_task, _claim, options) => {
+        options?.onOutcome?.({ status: "escalated", reason: "blocked: no access" });
+        return true;
+      },
+      intervalSeconds: 3600,
+    });
+
+    const log = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await acquirer.tick();
+      expect(log.mock.calls.map((args) => args.join(" "))).toContain(
+        `🛑 [${acquirer.name}] local-a escalated: blocked: no access`,
+      );
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   test("runs pending tasks concurrently instead of one after another", async () => {
     enqueue("local-a");
     enqueue("local-b");

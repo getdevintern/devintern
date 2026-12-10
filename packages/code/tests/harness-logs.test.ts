@@ -190,6 +190,60 @@ describe("harness run logs", () => {
     expect(content).toContain("maxTurnsReached: true");
   });
 
+  describe("stream-json transcripts", () => {
+    const delta = (text: string): string =>
+      `{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"${text}"}},"session_id":"s"}\n`;
+    const assistant = `{"type":"assistant","message":{"content":[{"type":"text","text":"FINAL ANSWER"}]}}\n`;
+    const result = `{"type":"result","subtype":"success","is_error":false,"result":"FINAL ANSWER"}\n`;
+    const stream = delta("FIN") + delta("AL ") + assistant + delta("x") + result;
+
+    const readLog = (): string => {
+      const files = readdirSync(harnessLogsDir());
+      return readFileSync(join(harnessLogsDir(), files[0]!), "utf8");
+    };
+
+    test("drops stream_event lines but keeps the answer and footer, across split chunks", () => {
+      const sink = createHarnessLogSink({ harness: HARNESS, streamJson: true });
+      for (let i = 0; i < stream.length; i += 7) {
+        sink!.stdout(stream.slice(i, i + 7));
+      }
+      sink!.close({ exitCode: 0, signal: null });
+      const content = readLog();
+      expect(content).not.toContain('"type":"stream_event"');
+      expect(content).toContain(assistant);
+      expect(content).toContain(result);
+      expect(content).toContain("exitCode: 0");
+      expect(content).toContain("usageLimited: false");
+    });
+
+    test("flushes an unterminated final line at close", () => {
+      const sink = createHarnessLogSink({ harness: HARNESS, streamJson: true });
+      sink!.stdout(delta("a") + result.trimEnd());
+      sink!.close({ exitCode: 0, signal: null });
+      const content = readLog();
+      expect(content).not.toContain("stream_event");
+      expect(content).toContain(`${result.trimEnd()}\n\n=== end of harness run ===`);
+    });
+
+    test("leaves a non-stream run's transcript unchanged", () => {
+      const sink = createHarnessLogSink({ harness: HARNESS });
+      sink!.stdout(stream);
+      sink!.close({ exitCode: 0, signal: null });
+      expect(readLog()).toContain(stream);
+    });
+
+    test("still detects a usage limit reported in the result line", () => {
+      const limited =
+        delta("a") +
+        `{"type":"result","subtype":"success","is_error":true,"result":"You've hit your session limit · resets 5pm"}\n`;
+      const sink = createHarnessLogSink({ harness: HARNESS, streamJson: true });
+      sink!.stdout(limited);
+      sink!.stderr("5-hour usage limit reached. It will reset in 5 hours 23 minutes.\n");
+      sink!.close({ exitCode: 1, signal: null });
+      expect(readLog()).toContain("usageLimited: true");
+    });
+  });
+
   test("is disabled with DEVINTERN_HARNESS_LOGS=0", () => {
     process.env.DEVINTERN_HARNESS_LOGS = "0";
     expect(isHarnessLoggingEnabled()).toBe(false);

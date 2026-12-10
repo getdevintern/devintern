@@ -27,9 +27,11 @@ import { evaluateDependencyGate } from "../dependencies/gate";
 import { overlayObservedPrState, prLookupKey } from "../dependencies/observed-pr-state";
 import { applyStackBase } from "../dependencies/stacked-base";
 import { getWorkerFailover } from "../worker/failover";
+import { runCompletionMessage } from "../worker/run-outcome-protocol";
+import type { RunOutcomeHint } from "../worker/run-outcome-protocol";
 import { rewriteInjectedTaskFile } from "./injected-enqueue";
 import { cleanExitFailureReason, queueFailureReason } from "./queue-failure-reason";
-import { settleCancelledClaim } from "./injected-cancel";
+import { settleCancelledAndLog } from "./injected-cancel";
 import type { CancelRequestMetadata } from "./injected-cancel";
 
 /**
@@ -91,7 +93,7 @@ export interface InjectedTaskAcquirerOptions {
   execute: (
     task: InjectedTask,
     queueClaim: string,
-    options?: { signal?: AbortSignal },
+    options?: { signal?: AbortSignal; onOutcome?: (outcome: RunOutcomeHint) => void },
   ) => Promise<TaskExecutionResult>;
   intervalSeconds: number;
   /**
@@ -700,12 +702,22 @@ export class InjectedTaskAcquirer implements Acquirer {
     }
     console.log(`📥 [${this.name}] running ${task.taskKey} → ${task.repo}`);
     try {
-      const result = await execute(task, queueClaim, { signal: controller.signal });
+      let recorded: RunOutcomeHint | undefined;
+      const result = await execute(task, queueClaim, {
+        signal: controller.signal,
+        onOutcome: (outcome) => {
+          recorded = outcome;
+        },
+      });
       if (store.isClosed()) {
         return;
       }
       if (running.cancellation) {
-        this.settleCancelled(task, running.cancellation, result, queueClaim);
+        settleCancelledAndLog(this.name, this.options.store, task, running.cancellation, {
+          runDbPath: this.options.runDbPath,
+          queueClaim,
+          exitedCleanly: result === true,
+        });
         return;
       }
       if (result === true) {
@@ -714,6 +726,9 @@ export class InjectedTaskAcquirer implements Acquirer {
         const failure = cleanExitFailureReason(this.options.runDbPath, queueClaim);
         if (failure === undefined) {
           store.finish(task.id, "done");
+          if (recorded?.status === "escalated") {
+            console.log(runCompletionMessage(this.name, true, recorded, `${task.taskKey} `));
+          }
         } else {
           store.finish(task.id, "failed", failure);
           console.error(`❌ [${this.name}] ${task.taskKey} failed: ${failure}`);
@@ -750,7 +765,11 @@ export class InjectedTaskAcquirer implements Acquirer {
       // that runs after the abort). Settlement must still be `cancelled`, never
       // `failed`, because the operator asked for the stop.
       if (running.cancellation) {
-        this.settleCancelled(task, running.cancellation, false, queueClaim);
+        settleCancelledAndLog(this.name, store, task, running.cancellation, {
+          runDbPath: this.options.runDbPath,
+          queueClaim,
+          exitedCleanly: false,
+        });
         return;
       }
       // Fallback for an executor that throws on a drain (rather than reporting
@@ -770,28 +789,6 @@ export class InjectedTaskAcquirer implements Acquirer {
       if (verbose && !store.isClosed()) {
         console.log(`   [${this.name}] ${task.taskKey} settled`);
       }
-    }
-  }
-
-  /** Settle a cancelled claim; a run that already succeeded stays `done`. */
-  private settleCancelled(
-    task: InjectedTask,
-    cancellation: CancelRequestMetadata,
-    result: TaskExecutionResult,
-    queueClaim: string,
-  ): void {
-    const { store, runDbPath } = this.options;
-    const settled = settleCancelledClaim(store, task, cancellation, {
-      runDbPath,
-      queueClaim,
-      exitedCleanly: result === true,
-    });
-    if (settled === "done") {
-      console.log(
-        `✅ [${this.name}] ${task.taskKey} finished before the cancel took effect; kept as done`,
-      );
-    } else if (settled === "cancelled") {
-      console.log(`⛔ [${this.name}] ${task.taskKey} cancelled`);
     }
   }
 }

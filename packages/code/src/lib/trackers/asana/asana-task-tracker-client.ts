@@ -9,7 +9,7 @@
  * estimation is comment-only.
  */
 
-import { AsanaClient, parseAsanaTaskFilters } from "@devintern/task-trackers";
+import { fetchWithPinnedAuth, AsanaClient, parseAsanaTaskFilters } from "@devintern/task-trackers";
 import type { AsanaTaskDetail, PullRequestLink } from "@devintern/task-trackers";
 import type {
   Comment,
@@ -35,6 +35,7 @@ import type {
   ClarityAssessmentLike,
   EstimationResultLike,
 } from "../shared/markdown-comment-formatter";
+import { resolveAttachmentPath } from "../shared/attachment-path";
 import { mkdirSync, writeFileSync } from "fs";
 import path from "path";
 
@@ -235,17 +236,24 @@ export class AsanaTaskTrackerClient implements TaskTrackerClient {
     for (const attachment of attachments) {
       if (!attachment.download_url) continue;
       try {
-        const response = await fetch(attachment.download_url, {
-          headers: { Authorization: `Bearer ${this.apiToken}` },
-        });
+        // `download_url` is usually a pre-signed or external URL, which must
+        // not see the token.
+        const response = await fetchWithPinnedAuth(
+          attachment.download_url,
+          { Authorization: `Bearer ${this.apiToken}` },
+          (url) => url.origin === "https://app.asana.com",
+        );
         if (!response.ok) continue;
         const buffer = await response.arrayBuffer();
-        const filename =
-          attachment.name || path.basename(new URL(attachment.download_url).pathname);
+        const target = resolveAttachmentPath(
+          outputDir,
+          attachment.name,
+          path.basename(new URL(attachment.download_url).pathname),
+        );
+        if (!target) continue;
         mkdirSync(outputDir, { recursive: true });
-        const filePath = path.join(outputDir, filename);
-        writeFileSync(filePath, Buffer.from(buffer));
-        result.set(filename, filePath);
+        writeFileSync(target.filePath, Buffer.from(buffer));
+        result.set(target.filename, target.filePath);
       } catch {
         // Skip attachments that fail to download
       }

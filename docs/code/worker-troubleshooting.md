@@ -147,6 +147,8 @@ Search the worker log for `[poll:<tracker>]` lines (for example `[poll:jira]`):
 | `⏳ pickup paused: no agent harness is available until …`        | Every harness in `AGENT_HARNESS` is usage-limited. Pickup resumes when a limit resets. If the reset is wrong (the quota came back early, or the limit was detected by mistake), run `devintern worker harness clear-limit <harness>`; a real limit will be hit again. |
 | `⏳ no new tasks are picked up: the poll started …s ago is still waiting on the tracker` | A tracker request has not returned for a minute. Pickup resumes when it returns or fails. If it repeats, check the network path and the tracker's status page. |
 | `polling tick failed: GitHub API request timed out after 30s` | GitHub did not answer within 30 seconds. The next poll retries. |
+| `🛑 KEY escalated: …`                                             | The run finished but needs you, for example the agent reported it was blocked. Act on the reason shown.      |
+| `❌ KEY failed: …`                                                | The run did not deliver, for example the PR could not be created. Fix the reason shown, then edit the ticket. |
 | `⏭️ KEY skipped (previous attempt reported incomplete; ticket unchanged)` | Edit or comment on the ticket to [retry it](#re-running-a-task).                                    |
 | `⏭️ skipping KEY (already processed at this update)`             | Already picked up at this version. Edit or comment on it.                                                    |
 | `⏭️ skipping KEY (already actioned; no change since the PR)`     | A PR already exists. See [Tickets already actioned after a PR](#tickets-already-actioned-after-a-pr).        |

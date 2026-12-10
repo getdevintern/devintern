@@ -30,6 +30,7 @@ import type {
   NonInteractiveInitDeps,
 } from "../src/lib/init/worker-init-noninteractive";
 import { runWorkerSignInFollowUp } from "../src/lib/init/worker-sign-in-followup";
+import { COMPLETE_SIGN_IN_AFTER_FIX } from "../src/lib/observability/next-steps-text";
 import { gitCommitIdentityCheck } from "../src/lib/observability/git-identity-readiness";
 import type { WorkerDoctorDeps } from "../src/lib/observability/worker-readiness";
 import { loadWorkspaceConfig } from "../src/lib/workspace/config";
@@ -1222,6 +1223,28 @@ describe("runNonInteractiveWorkerInit", () => {
         message: "Could not start the sign-in: network down",
       });
       expect(report.result).toBe("failure");
+    });
+
+    test("a failed run lists the fix before complete-sign-in, and keeps the signIn object", async () => {
+      const report = await run(
+        { tracker: "jira", taskQuery: "project = APP", signIn: { method: "github" } },
+        {
+          processEnv: { ...JIRA_ENV },
+          doctorOverrides: {
+            checkEntitlement: notSignedIn,
+            dryRunQuery: async () => Promise.reject(new Error("bad JQL")),
+          },
+          startSignIn: fakeStart([]),
+        },
+      );
+      expect(report.result).toBe("failure");
+      expect(report.signIn).toBeDefined();
+      const ids = report.nextSteps.map((step) => step.id);
+      expect(ids.at(-1)).toBe("complete-sign-in");
+      expect(ids[0]).not.toBe("complete-sign-in");
+      expect(report.nextSteps.at(-1)?.message).toStartWith(COMPLETE_SIGN_IN_AFTER_FIX);
+      const text = renderNonInteractiveReport(report).join("\n");
+      expect(text).toContain(COMPLETE_SIGN_IN_AFTER_FIX);
     });
 
     test("resultFor and initExitCode", () => {
