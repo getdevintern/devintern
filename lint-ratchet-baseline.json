@@ -256,9 +256,6 @@
   "packages/code/src/lib/state/session-pickup.ts": {
     "complexity": 1
   },
-  "packages/code/src/lib/state/webhook-queue.ts": {
-    "max-lines": 1
-  },
   "packages/code/src/lib/state/worker-state.ts": {
     "max-lines": 1,
     "max-params": 1
