@@ -112,6 +112,30 @@ describe("verifyImplementation", () => {
     expect(flags).toEqual([true]);
   });
 
+  test.each([
+    ["default", {}],
+    ["custom", { prompt: "Check the acceptance criteria." }],
+  ])("keeps delivery-only requirements from blocking with %s instructions", async (_, config) => {
+    let sent = "";
+    await verifyImplementation(state(config), {
+      ...deps({ ...feedback, approved: true, items: [] }),
+      runAgent: async (prompt) => {
+        sent = prompt;
+        return "ok";
+      },
+    });
+    expect(sent).toContain("the pull request does not exist yet and is created after verification");
+    expect(sent).toContain("Requirements that can only be met on or after delivery");
+    expect(sent).toContain("Do not report them as high or critical; at most report them as info");
+    expect(sent).toContain("work behind such a requirement as unmet");
+  });
+
+  test("tells the repair agent not to report partial for delivery-only requirements", () => {
+    const prompt = buildRepairPrompt("Implement the feature", feedback);
+    expect(prompt).toContain("The pull request is created after verification");
+    expect(prompt).toContain("do not report the task as partial or blocked because of them");
+  });
+
   test("asks only for the JSON verdict when the first reply has none", async () => {
     const prompts: string[] = [];
     const verdict = { ...feedback, approved: true, items: [] };
