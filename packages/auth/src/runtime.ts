@@ -1,6 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { readFile, rm } from "node:fs/promises";
 
 import { DEFAULT_REMOTE_AUTH_CALLBACK_PORT } from "./auth-callback";
 
@@ -16,17 +15,6 @@ export async function readTextFileIfExists(path: string): Promise<string | null>
   } catch {
     return null;
   }
-}
-
-/**
- * Write a text file, creating parent directories as needed.
- *
- * @param path - Absolute file path.
- * @param content - File contents to write.
- */
-export async function writeTextFile(path: string, content: string): Promise<void> {
-  await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, content, "utf8");
 }
 
 /**

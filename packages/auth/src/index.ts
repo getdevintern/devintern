@@ -22,14 +22,11 @@ import {
   writePendingLogin,
 } from "./pending-login";
 import type { PendingLogin } from "./pending-login";
-import {
-  canOpenBrowser,
-  isRemoteCliSession,
-  openBrowser,
-  readTextFileIfExists,
-  removeFileIfExists,
-  writeTextFile,
-} from "./runtime";
+import { canOpenBrowser, isRemoteCliSession, openBrowser, removeFileIfExists } from "./runtime";
+import { loadFreshSession } from "./session-refresh";
+import type { SessionOptions } from "./session-refresh";
+import { readStoredSession, withSessionLock, writeStoredSession } from "./session-store";
+import { createSupabaseClient } from "./supabase-client";
 import type { AuthenticatedUser, SupabaseAuthConfig } from "./types";
 
 export type { AuthenticatedUser, LoginMethod, OAuthProvider, SupabaseAuthConfig } from "./types";
@@ -85,17 +82,6 @@ export {
 export const DEFAULT_SUPABASE_URL = "https://robbzuhuqcgpfevaorux.supabase.co";
 export const DEFAULT_SUPABASE_PUBLISHABLE_KEY = "sb_publishable_E31lRt1Z8hq3XuJIutiB3g_Y2sSEc5D";
 
-interface StoredSession {
-  accessToken: string;
-  refreshToken: string;
-  expiresAt: number | null;
-  user: {
-    id: string;
-    email: string | null;
-    createdAt: string | null;
-  };
-}
-
 /**
  * Build a {@link SupabaseAuthConfig} using the shared devintern Supabase project defaults.
  *
@@ -108,18 +94,6 @@ export function createDefaultSupabaseAuthConfig(sessionFilePath: string): Supaba
     publishableKey: DEFAULT_SUPABASE_PUBLISHABLE_KEY,
     sessionFilePath,
   };
-}
-
-/** Create a Supabase client configured for CLI PKCE auth (no persisted browser session). */
-function createSupabaseClient(config: SupabaseAuthConfig) {
-  return createClient(config.url, config.publishableKey, {
-    auth: {
-      flowType: "pkce",
-      autoRefreshToken: false,
-      persistSession: false,
-      detectSessionInUrl: false,
-    },
-  });
 }
 
 /**
@@ -243,32 +217,6 @@ export function watchLoginInput(
   return acceptPastedCallbacks(callback, onStatus, { acceptPaste, skipCommand });
 }
 
-/** Read and validate the persisted session file, or `null` if missing or corrupt. */
-async function readStoredSession(config: SupabaseAuthConfig): Promise<StoredSession | null> {
-  const content = await readTextFileIfExists(config.sessionFilePath);
-  if (content === null) {
-    return null;
-  }
-
-  try {
-    const parsed = JSON.parse(content) as StoredSession;
-    if (!parsed.accessToken || !parsed.refreshToken) {
-      return null;
-    }
-    return parsed;
-  } catch {
-    return null;
-  }
-}
-
-/** Write session tokens and user metadata to the configured session file path. */
-async function writeStoredSession(
-  config: SupabaseAuthConfig,
-  session: StoredSession,
-): Promise<void> {
-  await writeTextFile(config.sessionFilePath, JSON.stringify(session, null, 2));
-}
-
 /**
  * Persist a Supabase session to disk and return CLI user info.
  *
@@ -282,16 +230,18 @@ async function persistAuthenticatedSession(
   session: Session,
   user: User,
 ): Promise<AuthenticatedUser> {
-  await writeStoredSession(config, {
-    accessToken: session.access_token,
-    refreshToken: session.refresh_token,
-    expiresAt: session.expires_at ?? null,
-    user: {
-      id: user.id,
-      email: user.email ?? null,
-      createdAt: user.created_at ?? null,
-    },
-  });
+  await withSessionLock(config, () =>
+    writeStoredSession(config, {
+      accessToken: session.access_token,
+      refreshToken: session.refresh_token,
+      expiresAt: session.expires_at ?? null,
+      user: {
+        id: user.id,
+        email: user.email ?? null,
+        createdAt: user.created_at ?? null,
+      },
+    }),
+  );
 
   return {
     id: user.id,
@@ -834,66 +784,52 @@ export async function loginWithGitHub(config: SupabaseAuthConfig): Promise<Authe
  * @param config - Supabase auth configuration.
  */
 export async function logout(config: SupabaseAuthConfig): Promise<void> {
-  const stored = await readStoredSession(config);
-  if (!stored) {
+  if (!(await readStoredSession(config))) {
     return;
   }
 
-  const client = createSupabaseClient(config);
-  await client.auth.setSession({
-    access_token: stored.accessToken,
-    refresh_token: stored.refreshToken,
+  // Locked so an in-flight refresh cannot write the session back afterwards.
+  await withSessionLock(config, async () => {
+    const stored = await readStoredSession(config);
+    if (!stored) return;
+    const client = createSupabaseClient(config);
+    await client.auth.setSession({
+      access_token: stored.accessToken,
+      refresh_token: stored.refreshToken,
+    });
+    await client.auth.signOut();
+    await removeFileIfExists(config.sessionFilePath);
   });
-  await client.auth.signOut();
-  await removeFileIfExists(config.sessionFilePath);
 }
 
 /**
- * Load the stored session, refresh it with Supabase, and return the current user.
+ * Load the stored session and return the current user. An access token about to
+ * expire is refreshed first, so the returned one stays valid for a few minutes.
  *
  * @param config - Supabase auth configuration.
+ * @param options - A token to replace because a server refused it.
  * @returns Authenticated user, or `null` when no valid session is on disk.
  */
 export async function getAuthenticatedUser(
   config: SupabaseAuthConfig,
+  options: SessionOptions = {},
 ): Promise<AuthenticatedUser | null> {
-  const stored = await readStoredSession(config);
-  if (!stored) {
+  const session = await loadFreshSession(config, options);
+  if (!session) {
     return null;
   }
 
   const client = createSupabaseClient(config);
-  const { data: sessionData, error: sessionError } = await client.auth.setSession({
-    access_token: stored.accessToken,
-    refresh_token: stored.refreshToken,
-  });
-
-  if (sessionError || !sessionData.session) {
-    return null;
-  }
-
-  const currentSession = sessionData.session;
-  const { data: userData, error: userError } = await client.auth.getUser();
+  const { data: userData, error: userError } = await client.auth.getUser(session.accessToken);
   if (userError || !userData.user) {
     return null;
   }
-
-  await writeStoredSession(config, {
-    accessToken: currentSession.access_token,
-    refreshToken: currentSession.refresh_token,
-    expiresAt: currentSession.expires_at ?? null,
-    user: {
-      id: userData.user.id,
-      email: userData.user.email ?? null,
-      createdAt: userData.user.created_at ?? null,
-    },
-  });
 
   return {
     id: userData.user.id,
     email: userData.user.email ?? null,
     createdAt: userData.user.created_at ?? null,
-    accessToken: currentSession.access_token,
+    accessToken: session.accessToken,
   };
 }
 
