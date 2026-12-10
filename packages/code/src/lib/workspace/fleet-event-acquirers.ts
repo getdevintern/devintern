@@ -23,7 +23,7 @@ import { runHarnessForRecording } from "../worker/failover";
 import type { TaskTrackerClient } from "../trackers/client";
 import type { WorkerReloadRegistry } from "./worker-runtime";
 import { manageMentionSweeps } from "./mention-sweep-manager";
-import { explicitGitHubToken } from "@devintern/task-trackers";
+import { explicitGitHubToken, resolveGitHubAuth } from "@devintern/task-trackers";
 import { hasGitHubCredential } from "../code-host/github/auth";
 
 type FleetGitHubClient = import("../code-host/github/reviews").GitHubReviewsClient;
@@ -177,19 +177,25 @@ export function createFleetGitHubClientResolver(
 ): (slug: string) => import("../code-host/github/reviews").GitHubReviewsClient {
   const clients = new Map<
     string,
-    { token: string | undefined; client: import("../code-host/github/reviews").GitHubReviewsClient }
+    { credential: string; client: import("../code-host/github/reviews").GitHubReviewsClient }
   >();
   return (slug) => {
-    const token = fleetGitHubTokenForRepo(config, workspaceDir, slug);
+    const env = fleetGitHubEnvForRepo(config, workspaceDir, slug);
+    // A client picks its credential once, so build a new one when the answer
+    // changes: another token, or a connection added or removed since.
+    const auth = resolveGitHubAuth(env);
+    const credential =
+      auth?.kind === "oauth" ? `oauth:${auth.scope.team ?? ""}` : `token:${auth?.token ?? ""}`;
     const cached = clients.get(slug);
-    if (cached && cached.token === token) return cached.client;
+    if (cached && cached.credential === credential) return cached.client;
+    const token = explicitGitHubToken(env);
     // Without a configured token the client resolves the OAuth connection per request.
     const client = new Client({
       authMode: usesHostedApp ? "token-only" : "app-first",
       token,
-      ...(token ? {} : { env: fleetGitHubEnvForRepo(config, workspaceDir, slug) }),
+      ...(token ? {} : { env }),
     });
-    clients.set(slug, { token, client });
+    clients.set(slug, { credential, client });
     return client;
   };
 }

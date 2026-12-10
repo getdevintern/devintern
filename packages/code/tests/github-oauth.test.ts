@@ -21,6 +21,7 @@ import { GitHubReviewsClient } from "../src/lib/code-host/github/reviews";
 import { createRelayGitHubRefresh } from "../src/lib/relay/github-oauth-token";
 import { gitCredentialEnv } from "../src/lib/utils/git-credentials";
 import { buildRepoRunEnv } from "../src/lib/workspace/env";
+import { createFleetGitHubClientResolver } from "../src/lib/workspace/fleet-event-acquirers";
 
 const HOUR = 60 * 60 * 1000;
 const MINUTE = 60 * 1000;
@@ -295,6 +296,46 @@ describe("relay refresh", () => {
     await expect(refresh(credential(), { workspaceDir })).rejects.toMatchObject({
       code: "relay_too_old",
     });
+  });
+});
+
+describe("fleet client resolver", () => {
+  const keys = ["GITHUB_TOKEN", "DEVINTERN_WORKSPACE_TEAM", "DEVINTERN_GITHUB_OAUTH"] as const;
+  let saved: Array<string | undefined>;
+
+  beforeEach(() => {
+    saved = keys.map((key) => process.env[key]);
+    for (const key of keys) delete process.env[key];
+  });
+
+  afterEach(() => {
+    keys.forEach((key, i) => {
+      if (saved[i] === undefined) delete process.env[key];
+      else process.env[key] = saved[i];
+    });
+  });
+
+  test("picks up connections made after the first resolve", async () => {
+    process.env.DEVINTERN_WORKSPACE_TEAM = "platform";
+    const resolve = createFleetGitHubClientResolver(
+      { repos: [], teams: [] } as unknown as Parameters<typeof createFleetGitHubClientResolver>[0],
+      workspaceDir,
+      true,
+      GitHubReviewsClient,
+    );
+    const token = () => resolve("acme/web").getToken("acme", "web");
+    await expect(token()).rejects.toThrow("No GitHub authentication configured");
+
+    await saveGitHubOAuthCredential(credential({ accessToken: "ghu_workspace" }), { workspaceDir });
+    expect(await token()).toBe("ghu_workspace");
+    const connected = resolve("acme/web");
+    expect(resolve("acme/web")).toBe(connected);
+
+    await saveGitHubOAuthCredential(credential({ accessToken: "ghu_team" }), {
+      workspaceDir,
+      team: "platform",
+    });
+    expect(await token()).toBe("ghu_team");
   });
 });
 
