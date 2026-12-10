@@ -12,6 +12,7 @@
  * - Get project: https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-projects/#api-rest-api-3-project-projectidorkey-get
  */
 
+import { fetchWithPinnedAuth } from "./fetch-with-pinned-auth.ts";
 import { createHash } from "node:crypto";
 import type { PullRequestLink } from "./pull-request-link.ts";
 import { extractTextFromADF } from "@devintern/text-formatter";
@@ -532,11 +533,7 @@ export class JiraClient {
       const localPath = path.join(outputDir, sanitizedFilename);
 
       // Download the attachment content
-      const response = await fetchWithRetry(attachment.content, {
-        headers: {
-          Authorization: this.getAuthHeader(),
-        },
-      });
+      const response = await this.fetchFromSite(attachment.content);
 
       if (!response.ok) {
         throw new Error(`Failed to download attachment: ${response.status} ${response.statusText}`);
@@ -661,9 +658,7 @@ export class JiraClient {
 
         // Fetch attachment metadata first to get filename
         const metadataUrl = url.replace("/content/", "/");
-        const metadataResponse = await fetchWithRetry(metadataUrl, {
-          headers: { Authorization: this.getAuthHeader() },
-        });
+        const metadataResponse = await this.fetchFromSite(metadataUrl);
 
         if (!metadataResponse.ok) {
           if (this.verbose) {
@@ -699,6 +694,27 @@ export class JiraClient {
     }
 
     return attachmentMap;
+  }
+
+  /**
+   * Fetch an attachment URL. These can come from user-written content, so only
+   * the configured site is contacted with credentials; redirects elsewhere (the
+   * media CDN) are followed without them.
+   *
+   * @throws When the URL is not on the Jira site.
+   */
+  private async fetchFromSite(url: string): Promise<Response> {
+    const siteOrigin = new URL(this.siteUrl).origin;
+    const isTrusted = (target: URL) => target.origin === siteOrigin;
+    if (!isTrusted(new URL(url))) {
+      throw new Error("Refusing to download an attachment from outside the Jira site");
+    }
+    return fetchWithPinnedAuth(
+      url,
+      { Authorization: this.getAuthHeader() },
+      isTrusted,
+      fetchWithRetry,
+    );
   }
 
   /** Build the HTTP Basic Authorization header for JIRA API calls. */

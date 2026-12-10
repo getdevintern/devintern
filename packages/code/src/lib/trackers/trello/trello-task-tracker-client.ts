@@ -28,6 +28,7 @@ import {
   isAutomationFailureCommentText,
 } from "../shared/markdown-comment-formatter";
 import type { ClarityAssessmentLike } from "../shared/markdown-comment-formatter";
+import { resolveAttachmentPath } from "../shared/attachment-path";
 import { mkdirSync, writeFileSync } from "fs";
 import path from "path";
 
@@ -221,11 +222,15 @@ export class TrelloTaskTrackerClient implements TaskTrackerClient {
         const response = await fetch(attachment.url);
         if (!response.ok) continue;
         const buffer = await response.arrayBuffer();
-        const filename = attachment.name || path.basename(attachment.url);
-        const filePath = path.join(outputDir, filename);
+        const target = resolveAttachmentPath(
+          outputDir,
+          attachment.name,
+          path.basename(attachment.url),
+        );
+        if (!target) continue;
         mkdirSync(outputDir, { recursive: true });
-        writeFileSync(filePath, Buffer.from(buffer));
-        result.set(filename, filePath);
+        writeFileSync(target.filePath, Buffer.from(buffer));
+        result.set(target.filename, target.filePath);
       } catch {
         // Skip attachments that fail to download
       }

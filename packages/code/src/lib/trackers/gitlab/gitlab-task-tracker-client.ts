@@ -12,7 +12,7 @@ import { transitionIssueStatus } from "../shared/issue-status-policy";
  * Estimation has no native field, so estimation runs in comment-only mode.
  */
 
-import { GitLabClient, sanitizeGitlabBaseUrl } from "@devintern/task-trackers";
+import { fetchWithPinnedAuth, GitLabClient, sanitizeGitlabBaseUrl } from "@devintern/task-trackers";
 import type { GitLabIssue, GitLabLinkedIssue, PullRequestLink } from "@devintern/task-trackers";
 import type {
   Comment,
@@ -38,6 +38,7 @@ import type {
   ClarityAssessmentLike,
   EstimationResultLike,
 } from "../shared/markdown-comment-formatter";
+import { resolveAttachmentPath } from "../shared/attachment-path";
 import { mkdirSync, writeFileSync } from "fs";
 import path from "path";
 
@@ -262,16 +263,19 @@ export class GitLabTaskTrackerClient implements TaskTrackerClient {
           // Malformed percent-encoding: skip this link, keep the rest.
           continue;
         }
-        if (!filename || filename === "/" || result.has(filename)) continue;
-        const response = await fetch(url, {
-          headers: { "PRIVATE-TOKEN": this.token },
-        });
+        // Decoding can reintroduce separators (`%2F..%2F`).
+        const target = resolveAttachmentPath(outputDir, filename);
+        if (!target || result.has(target.filename)) continue;
+        const response = await fetchWithPinnedAuth(
+          url,
+          { "PRIVATE-TOKEN": this.token },
+          (hop) => hop.origin === instanceOrigin,
+        );
         if (!response.ok) continue;
         const buffer = await response.arrayBuffer();
         mkdirSync(outputDir, { recursive: true });
-        const filePath = path.join(outputDir, filename);
-        writeFileSync(filePath, Buffer.from(buffer));
-        result.set(filename, filePath);
+        writeFileSync(target.filePath, Buffer.from(buffer));
+        result.set(target.filename, target.filePath);
       } catch {
         // Skip attachments that fail to download
       }
