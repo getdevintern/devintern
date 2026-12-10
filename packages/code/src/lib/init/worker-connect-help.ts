@@ -48,8 +48,8 @@ account that approves):
                        you to, when that page does not load
   --site <url>         Atlassian site to connect when the account has several
   --api-token          Print the manual webhook setup with JIRA_API_TOKEN instead
-                       (used automatically for Jira Data Center and for relays
-                       without Jira sign-in)
+                       (used automatically for relays without Jira sign-in).
+                       Jira Data Center and Server are not supported
 
 Sentry without a terminal (token from SENTRY_AUTH_TOKEN or --env-file, never a flag):
   --org <slug>         Sentry organization slug

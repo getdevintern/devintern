@@ -4,7 +4,7 @@ sidebarLabel: "Relay & Connections"
 description: "Use when the worker should receive PR and tracker events in seconds through the DevIntern relay instead of polling or self-hosted webhooks."
 section: "Automation"
 order: 5
-dateModified: 2026-12-08
+dateModified: 2026-12-10
 ---
 
 # Relay (Instant Events)
@@ -39,7 +39,7 @@ For trackers, set the tracker credentials (see the table below), then run `devin
 | `devintern worker connect asana`               | Register an Asana webhook for task events                                 |
 | `devintern worker connect trello`              | Register a Trello webhook for card events                                 |
 | `devintern worker connect azure-devops`        | Register work item service hooks                                          |
-| `devintern worker connect jira`                | Authorize Jira Cloud with OAuth and register its webhook (`--api-token` prints the manual webhook steps for Data Center or a relay without Jira sign-in; `--disconnect` removes it) |
+| `devintern worker connect jira`                | Authorize Jira Cloud with OAuth and register its webhook (`--api-token` prints the manual webhook steps, for a relay without Jira sign-in; `--disconnect` removes it) |
 | `devintern worker connect sentry`              | Add a Sentry auto-fix project (polled directly; not sent through the relay). See [Sentry Auto-fixes](./sentry-integration.md) |
 | `devintern worker connect status`              | Show relay status and repositories still awaiting verification            |
 | `devintern worker connect <target> --takeover` | Move registrations another worker on your account serves to this worker. See [Multiple workers](#multiple-workers-on-one-account) |

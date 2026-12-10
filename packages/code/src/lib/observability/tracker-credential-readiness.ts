@@ -190,7 +190,7 @@ async function linearSignInUnavailable(source: PolledSource, ctx: RelayContext):
 }
 
 /**
- * Whether Jira sign-in is not an option for this source: a Data Center site,
+ * Whether Jira sign-in is not an option for this source: a non-Cloud site,
  * or a relay without it.
  */
 async function jiraSignInUnavailable(source: PolledSource, ctx: RelayContext): Promise<boolean> {

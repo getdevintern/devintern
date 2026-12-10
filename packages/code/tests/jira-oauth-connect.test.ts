@@ -311,7 +311,7 @@ describe("fallbacks", () => {
     expect(relayCalls(calls, "jira-oauth-start")).toEqual([]);
   });
 
-  test("a Jira Data Center site uses the API-token flow", async () => {
+  test("a non-Cloud Jira site falls back to the API-token flow with a notice", async () => {
     const { fetchImpl, calls } = mockJiraBackend();
     const before = process.env.JIRA_BASE_URL;
     process.env.JIRA_BASE_URL = "https://jira.example.com";
