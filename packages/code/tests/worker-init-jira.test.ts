@@ -210,10 +210,10 @@ describe("worker init wizard with Jira", () => {
     expect(questions.filter((q) => q.startsWith("JIRA instance URL"))).toHaveLength(1);
   });
 
-  test("Data Center goes straight to the API token", async () => {
+  test("a non-Cloud site goes straight to the API token", async () => {
     await withJiraApi(() => runWorkerInit(wizard("https://jira.corp.example", [])));
     expect(questions).not.toContain(CONNECT_CHOICE);
-    expect(logs.join("\n")).toContain("OAuth is for Jira Cloud");
+    expect(logs.join("\n")).toContain("Jira Data Center and Server are not supported");
     expect(oauthConnects()).toEqual([]);
     expect(workspaceEnv()).toContain("JIRA_BASE_URL=https://jira.corp.example");
     expect(workspaceEnv()).toContain("JIRA_API_TOKEN=pasted-token");

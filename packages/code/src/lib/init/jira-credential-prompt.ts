@@ -1,8 +1,8 @@
 /**
  * The questions `worker init` asks about Jira: "Connect with Atlassian" or an
  * API token. The site URL comes first because it decides: Jira Cloud
- * (`*.atlassian.net`) on a relay with Jira sign-in offers both, anything else
- * (Data Center, a relay without sign-in, `--no-relay`) goes straight to the
+ * (`*.atlassian.net`) on a relay with Jira sign-in offers both; a relay without
+ * sign-in, `--no-relay`, or a non-Cloud URL (unsupported) goes straight to the
  * API token. The connect itself is injected (`worker-init-jira.ts`), so
  * `wizard.ts` can use these without an import cycle.
  */
@@ -64,7 +64,9 @@ export async function chooseJiraCredential(
     return "oauth";
   }
   if (site && !isJiraCloudSite(site)) {
-    log("   OAuth is for Jira Cloud (*.atlassian.net); Data Center uses an API token or PAT.");
+    log(
+      "   Only Jira Cloud (*.atlassian.net) works; Jira Data Center and Server are not supported.",
+    );
     return "api-token";
   }
   if (!jira.connect) {
@@ -133,8 +135,8 @@ export async function reauthorizeJira(
 }
 
 /**
- * The Jira part of the credential step: ask the site URL (it decides Cloud
- * or Data Center), then the way to connect. With OAuth the site comes from the
+ * The Jira part of the credential step: ask the site URL (it decides whether
+ * OAuth can be offered), then the way to connect. With OAuth the site comes from the
  * authorization, so no URL, email or token is saved; only the default project
  * key is asked.
  *

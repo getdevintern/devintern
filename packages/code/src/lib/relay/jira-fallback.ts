@@ -65,7 +65,7 @@ export async function planJiraConnect(
   const site = env.JIRA_BASE_URL?.trim();
   if (site && !isJiraCloudSite(site)) {
     return fallBackToApiToken(
-      `${site} is not a Jira Cloud site (*.atlassian.net); OAuth is for Jira Cloud, so using the API-token flow.`,
+      `${site} is not a Jira Cloud site (*.atlassian.net); Jira Data Center and Server are not supported. Continuing with the API-token flow.`,
       deps,
     );
   }

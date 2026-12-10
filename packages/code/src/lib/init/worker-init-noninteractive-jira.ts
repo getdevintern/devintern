@@ -19,7 +19,7 @@ export const JIRA_TOKEN_VARIABLES = ["JIRA_BASE_URL", "JIRA_EMAIL", "JIRA_API_TO
 
 /**
  * Whether Jira needs its API-token variables now: a token is being given, the
- * site is not Jira Cloud (Data Center), or sign-in is not available
+ * site is not Jira Cloud, or sign-in is not available
  * (`--no-relay`, a relay without it) and no source has a connection yet.
  */
 export async function jiraTokenRequired(

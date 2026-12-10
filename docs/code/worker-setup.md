@@ -4,7 +4,7 @@ sidebarLabel: "Worker Headless Setup"
 description: "Use when setting up the worker non-interactively with flags (coding agents, scripts, SSH) or signing in to the Worker Pilot on a host without a terminal."
 section: "Automation"
 order: 2.1
-dateModified: 2026-12-08
+dateModified: 2026-12-10
 ---
 
 # Worker Setup Without a Terminal
@@ -67,7 +67,7 @@ On GitHub and GitLab, setup also checks every `label:` term in your `--task-quer
 
 **Linear** needs no variable here: without `LINEAR_API_KEY`, setup is saved and the `linear_authorize` next step [connects it with OAuth](./linear-integration.md#connect-with-oauth-recommended) after sign-in. With `--no-relay`, or when the relay's Linear sign-in is unavailable, `LINEAR_API_KEY` is required unless a Linear credential is already saved.
 
-**Jira Cloud** needs no token here either: without `JIRA_API_TOKEN` and `JIRA_EMAIL` (and with a `*.atlassian.net` or no `JIRA_BASE_URL`), setup is saved and the `jira_authorize` next step [connects it with OAuth](./jira-integration.md#connect-with-oauth-jira-cloud) after sign-in. A Data Center URL, `--no-relay`, or a relay without Jira sign-in requires `JIRA_BASE_URL`, `JIRA_EMAIL`, and `JIRA_API_TOKEN` unless a Jira credential is already saved.
+**Jira Cloud** needs no token here either: without `JIRA_API_TOKEN` and `JIRA_EMAIL` (and with a `*.atlassian.net` or no `JIRA_BASE_URL`), setup is saved and the `jira_authorize` next step [connects it with OAuth](./jira-integration.md#connect-with-oauth-jira-cloud) after sign-in. `--no-relay` or a relay without Jira sign-in requires `JIRA_BASE_URL`, `JIRA_EMAIL`, and `JIRA_API_TOKEN` unless a Jira credential is already saved.
 
 **Credentials.** Set the tracker's variables (for example `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`; see the tracker's integration page) and `GITHUB_TOKEN` in the environment, or put them in a file and pass `--env-file` (`KEY=value` lines; quotes and a leading `export` are allowed). Secrets are never accepted as flags. If the file is readable by others, the command refuses it; fix it with `chmod 600 <file>`. When something is missing, the error lists every missing flag and variable. If `GITHUB_TOKEN` is missing and the [GitHub CLI](https://cli.github.com) is signed in, this command uses `gh auth token` automatically after validating it with the same repository-access probe as a pasted token; `--json` reports where a saved token came from as `tokenSource` (`env` for the process environment, `env-file` for `--env-file`, a registered repo's `env_file`, or an already-saved workspace `.env` token, or `gh`), and omits the field when no token was saved. A token the probe rejects is not saved: for the GitHub tracker setup fails with the `fix-credentials` next step, while for another tracker it is only the optional PR token, so setup warns and continues — unless the repository check needs it, such as a private HTTPS GitHub remote, which fails and restores the files. The saved token is a copy and does not refresh when `gh` re-authenticates; update it in the workspace `.env` or re-run with `--env-file`.
 
