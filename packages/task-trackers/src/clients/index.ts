@@ -90,3 +90,4 @@ export type {
 } from "./jira.ts";
 
 export { mimeTypeFromFilename } from "./mime.ts";
+export { fetchWithPinnedAuth } from "./fetch-with-pinned-auth.ts";
