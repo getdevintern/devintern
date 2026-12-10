@@ -442,8 +442,9 @@ describe("runNonInteractiveWorkerInit", () => {
     );
     expect(existsSync(workspaceDir)).toBe(false);
 
-    // Other trackers keep their wording.
-    const jira = await run({ tracker: "jira", taskQuery: "project = X" });
+    // Other trackers keep their wording. `noRelay`: with Jira sign-in available
+    // the token variables are not required, and this must not ask the hosted relay.
+    const jira = await run({ tracker: "jira", taskQuery: "project = X", noRelay: true });
     expect(jira.error).toBe(
       "missing: JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN. Pass the flags, and set credentials " +
         "in the environment or in a file passed with --env-file <path> (mode 0600).",
