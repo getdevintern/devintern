@@ -3,9 +3,9 @@
  * the integration's client secret for both, so the secret stays on the relay:
  * it runs them and returns the token set without storing it.
  *
- * Installing the integration ends on a relay page that shows a one-time claim
- * code; `sentry-oauth-token` trades that code (from a signed-in caller) for the
- * tokens of the installation it belongs to.
+ * An install started from the terminal is exchanged by its `state`. One started
+ * in Sentry ends on a relay page with a one-time claim code, which has to be
+ * claimed (binding it to the signed-in account) before it can be exchanged.
  */
 
 import { SentryTokenError } from "../observability/sentry-oauth-store";
@@ -21,16 +21,36 @@ import {
   sessionAccessToken,
   withTimeout,
 } from "./oauth-relay-common";
+import type { SentryRelayDeps } from "./sentry-oauth";
 import { connectRequest, workerFields } from "./state";
-import type { RelayConnectDeps } from "./state";
 
 /** A relay `error` that is safe to show: a short code or phrase, never a response body. */
 const SAFE_ERROR = /^[\w .:'-]{1,80}$/;
 
-async function tokenError(response: Response, action: "exchange" | "refresh"): Promise<never> {
-  const body = (await response.json().catch(() => null)) as { error?: unknown } | null;
-  const raw = typeof body?.error === "string" ? body.error : undefined;
-  const code = raw && SAFE_ERROR.test(raw) ? raw : undefined;
+const OWNED_BY_OTHER_ACCOUNT = "sentry_installation_owned_by_other_account";
+
+/** Relay refusals a person can act on, in words. */
+const REFUSALS: Record<string, string> = {
+  unknown_claim:
+    "No Sentry install matches that claim code. Check it, or install again for a new one",
+  claim_expired: "That claim code expired (codes last 15 minutes). Install again for a new one",
+  claim_already_used: "That claim code was already used by another DevIntern account",
+  authorization_denied: "Sentry did not authorize the installation",
+  unknown_state: "The relay no longer holds this authorization. Install the integration again",
+  [OWNED_BY_OTHER_ACCOUNT]:
+    "This Sentry installation is already connected to another DevIntern account. " +
+    "Run again with --takeover to move it to this account",
+};
+
+type TokenAction = "claim" | "exchange" | "refresh";
+
+async function tokenError(response: Response, action: TokenAction): Promise<never> {
+  const body = (await response.json().catch(() => null)) as {
+    error?: unknown;
+    code?: unknown;
+  } | null;
+  const raw = body?.code === OWNED_BY_OTHER_ACCOUNT ? body.code : body?.error;
+  const code = typeof raw === "string" && SAFE_ERROR.test(raw) ? raw : undefined;
   if (isUnsupportedAction(response.status, code)) {
     throw new SentryTokenError(
       503,
@@ -43,7 +63,7 @@ async function tokenError(response: Response, action: "exchange" | "refresh"): P
   throw new SentryTokenError(
     response.status,
     code,
-    `Sentry token ${action} failed (HTTP ${response.status})${detail}`,
+    (code && REFUSALS[code]) || `Sentry token ${action} failed (HTTP ${response.status})${detail}`,
   );
 }
 
@@ -71,27 +91,40 @@ function tokenSetFrom(data: Record<string, unknown>): SentryTokenSet {
   return { accessToken, refreshToken, expiresAt, scopes: scopesOf(data.scopes) };
 }
 
-async function readBody(
-  response: Response,
-  action: "exchange" | "refresh",
-): Promise<Record<string, unknown>> {
+async function readBody(response: Response, action: TokenAction): Promise<Record<string, unknown>> {
   if (!response.ok) await tokenError(response, action);
   const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
   if (!body) throw incompleteResponse();
   return body;
 }
 
-/** Trade the claim code shown after installing for that installation's tokens. */
-export async function exchangeSentryClaim(
-  claimCode: string,
-  deps: RelayConnectDeps & { accessToken: string },
+async function relayAction(
+  body: Record<string, unknown>,
+  action: TokenAction,
+  deps: SentryRelayDeps,
+): Promise<Record<string, unknown>> {
+  const response = await connectRequest(deps.accessToken, body, {
+    ...deps,
+    fetchImpl: withTimeout(deps.fetchImpl),
+  });
+  return readBody(response, action);
+}
+
+/** Bind a directory install's one-time code to the signed-in account. */
+export async function claimSentryInstall(claimCode: string, deps: SentryRelayDeps): Promise<void> {
+  await relayAction({ action: "sentry-oauth-claim", claimCode }, "claim", deps);
+}
+
+/** Trade an approved install, named by its `state` or claimed code, for its tokens. */
+export async function exchangeSentryAuthorization(
+  grant: { state: string } | { claimCode: string },
+  deps: SentryRelayDeps,
 ): Promise<SentryInstallation> {
-  const response = await connectRequest(
-    deps.accessToken,
-    { action: "sentry-oauth-token", claimCode, ...workerFields(deps) },
-    { ...deps, fetchImpl: withTimeout(deps.fetchImpl) },
+  const body = await relayAction(
+    { action: "sentry-oauth-token", ...grant, ...workerFields(deps) },
+    "exchange",
+    deps,
   );
-  const body = await readBody(response, "exchange");
   const { installationId, orgSlug } = body;
   if (typeof installationId !== "string" || typeof orgSlug !== "string") throw incompleteResponse();
   return { installationId, orgSlug, ...tokenSetFrom(body) };

@@ -24,8 +24,11 @@ import { createRelaySentryRefresh } from "../src/lib/relay/sentry-oauth-token";
 import { loadWorkspaceConfig } from "../src/lib/workspace/config";
 
 const RELAY = "https://relay.test";
-const INSTALL_URL = "https://sentry.io/sentry-apps/devintern-test/external-install/";
+const INSTALL_BASE = "https://sentry.io/sentry-apps/devintern-test/external-install/";
 const HOUR = 60 * 60 * 1000;
+const INSTALLATION_ID = "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d";
+/** The one-time code of the install waiting to be claimed. */
+const CLAIM = "ABCD-EFGH";
 
 interface Call {
   url: string;
@@ -40,6 +43,9 @@ let logs: string[];
 let stdout: string[];
 let relayHasIntegration: boolean;
 let refreshResponse: () => Response;
+/** Pending authorizations by `state` or claim code; `ready` once the caller may exchange. */
+let pendingInstalls: Map<string, { ready: boolean }>;
+let tokenOutage: boolean;
 const original = { log: console.log, error: console.error };
 const savedToken = process.env.SENTRY_AUTH_TOKEN;
 const savedWorkspaceDir = process.env.DEVINTERN_WORKSPACE_DIR;
@@ -47,8 +53,52 @@ const savedWorkspaceDir = process.env.DEVINTERN_WORKSPACE_DIR;
 const tokens = (accessToken: string) => ({
   accessToken,
   refreshToken: `${accessToken}-refresh`,
-  expiresAt: new Date(Date.now() + 8 * HOUR).toISOString(),
+  expiresAt: Date.now() + 8 * HOUR,
+  installationId: INSTALLATION_ID,
+  orgSlug: "acme",
 });
+
+const refusal = (status: number, error: string) => Response.json({ error }, { status });
+
+/** The person confirms on the relay's callback page. */
+function approveInstall() {
+  for (const record of pendingInstalls.values()) record.ready = true;
+}
+
+/** `/v1/connect`, answering the way the relay's Sentry handlers do. */
+function relayAction(body: Record<string, unknown>): Response {
+  const key = String(body.state ?? body.claimCode);
+  const record = pendingInstalls.get(key);
+  switch (body.action) {
+    case "issue-token":
+      return Response.json({ customerId: "c1", licenseSource: "trial", relayToken: "drt_1" });
+    case "sentry-oauth-start":
+      pendingInstalls.set(key, { ready: false });
+      return Response.json({
+        authorizeUrl: `${INSTALL_BASE}?state=${key}`,
+        expiresAt: Date.now() + HOUR / 4,
+      });
+    case "sentry-oauth-poll":
+      if (!record) return Response.json({ status: "expired" });
+      return Response.json({ status: record.ready ? "authorized" : "pending" });
+    case "sentry-oauth-claim":
+      if (key === "EXPR-2345") return refusal(410, "claim_expired");
+      if (key === "USED-2345") return refusal(409, "claim_already_used");
+      if (!record) return refusal(404, "unknown_claim");
+      record.ready = true;
+      return Response.json({ status: "authorized", installationId: INSTALLATION_ID });
+    case "sentry-oauth-token":
+      // Unclaimed, unapproved, and consumed authorizations all read as unknown.
+      if (!record?.ready) return refusal(404, "unknown_state");
+      if (tokenOutage) return refusal(502, "sentry_unavailable");
+      pendingInstalls.delete(key);
+      return Response.json(tokens("access-1"));
+    case "sentry-oauth-refresh":
+      return refreshResponse();
+    default:
+      return refusal(400, "unsupported action");
+  }
+}
 
 /** The relay and Sentry APIs the integration talks to. */
 const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -58,24 +108,12 @@ const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => 
   const authorization = (init?.headers as Record<string, string> | undefined)?.Authorization;
   calls.push({ url, method: init?.method ?? "GET", body, authorization });
   if (url === `${RELAY}/v1/capabilities`) {
+    // The relay reports booleans only; the slug is in the start action's URL.
     return relayHasIntegration
-      ? Response.json({ sentryIntegration: true, sentryAppSlug: "devintern-test" })
+      ? Response.json({ linearOAuth: false, sentryIntegration: true })
       : new Response("not found", { status: 404 });
   }
-  if (url === `${RELAY}/v1/connect`) {
-    switch (body?.action) {
-      case "issue-token":
-        return Response.json({ customerId: "c1", licenseSource: "trial", relayToken: "drt_1" });
-      case "sentry-oauth-token":
-        return body.claimCode === "GOODCODE"
-          ? Response.json({ ...tokens("access-1"), installationId: "inst-1", orgSlug: "acme" })
-          : Response.json({ error: "invalid_claim" }, { status: 404 });
-      case "sentry-oauth-refresh":
-        return refreshResponse();
-      default:
-        return Response.json({ error: "unsupported action" }, { status: 400 });
-    }
-  }
+  if (url === `${RELAY}/v1/connect`) return relayAction(body!);
   if (url.includes("/organizations/acme/projects/")) {
     return Response.json([{ slug: "web" }, { slug: "api" }]);
   }
@@ -85,7 +123,7 @@ const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => 
 
 function installation(overrides: Partial<SentryInstallation> = {}): SentryInstallation {
   return {
-    installationId: "inst-1",
+    installationId: INSTALLATION_ID,
     orgSlug: "acme",
     accessToken: "stored-access",
     refreshToken: "stored-refresh",
@@ -138,6 +176,8 @@ beforeEach(() => {
   logs = [];
   stdout = [];
   relayHasIntegration = true;
+  pendingInstalls = new Map([[CLAIM, { ready: false }]]);
+  tokenOutage = false;
   refreshResponse = () => Response.json(tokens("access-2"));
   console.log = (...values: unknown[]) => logs.push(values.join(" "));
   console.error = console.log;
@@ -153,28 +193,39 @@ afterEach(() => {
 });
 
 describe("connect sentry with a relay that has the integration", () => {
-  test("installs, exchanges the code, and writes monitors without a token file", async () => {
+  const CLAIM_QUESTION = /Claim code if Sentry showed you one/;
+  const selection: Array<[RegExp, string]> = [
+    [/Projects to watch/, "1"],
+    [/search filter/, ""],
+  ];
+
+  test("installs from the terminal and writes monitors without a token file", async () => {
     const opened: string[] = [];
-    const { prompt } = answers([
-      [/Code from the page/, "GOODCODE"],
-      [/Projects to watch/, "1"],
-      [/search filter/, ""],
-    ]);
+    const { prompt } = answers([[CLAIM_QUESTION, ""], ...selection]);
 
     const code = await connect([], {
       prompt,
-      openUrl: async (url) => void opened.push(url),
+      openUrl: async (url) => {
+        opened.push(url);
+        approveInstall();
+      },
     });
 
     expect(code).toBe(0);
-    expect(opened).toEqual([INSTALL_URL]);
+    expect(opened).toEqual([expect.stringContaining(`${INSTALL_BASE}?state=`)]);
+    expect(relayActions()).toEqual([
+      "issue-token",
+      "sentry-oauth-start",
+      "sentry-oauth-poll",
+      "sentry-oauth-token",
+    ]);
     expect(monitors()).toMatchObject([
       { id: "sentry-api", organization: "acme", project: "api", repo: "backend" },
     ]);
     expect(monitors()[0]!.envFile).toBeUndefined();
     expect(existsSync(join(workspaceDir, "env", "sentry-api.env"))).toBe(false);
     expect(findSentryInstallation(workspaceDir, "acme")).toMatchObject({
-      installationId: "inst-1",
+      installationId: INSTALLATION_ID,
       accessToken: "access-1",
     });
     expect(statSync(sentryCredentialPath(workspaceDir)).mode & 0o777).toBe(0o600);
@@ -182,28 +233,61 @@ describe("connect sentry with a relay that has the integration", () => {
     expect(logs.join("\n")).not.toContain("access-1");
   });
 
-  test("--no-wait --json prints a sentry_authorize step and exits 2", async () => {
-    const code = await connect(["--no-wait", "--json", "--project", "api"]);
+  test("claims an install started in Sentry before exchanging it", async () => {
+    const { prompt } = answers([[CLAIM_QUESTION, CLAIM], ...selection]);
 
-    expect(code).toBe(2);
-    expect(jsonDoc()).toMatchObject({
+    expect(await connect([], { prompt })).toBe(0);
+    expect(relayActions()).toEqual(["issue-token", "sentry-oauth-claim", "sentry-oauth-token"]);
+    expect(findSentryInstallation(workspaceDir, "acme")?.accessToken).toBe("access-1");
+  });
+
+  test("--no-wait --json records the authorization and --status finishes it", async () => {
+    expect(await connect(["--no-wait", "--json", "--project", "api"])).toBe(2);
+    const first = jsonDoc();
+    expect(first).toMatchObject({
       target: "sentry",
       result: "action_required",
-      authorization: { state: "pending", authorizeUrl: INSTALL_URL },
+      authorization: { state: "pending", expiresAt: expect.any(String) },
       nextSteps: [
         {
           id: "sentry_authorize",
-          url: INSTALL_URL,
-          command: expect.stringContaining("connect sentry --claim <code> --project api --json"),
+          url: first.authorization.authorizeUrl,
+          command: expect.stringContaining("connect sentry --status --project api --json"),
         },
       ],
     });
-    expect(relayActions()).toEqual([]);
-    expect(monitors()).toEqual([]);
+    expect(first.authorization.authorizeUrl).toStartWith(`${INSTALL_BASE}?state=`);
+
+    stdout = [];
+    expect(await connect(["--status", "--json", "--project", "api"])).toBe(0);
+    expect(jsonDoc()).toMatchObject({ result: "pending" });
+
+    approveInstall();
+    stdout = [];
+    expect(await connect(["--status", "--json", "--project", "api"])).toBe(0);
+    expect(jsonDoc()).toMatchObject({ result: "connected", credential: { kind: "oauth" } });
+  });
+
+  test("a Sentry outage during the exchange keeps the approval for --status", async () => {
+    await connect(["--no-wait", "--json"]);
+    approveInstall();
+    tokenOutage = true;
+    stdout = [];
+    expect(await connect(["--status", "--json", "--project", "api"])).toBe(1);
+    expect(jsonDoc().error).toContain("--status");
+
+    tokenOutage = false;
+    stdout = [];
+    expect(await connect(["--status", "--json", "--project", "api"])).toBe(0);
+  });
+
+  test("--status with nothing waiting says so", async () => {
+    expect(await connect(["--status", "--json"])).toBe(1);
+    expect(jsonDoc()).toMatchObject({ code: "no_pending_authorization" });
   });
 
   test("--claim without --project saves the authorization and lists the projects", async () => {
-    expect(await connect(["--claim", "GOODCODE", "--json"])).toBe(2);
+    expect(await connect(["--claim", CLAIM, "--json"])).toBe(2);
     expect(jsonDoc()).toMatchObject({ result: "action_required", code: "sentry_project_required" });
     expect(jsonDoc().nextSteps.map((step: { id: string }) => step.id)).toEqual([
       "sentry_project",
@@ -225,14 +309,20 @@ describe("connect sentry with a relay that has the integration", () => {
     expect(relayActions()).toEqual([]);
   });
 
-  test("reports a refused claim code and writes nothing", async () => {
-    expect(await connect(["--claim", "WRONG", "--project", "api", "--json"])).toBe(1);
+  test.each([
+    ["WRNG-2345", "No Sentry install matches that claim code"],
+    ["EXPR-2345", "That claim code expired"],
+    ["USED-2345", "already used by another DevIntern account"],
+  ])("reports the refused claim code %s and writes nothing", async (claim, message) => {
+    expect(await connect(["--claim", claim, "--project", "api", "--json"])).toBe(1);
     expect(jsonDoc()).toMatchObject({ result: "failure", code: "sentry_claim_failed" });
+    expect(jsonDoc().error).toContain(message);
+    expect(relayActions()).not.toContain("sentry-oauth-token");
     expect(existsSync(sentryCredentialPath(workspaceDir))).toBe(false);
     expect(monitors()).toEqual([]);
   });
 
-  test("asks for sign-in before showing the install page", async () => {
+  test("asks for sign-in before starting an authorization", async () => {
     const code = await connect(["--no-wait", "--json"], {
       getAccessToken: async () => {
         throw new Error("Not logged in");
@@ -243,14 +333,14 @@ describe("connect sentry with a relay that has the integration", () => {
     expect(jsonDoc()).toMatchObject({ code: "not_signed_in", nextSteps: [{ id: "sign-in" }] });
   });
 
-  test("an empty code switches to the auth-token questions", async () => {
+  test("answering token switches to the auth-token questions", async () => {
     const { prompt, asked } = answers([
-      [/Code from the page/, ""],
+      [CLAIM_QUESTION, "token"],
       [/Sentry URL/, ""],
       [/organization slug/, "acme"],
       [/project slug/, "api"],
       [/search filter/, ""],
-      [/auth token/, "sntrys_manual"],
+      [/Sentry auth token/, "sntrys_manual"],
     ]);
 
     expect(await connect([], { prompt })).toBe(0);
@@ -394,18 +484,25 @@ describe("Sentry token refresh", () => {
 
     expect(await Promise.all([getToken(), getToken()])).toEqual(["access-2", "access-2"]);
     expect(calls.map((call) => call.body)).toEqual([
-      { action: "sentry-oauth-refresh", refreshToken: "stored-refresh", installationId: "inst-1" },
+      {
+        action: "sentry-oauth-refresh",
+        refreshToken: "stored-refresh",
+        installationId: INSTALLATION_ID,
+      },
     ]);
     expect(findSentryInstallation(workspaceDir, "acme")?.refreshToken).toBe("access-2-refresh");
     expect(findSentryInstallation(workspaceDir, "other")?.accessToken).toBe("stored-access");
   });
 
-  test("invalid_grant marks needsReauth", async () => {
+  test("reauth_required marks needsReauth and stops asking the relay", async () => {
     await saveSentryInstallation(workspaceDir, installation({ expiresAt: Date.now() - 1 }));
-    refreshResponse = () => Response.json({ error: "invalid_grant" }, { status: 400 });
+    refreshResponse = () => refusal(409, "reauth_required");
 
     await expect(getToken()).rejects.toBeInstanceOf(SentryReauthRequiredError);
     expect(findSentryInstallation(workspaceDir, "acme")?.needsReauth).toBe(true);
+
+    await expect(getToken()).rejects.toBeInstanceOf(SentryReauthRequiredError);
+    expect(relayActions()).toEqual(["sentry-oauth-refresh"]);
   });
 
   test("a relay outage keeps a still-valid token and never marks needsReauth", async () => {
@@ -454,7 +551,7 @@ describe("worker init Sentry step", () => {
   test("offers the integration first", async () => {
     const { prompt, asked } = answers([
       [/Enter 1 or 2/, ""],
-      [/Code from the page/, "GOODCODE"],
+      [/Claim code if Sentry showed you one/, CLAIM],
       [/Projects to watch/, "api"],
       [/search filter/, ""],
     ]);

@@ -25,9 +25,11 @@ devintern worker connect sentry
 devintern worker connect sentry --repo backend   # pick the repository explicitly
 ```
 
-1. The command opens Sentry's install page for DevIntern. Approve it for your organization. Installing from Sentry's integration directory works too.
-2. The page you land on shows a one-time code, valid for 15 minutes. Paste it into the terminal.
+1. Press Enter at the claim code question. The command opens Sentry's install page for DevIntern.
+2. Approve the integration for your organization, then confirm on the DevIntern page. The terminal continues on its own.
 3. Pick the projects to watch. Each becomes an `[[error_monitors]]` entry pinned to the repository.
+
+If you installed DevIntern from Sentry's integration directory instead, the page you land on shows a claim code, valid for 15 minutes. Run `devintern worker connect sentry` and paste it at the question.
 
 The tokens are stored in `~/.devintern/credentials/sentry.json` (mode 0600) and renewed automatically through the DevIntern relay; the relay does not store them. To add projects later, run the command again: the saved installation is reused. To connect another organization, pass `--org <slug>`. Restart a running worker after adding monitors.
 
@@ -37,11 +39,11 @@ The tokens are stored in `~/.devintern/credentials/sentry.json` (mode 0600) and 
 
 ```bash
 devintern worker connect sentry --no-wait --json          # prints the install URL (sentry_authorize step), exits 2
-# a person installs the integration and copies the code, then:
-devintern worker connect sentry --claim <code> --project api,web --repo backend --json
+# a person installs the integration and confirms, then:
+devintern worker connect sentry --status --project api,web --repo backend --json
 ```
 
-Without `--project`, the second command saves the authorization and exits 2 with one `sentry_project` step per project to choose from.
+`--status` reports `pending` until the install is confirmed. If you already have a claim code from Sentry, use `--claim <code>` in place of both commands. Without `--project`, the authorization is saved and the command exits 2 with one `sentry_project` step per project to choose from.
 
 ## Setup with an auth token
 
@@ -66,7 +68,9 @@ devintern worker connect sentry --org acme --project api,web --repo backend \
 | `--query <filter>`   | none                   | Sentry issue search filter                                                      |
 | `--sentry-url <url>` | `https://sentry.io`    | Self-hosted or regional Sentry URL, such as `https://de.sentry.io`              |
 | `--no-wait`          | off                    | Integration: print the install URL and exit                                     |
-| `--claim <code>`     | none                   | Integration: the code shown after installing                                    |
+| `--status`           | off                    | Integration: finish the install started with `--no-wait` (alias: `--resume`)    |
+| `--claim <code>`     | none                   | Integration: the code shown after installing from Sentry                        |
+| `--takeover`         | off                    | Integration: move an installation connected to another DevIntern account        |
 | `--token`            | off                    | Use an auth token instead of the integration                                    |
 | `--env-file <path>`  | none                   | File holding `SENTRY_AUTH_TOKEN`. It must be mode `0600` or it is refused       |
 | `--yes`              | off                    | Auth token: replace the stored token of a monitor that already exists           |
@@ -74,7 +78,7 @@ devintern worker connect sentry --org acme --project api,web --repo backend \
 
 Every project is checked against Sentry first; if any check fails, no monitor is written. An existing monitor for the same organization, project, and repository is left alone (with an auth token you must pass `--yes`, which replaces its token). To change `query`, edit `workspace.toml`.
 
-With `--json`, a connected result has `credential.kind` (`oauth` or `api-token`) and lists each monitor as `{id, organization, project, repo, baseUrl, envFile, action, unresolvedIssues}` where `action` is `added`, `updated`, or `unchanged`; integration monitors have no `envFile`. Failures set `result` to `failure` with an `error` and a `code` such as `missing_token`, `missing_flags`, `env_file_unreadable`, `monitor_exists`, `sentry_validation_failed`, `sentry_claim_failed`, or `sentry_integration_unavailable`.
+With `--json`, a connected result has `credential.kind` (`oauth` or `api-token`) and lists each monitor as `{id, organization, project, repo, baseUrl, envFile, action, unresolvedIssues}` where `action` is `added`, `updated`, or `unchanged`; integration monitors have no `envFile`. Failures set `result` to `failure` with an `error` and a `code` such as `missing_token`, `missing_flags`, `env_file_unreadable`, `monitor_exists`, `sentry_validation_failed`, `sentry_claim_failed`, `sentry_authorization_failed`, `authorization_denied`, `authorization_expired`, `no_pending_authorization`, or `sentry_integration_unavailable`.
 
 ## Manual configuration
 

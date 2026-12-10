@@ -66,6 +66,12 @@ export function sentryCredentialPath(workspaceDir: string): string {
   return credentialFilePath("Sentry", { workspaceDir });
 }
 
+/**
+ * The relay answers `reauth_required` once the grant is gone, including after
+ * the integration was uninstalled; `invalid_grant` is Sentry's own wording.
+ */
+const DEAD_GRANT_CODES = new Set(["reauth_required", "invalid_grant"]);
+
 function isInstallation(value: unknown): value is SentryInstallation {
   if (typeof value !== "object" || value === null) return false;
   const data = value as Record<string, unknown>;
@@ -154,9 +160,9 @@ async function refreshLocked(
   try {
     tokens = await options.refreshTokens(installation, options.workspaceDir);
   } catch (error) {
-    // Only an explicit invalid_grant proves the grant is dead; anything else may be the relay,
+    // Only the relay saying so proves the grant is dead; anything else may be the relay,
     // the DevIntern session, or the network, which installing again would not fix.
-    if (error instanceof SentryTokenError && error.code === "invalid_grant") {
+    if (error instanceof SentryTokenError && DEAD_GRANT_CODES.has(error.code ?? "")) {
       writeInstallation(options.workspaceDir, { ...installation, needsReauth: true });
       throw new SentryReauthRequiredError(installation.orgSlug);
     }

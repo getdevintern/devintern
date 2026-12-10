@@ -1,160 +1,41 @@
 /**
- * Connecting Sentry through the DevIntern integration: install it in the
- * browser, trade the claim code the relay shows for tokens, then write one
- * `[[error_monitors]]` entry per chosen project, pinned to a repository. Shared
- * by `worker connect sentry` and the `worker init` Sentry step.
+ * Connecting Sentry through the DevIntern integration: authorize it, then write
+ * one `[[error_monitors]]` entry per chosen project, pinned to a repository.
+ * Shared by `worker connect sentry` and the `worker init` Sentry step.
  */
-
-import { canOpenBrowser, openBrowser } from "@devintern/auth";
 
 import { DEFAULT_SENTRY_BASE_URL } from "../observability/sentry-client";
 import { sentryOAuthTokenProvider } from "../observability/sentry-auth";
-import {
-  findSentryInstallation,
-  loadSentryInstallations,
-  saveSentryInstallation,
-  sentryCredentialPath,
-} from "../observability/sentry-oauth-store";
-import type { SentryInstallation } from "../observability/sentry-oauth-store";
-import { exchangeSentryClaim } from "../relay/sentry-oauth-token";
-import { sentryInstallUrl } from "../relay/sentry-integration-availability";
-import { ensureRelayToken, loadRelayState } from "../relay/state";
 import { loadWorkspaceConfig } from "../workspace/config";
 import type { WorkspaceConfig } from "../workspace/config";
 import { buildErrorMonitorEnv } from "../workspace/env";
 import { findSentryErrorMonitor, writeSentryErrorMonitor } from "../workspace/init";
 import { workspaceConfigPath } from "../workspace/paths";
-import { listSentryProjects, verifySentryInstallation } from "./sentry-integration-api";
+import { listSentryProjects } from "./sentry-integration-api";
+import { authorizeSentry, sentryFailure } from "./worker-sentry-authorize";
+import type {
+  SentryAuthorizationOutcome,
+  SentryAuthorizeOptions,
+  SentryFailure,
+} from "./worker-sentry-authorize";
 import type { SentryMonitorReport } from "./worker-sentry-noninteractive";
 import { defaultValidateSentry } from "./worker-sentry-setup";
 import type { SentryValidationOptions } from "./worker-sentry-setup";
 
-export interface SentryIntegrationOptions {
-  workspaceDir: string;
-  relayUrl: string;
-  /** Integration slug from the relay's capabilities. */
-  slug: string;
-  /** The DevIntern session; rejects when nobody is signed in. */
-  getAccessToken: () => Promise<string>;
-  /** Set when a person can answer questions; without it only the flags are used. */
-  prompt?: (question: string) => Promise<string>;
-  log: (message: string) => void;
+export interface SentryIntegrationOptions extends SentryAuthorizeOptions {
   repoName?: string;
-  organization?: string;
   projects: string[];
   query?: string;
   /** A regional sentry.io URL; defaults to https://sentry.io. */
   baseUrl?: string;
-  /** The one-time code shown after installing. */
-  claim?: string;
-  /** Print the install URL and stop. */
-  noWait?: boolean;
-  fetchImpl?: typeof fetch;
   validateSentry?: (options: SentryValidationOptions) => Promise<number>;
-  /** Opens the install page (tests); defaults to the system browser when there is one. */
-  openUrl?: (url: string) => Promise<void>;
 }
 
 export type SentryIntegrationResult =
   | { status: "connected"; monitors: SentryMonitorReport[]; warnings: string[] }
-  /** A person has to install the integration and bring back the claim code. */
-  | { status: "authorize"; installUrl: string }
   /** Authorized, but no `--project` said what to watch. */
   | { status: "project_required"; organization: string; projects: string[] }
-  /** The person chose an auth token instead. */
-  | { status: "use_token" }
-  | { status: "not_signed_in"; error: string }
-  | { status: "failed"; code: string; error: string; missing?: string[] };
-
-type Failure = Extract<SentryIntegrationResult, { status: "failed" }>;
-
-function failed(code: string, error: string, missing?: string[]): Failure {
-  return { status: "failed", code, error, ...(missing ? { missing } : {}) };
-}
-
-async function signedInToken(
-  options: SentryIntegrationOptions,
-): Promise<string | Extract<SentryIntegrationResult, { status: "not_signed_in" }>> {
-  try {
-    return await options.getAccessToken();
-  } catch (error) {
-    return { status: "not_signed_in", error: (error as Error).message };
-  }
-}
-
-/** Trade the claim code for tokens and save them at once: the code works only once. */
-async function redeemClaim(
-  claim: string,
-  accessToken: string,
-  options: SentryIntegrationOptions,
-): Promise<SentryInstallation | Failure> {
-  const { workspaceDir, relayUrl, fetchImpl } = options;
-  let installation: SentryInstallation;
-  try {
-    // The relay pairing also records which relay later refreshes go to.
-    await ensureRelayToken(accessToken, { workingDir: workspaceDir, relayUrl, fetchImpl });
-    installation = await exchangeSentryClaim(claim, {
-      accessToken,
-      relayUrl,
-      fetchImpl,
-      workerId: loadRelayState(workspaceDir)?.worker?.workerId,
-    });
-  } catch (error) {
-    return failed(
-      "sentry_claim_failed",
-      `${(error as Error).message}. A code works once and expires after 15 minutes; ` +
-        "install the integration again for a new one.",
-    );
-  }
-  await saveSentryInstallation(workspaceDir, installation);
-  await verifySentryInstallation(installation, fetchImpl);
-  options.log(
-    `✅ Sentry integration authorized for "${installation.orgSlug}"; tokens stored in ` +
-      `${sentryCredentialPath(workspaceDir)} (mode 0600).`,
-  );
-  return installation;
-}
-
-/** The saved installation to reuse: the one for `--org`, or the only one there is. */
-function savedInstallation(options: SentryIntegrationOptions): SentryInstallation | undefined {
-  const { workspaceDir, organization } = options;
-  if (organization) {
-    const found = findSentryInstallation(workspaceDir, organization);
-    return found?.needsReauth ? undefined : found;
-  }
-  const usable = loadSentryInstallations(workspaceDir).filter((entry) => !entry.needsReauth);
-  return usable.length === 1 ? usable[0] : undefined;
-}
-
-/** Reuse a saved installation, or walk through installing the integration. */
-async function authorize(
-  options: SentryIntegrationOptions,
-): Promise<SentryInstallation | SentryIntegrationResult> {
-  const { prompt, log } = options;
-  const installUrl = sentryInstallUrl(options.slug);
-  if (!options.claim && !options.noWait) {
-    const saved = savedInstallation(options);
-    if (saved) {
-      log(`   Using the Sentry integration installed in "${saved.orgSlug}".`);
-      return saved;
-    }
-  }
-  const accessToken = await signedInToken(options);
-  if (typeof accessToken !== "string") return accessToken;
-
-  let claim = options.claim?.trim();
-  if (!claim) {
-    if (options.noWait || !prompt) return { status: "authorize", installUrl };
-    log("Install the DevIntern integration in Sentry, then copy the code the page shows:");
-    log(`   ${installUrl}`);
-    if (options.openUrl || canOpenBrowser()) {
-      await (options.openUrl ?? openBrowser)(installUrl).catch(() => {});
-    }
-    claim = (await prompt("Code from the page (Enter to use an auth token instead): ")).trim();
-    if (!claim) return { status: "use_token" };
-  }
-  return redeemClaim(claim, accessToken, options);
-}
+  | SentryAuthorizationOutcome;
 
 /** Match answers such as `1,3` or `api, web` against the organization's projects. */
 function pickProjects(answer: string, available: string[]): string[] | null {
@@ -177,7 +58,7 @@ async function chooseProjects(
     const unknown = options.projects.filter((slug) => !available.includes(slug));
     return unknown.length === 0
       ? options.projects
-      : failed(
+      : sentryFailure(
           "unknown_project",
           `No project ${unknown.join(", ")} in "${organization}". Projects: ${available.join(", ")}.`,
         );
@@ -189,14 +70,14 @@ async function chooseProjects(
   const answer = await prompt("Projects to watch (numbers or slugs, comma-separated): ");
   return (
     pickProjects(answer, available) ??
-    failed("unknown_project", "Pick at least one of the listed projects.")
+    sentryFailure("unknown_project", "Pick at least one of the listed projects.")
   );
 }
 
 async function chooseRepo(
   config: WorkspaceConfig,
   options: SentryIntegrationOptions,
-): Promise<string | Failure> {
+): Promise<string | SentryFailure> {
   const names = config.repos.map((repo) => repo.name);
   let repo = options.repoName ?? (names.length === 1 ? names[0] : undefined);
   if (!repo && options.prompt) {
@@ -204,7 +85,7 @@ async function chooseRepo(
     repo = (await options.prompt("Repository for these Sentry projects: ")).trim();
   }
   if (!repo) {
-    return failed(
+    return sentryFailure(
       "repo_required",
       `Several repositories are configured; pass --repo <name> (${names.join(", ")}).`,
       ["--repo"],
@@ -213,8 +94,8 @@ async function chooseRepo(
   return names.includes(repo) ? repo : unknownRepo(repo, names);
 }
 
-function unknownRepo(repo: string, names: string[]): Failure {
-  return failed(
+function unknownRepo(repo: string, names: string[]): SentryFailure {
+  return sentryFailure(
     "unknown_repo",
     `Workspace repository "${repo}" does not exist. Repositories: ${names.join(", ")}.`,
   );
@@ -263,7 +144,7 @@ async function writeMonitors(
       const authToken = await getToken();
       counts.set(project, await validate({ authToken, organization, project, baseUrl, query }));
     } catch (error) {
-      return failed(
+      return sentryFailure(
         "sentry_validation_failed",
         `Could not read ${organization}/${project}: ${(error as Error).message}. No monitor was written.`,
       );
@@ -295,7 +176,7 @@ async function writeMonitors(
       });
     }
   } catch (error) {
-    return failed("write_failed", (error as Error).message);
+    return sentryFailure("write_failed", (error as Error).message);
   }
   warnings.push(
     ...explicitTokenWarnings(
@@ -314,7 +195,7 @@ export async function runSentryIntegrationSetup(
   try {
     config = loadWorkspaceConfig(workspaceConfigPath(options.workspaceDir));
   } catch (error) {
-    return failed("write_failed", (error as Error).message);
+    return sentryFailure("write_failed", (error as Error).message);
   }
   // A typo must not cost the person an install.
   const names = config.repos.map((repo) => repo.name);
@@ -322,11 +203,11 @@ export async function runSentryIntegrationSetup(
     return unknownRepo(options.repoName, names);
   }
 
-  const installation = await authorize(options);
+  const installation = await authorizeSentry(options);
   if ("status" in installation) return installation;
   const organization = installation.orgSlug;
   if (options.organization && options.organization.toLowerCase() !== organization.toLowerCase()) {
-    return failed(
+    return sentryFailure(
       "sentry_org_mismatch",
       `The integration was installed in "${organization}", not "${options.organization}". ` +
         `Its tokens are saved; run again with --org ${organization}.`,
@@ -344,10 +225,13 @@ export async function runSentryIntegrationSetup(
       fetchImpl: options.fetchImpl,
     });
   } catch (error) {
-    return failed("sentry_projects_failed", (error as Error).message);
+    return sentryFailure("sentry_projects_failed", (error as Error).message);
   }
   if (available.length === 0) {
-    return failed("sentry_no_projects", `"${organization}" has no Sentry projects to watch.`);
+    return sentryFailure(
+      "sentry_no_projects",
+      `"${organization}" has no Sentry projects to watch.`,
+    );
   }
   const projects = await chooseProjects(organization, available, options);
   if (!Array.isArray(projects)) return projects;

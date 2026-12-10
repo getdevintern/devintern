@@ -44,7 +44,7 @@ export async function runWizardSentrySetup(run: PromptRun): Promise<void> {
   const relayUrl = resolveRelayUrl(env);
   const overrides = run.deps.sentryIntegration;
   const integration = await sentryIntegrationSupport(relayUrl, overrides?.fetchImpl);
-  if (integration.support !== "yes" || !(await choosesIntegration(run))) return tokenSetup();
+  if (integration !== "yes" || !(await choosesIntegration(run))) return tokenSetup();
   if (!(await ensureSignedIn(run, workspaceDir, "Sentry"))) {
     run.log("⚠️  Sentry setup skipped: the integration needs your sign-in.");
     run.log(LATER);
@@ -53,7 +53,6 @@ export async function runWizardSentrySetup(run: PromptRun): Promise<void> {
   const result = await runSentryIntegrationSetup({
     workspaceDir,
     relayUrl,
-    slug: integration.slug,
     getAccessToken: async () => {
       const config = createDefaultSupabaseAuthConfig(
         workerAuthSessionPath(run.projectRoot, workspaceDir),

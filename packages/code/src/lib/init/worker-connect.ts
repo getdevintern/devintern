@@ -97,7 +97,7 @@ export interface ParsedConnectArgs {
   json: boolean;
   /** GitHub, Linear, Jira and Sentry: begin the authorization and exit without waiting. */
   noWait: boolean;
-  /** GitHub and Linear: check the recorded authorization once. */
+  /** GitHub, Linear, Jira and Sentry: check the recorded authorization once. */
   status: boolean;
   /** Linear: use `LINEAR_API_KEY` instead of OAuth. */
   apiKey: boolean;
@@ -385,17 +385,20 @@ function validateOAuthTrackerArgs(parsed: ParsedConnectArgs): string | undefined
 /** The integration flags of `connect sentry` exclude the auth-token ones. */
 function validateSentryArgs(parsed: ParsedConnectArgs): string | undefined {
   if (parsed.target !== "sentry") return undefined;
-  const integrationFlag = parsed.claim !== undefined ? "--claim" : parsed.noWait && "--no-wait";
-  if (!integrationFlag) return undefined;
-  if (parsed.claim !== undefined && parsed.noWait) {
-    return "--claim and --no-wait cannot be combined.";
-  }
+  const steps = [
+    parsed.claim !== undefined && "--claim",
+    parsed.noWait && "--no-wait",
+    parsed.status && "--status",
+  ].filter(Boolean);
+  const flag = steps[0] || (parsed.takeover && "--takeover");
+  if (!flag) return undefined;
+  if (steps.length > 1) return `${steps[0]} and ${steps[1]} cannot be combined.`;
   const tokenFlag = parsed.token
     ? "--token"
     : parsed.envFile !== undefined
       ? "--env-file"
       : !isSentryCloudUrl(parsed.sentryUrl) && "--sentry-url (self-hosted Sentry uses auth tokens)";
-  return tokenFlag ? `${integrationFlag} and ${tokenFlag} cannot be combined.` : undefined;
+  return tokenFlag ? `${flag} and ${tokenFlag} cannot be combined.` : undefined;
 }
 
 /** Validate the parsed flags; returns an error message or undefined when valid. */
@@ -431,13 +434,13 @@ function validateConnectArgs(parsed: ParsedConnectArgs): string | undefined {
   }
   const sentryError = validateSentryArgs(parsed);
   if (sentryError) return sentryError;
-  if (parsed.status && !["github", "linear", "jira"].includes(parsed.target)) {
-    return "--status is only valid for the GitHub, Linear and Jira connect targets.";
+  if (parsed.status && !["github", "linear", "jira", "sentry"].includes(parsed.target)) {
+    return "--status is only valid for the GitHub, Linear, Jira and Sentry connect targets.";
   }
   const oauthTrackerError = validateOAuthTrackerArgs(parsed);
   if (oauthTrackerError) return oauthTrackerError;
-  if (parsed.takeover && (parsed.target === "status" || parsed.target === "sentry")) {
-    return "--takeover is only valid for relay connect targets (github, gitlab, trackers).";
+  if (parsed.takeover && parsed.target === "status") {
+    return "--takeover is only valid for relay connect targets (github, gitlab, trackers, sentry).";
   }
   if (parsed.takeover && parsed.disconnect) {
     return "--takeover and --disconnect cannot be combined.";

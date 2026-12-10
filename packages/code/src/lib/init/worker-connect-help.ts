@@ -51,10 +51,11 @@ account that approves):
                        (used automatically for relays without Jira sign-in).
                        Jira Data Center and Server are not supported
 
-Sentry (installs the DevIntern integration by default when the relay offers it,
-and asks for the code shown after installing):
-  --no-wait            Print the install URL and exit 2
-  --claim <code>       Finish with the code shown after installing
+Sentry (installs the DevIntern integration by default when the relay offers it):
+  --no-wait            Print the install URL, record it, and exit 2
+  --status             Finish the recorded authorization (alias: --resume)
+  --claim <code>       Connect an install started in Sentry, using the code its
+                       page showed
   --token              Use an auth token instead (used automatically with
                        SENTRY_AUTH_TOKEN, --env-file, a self-hosted --sentry-url,
                        or a relay without the integration)

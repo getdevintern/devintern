@@ -28,7 +28,8 @@ const SENTRY_NO_TERMINAL_MESSAGE =
   "'devintern worker connect sentry' is interactive; run it in a terminal, or pass " +
   "--org <slug> --project <slug> [--repo <name>] [--sentry-url <url>] " +
   "with SENTRY_AUTH_TOKEN in the environment or --env-file <path> (mode 0600). Add --json " +
-  "for machine-readable output. To install the Sentry integration instead, pass --no-wait.";
+  "for machine-readable output. To install the Sentry integration instead, pass --no-wait, " +
+  "then --status.";
 
 export interface SentryConnectContext {
   config: WorkspaceConfig;
@@ -147,21 +148,32 @@ function followUpCommand(context: SentryConnectContext, extra: string): string {
   );
 }
 
-function authorizeDocument(context: SentryConnectContext, installUrl: string): ConnectTargetJson {
-  const command = followUpCommand(context, " --claim <code>");
-  console.log("Install the DevIntern integration in Sentry, then copy the code the page shows:");
+function authorizeDocument(
+  context: SentryConnectContext,
+  { installUrl, expiresAt, checked }: Extract<SentryIntegrationResult, { status: "authorize" }>,
+): ConnectTargetJson {
+  const command = followUpCommand(context, " --status");
+  console.log(
+    checked
+      ? "⏳ Still waiting for the Sentry integration to be approved:"
+      : "Install the DevIntern integration in Sentry, then confirm on the DevIntern page:",
+  );
   console.log(`   ${installUrl}`);
   console.log(`Then finish with: ${command}`);
   return {
     target: "sentry",
-    result: "action_required",
-    authorization: { state: "pending", authorizeUrl: installUrl },
+    result: checked ? "pending" : "action_required",
+    authorization: {
+      state: "pending",
+      authorizeUrl: installUrl,
+      expiresAt: new Date(expiresAt).toISOString(),
+    },
     nextSteps: [
       {
         id: "sentry_authorize",
         message:
-          "A person opens the url, installs the DevIntern integration in Sentry, and copies the " +
-          "code the DevIntern page shows (valid for 15 minutes). Then run the command with it",
+          "A person opens the url, installs the DevIntern integration in Sentry, then confirms " +
+          "on the DevIntern page. Then run the command to finish",
         command,
         url: installUrl,
       },
@@ -212,8 +224,8 @@ function report(
       });
       return 0;
     case "authorize":
-      docs?.push(authorizeDocument(context, result.installUrl));
-      return 2;
+      docs?.push(authorizeDocument(context, result));
+      return result.checked ? 0 : 2;
     case "project_required":
       docs?.push(projectChoiceDocument(context, result.organization, result.projects));
       return 2;
@@ -246,13 +258,13 @@ function report(
 async function connectWithIntegration(
   context: SentryConnectContext,
   relayUrl: string,
-  slug: string,
 ): Promise<number> {
   const { workspaceDir, parsed, deps } = context;
   const canPrompt =
     !parsed.json &&
     !parsed.nonInteractive &&
     !parsed.noWait &&
+    !parsed.status &&
     Boolean(deps.prompt || process.stdin.isTTY);
   const session = canPrompt ? await resolveWizardPrompts({ prompt: deps.prompt }) : undefined;
   let result: SentryIntegrationResult;
@@ -260,7 +272,6 @@ async function connectWithIntegration(
     result = await runSentryIntegrationSetup({
       workspaceDir,
       relayUrl,
-      slug,
       getAccessToken:
         deps.getAccessToken ??
         (async () => {
@@ -276,6 +287,8 @@ async function connectWithIntegration(
       baseUrl: parsed.sentryUrl,
       claim: parsed.claim,
       noWait: parsed.noWait,
+      resume: parsed.status,
+      takeover: parsed.takeover,
       fetchImpl: deps.fetchImpl,
       validateSentry: deps.validateSentry,
       openUrl: deps.openUrl,
@@ -286,10 +299,32 @@ async function connectWithIntegration(
   return result.status === "use_token" ? connectWithToken(context) : report(context, result);
 }
 
+/** The relay has no integration (or did not say): flags that need it fail, else use a token. */
+async function connectWithoutIntegration(
+  context: SentryConnectContext,
+  support: "no" | "unknown",
+  integrationOnly: boolean,
+): Promise<number> {
+  const unavailable =
+    support === "no"
+      ? SENTRY_INTEGRATION_UNAVAILABLE
+      : "Could not ask the relay about the Sentry integration";
+  if (integrationOnly) {
+    return fail(
+      context,
+      support === "no" ? "sentry_integration_unavailable" : "sentry_integration_unknown",
+      `${unavailable}. Use an auth token with --token instead.`,
+    );
+  }
+  console.log(`   ${unavailable}, so use an auth token.`);
+  return connectWithToken(context);
+}
+
 /** Add Sentry error-monitor projects through the integration or with an auth token. */
 export async function runSentryConnectTarget(context: SentryConnectContext): Promise<number> {
   const { parsed, deps } = context;
-  const integrationOnly = parsed.claim !== undefined || parsed.noWait;
+  const integrationOnly =
+    parsed.claim !== undefined || parsed.noWait || parsed.status || parsed.takeover;
   const wantsToken =
     parsed.token || parsed.envFile !== undefined || !isSentryCloudUrl(parsed.sentryUrl);
   const envToken = Boolean((deps.env ?? process.env).SENTRY_AUTH_TOKEN?.trim());
@@ -311,22 +346,7 @@ export async function runSentryConnectTarget(context: SentryConnectContext): Pro
 
   const relayUrl = deps.relayUrl ?? resolveRelayUrl();
   const integration = await sentryIntegrationSupport(relayUrl, deps.fetchImpl);
-  if (integration.support === "yes") {
-    return connectWithIntegration(context, relayUrl, integration.slug);
-  }
-  const unavailable =
-    integration.support === "no"
-      ? SENTRY_INTEGRATION_UNAVAILABLE
-      : "Could not ask the relay about the Sentry integration";
-  if (integrationOnly) {
-    return fail(
-      context,
-      integration.support === "no"
-        ? "sentry_integration_unavailable"
-        : "sentry_integration_unknown",
-      `${unavailable}. Use an auth token with --token instead.`,
-    );
-  }
-  console.log(`   ${unavailable}, so use an auth token.`);
-  return connectWithToken(context);
+  return integration === "yes"
+    ? connectWithIntegration(context, relayUrl)
+    : connectWithoutIntegration(context, integration, integrationOnly);
 }
