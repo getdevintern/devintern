@@ -1,5 +1,23 @@
 # @devintern/code Changelog
 
+## [2.44.0] - 2026-12-09
+
+Cleanup release: `worker init` in try mode no longer asks for a task query, a failed non-interactive init lists the fixes before the sign-in step, worker logs and harness transcripts stay readable instead of filling with review output and token deltas, and supervisor, conformance and verify follow-up prompts frame every agent-written field.
+
+### Fixed
+
+- **Try mode skips the task query prompt**: `worker init` in try mode checks and saves `[defaults].task_query = "status=todo"` without asking for it. `--customize`, or a query that fails its check, still shows the prompt
+- **Failed `worker init` lists the fix first**: when `worker init --non-interactive --sign-in <method>` fails a tracker, credential or repository check, `complete-sign-in` comes after the fix and retry steps in `nextSteps`, and its message says to run it only after a successful re-run, which reuses the pending sign-in
+- **Review agent output stays out of the worker log's errors**: auto-merge, resolve-conflicts, address-review and CI-fix runs no longer turn each line of the agent's transcript into an `error` entry in the worker log. The transcript is still saved in the run's harness log
+- **Readable assistant and supervisor transcripts**: assistant, plan-supervisor and conformance-review transcripts from Claude Code leave out the per-token `stream_event` lines and keep the complete messages and result, so they are about a tenth of the size
+- **Agent-written fields are framed in orchestrator prompts**: verification caveats, the plan title and goal, task titles and the previous reviewer reply are framed as untrusted content or collapsed to one line in supervisor, conformance and verify follow-up prompts, so a newline or forged marker cannot start a fake section
+
+### Technical
+
+- The run recorder is split into separate store, row and type modules
+- Offline e2e tests fail fast with a rebuild hint when the built CLI is stale, and a flaky `worker-jira-polling` scenario is fixed
+- Offline e2e coverage for the Linear agent-session delegation lifecycle and stop over the relay, and for a per-repository `AGENT_HARNESS` pin over the worker chain
+
 ## [2.43.0] - 2026-12-08
 
 Linear app release: you can connect DevIntern to Linear with OAuth instead of an API key, delegate an issue to DevIntern's app user, and follow the run in the Linear agent session, where replies steer the PR and **Stop** halts the run. Sign-in now finishes through a devintern.com hand-off, so it works over SSH and on headless workers, the supervisor gets larger plan-aware limits, and `devintern worker plans` can propose, enqueue and steer plans.

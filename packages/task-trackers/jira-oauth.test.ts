@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { JiraClient } from "./src/clients/jira.ts";
+import type { JiraAttachment } from "./src/clients/jira.ts";
 import { withoutOAuthSatisfiedKeys } from "./src/config/tracker-meta.ts";
 import {
   getJiraAccessToken,
@@ -64,6 +65,18 @@ function refreshing(tokens: JiraTokenSet | (() => Promise<JiraTokenSet>) = REFRE
     return typeof tokens === "function" ? tokens() : tokens;
   };
   return { refreshTokens, calls };
+}
+
+function attachment(content: string): JiraAttachment {
+  return {
+    id: "1",
+    filename: "a.txt",
+    size: 2,
+    mimeType: "text/plain",
+    content,
+    created: "2026-01-01T00:00:00.000Z",
+    author: { displayName: "Bot" },
+  };
 }
 
 describe("Jira OAuth token store", () => {
@@ -255,6 +268,33 @@ describe("JiraClient OAuth mode", () => {
       "https://api.atlassian.com/ex/jira/cloud-1/rest/api/3/issue/ACME-1/attachments",
     );
     expect(seen[0]!.headers.get("Authorization")).toBe("Bearer tok-1");
+  });
+
+  test("downloads site attachment URLs through the gateway", async () => {
+    const seen = await capture((client) =>
+      client.downloadAttachment(
+        attachment("https://acme.atlassian.net/rest/api/3/attachment/content/1"),
+        workspaceDir,
+      ),
+    );
+    expect(seen[0]!.url).toBe(
+      "https://api.atlassian.com/ex/jira/cloud-1/rest/api/3/attachment/content/1",
+    );
+    expect(seen[0]!.headers.get("Authorization")).toBe("Bearer tok-1");
+  });
+
+  test("never sends the token outside this site's gateway path", async () => {
+    const seen = await capture(async (client) => {
+      for (const url of [
+        "https://evil.example/rest/api/3/attachment/content/1",
+        "https://api.atlassian.com/ex/jira/cloud-2/rest/api/3/attachment/content/1",
+      ]) {
+        await expect(client.downloadAttachment(attachment(url), workspaceDir)).rejects.toThrow(
+          "outside the Jira site",
+        );
+      }
+    });
+    expect(seen).toEqual([]);
   });
 
   test("basic mode is unchanged", async () => {

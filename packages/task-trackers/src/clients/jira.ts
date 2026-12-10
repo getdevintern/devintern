@@ -12,6 +12,7 @@
  * - Get project: https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-projects/#api-rest-api-3-project-projectidorkey-get
  */
 
+import { fetchWithPinnedAuth } from "./fetch-with-pinned-auth.ts";
 import { createHash } from "node:crypto";
 import type { PullRequestLink } from "./pull-request-link.ts";
 import { extractTextFromADF } from "@devintern/text-formatter";
@@ -558,11 +559,7 @@ export class JiraClient {
       const localPath = path.join(outputDir, sanitizedFilename);
 
       // Download the attachment content
-      const response = await fetchWithRetry(this.toApiUrl(attachment.content), {
-        headers: {
-          Authorization: await this.getAuthHeader(),
-        },
-      });
+      const response = await this.fetchFromSite(attachment.content);
 
       if (!response.ok) {
         throw new Error(`Failed to download attachment: ${response.status} ${response.statusText}`);
@@ -687,9 +684,7 @@ export class JiraClient {
 
         // Fetch attachment metadata first to get filename
         const metadataUrl = url.replace("/content/", "/");
-        const metadataResponse = await fetchWithRetry(this.toApiUrl(metadataUrl), {
-          headers: { Authorization: await this.getAuthHeader() },
-        });
+        const metadataResponse = await this.fetchFromSite(metadataUrl);
 
         if (!metadataResponse.ok) {
           if (this.verbose) {
@@ -736,6 +731,32 @@ export class JiraClient {
       return `${this.requestBase}${url.slice(this.siteUrl.length)}`;
     }
     return url;
+  }
+
+  /**
+   * Fetch an attachment URL. These can come from user-written content, so
+   * credentials only go to the configured site (basic) or this site's path on
+   * the OAuth gateway; redirects elsewhere (the media CDN) are followed without
+   * them.
+   *
+   * @throws When the URL is not on the Jira site.
+   */
+  private async fetchFromSite(url: string): Promise<Response> {
+    const apiRoot = new URL(`${this.requestBase}/`);
+    // The gateway serves every tenant from one origin, so OAuth also pins the path.
+    const isTrusted = (target: URL) =>
+      target.origin === apiRoot.origin &&
+      (!this.getAccessToken || target.pathname.startsWith(apiRoot.pathname));
+    const apiUrl = this.toApiUrl(url);
+    if (!isTrusted(new URL(apiUrl))) {
+      throw new Error("Refusing to download an attachment from outside the Jira site");
+    }
+    return fetchWithPinnedAuth(
+      apiUrl,
+      { Authorization: await this.getAuthHeader() },
+      isTrusted,
+      fetchWithRetry,
+    );
   }
 
   /**

@@ -317,6 +317,30 @@ cliTest(
 );
 
 cliTest(
+  "worker init --non-interactive --sign-in: a failed run lists the fix before complete-sign-in",
+  async () => {
+    await withFixture(async (fixture) => {
+      // The registered repository's remote is gone, so the repo check fails.
+      rmSync(fixture.remoteDir, { recursive: true, force: true });
+
+      const result = await fixture.init(["--sign-in", "github", "--json"], {
+        env: { DEVINTERN_SKIP_LICENSE_CHECK: "" },
+      });
+      expect(result.exitCode, result.stdout).toBe(1);
+      expectNoStackTrace(result);
+      const report = parseReport(result.stdout);
+      expect(report.result).toBe("failure");
+      expect(report.signIn?.complete).toContain("--complete");
+      const ids = (report.nextSteps ?? []).map((step) => step.id);
+      expect(ids[0]).toBe("fix-repo-access");
+      expect(ids).toContain("complete-sign-in");
+      expect(ids.indexOf("complete-sign-in")).toBeGreaterThan(0);
+    });
+  },
+  180_000,
+);
+
+cliTest(
   "worker init --non-interactive: no agent CLI on PATH fails the harness check with exit 1",
   async () => {
     await withFixture(

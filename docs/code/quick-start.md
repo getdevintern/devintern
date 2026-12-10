@@ -83,9 +83,9 @@ No tracker token? Press Enter on **Try it on this repo first**. It needs no acco
 
 1. Your agent reads the repository once, read-only, and proposes three small tasks (a TODO worth doing, a missing test, a lint warning, a stale doc reference). They are written as Markdown task files under `~/.devintern/try/<repo>/tasks`, never in your checkout. If the scan fails or finds nothing, you get a small docs-only sample (a note in `CONTRIBUTING.md`) instead.
 2. Enter runs the first task now, in your terminal, like `devintern <task> --create-pr`. Interactive runs are free. Without a GitHub token the branch stays in your checkout and the output says how to push it.
-3. Afterwards: "Let the worker do the other 2 in the background? [Y/n]". Yes continues with the single sign-in for the [14-day Worker Pilot](./worker.md#worker-pilot-and-licenses) and the service install, and the worker picks up the remaining tasks. No stops and prints `devintern worker init` to continue later.
+3. Afterwards: "Let the worker do the other 2 in the background? [Y/n]". Yes asks for a GitHub token if none is found, then continues with the single sign-in for the [14-day Worker Pilot](./worker.md#worker-pilot-and-licenses) and the service install. It does not ask for a ready-tasks query: it is set to `status=todo` for you (change `[defaults].task_query` in `workspace.toml` later), and the worker picks up the remaining tasks. No stops and prints `devintern worker init` to continue later.
 
-Agents and scripts use `devintern worker init --non-interactive --tracker try --repo-from-cwd --json`: it writes the suggested tasks, lists them in the `trial` field and a `run-first-task` next step, and never runs them. Run the next step in a terminal.
+Agents and scripts use `devintern worker init --non-interactive --tracker try --repo-from-cwd --json`: it writes the suggested tasks, lists them in the `trial` field and a `run-first-task` next step, and never runs them. The `run-first-task` command runs the first task like an interactive run; a person, or an agent with the user's consent, runs it in the checkout.
 
 Prefer plain files? Choose **Markdown files** instead: tasks are read from a folder you pick and need no credentials. See [Markdown File Tasks](./markdown-tasks.md).
 

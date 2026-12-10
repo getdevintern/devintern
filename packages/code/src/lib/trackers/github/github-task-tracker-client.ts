@@ -12,7 +12,7 @@ import { transitionIssueStatus } from "../shared/issue-status-policy";
  * Estimation has no native field, so estimation runs in comment-only mode.
  */
 
-import { GitHubClient } from "@devintern/task-trackers";
+import { fetchWithPinnedAuth, GitHubClient } from "@devintern/task-trackers";
 import type { GitHubIssue, PullRequestLink } from "@devintern/task-trackers";
 import type {
   Comment,
@@ -38,6 +38,7 @@ import type {
   ClarityAssessmentLike,
   EstimationResultLike,
 } from "../shared/markdown-comment-formatter";
+import { resolveAttachmentPath } from "../shared/attachment-path";
 import { mkdirSync, writeFileSync } from "fs";
 import path from "path";
 
@@ -239,18 +240,22 @@ export class GitHubTaskTrackerClient implements TaskTrackerClient {
     const urls = htmlContent.match(GITHUB_ATTACHMENT_URL_REGEX) || [];
 
     for (const url of urls) {
-      const filename = path.basename(new URL(url).pathname);
-      if (result.has(filename)) continue;
+      const target = resolveAttachmentPath(outputDir, path.basename(new URL(url).pathname));
+      if (!target || result.has(target.filename)) continue;
       try {
-        const response = await fetch(url, {
-          headers: { Authorization: `Bearer ${this.token}` },
-        });
+        // Uploads redirect to signed storage URLs, which must not see the token.
+        const response = await fetchWithPinnedAuth(
+          url,
+          { Authorization: `Bearer ${this.token}` },
+          (hop) =>
+            hop.protocol === "https:" &&
+            (hop.hostname === "github.com" || hop.hostname === "user-images.githubusercontent.com"),
+        );
         if (!response.ok) continue;
         const buffer = await response.arrayBuffer();
         mkdirSync(outputDir, { recursive: true });
-        const filePath = path.join(outputDir, filename);
-        writeFileSync(filePath, Buffer.from(buffer));
-        result.set(filename, filePath);
+        writeFileSync(target.filePath, Buffer.from(buffer));
+        result.set(target.filename, target.filePath);
       } catch {
         // Skip attachments that fail to download
       }

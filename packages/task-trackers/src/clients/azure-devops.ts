@@ -11,6 +11,7 @@
  *   https://devblogs.microsoft.com/devops/markdown-support-arrives-for-work-items/
  */
 
+import { fetchWithPinnedAuth } from "./fetch-with-pinned-auth.ts";
 import type { PullRequestLink } from "./pull-request-link.ts";
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
@@ -747,12 +748,25 @@ export class AzureDevOpsClient {
    *
    * @param url - Attachment content URL.
    * @returns Attachment bytes.
-   * @throws When the download fails.
+   * @throws When the URL is outside the organization's hosts or the download
+   *   fails.
    */
   async downloadAttachment(url: string): Promise<ArrayBuffer> {
-    const response = await fetch(url, {
-      headers: { Authorization: `Basic ${this.auth}` },
-    });
+    const trusted = new Set([new URL(this.baseUrlValue).origin]);
+    // Organizations are also served from their legacy `visualstudio.com` host.
+    if (trusted.has("https://dev.azure.com")) {
+      const organization = new URL(this.baseUrlValue).pathname.split("/")[1];
+      trusted.add(new URL(`https://${organization}.visualstudio.com`).origin);
+    }
+    const isTrusted = (target: URL) => trusted.has(target.origin);
+    if (!isTrusted(new URL(url))) {
+      throw new Error("Refusing to download an attachment from outside Azure DevOps");
+    }
+    const response = await fetchWithPinnedAuth(
+      url,
+      { Authorization: `Basic ${this.auth}` },
+      isTrusted,
+    );
     if (!response.ok) {
       throw new Error(`Azure DevOps attachment download failed (${response.status})`);
     }

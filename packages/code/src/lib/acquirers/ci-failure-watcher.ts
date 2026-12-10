@@ -46,7 +46,11 @@ import type { Acquirer } from "../../worker";
 import type { CiFailureFeedback } from "../review/formatter";
 import { classifyAgentPrState, resolveAgentPrMerge } from "../review/agent-pr-reconciler";
 import { serializePrRun } from "./review-polling";
-import { childOutputMode, forwardChildOutput } from "../observability/child-output";
+import {
+  childOutputMode,
+  forwardChildOutput,
+  forwardedOutputEnv,
+} from "../observability/child-output";
 import { runWithFailover } from "../worker/failover";
 import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
 import { PR_HEAD_MOVED_EXIT_CODE } from "../worker/usage-limit-protocol";
@@ -266,6 +270,7 @@ export function runCiFixViaCli(
             return;
           }
           const detached = process.platform !== "win32";
+          const output = childOutputMode();
           const job = jobMemorySpawn(
             process.execPath,
             [
@@ -276,10 +281,10 @@ export function runCiFixViaCli(
               feedbackPath,
               ...(opts.expectedHeadSha ? ["--expected-head", opts.expectedHeadSha] : []),
             ],
-            env,
+            { ...env, ...forwardedOutputEnv(output) },
           );
           const child = spawn(job.command, job.args, {
-            stdio: ["inherit", childOutputMode(), childOutputMode()],
+            stdio: ["inherit", output, output],
             cwd: opts.cwd,
             env: job.env,
             detached,
