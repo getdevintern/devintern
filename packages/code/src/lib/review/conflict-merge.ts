@@ -7,6 +7,7 @@
  * them (see `conflict-dependencies.ts`) and aborts the merge on failure.
  */
 
+import { haltIfShuttingDown } from "../cli/shutdown-state";
 import { stripAnsi } from "../observability/worker-logs";
 import { isDependencyFile, Utils } from "../utils";
 import { hasUncommittedWork, stageWorkTreeChanges } from "../utils/git-stage";
@@ -94,14 +95,27 @@ async function dependencyChanges(merge: MergeInProgress): Promise<string[] | nul
     : null;
 }
 
-/** Run the agent on the in-progress merge; a thrown run aborts the merge. */
+/**
+ * Run the agent on the in-progress merge; a thrown run aborts the merge. When
+ * the process is shutting down, the agent was killed with it, so nothing after
+ * this may act on the half-resolved tree.
+ */
 async function runAgentOnMerge(
   merge: MergeInProgress,
   prompt: string,
 ): Promise<{ success: boolean; output: string }> {
+  await haltIfShuttingDown();
   try {
-    return await merge.agentRunner(prompt, merge.workDir, merge.verbose, CONFLICT_AGENT_LOG);
+    const result = await merge.agentRunner(
+      prompt,
+      merge.workDir,
+      merge.verbose,
+      CONFLICT_AGENT_LOG,
+    );
+    await haltIfShuttingDown();
+    return result;
   } catch (error) {
+    await haltIfShuttingDown();
     await abortMerge(merge.workDir);
     throw error;
   }

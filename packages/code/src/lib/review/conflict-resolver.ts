@@ -40,6 +40,7 @@
  * `conflict-prompts.ts`, and `conflict-comments.ts`.
  */
 
+import { haltIfShuttingDown } from "../cli/shutdown-state";
 import { assertCurrentGitLabOrigin } from "../code-host/change-origin";
 import type { ChangeRequestIdentity } from "../code-host/index";
 import { parseChangeRequestUrl } from "../code-host/index";
@@ -436,6 +437,8 @@ export async function resolveConflictsOnPr(
 
   const baseRef = pr.base.ref;
   const failWith = async (kind: FailureKind, message: string): Promise<ResolveConflictsResult> => {
+    // A step killed by the shutdown signal is not a failure to report on the PR.
+    await haltIfShuttingDown();
     console.error(`❌ ${message}`);
     if (!noComment) {
       // Raw errors can carry credentials and local paths; only the sanitized

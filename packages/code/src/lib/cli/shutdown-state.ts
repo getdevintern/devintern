@@ -21,6 +21,16 @@ export function isShuttingDown(): boolean {
   return shuttingDown;
 }
 
+/**
+ * Park the caller for good once shutdown has begun; resolves at once
+ * otherwise. Await it before a step that must not run after a termination
+ * signal (commit, push, comment): the signal handler is still flushing and
+ * exits the process itself.
+ */
+export function haltIfShuttingDown(): Promise<void> {
+  return shuttingDown ? new Promise<never>(() => {}) : Promise.resolve();
+}
+
 /** Clear the flag. Tests only — a real process exits after shutdown. */
 export function resetShutdownState(): void {
   shuttingDown = false;

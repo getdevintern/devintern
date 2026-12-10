@@ -16,7 +16,7 @@
 import { captureError } from "@devintern/utils";
 
 import { runHarnessForRecording } from "../worker/failover";
-import { agentPrKey } from "../review/agent-pr-reconciler";
+import { agentPrKey, classifyAgentPrState } from "../review/agent-pr-reconciler";
 import type { ConditionalResult, PolledPr } from "../review/agent-pr-reconciler";
 import type { CronOrIntervalSchedule } from "../automation/config";
 import type { RunStore } from "../state/run-recorder";
@@ -162,6 +162,8 @@ interface InFlightBaseSync {
   done: Promise<void>;
   /** Aborted when the PR closes or merges. */
   cancel: AbortController;
+  repo: string;
+  prNumber: number;
   /** Teammate PR, which has no agent-PR registry row. */
   external: boolean;
 }
@@ -274,6 +276,27 @@ export class BaseSyncScheduler {
     const prefix = agentPrKey(repo, 0).slice(0, -1);
     for (const [key, sync] of this.inFlightBaseSyncs) {
       if (sync.external && key.startsWith(prefix) && !openKeys.has(key)) this.cancelSync(key, sync);
+    }
+  }
+
+  /**
+   * Teammate syncs keep running when their repository leaves the team sweep
+   * (a live reload turned it off), so check those PRs for closure directly.
+   *
+   * @param sweptRepos - Repositories the team sweep still covers this tick
+   */
+  async cancelClosedUnsweptTeamPrs(sweptRepos: readonly string[]): Promise<void> {
+    const swept = new Set(sweptRepos.map((repo) => repo.toLowerCase()));
+    for (const [key, sync] of this.inFlightBaseSyncs) {
+      if (!sync.external || sync.cancel.signal.aborted) continue;
+      if (swept.has(sync.repo.toLowerCase())) continue;
+      try {
+        const { data } = await this.settings.github.fetchPr(sync.repo, sync.prNumber);
+        const lifecycle = classifyAgentPrState(data?.state);
+        if (lifecycle === "closed" || lifecycle === "merged") this.cancelSync(key, sync);
+      } catch (error) {
+        console.warn(`⚠️  [${this.name}] checking ${key} failed: ${(error as Error).message}`);
+      }
     }
   }
 
@@ -490,7 +513,8 @@ export class BaseSyncScheduler {
     } catch (error) {
       result = { outcome: "failed", message: (error as Error).message };
     }
-    // A merge that already landed stands; anything else was cut short by the cancel.
+    // A merge the resolver already reported stands; anything else was cut short
+    // by the cancel (including a push it had not finished verifying).
     if (signal.aborted && result.outcome !== "clean" && result.outcome !== "resolved") {
       this.settleCancelled(run, runId);
       return;
@@ -638,7 +662,8 @@ export class BaseSyncScheduler {
       .finally(() => {
         this.inFlightBaseSyncs.delete(syncKey);
       });
-    this.inFlightBaseSyncs.set(syncKey, { done, cancel, external: run.external === true });
+    const external = run.external === true;
+    this.inFlightBaseSyncs.set(syncKey, { done, cancel, repo, prNumber, external });
   }
 
   /**

@@ -81,6 +81,23 @@ describe.skipIf(process.platform === "win32")("stopping a resolve-conflicts subp
     expect(alive(pid)).toBe(false);
   }, 20_000);
 
+  test("a merge reported before the abort is not rewritten as cancelled", async () => {
+    const record = { outcome: "resolved", message: "pushed" } as const;
+    writeFileSync(
+      entrypoint,
+      `import { writeSync } from "node:fs";
+writeSync(3, ${JSON.stringify(`${JSON.stringify(record)}\n`)});
+${RESOLVER_SCRIPT}`,
+    );
+    const cancel = new AbortController();
+    const pending = run({ signal: cancel.signal });
+    await agentPid();
+
+    cancel.abort();
+
+    expect(await pending).toEqual(record);
+  }, 20_000);
+
   test("a timeout stops the agent too", async () => {
     const pending = run({ timeoutMs: 2_000 });
     const pid = await agentPid();

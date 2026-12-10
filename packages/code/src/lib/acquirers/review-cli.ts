@@ -380,6 +380,25 @@ async function runPinnedResolve(
   }
 }
 
+/** The last well-formed result record the resolver wrote, if any. */
+function parseResolveRecord(output: string): AutomaticResolveResult | null {
+  let result: AutomaticResolveResult | null = null;
+  for (const line of output.trimEnd().split("\n")) {
+    try {
+      const candidate = JSON.parse(line) as Partial<AutomaticResolveResult>;
+      if (
+        typeof candidate.message === "string" &&
+        ["clean", "resolved", "skipped", "failed", "deferred"].includes(candidate.outcome ?? "")
+      ) {
+        result = candidate as AutomaticResolveResult;
+      }
+    } catch {
+      // Ignore malformed records and use the exit-status fallback.
+    }
+  }
+  return result;
+}
+
 function spawnResolveOnce(
   repo: string,
   prNumber: number,
@@ -412,7 +431,6 @@ function spawnResolveOnce(
       finish({ code: 1, result: { outcome: "failed", message: "resolver cancelled" } });
       return;
     }
-    let result: AutomaticResolveResult | null = null;
     let resultOutput = "";
     let resultOverflow = false;
     let timedOut = false;
@@ -473,8 +491,15 @@ function spawnResolveOnce(
     });
     const settleClosed = (code: number | null): void => {
       const memory = job.onClose();
+      // A merge the resolver reported before the abort reached it has landed.
+      const result = resultOverflow ? null : parseResolveRecord(resultOutput);
       if (aborted) {
-        finish({ code: 1, result: { outcome: "failed", message: "resolver cancelled" } });
+        const landed = result?.outcome === "clean" || result?.outcome === "resolved";
+        finish(
+          landed
+            ? { code: 0, result: result! }
+            : { code: 1, result: { outcome: "failed", message: "resolver cancelled" } },
+        );
         return;
       }
       if (timedOut) {
@@ -483,23 +508,6 @@ function spawnResolveOnce(
           result: { outcome: "failed", message: `resolver timed out after ${timeoutMs}ms` },
         });
         return;
-      }
-      if (!resultOverflow) {
-        for (const line of resultOutput.trimEnd().split("\n")) {
-          try {
-            const candidate = JSON.parse(line) as Partial<AutomaticResolveResult>;
-            if (
-              typeof candidate.message === "string" &&
-              ["clean", "resolved", "skipped", "failed", "deferred"].includes(
-                candidate.outcome ?? "",
-              )
-            ) {
-              result = candidate as AutomaticResolveResult;
-            }
-          } catch {
-            // Ignore malformed records and use the exit-status fallback.
-          }
-        }
       }
       finish({
         code: code ?? 1,

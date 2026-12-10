@@ -59,6 +59,7 @@ describe("base sync of a PR that closes mid-resolve", () => {
     const fetchFailures = new Set<number>();
     const signals = new Map<number, AbortSignal>();
     const release = new Map<number, (result: AutomaticResolveResult) => void>();
+    const teamRepos = team.length > 0 ? [REPO] : [];
     const acquirer = new ReviewPollingAcquirer({
       intervalSeconds: 60,
       quietPeriodSeconds: 0,
@@ -67,7 +68,7 @@ describe("base sync of a PR that closes mid-resolve", () => {
       queue,
       runStore,
       allowedRepos: [REPO],
-      syncTeamPrsRepos: team.length > 0 ? [REPO] : [],
+      syncTeamPrsRepos: () => teamRepos,
       github: {
         async fetchPr(_repo, n) {
           if (fetchFailures.delete(n)) throw new Error("fetch failed");
@@ -106,7 +107,7 @@ describe("base sync of a PR that closes mid-resolve", () => {
           );
         }),
     });
-    return { acquirer, states, drafts, fetchFailures, signals, release };
+    return { acquirer, states, drafts, fetchFailures, signals, release, teamRepos };
   }
 
   function expectCancelled(prNumber: number): void {
@@ -205,6 +206,25 @@ describe("base sync of a PR that closes mid-resolve", () => {
     await acquirer.tick();
 
     expect(signals.get(7)?.aborted).toBe(true);
+    await acquirer.waitForBaseSyncs();
+    expectCancelled(7);
+  });
+
+  test("aborts a closed teammate PR after its repo left team sync", async () => {
+    const { acquirer, states, signals, teamRepos } = make({ team: [7, 8] });
+    await acquirer.tick();
+
+    teamRepos.length = 0;
+    await acquirer.tick();
+    expect(signals.get(7)?.aborted).toBe(false);
+
+    states.set(7, "closed");
+    await acquirer.tick();
+
+    expect(signals.get(7)?.aborted).toBe(true);
+    expect(signals.get(8)?.aborted).toBe(false);
+    states.set(8, "closed");
+    await acquirer.tick();
     await acquirer.waitForBaseSyncs();
     expectCancelled(7);
   });

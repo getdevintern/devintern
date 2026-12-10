@@ -473,6 +473,7 @@ export class ReviewPollingAcquirer implements Acquirer {
       this.baseSync.cancelUnwatchedOwnPrs(watchedKeys);
       const teamSyncRepos = this.activeTeamSyncRepos(allowedRepos);
       this.teamPrs.prune(teamSyncRepos);
+      await this.baseSync.cancelClosedUnsweptTeamPrs(teamSyncRepos);
       const watchedRepos = new Set([...watchedPrs.map((pr) => pr.repo), ...teamSyncRepos]);
       for (const [key, entry] of this.authFailures) {
         if (!watchedRepos.has(entry.repo)) this.authFailures.delete(key);

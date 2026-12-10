@@ -11,6 +11,7 @@ import type { FailureKind } from "./conflict-comments";
 import { CONFLICT_AGENT_LOG } from "./conflict-merge";
 import type { ConflictAgentRunner } from "./conflict-merge";
 import { buildHookFixPrompt } from "./conflict-prompts";
+import { haltIfShuttingDown } from "../cli/shutdown-state";
 import { Utils } from "../utils";
 import { hasStagedChanges, hasUncommittedWork, stageWorkTreeChanges } from "../utils/git-stage";
 
@@ -158,7 +159,8 @@ async function movedBranchTip(
 /**
  * Push the merge commit, retrying through fixable pre-push hook failures.
  * Returns the final push result; a concurrent branch move stops the loop so the
- * caller's race handling stays authoritative.
+ * caller's race handling stays authoritative. A resolver that is shutting down
+ * (cancelled or timed out) starts no further agent run or push.
  */
 export async function pushWithHookFixLoop(params: {
   workDir: string;
@@ -168,7 +170,11 @@ export async function pushWithHookFixLoop(params: {
   agentRunner: ConflictAgentRunner;
   pushOnce: () => Promise<PushResult>;
 }): Promise<PushResult> {
-  let push = await params.pushOnce();
+  const pushUnlessStopping = async (): Promise<PushResult> => {
+    await haltIfShuttingDown();
+    return params.pushOnce();
+  };
+  let push = await pushUnlessStopping();
   let hookFixAttempt = 0;
 
   while (!push.success && push.hookError && hookFixAttempt < MAX_HOOK_FIX_ATTEMPTS) {
@@ -178,6 +184,7 @@ export async function pushWithHookFixLoop(params: {
     ) {
       break; // the caller's post-push handling defers or retries on races
     }
+    await haltIfShuttingDown();
     hookFixAttempt++;
     console.log(
       `⚠️  Pre-push hook failed (attempt ${hookFixAttempt}/${MAX_HOOK_FIX_ATTEMPTS}); handing to the agent`,
@@ -196,13 +203,16 @@ export async function pushWithHookFixLoop(params: {
       }
       fixResult = { success: false, output: (error as Error).message };
     }
+    // The signal that stops this process kills the agent too; its exit is not
+    // a failed fix to amend and push.
+    await haltIfShuttingDown();
     // Trust the tree, not the agent's word: fold any leftover changes into
     // the merge commit so the retry pushes a complete tree.
     const amended = await amendHookFixIntoMergeCommit(params.workDir);
     if (!fixResult.success && !amended) {
       console.warn("⚠️  Hook-fix agent run failed; retrying the push anyway");
     }
-    push = await params.pushOnce();
+    push = await pushUnlessStopping();
   }
 
   return push;
