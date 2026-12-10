@@ -12,6 +12,7 @@ import {
   createPromptAttempts,
   defaultProbe,
   parseEnvContent,
+  resolveJiraAuth,
   resolveLinearAuth,
   withoutOAuthSatisfiedKeys,
 } from "@devintern/task-trackers";
@@ -29,6 +30,10 @@ import type { GitHubCliToken } from "./github-cli-token";
 import { originGitHubSlug } from "./worker-init-github-token";
 import { chooseLinearCredential, reauthorizeLinear } from "./linear-credential-prompt";
 import type { LinearWizardConnect } from "./linear-credential-prompt";
+import { askJiraCredential, reauthorizeJira } from "./jira-credential-prompt";
+import type { JiraWizardConnect } from "./jira-credential-prompt";
+import { TRACKER_SETUP } from "./scaffold";
+import { jiraWizardConnect } from "./worker-init-jira";
 import { linearWizardConnect } from "./worker-init-linear";
 import type { LogFn, PromptFn } from "./worker-init-policy";
 import type { PromptRun } from "./worker-init-run";
@@ -87,6 +92,7 @@ export async function reconfigureTracker(run: PromptRun): Promise<boolean> {
   const workspaceDir = run.workspaceDir || resolveWorkspaceDir();
   const envPath = workspaceEnvPath(workspaceDir);
   if (run.trackerType === "linear" && (await reconnectLinear(run, envPath))) return true;
+  if (run.trackerType === "jira" && (await reconnectJira(run, envPath))) return true;
   const sharedBy = sharedEnvUsers(workspaceDir);
   if (sharedBy) {
     run.log(`   ⚠️  ${envPath} is shared by ${sharedBy}: a change here applies to all of them.`);
@@ -132,6 +138,62 @@ async function reconnectLinear(run: PromptRun, envPath: string): Promise<boolean
 }
 
 /**
+ * Going back with Jira on OAuth, or with no credential at all: authorize
+ * again, or offer the two ways to connect.
+ *
+ * @returns false when Jira uses an API token, which the normal prompts update
+ */
+async function reconnectJira(run: PromptRun, envPath: string): Promise<boolean> {
+  const jira = jiraWizardConnect(run);
+  // Any OAuth connection, revoked ones included: it wins over a pasted token.
+  const connection = jira.connection();
+  if (connection) {
+    await reauthorizeJira(jira, connection, run);
+    return true;
+  }
+  const saved = existsSync(envPath) ? parseEnvContent(readFileSync(envPath, "utf8")) : {};
+  if (saved.JIRA_API_TOKEN || process.env.JIRA_API_TOKEN) return false;
+  await ensureJiraCredential(jira, envPath, run);
+  return true;
+}
+
+/**
+ * A saved Jira setup without a credential (an unfinished connect, or
+ * `--non-interactive` waiting for one): connect it now, or save a token.
+ * Jira `[[teams]]` each have their own credential, and a workspace-wide one
+ * added here would change which they use: the readiness checks cover them.
+ */
+async function ensureJiraCredential(
+  jira: JiraWizardConnect | undefined,
+  envPath: string,
+  io: { cwd: string; prompt: PromptFn; promptSecret: PromptFn; log: LogFn },
+): Promise<void> {
+  if (!jira) return;
+  const workspaceDir = dirname(envPath);
+  if (hasTeams(workspaceDir, "jira")) {
+    io.log("   Jira connects per [[teams]] entry; `devintern worker doctor` checks each one.");
+    return;
+  }
+  const auth = resolveJiraAuth(authEnv(workspaceDir));
+  if (auth && !(auth.kind === "oauth" && auth.credential.needsReauth)) return;
+  const saved = existsSync(envPath) ? parseEnvContent(readFileSync(envPath, "utf8")) : {};
+  const values: Record<string, string> = {};
+  if (saved.JIRA_BASE_URL) values.JIRA_BASE_URL = saved.JIRA_BASE_URL;
+  if (await askJiraCredential(jira, io, TRACKER_SETUP.jira!, values)) return;
+  const updated = await updateTrackerCredentials({
+    trackerId: "jira",
+    envPath,
+    cwd: io.cwd,
+    prompt: io.prompt,
+    promptSecret: io.promptSecret,
+    log: io.log,
+    probe: defaultProbe,
+    offerPrToken: false,
+  });
+  Object.assign(process.env, updated);
+}
+
+/**
  * A saved Linear setup without a credential (an unfinished connect, or
  * `--non-interactive` waiting for one): connect it now, or save a pasted key.
  * Linear `[[teams]]` each have their own credential, and a workspace-wide one
@@ -147,7 +209,7 @@ async function ensureLinearCredential(
     io.log("   Linear connects per [[teams]] entry; `devintern worker doctor` checks each one.");
     return;
   }
-  const auth = resolveLinearAuth(linearAuthEnv(dirname(envPath)));
+  const auth = resolveLinearAuth(authEnv(dirname(envPath)));
   if (auth && !(auth.kind === "oauth" && auth.credential.needsReauth)) return;
   if ((await chooseLinearCredential(linear, io.prompt, io.log)) === "oauth") return;
   const values = await updateTrackerCredentials({
@@ -163,15 +225,19 @@ async function ensureLinearCredential(
   Object.assign(process.env, values);
 }
 
-function linearAuthEnv(workspaceDir: string): Record<string, string | undefined> {
+function authEnv(workspaceDir: string): Record<string, string | undefined> {
   return { ...process.env, DEVINTERN_WORKSPACE_DIR: workspaceDir };
 }
 
 function hasLinearTeams(workspaceDir: string): boolean {
+  return hasTeams(workspaceDir, "linear");
+}
+
+function hasTeams(workspaceDir: string, tracker: string): boolean {
   const configPath = workspaceConfigPath(workspaceDir);
   try {
     if (!existsSync(configPath)) return false;
-    return loadWorkspaceConfig(configPath).teams.some((team) => team.tracker === "linear");
+    return loadWorkspaceConfig(configPath).teams.some((team) => team.tracker === tracker);
   } catch {
     // An unreadable workspace is reported by the workspace step.
     return false;
@@ -257,6 +323,39 @@ function applyEnvFile(envPath: string): Record<string, string> {
   return env;
 }
 
+/**
+ * Whether a tracker named in `[defaults].tracker` has what it needs in the
+ * workspace `.env` or the environment. Linear can be connected with OAuth
+ * next, and so can Jira Cloud when no API token is given.
+ */
+function hasWorkspaceCredentials(tracker: string, shared: Record<string, string>): boolean {
+  const has = (key: string) => Boolean(shared[key] || process.env[key]);
+  if (tracker === "linear") return true;
+  if (tracker === "jira" && !has("JIRA_API_TOKEN") && !has("JIRA_EMAIL")) return true;
+  return trackerRequiredEnv(tracker).every(has);
+}
+
+/**
+ * A tracker the workspace already names: Linear and Jira may still lack a
+ * credential. `devintern init` may have saved a key or token for this checkout
+ * only; a stored OAuth connection wins, and `[[teams]]` keep their own.
+ */
+async function ensureSavedCredential(
+  tracker: string,
+  io: { cwd: string; prompt: PromptFn; promptSecret: PromptFn; log: LogFn },
+  connect: { linear?: LinearWizardConnect; jira?: JiraWizardConnect },
+): Promise<void> {
+  if (tracker !== "linear" && tracker !== "jira") return;
+  const workspaceDir = resolveWorkspaceDir();
+  const envPath = workspaceEnvPath(workspaceDir);
+  const resolveAuth = tracker === "linear" ? resolveLinearAuth : resolveJiraAuth;
+  if (!hasTeams(workspaceDir, tracker) && !resolveAuth(authEnv(workspaceDir))) {
+    await reuseCheckoutTrackerEnv(io.cwd, workspaceDir, envPath, io.log, tracker);
+  }
+  if (tracker === "linear") await ensureLinearCredential(connect.linear, envPath, io);
+  else await ensureJiraCredential(connect.jira, envPath, io);
+}
+
 export async function defaultEnsureTracker(
   cwd: string,
   prompt: PromptFn,
@@ -268,20 +367,13 @@ export async function defaultEnsureTracker(
     tryMode?: { folder: string; onChosen: () => void };
     /** Offer "Connect with Linear" when the tracker is Linear. */
     linear?: LinearWizardConnect;
+    /** Offer "Connect with Atlassian" when the tracker is Jira Cloud. */
+    jira?: JiraWizardConnect;
   } = {},
 ): Promise<string | null> {
-  const { githubCliToken, tryMode, linear } = options;
+  const { githubCliToken, tryMode, linear, jira } = options;
   const saved = async (tracker: string): Promise<string> => {
-    if (tracker === "linear") {
-      const workspaceDir = resolveWorkspaceDir();
-      const envPath = workspaceEnvPath(workspaceDir);
-      // `devintern init` may have saved a key for this checkout only. A stored
-      // OAuth connection wins, and Linear `[[teams]]` keep their own credentials.
-      if (!hasLinearTeams(workspaceDir) && !resolveLinearAuth(linearAuthEnv(workspaceDir))) {
-        await reuseCheckoutTrackerEnv(cwd, workspaceDir, envPath, log, "linear");
-      }
-      await ensureLinearCredential(linear, envPath, { cwd, prompt, promptSecret, log });
-    }
+    await ensureSavedCredential(tracker, { cwd, prompt, promptSecret, log }, { linear, jira });
     return tracker;
   };
   // A legacy checkout `.env` is reused once; `add-repo` merges it into the
@@ -304,11 +396,7 @@ export async function defaultEnsureTracker(
   const workspaceDir = resolveWorkspaceDir();
   const configPath = workspaceConfigPath(workspaceDir);
   const configured = existsSync(configPath) ? loadWorkspaceConfig(configPath).defaults.tracker : "";
-  if (
-    configured &&
-    (configured === "linear" ||
-      trackerRequiredEnv(configured).every((key) => shared[key] || process.env[key]))
-  ) {
+  if (configured && hasWorkspaceCredentials(configured, shared)) {
     log(`   Using ${configured} from ${configPath}`);
     // The later steps (query dry run, readiness) build their client from this.
     process.env.TASK_TRACKER ??= configured.toLowerCase();
@@ -333,6 +421,7 @@ export async function defaultEnsureTracker(
     ...(githubCliToken ? { githubCliToken } : {}),
     ...(tryMode ? { tryMode: { folder: tryMode.folder } } : {}),
     ...(linear ? { linear } : {}),
+    ...(jira ? { jira } : {}),
     writeEnv: async (envContent) => {
       mergeIntoSharedEnv(sharedEnvPath, envContent, log);
       return sharedEnvPath;

@@ -37,6 +37,7 @@ import { readRepoEnv, repoDefaultProjectKey, splitRepoEnv } from "../workspace/i
 import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 import { isGitHubAuthRejection, readGitHubCliToken } from "./github-cli-token";
 import type { GitHubCliToken, GitHubTokenSource } from "./github-cli-token";
+import { JIRA_TOKEN_VARIABLES, jiraTokenRequired } from "./worker-init-noninteractive-jira";
 import { resolveMarkdownTasksDir } from "./markdown-tasks-dir";
 import { TRACKER_SETUP } from "./scaffold";
 import { errorMessage } from "./worker-init-fs";
@@ -235,6 +236,7 @@ function missingInputs(
   taskQuery: string | undefined,
   credentialEnv: Env,
   linearKeyRequired: boolean,
+  jiraTokenNeeded: boolean,
 ): string[] {
   const missing: string[] = [];
   if (!tracker) missing.push("--tracker");
@@ -243,7 +245,11 @@ function missingInputs(
     for (const key of trackerRequiredEnv(tracker)) {
       if (credentialEnv[key]) continue;
       // Linear can be connected with OAuth after setup: the checks ask for that.
-      if (key !== "LINEAR_API_KEY" || linearKeyRequired) missing.push(key);
+      if (key !== "LINEAR_API_KEY" || linearKeyRequired) {
+        // Jira Cloud can be connected with OAuth after setup, like Linear.
+        const jiraKey = (JIRA_TOKEN_VARIABLES as readonly string[]).includes(key);
+        if (tracker !== "jira" || !jiraKey || jiraTokenNeeded) missing.push(key);
+      }
     }
   }
   return missing;
@@ -584,6 +590,7 @@ export async function planQuery(
     taskQuery,
     credentialEnv,
     await linearKeyRequired(tracker, args, credentialEnv, existing, ctx.workspaceDir),
+    await jiraTokenRequired(tracker, args, credentialEnv, existing, ctx.workspaceDir),
   );
   if (missing.length > 0) return missingInputFailure(tracker, missing);
   if (fallbackQuery) notes.push(fallbackQueryNote(tracker!, fallbackQuery));
