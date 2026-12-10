@@ -28,7 +28,7 @@ const CALLBACK_CSS = `
       --border: #e1e4f0;
       --primary: #494bd6;
       --teal: #04b4a2;
-      --error: #ba1a1a;
+      --error: #c4344c;
     }
     @media (prefers-color-scheme: dark) {
       :root {
