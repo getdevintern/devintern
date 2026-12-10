@@ -6,7 +6,6 @@
  * verifier.
  */
 
-import { createDefaultSupabaseAuthConfig, requireAuthenticatedUser } from "@devintern/auth";
 import { LinearTokenError } from "@devintern/task-trackers";
 import type {
   LinearOAuthCredential,
@@ -14,10 +13,15 @@ import type {
   LinearTokenSet,
 } from "@devintern/task-trackers";
 
-import { authSessionPath, connectRequest, loadRelayState } from "./state";
+import {
+  isUnsupportedAction,
+  refreshRelayUrl,
+  scopesOf,
+  sessionAccessToken,
+  withTimeout,
+} from "./oauth-relay-common";
+import { connectRequest } from "./state";
 import type { RelayConnectDeps } from "./state";
-
-const TOKEN_REQUEST_TIMEOUT_MS = 20_000;
 
 /** A code exchange's relay identifier; the code itself stays with the relay. */
 export interface PendingLinearTokenExchange {
@@ -27,19 +31,6 @@ export interface PendingLinearTokenExchange {
   relayUrl: string;
   /** The pasted callback code, when the callback did not reach the relay. */
   code?: string;
-}
-
-/**
- * An older relay rejects the token actions with `unsupported action` instead
- * of running them. That is not a spent authorization: updating the relay (or
- * using an API key) is what fixes it, so it must read as transient.
- */
-function isUnsupportedAction(status: number, code: string | undefined): boolean {
-  return (
-    (status === 400 || status === 404) &&
-    typeof code === "string" &&
-    code.includes("unsupported action")
-  );
 }
 
 /** A token request the relay may refuse for good or only temporarily. */
@@ -56,22 +47,6 @@ async function tokenError(response: Response, action: "exchange" | "refresh"): P
   }
   const detail = code ? ` (${code})` : "";
   throw new LinearTokenError(response.status, code, `Linear token ${action} failed${detail}`);
-}
-
-function withTimeout(fetchImpl?: typeof fetch): typeof fetch {
-  const base = fetchImpl ?? fetch;
-  return ((input, init) =>
-    base(
-      input,
-      init?.signal ? init : { ...init, signal: AbortSignal.timeout(TOKEN_REQUEST_TIMEOUT_MS) },
-    )) as typeof fetch;
-}
-
-function scopesOf(scope: unknown): string[] {
-  if (Array.isArray(scope)) {
-    return scope.filter((entry): entry is string => typeof entry === "string");
-  }
-  return typeof scope === "string" ? scope.split(/[\s,]+/).filter(Boolean) : [];
 }
 
 /** Read the token fields both relay actions return. */
@@ -144,26 +119,6 @@ export interface RelayLinearRefreshOptions {
   now?: () => number;
 }
 
-/** The relay a Linear refresh can reach: a pairing, or an explicitly configured relay. */
-function refreshRelayUrl(workspaceDir: string, explicit?: string): string | undefined {
-  const url =
-    explicit ?? loadRelayState(workspaceDir)?.relayUrl ?? process.env.WORKER_RELAY_URL?.trim();
-  return url ? url.replace(/\/+$/, "") : undefined;
-}
-
-/** The workspace's DevIntern session, or the transient "use the relay" failure. */
-async function sessionAccessToken(workspaceDir: string): Promise<string> {
-  try {
-    const user = await requireAuthenticatedUser(
-      createDefaultSupabaseAuthConfig(authSessionPath(workspaceDir)),
-      "devintern worker login",
-    );
-    return user.accessToken;
-  } catch {
-    throw refreshUnavailable();
-  }
-}
-
 function refreshUnavailable(): LinearTokenError {
   return new LinearTokenError(
     503,
@@ -183,7 +138,8 @@ export function createRelayLinearRefresh(
   return async (credential: LinearOAuthCredential, scope) => {
     const relayUrl = refreshRelayUrl(scope.workspaceDir, options.relayUrl);
     if (!relayUrl) throw refreshUnavailable();
-    const accessToken = options.accessToken ?? (await sessionAccessToken(scope.workspaceDir));
+    const accessToken =
+      options.accessToken ?? (await sessionAccessToken(scope.workspaceDir, refreshUnavailable));
     const response = await connectRequest(
       accessToken,
       {

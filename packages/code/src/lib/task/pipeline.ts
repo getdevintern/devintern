@@ -1,5 +1,6 @@
 import { mkdirSync, unlinkSync } from "fs";
 import { basename, join } from "path";
+import { resolveJiraSiteUrl } from "../trackers/jira/auth";
 import { UsageLimitError } from "@devintern/agent-harness";
 import { isMarkdownFilePath } from "@devintern/task-trackers";
 import { runAnalysisWithFallback } from "../agent/analysis-mode";
@@ -116,7 +117,7 @@ async function runFeasibilityCheck(input: FeasibilityCheckInput): Promise<void> 
   TaskFormatter.saveClarityAssessment(
     taskDetails,
     clarityInputFile,
-    process.env.JIRA_BASE_URL,
+    resolveJiraSiteUrl(process.env),
     attachmentMap,
   );
 
@@ -957,7 +958,7 @@ async function materializeTaskPrompt(input: {
     TaskFormatter.saveFormattedTask(
       taskDetails,
       outputFile,
-      process.env.JIRA_BASE_URL!,
+      resolveJiraSiteUrl(process.env)!,
       attachmentMap,
       undefined,
       retryContext,
