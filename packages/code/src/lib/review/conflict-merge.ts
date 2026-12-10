@@ -19,6 +19,7 @@ import {
   stagedBlobIds,
 } from "./conflict-dependencies";
 import { buildConflictPrompt, buildReplayedResolutionFixPrompt } from "./conflict-prompts";
+import { withHookOutputFile } from "./hook-output-excerpt";
 
 /** How the resolver's agent transcripts are labelled in the harness logs. */
 export const CONFLICT_AGENT_LOG = {
@@ -143,13 +144,17 @@ async function finishReplayedMergeWithAgent(
   console.log(
     `⚠️  Commit hooks rejected the replayed resolution of origin/${merge.baseRef}; handing to the agent`,
   );
-  const agentResult = await runAgentOnMerge(
-    merge,
-    buildReplayedResolutionFixPrompt({
-      baseRef: merge.baseRef,
-      branch: merge.branch,
-      hookError: hookOutput(hookError),
-    }),
+  const output = hookOutput(hookError);
+  const agentResult = await withHookOutputFile(output, (hookOutputPath) =>
+    runAgentOnMerge(
+      merge,
+      buildReplayedResolutionFixPrompt({
+        baseRef: merge.baseRef,
+        branch: merge.branch,
+        hookError: output,
+        hookOutputPath,
+      }),
+    ),
   );
 
   // Trust the tree, not the agent's word.
