@@ -188,14 +188,21 @@ function projectChoiceDocument(
 ): ConnectTargetJson {
   const error = `Sentry is authorized for "${organization}"; choose the projects to watch with --project.`;
   console.error(`❌ ${error}`);
-  const nextSteps: ConnectNextStep[] = projects.map((project) => ({
-    id: "sentry_project",
-    message: `Watch ${organization}/${project}; the authorization is saved, so no new install is needed`,
-    command: followUpCommand(
-      { ...context, parsed: { ...context.parsed, organization, projects: [project] } },
-      "",
-    ),
-  }));
+  // A command must run as written, so an unresolved repository is part of the choice.
+  const names = context.config.repos.map((repo) => repo.name);
+  const repos = context.parsed.repo || names.length <= 1 ? [context.parsed.repo] : names;
+  const nextSteps: ConnectNextStep[] = projects.flatMap((project) =>
+    repos.map((repo) => ({
+      id: "sentry_project",
+      message:
+        `Watch ${organization}/${project}${repo ? ` for repository ${repo}` : ""}; ` +
+        "the authorization is saved, so no new install is needed",
+      command: followUpCommand(
+        { ...context, parsed: { ...context.parsed, organization, projects: [project], repo } },
+        "",
+      ),
+    })),
+  );
   console.log(`Projects: ${projects.join(", ")}`);
   return {
     target: "sentry",
@@ -267,6 +274,7 @@ async function connectWithIntegration(
     !parsed.status &&
     Boolean(deps.prompt || process.stdin.isTTY);
   const session = canPrompt ? await resolveWizardPrompts({ prompt: deps.prompt }) : undefined;
+  const repo = await resolveSentryRepo(context);
   let result: SentryIntegrationResult;
   try {
     result = await runSentryIntegrationSetup({
@@ -280,7 +288,7 @@ async function connectWithIntegration(
         }),
       prompt: session?.prompt,
       log: console.log,
-      repoName: await resolveSentryRepo(context),
+      repoName: repo,
       organization: parsed.organization,
       projects: splitProjectSlugs(parsed.projects),
       query: parsed.query,
@@ -296,7 +304,9 @@ async function connectWithIntegration(
   } finally {
     session?.close();
   }
-  return result.status === "use_token" ? connectWithToken(context) : report(context, result);
+  if (result.status === "use_token") return connectWithToken(context);
+  // Follow-up commands keep a repository inferred from the checkout they ran in.
+  return report({ ...context, parsed: { ...parsed, repo } }, result);
 }
 
 /** The relay has no integration (or did not say): flags that need it fail, else use a token. */

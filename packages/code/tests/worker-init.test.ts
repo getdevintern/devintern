@@ -206,6 +206,11 @@ describe("runWorkerInit", () => {
       bootstrapWorkspace: async () => ({ workspaceDir }),
       configureOperatingPolicy: async () => {},
       githubCliToken: () => null,
+      // A relay without the Sentry integration; the real one is never asked.
+      sentryIntegration: {
+        fetchImpl: (async () =>
+          new Response("not found", { status: 404 })) as unknown as typeof fetch,
+      },
       // Detection is real otherwise: PRManager inspects the *runner's* cwd.
       detectGithubRepo: async () => null,
       // Hermetic service step: detection stays in the temp home and never

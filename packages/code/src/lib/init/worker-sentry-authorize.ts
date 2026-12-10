@@ -21,8 +21,9 @@ import {
   startSentryAuthorization,
 } from "../relay/sentry-oauth";
 import type { PendingSentryAuthorization, SentryRelayDeps } from "../relay/sentry-oauth";
+import { connectWorkerIdentity } from "../relay/connect-worker";
 import { claimSentryInstall, exchangeSentryAuthorization } from "../relay/sentry-oauth-token";
-import { ensureRelayToken, loadRelayState } from "../relay/state";
+import { ensureRelayToken } from "../relay/state";
 import { verifySentryInstallation } from "./sentry-integration-api";
 
 const POLL_INTERVAL_MS = 3000;
@@ -64,15 +65,18 @@ export function sentryFailure(code: string, error: string, missing?: string[]): 
   return { status: "failed", code, error, ...(missing ? { missing } : {}) };
 }
 
-/** The saved installation to reuse: the one for `--org`, or the only one there is. */
+/**
+ * The saved installation to reuse: the one for `--org`, or the only one there is.
+ * With several, picking the healthy one would hide the one that needs installing again.
+ */
 function savedInstallation(options: SentryAuthorizeOptions): SentryInstallation | undefined {
   const { workspaceDir, organization } = options;
   if (organization) {
     const found = findSentryInstallation(workspaceDir, organization);
     return found?.needsReauth ? undefined : found;
   }
-  const usable = loadSentryInstallations(workspaceDir).filter((entry) => !entry.needsReauth);
-  return usable.length === 1 ? usable[0] : undefined;
+  const [only, ...others] = loadSentryInstallations(workspaceDir);
+  return others.length === 0 && !only?.needsReauth ? only : undefined;
 }
 
 /** Save the tokens at once: the relay hands them out only once. */
@@ -228,7 +232,10 @@ export async function authorizeSentry(
   options: SentryAuthorizeOptions,
 ): Promise<SentryInstallation | SentryAuthorizationOutcome> {
   const { workspaceDir, fetchImpl } = options;
-  if (!options.claim && !options.noWait && !options.resume && !options.takeover) {
+  // `--status` with nothing waiting: an earlier run already exchanged the approval,
+  // then stopped on something else (such as a missing `--repo`).
+  const resuming = options.resume && loadPendingSentryAuthorization(workspaceDir);
+  if (!options.claim && !options.noWait && !resuming && !options.takeover) {
     const saved = savedInstallation(options);
     if (saved) {
       options.log(`   Using the Sentry integration installed in "${saved.orgSlug}".`);
@@ -244,16 +251,20 @@ export async function authorizeSentry(
   const relayUrl = options.relayUrl.replace(/\/+$/, "");
   try {
     // The relay pairing also records which relay later refreshes go to.
-    await ensureRelayToken(accessToken, { workingDir: workspaceDir, relayUrl, fetchImpl });
+    const relayDeps = { workingDir: workspaceDir, relayUrl, fetchImpl };
+    await ensureRelayToken(accessToken, relayDeps);
+    // The relay only honors `takeover` together with a worker id.
+    const identity = await connectWorkerIdentity("sentry", {
+      ...relayDeps,
+      accessToken,
+      relayDeps,
+      takeover: options.takeover,
+    });
+    if ("failed" in identity) {
+      return sentryFailure("sentry_authorization_failed", "Could not register this worker.");
+    }
     return await startOrClaim(
-      {
-        accessToken,
-        workingDir: workspaceDir,
-        relayUrl,
-        fetchImpl,
-        workerId: loadRelayState(workspaceDir)?.worker?.workerId,
-        takeover: options.takeover,
-      },
+      { ...relayDeps, accessToken, workerId: identity.workerId, takeover: options.takeover },
       options,
     );
   } catch (error) {

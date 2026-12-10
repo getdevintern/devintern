@@ -29,6 +29,7 @@ const HOUR = 60 * 60 * 1000;
 const INSTALLATION_ID = "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d";
 /** The one-time code of the install waiting to be claimed. */
 const CLAIM = "ABCD-EFGH";
+const WORKER_ID = `wkr_${"a1".repeat(16)}`;
 
 interface Call {
   url: string;
@@ -114,6 +115,9 @@ const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => 
       : new Response("not found", { status: 404 });
   }
   if (url === `${RELAY}/v1/connect`) return relayAction(body!);
+  if (url === `${RELAY}/v1/worker/register`) {
+    return Response.json({ worker: { workerId: WORKER_ID }, cursor: 0, created: true });
+  }
   if (url.includes("/organizations/acme/projects/")) {
     return Response.json([{ slug: "web" }, { slug: "api" }]);
   }
@@ -309,6 +313,89 @@ describe("connect sentry with a relay that has the integration", () => {
     expect(relayActions()).toEqual([]);
   });
 
+  const addWebRepo = () =>
+    writeFileSync(
+      join(workspaceDir, "workspace.toml"),
+      `${configText()}\n[[repos]]\nname = "web"\nremote = "git@github.com:acme/web.git"\n`,
+    );
+
+  test("--status can be rerun with --repo after the approval was exchanged", async () => {
+    addWebRepo();
+    await connect(["--no-wait", "--json"], { cwd: workspaceDir });
+    approveInstall();
+    stdout = [];
+    expect(await connect(["--status", "--project", "api", "--json"], { cwd: workspaceDir })).toBe(
+      1,
+    );
+    expect(jsonDoc()).toMatchObject({ code: "repo_required" });
+    expect(jsonDoc().error).toContain("--org acme and without --status");
+
+    calls = [];
+    stdout = [];
+    expect(await connect(["--status", "--project", "api", "--repo", "web", "--json"])).toBe(0);
+    expect(monitors()).toMatchObject([{ project: "api", repo: "web" }]);
+    expect(relayActions()).toEqual([]);
+  });
+
+  test("without a known repository, each project step names one and runs as written", async () => {
+    addWebRepo();
+    expect(await connect(["--claim", CLAIM, "--json"], { cwd: workspaceDir })).toBe(2);
+    const commands: string[] = jsonDoc().nextSteps.map((step: { command: string }) => step.command);
+    expect(
+      commands.map((command) => command.match(/--project (\S+) --repo (\S+)/)?.slice(1)),
+    ).toEqual([
+      ["api", "backend"],
+      ["api", "web"],
+      ["web", "backend"],
+      ["web", "web"],
+    ]);
+
+    stdout = [];
+    const args = commands[1]!.replace("devintern worker connect sentry ", "").split(" ");
+    expect(await connect(args, { cwd: workspaceDir })).toBe(0);
+    expect(monitors()).toMatchObject([{ project: "api", repo: "web" }]);
+  });
+
+  test("follow-up commands keep the repository inferred from the checkout", async () => {
+    addWebRepo();
+    const checkout = join(workspaceDir, "checkout");
+    Bun.spawnSync(["git", "init", "-q", checkout]);
+    Bun.spawnSync([
+      "git",
+      "-C",
+      checkout,
+      "remote",
+      "add",
+      "origin",
+      "git@github.com:acme/web.git",
+    ]);
+
+    expect(await connect(["--claim", CLAIM, "--json"], { cwd: checkout })).toBe(2);
+    expect(jsonDoc().nextSteps[0].command).toContain("--repo web");
+  });
+
+  test("a broken organization is installed again rather than replaced by a healthy one", async () => {
+    await saveSentryInstallation(workspaceDir, installation({ needsReauth: true }));
+    await saveSentryInstallation(
+      workspaceDir,
+      installation({ installationId: "inst-2", orgSlug: "other" }),
+    );
+
+    expect(await connect(["--project", "api", "--json"])).toBe(2);
+    expect(relayActions()).toContain("sentry-oauth-start");
+    expect(monitors()).toEqual([]);
+  });
+
+  test("--takeover registers the worker and is sent with the exchange", async () => {
+    expect(await connect(["--claim", CLAIM, "--takeover", "--project", "api", "--json"])).toBe(0);
+    expect(calls.find((call) => call.body?.action === "sentry-oauth-token")?.body).toEqual({
+      action: "sentry-oauth-token",
+      claimCode: CLAIM,
+      workerId: WORKER_ID,
+      takeover: true,
+    });
+  });
+
   test.each([
     ["WRNG-2345", "No Sentry install matches that claim code"],
     ["EXPR-2345", "That claim code expired"],
@@ -385,6 +472,47 @@ describe("connect sentry with an auth token", () => {
     expect(jsonDoc()).toMatchObject({ code: "missing_token" });
   });
 
+  const integrationMonitor = `\n[[error_monitors]]\nid = "sentry-api"\nprovider = "sentry"\nrepo = "backend"\norganization = "acme"\nproject = "api"\n`;
+
+  test("--token stores the token for a monitor that used the integration", async () => {
+    // A second monitor with its own env_file must be left alone.
+    writeFileSync(
+      join(workspaceDir, "workspace.toml"),
+      `${configText()}\n[[error_monitors]]\nid = "first"\nprovider = "sentry"\nrepo = "backend"\norganization = "acme"\nproject = "web"\nenv_file = "env/first.env"\n${integrationMonitor}\n[error_monitors.env]\nOTHER = "1"\n`,
+    );
+    const { prompt } = answers([
+      [/Sentry URL/, ""],
+      [/organization slug/, "acme"],
+      [/project slug/, "api"],
+      [/search filter/, ""],
+      [/Sentry auth token/, "sntrys_new"],
+    ]);
+
+    expect(await connect(["--token"], { prompt })).toBe(0);
+    expect(monitors().map((entry) => entry.envFile)).toEqual([
+      "env/first.env",
+      "env/sentry-api.env",
+    ]);
+    const envPath = join(workspaceDir, "env", "sentry-api.env");
+    expect(readFileSync(envPath, "utf8")).toBe("SENTRY_AUTH_TOKEN=sntrys_new\n");
+    expect(statSync(envPath).mode & 0o777).toBe(0o600);
+    expect(logs.join("\n")).toContain("Stored its token in");
+  });
+
+  test("--yes stores the token for a monitor that used the integration", async () => {
+    writeFileSync(join(workspaceDir, "workspace.toml"), `${configText()}${integrationMonitor}`);
+
+    const code = await connect(["--org", "acme", "--project", "api", "--yes", "--json"], {
+      env: { SENTRY_AUTH_TOKEN: "sntrys_new" },
+    });
+
+    expect(code).toBe(0);
+    expect(jsonDoc()).toMatchObject({
+      monitors: [{ action: "updated", envFile: "env/sentry-api.env" }],
+    });
+    expect(monitors()[0]!.envFile).toBe("env/sentry-api.env");
+  });
+
   test("an older relay refuses --no-wait", async () => {
     relayHasIntegration = false;
     expect(await connect(["--no-wait", "--json"])).toBe(1);
@@ -459,7 +587,74 @@ describe("Sentry credential resolution", () => {
     await saveSentryInstallation(workspaceDir, installation({ needsReauth: true }));
     expect(check().status).toBe("fail");
     expect(check().detail).toContain("needs re-authorization");
+    expect(check().nextStep?.command).toContain(
+      "worker connect sentry --no-wait --json --org acme",
+    );
+    expect(check().hint).toContain("`devintern worker connect sentry --org acme");
     expect(status()).toMatchObject({ satisfied: false, needsReauth: true });
+  });
+});
+
+describe("the doctor's Sentry next step, run without a terminal", () => {
+  const addMonitor = (extra = "") =>
+    writeFileSync(
+      join(workspaceDir, "workspace.toml"),
+      `${configText()}\n[[error_monitors]]\nid = "m"\nprovider = "sentry"\nrepo = "backend"\norganization = "acme"\nproject = "api"\n${extra}`,
+    );
+  const check = () =>
+    sentryCredentialChecks(
+      loadWorkspaceConfig(join(workspaceDir, "workspace.toml")),
+      workspaceDir,
+    )[0]!;
+  /** Run an emitted command as written, with no prompt and stdin not a terminal. */
+  async function run(command: string, deps: WorkerConnectCommandDeps = {}) {
+    const argv = [...command.matchAll(/'([^']*)'|(\S+)/g)].map((m) => m[1] ?? m[2]!);
+    expect(argv.slice(0, 4)).toEqual(["devintern", "worker", "connect", "sentry"]);
+    const wasTty = process.stdin.isTTY;
+    process.stdin.isTTY = false;
+    stdout = [];
+    try {
+      return await connect(argv.slice(4), deps);
+    } finally {
+      process.stdin.isTTY = wasTty;
+    }
+  }
+
+  test.each([
+    ["no credential", undefined],
+    ["a revoked installation", { needsReauth: true }],
+  ])("prints an install URL and finishes for %s", async (_name, stored) => {
+    addMonitor();
+    if (stored) await saveSentryInstallation(workspaceDir, installation(stored));
+
+    expect(await run(check().nextStep!.command)).toBe(2);
+    expect(jsonDoc().authorization.authorizeUrl).toStartWith(`${INSTALL_BASE}?state=`);
+
+    approveInstall();
+    expect(await run(jsonDoc().nextSteps[0].command)).toBe(0);
+    expect(jsonDoc()).toMatchObject({ result: "connected", monitors: [{ id: "m" }] });
+    expect(monitors()).toHaveLength(1);
+    expect(check().status).toBe("ok");
+  });
+
+  test("keeps a regional sentry.io URL, so no second monitor is written", async () => {
+    addMonitor(`base_url = "https://de.sentry.io"\n`);
+
+    expect(await run(check().nextStep!.command)).toBe(2);
+    approveInstall();
+    expect(await run(jsonDoc().nextSteps[0].command)).toBe(0);
+    expect(monitors()).toHaveLength(1);
+  });
+
+  test("stores an auth token for a self-hosted monitor", async () => {
+    addMonitor(`base_url = "https://sentry.example.com"\n`);
+
+    expect(await run(check().nextStep!.command, { env: { SENTRY_AUTH_TOKEN: "sntrys_x" } })).toBe(
+      0,
+    );
+    expect(jsonDoc()).toMatchObject({ result: "connected", credential: { kind: "api-token" } });
+    expect(monitors()).toHaveLength(1);
+    expect(check().status).toBe("ok");
   });
 });
 

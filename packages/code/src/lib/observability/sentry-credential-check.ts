@@ -1,14 +1,39 @@
 /** `Sentry credentials` rows of `devintern worker doctor`, one per enabled monitor. */
 
-import { workspaceFlagFor } from "../account/worker-pilot";
+import { shellQuote, workspaceFlagFor } from "../account/worker-pilot";
 import type { ErrorMonitorConfig, WorkspaceConfig } from "../workspace/config";
 import { buildErrorMonitorEnv } from "../workspace/env";
 import { workspaceConfigPath } from "../workspace/paths";
 import { polledErrorMonitors } from "../workspace/worker-mode";
 import type { ReadinessCheck } from "./readiness";
-import { resolveSentryAuth } from "./sentry-auth";
+import { isSentryCloudUrl, resolveSentryAuth } from "./sentry-auth";
+import { DEFAULT_SENTRY_BASE_URL } from "./sentry-client";
+import { loadSentryInstallations } from "./sentry-oauth-store";
 
 const ROW = { id: "sentry-credentials", label: "Sentry credentials" } as const;
+
+/**
+ * The step for a program without a terminal: start an integration install on
+ * sentry.io; a self-hosted Sentry only takes an auth token. It names the
+ * monitor's project and repository, so no follow-up has to ask for them.
+ */
+function authorizeStep(monitor: ErrorMonitorConfig, workspaceSuffix: string, reauth: boolean) {
+  const cloud = isSentryCloudUrl(monitor.baseUrl);
+  const baseUrl = monitor.baseUrl?.replace(/\/+$/, "");
+  const url =
+    baseUrl && baseUrl !== DEFAULT_SENTRY_BASE_URL ? ` --sentry-url ${shellQuote(baseUrl)}` : "";
+  const selection =
+    ` --org ${shellQuote(monitor.organization)} --project ${shellQuote(monitor.project)}` +
+    ` --repo ${shellQuote(monitor.repo)}${url}`;
+  const action = reauth ? "Install the Sentry integration again" : "Connect Sentry";
+  return {
+    id: "sentry_authorize",
+    message: cloud
+      ? `${action}. The command prints a url for a person to open and the command to finish`
+      : "Set SENTRY_AUTH_TOKEN in the environment, then run the command to store it for this monitor",
+    command: `devintern worker connect sentry${cloud ? " --no-wait" : " --yes"} --json${selection}${workspaceSuffix}`,
+  };
+}
 
 function monitorCheck(
   monitor: ErrorMonitorConfig,
@@ -32,7 +57,14 @@ function monitorCheck(
       detail: `${name}: ${integration}, access token expires ${expiry}`,
     };
   }
-  const command = `devintern worker connect sentry${workspaceFlagFor(workspaceConfigPath(workspaceDir))}`;
+  // `--org` picks this organization when several are installed. Without any
+  // installation it is left out: with it, the auth-token flow would not prompt.
+  const usesIntegration =
+    auth !== null ||
+    (isSentryCloudUrl(monitor.baseUrl) && loadSentryInstallations(workspaceDir).length > 0);
+  const org = usesIntegration ? ` --org ${shellQuote(monitor.organization)}` : "";
+  const workspaceSuffix = workspaceFlagFor(workspaceConfigPath(workspaceDir));
+  const interactive = `devintern worker connect sentry${org}${workspaceSuffix}`;
   const message = auth ? "Install the Sentry integration again" : "Connect Sentry";
   return {
     ...ROW,
@@ -40,8 +72,8 @@ function monitorCheck(
     detail: auth
       ? `${name}: ${integration}, needs re-authorization`
       : `${name}: no SENTRY_AUTH_TOKEN and no integration for organization ${monitor.organization}`,
-    hint: `${message}: \`${command}\`${auth ? "" : ", or set SENTRY_AUTH_TOKEN"}`,
-    nextStep: { id: "sentry_authorize", message, command },
+    hint: `${message}: \`${interactive}\`${auth ? "" : ", or set SENTRY_AUTH_TOKEN"}`,
+    nextStep: authorizeStep(monitor, workspaceSuffix, auth !== null),
   };
 }
 

@@ -79,6 +79,20 @@ describe("humanNextStep", () => {
     expect(connect.message).toContain("Approve the GitHub App in your browser");
   });
 
+  test.each(["linear_authorize", "jira_authorize", "sentry_authorize"])(
+    "sign-in comes before %s",
+    (id) => {
+      const authorize: ReadinessCheck = {
+        id: "credentials",
+        label: "Credentials",
+        status: "fail",
+        nextStep: { id, message: "Connect", command: "devintern worker connect" },
+      };
+      const steps = blockerNextSteps([authorize, notSignedIn()], { workspaceDir, env: {} });
+      expect(steps.map((step) => step.id)).toEqual(["sign-in", id]);
+    },
+  );
+
   test("commands quoted in a message lose the machine flags too", () => {
     const [install] = blockerNextSteps(
       [{ id: "harness", label: "Agent harness", status: "fail", detail: "claude not found" }],

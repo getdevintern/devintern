@@ -9,7 +9,7 @@ import { sentryOAuthTokenProvider } from "../observability/sentry-auth";
 import { loadWorkspaceConfig } from "../workspace/config";
 import type { WorkspaceConfig } from "../workspace/config";
 import { buildErrorMonitorEnv } from "../workspace/env";
-import { findSentryErrorMonitor, writeSentryErrorMonitor } from "../workspace/init";
+import { findSentryErrorMonitor, writeSentryErrorMonitor } from "../workspace/sentry-monitor";
 import { workspaceConfigPath } from "../workspace/paths";
 import { listSentryProjects } from "./sentry-integration-api";
 import { authorizeSentry, sentryFailure } from "./worker-sentry-authorize";
@@ -205,7 +205,23 @@ export async function runSentryIntegrationSetup(
 
   const installation = await authorizeSentry(options);
   if ("status" in installation) return installation;
-  const organization = installation.orgSlug;
+  const result = await addMonitors(installation.orgSlug, config, options);
+  // The claim code and the pending approval are spent, so rerunning with them can fail.
+  if (result.status !== "failed" || !(options.claim || options.resume)) return result;
+  return {
+    ...result,
+    error:
+      `${result.error} The authorization is saved; run again with ` +
+      `--org ${installation.orgSlug} and without ${options.claim ? "--claim" : "--status"}.`,
+  };
+}
+
+/** Choose projects and a repository for an authorized organization, then write the monitors. */
+async function addMonitors(
+  organization: string,
+  config: WorkspaceConfig,
+  options: SentryIntegrationOptions,
+): Promise<SentryIntegrationResult> {
   if (options.organization && options.organization.toLowerCase() !== organization.toLowerCase()) {
     return sentryFailure(
       "sentry_org_mismatch",

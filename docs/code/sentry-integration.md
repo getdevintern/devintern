@@ -43,7 +43,7 @@ devintern worker connect sentry --no-wait --json          # prints the install U
 devintern worker connect sentry --status --project api,web --repo backend --json
 ```
 
-`--status` reports `pending` until the install is confirmed. If you already have a claim code from Sentry, use `--claim <code>` in place of both commands. Without `--project`, the authorization is saved and the command exits 2 with one `sentry_project` step per project to choose from.
+`--status` reports `pending` until the install is confirmed. If you already have a claim code from Sentry, use `--claim <code>` in place of both commands. Without `--project`, the authorization is saved and the command exits 2 with one `sentry_project` step per project to choose from. In a workspace with several repositories, pass `--repo <name>` or run from that repository's checkout; otherwise there is one step for each project and repository.
 
 ## Setup with an auth token
 
@@ -76,7 +76,7 @@ devintern worker connect sentry --org acme --project api,web --repo backend \
 | `--yes`              | off                    | Auth token: replace the stored token of a monitor that already exists           |
 | `--json`             | off                    | One JSON document on stdout. Implies no prompts                                 |
 
-Every project is checked against Sentry first; if any check fails, no monitor is written. An existing monitor for the same organization, project, and repository is left alone (with an auth token you must pass `--yes`, which replaces its token). To change `query`, edit `workspace.toml`.
+Every project is checked against Sentry first; if any check fails, no monitor is written. An existing monitor for the same organization, project, and repository is left alone (with an auth token and flags you must pass `--yes`, which replaces its token, or gives an integration monitor an `env_file` for it). To change `query`, edit `workspace.toml`.
 
 With `--json`, a connected result has `credential.kind` (`oauth` or `api-token`) and lists each monitor as `{id, organization, project, repo, baseUrl, envFile, action, unresolvedIssues}` where `action` is `added`, `updated`, or `unchanged`; integration monitors have no `envFile`. Failures set `result` to `failure` with an `error` and a `code` such as `missing_token`, `missing_flags`, `env_file_unreadable`, `monitor_exists`, `sentry_validation_failed`, `sentry_claim_failed`, `sentry_authorization_failed`, `authorization_denied`, `authorization_expired`, `no_pending_authorization`, or `sentry_integration_unavailable`.
 
@@ -137,8 +137,8 @@ When any source is unhealthy, the [dashboard](./dashboard.md) header shows a war
 | Symptom                                       | Fix                                                                                      |
 | --------------------------------------------- | ---------------------------------------------------------------------------------------- |
 | `Error monitor "<id>" is missing SENTRY_AUTH_TOKEN` | Run `devintern worker connect sentry`, or add the token to the monitor's `env_file`, `[error_monitors.env]`, or the workspace `.env`. |
-| Doctor says `needs re-authorization`          | The integration was removed or revoked in Sentry; run `devintern worker connect sentry` to install it again. |
+| Doctor says `needs re-authorization`          | The integration was removed or revoked in Sentry; run `devintern worker connect sentry --org <slug>` to install it again. |
 | The code is refused                           | It works once and expires after 15 minutes; install the integration again for a new one. |
-| Source shows `auth-failed`                    | Auth token: create a new one with `event:write` and restart the worker. Integration: run `devintern worker connect sentry`. |
+| Source shows `auth-failed`                    | Auth token: create a new one with `event:write` and restart the worker. Integration: run `devintern worker connect sentry --org <slug>`. |
 | Errors never get picked up                    | Check `min_occurrences` and `query`; run the worker with `--verbose` to see skipped issues. |
 | Config change has no effect                   | Restart the worker; error monitors are loaded at startup.                                 |

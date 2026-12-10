@@ -8,7 +8,7 @@ import { parseEnvContent } from "@devintern/task-trackers";
 import { resolveWizardPrompts } from "../cli/prompt-session";
 import { DEFAULT_SENTRY_BASE_URL, SentryClient } from "../observability/sentry-client";
 import { loadWorkspaceConfig } from "../workspace/config";
-import { writeSentryErrorMonitor } from "../workspace/init";
+import { refreshSentryMonitorToken, writeSentryErrorMonitor } from "../workspace/sentry-monitor";
 import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 
 export type SentrySetupPromptFn = (question: string) => Promise<string>;
@@ -41,6 +41,31 @@ export interface WorkerSentrySetupResult {
 export async function defaultValidateSentry(options: SentryValidationOptions): Promise<number> {
   const issues = await new SentryClient(options).fetchUnresolvedIssues();
   return issues.length;
+}
+
+function logStoredToken(workspaceDir: string, envFile: string, log: SentrySetupLogFn): void {
+  log(`🔐 Stored its token in ${join(workspaceDir, envFile)} (mode 0600).`);
+}
+
+/** Save the token for an existing monitor that has no env file; false when it cannot be. */
+function storeToken(
+  workspaceDir: string,
+  id: string,
+  authToken: string,
+  log: SentrySetupLogFn,
+): boolean {
+  const { errorMonitors } = loadWorkspaceConfig(workspaceConfigPath(workspaceDir));
+  const monitor = errorMonitors.find((entry) => entry.id === id)!;
+  const envFile = refreshSentryMonitorToken(workspaceDir, monitor, authToken);
+  if (!envFile) {
+    log(
+      `⚠️  The token was not saved: monitor "${id}" sets SENTRY_AUTH_TOKEN inline. ` +
+        "Edit [[error_monitors]] in workspace.toml.",
+    );
+    return false;
+  }
+  logStoredToken(workspaceDir, envFile, log);
+  return true;
 }
 
 /** Validate and add one Sentry error monitor to an existing workspace. */
@@ -115,11 +140,13 @@ export async function runWorkerSentrySetup(
       });
       if (monitor.added) {
         log(`💾 Added [[error_monitors]] "${monitor.id}" to workspace.toml.`);
-        if (monitor.envFile) {
-          log(`🔐 Stored its token in ${join(options.workspaceDir, monitor.envFile)} (mode 0600).`);
-        }
+        if (monitor.envFile) logStoredToken(options.workspaceDir, monitor.envFile, log);
       } else {
         log(`   Sentry monitor "${monitor.id}" is already configured; no duplicate added.`);
+        // Without an env file the token just entered would be dropped.
+        if (!monitor.envFile && !storeToken(options.workspaceDir, monitor.id, authToken, log)) {
+          return { ok: false };
+        }
       }
       return { ok: true, added: monitor.added, id: monitor.id };
     } catch (error) {

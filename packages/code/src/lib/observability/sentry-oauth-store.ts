@@ -56,7 +56,7 @@ export class SentryReauthRequiredError extends Error {
   constructor(readonly orgSlug: string) {
     super(
       `The Sentry integration for "${orgSlug}" is not authorized any more. Run ` +
-        "`devintern worker connect sentry` to install it again.",
+        `\`devintern worker connect sentry --org ${orgSlug}\` to install it again.`,
     );
     this.name = "SentryReauthRequiredError";
   }

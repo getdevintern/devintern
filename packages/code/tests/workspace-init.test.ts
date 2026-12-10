@@ -18,8 +18,8 @@ import {
   runWorkerScaffold,
   upsertWorkerOperatingPolicy,
   upsertWorkspaceDefaults,
-  writeSentryErrorMonitor,
 } from "../src/lib/workspace/init";
+import { writeSentryErrorMonitor } from "../src/lib/workspace/sentry-monitor";
 import { workspaceConfigPath, workspaceEnvPath } from "../src/lib/workspace/paths";
 
 function git(cwd: string, command: string): string {
