@@ -52,6 +52,7 @@ import { agentSandboxPolicy, getSandbox } from "./sandbox";
 import { harnessSpawnEnv } from "./spawn";
 import type { VerifyConfig } from "./verify";
 import { withImplementationSummary } from "./implementation-summary";
+import { willPostTicketComment } from "./run-delivery-summary-comment";
 import { trimAfterFinalReport } from "./implementation-outcome";
 import { readImplementationReport } from "./implementation-report";
 import { primeAgentCommitIdentity } from "../utils/git-identity";
@@ -196,7 +197,12 @@ export async function runAgentSession(
   // Spawn agent process with enhanced permissions and max turns
   const spawnArgs = [
     ...agentArgs,
-    ...buildPromptArgs(harness, withImplementationSummary(promptOverride ?? taskContent)),
+    ...buildPromptArgs(
+      harness,
+      withImplementationSummary(promptOverride ?? taskContent, {
+        postsTicketComment: willPostTicketComment(options),
+      }),
+    ),
   ];
   const runStartedAt = Date.now();
   const exit = await runAgentProcess(
