@@ -265,6 +265,18 @@ export class BaseSyncScheduler {
     }
   }
 
+  /**
+   * Cancel running syncs of teammate PRs in `repo` that are no longer open.
+   *
+   * @param openKeys - {@link agentPrKey} of every open PR in the repository
+   */
+  cancelUnlistedTeamPrs(repo: string, openKeys: ReadonlySet<string>): void {
+    const prefix = agentPrKey(repo, 0).slice(0, -1);
+    for (const [key, sync] of this.inFlightBaseSyncs) {
+      if (sync.external && key.startsWith(prefix) && !openKeys.has(key)) this.cancelSync(key, sync);
+    }
+  }
+
   private cancelSync(key: string, sync: InFlightBaseSync): void {
     if (sync.cancel.signal.aborted) return;
     console.log(`🛑 [${this.name}] ${key} closed; cancelling its base sync`);

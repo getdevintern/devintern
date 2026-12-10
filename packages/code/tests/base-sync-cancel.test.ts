@@ -55,6 +55,7 @@ describe("base sync of a PR that closes mid-resolve", () => {
     const team = options.team ?? [];
     for (const prNumber of own) workerState.recordAgentPr({ repo: REPO, prNumber });
     const states = new Map<number, string>();
+    const drafts = new Set<number>();
     const fetchFailures = new Set<number>();
     const signals = new Map<number, AbortSignal>();
     const release = new Map<number, (result: AutomaticResolveResult) => void>();
@@ -84,7 +85,7 @@ describe("base sync of a PR that closes mid-resolve", () => {
         async listOpenPullRequests() {
           const data = team
             .filter((n) => !states.has(n))
-            .map((number) => ({ number, author_association: "MEMBER" }));
+            .map((number) => ({ number, author_association: "MEMBER", draft: drafts.has(number) }));
           return { data, notModified: false };
         },
         async fetchReviews() {
@@ -105,7 +106,7 @@ describe("base sync of a PR that closes mid-resolve", () => {
           );
         }),
     });
-    return { acquirer, states, fetchFailures, signals, release };
+    return { acquirer, states, drafts, fetchFailures, signals, release };
   }
 
   function expectCancelled(prNumber: number): void {
@@ -188,6 +189,22 @@ describe("base sync of a PR that closes mid-resolve", () => {
     expect(signals.get(8)?.aborted).toBe(false);
     states.set(8, "closed");
     await acquirer.tick();
+    await acquirer.waitForBaseSyncs();
+    expectCancelled(7);
+  });
+
+  test("aborts a teammate PR that was turned into a draft before it closed", async () => {
+    const { acquirer, states, drafts, signals } = make({ team: [7] });
+    await acquirer.tick();
+
+    drafts.add(7);
+    await acquirer.tick();
+    expect(signals.get(7)?.aborted).toBe(false);
+
+    states.set(7, "closed");
+    await acquirer.tick();
+
+    expect(signals.get(7)?.aborted).toBe(true);
     await acquirer.waitForBaseSyncs();
     expectCancelled(7);
   });

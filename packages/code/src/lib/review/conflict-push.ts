@@ -5,7 +5,6 @@
  * the provider sees the pushed merge before the outcome comment is posted.
  */
 
-import { isShuttingDown } from "../cli/shutdown-state";
 import type { ChangeRequestInfo } from "./conflict-change-adapter";
 import { postOutcomeComment, successCommentBody } from "./conflict-comments";
 import type { FailureKind } from "./conflict-comments";
@@ -159,9 +158,7 @@ async function movedBranchTip(
 /**
  * Push the merge commit, retrying through fixable pre-push hook failures.
  * Returns the final push result; a concurrent branch move stops the loop so the
- * caller's race handling stays authoritative. So does a shutdown signal (the
- * worker cancelling this run): a push or hook it killed must not start another
- * agent run or push.
+ * caller's race handling stays authoritative.
  */
 export async function pushWithHookFixLoop(params: {
   workDir: string;
@@ -174,12 +171,7 @@ export async function pushWithHookFixLoop(params: {
   let push = await params.pushOnce();
   let hookFixAttempt = 0;
 
-  while (
-    !push.success &&
-    push.hookError &&
-    hookFixAttempt < MAX_HOOK_FIX_ATTEMPTS &&
-    !isShuttingDown()
-  ) {
+  while (!push.success && push.hookError && hookFixAttempt < MAX_HOOK_FIX_ATTEMPTS) {
     if (
       params.leaseSha &&
       (await movedBranchTip(params.workDir, params.branch, params.leaseSha, params.verbose))
@@ -204,7 +196,6 @@ export async function pushWithHookFixLoop(params: {
       }
       fixResult = { success: false, output: (error as Error).message };
     }
-    if (isShuttingDown()) break;
     // Trust the tree, not the agent's word: fold any leftover changes into
     // the merge commit so the retry pushes a complete tree.
     const amended = await amendHookFixIntoMergeCommit(params.workDir);

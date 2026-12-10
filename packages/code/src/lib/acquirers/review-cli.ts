@@ -21,6 +21,7 @@ import { harnessLogRunEnv } from "../observability/harness-logs";
 import { DASHBOARD_FEEDBACK_ENV, formatMentionArg } from "../review/mention-trigger";
 import type { DashboardFeedbackTrigger, MentionTrigger } from "../review/mention-trigger";
 import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
+import { stopProcessTree } from "../worker/process-group";
 import type { TaskExecutionResult } from "./task-polling";
 import { cliResultToTaskResult, harnessRunBlockedUntil, runWithFailover } from "../worker/failover";
 import {
@@ -57,6 +58,9 @@ const prRunTails = new Map<string, Promise<void>>();
 
 /** Default wall-clock budget for one resolve-conflicts subprocess. */
 export const DEFAULT_RESOLVE_TIMEOUT_MS = 30 * 60 * 1000;
+
+/** SIGTERM → SIGKILL grace for a cancelled or timed-out resolver tree. */
+const RESOLVE_STOP_GRACE_MS = 5_000;
 
 /** Resolver subprocess budget; `WORKER_RESOLVE_TIMEOUT_SECONDS` overrides (0 disables). */
 function resolveTimeoutMs(overrideMs?: number): number {
@@ -413,8 +417,8 @@ function spawnResolveOnce(
     let resultOverflow = false;
     let timedOut = false;
     const maxResultBytes = 64 * 1024;
-    // Detached so the whole process group (agent harnesses included) can be
-    // signalled on timeout.
+    // Detached so cancel and timeout can signal the resolver's process group
+    // without reaching the worker's.
     const output = childOutputMode(opts.outputStdio);
     const job = jobMemorySpawn(
       process.execPath,
@@ -434,9 +438,17 @@ function spawnResolveOnce(
     });
     forwardChildOutput(child, `resolve-conflicts ${prUrl}`);
     let aborted = false;
+    let stopping: Promise<boolean> | undefined;
+    // The agent runs in its own process group (`spawnReapable`), so signalling
+    // only the resolver's group would orphan it: stop the whole tree.
+    const stop = (): void => {
+      if (child.pid !== undefined) {
+        stopping ??= stopProcessTree(child.pid, { graceMs: RESOLVE_STOP_GRACE_MS });
+      }
+    };
     abort = () => {
       aborted = true;
-      killProcessTree(child);
+      stop();
     };
     opts.signal?.addEventListener("abort", abort, { once: true });
     const timeoutMs = resolveTimeoutMs(opts.timeoutMs);
@@ -447,7 +459,7 @@ function spawnResolveOnce(
             console.warn(
               `⏱️  resolve-conflicts for ${prUrl} exceeded ${Math.round(timeoutMs / 1000)}s; killing`,
             );
-            killProcessTree(child);
+            stop();
           }, timeoutMs)
         : null;
     child.stdio[3]?.on("data", (chunk: Buffer) => {
@@ -459,7 +471,7 @@ function spawnResolveOnce(
       }
       resultOutput += chunk.toString();
     });
-    child.on("close", (code) => {
+    const settleClosed = (code: number | null): void => {
       const memory = job.onClose();
       if (aborted) {
         finish({ code: 1, result: { outcome: "failed", message: "resolver cancelled" } });
@@ -503,6 +515,12 @@ function spawnResolveOnce(
                   : `resolver exited with code ${code}`,
         },
       });
+    };
+    child.on("close", (code) => {
+      // A stopped run settles only once the agent is gone too, so nothing else
+      // claims the PR's worktree while it is still being edited.
+      if (stopping) void stopping.finally(() => settleClosed(code));
+      else settleClosed(code);
     });
     child.on("error", (error) => {
       job.onClose();

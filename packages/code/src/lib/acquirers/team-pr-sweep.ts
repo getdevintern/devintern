@@ -83,6 +83,11 @@ export interface TeamPrSweepHost {
   syncBase(repo: string, prNumber: number, pr: PolledPr): Promise<void>;
   /** A watched PR closed or merged: cancel its running base sync. */
   cancelBaseSync?(repo: string, prNumber: number): void;
+  /**
+   * `openKeys` is every open PR of `repo`: cancel running teammate base syncs
+   * for any other PR of it, including ones that are no longer watched.
+   */
+  cancelUnlistedBaseSyncs?(repo: string, openKeys: ReadonlySet<string>): void;
   /** Clear a worker-restart exhaustion row when the PR leaves the watch. */
   resolveBaseSync?(repo: string, prNumber: number): void;
   /** A request stage completed (credential recovery bookkeeping). */
@@ -221,13 +226,13 @@ export class TeamPrSweeper {
       }
     }
 
+    // A truncated list cannot tell a closed PR from one pushed off the page.
+    // Not limited to `watched`: a PR turned draft mid-sync has already left it.
+    if (items.length < OPEN_PR_LIST_PAGE_SIZE) host.cancelUnlistedBaseSyncs?.(repo, listed);
+
     const prefix = `${repoKey}#`;
     for (const key of this.watched) {
       if (!key.startsWith(prefix) || listed.has(key)) continue;
-      // A truncated list cannot tell a closed PR from one pushed off the page.
-      if (items.length < OPEN_PR_LIST_PAGE_SIZE) {
-        host.cancelBaseSync?.(repo, Number(key.slice(prefix.length)));
-      }
       this.unwatch(key, host);
       console.log(`👋 [${this.logName}] ${key} left the open-PR list; no longer watching`);
     }

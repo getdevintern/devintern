@@ -901,6 +901,8 @@ export class ReviewPollingAcquirer implements Acquirer {
       syncBase: (repo, prNumber, pr) =>
         this.baseSync.maybeSyncBase(repo, prNumber, pr, { external: true }),
       cancelBaseSync: (repo, prNumber) => this.baseSync.cancelClosedPr(repo, prNumber),
+      cancelUnlistedBaseSyncs: (repo, openKeys) =>
+        this.baseSync.cancelUnlistedTeamPrs(repo, openKeys),
       resolveBaseSync: (repo, prNumber) =>
         this.options.queue.resolveBaseSyncExhausted(repo, prNumber),
       onSuccess: (repo, stage) => recordStages(stages.succeeded, repo, [stage]),
