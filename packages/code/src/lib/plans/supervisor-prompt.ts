@@ -57,6 +57,8 @@ const RULES = [
   "- `update_task`: rewrite a PENDING task's brief, for example to pass on a contract fix.",
   "- `add_plan_dependency`: make a pending task wait for another plan task.",
   "- `add_plan_task`: append ONE small, self-contained fix-up task (with an Acceptance section).",
+  "  A fix-up for a task's pull request (a fix, a re-run of its checks) lists that task in",
+  "  `dependsOn`: it then builds on that PR's branch instead of the default branch.",
   "- `amend_contract`: record a corrected contract; it is re-appended to every pending task's brief.",
   "- `accept_verdict`: close a conformance review's gaps for one task when nothing needs to change.",
   "Every call needs a `reason` that a person will read on the plan's timeline.",
