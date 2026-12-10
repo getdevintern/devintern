@@ -5,6 +5,7 @@
 ### Fixed
 
 - **Agents no longer report a run blocked because they could not comment on the ticket**: when DevIntern will post the final summary to a tracker ticket, the implementation prompt now says so and asks the agent to put anything meant for the ticket in that summary
+- **A ticket run that needed no changes now comments its summary**: with `--allow-no-changes`, a run that changes nothing posts the agent's final summary on the ticket (unless `--skip-comments`)
 - **Escalated tracker and ad-hoc runs show as escalated in the worker log**: the worker logs `🛑 [poll:<tracker>] <key> escalated: <reason>` instead of `✅ … completed`, and logs the same kind of line for an ad-hoc task. A polled run recorded as failed (for example, pushed but the PR could not be created) logs `❌ … failed: <reason>`
 
 ## [2.44.0] - 2026-12-09

@@ -669,7 +669,9 @@ const commitStep: TaskStep<DeliveryState> = {
     }
     if (state.noChanges) {
       // Nothing to commit means there is also nothing to verify, review, or
-      // publish. Stop the delivery pipeline as a completed no-op.
+      // publish. Stop the delivery pipeline as a completed no-op. The ticket
+      // still gets the summary the agent's prompt promised it.
+      if (willPostTicketComment(state.context)) await postDeliverySummary(state.context, state);
       return { kind: "halt", reason: "No changes were required", haltKind: "noop" };
     }
     return;

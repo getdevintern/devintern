@@ -159,7 +159,7 @@ for (const extraArgs of [["--no-git"], ["--allow-no-changes", "--no-git"]]) {
 }
 
 test.skipIf(!existsSync(cliPath))(
-  "offline Jira: a no-op run is reported as a failure without the flag and left in progress with it",
+  "offline Jira: a no-op run is reported as a failure without the flag and commented with it",
   async () => {
     // Two independent scenarios, each with its own fake server and temp root,
     // so the failure path cannot leak tracker state into the no-op path.
@@ -202,16 +202,15 @@ test.skipIf(!existsSync(cliPath))(
       expect(await failedTracker.listComments(failedSeed.decoy.key)).toEqual([]);
       expect(failedTracker.unexpectedRequests).toEqual([]);
 
-      // With the flag: the run succeeds, posts no comment, and keeps the
-      // in-progress status it set before the agent ran. The no-op halt
-      // (`haltKind: "noop"` in packages/code/src/lib/agent/run-harness-finalize.ts)
-      // stops delivery before publish, so neither the implementation comment
-      // nor the post-PR transition happens.
+      // With the flag: the run succeeds, posts the implementation summary the
+      // agent's prompt promised the ticket, and keeps the in-progress status
+      // it set before the agent ran. The no-op halt (`haltKind: "noop"` in
+      // packages/code/src/lib/agent/run-harness-finalize.ts) stops delivery
+      // before publish, so the post-PR transition does not happen.
       //
-      // CURRENT BEHAVIOUR, NOT A CONTRACT: leaving the ticket In Progress with
-      // no comment is what the code does today, not a confirmed product
-      // decision. If no-op runs start transitioning the ticket or posting a
-      // "no changes needed" comment, update the status/comment assertions
+      // CURRENT BEHAVIOUR, NOT A CONTRACT: leaving the ticket In Progress is
+      // what the code does today, not a confirmed product decision. If no-op
+      // runs start transitioning the ticket, update the status assertion
       // below rather than treating the change as a regression.
       const noOpSeed = await seedJiraScenario(noOpTracker);
       const noOpStatuses = statusesFor(noOpTracker);
@@ -243,8 +242,9 @@ test.skipIf(!existsSync(cliPath))(
       ]);
       expect(await noOpTracker.getStatus(noOpSeed.issue.key)).toBe(noOpStatuses.inProgressStatus);
       const noOpComments = await noOpTracker.listComments(noOpSeed.issue.key);
-      expect(noOpComments).toHaveLength(1);
+      expect(noOpComments).toHaveLength(2);
       expect(noOpComments[0]?.body).toContain(noOpSeed.commentMarker);
+      expect(noOpComments[1]?.body).toContain("Implementation Completed");
       expect(await noOpTracker.getStatus(noOpSeed.decoy.key)).toBe(noOpStatuses.todoStatus);
       expect(await noOpTracker.listComments(noOpSeed.decoy.key)).toEqual([]);
       expect(noOpTracker.unexpectedRequests).toEqual([]);
