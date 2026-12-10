@@ -1,6 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import { createAuthCallbackServer, parsePastedCallback } from "../src/auth-callback";
 
+function expectPageHeaders(res: Response): void {
+  expect(res.headers.get("content-type")).toBe("text/html; charset=utf-8");
+  expect(res.headers.get("cache-control")).toBe("no-store");
+  expect(res.headers.get("referrer-policy")).toBe("no-referrer");
+  expect(res.headers.get("x-frame-options")).toBe("DENY");
+  expect(res.headers.get("content-security-policy")).toBe(
+    "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'; base-uri 'none'",
+  );
+}
+
 describe("createAuthCallbackServer", () => {
   test("returns a valid redirect URL with localhost", async () => {
     const server = await createAuthCallbackServer();
@@ -38,10 +48,11 @@ describe("createAuthCallbackServer", () => {
     const html = await res.text();
 
     expect(res.status).toBe(200);
-    expect(res.headers.get("content-type")).toBe("text/html; charset=utf-8");
-    expect(html).toContain("Authentication successful");
-    expect(html).toContain("Login completed");
-    expect(html).toContain("&#10003;");
+    expectPageHeaders(res);
+    expect(html).toContain("<h1>Authentication successful</h1>");
+    expect(html).toContain("<p>Login completed.</p>");
+    expect(html).toContain('class="icon success"');
+    expect(html).toContain("You can close this tab and return to your terminal.");
 
     const code = await waitPromise;
     expect(code).toBe("test-auth-code");
@@ -61,9 +72,10 @@ describe("createAuthCallbackServer", () => {
     const html = await res.text();
 
     expect(res.status).toBe(200);
-    expect(html).toContain("Authentication failed");
-    expect(html).toContain("User denied");
-    expect(html).toContain("&#10007;");
+    expectPageHeaders(res);
+    expect(html).toContain("<h1>Authentication failed</h1>");
+    expect(html).toContain("<p>Error: User denied</p>");
+    expect(html).toContain('class="icon error"');
 
     await expect(waitPromise).rejects.toThrow("User denied");
     await server.stop(0);
@@ -80,9 +92,10 @@ describe("createAuthCallbackServer", () => {
     const html = await res.text();
 
     expect(res.status).toBe(200);
-    expect(html).toContain("Authentication failed");
-    expect(html).toContain("Missing authorization code");
-    expect(html).toContain("&#10007;");
+    expectPageHeaders(res);
+    expect(html).toContain("<h1>Authentication failed</h1>");
+    expect(html).toContain("<p>Missing authorization code.</p>");
+    expect(html).toContain('class="icon error"');
 
     await expect(waitPromise).rejects.toThrow("Missing authorization code in callback URL");
     await server.stop(0);
@@ -95,17 +108,17 @@ describe("createAuthCallbackServer", () => {
     const waitPromise = server.waitForCode();
     waitPromise.catch(() => {});
 
-    const maliciousDescription = "<script>alert(1)</script>";
+    const maliciousDescription = `<script>alert("a" & 'b')</script>`;
     const res = await fetch(
       `http://127.0.0.1:${port}/auth/callback?error=access_denied&error_description=${encodeURIComponent(maliciousDescription)}`,
     );
     const html = await res.text();
 
     expect(res.status).toBe(200);
-    expect(html).toContain("&lt;script&gt;");
-    expect(html).not.toContain("<script>alert(1)</script>");
+    expect(html).toContain("&lt;script&gt;alert(&quot;a&quot; &amp; &#039;b&#039;)&lt;/script&gt;");
+    expect(html).not.toContain("<script>");
 
-    await expect(waitPromise).rejects.toThrow("<script>alert(1)</script>");
+    await expect(waitPromise).rejects.toThrow(maliciousDescription);
     await server.stop(0);
   });
 

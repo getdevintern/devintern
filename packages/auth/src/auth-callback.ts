@@ -14,11 +14,89 @@ function escapeHtml(text: string): string {
     .replace(/'/g, "&#039;");
 }
 
-/** Styled HTML page shown in the browser after the OAuth/magic-link callback. */
+/**
+ * Page styles using the devintern.com brand tokens. Everything is inline: the
+ * page's Content-Security-Policy blocks external requests.
+ */
+const CALLBACK_CSS = `
+    :root {
+      color-scheme: light dark;
+      --background: #f6f7ff;
+      --card: #ffffff;
+      --foreground: #1a1f3a;
+      --muted: #5b6285;
+      --border: #e1e4f0;
+      --primary: #494bd6;
+      --teal: #04b4a2;
+      --error: #ba1a1a;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --background: #0b1326;
+        --card: #131b2e;
+        --foreground: #dae2fd;
+        --muted: #c7c4d7;
+        --border: #464554;
+        --primary: #c0c1ff;
+        --teal: #4fdbc8;
+        --error: #ffb4ab;
+      }
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+      background: var(--background);
+      color: var(--foreground);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      padding: 16px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 0.5rem;
+      max-width: 28rem;
+      width: 100%;
+      padding: 2rem 1.5rem;
+      text-align: center;
+      overflow-wrap: anywhere;
+    }
+    .wordmark {
+      font-size: 1.25rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      margin-bottom: 1.5rem;
+    }
+    .wordmark span { color: var(--teal); }
+    .icon {
+      display: block;
+      width: 3rem;
+      height: 3rem;
+      margin: 0 auto 1rem;
+      color: var(--primary);
+    }
+    .icon.error { color: var(--error); }
+    h1 {
+      font-size: 1.25rem;
+      font-weight: 600;
+      margin-bottom: 0.5rem;
+    }
+    p { font-size: 0.95rem; line-height: 1.6; }
+    .footer {
+      color: var(--muted);
+      font-size: 0.875rem;
+      border-top: 1px solid var(--border);
+      margin-top: 1.5rem;
+      padding-top: 1rem;
+    }`;
+
+const SUCCESS_ICON_PATH = '<path d="m8 12.5 2.5 2.5L16 9.5"/>';
+const ERROR_ICON_PATH = '<path d="M12 7.5v5.5M12 16.5h.01"/>';
+
+/** Branded HTML page shown in the browser after the OAuth/magic-link callback. */
 function renderCallbackHtml(title: string, body: string, isError: boolean): string {
-  const color = isError ? "#dc2626" : "#16a34a";
-  const bgColor = isError ? "#fef2f2" : "#f0fdf4";
-  const borderColor = isError ? "#fecaca" : "#bbf7d0";
   const safeTitle = escapeHtml(title);
   const safeBody = escapeHtml(body);
 
@@ -28,71 +106,17 @@ function renderCallbackHtml(title: string, body: string, isError: boolean): stri
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${safeTitle}</title>
-  <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-      background: #f8fafc;
-      color: #1e293b;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      min-height: 100vh;
-      padding: 1.5rem;
-    }
-    .card {
-      background: #fff;
-      border: 1px solid ${borderColor};
-      border-radius: 0.75rem;
-      box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.05);
-      max-width: 28rem;
-      width: 100%;
-      padding: 2rem;
-      text-align: center;
-    }
-    .icon {
-      width: 3rem;
-      height: 3rem;
-      border-radius: 50%;
-      background: ${bgColor};
-      color: ${color};
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      margin: 0 auto 1rem;
-      font-size: 1.5rem;
-      line-height: 1;
-    }
-    h1 {
-      font-size: 1.25rem;
-      font-weight: 600;
-      margin-bottom: 0.5rem;
-      color: ${color};
-    }
-    p {
-      font-size: 0.95rem;
-      line-height: 1.6;
-      color: #475569;
-      margin-bottom: 1rem;
-    }
-    .terminal {
-      display: inline-block;
-      background: #f1f5f9;
-      border-radius: 0.375rem;
-      padding: 0.25rem 0.5rem;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-size: 0.875rem;
-      color: #334155;
-    }
+  <style>${CALLBACK_CSS}
   </style>
 </head>
 <body>
-  <div class="card">
-    <div class="icon">${isError ? "&#10007;" : "&#10003;"}</div>
+  <main class="card">
+    <div class="wordmark"><span>dev</span>intern</div>
+    <svg class="icon ${isError ? "error" : "success"}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/>${isError ? ERROR_ICON_PATH : SUCCESS_ICON_PATH}</svg>
     <h1>${safeTitle}</h1>
     <p>${safeBody}</p>
-    <p>You can close this tab and return to your terminal.</p>
-  </div>
+    <p class="footer">You can close this tab and return to your terminal.</p>
+  </main>
 </body>
 </html>`;
 }
@@ -158,9 +182,19 @@ export function parsePastedCallback(input: string): PastedCallback | null {
   return code ? { code } : null;
 }
 
+/** The callback URL carries the auth code: never cache, leak, or frame the page. */
+const CALLBACK_PAGE_HEADERS = {
+  "content-type": "text/html; charset=utf-8",
+  "cache-control": "no-store",
+  "referrer-policy": "no-referrer",
+  "x-frame-options": "DENY",
+  "content-security-policy":
+    "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'; base-uri 'none'",
+};
+
 /** Send an HTML callback page to the browser. */
 function sendHtml(res: ServerResponse, status: number, html: string): void {
-  res.writeHead(status, { "content-type": "text/html; charset=utf-8" });
+  res.writeHead(status, CALLBACK_PAGE_HEADERS);
   res.end(html);
 }
 
