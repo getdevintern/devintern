@@ -24,8 +24,8 @@ export function describeJiraOutcome(
             id: "jira_authorize",
             message:
               "A person opens the url, approves DevIntern in Atlassian, then confirms on the DevIntern page. " +
-              "Comments and transitions appear as the account that approves it, so use a dedicated bot " +
-              "account. Then run the command to finish",
+              "Comments and status changes will appear as the Atlassian account that approves. " +
+              "Then run the command to finish",
             command: `devintern worker connect jira${team} --status --json${workspaceSuffix}`,
             url: outcome.authorizeUrl,
           },

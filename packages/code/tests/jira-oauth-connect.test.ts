@@ -143,8 +143,9 @@ describe("devintern worker connect jira (OAuth)", () => {
     expect(loadRelayState(workspaceDir)?.sources).toEqual([{ source: "jira" }]);
     expect(loadPendingJiraAuthorization(workspaceDir)).toBeNull();
     const text = output.join("\n");
-    expect(text).toContain("appear as the Atlassian account");
-    expect(text).toContain("bot account");
+    expect(text).toContain("appear as the Atlassian account that approves");
+    expect(text).toContain("Comments and status changes will appear as DevIntern Bot.");
+    expect(text).not.toContain("bot account");
     expect(text).not.toContain("jira-access");
     expect(text).not.toContain("jira-refresh");
   });
