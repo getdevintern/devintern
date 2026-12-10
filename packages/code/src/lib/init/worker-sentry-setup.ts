@@ -115,7 +115,9 @@ export async function runWorkerSentrySetup(
       });
       if (monitor.added) {
         log(`💾 Added [[error_monitors]] "${monitor.id}" to workspace.toml.`);
-        log(`🔐 Stored its token in ${join(options.workspaceDir, monitor.envFile)} (mode 0600).`);
+        if (monitor.envFile) {
+          log(`🔐 Stored its token in ${join(options.workspaceDir, monitor.envFile)} (mode 0600).`);
+        }
       } else {
         log(`   Sentry monitor "${monitor.id}" is already configured; no duplicate added.`);
       }

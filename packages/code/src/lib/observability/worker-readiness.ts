@@ -66,6 +66,7 @@ import type { HarnessEnvScope } from "./harness-readiness";
 import { notificationDoctorCheck } from "../notifications/delivery/doctor";
 import { gitCommitIdentityCheck } from "./git-identity-readiness";
 import { isAutomationsOnly } from "../workspace/worker-mode";
+import { sentryCredentialChecks } from "./sentry-credential-check";
 import { workSourcesCheck } from "./work-sources-readiness";
 import { relayReadinessCheck } from "./relay-readiness";
 import type { GitIdentityCheckInput } from "./git-identity-readiness";
@@ -578,6 +579,7 @@ async function collectConfigScopedChecks(
   const { config, workspaceDir, processEnv, offline, timeoutMs, deps } = ctx;
   checks.push(workSourcesCheck(config, ctx.manualOnlyRepos));
   checks.push(...automationPromptFileChecks(config.automations, workspaceDir));
+  checks.push(...sentryCredentialChecks(config, workspaceDir));
   const sources = polledSources(config, workspaceDir, processEnv);
 
   // 2. Tracker credentials per source

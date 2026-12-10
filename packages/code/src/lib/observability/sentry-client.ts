@@ -152,7 +152,8 @@ export interface SentryIssue extends ErrorMonitorIssue {
 }
 
 export interface SentryClientOptions {
-  authToken: string;
+  /** An auth token, or a provider asked before every request (integration tokens expire). */
+  authToken: string | (() => Promise<string>);
   organization: string;
   /** Project slug; when set, queries are scoped to this project. */
   project?: string;
@@ -171,7 +172,7 @@ export interface SentryClientOptions {
 
 export class SentryClient implements ErrorMonitorProvider<SentryIssue> {
   readonly providerName = "sentry";
-  private readonly authToken: string;
+  private readonly authToken: () => Promise<string>;
   readonly organization: string;
   readonly project?: string;
   private readonly baseUrl: string;
@@ -183,7 +184,8 @@ export class SentryClient implements ErrorMonitorProvider<SentryIssue> {
   private readonly sleepImpl: (ms: number) => Promise<void>;
 
   constructor(options: SentryClientOptions) {
-    this.authToken = options.authToken;
+    const { authToken } = options;
+    this.authToken = typeof authToken === "string" ? async () => authToken : authToken;
     this.organization = options.organization;
     this.project = options.project;
     this.baseUrl = (options.baseUrl || DEFAULT_SENTRY_BASE_URL).replace(/\/+$/, "");
@@ -281,6 +283,8 @@ export class SentryClient implements ErrorMonitorProvider<SentryIssue> {
     };
 
     for (let attempt = 0; ; attempt++) {
+      // Outside the request's try: a credential failure is already classified.
+      const token = await this.authToken();
       const remainingMs = deadline - Date.now();
       if (remainingMs <= 0) {
         throw new SourceFetchError(
@@ -292,7 +296,7 @@ export class SentryClient implements ErrorMonitorProvider<SentryIssue> {
       try {
         response = await this.fetchImpl(url, {
           headers: {
-            Authorization: `Bearer ${this.authToken}`,
+            Authorization: `Bearer ${token}`,
             "Content-Type": "application/json",
           },
           signal: AbortSignal.timeout(Math.min(this.requestTimeoutMs, remainingMs)),
@@ -357,12 +361,13 @@ export class SentryClient implements ErrorMonitorProvider<SentryIssue> {
     const url =
       `${this.baseUrl}/api/0/organizations/${encodeURIComponent(this.organization)}` +
       `/issues/${encodeURIComponent(issue.id)}/comments/`;
+    const token = await this.authToken();
     let response: Response;
     try {
       response = await this.fetchImpl(url, {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${this.authToken}`,
+          Authorization: `Bearer ${token}`,
           "Content-Type": "application/json",
         },
         body: JSON.stringify({

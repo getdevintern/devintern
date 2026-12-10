@@ -356,7 +356,8 @@ export function writeWorkerOperatingPolicy(
 }
 
 export interface SentryMonitorInput {
-  authToken: string;
+  /** Stored in the monitor's own env file; omit for the Sentry integration. */
+  authToken?: string;
   organization: string;
   project: string;
   repo: string;
@@ -366,7 +367,8 @@ export interface SentryMonitorInput {
 
 export interface SentryMonitorWriteResult {
   id: string;
-  envFile: string;
+  /** Absent for a monitor that uses the Sentry integration. */
+  envFile?: string;
   added: boolean;
 }
 
@@ -431,7 +433,7 @@ export function writeSentryErrorMonitor(
     if (existing.envFile && existsSync(existingEnvPath)) chmodSync(existingEnvPath, 0o600);
     return {
       id: existing.id,
-      envFile: existing.envFile ?? `env/sentry-${existing.id}.env`,
+      envFile: existing.envFile,
       added: false,
     };
   }
@@ -449,7 +451,8 @@ export function writeSentryErrorMonitor(
   ) {
     id = `${stem || "sentry-project"}-${suffix}`;
   }
-  const envFile = `env/${id}.env`;
+  // Without a token the monitor uses the Sentry integration, so it needs no env file.
+  const envFile = input.authToken ? `env/${id}.env` : undefined;
   const lines = [
     "",
     "# Sentry auto-fixes — written by DevIntern worker setup",
@@ -464,10 +467,16 @@ export function writeSentryErrorMonitor(
     lines.push(`base_url = ${tomlString(normalizeSentryBaseUrl(input.baseUrl))}`);
   }
   if (input.query) lines.push(`query = ${tomlString(input.query)}`);
-  lines.push(`env_file = ${tomlString(envFile)}`, "");
+  if (envFile) lines.push(`env_file = ${tomlString(envFile)}`);
+  lines.push("");
 
   const updated = `${content.trimEnd()}${lines.join("\n")}`;
   parseWorkspaceConfig(updated, configPath);
+
+  if (!envFile) {
+    writeFileSync(configPath, updated);
+    return { id, added: true };
+  }
 
   // Write credentials first: if the later config write fails, the worker is
   // left unchanged instead of gaining an enabled source with no token.

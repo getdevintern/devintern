@@ -13,7 +13,7 @@ Targets:
   trello             Register a Trello webhook
   azure-devops       Register Azure DevOps hooks
   jira                Authorize Jira Cloud with OAuth (or an ingest-URL webhook with --api-token)
-  sentry              Add and validate a Sentry auto-fix project
+  sentry              Add and validate Sentry auto-fix projects (integration or auth token)
   status              Show relay status and unverified workspace repositories
 
 Options:
@@ -51,7 +51,15 @@ account that approves):
                        (used automatically for relays without Jira sign-in).
                        Jira Data Center and Server are not supported
 
-Sentry without a terminal (token from SENTRY_AUTH_TOKEN or --env-file, never a flag):
+Sentry (installs the DevIntern integration by default when the relay offers it,
+and asks for the code shown after installing):
+  --no-wait            Print the install URL and exit 2
+  --claim <code>       Finish with the code shown after installing
+  --token              Use an auth token instead (used automatically with
+                       SENTRY_AUTH_TOKEN, --env-file, a self-hosted --sentry-url,
+                       or a relay without the integration)
+
+Sentry without a terminal (a token comes from SENTRY_AUTH_TOKEN or --env-file, never a flag):
   --org <slug>         Sentry organization slug
   --project <slug>     Sentry project slug (repeat or comma-separate for several)
   --sentry-url <url>   Self-hosted or regional Sentry URL (default https://sentry.io)
