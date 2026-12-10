@@ -16,17 +16,23 @@ import {
 
 const originalFetch = globalThis.fetch;
 let authenticated = true;
+/** Tokens the license check asked to have replaced. */
+let rejectedTokens: string[] = [];
 
 mock.module("@devintern/auth", () => ({
-  getAuthenticatedUser: async () =>
-    authenticated
+  getAuthenticatedUser: async (_config: unknown, options?: { rejectedAccessToken?: string }) => {
+    if (options?.rejectedAccessToken) rejectedTokens.push(options.rejectedAccessToken);
+    return authenticated
       ? {
           id: "user-1",
           email: "test@example.com",
           createdAt: new Date().toISOString(),
-          accessToken: "test-access-token",
+          accessToken: options?.rejectedAccessToken
+            ? "refreshed-access-token"
+            : "test-access-token",
         }
-      : null,
+      : null;
+  },
 }));
 
 function freshSupabaseConfig() {
@@ -234,7 +240,33 @@ describe("checkLicense entitlement API", () => {
     warnSpy.mockRestore();
   });
 
-  test("does not retry definitive 401 responses", async () => {
+  test("refreshes the session once after a 401 and confirms entitlement", async () => {
+    rejectedTokens = [];
+    const sent: (string | null)[] = [];
+    globalThis.fetch = (async (input, init) => {
+      if (!String(input).includes("/api/license/check")) {
+        return originalFetch(input, init);
+      }
+      sent.push(new Headers(init?.headers).get("authorization"));
+      if (sent.length === 1) {
+        return new Response(JSON.stringify({ reason: "invalid token" }), { status: 401 });
+      }
+      return Response.json({ entitled: true, source: "team-automation" });
+    }) as typeof fetch;
+
+    const { checkLicense } = await import(`../src/index.ts?r401=${Date.now()}`);
+    const result = await checkLicense({
+      productKey: "devintern/code",
+      retryBaseDelayMs: 1,
+      supabaseConfig: freshSupabaseConfig(),
+    });
+
+    expect(result.valid).toBe(true);
+    expect(rejectedTokens).toEqual(["test-access-token"]);
+    expect(sent).toEqual(["Bearer test-access-token", "Bearer refreshed-access-token"]);
+  });
+
+  test("gives up after a second 401", async () => {
     let calls = 0;
     globalThis.fetch = (async (input) => {
       const url = String(input);
@@ -246,21 +278,20 @@ describe("checkLicense entitlement API", () => {
       return new Response(JSON.stringify({ reason: "invalid token" }), { status: 401 });
     }) as typeof fetch;
 
-    const warnSpy = spyOn(console, "warn").mockImplementation(() => {});
-
     const { checkLicense } = await import(`../src/index.ts?d401=${Date.now()}`);
 
     const result = await checkLicense({
       productKey: "devintern/code",
       retryBaseDelayMs: 1,
       supabaseConfig: freshSupabaseConfig(),
+      requireAutomation: true,
+      allowTrial: true,
     });
 
-    expect(calls).toBe(1);
+    expect(calls).toBe(2);
     expect(result.valid).toBe(false);
     expect(result.source).toBe("none");
-
-    warnSpy.mockRestore();
+    expect(result.message).toContain("The license server rejected your session (HTTP 401");
   });
 
   test("returns a server-authoritative Worker Pilot only when explicitly allowed", async () => {
