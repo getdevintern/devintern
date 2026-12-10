@@ -356,6 +356,9 @@ describe("worker init --non-interactive with Jira and no API token", () => {
       summary: "only connecting Jira is left; nothing is broken.",
     });
     expect(doctor.nextSteps.map((s) => s.id)).toEqual(["jira_authorize"]);
+    const query = report.checks.find((check) => check.name === "query");
+    expect(query?.message).toBe("jira ([defaults]): not run (Jira is not connected yet)");
+    expect(query?.hint).toContain("after connecting Jira (`devintern worker connect jira");
   });
 
   test("a Jira Cloud URL alone still waits for the connection", async () => {
