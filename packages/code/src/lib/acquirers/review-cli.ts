@@ -17,6 +17,7 @@ import {
   forwardChildOutput,
   forwardedOutputEnv,
 } from "../observability/child-output";
+import { harnessLogRunEnv } from "../observability/harness-logs";
 import { DASHBOARD_FEEDBACK_ENV, formatMentionArg } from "../review/mention-trigger";
 import type { DashboardFeedbackTrigger, MentionTrigger } from "../review/mention-trigger";
 import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
@@ -208,6 +209,8 @@ export function runResolveConflictsViaCli(
     signal?: AbortSignal;
     /** Harness pinned by `[workspace].conflict_resolution_harness` (skips failover). */
     harnessPin?: string;
+    /** Worker run the resolver's agent transcripts belong to. */
+    runId?: number;
   } = {},
 ): Promise<AutomaticResolveResult> {
   const args = [
@@ -232,6 +235,8 @@ export function runResolveConflictsUrlViaCli(
     harnessPin?: string;
     entrypoint?: string;
     outputStdio?: "inherit" | "ignore";
+    /** Worker run the resolver's agent transcripts belong to. */
+    runId?: number;
   } = {},
 ): Promise<AutomaticResolveResult> {
   return runResolveConflictsViaCli(serializationKey, 0, { ...opts, webUrl });
@@ -251,6 +256,7 @@ function runResolveSubcommand(
     signal?: AbortSignal;
     /** Harness pinned by `[workspace].conflict_resolution_harness` (skips failover). */
     harnessPin?: string;
+    runId?: number;
   },
 ): Promise<AutomaticResolveResult> {
   return runResolveWithFailover(repo, prNumber, extraArgs, opts);
@@ -270,6 +276,7 @@ async function runResolveWithFailover(
     signal?: AbortSignal;
     /** Harness pinned by `[workspace].conflict_resolution_harness` (skips failover). */
     harnessPin?: string;
+    runId?: number;
   },
 ): Promise<AutomaticResolveResult> {
   if (opts.harnessPin) {
@@ -326,6 +333,7 @@ async function runPinnedResolve(
     outputStdio?: "inherit" | "ignore";
     webUrl?: string;
     signal?: AbortSignal;
+    runId?: number;
   },
   harnessPin: string,
 ): Promise<AutomaticResolveResult> {
@@ -380,6 +388,7 @@ function spawnResolveOnce(
     outputStdio?: "inherit" | "ignore";
     webUrl?: string;
     signal?: AbortSignal;
+    runId?: number;
   },
 ): Promise<{ code: number; result: AutomaticResolveResult }> {
   const prUrl = opts.webUrl ?? `https://github.com/${repo}/pull/${prNumber}`;
@@ -410,7 +419,12 @@ function spawnResolveOnce(
     const job = jobMemorySpawn(
       process.execPath,
       [opts.entrypoint ?? process.argv[1], "resolve-conflicts", prUrl, ...extraArgs],
-      { ...(opts.env ?? process.env), DEVINTERN_RESULT_FD: "3", ...forwardedOutputEnv(output) },
+      {
+        ...(opts.env ?? process.env),
+        DEVINTERN_RESULT_FD: "3",
+        ...forwardedOutputEnv(output),
+        ...(opts.runId !== undefined ? harnessLogRunEnv(opts.runId) : {}),
+      },
     );
     const child = spawn(job.command, job.args, {
       detached: true,

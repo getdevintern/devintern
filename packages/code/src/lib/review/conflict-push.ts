@@ -8,6 +8,7 @@
 import type { ChangeRequestInfo } from "./conflict-change-adapter";
 import { postOutcomeComment, successCommentBody } from "./conflict-comments";
 import type { FailureKind } from "./conflict-comments";
+import { CONFLICT_AGENT_LOG } from "./conflict-merge";
 import type { ConflictAgentRunner } from "./conflict-merge";
 import { buildHookFixPrompt } from "./conflict-prompts";
 import { Utils } from "../utils";
@@ -187,6 +188,7 @@ export async function pushWithHookFixLoop(params: {
         buildHookFixPrompt({ branch: params.branch, hookError: push.hookError }),
         params.workDir,
         params.verbose,
+        CONFLICT_AGENT_LOG,
       );
     } catch (error) {
       if (error instanceof Error && error.name === "UsageLimitError") {

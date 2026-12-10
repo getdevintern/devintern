@@ -16,6 +16,7 @@ import {
   runResolveConflictsViaCli,
   teamPrStateCursorSource,
 } from "../src/lib/acquirers/review-polling";
+import type { ResolveConflicts } from "../src/lib/acquirers/base-sync";
 import type {
   AutomaticResolveResult,
   ConditionalResult,
@@ -87,7 +88,7 @@ describe("ReviewPollingAcquirer", () => {
       conflictWindowGraceMs?: number;
       conflictResolution?: ConflictResolutionMode;
       disableResolveConflicts?: boolean;
-      resolveImpl?: (repo: string, prNumber: number) => Promise<AutomaticResolveResult>;
+      resolveImpl?: ResolveConflicts;
       shouldPollFeedback?: () => boolean;
       feedbackFallbackIntervalSeconds?: number;
     } = {},
@@ -903,6 +904,49 @@ describe("ReviewPollingAcquirer", () => {
       expect(queue.getBaseSyncEvent(eventKey)?.status).toBe("completed");
     } finally {
       setSystemTime();
+    }
+  });
+
+  test.each([
+    { name: "the recorded run id", recordingFails: false },
+    { name: "no run id when recording failed", recordingFails: true },
+  ])("base sync hands the resolver $name", async ({ recordingFails }) => {
+    workerState.recordAgentPr({ repo: "acme/widgets", prNumber: 42 });
+    const runStore = new RunStore(dbPath);
+    const createRun = spyOn(runStore, "createRun");
+    if (recordingFails) {
+      createRun.mockImplementation(() => {
+        throw new Error("database is locked");
+      });
+    }
+    const runIds: Array<number | undefined> = [];
+    const { acquirer } = makeAcquirer(
+      {
+        prState: "open",
+        mergeableState: "dirty",
+        headSha: "head1",
+        baseSha: "base1",
+        baseIncluded: false,
+        reviews: [],
+        comments: [],
+      },
+      {
+        runStore,
+        resolveImpl: async (_repo, _n, _expected, runId) => {
+          runIds.push(runId);
+          return { outcome: "clean", message: "merged" };
+        },
+      },
+    );
+    try {
+      await acquirer.tick();
+      await acquirer.waitForBaseSyncs();
+
+      const recorded = runStore.listRuns({ origin: "conflict_resolution" });
+      expect(recorded).toHaveLength(recordingFails ? 0 : 1);
+      expect(runIds).toEqual([recorded[0]?.id]);
+    } finally {
+      runStore.close();
     }
   });
 
