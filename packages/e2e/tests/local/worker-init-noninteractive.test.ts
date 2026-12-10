@@ -19,6 +19,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { startCapabilitiesRelay } from "../../helpers/capabilities-relay";
 import { cliPath } from "../../helpers/fixture-workspace";
 import { checkedCommand } from "../../helpers/process";
 import type { CommandResult } from "../../helpers/process";
@@ -369,7 +370,8 @@ cliTest(
     await withFixture(async (fixture) => {
       // Missing flags, text mode: every missing flag and variable in one line.
       // Jira has a default query (open tickets labeled `devintern`), so
-      // `--task-query` is not among them.
+      // `--task-query` is not among them. The token variables are required
+      // because the fixture's relay offers no Jira sign-in.
       expectInputError(
         fixture,
         await fixture.run(["worker", "init", "--non-interactive", "--tracker", "jira"]),
@@ -499,6 +501,36 @@ cliTest(
     });
   },
   240_000,
+);
+
+cliTest(
+  "worker init --non-interactive: Jira without a token on a relay with Jira sign-in saves the setup and asks to connect (exit 2)",
+  async () => {
+    const relay = startCapabilitiesRelay(false, true);
+    try {
+      await withFixture(async (fixture) => {
+        const result = await fixture.run(
+          ["worker", "init", "--non-interactive", "--tracker", "jira", "--repo-from-cwd", "--json"],
+          { env: { WORKER_RELAY_URL: relay.url } },
+        );
+        expect(result.exitCode, result.stdout + result.stderr).toBe(2);
+        expectNoStackTrace(result);
+        const report = parseReport(result.stdout);
+        expect(report).toMatchObject({ result: "action_required", tracker: "jira" });
+        expect(report.error).toBeUndefined();
+        expect(report.checks.find((check) => check.name === "credentials")).toMatchObject({
+          status: "action",
+          message: "jira ([defaults]): Jira is not connected yet",
+        });
+        const step = report.nextSteps.find((entry) => entry.id === "jira_authorize");
+        expect(step?.command).toStartWith("devintern worker connect jira");
+        expect(fixture.config().defaults).toMatchObject({ tracker: "jira" });
+      });
+    } finally {
+      await relay.cleanup();
+    }
+  },
+  120_000,
 );
 
 cliTest(
