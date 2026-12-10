@@ -23,6 +23,8 @@ import { runHarnessForRecording } from "../worker/failover";
 import type { TaskTrackerClient } from "../trackers/client";
 import type { WorkerReloadRegistry } from "./worker-runtime";
 import { manageMentionSweeps } from "./mention-sweep-manager";
+import { explicitGitHubToken } from "@devintern/task-trackers";
+import { hasGitHubCredential } from "../code-host/github/auth";
 
 type FleetGitHubClient = import("../code-host/github/reviews").GitHubReviewsClient;
 type AutoMergeWatcherAcquirer = import("../acquirers/auto-merge-watcher").AutoMergeWatcherAcquirer;
@@ -96,20 +98,31 @@ export type RelayTaskSourceRuntime = Pick<
 >;
 
 /**
- * Resolve the GitHub credential used for events in one workspace repository.
- *
- * Uses the same credentials as the follow-up runs that push to the PR
+ * The environment whose GitHub credential events in one workspace repository
+ * use: the same one as the follow-up runs that push to the PR
  * ({@link buildFleetEventEnv}), so API calls read PRs with the account that
  * pushed them.
+ */
+export function fleetGitHubEnvForRepo(
+  config: WorkspaceConfig,
+  workspaceDir: string,
+  slug: string,
+): Record<string, string | undefined> {
+  const repo = findRepoBySlug(config, slug);
+  if (!repo) return { ...process.env, DEVINTERN_WORKSPACE_DIR: workspaceDir };
+  return buildFleetEventEnv(config, repo, workspaceDir);
+}
+
+/**
+ * The configured `GITHUB_TOKEN` for events in one workspace repository;
+ * undefined when it relies on a stored OAuth connection or has nothing.
  */
 export function fleetGitHubTokenForRepo(
   config: WorkspaceConfig,
   workspaceDir: string,
   slug: string,
 ): string | undefined {
-  const repo = findRepoBySlug(config, slug);
-  if (!repo) return process.env.GITHUB_TOKEN;
-  return buildFleetEventEnv(config, repo, workspaceDir).GITHUB_TOKEN;
+  return explicitGitHubToken(fleetGitHubEnvForRepo(config, workspaceDir, slug));
 }
 
 function findRepoBySlug(config: WorkspaceConfig, slug: string) {
@@ -170,7 +183,12 @@ export function createFleetGitHubClientResolver(
     const token = fleetGitHubTokenForRepo(config, workspaceDir, slug);
     const cached = clients.get(slug);
     if (cached && cached.token === token) return cached.client;
-    const client = new Client({ authMode: usesHostedApp ? "token-only" : "app-first", token });
+    // Without a configured token the client resolves the OAuth connection per request.
+    const client = new Client({
+      authMode: usesHostedApp ? "token-only" : "app-first",
+      token,
+      ...(token ? {} : { env: fleetGitHubEnvForRepo(config, workspaceDir, slug) }),
+    });
     clients.set(slug, { token, client });
     return client;
   };
@@ -187,9 +205,9 @@ function hasFleetGitHubCredentials(
     (process.env.GITHUB_APP_PRIVATE_KEY_PATH || process.env.GITHUB_APP_PRIVATE_KEY_BASE64),
   );
   return (
-    Boolean(process.env.GITHUB_TOKEN) ||
+    hasGitHubCredential({ ...process.env, DEVINTERN_WORKSPACE_DIR: workspaceDir }) ||
     (!usesHostedApp && hasCustomAppCredentials) ||
-    slugs.some((slug) => Boolean(fleetGitHubTokenForRepo(config, workspaceDir, slug)))
+    slugs.some((slug) => hasGitHubCredential(fleetGitHubEnvForRepo(config, workspaceDir, slug)))
   );
 }
 

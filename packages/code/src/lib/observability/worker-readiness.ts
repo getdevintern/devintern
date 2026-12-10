@@ -75,6 +75,7 @@ import type { CiPermissionDoctorDeps } from "./ci-permission-readiness";
 import { gitPushDryRun, readRepoPermissions } from "./repo-push-probe";
 import { repoFailureHint } from "./github-token-readiness";
 import type { PushProbeOutcome } from "./repo-push-probe";
+import { githubTokenEnv } from "../code-host/github/auth";
 
 type Env = Record<string, string | undefined>;
 
@@ -294,8 +295,10 @@ export function createDefaultRepoAccessCheck(
     probes.pushDryRun ??
     ((remote: string, env: Env, ms: number) =>
       gitPushDryRun(remote, (args) => gitCredentialEnv(args, gitProbeEnv(env)), ms));
-  return async (repo, env) => {
+  return async (repo, repoEnv) => {
     const slug = gitHubSlugFromRemote(repo.remote);
+    // Probe with the stored GitHub connection when no GITHUB_TOKEN is set.
+    const env = slug ? await githubTokenEnv(repoEnv) : repoEnv;
     const token = env.GITHUB_TOKEN;
     if (slug && token) {
       // In parallel: the caller bounds the whole check with one timeout.
@@ -698,7 +701,12 @@ async function collectConfigScopedChecks(
       continue;
     }
     try {
-      const env: Env = { ...processEnv, ...buildRepoCredentialEnv(repo, workspaceDir) };
+      const env: Env = {
+        ...processEnv,
+        ...buildRepoCredentialEnv(repo, workspaceDir),
+        DEVINTERN_WORKSPACE_DIR: workspaceDir,
+        DEVINTERN_WORKSPACE_REPO: repo.name,
+      };
       const result = await withTimeout(checkRepoAccess(repo, env), timeoutMs, "repository check");
       checks.push(
         result.ok

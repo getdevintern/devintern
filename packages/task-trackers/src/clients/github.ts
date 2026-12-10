@@ -92,8 +92,14 @@ function describeTimeout(error: unknown, method: string, endpoint: string, ms: n
   return new Error(`GitHub API request timed out after ${ms / 1000}s (${method} ${path})`);
 }
 
+/**
+ * A fixed token, or a getter called before every request so a token that
+ * expires (a GitHub user token) is refreshed right before use.
+ */
+export type GitHubClientToken = string | (() => Promise<string>);
+
 export class GitHubClient {
-  private token: string;
+  private token: GitHubClientToken;
   private owner: string;
   private repo: string;
   private baseUrl = "https://api.github.com";
@@ -104,10 +110,15 @@ export class GitHubClient {
   /**
    * Create a GitHub REST API client for a single repository.
    *
-   * @param config - PAT and target `owner`/`repo`; `requestTimeoutMs`
+   * @param config - Token and target `owner`/`repo`; `requestTimeoutMs`
    *   bounds each request (default {@link GITHUB_REQUEST_TIMEOUT_MS}).
    */
-  constructor(config: { token: string; owner: string; repo: string; requestTimeoutMs?: number }) {
+  constructor(config: {
+    token: GitHubClientToken;
+    owner: string;
+    repo: string;
+    requestTimeoutMs?: number;
+  }) {
     this.token = config.token;
     this.owner = config.owner;
     this.repo = config.repo;
@@ -151,8 +162,9 @@ export class GitHubClient {
     body?: Record<string, unknown>,
   ): Promise<Response> {
     const url = `${this.baseUrl}${endpoint}`;
+    const token = typeof this.token === "string" ? this.token : await this.token();
     const headers: Record<string, string> = {
-      Authorization: `Bearer ${this.token}`,
+      Authorization: `Bearer ${token}`,
       Accept: "application/vnd.github+json",
       "X-GitHub-Api-Version": "2022-11-28",
     };

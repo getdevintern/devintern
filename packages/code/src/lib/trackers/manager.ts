@@ -26,6 +26,7 @@ import { resolveLinearAuthForApi } from "./linear/auth";
 import { LinearTaskTrackerClient } from "./linear/linear-task-tracker-client";
 import { MarkdownTaskTrackerClient } from "./markdown/markdown-task-tracker-client";
 import { TrelloTaskTrackerClient } from "./trello/trello-task-tracker-client";
+import { githubClientToken, resolveGitHubAuthForApi } from "../code-host/github/auth";
 
 /** Env var names each tracker reads its configuration/credentials from. */
 const TRACKER_ENV_KEYS: Record<string, string[]> = {
@@ -135,10 +136,10 @@ export function createTrackerClient(
     }
 
     case "github": {
-      const token = env.GITHUB_TOKEN;
+      const auth = resolveGitHubAuthForApi(env);
       const repoValue = env.GITHUB_REPO;
 
-      if (!token || !repoValue) {
+      if (!auth || !repoValue) {
         throw new Error(
           "Missing required GitHub credentials. Set GITHUB_TOKEN and GITHUB_REPO (owner/repo) environment variables.",
         );
@@ -154,7 +155,7 @@ export function createTrackerClient(
         .map((label) => label.trim())
         .filter(Boolean);
 
-      return new GitHubTaskTrackerClient(token, owner, repo, { statusLabels });
+      return new GitHubTaskTrackerClient(githubClientToken(auth), owner, repo, { statusLabels });
     }
 
     case "gitlab": {

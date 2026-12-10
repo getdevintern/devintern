@@ -44,6 +44,7 @@ import { PrHeadMovedError, WorktreeBusyError } from "../worker/usage-limit-proto
 import { restoreWorktreeGitIdentity, setWorktreeGitIdentity } from "../utils/worktree-setup";
 import type { GitIdentityRestore } from "../utils/worktree-setup";
 import { isCommitAlreadyComplete, runAgentHarnessToFixGitHook } from "../agent/git-hook-fixer";
+import { withAgentGitHubToken } from "../code-host/github/auth";
 
 export interface AddressReviewOptions {
   noPush?: boolean;
@@ -176,18 +177,20 @@ export async function runAgent(
       });
       const echoAgent = shouldEchoAgentOutput(logSink !== undefined);
 
-      const { child: agent, cleanup: sandboxCleanup } = await spawnAgent({
-        resolvedPath,
-        args: agentArgs,
-        spawnOptions: {
-          cwd: workDir,
-          stdio: HEADLESS_AGENT_STDIO,
-          env: harnessSpawnEnv(agentEnv),
-        },
-        sandbox: await getSandbox(harness.name),
-        policy: agentSandboxPolicy(),
-        sink: logSink,
-      });
+      const { child: agent, cleanup: sandboxCleanup } = await spawnAgent(
+        await withAgentGitHubToken({
+          resolvedPath,
+          args: agentArgs,
+          spawnOptions: {
+            cwd: workDir,
+            stdio: HEADLESS_AGENT_STDIO,
+            env: harnessSpawnEnv(agentEnv),
+          },
+          sandbox: await getSandbox(harness.name),
+          policy: agentSandboxPolicy(),
+          sink: logSink,
+        }),
+      );
 
       const stopOnUsageLimit = (): void => {
         if (usageLimited) return;

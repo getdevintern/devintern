@@ -41,6 +41,7 @@ import {
 import { withTimeout } from "./polled-sources";
 import type { PolledSource } from "./polled-sources";
 import type { ReadinessCheck } from "./readiness";
+import { githubTokenEnv } from "../code-host/github/auth";
 
 type Env = Record<string, string | undefined>;
 
@@ -61,9 +62,10 @@ async function probeTrackerCredentials(tracker: string, env: Env): Promise<void>
     await probeJiraOAuth(jira);
     return;
   }
+  const probeEnv = tracker === "github" ? await githubTokenEnv(env) : env;
   await defaultProbe(
     tracker,
-    Object.fromEntries(Object.entries(env).filter((e): e is [string, string] => !!e[1])),
+    Object.fromEntries(Object.entries(probeEnv).filter((e): e is [string, string] => !!e[1])),
   );
 }
 

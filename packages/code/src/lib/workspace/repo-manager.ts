@@ -76,8 +76,12 @@ export class RepoManager {
   private rememberGitEnv(repo: RepoConfig): void {
     try {
       const env = pickGitCredentialEnv(buildRepoCredentialEnv(repo, this.workspaceDir));
-      if (Object.keys(env).length > 0) this.gitEnvs.set(repo.name, env);
-      else this.gitEnvs.delete(repo.name);
+      // Without a repo token, name the repo so its OAuth connection is found.
+      const context = {
+        DEVINTERN_WORKSPACE_DIR: this.workspaceDir,
+        DEVINTERN_WORKSPACE_REPO: repo.name,
+      };
+      this.gitEnvs.set(repo.name, { ...env, ...context });
     } catch {
       // An unreadable env file leaves git on the process environment.
     }

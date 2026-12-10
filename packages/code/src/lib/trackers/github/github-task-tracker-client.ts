@@ -13,7 +13,7 @@ import { transitionIssueStatus } from "../shared/issue-status-policy";
  */
 
 import { fetchWithPinnedAuth, GitHubClient } from "@devintern/task-trackers";
-import type { GitHubIssue, PullRequestLink } from "@devintern/task-trackers";
+import type { GitHubClientToken, GitHubIssue, PullRequestLink } from "@devintern/task-trackers";
 import type {
   Comment,
   DetailedRelatedIssue,
@@ -65,13 +65,18 @@ export function parseGitHubIssueReference(value: string): string | null {
 
 export class GitHubTaskTrackerClient implements TaskTrackerClient {
   private githubClient: GitHubClient;
-  private token: string;
+  private token: GitHubClientToken;
   /** Mutually exclusive status label names swapped on transition. */
   private statusLabels: string[];
   /** `owner/repo` of the configured issues repository. */
   private repoSlug: string;
 
-  constructor(token: string, owner: string, repo: string, options?: { statusLabels?: string[] }) {
+  constructor(
+    token: GitHubClientToken,
+    owner: string,
+    repo: string,
+    options?: { statusLabels?: string[] },
+  ) {
     this.token = token;
     this.repoSlug = `${owner}/${repo}`;
     this.githubClient = new GitHubClient({ token, owner, repo });
@@ -243,10 +248,11 @@ export class GitHubTaskTrackerClient implements TaskTrackerClient {
       const target = resolveAttachmentPath(outputDir, path.basename(new URL(url).pathname));
       if (!target || result.has(target.filename)) continue;
       try {
+        const token = typeof this.token === "string" ? this.token : await this.token();
         // Uploads redirect to signed storage URLs, which must not see the token.
         const response = await fetchWithPinnedAuth(
           url,
-          { Authorization: `Bearer ${this.token}` },
+          { Authorization: `Bearer ${token}` },
           (hop) =>
             hop.protocol === "https:" &&
             (hop.hostname === "github.com" || hop.hostname === "user-images.githubusercontent.com"),

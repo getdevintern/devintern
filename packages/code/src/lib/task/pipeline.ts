@@ -83,6 +83,7 @@ import { handleTaskFailure } from "./task-failure";
 import { resolveRunIdentity } from "./run-identity";
 import { runTaskSteps } from "./step-runner";
 import type { TaskStep } from "./step-runner";
+import { hasGitHubCredential } from "../code-host/github/auth";
 
 /** Inputs for {@link runFeasibilityCheck}. */
 interface FeasibilityCheckInput {
@@ -219,7 +220,7 @@ async function runImplementation(input: ImplementationInput): Promise<void> {
 
   // Get GitHub App author info for commits if configured
   let gitAuthor: { name: string; email: string } | undefined;
-  if (options.git && options.autoCommit && !process.env.GITHUB_TOKEN) {
+  if (options.git && options.autoCommit && !hasGitHubCredential()) {
     const githubAppAuth = GitHubAppAuth.fromEnvironment();
     if (githubAppAuth) {
       try {

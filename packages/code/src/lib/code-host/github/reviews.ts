@@ -18,43 +18,11 @@ import type {
   WorkflowRunSummary,
   CreateReviewCommentOptions,
 } from "./reviews-types";
+import { selectReviewsCredential } from "./reviews-auth";
+import type { ReviewsClientConfig, ReviewsCredential } from "./reviews-auth";
 
-export interface ReviewsClientConfig {
-  token?: string;
-  appAuth?: GitHubAppAuth;
-  /**
-   * Authentication policy for GitHub API calls.
-   *
-   * - `token-only`: hosted-relay workspaces. The central App receives events,
-   *   while the local `GITHUB_TOKEN` fetches and mutates GitHub data.
-   * - `app-first`: direct/self-hosted webhook installations, where the
-   *   customer-owned App identity is needed for mention matching.
-   * - `token-first`: interactive/default CLI behavior, preserving App auth as
-   *   a backwards-compatible fallback when no token is configured.
-   */
-  authMode?: GitHubAuthMode;
-  /**
-   * Prefer GitHub App auth over a personal access token when both are
-   * available. Used by the webhook server so the bot identity resolves
-   * (`slug[bot]`), which is required for @mention matching and bot-attributed
-   * commits. Default behavior (CLI) keeps the token taking precedence.
-   */
-  preferAppAuth?: boolean;
-}
-
-export type GitHubAuthMode = "token-only" | "token-first" | "app-first";
-
-/** Internal subprocess override set by relay-backed workspace workers. */
-export const GITHUB_AUTH_MODE_ENV = "DEVINTERN_GITHUB_AUTH_MODE";
-
-/** Resolve the internal auth-mode override, falling back to the caller's mode. */
-export function resolveGitHubAuthMode(fallback: GitHubAuthMode): GitHubAuthMode {
-  const configured = process.env[GITHUB_AUTH_MODE_ENV];
-  if (configured === "token-only" || configured === "token-first" || configured === "app-first") {
-    return configured;
-  }
-  return fallback;
-}
+export { GITHUB_AUTH_MODE_ENV, resolveGitHubAuthMode } from "./reviews-auth";
+export type { GitHubAuthMode, ReviewsClientConfig } from "./reviews-auth";
 
 /**
  * Client for interacting with GitHub's PR review APIs.
@@ -62,41 +30,20 @@ export function resolveGitHubAuthMode(fallback: GitHubAuthMode): GitHubAuthMode 
 export class GitHubReviewsClient {
   private baseUrl = "https://api.github.com";
   private token?: string;
+  private oauth?: ReviewsCredential["oauth"];
   private appAuth?: GitHubAppAuth;
 
   /**
    * Create a GitHub reviews API client.
    *
-   * @param config - Optional PAT or GitHub App auth (falls back to env)
+   * @param config - Optional PAT or GitHub App auth (falls back to `GITHUB_TOKEN`,
+   *   then the stored OAuth connection)
    */
   constructor(config: ReviewsClientConfig = {}) {
-    const authMode =
-      config.authMode ?? resolveGitHubAuthMode(config.preferAppAuth ? "app-first" : "token-first");
-
-    if (authMode === "token-only") {
-      this.token = config.token || process.env.GITHUB_TOKEN;
-      return;
-    }
-
-    if (authMode === "app-first") {
-      // App-first: use GitHub App auth when available, falling back to a token
-      // only if no App credentials are configured. The two are kept mutually
-      // exclusive so getToken() routes through the App.
-      this.appAuth = config.appAuth ?? GitHubAppAuth.fromEnvironment() ?? undefined;
-      if (!this.appAuth) {
-        this.token = config.token || process.env.GITHUB_TOKEN;
-      }
-      return;
-    }
-
-    // Default (token-first) behavior.
-    this.token = config.token || process.env.GITHUB_TOKEN;
-    this.appAuth = config.appAuth;
-
-    // Try to initialize app auth from environment if no token provided
-    if (!this.token && !this.appAuth) {
-      this.appAuth = GitHubAppAuth.fromEnvironment() ?? undefined;
-    }
+    const { token, oauth, appAuth } = selectReviewsCredential(config);
+    this.token = token;
+    this.oauth = oauth;
+    this.appAuth = appAuth;
   }
 
   /**
@@ -110,6 +57,10 @@ export class GitHubReviewsClient {
   async getToken(owner: string, repo: string): Promise<string> {
     if (this.token) {
       return this.token;
+    }
+
+    if (this.oauth) {
+      return await this.oauth.getToken();
     }
 
     if (this.appAuth) {

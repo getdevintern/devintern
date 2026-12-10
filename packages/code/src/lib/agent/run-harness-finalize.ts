@@ -66,6 +66,7 @@ import { describeMissingStackBase, ensureStackBase } from "./stack-base-guard";
 import type { RunStackDeps } from "../dependencies/stack-run";
 import { recordDeliveredHead } from "./run-delivery-head";
 import { postDeliverySummary, willPostTicketComment } from "./run-delivery-summary-comment";
+import { withAgentGitHubToken } from "../code-host/github/auth";
 
 type GitHelpers = ReturnType<typeof createGitHelpers>;
 
@@ -173,20 +174,22 @@ async function implementPlan(
     effort: resolveAgentEffort(),
   });
   const spawnArgs = [...args, ...buildPromptArgs(ctx.harness, prompt)];
-  const { child, cleanup } = await spawnAgent({
-    resolvedPath,
-    args: spawnArgs,
-    spawnOptions: { stdio: ["ignore", "pipe", "pipe"], env: harnessSpawnEnv(agentEnv) },
-    sandbox: await getSandbox(ctx.harness.name),
-    policy: agentSandboxPolicy(),
-    sink: createHarnessLogSink({
-      harness: ctx.harness,
-      label: "plan-retry",
-      taskKey,
-      cwd: process.cwd(),
-      command: [resolvedPath, ...spawnArgs],
+  const { child, cleanup } = await spawnAgent(
+    await withAgentGitHubToken({
+      resolvedPath,
+      args: spawnArgs,
+      spawnOptions: { stdio: ["ignore", "pipe", "pipe"], env: harnessSpawnEnv(agentEnv) },
+      sandbox: await getSandbox(ctx.harness.name),
+      policy: agentSandboxPolicy(),
+      sink: createHarnessLogSink({
+        harness: ctx.harness,
+        label: "plan-retry",
+        taskKey,
+        cwd: process.cwd(),
+        command: [resolvedPath, ...spawnArgs],
+      }),
     }),
-  });
+  );
 
   const output = await new Promise<string | undefined>((resolve) => {
     let stdout = "";

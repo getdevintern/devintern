@@ -8,7 +8,7 @@
 import { z } from "zod";
 
 import { singleLineText, untrustedContentBlock } from "../prompts/untrusted-content";
-import { resolveGitHubCliCredentials } from "../workspace/github-cli-credentials";
+import { resolveGitHubCliCredentialsForCall } from "../workspace/github-cli-credentials";
 
 /** Trigger kind that asks for a conformance review of one task. */
 export const CONFORMANCE_REVIEW_TRIGGER = "conformance_review";
@@ -249,7 +249,7 @@ const spawnGh: GhRunner = async (args, env) => {
  */
 export function createGhDiffFetcher(workspaceDir: string, run: GhRunner = spawnGh): DiffFetcher {
   return async ({ prUrl, repo, team }) => {
-    const credentials = resolveGitHubCliCredentials(workspaceDir, repo, team);
+    const credentials = await resolveGitHubCliCredentialsForCall(workspaceDir, repo, team);
     const env = { ...credentials.env, GH_PAGER: "", NO_COLOR: "1" };
     const { code, stdout, stderr } = await run(["pr", "diff", prUrl], env);
     if (code === 0) return stdout;

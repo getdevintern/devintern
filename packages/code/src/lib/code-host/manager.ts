@@ -16,17 +16,22 @@ import {
 } from "./shared";
 import type { PRInfo, PRResult } from "./shared";
 import type { StackPrSnapshot } from "../dependencies/stack-maintainer";
+import { GitHubReauthRequiredError } from "@devintern/task-trackers";
+import type { GitHubAuth } from "@devintern/task-trackers";
+import { resolveGitHubAuthForApi } from "./github/auth";
 
 export class PRManager {
   private githubClient?: GitHubPRClient;
+  private githubOAuth?: Extract<GitHubAuth, { kind: "oauth" }>;
   private githubAppAuth?: GitHubAppAuth;
 
-  /** Initialize GitHub clients from environment (PAT preferred over App auth). */
+  /** Initialize GitHub auth from environment: token, then OAuth connection, then App. */
   constructor() {
-    // Initialize GitHub client - prefer personal token over App auth
-    const githubToken = process.env.GITHUB_TOKEN;
-    if (githubToken) {
-      this.githubClient = new GitHubPRClient(githubToken);
+    const auth = resolveGitHubAuthForApi();
+    if (auth?.kind === "token") {
+      this.githubClient = new GitHubPRClient(auth.token);
+    } else if (auth) {
+      this.githubOAuth = auth;
     } else {
       // Try GitHub App authentication
       const appAuth = GitHubAppAuth.fromEnvironment();
@@ -252,8 +257,10 @@ export class PRManager {
    */
   private async githubClientFor(repository: string): Promise<GitHubPRClient | undefined> {
     if (this.githubClient) return this.githubClient;
-    if (!this.githubAppAuth) return undefined;
+    if (!this.githubOAuth && !this.githubAppAuth) return undefined;
     try {
+      if (this.githubOAuth) return new GitHubPRClient(await this.githubOAuth.getToken());
+      if (!this.githubAppAuth) return undefined;
       const [owner, repo] = repository.split("/");
       if (!owner || !repo) return undefined;
       const token = await this.githubAppAuth.getTokenForRepository(owner, repo);
@@ -285,6 +292,20 @@ export class PRManager {
       // Use existing client with personal token
       if (this.githubClient) {
         return await this.githubClient.createPullRequest(prInfo);
+      }
+
+      // The token is resolved per call: user tokens expire.
+      if (this.githubOAuth) {
+        try {
+          const client = new GitHubPRClient(await this.githubOAuth.getToken());
+          return await client.createPullRequest(prInfo);
+        } catch (error) {
+          return {
+            success: false,
+            ...(error instanceof GitHubReauthRequiredError ? { permanent: true } : {}),
+            message: (error as Error).message,
+          };
+        }
       }
 
       // Use GitHub App authentication

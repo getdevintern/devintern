@@ -1,0 +1,98 @@
+/**
+ * GitHub user token store: `<workspace>/credentials/github.json`, or
+ * `github-<team>.json` for a team-scoped connection. Owner-only files, written
+ * atomically under a per-credential lock (see `../credential-store`).
+ */
+
+import { readFileSync } from "node:fs";
+
+import {
+  credentialFilePath,
+  withCredentialLock,
+  writeCredentialFile,
+} from "../credential-store/index.ts";
+
+/** Contents of one stored GitHub App user authorization. */
+export interface GitHubOAuthCredential {
+  version: 1;
+  /** `ghu_` user access token; lasts 8 hours. */
+  accessToken: string;
+  /** `ghr_` refresh token; rotates on every refresh. */
+  refreshToken: string;
+  /** Access token expiry, epoch milliseconds. */
+  expiresAt: number;
+  /** Refresh token expiry, epoch milliseconds, when GitHub reported it. */
+  refreshTokenExpiresAt?: number;
+  /** GitHub user that authorized; PRs, comments and commits appear as it. */
+  userId: number;
+  login: string;
+  /** GitHub App the tokens belong to. */
+  clientId: string;
+  /** `state` of the authorization that created it, so a waiting command can recognise its own. */
+  authorizationState?: string;
+  /** GitHub rejected the refresh token; the user has to connect again. */
+  needsReauth?: boolean;
+}
+
+/** Which stored credential: a workspace, and optionally one of its teams. */
+export interface GitHubCredentialScope {
+  workspaceDir: string;
+  team?: string;
+}
+
+/**
+ * Path of the credential file for a scope.
+ *
+ * @throws When the team name cannot be used as a file name
+ */
+export function githubOAuthCredentialPath(scope: GitHubCredentialScope): string {
+  return credentialFilePath("GitHub", scope);
+}
+
+const REQUIRED_STRINGS = ["accessToken", "refreshToken", "login", "clientId"];
+
+function parseCredential(value: unknown): GitHubOAuthCredential | null {
+  if (typeof value !== "object" || value === null) return null;
+  const data = value as Record<string, unknown>;
+  if (data.version !== 1 || typeof data.expiresAt !== "number") return null;
+  if (typeof data.userId !== "number") return null;
+  if (REQUIRED_STRINGS.some((key) => typeof data[key] !== "string")) return null;
+  return data as unknown as GitHubOAuthCredential;
+}
+
+/** The stored credential, or null when there is none or it cannot be read. */
+export function loadGitHubOAuthCredential(
+  scope: GitHubCredentialScope,
+): GitHubOAuthCredential | null {
+  try {
+    return parseCredential(JSON.parse(readFileSync(githubOAuthCredentialPath(scope), "utf8")));
+  } catch {
+    return null;
+  }
+}
+
+/** Atomic owner-only write (temp file + rename). Call only while holding the lock. */
+export function writeGitHubOAuthCredential(
+  credential: GitHubOAuthCredential,
+  scope: GitHubCredentialScope,
+): void {
+  writeCredentialFile(githubOAuthCredentialPath(scope), credential);
+}
+
+/** Run `fn` while holding the cross-process lock for one credential file. */
+export async function withGitHubCredentialLock<T>(
+  scope: GitHubCredentialScope,
+  fn: () => Promise<T>,
+): Promise<T> {
+  return withCredentialLock("GitHub", githubOAuthCredentialPath(scope), fn);
+}
+
+/** Store a credential (mode 0600, atomic, under the lock). */
+export async function saveGitHubOAuthCredential(
+  credential: GitHubOAuthCredential,
+  scope: GitHubCredentialScope,
+): Promise<void> {
+  await withGitHubCredentialLock(scope, async () => {
+    writeGitHubOAuthCredential(credential, scope);
+  });
+}
