@@ -10,6 +10,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
+import { configuredSandboxName } from "../agent/sandbox";
 import { stripAnsi } from "../observability/worker-logs";
 
 /** Upper bound on the length of an excerpt built from failure markers. */
@@ -43,8 +44,13 @@ const MARKER_GROUPS: FailureMarker[][] = [
     { pattern: /\(fail\)|✗/, before: 12, after: 2 },
     // TypeScript diagnostics.
     { pattern: /\berror TS\d+/, before: 0, after: 3 },
-    // oxlint diagnostics, and ESLint-style `12:3  error  …` rows.
-    { pattern: /^(?:\S+: )?\s*× |\b\d+:\d+\s+error\s/, before: 1, after: 8 },
+    // oxlint diagnostic headers (`×`, or `x rule(name):` when piped), its
+    // one-line `file:1:1: error` form, and ESLint-style `12:3  error  …` rows.
+    {
+      pattern: /^(?:\S+: )?\s*(?:× |x [\w@/-]+\([\w@/-]+\):)|\b\d+:\d+:?\s+error\s/,
+      before: 1,
+      after: 8,
+    },
     // Turborepo's report of a failed task.
     {
       pattern: /command .*exited \([1-9]\d*\)|\bERROR\b.*\bfailed\b|\bFailed:\s+\S/,
@@ -133,13 +139,15 @@ export function hookErrorExcerpt(hookError: string): string {
 /**
  * Call `run` with the full hook output saved to a private temp file, so the
  * agent can read what the excerpt left out instead of re-running every check.
- * The path is `undefined` when the file cannot be written; the file is removed
- * once `run` settles.
+ * The path is `undefined` when the file cannot be written, or under the docker
+ * sandbox, which does not mount the host temp dir. The file is removed once
+ * `run` settles.
  */
 export async function withHookOutputFile<T>(
   hookError: string,
   run: (outputPath: string | undefined) => Promise<T>,
 ): Promise<T> {
+  if (configuredSandboxName() === "docker") return run(undefined);
   let dir: string | undefined;
   let outputPath: string | undefined;
   try {

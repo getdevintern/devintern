@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "fs";
+import { setSandboxOverride } from "../src/lib/agent/sandbox";
 import {
   buildHookFixPrompt,
   buildReplayedResolutionFixPrompt,
@@ -88,6 +89,31 @@ describe("hookErrorExcerpt", () => {
     expect(hookErrorExcerpt(longHookOutput([line]))).toContain(line);
   });
 
+  // Copied from piped `oxlint` runs: the default report, and the one-line
+  // report it prints when it detects a coding agent.
+  test.each([
+    [
+      "default",
+      [
+        "  x eslint(no-debugger): `debugger` statement is not allowed",
+        "   ,-[a.ts:1:1]",
+        " 1 | debugger;",
+        "   : ^^^^^^^^^",
+        "   `----",
+        "  help: Remove the debugger statement",
+      ],
+    ],
+    [
+      "one-line",
+      [
+        "a.ts:1:1: error eslint(no-debugger): `debugger` statement is not allowed help: Remove the debugger statement",
+      ],
+    ],
+  ])("keeps an early piped oxlint diagnostic (%s format)", (_format, diagnostic) => {
+    const excerpt = hookErrorExcerpt(longHookOutput(diagnostic));
+    for (const line of diagnostic) expect(excerpt).toContain(line);
+  });
+
   test("strips terminal colors before matching", () => {
     const excerpt = hookErrorExcerpt(longHookOutput(["\u001b[31m(fail)\u001b[0m colored"]));
     expect(excerpt).toContain("(fail) colored");
@@ -117,5 +143,14 @@ describe("withHookOutputFile", () => {
       return file as string;
     });
     expect(existsSync(path)).toBe(false);
+  });
+
+  test("offers no file under the docker sandbox, which cannot read it", async () => {
+    setSandboxOverride("docker");
+    try {
+      expect(await withHookOutputFile("output", async (file) => file)).toBeUndefined();
+    } finally {
+      setSandboxOverride(undefined);
+    }
   });
 });
