@@ -170,6 +170,46 @@ export async function headAdvancedDuringRun(ctx: FinalizeContext): Promise<boole
   return current !== undefined && current !== ctx.headBeforeRun;
 }
 
+/**
+ * Whether the agent moved `HEAD` only onto commits another remote branch
+ * already holds, committing nothing of its own: it checked out or
+ * fast-forwarded to existing work, such as a pull request it was asked to
+ * verify. Delivering that `HEAD` would open a second PR carrying the other
+ * branch's commits.
+ *
+ * Fetches `origin` first (best effort) so a branch the agent fetched without a
+ * tracking ref is still known. The run's own branch on `origin` does not
+ * count: commits the agent pushed there are its own work.
+ *
+ * @param ctx - Delivery context carrying the pre-run `HEAD`
+ */
+export async function headMovedOntoExistingWork(ctx: FinalizeContext): Promise<boolean> {
+  if (!ctx.headBeforeRun) return false;
+  const branch = await Utils.getCurrentBranch();
+  if (!branch) return false;
+  await Utils.executeGitCommand(["fetch", "--quiet", "origin"], {
+    timeoutMs: 60_000,
+    env: { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "Never" },
+  });
+  const own = await Utils.executeGitCommand([
+    "rev-list",
+    "--count",
+    "HEAD",
+    "--not",
+    ctx.headBeforeRun,
+    `--exclude=origin/${branch}`,
+    "--remotes=origin",
+  ]);
+  const borrowed = own.success && own.output.trim() === "0";
+  if (borrowed) {
+    console.log(
+      "ℹ️  The agent moved the branch onto commits another remote branch already has and " +
+        "committed nothing of its own; they are not delivered as this run's work",
+    );
+  }
+  return borrowed;
+}
+
 export function createGitHelpers(ctx: FinalizeContext) {
   const {
     harness,

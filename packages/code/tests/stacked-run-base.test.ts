@@ -426,6 +426,85 @@ describe("stacked run whose agent committed its own work before the base merged"
   });
 });
 
+describe("a run whose agent moved its branch onto another branch's commits", () => {
+  let fx: Fixture;
+  const originals = {
+    executeGitCommand: Utils.executeGitCommand,
+    commitChanges: Utils.commitChanges,
+    isProtectedBranch: Utils.isProtectedBranch,
+    getCurrentBranch: Utils.getCurrentBranch,
+  };
+  const savedOptions = runContext.options;
+  beforeEach(() => {
+    fx = new Fixture();
+    // Someone else's PR branch, cut from feature/a, already on origin.
+    git(fx.work, "checkout", "--quiet", "-b", "feature/c", "feature/a");
+    fx.commit(fx.work, "c.txt", "c1\n", "c1");
+    git(fx.work, "push", "--quiet", "origin", "feature/c");
+    // The run started at feature/a with nothing done yet.
+    git(fx.run, "checkout", "--quiet", "--", ".");
+    git(fx.run, "reset", "--quiet", "--hard", fx.aHead);
+    Utils.executeGitCommand = (args, options) =>
+      originals.executeGitCommand(args, {
+        ...options,
+        cwd: options?.cwd ?? fx.run,
+        env: { HOME: fx.run, ...GIT_ENV, ...options?.env },
+      });
+    Utils.commitChanges = (key, summary, options) =>
+      originals.commitChanges(key, summary, { ...options, cwd: options?.cwd ?? fx.run });
+    Utils.isProtectedBranch = async (branch?: string) => branch === "main";
+    Utils.getCurrentBranch = async () => git(fx.run, "rev-parse", "--abbrev-ref", "HEAD");
+    runContext.options = { verbose: false } as typeof runContext.options;
+  });
+  afterEach(() => {
+    Object.assign(Utils, originals);
+    runContext.options = savedOptions;
+    fx.cleanup();
+  });
+
+  function deliveryState(): DeliveryState {
+    return {
+      context: {
+        prTargetBranch: "feature/a",
+        enableGit: true,
+        taskKey: "local-b",
+        taskSummary: "b",
+        hookRetries: 0,
+        allowNoChanges: false,
+        headBeforeRun: fx.aHead,
+      },
+      prTargetBranch: "feature/a",
+      output: "",
+    } as unknown as DeliveryState;
+  }
+
+  test("a branch only fast-forwarded to an existing PR branch is not delivered", async () => {
+    // As the agent did: fetch by name (no tracking ref) and fast-forward.
+    git(fx.run, "fetch", "--quiet", "origin", "refs/heads/feature/c");
+    git(fx.run, "merge", "--quiet", "--ff-only", "FETCH_HEAD");
+    const state = deliveryState();
+    expect(await commitImplementation(state)).toBe(false);
+    expect(state.committed).toBeUndefined();
+  });
+
+  test("the agent's own commits on top of that branch are still delivered", async () => {
+    git(fx.run, "fetch", "--quiet", "origin", "refs/heads/feature/c");
+    git(fx.run, "merge", "--quiet", "--ff-only", "FETCH_HEAD");
+    fx.commit(fx.run, "b.txt", "b1\n", "b1");
+    const state = deliveryState();
+    expect(await commitImplementation(state)).toBe(true);
+    expect(state.committed).toBe(true);
+  });
+
+  test("commits the agent pushed to the run's own branch are still its own", async () => {
+    fx.commit(fx.run, "b.txt", "b1\n", "b1");
+    git(fx.run, "push", "--quiet", "origin", "feature/b");
+    const state = deliveryState();
+    expect(await commitImplementation(state)).toBe(true);
+    expect(state.committed).toBe(true);
+  });
+});
+
 describe("stacked run whose branch is already on origin (resumed run)", () => {
   let fx: Fixture;
   beforeEach(() => {

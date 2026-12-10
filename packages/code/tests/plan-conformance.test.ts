@@ -397,6 +397,54 @@ describe("conformance review", () => {
     expect(kinds(planId)).toContain("supervisor_add_task");
   });
 
+  test("a fix-up whose brief names a task's PR depends on that task and stacks on its branch", async () => {
+    const { planId } = enqueueDefaultPlan();
+    const outcomes: unknown[] = [];
+    const { supervisor } = makeSupervisor((spec, index) => {
+      if (index === 0) {
+        says(spec, GAPS);
+        return;
+      }
+      outcomes.push(
+        spec.toolbox.call("add_plan_task", {
+          title: "Full verification run",
+          brief: BRIEF(`Check out ${API_PR} and run the full test suite`),
+          reason: "only the affected files were re-run",
+        }),
+      );
+      outcomes.push(
+        spec.toolbox.call("add_plan_task", {
+          title: "Unrelated",
+          brief: BRIEF(`Look at ${API_PR}3 for ideas`),
+          repo: "web",
+          reason: "a longer PR number is another PR",
+        }),
+      );
+    });
+    const api = finishNext(API_PR);
+    await pass(supervisor);
+    await pass(supervisor);
+
+    expect(outcomes).toEqual([
+      expect.objectContaining({ ok: true }),
+      expect.objectContaining({ ok: true }),
+    ]);
+    const view = readPlanView(dir, planId)!;
+    expect(view.tasks.find((task) => task.localId === "fix-1")!.dependsOn).toEqual(["api"]);
+    expect(view.tasks.find((task) => task.localId === "fix-2")!.dependsOn).toEqual([]);
+    const queue = new InjectedTaskStore(workspaceDbPath(dir));
+    try {
+      const fix = queue.getByTaskKey(
+        view.tasks.find((task) => task.localId === "fix-1")!.taskKey!,
+      )!;
+      expect(fix.dependsOn).toEqual([api]);
+      expect(fix.repo).toBe("backend");
+      expect(fix.dependencyMode).toBe("stacked");
+    } finally {
+      queue.close();
+    }
+  });
+
   test("a violated contract is handled the same way", async () => {
     const { planId } = enqueueDefaultPlan();
     const violates = JSON.stringify({
