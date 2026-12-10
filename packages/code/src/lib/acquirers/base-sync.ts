@@ -90,11 +90,16 @@ export function baseSyncFailure(result: AutomaticResolveResult): RunFailure {
   return failureFromError(result.message, "base_sync", outcomeClass);
 }
 
-/** Resolve merge conflicts on one PR at the expected head/base pair. */
+/**
+ * Resolve merge conflicts on one PR at the expected head/base pair. `runId` is
+ * the run recorded for this attempt, so the resolver's agent transcripts link
+ * to it; absent when recording failed.
+ */
 export type ResolveConflicts = (
   repo: string,
   prNumber: number,
   expected: { headSha: string; baseSha: string },
+  runId?: number,
 ) => Promise<AutomaticResolveResult>;
 
 /** GitHub reads base sync needs (a subset of the poller's client). */
@@ -422,7 +427,7 @@ export class BaseSyncScheduler {
     );
     let result: AutomaticResolveResult;
     try {
-      result = await resolveConflicts(repo, prNumber, { headSha, baseSha });
+      result = await resolveConflicts(repo, prNumber, { headSha, baseSha }, runId ?? undefined);
     } catch (error) {
       result = { outcome: "failed", message: (error as Error).message };
     }

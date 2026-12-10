@@ -128,6 +128,7 @@ describe("fleet event handlers", () => {
     expectedBaseSha?: string;
   }> = [];
   const resolveAgents: Array<Record<string, string | undefined>> = [];
+  const resolveRunIds: Array<number | undefined> = [];
 
   const deps = () => ({
     config: CONFIG,
@@ -171,8 +172,10 @@ describe("fleet event handlers", () => {
         expectedHeadSha?: string;
         expectedBaseSha?: string;
         harnessPin?: string;
+        runId?: number;
       } = {},
     ) => {
+      resolveRunIds.push(opts.runId);
       resolutions.push({
         slug,
         prNumber,
@@ -198,6 +201,7 @@ describe("fleet event handlers", () => {
     pushAccess = true;
     resolutions.length = 0;
     resolveAgents.length = 0;
+    resolveRunIds.length = 0;
     ciFixes.length = 0;
   });
 
@@ -358,6 +362,13 @@ describe("fleet event handlers", () => {
     releaseFirst();
     expect(await Promise.all([relay, reviewPoll, mentionPoll])).toEqual([true, true, true]);
     expect(calls).toBe(2);
+  });
+
+  test("base sync forwards the recorded run id to the resolver", async () => {
+    const resolve = createFleetResolveConflicts(deps());
+    await resolve("acme/backend", 42, { headSha: "head1", baseSha: "base1" }, 2056);
+
+    expect(resolveRunIds).toEqual([2056]);
   });
 
   test("base sync uses the fleet repo worktree and forwards expected SHAs", async () => {
