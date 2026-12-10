@@ -11,5 +11,5 @@ export {
   LinearTokenError,
 } from "./token.ts";
 export type { LinearTokenRefresh, LinearTokenSet } from "./token.ts";
-export { resolveLinearAuth, withoutOAuthSatisfiedKeys } from "./resolve.ts";
+export { resolveLinearAuth } from "./resolve.ts";
 export type { LinearAuth, LinearAuthOptions, LinearClientAuth } from "./resolve.ts";

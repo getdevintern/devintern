@@ -139,14 +139,37 @@ export type JiraClientConfig =
       apiToken: string;
       defaultProjectKey?: string;
       verbose?: boolean;
+    }
+  | {
+      /** OAuth 2.0 (3LO): bearer token against the `api.atlassian.com` gateway. */
+      getAccessToken: () => Promise<string>;
+      cloudId: string;
+      /** Site URL, used for browse links (not for API calls). */
+      siteUrl: string;
+      defaultProjectKey?: string;
+      verbose?: boolean;
     };
+
+/** Gateway Jira Cloud OAuth tokens are valid on. */
+const ATLASSIAN_API_GATEWAY = "https://api.atlassian.com/ex/jira";
+
+type BasicJiraConfig = {
+  baseUrl: string;
+  email: string;
+  apiToken: string;
+  defaultProjectKey?: string;
+  verbose?: boolean;
+};
 
 export class JiraClient {
   private siteUrl!: string;
+  /** Origin that API paths are appended to: the site (basic) or the OAuth gateway. */
+  private requestBase!: string;
   private apiBaseUrl!: string;
   private domain!: string;
-  private email!: string;
-  private apiToken!: string;
+  private email = "";
+  private apiToken = "";
+  private getAccessToken?: () => Promise<string>;
   private defaultProjectKey?: string;
   verbose!: boolean;
   private issueTypesCacheByProject = new Map<string, JiraIssueType[]>();
@@ -175,6 +198,11 @@ export class JiraClient {
       return;
     }
 
+    if ("getAccessToken" in configOrBaseUrl) {
+      this.applyOAuthConfig(configOrBaseUrl);
+      return;
+    }
+
     if ("domain" in configOrBaseUrl) {
       const domain = sanitizeDomain(configOrBaseUrl.domain);
       this.applyConfig({
@@ -190,15 +218,21 @@ export class JiraClient {
     this.applyConfig(configOrBaseUrl);
   }
 
-  private applyConfig(config: {
-    baseUrl: string;
-    email: string;
-    apiToken: string;
-    defaultProjectKey?: string;
-    verbose?: boolean;
-  }): void {
+  private applyOAuthConfig(config: Extract<JiraClientConfig, { getAccessToken: unknown }>): void {
+    if (!config.cloudId) throw new Error("cloudId is required for Jira OAuth");
+    this.siteUrl = config.siteUrl.replace(/\/$/, "");
+    this.domain = this.siteUrl.replace(/^https?:\/\//, "");
+    this.requestBase = `${ATLASSIAN_API_GATEWAY}/${encodeURIComponent(config.cloudId)}`;
+    this.apiBaseUrl = `${this.requestBase}/rest/api/3`;
+    this.getAccessToken = config.getAccessToken;
+    this.defaultProjectKey = config.defaultProjectKey;
+    this.verbose = config.verbose ?? false;
+  }
+
+  private applyConfig(config: BasicJiraConfig): void {
     this.siteUrl = config.baseUrl.replace(/\/$/, "");
     this.domain = this.siteUrl.replace(/^https?:\/\//, "");
+    this.requestBase = this.siteUrl;
     this.apiBaseUrl = `${this.siteUrl}/rest/api/3`;
     this.email = config.email;
     this.apiToken = config.apiToken;
@@ -225,11 +259,10 @@ export class JiraClient {
    * @throws When the API returns an error or JSON parsing fails
    */
   async jiraApiCall(method: string, url: string, body?: any): Promise<any> {
-    const fullUrl = `${this.baseUrl}${url}`;
-    const authHeader = this.getAuthHeader();
+    const fullUrl = `${this.requestBase}${url}`;
+    const authHeader = await this.getAuthHeader();
     if (this.verbose) {
       console.log(`🌐 JIRA API Call: ${method} ${fullUrl}`);
-      console.log(`🔐 Auth header: Basic ${authHeader.replace("Basic ", "").substring(0, 10)}...`);
     }
 
     const response = await fetchWithRetry(
@@ -337,14 +370,7 @@ export class JiraClient {
     if (this.verbose) {
       console.log(`🔍 Attempting to fetch issue: ${issueKey}`);
       console.log(`📡 JIRA Base URL: ${this.baseUrl}`);
-      console.log(`👤 JIRA Email: ${this.email}`);
-      console.log(
-        `🔐 API Token: ${
-          this.apiToken
-            ? this.apiToken.substring(0, 4) + "..." + this.apiToken.slice(-4)
-            : "NOT SET"
-        }`,
-      );
+      console.log(this.getAccessToken ? "🔐 Auth: OAuth" : `👤 JIRA Email: ${this.email}`);
     }
 
     // Test authentication by making a simple request first
@@ -495,7 +521,7 @@ export class JiraClient {
       {
         method: "POST",
         headers: {
-          Authorization: this.getAuthHeader(),
+          Authorization: await this.getAuthHeader(),
           "X-Atlassian-Token": "no-check",
           Accept: "application/json",
         },
@@ -697,28 +723,48 @@ export class JiraClient {
   }
 
   /**
-   * Fetch an attachment URL. These can come from user-written content, so only
-   * the configured site is contacted with credentials; redirects elsewhere (the
-   * media CDN) are followed without them.
+   * In OAuth mode, point a site URL (`https://acme.atlassian.net/rest/...`)
+   * at the gateway, where the bearer token is valid. Other URLs pass through.
+   */
+  private toApiUrl(url: string): string {
+    if (this.getAccessToken && url.startsWith(`${this.siteUrl}/`)) {
+      return `${this.requestBase}${url.slice(this.siteUrl.length)}`;
+    }
+    return url;
+  }
+
+  /**
+   * Fetch an attachment URL. These can come from user-written content, so
+   * credentials only go to the configured site, or in OAuth mode to this
+   * site's path on the gateway; redirects elsewhere (the media CDN) are
+   * followed without them.
    *
    * @throws When the URL is not on the Jira site.
    */
   private async fetchFromSite(url: string): Promise<Response> {
-    const siteOrigin = new URL(this.siteUrl).origin;
-    const isTrusted = (target: URL) => target.origin === siteOrigin;
-    if (!isTrusted(new URL(url))) {
+    const base = new URL(this.requestBase);
+    // The gateway origin is shared by every Jira site, so OAuth also pins the cloud ID path.
+    const isTrusted = (target: URL) =>
+      target.origin === base.origin &&
+      (!this.getAccessToken || target.pathname.startsWith(`${base.pathname}/`));
+    const apiUrl = this.toApiUrl(url);
+    if (!isTrusted(new URL(apiUrl))) {
       throw new Error("Refusing to download an attachment from outside the Jira site");
     }
     return fetchWithPinnedAuth(
-      url,
-      { Authorization: this.getAuthHeader() },
+      apiUrl,
+      { Authorization: await this.getAuthHeader() },
       isTrusted,
       fetchWithRetry,
     );
   }
 
-  /** Build the HTTP Basic Authorization header for JIRA API calls. */
-  protected getAuthHeader(): string {
+  /**
+   * Build the Authorization header for JIRA API calls: a bearer token in OAuth
+   * mode (refreshed by the accessor when due), HTTP Basic otherwise.
+   */
+  protected async getAuthHeader(): Promise<string> {
+    if (this.getAccessToken) return `Bearer ${await this.getAccessToken()}`;
     if (this.apiToken.includes(":")) {
       return `Basic ${Buffer.from(this.apiToken).toString("base64")}`;
     } else {
