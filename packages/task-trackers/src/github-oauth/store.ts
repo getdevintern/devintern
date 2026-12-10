@@ -23,15 +23,44 @@ export interface GitHubOAuthCredential {
   expiresAt: number;
   /** Refresh token expiry, epoch milliseconds, when GitHub reported it. */
   refreshTokenExpiresAt?: number;
-  /** GitHub user that authorized; PRs, comments and commits appear as it. */
-  userId: number;
-  login: string;
+  /**
+   * GitHub user that authorized; PRs, comments and commits appear as it. Both
+   * are absent until GitHub's `GET /user` has answered (see `./identity`).
+   */
+  userId?: number;
+  login?: string;
   /** GitHub App the tokens belong to. */
   clientId: string;
   /** `state` of the authorization that created it, so a waiting command can recognise its own. */
   authorizationState?: string;
   /** GitHub rejected the refresh token; the user has to connect again. */
   needsReauth?: boolean;
+}
+
+/** The GitHub user behind a connection. */
+export interface GitHubIdentity {
+  login: string;
+  userId: number;
+}
+
+/** The identity fields of an external object, keeping only usable values. */
+export function parseGitHubIdentityFields(data: {
+  login?: unknown;
+  userId?: unknown;
+}): Partial<GitHubIdentity> {
+  const { login, userId } = data;
+  return {
+    ...(typeof login === "string" && login.trim() ? { login: login.trim() } : {}),
+    ...(typeof userId === "number" && Number.isInteger(userId) && userId > 0 ? { userId } : {}),
+  };
+}
+
+/** The identity, only when both fields are known. */
+export function githubIdentityOf(
+  credential: Pick<GitHubOAuthCredential, "login" | "userId">,
+): GitHubIdentity | null {
+  const { login, userId } = parseGitHubIdentityFields(credential);
+  return login !== undefined && userId !== undefined ? { login, userId } : null;
 }
 
 /** Which stored credential: a workspace, and optionally one of its teams. */
@@ -49,15 +78,18 @@ export function githubOAuthCredentialPath(scope: GitHubCredentialScope): string 
   return credentialFilePath("GitHub", scope);
 }
 
-const REQUIRED_STRINGS = ["accessToken", "refreshToken", "login", "clientId"];
+const REQUIRED_STRINGS = ["accessToken", "refreshToken", "clientId"];
 
 function parseCredential(value: unknown): GitHubOAuthCredential | null {
   if (typeof value !== "object" || value === null) return null;
   const data = value as Record<string, unknown>;
   if (data.version !== 1 || typeof data.expiresAt !== "number") return null;
-  if (typeof data.userId !== "number") return null;
   if (REQUIRED_STRINGS.some((key) => typeof data[key] !== "string")) return null;
-  return data as unknown as GitHubOAuthCredential;
+  const { login, userId, ...rest } = data;
+  return {
+    ...rest,
+    ...parseGitHubIdentityFields({ login, userId }),
+  } as unknown as GitHubOAuthCredential;
 }
 
 /** The stored credential, or null when there is none or it cannot be read. */
