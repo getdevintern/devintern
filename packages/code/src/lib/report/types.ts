@@ -142,6 +142,8 @@ export interface BugReportPayload {
   source: ReportSource;
   title: string;
   description: string;
+  /** Optional; marks a report to be handled privately as a security issue. */
+  security?: boolean;
   contact?: { email?: string; signedIn: boolean };
   environment: ReportEnvironment;
   context?: ReportContext;
@@ -156,6 +158,8 @@ export interface BugReportDraft {
   title: string;
   description: string;
   source?: ReportSource;
+  /** Mark as a security issue. */
+  security?: boolean;
   /** Attach the most recent non-successful run. */
   last?: boolean;
   /** Attach a specific local run id. */
