@@ -92,6 +92,8 @@ After `WEBHOOK_MAX_RETRIES` failed attempts, the worker stops trying on that PR.
 
 If `main` advances while a resolution is being pushed and the host still reports conflicts, the same run merges the new tip and tries again, up to three merge rounds. A base that keeps moving past that limit fails the run as an environment problem (`base-churn`); the worker retries on a later poll. If the base has not moved, the run fails right away instead of repeating the same resolution.
 
+If a PR is closed or merged while its conflicts are being resolved, the worker stops the resolution without pushing. The run is recorded as cancelled and does not count as a failed attempt.
+
 A worker crash or restart during a resolution counts as one failed attempt. After the worker comes back, the next attempt waits out the same backoff instead of starting immediately. If `WEBHOOK_MAX_RETRIES` attempts in a row end because the worker exited, the PR's automatic retries stop, the run records `conflict resolution keeps getting cut off by worker restarts`, and the dashboard raises a notification. Retries resume when the base branch moves (after the revival cooldown) or when you run `resolve-conflicts` by hand.
 
 ### Tuning

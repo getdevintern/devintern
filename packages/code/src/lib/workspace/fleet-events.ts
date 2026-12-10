@@ -23,6 +23,7 @@ import type { AutoMergeResult } from "../review/auto-merge";
 import { randomUUID } from "crypto";
 import type { CiFixResult } from "../acquirers/ci-failure-watcher";
 import type { ResolveConflicts } from "../acquirers/base-sync";
+import type { AutomaticResolveResult } from "../acquirers/review-cli";
 import type { TaskExecutionResult } from "../acquirers/task-polling";
 import { DEFAULT_MERGE_SAFETY_POLICY } from "../review/merge-gate";
 import { readRulesFile } from "../review/merge-safety-rules";
@@ -294,12 +295,14 @@ export function createFleetAddressPr(deps: FleetEventDeps): AddressPr {
 export function createFleetResolveConflicts(deps: FleetEventDeps): ResolveConflicts {
   const { config, workspaceDir, repoManager } = deps;
   const runResolve = deps.runResolve ?? runResolveConflictsViaCli;
-  return async (slug, prNumber, expected, runId) => {
+  return async (slug, prNumber, expected, runId, cancel) => {
     const repo = repoBySlug(config, slug);
     if (!repo) {
       return { outcome: "skipped", message: "repository is not configured in this workspace" };
     }
-    const invoke = async (signal?: AbortSignal) => {
+    const invoke = async (jobSignal?: AbortSignal): Promise<AutomaticResolveResult> => {
+      // The PR may have closed while this job waited for a slot.
+      if (cancel?.aborted) return { outcome: "skipped", message: "PR closed" };
       const base = await preparePrJobRepo(repoManager, repo);
       // Read at run time so a live reload of the conflict agent applies.
       const agentSelection = config.workspace.conflictAgent;
@@ -309,7 +312,7 @@ export function createFleetResolveConflicts(deps: FleetEventDeps): ResolveConfli
         harnessPin: agentSelection?.harness,
         expectedHeadSha: expected.headSha,
         expectedBaseSha: expected.baseSha,
-        signal,
+        signal: jobSignal && cancel ? AbortSignal.any([jobSignal, cancel]) : (cancel ?? jobSignal),
         runId,
       });
     };

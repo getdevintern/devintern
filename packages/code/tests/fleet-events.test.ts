@@ -391,6 +391,45 @@ describe("fleet event handlers", () => {
     expect(repoManager.calls).toContain("fetch:backend");
   });
 
+  test("base sync's cancel signal reaches the resolver alongside the job signal", async () => {
+    const supervisor = createTaskSupervisor({ maxConcurrency: 1, maxConcurrencyPerRepo: 1 });
+    const cancel = new AbortController();
+    let received: AbortSignal | undefined;
+    const resolve = createFleetResolveConflicts({
+      ...deps(),
+      supervisor,
+      runResolve: async (_slug, _prNumber, opts) => {
+        received = opts?.signal;
+        cancel.abort();
+        return { outcome: "failed", message: "resolver cancelled" };
+      },
+    });
+
+    await resolve(
+      "acme/backend",
+      42,
+      { headSha: "head1", baseSha: "base1" },
+      undefined,
+      cancel.signal,
+    );
+
+    expect(received?.aborted).toBe(true);
+  });
+
+  test("a base sync cancelled before it starts never runs the resolver", async () => {
+    const resolve = createFleetResolveConflicts(deps());
+    const result = await resolve(
+      "acme/backend",
+      42,
+      { headSha: "head1", baseSha: "base1" },
+      undefined,
+      AbortSignal.abort(),
+    );
+
+    expect(result).toEqual({ outcome: "skipped", message: "PR closed" });
+    expect(resolutions).toEqual([]);
+  });
+
   test("base sync runs on the configured conflict-resolution agent", async () => {
     const previous = CONFIG.workspace.conflictAgent;
     // Mutated in place like a live reload; read at run time.

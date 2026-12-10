@@ -7,7 +7,8 @@
  * The {@link import("./review-polling").ReviewPollingAcquirer} owns one
  * {@link BaseSyncScheduler} and hands it every PR it observes (its own and,
  * with `sync_team_prs`, teammates'). Each sync runs in the background, so one
- * long resolution does not hold up the rest of the tick. Event state (attempts,
+ * long resolution does not hold up the rest of the tick, and is cancelled when
+ * the poller sees its PR close or merge. Event state (attempts,
  * exhaustion, revivals) lives in the webhook queue; this module holds only the
  * per-process defer, capacity, and in-flight bookkeeping.
  */
@@ -15,7 +16,7 @@
 import { captureError } from "@devintern/utils";
 
 import { runHarnessForRecording } from "../worker/failover";
-import { agentPrKey } from "../review/agent-pr-reconciler";
+import { agentPrKey, classifyAgentPrState } from "../review/agent-pr-reconciler";
 import type { ConditionalResult, PolledPr } from "../review/agent-pr-reconciler";
 import type { CronOrIntervalSchedule } from "../automation/config";
 import type { RunStore } from "../state/run-recorder";
@@ -57,6 +58,9 @@ export function baseSyncReviveCooldownMs(revivals: number): number {
   return Math.min(REVIVE_COOLDOWN_BASE_MS * 2 ** Math.max(0, revivals), REVIVE_COOLDOWN_MAX_MS);
 }
 
+/** Run outcome reason for a base sync cancelled because its PR closed or merged. */
+const PR_CLOSED_REASON = "cancelled: the PR closed during base sync";
+
 /** Upper bound on the wait between retries of a failed base-sync event. */
 const RETRY_BACKOFF_MAX_MS = 10 * 60_000;
 
@@ -93,13 +97,15 @@ export function baseSyncFailure(result: AutomaticResolveResult): RunFailure {
 /**
  * Resolve merge conflicts on one PR at the expected head/base pair. `runId` is
  * the run recorded for this attempt, so the resolver's agent transcripts link
- * to it; absent when recording failed.
+ * to it; absent when recording failed. `signal` aborts when the PR closes or
+ * merges: the resolver must stop its agent and not push.
  */
 export type ResolveConflicts = (
   repo: string,
   prNumber: number,
   expected: { headSha: string; baseSha: string },
   runId?: number,
+  signal?: AbortSignal,
 ) => Promise<AutomaticResolveResult>;
 
 /** GitHub reads base sync needs (a subset of the poller's client). */
@@ -151,6 +157,17 @@ interface BaseSyncRun extends BaseSyncTarget {
   branch: string | undefined;
 }
 
+/** A base sync running in the background. */
+interface InFlightBaseSync {
+  done: Promise<void>;
+  /** Aborted when the PR closes or merges. */
+  cancel: AbortController;
+  repo: string;
+  prNumber: number;
+  /** Teammate PR, which has no agent-PR registry row. */
+  external: boolean;
+}
+
 type RefetchResult =
   | { kind: "go"; headSha: string; baseSha: string; branch: string | undefined }
   | { kind: "stop" };
@@ -199,7 +216,7 @@ export class BaseSyncScheduler {
   /** Base-sync events waiting for harness capacity, keyed to their retry time. */
   private capacityRetryAt = new Map<string, number>();
   /** Base syncs running in the background, keyed by {@link agentPrKey}. */
-  private inFlightBaseSyncs = new Map<string, Promise<void>>();
+  private inFlightBaseSyncs = new Map<string, InFlightBaseSync>();
   /** Base branch tips read this tick (`repo#branch`), so each is fetched once. */
   private branchTips = new Map<string, Promise<string | null>>();
 
@@ -226,8 +243,67 @@ export class BaseSyncScheduler {
   /** Resolves once every base sync running in the background has settled. */
   async waitForBaseSyncs(): Promise<void> {
     while (this.inFlightBaseSyncs.size > 0) {
-      await Promise.all(this.inFlightBaseSyncs.values());
+      await Promise.all([...this.inFlightBaseSyncs.values()].map((sync) => sync.done));
     }
+  }
+
+  /** The PR closed or merged: cancel its running base sync, if it has one. */
+  cancelClosedPr(repo: string, prNumber: number): void {
+    const key = agentPrKey(repo, prNumber);
+    const sync = this.inFlightBaseSyncs.get(key);
+    if (sync) this.cancelSync(key, sync);
+  }
+
+  /**
+   * Cancel running syncs of the agent's own PRs that are no longer in the open
+   * registry: other watchers (CI, auto-merge) also record closures, and the
+   * poller never fetches those PRs again.
+   *
+   * @param watchedKeys - {@link agentPrKey} of every PR still open in the registry
+   */
+  cancelUnwatchedOwnPrs(watchedKeys: ReadonlySet<string>): void {
+    for (const [key, sync] of this.inFlightBaseSyncs) {
+      if (!sync.external && !watchedKeys.has(key)) this.cancelSync(key, sync);
+    }
+  }
+
+  /**
+   * Cancel running syncs of teammate PRs in `repo` that are no longer open.
+   *
+   * @param openKeys - {@link agentPrKey} of every open PR in the repository
+   */
+  cancelUnlistedTeamPrs(repo: string, openKeys: ReadonlySet<string>): void {
+    const prefix = agentPrKey(repo, 0).slice(0, -1);
+    for (const [key, sync] of this.inFlightBaseSyncs) {
+      if (sync.external && key.startsWith(prefix) && !openKeys.has(key)) this.cancelSync(key, sync);
+    }
+  }
+
+  /**
+   * Teammate syncs keep running when their repository leaves the team sweep
+   * (a live reload turned it off), so check those PRs for closure directly.
+   *
+   * @param sweptRepos - Repositories the team sweep still covers this tick
+   */
+  async cancelClosedUnsweptTeamPrs(sweptRepos: readonly string[]): Promise<void> {
+    const swept = new Set(sweptRepos.map((repo) => repo.toLowerCase()));
+    for (const [key, sync] of this.inFlightBaseSyncs) {
+      if (!sync.external || sync.cancel.signal.aborted) continue;
+      if (swept.has(sync.repo.toLowerCase())) continue;
+      try {
+        const { data } = await this.settings.github.fetchPr(sync.repo, sync.prNumber);
+        const lifecycle = classifyAgentPrState(data?.state);
+        if (lifecycle === "closed" || lifecycle === "merged") this.cancelSync(key, sync);
+      } catch (error) {
+        console.warn(`⚠️  [${this.name}] checking ${key} failed: ${(error as Error).message}`);
+      }
+    }
+  }
+
+  private cancelSync(key: string, sync: InFlightBaseSync): void {
+    if (sync.cancel.signal.aborted) return;
+    console.log(`🛑 [${this.name}] ${key} closed; cancelling its base sync`);
+    sync.cancel.abort();
   }
 
   private baseSyncLimit(): number {
@@ -412,7 +488,7 @@ export class BaseSyncScheduler {
   }
 
   /** Run conflict resolution for a queued base-sync event and advance its state. */
-  private async executeBaseSync(run: BaseSyncRun): Promise<void> {
+  private async executeBaseSync(run: BaseSyncRun, signal: AbortSignal): Promise<void> {
     const { queue, resolveConflicts } = this.settings;
     if (!resolveConflicts) return;
     const { repo, prNumber, externalId, now, headSha, baseSha } = run;
@@ -427,14 +503,41 @@ export class BaseSyncScheduler {
     );
     let result: AutomaticResolveResult;
     try {
-      result = await resolveConflicts(repo, prNumber, { headSha, baseSha }, runId ?? undefined);
+      result = await resolveConflicts(
+        repo,
+        prNumber,
+        { headSha, baseSha },
+        runId ?? undefined,
+        signal,
+      );
     } catch (error) {
       result = { outcome: "failed", message: (error as Error).message };
+    }
+    // A merge the resolver already reported stands; anything else was cut short
+    // by the cancel (including a push it had not finished verifying).
+    if (signal.aborted && result.outcome !== "clean" && result.outcome !== "resolved") {
+      this.settleCancelled(run, runId);
+      return;
     }
     const exhausted = this.settleBaseSync(run, result, now);
     // Live (or just-landed) conflict work keeps a scheduled window draining.
     if (!exhausted) this.window.extendForDrain(this.now());
     if (runId !== null) this.recordRunEnd(runId, result);
+  }
+
+  /**
+   * The PR closed mid-resolve: nothing failed, so give the attempt back and
+   * leave the event pending (a reopened PR syncs again).
+   */
+  private settleCancelled(run: BaseSyncRun, runId: number | null): void {
+    this.settings.queue.deferBaseSyncAttempt(run.externalId);
+    console.log(`⏹️  [${this.name}] ${run.repo}#${run.prNumber} base sync cancelled: PR closed`);
+    if (runId === null) return;
+    try {
+      this.settings.runStore?.finishRun(runId, "abandoned", PR_CLOSED_REASON);
+    } catch (error) {
+      console.warn(`⚠️  Run recording (base sync end) failed: ${(error as Error).message}`);
+    }
   }
 
   /** Best-effort run record for a base-sync attempt; null when recording fails. */
@@ -548,7 +651,8 @@ export class BaseSyncScheduler {
    */
   private startBaseSync(syncKey: string, run: BaseSyncRun): void {
     const { repo, prNumber } = run;
-    const pending = this.executeBaseSync(run)
+    const cancel = new AbortController();
+    const done = this.executeBaseSync(run, cancel.signal)
       .catch((error: unknown) => {
         captureError(error, { acquirer: this.name, repo, prNumber, stage: "base-sync" });
         console.warn(
@@ -558,7 +662,8 @@ export class BaseSyncScheduler {
       .finally(() => {
         this.inFlightBaseSyncs.delete(syncKey);
       });
-    this.inFlightBaseSyncs.set(syncKey, pending);
+    const external = run.external === true;
+    this.inFlightBaseSyncs.set(syncKey, { done, cancel, repo, prNumber, external });
   }
 
   /**
