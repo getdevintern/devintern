@@ -21,9 +21,11 @@ describe("report CLI parsing", () => {
       "--no-logs",
       "--no-diagnostics",
       "--share-identifiers",
+      "--security",
       "--yes",
       "--json",
     ]);
+    expect(options.security).toBe(true);
     expect(options.title).toBe("Worker crash");
     expect(options.body).toBe("Steps");
     expect(options.last).toBe(true);
