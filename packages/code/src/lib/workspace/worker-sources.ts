@@ -110,7 +110,11 @@ export function buildInjectedTaskAcquirer(
         onChildSpawn: (pid) => {
           if (!store.isClosed()) store.setChildPid(task.id, pid);
         },
-      })(task.taskKey, toRoutableTask({ key: task.taskKey, labels: [], components: [] }));
+      })(
+        task.taskKey,
+        toRoutableTask({ key: task.taskKey, labels: [], components: [] }),
+        options?.onOutcome,
+      );
     },
     intervalSeconds: parseEnvInteger("WORKER_INJECTED_INTERVAL_SECONDS", 5, { min: 1 }),
     // Read on every claim: `config` is the live instance reloads mutate, so a

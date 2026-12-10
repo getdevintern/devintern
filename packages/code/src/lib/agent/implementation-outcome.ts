@@ -273,15 +273,24 @@ export function deliveryDispositionFailure(
   return { outcomeClass: environmental ? "environment" : "internal", stage: "publish" };
 }
 
-/** Prompt instruction describing the marker; appended to the summary request. */
-export const IMPLEMENTATION_OUTCOME_INSTRUCTIONS = `## Goal outcome
+/**
+ * Prompt instruction describing the marker; appended to the summary request.
+ *
+ * @param postsTicketComment - DevIntern posts the ticket comment, so being
+ *   unable to post it is not a refused step
+ */
+export function implementationOutcomeInstructions(postsTicketComment: boolean): string {
+  const commentException = postsTicketComment
+    ? "\nPosting the ticket comment is DevIntern's job: never report blocked because you could not post it."
+    : "";
+  return `## Goal outcome
 If you could not meet the goal, add one line right after the summary end marker:
 
 <!-- devintern:outcome status=blocked reason="one line saying what stopped you" -->
 
 Use status=blocked when a required gate failed (tests, lint, a build or release check),
 a required step was refused (a push, a merge, a permission), or a dependency or data
-source you needed was unavailable, so the goal was not met.
+source you needed was unavailable, so the goal was not met.${commentException}
 Use status=partial when you met only part of the goal, and say what is missing.
 A gate failure that is pre-existing on the base commit is not blocked. Confirm it by re-running
 the failing gate on the base revision and checking that it fails with the same errors.
@@ -310,6 +319,7 @@ When you met the goal outside the repository (such as filing a ticket or writing
 Omit the line only when you met the goal and changed repository files.
 The reason is shown to people as is: write one plain sentence, without commands, file system paths,
 commit hashes or process details. Keep it on one line, under ${OUTCOME_REASON_MAX_LENGTH} characters, without double quotes.`;
+}
 
 /**
  * Cut what the agent wrote after its final report.

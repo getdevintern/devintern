@@ -66,3 +66,30 @@ export function readRunOutcomeHint(path: string | undefined): RunOutcomeHint | u
       : {}),
   };
 }
+
+/**
+ * Worker log line for a settled automation or tracker task run. A clean exit whose recorded
+ * run escalated uses the worker's escalation wording (🛑, as auto-merge
+ * rejections do), and one recorded as failed (for example, pushed but the PR
+ * could not be created) says so, instead of claiming completion.
+ *
+ * @param label - Log prefix such as `automation:release`
+ * @param ok - Whether the child exited cleanly
+ * @param outcome - Terminal status the child recorded, when known
+ * @param subject - Noun for the run (`""`, `"manual run "`, or `"ENG-1 "`)
+ */
+export function runCompletionMessage(
+  label: string,
+  ok: boolean,
+  outcome: RunOutcomeHint | undefined,
+  subject = "",
+): string {
+  if (!ok) return `⚠️  [${label}] ${subject}did not complete cleanly`;
+  if (outcome?.status === "escalated") {
+    return `🛑 [${label}] ${subject}escalated: ${outcome.reason ?? "handed back to a human"}`;
+  }
+  if (outcome?.status === "failed") {
+    return `❌ [${label}] ${subject}failed: ${outcome.reason ?? "run did not deliver"}`;
+  }
+  return `✅ [${label}] ${subject}completed`;
+}

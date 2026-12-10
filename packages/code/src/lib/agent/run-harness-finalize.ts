@@ -60,7 +60,7 @@ import { resolveRunIdentity } from "../task/run-identity";
 import { describeMissingStackBase, ensureStackBase } from "./stack-base-guard";
 import type { RunStackDeps } from "../dependencies/stack-run";
 import { recordDeliveredHead } from "./run-delivery-head";
-import { postDeliverySummary } from "./run-delivery-summary-comment";
+import { postDeliverySummary, willPostTicketComment } from "./run-delivery-summary-comment";
 
 type GitHelpers = ReturnType<typeof createGitHelpers>;
 
@@ -154,6 +154,8 @@ async function implementPlan(
   if (planPath !== "PLAN_DETECTED_NO_PATH") console.log(`   Plan file detected: ${planPath}`);
   const prompt = withImplementationSummary(
     createPlanImplementationPrompt(planPath, ctx.taskContent),
+    // A plan retry only comments when it opens a PR (see postDeliverySummary).
+    { postsTicketComment: ctx.createPr && willPostTicketComment(ctx) },
   );
   const resolvedPath = await resolveExecutablePathWithRetry(ctx.executablePath, {
     displayName: ctx.harness.displayName,
