@@ -81,6 +81,41 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Merged and stacked modes with a real PR (the bare remote has no code host, so the blocker is satisfied as `no-pr`). The failing blocker is an `escalated` run (`E2E_INCOMPLETE_PROMPT_MARKER`). Under the worker, `E2E_FAIL_PROMPT_MARKER` exits before any output, which counts as a harness that could not start: the ticket is deferred and retried every 60s and never settles a failed run, so a `failed` blocker status is not covered.
 - Last reviewed: 2026-11-21
 
+### Jira OAuth: `worker connect jira`, webhook registration, and a run from a relayed delivery
+
+- Surface: `devintern worker connect jira`; external dependencies: Atlassian OAuth gateway and dynamic webhooks, relay Jira OAuth actions
+- Status: `default`
+- Evidence: `tests/local/worker-jira-oauth.test.ts` (`bun run --filter @devintern/e2e test`), against `providers/fake-atlassian.ts`
+- Missing: Live Atlassian consent, token exchange, and webhook registration, and the real relay. `--team` connections, several accessible sites, and `worker disconnect jira` are not exercised.
+- Last reviewed: 2026-12-10
+
+### Jira OAuth: expired access token refreshed through the relay during worker polling
+
+- Gap id: `e2e-tracker-jira-oauth-token-refresh`
+- Surface: `devintern worker` surface; external dependencies: relay `jira-oauth-refresh`, Atlassian OAuth gateway
+- Status: `default`
+- Evidence: `tests/local/worker-jira-oauth-refresh.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: Live Atlassian token rotation and the real relay contract. The 10-minute margin (a token that is still valid but about to expire), a transient refresh failure inside it, team-scoped credential files, and concurrent refreshes from several jobs are covered only by unit tests or not at all.
+- Last reviewed: 2026-12-10
+
+### Jira OAuth: revoked grant marks the credential for re-authorization
+
+- Gap id: `e2e-tracker-jira-oauth-revoked-grant`
+- Surface: `devintern worker` and `devintern worker doctor`; external dependency: relay `jira-oauth-refresh`
+- Status: `default`
+- Evidence: `tests/local/worker-jira-oauth-revoked.test.ts` (`bun run --filter @devintern/e2e test`), including the `relay_too_old` mapping through `worker doctor`
+- Missing: Live Atlassian revocation. A grant revoked while the access token is still fresh (gateway 401 with no refresh due), reconnecting afterwards, and the `relay_too_old` answer while the worker is polling are not exercised.
+- Last reviewed: 2026-12-10
+
+### Jira dynamic webhooks: refreshed at worker startup when expiring within 10 days; failure recorded for doctor
+
+- Gap id: `e2e-tracker-jira-webhook-refresh`
+- Surface: `devintern worker` and `devintern worker doctor`; external dependency: Atlassian `PUT /rest/api/3/webhook/refresh`
+- Status: `default`
+- Evidence: `tests/local/worker-jira-webhook-refresh.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: Live Atlassian webhook expiry and refresh. The daily interval check, an already expired webhook's reconnect advice, HTTP 403 specifically (the test uses 500), and clearing `webhookError` on a later successful refresh are not exercised end to end.
+- Last reviewed: 2026-12-10
+
 ## Tracker plan status
 
 ### Jira
@@ -334,6 +369,42 @@ through `devintern worker queue --json --workspace <path>`. Three tests:
    `blocked` and never started.
 
 Prerequisites: none beyond the built CLI.
+
+```bash
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test
+```
+
+### Jira OAuth token refresh, revoked grant, and webhook refresh
+
+These three files share `helpers/jira-oauth-worker.ts`: a signed-in workspace
+whose only Jira credential is a seeded `credentials/jira.json`, polling every
+second. `providers/fake-atlassian.ts` serves the gateway (it accepts only the
+current access token) and answers the relay's Jira OAuth actions;
+`jira-oauth-refresh` rotates both tokens and rejects a spent refresh token. The
+Supabase and Atlassian redirect preloads keep everything on loopback, and a
+refusing recording proxy must see no request. Each test checks that no relay,
+session, access, or refresh token appears, raw or URL-encoded, in worker output,
+log files, run records, or the doctor output it reads. No Atlassian account,
+relay, or credential is needed; the only skip is the built-CLI guard.
+
+- `tests/local/worker-jira-oauth-refresh.test.ts`: the stored access token is
+  expired. The worker sends one `jira-oauth-refresh` carrying only the stored
+  refresh token and cloud id, persists the rotated pair and expiry (mode 0600),
+  runs a ready issue to completion with no 401 at the gateway, and does not
+  refresh again on later ticks.
+- `tests/local/worker-jira-oauth-revoked.test.ts`: the relay answers
+  `invalid_grant`. The worker stays up, asks the relay once, runs nothing, and
+  only adds `needsReauth` to the credential. `worker doctor` (text and `--json`)
+  fails the credentials check and offers `devintern worker connect jira`. A
+  second test answers `unsupported action`: doctor says to update the relay or
+  use `JIRA_API_TOKEN`, and the credential is left unchanged.
+- `tests/local/worker-jira-webhook-refresh.test.ts`: at startup a webhook
+  expiring in 9 days is refreshed once and its new expiry persisted, while one
+  expiring in 11 days is left alone. After a restart with the refresh endpoint
+  returning 500, the worker logs it, records `webhookError`, keeps polling and
+  runs an issue, and `worker doctor` warns about the webhook. Only the startup
+  check is driven.
 
 ```bash
 bun run --filter @getdevintern/code build

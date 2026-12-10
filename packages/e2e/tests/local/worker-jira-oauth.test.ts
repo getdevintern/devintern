@@ -14,23 +14,20 @@
  * - A recording proxy refuses and records any other request that leaves the machine.
  */
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, statSync, writeFileSync, chmodSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { FAKE_RELAY_WORKER_ID, FakeRelay } from "../../helpers/fake-relay";
+import { jiraOAuthWorkerEnv, signInAndPushJiraSettings } from "../../helpers/jira-oauth-worker";
 import { statusesFor } from "../../helpers/offline-jira";
-import { command, checkedCommand } from "../../helpers/process";
+import { command } from "../../helpers/process";
 import type { CommandResult } from "../../helpers/process";
-import { proxyEnvironment, startRecordingProxy } from "../../helpers/recording-proxy";
+import { startRecordingProxy } from "../../helpers/recording-proxy";
 import type { RecordingProxy } from "../../helpers/recording-proxy";
 import { IMPLEMENTATION_COMMENT_MARKER } from "../../helpers/tracker-lifecycle";
-import { buildTrackerSettings } from "../../helpers/tracker-scenario";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
 import { FakeAtlassian } from "../../providers/fake-atlassian";
 import { FakeJiraTracker } from "../../providers/fake-jira";
 import { FakeSupabaseAuth, fakeAccessToken } from "../../providers/fake-supabase-auth";
-
-const SUPABASE_PRELOAD = resolve(import.meta.dir, "../../helpers/supabase-redirect-preload.cjs");
-const ATLASSIAN_PRELOAD = resolve(import.meta.dir, "../../helpers/atlassian-redirect-preload.cjs");
 
 function redact(text: string, secrets: readonly string[]): string {
   let redacted = text;
@@ -88,8 +85,6 @@ test.skipIf(!existsSync(cliPath))(
         site.refreshToken,
         jira.environment().JIRA_API_TOKEN ?? "",
       ];
-      // Only the task query and the project key: no site URL, email or token.
-      const { TASK_TRACKER, JIRA_DEFAULT_PROJECT_KEY } = jira.environment();
       worker = new WorkerFixture({
         tracker: "jira",
         workerTaskArgs: "--create-pr --skip-clarity-check",
@@ -98,16 +93,7 @@ test.skipIf(!existsSync(cliPath))(
           `task_query = ${JSON.stringify(`text ~ "${marker}"`)}`,
           "poll_interval = 3600",
         ].join("\n"),
-        env: {
-          TASK_TRACKER: TASK_TRACKER!,
-          JIRA_DEFAULT_PROJECT_KEY: JIRA_DEFAULT_PROJECT_KEY!,
-          WORKER_RELAY_URL: fakeRelay.url,
-          E2E_SUPABASE_URL: auth.url,
-          E2E_ATLASSIAN_URL: site.url,
-          BUN_OPTIONS: `--preload ${SUPABASE_PRELOAD} --preload ${ATLASSIAN_PRELOAD}`,
-          TZ: "UTC",
-          ...proxyEnvironment(refusing.url),
-        },
+        env: jiraOAuthWorkerEnv({ jira, atlassian: site, relay: fakeRelay, auth, proxy: refusing }),
       });
       const daemon = worker;
       const diagnostics = (detail = ""): string =>
@@ -133,34 +119,8 @@ test.skipIf(!existsSync(cliPath))(
       };
 
       await daemon.prepare();
-      // The session `devintern worker login` would have saved.
-      const sessionDir = join(daemon.workspaceDir, "state", "code");
-      mkdirSync(sessionDir, { recursive: true });
-      const sessionPath = join(sessionDir, ".auth-session.json");
-      writeFileSync(
-        sessionPath,
-        JSON.stringify({
-          accessToken: signInToken,
-          refreshToken,
-          expiresAt: Math.floor(Date.now() / 1000) + 3_600,
-          user: { id: "e2e-user", email: "e2e@example.invalid", createdAt: null },
-        }),
-        { mode: 0o600 },
-      );
-      chmodSync(sessionPath, 0o600);
-      // Project settings travel with the repo; force-add the per-project Jira statuses.
+      await signInAndPushJiraSettings(daemon, jira, { accessToken: signInToken, refreshToken });
       const statuses = statusesFor(jira);
-      const settingsDir = join(daemon.seed, ".devintern-code");
-      mkdirSync(settingsDir, { recursive: true });
-      writeFileSync(
-        join(settingsDir, "settings.json"),
-        `${JSON.stringify(buildTrackerSettings("jira", jira.projectKey(), statuses), null, 2)}\n`,
-      );
-      const seedGit = (...args: string[]) =>
-        checkedCommand(["git", ...args], daemon.seed, daemon.env);
-      await seedGit("add", "-f", ".devintern-code/settings.json");
-      await seedGit("commit", "-m", "Add Jira project settings");
-      await seedGit("push");
 
       // 1. Headless start: nothing to do but approve ---------------------------
       const started = await devintern(["worker", "connect", "jira", "--no-wait", "--json"]);
