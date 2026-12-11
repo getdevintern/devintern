@@ -3,6 +3,7 @@
  * in whatever else is exported.
  */
 
+import { SECURITY_TAG } from "./sensitive-runs";
 import type { Sensitivity, Title } from "./sensitive-runs";
 
 const REPLACEMENT = "[excluded]";
@@ -95,11 +96,14 @@ function wordsPattern(words: string[]): string {
 function titlePatterns({ text, explicit }: Title): string[] {
   // Also match the title without its `[Security]` / `[KEY]` tags.
   const untagged = text.replace(/^(?:\s*\[[^\]]*\])+[\s:-]*/, "");
+  const securityTagged = SECURITY_TAG.test(text.slice(0, text.length - untagged.length));
   return [...new Set([text, untagged])].flatMap((variant) => {
     const words = variant.match(new RegExp(`[${WORD}]+`, "gu")) ?? [];
     const joined = words.join(" ");
     // Too short or generic to search for: it would blank unrelated text.
-    const specific = explicit ? joined.length >= 4 : words.length >= 2 && joined.length >= 10;
+    // What follows a `[Security]` tag is often one word ("Auth").
+    const strict = !explicit || (securityTagged && variant === untagged);
+    const specific = strict ? words.length >= 2 && joined.length >= 10 : joined.length >= 4;
     const usable = specific && !GENERIC_TITLES.has(joined.toLowerCase());
     return usable ? [wordsPattern(words)] : [];
   });

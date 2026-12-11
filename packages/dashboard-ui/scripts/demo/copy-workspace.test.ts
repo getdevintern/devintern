@@ -168,6 +168,8 @@ const QUOTE =
   "This week: PROJ-3 (Webhook signature is not\nchecked) merged; see feature/proj-2 and " +
   "session-cookie-readable-by-scripts. Also local-rotate-keys.";
 
+const HARMLESS = "All test runs pass, auth works, no new findings.";
+
 function addArtifact(db: Database, id: string, runId: number, title: string, body: string): void {
   db.run("INSERT INTO run_artifacts(id, scope, run_id, metadata) VALUES (?, ?, ?, ?)", [
     id,
@@ -351,6 +353,15 @@ prompt = "SECRET-PROMPT"
     inject(key, `Neutral chore ${key}`, null);
   }
   db.run("UPDATE runs SET outcome_reason = 'merged: [Security] Fix token leak' WHERE id = 19");
+  // Prose mentioning the tag, and a one-word tagged title: neither names anything to search for.
+  db.run(
+    "INSERT INTO run_stages (run_id, stage, status, summary, created_at) VALUES (1, 'review', 'succeeded', ?, 2)",
+    ["The export now skips [Security] runs.\n[Security] findings."],
+  );
+  inject("local-auth", "[Security] Auth", null);
+  // A heading an excluded security report shares with an ordinary one is boilerplate.
+  addArtifact(db, "security-boilerplate", 1, "Report", "# Plan Implementation Output\n\nSECRET1X");
+  addArtifact(db, "ordinary-boilerplate", 29, "Report", `# Plan Implementation Output\n\n${HARMLESS}`);
   addArtifact(db, "heading", 40, "Report", "# [Security] Session fixation in login\n\nSECRET40X");
   NUMERIC_QUOTES.forEach((quote, index) => addArtifact(db, `numeric-${index}`, 20, "Notes", quote));
   addArtifact(db, "numbers", 20, "Notes", "took 45 seconds, 145214 tokens, build 45210");
@@ -497,6 +508,12 @@ describe("copy-workspace security exclusions", () => {
     };
     expect(JSON.parse(stage.detail)).toEqual({ summary: "Wrote a summary" });
     db.close();
+  });
+
+  test("keeps text sharing only prose after the tag, a one-word title, or a report heading", () => {
+    const stored = readdirSync(join(result.to, "artifacts"), { recursive: true }).map(String);
+    expect(stored.some((name) => name.endsWith("ordinary-boilerplate"))).toBe(true);
+    expect(everything(result.to)).toContain(`# Plan Implementation Output\n\n${HARMLESS}`);
   });
 
   test("drops another run's quotes of titles and PRs recorded only on excluded runs", () => {

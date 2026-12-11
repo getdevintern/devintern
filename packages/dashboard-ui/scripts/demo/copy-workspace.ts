@@ -29,8 +29,9 @@
  * runs: same task key or PR in the repository, and runs they delegated. See
  * `sensitive-runs.ts` for the rules. `--keep-run` never brings one back.
  * Other runs' transcripts and artifacts that mention an excluded task key,
- * ticket title (or its first few words), PR title, tagged line, security report
- * heading, or PR URL are dropped, and those
+ * ticket title (or its first few words), PR title, line opening with the tag,
+ * security report heading (unless an exported run's artifact opens with it too),
+ * or PR URL are dropped, and those
  * strings are replaced with `[excluded]` everywhere else, except in fixed
  * fields such as status and stage. A task number of four or more digits matches
  * wherever it stands alone; a shorter one only where written as a reference

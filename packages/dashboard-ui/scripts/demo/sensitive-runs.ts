@@ -27,7 +27,7 @@ export function isSecurityAutomation(id: unknown): boolean {
   return /security/i.test(String(id ?? ""));
 }
 
-const SECURITY_TAG = /\[\s*security\b[^\]\n]{0,40}\]/i;
+export const SECURITY_TAG = /\[\s*security\b[^\]\n]{0,40}\]/i;
 /** `Severity: High`, `Severity - High`, `Severity High`, a table cell, or a bare heading. */
 const SEVERITY_LINE =
   /^[\s>*_#|-]*severity(?:[\s*_]*(?:[:|=\u2013\u2014]|-(?=[\s*_])|$)|[\s*_]+(?:is[\s*_]+)?(?:critical|high|medium|moderate|low|[PS][0-4])\b)/im;
@@ -70,8 +70,21 @@ function taggedTitles(value: string): Title[] {
     const after = line.slice(tag.index + tag[0].length).trim();
     const named = /[\p{L}\p{N}]/u.test(after) ? after : line.slice(0, tag.index);
     const title = named.replace(/^[\s#>*_:-]+/, "").trim();
-    return title ? [{ text: title, explicit: true }] : [];
+    // Held to the stricter length of a guess: `[Security] Auth` must not blank every "auth".
+    return title ? [{ text: title, explicit: false }] : [];
   });
+}
+
+/**
+ * Whether a line of free text reads as a tagged title: it opens with the tag, or
+ * is a heading that ends with it. A tag mid-sentence is prose about the tag.
+ */
+function isTaggedTitleLine(line: string): boolean {
+  const tag = SECURITY_TAG.exec(line);
+  if (!tag) return false;
+  const before = line.slice(0, tag.index);
+  const after = line.slice(tag.index + tag[0].length);
+  return /^[\s#>*_-]*$/.test(before) || (/^\s*#{1,6}\s/.test(before) && !/[\p{L}\p{N}]/u.test(after));
 }
 
 interface DescriptionTitles {
@@ -257,16 +270,32 @@ function isSensitiveRun(run: Run): boolean {
   );
 }
 
+const headingText = (heading: string): string => heading.replace(/^#{1,6}\s+/, "");
+
+const headingWords = (heading: string): string =>
+  (headingText(heading).match(/[\p{L}\p{N}]+/gu) ?? []).join(" ").toLowerCase();
+
 /** Titles by which other output may quote an excluded run. */
-function runTitles(run: Run): Title[] {
-  // A security report's headings name its findings. Other runs' headings are
-  // mostly boilerplate ("Verification report").
-  const findings = isSecurityAutomation(run.automationId) ? run.headings : [];
+function runTitles(run: Run, boilerplate: ReadonlySet<string>): Title[] {
+  // A security report's headings name its findings, unless exported runs open
+  // with them too. Other runs' headings are mostly boilerplate ("Verification report").
+  const findings = isSecurityAutomation(run.automationId)
+    ? run.headings.filter((heading) => !boilerplate.has(headingWords(heading)))
+    : [];
+  const description = descriptionTitles(run.description).titles;
+  const recorded = [
+    ...run.promptTitles,
+    ...run.prTitles,
+    ...description.filter((title) => title.explicit).map((title) => title.text),
+  ];
+  const taggedLines = taggableLines(run)
+    .flatMap((value) => value.split("\n"))
+    .filter(isTaggedTitleLine);
   return [
     ...[...run.promptTitles, ...run.prTitles].map((title) => ({ text: title, explicit: true })),
-    ...descriptionTitles(run.description).titles,
-    ...taggableLines(run).flatMap(taggedTitles),
-    ...findings.map((heading) => ({ text: heading.replace(/^#{1,6}\s+/, ""), explicit: false })),
+    ...description,
+    ...[...recorded, ...taggedLines].flatMap(taggedTitles),
+    ...findings.map((heading) => ({ text: headingText(heading), explicit: false })),
   ];
 }
 
@@ -490,12 +519,15 @@ export function findSensitiveRuns(db: Database, options: SensitivityOptions): Se
       isSensitiveTicket(ticket) ||
       [...keys].some((key) => key.toLowerCase() === ticket.key.toLowerCase()),
   );
+  const boilerplate = new Set(
+    runs.filter((run) => !excluded.runIds.has(run.id)).flatMap((r) => r.headings.map(headingWords)),
+  );
   return {
     runIds: excluded.runIds,
     excludesPr: (pr) => matchesPr(excluded, canonicalRepo(pr.repo), pr),
     taskKeys: [...keys].filter(Boolean),
     titles: [
-      ...sensitive.flatMap(runTitles),
+      ...sensitive.flatMap((run) => runTitles(run, boilerplate)),
       ...titled.flatMap((ticket) => [
         { text: ticket.title, explicit: true },
         ...descriptionTitles(ticket.body).titles,
