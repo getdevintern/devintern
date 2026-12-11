@@ -13,6 +13,7 @@ import type { PlanEvent, PlanReportOutcome } from "../state/plans";
 import { dashboardUrlFor } from "../worker/service-report";
 import { injectedRunScope } from "../workspace/injected-task-runs";
 import { workspaceDbPath } from "../workspace/paths";
+import { parsePair } from "./interface-check";
 import { notifyPlanReport } from "./plan-notifications";
 import { readPlanView } from "./plan-view";
 import type { PlanTaskView, PlanView } from "./plan-view";
@@ -99,6 +100,15 @@ function pullRequest(task: PlanTaskView): string {
   return `${pr} (${task.result?.prState ?? "open"})`;
 }
 
+function interfaceLines(task: PlanTaskView): string[] {
+  return (task.interfaces ?? []).flatMap((review) => [
+    `- Interfaces with ${review.with}: ${review.verdict}${review.accepted ? " (accepted)" : ""}`,
+    ...review.items.map(
+      (item) => `  - ${item.producer} → ${item.consumer}: ${item.detail} (${item.evidence})`,
+    ),
+  ]);
+}
+
 function taskSection(task: PlanTaskView): string[] {
   const lines = [
     `### ${task.localId}: ${task.title}`,
@@ -108,7 +118,7 @@ function taskSection(task: PlanTaskView): string[] {
   ];
   const conformance = task.conformance;
   if (!conformance) {
-    lines.push("- Conformance: not reviewed");
+    lines.push("- Conformance: not reviewed", ...interfaceLines(task));
     return lines;
   }
   lines.push(`- Conformance: ${conformance.verdict.replace("_", " ")}`);
@@ -117,6 +127,7 @@ function taskSection(task: PlanTaskView): string[] {
       `  - ${item.status}: ${item.requirement}${item.evidence ? ` (${item.evidence})` : ""}`,
     );
   }
+  lines.push(...interfaceLines(task));
   return lines;
 }
 
@@ -129,7 +140,8 @@ function stamp(at: number): string {
 }
 
 function describeAction(event: PlanEvent): string {
-  const subject = text(event.detail.localId);
+  const pair = parsePair(event.detail.pair);
+  const subject = pair ? pair.join(" and ") : text(event.detail.localId);
   const reason = text(event.detail.reason);
   const label = event.kind
     .replace(/^supervisor_/, "")
@@ -146,6 +158,20 @@ function gapsAccepted(view: PlanView, taskKey: string | undefined, since: number
       event.detail.taskKey === taskKey &&
       event.at >= since,
   );
+}
+
+/** One line per pair whose latest paired review is a mismatch nobody accepted. */
+function interfaceFollowUps(tasks: readonly PlanTaskView[]): string[] {
+  const seen = new Set<string>();
+  return tasks.flatMap((task) => {
+    seen.add(task.localId);
+    // Both tasks of a pair carry the verdict: list it under the first one only.
+    return (task.interfaces ?? [])
+      .filter(
+        (review) => review.verdict === "mismatch" && !review.accepted && !seen.has(review.with),
+      )
+      .map((review) => `${task.localId} and ${review.with} have an unresolved interface mismatch`);
+  });
 }
 
 function followUps(view: PlanView): string[] {
@@ -174,6 +200,7 @@ function followUps(view: PlanView): string[] {
       lines.push(`Review and merge ${task.result.prUrl} (${task.localId})`);
     }
   }
+  lines.push(...interfaceFollowUps(view.tasks));
   return lines;
 }
 

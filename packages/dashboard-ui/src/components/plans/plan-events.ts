@@ -18,6 +18,11 @@ function because(detail: Record<string, unknown>): string {
   return reason ? ` — ${reason}` : "";
 }
 
+/** The two tasks a paired review event is about. */
+function pairOf(detail: PlanEvent["detail"]): string {
+  return Array.isArray(detail.pair) ? detail.pair.join(" and ") : "two tasks";
+}
+
 const SIMPLE: Record<string, (event: PlanEvent) => string> = {
   proposed: (event) => `Proposed by ${event.actor}`,
   enqueued: (event) => `Enqueued ${count(event.detail.tasks)} tasks (${event.actor})`,
@@ -60,20 +65,31 @@ const SIMPLE: Record<string, (event: PlanEvent) => string> = {
   supervisor_amend_contract: (event) =>
     `Supervisor amended the contract (${count(event.detail.updated)} pending brief(s) updated)${because(event.detail)}`,
   supervisor_accept_verdict: (event) =>
-    `Supervisor accepted the review gaps of ${subject(event.detail)}${because(event.detail)}`,
+    event.detail.pair
+      ? `Supervisor accepted the interface mismatch of ${pairOf(event.detail)}${because(event.detail)}`
+      : `Supervisor accepted the review gaps of ${subject(event.detail)}${because(event.detail)}`,
   conformance_verdict: (event) =>
     `Conformance review of ${subject(event.detail)}: ${text(event.detail.verdict).replace("_", " ")}`,
   conformance_failed: (event) =>
     `Conformance review of ${subject(event.detail)} failed${because(event.detail)}`,
   conformance_skipped: (event) =>
     `Conformance review of ${subject(event.detail)} skipped${because(event.detail)}`,
+  interface_verdict: (event) =>
+    `Interface review of ${pairOf(event.detail)}: ${text(event.detail.verdict)}`,
+  interface_failed: (event) =>
+    `Interface review of ${pairOf(event.detail)} failed${because(event.detail)}`,
+  interface_skipped: (event) =>
+    `Interface review of ${pairOf(event.detail)} skipped${because(event.detail)}`,
+  task_pr_updated: (event) => `The pull request of ${subject(event.detail)} was updated`,
   report_written: (event) => `Final report written (${text(event.detail.outcome)})`,
   action_refused: (event) =>
     `Supervisor wanted to ${text(event.detail.tool)}, which it may not do alone${because(event.detail)}`,
   instruction: (event) => `${event.actor} instructed the supervisor: ${text(event.detail.message)}`,
   instruction_reply: (event) => `Supervisor replied${because(event.detail)}`,
   accept_verdict: (event) =>
-    `${event.actor} accepted ${subject(event.detail) || "the result"} as it is`,
+    event.detail.pair
+      ? `${event.actor} accepted the interface mismatch of ${pairOf(event.detail)}`
+      : `${event.actor} accepted ${subject(event.detail) || "the result"} as it is`,
   question_asked: (event) => `Question: ${text(event.detail.question)}`,
   question_answered: (event) => `Answered by ${event.actor}: ${text(event.detail.answer)}`,
 };

@@ -87,5 +87,5 @@ export const statusesFor = (tracker: FakeJiraTracker): Required<TrackerStatusSet
  * in-progress and post-PR settings, because a local bare remote cannot create
  * the PR that would trigger a second transition.
  */
-export const createOfflineJira = (): FakeJiraTracker =>
-  new FakeJiraTracker({ statuses: { pr: "In Progress" } });
+export const createOfflineJira = (options: { wallClock?: boolean } = {}): FakeJiraTracker =>
+  new FakeJiraTracker({ ...options, statuses: { pr: "In Progress" } });

@@ -530,6 +530,44 @@ test("a task that was not reviewed shows no verdict", async () => {
   expect(page.body.querySelector("[data-testid=final-report]")).toBeNull();
 });
 
+test("a task shows what its paired interface review found", async () => {
+  page = new AssistantHarness(
+    server(() =>
+      plan({
+        tasks: [
+          {
+            localId: "api",
+            title: "API retry",
+            repo: "backend",
+            dependsOn: [],
+            status: "done",
+            interfaces: [
+              {
+                with: "ui",
+                verdict: "mismatch",
+                at: NOW,
+                items: [
+                  {
+                    producer: "api",
+                    consumer: "ui",
+                    detail: "sends accessTokenExpiresAt, reads expiresAt",
+                    evidence: "token.ts:4; session.ts:9",
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+    ),
+  );
+  await page.render(createElement(PlanDetailView, { planId: "plan_1" }));
+  const block = page.body.querySelector("[data-testid=interface-review]")!;
+  expect(block.textContent).toContain("interface mismatch");
+  expect(block.textContent).toContain("api → ui:");
+  expect(block.textContent).toContain("session.ts:9");
+});
+
 test("the final report is rendered as markdown on the plan page", async () => {
   page = new AssistantHarness(
     server(() =>
