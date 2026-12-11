@@ -62,6 +62,8 @@ export interface PlanTrigger {
   detail: string;
   /** Set on a conformance review that repeats an earlier one. */
   recheck?: PlanRecheck;
+  /** localIds of the two tasks a paired interface review (or its mismatch) is about. */
+  pair?: [string, string];
   createdAt: number;
 }
 
@@ -174,6 +176,7 @@ export function initSupervisionSchema(db: Database): void {
   addColumn(db, "plan_questions", "acceptable INTEGER NOT NULL DEFAULT 0");
   addColumn(db, "plan_questions", "accept_option TEXT");
   addColumn(db, "plan_triggers", "recheck TEXT");
+  addColumn(db, "plan_triggers", "pair TEXT");
   db.run("CREATE INDEX IF NOT EXISTS idx_plan_instructions_plan ON plan_instructions(plan_id, id)");
   db.run("CREATE INDEX IF NOT EXISTS idx_plan_questions_plan ON plan_questions(plan_id, status)");
   db.run("CREATE INDEX IF NOT EXISTS idx_plan_triggers_plan ON plan_triggers(plan_id, handled_at)");
@@ -224,12 +227,27 @@ function parseRecheck(value: unknown): PlanRecheck | undefined {
   return undefined;
 }
 
+/** The stored `pair` column; anything unreadable names no pair. */
+function parsePairColumn(value: unknown): [string, string] | undefined {
+  if (typeof value !== "string") return undefined;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!Array.isArray(parsed) || parsed.length !== 2) return undefined;
+    const [a, b] = parsed as unknown[];
+    return typeof a === "string" && typeof b === "string" ? [a, b] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function parseTriggerRow(value: unknown): PlanTrigger {
   const row = parseRowObject(value, TRIGGER_CONTEXT);
   const taskKey = optionalString(row, "task_key", TRIGGER_CONTEXT);
   const recheck = parseRecheck(row.recheck);
+  const pair = parsePairColumn(row.pair);
   return {
     ...(recheck ? { recheck } : {}),
+    ...(pair ? { pair } : {}),
     id: requireNumber(row, "id", TRIGGER_CONTEXT),
     planId: requireString(row, "plan_id", TRIGGER_CONTEXT),
     kind: requireString(row, "kind", TRIGGER_CONTEXT),
@@ -442,6 +460,7 @@ export class PlanSupervisionStore {
       taskKey?: string;
       detail: string;
       recheck?: PlanRecheck;
+      pair?: [string, string];
     },
     now: number = Date.now(),
   ): void {
@@ -455,14 +474,15 @@ export class PlanSupervisionStore {
       .get(input.planId, input.kind, input.taskKey ?? "", input.detail);
     if (existing) return;
     db.run(
-      `INSERT INTO plan_triggers (plan_id, kind, task_key, detail, recheck, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO plan_triggers (plan_id, kind, task_key, detail, recheck, pair, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
       [
         input.planId,
         input.kind,
         input.taskKey ?? null,
         input.detail,
         input.recheck ? JSON.stringify(input.recheck) : null,
+        input.pair ? JSON.stringify(input.pair) : null,
         now,
       ],
     );

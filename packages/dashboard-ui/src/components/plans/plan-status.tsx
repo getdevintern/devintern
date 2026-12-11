@@ -71,6 +71,14 @@ export function ConformancePill({ verdict }: { verdict: ConformanceVerdictKind }
   return <StatusPill tone={VERDICT_TONES[verdict]}>{VERDICT_LABELS[verdict]}</StatusPill>;
 }
 
+export function InterfacePill({ verdict }: { verdict: "matches" | "mismatch" }) {
+  return (
+    <StatusPill tone={verdict === "matches" ? "success" : "danger"}>
+      {verdict === "matches" ? "interfaces match" : "interface mismatch"}
+    </StatusPill>
+  );
+}
+
 const SUPERVISOR_LABELS: Record<SupervisorState, string> = {
   idle: "idle",
   running: "running a turn",

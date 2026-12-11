@@ -84,6 +84,11 @@ export function gatherBriefing(input: BriefingInput): SupervisorBriefing {
     }
     grouped.set(task, [...(grouped.get(task) ?? []), trigger]);
   }
+  // A mismatch is filed on one task; deciding it takes the other side too.
+  for (const localId of input.triggers.flatMap((trigger) => trigger.pair ?? [])) {
+    const task = input.tasks.find((entry) => entry.localId === localId);
+    if (task && !grouped.has(task)) grouped.set(task, []);
+  }
   return {
     plan: {
       id: input.plan.id,

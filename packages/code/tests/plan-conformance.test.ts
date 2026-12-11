@@ -202,6 +202,10 @@ function makeSupervisor(script: Script, overrides: Partial<PlanSupervisorOptions
       diffs.push(prUrl);
       return "diff --git a/src/retry.ts b/src/retry.ts\n+export const retry = () => {};";
     },
+    // Paired reviews stop here, before any diff or turn (see plan-interfaces.test.ts).
+    fetchHead: async () => {
+      throw new Error("no paired reviews in these tests");
+    },
     startBridge: async () => ({
       socketPath: join(dir, "x.sock"),
       token: "t",

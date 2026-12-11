@@ -49,6 +49,7 @@ function taskLines(task: PlanTaskView): string[] {
     ["PR", result?.prUrl && `${result.prUrl}${result.prState ? ` (${result.prState})` : ""}`],
     ["Error", result?.error && clip(result.error.split("\n")[0] ?? "")],
     ["Review", task.conformance?.verdict],
+    ["Interfaces", task.interfaces?.map((i) => `${i.verdict} with ${i.with}`).join(", ")],
   ];
   for (const [label, value] of facts) {
     if (value) lines.push(`      ${label}: ${value}`);

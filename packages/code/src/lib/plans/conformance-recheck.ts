@@ -32,7 +32,7 @@ function recheckReason(recheck: PlanRecheck): string {
 }
 
 /** The task's pull request when the worker has not recorded it merged or closed. */
-function openPrUrl(dbPath: string, row: InjectedTask): string | undefined {
+export function openPrUrl(dbPath: string, row: InjectedTask): string | undefined {
   const { prUrl, prState } = readDelegatedTaskResult(dbPath, row);
   return (prState ?? "open") === "open" ? prUrl : undefined;
 }
@@ -106,7 +106,7 @@ function delivered({ queue, dbPath }: RecheckStores, task: PlanTask): boolean {
 }
 
 /** Delivered follow-ups that fixed `localId`, or fixed one of its fixes. */
-function deliveredFixes(
+export function deliveredFixes(
   stores: RecheckStores,
   planId: string,
   localId: string,

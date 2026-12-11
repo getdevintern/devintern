@@ -99,6 +99,15 @@ function pullRequest(task: PlanTaskView): string {
   return `${pr} (${task.result?.prState ?? "open"})`;
 }
 
+function interfaceLines(task: PlanTaskView): string[] {
+  return (task.interfaces ?? []).flatMap((review) => [
+    `- Interfaces with ${review.with}: ${review.verdict}`,
+    ...review.items.map(
+      (item) => `  - ${item.producer} → ${item.consumer}: ${item.detail} (${item.evidence})`,
+    ),
+  ]);
+}
+
 function taskSection(task: PlanTaskView): string[] {
   const lines = [
     `### ${task.localId}: ${task.title}`,
@@ -108,7 +117,7 @@ function taskSection(task: PlanTaskView): string[] {
   ];
   const conformance = task.conformance;
   if (!conformance) {
-    lines.push("- Conformance: not reviewed");
+    lines.push("- Conformance: not reviewed", ...interfaceLines(task));
     return lines;
   }
   lines.push(`- Conformance: ${conformance.verdict.replace("_", " ")}`);
@@ -117,6 +126,7 @@ function taskSection(task: PlanTaskView): string[] {
       `  - ${item.status}: ${item.requirement}${item.evidence ? ` (${item.evidence})` : ""}`,
     );
   }
+  lines.push(...interfaceLines(task));
   return lines;
 }
 

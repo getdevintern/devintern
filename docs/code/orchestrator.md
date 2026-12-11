@@ -93,6 +93,7 @@ Once a plan is enqueued, a supervisor in the worker keeps it moving without you 
 | A task fails or is cancelled while others depend on it                    | Marks the dependents blocked and asks you what to do.                                          |
 | A real failure, a rejected verify, an escalated review, or a task that reports `blocked` or `partial` | Starts a **supervisor turn**: one agent run that sees the plan, its contract, the task's brief and result, and the end of its log. |
 | A conformance review found gaps in a task's PR                            | Starts a supervisor turn with the unmet requirements (see [Conformance review](#conformance-review)). |
+| A [paired review](#paired-interface-reviews) found two PRs that disagree | Starts a supervisor turn with both sides of the mismatch. |
 | Every task settled                                                        | Completes the plan and writes the [final report](#final-report).                               |
 
 In a turn the supervisor can retry a failed task, rewrite the brief of a pending task, add a dependency, append one small fix-up task (up to the [added-task limit](#pause-resume-and-limits)), and amend the contract, which is re-appended to every pending task's brief. It can also accept a conformance review's gaps when nothing needs to change. It runs in the same sandbox as the dashboard assistant, so it needs the same setup ([sandboxing](sandboxing.md)).
@@ -147,6 +148,10 @@ A task that already passed can fall out of step with later changes, so DevIntern
 | A task the supervisor added finishes with a PR | Every such task except the ones it fixes, also checked against what the new task changed. |
 
 A later re-review of a fixed task counts its fix-ups, and gaps that you or the supervisor accepted are not meant to be reported again unless the new change affects them. Merged and closed PRs are skipped. The new verdict replaces the old one under the task, and the timeline says why it ran. A re-review never starts another by itself; gaps it finds are handled like any other.
+
+### Paired interface reviews
+
+Two PRs can each match a loosely written contract and still disagree with each other. So when a task opens a PR, or a review-feedback, CI, or conflict fix updates it, a reviewer compares it with every other open PR of the plan that is in a different repository, or in the same one with no dependency between the two tasks. It checks only whether what one side sends, calls, or writes is what the other reads: field names, units, optional fields, status and error codes, paths, and action names. The verdict (`matches` or `mismatch`) shows under both tasks on the plan page and in `plans show`. On a `mismatch` the supervisor picks the correct side (the contract's `Interfaces` section first, then the codebase's convention), amends the contract and adds a fix-up task, or asks you when neither side is clearly right. Each pair is reviewed once per pair of commits, and `conformance_review = false` turns this off too. Like conformance reviews, it does not count as a supervisor turn; handling a mismatch does.
 
 ## Final report
 
@@ -208,7 +213,7 @@ max_added_tasks = 15 # unset: sized to the plan
 
 | Key                    | Default                       | What it does                                                                                  |
 | ---------------------- | ----------------------------- | --------------------------------------------------------------------------------------------- |
-| `conformance_review`   | `true`                        | Check each finished plan task's PR against its brief and the contract.                         |
+| `conformance_review`   | `true`                        | Check each finished plan task's PR against its brief and the contract, and open PRs against each other. |
 | `max_supervisor_turns` | 4 per plan task, at least 40  | Turns the supervisor may start on its own for one plan. `0` makes it always ask.               |
 | `max_turns_per_task`   | `5`                           | Turns it may start on its own for one task.                                                    |
 | `max_auto_retries`     | `3`                           | Automatic retries after a temporary failure. `0` turns them off.                              |

@@ -18,6 +18,11 @@ function because(detail: Record<string, unknown>): string {
   return reason ? ` — ${reason}` : "";
 }
 
+/** The two tasks a paired review event is about. */
+function pairOf(detail: PlanEvent["detail"]): string {
+  return Array.isArray(detail.pair) ? detail.pair.join(" and ") : "two tasks";
+}
+
 const SIMPLE: Record<string, (event: PlanEvent) => string> = {
   proposed: (event) => `Proposed by ${event.actor}`,
   enqueued: (event) => `Enqueued ${count(event.detail.tasks)} tasks (${event.actor})`,
@@ -67,6 +72,13 @@ const SIMPLE: Record<string, (event: PlanEvent) => string> = {
     `Conformance review of ${subject(event.detail)} failed${because(event.detail)}`,
   conformance_skipped: (event) =>
     `Conformance review of ${subject(event.detail)} skipped${because(event.detail)}`,
+  interface_verdict: (event) =>
+    `Interface review of ${pairOf(event.detail)}: ${text(event.detail.verdict)}`,
+  interface_failed: (event) =>
+    `Interface review of ${pairOf(event.detail)} failed${because(event.detail)}`,
+  interface_skipped: (event) =>
+    `Interface review of ${pairOf(event.detail)} skipped${because(event.detail)}`,
+  task_pr_updated: (event) => `The pull request of ${subject(event.detail)} was updated`,
   report_written: (event) => `Final report written (${text(event.detail.outcome)})`,
   action_refused: (event) =>
     `Supervisor wanted to ${text(event.detail.tool)}, which it may not do alone${because(event.detail)}`,

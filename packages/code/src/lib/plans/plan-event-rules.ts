@@ -7,12 +7,13 @@
  */
 
 import { InjectedTaskStore } from "../state/injected-tasks";
-import { isPlanTaskEventKind } from "../state/plan-task-events";
+import { isPlanTaskEventKind, PLAN_PR_UPDATED_EVENT } from "../state/plan-task-events";
 import { PlanStore } from "../state/plans";
 import type { Plan, PlanEvent, PlanTask } from "../state/plans";
 import type { OrchestratorSettings } from "../workspace/config-types";
 import { CONFORMANCE_REVIEW_TRIGGER } from "./conformance";
 import { fixedByAddition, queueRechecks } from "./conformance-recheck";
+import { queueInterfaceReviews } from "./interface-pairs";
 import { notifyPlanBlocked, resolvePlanQuestionNotification } from "./plan-notifications";
 import { decideForEvent, taskEventFacts } from "./plan-rules";
 import type { RuleDecision } from "./plan-rules";
@@ -64,6 +65,9 @@ export class PlanEventRules {
             `⚠️  [plans] ${plan.id}: handling ${event.kind} failed: ${(error as Error).message}`,
           );
         }
+      } else if (event.kind === PLAN_PR_UPDATED_EVENT) {
+        const task = tasks.find((entry) => entry.taskKey === event.detail.taskKey);
+        if (task) this.requestInterfaceReviews(context, plan, task);
       }
       supervision.setEventCursor(plan.id, event.id);
     }
@@ -131,7 +135,20 @@ export class PlanEventRules {
     );
     const prUrl = event.kind === "task_succeeded" ? run?.prUrl : undefined;
     this.applyDecision(context, plan, { task, taskKey, dependents, prUrl }, decision);
-    if (prUrl) this.recheckAfterFollowUp(context, plan, task, taskKey);
+    if (prUrl) {
+      this.recheckAfterFollowUp(context, plan, task, taskKey);
+      this.requestInterfaceReviews(context, plan, task);
+    }
+  }
+
+  /** The task's pull request opened or changed: compare it with its pairs. */
+  private requestInterfaceReviews(context: PassContext, plan: Plan, task: PlanTask): void {
+    if (!this.deps.settings().conformanceReview) return;
+    queueInterfaceReviews(context, {
+      planId: plan.id,
+      localId: task.localId,
+      now: this.deps.now(),
+    });
   }
 
   /**
