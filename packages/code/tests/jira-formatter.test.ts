@@ -147,3 +147,42 @@ describe("JiraFormatter - @devintern/code Comment Markers", () => {
     expect(incompleteStr).toContain("⚠️");
   });
 });
+
+describe("JiraFormatter - short agent output", () => {
+  const SUCCESS_FALLBACK = "completed the implementation successfully";
+
+  test.each(["Error: Reached max turns (500)", "Done"])(
+    "incomplete comment shows short output %p verbatim without claiming success",
+    (output) => {
+      const adf = JiraFormatter.createIncompleteImplementationCommentADF(output);
+      const adfString = JSON.stringify(adf);
+      expect(adfString).toContain(output);
+      expect(adfString).not.toContain(SUCCESS_FALLBACK);
+    },
+  );
+
+  test.each(["", "  \n\n ", "\u001b[31m\u001b[0m"])(
+    "incomplete comment says there was no output for %p",
+    (output) => {
+      const adfString = JSON.stringify(
+        JiraFormatter.createIncompleteImplementationCommentADF(output),
+      );
+      expect(adfString).toContain("The agent produced no output.");
+      expect(adfString).not.toContain(SUCCESS_FALLBACK);
+    },
+  );
+
+  test.each(["", "Done"])("success summary replaces short output %p", (output) => {
+    const adfString = JSON.stringify(JiraFormatter.createImplementationCommentADF(output));
+    expect(adfString).toContain(
+      "@devintern completed the implementation successfully. Please check the committed changes for details.",
+    );
+  });
+
+  test("success summary keeps output of 50 characters or more", () => {
+    const output = "Added the login form and covered it with unit tests.";
+    const adfString = JSON.stringify(JiraFormatter.createImplementationCommentADF(output));
+    expect(adfString).toContain(output);
+    expect(adfString).not.toContain(SUCCESS_FALLBACK);
+  });
+});

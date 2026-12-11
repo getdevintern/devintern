@@ -191,10 +191,8 @@ for (const variant of [
         const comments = await postedComments(scenario);
         expect(comments).toHaveLength(1);
         expect(comments[0]).toContain(INCOMPLETE_COMMENT_MARKER);
-        // Jira replaces agent output under 50 characters with a generic
-        // "completed successfully" sentence, so the stderr-only comment does not
-        // carry the diagnostic (see the coverage row). Only the report does.
-        if (variant.mode === "max-turns") expect(comments[0]).toContain(MAX_TURNS_LINE);
+        expect(comments[0]).toContain(MAX_TURNS_LINE);
+        expect(comments[0]).not.toContain("completed the implementation successfully");
         const report = incompleteReport(run, key);
         if (variant.mode === "max-turns-stderr") expect(report.trim()).toBe(MAX_TURNS_LINE);
         else expect(report).toContain(`I started editing src/greeting.ts.\n${MAX_TURNS_LINE}`);
