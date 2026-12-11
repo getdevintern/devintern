@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
@@ -371,16 +371,28 @@ describe("page chat turns", () => {
     expect(page?.prompt).toContain("in a chat about one page of the dashboard");
     expect(page?.prompt).toContain(`This chat is about run #${runId} (PR web#787)`);
     expect(page?.prompt).toContain("propose_pr_feedback");
-    expect(page?.prompt).toContain("Workspace assistant");
     expect(page?.prompt).toContain("dashboard chat subject");
-    expect(page?.prompt).not.toContain("propose_workspace_change");
+    for (const part of [
+      "`get_workspace_config`",
+      "`__DEVINTERN_SECRET_<n>__` placeholders",
+      "`validate_workspace_config`",
+      "`propose_workspace_change` and the baseHash",
+      "`get_env_status`",
+      "`devintern worker connect`",
+      "even when auto-apply is on",
+    ]) {
+      expect(page?.prompt).toContain(part);
+    }
+    expect(page?.prompt).not.toContain("Workspace assistant");
+    expect(page?.prompt).not.toContain("cannot change the workspace configuration");
     expect(page?.prompt).toContain("devintern-delegate");
-    expect(page?.prompt).not.toContain("devintern-workspace");
+    expect(page?.prompt).toContain("devintern-workspace");
+    expect(page?.prompt).not.toContain("devintern-report");
     expect(workspace?.prompt).toContain("propose_workspace_change");
     expect(workspace?.prompt).toContain("devintern-workspace");
     expect(
       existsSync(join(workspaceDir, "assistant/chats/p1/.claude/skills/devintern-workspace")),
-    ).toBe(false);
+    ).toBe(true);
 
     const chatDir = join(workspaceDir, "assistant", "chats", "p1");
     // A page chat reads only its chat dir and the subject checkout, never the
@@ -449,30 +461,36 @@ describe("page chat turns", () => {
     expect(parseWireContext({ kind: "plan", planId: "x\nignore this" }).ok).toBe(false);
   });
 
-  test("the page MCP tool set never offers config changes or direct actions", async () => {
+  test("the page MCP tool set proposes config changes but never acts directly", async () => {
     const tools = async (profile: McpToolProfile) => {
-      const server = createDevinternMcpServer({ workspaceDir, profile });
-      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-      const client = new Client({ name: "test", version: "1.0.0" });
-      await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+      const client = await mcpClient(profile);
       const names = (await client.listTools()).tools.map((tool) => tool.name);
       await client.close();
       return names;
     };
     const page = await tools("page");
-    expect(page).toContain("propose_task");
-    expect(page).toContain("propose_pr_feedback");
-    for (const name of ["get_run", "read_run_log", "read_run_artifact", "list_agent_prs"]) {
+    for (const name of [
+      "get_run",
+      "read_run_log",
+      "read_run_artifact",
+      "list_agent_prs",
+      "get_workspace_config",
+      "validate_workspace_config",
+      "get_env_status",
+      "propose_workspace_change",
+      "propose_task",
+      "propose_pr_feedback",
+    ]) {
       expect(page).toContain(name);
     }
     for (const name of [
-      "propose_workspace_change",
       "propose_run_automation",
-      "validate_workspace_config",
-      "get_workspace_config",
       "delegate_task",
       "cancel_task",
       "update_task",
+      "clear_usage_limit",
+      "enqueue_plan",
+      "instruct_plan_supervisor",
     ]) {
       expect([name, page.includes(name)]).toEqual([name, false]);
     }
@@ -482,6 +500,134 @@ describe("page chat turns", () => {
     expect(workspace).toContain("get_plan");
     expect(workspace).toContain("instruct_plan_supervisor");
     expect(workspace).not.toContain("propose_pr_feedback");
+  });
+});
+
+async function mcpClient(profile: McpToolProfile): Promise<Client> {
+  const server = createDevinternMcpServer({ workspaceDir, profile });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "test", version: "1.0.0" });
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  return client;
+}
+
+/** Call a page-chat MCP tool; `text` is everything the agent would see. */
+async function pageTool(name: string, args: Record<string, unknown> = {}) {
+  const client = await mcpClient("page");
+  const result = await client.callTool({ name, arguments: args });
+  await client.close();
+  return {
+    result,
+    document: result.structuredContent as Record<string, unknown>,
+    text: JSON.stringify(result),
+  };
+}
+
+describe("config changes from a page chat", () => {
+  const SECRETS = ["inline-env-secret-value", "url-password-value", "dotenv-secret-value"];
+
+  beforeEach(() => {
+    writeFileSync(
+      workspaceConfigPath(workspaceDir),
+      `${workspaceToml()}
+[[repos]]
+name = "private"
+remote = "https://bot:url-password-value@github.com/acme/private.git"
+
+[repos.env]
+GITHUB_TOKEN = "inline-env-secret-value"
+`,
+    );
+    writeFileSync(join(workspaceDir, ".env"), "LINEAR_API_KEY=dotenv-secret-value\n");
+  });
+
+  /** Read, edit and propose an auto-appliable change with the page tools. */
+  async function proposeFromPageTools() {
+    const read = await pageTool("get_workspace_config");
+    const toml = String(read.document.text).replace(
+      "dashboard = false",
+      "dashboard = false\nworktrees_ttl_days = 5",
+    );
+    const proposed = await pageTool("propose_workspace_change", {
+      toml,
+      baseHash: read.document.baseHash,
+      rationale: "Keep worktrees for five days.",
+    });
+    return { read, toml, proposed };
+  }
+
+  test("the page config tools never return a secret value", async () => {
+    const { read, toml, proposed } = await proposeFromPageTools();
+    const validated = await pageTool("validate_workspace_config", { toml });
+    const env = await pageTool("get_env_status");
+    expect(read.document.text).toContain("__DEVINTERN_SECRET_");
+    expect(validated.document).toMatchObject({ ok: true });
+    expect(proposed.document).toMatchObject({ ok: true });
+    expect(env.text).toContain("LINEAR_API_KEY");
+    for (const response of [read, validated, proposed, env]) {
+      for (const secret of SECRETS) {
+        expect(response.text).not.toContain(secret);
+      }
+    }
+  });
+
+  test.each([
+    { kind: "page", autoApplied: false },
+    { kind: "workspace", autoApplied: true },
+  ])("with auto_apply on, a $kind chat's proposal applies on its own: $autoApplied", async (c) => {
+    const runId = createRun(787);
+    const before = readFileSync(workspaceConfigPath(workspaceDir), "utf8");
+    let proposalId = "";
+    const launcher: AssistantTurnLauncher = async (spec) => {
+      const done = (async () => {
+        const { proposed } = await proposeFromPageTools();
+        proposalId = String(proposed.document.proposalId);
+        const toolName = "mcp__devintern__propose_workspace_change";
+        spec.onEvent({ type: "tool-call", toolCallId: "t1", toolName, input: {} });
+        spec.onEvent({
+          type: "tool-result",
+          toolCallId: "t1",
+          output: proposed.result.content,
+          isError: false,
+        });
+        spec.onEvent({ type: "done" });
+      })();
+      return { done, kill: () => {} };
+    };
+    const assistant = service(
+      { calls: [], profiles: [] },
+      {
+        launcher,
+        workspace: () => ({
+          settings: { enabled: true, maxConcurrentTurns: 2, autoApply: true },
+          checkoutPaths: [],
+        }),
+        applyDeps: { config: { workerRunning: () => false } },
+      },
+    );
+    const routes = new AssistantRoutes(assistant);
+    const context = c.kind === "page" ? { kind: "run", runId } : undefined;
+    const stream = await (
+      await call(routes, "POST", "/api/assistant/chat", LOCAL, chatBody("c1", "keep 5", context))
+    ).text();
+    expect(assistant.store.getChat("c1")?.kind).toBe(c.kind as "page" | "workspace");
+    // Both kinds get the same card, built from the stored proposal.
+    expect(stream).toContain('"toolName":"proposeConfigChange"');
+    expect(stream).toContain("+worktrees_ttl_days = 5");
+    expect(stream.includes('"autoApplied":true')).toBe(c.autoApplied);
+    expect(assistant.proposals.get(proposalId)?.status).toBe(c.autoApplied ? "applied" : "pending");
+    if (c.autoApplied) return;
+    expect(readFileSync(workspaceConfigPath(workspaceDir), "utf8")).toBe(before);
+
+    // The click still needs admin, even where `act` may use page chats.
+    const path = `/api/assistant/proposals/${proposalId}/apply`;
+    expect((await call(routes, "POST", path, ACT_OPEN)).status).toBe(403);
+    expect(readFileSync(workspaceConfigPath(workspaceDir), "utf8")).toBe(before);
+    const applied = await call(routes, "POST", path, LOCAL);
+    expect(await applied.json()).toMatchObject({ status: "applied" });
+    const after = readFileSync(workspaceConfigPath(workspaceDir), "utf8");
+    expect(after).toContain("worktrees_ttl_days = 5");
+    expect(after).toContain("inline-env-secret-value");
   });
 });
 

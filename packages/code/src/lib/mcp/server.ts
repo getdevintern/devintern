@@ -20,14 +20,15 @@ import { registerPageProposalTools, registerProposalTools } from "./proposal-too
 import { registerReadTools } from "./read-tools";
 import { registerTaskReadTools, registerTaskTools } from "./task-tools";
 import type { McpContext } from "./tool-result";
-import { registerWorkspaceTools } from "./workspace-tools";
+import { registerConfigReadTools, registerWorkspaceTools } from "./workspace-tools";
 
 const PAGE_INSTRUCTIONS = [
   "Tools for discussing one DevIntern run, pull request or automation from the dashboard.",
   "Read state with the list_/get_/read_ tools (get_run, read_run_log, read_run_artifact,",
   "list_agent_prs, get_task). Propose follow-up work with propose_task, and ask DevIntern to change",
-  "one of its open PRs with propose_pr_feedback. A person reviews and applies every proposal.",
-  "Workspace configuration is not available here: the Workspace assistant changes it.",
+  "one of its open PRs with propose_pr_feedback. To change the workspace config, read it with",
+  "get_workspace_config, check the edited text with validate_workspace_config, and submit it with",
+  "propose_workspace_change. A person reviews and applies every proposal.",
 ].join(" ");
 
 /**
@@ -47,6 +48,7 @@ export function createDevinternMcpServer(
   if (page) {
     registerReadTools(server, ctx);
     registerTaskReadTools(server, ctx);
+    registerConfigReadTools(server, ctx);
     registerPageProposalTools(server, ctx);
     return server;
   }

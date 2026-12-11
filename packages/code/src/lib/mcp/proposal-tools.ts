@@ -252,8 +252,13 @@ function registerProposePrFeedback(server: McpServer, ctx: McpContext): void {
   );
 }
 
-/** Register the proposal tools of the page-chat profile: tasks and PR feedback. */
+/**
+ * Register the proposal tools of the page-chat profile: config changes (with
+ * validation), tasks and PR feedback.
+ */
 export function registerPageProposalTools(server: McpServer, ctx: McpContext): void {
+  registerValidate(server, ctx);
+  registerProposeWorkspaceChange(server, ctx);
   registerProposeTask(server, ctx);
   registerProposePrFeedback(server, ctx);
 }
