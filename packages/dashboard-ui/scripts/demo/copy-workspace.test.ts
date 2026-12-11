@@ -18,6 +18,7 @@ import { ArtifactStore } from "../../../code/src/lib/artifacts/store";
 import { AutomationStateStore } from "../../../code/src/lib/automation/state";
 import { initInjectedTaskSchema } from "../../../code/src/lib/state/injected-tasks-schema";
 import { RunStore } from "../../../code/src/lib/state/run-recorder";
+import { TaskFormatter } from "../../../code/src/lib/task/formatter";
 import { WorkerState } from "../../../code/src/lib/state/worker-state";
 
 const root = mkdtempSync(join(tmpdir(), "copy-workspace-"));
@@ -66,6 +67,24 @@ const SENSITIVE: FixtureRun[] = [
   { id: 8, key: "local-harden-parser", origin: "local" },
   // Tagged only in a stage summary.
   { id: 9, key: "PROJ-9", stageSummary: "[Security] token printed in logs" },
+  // Tracker tickets as stored: body-only description, title only in the saved prompt.
+  { id: 10, key: "PROJ-10", description: "Requests reach the handler without a session." },
+  // Title only in a JSON-encoded transcript.
+  { id: 11, key: "PROJ-11", description: "See the linked page." },
+  // Excluded by its description; its title is only in the saved prompt.
+  {
+    id: 12,
+    key: "PROJ-12",
+    description: "# Summary\n\nSeverity: High\nAn attacker can replay.",
+  },
+  {
+    id: 13,
+    key: "PROJ-13",
+    description: "Security issue: anyone can read other users' invoices.",
+  },
+  { id: 14, key: "PROJ-14", description: "An attacker can list accounts.\n\nSeverity - High" },
+  // Filed by run 1; known only through `run_outputs`.
+  { id: 15, key: "PROJ-15" },
 ];
 
 const ORDINARY: FixtureRun[] = [
@@ -82,6 +101,8 @@ const ORDINARY: FixtureRun[] = [
   { id: 26, key: "PROJ-26", pr: 260, description: "# Rename the billing export" },
   { id: 27, key: "PROJ-26" },
   { id: 28, key: "PROJ-28", description: "# Tidy the onboarding wizard" },
+  // Reads another task's prompt, and quotes titles of excluded tracker tickets.
+  { id: 29, key: "PROJ-29", description: "Plain body." },
 ];
 
 const QUOTE =
@@ -142,6 +163,19 @@ function addPr(db: Database, pr: number, key: string | null): void {
   );
 }
 
+/** The overview block of the agent prompt, as `formatTaskForAgent` writes it. */
+const prompt = (key: string, summary: string): string =>
+  TaskFormatter.formatTaskForAgent({
+    key,
+    summary,
+    labels: [],
+    components: [],
+    linkedResources: [],
+    relatedIssues: [],
+    comments: [],
+    attachments: [],
+  } as unknown as Parameters<typeof TaskFormatter.formatTaskForAgent>[0]);
+
 beforeAll(() => {
   for (const dir of [join(source, "state"), logs, artifacts]) mkdirSync(dir, { recursive: true });
   writeFileSync(
@@ -185,6 +219,37 @@ prompt = "SECRET-PROMPT"
   addTranscript(24, "PROJ-24-quote", `{"text":"done:\\nPROJ-3 is merged"}`);
   // PROJ-30 and PR 300 must not be mistaken for PROJ-3 and PR 30.
   addArtifact(db, "lookalike", 20, "Notes", "PROJ-30 https://github.com/acme/app/pull/300");
+  addArtifact(
+    db,
+    "prompt-10",
+    10,
+    "Verification prompt",
+    prompt("PROJ-10", "[Security] Admin API skips auth"),
+  );
+  addTranscript(
+    11,
+    "PROJ-11-prompt",
+    JSON.stringify({ text: prompt("PROJ-11", '[Security] "Export" leaks emails') }),
+  );
+  addArtifact(
+    db,
+    "prompt-12",
+    12,
+    "Verification prompt",
+    prompt("PROJ-12", "Webhook nonce never verified"),
+  );
+  addArtifact(db, "prompt-21", 21, "Verification prompt", prompt("PROJ-21", "Fix chart legend"));
+  addArtifact(db, "shipped", 29, "Notes", "Shipped: Webhook nonce never verified");
+  addArtifact(db, "filed", 29, "Notes", "Filed: Sanitise archive paths");
+  addArtifact(db, "foreign-prompt", 29, "Notes", prompt("PROJ-20", "[Security] not mine"));
+  addArtifact(db, "prose", 29, "Notes", "Auto-review summary of the problem");
+  db.run("UPDATE run_stages SET detail = ? WHERE run_id = 29", [
+    JSON.stringify({ summary: "Wrote a summary", "PROJ-12": 1 }),
+  ]);
+  db.run(
+    `INSERT INTO run_outputs (run_id, kind, ref_key, title, data, created_at)
+     VALUES (1, 'tracker_issue', 'PROJ-15', 'Sanitise archive paths', '{}', 1)`,
+  );
   addPr(db, 30, "PROJ-3");
   addPr(db, 31, "PROJ-3");
   addPr(db, 200, "PROJ-20");
@@ -259,6 +324,12 @@ describe("copy-workspace security exclusions", () => {
     ["[Security] tag in the queued task title", 7],
     ["task delegated by an excluded run", 8],
     ["[Security] tag in a stage summary", 9],
+    ["[Security] ticket title found only in a saved prompt", 10],
+    ["[Security] ticket title found only in a JSON transcript", 11],
+    ["description under a generic heading", 12],
+    ["`Security issue:` line", 13],
+    ["`Severity - High` with security wording", 14],
+    ["ticket filed by an excluded run", 15],
   ])("excludes: %s", (_rule, id) => {
     expect(result.code).toBe(0);
     expect(exportedRunIds(result.to)).not.toContain(id);
@@ -285,6 +356,8 @@ describe("copy-workspace security exclusions", () => {
     expect(output).not.toMatch(/local-rotate-keys|local-harden-parser|auto-weekly-audit/);
     expect(output).not.toMatch(/session.cookie.readable|signature is not|leaked deploy key/i);
     expect(output).not.toMatch(/upload parser|token printed|security-review/i);
+    expect(output).not.toMatch(/PROJ-1[0-5](?!\d)/i);
+    expect(output).not.toMatch(/skips auth|leaks emails|nonce never|archive paths|other users/i);
     expect(output).not.toMatch(/acme\/app\/pull\/3[01](?!\d)/);
   });
 
@@ -304,6 +377,24 @@ describe("copy-workspace security exclusions", () => {
     };
     expect(JSON.parse(stage.detail).report).toContain("[excluded]");
     db.close();
+  });
+
+  test("a generic heading does not blank unrelated text or JSON keys", () => {
+    expect(everything(result.to)).toContain("Auto-review summary of the problem");
+    const db = new Database(join(result.to, "state", "queue.db"), { readonly: true });
+    const stage = db.query("SELECT detail FROM run_stages WHERE run_id = 29").get() as {
+      detail: string;
+    };
+    expect(JSON.parse(stage.detail)).toEqual({ summary: "Wrote a summary" });
+    db.close();
+  });
+
+  test("lists exported runs whose ticket title is recorded nowhere", () => {
+    const listed = /use --exclude-run if needed: (.*)/.exec(result.out)![1]!.split(", ");
+    expect(listed).toContain("29");
+    // Run 21 saved its prompt; run 24 belongs to an automation, not a ticket.
+    expect(listed).not.toContain("21");
+    expect(listed).not.toContain("24");
   });
 
   test("prints the count without any title", () => {

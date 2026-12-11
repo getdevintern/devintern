@@ -24,7 +24,8 @@
 #       related to them (same task or PR, delegated work). --keep-run does not
 #       bring them back. Name any the rules miss with --exclude-run or
 #       --exclude-task. Other transcripts and artifacts that mention them are
-#       dropped. See copy-workspace.ts.
+#       dropped. Runs whose ticket title could not be recovered are listed by
+#       id; check them before publishing. See copy-workspace.ts.
 #
 # The output is self-contained (index.html, assets/, data/) and works from any
 # static host under any path, e.g. devintern.com/demo/dashboard/. Timestamps

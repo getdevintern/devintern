@@ -8,9 +8,10 @@
  *
  * `runs` has no title column, so titles come from the description (frontmatter
  * `title:`, headings, first line), `injected_tasks.title`, the tickets recorded
- * in `run_outputs`, stage summaries, and artifact titles. The summary of an
- * ordinary tracker ticket is not stored anywhere reliable: name such a task
- * with `--exclude-task` unless its description gives it away.
+ * in `run_outputs`, stage summaries, and artifact titles. A tracker ticket's
+ * title is only in its saved prompts and transcripts (`prompt-titles.ts`). A
+ * run that saved neither may have no recoverable title; those are reported so
+ * the operator can check them.
  *
  * Sensitivity spreads to runs with the same task key or pull request in the
  * same repository, and to runs an excluded run delegated or filed.
@@ -23,12 +24,17 @@ export function isSecurityAutomation(id: unknown): boolean {
 }
 
 const SECURITY_TAG = /\[\s*security\b[^\]\n]{0,40}\]/i;
-const SEVERITY_LINE = /^[\s>*_#|-]*severity[\s*_]*(?:[:|]|$)/im;
+/** `Severity: High`, `Severity - High`, `Severity High`, a table cell, or a bare heading. */
+const SEVERITY_LINE =
+  /^[\s>*_#|-]*severity(?:[\s*_]*(?:[:|=\u2013\u2014]|-(?=[\s*_])|$)|[\s*_]+(?:is[\s*_]+)?(?:critical|high|medium|moderate|low|[PS][0-4])\b)/im;
 const SECURITY_WORDING =
   /secur|vulnerab|exploit|attack|malicious|\bCVE-\d|\bCWE-\d|\b(?:XSS|CSRF|SSRF|RCE|IDOR)\b|injection|traversal|escalation|bypass|sandbox escape|(?:secret|credential|token|password|data)s?\b.{0,20}(?:leak|expos|disclos|stolen|theft)|(?:leak|expos|disclos|steal)\w*\b.{0,20}(?:secret|credential|token|password)|unauthori[sz]ed/i;
-/** A line that classifies the whole ticket, e.g. `Type: Security` or `## Security issue`. */
+/**
+ * A line that classifies the whole ticket, e.g. `Type: Security`,
+ * `Security issue: ...`, or `## Security issue`.
+ */
 const SECURITY_MARKER =
-  /^[\s>*_-]*(?:type|category|labels?|kind|class(?:ification)?)[\s*_]*:.*\b(?:security|vulnerability)\b|^#{1,6}\s*security (?:issue|vulnerability|bug|finding|advisory)\b/im;
+  /^[\s>*_-]*(?:type|category|labels?|kind|class(?:ification)?)[\s*_]*:.*\b(?:security|vulnerability)\b|^(?:#{1,6}\s*security (?:issue|vulnerability|bug|finding|advisory)\b|[\s>*_-]*security (?:issue|vulnerability|bug|finding|advisory)[\s*_]*:)/im;
 
 function isMarkedSecurityIssue(description: string): boolean {
   return (
@@ -40,7 +46,7 @@ function isMarkedSecurityIssue(description: string): boolean {
 /** A title to search other output for. */
 export interface Title {
   text: string;
-  /** Recorded as a title, as opposed to guessed from a description's first line. */
+  /** Recorded as a title, as opposed to guessed from a description's heading or first line. */
   explicit: boolean;
 }
 
@@ -66,8 +72,8 @@ function descriptionTitles(description: string): DescriptionTitles {
   const first = lines[0]?.replace(/^#{1,6}\s+/, "");
   const titles: Title[] = [];
   if (frontmatter) titles.push({ text: frontmatter, explicit: true });
-  // A level-one heading is the task's title; any other first line is a guess.
-  if (first) titles.push({ text: first, explicit: /^#\s/.test(lines[0]!) });
+  // A guess, even as a heading: many descriptions open with `# Summary`.
+  if (first) titles.push({ text: first, explicit: false });
   const headings = lines.filter((line) => /^#{1,6}\s/.test(line));
   return { titles, headings: [...headings, ...titles.map((title) => title.text)] };
 }
@@ -101,6 +107,8 @@ interface Run {
   prUrl: string;
   automationId: string;
   description: string;
+  /** Ticket titles recovered from the run's saved prompts and transcripts. */
+  promptTitles: string[];
   /** Stage summaries and artifact titles: checked for the tag, too generic to search for. */
   labels: string[];
 }
@@ -122,7 +130,7 @@ function readTickets(db: Database): Ticket[] {
     ...(typeof row.parent_run_id === "number" ? { parentRunId: row.parent_run_id } : {}),
   }));
   const outputs = rows(db, "run_outputs").map((row) => {
-    const record = parseObject(row.record);
+    const record = parseObject(row.data);
     return {
       key: text(row.ref_key) || text(record.key) || text(record.taskKey),
       title: text(row.title) || text(record.title),
@@ -133,7 +141,10 @@ function readTickets(db: Database): Ticket[] {
   return [...injected, ...outputs];
 }
 
-function readRuns(db: Database, canonicalRepo: (repo: string) => string): Run[] {
+function readRuns(
+  db: Database,
+  { canonicalRepo, promptTitles }: SensitivityOptions,
+): Run[] {
   const labels = new Map<unknown, string[]>();
   const label = (runId: unknown, value: unknown) => {
     if (!text(value)) return;
@@ -159,6 +170,7 @@ function readRuns(db: Database, canonicalRepo: (repo: string) => string): Run[] 
       prUrl,
       automationId: text(row.automation_id),
       description: text(row.task_description),
+      promptTitles: promptTitles.get(Number(row.id)) ?? [],
       labels: labels.get(row.id) ?? [],
     };
   });
@@ -172,8 +184,8 @@ const isSensitiveTicket = (ticket: Ticket): boolean =>
 function isSensitiveRun(run: Run): boolean {
   return (
     isSecurityAutomation(run.automationId) ||
-    [...descriptionTitles(run.description).headings, ...run.labels].some((line) =>
-      SECURITY_TAG.test(line),
+    [...descriptionTitles(run.description).headings, ...run.promptTitles, ...run.labels].some(
+      (line) => SECURITY_TAG.test(line),
     ) ||
     isMarkedSecurityIssue(run.description)
   );
@@ -184,6 +196,8 @@ export interface SensitivityOptions {
   canonicalRepo: (repo: string) => string;
   excludeRuns: readonly string[];
   excludeTasks: readonly string[];
+  /** Ticket titles by run id, see `readPromptTitles`. */
+  promptTitles: ReadonlyMap<number, string[]>;
 }
 
 export interface Sensitivity {
@@ -194,6 +208,40 @@ export interface Sensitivity {
   taskKeys: string[];
   titles: Title[];
   prUrls: string[];
+  /**
+   * Runs with a task key whose ticket title is recorded nowhere, so neither the
+   * `[Security]` tag nor quotes of the title could be checked.
+   */
+  untitledRunIds: Set<number>;
+}
+
+function findUntitledRuns(runs: Run[], tickets: Ticket[]): Set<number> {
+  const id = (run: Run, key: string) => `${run.repo}\n${key.toLowerCase()}`;
+  const titledTickets = new Set(
+    tickets.filter((ticket) => ticket.title).map((ticket) => ticket.key.toLowerCase()),
+  );
+  // One run of a task having the title covers its reviews and follow-ups.
+  const titledRuns = new Set(
+    runs
+      .filter(
+        (run) =>
+          run.promptTitles.length > 0 ||
+          descriptionTitles(run.description).titles.some((title) => title.explicit),
+      )
+      .flatMap((run) => run.keys.map((key) => id(run, key))),
+  );
+  return new Set(
+    runs
+      .filter(
+        (run) =>
+          run.keys.length > 0 &&
+          !run.automationId &&
+          !run.keys.some(
+            (key) => titledTickets.has(key.toLowerCase()) || titledRuns.has(id(run, key)),
+          ),
+      )
+      .map((run) => run.id),
+  );
 }
 
 /** A flag naming nothing is most likely a typo that would publish the run it meant. */
@@ -291,7 +339,7 @@ function spread(
  */
 export function findSensitiveRuns(db: Database, options: SensitivityOptions): Sensitivity {
   const { canonicalRepo } = options;
-  const runs = readRuns(db, canonicalRepo);
+  const runs = readRuns(db, options);
   const tickets = readTickets(db);
   const prRows: PrRow[] = rows(db, "agent_prs").map((row) => ({
     repo: text(row.repo),
@@ -344,12 +392,16 @@ export function findSensitiveRuns(db: Database, options: SensitivityOptions): Se
     excludesPr: (pr) => matchesPr(excluded, canonicalRepo(pr.repo), pr),
     taskKeys: [...keys].filter(Boolean),
     titles: [
-      ...sensitive.flatMap((run) => descriptionTitles(run.description).titles),
+      ...sensitive.flatMap((run) => [
+        ...run.promptTitles.map((title) => ({ text: title, explicit: true })),
+        ...descriptionTitles(run.description).titles,
+      ]),
       ...titled.flatMap((ticket) => [
         { text: ticket.title, explicit: true },
         ...descriptionTitles(ticket.body).titles,
       ]),
     ],
     prUrls: [...new Set(sensitive.map((run) => run.prUrl).filter(Boolean))],
+    untitledRunIds: findUntitledRuns(runs, tickets),
   };
 }

@@ -13,9 +13,16 @@ const END = `(?![${WORD}])`;
 /** Between a title's words: punctuation, markdown, line wraps, slug dashes. */
 const GAP = `(?:\\\\[nrt]|[^${WORD}]){1,12}`;
 
-/** First lines of descriptions that say nothing about the task. */
+/** Titles and opening headings that say nothing about the task. */
 const GENERIC_TITLES = new Set([
   "acceptance criteria",
+  "background",
+  "context",
+  "description",
+  "details",
+  "overview",
+  "problem",
+  "summary",
   "desired behaviour",
   "desired behavior",
   "expected behaviour",
@@ -41,9 +48,8 @@ function titlePatterns({ text, explicit }: Title): string[] {
     const words = variant.match(new RegExp(`[${WORD}]+`, "gu")) ?? [];
     const joined = words.join(" ");
     // Too short or generic to search for: it would blank unrelated text.
-    const usable = explicit
-      ? joined.length >= 4
-      : words.length >= 2 && joined.length >= 10 && !GENERIC_TITLES.has(joined.toLowerCase());
+    const specific = explicit ? joined.length >= 4 : words.length >= 2 && joined.length >= 10;
+    const usable = specific && !GENERIC_TITLES.has(joined.toLowerCase());
     // No end boundary on long titles: stored titles are often truncated.
     return usable ? [`${START}${words.map(escape).join(GAP)}${joined.length < 40 ? END : ""}`] : [];
   });
@@ -52,7 +58,10 @@ function titlePatterns({ text, explicit }: Title): string[] {
 export interface QuoteFilter {
   mentions: (value: string) => boolean;
   redact: (value: string) => string;
-  /** {@link redact} applied to every string of a parsed JSON or TOML value. */
+  /**
+   * {@link redact} applied to every string of a parsed JSON or TOML value.
+   * Object keys are never renamed; an entry whose key is a quote is removed.
+   */
   redactValue: (value: unknown) => unknown;
 }
 
@@ -81,7 +90,9 @@ export function createQuoteFilter({
     // TOML dates are objects without entries of their own.
     if (value === null || typeof value !== "object" || value instanceof Date) return value;
     return Object.fromEntries(
-      Object.entries(value).map(([key, entry]) => [redact(key), redactValue(entry)]),
+      Object.entries(value)
+        .filter(([key]) => !mentions(key))
+        .map(([key, entry]) => [key, redactValue(entry)]),
     );
   };
   return { mentions, redact, redactValue };

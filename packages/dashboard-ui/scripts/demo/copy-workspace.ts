@@ -21,15 +21,17 @@
  *
  * Security-sensitive runs are always left out, with their stages, artifacts,
  * transcripts, and pull requests: runs of an automation whose id contains
- * `security`, tasks tagged `[Security]` in a title, descriptions marked as a
- * security issue (such as a `Severity:` line with security wording), and
+ * `security`, tasks tagged `[Security]` in a title (tracker ticket titles are
+ * read from saved prompts and transcripts), descriptions marked as a security
+ * issue (such as a `Severity:` line with security wording), and
  * whatever `--exclude-run <id>` or `--exclude-task <key>` names. So are related
  * runs: same task key or PR in the repository, and runs they delegated. See
  * `sensitive-runs.ts` for the rules. `--keep-run` never brings one back.
  * Other runs' transcripts and artifacts that mention an excluded task key,
  * ticket title, or PR URL are dropped, and those strings are replaced with
  * `[excluded]` everywhere else. This matches text only: it cannot see inside
- * images, or recognize a paraphrase, so still review the output.
+ * images, or recognize a paraphrase, so still review the output. Exported runs
+ * whose ticket title was recorded nowhere are listed by id for that review.
  *
  * Also writes `<to>/demo-deny.txt`: every other repository the source knows
  * (workspace names, remote paths, run and PR repo values), one per line, for
@@ -54,6 +56,7 @@ import {
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
+import { readPromptTitles } from "./prompt-titles";
 import { createQuoteFilter } from "./quote-filter";
 import { findSensitiveRuns, isSecurityAutomation } from "./sensitive-runs";
 
@@ -112,11 +115,16 @@ const repoAliases = new Map(
   ]),
 );
 const sourceDb = join(from, "state", "queue.db");
+const storeDir = (dbPath: string) =>
+  createHash("sha256").update(resolve(dbPath)).digest("hex").slice(0, 16);
+const artifactsFrom = join(from, "artifacts", storeDir(sourceDb));
+const logsFrom = join(from, "logs", "harness");
 const reader = new Database(sourceDb, { readonly: true });
 const sensitive = findSensitiveRuns(reader, {
   canonicalRepo: (repo) => repoAliases.get(repo.toLowerCase()) ?? repo.toLowerCase(),
   excludeRuns: flags["exclude-run"],
   excludeTasks: flags["exclude-task"],
+  promptTitles: readPromptTitles(reader, { artifactsDir: artifactsFrom, logsDir: logsFrom }),
 });
 const quotes = createQuoteFilter(sensitive);
 
@@ -129,7 +137,9 @@ const keptAutomations = ((source.automations ?? []) as Toml[])
     (automation) =>
       repoNames.has(String(automation.repo)) &&
       !flags["exclude-automation"].includes(String(automation.id)) &&
-      !isSecurityAutomation(automation.id),
+      !isSecurityAutomation(automation.id) &&
+      // An id cannot be redacted: two could end up the same.
+      !quotes.mentions(String(automation.id)),
   )
   .map((automation) => omit(automation, ["env_file", "env"]));
 
@@ -260,9 +270,6 @@ const tables = db
 for (const table of tables) {
   if (!KEPT_TABLES.has(table)) db.run(`DELETE FROM "${table.replace(/"/g, '""')}"`);
 }
-const storeDir = (dbPath: string) =>
-  createHash("sha256").update(resolve(dbPath)).digest("hex").slice(0, 16);
-const artifactsFrom = join(from, "artifacts", storeDir(sourceDb));
 
 // Drop artifacts that quote an excluded run, in their metadata or their file.
 let quoting = 0;
@@ -293,6 +300,17 @@ function redactColumn(value: string): string {
   return quotes.redact(value);
 }
 
+/** Store a redacted value, keeping the row when a unique column now collides. */
+function setRedacted(table: string, column: string, value: string, rowid: number): void {
+  const update = `UPDATE ${table} SET "${column}" = ? WHERE rowid = ?`;
+  try {
+    db.run(update, [value, rowid]);
+  } catch (error) {
+    if (!String((error as { code?: unknown }).code).startsWith("SQLITE_CONSTRAINT")) throw error;
+    db.run(update, [`${value} ${rowid}`, rowid]);
+  }
+}
+
 for (const table of KEPT_TABLES) {
   if (table === "sqlite_sequence" || !tables.includes(table)) continue;
   for (const row of db
@@ -302,10 +320,7 @@ for (const table of KEPT_TABLES) {
       if (typeof value !== "string") continue;
       const redacted = redactColumn(value);
       if (redacted === value) continue;
-      db.run(`UPDATE OR REPLACE ${table} SET "${column}" = ? WHERE rowid = ?`, [
-        redacted,
-        row._rowid as number,
-      ]);
+      setRedacted(table, column, redacted, row._rowid as number);
     }
   }
 }
@@ -328,7 +343,6 @@ db.close();
 
 // Strictly by run id: a transcript matched only by task key could belong to
 // another repository's task with the same key.
-const logsFrom = join(from, "logs", "harness");
 const logsTo = join(to, "logs", "harness");
 mkdirSync(logsTo, { recursive: true });
 let logs = 0;
@@ -361,3 +375,10 @@ console.log(
   `Excluded ${sensitiveRuns} runs as sensitive; ` +
     `dropped ${quoting} transcripts/artifacts of other runs that mention them`,
 );
+const untitled = [...runIds].filter((id) => sensitive.untitledRunIds.has(id)).sort((a, b) => a - b);
+if (untitled.length > 0) {
+  console.log(
+    `No ticket title found for ${untitled.length} exported runs, so the [Security] tag could not ` +
+      `be checked. Review them and use --exclude-run if needed: ${untitled.join(", ")}`,
+  );
+}
