@@ -38,7 +38,7 @@ import type {
   ClarityAssessmentLike,
   EstimationResultLike,
 } from "../shared/markdown-comment-formatter";
-import { resolveAttachmentPath } from "../shared/attachment-path";
+import { resolveAttachmentPath, uniqueAttachmentTarget } from "../shared/attachment-path";
 import { mkdirSync, writeFileSync } from "fs";
 import path from "path";
 
@@ -264,8 +264,9 @@ export class GitLabTaskTrackerClient implements TaskTrackerClient {
           continue;
         }
         // Decoding can reintroduce separators (`%2F..%2F`).
-        const target = resolveAttachmentPath(outputDir, filename);
-        if (!target || result.has(target.filename)) continue;
+        const resolved = resolveAttachmentPath(outputDir, filename);
+        if (!resolved || result.has(url)) continue;
+        const { filePath } = uniqueAttachmentTarget(resolved, result);
         const response = await fetchWithPinnedAuth(
           url,
           { "PRIVATE-TOKEN": this.token },
@@ -274,8 +275,8 @@ export class GitLabTaskTrackerClient implements TaskTrackerClient {
         if (!response.ok) continue;
         const buffer = await response.arrayBuffer();
         mkdirSync(outputDir, { recursive: true });
-        writeFileSync(target.filePath, Buffer.from(buffer));
-        result.set(target.filename, target.filePath);
+        writeFileSync(filePath, Buffer.from(buffer));
+        result.set(url, filePath);
       } catch {
         // Skip attachments that fail to download
       }

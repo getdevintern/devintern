@@ -38,7 +38,7 @@ import type {
   ClarityAssessmentLike,
   EstimationResultLike,
 } from "../shared/markdown-comment-formatter";
-import { resolveAttachmentPath } from "../shared/attachment-path";
+import { resolveAttachmentPath, uniqueAttachmentTarget } from "../shared/attachment-path";
 import { mkdirSync, writeFileSync } from "fs";
 import path from "path";
 
@@ -240,8 +240,10 @@ export class GitHubTaskTrackerClient implements TaskTrackerClient {
     const urls = htmlContent.match(GITHUB_ATTACHMENT_URL_REGEX) || [];
 
     for (const url of urls) {
-      const target = resolveAttachmentPath(outputDir, path.basename(new URL(url).pathname));
-      if (!target || result.has(target.filename)) continue;
+      if (result.has(url)) continue;
+      const resolved = resolveAttachmentPath(outputDir, path.basename(new URL(url).pathname));
+      if (!resolved) continue;
+      const { filePath } = uniqueAttachmentTarget(resolved, result);
       try {
         // Uploads redirect to signed storage URLs, which must not see the token.
         const response = await fetchWithPinnedAuth(
@@ -254,8 +256,8 @@ export class GitHubTaskTrackerClient implements TaskTrackerClient {
         if (!response.ok) continue;
         const buffer = await response.arrayBuffer();
         mkdirSync(outputDir, { recursive: true });
-        writeFileSync(target.filePath, Buffer.from(buffer));
-        result.set(target.filename, target.filePath);
+        writeFileSync(filePath, Buffer.from(buffer));
+        result.set(url, filePath);
       } catch {
         // Skip attachments that fail to download
       }

@@ -330,7 +330,7 @@ describe("GitLabTaskTrackerClient security and base URL handling", () => {
         "https://gitlab.com/acme/team/webapp/uploads/hash/report.png",
       ]);
       expect(calls[0].token).toBe("secret-pat");
-      expect([...result.keys()]).toEqual(["report.png"]);
+      expect([...result.values()]).toEqual([path.join(outputDir, "report.png")]);
     } finally {
       rmSync(outputDir, { recursive: true, force: true });
     }
@@ -353,7 +353,7 @@ describe("GitLabTaskTrackerClient security and base URL handling", () => {
       );
 
       expect(calls).toHaveLength(1);
-      expect([...result.keys()]).toEqual(["spec doc.png"]);
+      expect([...result.values()]).toEqual([path.join(outputDir, "spec doc.png")]);
     } finally {
       rmSync(outputDir, { recursive: true, force: true });
     }

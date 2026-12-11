@@ -5,6 +5,7 @@ import { convertADFToMarkdown } from "@devintern/task-trackers";
 import { loadPrompt } from "../prompts/loader";
 import type { LoadPromptOptions } from "../prompts/loader";
 import { untrustedContentBlock } from "../prompts/untrusted-content";
+import { linkLocalAttachments, localAttachmentPath } from "./local-attachment-links";
 import {
   FormattedTaskDetails,
   DetailedRelatedIssue,
@@ -218,7 +219,7 @@ ${untrustedContentBlock(overviewLines.join("\n"), "task overview")}
     const descriptionMarkdown = renderedDescription
       ? this.convertHtmlToMarkdown(renderedDescription, trackerBaseUrl, attachmentMap, outputPath)
       : description
-        ? richContentConverter(description)
+        ? this.convertRawContent(description, richContentConverter, attachmentMap, outputPath)
         : "";
     if (descriptionMarkdown.trim()) {
       prompt += untrustedContentBlock(descriptionMarkdown.trimEnd(), "task description") + "\n\n";
@@ -230,12 +231,16 @@ ${untrustedContentBlock(overviewLines.join("\n"), "task overview")}
     // Add linked resources
     if (linkedResources.length > 0) {
       let body = "";
+      // Markdown-native trackers list the description's raw URLs here too.
+      const isMarkdown = typeof description === "string" && !renderedDescription;
+      const link = (value: string | undefined) =>
+        isMarkdown && value ? linkLocalAttachments(value, attachmentMap, outputPath) : value;
       linkedResources.forEach((resource) => {
         switch (resource.type) {
           case "custom_field_link":
           case "description_link":
           case "rich_text_link":
-            body += `- **${resource.description}**: ${resource.url}\n`;
+            body += `- **${link(resource.description)}**: ${link(resource.url)}\n`;
             if (resource.field && resource.type === "custom_field_link") {
               body += `  (from field: ${resource.field})\n`;
             }
@@ -291,7 +296,13 @@ ${untrustedContentBlock(overviewLines.join("\n"), "task overview")}
                 ) + "\n";
             } else if (issue.description) {
               body += "\n**Description:**\n";
-              body += richContentConverter(issue.description) + "\n";
+              body +=
+                this.convertRawContent(
+                  issue.description,
+                  richContentConverter,
+                  attachmentMap,
+                  outputPath,
+                ) + "\n";
             }
 
             body += "\n---\n\n";
@@ -312,17 +323,9 @@ ${untrustedContentBlock(overviewLines.join("\n"), "task overview")}
         let attachmentUrl: string;
 
         // Check if we have a local path for this attachment
-        if (attachmentMap && attachmentMap.has(att.content)) {
-          const localPath = attachmentMap.get(att.content)!;
-          if (outputPath) {
-            // Calculate relative path from output file to attachment
-            const outputDir = path.dirname(outputPath);
-            attachmentUrl = path.relative(outputDir, localPath);
-            // Ensure forward slashes for markdown compatibility
-            attachmentUrl = attachmentUrl.replace(/\\/g, "/");
-          } else {
-            attachmentUrl = localPath;
-          }
+        const localPath = attachmentMap?.get(att.content);
+        if (localPath) {
+          attachmentUrl = localAttachmentPath(localPath, outputPath);
         } else {
           // Fall back to original URL (may require authentication)
           attachmentUrl = att.content.startsWith("http")
@@ -332,12 +335,14 @@ ${untrustedContentBlock(overviewLines.join("\n"), "task overview")}
               : att.content;
         }
 
+        const details = this.formatAttachmentDetails(att);
+
         // For images, use markdown image syntax; for others, use link syntax
-        const isImage = att.mimeType.startsWith("image/");
-        if (isImage && attachmentMap && attachmentMap.has(att.content)) {
-          body += `- **${att.filename}**:\n  ![${att.filename}](${attachmentUrl})\n  (${att.mimeType}, ${this.formatFileSize(att.size)}) - uploaded by ${att.author}\n\n`;
+        const isImage = att.mimeType?.startsWith("image/");
+        if (isImage && localPath) {
+          body += `- **${att.filename}**:\n  ![${att.filename}](${attachmentUrl})\n  ${details.trimStart()}\n\n`;
         } else {
-          body += `- **[${att.filename}](${attachmentUrl})** (${att.mimeType}, ${this.formatFileSize(att.size)}) - uploaded by ${att.author}\n`;
+          body += `- **[${att.filename}](${attachmentUrl})**${details}\n`;
         }
       });
       prompt +=
@@ -368,7 +373,9 @@ ${untrustedContentBlock(overviewLines.join("\n"), "task overview")}
               outputPath,
             ) + "\n\n";
         } else if (comment.body) {
-          body += richContentConverter(comment.body) + "\n\n";
+          body +=
+            this.convertRawContent(comment.body, richContentConverter, attachmentMap, outputPath) +
+            "\n\n";
         }
 
         body += "---\n\n";
@@ -510,6 +517,33 @@ If you need clarification on any requirements or if the task description is uncl
     }
     const markdown = richContentConverter(description).trim();
     return markdown || undefined;
+  }
+
+  /**
+   * Convert an unrendered body to markdown. Markdown-native bodies (plain
+   * strings) get their attachment URLs pointed at the downloaded files.
+   */
+  private static convertRawContent(
+    content: unknown,
+    richContentConverter: RichContentConverter,
+    attachmentMap: Map<string, string> | undefined,
+    outputPath: string | undefined,
+  ): string {
+    const markdown = richContentConverter(content);
+    return typeof content === "string"
+      ? linkLocalAttachments(markdown, attachmentMap, outputPath)
+      : markdown;
+  }
+
+  /** The ` (type, size) - uploaded by author` suffix, from whatever is known. */
+  private static formatAttachmentDetails(
+    attachment: FormattedTaskDetails["attachments"][number],
+  ): string {
+    const { mimeType, size, author } = attachment;
+    const facts = [mimeType, size === undefined ? undefined : this.formatFileSize(size)]
+      .filter(Boolean)
+      .join(", ");
+    return (facts ? ` (${facts})` : "") + (author ? ` - uploaded by ${author}` : "");
   }
 
   /** Format a byte count as a human-readable size string. */
@@ -655,7 +689,7 @@ If you need clarification on any requirements or if the task description is uncl
       );
     }
     if (description) {
-      return richContentConverter(description);
+      return this.convertRawContent(description, richContentConverter, attachmentMap, outputPath);
     }
     return "";
   }
@@ -750,7 +784,12 @@ If you need clarification on any requirements or if the task description is uncl
           outputPath,
         );
       } else if (comment.body) {
-        section += richContentConverter(comment.body);
+        section += this.convertRawContent(
+          comment.body,
+          richContentConverter,
+          attachmentMap,
+          outputPath,
+        );
       }
       section += "\n\n";
     });
