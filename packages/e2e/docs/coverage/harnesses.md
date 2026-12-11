@@ -62,6 +62,30 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Pins set in an `env_file` or a team scope (the "in <file>" wording) and a pinned CLI path that does not exist.
 - Last reviewed: 2026-12-09
 
+### Agent ends with open questions: run handed back, questions posted, retry gate holds the ticket
+
+- Surface: `devintern` command surface
+- Status: `default`
+- Evidence: `tests/local/harness-session-halts.test.ts` (`e2e-harnesses-open-questions-halt`). `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test harness-session-halts`.
+- Missing: Only Jira; the Markdown-tracker actioned marker is unit-tested only. Unlocking by editing the description or adding a comment is not driven (only `--force`). The local bare remote cannot open a PR, so "no PR" rests on no pushed branch, a null `pr_url`, and no PR step in the output. Real harness question wording drift. Observed (unconfirmed intent): unlike the incomplete and max-turns halts, the ticket is not moved back to To Do and stays in In Progress.
+- Last reviewed: 2026-12-11
+
+### claude-code max-turns halt (stdout and stderr-only diagnostic): run handed back, incomplete comment, ticket back to To Do
+
+- Surface: External dependency: agent harness CLIs
+- Status: `partial`
+- Evidence: `tests/local/harness-session-halts.test.ts` (`e2e-harnesses-max-turns-halt`). `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test harness-session-halts`.
+- Missing: The stderr-only comment body is not asserted. Observed (unconfirmed intent): Jira replaces agent output under 50 characters with "@devintern completed the implementation successfully. Please check the committed changes for details.", so the incomplete comment for a stderr-only diagnostic says that instead of the matched line (the saved report does hold the line). Observed (unconfirmed intent): a stderr-only diagnostic with a non-zero exit within 2 seconds and empty stdout is treated as "could not start" and the run is recorded `failed`, not handed back (checked by hand; the test's agent waits 2.5 seconds). Real max-turns text drift; other harnesses that support a turn limit.
+- Last reviewed: 2026-12-11
+
+### Worker records a halted run as handed back in its run history
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/harness-session-halts.test.ts` (`e2e-harnesses-halt-worker-record`: open-questions halt, `worker runs --json`, retry gate on the next poll, partial edit pushed as WIP). `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test harness-session-halts`.
+- Missing: The dashboard runs API is not queried directly (`worker-read-commands.test.ts` covers its parity with `worker runs --json`). Max-turns halt under a worker.
+- Last reviewed: 2026-12-11
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -262,4 +286,33 @@ account, model call, or network access is used. The fixture's global
 ```sh
 bun run --filter @getdevintern/code build
 bun run --filter @devintern/e2e test worker-repo-harness
+```
+
+### Agent session halts (open questions and max turns)
+
+`tests/local/harness-session-halts.test.ts` runs the built CLI as claude-code
+with the deterministic fake agent, the in-process fake Jira, and a local bare
+remote. No agent CLI, account, model call, or network access is needed. The
+fake agent's `questions`, `max-turns`, and `max-turns-stderr` modes each leave
+a partial edit in `src/greeting.ts` before halting.
+
+- **Open questions.** The run is `escalated` with `agent needs input to
+continue; handed back to a human`, one comment lists the questions,
+  `implementation-summary-incomplete.md` holds them, and nothing is committed or
+  pushed. A second run of the unchanged ticket is skipped with no agent, run,
+  comment, or transition. After the partial edit is discarded, `--force`
+  delivers the branch.
+- **Max turns (stdout, then stderr only).** The run is `escalated` with the max
+  turns reason, one incomplete-implementation comment is posted, the ticket
+  goes In Progress and back to To Do, the incomplete report is written, and
+  nothing is committed or pushed. The stderr-only agent waits 2.5 seconds
+  before exiting so the run is not classified as a startup failure.
+- **Worker record.** A polling worker runs the open-questions ticket once, then
+  skips it at the retry gate. `worker runs --json` shows one `escalated` run
+  with the reason, and the partial edit is on the pushed task branch as a WIP
+  commit.
+
+```sh
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test harness-session-halts
 ```

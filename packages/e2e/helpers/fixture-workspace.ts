@@ -161,7 +161,14 @@ export class FixtureWorkspace {
     options: {
       apiToken?: string;
       implicitTarget?: boolean;
-      agentMode?: "implement" | "fail" | "incomplete" | "no-change";
+      agentMode?:
+        | "implement"
+        | "fail"
+        | "incomplete"
+        | "no-change"
+        | "questions"
+        | "max-turns"
+        | "max-turns-stderr";
       /** Bypass the retry gate for an unchanged incomplete task. */
       force?: boolean;
       gitToken?: string;
