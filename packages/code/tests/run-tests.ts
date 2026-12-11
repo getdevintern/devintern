@@ -122,6 +122,7 @@ for (const key of [
   "DEVINTERN_WORKER_CHILD",
   "DEVINTERN_WORKSPACE_REPO",
   "DEVINTERN_WORKSPACE_TEAM",
+  "DEVINTERN_LINEAR_CREDENTIAL_TEAM",
   "DEVINTERN_WORKSPACE_PIPELINE_REPO",
   "DEVINTERN_RUN_ORIGIN",
   "DEVINTERN_ACTIONED_SOURCE",
@@ -160,6 +161,8 @@ const child = Bun.spawn(["bun", "test", "--timeout=30000", ...GUARD_PRELOADS, ..
     SENTRY_DISABLED: "1",
     // Test dashboards never shell out to the developer's real `tailscale`.
     DASHBOARD_TAILSCALE_AUTODETECT: "0",
+    // Code under test never opens the developer's real browser.
+    DEVINTERN_NO_BROWSER: "1",
   },
   stdin: "inherit",
   stdout: "inherit",

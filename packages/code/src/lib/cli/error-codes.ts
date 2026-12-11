@@ -1,7 +1,8 @@
 /**
  * Stable error codes for the delegation and queue commands (`worker add`,
  * `worker wait`, `worker task show|update`, `worker cancel`,
- * `worker harness clear-limit`, `worker runs show|logs|artifacts`) and the
+ * `worker harness clear-limit`, `worker runs show|logs|artifacts`, `worker plans show` and
+ * the `worker plans` actions) and the
  * `devintern mcp` tools that wrap them.
  *
  * A failure carries one {@link ErrorCode} and its {@link NextStep}s, so a
@@ -41,16 +42,10 @@ export const ERROR_CODES = {
   invalid_arguments: {
     meaning: "A flag, argument, or tool input is missing or invalid.",
     nextStep: "Fix the input; `--help` lists the options.",
-    steps: (_ctx, { command }) =>
-      command
-        ? [
-            {
-              id: "help",
-              message: "Read the command's options.",
-              command: `devintern ${command} --help`,
-            },
-          ]
-        : [],
+    steps: (ctx, subject) => [
+      ...(subject.refusedBy ? planStateSteps(ctx, subject) : []),
+      ...(subject.command ? [helpStep(subject.command)] : []),
+    ],
   },
   no_workspace: {
     meaning: "No `workspace.toml` at the selected path.",
@@ -105,10 +100,16 @@ export const ERROR_CODES = {
     nextStep: "Enqueue without `--after`, or fix the workspace setting the message names.",
   },
   not_found: {
-    meaning: "No ad-hoc task, run, log, or artifact with that key or id.",
+    meaning: "No ad-hoc task, run, log, artifact, plan, or plan question with that key or id.",
     nextStep:
-      "List what exists with `devintern worker queue --json` or `devintern worker runs --json`.",
-    steps: (ctx, { missing }) => [missing === "run" ? listRunsStep(ctx) : listTasksStep(ctx)],
+      "List what exists with `devintern worker queue --json`, `devintern worker runs --json`, " +
+      "or `devintern worker plans --json`; for a question, " +
+      "`devintern worker plans questions <id> --status all --json`.",
+    steps: (ctx, { missing, planId }) => {
+      if (missing === "question" && planId) return [listPlanQuestionsStep(ctx, planId)];
+      if (missing === "plan") return [listPlansStep(ctx)];
+      return [missing === "run" ? listRunsStep(ctx) : listTasksStep(ctx)];
+    },
   },
   not_pending: {
     meaning: "The task is no longer pending (running or settled), so it cannot be edited.",
@@ -126,9 +127,12 @@ export const ERROR_CODES = {
     steps: (ctx, { taskKey }) => (taskKey ? [showTaskStep(ctx, taskKey)] : []),
   },
   conflict: {
-    meaning: "The task changed while the request ran (edited or claimed meanwhile).",
-    nextStep: "Re-read it with `devintern worker task show <key> --json` and retry.",
-    steps: (ctx, { taskKey }) => (taskKey ? [showTaskStep(ctx, taskKey)] : []),
+    meaning:
+      "The task or plan changed meanwhile, or its state does not allow the request (a question already answered, a paused plan).",
+    nextStep:
+      "Re-read it with `devintern worker task show <key> --json` or `devintern worker plans show <id> --json`, then retry.",
+    steps: (ctx, subject) =>
+      subject.taskKey ? [showTaskStep(ctx, subject.taskKey)] : planStateSteps(ctx, subject),
   },
   no_worker: {
     meaning: "No worker is running for this workspace.",
@@ -280,6 +284,55 @@ function listRunsStep(ctx: StepContext): NextStep {
   };
 }
 
+function listPlansStep(ctx: StepContext): NextStep {
+  return {
+    id: "list-plans",
+    message: "List orchestrator plans and their ids.",
+    command: workerCommand(ctx, "plans --json"),
+  };
+}
+
+function showPlanStep(ctx: StepContext, planId: string): NextStep {
+  return {
+    id: "show-plan",
+    message: `Read ${planId}'s status, tasks, and open questions.`,
+    command: workerCommand(ctx, `plans show ${shellQuote(planId)} --json`),
+  };
+}
+
+function listPlanQuestionsStep(ctx: StepContext, planId: string): NextStep {
+  return {
+    id: "list-plan-questions",
+    message: `List ${planId}'s questions and their ids (MCP: list_plan_questions with status all).`,
+    command: workerCommand(ctx, `plans questions ${shellQuote(planId)} --status all --json`),
+  };
+}
+
+function enqueuePlanStep(ctx: StepContext, planId: string): NextStep {
+  return {
+    id: "enqueue",
+    message: `Once the person agreed to the plan, queue ${planId}'s tasks (MCP: enqueue_plan).`,
+    command: workerCommand(ctx, `plans enqueue ${shellQuote(planId)} --json`),
+  };
+}
+
+/** Read the plan whose state refused a request, and enqueue it when it is still a draft. */
+function planStateSteps(ctx: StepContext, { planId, refusedBy }: StepSubject): NextStep[] {
+  if (!planId) return [];
+  return [
+    showPlanStep(ctx, planId),
+    ...(refusedBy === "draft_plan" ? [enqueuePlanStep(ctx, planId)] : []),
+  ];
+}
+
+function helpStep(command: string): NextStep {
+  return {
+    id: "help",
+    message: "Read the command's options.",
+    command: `devintern ${command} --help`,
+  };
+}
+
 function doctorStep(ctx: StepContext): NextStep {
   return {
     id: "doctor",
@@ -300,8 +353,12 @@ function workerStatusStep(ctx: StepContext): NextStep {
 export interface StepSubject {
   /** The task the failure is about. */
   taskKey?: string;
+  /** The plan the failure is about. */
+  planId?: string;
   /** What was not found (`not_found`). */
-  missing?: "task" | "run";
+  missing?: "task" | "run" | "plan" | "question";
+  /** The plan's state, not the input, caused the refusal; `draft_plan` when it needs enqueueing. */
+  refusedBy?: "plan_state" | "draft_plan";
   /** The command that failed, for `--help` (`worker add`, `worker wait`, ...). */
   command?: string;
 }

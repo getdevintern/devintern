@@ -112,19 +112,19 @@ describe("humanNextStep", () => {
     const step = (suffix: string) => ({
       id: "complete-sign-in",
       message:
-        "A person opens the sign-in url in any browser and signs in. The browser then lands on a " +
-        "127.0.0.1 page that does not load: pass that page's full address to this command on this host" +
+        "A person opens the sign-in url in any browser and signs in. Run this command on this host " +
+        "to wait for that and finish the sign-in" +
         suffix,
-      command: "devintern worker login --complete '<address>'",
+      command: "devintern worker login --complete",
     });
     const full = humanNextStep(
       step(". It also pairs the relay and installs and starts the worker service"),
     );
     expect(full.message).toStartWith("Open the sign-in address in any browser");
     expect(full.message).toEndWith(
-      "into this command on this host. It also pairs the relay and installs and starts the worker service",
+      "It waits until the sign-in is done. It also pairs the relay and installs and starts the worker service",
     );
-    expect(humanNextStep(step("")).message).toEndWith("into this command on this host");
+    expect(humanNextStep(step("")).message).toEndWith("It waits until the sign-in is done");
   });
 
   test("renderNextSteps numbers each step with its command below", () => {

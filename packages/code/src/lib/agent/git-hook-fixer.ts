@@ -7,20 +7,20 @@
 import { existsSync } from "fs";
 import {
   detectUsageLimit,
-  spawnAgent,
-  reapTree,
   resolveExecutablePathWithRetry,
   UsageLimitError,
 } from "@devintern/agent-harness";
 import type { AgentHarness } from "@devintern/agent-harness";
+import { agentTimeoutMinutes, runAgentProcess } from "./agent-process";
 import { buildHeadlessAgentInvocation, harnessSpawnEnv, HEADLESS_AGENT_STDIO } from "./spawn";
 import { resolveAgentEffort, resolveAgentModel } from "./model";
 import { agentSandboxPolicy, getSandbox } from "./sandbox";
 import { createHarnessLogSink } from "../observability/harness-logs";
 import { Utils } from "../utils";
-import { headOnlyRemovesPublishedCommit } from "../utils/git-commit-push";
+import { headOnlyRemovesPublishedCommit } from "../utils/git-remote-branch";
 import { hasUncommittedWork, stageWorkTreeChanges } from "../utils/git-stage";
 import { resolveOutputDir } from "../config/output-dir";
+import { runContext } from "../cli/context";
 
 /**
  * Check whether the working tree is clean after a hook-fix attempt.
@@ -214,12 +214,15 @@ export async function verifyPushHookFix(options?: {
  * @param gitHookErrorLog - Glob path to previous hook error logs
  * @param lease - Branch and commit a resumed run started from, when publish
  *   rewrites that already-published branch under an explicit lease
+ * @param confidential - The task is confidential: the agent must not push, so
+ *   the runner can rewrite commit messages before it publishes
  * @returns The prompt handed to the agent harness
  */
 export function buildGitHookFixPrompt(
   hookType: "commit" | "push",
   gitHookErrorLog: string,
   lease?: PushFixLease,
+  confidential = false,
 ): string {
   // A resumed run's branch is published and was rewritten by the agent, so a
   // plain push is rejected as non-fast-forward. Probe with the same explicit
@@ -232,21 +235,25 @@ export function buildGitHookFixPrompt(
 
   // Concise prompt asking the agent to re-run the git command; avoids context
   // length issues from including full error output.
-  const gitCommand = hookType === "commit" ? "git commit" : (leasedPush ?? "git push origin HEAD");
+  const plainPush = confidential ? "git push origin HEAD --dry-run" : "git push origin HEAD";
+  const gitCommand = hookType === "commit" ? "git commit" : (leasedPush ?? plainPush);
+  const verifyPush = confidential ? `\`${plainPush}\`` : "the push command";
 
   const retryStep =
     hookType === "commit"
       ? '**Retry the commit** with an explicit message (never omit `-m` — unattended runs have no editor):\n   ```bash\n   git commit -m "fix: resolve pre-commit hook failures"\n   ```'
       : leasedPush
         ? `**Amend the existing commit** with your fixes:\n   \`\`\`bash\n   git commit --amend --no-edit\n   \`\`\`\n\n6. **Verify the fix** with the lease (dry run — do not publish):\n   \`\`\`bash\n   ${leasedPush}\n   \`\`\`\n   Do not run \`git push --force\` or a plain \`git push\`: this branch is already published and was rewritten, so the runner publishes it under \`--force-with-lease\` after your fix.`
-        : "**Amend the existing commit** with your fixes:\n   ```bash\n   git commit --amend --no-edit\n   ```\n\n6. **Verify the fix** by running the push command again to ensure it succeeds.";
+        : `**Amend the existing commit** with your fixes:\n   \`\`\`bash\n   git commit --amend --no-edit\n   \`\`\`\n\n6. **Verify the fix** by running ${verifyPush} again to ensure it succeeds.`;
 
-  const pushNote =
-    hookType === "push"
-      ? leasedPush
-        ? "\n- Do not push: the runner publishes this rewritten branch under `--force-with-lease` after verification"
-        : ""
-      : "";
+  let pushNote = "";
+  if (leasedPush) {
+    pushNote =
+      "\n- Do not push: the runner publishes this rewritten branch under `--force-with-lease` after verification";
+  } else if (hookType === "push" && confidential) {
+    pushNote =
+      "\n- Do not push: this task is confidential and the runner publishes the branch after verification";
+  }
 
   return `# Git Hook Error - Fix Required
 
@@ -293,6 +300,23 @@ ${hookType === "push" ? "- Make sure to amend the commit (git commit --amend --n
 `;
 }
 
+interface HookFixOptions {
+  /** Working directory for the agent. */
+  cwd?: string;
+  /**
+   * Branch the worktree HEAD must be on. When provided and the worktree is
+   * on a different branch, the fix is aborted instead of risking operations
+   * against a corrupted git state.
+   */
+  expectedBranch?: string;
+  /**
+   * Branch and commit the run started from. When the agent rewrote that
+   * published branch, the verification dry-run uses the same explicit lease
+   * the publish push uses.
+   */
+  lease?: PushFixLease;
+}
+
 /**
  * Run agent to fix git hook errors.
  *
@@ -308,22 +332,7 @@ export async function runAgentHarnessToFixGitHook(
   harness: AgentHarness,
   executablePath: string,
   maxTurns: number,
-  options?: {
-    /** Working directory for the agent. */
-    cwd?: string;
-    /**
-     * Branch the worktree HEAD must be on. When provided and the worktree is
-     * on a different branch, the fix is aborted instead of risking operations
-     * against a corrupted git state.
-     */
-    expectedBranch?: string;
-    /**
-     * Branch and commit the run started from. When the agent rewrote that
-     * published branch, the verification dry-run uses the same explicit lease
-     * the publish push uses.
-     */
-    lease?: PushFixLease;
-  },
+  options?: HookFixOptions,
 ): Promise<boolean> {
   const cwd = options?.cwd;
   const expectedBranch = options?.expectedBranch;
@@ -372,38 +381,37 @@ export async function runAgentHarnessToFixGitHook(
     displayName: harness.displayName,
   });
 
-  return new Promise((resolve, reject) => {
-    (async () => {
-      console.log(`\n🔧 Attempting to fix git hook errors with ${harness.displayName}...`);
+  try {
+    console.log(`\n🔧 Attempting to fix git hook errors with ${harness.displayName}...`);
 
-      // Get the path to the git-hook-errors.log file
-      const gitHookErrorLog = `${resolveOutputDir()}/*/git-hook-errors.log`;
-      const fixPrompt = buildGitHookFixPrompt(hookType, gitHookErrorLog, lease);
+    // Get the path to the git-hook-errors.log file
+    const gitHookErrorLog = `${resolveOutputDir()}/*/git-hook-errors.log`;
+    const fixPrompt = buildGitHookFixPrompt(
+      hookType,
+      gitHookErrorLog,
+      lease,
+      runContext.activeTaskContext?.confidential,
+    );
 
-      const timeoutMinutes = parseInt(process.env.AGENT_HARNESS_TIMEOUT_MINUTES || "60", 10);
-      let stdoutOutput = "";
-      let stderrOutput = "";
-      let timedOut = false;
-      let usageLimited = false;
+    const { args: agentArgs, env: agentEnv } = await buildHeadlessAgentInvocation(
+      harness,
+      resolvedPath,
+      fixPrompt,
+      {
+        maxTurns,
+        skipPermissions: true,
+        workingDir,
+        model: resolveAgentModel(harness.name),
+        effort: resolveAgentEffort(),
+      },
+    );
 
-      const { args: agentArgs, env: agentEnv } = await buildHeadlessAgentInvocation(
-        harness,
-        resolvedPath,
-        fixPrompt,
-        {
-          maxTurns,
-          skipPermissions: true,
-          workingDir,
-          model: resolveAgentModel(harness.name),
-          effort: resolveAgentEffort(),
-        },
-      );
-
-      // Spawn agent process to fix the issues. The executable path was already
-      // resolved (and waited on through any auto-update swap) above. Prompt
-      // goes on argv (`-p` / positional); stdin is ignored so TUI-first CLIs
-      // do not try to attach a terminal.
-      const { child: agent, cleanup: sandboxCleanup } = await spawnAgent({
+    // Spawn agent process to fix the issues. The executable path was already
+    // resolved (and waited on through any auto-update swap) above. Prompt
+    // goes on argv (`-p` / positional); stdin is ignored so TUI-first CLIs
+    // do not try to attach a terminal.
+    const exit = await runAgentProcess(
+      {
         resolvedPath,
         args: agentArgs,
         spawnOptions: {
@@ -419,152 +427,109 @@ export async function runAgentHarnessToFixGitHook(
           cwd: workingDir,
           command: [resolvedPath, ...agentArgs],
         }),
-      });
+      },
+      { harness, timeoutMinutes: agentTimeoutMinutes(), echo: true },
+    );
 
-      const stopOnUsageLimit = (): void => {
-        if (usageLimited) return;
-        if (detectUsageLimit(stdoutOutput, stderrOutput).limited) {
-          usageLimited = true;
-          reapTree(agent, "SIGTERM");
-        }
-      };
-
-      const timeout = setTimeout(
-        () => {
-          timedOut = true;
-          console.error(
-            `\n⏰ ${harness.displayName} process timed out after ${timeoutMinutes} minutes, killing...`,
-          );
-          reapTree(agent, "SIGTERM");
-          setTimeout(() => {
-            if (!agent.killed) {
-              reapTree(agent, "SIGKILL");
-            }
-            sandboxCleanup().catch(() => {});
-          }, 10_000);
-        },
-        timeoutMinutes * 60 * 1000,
-      );
-
-      // Capture stdout
-      if (agent.stdout) {
-        agent.stdout.on("data", (data: Buffer) => {
-          const output = data.toString();
-          stdoutOutput += output;
-          stopOnUsageLimit();
-          process.stdout.write(output);
-        });
-      }
-
-      // Capture stderr
-      if (agent.stderr) {
-        agent.stderr.on("data", (data: Buffer) => {
-          const output = data.toString();
-          stderrOutput += output;
-          stopOnUsageLimit();
-          process.stderr.write(output);
-        });
-      }
-
-      agent.on("error", (error: NodeJS.ErrnoException) => {
-        clearTimeout(timeout);
-        console.error(`❌ Failed to run ${harness.displayName} for git hook fix: ${error.message}`);
-        resolve(false);
-      });
-
-      agent.on("close", async (code: number | null) => {
-        clearTimeout(timeout);
-        sandboxCleanup().catch(() => {});
-        if (timedOut) {
-          console.error(
-            `❌ ${harness.displayName} timed out after ${timeoutMinutes} minutes while fixing git hook`,
-          );
-          resolve(false);
-          return;
-        }
-        if (usageLimited) {
-          const usage = detectUsageLimit(stdoutOutput, stderrOutput);
-          reject(new UsageLimitError(usage.resetsAt, usage.period));
-          return;
-        }
-        if (code === 0) {
-          console.log(
-            `\n🔍 ${harness.displayName} completed - verifying the fix actually worked...`,
-          );
-
-          // Verify the fix by checking git status
-          // For push: agent should have amended the commit, so we just verify nothing is staged
-          // For commit: agent should have completed the commit, so we verify a clean state
-          try {
-            if (hookType === "commit") {
-              // For commit fix: verify nothing is staged/modified (commit
-              // succeeded). Untracked sandbox placeholders do not count.
-              const work = hasUncommittedWork(workingDir);
-              if (work.success && !work.dirty) {
-                console.log("✅ Verification successful - commit completed successfully!");
-                resolve(true);
-              } else {
-                console.log(
-                  `⚠️  ${harness.displayName} fixed the code but didn't commit - staging the fix for a hooked retry...`,
-                );
-                const statusResult = await Utils.executeGitCommand(["status", "--porcelain"], {
-                  cwd,
-                });
-                console.log(`   Changes: ${statusResult.output}`);
-
-                // Stage the repair and let the caller retry its own commit.
-                // That commit runs the hooks again (so an unrepaired failure
-                // counts against --hook-retries instead of being bypassed with
-                // --no-verify) and keeps the caller's message and author.
-                const stageResult = stageWorkTreeChanges(workingDir);
-                if (!stageResult.success) {
-                  console.log("❌ Failed to stage changes:");
-                  console.log(`   ${stageResult.error}`);
-                  resolve(false);
-                  return;
-                }
-                resolve(true);
-              }
-            } else {
-              const verification = await verifyPushHookFix({ cwd, expectedBranch, lease });
-              if (verification.success) {
-                if (verification.amended) {
-                  console.log("✅ Successfully amended commit manually!");
-                }
-                if (verification.alreadyOnRemote) {
-                  console.log(`✅ Verification successful - ${verification.message}`);
-                } else {
-                  console.log(
-                    "✅ Verification successful - changes are committed and ready to push!",
-                  );
-                }
-                resolve(true);
-              } else {
-                console.log("❌ Push verification failed:");
-                console.log(`   ${verification.message}`);
-                resolve(false);
-              }
-            }
-          } catch (verifyError) {
-            console.log(`❌ Could not verify fix: ${verifyError}`);
-            resolve(false);
-          }
-        } else {
-          console.log(
-            `\n❌ ${harness.displayName} exited with code ${code} while fixing git hook errors`,
-          );
-          resolve(false);
-        }
-      });
-    })().catch((error) => {
-      if (error instanceof UsageLimitError) {
-        reject(error);
-        return;
-      }
+    if (exit.kind === "spawn_error") {
       console.error(
-        `❌ Failed to run ${harness.displayName} for git hook fix: ${error instanceof Error ? error.message : String(error)}`,
+        `❌ Failed to run ${harness.displayName} for git hook fix: ${exit.error.message}`,
       );
-      resolve(false);
-    });
-  });
+      return false;
+    }
+    if (exit.kind === "timed_out") {
+      console.error(
+        `❌ ${harness.displayName} timed out after ${exit.timeoutMinutes} minutes while fixing git hook`,
+      );
+      return false;
+    }
+    if (exit.kind === "usage_limited") {
+      // Re-read the whole output: the reset time can arrive after the line
+      // that first showed the limit.
+      const usage = detectUsageLimit(exit.stdout, exit.stderr);
+      throw new UsageLimitError(usage.resetsAt, usage.period);
+    }
+    if (exit.code !== 0) {
+      console.log(
+        `\n❌ ${harness.displayName} exited with code ${exit.code} while fixing git hook errors`,
+      );
+      return false;
+    }
+
+    console.log(`\n🔍 ${harness.displayName} completed - verifying the fix actually worked...`);
+    return await verifyHookFix(hookType, harness, workingDir, options);
+  } catch (error) {
+    if (error instanceof UsageLimitError) throw error;
+    console.error(
+      `❌ Failed to run ${harness.displayName} for git hook fix: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return false;
+  }
+}
+
+/** Check that a hook-fix run that exited cleanly left git in a usable state. */
+async function verifyHookFix(
+  hookType: "commit" | "push",
+  harness: AgentHarness,
+  workingDir: string,
+  options: HookFixOptions | undefined,
+): Promise<boolean> {
+  const cwd = options?.cwd;
+  const expectedBranch = options?.expectedBranch;
+  const lease = options?.lease;
+
+  // Verify the fix by checking git status
+  // For push: agent should have amended the commit, so we just verify nothing is staged
+  // For commit: agent should have completed the commit, so we verify a clean state
+  try {
+    if (hookType === "commit") {
+      // For commit fix: verify nothing is staged/modified (commit
+      // succeeded). Untracked sandbox placeholders do not count.
+      const work = hasUncommittedWork(workingDir);
+      if (work.success && !work.dirty) {
+        console.log("✅ Verification successful - commit completed successfully!");
+        return true;
+      } else {
+        console.log(
+          `⚠️  ${harness.displayName} fixed the code but didn't commit - staging the fix for a hooked retry...`,
+        );
+        const statusResult = await Utils.executeGitCommand(["status", "--porcelain"], {
+          cwd,
+        });
+        console.log(`   Changes: ${statusResult.output}`);
+
+        // Stage the repair and let the caller retry its own commit.
+        // That commit runs the hooks again (so an unrepaired failure
+        // counts against --hook-retries instead of being bypassed with
+        // --no-verify) and keeps the caller's message and author.
+        const stageResult = stageWorkTreeChanges(workingDir);
+        if (!stageResult.success) {
+          console.log("❌ Failed to stage changes:");
+          console.log(`   ${stageResult.error}`);
+          return false;
+        }
+        return true;
+      }
+    } else {
+      const verification = await verifyPushHookFix({ cwd, expectedBranch, lease });
+      if (verification.success) {
+        if (verification.amended) {
+          console.log("✅ Successfully amended commit manually!");
+        }
+        if (verification.alreadyOnRemote) {
+          console.log(`✅ Verification successful - ${verification.message}`);
+        } else {
+          console.log("✅ Verification successful - changes are committed and ready to push!");
+        }
+        return true;
+      } else {
+        console.log("❌ Push verification failed:");
+        console.log(`   ${verification.message}`);
+        return false;
+      }
+    }
+  } catch (verifyError) {
+    console.log(`❌ Could not verify fix: ${verifyError}`);
+    return false;
+  }
 }

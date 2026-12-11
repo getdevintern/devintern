@@ -111,6 +111,8 @@ interface ChatSessionProps {
   open: boolean;
   /** Text for the composer, from a Discuss button. */
   draft?: ComposerDraft | null;
+  /** A `send` draft was taken over by the chat; it must not be sent again. */
+  onDraftSent?: (held: boolean) => void;
 }
 
 /**
@@ -134,6 +136,7 @@ function ChatSession({
   onClearContext,
   open,
   draft,
+  onDraftSent,
 }: ChatSessionProps) {
   const [history, retry] = useChatHistory(chatId);
   const pausedNotice = usePausedNotice(status);
@@ -155,6 +158,7 @@ function ChatSession({
       onClearContext={onClearContext}
       autoFocus={open}
       draft={draft}
+      onDraftSent={onDraftSent}
     />
   );
 }
@@ -188,7 +192,11 @@ export function AssistantPanelBody({
   onClearContext,
   chatId,
   draft,
-}: Omit<AssistantPanelProps, "onClose" | "selection"> & { chatId: string }) {
+  onDraftSent,
+}: Omit<AssistantPanelProps, "onClose" | "selection"> & {
+  chatId: string;
+  onDraftSent?: (held: boolean) => void;
+}) {
   const { status, error, refresh } = useAssistantStatus(open);
   if (!status) {
     return error ? <AssistantUnavailable error={error} onRetry={refresh} /> : <PanelLoading />;
@@ -213,6 +221,7 @@ export function AssistantPanelBody({
         onClearContext={onClearContext}
         open={open}
         draft={draft}
+        onDraftSent={onDraftSent}
       />
     </>
   );
@@ -235,11 +244,32 @@ export default function AssistantPanel({
   // An Ask button starts a new chat; a chat link reopens a stored one.
   const selectionSeq = selection?.seq;
   const selectedChat = selection?.chatId;
+  // The chat the last selection opened: its draft belongs to that chat only.
+  const [applied, setApplied] = useState<{ seq: number; chatId: string } | null>(null);
   useEffect(() => {
     if (selectionSeq === undefined) return;
-    setChatId(selectedChat ?? newChatId());
+    const id = selectedChat ?? newChatId();
+    setChatId(id);
+    setApplied({ seq: selectionSeq, chatId: id });
     setListing(false);
   }, [selectionSeq, selectedChat]);
+
+  // Until the selection is applied the chat on screen is still the previous
+  // one, which must not receive (or send) the new draft.
+  const [taken, setTaken] = useState<{ seq: number; held: boolean } | null>(null);
+  const draftApplies =
+    selectionSeq === undefined || (applied?.seq === selectionSeq && applied.chatId === chatId);
+  let chatDraft = draftApplies ? draft : null;
+  if (chatDraft?.send && taken && taken.seq === selectionSeq) {
+    // Sent: gone. Held by a usage limit: still unsent, so it refills the composer.
+    chatDraft = taken.held ? { ...chatDraft, send: false } : null;
+  }
+  const onDraftSent = useCallback(
+    (held: boolean) => {
+      if (selectionSeq !== undefined) setTaken({ seq: selectionSeq, held });
+    },
+    [selectionSeq],
+  );
 
   const startNewChat = useCallback(() => {
     setChatId(newChatId());
@@ -309,7 +339,8 @@ export default function AssistantPanel({
           asSubject={asSubject}
           onClearContext={onClearContext}
           chatId={chatId}
-          draft={draft}
+          draft={chatDraft}
+          onDraftSent={onDraftSent}
         />
       )}
     </aside>,

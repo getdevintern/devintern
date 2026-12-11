@@ -34,13 +34,16 @@ function plan(overrides: Partial<PlanView> = {}): PlanView {
     supervisor: {
       state: "idle",
       turns: 0,
-      maxTurns: 10,
-      maxTurnsPerTask: 3,
-      maxAutoRetries: 2,
+      maxTurns: 40,
+      personTurns: 0,
+      maxTurnsPerTask: 5,
+      addedTasks: 0,
+      maxAddedTasks: 10,
+      maxAutoRetries: 3,
       instructions: [],
     },
     questions: [],
-    warnings: ["Tasks a and b may conflict"],
+    warnings: ["Tasks a and b may conflict: both name `src/__init__.py`"],
     tasks: [
       {
         localId: "api",
@@ -101,8 +104,10 @@ test("the plan page shows goal, collapsible contract, tasks, warnings and timeli
   );
   expect(html).toContain("Retry failed checkout calls");
   expect(html).toContain("<details");
-  expect(html).toContain("Use `RetryPolicy` from `src/retry.ts`.");
+  expect(html).toMatch(/<code[^>]*>RetryPolicy<\/code>/);
+  expect(html).toMatch(/<code[^>]*>src\/retry\.ts<\/code>/);
   expect(html).toContain("Tasks a and b may conflict");
+  expect(html).toMatch(/<code[^>]*>src\/__init__\.py<\/code>/);
   // Task links: the run and the pull request.
   expect(html).toContain('href="#/runs/41"');
   expect(html).toContain('href="https://github.com/acme/backend/pull/9"');
@@ -114,6 +119,7 @@ test("the plan page shows goal, collapsible contract, tasks, warnings and timeli
   expect(html).toContain("Proposed by cli");
   expect(html).toContain("Enqueued 2 tasks");
   expect(html).toContain("Cancel plan");
+  expect(html).toContain("Ask about this plan");
 });
 
 test("a settled plan has no cancel button", () => {

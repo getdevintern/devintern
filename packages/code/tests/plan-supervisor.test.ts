@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { Database } from "bun:sqlite";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
@@ -16,8 +17,10 @@ import { decideForEvent, retryBackoffMs } from "../src/lib/plans/plan-rules";
 import type { RuleEnv, TaskFacts } from "../src/lib/plans/plan-rules";
 import type { SupervisorToolbox } from "../src/lib/plans/supervisor-toolbox";
 import type { SupervisorTurnSpec } from "../src/lib/plans/supervisor-turn";
+import { injectedAttachmentsDir } from "../src/lib/state/injected-task-files";
 import { InjectedTaskStore } from "../src/lib/state/injected-tasks";
 import { PlanStore } from "../src/lib/state/plans";
+import { chatUploadsDir, saveMessageUploads } from "../src/lib/workspace/chat-uploads";
 import { DEFAULT_ASSISTANT_MAX_CONCURRENT_TURNS } from "../src/lib/workspace/config-assistant";
 import type { OrchestratorSettings } from "../src/lib/workspace/config-types";
 import { workspaceDbPath } from "../src/lib/workspace/paths";
@@ -173,8 +176,8 @@ function settings(overrides: Partial<OrchestratorSettings> = {}): OrchestratorSe
   return {
     conformanceReview: false,
     maxSupervisorTurns: 10,
-    maxTurnsPerTask: 3,
-    maxAutoRetries: 2,
+    maxTurnsPerTask: 5,
+    maxAutoRetries: 3,
     ...overrides,
   };
 }
@@ -338,7 +341,7 @@ describe("temporary failures", () => {
     const { planId, api } = enqueueDefaultPlan();
     const { supervisor, turns } = makeSupervisor();
 
-    for (const attempt of [0, 1]) {
+    for (const attempt of [0, 1, 2]) {
       settle("failed", "request failed: ECONNRESET");
       await supervisor.tick();
       const row = withQueue((queue) => queue.getByTaskKey(api)!);
@@ -353,7 +356,7 @@ describe("temporary failures", () => {
     await supervisor.idle();
     expect(withQueue((queue) => queue.getByTaskKey(api)!.status)).toBe("failed");
     expect(turns).toHaveLength(1);
-    expect(kinds(planId).filter((kind) => kind === "retry_scheduled")).toHaveLength(2);
+    expect(kinds(planId).filter((kind) => kind === "retry_scheduled")).toHaveLength(3);
   });
 
   test("a usage limit waits for the window and keeps the retry budget", async () => {
@@ -442,6 +445,28 @@ describe("dependencies and completion", () => {
 });
 
 describe("supervisor turns", () => {
+  test("amending a contract keeps each pending task's copy of a chat upload", async () => {
+    saveMessageUploads(dir, "chat1", "msg1", [{ name: "spec.md", data: Buffer.from("# Spec") }]);
+    const upload = join(chatUploadsDir(dir, "chat1"), "msg1", "spec.md");
+    const { api, ui } = enqueueDefaultPlan();
+    const { supervisor } = makeSupervisor((toolbox) => {
+      toolbox.call("amend_contract", { contract: `Follow ${upload}`, reason: "spec attached" });
+    });
+    settle("failed", "typecheck failed in src/api.ts");
+    await supervisor.tick();
+    await supervisor.idle();
+
+    withQueue((queue) => {
+      expect(queue.getByTaskKey(api)!.status).toBe("failed");
+      const row = queue.getByTaskKey(ui)!;
+      const copy = join(injectedAttachmentsDir(row.taskFile), "spec.md");
+      expect(row.body).toContain(`Follow ${copy}`);
+      expect(row.body).toContain("## Attachments");
+      expect(row.body).not.toContain(upload);
+      expect(readFileSync(copy, "utf8")).toBe("# Spec");
+    });
+  });
+
   test("safe actions are applied directly and recorded with their reasons", async () => {
     const { planId, api, ui } = enqueueDefaultPlan();
     const results: Record<string, unknown> = {};
@@ -817,6 +842,17 @@ describe("limits", () => {
     expect(withPlans((plans) => plans.supervision().state(planId).turnCount)).toBe(turnCount);
   });
 
+  test("a turn cannot read env files or stored OAuth tokens", async () => {
+    enqueueDefaultPlan();
+    const { supervisor, turns } = makeSupervisor();
+    settle("failed", "typecheck failed");
+    await supervisor.tick();
+    await supervisor.idle();
+    expect(turns[0]?.policy.denyReadPaths).toEqual(
+      [".env", "env", "credentials"].map((name) => join(dir, name)),
+    );
+  });
+
   test("turns are serialized per plan", async () => {
     const { planId } = enqueueDefaultPlan();
     let release: () => void = () => {};
@@ -921,5 +957,279 @@ describe("notifications", () => {
     } finally {
       after.close();
     }
+  });
+});
+
+describe("turn caps and charges", () => {
+  async function pass(supervisor: PlanSupervisor): Promise<void> {
+    await supervisor.tick();
+    await supervisor.idle();
+  }
+
+  const usage = (planId: string) => readPlanView(dir, planId)!.supervisor;
+
+  const turnEvents = (planId: string) =>
+    withPlans((plans) => plans.eventsOfKind(planId, "supervisor_turn"));
+
+  function answerTrigger(planId: string, taskKey?: string): void {
+    withPlans((plans) =>
+      plans
+        .supervision()
+        .addTrigger({ planId, kind: "answer", detail: "The person answered: go on", taskKey }),
+    );
+  }
+
+  function instruct(planId: string): void {
+    withPlans((plans) =>
+      plans.supervision().addInstruction({ planId, actor: "cli", message: "carry on" }),
+    );
+  }
+
+  /** Turns used before this change: counted on the plan and, per task, as bare events. */
+  function useTurns(planId: string, count: number, taskKey?: string): void {
+    withPlans((plans) => {
+      for (let i = 0; i < count; i++) {
+        plans.supervision().incrementTurns(planId);
+        plans.appendEvent(planId, "supervisor_turn", "supervisor", taskKey ? { taskKey } : {});
+      }
+    });
+  }
+
+  function proposeSized(tasks: number): string {
+    const proposed = proposePlan(
+      dir,
+      {
+        title: "Big",
+        goal: "g",
+        contract: "",
+        tasks: Array.from({ length: tasks }, (_, i) => ({
+          localId: `t${i}`,
+          title: `Task ${i}`,
+          brief: BRIEF(`Do ${i}`),
+          repo: "backend",
+        })),
+      },
+      "cli",
+    );
+    if (!proposed.ok) throw new Error(proposed.errors.join("; "));
+    return proposed.plan.id;
+  }
+
+  test.each([
+    [5, 40],
+    [15, 60],
+  ])("a %i-task plan gets %i turns by default; a setting wins", (tasks, cap) => {
+    const planId = proposeSized(tasks);
+    expect(usage(planId).maxTurns).toBe(cap);
+    writeFileSync(
+      join(dir, "workspace.toml"),
+      `${WORKSPACE_TOML}\n[orchestrator]\nmax_supervisor_turns = 7\n`,
+    );
+    expect(usage(planId).maxTurns).toBe(7);
+  });
+
+  test("answer- and instruction-only turns are not charged, even past the cap", async () => {
+    const { planId, api } = enqueueDefaultPlan();
+    useTurns(planId, 1);
+    const { supervisor, turns, opts } = makeSupervisor((toolbox) => {
+      toolbox.call("amend_contract", { contract: "new", reason: "asked" });
+    });
+    opts.settings = settings({ maxSupervisorTurns: 1, maxTurnsPerTask: 0 });
+    answerTrigger(planId, api);
+    await pass(supervisor);
+    instruct(planId);
+    await pass(supervisor);
+    expect(turns).toHaveLength(2);
+    expect(usage(planId)).toMatchObject({ turns: 1, personTurns: 2 });
+    expect(usage(planId).busiestTask).toBeUndefined();
+    expect(turnEvents(planId).map((event) => event.detail.charged)).toEqual([
+      undefined,
+      false,
+      false,
+    ]);
+  });
+
+  test("a turn with mixed triggers is charged", async () => {
+    const { planId } = enqueueDefaultPlan();
+    const { supervisor, turns } = makeSupervisor((toolbox) => {
+      toolbox.call("retry_task", { task: "api", reason: "try again" });
+    });
+    settle("failed", "typecheck failed");
+    instruct(planId);
+    await pass(supervisor);
+    expect(turns).toHaveLength(1);
+    expect(usage(planId)).toMatchObject({ turns: 1, personTurns: 0 });
+    expect(turnEvents(planId)[0]!.detail.charged).toBe(true);
+  });
+
+  test("a task gets 5 turns of its own; earlier events without `charged` count", async () => {
+    const { planId, api } = enqueueDefaultPlan();
+    useTurns(planId, 4, api);
+    const { supervisor, turns } = makeSupervisor((toolbox) => {
+      toolbox.call("retry_task", { task: "api", reason: "try again" });
+    });
+    for (let i = 0; i < 2; i++) {
+      settle("failed", `typecheck failed (${i})`);
+      await pass(supervisor);
+    }
+    expect(turns).toHaveLength(1);
+    expect(usage(planId)).toMatchObject({ turns: 5, busiestTask: { localId: "api", turns: 5 } });
+    expect(
+      readPlanView(dir, planId)!.questions.some((q) =>
+        q.question.includes("limit of 5 supervisor turns"),
+      ),
+    ).toBe(true);
+  });
+
+  test("a person starts at most 100 turns on one plan", async () => {
+    const { planId } = enqueueDefaultPlan();
+    withPlans((plans) => {
+      for (let i = 0; i < 100; i++) plans.supervision().incrementTurns(planId, 1, true);
+    });
+    const { supervisor, turns } = makeSupervisor();
+    answerTrigger(planId);
+    instruct(planId);
+    await pass(supervisor);
+    expect(turns).toHaveLength(0);
+    expect(withPlans((plans) => plans.supervision().pendingTriggers(planId))).toHaveLength(0);
+    expect(usage(planId).instructions[0]!.reply).toContain("100 person-initiated turns");
+    expect(readPlanView(dir, planId)!.questions).toHaveLength(0);
+    expect(kinds(planId)).toContain("supervisor_capped");
+  });
+
+  /** Additions recorded before `personRequested` existed, each with its task. */
+  function oldAdditions(planId: string, count: number): void {
+    withPlans((plans) => {
+      for (let i = 0; i < count; i++) {
+        const localId = `old-${i}`;
+        plans.addTask(planId, {
+          localId,
+          title: localId,
+          brief: BRIEF(localId),
+          repo: "backend",
+          dependsOn: [],
+          taskKey: `key-${localId}`,
+        });
+        plans.appendEvent(planId, "supervisor_add_task", "supervisor", { localId });
+      }
+    });
+  }
+
+  const addFix = (toolbox: SupervisorToolbox) =>
+    toolbox.call("add_plan_task", {
+      title: "Fix up",
+      brief: BRIEF("Fix it"),
+      repo: "backend",
+      reason: "needed",
+    });
+
+  const additionEvents = (planId: string) =>
+    withPlans((plans) => plans.eventsOfKind(planId, "supervisor_add_task"));
+
+  test("an instruction-only turn adds tasks past the cap without counting them", async () => {
+    const { planId } = enqueueDefaultPlan();
+    oldAdditions(planId, 10);
+    const results: unknown[] = [];
+    const { supervisor } = makeSupervisor((toolbox) => {
+      results.push(addFix(toolbox), addFix(toolbox));
+    });
+    instruct(planId);
+    await pass(supervisor);
+    expect(results).toMatchObject([{ ok: true }, { ok: true }]);
+    expect(
+      additionEvents(planId)
+        .slice(-2)
+        .map((event) => event.detail.personRequested),
+    ).toEqual([true, true]);
+    expect(usage(planId)).toMatchObject({ addedTasks: 10, maxAddedTasks: 10 });
+    expect(readPlanView(dir, planId)!.questions).toHaveLength(0);
+  });
+
+  test.each([
+    ["a failure", () => void settle("failed", "typecheck failed")],
+    [
+      "a failure and an instruction",
+      (planId: string) => {
+        settle("failed", "typecheck failed");
+        instruct(planId);
+      },
+    ],
+    ["an answer", (planId: string) => answerTrigger(planId)],
+  ])("at the cap, a turn for %s asks instead of adding", async (_, trigger) => {
+    const { planId } = enqueueDefaultPlan();
+    oldAdditions(planId, 10);
+    const results: unknown[] = [];
+    const { supervisor } = makeSupervisor((toolbox) => {
+      results.push(addFix(toolbox));
+    });
+    trigger(planId);
+    await pass(supervisor);
+    expect(results).toMatchObject([{ ok: false, refused: true }]);
+    expect(additionEvents(planId)).toHaveLength(10);
+    expect(
+      readPlanView(dir, planId)!.questions.some((q) =>
+        q.question.includes("already added 10 tasks"),
+      ),
+    ).toBe(true);
+  });
+
+  test("old additions count, and the configured cap wins", async () => {
+    const { planId } = enqueueDefaultPlan();
+    oldAdditions(planId, 1);
+    const results: unknown[] = [];
+    const { supervisor, opts } = makeSupervisor((toolbox) => {
+      results.push(addFix(toolbox), addFix(toolbox));
+    });
+    opts.settings = settings({ maxAddedTasks: 2 });
+    settle("failed", "typecheck failed");
+    await pass(supervisor);
+    expect(results).toMatchObject([{ ok: true }, { ok: false, refused: true }]);
+    expect(additionEvents(planId).at(-1)!.detail.personRequested).toBe(false);
+  });
+
+  test("max_added_tasks = 0 asks even for an instruction", async () => {
+    const { planId } = enqueueDefaultPlan();
+    const results: unknown[] = [];
+    const { supervisor, opts } = makeSupervisor((toolbox) => {
+      results.push(addFix(toolbox));
+    });
+    opts.settings = settings({ maxAddedTasks: 0 });
+    instruct(planId);
+    await pass(supervisor);
+    expect(results).toMatchObject([{ ok: false, refused: true }]);
+    expect(additionEvents(planId)).toHaveLength(0);
+  });
+
+  test.each([
+    [5, 10],
+    [15, 15],
+  ])("a %i-task plan may add %i tasks by default; a setting wins", (tasks, cap) => {
+    const planId = proposeSized(tasks);
+    expect(enqueuePlan({ workspaceDir: dir, planId, actor: "cli" }).ok).toBe(true);
+    // Added tasks do not grow the default: it follows the original plan.
+    oldAdditions(planId, 3);
+    expect(usage(planId)).toMatchObject({ addedTasks: 3, maxAddedTasks: cap });
+    writeFileSync(
+      join(dir, "workspace.toml"),
+      `${WORKSPACE_TOML}\n[orchestrator]\nmax_added_tasks = 4\n`,
+    );
+    expect(usage(planId).maxAddedTasks).toBe(4);
+  });
+
+  test("a database from before person turns were counted gains the new columns", () => {
+    const { planId } = enqueueDefaultPlan();
+    useTurns(planId, 2);
+    const db = new Database(workspaceDbPath(dir));
+    db.run("ALTER TABLE plan_supervisor DROP COLUMN person_turn_count");
+    db.run("ALTER TABLE plan_questions DROP COLUMN acceptable");
+    db.run("ALTER TABLE plan_questions DROP COLUMN accept_option");
+    db.close();
+    expect(usage(planId)).toMatchObject({ turns: 2, personTurns: 0 });
+    withPlans((plans) => {
+      plans.supervision().incrementTurns(planId, 1, true);
+      plans.supervision().addQuestion({ planId, question: "q", askedBy: "rules", acceptance: {} });
+    });
+    expect(usage(planId)).toMatchObject({ turns: 2, personTurns: 1 });
+    expect(readPlanView(dir, planId)!.questions[0]!.acceptance).toEqual({});
   });
 });

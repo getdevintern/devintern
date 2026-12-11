@@ -11,6 +11,7 @@ import type { InjectedTask } from "../state/injected-tasks";
 import type { PlanInstruction, PlanQuestion } from "../state/plan-supervision";
 import { PlanStore } from "../state/plans";
 import type { Plan, PlanEvent, PlanReportOutcome, PlanStatus, PlanTask } from "../state/plans";
+import { effectiveMaxSupervisorTurns } from "../workspace/config-orchestrator";
 import { workspaceDbPath } from "../workspace/paths";
 import { readDelegatedTaskResult, taskResultOptions } from "../workspace/task-result";
 import { CONFORMANCE_VERDICT_EVENT, parseStoredVerdict } from "./conformance";
@@ -18,6 +19,7 @@ import type { StoredVerdict } from "./conformance";
 import { readOrchestratorSettings } from "./plan-settings";
 import { readSupervisorStatus } from "./supervisor-state";
 import type { SupervisorStatus } from "./supervisor-state";
+import { addedTaskUsage, isChargedTurn } from "./turn-charges";
 import type { ReadTaskResultOptions } from "../workspace/task-result";
 
 /** Where a plan task stands in the queue. */
@@ -40,6 +42,8 @@ export interface PlanTaskView {
   blockedBy?: string[];
   /** The latest conformance review of its pull request, once there is one. */
   conformance?: StoredVerdict;
+  /** What the supervisor did about this task's review findings, oldest first. */
+  decisions?: PlanTaskDecision[];
   /** Short result, once the task settled. */
   result?: {
     outcome: string;
@@ -49,6 +53,13 @@ export interface PlanTaskView {
     error?: string;
   };
 }
+
+/** A supervisor decision made because of a task's review findings. */
+export type PlanTaskDecision = { eventId: number; at: number; reason: string } & (
+  | { kind: "follow_up"; localId: string; title: string }
+  | { kind: "accepted" }
+  | { kind: "contract_amended" }
+);
 
 /** Task counts of a plan. */
 export interface PlanProgress {
@@ -61,11 +72,18 @@ export interface PlanProgress {
 
 /** What the supervisor has used, against its limits. */
 export interface SupervisorView extends SupervisorStatus {
-  /** Supervisor turns used. */
+  /** Supervisor turns charged to the plan's cap. */
   turns: number;
+  /** The cap in force: `max_supervisor_turns`, or the default for the plan's size. */
   maxTurns: number;
+  /** Turns a person's answers and instructions started; not charged. */
+  personTurns: number;
   maxTurnsPerTask: number;
   maxAutoRetries: number;
+  /** Tasks the supervisor added on its own; those a person instructed are not counted. */
+  addedTasks: number;
+  /** The cap in force: `max_added_tasks`, or the default for the plan's size. */
+  maxAddedTasks: number;
   /** The task with the most supervisor turns, once any has one. */
   busiestTask?: { localId: string; turns: number };
   /** The latest instructions given to the supervisor, oldest first, with its replies. */
@@ -239,6 +257,48 @@ function latestVerdicts(events: readonly PlanEvent[]): Map<string, StoredVerdict
   return latest;
 }
 
+function textOf(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+/** localIds an event says it addresses (events written before `fixes` have none). */
+function fixesOf(event: PlanEvent): string[] {
+  const { fixes } = event.detail;
+  return Array.isArray(fixes) ? fixes.filter((id): id is string => typeof id === "string") : [];
+}
+
+/** Decisions on review findings, by the reviewed task's localId. */
+function taskDecisions(
+  plans: PlanStore,
+  planId: string,
+  tasks: readonly PlanTask[],
+): Map<string, PlanTaskDecision[]> {
+  const byTask = new Map<string, PlanTaskDecision[]>();
+  const add = (localId: string, decision: PlanTaskDecision) =>
+    byTask.set(localId, [...(byTask.get(localId) ?? []), decision]);
+  const base = (event: PlanEvent) => ({
+    eventId: event.id,
+    at: event.at,
+    reason: textOf(event.detail.reason),
+  });
+  for (const event of plans.eventsOfKind(planId, "supervisor_add_task")) {
+    const localId = textOf(event.detail.localId);
+    const title = textOf(event.detail.title);
+    for (const fixed of fixesOf(event)) {
+      add(fixed, { ...base(event), kind: "follow_up", localId, title });
+    }
+  }
+  for (const event of plans.eventsOfKind(planId, "supervisor_amend_contract")) {
+    for (const fixed of fixesOf(event)) add(fixed, { ...base(event), kind: "contract_amended" });
+  }
+  for (const event of plans.eventsOfKind(planId, "supervisor_accept_verdict")) {
+    const task = tasks.find((entry) => entry.taskKey === event.detail.taskKey);
+    if (task) add(task.localId, { ...base(event), kind: "accepted" });
+  }
+  for (const decisions of byTask.values()) decisions.sort((a, b) => a.eventId - b.eventId);
+  return byTask;
+}
+
 function instructionView(instruction: PlanInstruction): SupervisorInstructionView {
   return {
     id: instruction.id,
@@ -337,10 +397,16 @@ export function readPlanView(
     );
     const events = plans.events(plan.id, eventLimit);
     const verdicts = latestVerdicts(plans.eventsOfKind(plan.id, CONFORMANCE_VERDICT_EVENT));
+    const decisions = taskDecisions(plans, plan.id, planTasks);
     const report = plans.report(plan.id);
     const supervision = plans.supervision();
     const state = supervision.state(plan.id);
     const settings = readOrchestratorSettings(workspaceDir);
+    const additions = addedTaskUsage(
+      settings,
+      plans.eventsOfKind(plan.id, "supervisor_add_task"),
+      planTasks.length,
+    );
     const localIdOf = new Map(planTasks.map((task) => [task.taskKey, task.localId]));
     return {
       id: plan.id,
@@ -356,11 +422,17 @@ export function readPlanView(
       ...(state.pausedBy ? { pausedBy: state.pausedBy } : {}),
       supervisor: {
         ...readSupervisorStatus(plans, plan.id, Date.now()),
-        turns: state.turnCount,
-        maxTurns: settings.maxSupervisorTurns,
+        turns: state.turnCount - state.personTurnCount,
+        maxTurns: effectiveMaxSupervisorTurns(settings, planTasks.length),
+        personTurns: state.personTurnCount,
         maxTurnsPerTask: settings.maxTurnsPerTask,
         maxAutoRetries: settings.maxAutoRetries,
-        ...busiestTask(plans.eventsOfKind(plan.id, "supervisor_turn"), planTasks),
+        addedTasks: additions.added,
+        maxAddedTasks: additions.max,
+        ...busiestTask(
+          plans.eventsOfKind(plan.id, "supervisor_turn").filter(isChargedTurn),
+          planTasks,
+        ),
         instructions: supervision.instructions(plan.id).map(instructionView),
       },
       questions: supervision.questions(plan.id).map((question) => {
@@ -370,7 +442,12 @@ export function readPlanView(
       warnings: warningsOf(plans.firstEvent(plan.id, "proposed")),
       tasks: tasks.map((task) => {
         const conformance = task.taskKey ? verdicts.get(task.taskKey) : undefined;
-        return conformance ? { ...task, conformance } : task;
+        const decided = decisions.get(task.localId);
+        return {
+          ...task,
+          ...(conformance ? { conformance } : {}),
+          ...(decided ? { decisions: decided } : {}),
+        };
       }),
       events,
       ...(report

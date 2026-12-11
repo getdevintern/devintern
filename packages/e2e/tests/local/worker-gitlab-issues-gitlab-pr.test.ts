@@ -275,6 +275,8 @@ async function pickUp(s: Scenario) {
     { provider: "gitlab", web_url: webUrl, branch: s.branch },
   ]);
   expect(summaryNotes(s), s.detail()).toHaveLength(1);
+  const linkNotes = s.tracker.notesOf(s.iid).filter((note) => note.body.includes("linked by"));
+  expect(linkNotes, s.detail()).toHaveLength(1);
   expect(w.logs, s.detail()).toContain(`Recorded ${s.key} as actioned`);
   expect(w.logs, s.detail()).not.toContain(`Recorded ${s.key} as actioned (no PR)`);
   return { mr, webUrl };
@@ -436,9 +438,9 @@ test.skipIf(!existsSync(cliPath))(
       w.start();
       await w.waitForReady();
       await w.waitForOutput(
-        new RegExp(`\\[poll:gitlab\\] ${key} completed`),
+        new RegExp(`\\[poll:gitlab\\] ${key} failed: pushed but PR creation failed`),
         90_000,
-        "the polled issue to complete",
+        "the polled issue to fail PR creation",
       );
 
       // 1. The branch is pushed, but no MR: the configuration error is the

@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { test, expect } from "bun:test";
 
-import { Markdown, isSafeUrl } from "@/lib/markdown";
+import { CodeAndLinks, Markdown, MarkdownText, isSafeUrl } from "@/lib/markdown";
 
 function render(md: string): string {
   return renderToStaticMarkup(createElement(Markdown, null, md));
@@ -136,4 +136,63 @@ test("remote images are not rendered (no tracking pixel loads)", () => {
   expect(html).not.toContain("<img");
   expect(html).not.toContain("evil.example");
   expect(html).not.toContain("src=");
+});
+
+function renderText(md: string): string {
+  return renderToStaticMarkup(createElement(MarkdownText, null, md));
+}
+
+test("short fields keep HTML-looking text visible and inert, and hide comments", () => {
+  const html = renderText("<script>x()</script>\n\nReturn List<string> to <repo> <!-- hidden -->");
+  expect(html).not.toContain("<script");
+  expect(html).toContain("&lt;script&gt;");
+  expect(html).toContain("List&lt;string&gt;");
+  expect(html).toContain("&lt;repo&gt;");
+  expect(html).not.toContain("hidden");
+});
+
+function renderGenerated(text: string): string {
+  return renderToStaticMarkup(createElement(CodeAndLinks, null, text));
+}
+
+test("generated strings keep paths, globs, leading markers and image syntax as written", () => {
+  for (const text of [
+    "src/__tests__/__init__.py",
+    "src/*.ts and test/*.ts",
+    "1. Rebase onto main",
+    "2026. A year",
+    "- one\n+ two",
+    "# heading",
+    "**not bold** ~~kept~~",
+    "expected ![x](http://a/b.png) here",
+    "an unmatched ` backtick",
+    "[run](javascript:alert(1))",
+    "[run](javascript:void)",
+    "TypeError: handlers[type](event) is not a function",
+    "const x = map[key](value)",
+    "[host](//evil.example) [slash](/\\evil.example)",
+  ]) {
+    expect(renderGenerated(text)).toBe(
+      renderToStaticMarkup(createElement("p", null, text)).slice(3, -4),
+    );
+  }
+});
+
+test("generated strings format code spans and links", () => {
+  const html = renderGenerated(
+    "both name `src/__init__.py`, ``a ` b``; see [PR](https://github.com/o/r/pull/1)",
+  );
+  expect(html).toMatch(/<code[^>]*>src\/__init__\.py<\/code>/);
+  expect(html).toMatch(/<code[^>]*>a ` b<\/code>/);
+  expect(html).toMatch(/<a href="https:\/\/github\.com\/o\/r\/pull\/1"[^>]*>PR<\/a>/);
+});
+
+test("generated strings link dashboard paths and keep code spans inside rejected brackets", () => {
+  const html = renderGenerated("[a](/runs) [b](./log) [c](#/plans/1) map[`key`](value)");
+  expect(html.match(/<a href="[^"]*"/g)).toEqual([
+    '<a href="/runs"',
+    '<a href="./log"',
+    '<a href="#/plans/1"',
+  ]);
+  expect(html).toMatch(/map\[<code[^>]*>key<\/code>\]\(value\)/);
 });

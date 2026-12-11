@@ -1,9 +1,11 @@
 import { useState } from "react";
 import { ExternalLink } from "lucide-react";
 
+import { AskAboutPlan } from "@/components/plans/AskAboutPlan";
 import { EmptyState, StatusPill } from "@/components/shared";
 import { describeEvent, isSupervisorAction } from "@/components/plans/plan-events";
 import { SupervisorPanel } from "@/components/plans/SupervisorPanel";
+import { TaskResolution } from "@/components/plans/TaskResolution";
 import type { InstructHandler } from "@/components/plans/SupervisorPanel";
 import {
   ConformancePill,
@@ -17,7 +19,7 @@ import { Button } from "@/components/ui/button";
 import { useAccessGate } from "@/lib/access";
 import { usePoll } from "@/lib/api";
 import { isDemoMode } from "@/lib/demo";
-import { Markdown } from "@/lib/markdown";
+import { CodeAndLinks, Markdown, MarkdownText } from "@/lib/markdown";
 import {
   answerQuestion,
   cancelPlan,
@@ -27,7 +29,7 @@ import {
   planUrl,
   resumePlan,
 } from "@/lib/plans";
-import type { PlanConformance, PlanTaskView, PlanView } from "@/lib/plans";
+import type { PlanConformance, PlanQuestion, PlanTaskView, PlanView } from "@/lib/plans";
 import { runHash } from "@/lib/routes";
 import { formatPastTime } from "@/lib/utils";
 
@@ -51,9 +53,13 @@ function ConformanceBlock({ conformance }: { conformance: PlanConformance }) {
         <ul className="space-y-0.5">
           {problems.map((item) => (
             <li key={`${item.status}:${item.requirement}`} data-item-status={item.status}>
-              <span className="font-medium">{item.status}:</span> {item.requirement}
+              <span className="font-medium">{item.status}:</span>{" "}
+              <CodeAndLinks>{item.requirement}</CodeAndLinks>
               {item.evidence ? (
-                <span className="text-muted-foreground"> ({item.evidence})</span>
+                <span className="text-muted-foreground">
+                  {" "}
+                  (<CodeAndLinks>{item.evidence}</CodeAndLinks>)
+                </span>
               ) : null}
             </li>
           ))}
@@ -63,7 +69,16 @@ function ConformanceBlock({ conformance }: { conformance: PlanConformance }) {
   );
 }
 
-function TaskRow({ task, depth }: { task: PlanTaskView; depth: number }) {
+function TaskRow({
+  task,
+  depth,
+  questions,
+}: {
+  task: PlanTaskView;
+  depth: number;
+  /** The plan's questions that name this task. */
+  questions: PlanQuestion[];
+}) {
   const pr = task.result?.prUrl;
   return (
     <li
@@ -107,6 +122,7 @@ function TaskRow({ task, depth }: { task: PlanTaskView; depth: number }) {
         {task.result?.error ? <span className="text-danger">{task.result.error}</span> : null}
       </div>
       {task.conformance ? <ConformanceBlock conformance={task.conformance} /> : null}
+      <TaskResolution questions={questions} decisions={task.decisions ?? []} />
     </li>
   );
 }
@@ -144,6 +160,7 @@ export function PlanDetail({
         </span>
         {plan.paused ? <StatusPill tone="warning">paused</StatusPill> : null}
         <div className="ml-auto flex items-center gap-2">
+          <AskAboutPlan planId={plan.id} title={plan.title} />
           {open && onCancel ? (
             <Button
               type="button"
@@ -188,16 +205,20 @@ export function PlanDetail({
       ) : null}
       <section aria-label="Goal">
         <h3 className="mb-1 text-xs font-semibold uppercase text-muted-foreground">Goal</h3>
-        <p className="whitespace-pre-wrap text-sm">{plan.goal}</p>
+        <MarkdownText className="max-w-[72ch] text-sm">{plan.goal}</MarkdownText>
       </section>
       <details className="rounded-md border border-border bg-card px-3 py-2">
         <summary className="cursor-pointer text-sm font-medium">Shared contract</summary>
-        <pre className="mt-2 whitespace-pre-wrap text-xs leading-relaxed">{plan.contract}</pre>
+        <MarkdownText className="mt-2 text-[0.8125rem] leading-relaxed">
+          {plan.contract}
+        </MarkdownText>
       </details>
       {plan.warnings.length > 0 ? (
         <ul aria-label="Warnings" className="space-y-1 text-xs text-warning">
           {plan.warnings.map((warning) => (
-            <li key={warning}>{warning}</li>
+            <li key={warning}>
+              <CodeAndLinks>{warning}</CodeAndLinks>
+            </li>
           ))}
         </ul>
       ) : null}
@@ -205,7 +226,12 @@ export function PlanDetail({
         <h3 className="text-xs font-semibold uppercase text-muted-foreground">Tasks</h3>
         <ul className="space-y-2">
           {dependencyOutline(plan.tasks).map(({ task, depth }) => (
-            <TaskRow key={task.localId} task={task} depth={depth} />
+            <TaskRow
+              key={task.localId}
+              task={task}
+              depth={depth}
+              questions={plan.questions.filter((question) => question.localId === task.localId)}
+            />
           ))}
         </ul>
       </section>
@@ -224,7 +250,9 @@ export function PlanDetail({
               >
                 {formatPastTime(event.at)}
               </time>
-              <span>{describeEvent(event)}</span>
+              <span className="min-w-0 break-words">
+                <CodeAndLinks>{describeEvent(event)}</CodeAndLinks>
+              </span>
             </li>
           ))}
         </ol>

@@ -59,7 +59,7 @@ export const WORKER_SIGN_IN_STEP =
 export const WORKER_PILOT_NOT_STARTED = `Not started: sign in to begin your ${WORKER_PILOT_OFFER}`;
 
 /** Methods other than GitHub, for "or ..." hints. */
-export const OTHER_LOGIN_METHODS = "google, x, or email you@company.com";
+export const OTHER_LOGIN_METHODS = "google, x, or email";
 
 /**
  * Concrete sign-in command with a method, for hints and next steps.

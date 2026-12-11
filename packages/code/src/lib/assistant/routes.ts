@@ -29,7 +29,7 @@ import type {
 import { parseApplyEdits } from "./proposal-actions";
 import type { AssistantService } from "./service";
 import type { AssistantChat } from "./store";
-import { parseWireContext, repoSlugsByName } from "./subject";
+import { isSubjectWireContext, parseWireContext, repoSlugsByName } from "./subject";
 import type { ChatKind, ChatSubject } from "./subject";
 import { isAssistantId, parseChatRequest } from "./ui-message";
 
@@ -231,8 +231,8 @@ export class AssistantRoutes {
   }
 
   /**
-   * Apply or discard a proposal. Every kind needs `act`; config proposals
-   * need `admin`.
+   * Apply or discard a proposal. Every kind needs `act`; config and
+   * automation prompt proposals need `admin`.
    */
   async proposalAction(
     proposalId: string,
@@ -253,7 +253,9 @@ export class AssistantRoutes {
         body: { error: "forbidden: applying a proposal needs act access", requiredLevel: "act" },
       });
     }
-    if (proposal.kind === "workspace_config" && !levelSatisfies(access.level, "admin")) {
+    const changesWorkspace =
+      proposal.kind === "workspace_config" || proposal.kind === "automation_prompt";
+    if (changesWorkspace && !levelSatisfies(access.level, "admin")) {
       return json({
         status: 403,
         body: {
@@ -328,7 +330,7 @@ function parseSubjectParam(
   }
   const parsed = parseWireContext(value);
   if (!parsed.ok) return { ok: false, error: `invalid subject: ${parsed.error}` };
-  if (parsed.value.kind === "workspace") {
+  if (!isSubjectWireContext(parsed.value)) {
     return { ok: false, error: "subject must be a run, pr or automation" };
   }
   return { ok: true, value: parsed.value };

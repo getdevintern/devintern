@@ -1,5 +1,9 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import path from "path";
 import {
+  isLinearUploadUrl,
   LinearTaskTrackerClient,
   parseLinearIssueReference,
 } from "../src/lib/trackers/linear/linear-task-tracker-client";
@@ -28,7 +32,7 @@ function makeIssue(overrides: Partial<LinearIssueDetail> = {}): LinearIssueDetai
 
 /** Inject a stubbed LinearClient into the adapter (bypasses GraphQL). */
 function makeAdapter(stub: Partial<LinearClient>): LinearTaskTrackerClient {
-  const adapter = new LinearTaskTrackerClient("lin_api_test");
+  const adapter = new LinearTaskTrackerClient({ apiKey: "lin_api_test" });
   (adapter as unknown as { linearClient: Partial<LinearClient> }).linearClient = stub;
   return adapter;
 }
@@ -82,8 +86,8 @@ describe("LinearTaskTrackerClient.transitionStatus", () => {
     const adapter = makeAdapter({
       getIssueByIdentifier: async () => makeIssue(),
       getWorkflowStates: async () => [
-        { id: "s1", name: "Todo", type: "unstarted" },
-        { id: "s2", name: "In Progress", type: "started" },
+        { id: "s1", name: "Todo", type: "unstarted", position: 0 },
+        { id: "s2", name: "In Progress", type: "started", position: 0 },
       ],
       updateIssueState: async (_id: string, stateId: string) => {
         movedTo = stateId;
@@ -98,8 +102,8 @@ describe("LinearTaskTrackerClient.transitionStatus", () => {
     const adapter = makeAdapter({
       getIssueByIdentifier: async () => makeIssue(),
       getWorkflowStates: async () => [
-        { id: "s1", name: "Todo", type: "unstarted" },
-        { id: "s2", name: "Done", type: "completed" },
+        { id: "s1", name: "Todo", type: "unstarted", position: 0 },
+        { id: "s2", name: "Done", type: "completed", position: 0 },
       ],
     });
 
@@ -203,5 +207,100 @@ describe("LinearTaskTrackerClient.extractLinkedResources", () => {
 
     expect(resources.some((r) => r.url === "https://example.com/spec")).toBe(true);
     expect(resources.some((r) => r.url === "https://figma.com/file/xyz")).toBe(true);
+  });
+});
+
+describe("LinearTaskTrackerClient.downloadAttachments", () => {
+  const originalFetch = globalThis.fetch;
+  let root: string;
+  let outputDir: string;
+  let calls: Array<{ url: string; authorization: string | null }>;
+
+  beforeEach(() => {
+    root = mkdtempSync(path.join(tmpdir(), "linear-attachments-"));
+    outputDir = path.join(root, "a", "b");
+    calls = [];
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  function mockFetch(respond: (url: string) => Response = () => new Response("bytes")): void {
+    globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+      calls.push({
+        url: String(url),
+        authorization: new Headers(init?.headers).get("Authorization"),
+      });
+      return respond(String(url));
+    }) as typeof fetch;
+  }
+
+  function download(...attachments: Array<{ title: string; url: string }>) {
+    const adapter = makeAdapter({
+      getIssueByIdentifier: async () =>
+        makeIssue({ attachments: attachments.map((a, i) => ({ id: `a${i}`, ...a })) }),
+      authorizationHeader: async () => "lin_api_test",
+    });
+    return adapter.downloadAttachments("ENG-42", outputDir);
+  }
+
+  test.each([
+    "https://attacker.example/x?uploads.linear.app",
+    "https://uploads.linear.app.attacker.example/a.png",
+    "http://uploads.linear.app/a.png",
+    "not a url uploads.linear.app",
+  ])("never fetches %s", async (url) => {
+    mockFetch();
+
+    expect(isLinearUploadUrl(url)).toBe(false);
+    expect((await download({ title: "a.png", url })).size).toBe(0);
+    expect(calls).toEqual([]);
+  });
+
+  test("fetches Linear uploads with Authorization", async () => {
+    mockFetch();
+
+    const result = await download({ title: "a.png", url: "https://uploads.linear.app/org/a.png" });
+
+    expect(calls).toEqual([
+      { url: "https://uploads.linear.app/org/a.png", authorization: "lin_api_test" },
+    ]);
+    expect(result.get("a.png")).toBe(path.join(outputDir, "a.png"));
+  });
+
+  test("drops Authorization when redirected to another host", async () => {
+    mockFetch((url) =>
+      url.startsWith("https://uploads.linear.app/")
+        ? new Response(null, { status: 302, headers: { Location: "https://cdn.example/a.png" } })
+        : new Response("bytes"),
+    );
+
+    const result = await download({ title: "a.png", url: "https://uploads.linear.app/org/a.png" });
+
+    expect(calls[1]).toEqual({ url: "https://cdn.example/a.png", authorization: null });
+    expect(result.size).toBe(1);
+  });
+
+  test("keeps a traversing title inside the output directory", async () => {
+    mockFetch();
+
+    const result = await download({
+      title: "../../evil.sh",
+      url: "https://uploads.linear.app/org/a.png",
+    });
+
+    expect(result.get("evil.sh")).toBe(path.join(outputDir, "evil.sh"));
+    expect(readdirSync(outputDir)).toEqual(["evil.sh"]);
+    expect(existsSync(path.join(root, "evil.sh"))).toBe(false);
+  });
+
+  test.each(["", ".", ".."])("falls back to the URL name for title %p", async (title) => {
+    mockFetch();
+
+    await download({ title, url: "https://uploads.linear.app/org/a.png" });
+
+    expect(readdirSync(outputDir)).toEqual(["a.png"]);
   });
 });

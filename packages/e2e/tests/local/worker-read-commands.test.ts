@@ -1,6 +1,6 @@
 /**
  * Read-only worker commands (`devintern worker runs|stats|automations|prs|
- * queue|status|overview|logs`) against the worker-embedded dashboard.
+ * queue|status|overview|logs|plans`) against the worker-embedded dashboard.
  *
  * `worker --help` documents these as "no dashboard, worker, or network
  * needed; --json prints the matching /api response body". Production code:
@@ -15,6 +15,7 @@ import { expect, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { waitForDashboardHealth } from "../../helpers/dashboard";
+import { McpStdioClient, toolJson } from "../../helpers/mcp-client";
 import { proxyEnvironment, startRecordingProxy } from "../../helpers/recording-proxy";
 import type { RecordingProxy } from "../../helpers/recording-proxy";
 import { freePort } from "../../helpers/webhook-server";
@@ -30,6 +31,7 @@ import {
   cliRunList,
   cliStats,
   cliStatus,
+  singleJson,
   waitForSettledRun,
 } from "../../helpers/worker-cli-state";
 
@@ -454,4 +456,104 @@ test.skipIf(!builtCli)(
     }
   },
   180_000,
+);
+
+test.skipIf(!builtCli)(
+  "worker plans reads orchestrator plans like /api/plans, with and without a worker",
+  async () => {
+    const port = await freePort();
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const worker = new WorkerFixture({
+      rootPrefix: "devintern-e2e-worker-plans-",
+      dashboard: { port, tailscaleAutodetect: false },
+      automations: [
+        { id: AUTOMATION_ID, cron: NEVER_CRON, prompt: "List the fixture files.", repo: "fixture" },
+      ],
+    });
+    let client: McpStdioClient | undefined;
+    try {
+      await worker.prepare();
+      // No database yet: an empty list, not an error.
+      expect(await cliReadJson(worker, ["plans"])).toEqual({ plans: [] });
+
+      client = new McpStdioClient(worker.workspaceDir, worker.env);
+      await client.initialize();
+      // A draft plan: the supervisor leaves it alone, so the bodies hold still.
+      const brief =
+        "Change the greeting in the fixture and keep the diff small. Follow the existing " +
+        "style and add a test next to the code you change.\n\n## Acceptance\n- bun test passes\n";
+      const { planId } = toolJson<{ planId: string }>(
+        await client.callTool("propose_plan", {
+          title: "Greeting plan",
+          goal: "Greet the world",
+          contract: "Keep the greeting in one place.",
+          tasks: [
+            { localId: "a", title: "First step", brief, repo: worker.repoName },
+            {
+              localId: "b",
+              title: "Second step",
+              brief,
+              repo: worker.repoName,
+              dependsOn: ["a"],
+            },
+          ],
+        }),
+      );
+
+      worker.start();
+      await worker.waitForReady();
+      await waitForDashboardHealth(baseUrl, { describe: () => worker.tail() });
+      await expectParity(worker, baseUrl, ["plans"], "/api/plans");
+      await expectParity(
+        worker,
+        baseUrl,
+        ["plans", "--status", "draft"],
+        "/api/plans?status=draft",
+      );
+      await expectParity(worker, baseUrl, ["plans", "show", planId], `/api/plans/${planId}`);
+      await worker.stop();
+
+      const db = new Database(worker.dbPath);
+      try {
+        db.run(
+          `INSERT INTO plan_questions (plan_id, question, options, asked_by, created_at)
+           VALUES (?, 'Which greeting?', '["Hello","Hi"]', 'supervisor', ?)`,
+          [planId, Date.now()],
+        );
+      } finally {
+        db.close();
+      }
+      const list = await worker.runCli(["worker", "plans"]);
+      expect(list.exitCode, list.stderr).toBe(0);
+      expect(list.stdout).toMatch(
+        new RegExp(`${planId}\\s+draft\\s+0/2 done\\s+1 open\\s+Greeting plan`),
+      );
+      const shown = await worker.runCli(["worker", "plans", "show", planId]);
+      expect(shown.exitCode, shown.stderr).toBe(0);
+      for (const text of ["Greet the world", "Which greeting?", "- Hello", "After: a"]) {
+        expect(shown.stdout).toContain(text);
+      }
+
+      const badStatus = await worker.runCli(["worker", "plans", "--status", "done"]);
+      expect(badStatus.exitCode).toBe(1);
+      expect(badStatus.stderr).toContain(
+        "--status must be one of draft, active, completed, cancelled",
+      );
+      expect(badStatus.stderr).toContain("devintern worker plans --help");
+      const unknown = await worker.runCli(["worker", "plans", "show", "plan_0000", "--json"]);
+      expect(unknown.exitCode).toBe(1);
+      expect(singleJson<Record<string, unknown>>(unknown)).toEqual({
+        error: "plan plan_0000 not found",
+        errorCode: "not_found",
+        nextSteps: [expect.objectContaining({ id: "list-plans" })],
+      });
+    } finally {
+      try {
+        await client?.close();
+      } finally {
+        await worker.dispose();
+      }
+    }
+  },
+  120_000,
 );

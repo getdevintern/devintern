@@ -22,6 +22,7 @@ import { devinternSession, startMcpBridge } from "../mcp/bridge";
 import type { McpBridge } from "../mcp/bridge";
 import type { McpToolProfile } from "../mcp/tool-result";
 import { ProposalStore } from "../state/proposals";
+import { chatUploadsDir, saveMessageUploads } from "../workspace/chat-uploads";
 import { workspaceConfigPath, workspaceDbPath } from "../workspace/paths";
 import { ActiveTurn, refusalResponse } from "./active-turn";
 import { assistantSandboxStatus, launchHarnessTurn } from "./harness-turn";
@@ -30,6 +31,7 @@ import type {
   AssistantSandboxCheck,
   AssistantTurnLauncher,
 } from "./harness-turn";
+import { attachmentNote, withAttachmentNotes } from "./message-files";
 import { buildFirstTurnPrompt, buildResumedTurnPrompt } from "./prompt";
 import { AssistantProposals } from "./proposal-actions";
 import { readPlanView } from "../plans/plan-view";
@@ -39,7 +41,7 @@ import { selectAssistantHarness, workerHarnessChain, workspaceFileView } from ".
 import type { AssistantWorkspaceView } from "./selection";
 import { AssistantChatStore, ChatKindConflictError, chatTitle } from "./store";
 import type { AssistantChat, NewChatKind } from "./store";
-import { workspaceSubjectResolver } from "./subject";
+import { isFocusContext, isSubjectWireContext, workspaceSubjectResolver } from "./subject";
 import { assistantPolicy } from "./turn-policy";
 import type { ChatSubject, SubjectResolver } from "./subject";
 import { messageText } from "./ui-message";
@@ -194,7 +196,7 @@ export class AssistantService {
    * The kind and subject of the chat a request goes to: the stored ones for
    * an existing chat (a later message's context never changes them), else
    * from the message's page context, validated. A run, PR or automation
-   * context makes a page chat; no context, or the workspace, a workspace chat.
+   * context makes a page chat; anything else (or no context) a workspace chat.
    */
   chatTarget(request: Pick<ChatRequest, "chatId" | "context">): TargetOutcome {
     const stored = this.store.getChat(request.chatId);
@@ -210,7 +212,7 @@ export class AssistantService {
       };
     }
     const context = request.context;
-    if (!context || context.kind === "workspace") {
+    if (!context || !isSubjectWireContext(context)) {
       return { ok: true, target: { kind: "workspace", subject: null, existing: false } };
     }
     const resolved = this.subjects.resolve(context);
@@ -348,13 +350,23 @@ export class AssistantService {
     let chat: AssistantChat;
     try {
       mkdirSync(chatDir, { recursive: true, mode: 0o700 });
+      saveMessageUploads(
+        this.options.workspaceDir,
+        request.chatId,
+        request.message.id,
+        request.uploads ?? [],
+      );
       chat = this.store.beginTurn({
         chatId: request.chatId,
         cwd: chatDir,
         title: chatTitle(messageText(request.message)),
         turnId: turn.id,
         message: request.message,
-        create: { kind: target.kind, subject: target.subject },
+        create: {
+          kind: target.kind,
+          subject: target.subject,
+          ...(isFocusContext(request.context) ? { focus: request.context } : {}),
+        },
       });
       proposalStore.list({ limit: 1 });
     } catch (error) {
@@ -417,10 +429,14 @@ export class AssistantService {
     context: TurnContext,
   ): Promise<void> {
     const { view, target } = context;
-    const userText = messageText(request.message);
+    const { workspaceDir } = this.options;
+    const note = attachmentNote(workspaceDir, chat.id, request.message);
+    const userText = [messageText(request.message), note].filter(Boolean).join("\n\n");
     const resumable = chat.sessionId && chat.harness === turn.harness.name ? chat.sessionId : null;
     // A page chat's subject is fixed: later page contexts are not passed on.
     const pageContext = target.subject ? undefined : request.pageContext;
+    // The UI sends an Orchestrator context once; a replacement session needs it again.
+    const focus = isFocusContext(request.context) ? request.context : chat.focus;
     const firstPrompt = (history?: UIMessage[]): string =>
       buildFirstTurnPrompt({
         userText,
@@ -430,15 +446,18 @@ export class AssistantService {
         skills: this.installSkills(chat.cwd, target.subject ? PAGE_CHAT_SKILLS : ASSISTANT_SKILLS),
         autoApply: view.settings.autoApply === true,
         ...(pageContext ? { pageContext } : {}),
+        ...(focus ? { context: focus } : {}),
         ...(target.subject ? { subject: target.subject } : {}),
         ...(target.checkoutPath ? { subjectCheckout: target.checkoutPath } : {}),
-        ...(history && history.length > 0 ? { history } : {}),
+        ...(history && history.length > 0
+          ? { history: withAttachmentNotes(workspaceDir, chat.id, history) }
+          : {}),
       });
     try {
       let outcome: AttemptOutcome;
       if (resumable) {
         outcome = await this.attempt(turn, context, {
-          prompt: buildResumedTurnPrompt(userText, pageContext),
+          prompt: buildResumedTurnPrompt(userText, pageContext, request.context),
           resumeSessionId: resumable,
         });
         if (outcome === "resume-failed") {
@@ -562,12 +581,10 @@ export class AssistantService {
         ...(view.settings.model ? { model: view.settings.model } : {}),
         ...(view.settings.effort ? { effort: view.settings.effort } : {}),
         policy: {
-          ...assistantPolicy(
-            this.options.workspaceDir,
-            this.chatDir(turn.chatId),
-            view,
-            context.target,
-          ),
+          ...assistantPolicy(this.options.workspaceDir, this.chatDir(turn.chatId), view, {
+            ...context.target,
+            uploadsDir: chatUploadsDir(this.options.workspaceDir, turn.chatId),
+          }),
           unixSockets: [bridge.socketPath],
         },
         mcpServers: { [DEVINTERN_MCP_SERVER]: devinternMcpServer(bridge) },

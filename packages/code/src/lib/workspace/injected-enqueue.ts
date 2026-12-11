@@ -13,7 +13,15 @@
  */
 
 import { randomBytes } from "crypto";
-import { mkdirSync, rmSync, unlinkSync, writeFileSync } from "fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "fs";
 import { extname, join } from "path";
 
 import type { AgentSelection } from "../agent/selection";
@@ -27,91 +35,101 @@ import type {
 } from "../state/injected-tasks";
 import { injectedAttachmentsDir } from "../state/injected-task-files";
 import { extractDependsOn } from "../utils/general";
-import { injectedTasksDir } from "./paths";
+import { sanitizeAttachmentName } from "./attachment-files";
+import type { InjectedAttachment } from "./attachment-files";
+import { referencedChatUploads } from "./chat-uploads";
+import { findRepo, loadWorkspaceConfig, resolveCredentialTeam } from "./config";
+import { buildRepoRunEnv, parseEnvFile } from "./env";
+import { injectedTasksDir, workspaceConfigPath, workspaceEnvPath } from "./paths";
+import { isConfidentialTitle } from "../task/confidential";
 
 /** Maximum body size accepted (matches the run recorder's description cap). */
 export const MAX_INJECTED_BODY_CHARS = 20_000;
 
-/** Most files one ad-hoc task can carry. */
-export const MAX_INJECTED_ATTACHMENTS = 10;
-
-/** Largest single attached file, in bytes. */
-export const MAX_INJECTED_ATTACHMENT_BYTES = 10 * 1024 * 1024;
-
-/** Largest total size of one task's attached files, in bytes. */
-export const MAX_INJECTED_ATTACHMENTS_TOTAL_BYTES = 25 * 1024 * 1024;
-
-/** A file (screenshot, log, spec) handed to the agent with the task. */
-export interface InjectedAttachment {
-  /** Original file name; sanitized before it touches the filesystem. */
-  name: string;
-  data: Uint8Array;
-}
-
 const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg"]);
 
-/**
- * A filesystem-safe version of an uploaded file name: no directories, no
- * leading dots, only portable characters, and at most 100 characters.
- */
-export function sanitizeAttachmentName(name: string): string {
-  const base = name.split(/[\\/]/).pop() ?? "";
-  const cleaned = base
-    .replace(/[^A-Za-z0-9._-]+/g, "_")
-    .replace(/^[._]+/, "")
-    .slice(-100);
-  return cleaned || "attachment";
-}
+/** Opening of the generated section that lists a task's files. */
+const ATTACHMENTS_HEADING = [
+  "## Attachments",
+  "",
+  "Files attached to this task. They are outside the repository: open them from these paths, " +
+    "and do not copy them into the repository unless the task asks for it.",
+  "",
+  "",
+].join("\n");
 
-/** Unique sanitized names, in upload order (`a.png`, `a-2.png`, ...). */
-function uniqueAttachmentNames(attachments: readonly InjectedAttachment[]): string[] {
-  const used = new Set<string>();
-  return attachments.map(({ name }) => {
-    const safe = sanitizeAttachmentName(name);
-    const ext = extname(safe);
-    const stem = safe.slice(0, safe.length - ext.length);
-    let candidate = safe;
-    for (let suffix = 2; used.has(candidate.toLowerCase()); suffix++) {
-      candidate = `${stem}-${suffix}${ext}`;
+/**
+ * Save one file in `dir` (owner-only) under its sanitized name, suffixed when
+ * that name holds other content. An identical file already there is reused.
+ *
+ * @returns The file's path
+ */
+function storeAttachment(dir: string, { name, data }: InjectedAttachment): string {
+  const safe = sanitizeAttachmentName(name);
+  const ext = extname(safe);
+  const stem = safe.slice(0, safe.length - ext.length);
+  for (let suffix = 1; ; suffix++) {
+    const path = join(dir, suffix === 1 ? safe : `${stem}-${suffix}${ext}`);
+    if (!existsSync(path)) {
+      writeFileSync(path, data, { mode: 0o600 });
+      return path;
     }
-    used.add(candidate.toLowerCase());
-    return candidate;
-  });
+    if (readFileSync(path).equals(data)) return path;
+  }
 }
 
-/**
- * Write a task's attachments into `dir` (owner-only) and return the Markdown
- * section that points the agent at them, or "" when there are none.
- */
-function writeInjectedAttachments(
-  dir: string,
-  attachments: readonly InjectedAttachment[] | undefined,
-): string {
-  if (!attachments || attachments.length === 0) return "";
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const names = uniqueAttachmentNames(attachments);
-  const lines = attachments.map((attachment, index) => {
-    const name = names[index]!;
-    const path = join(dir, name);
-    writeFileSync(path, attachment.data, { mode: 0o600 });
-    const kind = IMAGE_EXTENSIONS.has(extname(name).toLowerCase()) ? " (image)" : "";
+/** Remove the section listing the files in `dir`, so an edited body never lists them twice. */
+function withoutAttachmentsSection(body: string, dir: string): string {
+  const start = body.indexOf(`${ATTACHMENTS_HEADING}- \`${dir}/`);
+  if (start === -1) return body;
+  const lines = body.slice(start + ATTACHMENTS_HEADING.length).split("\n");
+  const end = lines.findIndex((line) => !line.startsWith(`- \`${dir}/`));
+  const rest = end === -1 ? "" : lines.slice(end).join("\n").trim();
+  return [body.slice(0, start).trimEnd(), rest].filter(Boolean).join("\n\n");
+}
+
+/** Append the section listing `paths` to a task body. */
+function withAttachmentsSection(body: string, paths: readonly string[]): string {
+  const lines = paths.map((path) => {
+    const kind = IMAGE_EXTENSIONS.has(extname(path).toLowerCase()) ? " (image)" : "";
     return `- \`${path}\`${kind}`;
   });
-  return [
-    "## Attachments",
-    "",
-    "Files attached to this task. They are outside the repository: open them from these paths, " +
-      "and do not copy them into the repository unless the task asks for it.",
-    "",
-    ...lines,
-  ].join("\n");
-}
-
-/** Append the attachments section to a task body. */
-function withAttachmentsSection(body: string, section: string): string {
-  if (!section) return body;
+  const section = `${ATTACHMENTS_HEADING}${lines.join("\n")}`;
   const trimmed = body.trimEnd();
   return trimmed ? `${trimmed}\n\n${section}\n` : `${section}\n`;
+}
+
+/**
+ * Write a task's files (those passed in, plus a copy of every chat upload its
+ * body names) into `dir`, and return the body pointing at the task's own
+ * copies. Files already in `dir` stay listed, so an edited body keeps them.
+ */
+export function writeTaskAttachments(
+  workspaceDir: string,
+  dir: string,
+  request: Pick<InjectedTaskRequest, "body" | "attachments">,
+): string {
+  const kept = existsSync(dir)
+    ? readdirSync(dir)
+        .sort()
+        .map((name) => join(dir, name))
+    : [];
+  const uploads = referencedChatUploads(workspaceDir, request.body);
+  const passed = request.attachments ?? [];
+  if (kept.length + passed.length + uploads.length === 0) return request.body;
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const added = passed.map((attachment) => storeAttachment(dir, attachment));
+  // Longest first, so one upload path that prefixes another is not cut short.
+  const body = uploads
+    .sort((a, b) => b.path.length - a.path.length)
+    .reduce((text, upload) => {
+      const copy = storeAttachment(dir, upload.attachment);
+      added.push(copy);
+      return text.replaceAll(upload.path, copy);
+    }, request.body);
+  return withAttachmentsSection(withoutAttachmentsSection(body, dir), [
+    ...new Set([...kept, ...added]),
+  ]);
 }
 
 /** Bound the re-derive/retry loop if many callers race the same title. */
@@ -133,9 +151,19 @@ export function slugifyTitle(title: string): string {
  * The `local-` prefix keeps generated keys (and therefore `feature/local-…`
  * branches) from colliding with tracker keys, which always carry a
  * `PROJ-123`-style shape.
+ *
+ * A confidential title (`task/confidential.ts`) contributes nothing: the key
+ * names the branch, so it is the neutral `local-task`.
+ *
+ * @param confidential - Whether the title must stay out of the key.
  */
-export function deriveInjectedTaskKey(title: string, isTaken: (key: string) => boolean): string {
-  const base = `local-${slugifyTitle(title) || "task"}`;
+export function deriveInjectedTaskKey(
+  title: string,
+  isTaken: (key: string) => boolean,
+  confidential: boolean = isConfidentialTitle(title),
+): string {
+  const slug = confidential ? "" : slugifyTitle(title);
+  const base = `local-${slug || "task"}`;
   if (!isTaken(base)) return base;
   for (let suffix = 2; ; suffix++) {
     const candidate = `${base}-${suffix}`;
@@ -223,7 +251,8 @@ export interface InjectedTaskRequest {
   agent?: AgentSelection;
   /**
    * Files saved next to the prompt and listed in an `## Attachments` section
-   * of the body. Callers enforce the count and size limits.
+   * of the body. Callers enforce the count and size limits. Chat uploads the
+   * body names are copied and listed there too.
    */
   attachments?: readonly InjectedAttachment[];
 }
@@ -372,6 +401,29 @@ export interface EnqueueInjectedTaskOutcome extends EnqueueInjectedTaskResult {
 }
 
 /**
+ * Whether the title is confidential under the settings the task's run will see:
+ * the workspace `.env`, repo and team layers, which the enqueuing process has
+ * not necessarily loaded. Unreadable settings count as confidential, because a
+ * title published in a branch name cannot be taken back.
+ */
+function isConfidentialForRun(workspaceDir: string, request: InjectedTaskRequest): boolean {
+  try {
+    const configPath = workspaceConfigPath(workspaceDir);
+    const config = existsSync(configPath) ? loadWorkspaceConfig(configPath) : undefined;
+    const repo = config && findRepo(config, request.repo);
+    if (!config || !repo) {
+      const shared = parseEnvFile(workspaceEnvPath(workspaceDir));
+      return isConfidentialTitle(request.title, { ...process.env, ...shared });
+    }
+    const credentials = resolveCredentialTeam(config, repo.name, request.team);
+    const team = credentials.ok ? credentials.team : undefined;
+    return isConfidentialTitle(request.title, buildRepoRunEnv(repo, team, workspaceDir));
+  } catch {
+    return true;
+  }
+}
+
+/**
  * Enqueue an ad-hoc task: write its markdown prompt and insert the durable row.
  *
  * An active row under `idempotencyKey` is returned unchanged with
@@ -412,9 +464,14 @@ export function enqueueInjectedTask(
   // Prompts hold arbitrary operator context, so keep them owner-only like the
   // workspace .env. `mode` only applies to newly created paths.
   mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const confidential = isConfidentialForRun(workspaceDir, request);
 
   for (let attempt = 0; ; attempt++) {
-    const taskKey = deriveInjectedTaskKey(request.title, (key) => store.hasTaskKey(key));
+    const taskKey = deriveInjectedTaskKey(
+      request.title,
+      (key) => store.hasTaskKey(key),
+      confidential,
+    );
     // A new key cannot be referenced by existing rows unless a pruned task's
     // key is reused; check anyway so a stored graph can never loop.
     assertNoDependencyCycle(store, taskKey, dependsOn);
@@ -430,10 +487,7 @@ export function enqueueInjectedTask(
     const attachmentsDir = injectedAttachmentsDir(taskFile);
     let body: string;
     try {
-      body = withAttachmentsSection(
-        request.body,
-        writeInjectedAttachments(attachmentsDir, request.attachments),
-      );
+      body = writeTaskAttachments(workspaceDir, attachmentsDir, request);
       writeFileSync(taskFile, buildInjectedTaskMarkdown({ taskKey, title: request.title, body }), {
         encoding: "utf8",
         mode: 0o600,

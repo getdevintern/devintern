@@ -11,6 +11,8 @@
  *   https://devblogs.microsoft.com/devops/markdown-support-arrives-for-work-items/
  */
 
+import { fetchWithPinnedAuth } from "./fetch-with-pinned-auth.ts";
+import type { PullRequestLink } from "./pull-request-link.ts";
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { markdownToHtmlDescription } from "@devintern/text-formatter";
@@ -556,6 +558,57 @@ export class AzureDevOpsClient {
   }
 
   /**
+   * Add a pull request to a work item's links, once per URL: an `ArtifactLink`
+   * for Azure Repos pull requests of this organization, else a `Hyperlink`.
+   *
+   * @param id - Work item numeric ID.
+   * @throws When reading or updating the work item fails.
+   */
+  async linkPullRequest(id: number, link: PullRequestLink): Promise<void> {
+    const item = await this.request<{ relations?: Array<{ url?: string }> }>(
+      `${this.baseUrl}/_apis/wit/workitems/${id}?$expand=relations&api-version=7.0`,
+    );
+    const artifactUrl = await this.pullRequestArtifactUrl(link.url);
+    const linked = new Set(item.relations?.map((relation) => relation.url?.toLowerCase()));
+    if (linked.has(link.url.toLowerCase())) return;
+    if (artifactUrl && linked.has(artifactUrl.toLowerCase())) return;
+
+    const value = artifactUrl
+      ? {
+          rel: "ArtifactLink",
+          url: artifactUrl,
+          attributes: { name: "Pull Request", comment: link.title },
+        }
+      : { rel: "Hyperlink", url: link.url, attributes: { comment: link.title } };
+    await this.request(
+      `${this.baseUrl}/_apis/wit/workitems/${id}?api-version=7.0`,
+      "PATCH",
+      [{ op: "add", path: "/relations/-", value }],
+      "application/json-patch+json",
+    );
+  }
+
+  /** `vstfs:` URL of an Azure Repos pull request, or `undefined` for any other URL. */
+  private async pullRequestArtifactUrl(url: string): Promise<string | undefined> {
+    if (!url.toLowerCase().startsWith(`${this.baseUrl}/`.toLowerCase())) return undefined;
+    const match = url
+      .slice(this.baseUrl.length)
+      .match(/^\/([^/]+)\/_git\/([^/]+)\/pullrequest\/(\d+)/i);
+    if (!match) return undefined;
+    const [, project, repository, pullRequestId] = match;
+    try {
+      const repo = await this.request<{ id?: string; project?: { id?: string } }>(
+        `${this.baseUrl}/${project}/_apis/git/repositories/${repository}?api-version=7.0`,
+      );
+      if (!repo.id || !repo.project?.id) return undefined;
+      return `vstfs:///Git/PullRequestId/${repo.project.id}%2F${repo.id}%2F${pullRequestId}`;
+    } catch {
+      // Without Code (read) access the plain hyperlink still works.
+      return undefined;
+    }
+  }
+
+  /**
    * List comments on a work item (oldest first).
    *
    * @param id - Work item numeric ID.
@@ -695,12 +748,25 @@ export class AzureDevOpsClient {
    *
    * @param url - Attachment content URL.
    * @returns Attachment bytes.
-   * @throws When the download fails.
+   * @throws When the URL is outside the organization's hosts or the download
+   *   fails.
    */
   async downloadAttachment(url: string): Promise<ArrayBuffer> {
-    const response = await fetch(url, {
-      headers: { Authorization: `Basic ${this.auth}` },
-    });
+    const trusted = new Set([new URL(this.baseUrlValue).origin]);
+    // Organizations are also served from their legacy `visualstudio.com` host.
+    if (trusted.has("https://dev.azure.com")) {
+      const organization = new URL(this.baseUrlValue).pathname.split("/")[1];
+      trusted.add(new URL(`https://${organization}.visualstudio.com`).origin);
+    }
+    const isTrusted = (target: URL) => trusted.has(target.origin);
+    if (!isTrusted(new URL(url))) {
+      throw new Error("Refusing to download an attachment from outside Azure DevOps");
+    }
+    const response = await fetchWithPinnedAuth(
+      url,
+      { Authorization: `Basic ${this.auth}` },
+      isTrusted,
+    );
     if (!response.ok) {
       throw new Error(`Azure DevOps attachment download failed (${response.status})`);
     }

@@ -172,8 +172,11 @@ interface PollProgress {
 
 export interface ReviewPollingAcquirerOptions {
   intervalSeconds: number;
-  /** Whether feedback acquisition should run (state/base reconciliation always runs). */
-  shouldPollFeedback?: () => boolean;
+  /**
+   * Whether feedback acquisition should run for `repo` (state/base
+   * reconciliation always runs).
+   */
+  shouldPollFeedback?: (repo: string) => boolean;
   /** Safety sweep cadence while relay is healthy. Defaults to 30 minutes. */
   feedbackFallbackIntervalSeconds?: number;
   workerState: WorkerState;
@@ -202,7 +205,7 @@ export interface ReviewPollingAcquirerOptions {
    * one. A getter keeps a live reload of the pin reflected in run records;
    * without a pin the run records the failover entry that will run it.
    */
-  harness?: string | (() => string | undefined);
+  harness?: string | ((repo: string) => string | undefined);
   now?: () => number;
   /**
    * Repo slugs (`owner/repo`) this worker manages. Open registry rows for
@@ -282,7 +285,9 @@ export class ReviewPollingAcquirer implements Acquirer {
   private baseSync: BaseSyncScheduler;
   /** Scheduled conflict-resolution window (`conflict_resolution = "scheduled"`). */
   private conflictWindow: ConflictWindowController;
-  private lastFeedbackPollAt: number;
+  /** When each repo's feedback was last polled; unseen repos count from startup. */
+  private lastFeedbackPollAt = new Map<string, number>();
+  private startedAt: number;
   /**
    * Per-repo/per-stage throttle state for permanent credential failures. Fleet
    * mode resolves a distinct token per repo, so a 403 in one repo must not
@@ -304,7 +309,7 @@ export class ReviewPollingAcquirer implements Acquirer {
       this.baseSync.resetDeferBudget(),
     );
     this.baseSync = new BaseSyncScheduler(this.name, options, this.conflictWindow);
-    this.lastFeedbackPollAt = (options.now ?? Date.now)();
+    this.startedAt = this.now();
   }
 
   private now(): number {
@@ -428,12 +433,7 @@ export class ReviewPollingAcquirer implements Acquirer {
       this.conflictWindow.sync();
       const { workerState } = this.options;
       const allowedRepos = this.resolveAllowedRepos();
-      const fallbackMs = (this.options.feedbackFallbackIntervalSeconds ?? 30 * 60) * 1000;
-      const now = this.now();
-      const pollFeedback =
-        (this.options.shouldPollFeedback?.() ?? true) ||
-        now - this.lastFeedbackPollAt >= fallbackMs;
-      if (pollFeedback) this.lastFeedbackPollAt = now;
+      const pollFeedbackFor = this.feedbackDecisions();
 
       // Reconcile the registry with GitHub first: one conditional GET per
       // watched PR whose result is shared with the poll loop below, so PRs
@@ -456,6 +456,7 @@ export class ReviewPollingAcquirer implements Acquirer {
         console.log(
           `🧹 [${this.name}] ${closure.repo}#${closure.prNumber} is ${closure.reason}; unwatching`,
         );
+        this.baseSync.cancelClosedPr(closure.repo, closure.prNumber);
       }
       if (!this.closeReasonsBackfilled) {
         this.closeReasonsBackfilled = true;
@@ -469,8 +470,10 @@ export class ReviewPollingAcquirer implements Acquirer {
       for (const key of this.prCache.keys()) {
         if (!watchedKeys.has(key)) this.clearPrCache(key);
       }
+      this.baseSync.cancelUnwatchedOwnPrs(watchedKeys);
       const teamSyncRepos = this.activeTeamSyncRepos(allowedRepos);
       this.teamPrs.prune(teamSyncRepos);
+      await this.baseSync.cancelClosedUnsweptTeamPrs(teamSyncRepos);
       const watchedRepos = new Set([...watchedPrs.map((pr) => pr.repo), ...teamSyncRepos]);
       for (const [key, entry] of this.authFailures) {
         if (!watchedRepos.has(entry.repo)) this.authFailures.delete(key);
@@ -491,7 +494,7 @@ export class ReviewPollingAcquirer implements Acquirer {
             pr.repo,
             pr.prNumber,
             pr.createdAt,
-            pollFeedback,
+            pollFeedbackFor(pr.repo),
             fresh.get(agentPrKey(pr.repo, pr.prNumber)),
             progress,
           );
@@ -523,6 +526,27 @@ export class ReviewPollingAcquirer implements Acquirer {
     } finally {
       this.busy = false;
     }
+  }
+
+  /**
+   * Whether to poll feedback per repo in one tick. Decided once per repo, so
+   * all of its PRs share a safety sweep.
+   */
+  private feedbackDecisions(): (repo: string) => boolean {
+    const fallbackMs = (this.options.feedbackFallbackIntervalSeconds ?? 30 * 60) * 1000;
+    const now = this.now();
+    const decisions = new Map<string, boolean>();
+    return (repo) => {
+      let poll = decisions.get(repo);
+      if (poll === undefined) {
+        poll =
+          (this.options.shouldPollFeedback?.(repo) ?? true) ||
+          now - (this.lastFeedbackPollAt.get(repo) ?? this.startedAt) >= fallbackMs;
+        if (poll) this.lastFeedbackPollAt.set(repo, now);
+        decisions.set(repo, poll);
+      }
+      return poll;
+    };
   }
 
   /**
@@ -666,6 +690,7 @@ export class ReviewPollingAcquirer implements Acquirer {
       if (closure) {
         console.log(`👁️  [${this.name}] ${repo}#${prNumber} is ${closure.reason}; unwatching`);
         this.clearPrCache(prKey);
+        this.baseSync.cancelClosedPr(repo, prNumber);
         progress.completed.add("pr-state");
         return "ok";
       }
@@ -897,6 +922,9 @@ export class ReviewPollingAcquirer implements Acquirer {
       fetchPr: (repo, prNumber, etag) => github.fetchPr(repo, prNumber, etag),
       syncBase: (repo, prNumber, pr) =>
         this.baseSync.maybeSyncBase(repo, prNumber, pr, { external: true }),
+      cancelBaseSync: (repo, prNumber) => this.baseSync.cancelClosedPr(repo, prNumber),
+      cancelUnlistedBaseSyncs: (repo, openKeys) =>
+        this.baseSync.cancelUnlistedTeamPrs(repo, openKeys),
       resolveBaseSync: (repo, prNumber) =>
         this.options.queue.resolveBaseSyncExhausted(repo, prNumber),
       onSuccess: (repo, stage) => recordStages(stages.succeeded, repo, [stage]),

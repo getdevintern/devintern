@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { EventEmitter } from "events";
 import { PassThrough } from "stream";
 const realHarness = { ...(await import("@devintern/agent-harness")) };
@@ -88,7 +88,12 @@ describe("runAgentProcess", () => {
       c.stdout.emit("data", Buffer.from("rate limit"));
       c.emit("close", null);
     }, 0.0001);
-    expect(exit).toEqual({ kind: "timed_out", timeoutMinutes: 0.0001 });
+    expect(exit).toEqual({
+      kind: "timed_out",
+      timeoutMinutes: 0.0001,
+      stdout: "rate limit",
+      stderr: "",
+    });
   });
 
   test("reports a spawn error once, even when close follows", async () => {
@@ -99,5 +104,61 @@ describe("runAgentProcess", () => {
     });
     expect(exit).toEqual({ kind: "spawn_error", error });
     expect(cleanups).toBe(1);
+  });
+
+  describe("echo", () => {
+    const sink = { write() {}, close() {} } as never;
+    let outWrites: string[];
+    let errWrites: string[];
+    let realOut: typeof process.stdout.write;
+    let realErr: typeof process.stderr.write;
+
+    beforeEach(() => {
+      outWrites = [];
+      errWrites = [];
+      realOut = process.stdout.write;
+      realErr = process.stderr.write;
+      process.stdout.write = ((t: string) => (outWrites.push(String(t)), true)) as never;
+      process.stderr.write = ((t: string) => (errWrites.push(String(t)), true)) as never;
+    });
+    afterEach(() => {
+      process.stdout.write = realOut;
+      process.stderr.write = realErr;
+      delete process.env.DEVINTERN_FORWARDED_OUTPUT;
+    });
+
+    async function runEcho(withSink: boolean) {
+      script = (c) => {
+        c.stdout.emit("data", Buffer.from("out"));
+        c.stderr.emit("data", Buffer.from("err"));
+        c.emit("close", 0);
+      };
+      return runAgentProcess(withSink ? { ...spawn, sink } : spawn, {
+        harness,
+        timeoutMinutes: 60,
+        echo: true,
+      });
+    }
+
+    test("echoes without the forwarded-output marker", async () => {
+      await runEcho(true);
+      expect(outWrites).toEqual(["out"]);
+      expect(errWrites).toEqual(["err"]);
+    });
+
+    test("stays quiet with the marker and a log sink, output still returned", async () => {
+      process.env.DEVINTERN_FORWARDED_OUTPUT = "1";
+      const exit = await runEcho(true);
+      expect(outWrites).toEqual([]);
+      expect(errWrites).toEqual([]);
+      expect(exit).toEqual({ kind: "exited", code: 0, stdout: "out", stderr: "err" });
+    });
+
+    test("echoes with the marker when no log sink exists", async () => {
+      process.env.DEVINTERN_FORWARDED_OUTPUT = "1";
+      await runEcho(false);
+      expect(outWrites).toEqual(["out"]);
+      expect(errWrites).toEqual(["err"]);
+    });
   });
 });

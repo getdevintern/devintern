@@ -12,8 +12,8 @@ import { transitionIssueStatus } from "../shared/issue-status-policy";
  * Estimation has no native field, so estimation runs in comment-only mode.
  */
 
-import { GitLabClient, sanitizeGitlabBaseUrl } from "@devintern/task-trackers";
-import type { GitLabIssue, GitLabLinkedIssue } from "@devintern/task-trackers";
+import { fetchWithPinnedAuth, GitLabClient, sanitizeGitlabBaseUrl } from "@devintern/task-trackers";
+import type { GitLabIssue, GitLabLinkedIssue, PullRequestLink } from "@devintern/task-trackers";
 import type {
   Comment,
   DetailedRelatedIssue,
@@ -32,12 +32,13 @@ import {
   formatImplementationCommentMarkdown,
   formatIncompleteImplementationCommentMarkdown,
   isDevInternCommentText,
-  isIncompleteImplementationCommentText,
+  isAutomationFailureCommentText,
 } from "../shared/markdown-comment-formatter";
 import type {
   ClarityAssessmentLike,
   EstimationResultLike,
 } from "../shared/markdown-comment-formatter";
+import { resolveAttachmentPath } from "../shared/attachment-path";
 import { mkdirSync, writeFileSync } from "fs";
 import path from "path";
 
@@ -262,16 +263,19 @@ export class GitLabTaskTrackerClient implements TaskTrackerClient {
           // Malformed percent-encoding: skip this link, keep the rest.
           continue;
         }
-        if (!filename || filename === "/" || result.has(filename)) continue;
-        const response = await fetch(url, {
-          headers: { "PRIVATE-TOKEN": this.token },
-        });
+        // Decoding can reintroduce separators (`%2F..%2F`).
+        const target = resolveAttachmentPath(outputDir, filename);
+        if (!target || result.has(target.filename)) continue;
+        const response = await fetchWithPinnedAuth(
+          url,
+          { "PRIVATE-TOKEN": this.token },
+          (hop) => hop.origin === instanceOrigin,
+        );
         if (!response.ok) continue;
         const buffer = await response.arrayBuffer();
         mkdirSync(outputDir, { recursive: true });
-        const filePath = path.join(outputDir, filename);
-        writeFileSync(filePath, Buffer.from(buffer));
-        result.set(filename, filePath);
+        writeFileSync(target.filePath, Buffer.from(buffer));
+        result.set(target.filename, target.filePath);
       } catch {
         // Skip attachments that fail to download
       }
@@ -283,6 +287,10 @@ export class GitLabTaskTrackerClient implements TaskTrackerClient {
   // ------------------------------------------------------------------
   // Comments
   // ------------------------------------------------------------------
+
+  async linkPullRequest(taskKey: string, link: PullRequestLink): Promise<void> {
+    await this.gitlabClient.linkPullRequest(this.toIssueIid(taskKey), link);
+  }
 
   async postComment(taskKey: string, content: TaskTrackerCommentContent): Promise<void> {
     await this.gitlabClient.createIssueComment(this.toIssueIid(taskKey), content.body);
@@ -317,7 +325,7 @@ export class GitLabTaskTrackerClient implements TaskTrackerClient {
   async hasIncompleteImplementationMarker(taskKey: string): Promise<boolean> {
     try {
       const comments = await this.gitlabClient.listIssueComments(this.toIssueIid(taskKey));
-      return comments.some((c) => isIncompleteImplementationCommentText(c.body || ""));
+      return comments.some((c) => isAutomationFailureCommentText(c.body || ""));
     } catch (error) {
       console.warn(`Failed to check for duplicate comments: ${error}`);
       return false;

@@ -38,7 +38,7 @@
     },
     "packages/code": {
       "name": "@getdevintern/code",
-      "version": "2.41.0",
+      "version": "2.47.0",
       "bin": {
         "devintern": "dist/index.js",
       },
@@ -138,7 +138,7 @@
     },
     "packages/pm": {
       "name": "@getdevintern/pm",
-      "version": "2.5.0",
+      "version": "2.6.0",
       "bin": {
         "devpm": "dist/index.js",
       },
@@ -169,7 +169,7 @@
     },
     "packages/pm-desktop": {
       "name": "@devintern/pm-desktop",
-      "version": "0.9.14",
+      "version": "0.10.0",
       "dependencies": {
         "@base-ui/react": "^1.9.0",
         "@devintern/agent-harness": "workspace:*",
@@ -217,6 +217,7 @@
       "dependencies": {
         "@devintern/text-formatter": "workspace:*",
         "@devintern/utils": "workspace:*",
+        "@devintern/workspace": "workspace:*",
       },
       "devDependencies": {
         "@types/bun": "1.4.5",

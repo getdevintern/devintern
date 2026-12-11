@@ -27,7 +27,7 @@ import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 import type { ReadinessCheck } from "./readiness";
 import type { WorkerPlan } from "./worker-plan";
 
-/** `action`: nothing is broken, one step for the user is left (signing in). */
+/** `action`: nothing is broken, a step for the user is left (signing in, connecting Linear). */
 export type CheckStatus = "pass" | "warn" | "action" | "fail" | "skipped";
 
 /** `action_required` is exit code 2: only a step for the user is left. */
@@ -238,8 +238,9 @@ export function signInStep(
   return {
     id: "sign-in",
     message:
-      `${WORKER_PILOT_NOT_STARTED}. The command prints a sign-in url for a person to open and ` +
-      `the --complete command to finish on this host. Other methods: ${OTHER_LOGIN_METHODS}. ` +
+      `${WORKER_PILOT_NOT_STARTED}. The command prints a sign-in url for a person to open, a ` +
+      "confirmation code to enter if the page asks, and the --complete command to finish on this host. " +
+      `Other methods: ${OTHER_LOGIN_METHODS}. ` +
       "A paid LICENSE_KEY in the workspace .env works instead",
     command: signInNoWaitCommand(workspaceDir, home, options.noRelay),
   };
@@ -285,6 +286,34 @@ export function tryFirstTaskStep(workspaceDir: string, repo?: string, home?: str
       "Optional: once the worker runs, queue a small docs-only sample task and watch its run in the dashboard",
     command: sampleTaskAddCommand(workspaceDir, repo, home),
   };
+}
+
+/**
+ * Tasks waiting according to the `query` checks, summed over the sources that
+ * ran. Undefined when none did (skipped, failed, or nothing is polled).
+ */
+export function queryMatchCount(checks: readonly ReadinessCheck[]): number | undefined {
+  const counts = checks.flatMap((check) =>
+    check.id === "query" && check.matches !== undefined ? [check.matches] : [],
+  );
+  return counts.length > 0 ? counts.reduce((sum, count) => sum + count, 0) : undefined;
+}
+
+/**
+ * The line shown instead of the sample task when the query already matches
+ * tasks. Undefined with 0 or an unknown count: offer the sample then.
+ */
+export function waitingTasksHint(
+  matches: number | undefined,
+  options: { running?: boolean } = {},
+): string | undefined {
+  if (!matches) return undefined;
+  const one = matches === 1;
+  const tasks = `${matches} task${one ? " matches" : "s match"} your query`;
+  const them = one ? "it" : "them";
+  return options.running
+    ? `${tasks}; the worker picks ${them} up.`
+    : `${tasks}; the worker starts on ${them} once it runs.`;
 }
 
 /** The `--repo` the sample task needs: the first repository when there are several. */
@@ -444,8 +473,14 @@ export function blockerNextSteps(
     } else if (check.id === "harness" && check.status === "fail") {
       add(installAgentStep(options.env, { which: options.which, thenCommand: fixes.recheck }));
     } else {
-      add(fixStep(check, options, fixes));
+      add(check.nextStep ?? fixStep(check, options, fixes));
     }
+  }
+  // Connecting Linear goes through the relay, so signing in comes first.
+  if (steps.some((step) => step.id === "sign-in")) {
+    const isLinear = (step: NextStep) =>
+      step.id === "linear_authorize" || step.id === "jira_authorize";
+    return [...steps.filter((step) => !isLinear(step)), ...steps.filter(isLinear)];
   }
   return steps;
 }
@@ -475,10 +510,20 @@ export function setupStateFor(
       summary: `${failed.length} check${failed.length === 1 ? "" : "s"} failed (${labels}).`,
     };
   }
-  if (checks.some((check) => check.status === "action")) {
+  const actions = checks.filter((check) => check.status === "action");
+  if (actions.length > 0) {
+    const left = [
+      ...(actions.some((check) => check.id === "entitlement") ? ["signing in"] : []),
+      ...actions
+        .filter((check) => check.id === "credentials")
+        .map((check) =>
+          check.nextStep?.id === "jira_authorize" ? "connecting Jira" : "connecting Linear",
+        )
+        .slice(0, 1),
+    ];
     return {
       setup: "action_required",
-      summary: "only signing in is left; nothing is broken.",
+      summary: `only ${left.join(" and ")} ${left.length > 1 ? "are" : "is"} left; nothing is broken.`,
     };
   }
   const warnings = checks.filter((check) => check.status === "warn").length;
@@ -566,10 +611,12 @@ export function buildWorkerDoctorReport(
         : serviceStep(options.workspaceDir, options.home),
     );
   }
-  // Optional and last: setup is done and there is a repository to try it on.
+  // Optional and last: setup is done, there is a repository to try it on, and
+  // no real task is already waiting.
   const { setup } = setupStateFor(checks);
   const repos = options.plan?.repos.map((repo) => repo.name) ?? [];
-  if ((setup === "ready" || setup === "complete") && repos.length > 0) {
+  const waiting = waitingTasksHint(queryMatchCount(checks));
+  if ((setup === "ready" || setup === "complete") && repos.length > 0 && !waiting) {
     nextSteps.push(tryFirstTaskStep(options.workspaceDir, sampleRepoFor(repos), options.home));
   }
   const code = failureCodeFor(reportChecks);

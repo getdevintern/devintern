@@ -2,7 +2,7 @@ import { upsertArtifactComment } from "./artifact-comment";
 import { Utils } from "../../utils";
 import { PRClient } from "../base-client";
 import { prNumberFromUrl } from "../shared";
-import type { PRInfo, PRResult } from "../shared";
+import type { PRInfo, PRResult, RepositoryVisibility } from "../shared";
 import type { ChangeRequestIdentity } from "../provider";
 import { parseStackPr } from "../../dependencies/stack-pr-snapshot";
 import type { GitHubPrPayload } from "../../dependencies/stack-pr-snapshot";
@@ -19,6 +19,21 @@ export class GitHubPRClient extends PRClient {
     private authorLogin?: string,
   ) {
     super(token, baseUrl);
+  }
+
+  /** Visibility of `owner/repo`, or `undefined` when GitHub does not say. */
+  async getRepositoryVisibility(repository: string): Promise<RepositoryVisibility | undefined> {
+    const response = await Utils.fetchWithRetry(`${this.baseUrl}/repos/${repository}`, {
+      headers: {
+        Authorization: `Bearer ${this.token}`,
+        Accept: "application/vnd.github.v3+json",
+        "User-Agent": "devintern",
+      },
+    });
+    if (!response.ok) return undefined;
+    const body = (await response.json()) as { private?: unknown };
+    if (typeof body.private !== "boolean") return undefined;
+    return body.private ? "private" : "public";
   }
 
   /** @inheritdoc PRClient.createPullRequest */

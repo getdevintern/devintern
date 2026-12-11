@@ -57,7 +57,8 @@ function defaultMaxRetries(): number {
  *
  * @param url - The URL to fetch
  * @param options - Fetch options (method, headers, body, etc.)
- * @param retryOptions - Retry configuration
+ * @param retryOptions - Retry configuration; `fetchImpl` replaces the global
+ *   `fetch` (tests/proxies)
  * @returns The fetch Response object
  */
 export async function fetchWithRetry(
@@ -69,6 +70,7 @@ export async function fetchWithRetry(
     maxDelay?: number;
     jitter?: boolean;
     verbose?: boolean;
+    fetchImpl?: typeof fetch;
   },
 ): Promise<Response> {
   const maxRetries = retryOptions?.maxRetries ?? defaultMaxRetries();
@@ -82,7 +84,7 @@ export async function fetchWithRetry(
 
   for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
     try {
-      const response = await fetch(url, options);
+      const response = await (retryOptions?.fetchImpl ?? fetch)(url, options);
 
       if (RETRYABLE_STATUS_CODES.has(response.status)) {
         failedAttempts++;

@@ -15,7 +15,9 @@ import {
   sampleRepoFor,
   serviceInstallCommand,
   tryFirstTaskStep,
+  waitingTasksHint,
 } from "../observability/readiness-json";
+import { countReadyTasks } from "../observability/polled-sources";
 import { loadWorkspaceConfig } from "../workspace/config";
 import type { ServiceCommandReport } from "../worker/service-command";
 import { clearWorkerStartIntent, loadWorkerStartIntent } from "../worker/start-intent";
@@ -64,6 +66,7 @@ export interface WorkerSignInFollowUpDeps {
   connect?: typeof runWorkerConnectCommand;
   installService?: (workspaceDir: string) => Promise<ServiceCommandReport>;
   platform?: NodeJS.Platform;
+  countReadyTasks?: (configPath: string) => Promise<number | undefined>;
 }
 
 /** Pair the relay and run a deferred service start after a worker sign-in. */
@@ -71,7 +74,10 @@ export async function runWorkerSignInFollowUp(
   options: WorkerSignInFollowUpOptions,
   deps: WorkerSignInFollowUpDeps = {},
 ): Promise<WorkerSignInFollowUp> {
-  const log = options.log ?? ((line: string) => console.log(line));
+  // Bind the current console.log: `worker connect --json` replaces it with a
+  // writer that calls back into `log`, which would otherwise recurse forever.
+  const print = console.log.bind(console);
+  const log = options.log ?? ((line: string) => print(line));
   const recorded = options.signedIn ? loadWorkerStartIntent(options.workspaceDir) : null;
   // A relay-only intent belongs to the sign-in setup reported. One recorded
   // before the sign-in being completed belongs to an earlier run: forget it
@@ -86,6 +92,9 @@ export async function runWorkerSignInFollowUp(
   if (relay.result === "skipped") log(`ℹ️  ${relay.message}`);
 
   const followUp: WorkerSignInFollowUp = { relay };
+  const relaySteps = relay.result === "skipped" ? [] : (relay.nextSteps ?? []);
+  // Counted before a service starts: a running worker may already have taken the tasks.
+  const queryMatches = await waitingTaskCount(options, deps, relaySteps);
   if (intent?.start) {
     // A completed sign-in always spends the request: one attempt per sign-in,
     // even when the install cannot run or fails.
@@ -100,15 +109,33 @@ export async function runWorkerSignInFollowUp(
     // A relay-only intent (`--no-relay` without `--start`) applies once.
     clearWorkerStartIntent(options.workspaceDir);
   }
-  const relaySteps = relay.result === "skipped" ? [] : (relay.nextSteps ?? []);
   const nextSteps = [...relaySteps, ...(followUp.service?.nextSteps ?? [])];
-  if (nextSteps.length === 0) nextSteps.push(...firstTaskSteps(options));
+  if (nextSteps.length === 0) nextSteps.push(...firstTaskSteps(options, queryMatches, log));
   if (nextSteps.length > 0) followUp.nextSteps = nextSteps;
   return followUp;
 }
 
-/** Nothing else left: the sign-in finished setup, so offer the optional first task. */
-function firstTaskSteps(options: WorkerSignInFollowUpOptions): NextStep[] {
+/** Tasks the query matches, run only when no relay step already rules out the sample. */
+async function waitingTaskCount(
+  options: WorkerSignInFollowUpOptions,
+  deps: WorkerSignInFollowUpDeps,
+  relaySteps: readonly NextStep[],
+): Promise<number | undefined> {
+  if (relaySteps.length > 0) return undefined;
+  return (deps.countReadyTasks ?? countReadyTasks)(options.configPath);
+}
+
+/** Nothing else left: offer the optional first task, unless tasks are already waiting. */
+function firstTaskSteps(
+  options: WorkerSignInFollowUpOptions,
+  queryMatches: number | undefined,
+  log: (line: string) => void,
+): NextStep[] {
+  const waiting = waitingTasksHint(queryMatches);
+  if (waiting) {
+    log(`ℹ️  ${waiting}`);
+    return [];
+  }
   const repos = repoNames(options.configPath);
   return repos.length > 0 ? [tryFirstTaskStep(options.workspaceDir, sampleRepoFor(repos))] : [];
 }

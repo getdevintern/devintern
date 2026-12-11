@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import {
@@ -72,6 +72,31 @@ test("a cancelled review waiting on the change lock never spawns", async () => {
     // The queued run never spawned; report the abort so callers retry it.
     expect(await second).toBe("interrupted");
     expect(existsSync(marker)).toBe(false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("typed feedback reaches the MR job through its environment, not argv", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gitlab-feedback-"));
+  const entrypoint = join(dir, "child.ts");
+  const output = join(dir, "received.json");
+  writeFileSync(
+    entrypoint,
+    'import { writeFileSync } from "fs"; writeFileSync(process.env.OUTPUT!, JSON.stringify({ args: process.argv.slice(2), feedback: process.env.DEVINTERN_DASHBOARD_FEEDBACK }));',
+  );
+  const url = "https://gitlab.com/a/b/-/merge_requests/1";
+  const mention = { kind: "dashboard" as const, proposalId: "linear-1", body: "Rename the flag" };
+  try {
+    await runAddressReviewUrlViaCli(url, dir, {
+      mention,
+      entrypoint,
+      outputStdio: "ignore",
+      env: { ...process.env, OUTPUT: output },
+    });
+    const received = JSON.parse(readFileSync(output, "utf8"));
+    expect(received.args).toEqual(["address-review", url, "--mention", "dashboard:linear-1"]);
+    expect(JSON.parse(received.feedback)).toEqual(mention);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

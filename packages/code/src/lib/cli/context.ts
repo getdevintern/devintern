@@ -10,7 +10,14 @@ export interface ActiveTaskContext {
   taskKey: string;
   tracker: TaskTrackerClient;
   projectKey: string;
+  /** Ticket title, for linking a pull request found after a failure. */
+  summary?: string;
   movedToInProgress: boolean;
+  /**
+   * Verification found requirements that belong outside this repository, so a
+   * delivered run does not resolve the task (a markdown task is not marked Done).
+   */
+  hasRemainingWork?: boolean;
   /**
    * Status a deferred run (usage limit, agent CLI that could not start) hands
    * the ticket back to. Markdown files record the status they had before the
@@ -47,6 +54,10 @@ export interface ActiveTaskContext {
    * escalates even when the incomplete-summary file cannot be written.
    */
   deliveryHalt?: string;
+  /** The ticket is marked confidential (`task/confidential.ts`). */
+  confidential?: boolean;
+  /** Branch the task branch is cut from, once resolved. */
+  targetBranch?: string;
 }
 
 /** A PR that was requested after a successful push but could not be created. */

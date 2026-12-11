@@ -543,6 +543,13 @@ export class FakeAzureDevOpsTracker implements TrackerFixture {
     return String(this.requireWorkItem(ticketKey).fields["System.State"] ?? "");
   }
 
+  /** `Hyperlink` relations on the work item. */
+  hyperlinks(ticketKey: string): string[] {
+    return (this.workItems.get(Number(ticketKey))?.relations ?? [])
+      .filter((relation) => relation.rel === "Hyperlink")
+      .map((relation) => relation.url);
+  }
+
   async listComments(ticketKey: string): Promise<TrackerComment[]> {
     const workItem = this.requireWorkItem(ticketKey);
     return workItem.comments.map((comment) => ({
@@ -816,6 +823,10 @@ export class FakeAzureDevOpsTracker implements TrackerFixture {
         return json({ message: diagnostic }, 400);
       }
       const path = typeof record?.path === "string" ? record.path : "";
+      if (op === "add" && path === "/relations/-") {
+        workItem.relations.push(record?.value as FakeAzureDevOpsRelation);
+        continue;
+      }
       const fieldPath = path.match(/^\/fields\/(.+)$/)?.[1];
       if (!fieldPath) {
         const diagnostic = `Unsupported fake Azure DevOps JSON patch path: ${path || "<missing>"}`;

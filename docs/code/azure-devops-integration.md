@@ -46,6 +46,8 @@ devintern --query "SELECT [System.Id] FROM WorkItems WHERE [System.State] = 'New
 
 Use `--skip-clarity-check` to skip the feasibility check and `--skip-comments` to skip comments and state changes.
 
+The pull request is added to the work item's **Links** as a hyperlink.
+
 `--estimate` writes `Microsoft.VSTS.Scheduling.StoryPoints` (Agile template default). For another field, such as `Effort` in Scrum, set `story_points_field` for the project. See [Story Points Estimation](./story-points-estimation.md).
 
 ## Status mapping

@@ -49,6 +49,8 @@ devintern --query 'list:"To Do" is:open' --create-pr
 
 Use `--skip-clarity-check` to skip the feasibility check. `--skip-comments` skips comments **and** list moves. `--estimate` is not supported for Trello.
 
+The pull request is added to the card's **Attachments**.
+
 ## Status mapping
 
 Configure lists under `[trackers]` in `~/.devintern/workspace.toml`, keyed by the board short ID (from the board URL, not the 24-character internal ID). List names are matched case-insensitively.

@@ -11,13 +11,13 @@ import type { AutomationDeferral } from "./state";
 import { spawnAutomationProcess } from "./automation-process";
 import type { SpawnedAutomationRun } from "./automation-process";
 import { automationDeferralMessage, usageLimitNextDue } from "./usage-limit-catch-up";
-import { workerTaskArgs } from "../acquirers/task-polling";
+import { workerTaskArgs } from "../acquirers/run-task-cli";
 import { applyAgentSelectionEnv, pickAgentSelection } from "../agent/selection";
 import { automationsDir, resolveWorkspaceDir } from "../workspace/paths";
 import { automationPromptView, loadAutomationPrompt } from "./prompt";
 import { RUN_ORIGIN_ENV } from "../observability/analytics";
 import type { RunOrigin } from "../state/run-recorder";
-import type { RunOutcomeHint } from "../worker/run-outcome-protocol";
+import { runCompletionMessage } from "../worker/run-outcome-protocol";
 import { getWorkerFailover, harnessBlockedReason } from "../worker/failover";
 
 export { spawnAutomationProcess } from "./automation-process";
@@ -44,33 +44,6 @@ export interface AutomationRunContext {
    */
   taskFileDir?: string;
   release(): void | Promise<void>;
-}
-
-/**
- * Worker log line for a settled automation run. A clean exit whose recorded
- * run escalated uses the worker's escalation wording (🛑, as auto-merge
- * rejections do), and one recorded as failed (for example, pushed but the PR
- * could not be created) says so, instead of claiming completion.
- *
- * @param label - Log prefix such as `automation:release`
- * @param ok - Whether the child exited cleanly
- * @param outcome - Terminal status the child recorded, when known
- * @param subject - Noun for the run (`""` or `"manual run "`)
- */
-export function automationCompletionMessage(
-  label: string,
-  ok: boolean,
-  outcome: RunOutcomeHint | undefined,
-  subject = "",
-): string {
-  if (!ok) return `⚠️  [${label}] ${subject}did not complete cleanly`;
-  if (outcome?.status === "escalated") {
-    return `🛑 [${label}] ${subject}escalated: ${outcome.reason ?? "handed back to a human"}`;
-  }
-  if (outcome?.status === "failed") {
-    return `❌ [${label}] ${subject}failed: ${outcome.reason ?? "run did not deliver"}`;
-  }
-  return `✅ [${label}] ${subject}completed`;
 }
 
 /** Result of a dashboard "Run now" trigger for one automation. */
@@ -217,7 +190,9 @@ interface ActiveAutomationRun {
  * Default harness gate: while every chain entry is usage-limited or cooling
  * down, a spawned run would only fail within seconds and re-report the limit.
  */
-export function defaultHarnessBlockedUntil(automation: AutomationConfig): number | null {
+export function defaultHarnessBlockedUntil(
+  automation: Pick<AutomationConfig, "harness">,
+): number | null {
   const failover = getWorkerFailover();
   if (!failover) return null;
   if (automation.harness) {
@@ -527,7 +502,7 @@ export class AutomationAcquirer implements Acquirer {
           return;
         }
         console.log(
-          automationCompletionMessage(
+          runCompletionMessage(
             `${kind}:${automation.id}`,
             ok,
             ok ? run.outcome?.() : undefined,

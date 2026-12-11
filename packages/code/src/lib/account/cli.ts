@@ -8,7 +8,6 @@ import {
   parsePendingLogin,
   PendingLoginError,
   pendingLoginPath,
-  promptForEmail,
   promptForLoginMethod,
   startPendingLogin,
 } from "@devintern/auth";
@@ -37,7 +36,7 @@ function loginUsage(commandName: string): string {
   return [
     `Usage: ${commandName} [method] [options]${worker ? " [--workspace <path>]" : ""}`,
     `       ${commandName} <method> --no-wait [--json]`,
-    `       ${commandName} --complete '<address>' [--json]`,
+    `       ${commandName} --complete ['<address>'] [--json]`,
     "",
     worker
       ? `Sign in for the worker workspace (starts your ${WORKER_PILOT_OFFER}).`
@@ -45,14 +44,15 @@ function loginUsage(commandName: string): string {
     "",
     "Methods:",
     "  github | google | x     OAuth provider (browser sign-in)",
-    "  email <address>         Email sign-in link",
+    "  email [address]         Email sign-in link (enter the address on devintern.com)",
     "",
     "Options:",
     "  --provider <method>     OAuth provider or 'email'",
-    "  --email <address>       Sign in with an email address",
-    "  --no-wait               Print the sign-in address and exit; finish with --complete",
-    "  --complete <address>    Finish a --no-wait sign-in with the address the browser",
-    "                          landed on (a 127.0.0.1 page that does not load)",
+    "  --email <address>       Email sign-in with this address filled in",
+    "  --no-wait               Print the sign-in address and confirmation code and exit;",
+    "                          finish with --complete",
+    "  --complete [<address>]  Finish a --no-wait sign-in: waits until you sign in in",
+    "                          the browser, or takes the address the browser landed on",
     "  --json                  Print one JSON document on stdout",
     ...(worker
       ? [
@@ -63,6 +63,7 @@ function loginUsage(commandName: string): string {
     "  -h, --help              Display this help message",
     "",
     "When no method is given, an interactive prompt asks how to sign in.",
+    "If the sign-in page asks for a code, enter the confirmation code printed here.",
     ...(worker
       ? [
           "Once signed in, the workspace is paired with the DevIntern relay for instant",
@@ -77,7 +78,9 @@ function loginUsage(commandName: string): string {
 
 /** JSON summary of a started `--no-wait` sign-in (also embedded by `worker init`). */
 export interface PendingSignIn {
-  url: string | null;
+  url: string;
+  /** Code for the person to enter if the sign-in page asks for one. */
+  confirmationCode: string;
   method: StartedPendingLogin["method"];
   expiresAt: string;
   /** Command that finishes the sign-in on this host. */
@@ -93,7 +96,7 @@ export interface PendingSignIn {
  * @param commandName - Login command (may include `--workspace <path>`).
  * @param options.noRelay - Carry `--no-relay` over to the `--complete` command,
  *   so finishing the sign-in skips relay pairing like the start did.
- * @returns The `{url, method, expiresAt, complete}` summary.
+ * @returns The `{url, confirmationCode, method, expiresAt, complete}` summary.
  */
 export function pendingSignInSummary(
   started: StartedPendingLogin,
@@ -102,9 +105,10 @@ export function pendingSignInSummary(
 ): PendingSignIn {
   return {
     url: started.url,
+    confirmationCode: started.confirmationCode,
     method: started.method,
     expiresAt: started.expiresAt,
-    complete: `${commandName} --complete '<address>'${options.noRelay ? " --no-relay" : ""}`,
+    complete: `${commandName} --complete${options.noRelay ? " --no-relay" : ""}`,
     ...(started.reused ? { reused: true } : {}),
   };
 }
@@ -113,24 +117,30 @@ export function pendingSignInSummary(
  * Text instructions for a started sign-in.
  *
  * @param signIn - Summary from {@link pendingSignInSummary}.
- * @param email - Where an email link was sent.
  * @returns Lines to print.
  */
-export function renderPendingSignIn(signIn: PendingSignIn, email?: string): string[] {
-  const first = signIn.url
-    ? ["Open this address in a browser on any machine and sign in:", `  ${signIn.url}`]
-    : [`Sign-in link sent to ${email ?? "your inbox"}. Open it in a browser on any machine.`];
+export function renderPendingSignIn(signIn: PendingSignIn): string[] {
+  const first =
+    signIn.method === "email"
+      ? [
+          "Open this address in a browser on any machine, enter your email, and open the",
+          "sign-in link we send:",
+          `  ${signIn.url}`,
+        ]
+      : ["Open this address in a browser on any machine and sign in:", `  ${signIn.url}`];
   return [
     ...(signIn.reused
       ? ["A sign-in started earlier is still waiting; this is the same address, still valid.", ""]
       : []),
     ...first,
     "",
-    "The browser then lands on a 127.0.0.1 page that does not load. That is expected.",
-    "Copy that page's full address and run this on this host:",
+    "If the page asks for a code, enter this one (never give it to anyone else):",
+    `  ${signIn.confirmationCode}`,
+    "",
+    "Then run this on this host. It waits until you have signed in:",
     `  ${signIn.complete}`,
     "",
-    `The address works once, only on this host, until ${signIn.expiresAt}.`,
+    `The sign-in finishes only on this host and is valid until ${signIn.expiresAt}.`,
   ];
 }
 
@@ -140,7 +150,6 @@ export interface LoginCommandDeps {
   startPendingLogin?: typeof startPendingLogin;
   completePendingLogin?: typeof completePendingLogin;
   promptForLoginMethod?: typeof promptForLoginMethod;
-  promptForEmail?: typeof promptForEmail;
   /** stdout writer for the JSON document. */
   writeStdout?: (text: string) => void;
   /**
@@ -172,10 +181,7 @@ export interface AfterSignInContext {
 async function resolveMethod(args: LoginArgs, deps: LoginCommandDeps): Promise<ResolvedLogin> {
   if (!args.method) return (deps.promptForLoginMethod ?? promptForLoginMethod)();
   if (args.method === "email") {
-    return {
-      method: "email",
-      email: args.email ?? (await (deps.promptForEmail ?? promptForEmail)()),
-    };
+    return { method: "email", ...(args.email ? { email: args.email } : {}) };
   }
   return { method: args.method };
 }
@@ -187,6 +193,32 @@ function signedInDoc(user: AuthenticatedUser) {
     result: "signed_in" as const,
     user: { id: user.id, email: user.email },
   };
+}
+
+/**
+ * Finish a `--no-wait` sign-in: from the pasted address, or by waiting for
+ * the browser when `--complete` has none.
+ *
+ * @returns The signed-in user, and when the pending sign-in began if known.
+ */
+async function completeSignIn(
+  args: LoginArgs,
+  config: SupabaseAuthConfig,
+  commandName: string,
+  deps: LoginCommandDeps,
+): Promise<{ user: AuthenticatedUser; startedAt?: string }> {
+  // Read-only: `completePendingLogin` owns rejecting or deleting the file.
+  const startedAt = pendingSignInStartedAt(config);
+  const completeCommand = `${commandName} --complete${args.noRelay ? " --no-relay" : ""}`;
+  if (!args.complete && !args.json) {
+    console.log("Waiting for you to finish signing in in the browser...");
+  }
+  const user = await (deps.completePendingLogin ?? completePendingLogin)(
+    config,
+    args.complete || undefined,
+    { startCommand: `${commandName} github --no-wait`, completeCommand },
+  );
+  return { user, ...(startedAt !== undefined ? { startedAt } : {}) };
 }
 
 /**
@@ -206,17 +238,10 @@ export async function executeLogin(
 ): Promise<number> {
   const writeStdout = deps.writeStdout ?? writeTrackedStdout;
   const worker = commandName.startsWith(WORKER_LOGIN_COMMAND);
-  const startCommand = `${commandName} github --no-wait`;
   let method: string | undefined = args.method;
   try {
     if (args.complete !== undefined) {
-      // Read-only: `completePendingLogin` owns rejecting or deleting the file.
-      const startedAt = pendingSignInStartedAt(config);
-      const user = await (deps.completePendingLogin ?? completePendingLogin)(
-        config,
-        args.complete,
-        { startCommand },
-      );
+      const { user, startedAt } = await completeSignIn(args, config, commandName, deps);
       await reportSignedIn(user, args, worker, writeStdout, deps.afterSignIn, startedAt);
       await trackLoginResult({ outcome: "succeeded" });
       return 0;
@@ -229,7 +254,7 @@ export async function executeLogin(
         noRelay: args.noRelay === true,
       });
       if (!args.json) {
-        console.log(renderPendingSignIn(summary, started.email).join("\n"));
+        console.log(renderPendingSignIn(summary).join("\n"));
       }
       // Already signed in: that session pairs the relay now.
       const existing = deps.afterSignIn ? await currentUserOrNull(deps) : null;
@@ -264,7 +289,7 @@ export async function executeLogin(
     const noTerminal = (error as Error).name === "AbortError";
     const hint = noTerminal
       ? `No terminal to answer the prompt. Pass it as arguments: \`${commandName} github\` ` +
-        `(or google, x) or \`${commandName} email you@company.com\`.`
+        `(or google, x) or \`${commandName} email\`.`
       : undefined;
     if (args.json) {
       writeStdout(

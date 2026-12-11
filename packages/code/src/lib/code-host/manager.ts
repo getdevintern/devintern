@@ -11,9 +11,12 @@ import {
   isTransientPrFailure,
   parsePrAttribution,
   parsePrLabels,
+  pullRequestTitle,
   resolveGitLabCodeHostConfig,
 } from "./shared";
-import type { PRInfo, PRResult } from "./shared";
+import type { PRInfo, PRResult, RepositoryVisibility } from "./shared";
+import { CONFIDENTIAL_SUMMARY, isConfidentialTask } from "../task/confidential";
+import type { ConfidentialSignals } from "../task/confidential";
 import type { StackPrSnapshot } from "../dependencies/stack-maintainer";
 
 export class PRManager {
@@ -116,11 +119,15 @@ export class PRManager {
     const taskKey = (task as Task).key || (task as JiraIssue).key;
     const taskSummary = (task as Task).summary || (task as JiraIssue).fields?.summary || "Unknown";
 
+    const confidential = isConfidentialTask(task as ConfidentialSignals);
+    // Artifacts quote the ticket, so a confidential task publishes none.
+    const artifactComment = confidential ? undefined : options.artifactComment;
+
     const prInfo: PRInfo = {
-      title: this.createPRTitle(taskKey, taskSummary),
+      title: pullRequestTitle(taskKey, confidential ? CONFIDENTIAL_SUMMARY : taskSummary),
       body: this.createPRBody(task, implementationSummary, options.openReviewFindings),
       sourceBranch,
-      artifactComment: options.artifactComment,
+      artifactComment,
       targetBranch:
         repoInfo.platform === "gitlab"
           ? targetBranchExplicit
@@ -143,7 +150,7 @@ export class PRManager {
     };
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       result = await this.dispatchCreatePullRequest(prInfo, repoInfo);
-      if (result.success && options.artifactComment && repoInfo.platform === "bitbucket") {
+      if (result.success && artifactComment && repoInfo.platform === "bitbucket") {
         result.artifactPublication = {
           status: "skipped",
           message: `Artifact comments are not supported for ${repoInfo.platform} yet`,
@@ -207,6 +214,40 @@ export class PRManager {
       );
       return undefined;
     }
+  }
+
+  /**
+   * Whether this checkout's repository is visible to everyone.
+   *
+   * @returns `undefined` when it cannot be checked: unsupported platform, no
+   *   credentials, or a failed lookup
+   */
+  async getRepositoryVisibility(): Promise<RepositoryVisibility | undefined> {
+    const repoInfo = await this.detectRepository();
+    try {
+      if (repoInfo.platform === "github") {
+        const client = await this.githubClientFor(repoInfo.repository);
+        return await client?.getRepositoryVisibility(repoInfo.repository);
+      }
+      if (repoInfo.platform === "bitbucket") {
+        const token = process.env.BITBUCKET_TOKEN;
+        if (!token || !repoInfo.workspace) return undefined;
+        const client = new BitbucketPRClient(token, repoInfo.workspace);
+        return await client.getRepositoryVisibility(repoInfo.repository);
+      }
+      if (repoInfo.platform === "gitlab") {
+        const config = resolveGitLabCodeHostConfig(repoInfo.instanceUrl ?? "");
+        if (!config.ok) return undefined;
+        const client = new GitLabMRClient(config.token, config.instanceUrl, {
+          caFile: config.caFile,
+          proxy: config.proxy,
+        });
+        return await client.getRepositoryVisibility(repoInfo.repository);
+      }
+    } catch (error) {
+      console.warn(`⚠️  Could not check repository visibility: ${(error as Error).message}`);
+    }
+    return undefined;
   }
 
   /**
@@ -365,11 +406,6 @@ export class PRManager {
     };
   }
 
-  /** @inheritdoc PRClient.createPRTitle */
-  private createPRTitle(taskKey: string, taskSummary: string): string {
-    return `[${taskKey}] ${taskSummary}`;
-  }
-
   /** Build the structured PR body template from task metadata and the summary. */
   private createPRBody(
     task: Task | JiraIssue,
@@ -386,6 +422,7 @@ export class PRManager {
       stackedOn: stackedOnFromDescription((task as Task).description),
       openReviewFindings,
       attribution: parsePrAttribution(process.env.PR_ATTRIBUTION),
+      confidential: isConfidentialTask(task as ConfidentialSignals),
     });
   }
 }

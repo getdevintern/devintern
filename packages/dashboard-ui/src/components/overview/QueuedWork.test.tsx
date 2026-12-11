@@ -239,3 +239,12 @@ test("names the repo of a cross-repo dependency and notes it waits for the merge
   expect(html).toMatch(/><code[^>]*>local-docs</);
   expect(html).toContain("Waiting: waiting for lib:local-lib PR #12 to merge");
 });
+
+test("queued rows use the stacked grid template in the narrow container query", async () => {
+  const css = await Bun.file(new URL("../../views/overview.css", import.meta.url)).text();
+  const narrow = css.slice(css.indexOf("@container (max-width: 540px)"));
+  const rule = narrow.slice(0, narrow.indexOf("}") + 1);
+  // The wide queued template outranks a bare `.aw-row`, so the query must match its selector.
+  expect(rule).toContain(".aq-item > details > summary.aw-row {");
+  expect(rule).toContain("grid-template-columns: minmax(0, 1fr) 4.75rem;");
+});

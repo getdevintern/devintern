@@ -60,3 +60,37 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     ? (value as Record<string, unknown>)
     : undefined;
 }
+
+/** Compile a `{containsIgnoreCase|contains|eq|neq}` condition on one text field. */
+export function compileStringCondition<T extends { title: string; description: string }>(
+  field: "title" | "description",
+  condition: unknown,
+): ((issue: T) => boolean) | undefined {
+  const operations = asRecord(condition);
+  if (!operations) return undefined;
+
+  const matchers: Array<(issue: T) => boolean> = [];
+  for (const [operation, rawValue] of Object.entries(operations)) {
+    if (typeof rawValue !== "string") return undefined;
+    switch (operation) {
+      case "eq":
+        matchers.push((issue) => issue[field] === rawValue);
+        break;
+      case "neq":
+        matchers.push((issue) => issue[field] !== rawValue);
+        break;
+      case "contains":
+        matchers.push((issue) => issue[field].includes(rawValue));
+        break;
+      case "containsIgnoreCase": {
+        const needle = rawValue.toLowerCase();
+        matchers.push((issue) => issue[field].toLowerCase().includes(needle));
+        break;
+      }
+      default:
+        return undefined;
+    }
+  }
+
+  return (issue) => matchers.every((matcher) => matcher(issue));
+}

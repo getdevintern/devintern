@@ -38,6 +38,18 @@ function toFacts(run: RunRecord): TaskRunFacts {
 }
 
 /**
+ * Whether `text` names the pull request at `prUrl` (`…/pull/12` does not
+ * match inside `…/pull/123`).
+ */
+export function namesPullRequest(text: string, prUrl: string): boolean {
+  const url = prUrl.replace(/\/+$/, "");
+  for (let at = text.indexOf(url); at !== -1; at = text.indexOf(url, at + 1)) {
+    if (!/\d/.test(text[at + url.length] ?? "")) return true;
+  }
+  return false;
+}
+
+/**
  * The latest claim's run of an ad-hoc task: the newest scoped run that
  * started after the row was claimed (an older run belongs to an earlier
  * attempt).

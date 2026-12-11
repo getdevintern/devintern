@@ -198,9 +198,12 @@ ptyTest(
         [FIRST_PROMPT, "2\r"],
         [WORKER_PROMPT, "\r"],
         [TOKEN_PROMPT, "\r"],
-        [QUERY_PROMPT, "\r"],
         [SIGN_IN_PROMPT, "n\r"],
       ]);
+      // The query is set for the person: no prompt, the try tasks' own query is saved.
+      expect(run.output).not.toMatch(QUERY_PROMPT);
+      expect(run.output).not.toContain("Which tasks should the worker pick up?");
+      expect(run.output).toContain("the worker picks up the try tasks (status=todo)");
       expect(run.output).toContain('Running "E2E suggested task 2"');
       expect(run.output).toContain("Setting up the worker");
       expect(run.output).toContain("Moving to a real tracker later");

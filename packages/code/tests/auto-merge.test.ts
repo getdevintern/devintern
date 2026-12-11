@@ -1849,3 +1849,39 @@ describe("checkout diff commands ignore PR-controlled .gitattributes", () => {
     }
   });
 });
+
+describe("autoMergePr operator task", () => {
+  const operatorLookups = {
+    prTaskKey: () => "local-raise-caps",
+    adHocTask: () => ({
+      title: "Raise caps",
+      body: "Raise the supervisor caps to 10",
+      actor: "local:add",
+    }),
+    delegatingRun: () => undefined,
+    latestRun: () => null,
+  };
+
+  test("an operator-requested task reaches the review and the status comment", async () => {
+    const github = fakeGitHub([file("src/x.ts")], { prs: [pr({ body: "AGENT-WRITTEN-BODY" })] });
+    const opts = options(github, { provenanceLookups: operatorLookups });
+    await autoMergePr(URL, opts);
+    expect(opts.agentCalls[0]).toContain("Raise the supervisor caps to 10");
+    expect(opts.agentCalls[0]).toContain("Default-flip exemption");
+    expect(opts.agentCalls[0]).not.toContain("AGENT-WRITTEN-BODY");
+    expect(github.comments[0]).toContain("Reviewed with the operator's task: `local-raise-caps`");
+  });
+
+  test("an agent-delegated task adds nothing", async () => {
+    const github = fakeGitHub([file("src/x.ts")]);
+    const opts = options(github, {
+      provenanceLookups: {
+        ...operatorLookups,
+        adHocTask: () => ({ title: "t", body: "b", actor: "local:add", parentRunId: 3 }),
+      },
+    });
+    await autoMergePr(URL, opts);
+    expect(opts.agentCalls[0]).not.toContain("Default-flip exemption");
+    expect(github.comments[0]).not.toContain("operator's task");
+  });
+});

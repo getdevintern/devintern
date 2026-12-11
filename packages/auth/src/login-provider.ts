@@ -20,7 +20,7 @@ const LOGIN_LABELS: Record<LoginMethod, string> = {
 
 export interface ResolvedLogin {
   method: LoginMethod;
-  /** Set when method is `email`. */
+  /** For `email`: address to fill in on the email sign-in page, when given. */
   email?: string;
 }
 
@@ -196,7 +196,7 @@ export function extractLoginFromArgv(argv: string[]): ResolvedLogin | null {
     const email = argv[emailFlagIndex + 1]?.trim();
     if (!email) {
       throw new Error(
-        "--email requires an address (e.g. devintern login --email you@company.com).",
+        "--email requires an address (e.g. devintern login --email you@example.com).",
       );
     }
     return { method: "email", email };
@@ -242,25 +242,9 @@ export function extractLoginProviderFromArgv(argv: string[]): OAuthProvider | nu
 }
 
 /**
- * Prompt for an email address until a valid address is entered.
- *
- * @returns Validated email address.
- */
-export async function promptForEmail(): Promise<string> {
-  while (true) {
-    process.stdout.write("Enter your email: ");
-    const email = (await readStdinLine()).trim();
-    if (isEmailAddress(email)) {
-      return email;
-    }
-    console.log("Invalid email address. Try again.");
-  }
-}
-
-/**
  * Prompt the user to pick a sign-in method (for `login` without arguments).
  *
- * @returns Resolved login method and email when email is chosen.
+ * @returns Resolved login method; for email, the address is entered on the sign-in page.
  */
 export async function promptForLoginMethod(): Promise<ResolvedLogin> {
   console.log("Select sign-in method (use the same one as on devintern.com):");
@@ -274,11 +258,7 @@ export async function promptForLoginMethod(): Promise<ResolvedLogin> {
     const answer = (await readStdinLine()).trim();
     const asNumber = Number.parseInt(answer, 10);
     if (asNumber >= 1 && asNumber <= LOGIN_METHODS.length) {
-      const method = LOGIN_METHODS[asNumber - 1]!;
-      if (method === "email") {
-        return { method, email: await promptForEmail() };
-      }
-      return { method };
+      return { method: LOGIN_METHODS[asNumber - 1]! };
     }
 
     if (isEmailAddress(answer)) {
@@ -287,11 +267,7 @@ export async function promptForLoginMethod(): Promise<ResolvedLogin> {
 
     if (answer) {
       try {
-        const method = parseLoginMethod(answer);
-        if (method === "email") {
-          return { method, email: await promptForEmail() };
-        }
-        return { method };
+        return { method: parseLoginMethod(answer) };
       } catch {
         // fall through to retry
       }
@@ -319,21 +295,12 @@ export async function promptForOAuthProvider(): Promise<OAuthProvider> {
 /**
  * Resolve login method from argv or an interactive prompt when omitted.
  *
- * Prompts for email when method is email and address was not passed.
- *
  * @param argv - Process argv (e.g. `process.argv`).
  * @returns Resolved login method and optional email.
  * @throws When argv contains invalid provider flags or values.
  */
 export async function resolveLogin(argv: string[]): Promise<ResolvedLogin> {
-  const fromArgv = extractLoginFromArgv(argv);
-  if (fromArgv) {
-    if (fromArgv.method === "email" && !fromArgv.email) {
-      fromArgv.email = await promptForEmail();
-    }
-    return fromArgv;
-  }
-  return promptForLoginMethod();
+  return extractLoginFromArgv(argv) ?? promptForLoginMethod();
 }
 
 /**

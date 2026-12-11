@@ -4,7 +4,7 @@ sidebarLabel: "Automations"
 description: "Use when the worker should run a prompt on a schedule: [[automations]] entries, prompt writing, opt-in PRs, no-op and blocked runs, and per-schedule agents."
 section: "Automation"
 order: 2.1
-dateModified: 2026-12-02
+dateModified: 2026-12-11
 ---
 
 # Recurring Automations
@@ -58,7 +58,7 @@ Prompt files keep `workspace.toml` short enough to read once you have more than 
 | `on_usage_limit`   | `catch_up` (default) runs an occurrence missed on a usage limit once, a few minutes after the limit resets, restarting the prompt from the beginning. `skip` waits for the next scheduled occurrence. |
 | `harness`, `model`, `effort` | Agent for this schedule. See [Choosing the agent per schedule](#choosing-the-agent-per-schedule). |
 
-A worker with at least one automation runs even without a task query. Edits to `workspace.toml` apply without a restart; an invalid entry is logged and the last valid config keeps running. A prompt file is read when each occurrence starts, so prompt edits apply to the next run without a reload. `devintern worker doctor` reports a `prompt_file` that is missing or empty.
+A worker with at least one automation runs even without a task query. Edits to `workspace.toml` apply without a restart; an invalid entry is logged and the last valid config keeps running. A prompt file is read when each occurrence starts, so prompt edits apply to the next run without a reload. `devintern worker doctor` reports a `prompt_file` that is missing or empty. You can also ask the [dashboard assistant](./dashboard-assistant.md#proposals-and-apply) to edit a prompt file in `~/.devintern/prompts/`.
 
 To try an entry without waiting for its schedule, use **Run now** in the [dashboard](./dashboard.md#run-an-automation-now). It runs the same pipeline with the same `open_pr` setting.
 
@@ -135,7 +135,7 @@ Dismiss and Delegate need `act` access; with `read` access the cards show withou
 
 ## Choosing the agent per schedule
 
-By default every run uses the workspace `AGENT_HARNESS`, `AGENT_MODEL`, and `AGENT_EFFORT`. An `[[automations]]` or `[[estimations]]` entry can override them, so a cheap model can do daily triage while a stronger one does release work:
+By default a run uses `AGENT_HARNESS`, `AGENT_MODEL`, and `AGENT_EFFORT` from the workspace, or from its repository or team when they [set their own harness](./agent-harness.md#per-repository-harness). An `[[automations]]` or `[[estimations]]` entry can override them, so a cheap model can do daily triage while a stronger one does release work:
 
 ```toml
 [[automations]]

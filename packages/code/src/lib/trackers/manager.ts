@@ -10,13 +10,19 @@
  * team (isolated credentials) without mutating `process.env`.
  */
 
-import { azureDevOpsFakeBaseUrl, isMarkdownFilePath } from "@devintern/task-trackers";
+import {
+  azureDevOpsFakeBaseUrl,
+  isMarkdownFilePath,
+  withoutOAuthSatisfiedKeys,
+} from "@devintern/task-trackers";
 import type { TaskTrackerClient } from "./client";
+import { resolveJiraAuthForApi } from "./jira/auth";
 import { JiraTaskTrackerClient } from "./jira/jira-task-tracker-client";
 import { AsanaTaskTrackerClient } from "./asana/asana-task-tracker-client";
 import { AzureDevOpsTaskTrackerClient } from "./azure-devops/azure-devops-task-tracker-client";
 import { GitHubTaskTrackerClient } from "./github/github-task-tracker-client";
 import { GitLabTaskTrackerClient } from "./gitlab/gitlab-task-tracker-client";
+import { resolveLinearAuthForApi } from "./linear/auth";
 import { LinearTaskTrackerClient } from "./linear/linear-task-tracker-client";
 import { MarkdownTaskTrackerClient } from "./markdown/markdown-task-tracker-client";
 import { TrelloTaskTrackerClient } from "./trello/trello-task-tracker-client";
@@ -47,7 +53,8 @@ export function trackerEnvComplete(
   if (!keys) {
     return false;
   }
-  return keys.every((key) => Boolean(env[key]));
+  const missing = keys.filter((key) => !env[key]);
+  return withoutOAuthSatisfiedKeys(trackerType, missing, env).length === 0;
 }
 
 /** Names of the variables a tracker requires, for error messages. */
@@ -72,29 +79,28 @@ export function createTrackerClient(
 ): TaskTrackerClient {
   switch (trackerType.toLowerCase()) {
     case "jira": {
-      const baseUrl = env.JIRA_BASE_URL;
-      const email = env.JIRA_EMAIL;
-      const apiToken = env.JIRA_API_TOKEN;
+      const auth = resolveJiraAuthForApi(env);
 
-      if (!baseUrl || !email || !apiToken) {
+      if (!auth) {
         throw new Error(
-          "Missing required JIRA credentials. Set JIRA_BASE_URL, JIRA_EMAIL, and JIRA_API_TOKEN environment variables.",
+          "Missing required JIRA credentials. Run `devintern worker connect jira` or set JIRA_BASE_URL, JIRA_EMAIL, and JIRA_API_TOKEN environment variables.",
         );
       }
 
-      return new JiraTaskTrackerClient(baseUrl, email, apiToken);
+      return new JiraTaskTrackerClient(auth.clientAuth);
     }
 
     case "linear": {
-      const apiKey = env.LINEAR_API_KEY;
+      const auth = resolveLinearAuthForApi(env);
 
-      if (!apiKey) {
+      if (!auth) {
         throw new Error(
-          "Missing required Linear credentials. Set the LINEAR_API_KEY environment variable.",
+          "Missing required Linear credentials. Run `devintern worker connect linear` or set the LINEAR_API_KEY environment variable. " +
+            "With several Linear teams, a team's connection applies only to its own runs and fixed repo; set LINEAR_API_KEY elsewhere.",
         );
       }
 
-      return new LinearTaskTrackerClient(apiKey);
+      return new LinearTaskTrackerClient(auth.clientAuth);
     }
 
     case "asana": {

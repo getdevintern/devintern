@@ -18,7 +18,6 @@
     "complexity": 1
   },
   "packages/auth/src/index.ts": {
-    "complexity": 1,
     "max-lines": 1
   },
   "packages/code/src/dashboard-server.ts": {
@@ -61,24 +60,17 @@
   "packages/code/src/lib/acquirers/team-pr-sweep.ts": {
     "complexity": 1
   },
-  "packages/code/src/lib/agent/clarity.ts": {
-    "max-depth": 4,
-    "max-lines-per-function": 3,
-    "max-statements": 1
-  },
   "packages/code/src/lib/agent/execution-preferences.ts": {
     "complexity": 1
   },
   "packages/code/src/lib/agent/git-hook-fixer.ts": {
-    "complexity": 1,
-    "max-depth": 3,
-    "max-lines-per-function": 1
+    "complexity": 1
   },
   "packages/code/src/lib/agent/harness-startup.ts": {
     "complexity": 1
   },
   "packages/code/src/lib/agent/run-harness-finalize.ts": {
-    "complexity": 2,
+    "complexity": 1,
     "max-lines": 1
   },
   "packages/code/src/lib/agent/run-harness-git.ts": {
@@ -105,11 +97,6 @@
   },
   "packages/code/src/lib/automation/estimation-config.ts": {
     "complexity": 1
-  },
-  "packages/code/src/lib/automation/estimation.ts": {
-    "complexity": 1,
-    "max-lines-per-function": 2,
-    "max-statements": 1
   },
   "packages/code/src/lib/automation/install.ts": {
     "complexity": 1
@@ -215,9 +202,6 @@
   "packages/code/src/lib/observability/dashboard-tasks.ts": {
     "complexity": 1
   },
-  "packages/code/src/lib/observability/readiness.ts": {
-    "complexity": 1
-  },
   "packages/code/src/lib/observability/worker-plan.ts": {
     "max-lines": 1
   },
@@ -262,26 +246,15 @@
     "complexity": 3,
     "max-statements": 1
   },
-  "packages/code/src/lib/review/conflict-resolver.ts": {
-    "complexity": 3,
-    "max-lines": 1,
-    "max-lines-per-function": 2,
-    "max-statements": 1
-  },
   "packages/code/src/lib/state/injected-tasks.ts": {
     "complexity": 1,
     "max-lines": 1
   },
-  "packages/code/src/lib/state/run-recorder.ts": {
-    "complexity": 1,
-    "max-lines": 1,
+  "packages/code/src/lib/state/run-store.ts": {
     "max-params": 2
   },
   "packages/code/src/lib/state/session-pickup.ts": {
     "complexity": 1
-  },
-  "packages/code/src/lib/state/webhook-queue.ts": {
-    "max-lines": 1
   },
   "packages/code/src/lib/state/worker-state.ts": {
     "max-lines": 1,
@@ -393,8 +366,7 @@
     "max-statements": 1
   },
   "packages/code/src/lib/workspace/fleet-executor.ts": {
-    "complexity": 1,
-    "max-lines-per-function": 1
+    "max-lines": 1
   },
   "packages/code/src/lib/workspace/gitlab-fleet-events.ts": {
     "max-lines-per-function": 1
@@ -635,7 +607,7 @@
     "max-lines": 1
   },
   "packages/utils/src/cli-auto-update.ts": {
-    "complexity": 2
+    "complexity": 1
   },
   "packages/utils/src/fetch-retry.ts": {
     "complexity": 1,

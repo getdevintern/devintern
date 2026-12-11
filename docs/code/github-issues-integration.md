@@ -50,6 +50,8 @@ devintern --query "is:open label:bug" --create-pr
 
 Use `--skip-clarity-check` to skip the feasibility check and `--skip-comments` to skip comments and label changes. `--estimate` posts a comment only (GitHub has no estimate field); see [Story Points Estimation](./story-points-estimation.md).
 
+The pull request shows up on the issue: GitHub links it when its description references the issue (`#123`), otherwise DevIntern posts one comment with the link.
+
 ## Status mapping
 
 GitHub has no workflow states, so statuses map to labels. Create the labels in the repository, then configure them under `[trackers]` in `~/.devintern/workspace.toml`, keyed by `owner/repo`. A status of `closed` or `done` closes the issue instead.

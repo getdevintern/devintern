@@ -79,6 +79,46 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Other transition failures (permission errors, transient HTTP 5xx or GraphQL errors from `issueUpdate`); an edit re-arming the issue after a failed transition.
 - Last reviewed: 2026-11-29
 
+### Linear agent session: relay task.delegated runs the issue and reports activities, plan, PR link and started state (offline)
+
+- Surface: External dependency: Linear Agent API + DevIntern relay
+- Status: `default`
+- Evidence: `tests/local/worker-linear-agent-session.test.ts`, `bun run --filter @devintern/e2e test`
+- Missing: Live Linear Agent API (GraphQL `agentActivityCreate`, `agentSessionUpdate`, `delegate`) and the live relay envelope; envelope `guidance` and `promptContext` reaching the agent prompt (only sent, not asserted); a `LINEAR_API_KEY`-only delegation (no session activities); a reply that is not a stop.
+- Last reviewed: 2026-12-09
+
+### Linear agent session: a stop signal from task.prompted halts the running run (offline)
+
+- Surface: External dependency: Linear Agent API + DevIntern relay
+- Status: `default`
+- Evidence: `tests/local/worker-linear-agent-session.test.ts`, `bun run --filter @devintern/e2e test`
+- Missing: Live Linear prompt activities and their `signal` field; the "cannot stop this run" wording (a stop while the run has already started its agent is not distinguished here); a stop for a queued, not yet started delegation.
+- Last reviewed: 2026-12-09
+
+### Linear OAuth: `worker connect linear` round trip through the relay, then the worker polls with the stored token (gap `e2e-tracker-linear-oauth-connect`)
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-linear-oauth.test.ts`, `bun run --filter @devintern/e2e test`
+- Missing: Live Linear consent page, token exchange, and relay action contract; `--complete` with a pasted callback address, the browser-waiting form, a denied or expired authorization, and `--team` connections.
+- Last reviewed: 2026-12-10
+
+### Linear OAuth: expired access token refreshed through the relay during worker polling (gap `e2e-tracker-linear-oauth-token-refresh`)
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-linear-oauth.test.ts`, `bun run --filter @devintern/e2e test`
+- Missing: Live Linear refresh-token rotation; a transient relay failure inside the refresh margin; concurrent refreshes from several processes (unit-tested only).
+- Last reviewed: 2026-12-10
+
+### Linear OAuth: revoked grant marks the credential for re-authorization (gap `e2e-tracker-linear-oauth-revoked-grant`)
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-linear-oauth.test.ts`, `bun run --filter @devintern/e2e test`
+- Missing: The live status and error body the relay returns for a revoked grant (the fake answers `400 {"error":"invalid_grant"}`); reconnecting afterwards; a revoked access token that has not reached its expiry.
+- Last reviewed: 2026-12-10
+
 ## Tracker plan status
 
 ### Linear
@@ -327,3 +367,80 @@ No prerequisites beyond the built CLI; the tests skip only when
 `packages/code/dist/index.js` is absent. Run them with
 `bun run --filter @devintern/e2e test`, or alone with
 `bun test tests/local/worker-linear-gitlab-pr.test.ts` from `packages/e2e`.
+
+### Linear agent sessions over the relay
+
+`tests/local/worker-linear-agent-session.test.ts` runs the built `devintern worker`
+daemon with `tracker = "linear"`, a `task_query` the issue does not match,
+`--create-pr --skip-clarity-check`, the deterministic agent held at
+`E2E_AGENT_GATE`, and a loopback GitLab forge for the merge request. Linear
+auth is a seeded OAuth credential (`credentials/linear.json`, far from expiry,
+no `LINEAR_API_KEY`), so the in-process Linear fake accepts only
+`Authorization: Bearer <token>`. The fake's Agent API lives in
+`providers/fake-linear-agent-sessions.ts` (`tracker.agentSessions`): app user
+and issue delegate, recorded activities, plan updates, external URLs, and the
+prompts a test adds to a session. `FakeRelay.publishAgentSessionEvent`
+publishes `task.delegated` / `task.prompted` envelopes with `ref.agentSession`.
+
+Delegation test:
+
+- after the startup poll has read Linear, one `task.delegated` envelope for a
+  delegated issue starts the run (the poller never sees it); a `thought` lands
+  within 8 seconds of the envelope while the agent is still held, a plan is
+  already set, and the issue is in the started state;
+- once released, the run succeeds with one MR from `feature/<key>`; the session
+  ends with exactly one `response` carrying the MR URL, a finished plan, the MR
+  as the session's external URL, and the MR attached to the issue; the issue's
+  only state write is the started state; the session row is `settled`;
+- the relay cursor advances past the envelope, and redelivering the same
+  `deliveryId` under a new `seq` starts no run, posts no activity, and opens no
+  second MR.
+
+Stop test: the same setup, but after the run is in progress a user stop
+message (`signal: "stop"`) is added to the session and `task.prompted` is
+published. The worker kills the run and answers `Stopped. No pull request was
+opened.` once; the run record is neither `succeeded` nor `in_progress` with no
+PR, the forge has no MR, no branch is pushed, the plan has no step left in
+progress, the session is settled (nothing pending to retry), the agent ran
+once, and the worker keeps running.
+
+Both tests record no unexpected GraphQL operation or relay request, and no
+token reaches the worker logs. No prerequisites beyond the built CLI; they skip
+when `packages/code/dist/index.js` is absent. Run them alone with
+`bun test tests/local/worker-linear-agent-session.test.ts` from `packages/e2e`.
+
+### Linear OAuth through the relay
+
+`tests/local/worker-linear-oauth.test.ts` runs the built CLI and worker with
+Linear OAuth as the only Linear credential (no `LINEAR_API_KEY`), a stored
+DevIntern session checked against `FakeSupabaseAuth` through
+`helpers/supabase-redirect-preload.cjs`, and a `FakeRelay` that advertises
+`linearOAuth`. `providers/fake-linear-oauth.ts` answers `linear-oauth-start`,
+`-poll`, `-token`, `-refresh`, and `register-linear-app` through the relay's
+`connectActions` hook: the exchange checks the PKCE verifier, each refresh
+rotates both tokens, and a spent or revoked refresh token gets
+`400 invalid_grant`. The GraphQL fake (`LINEAR_API_URL`) accepts only the
+OAuth fake's current access token.
+
+- Connect: `worker connect linear --no-wait --json` exits `2` with
+  `result: "action_required"`, the authorize URL, and a `--status` command.
+  Run as printed it reports `pending` and stores nothing; after approval it
+  reports `connected` and writes `credentials/linear.json` (mode `0600`) with
+  the relay's access token, refresh token, and expiry. The exchange request
+  carries only `state`, `code`, and the PKCE verifier. The worker then polls
+  with that bearer token and implements the ready issue without refreshing.
+- Refresh: with an expired stored token, the worker sends exactly one
+  `linear-oauth-refresh` with the stored refresh token, saves the rotated pair,
+  implements the issue using only the new bearer, and does not refresh again on
+  later ticks.
+- Revoked grant: after one refused refresh the credential keeps its tokens and
+  gains `needsReauth`; later ticks fail without another refresh or any Linear
+  request, the worker stays up and runs no agent, and
+  `worker doctor --json` fails the `credentials` check with a
+  `linear_authorize` step running `devintern worker connect linear`.
+
+Every test asserts that no sign-in, relay, or Linear token, authorization code,
+or PKCE verifier appears in CLI output, worker logs, or run records, and that
+the recording proxy saw no request. No prerequisites beyond the built CLI; they
+skip when `packages/code/dist/index.js` is absent. Run them alone with
+`bun test tests/local/worker-linear-oauth.test.ts` from `packages/e2e`.

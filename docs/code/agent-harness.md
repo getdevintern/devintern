@@ -27,7 +27,7 @@ Usually `AGENT_HARNESS` is all you need. DevIntern finds the harness's standard 
 | `claude-code` (alias `claude`) | `claude`       | Default                                                                                                                      |
 | `codex`                        | `codex`        |                                                                                                                              |
 | `opencode`                     | `opencode`     |                                                                                                                              |
-| `cursor`                       | `cursor-agent` | Enable the CLI in Cursor's settings. `--max-turns` has no effect                                                             |
+| `cursor`                       | `cursor-agent` | Enable the CLI in Cursor's settings, or set `CURSOR_API_KEY`. `--max-turns` has no effect                                    |
 | `grok`                         | `grok`         | Grok Build, from [x.ai/cli](https://x.ai/cli). Log in through the browser or set `XAI_API_KEY`. `--max-turns` has no effect  |
 | `deepseek` (alias `dsh`)       | `dsh`          | Experimental: DeepSeek's official DeepSeek Harness. See [DeepSeek Harness](#deepseek-harness)                                |
 | `reasonix`                     | `reasonix`     | `npm i -g reasonix`, then set `DEEPSEEK_API_KEY` or run `reasonix setup`. `--max-turns` has no effect                        |
@@ -55,15 +55,15 @@ DevIntern runs `muse exec` so that it never stops to ask a question. Muse's own 
 The `deepseek` harness runs DeepSeek's [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`). It is a developer preview, and upstream expects breaking changes. DevIntern was verified against `@deepseek-ai/dsh` 0.2.1-rc.2 and warns once when a different version is installed.
 
 1. Install Node.js and the CLI: `npm i -g @deepseek-ai/dsh` (or point `DEEPSEEK_CLI_PATH` at a wrapper). An unrelated `dsh`, such as Debian's distributed shell, is refused.
-2. Set `DEEPSEEK_API_KEY` in `.devintern-code/.env` or `$DSH_HOME/.env`. Headless mode ignores credentials saved by the dsh GUI; to reuse them, see the [headless bundle docs](https://github.com/deepseek-ai/deepseek-harness/tree/master/packages/bundle/headless#credentials).
+2. Set `DEEPSEEK_API_KEY` in `~/.devintern/env/<repo>.env` or `$DSH_HOME/.env`. Headless mode ignores credentials saved by the dsh GUI; to reuse them, see the [headless bundle docs](https://github.com/deepseek-ai/deepseek-harness/tree/master/packages/bundle/headless#credentials).
 3. Set `AGENT_HARNESS=deepseek`.
 
-| Setting               | Behavior                                                                                                                                                                                                                                   |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Model and effort      | Set in the dsh profile (`agent-default-model` in `$DSH_HOME/profiles/headless/cordis.patch.yml`; default `deepseek-flash`). `AGENT_MODEL` and `AGENT_EFFORT` are ignored with a warning                                                    |
-| `--max-turns`         | No headless equivalent. A non-default value prints a warning                                                                                                                                                                               |
-| `DSH_PERMISSION_MODE` | Unattended runs default to `danger-full-access`, because headless dsh can't answer approval prompts. Set `workspace-write` to keep dsh's own sandbox; work that needs escalation is then rejected                                          |
-| `DSH_HOME`            | Honored from the environment or `.devintern-code/.env`. Under nono, only a `~/.dsh*` directory or one inside the workspace is granted; set `DEVINTERN_SANDBOX_ALLOW_CUSTOM_DSH_HOME=1` in the launch environment to trust another location |
+| Setting               | Behavior                                                                                                                                                                                                                                          |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Model and effort      | Set in the dsh profile (`agent-default-model` in `$DSH_HOME/profiles/headless/cordis.patch.yml`; default `deepseek-flash`). `AGENT_MODEL` and `AGENT_EFFORT` are ignored with a warning                                                           |
+| `--max-turns`         | No headless equivalent. A non-default value prints a warning                                                                                                                                                                                      |
+| `DSH_PERMISSION_MODE` | Unattended runs default to `danger-full-access`, because headless dsh can't answer approval prompts. Set `workspace-write` to keep dsh's own sandbox; work that needs escalation is then rejected                                                 |
+| `DSH_HOME`            | Honored from the environment or `~/.devintern/env/<repo>.env`. Under nono, only a `~/.dsh*` directory or one inside the workspace is granted; set `DEVINTERN_SANDBOX_ALLOW_CUSTOM_DSH_HOME=1` in the launch environment to trust another location |
 
 ## CLI path
 
@@ -106,6 +106,24 @@ GROK_MODEL=grok-4.7
 - Run records show which harness ran each job. The webhook server's `/health` endpoint shows the active harness and any open limits.
 
 `AGENT_CLI_PATH` and `AGENT_MODEL` apply **only to the first entry**, because model IDs and paths are specific to each provider. Give each fallback its own `<HARNESS>_MODEL` and, if needed, `<HARNESS>_CLI_PATH`.
+
+## Per-repository harness
+
+To run one repository on a different agent than the rest of the worker, set `AGENT_HARNESS`, and optionally `AGENT_MODEL`, in its `[repos.env]` or `env_file`. A team's `env_file` or `[teams.env]` works the same way.
+
+```toml
+[[repos]]
+name = "backend"
+remote = "git@github.com:acme/backend.git"
+  [repos.env]
+  AGENT_HARNESS = "opencode"
+  AGENT_MODEL = "opencode-go/deepseek-v4.1-flash"
+```
+
+- The value replaces the worker's chain for those runs. A list such as `opencode,claude-code` fails over within itself; when every entry is limited, the work waits and never moves to the worker's chain.
+- If the first entry differs from the worker's, the workspace-level `AGENT_MODEL`, `AGENT_EFFORT`, and `AGENT_CLI_PATH` don't apply. Set them next to `AGENT_HARNESS`, or use `<HARNESS>_MODEL` and `<HARNESS>_CLI_PATH`.
+- A harness chosen for one job (`worker task update --harness`, the dashboard's **New task** harness option, or a plan task's or automation's `harness`) still wins.
+- `devintern worker doctor` lists these repositories and flags a harness that is unknown or not installed.
 
 ## Per-task overrides
 

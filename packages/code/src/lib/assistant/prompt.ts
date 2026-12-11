@@ -7,7 +7,7 @@
 import { untrustedContentBlock } from "../prompts/untrusted-content";
 import type { InstalledSkill } from "./skills";
 import { subjectLabel } from "./subject";
-import type { ChatSubject } from "./subject";
+import type { ChatSubject, WireContext } from "./subject";
 import { messageText } from "./ui-message";
 import type { UIMessage } from "./ui-message";
 
@@ -22,6 +22,8 @@ export interface FirstTurnPromptInput {
   chatDir: string;
   /** Page the user is looking at, as sent by the dashboard UI. */
   pageContext?: string;
+  /** The parsed form of that page; the Orchestrator ones add guidance. */
+  context?: WireContext;
   /** Earlier messages of the chat, when a lost session is being replaced. */
   history?: readonly UIMessage[];
   /** DevIntern skills copied into the chat directory. */
@@ -55,7 +57,7 @@ function applySection(autoApply: boolean): string[] {
         "  tracker queries, teams, repo branches, routing, automations, [worker.schedule],",
         "  worktrees_ttl_days and max_concurrency apply on their own. Any other setting (remotes,",
         "  paths, pipeline_file, env, notifications, auto-merge, [assistant], [dashboard]) and",
-        "  task and automation proposals wait for the user's click.",
+        "  task, automation and prompt file proposals wait for the user's click.",
       ]
     : [
         "- Each proposal appears in the chat as a card; the user reviews it and clicks Apply",
@@ -87,6 +89,11 @@ function preamble(input: FirstTurnPromptInput): string {
     "  `get_workspace_config`, edit the full text (keep `__DEVINTERN_SECRET_<n>__` placeholders as",
     "  they are), check it with `validate_workspace_config`, then submit it with",
     "  `propose_workspace_change` and the baseHash. Fix and resubmit when a tool returns errors.",
+    "- Change an automation's prompt file (`prompt_file`) only through the same server: read it",
+    "  with `get_automation_prompt`, then submit the full new text with",
+    "  `propose_automation_prompt_change` and its baseHash. Never write a copy for the user to move",
+    "  into place. If several automations share the file, tell the user which ones change. An",
+    "  inline `prompt` is part of the workspace config.",
     "- Delegate implementation work only with `propose_task`, and start an automation run only",
     "  with `propose_run_automation`. Never run `devintern worker add` or edit files to do either.",
     "- For work that needs several dependent tasks, discuss the split first, then call",
@@ -179,6 +186,25 @@ function pagePreamble(input: FirstTurnPromptInput, subject: ChatSubject): string
   ].join("\n");
 }
 
+/** What the person wants when a workspace chat is opened from an Orchestrator page. */
+function orchestratorGuidance(context: WireContext | undefined): string | null {
+  switch (context?.kind) {
+    case "orchestrator":
+      return [
+        "The user asked from the Orchestrator tab and wants a plan: a goal, a shared contract and",
+        "tasks with `dependsOn`. Call `propose_plan` once the work is clear, asking only what you",
+        "need. If it is clearly a single task, say so and use `propose_task` instead.",
+      ].join("\n");
+    case "plan":
+      return [
+        `The user is asking about plan ${context.planId}. Read it with \`get_plan\` before`,
+        "answering, and pass a change they ask for on with `instruct_plan_supervisor`.",
+      ].join("\n");
+    default:
+      return null;
+  }
+}
+
 /** The subject block of a page chat's first prompt (untrusted: it came from the browser). */
 function subjectSection(subject: ChatSubject): string {
   const lines = [`Subject: ${subjectLabel(subject)}`, `Details: ${JSON.stringify(subject)}`];
@@ -230,6 +256,8 @@ export function buildFirstTurnPrompt(input: FirstTurnPromptInput): string {
         untrustedContentBlock(input.pageContext, "dashboard page context"),
     );
   }
+  const guidance = input.subject ? null : orchestratorGuidance(input.context);
+  if (guidance) sections.push(guidance);
   const transcript = input.history ? compactTranscript(input.history) : "";
   if (transcript) {
     sections.push(
@@ -243,11 +271,17 @@ export function buildFirstTurnPrompt(input: FirstTurnPromptInput): string {
 }
 
 /** Prompt for a resumed turn: only the new message (and page context, when sent). */
-export function buildResumedTurnPrompt(userText: string, pageContext?: string): string {
+export function buildResumedTurnPrompt(
+  userText: string,
+  pageContext?: string,
+  context?: WireContext,
+): string {
   if (!pageContext) return userText;
+  const guidance = orchestratorGuidance(context);
   return (
     "The user is now looking at this dashboard page:\n" +
     untrustedContentBlock(pageContext, "dashboard page context") +
+    (guidance ? `\n\n${guidance}` : "") +
     `\n\n---\n\nUser message:\n${userText}`
   );
 }

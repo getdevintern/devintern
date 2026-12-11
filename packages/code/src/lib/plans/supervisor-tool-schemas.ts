@@ -19,6 +19,15 @@ const TaskRef = z
   .max(200)
   .describe("A plan task: its localId (or its task key). Tasks outside the plan are refused.");
 
+const Fixes = z
+  .array(z.string())
+  .max(MAX_PLAN_TASKS)
+  .optional()
+  .describe(
+    "Reviewed tasks whose conformance findings this addresses, also when a person's answer led " +
+      "to it. The plan page shows it next to those findings",
+  );
+
 export const RetryTaskInput = z.object({ task: TaskRef, reason: Reason });
 
 export const UpdatePlanTaskInput = z.object({
@@ -45,12 +54,26 @@ export const AddPlanTaskInput = z.object({
   title: z.string().min(1).max(200),
   brief: z.string().min(1).describe("Self-contained brief for one small fix-up task"),
   repo: z.string().min(1).max(200).optional().describe("Defaults to the repo of `after`"),
-  dependsOn: z.array(z.string()).max(MAX_PLAN_TASKS).optional(),
+  dependsOn: z
+    .array(z.string())
+    .max(MAX_PLAN_TASKS)
+    .optional()
+    .describe(
+      "Plan tasks to wait for. Name the task whose pull request this fixes or re-checks, so the " +
+        "fix-up builds on that PR's branch; a task whose PR URL the brief names is added anyway",
+    ),
+  fixes: Fixes,
   reason: Reason,
 });
 
 export const AmendContractInput = z.object({
   contract: z.string().describe("The complete new contract (it replaces the old one)"),
+  fixes: Fixes,
+  reason: Reason,
+});
+
+export const AcceptVerdictInput = z.object({
+  task: TaskRef.describe("The reviewed task whose conformance gaps need no change"),
   reason: Reason,
 });
 
@@ -58,6 +81,12 @@ export const AskQuestionInput = z.object({
   planId: z.string().min(1).max(100),
   question: z.string().min(1).max(1000),
   options: z.array(z.string().min(1).max(200)).max(6).optional(),
+  acceptOption: z
+    .string()
+    .min(1)
+    .max(200)
+    .optional()
+    .describe("The option that only accepts a review gap as it is, with nothing left to do"),
   task: TaskRef.optional().describe("The plan task the question is about"),
 });
 
@@ -68,6 +97,7 @@ export const SUPERVISOR_TOOL_SCHEMAS = {
   add_plan_dependency: AddPlanDependencyInput,
   add_plan_task: AddPlanTaskInput,
   amend_contract: AmendContractInput,
+  accept_verdict: AcceptVerdictInput,
   ask_question: AskQuestionInput,
 } as const;
 
@@ -77,6 +107,3 @@ export type SupervisorToolName = keyof typeof SUPERVISOR_TOOL_SCHEMAS;
 export function isSupervisorTool(name: string): name is SupervisorToolName {
   return Object.hasOwn(SUPERVISOR_TOOL_SCHEMAS, name);
 }
-
-/** Most fix-up tasks the supervisor may add to one plan on its own. */
-export const MAX_SUPERVISOR_ADDED_TASKS = 5;

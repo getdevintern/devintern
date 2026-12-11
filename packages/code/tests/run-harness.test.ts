@@ -30,6 +30,7 @@ import { runContext } from "../src/lib/cli/context";
 import { HarnessUnavailableError } from "../src/lib/agent/harness-startup";
 import { RUN_ORIGIN_ENV } from "../src/lib/observability/analytics";
 import { listHarnessLogs } from "../src/lib/observability/harness-logs";
+import { MarkdownTaskTrackerClient } from "../src/lib/trackers/markdown/markdown-task-tracker-client";
 
 // --- snapshot real modules before any mock.module override ---
 // A run spawned by a worker inherits its origin; each test opts into worker mode explicitly.
@@ -118,6 +119,7 @@ let prCreateOptions: { artifactComment?: string; openReviewFindings?: string } |
 let postImplementationCommentMock: ReturnType<typeof mock>;
 let recordedStages: Array<{ stage: string; data: unknown }>;
 let recordedPrFailures: string[] = [];
+let capturedErrors: string[] = [];
 let autoReviewError: Error | undefined;
 let autoReviewResult: Record<string, unknown> | undefined;
 
@@ -292,7 +294,8 @@ mock.module("../src/lib/review/auto-review-loop", () => ({
     verifyVerdicts.shift() ?? { summary: "approved", items: [], approved: true },
   filterByPriority: realAutoReview.filterByPriority,
 }));
-mock.module("../src/lib/state/retry-state", () => ({ recordIncompleteAttempt: () => {} }));
+const recordIncompleteAttempt = mock((_taskKey: string) => {});
+mock.module("../src/lib/state/retry-state", () => ({ recordIncompleteAttempt }));
 mock.module("../src/lib/state/run-recorder", () => ({
   recordRunPr: () => {},
   recordRunPrFailure: (message: string) => {
@@ -363,7 +366,12 @@ mock.module("../src/lib/agent/plan", () => ({
   logHookErrorToFile: () => {},
 }));
 mock.module("../src/lib/agent/sandbox", () => ({ ...realSandbox, getSandbox: async () => null }));
-mock.module("@devintern/utils", () => ({ ...realUtilsPkg, captureError: () => {} }));
+mock.module("@devintern/utils", () => ({
+  ...realUtilsPkg,
+  captureError: (error: unknown) => {
+    capturedErrors.push((error as Error).message);
+  },
+}));
 
 const { runAgentHarness } = await import("../src/lib/agent/run-harness");
 
@@ -416,6 +424,7 @@ beforeEach(() => {
   autoReviewOptions = [];
   recordedStages = [];
   recordedPrFailures = [];
+  capturedErrors = [];
   autoReviewError = undefined;
   autoReviewResult = undefined;
   pipelineConfig = undefined;
@@ -538,11 +547,17 @@ describe("runAgentHarness non-commit outcomes", () => {
   test("open questions resolve and post the questions as a comment", async () => {
     scenario.stdout = "Which database should I use?";
     scenario.openQuestions = { awaitingInput: true, questions: ["Which database?"] };
+    recordIncompleteAttempt.mockClear();
 
     await runAgentHarness(baseInput());
 
     expect(tracker.postComment).toHaveBeenCalledTimes(1);
     expect(tracker.postIncompleteImplementationComment).not.toHaveBeenCalled();
+    expect(recordIncompleteAttempt).toHaveBeenCalledWith(
+      "TASK-1",
+      expect.any(String),
+      "description",
+    );
   });
 
   test("success without git resolves and posts no tracker comments", async () => {
@@ -794,15 +809,24 @@ describe("runAgentHarness git delivery", () => {
     expect(tracker.transitionStatus).not.toHaveBeenCalled();
   });
 
-  test("accepts an allowed no-op without publishing or transitioning", async () => {
+  test("accepts an allowed no-op, comments the summary, and does not publish", async () => {
     scenario.stdout = "main is green; no changes needed";
     commitResult = { success: false, message: "No changes to commit" };
 
     await runAgentHarness({ ...baseInput(), createPr: true, allowNoChanges: true });
 
     expect(deliveryEvents).toEqual(["commit"]);
-    expect(postImplementationCommentMock).not.toHaveBeenCalled();
+    expect(postImplementationCommentMock).toHaveBeenCalledTimes(1);
     expect(tracker.transitionStatus).not.toHaveBeenCalled();
+  });
+
+  test("an allowed no-op posts no comment with skipComments", async () => {
+    scenario.stdout = "main is green; no changes needed";
+    commitResult = { success: false, message: "No changes to commit" };
+
+    await runAgentHarness({ ...baseInput(), allowNoChanges: true, skipComments: true });
+
+    expect(postImplementationCommentMock).not.toHaveBeenCalled();
   });
 
   test("still rejects an uncommitted run when allowNoChanges is off", async () => {
@@ -852,8 +876,10 @@ describe("runAgentHarness git delivery", () => {
         activeContext();
         scenario.stdout = NOOP_REPORT;
         commitResult = { success: false, message: "No changes to commit" };
+        // These runs read a markdown task file, which gets no comment.
+        const markdown = new MarkdownTaskTrackerClient({ tasksDirectory: tmpdir() });
 
-        await runAgentHarness({ ...baseInput(), createPr: true });
+        await runAgentHarness({ ...baseInput(), tracker: markdown as never, createPr: true });
 
         expect(deliveryEvents).toEqual(["commit"]);
         expect(hookCalls).toBe(0);
@@ -954,6 +980,7 @@ describe("runAgentHarness git delivery", () => {
       await runAgentHarness({ ...baseInput(), createPr: true, allowNoChanges: true });
 
       expect(deliveryEvents).toEqual(["commit"]);
+      expect(postImplementationCommentMock).toHaveBeenCalledTimes(1);
       expect(runContext.activeTaskContext?.noopDeliveryReason).toBeUndefined();
     });
 
@@ -1145,7 +1172,7 @@ describe("runAgentHarness git delivery", () => {
     expect(content.body).not.toContain("re-run the whole ticket on its next poll");
   });
 
-  test("does not flag or comment when the code host is unsupported", async () => {
+  test("does not report, flag, or comment when the code host is unsupported", async () => {
     scenario.stdout = "done";
     prResult = { success: false, message: "Could not detect", unsupportedPlatform: true };
     runContext.activeTaskContext = {
@@ -1160,6 +1187,7 @@ describe("runAgentHarness git delivery", () => {
     expect(runContext.activeTaskContext?.prCreationFailure).toBeUndefined();
     expect(runContext.activeTaskContext?.prDeliveryFailure).toBeUndefined();
     expect(tracker.postComment).not.toHaveBeenCalled();
+    expect(capturedErrors).toEqual([]);
   });
 
   test("comments but does not flag a permanent PR failure such as a missing token", async () => {
@@ -1188,6 +1216,7 @@ describe("runAgentHarness git delivery", () => {
     // not re-run it), so a dependent task's gate does not read this
     // pushed-but-PR-less success as "nothing to deliver".
     expect(recordedPrFailures).toEqual(["GitHub client not configured. Please set GITHUB_TOKEN"]);
+    expect(capturedErrors).toEqual(["GitHub client not configured. Please set GITHUB_TOKEN"]);
     expect(tracker.postComment).toHaveBeenCalledTimes(1);
     const [, content] = (tracker.postComment as ReturnType<typeof mock>).mock.calls[0] as [
       string,

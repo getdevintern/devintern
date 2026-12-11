@@ -42,6 +42,7 @@ const WORKER_READ_SUBCOMMANDS = new Set([
   "status",
   "overview",
   "logs",
+  "plans",
 ]);
 
 /** Sign in to the selected worker workspace without changing project login. */
@@ -308,6 +309,11 @@ const WORKER_INIT_USAGE = [
   "Checks this host (agent CLI, git, service manager) first, then writes the",
   "recommended worker settings to a new workspace without asking.",
   "",
+  "With Linear it offers Connect with Linear (recommended, a workspace admin",
+  "approves) or an API key. Without a terminal and without LINEAR_API_KEY, setup",
+  "is saved and a linear_authorize next step connects it. With --no-relay, or a",
+  "relay without Linear sign-in, LINEAR_API_KEY or an existing connection is needed.",
+  "",
   "Options:",
   "  --customize         Ask each worker setting (CI repair, conflicts, active hours)",
   "                      and offer Sentry auto-fixes instead of the recommended settings",
@@ -319,8 +325,8 @@ const WORKER_INIT_USAGE = [
   "                      installs the service only with --start)",
   "  --tracker <id>      Tracker the worker polls (jira, linear, github, ...), or `try` for\n                      Markdown tasks the agent suggests for this repo (see docs)",
   "  --task-query <q>    Ready-tasks query, written to [defaults].task_query; a new",
-  "                      workspace defaults to open tickets labeled devintern (every",
-  "                      tracker except asana and markdown)",
+  "                      workspace defaults to open tickets labeled devintern",
+  "                      (status=todo for markdown; asana has no default)",
   "  --create-label      Create the devintern label if the tracker lacks it (github, gitlab)",
   "  --repo-from-cwd     Register the current Git repository (uses its origin remote)",
   "  --env-file <path>   Read credentials from this file (mode 0600) and save them",
@@ -337,8 +343,8 @@ const WORKER_INIT_USAGE = [
   "  --json              Print one JSON document with checks, files, and next steps",
   "",
   "Exit codes: 0 ready or unchanged, 2 only a step for you is left (sign in to start",
-  "the 14-day free Worker Pilot, no card required), 1 a check failed or the input was",
-  "invalid. A rejected credential, query, or repository is never saved.",
+  "the 14-day free Worker Pilot, no card required, or connect Linear), 1 a check failed",
+  "or the input was invalid. A rejected credential, query, or repository is never saved.",
   "",
   "Secrets are never accepted as flags. See https://devintern.com/docs/code/worker-setup",
 ].join("\n");
@@ -588,7 +594,7 @@ async function runWorkerDaemon(args: string[]): Promise<void> {
         "       devintern worker service <install|start|stop|restart|status|uninstall|logs>",
       );
       console.log(
-        "       devintern worker <runs|stats|automations|prs|queue|status|overview|logs> [--json]",
+        "       devintern worker <runs|stats|automations|prs|queue|status|overview|logs|plans> [--json]",
       );
       console.log("");
       console.log("Run the devintern worker daemon. The worker acquires events (reviews on");
@@ -624,6 +630,10 @@ async function runWorkerDaemon(args: string[]): Promise<void> {
       console.log(
         "  proposals           Review and apply changes proposed through `devintern mcp`",
       );
+      console.log("");
+      console.log("Orchestrator plans (`devintern worker plans --help`):");
+      const { PLAN_ACTION_HELP_LINES } = await import("./plans-command");
+      for (const line of PLAN_ACTION_HELP_LINES) console.log(line);
       console.log("");
       console.log("Read-only dashboard data (no dashboard, worker, or network needed; --json");
       console.log("prints the matching /api response body):");
@@ -832,6 +842,33 @@ async function runWorkerRestartSubcommand(args: string[]): Promise<never> {
 }
 
 /**
+ * The read-only dashboard commands, and the `plans` subcommands that change or
+ * wait on a plan.
+ */
+async function runWorkerDashboardSubcommand(subcommand: string, args: string[]): Promise<never> {
+  let readArgs = args;
+  if (subcommand === "plans") {
+    const plans = await import("./plans-command");
+    const route = plans.routePlansArgs(args);
+    if (route.kind === "unknown") {
+      return exitAfterFlush(plans.reportUnknownPlanAction(route.name, route.args));
+    }
+    if (route.kind === "action") {
+      if (route.args.includes("--json")) {
+        // stdout carries only the JSON object; route library chatter to stderr.
+        console.log = console.info = console.debug = console.error;
+      }
+      return exitAfterFlush(await plans.runWorkerPlanAction(route.name, route.args));
+    }
+    readArgs = route.args;
+  }
+  const { isWorkerReadCommand, runWorkerReadCommand } = await import("./dashboard-read-cli");
+  // `WORKER_READ_SUBCOMMANDS` mirrors `WORKER_READ_COMMANDS`, so this always holds.
+  if (!isWorkerReadCommand(subcommand)) throw new Error(`Unknown worker command: ${subcommand}`);
+  return exitAfterFlush(runWorkerReadCommand(subcommand, readArgs));
+}
+
+/**
  * Dispatch `devintern worker <subcommand>`.
  *
  * Each subcommand owns its argument parsing and exits on completion; the
@@ -866,10 +903,7 @@ export async function runWorkerCli(args: string[]): Promise<void> {
     return exitAfterFlush(await runWorkerServiceCommand(rest));
   }
   if (subcommand && WORKER_READ_SUBCOMMANDS.has(subcommand)) {
-    const { isWorkerReadCommand, runWorkerReadCommand } = await import("./dashboard-read-cli");
-    if (isWorkerReadCommand(subcommand)) {
-      return exitAfterFlush(runWorkerReadCommand(subcommand, rest));
-    }
+    return runWorkerDashboardSubcommand(subcommand, rest);
   }
   return runWorkerDaemon(args);
 }

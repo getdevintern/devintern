@@ -32,6 +32,7 @@ import {
   trackWorkerInitCompleted,
   trackWorkerInitStarted,
 } from "../observability/analytics";
+import { waitingTasksHint } from "../observability/readiness-json";
 import { beginSetupFunnel, endSetupFunnel } from "../observability/setup-funnel";
 import { SERVICE_RESTART_COMMAND, dashboardUrlFor } from "../worker/service-report";
 import { workspaceConfigPath } from "../workspace/paths";
@@ -105,7 +106,7 @@ export function generateWebhookSecret(): string {
 
 /** Print the closing summary and the GitHub App / relay guidance. */
 function logWorkerNextSteps(ctx: PromptRun): void {
-  const { relayConnected, blockers, githubApp, service } = ctx.outcome;
+  const { relayConnected, blockers, githubApp, service, queryMatches } = ctx.outcome;
   const { serviceRunning } = service;
   const serviceInstalled = service.serviceInstalled === true;
   if (blockers.length === 0 && serviceInstalled && !serviceRunning) {
@@ -119,7 +120,9 @@ function logWorkerNextSteps(ctx: PromptRun): void {
     // a missing sign-in is one step left, not a broken setup.
     ctx.log(
       blockers.every((blocker) => blocker.action)
-        ? `\n👉 Worker setup saved. One step left: sign in to begin your ${WORKER_PILOT_OFFER}.`
+        ? blockers.some((blocker) => blocker.linear)
+          ? "\n👉 Worker setup saved. Left for you before the worker can start:"
+          : `\n👉 Worker setup saved. One step left: sign in to begin your ${WORKER_PILOT_OFFER}.`
         : "\n⚠️  Worker setup saved, but the worker is not ready yet. Next steps:",
     );
     blockers.forEach((blocker, index) => ctx.log(`   ${index + 1}. ${blocker.text}`));
@@ -143,7 +146,10 @@ function logWorkerNextSteps(ctx: PromptRun): void {
       `   2. Open ${dashboardUrlFor(ctx.workspaceDir) ?? "the dashboard"} to see worker status and runs.`,
     );
     ctx.log("   3. Tasks matching your query use managed clones — your checkout is left alone.");
-    if (!serviceRunning) {
+    const waiting = waitingTasksHint(queryMatches, { running: serviceRunning });
+    if (waiting) {
+      ctx.log(`   4. ${waiting}`);
+    } else if (!serviceRunning) {
       ctx.log(
         `   4. Once it runs, try a sample task: ${sampleTaskAddCommand(ctx.workspaceDir, ctx.repoName)}`,
       );
@@ -225,7 +231,8 @@ export async function runWorkerInit(deps: WorkerInitDeps = {}): Promise<WorkerIn
       deps.firstTask &&
       !run.trial &&
       outcome.service.serviceRunning &&
-      outcome.blockers.length === 0
+      outcome.blockers.length === 0 &&
+      !waitingTasksHint(outcome.queryMatches)
     ) {
       await offerFirstTask({
         trackerType: run.trackerType,

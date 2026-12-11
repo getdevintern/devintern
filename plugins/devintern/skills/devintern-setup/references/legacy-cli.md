@@ -10,8 +10,8 @@ Use these fallbacks only when the installed CLI's `--help` lacks a flag or comma
 | `relay` in the `worker login --complete --json` document | That CLI does not pair after signing in: run step 6 from 6.1 |
 | `worker connect --json` or `--no-wait` | Ask the user to run `devintern worker connect <target>` in a terminal on the worker host |
 | `worker doctor --json` | Run `devintern worker doctor` without it and read the ❌, ⚠️, and 👉 rows; the exit codes are the same (0 ready, 2 only sign-in left, 1 failed) |
-| `worker doctor` | Validate `workspace.toml` by hand against the [workspace guide](https://devintern.com/docs/code/workspaces). There is no `worker validate` command |
-| `worker service` | Follow the [service guide](https://devintern.com/docs/code/worker-service), including Bun and agent `PATH` and unattended git authentication |
+| `worker doctor` | Ask the user to upgrade: that CLI cannot check readiness. There is no `worker validate` command |
+| `worker service` | Ask the user to upgrade. Until then the user runs `devintern worker` in a terminal session that outlives the shell (tmux or screen); do not start the foreground worker yourself |
 | `worker status`, `overview`, `logs` | Read the worker's log files or the dashboard at `http://localhost:4400` |
 
 ## Before the headless next-step contract

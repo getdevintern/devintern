@@ -57,35 +57,19 @@ jobs:
     permissions:
       contents: read
 
-  # Onboarding golden path from source: install, worker init, doctor, the
-  # systemd service opening a real PR, and the wizard. A red run blocks
-  # publishing; without the fixture secrets (forks) it skips with a notice.
-  golden-path:
+  # Build and pack the release once. The golden path below tests this exact
+  # tarball and release-code publishes it, so what passed is what ships and
+  # nothing has to wait for npm's CDN before the check can run.
+  pack-code:
     if: >-
       startsWith(github.ref, 'refs/tags/code-v') ||
       (github.event_name == 'workflow_dispatch' && inputs.code)
-    uses: ./.github/workflows/onboarding-golden-path.yml
-    with:
-      cli-source: source
-    secrets: inherit
+    runs-on: ubuntu-latest
     permissions:
       contents: read
-      issues: write
-
-  # Two explicit jobs instead of a matrix: the matrix context is not
-  # available in job-level `if`, which broke workflow parsing entirely.
-  release-code:
-    needs: [e2e-local, golden-path]
-    if: >-
-      startsWith(github.ref, 'refs/tags/code-v') ||
-      (github.event_name == 'workflow_dispatch' && inputs.code)
-
-    runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
     env:
-      # Job-level so any rebuild (e.g. a prepublishOnly hook during publish)
-      # still bakes the analytics key into the bundle.
       POSTHOG_API_KEY: ${{ secrets.POSTHOG_API_KEY }}
       POSTHOG_HOST: ${{ vars.POSTHOG_HOST || secrets.POSTHOG_HOST }}
       # Release bundles ignore DEVINTERN_SKIP_LICENSE_CHECK / DEVINTERN_API_BASE.
@@ -120,20 +104,66 @@ jobs:
 
       - name: Build
         working-directory: packages/code
-        run: bun run build
+        run: bun run clean && bun run build
 
       - name: Typecheck
         working-directory: packages/code
         run: bun run typecheck
 
-      - name: Publish
+      # npm pack, as npm publish from the directory did before. --ignore-scripts
+      # keeps the dist built above instead of rebuilding it in `prepare`.
+      - name: Pack
         working-directory: packages/code
+        run: |
+          mkdir -p "$RUNNER_TEMP/release"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/release"
+          ls -l "$RUNNER_TEMP/release"
+
+      - name: Upload release tarball
+        uses: actions/upload-artifact@v4
+        with:
+          name: code-release-tarball
+          path: ${{ runner.temp }}/release/*.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  # Onboarding golden path against the packed release build: install, worker
+  # init, doctor, the systemd service opening a real PR (with E2E_LICENSE_KEY
+  # standing in for sign-in), and the wizard. A red run blocks publishing;
+  # without the fixture secrets (forks) it skips with a notice. The nightly
+  # run still covers the development build from source.
+  golden-path:
+    needs: pack-code
+    uses: ./.github/workflows/onboarding-golden-path.yml
+    with:
+      cli-artifact: code-release-tarball
+    secrets: inherit
+    permissions:
+      contents: read
+      issues: write
+
+  # Two explicit jobs instead of a matrix: the matrix context is not
+  # available in job-level `if`, which broke workflow parsing entirely.
+  release-code:
+    needs: [pack-code, e2e-local, golden-path]
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ needs.pack-code.outputs.version }}
+    steps:
+      - name: Download release tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: code-release-tarball
+          path: ${{ runner.temp }}/release
+
+      - name: Publish
+        # Publishes the tarball the golden path tested, without repacking.
         # Trusted Publishing requires the npm CLI (>= 11.5.1) to perform the
         # OIDC exchange; bun publish does not support it. Provenance is
         # attached automatically when publishing via OIDC.
         run: |
           npm install -g npm@latest
-          npm publish --access public
+          npm publish --access public "$RUNNER_TEMP"/release/*.tgz
 
       - name: Create GitHub release
         if: startsWith(github.ref, 'refs/tags/')
@@ -186,13 +216,17 @@ jobs:
           jq --arg v "$VERSION" '.version = $v | .packages[0].version = $v' server.json > server.tmp
           mv server.tmp server.json
 
+      # The per-version document is not cached by npm's CDN, unlike the package
+      # document `npm view` reads, which can stay stale for several minutes.
       - name: Wait for npm to serve the release
         run: |
-          for attempt in $(seq 1 30); do
-            if [ "$(npm view "@getdevintern/code@${VERSION}" version 2>/dev/null)" = "$VERSION" ]; then
+          url="https://registry.npmjs.org/@getdevintern%2fcode/${VERSION}"
+          for attempt in $(seq 1 60); do
+            if [ "$(curl -fsSL "$url" 2>/dev/null | jq -r '.version // empty')" = "$VERSION" ]; then
+              echo "npm serves @getdevintern/code@${VERSION} (check ${attempt})"
               exit 0
             fi
-            sleep 20
+            sleep 10
           done
           echo "::error::npm does not serve @getdevintern/code@${VERSION} after 10 minutes." >&2
           exit 1
@@ -202,21 +236,6 @@ jobs:
         run: |
           ../../mcp-publisher login github-oidc
           ../../mcp-publisher publish
-
-  # Post-release smoke: the golden path against the package just published
-  # to npm (a release build, so sign-in stays required: doctor and service
-  # install must report action_required). A failure cannot unpublish, so it
-  # opens or updates an onboarding-regression issue.
-  smoke-published-code:
-    needs: release-code
-    uses: ./.github/workflows/onboarding-golden-path.yml
-    with:
-      cli-source: npm:${{ needs.release-code.outputs.version }}
-      report-failures: true
-    secrets: inherit
-    permissions:
-      contents: read
-      issues: write
 
   release-pm:
     if: >-

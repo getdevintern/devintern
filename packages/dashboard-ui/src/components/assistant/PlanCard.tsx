@@ -9,9 +9,11 @@
 import { useEffect, useRef, useState } from "react";
 import { ListTree } from "lucide-react";
 
+import { Response } from "@/components/ai/response";
 import { PlanStatusPill } from "@/components/plans/plan-status";
 import { Button } from "@/components/ui/button";
 import { useAccessGate } from "@/lib/access";
+import { CodeAndLinks } from "@/lib/markdown";
 import type { PlanProposal } from "@/lib/assistant-proposals";
 import { dependencyOutline, enqueuePlan, planUrl } from "@/lib/plans";
 import type { PlanActionResult, PlanStatus } from "@/lib/plans";
@@ -81,9 +83,9 @@ export function PlanCard({ plan }: { plan: PlanProposal }) {
       </header>
       <div>
         <p className="text-sm font-medium">{plan.title}</p>
-        <p className="mt-0.5 whitespace-pre-wrap text-[0.8125rem] text-foreground/90">
+        <Response mode="static" className="mt-0.5 [&_p]:whitespace-pre-wrap">
           {plan.goal}
-        </p>
+        </Response>
       </div>
       <ul aria-label="Tasks" className="space-y-1 text-xs">
         {dependencyOutline(plan.tasks).map(({ task, depth }) => (
@@ -112,13 +114,17 @@ export function PlanCard({ plan }: { plan: PlanProposal }) {
           className="space-y-1 rounded-md border border-warning-border bg-warning-subtle px-2.5 py-1.5 text-xs text-warning"
         >
           {plan.warnings.map((warning) => (
-            <li key={warning}>{warning}</li>
+            <li key={warning}>
+              <CodeAndLinks>{warning}</CodeAndLinks>
+            </li>
           ))}
         </ul>
       ) : null}
       <details className="text-xs">
         <summary className="cursor-pointer text-muted-foreground">Shared contract</summary>
-        <pre className="mt-1 whitespace-pre-wrap leading-relaxed">{plan.contract}</pre>
+        <Response mode="static" className="mt-1 text-xs [&_p]:whitespace-pre-wrap">
+          {plan.contract}
+        </Response>
       </details>
       {result ? (
         <p
@@ -148,7 +154,7 @@ export function PlanCard({ plan }: { plan: PlanProposal }) {
           </Button>
         )}
         <a className="text-xs text-primary" href={planHash(plan.planId)}>
-          Open plan
+          {enqueued ? "Open in Orchestrator" : "Open plan"}
         </a>
       </div>
     </section>

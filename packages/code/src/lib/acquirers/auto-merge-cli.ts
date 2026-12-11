@@ -10,11 +10,16 @@ import { tmpdir } from "os";
 import { join } from "path";
 
 import { pinnedHarnessChildEnv } from "../agent/selection";
-import { childOutputMode, forwardChildOutput } from "../observability/child-output";
+import {
+  childOutputMode,
+  forwardChildOutput,
+  forwardedOutputEnv,
+} from "../observability/child-output";
 import { harnessLogRunEnv } from "../observability/harness-logs";
 import { AUTO_MERGE_OUTCOMES } from "../review/auto-merge";
 import type { AutoMergeOutcome, AutoMergePolicy, AutoMergeResult } from "../review/auto-merge";
 import type { CiChecksProblem } from "../review/ci-checks";
+import { runHarnessChain } from "../agent/run-harness-chain";
 import { getWorkerFailover, runWithFailover } from "../worker/failover";
 import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
 import {
@@ -166,6 +171,7 @@ function spawnOnce(
       {
         ...opts.env,
         DEVINTERN_RESULT_FD: "3",
+        ...forwardedOutputEnv(stdout),
         ...(opts.runId !== undefined ? harnessLogRunEnv(opts.runId) : {}),
       },
     );
@@ -214,10 +220,13 @@ function spawnOnce(
 /**
  * Earliest instant a harness in the failover chain is usable again: when no
  * entry is usable (usage limits, start cooldowns, or both) the chain's resume
- * time, otherwise the earliest usage-limit reset.
+ * time, otherwise the earliest usage-limit reset. A run with its own chain is
+ * judged on that chain.
  */
-function failoverRetryAt(now: number): number | undefined {
+function failoverRetryAt(now: number, env: AutoMergeCliOptions["env"]): number | undefined {
   const failover = getWorkerFailover();
+  const own = env && runHarnessChain(env);
+  if (own) return failover?.manager.usableAtMs(own) ?? undefined;
   return failover?.chainUsableAtMs() ?? failover?.earliestChainResetMs(now);
 }
 
@@ -296,7 +305,7 @@ export function runAutoMergeViaCli(
     }, opts.env ?? process.env);
     // Every harness is limited (or none could start): the chain's windows say
     // when the earliest one returns.
-    if (status === "deferred") return quotaDeferral(failoverRetryAt(Date.now()));
+    if (status === "deferred") return quotaDeferral(failoverRetryAt(Date.now(), opts.env));
     return (
       last ?? {
         outcome: "failed",

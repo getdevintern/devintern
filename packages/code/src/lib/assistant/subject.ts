@@ -1,7 +1,8 @@
 /**
  * Chat kinds and subjects. A chat started from a run, PR or automation page
  * ("Ask") is a `page` chat about that subject; every other chat is a
- * `workspace` chat. Both are fixed by the chat's first message and never
+ * `workspace` chat, including one started from the Orchestrator tab or a plan
+ * page (those contexts only focus the prompt). Both are fixed by the chat's first message and never
  * change.
  *
  * The UI sends the page it was opened from as the first message's
@@ -40,14 +41,32 @@ export type ChatSubject =
 /** The page context a message carries, as sent by the UI (not yet validated). */
 export type WireContext =
   | { kind: "workspace" }
+  /** The Orchestrator tab's composer, or a plan's page. */
+  | { kind: "orchestrator" }
+  | { kind: "plan"; planId: string }
   | { kind: "run"; runId: number; pr?: PrRef }
   | { kind: "pr"; repo: string; number: number }
   | { kind: "automation"; automationId: string };
+
+/** A context that can make a page chat. */
+export type SubjectWireContext = Extract<WireContext, { kind: "run" | "pr" | "automation" }>;
+
+export function isSubjectWireContext(context: WireContext): context is SubjectWireContext {
+  return context.kind === "run" || context.kind === "pr" || context.kind === "automation";
+}
+
+/** An Orchestrator context: it focuses a workspace chat without making a page chat. */
+export type FocusContext = Extract<WireContext, { kind: "orchestrator" | "plan" }>;
+
+export function isFocusContext(context: WireContext | undefined): context is FocusContext {
+  return context?.kind === "orchestrator" || context?.kind === "plan";
+}
 
 type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
 
 const AUTOMATION_ID = /^[A-Za-z0-9._-]{1,100}$/;
 const REPO_REF = /^[A-Za-z0-9._/-]{1,200}$/;
+const PLAN_ID = /^[A-Za-z0-9_-]{1,100}$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -65,7 +84,7 @@ function parsePrRef(repo: unknown, number: unknown): PrRef | null {
 /**
  * Parse a page context from the wire (`{ kind: "run", runId }`, `{ kind:
  * "pr", repo, number }`, `{ kind: "automation", automationId }`, `{ kind:
- * "workspace" }`). Unknown extra fields are ignored; a malformed context is
+ * "orchestrator" }`, `{ kind: "plan", planId }`, `{ kind: "workspace" }`). Unknown extra fields are ignored; a malformed context is
  * an error, so a page chat is never silently started as a workspace chat.
  */
 export function parseWireContext(value: unknown): Parsed<WireContext> {
@@ -73,6 +92,13 @@ export function parseWireContext(value: unknown): Parsed<WireContext> {
   switch (value.kind) {
     case "workspace":
       return { ok: true, value: { kind: "workspace" } };
+    case "orchestrator":
+      return { ok: true, value: { kind: "orchestrator" } };
+    case "plan":
+      if (typeof value.planId !== "string" || !PLAN_ID.test(value.planId)) {
+        return { ok: false, error: "plan context needs a valid planId" };
+      }
+      return { ok: true, value: { kind: "plan", planId: value.planId } };
     case "run": {
       if (!isPositiveInt(value.runId)) {
         return { ok: false, error: "run context needs a positive runId" };
@@ -91,7 +117,10 @@ export function parseWireContext(value: unknown): Parsed<WireContext> {
       }
       return { ok: true, value: { kind: "automation", automationId: value.automationId } };
     default:
-      return { ok: false, error: "context kind must be run, pr, automation or workspace" };
+      return {
+        ok: false,
+        error: "context kind must be run, pr, automation, orchestrator, plan or workspace",
+      };
   }
 }
 
@@ -118,9 +147,22 @@ export function parseStoredSubject(raw: string | null | undefined): ChatSubject 
   }
   if (!isRecord(value)) return null;
   const context = parseWireContext({ ...value, kind: value.type });
-  if (!context.ok || context.value.kind === "workspace") return null;
+  if (!context.ok || !isSubjectWireContext(context.value)) return null;
   const { kind, ...rest } = context.value;
   return { type: kind, ...rest } as ChatSubject;
+}
+
+/** Parse a stored `focus` column; null when absent or not a focus context. */
+export function parseStoredFocus(raw: string | null | undefined): FocusContext | null {
+  if (!raw) return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  const context = parseWireContext(value);
+  return context.ok && isFocusContext(context.value) ? context.value : null;
 }
 
 /** One-line label of a subject (`run #42`, `PR web#7`, `automation weekly-deps`). */
@@ -163,7 +205,7 @@ export interface ResolvedSubject {
 /** Validates page contexts against the workspace. */
 export interface SubjectResolver {
   /** Validate and normalize a page context into a subject; an error names what is wrong. */
-  resolve(context: Exclude<WireContext, { kind: "workspace" }>): Parsed<ResolvedSubject>;
+  resolve(context: SubjectWireContext): Parsed<ResolvedSubject>;
 }
 
 /** The checkout a turn may read for `repo`: its `path`, or its base worktree. */

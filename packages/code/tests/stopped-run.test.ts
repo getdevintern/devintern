@@ -1,0 +1,196 @@
+/**
+ * What a run being stopped (or interrupted) must not do: settle as delivered,
+ * report to the tracker, push its unfinished work, or open a pull request.
+ */
+
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { publishImplementation } from "../src/lib/agent/run-harness-finalize";
+import { runContext } from "../src/lib/cli/context";
+import { beginShutdown, resetShutdownState } from "../src/lib/cli/shutdown-state";
+import { RUN_ORIGIN_ENV } from "../src/lib/observability/analytics";
+import { getRetryState, recordIncompleteAttempt } from "../src/lib/state/retry-state";
+import {
+  RunStore,
+  beginRun,
+  getActiveRunContext,
+  recordRunStage,
+  resetRunRecorder,
+} from "../src/lib/state/run-recorder";
+import { settleImplementationRun } from "../src/lib/task/pipeline";
+import { finishUnfinishedRun } from "../src/lib/task/preserve-work";
+import { handleTaskFailure } from "../src/lib/task/task-failure";
+import type { TaskTrackerClient } from "../src/lib/trackers/client";
+
+const originalOrigin = process.env[RUN_ORIGIN_ENV];
+const originalOptions = runContext.options;
+const originalQueueDb = process.env.WEBHOOK_QUEUE_DB;
+const dirs: string[] = [];
+
+/** Tracker that records every method the code under test reaches for. */
+function recordingTracker(calls: string[]): TaskTrackerClient {
+  return new Proxy({} as TaskTrackerClient, {
+    get: (_target, name) => async () => {
+      calls.push(String(name));
+    },
+  });
+}
+
+function startRun(taskKey: string, tracker: TaskTrackerClient): number {
+  beginRun({ origin: "task", taskKey });
+  runContext.activeTaskContext = { taskKey, tracker, projectKey: "ENG", movedToInProgress: true };
+  return getActiveRunContext()!.id;
+}
+
+function runStatus(runId: number): string | undefined {
+  const store = new RunStore();
+  try {
+    return store.getRun(runId)?.status;
+  } finally {
+    store.close();
+  }
+}
+
+/** "pending" when the promise is still unsettled after a short wait. */
+function settlement(promise: Promise<unknown>): Promise<string> {
+  return Promise.race([
+    promise.then(
+      () => "resolved",
+      () => "rejected",
+    ),
+    Bun.sleep(200).then(() => "pending"),
+  ]);
+}
+
+beforeEach(() => {
+  // A queue of its own: the shared one may not survive earlier test files.
+  resetRunRecorder();
+  const stateDir = mkdtempSync(join(tmpdir(), "stopped-run-state-"));
+  dirs.push(stateDir);
+  process.env.WEBHOOK_QUEUE_DB = join(stateDir, "queue.db");
+  process.env[RUN_ORIGIN_ENV] = "worker";
+  runContext.options = { git: true } as typeof runContext.options;
+});
+
+afterEach(() => {
+  resetRunRecorder();
+  resetShutdownState();
+  mock.restore();
+  runContext.options = originalOptions;
+  runContext.activeTaskContext = null;
+  process.env.WEBHOOK_QUEUE_DB = originalQueueDb;
+  if (originalOrigin === undefined) delete process.env[RUN_ORIGIN_ENV];
+  else process.env[RUN_ORIGIN_ENV] = originalOrigin;
+  dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }));
+});
+
+describe("stopped run", () => {
+  test("never settles as delivered, keeps its retry state, and can be abandoned", async () => {
+    const calls: string[] = [];
+    const tracker = recordingTracker(calls);
+    const runId = startRun("ENG-STOP", tracker);
+    recordIncompleteAttempt("ENG-STOP", "linear", "description");
+    beginShutdown();
+
+    // What a stop during verification leaves behind: no halt recorded.
+    const settled = settleImplementationRun({
+      tracker,
+      task: { key: "ENG-STOP" } as never,
+      workflowKey: "ENG-STOP",
+      taskDir: tmpdir(),
+      incomplete: false,
+      outcome: undefined,
+    });
+
+    expect(await settlement(settled)).toBe("pending");
+    expect(calls).toEqual([]);
+    expect(runStatus(runId)).toBe("in_progress");
+    expect(getRetryState("ENG-STOP")).not.toBeNull();
+    const store = new RunStore();
+    try {
+      expect(store.cancelRunForTask("ENG-STOP", { reason: "stopped from Linear" })).toBe(runId);
+    } finally {
+      store.close();
+    }
+    expect(runStatus(runId)).toBe("abandoned");
+  });
+
+  test("a failure raised by the stop is not reported on the ticket", async () => {
+    const calls: string[] = [];
+    const runId = startRun("ENG-FAIL", recordingTracker(calls));
+    beginShutdown();
+
+    // Two tasks, so a regression rejects instead of exiting the test process.
+    const handled = handleTaskFailure(new Error("Agent exited with code 143"), {
+      taskKey: "ENG-FAIL",
+      taskIndex: 0,
+      totalTasks: 2,
+    });
+
+    expect(await settlement(handled)).toBe("pending");
+    expect(calls).toEqual([]);
+    expect(runStatus(runId)).toBe("in_progress");
+  });
+
+  test.each([
+    { stopped: true, pushed: "" },
+    { stopped: false, pushed: "refs/heads/feature/eng-work" },
+  ])("unfinished work is pushed unless the run is stopped: %p", async ({ stopped, pushed }) => {
+    const root = mkdtempSync(join(tmpdir(), "stopped-run-"));
+    dirs.push(root);
+    const repo = join(root, "repo");
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    git(root, "init", "--bare", "remote.git");
+    git(root, "init", "--initial-branch", "main", "repo");
+    git(repo, "config", "user.name", "Test");
+    git(repo, "config", "user.email", "test@example.com");
+    git(repo, "config", "commit.gpgsign", "false");
+    git(repo, "config", "core.hooksPath", "/dev/null");
+    git(repo, "commit", "--allow-empty", "-m", "base");
+    git(repo, "remote", "add", "origin", join(root, "remote.git"));
+    git(repo, "push", "origin", "main");
+    git(repo, "checkout", "-b", "feature/eng-work");
+    writeFileSync(join(repo, "work.txt"), "unfinished\n");
+    // preserve-work passes this to every git call; tests may not chdir.
+    spyOn(process, "cwd").mockReturnValue(repo);
+    startRun("ENG-WORK", recordingTracker([]));
+    recordRunStage("implementation", { startedAt: Date.now(), status: "failed" });
+    if (stopped) beginShutdown();
+
+    await finishUnfinishedRun("escalated", "handed back");
+
+    const refs = git(repo, "ls-remote", "origin", "refs/heads/feature/*");
+    expect(refs.trim().split("\t")[1] ?? "").toBe(pushed);
+  });
+
+  test("a stop that arrives during the push opens no pull request", async () => {
+    const calls: string[] = [];
+    const result = await publishImplementation({
+      hookValidated: true,
+      context: {
+        enableGit: true,
+        taskKey: "ENG-1",
+        taskSummary: "Add search",
+        createPr: true,
+        task: {},
+        skipComments: true,
+      },
+      helpers: {
+        pushWithHookRetry: async () => {
+          calls.push("push");
+          beginShutdown();
+          return { success: true };
+        },
+        createPrAndTransition: async () => calls.push("pr"),
+      },
+    } as unknown as Parameters<typeof publishImplementation>[0]);
+
+    expect(result).toMatchObject({ kind: "halt", haltKind: "stop" });
+    expect(calls).toEqual(["push"]);
+  });
+});

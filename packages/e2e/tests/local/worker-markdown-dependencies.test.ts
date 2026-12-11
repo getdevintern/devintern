@@ -25,11 +25,7 @@ import { checkedCommand } from "../../helpers/process";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
 
 const POLL_INTERVAL_SECONDS = 1;
-/**
- * Gate re-checks observed while a task is held. The waiting backoff
- * (task-polling.ts `waitingRecheckDelayMs`) re-checks after 0s, 1s, 2s, ...,
- * so two re-checks stay within a few seconds.
- */
+/** Gate re-checks observed while a task is held. */
 const QUIET_RECHECKS = 2;
 
 /** The `worker queue --json` fields this suite reads (queued-work.ts `QueuedWorkItem`). */
@@ -239,24 +235,21 @@ async function waitHeld(
 /**
  * Watch {@link QUIET_RECHECKS} more gate evaluations of each dependent and
  * prove none of them was started: no run, no agent call, no pushed branch,
- * and the file still says `todo`.
+ * and the file still says `todo`. Each re-check is forced with {@link touch}:
+ * the waiting backoff doubles for as long as the task stays unchanged, so on a
+ * slow machine the next unprompted one can be further off than any timeout.
  */
 async function assertHeld(worker: MarkdownDependencyWorker, keys: string[]): Promise<void> {
   for (const key of keys) {
-    let seen = worker.gateCheckedAt(key) ?? 0;
-    let rechecks = 0;
-    await worker.waitFor(
-      `${QUIET_RECHECKS} gate re-checks of ${key}`,
-      () => {
-        const at = worker.gateCheckedAt(key) ?? 0;
-        if (at > seen) {
-          seen = at;
-          rechecks++;
-        }
-        return rechecks >= QUIET_RECHECKS ? true : undefined;
-      },
-      30_000,
-    );
+    for (let recheck = 1; recheck <= QUIET_RECHECKS; recheck++) {
+      const seen = worker.gateCheckedAt(key) ?? 0;
+      touch(worker, key);
+      await worker.waitFor(
+        `gate re-check ${recheck}/${QUIET_RECHECKS} of ${key}`,
+        () => ((worker.gateCheckedAt(key) ?? 0) > seen ? true : undefined),
+        30_000,
+      );
+    }
   }
   const branches = await worker.remoteBranches();
   const detail = diagnostics(worker, `remote branches: ${JSON.stringify(branches)}`);

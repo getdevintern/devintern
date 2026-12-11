@@ -18,7 +18,8 @@
  *
  * `context` is one of `{ kind: "run", runId: number, pr?: { repo, number } }`,
  * `{ kind: "pr", repo: string, number: number }`,
- * `{ kind: "automation", automationId: string }`, or `{ kind: "workspace" }`.
+ * `{ kind: "automation", automationId: string }`, `{ kind: "orchestrator" }`,
+ * `{ kind: "plan", planId: string, title: string }`, or `{ kind: "workspace" }`.
  * `contextPrefix` is the same thing as one line of text, ready for the server
  * to prepend to the turn's prompt.
  *
@@ -40,16 +41,19 @@ export type AssistantContext =
   | { kind: "run"; runId: number; pr?: PrRef; failed?: boolean }
   | { kind: "pr"; repo: string; number: number }
   | { kind: "automation"; automationId: string }
+  /** The Orchestrator tab's composer: the person wants a plan. */
+  | { kind: "orchestrator" }
+  | { kind: "plan"; planId: string; title: string }
   | { kind: "workspace" };
 
 /** A context that starts a page chat (about one run, PR or automation). */
-export type SubjectContext = Exclude<AssistantContext, { kind: "workspace" }>;
+export type SubjectContext = Extract<AssistantContext, { kind: "run" | "pr" | "automation" }>;
 
 /** Whether a context starts a page chat rather than a workspace chat. */
 export function isSubjectContext(
   context: AssistantContext | null | undefined,
 ): context is SubjectContext {
-  return context !== null && context !== undefined && context.kind !== "workspace";
+  return context?.kind === "run" || context?.kind === "pr" || context?.kind === "automation";
 }
 
 /** Metadata of a user message sent from the drawer. */
@@ -109,6 +113,10 @@ export function contextLabel(context: AssistantContext): string {
       return `PR ${context.repo}#${context.number}`;
     case "automation":
       return `Automation ${context.automationId}`;
+    case "orchestrator":
+      return "Orchestrator";
+    case "plan":
+      return `Plan: ${context.title}`;
     case "workspace":
       return "Workspace";
   }
@@ -160,6 +168,10 @@ function contextPrefix(context: AssistantContext): string {
       return `[Context: PR ${context.repo}#${context.number}]`;
     case "automation":
       return `[Context: automation ${context.automationId}]`;
+    case "orchestrator":
+      return "[Context: orchestrator]";
+    case "plan":
+      return `[Context: plan ${context.planId}, titled ${JSON.stringify(context.title)}]`;
     case "workspace":
       return "[Context: workspace]";
   }
@@ -220,6 +232,11 @@ export function messageContext(metadata: unknown): AssistantContext | null {
   }
   if (context.kind === "automation" && typeof context.automationId === "string") {
     return { kind: "automation", automationId: context.automationId };
+  }
+  if (context.kind === "orchestrator") return { kind: "orchestrator" };
+  if (context.kind === "plan" && typeof context.planId === "string") {
+    const title = typeof context.title === "string" ? context.title : context.planId;
+    return { kind: "plan", planId: context.planId, title };
   }
   if (context.kind === "workspace") return { kind: "workspace" };
   return null;

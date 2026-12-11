@@ -30,6 +30,7 @@ import type {
   NonInteractiveInitDeps,
 } from "../src/lib/init/worker-init-noninteractive";
 import { runWorkerSignInFollowUp } from "../src/lib/init/worker-sign-in-followup";
+import { COMPLETE_SIGN_IN_AFTER_FIX } from "../src/lib/observability/next-steps-text";
 import { gitCommitIdentityCheck } from "../src/lib/observability/git-identity-readiness";
 import type { WorkerDoctorDeps } from "../src/lib/observability/worker-readiness";
 import { loadWorkspaceConfig } from "../src/lib/workspace/config";
@@ -124,7 +125,7 @@ describe("parseNonInteractiveInitArgs", () => {
     expect(parsed).toMatchObject({ ok: false, json: true });
   });
 
-  test("--sign-in takes an OAuth provider or an email address", () => {
+  test("--sign-in takes an OAuth provider, email, or an email address", () => {
     expect(parseNonInteractiveInitArgs(["--sign-in", "github"])).toMatchObject({
       ok: true,
       args: { signIn: { method: "github" } },
@@ -137,12 +138,12 @@ describe("parseNonInteractiveInitArgs", () => {
       ok: true,
       args: { signIn: { method: "email", email: "me@acme.test" } },
     });
-    for (const bad of [
-      ["--sign-in", "email"],
-      ["--sign-in"],
-      ["--sign-in", "--json"],
-      ["--sign-in", "facebook"],
-    ]) {
+    // The email sign-in page asks for the address.
+    expect(parseNonInteractiveInitArgs(["--sign-in", "email"])).toMatchObject({
+      ok: true,
+      args: { signIn: { method: "email" } },
+    });
+    for (const bad of [["--sign-in"], ["--sign-in", "--json"], ["--sign-in", "facebook"]]) {
       const parsed = parseNonInteractiveInitArgs(bad);
       expect(parsed.ok).toBe(false);
       if (!parsed.ok) expect(parsed.error).toContain("--sign-in");
@@ -270,10 +271,19 @@ describe("runNonInteractiveWorkerInit", () => {
     expect(step?.message).toContain("no systemd user session is running (boom)");
   });
 
+  test("tasks already matching the query leave out try-first-task", async () => {
+    const report = await run(
+      { tracker: "jira", taskQuery: "project = APP", repoFromCwd: true },
+      { processEnv: { ...JIRA_ENV } },
+    );
+    expect(report.result).toBe("success");
+    expect(report.nextSteps.map((step) => step.id)).toEqual(["service", "connect"]);
+  });
+
   test("happy path: writes tracker, task_query, and repo, and every check passes", async () => {
     const report = await run(
       { tracker: "jira", taskQuery: "project = APP AND labels = ai", repoFromCwd: true },
-      { processEnv: { ...JIRA_ENV } },
+      { processEnv: { ...JIRA_ENV }, doctorOverrides: { dryRunQuery: async () => 0 } },
     );
     expect(report.error).toBeUndefined();
     expect(report.result).toBe("success");
@@ -297,7 +307,7 @@ describe("runNonInteractiveWorkerInit", () => {
     const byName = Object.fromEntries(report.checks.map((check) => [check.name, check.status]));
     expect(byName).toMatchObject({
       "tracker-auth": "pass",
-      query: "pass",
+      query: "warn",
       repo: "pass",
       entitlement: "pass",
     });
@@ -425,15 +435,16 @@ describe("runNonInteractiveWorkerInit", () => {
   test("a missing MARKDOWN_TASKS_DIR is named as the task folder with an absolute-path example", async () => {
     const markdown = await run({ tracker: "markdown" });
     expect(markdown.error).toBe(
-      "missing: --task-query, MARKDOWN_TASKS_DIR. Pass the flags, and set credentials in the " +
+      "missing: MARKDOWN_TASKS_DIR. Pass the flags, and set credentials in the " +
         "environment or in a file passed with --env-file <path> (mode 0600). MARKDOWN_TASKS_DIR " +
         "is the folder that holds the Markdown task files; set it to an absolute path, for " +
         "example MARKDOWN_TASKS_DIR=$PWD/tasks.",
     );
     expect(existsSync(workspaceDir)).toBe(false);
 
-    // Other trackers keep their wording.
-    const jira = await run({ tracker: "jira", taskQuery: "project = X" });
+    // Other trackers keep their wording. `noRelay`: with Jira sign-in available
+    // the token variables are not required, and this must not ask the hosted relay.
+    const jira = await run({ tracker: "jira", taskQuery: "project = X", noRelay: true });
     expect(jira.error).toBe(
       "missing: JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN. Pass the flags, and set credentials " +
         "in the environment or in a file passed with --env-file <path> (mode 0600).",
@@ -714,6 +725,7 @@ describe("runNonInteractiveWorkerInit", () => {
         method: "github" as const,
         url: "https://example.supabase.co/auth/v1/authorize?provider=github",
         redirectTo: "http://127.0.0.1:17865/auth/callback",
+        confirmationCode: "BCDF-GHJK",
         expiresAt: "2026-11-26T12:30:00.000Z",
       };
     };
@@ -832,7 +844,7 @@ describe("runNonInteractiveWorkerInit", () => {
       );
     });
 
-    test("--sign-in starts the sign-in and puts {url, method, expiresAt, complete} in the report", async () => {
+    test("--sign-in starts the sign-in and puts it, with its confirmation code, in the report", async () => {
       const calls: unknown[] = [];
       const report = await run(
         { tracker: "jira", taskQuery: "project = APP", signIn: { method: "github" } },
@@ -843,20 +855,19 @@ describe("runNonInteractiveWorkerInit", () => {
         },
       );
       expect(calls).toEqual([{ dir: workspaceDir, login: { method: "github" } }]);
-      const complete = `devintern worker login --workspace ${join(workspaceDir, "workspace.toml")} --complete '<address>'`;
+      const complete = `devintern worker login --workspace ${join(workspaceDir, "workspace.toml")} --complete`;
       expect(report.signIn).toEqual({
         url: "https://example.supabase.co/auth/v1/authorize?provider=github",
+        confirmationCode: "BCDF-GHJK",
         method: "github",
         expiresAt: "2026-11-26T12:30:00.000Z",
         complete,
       });
-      expect(Object.keys(JSON.parse(JSON.stringify(report)).signIn).sort()).toEqual([
-        "complete",
-        "expiresAt",
-        "method",
-        "url",
-      ]);
+      expect(Object.keys(JSON.parse(JSON.stringify(report)).signIn).sort()).toEqual(
+        ["complete", "confirmationCode", "expiresAt", "method", "url"].sort(),
+      );
       expect(report.result).toBe("action_required");
+      expect(report.nextSteps[0].message).toContain("if the page asks for a code, it is BCDF-GHJK");
       expect(report.nextSteps[0]).toMatchObject({
         id: "complete-sign-in",
         command: complete,
@@ -868,7 +879,10 @@ describe("runNonInteractiveWorkerInit", () => {
       );
       expect(text).toContain("https://example.supabase.co/auth/v1/authorize?provider=github");
       expect(text).toContain(complete);
-      expect(text).toContain("open the address above, then run");
+      expect(text).toContain("BCDF-GHJK");
+      expect(text).toContain(
+        "open the address above and sign in (if the page asks for a code, enter BCDF-GHJK), then run",
+      );
     });
 
     describe("--start and --no-relay", () => {
@@ -1013,7 +1027,7 @@ describe("runNonInteractiveWorkerInit", () => {
         expect(text).toContain("that also installs and starts the worker service");
         // The person-facing message keeps the relay and service note.
         expect(text).toContain(
-          "into this command on this host. It also pairs the relay and installs and starts the worker service",
+          "It waits until the sign-in is done. It also pairs the relay and installs and starts the worker service",
         );
       });
 
@@ -1085,7 +1099,7 @@ describe("runNonInteractiveWorkerInit", () => {
             startSignIn: fakeStart([]),
           },
         );
-        expect(report.signIn?.complete).toEndWith("--complete '<address>' --no-relay");
+        expect(report.signIn?.complete).toEndWith("--complete --no-relay");
         expect(loadWorkerStartIntent(workspaceDir)).toMatchObject({ relay: false });
         expect(report.nextSteps[0].message).not.toContain("pairs the relay");
 
@@ -1213,6 +1227,28 @@ describe("runNonInteractiveWorkerInit", () => {
         message: "Could not start the sign-in: network down",
       });
       expect(report.result).toBe("failure");
+    });
+
+    test("a failed run lists the fix before complete-sign-in, and keeps the signIn object", async () => {
+      const report = await run(
+        { tracker: "jira", taskQuery: "project = APP", signIn: { method: "github" } },
+        {
+          processEnv: { ...JIRA_ENV },
+          doctorOverrides: {
+            checkEntitlement: notSignedIn,
+            dryRunQuery: async () => Promise.reject(new Error("bad JQL")),
+          },
+          startSignIn: fakeStart([]),
+        },
+      );
+      expect(report.result).toBe("failure");
+      expect(report.signIn).toBeDefined();
+      const ids = report.nextSteps.map((step) => step.id);
+      expect(ids.at(-1)).toBe("complete-sign-in");
+      expect(ids[0]).not.toBe("complete-sign-in");
+      expect(report.nextSteps.at(-1)?.message).toStartWith(COMPLETE_SIGN_IN_AFTER_FIX);
+      const text = renderNonInteractiveReport(report).join("\n");
+      expect(text).toContain(COMPLETE_SIGN_IN_AFTER_FIX);
     });
 
     test("resultFor and initExitCode", () => {
@@ -1414,7 +1450,7 @@ describe("runNonInteractiveWorkerInit", () => {
 
     const updated = await run(
       { tracker: "jira", taskQuery: "project = APP", repoFromCwd: true, yes: true },
-      { processEnv: { ...JIRA_ENV } },
+      { processEnv: { ...JIRA_ENV }, doctorOverrides: { dryRunQuery: async () => 0 } },
     );
     expect(updated.result).toBe("success");
     const text = readFileSync(configPath, "utf8");

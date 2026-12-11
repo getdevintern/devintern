@@ -6,7 +6,7 @@
  */
 
 import { TrelloClient } from "@devintern/task-trackers";
-import type { TrelloAction, TrelloCardDetail } from "@devintern/task-trackers";
+import type { TrelloAction, TrelloCardDetail, PullRequestLink } from "@devintern/task-trackers";
 import type {
   Comment,
   DetailedRelatedIssue,
@@ -28,6 +28,7 @@ import {
   isAutomationFailureCommentText,
 } from "../shared/markdown-comment-formatter";
 import type { ClarityAssessmentLike } from "../shared/markdown-comment-formatter";
+import { resolveAttachmentPath } from "../shared/attachment-path";
 import { mkdirSync, writeFileSync } from "fs";
 import path from "path";
 
@@ -45,6 +46,8 @@ export function toTrelloCardKey(token: string): string | null {
   if (/^[A-Za-z0-9]{8}$/.test(token) && /\d/.test(token)) return token;
   return null;
 }
+
+const PULL_REQUEST_URL_REGEX = /\/(?:pull|merge_requests|pull-requests)\/\d+\/?$/;
 
 export class TrelloTaskTrackerClient implements TaskTrackerClient {
   private trelloClient: TrelloClient;
@@ -213,16 +216,21 @@ export class TrelloTaskTrackerClient implements TaskTrackerClient {
     const result = new Map<string, string>();
 
     for (const attachment of attachments) {
-      if (!attachment.url) continue;
+      // A linked pull request is a web page, not a file for the agent.
+      if (!attachment.url || PULL_REQUEST_URL_REGEX.test(attachment.url)) continue;
       try {
         const response = await fetch(attachment.url);
         if (!response.ok) continue;
         const buffer = await response.arrayBuffer();
-        const filename = attachment.name || path.basename(attachment.url);
-        const filePath = path.join(outputDir, filename);
+        const target = resolveAttachmentPath(
+          outputDir,
+          attachment.name,
+          path.basename(attachment.url),
+        );
+        if (!target) continue;
         mkdirSync(outputDir, { recursive: true });
-        writeFileSync(filePath, Buffer.from(buffer));
-        result.set(filename, filePath);
+        writeFileSync(target.filePath, Buffer.from(buffer));
+        result.set(target.filename, target.filePath);
       } catch {
         // Skip attachments that fail to download
       }
@@ -242,6 +250,10 @@ export class TrelloTaskTrackerClient implements TaskTrackerClient {
   // ------------------------------------------------------------------
   // Comments
   // ------------------------------------------------------------------
+
+  async linkPullRequest(taskKey: string, link: PullRequestLink): Promise<void> {
+    await this.trelloClient.linkPullRequest(taskKey, link);
+  }
 
   async postComment(taskKey: string, content: TaskTrackerCommentContent): Promise<void> {
     await this.trelloClient.postCardComment(taskKey, content.body);

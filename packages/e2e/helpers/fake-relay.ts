@@ -7,6 +7,8 @@
  * answered with `{ events: RelayEnvelope[], cursor: number }`, plus the
  * worker identity registration the worker makes at startup
  * (`POST /v1/worker/register`, and the `GET /v1/status` read that follows).
+ * With {@link FakeRelayOptions.accessToken} it also mints the relay token
+ * `devintern worker connect` asks for (`POST /v1/connect`, `issue-token`).
  *
  * Envelopes are published by the test with a monotonically increasing `seq`;
  * a request returns every buffered envelope whose `seq` is greater than the
@@ -14,8 +16,8 @@
  * published or {@link FakeRelayOptions.holdMs} elapses (a real relay holds up
  * to 25s; an immediate empty response would make the worker spin).
  *
- * The request log stores the cursor and whether the bearer token matched,
- * never the header value. The server binds `127.0.0.1:0` and never makes
+ * The request logs store the route, cursor, and whether the bearer token
+ * matched, never the header value. The server binds `127.0.0.1:0` and never makes
  * outbound requests.
  */
 
@@ -35,9 +37,15 @@ export interface FakeRelayEnvelope {
     change?: number;
     branch?: string;
     headSha?: string;
+    /** Linear agent session id (`task.delegated`, `task.prompted`). */
+    agentSession?: string;
   };
   deliveryId: string;
   ts: string;
+  /** `task.delegated`: Linear's agent guidance rules. */
+  guidance?: unknown;
+  /** `task.delegated`: Linear's formatted prompt context. */
+  promptContext?: unknown;
 }
 
 /** Code-host identity a v2 envelope carries (mirrors `RelayCodeHostIdentity`). */
@@ -85,6 +93,32 @@ export interface FakeRelayOptions {
   startAtHead?: boolean;
   /** Answer `POST /v1/worker/register` with 404, like a relay without worker identities. */
   legacy?: boolean;
+  /**
+   * Signed-in access token allowed to mint the relay token. Without it
+   * `/v1/connect` is an unexpected request.
+   */
+  accessToken?: string;
+  /**
+   * Answer `GET /v1/capabilities` with these flags (for example `jiraOAuth`).
+   * Without it the route is an unexpected request.
+   */
+  capabilities?: Record<string, boolean>;
+  /**
+   * Answer `POST /v1/connect` actions other than `issue-token` (the OAuth
+   * start, poll, token and registration actions). Returning undefined leaves
+   * the action rejected with 400. Needs {@link FakeRelayOptions.accessToken}.
+   */
+  connectActions?: (
+    action: string,
+    body: Record<string, unknown>,
+  ) => { status?: number; body: unknown } | undefined;
+}
+
+/** One received `GET /v1/status` or `POST /v1/connect`. */
+export interface FakeRelayAuthedRequest {
+  authorized: boolean;
+  /** HTTP status the fake answered with. */
+  status: number;
 }
 
 /** One received `POST /v1/worker/register`. */
@@ -112,6 +146,11 @@ export class FakeRelay {
   readonly unexpectedRequests: string[] = [];
   /** Worker identity registrations received. */
   readonly registrations: FakeRelayRegistration[] = [];
+  /** `METHOD /path` of every request received, expected or not. */
+  readonly received: string[] = [];
+  readonly statusRequests: FakeRelayAuthedRequest[] = [];
+  /** `POST /v1/connect` requests, with the `action` each asked for. */
+  readonly connectRequests: Array<FakeRelayAuthedRequest & { action: string | null }> = [];
   readonly url: string;
 
   private readonly server: ReturnType<typeof Bun.serve>;
@@ -126,12 +165,20 @@ export class FakeRelay {
   private readonly startAtHead: boolean;
   private readonly legacy: boolean;
   private identityCursor: number | null = null;
+  private readonly accessToken: string | undefined;
+  private readonly capabilities: Record<string, boolean> | undefined;
+  private readonly connectActions: FakeRelayOptions["connectActions"];
+  private statusOverrides: Record<string, unknown> = {};
+  private statusFailure: { status: number; error: string } | null = null;
 
   constructor(options: FakeRelayOptions) {
     this.token = options.token;
     this.holdMs = options.holdMs ?? 1_000;
     this.startAtHead = options.startAtHead ?? false;
     this.legacy = options.legacy ?? false;
+    this.accessToken = options.accessToken;
+    this.capabilities = options.capabilities;
+    this.connectActions = options.connectActions;
     this.server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -177,6 +224,38 @@ export class FakeRelay {
       ref: { task: input.task },
       deliveryId: input.deliveryId,
       ts: new Date().toISOString(),
+    };
+    this.envelopes.push(envelope);
+    this.wakeHolds();
+    return envelope;
+  }
+
+  /**
+   * Buffer one Linear agent-session envelope: `task.delegated` when an issue
+   * is delegated to the app, `task.prompted` for a user reply in the session.
+   *
+   * @returns The published envelope, with its assigned `seq`
+   */
+  publishAgentSessionEvent(input: {
+    eventType: "task.delegated" | "task.prompted";
+    task: string;
+    agentSession: string;
+    deliveryId: string;
+    team?: string;
+    guidance?: unknown;
+    promptContext?: unknown;
+  }): FakeRelayEnvelope {
+    const envelope: FakeRelayEnvelope = {
+      version: 1,
+      seq: this.nextSeq++,
+      source: "linear",
+      ...(input.team ? { team: input.team } : {}),
+      eventType: input.eventType,
+      ref: { task: input.task, agentSession: input.agentSession },
+      deliveryId: input.deliveryId,
+      ts: new Date().toISOString(),
+      ...(input.guidance === undefined ? {} : { guidance: input.guidance }),
+      ...(input.promptContext === undefined ? {} : { promptContext: input.promptContext }),
     };
     this.envelopes.push(envelope);
     this.wakeHolds();
@@ -232,6 +311,16 @@ export class FakeRelay {
     this.failureStatus = status;
   }
 
+  /** Replace top-level fields of the `/v1/status` body. */
+  scriptStatus(fields: Record<string, unknown>): void {
+    this.statusOverrides = fields;
+  }
+
+  /** Answer every later `/v1/status` with this error instead of a body. */
+  failStatus(status: number, error: string): void {
+    this.statusFailure = { status, error };
+  }
+
   /** Stop the server, releasing held polls first. */
   async cleanup(): Promise<void> {
     this.stop();
@@ -277,19 +366,60 @@ export class FakeRelay {
     });
   }
 
+  private handleStatus(request: Request): Response {
+    const authorized = request.headers.get("authorization") === `Bearer ${this.token}`;
+    const failure = authorized ? this.statusFailure : { status: 401, error: "unauthorized" };
+    this.statusRequests.push({ authorized, status: failure?.status ?? 200 });
+    if (failure) return Response.json({ error: failure.error }, { status: failure.status });
+    return Response.json({
+      customerId: "e2e-customer",
+      licenseSource: "e2e",
+      buffered: this.envelopes.length,
+      registrations: [],
+      worker: { workerId: FAKE_RELAY_WORKER_ID, label: "e2e", lastSeenAt: Date.now() },
+      ...this.statusOverrides,
+    });
+  }
+
+  private async handleConnect(request: Request): Promise<Response> {
+    const authorized = request.headers.get("authorization") === `Bearer ${this.accessToken}`;
+    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    const action = typeof body?.action === "string" ? body.action : null;
+    const scripted =
+      authorized && action && action !== "issue-token"
+        ? this.connectActions?.(action, body ?? {})
+        : undefined;
+    const status = !authorized
+      ? 401
+      : action === "issue-token"
+        ? 200
+        : scripted
+          ? (scripted.status ?? 200)
+          : 400;
+    this.connectRequests.push({ authorized, status, action });
+    if (scripted) return Response.json(scripted.body, { status });
+    if (status !== 200) return Response.json({ error: "rejected" }, { status });
+    return Response.json({
+      customerId: "e2e-customer",
+      licenseSource: "e2e",
+      relayToken: this.token,
+    });
+  }
+
   private async handle(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    this.received.push(`${request.method} ${url.pathname}`);
+    if (request.method === "GET" && url.pathname === "/v1/capabilities" && this.capabilities) {
+      return Response.json(this.capabilities);
+    }
+    if (request.method === "POST" && url.pathname === "/v1/connect" && this.accessToken) {
+      return this.handleConnect(request);
+    }
     if (request.method === "POST" && url.pathname === "/v1/worker/register" && !this.legacy) {
       return this.handleRegister(request);
     }
     if (request.method === "GET" && url.pathname === "/v1/status" && !this.legacy) {
-      return Response.json({
-        customerId: "e2e-customer",
-        licenseSource: "e2e",
-        buffered: this.envelopes.length,
-        registrations: [],
-        worker: { workerId: FAKE_RELAY_WORKER_ID, label: "e2e", lastSeenAt: Date.now() },
-      });
+      return this.handleStatus(request);
     }
     if (request.method === "POST" && url.pathname === "/v1/worker/register") {
       // A relay without worker identities: 404, which the worker tolerates.

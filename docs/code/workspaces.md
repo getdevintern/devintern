@@ -230,6 +230,8 @@ Secrets live in one owner-only `~/.devintern/.env`: tracker credentials, `GITHUB
 3. Inline `[repos.env]` values
 4. For team tasks: the team's `<TRACKER>_<TEAM>_<SETTING>` values from the shared `.env`, then its `env_file`, then `[teams.env]`
 
+An `AGENT_HARNESS` set in layers 2-4 also changes which agent runs; see [Per-repository harness](./agent-harness.md#per-repository-harness).
+
 Ad-hoc tasks (`devintern worker add`) and scheduled automations on a repo also get layer 4 when exactly one team is fixed to that repo with `repo = "<name>"`. `worker add --team <name>` picks the team explicitly, and is required when several teams are fixed to the repo. These runs keep the repo's `TASK_TRACKER` and `GITHUB_REPO`, so only the team's credentials apply. Because layer 4 sits above the repo layers, a namespaced team value such as `GITHUB_PLATFORM_TOKEN` replaces a `GITHUB_TOKEN` set in the repo's `env_file` or `[repos.env]` for that team's runs. An automation on a repo with several fixed teams uses layers 1-3 and logs a warning; set `env_file` on the `[[repos]]` entry to choose its credentials.
 
 For GitHub remotes, `GITHUB_REPO` is filled in from the remote URL. For GitLab remotes on your tracker instance, `GITLAB_PROJECT` is filled in with the project path (`group/sub/repo`): `gitlab.com` remotes while `GITLAB_BASE_URL` is unset or `gitlab.com`, and self-managed remotes when their host (or a `GITLAB_CODE_HOST_ALIASES` alias) matches `GITLAB_BASE_URL`. A `GITHUB_REPO` or `GITLAB_PROJECT` you set in any layer, including a team's, wins over the derived value. Polling and issue search still use the workspace or team `GITLAB_PROJECT`, so keep a centralized tracker project in the shared `.env`.
@@ -249,6 +251,7 @@ Most settings apply on reload, including repos, routing rules, queries, team `re
 - `[defaults].tracker` and tracker credentials in the workspace `.env`
 - `[worker.schedule]`
 - `[workspace].dashboard` and `dashboard_port`
+- `[dashboard]` `allowed_origins` and `tailscale_autodetect` (`[dashboard.access]` applies live)
 - `[workspace].mode`
 
 A reload that changes a restart-only setting is rejected as a whole.

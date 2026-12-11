@@ -1,4 +1,5 @@
 import { detectUsageLimit, reapTree, spawnAgent } from "@devintern/agent-harness";
+import { shouldEchoAgentOutput } from "../observability/child-output";
 import type { AgentHarness, SpawnAgentOptions } from "@devintern/agent-harness";
 
 type UsageLimit = ReturnType<typeof detectUsageLimit>;
@@ -12,7 +13,7 @@ type UsageLimit = ReturnType<typeof detectUsageLimit>;
  */
 export type AgentProcessExit =
   | { kind: "spawn_error"; error: NodeJS.ErrnoException }
-  | { kind: "timed_out"; timeoutMinutes: number }
+  | { kind: "timed_out"; timeoutMinutes: number; stdout: string; stderr: string }
   | { kind: "usage_limited"; usage: UsageLimit; stdout: string; stderr: string }
   | { kind: "exited"; code: number | null; stdout: string; stderr: string };
 
@@ -20,7 +21,12 @@ interface RunAgentProcessOptions {
   harness: Pick<AgentHarness, "displayName">;
   /** Kill the process tree after this many minutes. */
   timeoutMinutes: number;
-  /** Mirror the agent's stdout/stderr to this process's streams as it arrives. */
+  /** What the timeout message says timed out. Default `process`. */
+  activity?: string;
+  /**
+   * Mirror the agent's stdout/stderr to this process's streams as it arrives.
+   * Skipped in worker-forwarded children when the transcript goes to a harness log.
+   */
   echo?: boolean;
 }
 
@@ -45,7 +51,8 @@ export async function runAgentProcess(
   spawnOptions: SpawnAgentOptions,
   options: RunAgentProcessOptions,
 ): Promise<AgentProcessExit> {
-  const { harness, timeoutMinutes, echo = false } = options;
+  const { harness, timeoutMinutes, activity = "process" } = options;
+  const echo = (options.echo ?? false) && shouldEchoAgentOutput(spawnOptions.sink !== undefined);
   const { child, cleanup: sandboxCleanup } = await spawnAgent(spawnOptions);
 
   return new Promise<AgentProcessExit>((resolve) => {
@@ -74,7 +81,7 @@ export async function runAgentProcess(
       () => {
         timedOut = true;
         console.error(
-          `\n⏰ ${harness.displayName} process timed out after ${timeoutMinutes} minutes, killing...`,
+          `\n⏰ ${harness.displayName} ${activity} timed out after ${timeoutMinutes} minutes, killing...`,
         );
         reapTree(child, "SIGTERM");
         setTimeout(() => {
@@ -110,7 +117,7 @@ export async function runAgentProcess(
       clearTimeout(timeout);
       sandboxCleanup().catch(() => {});
       if (timedOut) {
-        settle({ kind: "timed_out", timeoutMinutes });
+        settle({ kind: "timed_out", timeoutMinutes, stdout, stderr });
         return;
       }
       const usage = usageLimit ?? detectUsageLimit(stdout, stderr);

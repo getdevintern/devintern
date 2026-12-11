@@ -27,9 +27,11 @@ import { evaluateDependencyGate } from "../dependencies/gate";
 import { overlayObservedPrState, prLookupKey } from "../dependencies/observed-pr-state";
 import { applyStackBase } from "../dependencies/stacked-base";
 import { getWorkerFailover } from "../worker/failover";
+import { runCompletionMessage } from "../worker/run-outcome-protocol";
+import type { RunOutcomeHint } from "../worker/run-outcome-protocol";
 import { rewriteInjectedTaskFile } from "./injected-enqueue";
 import { cleanExitFailureReason, queueFailureReason } from "./queue-failure-reason";
-import { settleCancelledClaim } from "./injected-cancel";
+import { settleCancelledAndLog } from "./injected-cancel";
 import type { CancelRequestMetadata } from "./injected-cancel";
 
 /**
@@ -91,7 +93,7 @@ export interface InjectedTaskAcquirerOptions {
   execute: (
     task: InjectedTask,
     queueClaim: string,
-    options?: { signal?: AbortSignal },
+    options?: { signal?: AbortSignal; onOutcome?: (outcome: RunOutcomeHint) => void },
   ) => Promise<TaskExecutionResult>;
   intervalSeconds: number;
   /**
@@ -130,6 +132,12 @@ export interface InjectedTaskAcquirerOptions {
    * exhausted but its harness is free. Defaults to the worker failover state.
    */
   harnessLimitedUntil?: (harness: string) => number | null;
+  /**
+   * State of an unpinned row's own repo/team harness chain: `undefined` when
+   * it follows the worker's chain (and {@link isPaused}), `null` when it can
+   * run, else when it can. Gated like a pin.
+   */
+  ownChainWait?: (task: InjectedTask) => number | null | undefined;
   /** Consecutive-deferral budget (defaults to {@link MAX_INJECTED_DEFERRALS}). */
   maxDeferrals?: number;
   /** Backoff after a deferral (defaults to {@link injectedDeferBackoffMs}). */
@@ -314,17 +322,18 @@ export class InjectedTaskAcquirer implements Acquirer {
     if (this.stopped || this.claiming || this.options.store.isClosed()) {
       return;
     }
-    // Exhausted harness chain: claim no unpinned row and log nothing until the
-    // pause ends. Rows pinned to a harness follow that harness's own window
-    // (below). The executor keeps its own pre-git guard for work that starts
-    // between this check and the run.
+    // Exhausted harness chain: claim no row that follows it and log nothing
+    // until the pause ends. Rows pinned to a harness, or whose repo/team names
+    // its own chain, follow those windows (below). The executor keeps its own
+    // pre-git guard for work that starts between this check and the run.
     const paused = this.isPaused();
-    if (paused && !this.options.store.hasPending({ pinnedOnly: true })) {
+    const heldByPause = paused ? this.rowsOnWorkerChain() : [];
+    if (paused && !this.options.store.hasPending({ excludeIds: heldByPause })) {
       return;
     }
     this.claiming = true;
     const executions: Promise<void>[] = [];
-    const excluded: number[] = [];
+    const excluded: number[] = [...heldByPause];
     const lookups: Promise<boolean>[] = [];
     try {
       // Dependency gate: rows still waiting on (or blocked by) a dependency
@@ -332,8 +341,8 @@ export class InjectedTaskAcquirer implements Acquirer {
       // and never touch the deferral budget. The gate is synchronous: code-host
       // lookups it needs start in the background (collected in `lookups`) so
       // a slow or hung host never holds the claim section.
-      // While paused only pinned rows are claimed; they are gated inline below
-      // so a paused drain makes no code-host lookups for rows it cannot run.
+      // While paused only rows with their own harness are claimed; they are
+      // gated inline below so a paused drain makes no code-host lookups for rows it cannot run.
       const ready = paused
         ? new Map<number, DependencyGateDecision>()
         : this.gatePendingDependencies(excluded, lookups);
@@ -345,22 +354,13 @@ export class InjectedTaskAcquirer implements Acquirer {
         if (this.options.store.isClosed()) {
           break;
         }
-        const task = this.options.store.claimNext(excluded, this.now(), paused);
+        const task = this.options.store.claimNext(excluded, this.now());
         if (!task) {
           break;
         }
         // Avoid re-claiming a row we requeue in this same drain.
         excluded.push(task.id);
-        const pinned = task.agent?.harness;
-        const limitedUntil = pinned ? this.harnessLimitedUntil(pinned) : null;
-        if (limitedUntil !== null) {
-          this.options.store.requeue(task.id, limitedUntil);
-          console.log(
-            `⏳ [${this.name}] ${task.taskKey} waits for ${pinned}'s usage limit to reset ` +
-              `(${new Date(limitedUntil).toISOString()})`,
-          );
-          continue;
-        }
+        if (this.holdForOwnHarness(task)) continue;
         let decision = ready.get(task.id);
         if (task.dependsOn.length > 0 && !decision) {
           // Enqueued after the gate pass above: gate it now.
@@ -604,6 +604,30 @@ export class InjectedTaskAcquirer implements Acquirer {
     return this.options.isPaused?.() ?? getWorkerFailover()?.allExhausted() ?? false;
   }
 
+  /** Pending rows that run on the worker's chain (no pin, no repo/team chain). */
+  private rowsOnWorkerChain(): number[] {
+    return this.options.store
+      .listPending(-1)
+      .filter((task) => !task.agent?.harness && this.options.ownChainWait?.(task) === undefined)
+      .map((task) => task.id);
+  }
+
+  /** Requeue a claimed row while its pinned harness or own chain cannot run. */
+  private holdForOwnHarness(task: InjectedTask): boolean {
+    const pinned = task.agent?.harness;
+    const until = pinned
+      ? this.harnessLimitedUntil(pinned)
+      : (this.options.ownChainWait?.(task) ?? null);
+    if (until === null) return false;
+    this.options.store.requeue(task.id, until);
+    console.log(
+      `⏳ [${this.name}] ${task.taskKey} waits ` +
+        (pinned ? `for ${pinned}'s usage limit to reset ` : "for its repo's agent harness ") +
+        `(${new Date(until).toISOString()})`,
+    );
+    return true;
+  }
+
   /** Window end for a pinned harness's usage limit, or `null` when it can run. */
   private harnessLimitedUntil(harness: string): number | null {
     const gate = this.options.harnessLimitedUntil;
@@ -678,12 +702,22 @@ export class InjectedTaskAcquirer implements Acquirer {
     }
     console.log(`📥 [${this.name}] running ${task.taskKey} → ${task.repo}`);
     try {
-      const result = await execute(task, queueClaim, { signal: controller.signal });
+      let recorded: RunOutcomeHint | undefined;
+      const result = await execute(task, queueClaim, {
+        signal: controller.signal,
+        onOutcome: (outcome) => {
+          recorded = outcome;
+        },
+      });
       if (store.isClosed()) {
         return;
       }
       if (running.cancellation) {
-        this.settleCancelled(task, running.cancellation, result, queueClaim);
+        settleCancelledAndLog(this.name, this.options.store, task, running.cancellation, {
+          runDbPath: this.options.runDbPath,
+          queueClaim,
+          exitedCleanly: result === true,
+        });
         return;
       }
       if (result === true) {
@@ -692,6 +726,9 @@ export class InjectedTaskAcquirer implements Acquirer {
         const failure = cleanExitFailureReason(this.options.runDbPath, queueClaim);
         if (failure === undefined) {
           store.finish(task.id, "done");
+          if (recorded?.status === "escalated") {
+            console.log(runCompletionMessage(this.name, true, recorded, `${task.taskKey} `));
+          }
         } else {
           store.finish(task.id, "failed", failure);
           console.error(`❌ [${this.name}] ${task.taskKey} failed: ${failure}`);
@@ -728,7 +765,11 @@ export class InjectedTaskAcquirer implements Acquirer {
       // that runs after the abort). Settlement must still be `cancelled`, never
       // `failed`, because the operator asked for the stop.
       if (running.cancellation) {
-        this.settleCancelled(task, running.cancellation, false, queueClaim);
+        settleCancelledAndLog(this.name, store, task, running.cancellation, {
+          runDbPath: this.options.runDbPath,
+          queueClaim,
+          exitedCleanly: false,
+        });
         return;
       }
       // Fallback for an executor that throws on a drain (rather than reporting
@@ -748,28 +789,6 @@ export class InjectedTaskAcquirer implements Acquirer {
       if (verbose && !store.isClosed()) {
         console.log(`   [${this.name}] ${task.taskKey} settled`);
       }
-    }
-  }
-
-  /** Settle a cancelled claim; a run that already succeeded stays `done`. */
-  private settleCancelled(
-    task: InjectedTask,
-    cancellation: CancelRequestMetadata,
-    result: TaskExecutionResult,
-    queueClaim: string,
-  ): void {
-    const { store, runDbPath } = this.options;
-    const settled = settleCancelledClaim(store, task, cancellation, {
-      runDbPath,
-      queueClaim,
-      exitedCleanly: result === true,
-    });
-    if (settled === "done") {
-      console.log(
-        `✅ [${this.name}] ${task.taskKey} finished before the cancel took effect; kept as done`,
-      );
-    } else if (settled === "cancelled") {
-      console.log(`⛔ [${this.name}] ${task.taskKey} cancelled`);
     }
   }
 }

@@ -29,10 +29,16 @@ export interface PendingLogin {
   method: LoginMethod;
   /** Address the sign-in link was sent to (email only). */
   email?: string;
-  /** Redirect address the browser lands on (`http://127.0.0.1:<port>/auth/callback`). */
+  /**
+   * Redirect address the browser lands on:
+   * `https://devintern.com/auth/cli-callback?id=<id>&confirm=<hash>`,
+   * or `http://127.0.0.1:<port>/auth/callback` for a sign-in an older CLI started.
+   */
   redirectTo: string;
-  /** Sign-in address that was shown (OAuth only), so a repeated start can show it again. */
+  /** Sign-in address that was shown, so a repeated start can show it again. */
   url?: string;
+  /** Code the person types in the browser; absent for a sign-in an older CLI started. */
+  confirmationCode?: string;
   /** Supabase storage value for the PKCE code verifier. */
   codeVerifier: string;
   createdAt: string;
@@ -48,6 +54,7 @@ export type PendingLoginErrorCode =
   | "bad-address"
   | "mismatch"
   | "oauth-error"
+  | "not-finished"
   | "exchange-failed";
 
 /** Error from {@link readPendingLogin} or completing a pending sign-in. */
@@ -97,7 +104,8 @@ export function parsePendingLogin(text: string): PendingLogin | null {
     return null;
   }
   if (!isRecord(raw) || raw.version !== PENDING_LOGIN_VERSION) return null;
-  const { method, email, redirectTo, url, codeVerifier, createdAt, expiresAt } = raw;
+  const { method, email, redirectTo, url, confirmationCode, codeVerifier, createdAt, expiresAt } =
+    raw;
   if (
     !isLoginMethod(method) ||
     typeof redirectTo !== "string" ||
@@ -107,7 +115,8 @@ export function parsePendingLogin(text: string): PendingLogin | null {
     !isTimestamp(createdAt) ||
     !isTimestamp(expiresAt) ||
     (email !== undefined && typeof email !== "string") ||
-    (url !== undefined && typeof url !== "string")
+    (url !== undefined && typeof url !== "string") ||
+    (confirmationCode !== undefined && typeof confirmationCode !== "string")
   ) {
     return null;
   }
@@ -117,6 +126,7 @@ export function parsePendingLogin(text: string): PendingLogin | null {
     ...(email ? { email } : {}),
     redirectTo,
     ...(url ? { url } : {}),
+    ...(confirmationCode ? { confirmationCode } : {}),
     codeVerifier,
     createdAt,
     expiresAt,
@@ -203,7 +213,8 @@ export async function readPendingLogin(
 
 /**
  * Check that a pasted address belongs to this pending sign-in: a full address
- * must point at the same `127.0.0.1` port and path the sign-in redirected to.
+ * must point at the same page the sign-in redirected to, with the same
+ * hand-off id when it has one.
  * A bare query string (`code=...`) is accepted as is.
  *
  * @param input - Pasted text.
@@ -221,7 +232,11 @@ export function pastedAddressMismatch(input: string, pending: PendingLogin): str
   } catch {
     return null;
   }
-  if (pasted.origin === expected.origin && pasted.pathname === expected.pathname) return null;
+  const expectedId = expected.searchParams.get("id");
+  const sameId = !expectedId || pasted.searchParams.get("id") === expectedId;
+  if (pasted.origin === expected.origin && pasted.pathname === expected.pathname && sameId) {
+    return null;
+  }
   return (
     `That address (${pasted.origin}${pasted.pathname}) is not from the sign-in waiting on this host, ` +
     `which ends on ${pending.redirectTo}. Paste the address from the latest sign-in link.`

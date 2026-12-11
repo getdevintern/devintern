@@ -1,9 +1,10 @@
-import { mkdirSync, unlinkSync } from "fs";
+import { appendFileSync, mkdirSync, unlinkSync } from "fs";
 import { basename, join } from "path";
+import { resolveJiraSiteUrl } from "../trackers/jira/auth";
 import { UsageLimitError } from "@devintern/agent-harness";
 import { isMarkdownFilePath } from "@devintern/task-trackers";
 import { runAnalysisWithFallback } from "../agent/analysis-mode";
-import { runClarityCheck } from "../agent/clarity";
+import { postClarityComment, runClarityCheck } from "../agent/clarity";
 import { resolveExecutionPreferences } from "../agent/execution-preferences";
 import type { EffectiveExecutionPreferences } from "../agent/execution-preferences";
 import type { readImplementationReport } from "../agent/implementation-report";
@@ -12,6 +13,17 @@ import { resolveAgentEffort, resolveAgentModel } from "../agent/model";
 import { getAgentRuntimeOverrides, setAgentRuntimeOverrides } from "../agent/runtime-overrides";
 import type { AgentRuntimeOverrides } from "../agent/runtime-overrides";
 import { runAgentHarness } from "../agent/run-harness";
+import {
+  delegatedRunContext,
+  reportAgentSessionChecking,
+  reportAgentSessionNeedsDetails,
+  reportAgentSessionRunStarted,
+  reportAgentSessionStarted,
+} from "./agent-session-report";
+import { appendLinearGuidance } from "./linear-guidance";
+import { confidentialPromptSection, isConfidentialTask } from "./confidential";
+import { moveToInProgress } from "./in-progress-transition";
+import { isShuttingDown } from "../cli/shutdown-state";
 import { runContext } from "../cli/context";
 import { GitHubAppAuth } from "../code-host/github/app-auth";
 import { resolveOutputDir } from "../config/output-dir";
@@ -106,11 +118,12 @@ async function runFeasibilityCheck(input: FeasibilityCheckInput): Promise<void> 
   TaskFormatter.saveClarityAssessment(
     taskDetails,
     clarityInputFile,
-    process.env.JIRA_BASE_URL,
+    resolveJiraSiteUrl(process.env),
     attachmentMap,
   );
 
   const feasibilityStartedAt = Date.now();
+  await reportAgentSessionChecking();
   try {
     const assessment = await runAnalysisWithFallback(resolvedAgent.harness, 10, (runOptions) =>
       runClarityCheck(
@@ -135,6 +148,9 @@ async function runFeasibilityCheck(input: FeasibilityCheckInput): Promise<void> 
           `\n⚠️  Task ${workflowKey} failed clarity assessment but continuing with batch processing...`,
         );
       } else {
+        if (!(await reportAgentSessionNeedsDetails(assessment)) && !options.skipComments) {
+          await postClarityComment(tracker, workflowKey, assessment);
+        }
         await finishTaskRun("abandoned", "failed feasibility assessment", {
           failure: { outcomeClass: "agent", stage: "feasibility" },
         });
@@ -232,7 +248,8 @@ async function runImplementation(input: ImplementationInput): Promise<void> {
 
   console.log(`\n🤖 Running ${resolvedAgent.harness.displayName} with task details...`);
   const implementationStartedAt = Date.now();
-  await runAgentHarness({
+  await reportAgentSessionStarted();
+  const haltReason = await runAgentHarness({
     taskFile: outputFile,
     harness: resolvedAgent.harness,
     executablePath: resolvedAgent.path,
@@ -283,30 +300,42 @@ async function runImplementation(input: ImplementationInput): Promise<void> {
     workflowKey,
     taskDir,
     incomplete: implementationIncomplete,
+    haltReason,
     outcome,
   });
 }
 
 /**
- * Finish the run record after the agent session and clear the active task
- * context: mark a markdown task Done only on success, record the ticket as
- * actioned, and end the run with the disposition from the agent's outcome
- * marker and any PR delivery failure the harness left on
- * `runContext.activeTaskContext`. Exported for pipeline-level tests.
+ * Mark a markdown task actioned, re-reading the file this run read: ad-hoc and
+ * automation task files live outside `MARKDOWN_TASKS_DIR`, where the key alone
+ * does not resolve.
  */
-export async function settleImplementationRun(input: {
-  tracker: TaskTrackerClient;
-  task: ImplementationInput["task"];
-  workflowKey: string;
-  taskDir: string;
-  incomplete: boolean;
-  outcome: ReturnType<typeof readImplementationReport>["outcome"];
-}): Promise<void> {
-  const { tracker, task, workflowKey, taskDir, outcome } = input;
-  // The in-memory halt flag backs up the incomplete-summary file, which may
-  // have failed to write.
-  const implementationIncomplete =
-    input.incomplete || runContext.activeTaskContext?.deliveryHalt !== undefined;
+async function recordMarkdownTaskActioned(
+  tracker: TaskTrackerClient,
+  task: ImplementationInput["task"],
+  taskKey: string,
+): Promise<void> {
+  const workerState = new WorkerState();
+  try {
+    await recordTaskActioned({
+      workerState,
+      source: actionedSourceKeyFromEnv(),
+      tracker,
+      taskKey,
+      rereadRef: (task.raw as MarkdownTaskRaw | undefined)?.filePath,
+      fallbackTask: task,
+    });
+  } finally {
+    workerState.close();
+  }
+}
+
+/**
+ * The run's disposition when delivery was not halted.
+ *
+ * @param outcome - The agent's outcome marker, when it wrote one
+ */
+function settledRunDisposition(outcome: ReturnType<typeof readImplementationReport>["outcome"]) {
   // The agent's own outcome marker decides between success and escalation
   // for a clean run, and a requested PR that failed after the push turns it
   // into a failure. Resolve it before any tracker transition so a blocked or
@@ -326,23 +355,64 @@ export async function settleImplementationRun(input: {
       : { status: "succeeded", reason: noopDeliveryReason },
     runContext.activeTaskContext?.prDeliveryFailure?.message,
   );
+  return disposition;
+}
+
+/**
+ * Finish the run record after the agent session and clear the active task
+ * context: mark a markdown task Done only on success, record a delivered
+ * ticket (or a halted markdown task) as actioned, and end the run with the disposition from the agent's outcome
+ * marker and any PR delivery failure the harness left on
+ * `runContext.activeTaskContext`. Exported for pipeline-level tests.
+ */
+export async function settleImplementationRun(input: {
+  tracker: TaskTrackerClient;
+  task: ImplementationInput["task"];
+  workflowKey: string;
+  taskDir: string;
+  incomplete: boolean;
+  /** Why the agent session stopped before delivery, when it did. */
+  haltReason?: string;
+  outcome: ReturnType<typeof readImplementationReport>["outcome"];
+}): Promise<void> {
+  const { tracker, task, workflowKey, taskDir, haltReason, outcome } = input;
+  // The in-memory halt flag backs up the incomplete-summary file, which may
+  // have failed to write.
+  const implementationIncomplete =
+    input.incomplete ||
+    haltReason !== undefined ||
+    runContext.activeTaskContext?.deliveryHalt !== undefined;
+  const disposition = settledRunDisposition(outcome);
+  // A closed stacked base escalates even without the incomplete summary (skipped during shutdown).
+  const stackBlocked = runContext.activeTaskContext?.stackBlocked;
+  // A stopped or interrupted run never settles as delivered: a halted step
+  // (verification) can still resolve to here. As in `handleTaskFailure`, the
+  // shutdown handler reports and exits; returning would race its exit.
+  if (isShuttingDown() && !implementationIncomplete && !stackBlocked) {
+    return new Promise<never>(() => {});
+  }
   if (
     isMarkdownTaskTracker(tracker) &&
     disposition.status === "succeeded" &&
-    !implementationIncomplete
+    !implementationIncomplete &&
+    !runContext.activeTaskContext?.hasRemainingWork
   ) {
     await tracker.markDoneIfSuccessful(workflowKey, taskDir);
   }
-  // A closed stacked base escalates even without the incomplete summary (skipped during shutdown).
-  const stackBlocked = runContext.activeTaskContext?.stackBlocked;
   if (implementationIncomplete || stackBlocked) {
+    // Markdown tasks have no retry gate, and the run's own In Progress write
+    // changes the file's stamp: without a marker a query that ignores status
+    // re-runs a halted task on every poll.
+    if (haltReason !== undefined && isMarkdownTaskTracker(tracker)) {
+      await recordMarkdownTaskActioned(tracker, task, workflowKey);
+    }
     // Default classes for this path; a failure noted where it happened (the
     // verify machinery, a push) wins and names its stage and cause instead.
     await finishUnfinishedRun(
       "escalated",
       stackBlocked
         ? `implementation handed back to a human: ${stackBlocked}`
-        : "implementation incomplete; handed back to a human",
+        : (haltReason ?? "implementation incomplete; handed back to a human"),
       stackBlocked
         ? { outcomeClass: "review_hold", stage: "stack_base" }
         : { outcomeClass: "agent", stage: "implementation" },
@@ -352,18 +422,7 @@ export async function settleImplementationRun(input: {
     // no-op for them; record the file (Done, or left open when blocked) as
     // actioned here so a sweep does not re-implement it until the file changes.
     if (isMarkdownTaskTracker(tracker)) {
-      const workerState = new WorkerState();
-      try {
-        await recordTaskActioned({
-          workerState,
-          source: actionedSourceKeyFromEnv(),
-          tracker,
-          taskKey: workflowKey,
-          fallbackTask: task,
-        });
-      } finally {
-        workerState.close();
-      }
+      await recordMarkdownTaskActioned(tracker, task, workflowKey);
     } else {
       await recordActionedWithoutPr({
         tracker,
@@ -460,7 +519,9 @@ async function prepareTask(input: {
     taskKey: workflowKey,
     tracker,
     projectKey,
+    summary: task.summary,
     movedToInProgress: false,
+    confidential: isConfidentialTask(task),
   };
 
   // Fetch comments before the retry gate: a new comment since the last
@@ -501,6 +562,7 @@ async function prepareTask(input: {
     ticketUrl:
       markdownInput || scheduledAutomationId ? undefined : buildTicketUrl(trackerName, workflowKey),
   });
+  await reportAgentSessionRunStarted();
 
   if (!isMarkdownTaskTracker(tracker)) {
     console.log("🔗 Extracting linked resources...");
@@ -910,11 +972,15 @@ async function materializeTaskPrompt(input: {
     TaskFormatter.saveFormattedTask(
       taskDetails,
       outputFile,
-      process.env.JIRA_BASE_URL!,
+      resolveJiraSiteUrl(process.env)!,
       attachmentMap,
       undefined,
       retryContext,
     );
+  }
+  appendLinearGuidance(outputFile, delegatedRunContext());
+  if (isConfidentialTask(task)) {
+    appendFileSync(outputFile, confidentialPromptSection(workflowKey), "utf8");
   }
   return { taskDir, outputFile, attachmentMap };
 }
@@ -1032,23 +1098,13 @@ async function transitionToInProgress(input: {
       }
     }
   } else if (!options.skipComments) {
-    const inProgressStatus = getInProgressStatusForProject(projectKey, projectSettings);
-    if (inProgressStatus && inProgressStatus.trim()) {
-      try {
-        console.log(`\n🔄 Transitioning ${workflowKey} to '${inProgressStatus}'...`);
-        await tracker.transitionStatus(workflowKey, inProgressStatus.trim());
-        console.log(`✅ Task moved to '${inProgressStatus}'`);
-        if (runContext.activeTaskContext && runContext.activeTaskContext.taskKey === workflowKey) {
-          runContext.activeTaskContext.movedToInProgress = true;
-        }
-      } catch (statusError) {
-        console.warn(
-          `⚠️  Failed to transition task to '${inProgressStatus}': ${
-            (statusError as Error).message
-          }`,
-        );
-        console.log("   Continuing with task processing...");
-      }
+    const moved = await moveToInProgress({
+      tracker,
+      taskKey: workflowKey,
+      configuredStatus: getInProgressStatusForProject(projectKey, projectSettings),
+    });
+    if (moved && runContext.activeTaskContext?.taskKey === workflowKey) {
+      runContext.activeTaskContext.movedToInProgress = true;
     }
   }
 }
@@ -1203,6 +1259,9 @@ export async function processSingleTask(
       stackBase?.branch,
     );
     recordConfirmedStackBase(taskKey, stackBase, effectiveTargetBranch);
+    if (runContext.activeTaskContext) {
+      runContext.activeTaskContext.targetBranch = effectiveTargetBranch;
+    }
     // Before the prompt and PR body are built, so neither claims a dropped stack.
     dropUnusedStackBase(stackBase, effectiveTargetBranch, taskDetails);
 

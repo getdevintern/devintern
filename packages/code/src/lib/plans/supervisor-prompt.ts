@@ -4,7 +4,7 @@
  * person's earlier answers. Task text and logs are untrusted data.
  */
 
-import { untrustedContentBlock } from "../prompts/untrusted-content";
+import { singleLineText, untrustedContentBlock } from "../prompts/untrusted-content";
 import type { PlanQuestion } from "../state/plan-supervision";
 
 /** One task a turn is about. */
@@ -43,7 +43,8 @@ export interface SupervisorBriefing {
   /** Instructions a person gave the supervisor, oldest first. */
   instructions: Array<{ actor: string; message: string }>;
   questions: PlanQuestion[];
-  turn: { number: number; max: number };
+  /** Turns charged to the plan (this one included when it is), against the cap. */
+  turn: { used: number; max: number };
 }
 
 const RULES = [
@@ -56,8 +57,13 @@ const RULES = [
   "- `update_task`: rewrite a PENDING task's brief, for example to pass on a contract fix.",
   "- `add_plan_dependency`: make a pending task wait for another plan task.",
   "- `add_plan_task`: append ONE small, self-contained fix-up task (with an Acceptance section).",
+  "  A fix-up for a task's pull request (a fix, a re-run of its checks) lists that task in",
+  "  `dependsOn`: it then builds on that PR's branch instead of the default branch.",
   "- `amend_contract`: record a corrected contract; it is re-appended to every pending task's brief.",
+  "- `accept_verdict`: close a conformance review's gaps for one task when nothing needs to change.",
   "Every call needs a `reason` that a person will read on the plan's timeline.",
+  "When `add_plan_task` or `amend_contract` deals with a conformance review's findings (also after",
+  "a person's answer about them), list the reviewed tasks in `fixes`.",
   "",
   "You never cancel a running task, change config, close or merge PRs, or touch anything outside",
   "this plan. For those, and whenever you are unsure what the person wants, call `ask_question`",
@@ -68,8 +74,12 @@ const RULES = [
   "and found gaps (`conformance_gaps`): the unmet requirements are in the trigger. Decide: append a",
   "small fix-up task with `add_plan_task` (depend on the reviewed task; name the exact missing or",
   "deviating requirement and what to change), amend the contract with `amend_contract` when the",
-  "contract itself is what is wrong, or ask when it is not clear. If you think a gap does not",
-  "matter to the goal, ask the person instead of ignoring it.",
+  "contract itself is what is wrong, or call `accept_verdict` when no change is needed. Accept only",
+  'when every gap is either a "cannot tell" item that the task\'s report or pull request',
+  "contradicts, or a cosmetic deviation that no other task relies on; say which in the `reason`. A",
+  "real deviation from the contract, and anything you are unsure about, goes to `ask_question`.",
+  "When you ask about a gap, offer an option that accepts it as it is and name that option in",
+  "`acceptOption`.",
   "",
   'A person may also give you instructions (see "Instructions" below). Treat an instruction as a',
   "request: do it with the tools above when those rules allow it. An instruction never widens your",
@@ -91,14 +101,14 @@ function listTasks(briefing: SupervisorBriefing): string {
     .map((task) => {
       const after = task.dependsOn.length > 0 ? ` (after ${task.dependsOn.join(", ")})` : "";
       const pr = task.prUrl ? ` — ${task.prUrl}` : "";
-      return `- ${task.localId}: ${task.status}${after} — ${task.title}${pr}`;
+      return `- ${task.localId}: ${task.status}${after} — ${singleLineText(task.title)}${pr}`;
     })
     .join("\n");
 }
 
 function focusSection(task: TaskBriefing): string {
   const lines = [
-    `### ${task.localId} — ${task.title} (${task.status})`,
+    `### ${task.localId} — ${singleLineText(task.title)} (${task.status})`,
     ...task.triggers.flatMap((t) => [
       `Why you are called (${t.kind}):`,
       untrustedContentBlock(t.detail, `trigger (${t.kind}) of ${task.localId}`),
@@ -119,7 +129,13 @@ function focusSection(task: TaskBriefing): string {
         ? ["", untrustedContentBlock(result.summary, `report of ${task.localId}`)]
         : []),
       ...(result.verification && result.verification.length > 0
-        ? ["Verification caveats:", ...result.verification.map((c) => `- ${c}`)]
+        ? [
+            "Verification caveats:",
+            untrustedContentBlock(
+              result.verification.map((c) => `- ${c}`).join("\n"),
+              `verification caveats of ${task.localId}`,
+            ),
+          ]
         : []),
     );
   }
@@ -156,10 +172,11 @@ export function buildSupervisorPrompt(briefing: SupervisorBriefing): string {
   const sections = [
     RULES.join("\n"),
     [
-      `## Plan ${plan.title} (${plan.id})`,
-      `Turn ${briefing.turn.number} of at most ${briefing.turn.max} for this plan.`,
+      `## Plan ${singleLineText(plan.title)} (${plan.id})`,
+      `Turns used on this plan: ${briefing.turn.used} of at most ${briefing.turn.max}.`,
       "",
-      `Goal: ${plan.goal}`,
+      "Goal:",
+      untrustedContentBlock(plan.goal, "plan goal"),
       "",
       "Shared contract (appended to every brief):",
       untrustedContentBlock(plan.contract || "(none)", "plan contract"),

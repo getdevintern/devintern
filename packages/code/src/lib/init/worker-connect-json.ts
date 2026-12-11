@@ -6,14 +6,22 @@
 import { OTHER_LOGIN_METHODS } from "../account/worker-pilot";
 import { pairingNextUrl } from "../relay/github-pairing";
 import type { ConnectOutcome } from "../relay/connect";
+import type { RelayRegistrationRef } from "../relay/state";
 import { takeoverCommand } from "../relay/worker-identity";
+import type { JiraConnectMode, LinearConnectMode } from "../relay/worker-identity";
+import { describeJiraOutcome } from "./worker-connect-json-jira";
 import type { SentryMonitorReport } from "./worker-sentry-noninteractive";
 
 export const CONNECT_JSON_SCHEMA = "devintern.worker-connect";
 export const CONNECT_JSON_VERSION = 1;
 
-/** `connected` and `pending` exit 0, `action_required` exits 2, `failure` exits 1. */
-export type ConnectJsonResult = "connected" | "pending" | "action_required" | "failure";
+/** `connected`, `disconnected` and `pending` exit 0, `action_required` exits 2, `failure` exits 1. */
+export type ConnectJsonResult =
+  | "connected"
+  | "disconnected"
+  | "pending"
+  | "action_required"
+  | "failure";
 
 /**
  * One step, the shared next-step shape (`id`, `message`, `command`): `command`
@@ -61,6 +69,14 @@ export interface ConnectTargetJson {
   repos?: string[];
   relayUrl?: string;
   pairing?: ConnectPairingJson;
+  /** Jira: the Atlassian site that was connected. */
+  site?: { url: string; name: string; cloudId?: string };
+  /** Jira: the Atlassian account that authorized; actions appear as it. */
+  account?: { id: string; name: string };
+  /** Jira: which credential serves the connection. */
+  credential?: { kind: "oauth" | "api-token" };
+  /** Linear or Jira OAuth authorization that is not finished yet. */
+  authorization?: { state: "pending"; authorizeUrl: string; expiresAt: string };
   monitors?: SentryMonitorReport[];
   warnings?: string[];
   /** Flags or variables that were not supplied. */
@@ -107,12 +123,66 @@ export interface TargetDocumentInput {
   workspaceSuffix: string;
   /** Relay worker id after the run, when registered. */
   workerId?: string;
+  /** How to repeat `connect linear` for a team, for its takeover step. */
+  linearMode?: (team: string | undefined) => LinearConnectMode;
+  /** The same for `connect jira`. */
+  jiraMode?: (team: string | undefined) => JiraConnectMode;
 }
 
 /** Describe what one connect target did. */
 export function buildTargetDocument(input: TargetDocumentInput): ConnectTargetJson {
-  const doc = describeTarget(input);
-  return input.workerId ? { ...doc, workerId: input.workerId } : doc;
+  const linear = input.outcomes.find((outcome) => outcome.kind === "linear_pending");
+  const doc =
+    linear?.kind === "linear_pending"
+      ? describeLinearPending(linear, input.workspaceSuffix)
+      : (describeJiraOutcome(input.outcomes, input.workspaceSuffix) ?? describeTarget(input));
+  const fallback = input.outcomes.find(
+    (outcome) =>
+      outcome.kind === "linear_api_key_fallback" || outcome.kind === "jira_api_token_fallback",
+  );
+  return {
+    ...doc,
+    ...(fallback &&
+    (fallback.kind === "linear_api_key_fallback" || fallback.kind === "jira_api_token_fallback")
+      ? { warnings: [fallback.notice] }
+      : {}),
+    ...(input.workerId ? { workerId: input.workerId } : {}),
+  };
+}
+
+function describeLinearPending(
+  outcome: Extract<ConnectOutcome, { kind: "linear_pending" }>,
+  workspaceSuffix: string,
+): ConnectTargetJson {
+  const team = outcome.team ? ` --team ${outcome.team}` : "";
+  return {
+    target: outcome.target,
+    result: outcome.actionRequired ? "action_required" : "pending",
+    authorization: {
+      state: "pending",
+      authorizeUrl: outcome.authorizeUrl,
+      expiresAt: new Date(outcome.expiresAt).toISOString(),
+    },
+    nextSteps: [
+      {
+        id: "linear_authorize",
+        message:
+          'A Linear workspace admin opens the url, approves DevIntern in Linear, then clicks "Connect Linear" on the DevIntern page; then run the command to finish',
+        command: `devintern worker connect linear${team} --status --json${workspaceSuffix}`,
+        url: outcome.authorizeUrl,
+      },
+    ],
+  };
+}
+
+/** An agent runs this step, so a new Linear or Jira authorization must not wait for the browser. */
+function takeoverStepCommand(ref: RelayRegistrationRef, input: TargetDocumentInput): string {
+  if (ref.kind !== "source" || (ref.key !== "linear" && ref.key !== "jira")) {
+    return takeoverCommand(ref);
+  }
+  const mode =
+    (ref.key === "linear" ? input.linearMode?.(ref.team) : input.jiraMode?.(ref.team)) ?? "oauth";
+  return `${takeoverCommand(ref, mode)}${mode === "oauth" ? " --no-wait" : ""}`;
 }
 
 function describeTarget(input: TargetDocumentInput): ConnectTargetJson {
@@ -129,7 +199,8 @@ function describeTarget(input: TargetDocumentInput): ConnectTargetJson {
           id: "sign-in",
           message:
             `Sign in first, then run connect again. The command prints a sign-in url for a person ` +
-            `to open and the --complete command to finish on this host. Other methods: ${OTHER_LOGIN_METHODS}`,
+            `to open, a confirmation code to enter if the page asks, and the --complete command to ` +
+            `finish on this host. Other methods: ${OTHER_LOGIN_METHODS}`,
           command: `devintern worker login${input.workspaceSuffix} github --no-wait --json`,
         },
       ],
@@ -158,7 +229,7 @@ function describeTarget(input: TargetDocumentInput): ConnectTargetJson {
                 id: "takeover",
                 message:
                   "Another worker owns these registrations. Move them to this worker only when that worker is retired or should stop receiving these events",
-                command: `${takeoverCommand(conflicts[0]!)} --json${input.workspaceSuffix}`,
+                command: `${takeoverStepCommand(conflicts[0]!, input)} --json${input.workspaceSuffix}`,
               },
             ],
           }

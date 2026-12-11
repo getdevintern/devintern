@@ -7,8 +7,16 @@
  * native `estimate` field.
  */
 
-import { LinearClient } from "@devintern/task-trackers";
-import type { LinearComment, LinearIssueDetail } from "@devintern/task-trackers";
+import { fetchWithPinnedAuth, LinearClient } from "@devintern/task-trackers";
+import type {
+  LinearAgentActivityContent,
+  LinearAgentExternalUrl,
+  LinearAgentPlanStep,
+  LinearAgentPrompt,
+  LinearClientAuth,
+  LinearComment,
+  LinearIssueDetail,
+} from "@devintern/task-trackers";
 import type {
   Comment,
   DetailedRelatedIssue,
@@ -33,11 +41,28 @@ import type {
   ClarityAssessmentLike,
   EstimationResultLike,
 } from "../shared/markdown-comment-formatter";
+import { resolveAttachmentPath } from "../shared/attachment-path";
 import { mkdirSync, writeFileSync } from "fs";
 import path from "path";
 
 /** URL pattern for Linear-hosted uploads embedded in issue/comment markdown. */
 const LINEAR_UPLOAD_URL_REGEX = /https:\/\/uploads\.linear\.app\/[^\s)"'\]]+/g;
+
+/**
+ * Whether a URL points at Linear's upload host, the only place attachment
+ * downloads may send the Linear credential.
+ */
+export function isLinearUploadUrl(url: string): boolean {
+  try {
+    const { protocol, hostname } = new URL(url);
+    return protocol === "https:" && hostname === "uploads.linear.app";
+  } catch {
+    return false;
+  }
+}
+
+/** State types an issue is not moved out of when work starts. */
+const SETTLED_STATE_TYPES = new Set(["started", "completed", "canceled"]);
 
 /**
  * Extract a Linear issue identifier (e.g. `ENG-42`) from a raw CLI argument,
@@ -57,11 +82,38 @@ export function parseLinearIssueReference(value: string): string | null {
 
 export class LinearTaskTrackerClient implements TaskTrackerClient {
   private linearClient: LinearClient;
-  private apiKey: string;
+  constructor(auth: LinearClientAuth) {
+    this.linearClient = new LinearClient(auth);
+  }
 
-  constructor(apiKey: string) {
-    this.apiKey = apiKey;
-    this.linearClient = new LinearClient({ apiKey });
+  // ------------------------------------------------------------------
+  // Agent sessions (issues delegated to the OAuth app)
+  // ------------------------------------------------------------------
+
+  async createAgentActivity(
+    agentSessionId: string,
+    content: LinearAgentActivityContent,
+  ): Promise<void> {
+    await this.linearClient.createAgentActivity(agentSessionId, content);
+  }
+
+  async setAgentSessionPlan(agentSessionId: string, plan: LinearAgentPlanStep[]): Promise<void> {
+    await this.linearClient.setAgentSessionPlan(agentSessionId, plan);
+  }
+
+  async setAgentSessionExternalUrls(
+    agentSessionId: string,
+    externalUrls: LinearAgentExternalUrl[],
+  ): Promise<void> {
+    await this.linearClient.setAgentSessionExternalUrls(agentSessionId, externalUrls);
+  }
+
+  async isIssueDelegatedToViewer(issueKey: string): Promise<boolean> {
+    return this.linearClient.isIssueDelegatedToViewer(issueKey);
+  }
+
+  async getAgentSessionPrompts(agentSessionId: string): Promise<LinearAgentPrompt[]> {
+    return this.linearClient.getAgentSessionPrompts(agentSessionId);
   }
 
   // ------------------------------------------------------------------
@@ -129,6 +181,31 @@ export class LinearTaskTrackerClient implements TaskTrackerClient {
     }
 
     await this.linearClient.updateIssueState(issue.id, target.id);
+  }
+
+  /** The team's `started` state with the lowest position. */
+  async transitionToStarted(taskKey: string): Promise<string | null> {
+    const issue = await this.requireIssue(taskKey);
+    if (SETTLED_STATE_TYPES.has(issue.state?.type ?? "")) return null;
+    if (!issue.team) {
+      throw new TaskTrackerError(`Cannot resolve team for ${taskKey} to look up workflow states.`);
+    }
+
+    const states = await this.linearClient.getWorkflowStates(issue.team.id);
+    const [target] = states
+      .filter((s) => s.type === "started")
+      .sort((a, b) => a.position - b.position);
+    if (!target) {
+      throw new TaskTrackerError(`Team ${issue.team.key} has no workflow state of type "started".`);
+    }
+
+    await this.linearClient.updateIssueState(issue.id, target.id);
+    return target.name;
+  }
+
+  async linkPullRequest(taskKey: string, link: { url: string; title: string }): Promise<void> {
+    const issueId = await this.requireIssueId(taskKey);
+    await this.linearClient.attachPullRequest(issueId, link);
   }
 
   extractDescriptionText(task: Task): string {
@@ -206,10 +283,9 @@ export class LinearTaskTrackerClient implements TaskTrackerClient {
     const result = new Map<string, string>();
 
     for (const attachment of issue.attachments) {
-      if (!attachment.url.includes("uploads.linear.app")) continue;
-      const filename = attachment.title || path.basename(new URL(attachment.url).pathname);
-      const filePath = await this.downloadUpload(attachment.url, outputDir, filename);
-      if (filePath) result.set(filename, filePath);
+      if (!isLinearUploadUrl(attachment.url)) continue;
+      const saved = await this.downloadUpload(attachment.url, outputDir, attachment.title);
+      if (saved) result.set(saved.filename, saved.filePath);
     }
 
     return result;
@@ -226,8 +302,8 @@ export class LinearTaskTrackerClient implements TaskTrackerClient {
     for (const url of urls) {
       const filename = path.basename(new URL(url).pathname);
       if (result.has(filename)) continue;
-      const filePath = await this.downloadUpload(url, outputDir, filename);
-      if (filePath) result.set(filename, filePath);
+      const saved = await this.downloadUpload(url, outputDir, filename);
+      if (saved) result.set(saved.filename, saved.filePath);
     }
 
     return result;
@@ -235,25 +311,31 @@ export class LinearTaskTrackerClient implements TaskTrackerClient {
 
   /**
    * Download a Linear-hosted upload. Linear's upload host requires the API
-   * key in the Authorization header.
+   * key in the Authorization header, which is never sent anywhere else.
    *
-   * @returns Local file path, or `null` when the download fails.
+   * @param title - Preferred file name; falls back to the URL's base name.
+   * @returns Saved file, or `null` when the URL is not a Linear upload or the
+   *   download fails.
    */
   private async downloadUpload(
     url: string,
     outputDir: string,
-    filename: string,
-  ): Promise<string | null> {
+    title: string | undefined,
+  ): Promise<{ filename: string; filePath: string } | null> {
+    if (!isLinearUploadUrl(url)) return null;
+    const target = resolveAttachmentPath(outputDir, title, path.basename(new URL(url).pathname));
+    if (!target) return null;
     try {
-      const response = await fetch(url, {
-        headers: { Authorization: this.apiKey },
-      });
+      const response = await fetchWithPinnedAuth(
+        url,
+        { Authorization: await this.linearClient.authorizationHeader() },
+        (hop) => isLinearUploadUrl(hop.href),
+      );
       if (!response.ok) return null;
       const buffer = await response.arrayBuffer();
       mkdirSync(outputDir, { recursive: true });
-      const filePath = path.join(outputDir, filename);
-      writeFileSync(filePath, Buffer.from(buffer));
-      return filePath;
+      writeFileSync(target.filePath, Buffer.from(buffer));
+      return target;
     } catch {
       return null;
     }

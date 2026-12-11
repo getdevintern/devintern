@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   describeRemotePushRejection,
   findRemotePushRejection,
+  isTransientPushRejection,
 } from "../src/lib/utils/git-push-rejection";
 
 const BRANCH = "feature/local-ci-wait-longer-for-npm-before-the-post-r";
@@ -54,6 +55,42 @@ describe("findRemotePushRejection", () => {
     ).toBeUndefined();
     expect(
       findRemotePushRejection(` ! [rejected] ${BRANCH} -> ${BRANCH} (non-fast-forward)`, BRANCH),
+    ).toBeUndefined();
+  });
+});
+
+describe("isTransientPushRejection", () => {
+  const rejectionFor = (reason: string) =>
+    findRemotePushRejection(` ! [remote rejected] ${BRANCH} -> ${BRANCH} (${reason})`, BRANCH)!;
+
+  test.each(["failed", "FAILED", "  failed\n"])(
+    "treats the bare reason %p as transient",
+    (reason) => {
+      const rejection = rejectionFor(reason);
+
+      expect(isTransientPushRejection(rejection)).toBe(true);
+      const message = describeRemotePushRejection(rejection, BRANCH);
+      expect(message).toContain("temporary GitHub error");
+      expect(message).not.toContain("server-side rule");
+    },
+  );
+
+  test.each([
+    "protected branch hook declined",
+    "pre-receive hook declined",
+    "GH013: Repository rule violations found",
+    "failed to lock ref",
+    "push failed",
+  ])("keeps %p permanent", (reason) => {
+    const rejection = rejectionFor(reason);
+
+    expect(isTransientPushRejection(rejection)).toBe(false);
+    expect(describeRemotePushRejection(rejection, BRANCH)).toContain("server-side rule");
+  });
+
+  test("ignores a bare failed line for another ref", () => {
+    expect(
+      findRemotePushRejection(" ! [remote rejected] main -> main (failed)", BRANCH),
     ).toBeUndefined();
   });
 });

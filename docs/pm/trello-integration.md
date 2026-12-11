@@ -19,7 +19,7 @@ DevIntern PM creates Trello cards from AI-drafted stories. It ships with a built
 ## Setup
 
 1. Set `TASK_TRACKER=trello` in `.devintern-pm/.env` (or run `devpm init`).
-2. Run `devpm`. It prints an authorization URL; open it, click **Allow**, and copy the token. You can also open the URL directly:
+2. Run `devpm --interactive`. It prints an authorization URL; open it, click **Allow**, and copy the token. You can also open the URL directly:
 
    ```
    https://trello.com/1/authorize?expiration=never&scope=read,write&response_type=token&name=DevIntern&key=b2d5d1ced28b515c6eb66c40187400b0

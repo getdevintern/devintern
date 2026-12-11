@@ -1,7 +1,8 @@
 /**
  * What a supervisor turn may do to its plan, applied directly and recorded as
  * plan events with the reason: retry a failed task, amend a pending task's
- * brief, add a dependency, append a small fix-up task, amend the contract.
+ * brief, add a dependency, append a small fix-up task, amend the contract, or
+ * accept a conformance verdict as needing no change.
  *
  * Everything else is refused and becomes an open question for a person: a
  * tool outside this set (cancelling a running task, changing config, closing
@@ -17,21 +18,21 @@ import type { InjectedTask } from "../state/injected-tasks";
 import { PlanStore } from "../state/plans";
 import type { Plan, PlanTask } from "../state/plans";
 import type { PlanQuestion } from "../state/plan-supervision";
+import type { OrchestratorSettings } from "../workspace/config-types";
 import { interruptedChildStillRunning } from "../workspace/injected-recovery";
 import { enqueueInjectedTask, InjectedTaskDependencyError } from "../workspace/injected-enqueue";
 import { workspaceDbPath } from "../workspace/paths";
 import { InjectedTaskEditError, updateInjectedTask } from "../workspace/task-update";
 import { planTaskIdempotencyKey } from "./enqueue-plan";
+import { CONFORMANCE_VERDICT_EVENT, parseStoredVerdict } from "./conformance";
 import { composeTaskBody } from "./plan-brief";
+import { namesPullRequest, readTaskRunFacts } from "./supervisor-facts";
 import { loadPlanPolicy } from "./plan-policy";
 import type { PlanPolicy } from "./plan-policy";
 import { findPlanCycle, planTaskAgent } from "./plan-validation";
-import {
-  isSupervisorTool,
-  MAX_SUPERVISOR_ADDED_TASKS,
-  SUPERVISOR_TOOL_SCHEMAS,
-} from "./supervisor-tool-schemas";
+import { isSupervisorTool, SUPERVISOR_TOOL_SCHEMAS } from "./supervisor-tool-schemas";
 import type { SupervisorToolName } from "./supervisor-tool-schemas";
+import { addedTaskUsage } from "./turn-charges";
 
 /** Result of one tool call. */
 export type ToolOutcome =
@@ -49,6 +50,16 @@ export interface ToolboxOptions {
   now?: () => number;
   /** A review turn: it only reads the plan, every tool call is declined (no question is raised). */
   readOnly?: boolean;
+  /** Settings holding the added-task cap; unset means the plan-sized default. */
+  settings?: Pick<OrchestratorSettings, "maxAddedTasks">;
+  /** The turn is for a person's instructions alone: tasks it adds are theirs, not capped. */
+  personRequested?: boolean;
+  /** Review gaps this turn is about: a question on one of them can simply be accepted. */
+  gaps?: {
+    taskKeys: ReadonlySet<string>;
+    /** The turn is about nothing else, so a question naming no task is about them too. */
+    only: boolean;
+  };
 }
 
 /** Why a tool outside the safe set is not applied. */
@@ -58,6 +69,7 @@ export const REFUSAL_REASONS: Record<string, string> = {
   change_config: "changing config is a decision for a person",
   update_workspace_config: "changing config is a decision for a person",
   propose_workspace_change: "changing config is a decision for a person",
+  propose_automation_prompt_change: "changing an automation's prompt is a decision for a person",
   close_pr: "closing a pull request is a decision for a person",
   merge_pr: "merging a pull request is a decision for a person",
 };
@@ -83,6 +95,8 @@ export class SupervisorToolbox {
   asked = 0;
   /** Calls it refused. */
   refused = 0;
+  /** Task keys whose conformance gaps it accepted: a decision, but not a change. */
+  readonly accepted = new Set<string>();
   private readonly actor: string;
 
   constructor(private readonly options: ToolboxOptions) {
@@ -121,7 +135,7 @@ export class SupervisorToolbox {
     }
     try {
       const outcome = this.dispatch(name, parsed.data as never);
-      if (outcome.ok && name !== "ask_question") this.applied += 1;
+      if (outcome.ok && name !== "ask_question" && name !== "accept_verdict") this.applied += 1;
       return outcome;
     } catch (error) {
       if (error instanceof ToolError && error.refused)
@@ -142,6 +156,8 @@ export class SupervisorToolbox {
         return this.addTask(input);
       case "amend_contract":
         return this.amendContract(input);
+      case "accept_verdict":
+        return this.acceptVerdict(input);
       case "ask_question":
         return this.askQuestion(input);
     }
@@ -186,6 +202,7 @@ export class SupervisorToolbox {
     question: string;
     options?: readonly string[];
     taskKey?: string;
+    acceptance?: PlanQuestion["acceptance"];
   }): { question: PlanQuestion; created: boolean } {
     const result = this.withPlans((plans) => {
       const added = plans
@@ -371,12 +388,74 @@ export class SupervisorToolbox {
     return `fix-${n}`;
   }
 
+  /**
+   * Plan tasks whose pull request the brief names. A fix-up for a task's PR
+   * depends on that task, so with stacked dependencies it starts from the PR's
+   * branch and its own PR targets it. Without the dependency it would start
+   * from the default branch, and a PR built on the other task's commits would
+   * carry that whole PR into a second one against the default branch.
+   */
+  private tasksWhosePrIsNamed(
+    queue: InjectedTaskStore,
+    tasks: readonly PlanTask[],
+    brief: string,
+  ): string[] {
+    const dbPath = workspaceDbPath(this.options.workspaceDir);
+    return tasks
+      .filter((task) => {
+        const row = task.taskKey ? queue.getByTaskKey(task.taskKey) : null;
+        const prUrl = row ? readTaskRunFacts(dbPath, row)?.prUrl : undefined;
+        return prUrl !== undefined && namesPullRequest(brief, prUrl);
+      })
+      .map((task) => task.localId);
+  }
+
+  /**
+   * localIds of the reviewed tasks a change addresses: those the call names,
+   * else the ones the turn's review gaps tie it to.
+   */
+  private fixedTasks(
+    tasks: readonly PlanTask[],
+    named: readonly string[] | undefined,
+    implied: readonly PlanTask[],
+  ): { fixes?: string[] } {
+    const fixed = named
+      ? named.map((ref) => this.resolveTask(tasks, ref))
+      : implied.filter((task) => task.taskKey && this.options.gaps?.taskKeys.has(task.taskKey));
+    const fixes = [...new Set(fixed.map((task) => task.localId))];
+    return fixes.length > 0 ? { fixes } : {};
+  }
+
+  /** Refuse an addition past the cap; a cap of 0 asks even for a person's instruction. */
+  private checkAddedTaskCap(
+    plans: PlanStore,
+    tasks: readonly PlanTask[],
+    personRequested: boolean,
+  ): void {
+    const { added, max } = addedTaskUsage(
+      this.options.settings ?? {},
+      plans.eventsOfKind(this.options.planId, "supervisor_add_task"),
+      tasks.length,
+    );
+    if (max === 0) {
+      throw new ToolError("[orchestrator] max_added_tasks is 0, so it always asks", true);
+    }
+    if (!personRequested && added >= max) {
+      throw new ToolError(
+        `the supervisor already added ${added} tasks to this plan on its own, the most it adds ` +
+          "alone ([orchestrator] max_added_tasks)",
+        true,
+      );
+    }
+  }
+
   private addTask(input: {
     localId?: string;
     title: string;
     brief: string;
     repo?: string;
     dependsOn?: string[];
+    fixes?: string[];
     reason: string;
   }): ToolOutcome {
     const policy = this.policy();
@@ -386,20 +465,19 @@ export class SupervisorToolbox {
       return queue.immediateTransactionOn((db) => {
         const plans = PlanStore.attach(db);
         const { plan, tasks } = this.loadPlan(plans);
-        const added = plans.countEvents(plan.id, "supervisor_add_task");
-        if (added >= MAX_SUPERVISOR_ADDED_TASKS) {
-          throw new ToolError(
-            `the supervisor already added ${added} tasks to this plan, the most it adds alone`,
-            true,
-          );
-        }
+        const personRequested = this.options.personRequested === true;
+        this.checkAddedTaskCap(plans, tasks, personRequested);
         const localId = input.localId ?? this.nextFixUpId(tasks);
         if (tasks.some((task) => task.localId === localId)) {
           throw new ToolError(`the plan already has a task "${localId}"`);
         }
-        const dependsOn = [...new Set(input.dependsOn ?? [])].map((ref) =>
+        const named = (input.dependsOn ?? []).map((ref) => this.resolveTask(tasks, ref));
+        const explicit = named.map((task) => task.localId);
+        const reviewed = this.tasksWhosePrIsNamed(queue, tasks, input.brief);
+        const dependsOn = [...new Set([...explicit, ...reviewed])].map((ref) =>
           this.resolveTask(tasks, ref),
         );
+        const fixes = this.fixedTasks(tasks, input.fixes, dependsOn);
         const repo = input.repo ?? dependsOn[0]?.repo ?? tasks.at(-1)?.repo;
         if (!repo || !policy.repos.includes(repo)) {
           throw new ToolError(`repo "${repo ?? ""}" is not registered; pass a registered repo`);
@@ -443,7 +521,9 @@ export class SupervisorToolbox {
           localId,
           title: draft.title,
           dependsOn: draft.dependsOn,
+          ...fixes,
           reason: input.reason,
+          personRequested,
         });
         return {
           ok: true as const,
@@ -459,11 +539,19 @@ export class SupervisorToolbox {
     }
   }
 
-  private amendContract(input: { contract: string; reason: string }): ToolOutcome {
+  private amendContract(input: {
+    contract: string;
+    fixes?: string[];
+    reason: string;
+  }): ToolOutcome {
     const queue = new InjectedTaskStore(workspaceDbPath(this.options.workspaceDir));
     try {
       return this.withPlans((plans) => {
         const { plan, tasks } = this.loadPlan(plans);
+        // Unnamed, it is only tied to a review when the turn is about that one review alone.
+        const { gaps } = this.options;
+        const sole = gaps?.only && gaps.taskKeys.size === 1 ? tasks : [];
+        const fixes = this.fixedTasks(tasks, input.fixes, sole);
         const updated: string[] = [];
         const skipped: string[] = [];
         for (const task of tasks) {
@@ -483,6 +571,7 @@ export class SupervisorToolbox {
         }
         plans.setContract(plan.id, input.contract, this.now());
         this.event(plans, "supervisor_amend_contract", {
+          ...fixes,
           reason: input.reason,
           updated,
           skipped,
@@ -500,10 +589,34 @@ export class SupervisorToolbox {
     }
   }
 
+  private acceptVerdict(input: { task: string; reason: string }): ToolOutcome {
+    return this.withPlans((plans) => {
+      const { tasks } = this.loadPlan(plans);
+      const task = this.resolveTask(tasks, input.task);
+      const latest = plans
+        .eventsOfKind(this.options.planId, CONFORMANCE_VERDICT_EVENT)
+        .filter((event) => event.detail.taskKey === task.taskKey)
+        .at(-1);
+      const verdict = latest ? parseStoredVerdict(latest)?.verdict : undefined;
+      if (!verdict || verdict === "conforms") {
+        throw new ToolError(`${task.localId} has no conformance gaps to accept`);
+      }
+      this.event(plans, "supervisor_accept_verdict", {
+        taskKey: task.taskKey,
+        localId: task.localId,
+        verdict,
+        reason: input.reason,
+      });
+      this.accepted.add(task.taskKey);
+      return { ok: true as const, message: `${task.localId}'s review gaps were accepted` };
+    });
+  }
+
   private askQuestion(input: {
     planId: string;
     question: string;
     options?: string[];
+    acceptOption?: string;
     task?: string;
   }): ToolOutcome {
     if (input.planId !== this.options.planId) {
@@ -516,7 +629,15 @@ export class SupervisorToolbox {
       ? this.withPlans((plans) => this.resolveTask(plans.tasks(this.options.planId), input.task!))
           .taskKey
       : undefined;
+    const { acceptOption } = input;
+    if (acceptOption !== undefined && !input.options?.includes(acceptOption)) {
+      throw new ToolError("acceptOption must be one of the options");
+    }
+    const { gaps } = this.options;
+    const aboutGaps = taskKey ? gaps?.taskKeys.has(taskKey) : gaps?.only;
     const { question, created } = this.recordQuestion({
+      // Without a named option, "accept" may be approving what the supervisor proposed.
+      ...(aboutGaps && acceptOption ? { acceptance: { option: acceptOption } } : {}),
       question: input.question,
       ...(input.options ? { options: input.options } : {}),
       ...(taskKey ? { taskKey } : {}),

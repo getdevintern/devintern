@@ -5,19 +5,21 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { NewTaskDialog, NewTaskForm, NewTaskResult } from "@/components/NewTaskDialog";
 import type { NewTaskFormProps } from "@/components/NewTaskDialog";
 import {
-  attachmentsError,
   buildCreateTaskInput,
   emptyTaskDraft,
   fixedTeamsByRepo,
   isSubmitShortcut,
   isTaskDraftDirty,
-  MAX_TASK_ATTACHMENT_BYTES,
-  MAX_TASK_ATTACHMENTS,
   MAX_TASK_BODY_CHARS,
   newIdempotencyKey,
   taskDraftError,
   teamChoices,
 } from "@/components/new-task-draft";
+import {
+  attachmentsError,
+  MAX_TASK_ATTACHMENT_BYTES,
+  MAX_TASK_ATTACHMENTS,
+} from "@/lib/attachments";
 import type { TaskDraft } from "@/components/new-task-draft";
 import { AdvancedTaskOptions, parseAfterKeys } from "@/components/NewTaskAdvancedOptions";
 import { createTask, parseCreatedTask, TASKS_URL } from "@/lib/api-create-task";

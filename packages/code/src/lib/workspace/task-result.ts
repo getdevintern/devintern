@@ -4,7 +4,8 @@
  *
  * A delegating agent reads this instead of scraping logs or asking the code
  * host: the outcome, the PR it opened or updated, the reviewer briefing's
- * "Why" and "What changed", the verification caveats the delivery summary
+ * "Why" and "What changed", the requirements left for outside the repository,
+ * the verification caveats the delivery summary
  * lifts to the top, and the run's timing. Everything comes from what the
  * worker already recorded in `queue.db` (the run row, its implementation
  * stage, and the agent PR registry); building it never calls the network.
@@ -14,7 +15,9 @@ import { Database } from "bun:sqlite";
 import { existsSync } from "fs";
 
 import { deliveredVerificationCaveats } from "../agent/delivery-summary";
+import { IMPLEMENTATION_REPORT_EXCERPT_LENGTH } from "../agent/implementation-report";
 import { extractImplementationSummary } from "../agent/implementation-summary";
+import { remainingRequirements } from "../agent/verify-scope";
 import { parseSummary } from "../code-host/pr-body";
 import type { InjectedTask } from "../state/injected-tasks";
 import { RunStore } from "../state/run-recorder";
@@ -55,6 +58,8 @@ export interface DelegatedTaskResult {
   /** The briefing's "Why" and "What changed", at most {@link MAX_RESULT_SUMMARY_CHARS}. */
   summary?: string;
   summaryTruncated?: boolean;
+  /** Requirements the PR does not meet because they belong outside the repo; omitted when none. */
+  remainingWork?: string[];
   /** Checks that could not run or were bypassed; empty when none. */
   verification: string[];
   runId?: number;
@@ -90,6 +95,8 @@ export interface DelegatedTaskResultInput {
 
 interface ImplementationDetail {
   report?: string;
+  /** The whole final briefing, when `report` was cut. */
+  briefing?: string;
   model?: string;
 }
 
@@ -104,10 +111,17 @@ function implementationDetail(stages: readonly RunStageRecord[]): Implementation
     const stage = stages[i];
     if (stage.stage !== "implementation" || !stage.detail) continue;
     try {
-      const parsed = JSON.parse(stage.detail) as { report?: unknown; model?: unknown };
+      const parsed = JSON.parse(stage.detail) as {
+        report?: unknown;
+        briefing?: unknown;
+        model?: unknown;
+      };
       return {
         ...(typeof parsed.report === "string" && parsed.report.trim()
           ? { report: parsed.report }
+          : {}),
+        ...(typeof parsed.briefing === "string" && parsed.briefing.trim()
+          ? { briefing: parsed.briefing }
           : {}),
         ...(typeof parsed.model === "string" && parsed.model ? { model: parsed.model } : {}),
       };
@@ -128,22 +142,28 @@ function truncate(text: string, max: number): { text: string; truncated: boolean
   return { text: `${cut.trimEnd()}…`, truncated: true };
 }
 
-/** "Why" plus "What changed" of a report, and its verification caveats. */
+/** "Why" plus "What changed" of a report, its remaining work, and verification caveats. */
 function summarizeReport(report: string | undefined): {
   summary?: string;
   summaryTruncated?: boolean;
+  remainingWork?: string[];
   verification: string[];
 } {
   if (!report) return { verification: [] };
-  const { sections } = parseSummary(extractImplementationSummary(report));
+  const { sections, remainingWork } = parseSummary(extractImplementationSummary(report));
   const parts = [
     sections.why ? `## Why\n${sections.why}` : "",
     sections["what-changed"] ? `## What changed\n${sections["what-changed"]}` : "",
   ].filter(Boolean);
   const verification = deliveredVerificationCaveats(sections.verification);
-  if (parts.length === 0) return { verification };
+  const requirements = remainingRequirements(remainingWork);
+  const rest = {
+    ...(requirements.length > 0 ? { remainingWork: requirements } : {}),
+    verification,
+  };
+  if (parts.length === 0) return rest;
   const { text, truncated } = truncate(parts.join("\n\n"), MAX_RESULT_SUMMARY_CHARS);
-  return { summary: text, ...(truncated ? { summaryTruncated: true } : {}), verification };
+  return { summary: text, ...(truncated ? { summaryTruncated: true } : {}), ...rest };
 }
 
 function outcomeOf(input: DelegatedTaskResultInput): {
@@ -193,7 +213,7 @@ export function buildDelegatedTaskResult(input: DelegatedTaskResultInput): Deleg
   const { outcome, error } = outcomeOf(input);
   const run = input.run;
   const detail = implementationDetail(input.stages ?? []);
-  const { summary, summaryTruncated, verification } = summarizeReport(detail.report);
+  const { summary, summaryTruncated, remainingWork, verification } = summarizeReport(detail.report);
   return {
     outcome,
     ...(run ? runFields(run, input.dashboardBaseUrl) : {}),
@@ -201,6 +221,7 @@ export function buildDelegatedTaskResult(input: DelegatedTaskResultInput): Deleg
     ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}),
     ...(summary ? { summary } : {}),
     ...(summaryTruncated ? { summaryTruncated } : {}),
+    ...(remainingWork ? { remainingWork } : {}),
     verification,
     ...(detail.model ? { model: detail.model } : {}),
     ...(error ? { error } : {}),
@@ -229,6 +250,9 @@ function readPrState(dbPath: string, prUrl: string): DelegatedPrState | undefine
     db?.close();
   }
 }
+
+/** The row fields that identify a task's runs. */
+type TaskRunRow = SettledTaskFacts & Pick<InjectedTask, "taskKey" | "repo"> & Partial<InjectedTask>;
 
 /** Options of {@link readDelegatedTaskResult}. */
 export interface ReadTaskResultOptions {
@@ -270,6 +294,43 @@ function claimRun(runs: readonly RunRecord[], task: SettledTaskFacts): RunRecord
   return latest.startedAt >= task.startedAt ? latest : undefined;
 }
 
+/** The task's runs, newest first, and the run of its latest claim. */
+function taskRuns(store: RunStore, task: TaskRunRow): { runs: RunRecord[]; run?: RunRecord } {
+  const scope = injectedRunScope(task);
+  const runs = store
+    .listRuns({ taskKey: task.taskKey, limit: 50, offset: 0 })
+    .filter((run) => run.origin === scope.origin && run.repo === scope.repo);
+  return { runs, run: claimRun(runs, task) };
+}
+
+/**
+ * The whole implementation report of a task's latest claim, "Verification"
+ * included, for a reader that judges the work (not the short `summary` of
+ * {@link readDelegatedTaskResult}). Any part that was not recorded is named in
+ * the text. Undefined when the run left no report.
+ *
+ * @param dbPath - Workspace `queue.db`
+ * @param task - The settled row
+ */
+export function readTaskImplementationReport(dbPath: string, task: TaskRunRow): string | undefined {
+  let store: RunStore | undefined;
+  try {
+    store = new RunStore(dbPath, { readonly: true });
+    const { run } = taskRuns(store, task);
+    if (!run) return undefined;
+    const { report, briefing } = implementationDetail(store.listStages(run.id));
+    if (briefing) return briefing;
+    // Rows recorded before briefings were kept hold the cut excerpt alone.
+    return report && report.length >= IMPLEMENTATION_REPORT_EXCERPT_LENGTH
+      ? `${report}\n\n[Only the first ${IMPLEMENTATION_REPORT_EXCERPT_LENGTH} characters of this report were recorded]`
+      : report;
+  } catch {
+    return undefined;
+  } finally {
+    store?.close();
+  }
+}
+
 /**
  * Read the result of a settled ad-hoc task from the workspace database.
  * Best-effort: an unreadable run history yields a result with only the
@@ -281,7 +342,7 @@ function claimRun(runs: readonly RunRecord[], task: SettledTaskFacts): RunRecord
  */
 export function readDelegatedTaskResult(
   dbPath: string,
-  task: SettledTaskFacts & Pick<InjectedTask, "taskKey" | "repo"> & Partial<InjectedTask>,
+  task: TaskRunRow,
   options: ReadTaskResultOptions = {},
 ): DelegatedTaskResult {
   let store: RunStore | undefined;
@@ -291,11 +352,7 @@ export function readDelegatedTaskResult(
   };
   try {
     store = new RunStore(dbPath, { readonly: true });
-    const scope = injectedRunScope(task);
-    const runs = store
-      .listRuns({ taskKey: task.taskKey, limit: 50, offset: 0 })
-      .filter((run) => run.origin === scope.origin && run.repo === scope.repo);
-    const run = claimRun(runs, task);
+    const { runs, run } = taskRuns(store, task);
     if (run) {
       input.run = run;
       input.stages = store.listStages(run.id);
@@ -344,8 +401,8 @@ function formatDuration(ms: number): string {
 }
 
 /**
- * The short human block for a result: the outcome, the PR link, verification
- * caveats when any, and the duration. Indented to sit under a status line.
+ * The short human block for a result: the outcome, the PR link, remaining work
+ * and verification caveats when any, and the duration. Indented to sit under a status line.
  *
  * @param result - A settled task's result
  */
@@ -356,6 +413,10 @@ export function formatTaskResultLines(result: DelegatedTaskResult): string[] {
       ? ` — branch ${result.branch}`
       : "";
   const lines = [`   Outcome: ${OUTCOME_LABELS[result.outcome]}${pr}`];
+  if (result.remainingWork) {
+    lines.push("   Not fully resolved, remaining work outside this repository:");
+    for (const item of result.remainingWork) lines.push(`     - ${item}`);
+  }
   if (result.verification.length > 0) {
     lines.push("   Verification caveats:");
     for (const caveat of result.verification) lines.push(`     - ${caveat}`);

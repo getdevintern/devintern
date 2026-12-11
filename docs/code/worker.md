@@ -4,7 +4,7 @@ sidebarLabel: "Worker"
 description: "Use when running DevIntern as a long-running worker that picks up tracker tasks, handles PR reviews and CI failures, and runs as a service."
 section: "Automation"
 order: 2
-dateModified: 2026-12-06
+dateModified: 2026-12-08
 ---
 
 # Worker Daemon
@@ -120,7 +120,7 @@ A dashboard retry follows the same rules. A stacked ticket is retried on its blo
 
 ## Agent failover and sandboxing
 
-Set `AGENT_HARNESS=codex,grok` (priority first) in the workspace `.env` so the worker keeps going when one agent hits a usage limit. Failover covers every worker job except schedules that pin their own `harness` ([details](./automations.md#choosing-the-agent-per-schedule)). When every harness is limited, task pickup pauses and due automations and estimations skip that occurrence. See [Failover across multiple harnesses](./agent-harness.md#failover-across-multiple-harnesses).
+Set `AGENT_HARNESS=codex,grok` (priority first) in the workspace `.env` so the worker keeps going when one agent hits a usage limit. Failover covers every worker job except schedules that pin their own `harness` ([details](./automations.md#choosing-the-agent-per-schedule)) and repositories or teams with [their own `AGENT_HARNESS`](./agent-harness.md#per-repository-harness). When every harness is limited, task pickup pauses, due automations [wait and catch up after the reset](./automations.md#choosing-the-agent-per-schedule) by default, and estimations skip that occurrence. See [Failover across multiple harnesses](./agent-harness.md#failover-across-multiple-harnesses).
 
 Unattended runs are where sandboxing matters most. Set `AGENT_SANDBOX=auto` in the workspace `.env`; see [Sandboxing the Agent](./sandboxing.md).
 
@@ -162,7 +162,7 @@ The worker serves the [dashboard](./dashboard.md) on `http://localhost:4400`. Se
 
 ## Worker Pilot and licenses
 
-The **Worker Pilot** gives a signed-in user 14 days of unattended use with no task-count limit and no card required. The 14 days start when the worker first starts with a valid workspace, not when you sign in. Run `devintern worker login github` (or `google`, `x`, `email you@company.com`), then `devintern worker`. On a host without a terminal, see [Signing in without a terminal](./worker-setup.md#signing-in-without-a-terminal). `worker doctor` shows the Pilot's end date.
+The **Worker Pilot** gives a signed-in user 14 days of unattended use with no task-count limit and no card required. The 14 days start when the worker first starts with a valid workspace, not when you sign in. Run `devintern worker login github` (or `google`, `x`, `email`), then `devintern worker`. On a host without a terminal, see [Signing in without a terminal](./worker-setup.md#signing-in-without-a-terminal). `worker doctor` shows the Pilot's end date.
 
 When nobody is signed in, the worker refuses to start with `Sign in to start your free 14-day Worker Pilot: devintern worker login`. `worker doctor` and `worker service status` show the same text. Run that command: it asks how to sign in and opens your browser.
 

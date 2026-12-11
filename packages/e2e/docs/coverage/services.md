@@ -11,16 +11,16 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: relay, auth, licensing, and observability services
 - Status: `partial`
 - Evidence: `tests/local/services-license-gate.test.ts` (`bun run --filter @devintern/e2e test`). Offline only: with Supabase refused by a recording proxy, an expired (refresh-retry) or unexpired (`getUser`) fake session resolves to signed out, prints no token, and the CLI exits normally; `logout` still removes the local session file.
-- Missing: Any real sign-in, a successful refresh, and signed-in entitlement paths are `blocked`: the Supabase URL is hardcoded (`DEFAULT_SUPABASE_URL`, `packages/auth/src/index.ts`), so they need a product-side auth URL override or a live account suite. Finding: with Supabase unreachable, supabase-js logs each failed fetch with `console.error(e)` (`@supabase/auth-js/dist/main/lib/fetch.js`), so stderr shows raw `ERR_PROXY_TUNNEL` error dumps with bundle source snippets (no tokens); and an expired session waits about 25 s on refresh retries before giving up (the suite collapses those backoff sleeps with `helpers/fast-auth-backoff-preload.cjs`; every attempt still runs).
+- Missing: A successful refresh and signed-in `whoami` are covered offline (see the session refresh row at the end of this section): `helpers/supabase-redirect-preload.cjs` sends the hardcoded Supabase origin to `providers/fake-supabase-auth.ts`. Interactive `login` stays a `gap` (browser hand-off), and no real Supabase project is contacted. Finding: with Supabase unreachable, supabase-js logs each failed fetch with `console.error(e)` (`@supabase/auth-js/dist/main/lib/fetch.js`), so stderr shows raw `ERR_PROXY_TUNNEL` error dumps with bundle source snippets (no tokens); and an expired session waits about 25 s on refresh retries before giving up (the suite collapses those backoff sleeps with `helpers/fast-auth-backoff-preload.cjs`; every attempt still runs).
 - Last reviewed: 2026-11-18
 
 ### Automation license gate, Worker Pilot trial, offline/expired behavior
 
 - Surface: External dependency: relay, auth, licensing, and observability services
 - Status: `partial`
-- Evidence: `tests/local/services-license-gate.test.ts` (`bun run --filter @devintern/e2e test`). With `DEVINTERN_SKIP_LICENSE_CHECK` removed and all egress refused: an automated (`CI=1`) task run with no key and no session exits `77` (`AUTOMATION_ACCESS_EXIT_CODE`) with `LICENSE_KEY` guidance (and the Worker Pilot `devintern login` hint under `DEVINTERN_WORKER_TRIAL=1`) and no egress; a fake `LICENSE_KEY` with Polar and devintern.com unreachable fails closed (only `api.polar.sh` and the `devintern.com` fallback contacted, key never printed); an unrefreshable session with Supabase unreachable is denied as signed out; `devintern worker` exits `1` before draining a queued task. In every denial the agent never runs and no branch reaches the local bare remote. Without `CI`, a Bun preload (`helpers/fake-cgroup-preload.cjs`) pins the CLI's `/proc/self/cgroup` so both boundaries run on every Linux host: a terminal `.scope` skips the license check and pushes the head branch, while a systemd `.service` still counts as automated and exits `77`.
-- Missing: Cached-entitlement grace, an active or expired Worker Pilot, a valid paid key, and `worker init`'s license step are `blocked`: they need a signed-in session (hardcoded Supabase URL, so a product-side auth URL override or a live account) or a real Polar key (`POLAR_API_BASE` is hardcoded).
-- Last reviewed: 2026-11-18
+- Evidence: `tests/local/services-license-gate.test.ts` (`bun run --filter @devintern/e2e test`). With `DEVINTERN_SKIP_LICENSE_CHECK` removed and all egress refused: an automated (`CI=1`) task run with no key and no session exits `77` (`AUTOMATION_ACCESS_EXIT_CODE`) with `LICENSE_KEY` guidance (and the Worker Pilot `devintern login` hint under `DEVINTERN_WORKER_TRIAL=1`) and no egress; a fake `LICENSE_KEY` with Polar and devintern.com unreachable fails closed (only `api.polar.sh` and the `devintern.com` fallback contacted, key never printed); an unrefreshable session with Supabase unreachable is denied as signed out; `devintern worker` exits `78` before draining a queued task. In every denial the agent never runs and no branch reaches the local bare remote. Without `CI`, a Bun preload (`helpers/fake-cgroup-preload.cjs`) pins the CLI's `/proc/self/cgroup` so both boundaries run on every Linux host: a terminal `.scope` skips the license check and pushes the head branch, while a systemd `.service` still counts as automated and exits `77`. `tests/local/services-license-key.test.ts` (same command; gap `e2e-services-license-key-validation-grace`) covers `LICENSE_KEY` verdicts for automated task runs against a loopback fake of Polar and devintern.com. A granted Solo or Team/Business benefit id runs the agent, pushes the head branch to the bare remote, writes `license-cache.json` (`devintern/code`, `automation: true`, the matching `entitlementSource`), and does not ask devintern.com. A revoked or nonexistent (404) key exits `77` with `LICENSE_KEY is invalid or revoked.`, and a benefit id outside the product's table exits `77` with `License key is valid but does not match this product.`; both remove a fresh cache, run no agent, and create no branch. When Polar answers 503 or 403 or refuses the connection, a devintern.com grant opens the gate (asked after Polar), and a devintern.com denial is final even with a fresh cache. Grace: after a real granted run writes the cache, with both services answering 500 or refusing connections, a task runs with the recorded time moved to 71 hours ago, stderr says `Using cached entitlement from <date>`, and the cache is left unchanged; at 73 hours the next task exits `77` with `License validation failed:`. The key, raw or URL-encoded, is in no output and no file under the fixture root.
+- Missing: The signed-in entitlement check, its grace, and an active or expired Worker Pilot at `devintern worker` start are covered in the signed-in rows at the end of this section. Still not driven: an `available` Pilot and its activation (`POST /api/license/trial`), mid-run expiry (the daemon's periodic access check), and `worker init`'s license step. `LICENSE_KEY` is only driven through one-shot task runs, not `devintern worker` or its dashboard. The Polar and devintern.com response shapes come from a fake, so real API drift shows up only in the golden-path job, and only for the granted path. Observed (unconfirmed intent), from reading `readCachedEntitlement` and not asserted: the cache records no key identity, so during an outage a cache written for one key (or a signed-in entitlement) also admits a different `LICENSE_KEY`.
+- Last reviewed: 2026-12-08
 
 ### Sentry error-monitor polling and auto-fix
 
@@ -43,8 +43,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern` command surface
 - Status: `partial`
 - Evidence: `tests/local/services-license-gate.test.ts` (`bun run --filter @devintern/e2e test`). With no session, `whoami` prints "Not signed in. Run `devintern login`." and `logout` prints `✅ Signed out`, both exit `0` with no egress; with an unverifiable session and Supabase unreachable, `whoami` reports signed out without tokens and `logout` removes the session file.
-- Missing: `login` stays `gap`: it is browser-interactive (OAuth or an email magic link through a local callback server) and needs a live account or a product-side Supabase URL override. Signed-in `whoami` output is blocked on the same prerequisite.
-- Last reviewed: 2026-11-18
+- Missing: `login` stays `gap`: it is browser-interactive (OAuth or an email magic link) and needs a browser hand-off. Signed-in `whoami` is covered by `tests/local/services-signed-in-entitlement.test.ts` (see the session refresh row above).
+- Last reviewed: 2026-12-10
 
 ### Sentry error monitors
 
@@ -142,13 +142,37 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: The HTTP-date form of `Retry-After` and a 429 without `Retry-After` (retried on the next tick) are not driven. A persisted window beyond the cap from an older build is unit-tested only.
 - Last reviewed: 2026-12-02
 
+### Signed-in worker entitlement and Worker Pilot verdicts (gap `e2e-services-signed-in-worker-entitlement`)
+
+- Surface: External dependency: relay, auth, licensing, and observability services
+- Status: `default`
+- Evidence: `tests/local/services-signed-in-entitlement.test.ts` (`bun run --filter @devintern/e2e test`). A real `devintern worker` with a stored session, no `LICENSE_KEY`, and a queued ad-hoc task asks `GET /api/license/check?productKey=devintern/code&server=1&trial=1` with the session's access token. A `team-automation` entitlement logs `✅ Entitlement confirmed via DevIntern Team.`, runs the agent, pushes the branch, and writes `license-cache.json` (`source: "entitlement"`, `entitlementSource: "team-automation"`); the task subprocess checks once more without `trial=1`. An `active` Pilot with a future `endsAt` does the same, logs `⏳ Free Worker Pilot active until <endsAt>.`, removes any cache, and the subprocess also asks with `trial=1`. An `active` Pilot with a past `endsAt`, `entitled: false` with `Worker Pilot has ended`, another refusal reason, and a 401 each stop the daemon with exit `1` and their own message (the 401 says the session was rejected and to run `devintern worker login`), after exactly one check request, with no agent run, no new branch, the task still `pending`, and the cache removed. The 401 also triggers one refresh attempt. No token, raw or URL-encoded, is in the output or any fixture file except the session file.
+- Missing: Real devintern.com response shapes (the fake defines them), an `available` Pilot, a 401 whose refresh succeeds and is retried, and mid-run expiry. These signed-in denials exit `1`, not the `78` of a signed-out worker, because they are marked retryable (`noLicenseResult`). Observed (unconfirmed intent): the past-`endsAt` message (`The license server returned an invalid or expired Worker Pilot response.`) names no next step and no docs link, unlike the other denials.
+- Last reviewed: 2026-12-10
+
+### Signed-in entitlement offline grace (gap `e2e-services-signed-in-entitlement-grace`)
+
+- Surface: External dependency: relay, auth, licensing, and observability services
+- Status: `default`
+- Evidence: `tests/local/services-signed-in-entitlement.test.ts` (`bun run --filter @devintern/e2e test`). After a real entitled start writes the cache, with `/api/license/check` answering 500 or refusing connections: with `checkedAt` moved to 71 hours ago the worker starts, logs `Using cached entitlement from <date>`, runs a new task, pushes its branch, and leaves the cache unchanged; at 73 hours it exits `1` with `License entitlement check failed: …`, runs no agent, and pushes nothing. Against the 500, each check sends exactly 3 requests.
+- Missing: Timeouts and other 5xx or 429 statuses; the window running out while the daemon is already up.
+- Last reviewed: 2026-12-10
+
+### Supabase session refresh and signed-in whoami (gap `e2e-services-session-refresh`)
+
+- Surface: External dependency: relay, auth, licensing, and observability services
+- Status: `default`
+- Evidence: `tests/local/services-signed-in-entitlement.test.ts` (`bun run --filter @devintern/e2e test`). With an expired access token and a valid refresh token stored, `devintern whoami` prints `Signed in as e2e@example.invalid` and saves the new access token and rotated refresh token to the session file. A following `devintern worker` start sends the new token as the bearer to `/api/license/check` and runs a task. The fake sees exactly one refresh grant across all processes, and neither old nor new tokens appear in output or any other fixture file.
+- Missing: A real Supabase project; two processes racing to refresh the same session; a refresh that happens while the daemon is already running.
+- Last reviewed: 2026-12-10
+
 ## Backlog
 
 Priority numbers are the global ranking from the
 [index](../coverage-matrix.md#priority-backlog); lower runs first.
 
 - ~~Priority 15: Sentry auto-fix with a fake or opt-in project.~~
-- Priority 16: Auth/license (`login`, `logout`, `whoami`, trial, expired/offline) with a safe fake or explicit account suite. Offline signed-out and fail-closed paths are covered; `login`, trial, grace, and signed-in paths remain (need a Supabase URL override or an account suite).
+- Priority 16: Auth/license (`login`, `logout`, `whoami`, trial, expired/offline) with a safe fake or explicit account suite. Offline signed-out, fail-closed, `LICENSE_KEY` (verdicts, fallback, grace), signed-in entitlement and grace, active/expired Worker Pilot, and session refresh paths are covered; `login`, an `available` Pilot's activation, and mid-run expiry remain.
 
 ## Test notes
 
@@ -158,6 +182,20 @@ Priority numbers are the global ranking from the
 - How: unsets `DEVINTERN_SKIP_LICENSE_CHECK` for these children only and routes HTTP(S) through `helpers/recording-proxy.ts`, which refuses every tunnel and records target hosts. Assertions allow only `api.polar.sh` and `devintern.com` (fake `LICENSE_KEY`) or the hardcoded Supabase host (fake session). Credentials are obviously fake strings, and the tests assert none appears in stdout or stderr. Session files are written to `<project>/.devintern-code/.auth-session.json`.
 - Run: `bun run --filter @devintern/e2e test`, or `bun test tests/local/services-license-gate.test.ts` from `packages/e2e`.
 - Prerequisites: the built CLI (`bun run --filter @getdevintern/code build`); otherwise the file skips. No network or account. The two expired-session cases preload `helpers/fast-auth-backoff-preload.cjs`, which skips the sleeps between supabase-js refresh retries (about 25 s otherwise) while every attempt still reaches the refusing proxy.
+
+### `tests/local/services-license-key.test.ts`
+
+- Proves: what automated task runs do with a `LICENSE_KEY` when the license services answer or fail: granted (Solo and Team/Business), revoked, nonexistent, wrong product, the devintern.com fallback granting or denying, and the 72-hour grace window on both sides of its edge, with the key never printed or written to disk.
+- How: `FixtureWorkspace` with a local bare remote and the deterministic agent, `DEVINTERN_SKIP_LICENSE_CHECK` removed and `CI=1`. `helpers/license-api-redirect-preload.cjs`, loaded into the CLI process only, sends `https://api.polar.sh` and `https://devintern.com` to `providers/fake-license.ts`: one loopback listener per service (so either can refuse connections), a shared ordered request log that stores no key or header, and a 422 for any request with the wrong path, key, or Polar organization id. `helpers/recording-proxy.ts` refuses everything else and must see no request. The cache window is tested by editing `checkedAt` in `license-cache.json`, not the clock. The key path uses no retry backoff, so no timer preload is needed.
+- Run: `bun run --filter @devintern/e2e test`, or `bun test tests/local/services-license-key.test.ts` from `packages/e2e`.
+- Prerequisites: the built CLI (`bun run --filter @getdevintern/code build`); otherwise the file skips. `git` on `PATH`. No network or account. About 5 s.
+
+### `tests/local/services-signed-in-entitlement.test.ts`
+
+- Proves: a signed-in `devintern worker` with no `LICENSE_KEY` starts on a paid entitlement or an active Worker Pilot and is refused on an expired Pilot, a refusal, or a 401; a cached entitlement covers a license-check outage for 72 hours; and an expired session is refreshed once, saved, and used.
+- How: `WorkerFixture` with a local bare remote and the deterministic agent, `DEVINTERN_SKIP_LICENSE_CHECK` removed for the daemon (set only while `worker add` queues a task, since that command checks the license too). `BUN_OPTIONS` preloads `helpers/supabase-redirect-preload.cjs` and `helpers/license-api-redirect-preload.cjs` into the daemon and its task subprocess. `providers/fake-license.ts` now serves `/api/license/check` (`answerCheck`), rejecting a wrong query or bearer and logging only whether they matched; `providers/fake-supabase-auth.ts` now serves a one-time refresh grant (`allowRefresh`). `helpers/recording-proxy.ts` must see no request. The grace window is tested by editing `checkedAt`, not the clock; the product's own retry backoff (1.5 s per failed check) runs unshortened.
+- Run: `bun run --filter @devintern/e2e test`, or `bun test ./tests/local/services-signed-in-entitlement.test.ts` from `packages/e2e`.
+- Prerequisites: the built CLI (`bun run --filter @getdevintern/code build`); otherwise the file skips. `git` on `PATH`. No network or account. About 30 s.
 
 ### `tests/local/worker-sentry-selection.test.ts`
 

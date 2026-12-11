@@ -14,6 +14,8 @@
  * - Labels: https://docs.gitlab.com/ee/api/labels.html#list-labels
  * - Issue links: https://docs.gitlab.com/ee/api/issue_links.html#list-issue-relations
  */
+import { mentionsUrl, pullRequestLinkComment, referencesIssue } from "./pull-request-link.ts";
+import type { PullRequestLink } from "./pull-request-link.ts";
 
 /** Default instance used when `GITLAB_BASE_URL` is unset. */
 export const DEFAULT_GITLAB_BASE_URL = "https://gitlab.com";
@@ -473,6 +475,46 @@ export class GitLabClient {
         typeof (link as GitLabLinkedIssue).iid === "number" &&
         typeof (link as GitLabLinkedIssue).link_type === "string",
     );
+  }
+
+  /**
+   * Link a merge or pull request from an issue with one comment. Nothing is
+   * posted when GitLab links them itself (merge request of this project, issue
+   * referenced in the description) or when a comment already has the URL.
+   *
+   * @throws When reading the comments or posting fails.
+   */
+  async linkPullRequest(issueIid: number, link: PullRequestLink): Promise<void> {
+    if (await this.isReferencedByMergeRequest(issueIid, link.url)) return;
+    const comments = await this.listIssueComments(issueIid);
+    if (comments.some((comment) => mentionsUrl(comment.body ?? "", link.url))) return;
+    await this.createIssueComment(issueIid, pullRequestLinkComment(link));
+  }
+
+  /** Whether `url` is a merge request of this project that references the issue. */
+  private async isReferencedByMergeRequest(issueIid: number, url: string): Promise<boolean> {
+    const match = url.match(/^(.+)\/-\/merge_requests\/(\d+)\/?$/);
+    if (!match?.[1] || !match[2]) return false;
+    const [, projectUrl, mergeRequestIid] = match;
+    if (!projectUrl.toLowerCase().startsWith(`${this.baseUrl}/`.toLowerCase())) return false;
+    // A numeric project id says nothing about the URL; the lookup below does.
+    const numericId = /^\d+$/.test(this.projectPath);
+    const projectPath = projectUrl.slice(this.baseUrl.length + 1);
+    if (!numericId && projectPath.toLowerCase() !== this.projectPath.toLowerCase()) return false;
+    try {
+      const mergeRequest = await this.request<{ web_url?: string; description?: string | null }>(
+        `${this.projectEndpoint}/merge_requests/${mergeRequestIid}`,
+      );
+      if (mergeRequest.web_url?.toLowerCase() !== url.toLowerCase()) return false;
+      return referencesIssue(mergeRequest.description ?? "", {
+        number: issueIid,
+        projectPath,
+        projectUrl,
+      });
+    } catch {
+      // Unknown: a comment is better than no link.
+      return false;
+    }
   }
 
   /**

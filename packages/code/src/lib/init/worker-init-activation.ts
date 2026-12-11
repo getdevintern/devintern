@@ -20,7 +20,11 @@ import {
   startPendingLogin,
 } from "@devintern/auth";
 import type { ResolvedLogin, StartedPendingLogin } from "@devintern/auth";
-import { PromptAttemptsExceededError } from "@devintern/task-trackers";
+import {
+  PromptAttemptsExceededError,
+  resolveJiraAuth,
+  resolveLinearAuth,
+} from "@devintern/task-trackers";
 
 import { pendingSignInSummary } from "../account/cli";
 import {
@@ -121,7 +125,8 @@ export async function licenseStep(run: SetupRun): Promise<boolean> {
     // The one sign-in question: it starts the Pilot and lets the relay pair.
     // Not asked when the license is already OK (nothing to start).
     let pilotStarted = false;
-    if (failure !== null && !signedIn && !process.env.LICENSE_KEY) {
+    // Not asked again when connecting Linear already got a "no" in this run.
+    if (failure !== null && !signedIn && !process.env.LICENSE_KEY && !run.signInDeclined) {
       if (await askYesNo(run, "Sign in with GitHub now to start the Worker Pilot? [Y/n]: ", true)) {
         const user = await signInOnce(run, workspaceDir);
         if (user && failure !== undefined && failure !== null && run.deps.checkAutomationLicense) {
@@ -333,7 +338,10 @@ function workerSignInCommand(workspaceDir?: string): string {
  * Run the sign-in flow once. Ctrl+C stops setup (rethrown); a skipped or
  * failed sign-in is reported and returns null.
  */
-async function signInOnce(ctx: PromptRun, workspaceDir: string): Promise<InitUserLike | null> {
+export async function signInOnce(
+  ctx: PromptRun,
+  workspaceDir: string,
+): Promise<InitUserLike | null> {
   const signIn = ctx.deps.signIn ?? defaultSignIn;
   void trackFunnelStep("sign_in", { result: "started" });
   try {
@@ -456,14 +464,34 @@ async function defaultConnectRelay(
   if (gitlabProjects.length === 0) {
     options.log("   No GitLab remote detected; skipping GitLab relay registration.");
   }
-  if (options.trackerType !== "github" && options.trackerType !== "markdown") {
-    await connect(options.trackerType);
+  const oauthTracker = oauthConnectedTracker(options.trackerType, options.workspaceDir);
+  if (oauthTracker) {
+    // The OAuth connect already registered the site with the relay and created its webhook.
+    options.log(`   ${oauthTracker} is connected with OAuth; no webhook to register.`);
+  } else if (options.trackerType !== "github" && options.trackerType !== "markdown") {
+    // A Linear API key keeps the webhook registration; OAuth would wait here
+    // for a workspace admin.
+    await connect(
+      options.trackerType,
+      options.trackerType === "linear" ? { linearApiKey: true } : {},
+    );
   }
   return results.every(Boolean);
 }
 
+/** The tracker's display name when it is connected with OAuth, which registers its own webhook. */
+function oauthConnectedTracker(trackerType: string, workspaceDir: string): string | null {
+  const env = { ...process.env, DEVINTERN_WORKSPACE_DIR: workspaceDir };
+  if (trackerType === "linear" && resolveLinearAuth(env)?.kind === "oauth") return "Linear";
+  if (trackerType === "jira" && resolveJiraAuth(env)?.kind === "oauth") return "Jira";
+  return null;
+}
+
 /** The signed-in user for the workspace, or null (lookup errors count as signed out). */
-async function currentUser(ctx: PromptRun, workspaceDir: string): Promise<InitUserLike | null> {
+export async function currentUser(
+  ctx: PromptRun,
+  workspaceDir: string,
+): Promise<InitUserLike | null> {
   const getUser = ctx.deps.getUser ?? defaultGetUser;
   try {
     return await getUser(ctx.projectRoot, workspaceDir);

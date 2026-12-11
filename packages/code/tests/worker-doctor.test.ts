@@ -14,6 +14,13 @@ import {
 import { tmpdir } from "os";
 import { join } from "path";
 
+import {
+  getLinearAccessToken,
+  LinearTokenError,
+  saveLinearOAuthCredential,
+} from "@devintern/task-trackers";
+import type { LinearOAuthCredential } from "@devintern/task-trackers";
+
 import type { ReadinessCheck } from "../src/lib/observability/readiness";
 import { buildWorkerDoctorReport, setupStateFor } from "../src/lib/observability/readiness-json";
 import { renderReadinessReport } from "../src/lib/observability/readiness";
@@ -318,6 +325,86 @@ repo = "backend"
     expect(credentials?.detail).toContain("401");
     expect(byId(checks, "query")[0]?.status).toBe("fail");
     expect(queried).toBe(false);
+  });
+
+  describe("Linear OAuth relay failures name the sign-in, not a retry", () => {
+    const LINEAR_CONFIG = '[defaults]\ntracker = "linear"\ntask_query = "assignee = me"\n';
+
+    function oauthCredential(
+      overrides: Partial<LinearOAuthCredential> = {},
+    ): LinearOAuthCredential {
+      return {
+        version: 1,
+        accessToken: "access-1",
+        refreshToken: "refresh-1",
+        expiresAt: Date.now() - 1000,
+        organizationId: "org-1",
+        organizationName: "Acme",
+        appUserId: "app-user-1",
+        scopes: ["read", "write"],
+        clientId: "client-1",
+        ...overrides,
+      };
+    }
+
+    /** The error the real refresh path produces when its relay refresh fails. */
+    async function refreshFailure(error: Error): Promise<Error> {
+      await saveLinearOAuthCredential(oauthCredential(), { workspaceDir });
+      try {
+        await getLinearAccessToken({
+          workspaceDir,
+          refreshTokens: async () => {
+            throw error;
+          },
+        });
+      } catch (thrown) {
+        return thrown as Error;
+      }
+      throw new Error("the refresh should have failed");
+    }
+
+    async function credentialRow(error: Error): Promise<ReadinessCheck | undefined> {
+      const workspacePath = writeWorkspace(LINEAR_CONFIG);
+      const thrown = await refreshFailure(error);
+      const checks = await collectWorkerDoctorChecks(
+        { workspacePath },
+        passingDeps({
+          probeCredentials: async () => {
+            throw thrown;
+          },
+        }),
+      );
+      return byId(checks, "credentials")[0];
+    }
+
+    test("no DevIntern session or relay pairing points at `worker login`", async () => {
+      const row = await credentialRow(
+        new LinearTokenError(
+          503,
+          "relay_unavailable",
+          "Linear OAuth tokens are refreshed through the DevIntern relay",
+        ),
+      );
+      expect(row?.status).toBe("fail");
+      expect(row?.hint).toContain("devintern worker login");
+      expect(row?.hint).not.toContain("Check that Linear is reachable");
+      expect(row?.nextStep?.id).toBe("linear-relay-login");
+      expect(row?.nextStep?.message).toContain("devintern worker login");
+      expect(row?.nextStep?.message).not.toContain("did not finish");
+    });
+
+    test("a relay that refuses the DevIntern session points at `worker login`", async () => {
+      const row = await credentialRow(new LinearTokenError(401, "unauthorized"));
+      expect(row?.hint).toContain("devintern worker login");
+      expect(row?.hint).not.toContain("Check that Linear is reachable");
+      expect(row?.nextStep?.id).toBe("linear-relay-login");
+    });
+
+    test("a genuine Linear/network probe failure still asks for a retry", async () => {
+      const row = await credentialRow(new Error("fetch failed"));
+      expect(row?.hint).toContain("Check that Linear is reachable");
+      expect(row?.nextStep?.id).toBe("retry-credentials");
+    });
   });
 
   describe("GitHub token problems name the cause, not missing variables", () => {

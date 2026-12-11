@@ -27,6 +27,7 @@ import {
   runForegroundStep,
   serviceStep,
   tryFirstTaskStep,
+  waitingTasksHint,
 } from "../observability/readiness-json";
 import type { ReadinessResult } from "../observability/readiness-json";
 import { parseGitLabHostAliases, parseGitRemoteUrl } from "../code-host/index";
@@ -36,7 +37,7 @@ import { resolveWorkspaceDir, workspaceEnvPath } from "../workspace/paths";
 import { addRunFirstTask, removeFlagsTryTasks } from "./worker-init-try";
 import { errorMessage } from "./worker-init-fs";
 import { CREATED_TASKS_DIR_WARNING, removeCreatedTasksDirs } from "./markdown-tasks-dir";
-import { rollbackWrites } from "./worker-init-noninteractive-plan";
+import { rollbackWrites } from "./worker-init-noninteractive-apply";
 import type { Plan } from "./worker-init-noninteractive-plan";
 import {
   WORKER_INIT_JSON_SCHEMA,
@@ -53,6 +54,7 @@ import type {
   NonInteractiveInitDeps,
   NonInteractiveInitReport,
 } from "./worker-init-noninteractive-types";
+import { COMPLETE_SIGN_IN_AFTER_FIX } from "../observability/next-steps-text";
 import { QUERY_LABELS_CHECK } from "./worker-init-query-labels";
 import { emptyOutcome, secretValues } from "./worker-init-run";
 import type { FlagsRun } from "./worker-init-run";
@@ -362,7 +364,9 @@ async function finishReport(run: FlagsRun): Promise<void> {
     persisted: report.persisted,
     signIn: report.signIn,
     checks: report.checks,
+    checkSteps: run.checkSteps,
     relayConnected: run.outcome.relayConnected,
+    queryMatches: run.outcome.queryMatches,
     start: report.start?.result,
     serviceSteps: report.service?.nextSteps ?? [],
     env,
@@ -424,8 +428,9 @@ function removeCreatedDirs(run: FlagsRun): void {
 }
 
 /** A report check as a readiness row, for the shared next-step builder. */
-function asReadinessCheck(check: InitCheck): ReadinessCheck {
+function asReadinessCheck(check: InitCheck, nextStep?: InitNextStep): ReadinessCheck {
   return {
+    ...(nextStep ? { nextStep } : {}),
     id: check.name,
     label: check.label,
     status:
@@ -452,6 +457,26 @@ function hasRelayRemote(remotes: readonly (string | undefined)[], env: Env): boo
   });
 }
 
+/** The step that finishes a started sign-in; on a failed run it is told to wait for the fixes. */
+function completeSignInStep(
+  signIn: { complete: string; confirmationCode: string; url?: string | null },
+  afterSignIn: readonly string[],
+  failed: boolean,
+): InitNextStep {
+  const lead = failed ? `${COMPLETE_SIGN_IN_AFTER_FIX} A person` : "A person";
+  const run = failed ? "; run this command" : ". Run this command";
+  return {
+    id: "complete-sign-in",
+    message:
+      `${lead} opens the sign-in url in any browser and signs in (if the page asks for a ` +
+      `code, it is ${signIn.confirmationCode})${run} on this host ` +
+      "to wait for that and finish the sign-in" +
+      (afterSignIn.length > 0 ? `. It also ${afterSignIn.join(" and ")}` : ""),
+    command: signIn.complete,
+    ...(signIn.url ? { url: signIn.url } : {}),
+  };
+}
+
 function nextStepsFor(options: {
   args: NonInteractiveInitArgs;
   cwd: string;
@@ -464,10 +489,14 @@ function nextStepsFor(options: {
   persisted: boolean;
   /** The report's checks: a failed check withholds `service` and `connect`. */
   checks: readonly InitCheck[];
+  /** Steps some checks carry themselves (`linear_authorize`). */
+  checkSteps?: ReadonlyMap<InitCheck, InitNextStep>;
   /** A registered repository lives on GitHub or GitLab: `connect` has nothing to pair otherwise. */
   relayCapable: boolean;
   /** The relay step found a pairing: no `connect` step. */
   relayConnected: boolean;
+  /** Tasks the query already matches: no `try-first-task` step when there are any. */
+  queryMatches?: number;
   /** `--start` outcome: an installed (or deferred) service needs no `service` step. */
   start?: InitStartResult;
   /** Steps the `--start` install reported (e.g. check that the worker finished starting). */
@@ -491,23 +520,19 @@ function nextStepsFor(options: {
     ...(args.noRelay ? [] : ["pairs the relay"]),
     ...(options.start === "after_sign_in" ? ["installs and starts the worker service"] : []),
   ];
-  if (options.signIn) {
-    steps.push({
-      id: "complete-sign-in",
-      message:
-        "A person opens the sign-in url in any browser and signs in. The browser then lands on a " +
-        "127.0.0.1 page that does not load: pass that page's full address to this command on this host" +
-        (afterSignIn.length > 0 ? `. It also ${afterSignIn.join(" and ")}` : ""),
-      command: options.signIn.complete,
-      ...(options.signIn.url ? { url: options.signIn.url } : {}),
-    });
-  }
+  // On a failed run the fix steps come first: completing the sign-in would
+  // block on a person while the tracker or repository is still broken, and the
+  // re-run reuses the pending sign-in.
+  const signInStep = options.signIn
+    ? completeSignInStep(options.signIn, afterSignIn, failed)
+    : undefined;
+  if (signInStep && !failed) steps.push(signInStep);
   const blockers = options.checks
     .filter((check) => check.status === "fail" || check.status === "action")
     .filter(
       (check) => !(options.signIn && check.name === "entitlement" && check.status === "action"),
     )
-    .map(asReadinessCheck);
+    .map((check) => asReadinessCheck(check, options.checkSteps?.get(check)));
   const blockerSteps = blockerNextSteps(blockers, {
     workspaceDir,
     env: options.env,
@@ -573,6 +598,7 @@ function nextStepsFor(options: {
         command: rerun,
       });
     }
+    if (signInStep) steps.push(signInStep);
     return steps;
   }
   if (options.start === "installed") steps.push(...options.serviceSteps);
@@ -594,7 +620,11 @@ function nextStepsFor(options: {
   }
   // Optional and last, once nothing but starting the worker is left; flags
   // mode never creates a sample automatically.
-  if (options.hasRepo && !signInPending) {
+  const linearPending = options.checks.some(
+    (check) => check.name === "credentials" && check.status === "action",
+  );
+  const tasksWaiting = waitingTasksHint(options.queryMatches);
+  if (options.hasRepo && !signInPending && !linearPending && !tasksWaiting) {
     steps.push(tryFirstTaskStep(workspaceDir, options.sampleRepo, home));
   }
   return steps;

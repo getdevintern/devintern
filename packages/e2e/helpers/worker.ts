@@ -139,6 +139,8 @@ export interface WorkerRunRecord {
   repo: string | null;
   pr_url: string | null;
   outcome_reason: string | null;
+  /** `review_hold`, `agent`, `internal` or `environment` for unsuccessful runs. */
+  outcome_class: string | null;
   attempt: number | null;
   started_at: number;
   finished_at: number | null;
@@ -385,14 +387,14 @@ export class WorkerFixture {
   }
 
   /** Records written by the deterministic agent, one per invocation. */
-  agentInvocations(): Array<{ mode: string; automation?: string }> {
+  agentInvocations(): Array<{ mode: string; promptMarkers?: string[]; automation?: string }> {
     const path = this.env.E2E_AGENT_INVOCATIONS;
     if (!path || !existsSync(path)) return [];
     return readFileSync(path, "utf8")
       .trim()
       .split("\n")
       .filter(Boolean)
-      .map((line) => JSON.parse(line) as { mode: string; automation?: string });
+      .map((line) => JSON.parse(line) as ReturnType<WorkerFixture["agentInvocations"]>[number]);
   }
 
   /** Sentinel path a running daemon consumes for one manual drain. */
@@ -779,7 +781,7 @@ export class WorkerFixture {
   /** Read run records, optionally scoped to one task key. */
   runRecords(taskKey?: string): WorkerRunRecord[] {
     const columns =
-      "id, origin, automation_id, task_key, team, status, branch, repo, pr_url, outcome_reason, attempt, started_at, finished_at";
+      "id, origin, automation_id, task_key, team, status, branch, repo, pr_url, outcome_reason, outcome_class, attempt, started_at, finished_at";
     return taskKey === undefined
       ? this.query<WorkerRunRecord>(`SELECT ${columns} FROM runs ORDER BY id`)
       : this.query<WorkerRunRecord>(`SELECT ${columns} FROM runs WHERE task_key = ? ORDER BY id`, [

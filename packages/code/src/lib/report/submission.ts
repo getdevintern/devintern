@@ -9,7 +9,7 @@
 
 import { detectInstallKind } from "@devintern/utils";
 import { ReportSubmitError } from "./client";
-import { findSpoolEntryFile, markSpoolError, markSpoolSubmitted, saveSpoolEntry } from "./store";
+import { markSpoolError, markSpoolSubmitted, upsertSpoolEntry } from "./store";
 import type { BugReporter, PreparedReport, SubmittedReport } from "./types";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -49,7 +49,7 @@ export type SpooledSubmission =
  *
  * The payload is written before the request so a failure always leaves a copy
  * the user can resend with `devintern report --from <savedPath>`. Resubmitting
- * the same report id reuses its existing spool entry.
+ * the same report id reuses its existing spool entry and updates its payload.
  */
 export async function submitWithSpool(
   reporter: Pick<BugReporter, "submitPrepared">,
@@ -57,8 +57,7 @@ export async function submitWithSpool(
   reportDir: string,
 ): Promise<SpooledSubmission> {
   const reportId = prepared.payload.reportId;
-  const savedPath =
-    findSpoolEntryFile(reportDir, reportId)?.path ?? saveSpoolEntry(reportDir, prepared.payload);
+  const savedPath = upsertSpoolEntry(reportDir, prepared.payload);
   try {
     const result = await reporter.submitPrepared(prepared);
     markSpoolSubmitted(reportDir, reportId, result);

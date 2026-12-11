@@ -31,13 +31,16 @@ import type { AssistantWorkspaceView } from "./selection";
 export interface TurnPolicyTarget {
   kind: "page" | "workspace";
   checkoutPath?: string;
+  /** Files attached to this chat's messages (read-only). */
+  uploadsDir?: string;
 }
 
 /**
  * Policy grants of one turn. A workspace chat (admin only) reads the
- * workspace home and every checkout, but not the env files: the masked MCP
- * tools report credential state instead. A page chat reads, inside the
- * workspace home, only its chat directory and its subject repo's checkout;
+ * workspace home and every checkout, but not the env files or stored OAuth
+ * tokens: the masked MCP tools report credential state instead. A page chat
+ * reads, inside the workspace home, only its chat directory, its uploads and
+ * its subject repo's checkout;
  * see {@link pageChatDeniedPaths}.
  */
 export function assistantPolicy(
@@ -46,24 +49,34 @@ export function assistantPolicy(
   view: AssistantWorkspaceView,
   target: TurnPolicyTarget,
 ): Partial<SandboxPolicy> {
-  const envDenies = [join(workspaceDir, ".env"), join(workspaceDir, "env")];
+  const secretDenies = secretPaths(workspaceDir);
   const writable = { writablePaths: [chatDir], fileToolWritablePaths: [chatDir] };
   if (target.kind === "page") {
     return {
       ...writable,
-      readablePaths: [chatDir, ...(target.checkoutPath ? [target.checkoutPath] : [])],
+      readablePaths: [
+        chatDir,
+        ...(target.checkoutPath ? [target.checkoutPath] : []),
+        ...(target.uploadsDir && existsSync(target.uploadsDir) ? [target.uploadsDir] : []),
+      ],
       denyReadPaths: pageChatDeniedPaths({
         workspaceDir,
         chatDir,
         ...(target.checkoutPath ? { checkoutPath: target.checkoutPath } : {}),
+        ...(target.uploadsDir ? { uploadsDir: target.uploadsDir } : {}),
       }),
     };
   }
   return {
     ...writable,
     readablePaths: [workspaceDir, ...view.checkoutPaths],
-    denyReadPaths: envDenies,
+    denyReadPaths: secretDenies,
   };
+}
+
+/** Workspace home entries holding secrets: env files and stored OAuth tokens. */
+export function secretPaths(workspaceDir: string): string[] {
+  return [".env", "env", "credentials"].map((name) => join(workspaceDir, name));
 }
 
 /** Inputs of {@link pageChatDeniedPaths}; `home` and `claudeDir` default to the real ones. */
@@ -71,14 +84,16 @@ export interface PageChatPaths {
   workspaceDir: string;
   chatDir: string;
   checkoutPath?: string;
+  uploadsDir?: string;
   home?: string;
   claudeDir?: string;
 }
 
 /**
  * Paths a page chat must not read. Everything in the workspace home is denied
- * except the chat directory, the subject checkout and that checkout's git
- * directory: the env files, workspace.toml (inline env secrets) and its
+ * except the chat directory, the chat's uploads, the subject checkout and that
+ * checkout's git directory: the env files, stored OAuth tokens, workspace.toml
+ * (inline env secrets) and its
  * backups, the relay token, auth session and queue DB under `state/`, other
  * chats' directories, other repos and worktrees, and the legacy
  * `.devintern-code/`. Outside it, Claude Code's transcripts of every session
@@ -90,15 +105,14 @@ export interface PageChatPaths {
  */
 export function pageChatDeniedPaths(paths: PageChatPaths): string[] {
   const { workspaceDir, chatDir } = paths;
-  const keep = [chatDir];
+  const keep = [chatDir, ...(paths.uploadsDir ? [paths.uploadsDir] : [])];
   if (paths.checkoutPath) {
     keep.push(paths.checkoutPath);
     const gitDir = checkoutGitDir(paths.checkoutPath);
     if (gitDir) keep.push(gitDir);
   }
   const fixed = [
-    join(workspaceDir, ".env"),
-    join(workspaceDir, "env"),
+    ...secretPaths(workspaceDir),
     workspaceConfigPath(workspaceDir),
     workspaceStateDir(workspaceDir),
   ];

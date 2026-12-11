@@ -49,6 +49,8 @@ Filters: `project:<gid>` (defaults to `ASANA_DEFAULT_PROJECT_GID`), `section:"<n
 
 Use `--skip-clarity-check` to skip the feasibility check and `--skip-comments` to skip comments and section moves. For estimation, see [Story Points Estimation](./story-points-estimation.md).
 
+The pull request link is posted as a comment on the task.
+
 ## Status mapping
 
 Asana has no workflow states, so statuses map to project sections. Configure them under `[trackers]` in `~/.devintern/workspace.toml`, keyed by the project GID. Section names are matched case-insensitively; a status of `done`, `completed`, or `closed` marks the task complete instead.

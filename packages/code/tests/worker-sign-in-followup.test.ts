@@ -77,6 +77,18 @@ describe("runWorkerSignInFollowUp", () => {
     nextSteps: [],
   };
 
+  test.each([
+    { matches: 0, ids: ["try-first-task"] as string[] },
+    { matches: 2, ids: [] as string[] },
+    { matches: undefined, ids: ["try-first-task"] as string[] },
+  ])("with $matches waiting tasks the next steps are $ids", async ({ matches, ids }) => {
+    const result = await runWorkerSignInFollowUp(options({ noRelay: true }), {
+      countReadyTasks: async () => matches,
+    });
+    expect(result.nextSteps?.map((step) => step.id) ?? []).toEqual(ids);
+    expect(lines.some((line) => line.includes("2 tasks match your query"))).toBe(matches === 2);
+  });
+
   test("pairs the relay like `worker connect --no-wait --json` and reports its document", async () => {
     const calls: Array<{ args: string[]; deps: WorkerConnectCommandDeps }> = [];
     const result = await runWorkerSignInFollowUp(options(), { connect: pendingConnect(calls) });
@@ -86,6 +98,32 @@ describe("runWorkerSignInFollowUp", () => {
     expect(result.service).toBeUndefined();
     expect(result.nextSteps?.map((step) => step.id)).toEqual(["authorize-github-app"]);
     expect(lines).toContain("Open this URL to install and authorize the DevIntern GitHub App:");
+  });
+
+  test("the default log survives worker connect routing console.log back into it", async () => {
+    // The real `worker connect --json` points console.log at writeStderr while
+    // it runs; the follow-up's default log must not call that replacement.
+    const printed: string[] = [];
+    const original = console.log;
+    console.log = (...values: unknown[]) => printed.push(values.join(" "));
+    try {
+      const result = await runWorkerSignInFollowUp(options({ log: undefined }), {
+        connect: async (args, deps = {}) => {
+          const outer = console.log;
+          console.log = (...values: unknown[]) => deps.writeStderr?.(`${values.join(" ")}\n`);
+          try {
+            console.log("🪪 Relay worker: test");
+          } finally {
+            console.log = outer;
+          }
+          return pendingConnect([])(args, deps);
+        },
+      });
+      expect(result.relay).toMatchObject({ result: "pending" });
+    } finally {
+      console.log = original;
+    }
+    expect(printed).toContain("🪪 Relay worker: test");
   });
 
   test("offers the optional first task when the sign-in leaves nothing else", async () => {

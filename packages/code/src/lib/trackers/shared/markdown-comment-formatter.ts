@@ -7,6 +7,7 @@
  * {@link JiraFormatter}'s ADF builders so automation comments read the same
  * across trackers.
  */
+import { PR_LINK_COMMENT_MARKER } from "@devintern/task-trackers";
 
 /** Heading identifying a processing-failure comment (crash / usage limit / interrupt). */
 export const PROCESSING_FAILURE_MARKER = "Automated implementation did not complete";
@@ -22,6 +23,7 @@ export const DEVINTERN_MARKERS = [
   "Automated Story Points Estimation",
   PROCESSING_FAILURE_MARKER,
   AGENT_INPUT_NEEDED_MARKER,
+  PR_LINK_COMMENT_MARKER,
 ];
 
 /** Marker identifying an automated estimation comment (find/update flows). */
@@ -197,13 +199,17 @@ export function isProcessingFailureCommentText(text: string): boolean {
 }
 
 /**
- * True when `text` is any automation failure comment (incomplete implementation
- * or processing failure). These mark a ticket whose last attempt failed, so
- * they are excluded from "user changed the ticket" detection and unlock a
- * retry when removed.
+ * True when `text` is any automation failure comment (incomplete implementation,
+ * processing failure, or questions awaiting an answer). These mark a ticket
+ * whose last attempt did not finish, so they are excluded from "user changed
+ * the ticket" detection and unlock a retry when removed.
  */
 export function isAutomationFailureCommentText(text: string): boolean {
-  return isIncompleteImplementationCommentText(text) || isProcessingFailureCommentText(text);
+  return (
+    isIncompleteImplementationCommentText(text) ||
+    isProcessingFailureCommentText(text) ||
+    text.includes(AGENT_INPUT_NEEDED_MARKER)
+  );
 }
 
 /** Format the assessment-failure comment body. */

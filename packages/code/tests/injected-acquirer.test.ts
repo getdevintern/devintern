@@ -63,6 +63,28 @@ describe("InjectedTaskAcquirer", () => {
     expect(store.hasPending()).toBe(false);
   });
 
+  test("logs a run recorded as escalated", async () => {
+    enqueue("local-a");
+    const acquirer = new InjectedTaskAcquirer({
+      store,
+      execute: async (_task, _claim, options) => {
+        options?.onOutcome?.({ status: "escalated", reason: "blocked: no access" });
+        return true;
+      },
+      intervalSeconds: 3600,
+    });
+
+    const log = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await acquirer.tick();
+      expect(log.mock.calls.map((args) => args.join(" "))).toContain(
+        `🛑 [${acquirer.name}] local-a escalated: blocked: no access`,
+      );
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   test("runs pending tasks concurrently instead of one after another", async () => {
     enqueue("local-a");
     enqueue("local-b");
@@ -837,6 +859,32 @@ describe("InjectedTaskAcquirer", () => {
       acquirer.stop();
       await waitFor(() => store.list().every((task) => task.status !== "running"));
     }
+  });
+
+  test("a paused worker chain still runs rows whose repo has its own harness", async () => {
+    enqueue("worker-chain", "plain");
+    enqueue("own-free", "own");
+    enqueue("own-limited", "limited");
+    const until = Date.now() + 3_600_000;
+    const calls: string[] = [];
+    const acquirer = new InjectedTaskAcquirer({
+      store,
+      execute: async (task) => {
+        calls.push(task.taskKey);
+        return true;
+      },
+      intervalSeconds: 3600,
+      isPaused: () => true,
+      ownChainWait: (task) =>
+        task.repo === "plain" ? undefined : task.repo === "own" ? null : until,
+    });
+
+    await acquirer.tick();
+
+    expect(calls).toEqual(["own-free"]);
+    const pending = new Map(store.listPending().map((task) => [task.taskKey, task]));
+    expect([...pending.keys()].sort()).toEqual(["own-limited", "worker-chain"]);
+    expect(pending.get("own-limited")!.notBefore).toBe(until);
   });
 });
 

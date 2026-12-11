@@ -16,6 +16,7 @@ import { stdinClosedError } from "@devintern/auth";
 import { PromptAttemptsExceededError } from "@devintern/task-trackers";
 
 import { isPromptAbort } from "../src/lib/cli/prompt-abort";
+import { connectRelayTarget } from "../src/lib/relay/connect";
 import { loadWorkspaceConfig, parseWorkspaceConfig } from "../src/lib/workspace/config";
 import { loadWorkerStartIntent, saveWorkerStartIntent } from "../src/lib/worker/start-intent";
 import { parseEnvFileContent } from "../src/lib/workspace/env";
@@ -1290,6 +1291,35 @@ describe("runWorkerInit", () => {
       expect(loadWorkerStartIntent(workspaceDir)).toBeNull();
     });
 
+    test("Linear keeps the API key webhook flow and starts no OAuth authorization", async () => {
+      const actions: unknown[] = [];
+      const fetchImpl = (async (_input: unknown, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { action?: unknown };
+        actions.push(body.action);
+        return Response.json({ error: "unavailable" }, { status: 503 });
+      }) as typeof fetch;
+      const linear: Array<boolean | undefined> = [];
+      await runWorkerInit(
+        deps(["status=todo"], {
+          ensureTracker: async () => "linear",
+          getUser: async () => ({ id: "u1", email: "me@x.test" }),
+          runRelayConnect: async (target, connectDeps) => {
+            if (target !== "linear") return 0;
+            linear.push(connectDeps?.linearApiKey);
+            return connectRelayTarget(target, {
+              ...connectDeps,
+              env: {},
+              relayUrl: "https://relay.devintern.test",
+              fetchImpl,
+              getAccessToken: async () => "session",
+            });
+          },
+        }),
+      );
+      expect(linear).toEqual([true]);
+      expect(actions).not.toContain("linear-oauth-start");
+    });
+
     test("--no-relay keeps the sign-in but does not pair", async () => {
       const result = await runWorkerInit(
         deps(["status=todo"], {
@@ -2029,6 +2059,40 @@ GITLAB_WEBHOOK_ADMIN_TOKEN = "admin"
       });
       await runWorkerInit(wizardDeps);
       expect(logs.join("\n")).toContain("The worker started devintern-sample-first-task (run #9).");
+    });
+
+    test("not offered when tasks already match the query", async () => {
+      const { deps: wizardDeps, questions } = runningServiceDeps("y", {
+        sampleTicketOps: () => {
+          throw new Error("must not offer a sample");
+        },
+      });
+      await runWorkerInit({
+        ...wizardDeps,
+        collectReadiness: async () => [
+          { id: "query", label: "Task query", status: "ok", matches: 2 },
+        ],
+      });
+      expect(questions.some((q) => q.includes("so you can watch the first run"))).toBe(false);
+      expect(logs.join("\n")).toContain("2 tasks match your query; the worker picks them up.");
+    });
+
+    test.each([
+      { matches: 0, sample: true },
+      { matches: 2, sample: false },
+      { matches: undefined, sample: true },
+    ])("next steps with $matches matches list the sample: $sample", async ({ matches, sample }) => {
+      await runWorkerInit(
+        deps(["status=todo", "n", "n", "n"], {
+          noService: true,
+          collectReadiness: async () => [
+            { id: "query", label: "Task query", status: "ok", matches },
+          ],
+        }),
+      );
+      const output = logs.join("\n");
+      expect(output.includes("try a sample task:")).toBe(sample);
+      expect(output.includes("2 tasks match your query; the worker starts on them")).toBe(!sample);
     });
 
     test("not offered when the worker is not running", async () => {

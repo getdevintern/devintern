@@ -62,6 +62,14 @@ export interface PRResult {
   permanent?: boolean;
 }
 
+/** Who can see a repository. `private` includes organization-internal ones. */
+export type RepositoryVisibility = "public" | "private";
+
+/** Title DevIntern gives the pull request of a task. */
+export function pullRequestTitle(taskKey: string, taskSummary: string): string {
+  return `[${taskKey}] ${taskSummary}`;
+}
+
 export const VALIDATED_GITLAB_VERSION = "19.3";
 
 /** Whether the experimental GitLab code-host integration is explicitly enabled. */

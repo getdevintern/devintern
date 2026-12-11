@@ -18,6 +18,8 @@ import type {
   RelayConnectTarget,
   WorkspaceRelayConnectDeps,
 } from "../relay/connect";
+import { jiraConnectMode } from "../relay/jira-oauth";
+import { linearConnectMode } from "../relay/linear-oauth";
 import { loadWorkspaceConfig } from "../workspace/config";
 import type { WorkspaceConfig } from "../workspace/config";
 import { buildRepoEnv, buildTeamEnv, gitHubSlugFromRemote, parseEnvFile } from "../workspace/env";
@@ -33,6 +35,7 @@ import {
   exitCodeForResult,
 } from "./worker-connect-json";
 import type { ConnectJsonDocument, ConnectTargetJson } from "./worker-connect-json";
+import { WORKER_CONNECT_HELP } from "./worker-connect-help";
 import { runNonInteractiveSentrySetup, splitProjectSlugs } from "./worker-sentry-noninteractive";
 import { runWorkerSentrySetup } from "./worker-sentry-setup";
 import type { SentrySetupPromptFn, SentryValidationOptions } from "./worker-sentry-setup";
@@ -51,50 +54,6 @@ export const WORKER_CONNECT_TARGETS: ReadonlySet<string> = new Set([
   "sentry",
   "status",
 ]);
-
-const WORKER_CONNECT_HELP = `Usage: devintern worker connect [target] [options]
-
-Connect an integration to the workspace worker. Code-host and tracker targets use
-the DevIntern relay; Sentry adds a directly polled error-monitor project.
-
-Targets:
-  github             Verify unpaired GitHub repositories through the App
-  gitlab             Install relay hooks for GitLab.com or self-managed projects
-  linear             Register a Linear webhook
-  asana              Register an Asana webhook
-  trello             Register a Trello webhook
-  azure-devops       Register Azure DevOps hooks
-  jira                Print Jira's one-time webhook setup instructions
-  sentry              Add and validate a Sentry auto-fix project
-  status              Show relay status and unverified workspace repositories
-
-Options:
-  --workspace <path>   Use this workspace.toml
-  --team <name>        Use one team's tracker credentials
-  --repo <name>        Repository that owns a Sentry project
-  --disconnect         Remove managed GitLab hooks; polling remains enabled
-  --takeover           Move registrations another worker on this account serves
-                       to this worker (it then receives their events alone)
-  --json               Print one JSON document on stdout (text goes to stderr)
-  -h, --help           Display this help message
-
-GitHub without waiting for the browser:
-  --no-wait            Print the App install URL, record the pairing, and exit 0
-  --status             Check the recorded pairing once and finish registration
-                       when it is complete (alias: --resume)
-
-Sentry without a terminal (token from SENTRY_AUTH_TOKEN or --env-file, never a flag):
-  --org <slug>         Sentry organization slug
-  --project <slug>     Sentry project slug (repeat or comma-separate for several)
-  --sentry-url <url>   Self-hosted or regional Sentry URL (default https://sentry.io)
-  --query <filter>     Sentry issue search filter (optional)
-  --env-file <path>    File with SENTRY_AUTH_TOKEN; must be mode 0600
-  --yes                Refresh the token of a monitor that already exists
-  --non-interactive    Never prompt (implied by --json and the Sentry flags above)
-
-Tracker targets use the selected team's env_file/inline env over the workspace
-.env. Team-scoped registrations let multiple teams use the same tracker. With no
-target, GitHub and GitLab code hosts are connected.`;
 
 export interface WorkerConnectCommandDeps {
   workspaceDir?: string;
@@ -135,10 +94,18 @@ export interface ParsedConnectArgs {
   help: boolean;
   disconnect: boolean;
   json: boolean;
-  /** GitHub: begin the pairing and exit without waiting for the browser. */
+  /** GitHub and Linear: begin the authorization and exit without waiting. */
   noWait: boolean;
-  /** GitHub: check the recorded pairing once. */
+  /** GitHub and Linear: check the recorded authorization once. */
   status: boolean;
+  /** Linear: use `LINEAR_API_KEY` instead of OAuth. */
+  apiKey: boolean;
+  /** Jira: use the API-token ingest-URL flow instead of OAuth. */
+  apiToken: boolean;
+  /** Jira: Atlassian site to connect. */
+  site?: string;
+  /** Linear and Jira: pasted OAuth callback address. */
+  complete?: string;
   /** Move registrations owned by another worker of the account to this one. */
   takeover: boolean;
   /** Sentry: never prompt. */
@@ -160,9 +127,40 @@ type ConnectValueFlag =
   | "--project"
   | "--sentry-url"
   | "--query"
-  | "--env-file";
+  | "--env-file"
+  | "--complete"
+  | "--site";
 
 const SECRET_FLAGS = new Set(["--token", "--auth-token", "--sentry-token", "--sentry-auth-token"]);
+
+/** Flags that take no value, and the field each sets. */
+const BOOLEAN_FLAGS = new Map<
+  string,
+  | "help"
+  | "disconnect"
+  | "json"
+  | "noWait"
+  | "status"
+  | "apiKey"
+  | "apiToken"
+  | "takeover"
+  | "nonInteractive"
+  | "yes"
+>([
+  ["--help", "help"],
+  ["-h", "help"],
+  ["--disconnect", "disconnect"],
+  ["--json", "json"],
+  ["--no-wait", "noWait"],
+  ["--status", "status"],
+  ["--resume", "status"],
+  ["--api-key", "apiKey"],
+  ["--api-token", "apiToken"],
+  ["--takeover", "takeover"],
+  ["--non-interactive", "nonInteractive"],
+  ["--yes", "yes"],
+  ["-y", "yes"],
+]);
 
 /** Sentry-only options, for the "only valid for sentry" check. */
 const SENTRY_ONLY_FLAGS: ReadonlyArray<[string, (parsed: ParsedConnectArgs) => boolean]> = [
@@ -188,6 +186,8 @@ export function parseConnectArgs(args: string[]): ParsedConnectArgs {
     json: false,
     noWait: false,
     status: false,
+    apiKey: false,
+    apiToken: false,
     takeover: false,
     nonInteractive: false,
     yes: false,
@@ -197,22 +197,18 @@ export function parseConnectArgs(args: string[]): ParsedConnectArgs {
 
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]!;
-    if (arg === "--help" || arg === "-h") {
-      parsed.help = true;
-    } else if (arg === "--disconnect") {
-      parsed.disconnect = true;
-    } else if (arg === "--json") {
-      parsed.json = true;
-    } else if (arg === "--no-wait") {
-      parsed.noWait = true;
-    } else if (arg === "--status" || arg === "--resume") {
-      parsed.status = true;
-    } else if (arg === "--takeover") {
-      parsed.takeover = true;
-    } else if (arg === "--non-interactive") {
-      parsed.nonInteractive = true;
-    } else if (arg === "--yes" || arg === "-y") {
-      parsed.yes = true;
+    const toggle = BOOLEAN_FLAGS.get(arg);
+    if (toggle) {
+      parsed[toggle] = true;
+    } else if (arg.startsWith("--api-key=") || arg.startsWith("lin_")) {
+      // Never echo a pasted key.
+      parsed.error =
+        "API keys are never accepted as arguments. Set LINEAR_API_KEY in the workspace .env.";
+      return parsed;
+    } else if (arg.startsWith("--api-token=")) {
+      parsed.error =
+        "API tokens are never accepted as arguments. Set JIRA_API_TOKEN in the workspace .env.";
+      return parsed;
     } else if (SECRET_FLAGS.has(arg) || arg.startsWith("--token=")) {
       parsed.error =
         "Auth tokens are never accepted as flags. Set SENTRY_AUTH_TOKEN in the environment " +
@@ -226,7 +222,9 @@ export function parseConnectArgs(args: string[]): ParsedConnectArgs {
       arg === "--project" ||
       arg === "--sentry-url" ||
       arg === "--query" ||
-      arg === "--env-file"
+      arg === "--env-file" ||
+      arg === "--complete" ||
+      arg === "--site"
     ) {
       const value = args[index + 1];
       if (!value || (value.startsWith("-") && arg !== "--query")) {
@@ -258,6 +256,8 @@ function assignValueFlag(parsed: ParsedConnectArgs, flag: ConnectValueFlag, valu
   else if (flag === "--project") parsed.projects.push(value);
   else if (flag === "--sentry-url") parsed.sentryUrl = value;
   else if (flag === "--query") parsed.query = value;
+  else if (flag === "--complete") parsed.complete = value;
+  else if (flag === "--site") parsed.site = value;
   else parsed.envFile = value;
 }
 
@@ -314,6 +314,50 @@ export function workspaceGitLabRelayProjects(
   return [...projects.values()];
 }
 
+/** The OAuth flags of a tracker target, which exclude each other. */
+function oauthFlagConflict(parsed: ParsedConnectArgs, credentialFlag: string, set: boolean) {
+  const oauthFlags = [
+    parsed.noWait && "--no-wait",
+    parsed.status && "--status",
+    parsed.complete !== undefined && "--complete",
+  ].filter(Boolean);
+  if (set && oauthFlags.length > 0)
+    return `${credentialFlag} and ${oauthFlags[0]} cannot be combined.`;
+  if (parsed.complete !== undefined && oauthFlags.length > 1) {
+    return `--complete and ${oauthFlags[0]} cannot be combined.`;
+  }
+  return undefined;
+}
+
+/** Flags of the Linear and Jira targets, which exclude each other. */
+function validateOAuthTrackerArgs(parsed: ParsedConnectArgs): string | undefined {
+  const { target } = parsed;
+  if (target !== "linear" && parsed.apiKey) {
+    return "--api-key is only valid for the Linear connect target.";
+  }
+  if (target !== "jira" && parsed.apiToken) {
+    return "--api-token is only valid for the Jira connect target.";
+  }
+  if (target !== "jira" && parsed.site !== undefined) {
+    return "--site is only valid for the Jira connect target.";
+  }
+  if (target !== "linear" && target !== "jira" && parsed.complete !== undefined) {
+    return "--complete is only valid for the Linear and Jira connect targets.";
+  }
+  if (target === "linear") return oauthFlagConflict(parsed, "--api-key", parsed.apiKey);
+  if (target !== "jira") return undefined;
+  if (parsed.disconnect) {
+    const other = [
+      parsed.noWait && "--no-wait",
+      parsed.status && "--status",
+      parsed.complete !== undefined && "--complete",
+      parsed.apiToken && "--api-token",
+    ].find(Boolean);
+    return other ? `--disconnect and ${other} cannot be combined.` : undefined;
+  }
+  return oauthFlagConflict(parsed, "--api-token", parsed.apiToken);
+}
+
 /** Validate the parsed flags; returns an error message or undefined when valid. */
 function validateConnectArgs(parsed: ParsedConnectArgs): string | undefined {
   if (!WORKER_CONNECT_TARGETS.has(parsed.target)) {
@@ -335,19 +379,21 @@ function validateConnectArgs(parsed: ParsedConnectArgs): string | undefined {
   if (parsed.repo && parsed.target !== "sentry") {
     return "--repo is only valid for Sentry connect.";
   }
-  if (parsed.disconnect && parsed.target !== "gitlab") {
-    return "--disconnect is only valid for the GitLab connect target.";
+  if (parsed.disconnect && parsed.target !== "gitlab" && parsed.target !== "jira") {
+    return "--disconnect is only valid for the GitLab and Jira connect targets.";
   }
   if (parsed.target !== "sentry") {
     const sentryOnly = SENTRY_ONLY_FLAGS.find(([, isSet]) => isSet(parsed));
     if (sentryOnly) return `${sentryOnly[0]} is only valid for the Sentry connect target.`;
   }
-  if (parsed.noWait && parsed.target !== "github" && parsed.target !== "all") {
-    return "--no-wait is only valid for the GitHub connect target.";
+  if (parsed.noWait && !["github", "linear", "jira", "all"].includes(parsed.target)) {
+    return "--no-wait is only valid for the GitHub, Linear and Jira connect targets.";
   }
-  if (parsed.status && parsed.target !== "github") {
-    return "--status is only valid for the GitHub connect target.";
+  if (parsed.status && !["github", "linear", "jira"].includes(parsed.target)) {
+    return "--status is only valid for the GitHub, Linear and Jira connect targets.";
   }
+  const oauthTrackerError = validateOAuthTrackerArgs(parsed);
+  if (oauthTrackerError) return oauthTrackerError;
   if (parsed.takeover && (parsed.target === "status" || parsed.target === "sentry")) {
     return "--takeover is only valid for relay connect targets (github, gitlab, trackers).";
   }
@@ -408,6 +454,7 @@ function createWorkspaceConnectDeps(
   deps: WorkerConnectCommandDeps,
   workspaceDir: string,
   parsed: ParsedConnectArgs,
+  configPath: string,
 ): WorkspaceRelayConnectDeps {
   let accessTokenPromise: Promise<string> | undefined;
   return {
@@ -418,7 +465,17 @@ function createWorkspaceConnectDeps(
       ? () => (accessTokenPromise ??= deps.getAccessToken!())
       : undefined,
     noWait: parsed.noWait,
-    githubStatus: parsed.status,
+    githubStatus: parsed.target === "github" && parsed.status,
+    linearStatus: parsed.target === "linear" && parsed.status,
+    linearApiKey: parsed.apiKey,
+    linearComplete: parsed.target === "linear" ? parsed.complete : undefined,
+    jiraStatus: parsed.target === "jira" && parsed.status,
+    jiraApiToken: parsed.apiToken,
+    jiraComplete: parsed.target === "jira" ? parsed.complete : undefined,
+    jiraSite: parsed.site,
+    jiraDisconnect: parsed.target === "jira" && parsed.disconnect,
+    jiraInteractive: !parsed.json && Boolean(process.stdin.isTTY),
+    workspaceFlag: workspaceSuffix(configPath),
     takeover: parsed.takeover,
   };
 }
@@ -844,7 +901,7 @@ async function runParsedConnect(
   }
 
   const target = parsed.target as RelayConnectTarget;
-  const connectDeps = createWorkspaceConnectDeps(deps, workspaceDir, parsed);
+  const connectDeps = createWorkspaceConnectDeps(deps, workspaceDir, parsed, configPath);
   const outcomes: ConnectOutcome[] = [];
   connectDeps.onOutcome = (outcome) => outcomes.push(outcome);
   const errorsBefore = deps.sink?.errors.length ?? 0;
@@ -859,6 +916,20 @@ async function runParsedConnect(
         errorLines: deps.sink.errors.slice(errorsBefore),
         workspaceSuffix: workspaceSuffix(configPath),
         workerId: loadRelayState(workspaceDir)?.worker?.workerId,
+        linearMode: (team) =>
+          linearConnectMode(workspaceDir, team, {
+            ...parsed,
+            apiKey:
+              parsed.apiKey ||
+              outcomes.some((outcome) => outcome.kind === "linear_api_key_fallback"),
+          }),
+        jiraMode: (team) =>
+          jiraConnectMode(workspaceDir, team, {
+            ...parsed,
+            apiToken:
+              parsed.apiToken ||
+              outcomes.some((outcome) => outcome.kind === "jira_api_token_fallback"),
+          }),
       }),
     );
   }

@@ -91,6 +91,13 @@ export interface PlanReport {
   createdAt: number;
 }
 
+/** A supervisor decision made because of a task's review findings. */
+export type PlanTaskDecision = { eventId: number; at: number; reason: string } & (
+  | { kind: "follow_up"; localId: string; title: string }
+  | { kind: "accepted" }
+  | { kind: "contract_amended" }
+);
+
 export interface PlanTaskView {
   localId: string;
   title: string;
@@ -104,6 +111,8 @@ export interface PlanTaskView {
   /** Plan tasks that failed or were cancelled and keep this one from starting. */
   blockedBy?: string[];
   conformance?: PlanConformance;
+  /** What the supervisor did about the review findings, oldest first. */
+  decisions?: PlanTaskDecision[];
   result?: PlanTaskResult;
 }
 
@@ -120,6 +129,7 @@ export interface PlanQuestion {
   askedBy: string;
   createdAt: number;
   answeredBy?: string;
+  answeredAt?: number;
 }
 
 /** An instruction given to the supervisor, and its reply once a turn handled it. */
@@ -142,10 +152,16 @@ export interface SupervisorUsage {
   until?: number;
   busiestTask?: { localId: string; turns: number };
   instructions: SupervisorInstruction[];
+  /** Turns charged to the cap. */
   turns: number;
   maxTurns: number;
+  /** Turns a person's answers and instructions started; not charged. */
+  personTurns: number;
   maxTurnsPerTask: number;
   maxAutoRetries: number;
+  /** Tasks added on the supervisor's own initiative, against their cap. */
+  addedTasks: number;
+  maxAddedTasks: number;
 }
 
 export interface PlanEvent {

@@ -1,51 +1,50 @@
 /**
  * Flags-mode input of the `worker init` steps: the tracker, workspace, and
- * query steps validate every input without touching the filesystem, then the
- * save step writes `workspace.toml` and `.env` atomically under the workspace
- * lock (and puts them back when the checks fail).
+ * query steps validate every input without touching the filesystem. The save
+ * step applies the plan (`worker-init-noninteractive-apply.ts`).
  */
 
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "fs";
+import { existsSync, readFileSync, statSync } from "fs";
 
-import { PROBE_TIMEOUT_MS, defaultProbe, withTimeout } from "@devintern/task-trackers";
-import { upsertEnvVars } from "@devintern/utils";
+import {
+  PROBE_TIMEOUT_MS,
+  defaultProbe,
+  resolveLinearAuth,
+  withTimeout,
+} from "@devintern/task-trackers";
 
-import { redactUrlCredentials } from "../observability/dashboard-workspace";
-import { DEVINTERN_LABEL, defaultTaskQuery } from "../trackers/capabilities";
+import {
+  DEVINTERN_LABEL,
+  TRACKER_CAPABILITIES,
+  defaultTaskQuery,
+  isDefaultTaskQuery,
+} from "../trackers/capabilities";
+import { linearOAuthAvailability } from "../relay/linear-oauth-availability";
+import { resolveRelayUrl } from "../relay/state";
 import { trackerRequiredEnv } from "../trackers/manager";
 import { Utils } from "../utils";
 import { detectCheckoutBranches } from "../workspace/checkout-branches";
 import { gitHubSlugFromRemote, parseWorkspaceConfig } from "../workspace/config";
 import type { WorkspaceConfig } from "../workspace/config";
-import { buildRepoCredentialEnv, parseEnvFile, parseEnvFileContent } from "../workspace/env";
+import {
+  buildRepoCredentialEnv,
+  parseEnvFile,
+  parseEnvFileContent,
+  teamTrackerEnv,
+} from "../workspace/env";
 import { findWorkspaceRepoForCheckout } from "../workspace/manual-run";
-import {
-  CONFIG_TEMPLATE,
-  ENV_TEMPLATE,
-  appendRepoEntry,
-  readRepoEnv,
-  repoDefaultProjectKey,
-  splitRepoEnv,
-  upsertWorkerOperatingPolicy,
-  upsertWorkspaceDefaults,
-} from "../workspace/init";
-import {
-  ensureWorkspaceCodeState,
-  workspaceConfigPath,
-  workspaceEnvPath,
-} from "../workspace/paths";
+import { readRepoEnv, repoDefaultProjectKey, splitRepoEnv } from "../workspace/init";
+import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 import { isGitHubAuthRejection, readGitHubCliToken } from "./github-cli-token";
 import type { GitHubCliToken, GitHubTokenSource } from "./github-cli-token";
+import { JIRA_TOKEN_VARIABLES, jiraTokenRequired } from "./worker-init-noninteractive-jira";
 import { resolveMarkdownTasksDir } from "./markdown-tasks-dir";
 import { TRACKER_SETUP } from "./scaffold";
-import { acquireWorkspaceInitLock, errorMessage, writeFileAtomic } from "./worker-init-fs";
-import { RECOMMENDED_WORKER_POLICY } from "./worker-init-policy";
+import { errorMessage } from "./worker-init-fs";
 import type {
   Env,
   InitErrorCode,
-  InitRepo,
   NonInteractiveInitArgs,
-  NonInteractiveInitReport,
 } from "./worker-init-noninteractive-types";
 
 /** Read the `--env-file`, refusing files readable by group or others. */
@@ -202,17 +201,56 @@ function readExistingWorkspace(workspaceDir: string):
   }
 }
 
+/**
+ * Without Linear sign-in (`--no-relay`, or a relay that lacks it) Linear cannot
+ * be connected after setup, so the API key is required unless every source
+ * already has a credential.
+ */
+async function linearKeyRequired(
+  tracker: string | undefined,
+  args: { noRelay?: boolean },
+  credentialEnv: Env,
+  existing: WorkspaceConfig | undefined,
+  workspaceDir: string,
+): Promise<boolean> {
+  if (tracker !== "linear" || credentialEnv.LINEAR_API_KEY) return false;
+  const teams = existing?.teams.filter((team) => team.tracker === "linear") ?? [];
+  const sources =
+    teams.length > 0
+      ? teams.map((team) => teamTrackerEnv(team, workspaceDir))
+      : [
+          {
+            ...credentialEnv,
+            DEVINTERN_WORKSPACE_DIR: workspaceDir,
+            DEVINTERN_WORKSPACE_TEAM: undefined,
+          },
+        ];
+  if (sources.every((env) => resolveLinearAuth(env))) return false;
+  const relayUrl = resolveRelayUrl(credentialEnv);
+  return !(await linearOAuthAvailability(relayUrl, { noRelay: args.noRelay }));
+}
+
 /** Every missing flag and tracker variable, in one list. */
 function missingInputs(
   tracker: string | undefined,
   taskQuery: string | undefined,
   credentialEnv: Env,
+  linearKeyRequired: boolean,
+  jiraTokenNeeded: boolean,
 ): string[] {
   const missing: string[] = [];
   if (!tracker) missing.push("--tracker");
   if (!taskQuery) missing.push("--task-query");
   if (tracker) {
-    for (const key of trackerRequiredEnv(tracker)) if (!credentialEnv[key]) missing.push(key);
+    for (const key of trackerRequiredEnv(tracker)) {
+      if (credentialEnv[key]) continue;
+      // Linear can be connected with OAuth after setup: the checks ask for that.
+      if (key !== "LINEAR_API_KEY" || linearKeyRequired) {
+        // Jira Cloud can be connected with OAuth after setup, like Linear.
+        const jiraKey = (JIRA_TOKEN_VARIABLES as readonly string[]).includes(key);
+        if (tracker !== "jira" || !jiraKey || jiraTokenNeeded) missing.push(key);
+      }
+    }
   }
   return missing;
 }
@@ -488,6 +526,23 @@ function githubTokenFailureFields(
 }
 
 /**
+ * Query for a new workspace (or one an interrupted run left without a query):
+ * open tickets labeled devintern, or the wizard's Enter query where the tracker
+ * has no label default (markdown).
+ */
+function newWorkspaceQuery(tracker: string | undefined): string | undefined {
+  if (!tracker) return undefined;
+  return defaultTaskQuery(tracker) ?? TRACKER_CAPABILITIES[tracker]?.enterQuery;
+}
+
+/** Text-output note naming the query used in place of `--task-query`. */
+function fallbackQueryNote(tracker: string, query: string): string {
+  return isDefaultTaskQuery(tracker, query)
+    ? `ℹ️  No --task-query: picking up open tickets labeled ${DEVINTERN_LABEL} (${query})`
+    : `ℹ️  No --task-query: picking up tasks that match ${query}`;
+}
+
+/**
  * Query step: the query and the credentials it runs with complete the plan
  * (every missing flag and variable is reported at once). Touches nothing on disk.
  */
@@ -502,10 +557,7 @@ export async function planQuery(
   const tracker = flagTracker ?? existing?.defaults.tracker;
   const flagQuery = args.taskQuery?.trim();
   const savedQuery = existing?.defaults.taskQuery;
-  // A new workspace (or one an interrupted run left without a query) falls
-  // back to the tracker's default: open tickets labeled devintern.
-  const fallbackQuery =
-    tracker && !flagQuery && !savedQuery ? defaultTaskQuery(tracker) : undefined;
+  const fallbackQuery = flagQuery || savedQuery ? undefined : newWorkspaceQuery(tracker);
   const taskQuery = flagQuery || savedQuery || fallbackQuery;
   // Same parser the worker and `worker doctor` use, so all three agree.
   const workspaceEnv = parseEnvFile(workspaceEnvPath(ctx.workspaceDir));
@@ -533,13 +585,15 @@ export async function planQuery(
     githubCli.token,
   );
 
-  const missing = missingInputs(tracker, taskQuery, credentialEnv);
+  const missing = missingInputs(
+    tracker,
+    taskQuery,
+    credentialEnv,
+    await linearKeyRequired(tracker, args, credentialEnv, existing, ctx.workspaceDir),
+    await jiraTokenRequired(tracker, args, credentialEnv, existing, ctx.workspaceDir),
+  );
   if (missing.length > 0) return missingInputFailure(tracker, missing);
-  if (fallbackQuery) {
-    notes.push(
-      `ℹ️  No --task-query: picking up open tickets labeled ${DEVINTERN_LABEL} (${fallbackQuery})`,
-    );
-  }
+  if (fallbackQuery) notes.push(fallbackQueryNote(tracker!, fallbackQuery));
 
   const wrongLanguage = wrongQueryLanguage(tracker!, taskQuery!);
   if (wrongLanguage) {
@@ -578,170 +632,4 @@ export async function planQuery(
       ...(envFilePath ? { envFilePath } : {}),
     },
   };
-}
-
-/** workspace.toml text after applying the plan to `current`, and the repo entry it implies. */
-export function renderPlannedConfig(
-  plan: Plan,
-  current: string | null,
-): { content: string; repo: InitRepo | null; seededProject?: string } {
-  let content = upsertWorkspaceDefaults(current ?? CONFIG_TEMPLATE, {
-    tracker: plan.setTracker ? plan.tracker : undefined,
-    taskQuery: plan.setTaskQuery ? plan.taskQuery : undefined,
-  });
-  let repo: InitRepo | null = null;
-  let seededProject: string | undefined;
-  if (plan.repo) {
-    const appended = appendRepoEntry(content, plan.repo.remote, {
-      conflicts: plan.repo.conflicts,
-      projectKey: plan.repo.projectKey,
-      defaultBranch: plan.repo.defaultBranch,
-    });
-    content = appended.content;
-    seededProject = appended.seededProject;
-    repo = {
-      name: appended.name,
-      remote: redactUrlCredentials(plan.repo.remote),
-      added: appended.added,
-      ...(appended.added && plan.repo.defaultBranch
-        ? { defaultBranch: plan.repo.defaultBranch }
-        : {}),
-      ...(plan.repo.branch ? { branch: plan.repo.branch } : {}),
-    };
-  }
-  if (plan.writeRecommendedPolicy) {
-    // Last, exactly where the wizard's settings step writes them.
-    content = upsertWorkerOperatingPolicy(content, {
-      ...RECOMMENDED_WORKER_POLICY,
-      activeWindows: [],
-    });
-  }
-  return { content, repo, seededProject };
-}
-
-/** True when applying the plan would change neither workspace.toml nor `.env`. */
-export function planChangesNothing(plan: Plan, workspaceDir: string): boolean {
-  if (plan.configSnapshot === null) return false;
-  if (Object.keys(plan.envUpdates).length > 0) return false;
-  if (!existsSync(workspaceEnvPath(workspaceDir))) return false;
-  return renderPlannedConfig(plan, plan.configSnapshot).content === plan.configSnapshot;
-}
-
-/** What {@link applyPlan} replaced, so a failed run can put it back. */
-export interface AppliedWrite {
-  path: string;
-  /** Content before this run, or null when the file did not exist. */
-  previous: string | null;
-  written: string;
-}
-
-/** Phase 2: write workspace.toml and `.env` under the workspace lock. */
-export function applyPlan(
-  plan: Plan,
-  workspaceDir: string,
-):
-  | {
-      ok: true;
-      filesWritten: string[];
-      writes: AppliedWrite[];
-      repo: NonInteractiveInitReport["repo"];
-      seededProject?: string;
-    }
-  | PlanFailure {
-  try {
-    mkdirSync(workspaceDir, { recursive: true, mode: 0o700 });
-  } catch (error) {
-    return {
-      ok: false,
-      code: "write_failed",
-      error: `Cannot create ${workspaceDir}: ${errorMessage(error)}`,
-    };
-  }
-  const lock = acquireWorkspaceInitLock(workspaceDir);
-  if (!lock.ok) return { ...lock, code: "workspace_busy" };
-  try {
-    const configPath = workspaceConfigPath(workspaceDir);
-    const current = existsSync(configPath) ? readFileSync(configPath, "utf8") : null;
-    if (current !== plan.configSnapshot) {
-      return {
-        ok: false,
-        code: "workspace_busy",
-        error: `The workspace is being modified: ${configPath} changed while this command ran. Re-run it.`,
-      };
-    }
-
-    const { content, repo, seededProject } = renderPlannedConfig(plan, current);
-    try {
-      parseWorkspaceConfig(content, configPath);
-    } catch (error) {
-      return {
-        ok: false,
-        code: "workspace_invalid",
-        error: `Refusing to write an invalid ${configPath}: ${errorMessage(error)}`,
-      };
-    }
-
-    const writes: AppliedWrite[] = [];
-    // Credentials first: a config that names a tracker without its
-    // credentials is worse than credentials with no config change.
-    const envPath = workspaceEnvPath(workspaceDir);
-    const envExists = existsSync(envPath);
-    if (!envExists || Object.keys(plan.envUpdates).length > 0) {
-      const previous = envExists ? readFileSync(envPath, "utf8") : null;
-      const written = upsertEnvVars(previous ?? ENV_TEMPLATE, plan.envUpdates);
-      writeFileAtomic(envPath, written, 0o600);
-      writes.push({ path: envPath, previous, written });
-    }
-    if (content !== current) {
-      writeFileAtomic(configPath, content);
-      writes.push({ path: configPath, previous: current, written: content });
-    }
-    ensureWorkspaceCodeState(workspaceDir);
-    return {
-      ok: true,
-      filesWritten: writes.map((write) => write.path),
-      writes,
-      repo,
-      seededProject,
-    };
-  } catch (error) {
-    return {
-      ok: false,
-      code: "write_failed",
-      error: `Cannot write to ${workspaceDir}: ${errorMessage(error)}`,
-    };
-  } finally {
-    lock.release();
-  }
-}
-
-/**
- * Put back what {@link applyPlan} wrote, under the workspace lock. A file that
- * changed again since (another process) is left alone and reported.
- *
- * @returns Files that could not be restored, with the reason.
- */
-export function rollbackWrites(workspaceDir: string, writes: AppliedWrite[]): string[] {
-  if (writes.length === 0) return [];
-  const lock = acquireWorkspaceInitLock(workspaceDir);
-  if (!lock.ok) return writes.map((write) => `${write.path}: ${lock.error}`);
-  const problems: string[] = [];
-  try {
-    for (const write of [...writes].reverse()) {
-      try {
-        const now = existsSync(write.path) ? readFileSync(write.path, "utf8") : null;
-        if (now !== write.written) {
-          problems.push(`${write.path}: changed by another process; left as it is`);
-          continue;
-        }
-        if (write.previous === null) rmSync(write.path, { force: true });
-        else writeFileAtomic(write.path, write.previous);
-      } catch (error) {
-        problems.push(`${write.path}: ${errorMessage(error)}`);
-      }
-    }
-  } finally {
-    lock.release();
-  }
-  return problems;
 }

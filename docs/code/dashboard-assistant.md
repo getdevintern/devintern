@@ -4,7 +4,7 @@ sidebarLabel: "Dashboard assistant"
 description: "Use when you want to chat with an agent in the worker dashboard to configure the workspace and automations or ask about runs and PRs, or when the assistant is disabled or paused."
 section: "Automation"
 order: 4.1
-dateModified: 2026-12-03
+dateModified: 2026-12-11
 ---
 
 # Dashboard Assistant
@@ -19,13 +19,20 @@ An empty chat offers a few starter prompts. Some practical requests:
 | ---------------------- | -------------------------------------------------------------------------- |
 | Suggest automations    | "Suggest automations for my repositories."                                 |
 | Add an automation      | "Add a weekly dependency-update automation for web-app, Mondays at 09:00." |
+| Edit an automation     | "Update the code-release automation to write release notes first."         |
 | Add a repository       | "Add github.com/acme/api to my workspace."                                 |
 | Connect a task tracker | "Connect our Linear team ENG and route its tickets to the api repo."       |
 | Change routing         | "Route frontend tickets to the web-app repo."                              |
 | Troubleshoot           | "Why wasn't my last task picked up?" or "Why did run #42 fail?"            |
 | Hand off work          | "Create a task to fix the flaky checkout test in web-app."                 |
 
-The assistant proposes configuration changes and tasks as cards you review and apply. It never needs your tokens: when a tracker or repository needs credentials, it tells you which credentials are missing and points you to `devintern worker connect`.
+The assistant proposes configuration changes, prompt file edits, and tasks as cards you review and apply. It never needs your tokens: when a tracker or repository needs credentials, it tells you which credentials are missing and points you to `devintern worker connect`.
+
+## Attach files
+
+Attach specs, documents, logs, or screenshots with the paperclip button in the chat or the Orchestrator composer, or paste a screenshot into the message. A message needs some text and takes up to 10 files, 10 MB each and 25 MB together. The files are kept in `~/.devintern/assistant/uploads/`, outside your repositories.
+
+The workers that implement a task do not see the chat. The assistant names the files a task or plan needs in its description, brief, or contract, and each of those tasks gets its own copy. Check for the file path on the proposal before you apply it.
 
 ## What it can do
 
@@ -38,16 +45,19 @@ It cannot read `~/.devintern/.env` or `~/.devintern/env/`, and it cannot edit `~
 
 ## Proposals and Apply
 
-The assistant changes nothing by itself. It proposes, and you decide in the chat:
+Configuration changes, prompt file changes, new tasks, automation runs, and PR change requests are proposals that you decide on in the chat. When you ask in a workspace chat, the assistant can also act directly, for example edit or cancel a queued task, clear a usage limit, or instruct a plan's supervisor.
 
 | Proposal             | What it can change                                                                                                                           | Button           | Result shown on the card                                                |
 | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- | ----------------------------------------------------------------------- |
 | Configuration change | Anything in `workspace.toml`: repositories, teams, routing, automations, schedules, policies, `[assistant]`                                  | **Apply**        | Applied, rejected by the worker's reload (with the reason), or conflict |
+| Prompt change        | The `prompt_file` of an [automation](./automations.md), when the file is in `~/.devintern/prompts/`. The card names every automation that shares it. | **Apply** | Applied, or conflict |
 | Task                 | A one-off task for a registered repository, like `devintern worker add`. Edit the title and description first if you like.                   | **Delegate**     | The queued task key                                                     |
 | Automation run       | One manual run of a configured automation, like **Run now**                                                                                  | **Run now**      | Started                                                                 |
 | PR change request    | A request for DevIntern to change one of its open PRs ([chats about a page](#discuss-a-run-or-pr) only). Edit the text first if you like. | **Send to DevIntern** | Handed to the running worker, with a link to the run once it starts. If the worker restarts first, send it again |
 
 Every configuration proposal is validated like a live reload before you see it, and the card shows the diff with secrets hidden. Apply checks the proposal again and writes the file only if it has not changed since the assistant read it; otherwise the card reports a conflict and you ask for a new proposal. If Apply fails for another reason (for example the change no longer validates), the card shows why and keeps **Apply** available. Each proposal is applied at most once, and you can also act on it from the command line with `devintern worker proposals`.
+
+A prompt change card shows the diff of the file, and the next run uses the new text. Apply reports a conflict if the file changed since the assistant read it. The assistant cannot create a prompt file this way, or edit one outside `~/.devintern/prompts/` (including through a symlink); edit those by hand. An inline `prompt` is changed with a configuration change.
 
 For example, ask "add a weekly automation that updates dependencies in `web` every Monday at 3:00". The assistant validates a new `[[automations]]` entry and shows it as a diff card. Click **Apply**, and the card reports that the running worker applied the new configuration.
 
@@ -116,8 +126,8 @@ harness = "claude-code"
 | `effort`               | the agent's default          | Reasoning effort: `low`, `medium`, or `high`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `max_concurrent_turns` | `2`                          | Replies that may run at once across all chats (1 to 16).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `allow_unsandboxed`    | `false`                      | Run the assistant without a confining sandbox (see above).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `auto_apply`           | `false`                      | Apply configuration proposals as soon as they are validated, with the same checks as **Apply**. The card shows the result and that it was applied automatically. Only changes to tracker queries, teams, repository branches, `[[routing]]`, `[[automations]]`, `[worker.schedule]`, `worktrees_ttl_days` and `max_concurrency` apply on their own. Any other setting (remotes, paths, `pipeline_file`, `env`, `[notifications]`, auto-merge, `[assistant]`, `[dashboard]`) waits for a click, because text the assistant reads (code, PRs, run logs) could steer it. Task and automation proposals also wait for a click. |
+| `auto_apply`           | `false`                      | Apply configuration proposals as soon as they are validated, with the same checks as **Apply**. The card shows the result and that it was applied automatically. Only changes to tracker queries, teams, repository branches, `[[routing]]`, `[[automations]]`, `[worker.schedule]`, `worktrees_ttl_days` and `max_concurrency` apply on their own. Any other setting (remotes, paths, `pipeline_file`, `env`, `[notifications]`, auto-merge, `[assistant]`, `[dashboard]`) waits for a click, because text the assistant reads (code, PRs, run logs) could steer it. Prompt file, task, and automation proposals also wait for a click. |
 
 Changes apply to the next message without restarting the worker.
 
-Chatting gives the agent a shell on the worker machine, so the assistant needs [`admin` access](./dashboard-access.md#who-gets-which-level): by default, only a browser on the worker machine can use it. Applying or discarding a configuration proposal also needs `admin`; delegating a proposed task, starting a proposed run, or sending change requests to DevIntern needs the page-chat level (`admin` unless `page_chat_level = "act"`). The dashboard records who applied each proposal and who queued each task.
+Chatting gives the agent a shell on the worker machine, so the assistant needs [`admin` access](./dashboard-access.md#who-gets-which-level): by default, only a browser on the worker machine can use it. Applying or discarding a configuration or prompt change also needs `admin`; delegating a proposed task, starting a proposed run, or sending change requests to DevIntern needs the page-chat level (`admin` unless `page_chat_level = "act"`). The dashboard records who applied each proposal and who queued each task.

@@ -242,19 +242,58 @@ export async function registerRelayWorker(
   };
 }
 
+/**
+ * How `connect linear` ran, so its takeover command repeats it: `--api-key`
+ * webhook, a new OAuth authorization, or `--status` on the recorded one.
+ */
+export type LinearConnectMode = "api-key" | "oauth" | "oauth-status";
+
+/** The same for `connect jira`: the `--api-token` ingest-URL flow, or OAuth. */
+export type JiraConnectMode = "api-token" | "oauth" | "oauth-status";
+
+/** How a target that offers OAuth and an API credential was connected. */
+export type ConnectMode = LinearConnectMode | JiraConnectMode;
+
+/** Flags that repeat a mode, per OAuth-capable tracker. */
+const MODE_FLAGS: Record<string, Record<string, string>> = {
+  linear: { "api-key": " --api-key", oauth: "", "oauth-status": " --status" },
+  jira: { "api-token": " --api-token", oauth: "", "oauth-status": " --status" },
+};
+
 /** The `worker connect` command that moves a registration to this worker. */
-export function takeoverCommand(ref: RelayRegistrationRef): string {
+export function takeoverCommand(ref: RelayRegistrationRef, mode: ConnectMode = "oauth"): string {
   if (ref.kind === "repo") return "devintern worker connect github --takeover";
   if (ref.kind === "code-host") return "devintern worker connect gitlab --takeover";
-  return `devintern worker connect ${ref.key}${ref.team ? ` --team ${ref.team}` : ""} --takeover`;
+  const team = ref.team ? ` --team ${ref.team}` : "";
+  const flag = MODE_FLAGS[ref.key]?.[mode] ?? "";
+  return `devintern worker connect ${ref.key}${team}${flag} --takeover`;
+}
+
+/** The credential flag a source's takeover command uses for its non-OAuth form. */
+const API_CREDENTIAL: Record<string, { mode: ConnectMode; label: string }> = {
+  linear: { mode: "api-key", label: "LINEAR_API_KEY webhook" },
+  jira: { mode: "api-token", label: "manual webhook with an API token" },
+};
+
+/** {@link takeoverCommand} for people; names both forms when the mode is unknown. */
+export function takeoverHint(ref: RelayRegistrationRef, mode?: ConnectMode): string {
+  const api = ref.kind === "source" ? API_CREDENTIAL[ref.key] : undefined;
+  if (mode || !api) return takeoverCommand(ref, mode);
+  return (
+    `${takeoverCommand(ref, "oauth")} (OAuth), or ` +
+    `${takeoverCommand(ref, api.mode)} (${api.label})`
+  );
 }
 
 /** Human warning lines for registrations another worker owns, with the takeover command. */
-export function describeWorkerConflicts(conflicts: RelayOwnershipConflict[]): string[] {
+export function describeWorkerConflicts(
+  conflicts: RelayOwnershipConflict[],
+  linearMode?: ConnectMode,
+): string[] {
   return conflicts.map(
     (conflict) =>
       `${describeOwnershipConflict(conflict)}; this worker does not receive its events. ` +
-      `To move it here: ${takeoverCommand(conflict)}`,
+      `To move it here: ${takeoverHint(conflict, linearMode)}`,
   );
 }
 

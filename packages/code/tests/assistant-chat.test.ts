@@ -256,7 +256,11 @@ describe("assistant chat over HTTP", () => {
       expect(first.prompt).toContain("Hi there");
       expect(first.policy.writablePaths).toEqual([first.cwd]);
       expect(first.policy.readablePaths).toEqual([dir]);
-      expect(first.policy.denyReadPaths).toEqual([join(dir, ".env"), join(dir, "env")]);
+      expect(first.policy.denyReadPaths).toEqual([
+        join(dir, ".env"),
+        join(dir, "env"),
+        join(dir, "credentials"),
+      ]);
       expect(first.allowUnsandboxed).toBe(false);
 
       const detail = await fetch(`${base}/api/assistant/chats/chat1`);
@@ -359,7 +363,11 @@ describe("assistant service", () => {
     const chatDir = join(dir, "assistant", "chats", "c1");
     expect(spec.policy.writablePaths).toEqual([chatDir]);
     expect(spec.policy.fileToolWritablePaths).toEqual([chatDir]);
-    expect(spec.policy.denyReadPaths).toEqual([join(dir, ".env"), join(dir, "env")]);
+    expect(spec.policy.denyReadPaths).toEqual([
+      join(dir, ".env"),
+      join(dir, "env"),
+      join(dir, "credentials"),
+    ]);
     // workspace.toml is never writable, by the agent or through the MCP grants.
     const configPath = join(dir, "workspace.toml");
     expect(spec.policy.writablePaths).not.toContain(configPath);
@@ -374,6 +382,7 @@ describe("assistant service", () => {
     expect(spec.prompt).toContain("`propose_workspace_change`");
     expect(spec.prompt).toContain("`propose_task`");
     expect(spec.prompt).toContain("`propose_run_automation`");
+    expect(spec.prompt).toContain("`propose_automation_prompt_change`");
     expect(spec.prompt).toContain("`get_env_status`");
     expect(spec.prompt).toContain("devintern worker connect");
     expect(spec.prompt).toContain("If the `devintern` MCP tools are missing");
@@ -515,6 +524,21 @@ describe("assistant service", () => {
     expect(fresh.prompt).toContain("Assistant: [used tools: Bash] Hello");
     expect(fresh.prompt).not.toContain("User: second question");
     expect(assistant.store.getChat("c1")?.sessionId).toBe("s2");
+  });
+
+  test("a replacement session gets the chat's plan context again", async () => {
+    const fake = fakeHarness([
+      { events: TEXT_RUN },
+      { events: [{ type: "error", message: "No conversation found with session ID: s1" }] },
+      { events: [{ type: "done" }] },
+    ]);
+    const assistant = service(fake);
+    const first = request("c1", "why is it blocked?", "u1");
+    await assistant.startTurn({ ...first, context: { kind: "plan", planId: "plan_1" } }).text();
+    // Follow-ups carry no context: the UI sends it with the first message only.
+    await assistant.startTurn(request("c1", "retry it", "u2")).text();
+    expect(fake.calls[1].prompt).toBe("retry it");
+    expect(fake.calls[2].prompt).toContain("asking about plan plan_1");
   });
 
   test("the paused gate refuses without starting a harness", async () => {
@@ -1023,7 +1047,7 @@ describe("harness launcher", () => {
           writablePaths: [chatDir],
           fileToolWritablePaths: [chatDir],
           readablePaths: [dir],
-          denyReadPaths: [join(dir, ".env"), join(dir, "env")],
+          denyReadPaths: [join(dir, ".env"), join(dir, "env"), join(dir, "credentials")],
         },
         allowUnsandboxed: false,
         onEvent: () => {},
