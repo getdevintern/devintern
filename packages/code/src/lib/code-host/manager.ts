@@ -297,7 +297,11 @@ export class PRManager {
       // The token is resolved per call: user tokens expire.
       if (this.githubOAuth) {
         try {
-          const client = new GitHubPRClient(await this.githubOAuth.getToken());
+          const { getToken, reportRejected } = this.githubOAuth;
+          const token = await getToken();
+          const client = new GitHubPRClient(token, undefined, undefined, () =>
+            reportRejected(token),
+          );
           return await client.createPullRequest(prInfo);
         } catch (error) {
           return {

@@ -3,7 +3,8 @@
  * before it expires. GitHub needs the App's client secret for every refresh,
  * so the CLI never refreshes directly: the caller injects a relay-backed
  * refresh. Refresh tokens rotate, so the refresh runs under the credential
- * lock and is persisted before the new token is used.
+ * lock and is persisted before the new token is used. A GitHub App with
+ * expiring user tokens turned off issues neither an expiry nor a refresh token.
  */
 
 import { backfillGitHubIdentity, backfillGitHubIdentityIfDue } from "./identity.ts";
@@ -30,8 +31,8 @@ const DEAD_GRANT_CODES = new Set(["reauth_required", "bad_refresh_token"]);
 /** A token response from a refresh. */
 export interface GitHubTokenSet {
   accessToken: string;
-  refreshToken: string;
-  expiresAt: number;
+  refreshToken?: string;
+  expiresAt?: number;
   refreshTokenExpiresAt?: number;
 }
 
@@ -105,18 +106,23 @@ async function refreshLocked(
       throw new GitHubReauthRequiredError(options.team);
     }
     // A transient failure inside the margin: the current token still works.
-    if (credential.expiresAt > now()) return credential.accessToken;
+    if (credential.expiresAt !== undefined && credential.expiresAt > now()) {
+      return credential.accessToken;
+    }
     throw error;
   }
   // Persist before use: the old refresh token is spent once GitHub answers.
-  writeGitHubOAuthCredential({ ...credential, ...tokens }, options);
+  // The old expiry and refresh token go even when the response has no new ones.
+  const { refreshToken: _, expiresAt: __, refreshTokenExpiresAt: ___, ...identity } = credential;
+  writeGitHubOAuthCredential({ ...identity, ...tokens }, options);
   return tokens.accessToken;
 }
 
 async function validAccessToken(options: GitHubAccessTokenOptions): Promise<string> {
   const now = options.now ?? Date.now;
   const margin = options.minValidityMs ?? REFRESH_MARGIN_MS;
-  const fresh = (credential: GitHubOAuthCredential) => credential.expiresAt - now() >= margin;
+  const fresh = ({ expiresAt, refreshToken }: GitHubOAuthCredential) =>
+    expiresAt === undefined || !refreshToken || expiresAt - now() >= margin;
   const current = requireUsableCredential(options);
   if (fresh(current)) return current.accessToken;
   return withGitHubCredentialLock(options, async () => {
@@ -128,7 +134,8 @@ async function validAccessToken(options: GitHubAccessTokenOptions): Promise<stri
 
 /**
  * A valid access token for a stored connection, refreshing it when less than
- * `minValidityMs` is left. Concurrent callers share one refresh.
+ * `minValidityMs` is left. Concurrent callers share one refresh. A token
+ * without an expiry or a refresh token is returned as it is.
  *
  * A connection saved without `login`/`userId` is backfilled on the way; a
  * failed backfill never fails this call.
@@ -159,4 +166,24 @@ export async function getGitHubIdentity(
     return null;
   }
   return backfillGitHubIdentity(options);
+}
+
+/**
+ * Record that GitHub answered 401 to `accessToken`. Without a refresh token
+ * nothing can replace it, so the connection needs authorizing again. Ignored
+ * when the stored token has changed since the request. Never throws.
+ */
+export async function reportGitHubTokenRejected(
+  scope: GitHubCredentialScope,
+  accessToken: string,
+): Promise<void> {
+  try {
+    await withGitHubCredentialLock(scope, async () => {
+      const credential = loadGitHubOAuthCredential(scope);
+      if (credential?.accessToken !== accessToken || credential.refreshToken) return;
+      writeGitHubOAuthCredential({ ...credential, needsReauth: true }, scope);
+    });
+  } catch {
+    // The caller is already reporting the 401; the next one tries again.
+  }
 }

@@ -14,7 +14,7 @@ import { readWorkspaceFile, resolveWorkspaceDir } from "@devintern/workspace";
 
 import { loadGitHubOAuthCredential } from "./store.ts";
 import type { GitHubCredentialScope, GitHubOAuthCredential } from "./store.ts";
-import { getGitHubAccessToken } from "./token.ts";
+import { getGitHubAccessToken, reportGitHubTokenRejected } from "./token.ts";
 import type { GitHubTokenRefresh } from "./token.ts";
 
 type EnvLike = Record<string, string | undefined>;
@@ -48,6 +48,8 @@ export type GitHubAuth =
       credential: GitHubOAuthCredential;
       /** A valid access token, refreshed when less than `minValidityMs` is left. */
       getToken: (options?: { minValidityMs?: number }) => Promise<string>;
+      /** Call when GitHub answers 401 to a token from `getToken`. */
+      reportRejected: (token: string) => Promise<void>;
     };
 
 function digest(token: string): string {
@@ -93,6 +95,7 @@ function storedConnection(
         ...request,
         ...(options.refreshTokens ? { refreshTokens: options.refreshTokens } : {}),
       }),
+    reportRejected: (token) => reportGitHubTokenRejected(scope, token),
   };
 }
 

@@ -15,12 +15,12 @@ import {
 /** Contents of one stored GitHub App user authorization. */
 export interface GitHubOAuthCredential {
   version: 1;
-  /** `ghu_` user access token; lasts 8 hours. */
+  /** `ghu_` user access token; lasts 8 hours unless the App's tokens do not expire. */
   accessToken: string;
-  /** `ghr_` refresh token; rotates on every refresh. */
-  refreshToken: string;
-  /** Access token expiry, epoch milliseconds. */
-  expiresAt: number;
+  /** `ghr_` refresh token; rotates on every refresh. Absent for a non-expiring token. */
+  refreshToken?: string;
+  /** Access token expiry, epoch milliseconds. Absent means it is never refreshed. */
+  expiresAt?: number;
   /** Refresh token expiry, epoch milliseconds, when GitHub reported it. */
   refreshTokenExpiresAt?: number;
   /**
@@ -78,12 +78,14 @@ export function githubOAuthCredentialPath(scope: GitHubCredentialScope): string 
   return credentialFilePath("GitHub", scope);
 }
 
-const REQUIRED_STRINGS = ["accessToken", "refreshToken", "clientId"];
+const REQUIRED_STRINGS = ["accessToken", "clientId"];
 
 function parseCredential(value: unknown): GitHubOAuthCredential | null {
   if (typeof value !== "object" || value === null) return null;
   const data = value as Record<string, unknown>;
-  if (data.version !== 1 || typeof data.expiresAt !== "number") return null;
+  if (data.version !== 1) return null;
+  if (data.expiresAt !== undefined && typeof data.expiresAt !== "number") return null;
+  if (data.refreshToken !== undefined && typeof data.refreshToken !== "string") return null;
   if (REQUIRED_STRINGS.some((key) => typeof data[key] !== "string")) return null;
   const { login, userId, ...rest } = data;
   return {

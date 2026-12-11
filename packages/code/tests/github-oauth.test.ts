@@ -17,7 +17,11 @@ import {
 } from "@devintern/task-trackers";
 import type { GitHubOAuthCredential, GitHubTokenRefresh } from "@devintern/task-trackers";
 
-import { githubTokenEnv, withAgentGitHubToken } from "../src/lib/code-host/github/auth";
+import {
+  githubClientToken,
+  githubTokenEnv,
+  withAgentGitHubToken,
+} from "../src/lib/code-host/github/auth";
 import { GitHubReviewsClient } from "../src/lib/code-host/github/reviews";
 import {
   createRelayGitHubRefresh,
@@ -52,7 +56,7 @@ function rotatingRefresh(delayMs = 0): { spent: string[]; refresh: GitHubTokenRe
   return {
     spent,
     refresh: async (current) => {
-      spent.push(current.refreshToken);
+      spent.push(current.refreshToken ?? "");
       await Bun.sleep(delayMs);
       return {
         accessToken: `ghu_rotated_${spent.length}`,
@@ -268,19 +272,52 @@ describe("relay refresh", () => {
     };
   };
 
+  /** The relay's token body. */
+  const relayBody = {
+    accessToken: "ghu_new",
+    expiresAt: 28_801_000,
+    refreshToken: "ghr_new",
+    refreshTokenExpiresAt: 101_000,
+    login: "octocat",
+    userId: 7,
+  };
+
   test("calls github-oauth-refresh and reads the token set", async () => {
-    const tokens = {
+    const { requests, refresh } = relay(200, relayBody);
+    expect(await refresh(credential(), { workspaceDir })).toEqual({
       accessToken: "ghu_new",
-      expiresAt: 28_801_000,
       refreshToken: "ghr_new",
-      refreshTokenExpiresAt: 15_897_601_000,
-    };
-    const { requests, refresh } = relay(200, { ...tokens, login: "octocat", userId: 7 });
-    expect(await refresh(credential(), { workspaceDir })).toEqual(tokens);
+      expiresAt: 28_801_000,
+      refreshTokenExpiresAt: 101_000,
+    });
     expect(requests[0]).toMatchObject({
       action: "github-oauth-refresh",
       refreshToken: "ghr_stored_refresh_token",
     });
+  });
+
+  test("accepts accessTokenExpiresAt from an older relay", async () => {
+    const { expiresAt, ...body } = relayBody;
+    const { refresh } = relay(200, { ...body, accessTokenExpiresAt: expiresAt });
+    expect(await refresh(credential(), { workspaceDir })).toMatchObject({ expiresAt });
+  });
+
+  test("reads a non-expiring token", async () => {
+    const { refresh } = relay(200, { accessToken: "ghu_forever", login: "octocat", userId: 7 });
+    expect(await refresh(credential(), { workspaceDir })).toEqual({ accessToken: "ghu_forever" });
+  });
+
+  test("a non-expiring response drops the old expiry and refresh token", async () => {
+    await saveGitHubOAuthCredential(credential({ expiresAt: 0 }), { workspaceDir });
+    const { refresh } = relay(200, { accessToken: "ghu_forever", login: "octocat", userId: 7 });
+    expect(await getGitHubAccessToken({ workspaceDir, refreshTokens: refresh })).toBe(
+      "ghu_forever",
+    );
+    const stored = loadGitHubOAuthCredential({ workspaceDir });
+    expect(stored?.accessToken).toBe("ghu_forever");
+    expect(stored?.refreshToken).toBeUndefined();
+    expect(stored?.expiresAt).toBeUndefined();
+    expect(stored?.refreshTokenExpiresAt).toBeUndefined();
   });
 
   test("passes reauth_required through so the connection is marked", async () => {
@@ -297,6 +334,84 @@ describe("relay refresh", () => {
     await expect(refresh(credential(), { workspaceDir })).rejects.toMatchObject({
       code: "relay_too_old",
     });
+  });
+});
+
+describe("non-expiring token", () => {
+  const nonExpiring = () => credential({ refreshToken: undefined, expiresAt: undefined });
+  let originalFetch: typeof fetch;
+
+  beforeEach(async () => {
+    originalFetch = globalThis.fetch;
+    await saveGitHubOAuthCredential(nonExpiring(), { workspaceDir });
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const respondWith = (status: number) => {
+    globalThis.fetch = (async () =>
+      Response.json({ message: "x" }, { status })) as unknown as typeof fetch;
+  };
+
+  const needsReauth = () => loadGitHubOAuthCredential({ workspaceDir })?.needsReauth;
+
+  const issuesClient = () => {
+    const auth = resolveGitHubAuth(env());
+    if (!auth) throw new Error("no connection");
+    return new GitHubClient({ token: githubClientToken(auth), owner: "acme", repo: "web" });
+  };
+
+  test("is stored and never refreshed", async () => {
+    const { spent, refresh } = rotatingRefresh();
+    expect(
+      await getGitHubAccessToken({
+        workspaceDir,
+        refreshTokens: refresh,
+        minValidityMs: 24 * HOUR,
+      }),
+    ).toBe("ghu_stored_access_token");
+    expect(spent).toEqual([]);
+  });
+
+  test("a 401 to the Issues client sets needsReauth", async () => {
+    respondWith(401);
+    await expect(issuesClient().getIssue(1)).rejects.toThrow("401");
+    expect(needsReauth()).toBe(true);
+    await expect(getGitHubAccessToken({ workspaceDir })).rejects.toBeInstanceOf(
+      GitHubReauthRequiredError,
+    );
+  });
+
+  test("a 401 to the reviews client sets needsReauth", async () => {
+    respondWith(401);
+    const client = new GitHubReviewsClient({ authMode: "token-only", env: env() });
+    await expect(client.getPullRequest("acme", "web", 1)).rejects.toThrow("401");
+    expect(needsReauth()).toBe(true);
+  });
+
+  test("a 403 keeps the connection", async () => {
+    respondWith(403);
+    await expect(issuesClient().getIssue(1)).rejects.toThrow("403");
+    expect(needsReauth()).toBeUndefined();
+  });
+
+  test("a 401 to a token with a refresh token keeps the connection", async () => {
+    await saveGitHubOAuthCredential(credential(), { workspaceDir });
+    respondWith(401);
+    await expect(issuesClient().getIssue(1)).rejects.toThrow("401");
+    expect(needsReauth()).toBeUndefined();
+  });
+
+  test("a 401 to a replaced token keeps the new connection", async () => {
+    const auth = resolveGitHubAuth(env());
+    await saveGitHubOAuthCredential(
+      { ...nonExpiring(), accessToken: "ghu_reconnected" },
+      { workspaceDir },
+    );
+    if (auth?.kind === "oauth") await auth.reportRejected("ghu_stored_access_token");
+    expect(needsReauth()).toBeUndefined();
   });
 });
 

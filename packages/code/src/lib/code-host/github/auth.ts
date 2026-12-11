@@ -32,7 +32,8 @@ export function hasGitHubCredential(env: Env = process.env): boolean {
 
 /** What an API client takes: the fixed token, or a getter for a stored connection. */
 export function githubClientToken(auth: GitHubAuth): GitHubClientToken {
-  return auth.kind === "token" ? auth.token : () => auth.getToken();
+  if (auth.kind === "token") return auth.token;
+  return Object.assign(() => auth.getToken(), { reportRejected: auth.reportRejected });
 }
 
 let lastWarning: string | undefined;

@@ -94,9 +94,12 @@ function describeTimeout(error: unknown, method: string, endpoint: string, ms: n
 
 /**
  * A fixed token, or a getter called before every request so a token that
- * expires (a GitHub user token) is refreshed right before use.
+ * expires (a GitHub user token) is refreshed right before use. A getter's
+ * `reportRejected` is called when GitHub answers 401 to its token.
  */
-export type GitHubClientToken = string | (() => Promise<string>);
+export type GitHubClientToken =
+  | string
+  | ((() => Promise<string>) & { reportRejected?: (token: string) => Promise<void> });
 
 export class GitHubClient {
   private token: GitHubClientToken;
@@ -180,11 +183,16 @@ export class GitHubClient {
       options.body = JSON.stringify(body);
     }
 
+    let response: Response;
     try {
-      return await fetch(url, options);
+      response = await fetch(url, options);
     } catch (error) {
       throw describeTimeout(error, method, endpoint, this.requestTimeoutMs);
     }
+    if (response.status === 401 && typeof this.token !== "string") {
+      await this.token.reportRejected?.(token);
+    }
+    return response;
   }
 
   /**
