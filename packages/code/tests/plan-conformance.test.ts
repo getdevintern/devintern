@@ -21,6 +21,7 @@ import type { SupervisorTurnSpec } from "../src/lib/plans/supervisor-turn";
 import { InjectedTaskStore } from "../src/lib/state/injected-tasks";
 import { PlanStore } from "../src/lib/state/plans";
 import { RunStore } from "../src/lib/state/run-recorder";
+import { WorkerState } from "../src/lib/state/worker-state";
 import { DEFAULT_ASSISTANT_MAX_CONCURRENT_TURNS } from "../src/lib/workspace/config-assistant";
 import type { OrchestratorSettings } from "../src/lib/workspace/config-types";
 import { workspaceDbPath } from "../src/lib/workspace/paths";
@@ -644,6 +645,170 @@ const VERIFICATION = [
   "- `cd packages/code && bun run test`: 0 fail",
   "- e2e: tests/local/orchestrator-plan-lifecycle.test.ts passed",
 ].join("\n");
+
+const WEB_PR = "https://github.com/acme/web/pull/7";
+const FIX_PR = "https://github.com/acme/backend/pull/13";
+
+describe("re-reviews of finished tasks", () => {
+  /** A review has no task to act on; a supervisor turn is told apart by its prompt. */
+  const isReview = (spec: SupervisorTurnSpec) =>
+    spec.prompt.startsWith("You are the DevIntern conformance reviewer");
+
+  const verdictEvents = (planId: string) =>
+    readPlanView(dir, planId, 500)!.events.filter((e) => e.kind === "conformance_verdict");
+
+  const pendingReviews = (planId: string) => {
+    const plans = new PlanStore(workspaceDbPath(dir));
+    try {
+      return plans
+        .supervision()
+        .pendingTriggers(planId)
+        .filter((trigger) => trigger.kind === "conformance_review");
+    } finally {
+      plans.close();
+    }
+  };
+
+  /** `api` done with a reviewed PR, `ui` still queued; `act` runs in each supervisor turn. */
+  async function finishedPlan(
+    act: (toolbox: SupervisorToolbox) => void,
+    review: (spec: SupervisorTurnSpec) => string = () => CONFORMS,
+  ) {
+    const { planId } = enqueueDefaultPlan();
+    const fixture = makeSupervisor((spec) => {
+      if (isReview(spec)) says(spec, review(spec));
+      else act(spec.toolbox);
+    });
+    const apiKey = finishNext(API_PR);
+    await pass(fixture.supervisor);
+    return { planId, apiKey, ...fixture };
+  }
+
+  /** Start a supervisor turn the way a person's instruction does. */
+  function instruct(planId: string): void {
+    const plans = new PlanStore(workspaceDbPath(dir));
+    try {
+      plans.supervision().addInstruction({ planId, actor: "cli", message: "go" }, NOW);
+    } finally {
+      plans.close();
+    }
+  }
+
+  const amend = (toolbox: SupervisorToolbox) => {
+    toolbox.call("amend_contract", { contract: "Send `expiresAt`.", reason: "field renamed" });
+  };
+
+  test("amend_contract reviews a finished open PR again, against the new contract", async () => {
+    const { planId, supervisor, turns, diffs } = await finishedPlan(amend);
+    instruct(planId);
+    await pass(supervisor);
+    expect(pendingReviews(planId)).toMatchObject([{ recheck: { cause: "contract_amended" } }]);
+    await pass(supervisor);
+
+    expect(diffs).toEqual([API_PR, API_PR]);
+    const again = turns.at(-1)!.prompt;
+    expect(again).toContain("The shared contract was amended");
+    expect(again).toContain("Send `expiresAt`.");
+    expect(verdictEvents(planId).map((e) => e.detail.reason)).toContain("contract amended");
+    expect(verdictEvents(planId)).toHaveLength(2);
+  });
+
+  test.each(["merged", "closed"] as const)("a %s PR is not reviewed again", async (how) => {
+    const { planId, supervisor, diffs } = await finishedPlan(amend);
+    const state = new WorkerState(workspaceDbPath(dir));
+    try {
+      state.recordAgentPr({ repo: "acme/backend", prNumber: 12 });
+      state.markAgentPrClosed("acme/backend", 12, how);
+    } finally {
+      state.close();
+    }
+    instruct(planId);
+    await pass(supervisor);
+    await pass(supervisor);
+    expect(diffs).toEqual([API_PR]);
+    expect(pendingReviews(planId)).toEqual([]);
+  });
+
+  test("nothing is queued with conformance_review off", async () => {
+    const { planId, supervisor, opts, diffs } = await finishedPlan(amend);
+    opts.settings = settings({ conformanceReview: false });
+    instruct(planId);
+    await pass(supervisor);
+    expect(pendingReviews(planId)).toEqual([]);
+    expect(diffs).toEqual([API_PR]);
+  });
+
+  test("a finished follow-up task reviews the other open PRs again, but not the one it fixes", async () => {
+    const { planId, supervisor, turns, diffs } = await finishedPlan((toolbox) => {
+      toolbox.call("add_plan_task", {
+        localId: "fix-codes",
+        title: "Rename the error codes",
+        brief: BRIEF("Return `token_expired` instead of `expired`"),
+        repo: "backend",
+        reason: "the codes were wrong",
+      });
+    });
+    finishNext(WEB_PR);
+    await pass(supervisor);
+    instruct(planId);
+    await pass(supervisor);
+    diffs.length = 0;
+    finishNext(FIX_PR);
+    await pass(supervisor);
+    await pass(supervisor);
+
+    // The follow-up's own first review, then one re-review of each earlier PR.
+    expect(diffs).toHaveLength(3);
+    expect(new Set(diffs)).toEqual(new Set([WEB_PR, API_PR, FIX_PR]));
+    const rechecks = turns.filter((turn) => turn.prompt.includes("## This is a re-review"));
+    expect(rechecks).toHaveLength(2);
+    expect(rechecks[0]!.prompt).toContain("token_expired");
+    const rechecked = verdictEvents(planId)
+      .filter((e) => e.detail.reason === "follow-up task fix-codes finished")
+      .map((e) => e.detail.localId);
+    expect(rechecked).toHaveLength(2);
+    expect(new Set(rechecked)).toEqual(new Set(["api", "ui"]));
+  });
+
+  test("a follow-up leaves out the task it fixes", async () => {
+    const { planId, supervisor, diffs } = await finishedPlan((toolbox) => {
+      toolbox.call("add_plan_task", {
+        localId: "fix-api",
+        title: "Fix the API",
+        brief: BRIEF("Fix it"),
+        repo: "backend",
+        fixes: ["api"],
+        reason: "the review found it",
+      });
+    });
+    finishNext(WEB_PR);
+    await pass(supervisor);
+    instruct(planId);
+    await pass(supervisor);
+    diffs.length = 0;
+    finishNext(FIX_PR);
+    await pass(supervisor);
+    await pass(supervisor);
+    expect(diffs).toHaveLength(2);
+    expect(new Set(diffs)).toEqual(new Set([WEB_PR, FIX_PR]));
+  });
+
+  test("a re-review does not queue another one, whatever its verdict", async () => {
+    let reviews = 0;
+    const { planId, supervisor, diffs, opts } = await finishedPlan(amend, () =>
+      ++reviews === 1 ? CONFORMS : GAPS,
+    );
+    instruct(planId);
+    await pass(supervisor);
+    // No turns left, so the re-review's gaps become a question.
+    opts.settings = settings({ maxSupervisorTurns: 0 });
+    await pass(supervisor);
+    await pass(supervisor);
+    await pass(supervisor);
+    expect(diffs).toEqual([API_PR, API_PR]);
+    expect(pendingReviews(planId)).toEqual([]);
+  });
+});
 
 function briefingOf(whatChanged: string): string {
   return `## Why\nRetries.\n## What changed\n${whatChanged}\n${VERIFICATION}`;

@@ -27,7 +27,8 @@ import {
   MAX_INLINE_REPORT_CHARS,
   parseConformanceVerdict,
 } from "./conformance";
-import type { DiffFetcher } from "./conformance";
+import type { ConformanceVerdict, DiffFetcher, RecheckBriefing } from "./conformance";
+import { briefRecheck, isStaleRecheck } from "./conformance-recheck";
 import { readTaskRunFacts } from "./supervisor-facts";
 import { SupervisorToolbox } from "./supervisor-toolbox";
 import { inheritedAssistantFields, runSupervisorTurn, supervisorTurnDir } from "./supervisor-turn";
@@ -74,10 +75,15 @@ function writeTurnFile(turnDir: string, name: string, content: string): string {
 function stageReview(
   run: ConformanceRun,
   task: PlanTask,
-  work: { prUrl: string; diff: string; report: string | undefined },
+  work: {
+    prUrl: string;
+    diff: string;
+    report: string | undefined;
+    recheck: RecheckBriefing | undefined;
+  },
 ): { prompt: string; files: string[] } {
   const { plan } = run;
-  const { prUrl, diff, report } = work;
+  const { prUrl, diff, report, recheck } = work;
   const turnDir = supervisorTurnDir(run.workspaceDir, plan.id);
   const diffFile = writeTurnFile(turnDir, "pr.diff", diff);
   const reportFile =
@@ -92,8 +98,50 @@ function stageReview(
     ...(reportFile ? { reportFile } : {}),
     diff,
     diffFile,
+    ...(recheck ? { recheck } : {}),
   });
   return { prompt, files: reportFile ? [diffFile, reportFile] : [diffFile] };
+}
+
+/** Store a verdict on the plan; one with gaps asks for a supervisor turn. */
+function recordVerdict(
+  run: ConformanceRun,
+  plans: PlanStore,
+  trigger: PlanTrigger,
+  review: {
+    localId: string;
+    prUrl: string;
+    verdict: ConformanceVerdict;
+    /** Why it was a re-review. */
+    reason: string | undefined;
+  },
+): void {
+  const { localId, prUrl, verdict, reason } = review;
+  const planId = run.plan.id;
+  plans.appendEvent(
+    planId,
+    CONFORMANCE_VERDICT_EVENT,
+    CONFORMANCE_ACTOR,
+    {
+      taskKey: trigger.taskKey,
+      localId,
+      prUrl,
+      verdict: verdict.verdict,
+      items: verdict.items,
+      ...(reason ? { reason } : {}),
+    },
+    run.now(),
+  );
+  if (verdict.verdict === "conforms") return;
+  plans.supervision().addTrigger(
+    {
+      planId,
+      kind: CONFORMANCE_GAPS_TRIGGER,
+      ...(trigger.taskKey ? { taskKey: trigger.taskKey } : {}),
+      detail: describeGaps(localId, prUrl, verdict),
+    },
+    run.now(),
+  );
 }
 
 async function reviewOne(
@@ -106,13 +154,26 @@ async function reviewOne(
   const { plan } = run;
   const dbPath = workspaceDbPath(run.workspaceDir);
   const base = { taskKey: trigger.taskKey, localId: task.localId };
+  const recheck = briefRecheck({ plans, queue, dbPath }, plan.id, trigger.recheck);
+  const prefix = recheck ? `re-review (${recheck.reason}): ` : "";
   const note = (kind: string, reason: string, extra: Record<string, unknown> = {}) =>
-    plans.appendEvent(plan.id, kind, CONFORMANCE_ACTOR, { ...base, ...extra, reason }, run.now());
+    plans.appendEvent(
+      plan.id,
+      kind,
+      CONFORMANCE_ACTOR,
+      { ...base, ...extra, reason: `${prefix}${reason}` },
+      run.now(),
+    );
   const row = task.taskKey ? queue.getByTaskKey(task.taskKey) : null;
   const facts = row ? readTaskRunFacts(dbPath, row) : undefined;
   const prUrl = facts?.prUrl;
   if (!row || !prUrl) {
     note("conformance_skipped", "the task has no pull request to review");
+    return "done";
+  }
+  // A merge or close may have been recorded while the re-review waited.
+  if (isStaleRecheck(recheck, dbPath, row)) {
+    note("conformance_skipped", `${prUrl} is no longer open`, { prUrl });
     return "done";
   }
   let diff: string;
@@ -133,6 +194,7 @@ async function reviewOne(
     prUrl,
     diff,
     report: readTaskImplementationReport(dbPath, row),
+    recheck,
   });
   const result = await runSupervisorTurn({
     workspaceDir: run.workspaceDir,
@@ -166,25 +228,12 @@ async function reviewOne(
     note("conformance_failed", `the reviewer's answer was not usable: ${parsed.error}`, { prUrl });
     return "done";
   }
-  const { verdict } = parsed;
-  plans.appendEvent(
-    plan.id,
-    CONFORMANCE_VERDICT_EVENT,
-    CONFORMANCE_ACTOR,
-    { ...base, prUrl, verdict: verdict.verdict, items: verdict.items },
-    run.now(),
-  );
-  if (verdict.verdict !== "conforms") {
-    plans.supervision().addTrigger(
-      {
-        planId: plan.id,
-        kind: CONFORMANCE_GAPS_TRIGGER,
-        ...(trigger.taskKey ? { taskKey: trigger.taskKey } : {}),
-        detail: describeGaps(task.localId, prUrl, verdict),
-      },
-      run.now(),
-    );
-  }
+  recordVerdict(run, plans, trigger, {
+    localId: task.localId,
+    prUrl,
+    verdict: parsed.verdict,
+    reason: recheck?.reason,
+  });
   return "done";
 }
 

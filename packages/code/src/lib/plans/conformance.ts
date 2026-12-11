@@ -87,6 +87,14 @@ export function parseConformanceVerdict(text: string): ParsedVerdict {
 /** Longest report carried in the prompt itself; a longer one is handed over as a file. */
 export const MAX_INLINE_REPORT_CHARS = 8_000;
 
+/** What changed since the first review, when this one repeats it. */
+export interface RecheckBriefing {
+  /** The reason as the timeline records it. */
+  reason: string;
+  /** The follow-up task that finished; absent after a contract amendment. */
+  followUp?: { localId: string; title: string; brief: string; report?: string };
+}
+
 /** What the reviewer is told. */
 export interface ConformanceBriefing {
   plan: { id: string; title: string; goal: string; contract: string };
@@ -100,6 +108,7 @@ export interface ConformanceBriefing {
   diff: string;
   /** File holding the whole diff; the prompt points to it instead of carrying it. */
   diffFile: string;
+  recheck?: RecheckBriefing;
 }
 
 const RULES = [
@@ -161,6 +170,39 @@ function reportSection(briefing: ConformanceBriefing): string[] {
   ];
 }
 
+/** Why a pull request is being reviewed again, and what to compare it with. */
+function recheckSection({ followUp }: RecheckBriefing): string {
+  const lines = ["## This is a re-review"];
+  if (!followUp) {
+    lines.push(
+      "The shared contract was amended after this pull request was opened. Judge it against the",
+      "contract as it is now; where the brief and the contract disagree, the contract wins.",
+    );
+    return lines.join("\n");
+  }
+  lines.push(
+    `A follow-up task, ${followUp.localId}, finished after this pull request was opened and may`,
+    "have changed behavior it relies on. Besides the brief and the contract, check that this pull",
+    "request still agrees with what the follow-up changed (field names, units, error codes); list",
+    "a disagreement as `deviates`. A change the follow-up makes on top of this pull request's own",
+    "code is not a gap.",
+    "",
+    `The follow-up's title: ${singleLineText(followUp.title)}`,
+    "Its brief:",
+    untrustedContentBlock(followUp.brief, `brief of ${followUp.localId}`),
+    ...(followUp.report
+      ? [
+          "What it reported:",
+          untrustedContentBlock(
+            followUp.report.slice(0, MAX_INLINE_REPORT_CHARS),
+            `report of ${followUp.localId}`,
+          ),
+        ]
+      : []),
+  );
+  return lines.join("\n");
+}
+
 /** Build the prompt of one conformance review. */
 export function buildConformancePrompt(briefing: ConformanceBriefing): string {
   const { plan, task } = briefing;
@@ -183,6 +225,7 @@ export function buildConformancePrompt(briefing: ConformanceBriefing): string {
       "",
       ...reportSection(briefing),
     ].join("\n"),
+    ...(briefing.recheck ? [recheckSection(briefing.recheck)] : []),
     ["## The pull request's diff", ...diffSection(briefing.diff, briefing.diffFile)].join("\n"),
   ].join("\n\n---\n\n");
 }
