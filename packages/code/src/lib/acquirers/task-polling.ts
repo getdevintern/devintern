@@ -25,7 +25,9 @@
  */
 
 import { startFirstTickInBackground } from "./background-tick";
-import { spawn } from "child_process";
+import type { TaskExecutionResult } from "./run-task-cli";
+import { runCompletionMessage } from "../worker/run-outcome-protocol";
+import type { RunOutcomeHint } from "../worker/run-outcome-protocol";
 
 import type { ChangeDetector } from "./change-detector";
 import type { PickupGate } from "../worker/schedule";
@@ -33,24 +35,14 @@ import { TASK_POLL_LAST_DRAIN_KEY } from "../state/worker-state";
 import type { WebhookQueue } from "../state/webhook-queue";
 import type { WorkerState } from "../state/worker-state";
 import type { Acquirer } from "../../worker";
-import { cliResultToTaskResult, harnessBlockedReason, runWithFailover } from "../worker/failover";
-import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
-import { stopProcessTree } from "../worker/process-group";
+import { harnessBlockedReason } from "../worker/failover";
+
+export type { TaskExecutionResult } from "./run-task-cli";
 
 export interface ReadyTask {
   key: string;
   updated?: string;
 }
-
-/**
- * Outcome of one task execution. `true` means the run completed; `"deferred"`
- * means it never started (repo busy or every harness usage-limited) and must be
- * evaluated again next tick; `"skipped"` means the retry gate skipped an
- * unchanged incomplete ticket, which is deliberately not a run; `"interrupted"`
- * means a shutdown drain killed the run before it settled, so its outcome is
- * unknown rather than failed.
- */
-export type TaskExecutionResult = boolean | "deferred" | "skipped" | "interrupted";
 
 /**
  * Outcome of a polled task execution: a {@link TaskExecutionResult}, or
@@ -101,7 +93,10 @@ export interface TaskPollingAcquirerOptions {
   /** Evaluate step: run the user's query (injected for tests). */
   searchTasks: (query: string) => Promise<{ tasks: ReadyTask[] }>;
   /** Execute step: process, fail, or defer one ready task (injected for tests). */
-  executeTask: (taskKey: string) => Promise<TaskPollOutcome>;
+  executeTask: (
+    taskKey: string,
+    onOutcome: (outcome: RunOutcomeHint) => void,
+  ) => Promise<TaskPollOutcome>;
   /**
    * Actioned gate: `true` when the task already produced a PR and has not
    * changed since, so it must not be re-implemented even though it still
@@ -170,166 +165,6 @@ export const WAITING_RECHECK_MAX_MS = 15 * 60_000;
 export function waitingRecheckDelayMs(waits: number, intervalSeconds: number): number {
   if (waits <= 1) return 0;
   return Math.min(intervalSeconds * 1000 * 2 ** (waits - 2), WAITING_RECHECK_MAX_MS);
-}
-
-/** Default CLI flags the worker passes to each task run. */
-export function workerTaskArgs(): string[] {
-  return ["--create-pr"];
-}
-
-/**
- * Run one task through the CLI pipeline as a subprocess, inheriting stdio.
- * Reuses the whole single-task flow (locks, license, tracker transitions,
- * PR creation, run records) without refactoring the entry point.
- *
- * @param taskKey - Task key to process
- * @param extraArgs - CLI flags (default from {@link workerTaskArgs})
- * @param opts - Working directory and environment for the subprocess;
- *               the workspace worker routes each task to its repo's worktree
- *               with per-repo env; direct callers inherit both
- * @returns true when the CLI exited 0, `"deferred"` when every harness in
- *   the failover chain is usage-limited, `"skipped"` when the retry gate
- *   skipped the task, `"interrupted"` when a shutdown drain killed the child
- *   (its exit code is meaningless then), false on any other failure
- */
-export async function runTaskViaCli(
-  taskKey: string,
-  extraArgs: string[] = workerTaskArgs(),
-  opts: {
-    cwd?: string;
-    env?: Record<string, string | undefined>;
-    signal?: AbortSignal;
-    /**
-     * True once the worker has begun a shutdown drain. A child that exits on a
-     * termination signal while this holds was stopped together with the
-     * worker (a service manager signals the whole service, not just the
-     * daemon), so it counts as interrupted even before the drain aborts it.
-     */
-    isDraining?: () => boolean;
-    /** Called once with the spawned child pid, for durable interrupt recovery. */
-    onChildSpawn?: (pid: number) => void;
-    /** Run on this one harness only, bypassing the failover chain. */
-    harnessPin?: string;
-  } = {},
-): Promise<TaskExecutionResult> {
-  // Distinguishes "the drain killed this run" from "the run failed and the
-  // drain happened to start around the same time". Only the abort handler (or
-  // an already-aborted signal) sets it, so the SIGTERM exit code of a drained
-  // child is never mistaken for a genuine pipeline failure.
-  let interrupted = false;
-  const result = await runWithFailover(
-    (env) =>
-      new Promise<number>((resolve) => {
-        let settled = false;
-        let killTimer: ReturnType<typeof setTimeout> | undefined;
-        let stopping: Promise<boolean> | undefined;
-        let abort: (() => void) | undefined;
-        const finish = (code: number) => {
-          if (settled) return;
-          settled = true;
-          if (abort) opts.signal?.removeEventListener("abort", abort);
-          if (killTimer) clearTimeout(killTimer);
-          // oxlint-disable-next-line promise/no-multiple-resolved -- settled guards a single resolution.
-          resolve(code);
-        };
-        if (opts.signal?.aborted) {
-          interrupted = true;
-          finish(1);
-          return;
-        }
-        const detached = process.platform !== "win32";
-        const job = jobMemorySpawn(process.execPath, [process.argv[1], taskKey, ...extraArgs], env);
-        const child = spawn(job.command, job.args, {
-          stdio: "inherit",
-          cwd: opts.cwd,
-          env: job.env,
-          detached,
-        });
-        if (child.pid !== undefined) {
-          try {
-            opts.onChildSpawn?.(child.pid);
-          } catch (error) {
-            console.warn(
-              `⚠️  Could not record the task child pid for ${taskKey}: ${(error as Error).message}`,
-            );
-          }
-        }
-        abort = () => {
-          if (child.pid === undefined) return;
-          interrupted = true;
-          const graceMs = abortGraceMs(opts.signal);
-          if (detached) {
-            // The harness runs in its own session (`spawnReapable`), outside
-            // the child's group: stop the whole tree, and keep escalating to
-            // SIGKILL even after the child itself has exited.
-            stopping = stopProcessTree(child.pid, { graceMs });
-            return;
-          }
-          try {
-            child.kill("SIGTERM");
-          } catch {
-            // The child may already have exited.
-          }
-          killTimer = setTimeout(() => {
-            try {
-              child.kill("SIGKILL");
-            } catch {
-              // The child may already have exited.
-            }
-          }, graceMs);
-          killTimer.unref?.();
-        };
-        opts.signal?.addEventListener("abort", abort, { once: true });
-        child.on("close", (code, signal) => {
-          const memory = job.onClose();
-          if (!interrupted && opts.isDraining?.() && exitedOnTermination(code, signal)) {
-            interrupted = true;
-          }
-          if (memory.exceeded && !interrupted) {
-            console.warn(`⚠️  ${taskKey}: ${jobMemoryLimitReason(memory.label)}`);
-          }
-          // An aborted run settles only once its harness groups are gone, so
-          // the next claim never races a surviving agent in the worktree.
-          if (stopping) void stopping.finally(() => finish(code ?? 1));
-          else finish(code ?? 1);
-        });
-        child.on("error", (error) => {
-          job.onClose();
-          console.error(`❌ Failed to spawn task run for ${taskKey}: ${error.message}`);
-          finish(1);
-        });
-      }),
-    opts.env ?? process.env,
-    opts.harnessPin ? { harnessPin: opts.harnessPin } : {},
-  );
-  if (interrupted) return "interrupted";
-  return cliResultToTaskResult(result);
-}
-
-/**
- * SIGTERM → SIGKILL grace for an aborted task child: a cancel passes its own
- * (`{ cancelGraceMs }` as the abort reason); a shutdown drain uses 5 s.
- */
-function abortGraceMs(signal: AbortSignal | undefined): number {
-  const reason: unknown = signal?.reason;
-  const requested =
-    typeof reason === "object" && reason !== null && "cancelGraceMs" in reason
-      ? Number((reason as { cancelGraceMs?: unknown }).cancelGraceMs)
-      : Number.NaN;
-  return Number.isFinite(requested) && requested >= 0 ? requested : 5_000;
-}
-
-/**
- * Exit codes of a task child that stopped on a termination signal: its own
- * SIGINT/SIGTERM handler exits 130/143, and an unhandled SIGHUP/SIGINT/SIGTERM
- * reaches `close` as the signal itself.
- */
-const TERMINATION_EXIT_CODES = new Set([129, 130, 143]);
-const TERMINATION_SIGNALS = new Set<string>(["SIGHUP", "SIGINT", "SIGTERM"]);
-
-function exitedOnTermination(code: number | null, signal: string | null): boolean {
-  if (signal !== null) return TERMINATION_SIGNALS.has(signal);
-  return code !== null && TERMINATION_EXIT_CODES.has(code);
 }
 
 /**
@@ -543,7 +378,10 @@ export class TaskPollingAcquirer implements Acquirer {
           executions.push(
             (async () => {
               try {
-                const result = await executeTask(task.key);
+                let recorded: RunOutcomeHint | undefined;
+                const result = await executeTask(task.key, (outcome) => {
+                  recorded = outcome;
+                });
                 this.trackWaiting(task.key, externalId, result === "waiting", this.now());
                 if (result === "deferred") {
                   // The task never started. Release the provisional claim and
@@ -572,9 +410,7 @@ export class TaskPollingAcquirer implements Acquirer {
                   );
                 } else {
                   console.log(
-                    result
-                      ? `✅ [${this.name}] ${task.key} completed`
-                      : `⚠️  [${this.name}] ${task.key} did not complete cleanly`,
+                    runCompletionMessage(this.name, result === true, recorded, `${task.key} `),
                   );
                 }
               } finally {

@@ -1,5 +1,74 @@
 # @devintern/code Changelog
 
+## [2.46.0] - 2026-12-11
+
+Bug report and conflict-resolution release: `devintern report` can flag a security issue, asks before attaching a run and sends shorter, more useful log tails. A base-sync conflict resolver now stops when its PR closes, its hook-fix prompt shows the failing lines, and its transcripts link to the run. Verify no longer blocks on requirements only PR delivery can meet.
+
+### Added
+
+- **`devintern report --security`**: flag a report as a security issue with `--security` or the new interactive question; the report is handled privately. The preview shows the attached run's status, reason and start time and asks "Attach this run?" unless `--run` was given. The description prompt shows a short template and warns once about very short descriptions, and non-security reports show an upgrade hint when a newer version is published. See `docs/code/reporting-bugs.md` and the new `SECURITY.md`
+
+### Fixed
+
+- **Conflict resolver stops when its PR closes**: when the worker sees a PR closed or merged while its base-sync conflict resolver is running, it kills the resolver and its agent and records the run as `abandoned` ("cancelled: the PR closed during base sync") without using up an attempt. A resolver timeout now also stops the agent's process tree
+- **Hook-fix prompt shows the failing lines**: when a pre-push or pre-commit hook rejects the conflict resolver's push, the prompt includes the failing tests, type errors and lint hits with context plus the tail of the output, and names a temporary file with the full output
+- **Conflict-resolution transcripts link to their run**: resolver agent transcripts are recorded under the run (origin `conflict_resolution`, label `conflict-resolution`) instead of an unlinked `address-review` log
+- **Verify no longer blocks on delivery-only requirements**: acceptance items that only opening the PR can satisfy (attachments, PR description, comments, labels, reviewers, merging, tracker posts) are no longer reported as blocking, so finished work is not escalated before its PR is created
+- **`devintern report` keeps pasted descriptions**: the multiline description prompt no longer drops pasted lines, which could leave it waiting for the closing `.`; repeated log blocks are collapsed and lines near the attached run are kept first
+- **Jira Data Center and Server are reported as unsupported**: `worker init`, `worker connect --help` and the `worker connect jira` fallback notice now say only Jira Cloud is supported, and the Jira guide puts the OAuth section first
+
+### Technical
+
+- Offline e2e coverage for Linear OAuth connect, token refresh and revoked grants; Jira OAuth token refresh, revoked grants and webhook refresh; and signed-in entitlement, Worker Pilot verdicts and offline grace for the worker
+- The `worker init` input-error e2e test no longer depends on the live relay
+
+## [2.45.0] - 2026-12-10
+
+Jira OAuth release: on Jira Cloud you can now connect DevIntern with Atlassian OAuth through the relay instead of an email and API token, and the worker keeps a dynamic Jira webhook alive so issues are picked up without polling. This release also stops signed-in workers from pausing every few hours, keeps tracker credentials on tracker hosts when downloading attachments, and makes the merge-safety review see the task the operator asked for.
+
+### Added
+
+- **Connect Jira Cloud with OAuth**: `devintern worker connect jira` authorizes DevIntern through the relay on a laptop, over SSH or headless (`--no-wait --json` returns a `jira_authorize` step, and a `jira_site` step when several sites are available). The worker refreshes the tokens itself through the relay. `--site`, `--status`, `--complete`, `--takeover`, `--disconnect` and `--api-token` are supported. Data Center, `--no-relay` and a relay without Jira OAuth keep using the API token. Actions appear under the Atlassian account that approves the connection. See `docs/code/jira-integration.md`
+- **Jira OAuth in `worker init` and the setup skill**: `worker init` asks for the site URL first and offers "Connect with Atlassian" before an API token on Jira Cloud. Headless init no longer requires `JIRA_EMAIL` and `JIRA_API_TOKEN` when the relay offers Jira OAuth; it exits 2 with a `jira_authorize` next step instead
+- **Instant Jira pickup with a dynamic webhook**: connecting Jira with OAuth registers a webhook for the workspace's Jira projects, and the worker refreshes it at startup and every 24 hours before Atlassian's 30-day expiry. `--disconnect` deletes it. If registration fails, the worker keeps polling, and `worker doctor` warns when the webhook failed, expired or is within 3 days of expiry
+- **`worker doctor` reports the Jira connection**: the Jira credentials row shows the credential kind, site, account, whether re-authorization is needed, and the webhook expiry
+
+### Fixed
+
+- **Signed-in workers no longer pause every few hours**: the sign-in token is refreshed when 5 minutes or less are left, concurrent refreshes share one request, session file writes are locked and atomic, and a license check rejected with 401 refreshes and retries once
+- **Tracker credentials stay on tracker hosts (security)**: Linear attachment downloads send the Linear credential only to `https://uploads.linear.app`. Jira, Asana, Azure DevOps and GitLab downloads likewise send their credentials only to the tracker's own hosts, including across redirects, and an attachment title can no longer write outside the attachment directory
+- **Merge-safety review sees the operator's task**: when a person wrote the task behind a PR, the auto-merge review gets its title and description, so a default change the operator asked for is no longer held. The PR comment says "Reviewed with the operator's task"
+- **Supervisor follow-ups stack on the PR they fix**: a follow-up task that names a plan task's PR now depends on it, starts from that PR's branch and targets it. A run that only moved onto commits another branch already has no longer delivers them as its own work
+- **Doctor names the right tracker**: when an OAuth source is not connected yet, `worker doctor` and `worker init --json` name that source's tracker (for example "Jira is not connected yet") and give its `devintern worker connect` command
+- **Dashboard Overview is readable on phones**: busy rows in **By repository** keep the repo name visible, and expanded **Queued** rows stack the title above the kind and time
+- **Agents no longer report a run blocked because they could not comment on the ticket**: when DevIntern will post the final summary to a tracker ticket, the implementation prompt now says so and asks the agent to put anything meant for the ticket in that summary
+- **A ticket run that needed no changes now comments its summary**: with `--allow-no-changes`, a run that changes nothing posts the agent's final summary on the ticket (unless `--skip-comments`)
+- **Escalated tracker and ad-hoc runs show as escalated in the worker log**: the worker logs `🛑 [poll:<tracker>] <key> escalated: <reason>` instead of `✅ … completed`, and logs the same kind of line for an ad-hoc task. A polled run recorded as failed (for example, pushed but the PR could not be created) logs `❌ … failed: <reason>`
+
+### Technical
+
+- Linear and Jira OAuth share one credential store (per-credential lock, atomic 0600 writes), relay capability probe and OAuth relay helpers
+- Offline e2e coverage for headless Jira OAuth connect, webhook registration and a worker run from a relayed Jira delivery
+- Scheduled lint-ratchet cleanup
+
+## [2.44.0] - 2026-12-09
+
+Cleanup release: `worker init` in try mode no longer asks for a task query, a failed non-interactive init lists the fixes before the sign-in step, worker logs and harness transcripts stay readable instead of filling with review output and token deltas, and supervisor, conformance and verify follow-up prompts frame every agent-written field.
+
+### Fixed
+
+- **Try mode skips the task query prompt**: `worker init` in try mode checks and saves `[defaults].task_query = "status=todo"` without asking for it. `--customize`, or a query that fails its check, still shows the prompt
+- **Failed `worker init` lists the fix first**: when `worker init --non-interactive --sign-in <method>` fails a tracker, credential or repository check, `complete-sign-in` comes after the fix and retry steps in `nextSteps`, and its message says to run it only after a successful re-run, which reuses the pending sign-in
+- **Review agent output stays out of the worker log's errors**: auto-merge, resolve-conflicts, address-review and CI-fix runs no longer turn each line of the agent's transcript into an `error` entry in the worker log. The transcript is still saved in the run's harness log
+- **Readable assistant and supervisor transcripts**: assistant, plan-supervisor and conformance-review transcripts from Claude Code leave out the per-token `stream_event` lines and keep the complete messages and result, so they are about a tenth of the size
+- **Agent-written fields are framed in orchestrator prompts**: verification caveats, the plan title and goal, task titles and the previous reviewer reply are framed as untrusted content or collapsed to one line in supervisor, conformance and verify follow-up prompts, so a newline or forged marker cannot start a fake section
+
+### Technical
+
+- The run recorder is split into separate store, row and type modules
+- Offline e2e tests fail fast with a rebuild hint when the built CLI is stale, and a flaky `worker-jira-polling` scenario is fixed
+- Offline e2e coverage for the Linear agent-session delegation lifecycle and stop over the relay, and for a per-repository `AGENT_HARNESS` pin over the worker chain
+
 ## [2.43.0] - 2026-12-08
 
 Linear app release: you can connect DevIntern to Linear with OAuth instead of an API key, delegate an issue to DevIntern's app user, and follow the run in the Linear agent session, where replies steer the PR and **Stop** halts the run. Sign-in now finishes through a devintern.com hand-off, so it works over SSH and on headless workers, the supervisor gets larger plan-aware limits, and `devintern worker plans` can propose, enqueue and steer plans.

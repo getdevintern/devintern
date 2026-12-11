@@ -54,6 +54,7 @@ import type {
   NonInteractiveInitDeps,
   NonInteractiveInitReport,
 } from "./worker-init-noninteractive-types";
+import { COMPLETE_SIGN_IN_AFTER_FIX } from "../observability/next-steps-text";
 import { QUERY_LABELS_CHECK } from "./worker-init-query-labels";
 import { emptyOutcome, secretValues } from "./worker-init-run";
 import type { FlagsRun } from "./worker-init-run";
@@ -456,6 +457,25 @@ function hasRelayRemote(remotes: readonly (string | undefined)[], env: Env): boo
   });
 }
 
+/** The step that finishes a started sign-in; on a failed run it is told to wait for the fixes. */
+function completeSignInStep(
+  signIn: { complete: string; url?: string | null },
+  afterSignIn: readonly string[],
+  failed: boolean,
+): InitNextStep {
+  const lead = failed ? `${COMPLETE_SIGN_IN_AFTER_FIX} A person` : "A person";
+  const run = failed ? "; run this command" : ". Run this command";
+  return {
+    id: "complete-sign-in",
+    message:
+      `${lead} opens the sign-in url in any browser and signs in${run} on this host ` +
+      "to wait for that and finish the sign-in" +
+      (afterSignIn.length > 0 ? `. It also ${afterSignIn.join(" and ")}` : ""),
+    command: signIn.complete,
+    ...(signIn.url ? { url: signIn.url } : {}),
+  };
+}
+
 function nextStepsFor(options: {
   args: NonInteractiveInitArgs;
   cwd: string;
@@ -499,17 +519,13 @@ function nextStepsFor(options: {
     ...(args.noRelay ? [] : ["pairs the relay"]),
     ...(options.start === "after_sign_in" ? ["installs and starts the worker service"] : []),
   ];
-  if (options.signIn) {
-    steps.push({
-      id: "complete-sign-in",
-      message:
-        "A person opens the sign-in url in any browser and signs in. Run this command on this host " +
-        "to wait for that and finish the sign-in" +
-        (afterSignIn.length > 0 ? `. It also ${afterSignIn.join(" and ")}` : ""),
-      command: options.signIn.complete,
-      ...(options.signIn.url ? { url: options.signIn.url } : {}),
-    });
-  }
+  // On a failed run the fix steps come first: completing the sign-in would
+  // block on a person while the tracker or repository is still broken, and the
+  // re-run reuses the pending sign-in.
+  const signInStep = options.signIn
+    ? completeSignInStep(options.signIn, afterSignIn, failed)
+    : undefined;
+  if (signInStep && !failed) steps.push(signInStep);
   const blockers = options.checks
     .filter((check) => check.status === "fail" || check.status === "action")
     .filter(
@@ -581,6 +597,7 @@ function nextStepsFor(options: {
         command: rerun,
       });
     }
+    if (signInStep) steps.push(signInStep);
     return steps;
   }
   if (options.start === "installed") steps.push(...options.serviceSteps);

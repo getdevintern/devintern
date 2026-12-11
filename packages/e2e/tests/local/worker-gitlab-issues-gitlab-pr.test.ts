@@ -438,9 +438,9 @@ test.skipIf(!existsSync(cliPath))(
       w.start();
       await w.waitForReady();
       await w.waitForOutput(
-        new RegExp(`\\[poll:gitlab\\] ${key} completed`),
+        new RegExp(`\\[poll:gitlab\\] ${key} failed: pushed but PR creation failed`),
         90_000,
-        "the polled issue to complete",
+        "the polled issue to fail PR creation",
       );
 
       // 1. The branch is pushed, but no MR: the configuration error is the

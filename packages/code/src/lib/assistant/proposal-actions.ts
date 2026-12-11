@@ -59,6 +59,8 @@ export function appliedProposalBody(proposal: Proposal): ProposalActionBody {
   const detail = proposal.result?.detail;
   const withDetail = detail ? { detail } : {};
   switch (proposal.kind) {
+    case "automation_prompt":
+      return { status: "applied", message, ...withDetail };
     case "workspace_config":
       return {
         status: detail?.reload === "rejected" ? "rejected" : "applied",

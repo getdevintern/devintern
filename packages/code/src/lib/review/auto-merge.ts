@@ -30,22 +30,16 @@
 
 import { runAgent } from "./address";
 import { parseChangeRequestUrl } from "../code-host/index";
-import {
-  checkRollupForRef,
-  listCheckRunsForRef,
-  listLatestCommitStatuses,
-} from "../code-host/github/commit-checks";
-import { pullRequestReviewDecision } from "../code-host/github/review-decision";
-import { GitHubReviewsClient } from "../code-host/github/reviews";
 import type {
   PullRequestFile,
   PullRequestInfo,
   PullRequestMergeResult,
 } from "../code-host/github/reviews-types";
 import { Utils } from "../utils";
-import { AUTO_MERGE_COMMENT_MARKER, buildAutoMergeStatusComment } from "./auto-merge-comment";
+import { buildAutoMergeStatusComment, withOperatorTask } from "./auto-merge-comment";
 import type { AutoMergeCommentStatus, LeftOpenReason } from "./auto-merge-comment";
-import { ciChecksFromRollup, evaluateCiChecks, normalizeCiChecks } from "./ci-checks";
+import { defaultGitHub } from "./auto-merge-github";
+import { evaluateCiChecks } from "./ci-checks";
 import type { CiCheck, CiChecksProblem, CiChecksVerdict, CiReady } from "./ci-checks";
 import {
   classifyChangedPaths,
@@ -55,6 +49,8 @@ import {
 import type { AutoMergeMethod, MergePathPolicy, MergeSafetyPolicy } from "./merge-gate";
 import { approvalFailure, outstandingChangeRequests } from "./merge-approvals";
 import { buildMergeSafetyPrompt } from "./merge-safety-prompt";
+import { operatorTaskFor } from "./task-provenance";
+import type { ProvenanceLookups } from "./task-provenance";
 import { loadMergeSafetyRules, mergeSafetyPolicyLabel } from "./merge-safety-rules";
 
 export { outstandingChangeRequests } from "./merge-approvals";
@@ -205,6 +201,8 @@ export interface AutoMergeOptions {
     workDir: string,
     verbose: boolean,
   ) => Promise<{ success: boolean; output: string; stdout?: string }>;
+  /** Where the PR's task came from (tests); defaults to the workspace database. */
+  provenanceLookups?: ProvenanceLookups;
   /** Review checkout (tests); defaults to the branch-scoped review worktree. */
   worktree?: {
     prepare(
@@ -303,43 +301,6 @@ function gitHubErrorStatus(error: unknown): number | undefined {
   return match ? Number(match[1]) : undefined;
 }
 
-function defaultGitHub(owner: string, repo: string, prNumber: number): AutoMergeGitHub {
-  const client = new GitHubReviewsClient();
-  return {
-    getPullRequest: () => client.getPullRequest(owner, repo, prNumber),
-    listFiles: () => client.listPullRequestFiles(owner, repo, prNumber),
-    listReviews: () => client.listPullRequestReviews(owner, repo, prNumber),
-    getReviewDecision: () => pullRequestReviewDecision(client, owner, repo, prNumber),
-    getDiff: () => client.getPullRequestDiff(owner, repo, prNumber),
-    listCiChecks: async (sha) => {
-      const [runs, statuses] = await Promise.all([
-        listCheckRunsForRef(client, owner, repo, sha).catch((error: Error) => {
-          // Fine-grained tokens cannot be granted Checks; fall back below.
-          if (isForbidden(error)) return null;
-          throw error;
-        }),
-        listLatestCommitStatuses(client, owner, repo, sha),
-      ]);
-      if ((runs && !runs.complete) || !statuses.complete) {
-        throw new Error("GitHub returned only part of the commit's checks");
-      }
-      if (runs) return normalizeCiChecks(runs.checkRuns, statuses.statuses);
-      const rollup = await checkRollupForRef(client, owner, repo, sha);
-      return ciChecksFromRollup(normalizeCiChecks([], statuses.statuses), rollup);
-    },
-    merge: (sha, method) => client.mergePullRequest(owner, repo, prNumber, { sha, method }),
-    upsertStatusComment: (body) =>
-      client.upsertMarkedIssueComment(owner, repo, prNumber, AUTO_MERGE_COMMENT_MARKER, body),
-    addLabel: (label) => client.addIssueLabels(owner, repo, prNumber, [label]),
-    removeLabel: (label) => client.removeIssueLabel(owner, repo, prNumber, label),
-  };
-}
-
-/** A GitHub API 403: the credential lacks a permission. */
-function isForbidden(error: Error): boolean {
-  return error.message.startsWith("GitHub API error (403)");
-}
-
 type Precondition = Pick<AutoMergeResult, "outcome" | "message">;
 
 /** Gate 0 without `mergeable_state`: open, not a fork, not a draft, head unchanged. */
@@ -388,6 +349,8 @@ interface GateContext {
   baseRepo: string;
   prNumber: number;
   pr: PullRequestInfo;
+  /** Set when the review saw an operator-requested task (named in the status comment). */
+  operatorTaskKey?: string;
 }
 
 /** Outcome of gates 1 and 2: merge (with why) or stop (with a result). */
@@ -629,6 +592,8 @@ async function decideMerge(ctx: GateContext): Promise<MergeDecision> {
     }
     refs = { baseRef: pr.base.ref, baseSha: pr.base.sha, headSha: pr.head.sha };
   }
+  const operatorTask = operatorTaskFor(baseRepo, prNumber, options.provenanceLookups);
+  if (operatorTask) ctx.operatorTaskKey = operatorTask.taskKey;
   console.log(
     `🔎 ${baseRepo}#${prNumber}: ${outsideSafe.length} path(s) outside the safe paths, ` +
       `${reviewMatches.length} matching review paths; asking the agent` +
@@ -652,6 +617,7 @@ async function decideMerge(ctx: GateContext): Promise<MergeDecision> {
       rules,
       dependenciesInstalled: options.worktree?.installsDependencies ?? false,
       ciPassed: ci.passed,
+      ...(operatorTask ? { operatorTask } : {}),
     }),
   });
   if (verdict.kind === "base-unavailable") {
@@ -980,8 +946,9 @@ async function postStatus(
   options: { syncLabel?: boolean } = {},
 ): Promise<void> {
   if (ctx.options.dryRun || ctx.options.noComment) return;
+  const withTask = withOperatorTask(status, ctx.operatorTaskKey);
   try {
-    await ctx.github.upsertStatusComment(buildAutoMergeStatusComment(status));
+    await ctx.github.upsertStatusComment(buildAutoMergeStatusComment(withTask));
   } catch (error) {
     console.warn(`⚠️  Failed to update the auto-merge status comment: ${(error as Error).message}`);
   }

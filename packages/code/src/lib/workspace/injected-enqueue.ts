@@ -38,7 +38,10 @@ import { extractDependsOn } from "../utils/general";
 import { sanitizeAttachmentName } from "./attachment-files";
 import type { InjectedAttachment } from "./attachment-files";
 import { referencedChatUploads } from "./chat-uploads";
-import { injectedTasksDir } from "./paths";
+import { findRepo, loadWorkspaceConfig, resolveCredentialTeam } from "./config";
+import { buildRepoRunEnv, parseEnvFile } from "./env";
+import { injectedTasksDir, workspaceConfigPath, workspaceEnvPath } from "./paths";
+import { isConfidentialTitle } from "../task/confidential";
 
 /** Maximum body size accepted (matches the run recorder's description cap). */
 export const MAX_INJECTED_BODY_CHARS = 20_000;
@@ -148,9 +151,19 @@ export function slugifyTitle(title: string): string {
  * The `local-` prefix keeps generated keys (and therefore `feature/local-…`
  * branches) from colliding with tracker keys, which always carry a
  * `PROJ-123`-style shape.
+ *
+ * A confidential title (`task/confidential.ts`) contributes nothing: the key
+ * names the branch, so it is the neutral `local-task`.
+ *
+ * @param confidential - Whether the title must stay out of the key.
  */
-export function deriveInjectedTaskKey(title: string, isTaken: (key: string) => boolean): string {
-  const base = `local-${slugifyTitle(title) || "task"}`;
+export function deriveInjectedTaskKey(
+  title: string,
+  isTaken: (key: string) => boolean,
+  confidential: boolean = isConfidentialTitle(title),
+): string {
+  const slug = confidential ? "" : slugifyTitle(title);
+  const base = `local-${slug || "task"}`;
   if (!isTaken(base)) return base;
   for (let suffix = 2; ; suffix++) {
     const candidate = `${base}-${suffix}`;
@@ -388,6 +401,29 @@ export interface EnqueueInjectedTaskOutcome extends EnqueueInjectedTaskResult {
 }
 
 /**
+ * Whether the title is confidential under the settings the task's run will see:
+ * the workspace `.env`, repo and team layers, which the enqueuing process has
+ * not necessarily loaded. Unreadable settings count as confidential, because a
+ * title published in a branch name cannot be taken back.
+ */
+function isConfidentialForRun(workspaceDir: string, request: InjectedTaskRequest): boolean {
+  try {
+    const configPath = workspaceConfigPath(workspaceDir);
+    const config = existsSync(configPath) ? loadWorkspaceConfig(configPath) : undefined;
+    const repo = config && findRepo(config, request.repo);
+    if (!config || !repo) {
+      const shared = parseEnvFile(workspaceEnvPath(workspaceDir));
+      return isConfidentialTitle(request.title, { ...process.env, ...shared });
+    }
+    const credentials = resolveCredentialTeam(config, repo.name, request.team);
+    const team = credentials.ok ? credentials.team : undefined;
+    return isConfidentialTitle(request.title, buildRepoRunEnv(repo, team, workspaceDir));
+  } catch {
+    return true;
+  }
+}
+
+/**
  * Enqueue an ad-hoc task: write its markdown prompt and insert the durable row.
  *
  * An active row under `idempotencyKey` is returned unchanged with
@@ -428,9 +464,14 @@ export function enqueueInjectedTask(
   // Prompts hold arbitrary operator context, so keep them owner-only like the
   // workspace .env. `mode` only applies to newly created paths.
   mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const confidential = isConfidentialForRun(workspaceDir, request);
 
   for (let attempt = 0; ; attempt++) {
-    const taskKey = deriveInjectedTaskKey(request.title, (key) => store.hasTaskKey(key));
+    const taskKey = deriveInjectedTaskKey(
+      request.title,
+      (key) => store.hasTaskKey(key),
+      confidential,
+    );
     // A new key cannot be referenced by existing rows unless a pruned task's
     // key is reused; check anyway so a stored graph can never loop.
     assertNoDependencyCycle(store, taskKey, dependsOn);

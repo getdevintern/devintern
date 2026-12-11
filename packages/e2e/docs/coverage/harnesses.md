@@ -38,12 +38,36 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Observed (unconfirmed intent): after a start-paused restart resumes, the task runs on the primary but `failover:active_harness` keeps the pre-restart fallback name (`codex`) until another switch, so the dashboard's active harness can lag the harness actually used. A task deferred before the restart stays on its own one-minute deferral backoff; the test does not wait for it.
 - Last reviewed: 2026-11-20
 
+### Worker per-repository harness: a repo's [repos.env] AGENT_HARNESS replaces the worker chain for its runs (offline)
+
+- Surface: External dependency: agent harness CLIs (per-repo routing)
+- Status: `default`
+- Evidence: `tests/local/worker-repo-harness.test.ts`. `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test worker-repo-harness`.
+- Missing: Pins in a repo `env_file`, a team `env_file` / `[teams.env]`, and the per-job `worker add --harness` override are not covered. Real harness CLIs are stubs, so model-flag drift in a real CLI is covered only by the invocation probe.
+- Last reviewed: 2026-12-09
+
+### Worker per-repository harness: a limited pinned chain waits and never falls back to the worker chain (offline)
+
+- Surface: External dependency: agent harness CLIs (per-repo routing)
+- Status: `default`
+- Evidence: `tests/local/worker-repo-harness.test.ts`. `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test worker-repo-harness`.
+- Missing: Only the injected-task path is covered; the review, retry, automation, auto-merge, and base-sync acquirers are unit-tested only. Real usage-limit text drift (see the failover rows).
+- Last reviewed: 2026-12-09
+
+### worker doctor: per-repository AGENT_HARNESS readiness (unknown / not installed) (offline)
+
+- Surface: External dependency: agent harness CLIs (per-repo routing)
+- Status: `default`
+- Evidence: `tests/local/worker-repo-harness.test.ts`. `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test worker-repo-harness`.
+- Missing: Pins set in an `env_file` or a team scope (the "in <file>" wording) and a pinned CLI path that does not exist.
+- Last reviewed: 2026-12-09
+
 ## Backlog
 
 Priority numbers are the global ranking from the
 [index](../coverage-matrix.md#priority-backlog); lower runs first.
 
-- Priority 14: ~~Harness failover with stub harnesses~~ (injected tasks in `tests/local/worker-harness-failover.test.ts`; worker conflict-resolution failover in `tests/local/worker-conflict-failover.test.ts`). ~~Failback after the reset window and restart-time restore~~ (`tests/local/worker-harness-failback.test.ts`). ~~Failback while a task runs on the fallback~~ (`tests/local/worker-harness-failback.test.ts`). ~~Restart with every entry still limited (start paused)~~ (`tests/local/worker-harness-start-paused.test.ts`).
+- Priority 14: ~~Per-repository `AGENT_HARNESS` pin, limited pinned chain wait, and doctor readiness~~ (`tests/local/worker-repo-harness.test.ts`). ~~Harness failover with stub harnesses~~ (injected tasks in `tests/local/worker-harness-failover.test.ts`; worker conflict-resolution failover in `tests/local/worker-conflict-failover.test.ts`). ~~Failback after the reset window and restart-time restore~~ (`tests/local/worker-harness-failback.test.ts`). ~~Failback while a task runs on the fallback~~ (`tests/local/worker-harness-failback.test.ts`). ~~Restart with every entry still limited (start paused)~~ (`tests/local/worker-harness-start-paused.test.ts`).
 
 ## Test notes
 
@@ -207,4 +231,35 @@ codex stub is not invoked, and an exhausted primary exits nonzero with
 ```sh
 bun run build
 bun run --filter @devintern/e2e test
+```
+
+### Per-repository AGENT_HARNESS pin (worker and doctor)
+
+`tests/local/worker-repo-harness.test.ts` uses a workspace with two or three
+seeded repos where `repo-b` (and, for doctor, `repo-c`) set `AGENT_HARNESS` in
+`[repos.env]` while the worker chain is `claude-code`. Every harness is a
+local stub under the fixture root (`helpers/repo-harness.ts`); no agent CLI,
+account, model call, or network access is used. The fixture's global
+`AGENT_CLI_PATH` is cleared so each `<HARNESS>_CLI_PATH` selects its own stub.
+
+- **Pin replaces the chain.** The workspace `AGENT_MODEL=worker-model`;
+  `repo-b` pins `codex` with `AGENT_MODEL=repo-b-model`. One ad-hoc task per
+  repo is enqueued with `worker add` before the worker starts. The argv
+  recorders show `repo-a` ran only claude-code with `--model worker-model`, and
+  `repo-b` ran only codex with `--model repo-b-model` and never the workspace
+  model.
+- **Limited pinned chain waits.** `repo-b` pins `codex,antigravity`, and both
+  stubs print a usage limit. `repo-b`'s task is requeued `pending` with two
+  `deferred` runs after one spawn per pinned stub, never `failed`; the
+  claude-code stub is spawned only for `repo-a`'s task, which still succeeds.
+- **Doctor.** `worker doctor --offline` with `repo-a` pinned to a healthy
+  `codex`, `repo-b` to an unknown name, and `repo-c` to `opencode` (not on a
+  restricted `PATH`) exits 1, names the unknown harness and where it was set,
+  reports the not-installed harness, and lists `repo "repo-a" runs codex`.
+  After the typo is fixed, the hint for the missing CLI names `repo-c`'s
+  `[repos.env]`. Doctor creates no queue database.
+
+```sh
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test worker-repo-harness
 ```

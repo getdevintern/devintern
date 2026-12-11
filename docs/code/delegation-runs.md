@@ -170,6 +170,8 @@ Under `--json`, a wait that did not succeed adds `errorCode` and `nextSteps`; se
   (`escalated`) after the agent started implementing, uncommitted changes are
   committed to the task branch as a `wip(<taskKey>)` commit and the branch is
   pushed to `origin` (never force-pushed), so `--resume` continues from it.
+  A [confidential task](./configuration.md#confidential-tasks) is pushed only
+  to a private repository.
   That commit is unreviewed agent output, and everything not covered by
   `.gitignore` goes into it except secret-looking files (`.env*` other than
   templates such as `.env.example`, `*.pem`, `*.key`, `id_rsa`, `.npmrc`,

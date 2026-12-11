@@ -92,6 +92,8 @@ After `WEBHOOK_MAX_RETRIES` failed attempts, the worker stops trying on that PR.
 
 If `main` advances while a resolution is being pushed and the host still reports conflicts, the same run merges the new tip and tries again, up to three merge rounds. A base that keeps moving past that limit fails the run as an environment problem (`base-churn`); the worker retries on a later poll. If the base has not moved, the run fails right away instead of repeating the same resolution.
 
+If a PR is closed or merged while its conflicts are being resolved, the worker stops the resolution without pushing. The run is recorded as cancelled and does not count as a failed attempt.
+
 A worker crash or restart during a resolution counts as one failed attempt. After the worker comes back, the next attempt waits out the same backoff instead of starting immediately. If `WEBHOOK_MAX_RETRIES` attempts in a row end because the worker exited, the PR's automatic retries stop, the run records `conflict resolution keeps getting cut off by worker restarts`, and the dashboard raises a notification. Retries resume when the base branch moves (after the revival cooldown) or when you run `resolve-conflicts` by hand.
 
 ### Tuning
@@ -153,6 +155,8 @@ Each PR passes these gates in order. Any "no" leaves it open for a human:
 Globs are repo-relative; `docs/` means `docs/**`. A rename counts both paths. Per-repo `auto_merge_safe_paths`, `auto_merge_deny_paths`, `auto_merge_review_paths`, `auto_merge_require_checks`, `auto_merge_policy`, `auto_merge_rules` / `auto_merge_rules_file`, and `auto_merge_review_instructions` replace the workspace values. The merge is pinned to the commit that passed the gates.
 
 By default (`auto_merge_recheck_on_push = false`) the agent review runs once per PR. When it leaves a PR open, new commits, for example from review fixes or conflict resolution, do not start another review, so the merge-safety review does not spend tokens on every update. Changing the auto-merge policy (safe paths, deny paths, review paths, `auto_merge_review`, `auto_merge_require_checks`, `auto_merge_policy`, the custom rules, or `auto_merge_review_instructions`) checks it again. A PR left open without an agent run (a deny path, a size limit, or review disabled) is checked again after new commits, since that check is free. Set `auto_merge_recheck_on_push = true` to review again after every new commit.
+
+When the PR came from a task a person wrote (a tracker ticket picked up by your task query, or an ad-hoc task you enqueued yourself with no agent run behind it), the merge-safety review also sees that task's title and description, and a default change the task explicitly asks for is not by itself held for review. Every other condition, such as credentials, sandbox or agent permissions, deletions, or the auto-merge code itself, still applies, and tasks created by agents or automations are reviewed as before. The status comment then says "Reviewed with the operator's task" and names the task key.
 
 ### CI checks
 

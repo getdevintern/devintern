@@ -26,6 +26,7 @@ import {
   LINEAR_OAUTH_UNAVAILABLE_CODE,
   markLinearOAuthUnavailable,
 } from "./linear-oauth-availability";
+import { parseOAuthCallback } from "./oauth-relay-common";
 import { createRelayLinearRefresh, exchangeLinearOAuthToken } from "./linear-oauth-token";
 import {
   connectRequest,
@@ -124,23 +125,9 @@ export function codeChallengeFor(codeVerifier: string): string {
   return createHash("sha256").update(codeVerifier).digest("base64url");
 }
 
-/**
- * Read `code`/`state` (or `error`/`state`) from a pasted callback address.
- *
- * @returns Null when the text carries no `state` with a `code` or `error`
- */
-export function parseLinearCallback(
-  address: string,
-): { state: string; code: string } | { state: string; error: string } | null {
-  const trimmed = address.trim().replace(/^['"]|['"]$/g, "");
-  const query = trimmed.includes("?") ? trimmed.slice(trimmed.indexOf("?") + 1) : trimmed;
-  const params = new URLSearchParams(query.split("#")[0]);
-  const state = params.get("state");
-  if (!state) return null;
-  const error = params.get("error");
-  if (error) return { state, error };
-  const code = params.get("code");
-  return code ? { state, code } : null;
+/** Read `code`/`state` (or `error`/`state`) from a pasted callback address. */
+export function parseLinearCallback(address: string) {
+  return parseOAuthCallback(address);
 }
 
 function pendingPath(workingDir: string, team: string | undefined): string {

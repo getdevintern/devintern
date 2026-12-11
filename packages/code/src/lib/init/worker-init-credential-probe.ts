@@ -8,8 +8,11 @@ import { githubCredentialRow } from "./worker-init-query-failure";
 import { withTimeout } from "./worker-init-run";
 import { trackerDisplayName } from "./worker-init-tracker";
 
-/** Linear without an API key: an OAuth connection, or none yet. */
-export function usesStoredLinearAuth(plan: Plan): boolean {
+/** Linear without an API key, or Jira without a token: an OAuth connection, or none yet. */
+export function usesStoredAuth(plan: Plan): boolean {
+  if (plan.tracker === "jira") {
+    return !plan.credentialEnv.JIRA_API_TOKEN && !plan.credentialEnv.JIRA_EMAIL;
+  }
   return plan.tracker === "linear" && !plan.credentialEnv.LINEAR_API_KEY;
 }
 
@@ -22,11 +25,14 @@ export async function flagsCredentialCheck(
   const name = trackerDisplayName(plan.tracker);
   const keys = trackerRequiredEnv(plan.tracker);
   const base = { name: "tracker-auth", label: "Tracker credential probe" } as const;
-  if (usesStoredLinearAuth(plan)) {
+  if (usesStoredAuth(plan)) {
     return {
       ...base,
       status: "skipped",
-      message: "no LINEAR_API_KEY: the Tracker credentials check covers the Linear connection",
+      message:
+        plan.tracker === "jira"
+          ? "no JIRA_API_TOKEN: the Tracker credentials check covers the Jira connection"
+          : "no LINEAR_API_KEY: the Tracker credentials check covers the Linear connection",
     };
   }
   if (plan.tracker === "markdown") {

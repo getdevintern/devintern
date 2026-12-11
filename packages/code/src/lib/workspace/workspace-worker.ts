@@ -44,6 +44,7 @@ import { loadWorkerWorkspaceConfig } from "./config";
 import type { WorkspaceConfig } from "./config";
 import { assertWorkspaceHasWork } from "./startup-work";
 import { isAutomationsOnly } from "./worker-mode";
+import { startJiraWebhookRefresher } from "../relay/jira-webhook-refresh";
 import { buildTrackerSources } from "./tracker-sources";
 import {
   resolveWorkspaceDir,
@@ -352,6 +353,11 @@ function startPlanSupervisor(
   });
 }
 
+/** Keep Jira dynamic webhooks alive: a check at startup, then daily. */
+function startJiraWebhookRefresh(runtime: WorkerRuntime, workspaceDir: string): void {
+  runtime.onStop("jira webhook refresh", startJiraWebhookRefresher(workspaceDir));
+}
+
 /** Startup banner: workspace, agent concurrency, and live reload. */
 function logWorkerBanner(config: WorkspaceConfig, configPath: string, multiTeam: boolean): void {
   const teamsLabel = multiTeam ? `, ${config.teams.length} team(s)` : "";
@@ -515,6 +521,7 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
         reloader.markLockHeld();
         notificationDelivery.start();
         startPlanSupervisor(runtime, config, workspaceDir);
+        if (!isAutomationsOnly(config)) startJiraWebhookRefresh(runtime, workspaceDir);
         // Re-read the file now that the lock is held: records which version
         // is live (or why the on-disk version was rejected) for the dashboard.
         reloader.reload("worker started");

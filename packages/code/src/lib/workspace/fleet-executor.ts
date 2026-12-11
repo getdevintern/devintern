@@ -1,12 +1,14 @@
 import { randomUUID } from "crypto";
 import { existsSync, readFileSync } from "fs";
 
-import { TaskPollingAcquirer, runTaskViaCli, workerTaskArgs } from "../acquirers/task-polling";
+import { TaskPollingAcquirer } from "../acquirers/task-polling";
+import { runTaskViaCli, workerTaskArgs } from "../acquirers/run-task-cli";
 import type { TaskExecutionResult, TaskPollOutcome } from "../acquirers/task-polling";
 import type { ChangeDetector } from "../acquirers/change-detector";
 import type { PickupGate } from "../worker/schedule";
 import type { WebhookQueue } from "../state/webhook-queue";
 import type { WorkerState } from "../state/worker-state";
+import type { RunOutcomeHint } from "../worker/run-outcome-protocol";
 import type { RoutingSkipStore } from "./state";
 import { getWorkerFailover } from "../worker/failover";
 import { createTaskSupervisor, JobNotStartedError } from "../worker/supervisor";
@@ -187,6 +189,7 @@ export interface WorkspaceTaskAcquirerDeps {
       cwd: string;
       env: Record<string, string | undefined>;
       signal?: AbortSignal;
+      onOutcome?: (outcome: RunOutcomeHint) => void;
       isDraining?: () => boolean;
       onChildSpawn?: (pid: number) => void;
       harnessPin?: string;
@@ -313,10 +316,14 @@ export function createWorkspaceTaskAcquirer(deps: WorkspaceTaskAcquirerDeps): Ta
   // task's routing fields from the evaluate step of the same tick.
   const routables = new Map<string, RoutableTask>();
 
-  const executeTask = (taskKey: string): Promise<TaskPollOutcome> =>
+  const executeTask = (
+    taskKey: string,
+    onOutcome: (outcome: RunOutcomeHint) => void,
+  ): Promise<TaskPollOutcome> =>
     execute(
       taskKey,
       routables.get(taskKey) ?? toRoutableTask({ key: taskKey, labels: [], components: [] }),
+      onOutcome,
     );
 
   // One source can feed repos on different harness chains, so the source-wide
@@ -501,10 +508,14 @@ function mergeAbortSignals(primary: AbortSignal, secondary?: AbortSignal): Abort
 export function createFleetTaskExecutor(
   deps: FleetExecutorDeps,
   options: Omit<FleetExecutorOptions, "dependencyGate"> = {},
-): (taskKey: string, routable: RoutableTask) => Promise<TaskExecutionResult> {
+): (
+  taskKey: string,
+  routable: RoutableTask,
+  onOutcome?: (outcome: RunOutcomeHint) => void,
+) => Promise<TaskExecutionResult> {
   const execute = createGatedFleetTaskExecutor(deps, options);
-  return async (taskKey, routable) => {
-    const result = await execute(taskKey, routable);
+  return async (taskKey, routable, onOutcome) => {
+    const result = await execute(taskKey, routable, onOutcome);
     // Only a dependency gate produces "waiting"; never report work that did
     // not start as done.
     return result === "waiting" ? "deferred" : result;
@@ -670,6 +681,7 @@ async function settleTaskWorktree(
 /**
  * {@link createFleetTaskExecutor} with an optional native-blocker gate
  * (`options.dependencyGate`): a held-back ticket resolves to `"waiting"`.
+ * `onOutcome` receives the status a cleanly exited run recorded.
  *
  * A ticket another run already holds (see `task-claims.ts`) resolves to
  * `"deferred"` without starting, and a cancelled one to `"interrupted"`.
@@ -677,7 +689,11 @@ async function settleTaskWorktree(
 export function createGatedFleetTaskExecutor(
   deps: FleetExecutorDeps,
   options: FleetExecutorOptions = {},
-): (taskKey: string, routable: RoutableTask) => Promise<TaskPollOutcome> {
+): (
+  taskKey: string,
+  routable: RoutableTask,
+  onOutcome?: (outcome: RunOutcomeHint) => void,
+) => Promise<TaskPollOutcome> {
   const { config, workspaceDir, skips, repoManager } = deps;
   const runTask = deps.runTask ?? runTaskViaCli;
   const supervisor =
@@ -697,6 +713,7 @@ export function createGatedFleetTaskExecutor(
     taskKey: string,
     routable: RoutableTask,
     claim: TaskClaim,
+    onOutcome?: (outcome: RunOutcomeHint) => void,
   ): Promise<TaskPollOutcome> => {
     // Read per run: live config reloads must apply to subsequent work.
     // Explicit overrides can also be factories (dashboard retries prepend
@@ -819,6 +836,7 @@ export function createGatedFleetTaskExecutor(
                 ),
                 isDraining: () => supervisor.isDraining(),
                 ...(options.onChildSpawn ? { onChildSpawn: options.onChildSpawn } : {}),
+                ...(onOutcome ? { onOutcome } : {}),
                 ...(options.agentSelection?.harness
                   ? { harnessPin: options.agentSelection.harness }
                   : {}),
@@ -845,14 +863,14 @@ export function createGatedFleetTaskExecutor(
     }
   };
 
-  return async (taskKey, routable) => {
+  return async (taskKey, routable, onOutcome) => {
     const held = claimTask(workspaceDir, deps.team?.name, taskKey, sourceOf(deps.team));
     if (!held) {
       options.onDeferred?.("claimed");
       return "deferred";
     }
     try {
-      return await execute(taskKey, routable, held.claim);
+      return await execute(taskKey, routable, held.claim, onOutcome);
     } finally {
       held.release();
     }

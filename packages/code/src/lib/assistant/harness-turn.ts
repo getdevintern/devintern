@@ -351,6 +351,7 @@ async function launchTurn(
       sink: createHarnessLogSink({
         harness,
         label: "assistant",
+        streamJson: harness.name === "claude-code",
         cwd: spec.cwd,
         command: [resolvedPath, ...invocation.args],
       }),

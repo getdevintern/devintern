@@ -47,6 +47,13 @@ const defaultDeps: VerifyDependencies = {
 
 const DEFAULT_INSTRUCTIONS = `Verify whether the implementation satisfies the task's functional requirements. Check completeness, correctness, acceptance criteria, and regressions. Then apply a blast-radius lens: trace the callers, callees, and sibling consumers of the changed code beyond the diff and name the one fact the change is safe because of. Back each finding with evidence on this ladder (weakest to strongest): asserted, pointed at a real file:line, shown can't-happen, ran a check. Mark each item with a confidence of high (ran it), medium (pointed or can't-happen), or low (asserted or unproven); findings without evidence are reported with low confidence rather than dropped. Return only JSON with this shape: {"summary":"...","items":[{"priority":"critical|high|medium|low|info","confidence":"high|medium|low","category":"bug|testing|documentation|code-quality|performance|security|style","file":"path","line":"42","issue":"...","evidence":"command run and result, file:line, or unproven","suggestion":"..."}],"approved":true}. Report each unmet requirement as a high or critical item. Set approved true only when every requirement is satisfied.`;
 
+/**
+ * Appended to every verify prompt, custom ones included. Without it the
+ * verifier blocks on acceptance items about the pull request, which no repair
+ * round can satisfy, and the task escalates without ever opening one.
+ */
+const PRE_DELIVERY_NOTE = `This verification runs before delivery: the pull request does not exist yet and is created after verification. Requirements that can only be met on or after delivery (opening the pull request, its title or description, attaching screenshots or files to it, pull request comments, labels, reviewers, merging, posting to the tracker) are out of scope, and leaving them unmet does not prevent approval. Do not report them as high or critical; at most report them as info, naming any artifacts the implementer prepared for them, such as screenshot paths. Still report the work behind such a requirement as unmet when you can check that it was never done, for example screenshots that were never produced. A file meant only for the pull request need not appear in the diff.`;
+
 const PRIORITIES: readonly ReviewPriority[] = ["critical", "high", "medium", "low", "info"];
 
 function instructionsFor(config: VerifyConfig, workingDir: string): string {
@@ -61,7 +68,7 @@ function buildVerifyPrompt(config: VerifyConfig, taskContent: string, diff: stri
   // external diff here; re-framing the task would nest frames and neutralize the
   // authentic inner boundary markers.
   const framedDiff = untrustedContentBlock(`\`\`\`diff\n${diff}\n\`\`\``, "implementation diff");
-  return `${instructionsFor(config, cwd)}\n\n${VERDICT_DELIVERY_NOTE}\n\n## Task\n${taskContent.trimEnd()}\n\n## Implementation diff\n${framedDiff}`;
+  return `${instructionsFor(config, cwd)}\n\n${PRE_DELIVERY_NOTE}\n\n${VERDICT_DELIVERY_NOTE}\n\n## Task\n${taskContent.trimEnd()}\n\n## Implementation diff\n${framedDiff}`;
 }
 
 /** Build a focused repair prompt for the next implementation run. */
@@ -74,7 +81,7 @@ export function buildRepairPrompt(taskContent: string, feedback: ReviewFeedback)
     .join("\n");
   // `taskContent` is our own already-framed task prompt; only the raw findings
   // from the verifier are external and need framing.
-  return `Your implementation did not fully satisfy the task. Address these findings with focused changes:\n\n${untrustedContentBlock(findings, "verification findings")}\n\nOriginal task:\n${taskContent.trimEnd()}\n\nDo not commit or push; the task runner handles delivery.`;
+  return `Your implementation did not fully satisfy the task. Address these findings with focused changes:\n\n${untrustedContentBlock(findings, "verification findings")}\n\nOriginal task:\n${taskContent.trimEnd()}\n\nDo not commit or push; the task runner handles delivery. The pull request is created after verification, so requirements that can only be met on or after delivery (such as attaching screenshots to it) are not yours to complete: prepare any files they need, and do not report the task as partial or blocked because of them.`;
 }
 
 /** Directory holding the task's verification artifacts. */

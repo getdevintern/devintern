@@ -35,11 +35,20 @@ export type LeftOpenReason =
   | { kind: "ci-checks"; problem: CiChecksProblem | "unreadable"; detail: string };
 
 export type AutoMergeCommentStatus =
-  | { kind: "merged"; method: AutoMergeMethod; headSha: string; agentReason?: string }
+  | {
+      kind: "merged";
+      method: AutoMergeMethod;
+      headSha: string;
+      agentReason?: string;
+      /** The operator's task the review saw (operator-request exemption considered). */
+      operatorTaskKey?: string;
+    }
   | {
       kind: "left-open";
       headSha: string;
       reason: LeftOpenReason;
+      /** The operator's task the review saw (operator-request exemption considered). */
+      operatorTaskKey?: string;
       /** `false`: new commits are not checked again (`auto_merge_recheck_on_push`). */
       recheckOnPush?: boolean;
     }
@@ -158,6 +167,11 @@ function leftOpenBody(reason: LeftOpenReason): string[] {
   }
 }
 
+/** States that the review saw the operator's task (so a requested default change was considered). */
+function operatorTaskLine(taskKey: string | undefined): string[] {
+  return taskKey ? ["", `Reviewed with the operator's task: ${codePath(taskKey)}`] : [];
+}
+
 /**
  * Render the status comment body (marker included).
  *
@@ -174,6 +188,7 @@ export function buildAutoMergeStatusComment(status: AutoMergeCommentStatus): str
       `🤖 **Auto-merge: merged** (${status.method}) at ${sha}.`,
       "",
       why,
+      ...operatorTaskLine(status.operatorTaskKey),
     ].join("\n");
   }
   if (status.kind === "github-hold") {
@@ -204,9 +219,25 @@ export function buildAutoMergeStatusComment(status: AutoMergeCommentStatus): str
     `🛑 **Auto-merge: left open for human review** (checked ${sha}).`,
     "",
     ...leftOpenBody(status.reason),
+    ...operatorTaskLine(status.operatorTaskKey),
     "",
     status.recheckOnPush === false
       ? "<sub>devintern checks each pull request once and does not check again after new commits; a change to the auto-merge policy re-checks it.</sub>"
       : "<sub>devintern checks again after new commits or a change to the auto-merge policy.</sub>",
   ].join("\n");
+}
+
+/** Add the operator's task to a status that carries an agent review verdict. */
+export function withOperatorTask(
+  status: AutoMergeCommentStatus,
+  taskKey: string | undefined,
+): AutoMergeCommentStatus {
+  if (!taskKey) return status;
+  if (status.kind === "merged" && status.agentReason !== undefined) {
+    return { ...status, operatorTaskKey: taskKey };
+  }
+  if (status.kind === "left-open" && status.reason.kind === "agent-unsafe") {
+    return { ...status, operatorTaskKey: taskKey };
+  }
+  return status;
 }

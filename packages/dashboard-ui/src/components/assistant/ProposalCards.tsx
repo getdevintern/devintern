@@ -7,7 +7,7 @@
 
 import { useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { FileDiff, GitPullRequest, ListPlus, Play } from "lucide-react";
+import { FileDiff, FilePen, GitPullRequest, ListPlus, Play } from "lucide-react";
 
 import { Response } from "@/components/ai/response";
 import { DiffBlock } from "@/components/ai/code-block";
@@ -18,6 +18,7 @@ import type { AccessLevel } from "@/lib/access";
 import { applyProposal, discardProposal } from "@/lib/assistant-api";
 import type { CommentProposalEdits, ProposalOutcome, TaskProposalEdits } from "@/lib/assistant-api";
 import type {
+  AutomationPromptProposal,
   ConfigChangeProposal,
   PrFeedbackProposal,
   Proposal,
@@ -190,7 +191,8 @@ function ProposalFrame({
 
 /**
  * Apply and discard buttons, disabled with the read-only tooltip when this
- * device lacks `level` (admin for config changes, act for tasks and runs).
+ * device lacks `level` (admin for config and prompt changes, act for tasks
+ * and runs).
  */
 function ActionButtons({
   primary,
@@ -252,6 +254,44 @@ export function ConfigChangeCard({ proposal }: { proposal: ConfigChangeProposal 
         />
       }
     >
+      <DiffBlock diff={proposal.diff} />
+    </ProposalFrame>
+  );
+}
+
+export function AutomationPromptCard({ proposal }: { proposal: AutomationPromptProposal }) {
+  const { outcome, pending, settled, act } = useProposalAction(proposal);
+  const shared = proposal.automationIds.length > 1;
+  return (
+    <ProposalFrame
+      icon={<FilePen className="size-4" />}
+      title="Proposed prompt change"
+      proposal={proposal}
+      outcome={outcome}
+      settled={settled}
+      actions={
+        <ActionButtons
+          primary="Apply"
+          secondary="Discard"
+          level="admin"
+          pending={pending}
+          onAct={(action) => void act(action)}
+        />
+      }
+    >
+      <p className="text-xs text-muted-foreground" data-testid="proposal-prompt-target">
+        <span className="font-mono text-foreground">{proposal.path}</span>
+        {shared ? ", shared by automations " : ", used by automation "}
+        {proposal.automationIds.map((id, index) => (
+          <span key={id}>
+            {index > 0 ? ", " : null}
+            <a className="font-mono text-primary" href={automationHash(id)}>
+              {id}
+            </a>
+          </span>
+        ))}
+        {shared ? ". The change affects all of them." : "."}
+      </p>
       <DiffBlock diff={proposal.diff} />
     </ProposalFrame>
   );
@@ -443,6 +483,8 @@ export function ProposalCard({ proposal }: { proposal: Proposal }) {
   switch (proposal.kind) {
     case "config":
       return <ConfigChangeCard proposal={proposal} />;
+    case "automationPrompt":
+      return <AutomationPromptCard proposal={proposal} />;
     case "task":
       return <TaskProposalCard proposal={proposal} />;
     case "runAutomation":

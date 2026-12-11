@@ -62,9 +62,10 @@ import {
 } from "./worker-init-activation";
 import { readGitHubCliToken } from "./github-cli-token";
 import { pickReadyAgent } from "./worker-init-agent";
-import { flagsCredentialCheck, usesStoredLinearAuth } from "./worker-init-credential-probe";
+import { flagsCredentialCheck, usesStoredAuth } from "./worker-init-credential-probe";
 import { recordRepoDefaultBranch } from "./worker-init-branch";
 import { errorMessage } from "./worker-init-fs";
+import { jiraWizardConnect } from "./worker-init-jira";
 import { linearWizardConnect } from "./worker-init-linear";
 import { githubTokenStep } from "./worker-init-github-token";
 import { hostStep, withoutRepeatedHostFailures } from "./worker-init-host";
@@ -294,6 +295,7 @@ async function trackerStep(run: SetupRun): Promise<boolean> {
         ...(run.deps.githubCliToken ? { githubCliToken: run.deps.githubCliToken } : {}),
         ...(run.deps.tryMode ? { tryMode: tryModeOffer(run) } : {}),
         linear: linearWizardConnect(run),
+        jira: jiraWizardConnect(run),
       });
   if (!trackerType) {
     run.log("❌ Tracker setup did not finish. Re-run `devintern worker init`.");
@@ -429,11 +431,40 @@ async function queryStep(run: SetupRun): Promise<StepResult> {
   }
   const { workspaceDir } = run;
   const currentQuery = loadWorkspaceConfig(workspaceConfigPath(workspaceDir)).defaults.taskQuery;
+  if (!currentQuery && (await applyTryQuery(run))) {
+    writeWorkspaceDefaults(workspaceDir, { tracker: run.trackerType, taskQuery: TRY_TASK_QUERY });
+    run.log(`💾 Wrote [defaults].task_query to ${join(workspaceDir, "workspace.toml")}`);
+    return true;
+  }
   const { query, back } = await promptReadyQuery(run, currentQuery);
   // Saved before going back too: the revisited query prompt offers it as the default.
   writeWorkspaceDefaults(workspaceDir, { tracker: run.trackerType, taskQuery: query });
   run.log(`💾 Wrote [defaults].task_query to ${join(workspaceDir, "workspace.toml")}`);
   return back ? { back: "tracker" } : true;
+}
+
+/**
+ * Try mode picks the one sensible query without asking: DevIntern wrote the
+ * tasks itself with `status: todo`. Skipped with `--customize`, and when the
+ * dry run fails (a broken folder gets the interactive recovery prompt).
+ */
+async function applyTryQuery(run: PromptRun): Promise<boolean> {
+  if (!run.trial || run.deps.customize) return false;
+  let count: number | undefined;
+  if (run.deps.dryRunQuery) {
+    try {
+      count = await run.deps.dryRunQuery(TRY_TASK_QUERY);
+    } catch {
+      return false;
+    }
+    void trackFunnelStep("query_checked", { result: "passed", tracker: run.trackerType });
+  }
+  run.log(
+    `\n3️⃣  Tasks: the worker picks up the try tasks (${TRY_TASK_QUERY}); ` +
+      "change [defaults].task_query in workspace.toml later.",
+  );
+  if (count !== undefined) run.log(`✅ Query works: ${count} task(s) match right now.`);
+  return true;
 }
 
 /**
@@ -464,7 +495,9 @@ async function handleDryRunFailure(
     const fix =
       run.trackerType === "linear"
         ? "Fix the Linear connection"
-        : `Fix the token or GITHUB_REPO in ${envPath}`;
+        : run.trackerType === "jira"
+          ? `Fix the Jira connection or the credentials in ${envPath}`
+          : `Fix the token or GITHUB_REPO in ${envPath}`;
     run.log(`   Keeping the query. ${fix}, then check with \`devintern worker doctor\`.`);
     return "keep";
   }
@@ -809,7 +842,7 @@ async function runFlagsChecks(run: FlagsRun): Promise<InitCheck[]> {
   const authFailed = auth.status === "fail";
   // The credential probe above already ran; do not repeat it inside doctor.
   const doctorDeps: WorkerDoctorDeps = {
-    ...(usesStoredLinearAuth(plan) ? {} : { probeCredentials: async () => {} }),
+    ...(usesStoredAuth(plan) ? {} : { probeCredentials: async () => {} }),
     ...deps.doctor,
   };
   // The license step already checked the entitlement; report its verdict.

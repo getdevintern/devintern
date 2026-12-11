@@ -1,6 +1,6 @@
 # Diagnose worker behavior
 
-Use these recipes when the user asks why the worker did or did not do something. Read state with the read-only `devintern worker` commands (`--json` for exact fields; add `--workspace` for a nondefault workspace); never query `state/queue.db` directly or curl the dashboard. Diagnose first and report the cause with its evidence. Change configuration only after the user agrees, following the reference for that setting. The [worker troubleshooting guide](https://devintern.com/docs/code/worker-troubleshooting) has more fixes; in a source checkout it is `docs/code/worker-troubleshooting.md`.
+Use these recipes when the user asks why the worker did or did not do something. Read state with the read-only `devintern worker` commands (`--json` for exact fields; add `--workspace` for a nondefault workspace); never query `state/queue.db` directly or curl the dashboard. Diagnose first and report the cause with its evidence. Change configuration only after the user agrees, following the reference for that setting. The user-facing [worker troubleshooting guide](https://devintern.com/docs/code/worker-troubleshooting) has more fixes; in a source checkout it is `docs/code/worker-troubleshooting.md`.
 
 If DevIntern itself crashed or behaved incorrectly, use `devintern-report` when available instead.
 

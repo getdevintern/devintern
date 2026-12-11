@@ -57,3 +57,11 @@ export function untrustedContentBlock(content: string, source: string): string {
     `<!-- END UNTRUSTED EXTERNAL CONTENT: ${source} -->`,
   ].join("\n");
 }
+
+/**
+ * Collapse a one-line untrusted field (a title) onto a single line, so it
+ * cannot open a new Markdown section in the prompt that interpolates it.
+ */
+export function singleLineText(text: string): string {
+  return text.replace(/\s*[\r\n\u2028\u2029]+\s*/g, " ").trim();
+}

@@ -5,18 +5,13 @@
  * and its task subprocesses) never lose a rotated refresh token.
  */
 
+import { readFileSync } from "node:fs";
+
 import {
-  chmodSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  statSync,
-  utimesSync,
-  writeFileSync,
-} from "node:fs";
-import { randomUUID } from "node:crypto";
-import { dirname, join } from "node:path";
+  credentialFilePath,
+  withCredentialLock,
+  writeCredentialFile,
+} from "../credential-store/index.ts";
 
 /** Contents of one stored Linear OAuth connection. */
 export interface LinearOAuthCredential {
@@ -43,25 +38,13 @@ export interface LinearCredentialScope {
   team?: string;
 }
 
-/** Team names become file names, so only workspace-style slugs are accepted. */
-const TEAM_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-
-const LOCK_STALE_MS = 30_000;
-const LOCK_TIMEOUT_MS = 60_000;
-const LOCK_HEARTBEAT_MS = 5_000;
-const LOCK_RETRY_MS = 50;
-
 /**
  * Path of the credential file for a scope.
  *
  * @throws When the team name cannot be used as a file name
  */
 export function linearOAuthCredentialPath(scope: LinearCredentialScope): string {
-  if (scope.team !== undefined && !TEAM_PATTERN.test(scope.team)) {
-    throw new Error(`Invalid team name "${scope.team}" for a Linear credential.`);
-  }
-  const file = scope.team ? `linear-${scope.team}.json` : "linear.json";
-  return join(scope.workspaceDir, "credentials", file);
+  return credentialFilePath("Linear", scope);
 }
 
 function parseCredential(value: unknown): LinearOAuthCredential | null {
@@ -98,34 +81,7 @@ export function writeLinearOAuthCredential(
   credential: LinearOAuthCredential,
   scope: LinearCredentialScope,
 ): void {
-  const path = linearOAuthCredentialPath(scope);
-  const temp = `${path}.tmp-${process.pid}-${randomUUID()}`;
-  try {
-    writeFileSync(temp, `${JSON.stringify(credential, null, 2)}\n`, { mode: 0o600, flag: "wx" });
-    chmodSync(temp, 0o600);
-    renameSync(temp, path);
-  } finally {
-    rmSync(temp, { force: true });
-  }
-}
-
-function tryLock(lockPath: string, token: string): boolean {
-  try {
-    writeFileSync(lockPath, token, { mode: 0o600, flag: "wx" });
-    return true;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
-    throw error;
-  }
-}
-
-/** A holder refreshes the lock's mtime, so an old one was left by a crash. */
-function removeStaleLock(lockPath: string): void {
-  try {
-    if (Date.now() - statSync(lockPath).mtimeMs > LOCK_STALE_MS) rmSync(lockPath, { force: true });
-  } catch {
-    // Released meanwhile.
-  }
+  writeCredentialFile(linearOAuthCredentialPath(scope), credential);
 }
 
 /** Run `fn` while holding the cross-process lock for one credential file. */
@@ -133,36 +89,7 @@ export async function withLinearCredentialLock<T>(
   scope: LinearCredentialScope,
   fn: () => Promise<T>,
 ): Promise<T> {
-  const path = linearOAuthCredentialPath(scope);
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const lockPath = `${path}.lock`;
-  const token = randomUUID();
-  const deadline = Date.now() + LOCK_TIMEOUT_MS;
-  while (!tryLock(lockPath, token)) {
-    removeStaleLock(lockPath);
-    if (Date.now() >= deadline) {
-      throw new Error(`Timed out waiting for the Linear credential lock ${lockPath}`);
-    }
-    await new Promise((resolve) => setTimeout(resolve, LOCK_RETRY_MS));
-  }
-  const heartbeat = setInterval(() => {
-    try {
-      const now = new Date();
-      utimesSync(lockPath, now, now);
-    } catch {
-      // The next acquirer treats a missing lock as released.
-    }
-  }, LOCK_HEARTBEAT_MS);
-  try {
-    return await fn();
-  } finally {
-    clearInterval(heartbeat);
-    try {
-      if (readFileSync(lockPath, "utf8") === token) rmSync(lockPath, { force: true });
-    } catch {
-      // Already gone.
-    }
-  }
+  return withCredentialLock("Linear", linearOAuthCredentialPath(scope), fn);
 }
 
 /** Store a credential (mode 0600, atomic, under the lock). */

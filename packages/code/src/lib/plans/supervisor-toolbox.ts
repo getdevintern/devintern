@@ -26,6 +26,7 @@ import { InjectedTaskEditError, updateInjectedTask } from "../workspace/task-upd
 import { planTaskIdempotencyKey } from "./enqueue-plan";
 import { CONFORMANCE_VERDICT_EVENT, parseStoredVerdict } from "./conformance";
 import { composeTaskBody } from "./plan-brief";
+import { namesPullRequest, readTaskRunFacts } from "./supervisor-facts";
 import { loadPlanPolicy } from "./plan-policy";
 import type { PlanPolicy } from "./plan-policy";
 import { findPlanCycle, planTaskAgent } from "./plan-validation";
@@ -68,6 +69,7 @@ export const REFUSAL_REASONS: Record<string, string> = {
   change_config: "changing config is a decision for a person",
   update_workspace_config: "changing config is a decision for a person",
   propose_workspace_change: "changing config is a decision for a person",
+  propose_automation_prompt_change: "changing an automation's prompt is a decision for a person",
   close_pr: "closing a pull request is a decision for a person",
   merge_pr: "merging a pull request is a decision for a person",
 };
@@ -386,6 +388,44 @@ export class SupervisorToolbox {
     return `fix-${n}`;
   }
 
+  /**
+   * Plan tasks whose pull request the brief names. A fix-up for a task's PR
+   * depends on that task, so with stacked dependencies it starts from the PR's
+   * branch and its own PR targets it. Without the dependency it would start
+   * from the default branch, and a PR built on the other task's commits would
+   * carry that whole PR into a second one against the default branch.
+   */
+  private tasksWhosePrIsNamed(
+    queue: InjectedTaskStore,
+    tasks: readonly PlanTask[],
+    brief: string,
+  ): string[] {
+    const dbPath = workspaceDbPath(this.options.workspaceDir);
+    return tasks
+      .filter((task) => {
+        const row = task.taskKey ? queue.getByTaskKey(task.taskKey) : null;
+        const prUrl = row ? readTaskRunFacts(dbPath, row)?.prUrl : undefined;
+        return prUrl !== undefined && namesPullRequest(brief, prUrl);
+      })
+      .map((task) => task.localId);
+  }
+
+  /**
+   * localIds of the reviewed tasks a change addresses: those the call names,
+   * else the ones the turn's review gaps tie it to.
+   */
+  private fixedTasks(
+    tasks: readonly PlanTask[],
+    named: readonly string[] | undefined,
+    implied: readonly PlanTask[],
+  ): { fixes?: string[] } {
+    const fixed = named
+      ? named.map((ref) => this.resolveTask(tasks, ref))
+      : implied.filter((task) => task.taskKey && this.options.gaps?.taskKeys.has(task.taskKey));
+    const fixes = [...new Set(fixed.map((task) => task.localId))];
+    return fixes.length > 0 ? { fixes } : {};
+  }
+
   /** Refuse an addition past the cap; a cap of 0 asks even for a person's instruction. */
   private checkAddedTaskCap(
     plans: PlanStore,
@@ -415,6 +455,7 @@ export class SupervisorToolbox {
     brief: string;
     repo?: string;
     dependsOn?: string[];
+    fixes?: string[];
     reason: string;
   }): ToolOutcome {
     const policy = this.policy();
@@ -430,9 +471,13 @@ export class SupervisorToolbox {
         if (tasks.some((task) => task.localId === localId)) {
           throw new ToolError(`the plan already has a task "${localId}"`);
         }
-        const dependsOn = [...new Set(input.dependsOn ?? [])].map((ref) =>
+        const named = (input.dependsOn ?? []).map((ref) => this.resolveTask(tasks, ref));
+        const explicit = named.map((task) => task.localId);
+        const reviewed = this.tasksWhosePrIsNamed(queue, tasks, input.brief);
+        const dependsOn = [...new Set([...explicit, ...reviewed])].map((ref) =>
           this.resolveTask(tasks, ref),
         );
+        const fixes = this.fixedTasks(tasks, input.fixes, dependsOn);
         const repo = input.repo ?? dependsOn[0]?.repo ?? tasks.at(-1)?.repo;
         if (!repo || !policy.repos.includes(repo)) {
           throw new ToolError(`repo "${repo ?? ""}" is not registered; pass a registered repo`);
@@ -476,6 +521,7 @@ export class SupervisorToolbox {
           localId,
           title: draft.title,
           dependsOn: draft.dependsOn,
+          ...fixes,
           reason: input.reason,
           personRequested,
         });
@@ -493,11 +539,19 @@ export class SupervisorToolbox {
     }
   }
 
-  private amendContract(input: { contract: string; reason: string }): ToolOutcome {
+  private amendContract(input: {
+    contract: string;
+    fixes?: string[];
+    reason: string;
+  }): ToolOutcome {
     const queue = new InjectedTaskStore(workspaceDbPath(this.options.workspaceDir));
     try {
       return this.withPlans((plans) => {
         const { plan, tasks } = this.loadPlan(plans);
+        // Unnamed, it is only tied to a review when the turn is about that one review alone.
+        const { gaps } = this.options;
+        const sole = gaps?.only && gaps.taskKeys.size === 1 ? tasks : [];
+        const fixes = this.fixedTasks(tasks, input.fixes, sole);
         const updated: string[] = [];
         const skipped: string[] = [];
         for (const task of tasks) {
@@ -517,6 +571,7 @@ export class SupervisorToolbox {
         }
         plans.setContract(plan.id, input.contract, this.now());
         this.event(plans, "supervisor_amend_contract", {
+          ...fixes,
           reason: input.reason,
           updated,
           skipped,

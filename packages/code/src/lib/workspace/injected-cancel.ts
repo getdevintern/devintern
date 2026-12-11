@@ -235,7 +235,7 @@ export function settleRunningCancel(
  *
  * @returns How the row settled, or null when a concurrent settle won
  */
-export function settleCancelledClaim(
+function settleCancelledClaim(
   store: InjectedTaskStore,
   task: InjectedTask,
   cancellation: CancelRequestMetadata,
@@ -251,4 +251,22 @@ export function settleCancelledClaim(
     return "done";
   }
   return settleRunningCancel(store, task, cancellation, claim.runDbPath) ? "cancelled" : null;
+}
+
+/** {@link settleCancelledClaim}, logging how the row settled under the acquirer's name. */
+export function settleCancelledAndLog(
+  name: string,
+  store: InjectedTaskStore,
+  task: InjectedTask,
+  cancellation: CancelRequestMetadata,
+  claim: { runDbPath: string | undefined; queueClaim: string; exitedCleanly: boolean },
+): void {
+  const settled = settleCancelledClaim(store, task, cancellation, claim);
+  if (settled === "done") {
+    console.log(
+      `✅ [${name}] ${task.taskKey} finished before the cancel took effect; kept as done`,
+    );
+  } else if (settled === "cancelled") {
+    console.log(`⛔ [${name}] ${task.taskKey} cancelled`);
+  }
 }

@@ -18,8 +18,12 @@ import { Database } from "bun:sqlite";
 import { isAutomatedEnvironment } from "../config/env-detector";
 import { readWorkerLogs } from "../observability/worker-logs";
 import { resolveWorkspaceDir } from "../workspace/paths";
+import { deriveTaskTitle } from "../observability/task-title";
+import { collapseRepeats, runWindow, selectLogUnits } from "./log-tail";
+import type { RunWindow } from "./log-tail";
 import { reportWorkspaceDir } from "./paths";
 import { detectRepoSlug, redactReportText, safeSourceLabel } from "./redact";
+import type { ReportRedactionOptions } from "./redact";
 import type {
   ReportContext,
   ReportEnvironment,
@@ -30,6 +34,13 @@ import type {
 
 const DEFAULT_LOG_BYTES = 64 * 1024;
 const DEFAULT_LOG_LINES = 400;
+const WORKER_LOG_LINES = 200;
+/**
+ * Read well past the attachment budget, so collapsing repeats and preferring
+ * the run's time window have older lines to work with.
+ */
+const LOG_SCAN_BYTES = 512 * 1024;
+const LOG_SCAN_LINES = 20_000;
 const MAX_STAGE_SUMMARY = 400;
 const BUILT_IN_PIPELINE = ["implement", "commit", "auto-review", "finalize"];
 
@@ -65,12 +76,26 @@ export interface CollectedDiagnostics {
   taskKey: string | null;
 }
 
+type LogRedaction = Pick<
+  ReportRedactionOptions,
+  "cwd" | "repoSlug" | "taskKey" | "shareIdentifiers"
+>;
+
+/** Redact scanned log text before any lines are dropped from it. */
+function redactLog(text: string, redaction: LogRedaction): string {
+  return redactReportText(text, {
+    ...redaction,
+    homeDir: homedir(),
+    maxChars: Number.MAX_SAFE_INTEGER,
+  });
+}
+
 /** Read the last `maxBytes` of a file, snapping to a line boundary. */
 function readTail(
   path: string,
-  maxBytes = DEFAULT_LOG_BYTES,
-  maxLines = DEFAULT_LOG_LINES,
-): { text: string; lines: number; truncated: boolean } | null {
+  maxBytes = LOG_SCAN_BYTES,
+  maxLines = LOG_SCAN_LINES,
+): { text: string; truncated: boolean } | null {
   if (!existsSync(path)) return null;
   let fd: number | undefined;
   try {
@@ -96,7 +121,6 @@ function readTail(
     const lines = allLines.slice(Math.max(0, allLines.length - maxLines));
     return {
       text: lines.join("\n"),
-      lines: lines.length,
       truncated: start > 0 || allLines.length > maxLines,
     };
   } catch {
@@ -115,76 +139,68 @@ function readTail(
 /** Read file logs requested by the caller. */
 function collectFileLogs(
   paths: string[],
-  options: {
-    cwd: string;
-    repoSlug: string | null;
-    taskKey: string | null;
-    shareIdentifiers: boolean;
-  },
+  redaction: LogRedaction,
+  window: RunWindow | null,
 ): ReportLogAttachment[] {
   const logs: ReportLogAttachment[] = [];
   for (const path of paths) {
     const tail = readTail(path);
     if (!tail) continue;
+    const units = collapseRepeats(redactLog(tail.text, redaction).split("\n"));
+    const [selected] = selectLogUnits([units], {
+      maxLines: DEFAULT_LOG_LINES,
+      maxBytes: DEFAULT_LOG_BYTES,
+      window,
+    });
     logs.push({
       source: safeSourceLabel(path),
-      lines: tail.lines,
-      text: redactReportText(tail.text, {
-        cwd: options.cwd,
-        homeDir: homedir(),
-        repoSlug: options.repoSlug,
-        taskKey: options.taskKey,
-        shareIdentifiers: options.shareIdentifiers,
-        maxChars: DEFAULT_LOG_BYTES,
-      }),
-      ...(tail.truncated ? { truncated: true } : {}),
+      lines: selected!.lines,
+      text: selected!.text,
+      ...(tail.truncated || selected!.dropped ? { truncated: true } : {}),
     });
   }
   return logs;
 }
 
 /** Read the worker capture files when a workspace exists on this host. */
-function collectWorkerLogs(options: {
-  dirs: string[];
-  cwd: string;
-  repoSlug: string | null;
-  taskKey: string | null;
-  shareIdentifiers: boolean;
-}): ReportLogAttachment[] {
+function collectWorkerLogs(
+  dirs: string[],
+  redaction: LogRedaction,
+  window: RunWindow | null,
+): ReportLogAttachment[] {
   try {
-    const result = readWorkerLogs({
-      dirs: options.dirs,
-      limit: 200,
-      maxBytesPerFile: DEFAULT_LOG_BYTES,
-    });
+    const result = readWorkerLogs({ dirs, limit: LOG_SCAN_LINES, maxBytesPerFile: LOG_SCAN_BYTES });
     if (!result.available || result.entries.length === 0) return [];
-    const byStream = new Map<"out" | "err", string[]>();
+    const byStream = new Map<"out" | "err", { lines: string[]; orders: number[] }>();
     for (const entry of result.entries) {
       const line = entry.timestamp
         ? `${new Date(entry.timestamp).toISOString()} ${entry.message}`
         : entry.message;
-      const list = byStream.get(entry.stream) ?? [];
-      list.push(line);
-      byStream.set(entry.stream, list);
+      const stream = byStream.get(entry.stream) ?? { lines: [], orders: [] };
+      stream.lines.push(line);
+      stream.orders.push(entry.index);
+      byStream.set(entry.stream, stream);
     }
-    const logs: ReportLogAttachment[] = [];
-    for (const [stream, lines] of byStream) {
-      const text = redactReportText(lines.join("\n"), {
-        cwd: options.cwd,
-        homeDir: homedir(),
-        repoSlug: options.repoSlug,
-        taskKey: options.taskKey,
-        shareIdentifiers: options.shareIdentifiers,
-        maxChars: DEFAULT_LOG_BYTES,
-      });
-      logs.push({
+    const streams = [...byStream].map(([stream, { lines, orders }]) => ({
+      stream,
+      // Redaction keeps one output line per input line except for multi-line
+      // secrets, which only shifts the cross-stream recency rank.
+      units: collapseRepeats(redactLog(lines.join("\n"), redaction).split("\n"), orders),
+    }));
+    const selected = selectLogUnits(
+      streams.map((entry) => entry.units),
+      { maxLines: WORKER_LOG_LINES, maxBytes: DEFAULT_LOG_BYTES, window },
+    );
+    return streams.flatMap(({ stream }, index) => {
+      const { text, lines, dropped } = selected[index]!;
+      if (lines === 0) return [];
+      return {
         source: stream === "out" ? "worker.stdout.log" : "worker.stderr.log",
-        lines: lines.length,
+        lines,
         text,
-        ...(result.truncated ? { truncated: true } : {}),
-      });
-    }
-    return logs;
+        ...(result.truncated || dropped ? { truncated: true } : {}),
+      };
+    });
   } catch {
     return [];
   }
@@ -257,6 +273,38 @@ function selectRun(db: Database, options: CollectDiagnosticsOptions): RunRow | n
     return rows[0] ?? null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * The task title of a local run, for showing the user which run is about to be
+ * attached. Task content: never put this in a payload.
+ *
+ * @param runId - Local run id.
+ * @param runDbPath - Run database override.
+ */
+export function readLocalRunTitle(runId: number, runDbPath?: string): string | null {
+  const db = openRunDb(process.cwd(), runDbPath);
+  if (!db) return null;
+  // Older databases lack either source, so each lookup fails on its own.
+  const lookup = (sql: string): string | null => {
+    try {
+      const row = db.query(sql).get(runId) as { value: string | null } | null;
+      return row?.value ?? null;
+    } catch {
+      return null;
+    }
+  };
+  try {
+    const queued = lookup(
+      `SELECT injected_tasks.title AS value FROM runs
+         JOIN injected_tasks ON injected_tasks.task_key = runs.task_key
+        WHERE runs.id = ?`,
+    );
+    const description = lookup(`SELECT task_description AS value FROM runs WHERE id = ?`);
+    return queued ?? deriveTaskTitle(description ?? undefined) ?? null;
+  } finally {
+    db.close();
   }
 }
 
@@ -409,14 +457,18 @@ export async function collectDiagnostics(
   }
 
   const db = openRunDb(cwd, options.runDbPath);
-  const run = db && options.attachRun !== false ? selectRun(db, options) : null;
+  const attach = options.attachRun !== false;
+  // A run named by id but not attached (the user declined it) is still looked
+  // up, so its task key stays redacted from the logs.
+  const selected = db && (attach || options.runId !== undefined) ? selectRun(db, options) : null;
+  const run = attach ? selected : null;
   // Redact the run's task key even when it is omitted from the payload. A
   // `--last` report has no explicit --task value, but the failure reason and
   // logs still contain the key.
   const redaction = {
     cwd,
     repoSlug,
-    taskKey: options.taskKey ?? run?.task_key ?? null,
+    taskKey: options.taskKey ?? selected?.task_key ?? null,
     shareIdentifiers,
   };
   const context: ReportContext = {
@@ -437,12 +489,10 @@ export async function collectDiagnostics(
   }
 
   if (options.logs !== false) {
+    const window = run ? runWindow(run.started_at, run.finished_at) : null;
     const logs = [
-      ...collectFileLogs(options.logPaths ?? [], redaction),
-      ...collectWorkerLogs({
-        ...redaction,
-        dirs: options.workerLogDirs ?? [resolveWorkspaceDir()],
-      }),
+      ...collectFileLogs(options.logPaths ?? [], redaction, window),
+      ...collectWorkerLogs(options.workerLogDirs ?? [resolveWorkspaceDir()], redaction, window),
     ];
     if (logs.length > 0) context.logs = logs;
   }

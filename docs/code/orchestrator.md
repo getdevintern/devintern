@@ -120,7 +120,7 @@ When a plan task opens a pull request, a reviewer agent checks it against the ta
 
 Each requirement is listed as `met`, `missing`, or `deviates`, with evidence from the diff, or from the report for checks the task ran. The verdict shows on the plan page under the task and is stored on the plan's timeline. The review is read-only and uses the supervisor's harness; it does not count as a supervisor turn. An answer that is not a valid verdict, or a diff that cannot be read, is recorded on the timeline and the task is not reviewed.
 
-On `gaps` or `violates_contract` the supervisor decides what to do: append a fix-up task, amend the contract, accept the verdict (gaps the report or PR shows are not real, or cosmetic ones; the reason is on the timeline), or ask you. This uses a normal supervisor turn, so `max_turns_per_task` and `max_supervisor_turns` apply: past a cap it asks you instead. Turn the review off with `conformance_review = false`.
+On `gaps` or `violates_contract` the supervisor decides what to do: append a fix-up task, amend the contract, accept the verdict (gaps the report or PR shows are not real, or cosmetic ones; the reason is on the timeline), or ask you. Under the task, the plan page shows how the findings were handled: your answers to questions about it, and the supervisor's fix-up tasks, contract changes, and acceptances with their reasons. Plans that ran before this was recorded show answers and acceptances only. This uses a normal supervisor turn, so `max_turns_per_task` and `max_supervisor_turns` apply: past a cap it asks you instead. Turn the review off with `conformance_review = false`.
 
 ## Final report
 
