@@ -87,6 +87,32 @@ export function parseConformanceVerdict(text: string): ParsedVerdict {
 /** Longest report carried in the prompt itself; a longer one is handed over as a file. */
 export const MAX_INLINE_REPORT_CHARS = 8_000;
 
+/** A task the supervisor added, as a re-review is told about it. */
+export interface FollowUpBriefing {
+  localId: string;
+  title: string;
+  brief: string;
+  report?: string;
+}
+
+/** A requirement an earlier review found unmet and that was then accepted. */
+export interface AcceptedGap {
+  requirement: string;
+  /** Why it needs no change. */
+  reason: string;
+}
+
+/** What changed since the first review, when this one repeats it. */
+export interface RecheckBriefing {
+  /** The reason as the timeline records it. */
+  reason: string;
+  /** The follow-up task that finished; absent after a contract amendment. */
+  followUp?: FollowUpBriefing;
+  /** Finished follow-ups that fixed the reviewed task, oldest first. */
+  fixes?: FollowUpBriefing[];
+  accepted?: AcceptedGap[];
+}
+
 /** What the reviewer is told. */
 export interface ConformanceBriefing {
   plan: { id: string; title: string; goal: string; contract: string };
@@ -100,6 +126,7 @@ export interface ConformanceBriefing {
   diff: string;
   /** File holding the whole diff; the prompt points to it instead of carrying it. */
   diffFile: string;
+  recheck?: RecheckBriefing;
 }
 
 const RULES = [
@@ -161,6 +188,79 @@ function reportSection(briefing: ConformanceBriefing): string[] {
   ];
 }
 
+/** A follow-up's title, brief and report. */
+function followUpLines(followUp: FollowUpBriefing): string[] {
+  return [
+    `The title of ${followUp.localId}: ${singleLineText(followUp.title)}`,
+    "Its brief:",
+    untrustedContentBlock(followUp.brief, `brief of ${followUp.localId}`),
+    ...(followUp.report
+      ? [
+          "What it reported:",
+          untrustedContentBlock(
+            followUp.report.slice(0, MAX_INLINE_REPORT_CHARS),
+            `report of ${followUp.localId}`,
+          ),
+        ]
+      : []),
+  ];
+}
+
+/** What changed since the first review. */
+function changeLines({ followUp }: RecheckBriefing): string[] {
+  if (!followUp) {
+    return [
+      "The shared contract was amended after this pull request was opened. Judge it against the",
+      "contract as it is now; where the brief and the contract disagree, the contract wins.",
+    ];
+  }
+  return [
+    `A follow-up task, ${followUp.localId}, finished after this pull request was opened and may`,
+    "have changed behavior it relies on. Besides the brief and the contract, check that this pull",
+    "request still agrees with what the follow-up changed (field names, units, error codes); list",
+    "a disagreement as `deviates`. A change the follow-up makes on top of this pull request's own",
+    "code is not a gap.",
+    "",
+    ...followUpLines(followUp),
+  ];
+}
+
+/** The follow-ups that already fixed this task: their changes are not in its diff. */
+function fixLines(fixes: readonly FollowUpBriefing[]): string[] {
+  return [
+    "",
+    "### Fixes made since",
+    "These follow-up tasks fixed this pull request in pull requests of their own, so the diff",
+    "below does not show their changes. Judge it together with them: a requirement that a",
+    "follow-up's brief and report show it fixed is `met`, with the follow-up named in `evidence`.",
+    ...fixes.flatMap((fix) => ["", ...followUpLines(fix)]),
+  ];
+}
+
+/** Gaps already decided, so the reviewer does not raise them again. */
+function acceptedLines(accepted: readonly AcceptedGap[]): string[] {
+  const list = accepted.map((gap) => `- ${gap.requirement} (accepted: ${gap.reason})`);
+  return [
+    "",
+    "### Gaps already accepted",
+    "An earlier review found these unmet and it was decided that nothing needs to change. List",
+    "each as `met` with `accepted earlier` in `evidence`. Report one again only when the contract",
+    "amendment or follow-up described above changes what it asks or makes it worse.",
+    untrustedContentBlock(list.join("\n"), "accepted gaps"),
+  ];
+}
+
+/** Why a pull request is being reviewed again, and what to compare it with. */
+function recheckSection(recheck: RecheckBriefing): string {
+  const { fixes, accepted } = recheck;
+  return [
+    "## This is a re-review",
+    ...changeLines(recheck),
+    ...(fixes ? fixLines(fixes) : []),
+    ...(accepted ? acceptedLines(accepted) : []),
+  ].join("\n");
+}
+
 /** Build the prompt of one conformance review. */
 export function buildConformancePrompt(briefing: ConformanceBriefing): string {
   const { plan, task } = briefing;
@@ -183,6 +283,7 @@ export function buildConformancePrompt(briefing: ConformanceBriefing): string {
       "",
       ...reportSection(briefing),
     ].join("\n"),
+    ...(briefing.recheck ? [recheckSection(briefing.recheck)] : []),
     ["## The pull request's diff", ...diffSection(briefing.diff, briefing.diffFile)].join("\n"),
   ].join("\n\n---\n\n");
 }

@@ -12,6 +12,7 @@ import { PlanStore } from "../state/plans";
 import type { Plan, PlanEvent, PlanTask } from "../state/plans";
 import type { OrchestratorSettings } from "../workspace/config-types";
 import { CONFORMANCE_REVIEW_TRIGGER } from "./conformance";
+import { fixedByAddition, queueRechecks } from "./conformance-recheck";
 import { notifyPlanBlocked, resolvePlanQuestionNotification } from "./plan-notifications";
 import { decideForEvent, taskEventFacts } from "./plan-rules";
 import type { RuleDecision } from "./plan-rules";
@@ -130,6 +131,32 @@ export class PlanEventRules {
     );
     const prUrl = event.kind === "task_succeeded" ? run?.prUrl : undefined;
     this.applyDecision(context, plan, { task, taskKey, dependents, prUrl }, decision);
+    if (prUrl) this.recheckAfterFollowUp(context, plan, task, taskKey);
+  }
+
+  /**
+   * A task the supervisor added may have changed behavior that already
+   * finished tasks rely on: review their open pull requests again. The tasks
+   * it fixes are left out, since their own diffs cannot show the fix; a later
+   * re-review of one is told about the fix.
+   */
+  private recheckAfterFollowUp(
+    context: PassContext,
+    plan: Plan,
+    task: PlanTask,
+    taskKey: string,
+  ): void {
+    if (!this.deps.settings().conformanceReview) return;
+    const added = context.plans
+      .eventsOfKind(plan.id, "supervisor_add_task")
+      .find((entry) => entry.detail.taskKey === taskKey);
+    if (!added) return;
+    queueRechecks(context, {
+      planId: plan.id,
+      recheck: { cause: "follow_up_finished", followUp: task.localId },
+      skip: new Set([task.localId, ...fixedByAddition(added)]),
+      now: this.deps.now(),
+    });
   }
 
   /** Ask for a conformance review of a finished task's pull request (when the setting is on). */

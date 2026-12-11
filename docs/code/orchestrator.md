@@ -31,7 +31,22 @@ You can also ask a coding agent connected to [`devintern mcp`](agent-skills.md#d
 A plan is rejected when a repo is not registered, a dependency names an unknown task, the dependencies form a cycle, or a brief is over the 20,000-character limit once the contract is appended. These warnings do not block the plan, but fix them when you can:
 
 - a brief under about 300 characters, or without an Acceptance or Verification section;
-- two tasks that name the same file and do not depend on each other, so they could conflict when run in parallel.
+- two tasks that name the same file and do not depend on each other, so they could conflict when run in parallel;
+- tasks in different repos with no dependency between them, when the contract has no `Interfaces` heading with a fenced JSON or HTTP example.
+
+Tasks in different repos, or running in parallel, that talk over an interface need that section: literal request and response examples with field names, units, optional fields, and error codes. Ask the task that serves the interface to commit the examples as fixtures that the other side's tests parse. For example, in the contract:
+
+````markdown
+## Interfaces
+
+`POST /v1/token` returns:
+
+```json
+{ "token": "abc", "expiresAt": 1767225600, "refreshToken": null }
+```
+
+`expiresAt` is in Unix seconds. `refreshToken` may be null. Errors: 401 `{ "error": "token_expired" }`.
+````
 
 ## Enqueue it
 
@@ -121,6 +136,17 @@ When a plan task opens a pull request, a reviewer agent checks it against the ta
 Each requirement is listed as `met`, `missing`, or `deviates`, with evidence from the diff, or from the report for checks the task ran. The verdict shows on the plan page under the task and is stored on the plan's timeline. The review is read-only and uses the supervisor's harness; it does not count as a supervisor turn. An answer that is not a valid verdict, or a diff that cannot be read, is recorded on the timeline and the task is not reviewed.
 
 On `gaps` or `violates_contract` the supervisor decides what to do: append a fix-up task, amend the contract, accept the verdict (gaps the report or PR shows are not real, or cosmetic ones; the reason is on the timeline), or ask you. Under the task, the plan page shows how the findings were handled: your answers to questions about it, and the supervisor's fix-up tasks, contract changes, and acceptances with their reasons. Plans that ran before this was recorded show answers and acceptances only. This uses a normal supervisor turn, so `max_turns_per_task` and `max_supervisor_turns` apply: past a cap it asks you instead. Turn the review off with `conformance_review = false`.
+
+### Re-reviews
+
+A task that already passed can fall out of step with later changes, so DevIntern reviews finished tasks whose pull requests are still open again:
+
+| When | Reviewed again |
+| ---- | -------------- |
+| The supervisor amends the contract | Every such task, against the new contract. |
+| A task the supervisor added finishes with a PR | Every such task except the ones it fixes, also checked against what the new task changed. |
+
+A later re-review of a fixed task counts its fix-ups, and gaps that you or the supervisor accepted are not meant to be reported again unless the new change affects them. Merged and closed PRs are skipped. The new verdict replaces the old one under the task, and the timeline says why it ran. A re-review never starts another by itself; gaps it finds are handled like any other.
 
 ## Final report
 

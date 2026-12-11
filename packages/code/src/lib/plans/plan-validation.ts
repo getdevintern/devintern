@@ -13,7 +13,7 @@ import { composeTaskBody } from "./plan-brief";
 import { toNewPlanTask } from "./plan-input";
 import type { ProposePlanInput } from "./plan-input";
 import type { PlanPolicy } from "./plan-policy";
-import { clarityWarnings, fileOverlapWarnings } from "./plan-warnings";
+import { clarityWarnings, fileOverlapWarnings, interfaceWarnings } from "./plan-warnings";
 
 /** A plan that passed validation. */
 export interface ValidPlan {
@@ -161,8 +161,10 @@ export function validatePlan(
     if (cycle) errors.push(`Dependency cycle: ${cycle.join(" → ")}.`);
   }
   if (errors.length > 0) return { ok: false, errors };
-  return {
-    ok: true,
-    plan: { tasks, warnings: [...clarityWarnings(tasks), ...fileOverlapWarnings(tasks)] },
-  };
+  const warnings = [
+    ...clarityWarnings(tasks),
+    ...fileOverlapWarnings(tasks),
+    ...interfaceWarnings(tasks, input.contract),
+  ];
+  return { ok: true, plan: { tasks, warnings } };
 }
