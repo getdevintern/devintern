@@ -1,6 +1,6 @@
 {
   "justifications": {
-    "credentials": "The plugin sets up a self-hosted DevIntern worker, which needs the user's own code-host and tracker credentials. The skills never ask for secrets in chat or flags: the user writes them to an owner-only (0600) env file on their own machine, tracker and Sentry sign-in use the vendor's authorization page in the user's browser, and the agent reports only whether each credential is present and valid.",
+    "credentials": "The plugin sets up a self-hosted DevIntern worker, which needs the user's own code-host and tracker credentials. The skills never ask for secrets in chat or flags: the user writes them to an owner-only (0600) env file on their own machine, tracker sign-in uses the vendor's OAuth page in the user's browser, and the agent reports only whether each credential is present and valid.",
     "outbound-data": "devintern-report files a bug report only through `devintern report`, which redacts the bundle, shows a preview, and submits after the user consents; the skill forbids attaching .env files, tokens, prompts, diffs, or customer data. Webhook and Slack mentions document notification settings the user opts into in their own workspace.toml; the skills send nothing themselves. The README documents that the installed CLI sends scrubbed crash reports to Sentry, with an opt-out.",
     "remote-content": "Links point to DevIntern's public documentation, privacy policy, repository, and vendor settings pages (for example GitHub token settings) for the user to open. No skill, script, or hook downloads and runs anything from them."
   },
@@ -23,7 +23,7 @@
       "remote-content": 3
     },
     "plugins/devintern/skills/devintern-setup/SKILL.md": {
-      "credentials": 51,
+      "credentials": 50,
       "remote-content": 9,
       "outbound-data": 2
     },

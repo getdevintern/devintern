@@ -30,8 +30,10 @@ export interface SentryTokenSet {
 export interface SentryInstallation extends SentryTokenSet {
   installationId: string;
   orgSlug: string;
-  /** Sentry rejected the refresh token; the integration has to be installed again. */
+  /** The authorization is dead; the integration has to be connected again. */
   needsReauth?: boolean;
+  /** Why, when the relay's explanation says more than "not authorized". */
+  reauthReason?: string;
 }
 
 export type SentryTokenRefresh = (
@@ -53,10 +55,14 @@ export class SentryTokenError extends Error {
 
 /** The stored authorization no longer works; only connecting again helps. */
 export class SentryReauthRequiredError extends Error {
-  constructor(readonly orgSlug: string) {
+  constructor(
+    readonly orgSlug: string,
+    reason?: string,
+  ) {
     super(
-      `The Sentry integration for "${orgSlug}" is not authorized any more. Run ` +
-        `\`devintern worker connect sentry --org ${orgSlug}\` to install it again.`,
+      reason ??
+        `The Sentry integration for "${orgSlug}" is not authorized any more. Run ` +
+          `\`devintern worker connect sentry --org ${orgSlug}\` to install it again.`,
     );
     this.name = "SentryReauthRequiredError";
   }
@@ -66,11 +72,14 @@ export function sentryCredentialPath(workspaceDir: string): string {
   return credentialFilePath("Sentry", { workspaceDir });
 }
 
+/** The relay no longer has the installation registered to this account. */
+const NOT_REGISTERED = "installation_not_registered";
+
 /**
  * The relay answers `reauth_required` once the grant is gone, including after
  * the integration was uninstalled; `invalid_grant` is Sentry's own wording.
  */
-const DEAD_GRANT_CODES = new Set(["reauth_required", "invalid_grant"]);
+const DEAD_GRANT_CODES = new Set(["reauth_required", "invalid_grant", NOT_REGISTERED]);
 
 function isInstallation(value: unknown): value is SentryInstallation {
   if (typeof value !== "object" || value === null) return false;
@@ -145,7 +154,7 @@ export interface SentryAccessTokenOptions {
 function requireUsable(options: SentryAccessTokenOptions): SentryInstallation {
   const installation = findSentryInstallation(options.workspaceDir, options.organization);
   if (!installation || installation.needsReauth) {
-    throw new SentryReauthRequiredError(options.organization);
+    throw new SentryReauthRequiredError(options.organization, installation?.reauthReason);
   }
   return installation;
 }
@@ -163,8 +172,13 @@ async function refreshLocked(
     // Only the relay saying so proves the grant is dead; anything else may be the relay,
     // the DevIntern session, or the network, which installing again would not fix.
     if (error instanceof SentryTokenError && DEAD_GRANT_CODES.has(error.code ?? "")) {
-      writeInstallation(options.workspaceDir, { ...installation, needsReauth: true });
-      throw new SentryReauthRequiredError(installation.orgSlug);
+      const reauthReason = error.code === NOT_REGISTERED ? error.message : undefined;
+      writeInstallation(options.workspaceDir, {
+        ...installation,
+        needsReauth: true,
+        reauthReason,
+      });
+      throw new SentryReauthRequiredError(installation.orgSlug, reauthReason);
     }
     // A transient failure inside the margin: the current token still works.
     if (installation.expiresAt > now()) return installation.accessToken;

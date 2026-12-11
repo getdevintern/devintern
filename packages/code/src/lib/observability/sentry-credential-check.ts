@@ -66,11 +66,12 @@ function monitorCheck(
   const workspaceSuffix = workspaceFlagFor(workspaceConfigPath(workspaceDir));
   const interactive = `devintern worker connect sentry${org}${workspaceSuffix}`;
   const message = auth ? "Install the Sentry integration again" : "Connect Sentry";
+  const reason = auth?.installation.reauthReason;
   return {
     ...ROW,
     status: "fail",
     detail: auth
-      ? `${name}: ${integration}, needs re-authorization`
+      ? `${name}: ${integration}, needs re-authorization${reason ? `. ${reason}` : ""}`
       : `${name}: no SENTRY_AUTH_TOKEN and no integration for organization ${monitor.organization}`,
     hint: `${message}: \`${interactive}\`${auth ? "" : ", or set SENTRY_AUTH_TOKEN"}`,
     nextStep: authorizeStep(monitor, workspaceSuffix, auth !== null),

@@ -700,6 +700,32 @@ describe("Sentry token refresh", () => {
     expect(relayActions()).toEqual(["sentry-oauth-refresh"]);
   });
 
+  test("installation_not_registered marks needsReauth and doctor says to connect again", async () => {
+    writeFileSync(
+      join(workspaceDir, "workspace.toml"),
+      `${configText()}\n[[error_monitors]]\nid = "m"\nprovider = "sentry"\nrepo = "backend"\norganization = "acme"\nproject = "api"\n`,
+    );
+    await saveSentryInstallation(workspaceDir, installation({ expiresAt: Date.now() - 1 }));
+    refreshResponse = () => refusal(403, "installation_not_registered");
+    const message = "no longer registered to your DevIntern account";
+
+    await expect(getToken()).rejects.toThrow(message);
+    expect(findSentryInstallation(workspaceDir, "acme")?.needsReauth).toBe(true);
+
+    // Later polls keep the reason without asking the relay again.
+    await expect(getToken()).rejects.toThrow(message);
+    await expect(getToken()).rejects.toBeInstanceOf(SentryReauthRequiredError);
+    expect(relayActions()).toEqual(["sentry-oauth-refresh"]);
+
+    const [check] = sentryCredentialChecks(
+      loadWorkspaceConfig(join(workspaceDir, "workspace.toml")),
+      workspaceDir,
+    );
+    expect(check?.status).toBe("fail");
+    expect(check?.detail).toContain(message);
+    expect(check?.detail).toContain("`devintern worker connect sentry` again");
+  });
+
   test("a relay outage keeps a still-valid token and never marks needsReauth", async () => {
     await saveSentryInstallation(workspaceDir, installation({ expiresAt: Date.now() + 60_000 }));
     refreshResponse = () => new Response("bad gateway", { status: 502 });

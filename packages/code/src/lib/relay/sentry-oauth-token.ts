@@ -37,6 +37,9 @@ const REFUSALS: Record<string, string> = {
   claim_already_used: "That claim code was already used by another DevIntern account",
   authorization_denied: "Sentry did not authorize the installation",
   unknown_state: "The relay no longer holds this authorization. Install the integration again",
+  installation_not_registered:
+    "This Sentry installation is no longer registered to your DevIntern account. " +
+    "Run `devintern worker connect sentry` again",
   [OWNED_BY_OTHER_ACCOUNT]:
     "This Sentry installation is already connected to another DevIntern account. " +
     "Run again with --takeover to move it to this account",

@@ -138,6 +138,7 @@ When any source is unhealthy, the [dashboard](./dashboard.md) header shows a war
 | --------------------------------------------- | ---------------------------------------------------------------------------------------- |
 | `Error monitor "<id>" is missing SENTRY_AUTH_TOKEN` | Run `devintern worker connect sentry`, or add the token to the monitor's `env_file`, `[error_monitors.env]`, or the workspace `.env`. |
 | Doctor says `needs re-authorization`          | The integration was removed or revoked in Sentry; run `devintern worker connect sentry --org <slug>` to install it again. |
+| Doctor says `no longer registered to your DevIntern account` | Run `devintern worker connect sentry --org <slug>` again while signed in to the account that should own it. |
 | The code is refused                           | It works once and expires after 15 minutes; install the integration again for a new one. |
 | Source shows `auth-failed`                    | Auth token: create a new one with `event:write` and restart the worker. Integration: run `devintern worker connect sentry --org <slug>`. |
 | Errors never get picked up                    | Check `min_occurrences` and `query`; run the worker with `--verbose` to see skipped issues. |
