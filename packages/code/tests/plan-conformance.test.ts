@@ -480,6 +480,10 @@ describe("conformance review", () => {
     const view = readPlanView(dir, planId)!;
     expect(view.tasks.find((task) => task.localId === "fix-1")!.dependsOn).toEqual(["api"]);
     expect(view.tasks.find((task) => task.localId === "fix-2")!.dependsOn).toEqual([]);
+    // The reviewed task lists only the fix-up tied to its PR as its follow-up.
+    expect(view.tasks.find((task) => task.localId === "api")!.decisions).toMatchObject([
+      { kind: "follow_up", localId: "fix-1" },
+    ]);
     const queue = new InjectedTaskStore(workspaceDbPath(dir));
     try {
       const fix = queue.getByTaskKey(

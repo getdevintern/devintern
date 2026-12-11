@@ -472,11 +472,11 @@ export class SupervisorToolbox {
         }
         const named = (input.dependsOn ?? []).map((ref) => this.resolveTask(tasks, ref));
         const explicit = named.map((task) => task.localId);
-        const fixes = this.fixedTasks(tasks, input.fixes, named);
         const reviewed = this.tasksWhosePrIsNamed(queue, tasks, input.brief);
         const dependsOn = [...new Set([...explicit, ...reviewed])].map((ref) =>
           this.resolveTask(tasks, ref),
         );
+        const fixes = this.fixedTasks(tasks, input.fixes, dependsOn);
         const repo = input.repo ?? dependsOn[0]?.repo ?? tasks.at(-1)?.repo;
         if (!repo || !policy.repos.includes(repo)) {
           throw new ToolError(`repo "${repo ?? ""}" is not registered; pass a registered repo`);
