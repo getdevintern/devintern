@@ -4,7 +4,7 @@ sidebarLabel: "Sentry Auto-fixes"
 description: "Turn Sentry error groups into repo-routed fixes from the workspace worker"
 section: "Automation Reference"
 order: 3
-dateModified: 2026-12-10
+dateModified: 2026-12-11
 ---
 
 # Sentry Auto-fixes
@@ -126,6 +126,17 @@ Changes to `[[error_monitors]]` are validated on live reload but need a worker r
 - Issues below the threshold are skipped quietly; run the worker with `--verbose` to see why.
 - Runs appear in the dashboard with an `error_monitor` origin rather than as tracker tasks.
 
+## Instant issue events
+
+With the integration, Sentry tells the [relay](./relay.md) when an issue is created or reopened, and the worker polls the matching monitor within seconds instead of waiting for `poll_interval`. There is nothing extra to turn on. The relay receives only the organization, project, and issue ids.
+
+- The usual rules still apply, including `min_occurrences` and `query`. A new issue below the threshold is picked up by a later poll.
+- Bursts of events are combined into one poll, at most one every 30 seconds per monitor, and a `Retry-After` window from Sentry is still honored.
+- Events for projects without an enabled monitor are ignored.
+- Uninstalling the integration in Sentry marks it as needing re-authorization, and the worker log shows the command to install it again.
+
+Regular polling keeps running, so a missed event only delays the pickup. Self-hosted Sentry uses polling only.
+
 ## Source health in the dashboard
 
 A Sentry read that fails is reported as `auth-failed` (rejected token), `rate-limited` (HTTP 429), or `unreadable` (network error, timeout, or bad response); it is never treated as "no new errors". Nothing is skipped: the next poll retries from the same point. When Sentry sends `Retry-After`, the worker waits out that window, capped at ten poll intervals or one hour, whichever is longer, even across restarts. Repeated failures are logged once and then as periodic reminders.
@@ -142,4 +153,5 @@ When any source is unhealthy, the [dashboard](./dashboard.md) header shows a war
 | The code is refused                           | It works once and expires after 15 minutes; install the integration again for a new one. |
 | Source shows `auth-failed`                    | Auth token: create a new one with `event:write` and restart the worker. Integration: run `devintern worker connect sentry --org <slug>`. |
 | Errors never get picked up                    | Check `min_occurrences` and `query`; run the worker with `--verbose` to see skipped issues. |
+| New issues wait for the next poll             | Instant events need the integration on sentry.io and a running worker; see [Instant issue events](#instant-issue-events). Run the worker with `--verbose` to see events arrive. |
 | Config change has no effect                   | Restart the worker; error monitors are loaded at startup.                                 |
