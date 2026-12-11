@@ -19,6 +19,47 @@ const OVERVIEW = new RegExp(
   "g",
 );
 
+/** Artifact files of each run, by run id. */
+function artifactFiles(db: Database, artifactsDir: string): [number, string][] {
+  const exists = db
+    .query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'run_artifacts'")
+    .get();
+  if (!exists) return [];
+  return db
+    .query<{ id: string; run_id: number | null }, []>("SELECT id, run_id FROM run_artifacts")
+    .all()
+    .flatMap(({ id, run_id: runId }) =>
+      runId === null ? [] : [[runId, join(artifactsDir, id)] as [number, string]],
+    );
+}
+
+/** The headings a document opens with, before any other text. */
+function openingHeadings(document: string): string[] {
+  const lines = document
+    .replace(/^\s*---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*\r?\n/, "")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const end = lines.findIndex((line) => !/^#{1,6}\s/.test(line));
+  return end === -1 ? lines : lines.slice(0, end);
+}
+
+/**
+ * Opening headings of each run's artifacts, which name what the artifact is about.
+ *
+ * @param db - Source database (only read)
+ * @param artifactsDir - Directory of artifact files, named by artifact id
+ */
+export function readArtifactHeadings(db: Database, artifactsDir: string): Map<number, string[]> {
+  const headings = new Map<number, string[]>();
+  for (const [runId, path] of artifactFiles(db, artifactsDir)) {
+    if (!existsSync(path)) continue;
+    const found = openingHeadings(readFileSync(path, "utf8"));
+    headings.set(runId, [...(headings.get(runId) ?? []), ...found]);
+  }
+  return headings;
+}
+
 const normalizeKey = (key: string): string => key.trim().replace(/^#/, "").toLowerCase();
 
 export interface PromptTitleSources {
@@ -43,15 +84,7 @@ export function readPromptTitles(
   const addFile = (runId: number, path: string) => {
     files.set(runId, [...(files.get(runId) ?? []), path]);
   };
-  const hasTable = (name: string) =>
-    db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== null;
-  if (hasTable("run_artifacts")) {
-    for (const { id, run_id: runId } of db
-      .query<{ id: string; run_id: number | null }, []>("SELECT id, run_id FROM run_artifacts")
-      .all()) {
-      if (runId !== null) addFile(runId, join(artifactsDir, id));
-    }
-  }
+  for (const [runId, path] of artifactFiles(db, artifactsDir)) addFile(runId, path);
   for (const name of existsSync(logsDir) ? readdirSync(logsDir) : []) {
     const runId = /__run(\d+)__/.exec(name)?.[1];
     if (runId) addFile(Number(runId), join(logsDir, name));

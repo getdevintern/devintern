@@ -28,10 +28,16 @@
  * runs: same task key or PR in the repository, and runs they delegated. See
  * `sensitive-runs.ts` for the rules. `--keep-run` never brings one back.
  * Other runs' transcripts and artifacts that mention an excluded task key,
- * ticket title, or PR URL are dropped, and those strings are replaced with
- * `[excluded]` everywhere else. This matches text only: it cannot see inside
- * images, or recognize a paraphrase, so still review the output. Exported runs
- * whose ticket title was recorded nowhere are listed by id for that review.
+ * ticket title (or its first few words), or PR URL are dropped, and those
+ * strings are replaced with `[excluded]` everywhere else, except in fixed
+ * fields such as status and stage. A task number of four or more digits matches
+ * wherever it stands alone; a shorter one only where written as a reference
+ * (`#12`, `issue 12`, a tracker URL). This matches text only: it cannot see
+ * inside images, or recognize a paraphrase, so still review the output.
+ *
+ * A run whose ticket title was recorded nowhere cannot be checked for the tag,
+ * so it is excluded the same way and listed by id. After reviewing one, export
+ * it with `--include-untitled <id>`; that never overrides a security match.
  *
  * Also writes `<to>/demo-deny.txt`: every other repository the source knows
  * (workspace names, remote paths, run and PR repo values), one per line, for
@@ -56,7 +62,7 @@ import {
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
-import { readPromptTitles } from "./prompt-titles";
+import { readArtifactHeadings, readPromptTitles } from "./prompt-titles";
 import { createQuoteFilter } from "./quote-filter";
 import { findSensitiveRuns, isSecurityAutomation } from "./sensitive-runs";
 
@@ -71,6 +77,7 @@ const { values: flags } = parseArgs({
     "keep-run": { type: "string", multiple: true, default: [] },
     "exclude-run": { type: "string", multiple: true, default: [] },
     "exclude-task": { type: "string", multiple: true, default: [] },
+    "include-untitled": { type: "string", multiple: true, default: [] },
     "db-path-as": { type: "string" },
   },
 });
@@ -81,6 +88,29 @@ if (!from || !to || repos.length === 0) {
   console.error("usage: copy-workspace.ts --from <workspace> --to <dir> --repo <name>...");
   process.exit(1);
 }
+
+/**
+ * Columns holding ids and fixed values. They cannot quote a ticket, and
+ * redacting one that happens to equal a short title would break the dashboard.
+ */
+const STRUCTURAL_COLUMNS: Record<string, readonly string[]> = {
+  runs: [
+    "origin",
+    "tracker",
+    "harness",
+    "status",
+    "step",
+    "queue_claim",
+    "outcome_class",
+    "failure_stage",
+    "work_status",
+  ],
+  run_stages: ["stage", "status"],
+  run_artifacts: ["id"],
+  run_artifact_uploads: ["artifact_id", "uploader"],
+  agent_prs: ["provider", "state"],
+  automation_schedules: ["automation_id", "schedule_spec", "deferred_harness"],
+};
 
 /** Tables kept (filtered); every other table is emptied in the copy. */
 const KEPT_TABLES = new Set([
@@ -124,7 +154,9 @@ const sensitive = findSensitiveRuns(reader, {
   canonicalRepo: (repo) => repoAliases.get(repo.toLowerCase()) ?? repo.toLowerCase(),
   excludeRuns: flags["exclude-run"],
   excludeTasks: flags["exclude-task"],
+  includeUntitled: flags["include-untitled"],
   promptTitles: readPromptTitles(reader, { artifactsDir: artifactsFrom, logsDir: logsFrom }),
+  artifactHeadings: readArtifactHeadings(reader, artifactsFrom),
 });
 const quotes = createQuoteFilter(sensitive);
 
@@ -213,13 +245,16 @@ writeFileSync(join(to, "demo-deny.txt"), `${[...denied].sort().join("\n")}\n`);
 const placeholders = (values: readonly string[]) => values.map(() => "?").join(", ");
 // Security exclusions first, so no later option (`--keep-run`) can apply to them.
 let sensitiveRuns = 0;
+const uncheckedRuns: number[] = [];
 for (const { id, repo } of db
   .query<{ id: number; repo: string | null }, []>("SELECT id, repo FROM runs")
   .all()) {
   if (!sensitive.runIds.has(id)) continue;
   db.run("DELETE FROM runs WHERE id = ?", [id]);
   // Count only what would otherwise have been exported.
-  if (repo && repos.includes(repo)) sensitiveRuns += 1;
+  if (!repo || !repos.includes(repo)) continue;
+  if (sensitive.uncheckedRunIds.has(id)) uncheckedRuns.push(id);
+  else sensitiveRuns += 1;
 }
 for (const pr of db
   .query<
@@ -317,7 +352,7 @@ for (const table of KEPT_TABLES) {
     .query<Record<string, unknown>, []>(`SELECT rowid AS _rowid, * FROM ${table}`)
     .all()) {
     for (const [column, value] of Object.entries(row)) {
-      if (typeof value !== "string") continue;
+      if (typeof value !== "string" || STRUCTURAL_COLUMNS[table]?.includes(column)) continue;
       const redacted = redactColumn(value);
       if (redacted === value) continue;
       setRedacted(table, column, redacted, row._rowid as number);
@@ -375,10 +410,10 @@ console.log(
   `Excluded ${sensitiveRuns} runs as sensitive; ` +
     `dropped ${quoting} transcripts/artifacts of other runs that mention them`,
 );
-const untitled = [...runIds].filter((id) => sensitive.untitledRunIds.has(id)).sort((a, b) => a - b);
-if (untitled.length > 0) {
+if (uncheckedRuns.length > 0) {
   console.log(
-    `No ticket title found for ${untitled.length} exported runs, so the [Security] tag could not ` +
-      `be checked. Review them and use --exclude-run if needed: ${untitled.join(", ")}`,
+    `Also excluded ${uncheckedRuns.length} runs with no ticket title to check for the [Security] ` +
+      `tag. Review them and use --include-untitled <id> to export one: ` +
+      uncheckedRuns.sort((a, b) => a - b).join(", "),
   );
 }

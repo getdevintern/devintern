@@ -34,11 +34,62 @@ const GENERIC_TITLES = new Set([
 
 const escape = (value: string): string => value.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
 
+/** Numbers this long are distinctive enough to match wherever they stand alone. */
+const DISTINCT_DIGITS = 4;
+/** What has to precede a shorter number for it to read as a task reference. */
+const SHORT_NUMBER_CONTEXT = [
+  // `#12`, `AB#12`, `GH-12`
+  "#",
+  `${START}GH-`,
+  // Branch names and tracker URLs
+  "(?:feature|issues|work_items|_workitems/edit)/",
+  // `issue 12`, `task #12`, `work item 12`
+  `${START}(?:issue|task|ticket|story|bug|work[ _-]?item)s?[ \\t:#-]{1,3}`,
+  // `"taskKey": "12"`, also JSON-encoded, and `ticket_key=12`
+  `(?:task|ticket|issue)_?(?:key|id|number)[\\\\"']*[ \\t]*[:=][ \\t\\\\"'#]*`,
+].join("|");
+/** JSON fields whose whole value is a task key. */
+const KEY_FIELD = /^(?:task|ticket|issue)_?(?:key|id|number)$/i;
+
+const issueNumber = (key: string): string | undefined => /^#?(\d+)$/.exec(key)?.[1];
+
 function keyPattern(key: string): string {
-  // A bare issue number is only a reference when written like one.
-  const number = /^#?(\d+)$/.exec(key)?.[1];
-  if (number) return `(?:#|(?:feature|issues)/)${number}(?!\\d)`;
-  return `${START}${escape(key)}${END}`;
+  const number = issueNumber(key);
+  if (!number) return `${START}${escape(key)}${END}`;
+  // The lookahead keeps an issue number such as 2026 from matching every date.
+  if (number.length >= DISTINCT_DIGITS) return `${START}${number}${END}(?!-\\d\\d-\\d\\d)`;
+  return `(?:${SHORT_NUMBER_CONTEXT})${number}(?!\\d)`;
+}
+
+/** A long title is recognized by its first words, since quotes often cut it short. */
+const PREFIX_WORDS = 6;
+const PREFIX_CHARS = 40;
+const MIN_PREFIX_CHARS = 20;
+/** Bounds the pattern built for a description whose first line is a whole paragraph. */
+const MAX_TAIL_WORDS = 60;
+
+/** How many leading words of a title are enough to recognize it. */
+function prefixLength(words: string[]): number {
+  let chars = -1;
+  for (const [index, word] of words.entries()) {
+    chars += word.length + 1;
+    if (chars >= PREFIX_CHARS || (index + 1 >= PREFIX_WORDS && chars >= MIN_PREFIX_CHARS)) {
+      return index + 1;
+    }
+  }
+  return words.length;
+}
+
+/** The required prefix, then as much of the rest as is there, so it is redacted too. */
+function wordsPattern(words: string[]): string {
+  const length = prefixLength(words);
+  const prefix = words.slice(0, length).map(escape).join(GAP);
+  const tail = words
+    .slice(length, length + MAX_TAIL_WORDS)
+    .reduceRight((rest, word) => `(?:${GAP}${escape(word)}${rest})?`, "");
+  const long = length < words.length || words.join(" ").length >= PREFIX_CHARS;
+  // No end boundary on long titles: stored titles are often truncated.
+  return `${START}${prefix}${tail}${long ? "" : END}`;
 }
 
 function titlePatterns({ text, explicit }: Title): string[] {
@@ -50,8 +101,7 @@ function titlePatterns({ text, explicit }: Title): string[] {
     // Too short or generic to search for: it would blank unrelated text.
     const specific = explicit ? joined.length >= 4 : words.length >= 2 && joined.length >= 10;
     const usable = specific && !GENERIC_TITLES.has(joined.toLowerCase());
-    // No end boundary on long titles: stored titles are often truncated.
-    return usable ? [`${START}${words.map(escape).join(GAP)}${joined.length < 40 ? END : ""}`] : [];
+    return usable ? [wordsPattern(words)] : [];
   });
 }
 
@@ -84,6 +134,10 @@ export function createQuoteFilter({
     expressions.some((expression) => value.search(expression) !== -1);
   const redact = (value: string): string =>
     expressions.reduce((result, expression) => result.replace(expression, REPLACEMENT), value);
+  const numbers = new Set(taskKeys.flatMap((key) => issueNumber(key) ?? []));
+  const isExcludedNumber = (value: unknown): boolean =>
+    (typeof value === "string" || typeof value === "number") &&
+    numbers.has(String(value).replace(/^#/, ""));
   const redactValue = (value: unknown): unknown => {
     if (typeof value === "string") return redact(value);
     if (Array.isArray(value)) return value.map(redactValue);
@@ -92,7 +146,10 @@ export function createQuoteFilter({
     return Object.fromEntries(
       Object.entries(value)
         .filter(([key]) => !mentions(key))
-        .map(([key, entry]) => [key, redactValue(entry)]),
+        .map(([key, entry]) => [
+          key,
+          KEY_FIELD.test(key) && isExcludedNumber(entry) ? REPLACEMENT : redactValue(entry),
+        ]),
     );
   };
   return { mentions, redact, redactValue };

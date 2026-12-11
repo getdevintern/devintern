@@ -85,6 +85,27 @@ const SENSITIVE: FixtureRun[] = [
   { id: 14, key: "PROJ-14", description: "An attacker can list accounts.\n\nSeverity - High" },
   // Filed by run 1; known only through `run_outputs`.
   { id: 15, key: "PROJ-15" },
+  // Numeric key, as GitHub, GitLab, Azure DevOps, and Asana store it.
+  { id: 16, key: "4521", description: "# [Security] Invoice download ignores the owner" },
+  { id: 17, key: "45", description: "# [Security] Reset link never expires" },
+  // Tagged only in stage detail, in the outcome reason, or in an artifact heading.
+  { id: 18, key: "PROJ-18" },
+  { id: 19, key: "PROJ-19" },
+  { id: 40, key: "PROJ-40" },
+  { id: 41, key: "PROJ-41", description: "**Security issue**\n\nAnyone can read invoices." },
+  // A long title, quoted cut short elsewhere.
+  {
+    id: 42,
+    key: "PROJ-42",
+    description: "# [Security] Password reset tokens stay valid after the account owner logs out",
+  },
+];
+
+/** No ticket title anywhere, so the tag cannot be checked. */
+const UNTITLED: FixtureRun[] = [
+  { id: 50, key: "PROJ-50", pr: 500 },
+  { id: 51, key: "PROJ-50" },
+  { id: 52, origin: "ci_fix", pr: 500 },
 ];
 
 const ORDINARY: FixtureRun[] = [
@@ -103,6 +124,21 @@ const ORDINARY: FixtureRun[] = [
   { id: 28, key: "PROJ-28", description: "# Tidy the onboarding wizard" },
   // Reads another task's prompt, and quotes titles of excluded tracker tickets.
   { id: 29, key: "PROJ-29", description: "Plain body." },
+];
+
+const NUMERIC_QUOTES = [
+  "work item 4521 merged",
+  "https://dev.azure.com/acme/app/_workitems/edit/4521",
+  "https://gitlab.com/acme/app/-/issues/4521",
+  "https://app.asana.com/0/1/4521",
+  "GH-4521 and AB#4521",
+  '{"taskKey":"4521"}',
+  "issue 45 is fixed",
+  "see /_workitems/edit/45",
+  "GH-45",
+  '{"text":"{\\"ticketKey\\":\\"45\\"}"}',
+  "Password reset tokens stay valid after the…",
+  "feature/proj-x-password-reset-tokens-stay-valid-after-the-acc",
 ];
 
 const QUOTE =
@@ -213,6 +249,7 @@ prompt = "SECRET-PROMPT"
   initInjectedTaskSchema(db);
   for (const run of SENSITIVE) addRun(db, run, `SECRET${run.id}X`);
   for (const run of ORDINARY) addRun(db, run, `PLAIN${run.id}X`);
+  for (const run of UNTITLED) addRun(db, run, `UNSEEN${run.id}X`);
   db.run("UPDATE runs SET outcome_reason = ? WHERE id = 24", [QUOTE]);
   db.run("UPDATE run_stages SET detail = ? WHERE run_id = 24", [JSON.stringify({ report: QUOTE })]);
   addArtifact(db, "quoting-artifact", 24, "Recent runs", QUOTE);
@@ -262,6 +299,25 @@ prompt = "SECRET-PROMPT"
     );
   inject("local-rotate-keys", "[Security] Rotate the leaked deploy key", null);
   inject("local-harden-parser", "Harden the upload parser", 1);
+  // An excluded title that equals a stage name.
+  inject("local-short", "Implementation", null);
+  // Every other task has a recorded title, so only the rule under test applies to it.
+  const keys = new Set([...SENSITIVE, ...ORDINARY].flatMap((run) => run.key ?? []));
+  for (const key of keys) {
+    if (key.startsWith("local-") || key === "PROJ-15") continue;
+    inject(key, `Neutral chore ${key}`, null);
+  }
+  db.run("UPDATE run_stages SET detail = ? WHERE run_id = 18", [
+    JSON.stringify({ pr: { prTitle: "[Security] Fix auth hole" }, report: "SECRET18X" }),
+  ]);
+  db.run("UPDATE runs SET outcome_reason = 'merged: [Security] Fix token leak' WHERE id = 19");
+  addArtifact(db, "heading", 40, "Report", "# [Security] Session fixation in login\n\nSECRET40X");
+  NUMERIC_QUOTES.forEach((quote, index) => addArtifact(db, `numeric-${index}`, 20, "Notes", quote));
+  addArtifact(db, "numbers", 20, "Notes", "took 45 seconds, 145214 tokens, build 45210");
+  db.run("UPDATE run_stages SET summary = ?, detail = ? WHERE run_id = 20", [
+    "reviewed 4521",
+    JSON.stringify({ taskKey: "45", issueNumber: 4521, seconds: 45 }),
+  ]);
   for (const id of ["weekly-report", "security-review"]) {
     db.run(
       "INSERT INTO automation_schedules (automation_id, schedule_spec, next_due_at) VALUES (?, 'interval:7d', 1)",
@@ -330,6 +386,13 @@ describe("copy-workspace security exclusions", () => {
     ["`Security issue:` line", 13],
     ["`Severity - High` with security wording", 14],
     ["ticket filed by an excluded run", 15],
+    ["[Security] tag on a numeric task key", 16],
+    ["[Security] tag on a short numeric task key", 17],
+    ["[Security] tag in a stage detail title", 18],
+    ["[Security] tag in the outcome reason", 19],
+    ["[Security] tag in an artifact heading", 40],
+    ["emphasised `Security issue` line", 41],
+    ["[Security] tag on a long title", 42],
   ])("excludes: %s", (_rule, id) => {
     expect(result.code).toBe(0);
     expect(exportedRunIds(result.to)).not.toContain(id);
@@ -359,6 +422,9 @@ describe("copy-workspace security exclusions", () => {
     expect(output).not.toMatch(/PROJ-1[0-5](?!\d)/i);
     expect(output).not.toMatch(/skips auth|leaks emails|nonce never|archive paths|other users/i);
     expect(output).not.toMatch(/acme\/app\/pull\/3[01](?!\d)/);
+    expect(output).not.toMatch(/PROJ-(?:18|19|4[012])(?!\d)/);
+    expect(output).not.toMatch(/ignores the owner|never expires|auth hole|session fixation/i);
+    expect(output).not.toMatch(/password.reset.tokens/i);
   });
 
   test("drops another run's quoting artifact and transcript, and redacts its other fields", () => {
@@ -389,12 +455,45 @@ describe("copy-workspace security exclusions", () => {
     db.close();
   });
 
-  test("lists exported runs whose ticket title is recorded nowhere", () => {
-    const listed = /use --exclude-run if needed: (.*)/.exec(result.out)![1]!.split(", ");
-    expect(listed).toContain("29");
-    // Run 21 saved its prompt; run 24 belongs to an automation, not a ticket.
-    expect(listed).not.toContain("21");
-    expect(listed).not.toContain("24");
+  test("drops artifacts quoting a numeric key or a shortened title", () => {
+    const stored = readdirSync(join(result.to, "artifacts"), { recursive: true }).map(String);
+    expect(stored.filter((name) => /numeric-\d/.test(name))).toEqual([]);
+    expect(stored.some((name) => name.endsWith("numbers"))).toBe(true);
+    const db = new Database(join(result.to, "state", "queue.db"), { readonly: true });
+    const stage = db.query("SELECT summary, detail FROM run_stages WHERE run_id = 20").get() as {
+      summary: string;
+      detail: string;
+    };
+    expect(stage.summary).toBe("reviewed [excluded]");
+    expect(JSON.parse(stage.detail)).toEqual({
+      taskKey: "[excluded]",
+      issueNumber: "[excluded]",
+      seconds: 45,
+    });
+    db.close();
+  });
+
+  test("excludes runs with no ticket title, with their related runs, and lists them", () => {
+    for (const { id } of UNTITLED) expect(exportedRunIds(result.to)).not.toContain(id);
+    expect(result.out).toContain(`Also excluded ${UNTITLED.length} runs`);
+    expect(result.out).toContain("to export one: 50, 51, 52");
+    expect(everything(result.to)).not.toMatch(/UNSEEN|PROJ-50/);
+  });
+
+  test("--include-untitled exports a reviewed task, never a sensitive one", () => {
+    const reviewed = copy("--include-untitled", "50", "--include-untitled", "2");
+    expect(exportedRunIds(reviewed.to)).toEqual([...ORDINARY_IDS, 50, 51, 52]);
+    const flagged = copy("--include-untitled", "50", "--exclude-run", "50");
+    expect(exportedRunIds(flagged.to)).toEqual(ORDINARY_IDS);
+  });
+
+  test("redaction leaves fixed fields alone when a title equals their value", () => {
+    const flagged = copy("--exclude-task", "local-short");
+    const db = new Database(join(flagged.to, "state", "queue.db"), { readonly: true });
+    expect(db.query("SELECT DISTINCT stage FROM run_stages").all()).toEqual([
+      { stage: "implementation" },
+    ]);
+    db.close();
   });
 
   test("prints the count without any title", () => {
@@ -427,6 +526,7 @@ describe("copy-workspace security exclusions", () => {
   test.each([
     ["--exclude-run", "999"],
     ["--exclude-task", "PROJ-999"],
+    ["--include-untitled", "999"],
   ])("%s naming nothing fails before writing", (flag, value) => {
     const failed = copy(flag, value);
     expect(failed.code).not.toBe(0);

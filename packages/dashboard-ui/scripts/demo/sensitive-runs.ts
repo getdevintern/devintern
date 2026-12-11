@@ -5,13 +5,16 @@
  * A run is sensitive when its automation id contains `security`, one of its
  * titles is tagged `[Security]`, its description is marked as a security
  * issue, or the operator names it (`--exclude-run`, `--exclude-task`).
+ * The tag also counts in a stage summary, a title in stage detail, the outcome
+ * reason, and the opening headings of the run's artifacts.
  *
  * `runs` has no title column, so titles come from the description (frontmatter
  * `title:`, headings, first line), `injected_tasks.title`, the tickets recorded
  * in `run_outputs`, stage summaries, and artifact titles. A tracker ticket's
  * title is only in its saved prompts and transcripts (`prompt-titles.ts`). A
- * run that saved neither may have no recoverable title; those are reported so
- * the operator can check them.
+ * run that saved neither may have no recoverable title, so its tag cannot be
+ * checked: it is excluded too, unless the operator reviewed it
+ * (`--include-untitled`).
  *
  * Sensitivity spreads to runs with the same task key or pull request in the
  * same repository, and to runs an excluded run delegated or filed.
@@ -35,10 +38,14 @@ const SECURITY_WORDING =
  */
 const SECURITY_MARKER =
   /^[\s>*_-]*(?:type|category|labels?|kind|class(?:ification)?)[\s*_]*:.*\b(?:security|vulnerability)\b|^(?:#{1,6}\s*security (?:issue|vulnerability|bug|finding|advisory)\b|[\s>*_-]*security (?:issue|vulnerability|bug|finding|advisory)[\s*_]*:)/im;
+/** The same classification as an emphasised line of its own: `**Security issue**`. */
+const EMPHASISED_MARKER =
+  /^[ \t>-]*(\*{1,3}|_{1,3})[ \t]*security (?:issue|vulnerability|bug|finding|advisory)[ \t.!]*\1[ \t.!]*\r?$/im;
 
 function isMarkedSecurityIssue(description: string): boolean {
   return (
     SECURITY_MARKER.test(description) ||
+    EMPHASISED_MARKER.test(description) ||
     (SEVERITY_LINE.test(description) && SECURITY_WORDING.test(description))
   );
 }
@@ -109,7 +116,10 @@ interface Run {
   description: string;
   /** Ticket titles recovered from the run's saved prompts and transcripts. */
   promptTitles: string[];
-  /** Stage summaries and artifact titles: checked for the tag, too generic to search for. */
+  /**
+   * Stage summaries and detail titles, the outcome reason, artifact titles and
+   * headings: checked for the tag, too generic to search for.
+   */
   labels: string[];
 }
 
@@ -141,9 +151,21 @@ function readTickets(db: Database): Ticket[] {
   return [...injected, ...outputs];
 }
 
+const TITLE_FIELDS = new Set(["title", "prtitle", "summary"]);
+
+/** Strings stored under a title-like key, at any depth of a stage's detail. */
+function detailTitles(value: unknown): string[] {
+  if (typeof value !== "object" || value === null) return [];
+  return Object.entries(value).flatMap(([key, entry]) =>
+    typeof entry === "string" && TITLE_FIELDS.has(key.toLowerCase())
+      ? [entry]
+      : detailTitles(entry),
+  );
+}
+
 function readRuns(
   db: Database,
-  { canonicalRepo, promptTitles }: SensitivityOptions,
+  { canonicalRepo, promptTitles, artifactHeadings }: SensitivityOptions,
 ): Run[] {
   const labels = new Map<unknown, string[]>();
   const label = (runId: unknown, value: unknown) => {
@@ -152,7 +174,10 @@ function readRuns(
     list.push(text(value));
     labels.set(runId, list);
   };
-  for (const stage of rows(db, "run_stages")) label(stage.run_id, stage.summary);
+  for (const stage of rows(db, "run_stages")) {
+    label(stage.run_id, stage.summary);
+    for (const title of detailTitles(parseObject(stage.detail))) label(stage.run_id, title);
+  }
   for (const artifact of rows(db, "run_artifacts")) {
     label(artifact.run_id, parseObject(artifact.metadata).title);
   }
@@ -171,7 +196,11 @@ function readRuns(
       automationId: text(row.automation_id),
       description: text(row.task_description),
       promptTitles: promptTitles.get(Number(row.id)) ?? [],
-      labels: labels.get(row.id) ?? [],
+      labels: [
+        ...(labels.get(row.id) ?? []),
+        ...(artifactHeadings.get(Number(row.id)) ?? []),
+        text(row.outcome_reason),
+      ],
     };
   });
 }
@@ -196,11 +225,16 @@ export interface SensitivityOptions {
   canonicalRepo: (repo: string) => string;
   excludeRuns: readonly string[];
   excludeTasks: readonly string[];
+  /** Runs the operator reviewed, to export although no ticket title was found. */
+  includeUntitled: readonly string[];
   /** Ticket titles by run id, see `readPromptTitles`. */
   promptTitles: ReadonlyMap<number, string[]>;
+  /** Opening headings of each run's artifacts, see `readArtifactHeadings`. */
+  artifactHeadings: ReadonlyMap<number, string[]>;
 }
 
 export interface Sensitivity {
+  /** Every excluded run. */
   runIds: Set<number>;
   /** Whether a pull request registry row belongs to an excluded run or task. */
   excludesPr: (row: { repo: string; prNumber: number; url: string; taskKey: string }) => boolean;
@@ -209,50 +243,24 @@ export interface Sensitivity {
   titles: Title[];
   prUrls: string[];
   /**
-   * Runs with a task key whose ticket title is recorded nowhere, so neither the
-   * `[Security]` tag nor quotes of the title could be checked.
+   * The part of `runIds` excluded only because no ticket title was found, so the
+   * `[Security]` tag could not be checked (and runs related to those).
    */
-  untitledRunIds: Set<number>;
-}
-
-function findUntitledRuns(runs: Run[], tickets: Ticket[]): Set<number> {
-  const id = (run: Run, key: string) => `${run.repo}\n${key.toLowerCase()}`;
-  const titledTickets = new Set(
-    tickets.filter((ticket) => ticket.title).map((ticket) => ticket.key.toLowerCase()),
-  );
-  // One run of a task having the title covers its reviews and follow-ups.
-  const titledRuns = new Set(
-    runs
-      .filter(
-        (run) =>
-          run.promptTitles.length > 0 ||
-          descriptionTitles(run.description).titles.some((title) => title.explicit),
-      )
-      .flatMap((run) => run.keys.map((key) => id(run, key))),
-  );
-  return new Set(
-    runs
-      .filter(
-        (run) =>
-          run.keys.length > 0 &&
-          !run.automationId &&
-          !run.keys.some(
-            (key) => titledTickets.has(key.toLowerCase()) || titledRuns.has(id(run, key)),
-          ),
-      )
-      .map((run) => run.id),
-  );
+  uncheckedRunIds: Set<number>;
 }
 
 /** A flag naming nothing is most likely a typo that would publish the run it meant. */
 function checkFlags(
   runs: Run[],
   knownKeys: Set<string>,
-  { excludeRuns, excludeTasks }: SensitivityOptions,
+  { excludeRuns, excludeTasks, includeUntitled }: SensitivityOptions,
 ): void {
   const ids = new Set(runs.map((run) => String(run.id)));
   for (const id of excludeRuns) {
     if (!ids.has(id)) throw new Error(`--exclude-run ${id}: no such run`);
+  }
+  for (const id of includeUntitled) {
+    if (!ids.has(id)) throw new Error(`--include-untitled ${id}: no such run`);
   }
   for (const key of excludeTasks) {
     if (!knownKeys.has(key.toLowerCase())) throw new Error(`--exclude-task ${key}: no such task`);
@@ -331,6 +339,48 @@ function spread(
 }
 
 /**
+ * Runs with a task key whose ticket title is recorded nowhere. A title found for
+ * one run covers its task and pull request (reviews, CI fixes), and so does the
+ * operator having reviewed one.
+ */
+function findUntitledRuns(
+  runs: Run[],
+  tickets: Ticket[],
+  prRows: PrRow[],
+  { canonicalRepo, includeUntitled }: SensitivityOptions,
+): Run[] {
+  const id = (repo: string, key: string) => `${repo}\n${key.toLowerCase()}`;
+  const reviewed = new Set(includeUntitled.map(Number));
+  const titled = runs.filter(
+    (run) =>
+      reviewed.has(run.id) ||
+      run.promptTitles.length > 0 ||
+      descriptionTitles(run.description).titles.some((title) => title.explicit),
+  );
+  const titledKeys = new Set(titled.flatMap((run) => run.keys.map((key) => id(run.repo, key))));
+  const ticketKeys = new Set(
+    tickets.filter((ticket) => ticket.title).map((ticket) => ticket.key.toLowerCase()),
+  );
+  const hasTitle = (repo: string, key: string) =>
+    ticketKeys.has(key.toLowerCase()) || titledKeys.has(id(repo, key));
+  const titledPrs = new Set([
+    ...titled.flatMap((run) => run.prs),
+    ...runs.filter((run) => run.keys.some((key) => hasTitle(run.repo, key))).flatMap((r) => r.prs),
+    ...prRows
+      .filter((pr) => pr.taskKey && hasTitle(canonicalRepo(pr.repo), pr.taskKey))
+      .flatMap((pr) => [`${canonicalRepo(pr.repo)}#${pr.prNumber}`, pr.url].filter(Boolean)),
+  ]);
+  return runs.filter(
+    (run) =>
+      run.keys.length > 0 &&
+      !run.automationId &&
+      !reviewed.has(run.id) &&
+      !run.keys.some((key) => hasTitle(run.repo, key)) &&
+      !run.prs.some((pr) => titledPrs.has(pr)),
+  );
+}
+
+/**
  * Find the sensitive runs of a workspace database, across all repositories:
  * an exported run may quote one that would not have been exported anyway.
  *
@@ -371,6 +421,10 @@ export function findSensitiveRuns(db: Database, options: SensitivityOptions): Se
     if (named.has(run.id) || isSensitiveRun(run)) excluded.add(run);
   }
   spread(excluded, runs, tickets, prRows, canonicalRepo);
+  const matched = new Set(excluded.runIds);
+  // When unsure, exclude: an unchecked title may carry the tag.
+  for (const run of findUntitledRuns(runs, tickets, prRows, options)) excluded.add(run);
+  spread(excluded, runs, tickets, prRows, canonicalRepo);
 
   const sensitive = runs.filter((run) => excluded.runIds.has(run.id));
   const related = tickets.filter((ticket) => excluded.anyRepoKeys.has(ticket.key.toLowerCase()));
@@ -402,6 +456,6 @@ export function findSensitiveRuns(db: Database, options: SensitivityOptions): Se
       ]),
     ],
     prUrls: [...new Set(sensitive.map((run) => run.prUrl).filter(Boolean))],
-    untitledRunIds: findUntitledRuns(runs, tickets),
+    uncheckedRunIds: new Set([...excluded.runIds].filter((id) => !matched.has(id))),
   };
 }
