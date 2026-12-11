@@ -1,0 +1,86 @@
+import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const CLI = join(import.meta.dir, "index.ts");
+
+/**
+ * A project using the markdown tracker, with a `claude` that behaves like the
+ * real one inside an agent sandbox: settings warning on stderr, no sign-in.
+ */
+async function runDevpm(args: string[]) {
+  const dir = mkdtempSync(join(tmpdir(), "devpm-direct-"));
+  try {
+    mkdirSync(join(dir, ".devintern-pm"));
+    writeFileSync(join(dir, ".devintern-pm", ".env"), "TASK_TRACKER=markdown\n");
+    const agent = join(dir, "claude");
+    writeFileSync(
+      agent,
+      [
+        "#!/bin/sh",
+        'touch "$(dirname "$0")/agent-ran"',
+        'echo ".claude/settings.json: Settings file could not be read: Not a regular file" >&2',
+        'echo "Not logged in · Please run /login"',
+        "exit 1",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    const proc = Bun.spawn([process.execPath, CLI, ...args, "--no-update"], {
+      cwd: dir,
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+      env: {
+        PATH: process.env.PATH,
+        HOME: dir,
+        TMPDIR: dir,
+        AGENT_HARNESS: "claude-code",
+        AGENT_CLI_PATH: agent,
+        SANDBOX_RUNTIME: "1",
+        SENTRY_DISABLED: "1",
+      },
+    });
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    const tasksDir = join(dir, ".devintern-pm", "tasks");
+    const agentRan = readdirSync(dir).includes("agent-ran");
+    let tickets: string[] = [];
+    try {
+      tickets = readdirSync(tasksDir).map((name) => readFileSync(join(tasksDir, name), "utf8"));
+    } catch {
+      // No ticket was created.
+    }
+    return { stdout, stderr, exitCode, tickets, agentRan };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+describe("devpm inside an agent sandbox", () => {
+  test("--title/--description creates the ticket without launching the agent", async () => {
+    const result = await runDevpm([
+      "--title",
+      "Fix redirect",
+      "--description",
+      "## Steps\n1. Log in",
+    ]);
+    expect(result.exitCode).toBe(0);
+    expect(result.agentRan).toBe(false);
+    expect(result.tickets).toHaveLength(1);
+    expect(result.tickets[0]).toContain("Fix redirect");
+    expect(result.tickets[0]).toContain("## Steps\n1. Log in");
+  }, 30_000);
+
+  test("a drafting run points the calling agent at --title instead of /login", async () => {
+    const result = await runDevpm(["--prompt", "Add login"]);
+    expect(result.exitCode).toBe(1);
+    expect(result.agentRan).toBe(true);
+    expect(result.tickets).toHaveLength(0);
+    expect(result.stderr).toContain("logging in will not help");
+    expect(result.stderr).toContain("devpm --title");
+  }, 30_000);
+});
