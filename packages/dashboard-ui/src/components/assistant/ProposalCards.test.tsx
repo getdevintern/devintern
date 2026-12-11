@@ -67,6 +67,29 @@ test("Apply on a config change posts once and shows it applied", async () => {
   expect(harness.button("Discard")).toBeNull();
 });
 
+test("a prompt change shows the file, every automation it affects, and applies", async () => {
+  const card = proposal("tool-proposeAutomationPrompt", {
+    proposalId: "prompt-1",
+    rationale: "Add a changelog step",
+    automationId: "code-release",
+    path: "prompts/code-release.md",
+    automationIds: ["code-release", "pm-release"],
+    diff: "-old step\n+new step\n",
+    baseHash: "abc",
+  });
+  const harness = await mount(card, { status: "applied", message: "written" });
+  const target = harness.body.querySelector("[data-testid=proposal-prompt-target]")?.textContent;
+  expect(target).toBe(
+    "prompts/code-release.md, shared by automations code-release, pm-release. The change affects all of them.",
+  );
+  expect(harness.body.textContent).toContain("new step");
+  await harness.click(harness.button("Apply"));
+  expect(harness.writes()).toEqual([
+    { url: "/api/assistant/proposals/prompt-1/apply", method: "POST" },
+  ]);
+  expect(notice(harness)).toBe("Applied: written");
+});
+
 test("a card cannot be applied twice, even with a second click mid-request", async () => {
   let resolve: (response: Response) => void = () => {};
   page = new AssistantHarness(() => new Promise<Response>((done) => (resolve = done)));

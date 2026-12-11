@@ -26,6 +26,7 @@ import { InjectedTaskEditError, updateInjectedTask } from "../workspace/task-upd
 import { planTaskIdempotencyKey } from "./enqueue-plan";
 import { CONFORMANCE_VERDICT_EVENT, parseStoredVerdict } from "./conformance";
 import { composeTaskBody } from "./plan-brief";
+import { namesPullRequest, readTaskRunFacts } from "./supervisor-facts";
 import { loadPlanPolicy } from "./plan-policy";
 import type { PlanPolicy } from "./plan-policy";
 import { findPlanCycle, planTaskAgent } from "./plan-validation";
@@ -68,6 +69,7 @@ export const REFUSAL_REASONS: Record<string, string> = {
   change_config: "changing config is a decision for a person",
   update_workspace_config: "changing config is a decision for a person",
   propose_workspace_change: "changing config is a decision for a person",
+  propose_automation_prompt_change: "changing an automation's prompt is a decision for a person",
   close_pr: "closing a pull request is a decision for a person",
   merge_pr: "merging a pull request is a decision for a person",
 };
@@ -386,6 +388,28 @@ export class SupervisorToolbox {
     return `fix-${n}`;
   }
 
+  /**
+   * Plan tasks whose pull request the brief names. A fix-up for a task's PR
+   * depends on that task, so with stacked dependencies it starts from the PR's
+   * branch and its own PR targets it. Without the dependency it would start
+   * from the default branch, and a PR built on the other task's commits would
+   * carry that whole PR into a second one against the default branch.
+   */
+  private tasksWhosePrIsNamed(
+    queue: InjectedTaskStore,
+    tasks: readonly PlanTask[],
+    brief: string,
+  ): string[] {
+    const dbPath = workspaceDbPath(this.options.workspaceDir);
+    return tasks
+      .filter((task) => {
+        const row = task.taskKey ? queue.getByTaskKey(task.taskKey) : null;
+        const prUrl = row ? readTaskRunFacts(dbPath, row)?.prUrl : undefined;
+        return prUrl !== undefined && namesPullRequest(brief, prUrl);
+      })
+      .map((task) => task.localId);
+  }
+
   /** Refuse an addition past the cap; a cap of 0 asks even for a person's instruction. */
   private checkAddedTaskCap(
     plans: PlanStore,
@@ -430,7 +454,9 @@ export class SupervisorToolbox {
         if (tasks.some((task) => task.localId === localId)) {
           throw new ToolError(`the plan already has a task "${localId}"`);
         }
-        const dependsOn = [...new Set(input.dependsOn ?? [])].map((ref) =>
+        const explicit = (input.dependsOn ?? []).map((ref) => this.resolveTask(tasks, ref).localId);
+        const reviewed = this.tasksWhosePrIsNamed(queue, tasks, input.brief);
+        const dependsOn = [...new Set([...explicit, ...reviewed])].map((ref) =>
           this.resolveTask(tasks, ref),
         );
         const repo = input.repo ?? dependsOn[0]?.repo ?? tasks.at(-1)?.repo;

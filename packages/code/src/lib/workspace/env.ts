@@ -42,6 +42,9 @@ export const WORKSPACE_TEAM_ENV = "DEVINTERN_WORKSPACE_TEAM";
  */
 const LINEAR_CREDENTIAL_TEAM_ENV = "DEVINTERN_LINEAR_CREDENTIAL_TEAM";
 
+/** Same as {@link LINEAR_CREDENTIAL_TEAM_ENV}, for a team's stored Jira connection. */
+const JIRA_CREDENTIAL_TEAM_ENV = "DEVINTERN_JIRA_CREDENTIAL_TEAM";
+
 /**
  * Absolute path of a repository's workspace-level pipeline override.
  *
@@ -314,6 +317,7 @@ function composeRepoEnv(
   // never inherit a team name leaked from the shell.
   delete env[WORKSPACE_TEAM_ENV];
   delete env[LINEAR_CREDENTIAL_TEAM_ENV];
+  delete env[JIRA_CREDENTIAL_TEAM_ENV];
   if (options.actionedSource) {
     env[ACTIONED_SOURCE_ENV] = options.actionedSource;
   }
@@ -594,6 +598,7 @@ export function buildRepoRunEnv(
   env[WORKSPACE_REPO_ENV] = repo.name;
   delete env[WORKSPACE_TEAM_ENV];
   if (team.tracker === "linear") env[LINEAR_CREDENTIAL_TEAM_ENV] = team.name;
+  if (team.tracker === "jira") env[JIRA_CREDENTIAL_TEAM_ENV] = team.name;
   return env;
 }
 

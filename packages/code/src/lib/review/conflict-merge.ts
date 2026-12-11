@@ -19,12 +19,20 @@ import {
   stagedBlobIds,
 } from "./conflict-dependencies";
 import { buildConflictPrompt, buildReplayedResolutionFixPrompt } from "./conflict-prompts";
+import { withHookOutputFile } from "./hook-output-excerpt";
+
+/** How the resolver's agent transcripts are labelled in the harness logs. */
+export const CONFLICT_AGENT_LOG = {
+  origin: "conflict_resolution",
+  label: "conflict-resolution",
+} as const;
 
 /** Runs the conflict/hook-fix agent in a worktree. */
 export type ConflictAgentRunner = (
   prompt: string,
   workDir: string,
   verbose: boolean,
+  log: typeof CONFLICT_AGENT_LOG,
 ) => Promise<{ success: boolean; output: string }>;
 
 /** Result of merging the base into the PR branch within one attempt. */
@@ -93,7 +101,7 @@ async function runAgentOnMerge(
   prompt: string,
 ): Promise<{ success: boolean; output: string }> {
   try {
-    return await merge.agentRunner(prompt, merge.workDir, merge.verbose);
+    return await merge.agentRunner(prompt, merge.workDir, merge.verbose, CONFLICT_AGENT_LOG);
   } catch (error) {
     await abortMerge(merge.workDir);
     throw error;
@@ -136,13 +144,17 @@ async function finishReplayedMergeWithAgent(
   console.log(
     `⚠️  Commit hooks rejected the replayed resolution of origin/${merge.baseRef}; handing to the agent`,
   );
-  const agentResult = await runAgentOnMerge(
-    merge,
-    buildReplayedResolutionFixPrompt({
-      baseRef: merge.baseRef,
-      branch: merge.branch,
-      hookError: hookOutput(hookError),
-    }),
+  const output = hookOutput(hookError);
+  const agentResult = await withHookOutputFile(output, (hookOutputPath) =>
+    runAgentOnMerge(
+      merge,
+      buildReplayedResolutionFixPrompt({
+        baseRef: merge.baseRef,
+        branch: merge.branch,
+        hookError: output,
+        hookOutputPath,
+      }),
+    ),
   );
 
   // Trust the tree, not the agent's word.

@@ -456,6 +456,7 @@ export class ReviewPollingAcquirer implements Acquirer {
         console.log(
           `🧹 [${this.name}] ${closure.repo}#${closure.prNumber} is ${closure.reason}; unwatching`,
         );
+        this.baseSync.cancelClosedPr(closure.repo, closure.prNumber);
       }
       if (!this.closeReasonsBackfilled) {
         this.closeReasonsBackfilled = true;
@@ -469,8 +470,10 @@ export class ReviewPollingAcquirer implements Acquirer {
       for (const key of this.prCache.keys()) {
         if (!watchedKeys.has(key)) this.clearPrCache(key);
       }
+      this.baseSync.cancelUnwatchedOwnPrs(watchedKeys);
       const teamSyncRepos = this.activeTeamSyncRepos(allowedRepos);
       this.teamPrs.prune(teamSyncRepos);
+      await this.baseSync.cancelClosedUnsweptTeamPrs(teamSyncRepos);
       const watchedRepos = new Set([...watchedPrs.map((pr) => pr.repo), ...teamSyncRepos]);
       for (const [key, entry] of this.authFailures) {
         if (!watchedRepos.has(entry.repo)) this.authFailures.delete(key);
@@ -666,6 +669,7 @@ export class ReviewPollingAcquirer implements Acquirer {
       if (closure) {
         console.log(`👁️  [${this.name}] ${repo}#${prNumber} is ${closure.reason}; unwatching`);
         this.clearPrCache(prKey);
+        this.baseSync.cancelClosedPr(repo, prNumber);
         progress.completed.add("pr-state");
         return "ok";
       }
@@ -897,6 +901,9 @@ export class ReviewPollingAcquirer implements Acquirer {
       fetchPr: (repo, prNumber, etag) => github.fetchPr(repo, prNumber, etag),
       syncBase: (repo, prNumber, pr) =>
         this.baseSync.maybeSyncBase(repo, prNumber, pr, { external: true }),
+      cancelBaseSync: (repo, prNumber) => this.baseSync.cancelClosedPr(repo, prNumber),
+      cancelUnlistedBaseSyncs: (repo, openKeys) =>
+        this.baseSync.cancelUnlistedTeamPrs(repo, openKeys),
       resolveBaseSync: (repo, prNumber) =>
         this.options.queue.resolveBaseSyncExhausted(repo, prNumber),
       onSuccess: (repo, stage) => recordStages(stages.succeeded, repo, [stage]),

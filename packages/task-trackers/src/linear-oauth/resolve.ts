@@ -110,18 +110,3 @@ export function resolveLinearAuth(
   if (teams.length > 0 && keyAuth) return keyAuth;
   return stored({ workspaceDir }) ?? keyAuth;
 }
-
-/**
- * Drop required variables that a stored OAuth connection makes unnecessary
- * (`LINEAR_API_KEY` for a connected Linear).
- */
-export function withoutOAuthSatisfiedKeys(
-  trackerId: string,
-  keys: readonly string[],
-  env: EnvLike,
-): string[] {
-  if (trackerId !== "linear" || !keys.includes("LINEAR_API_KEY")) return [...keys];
-  return resolveLinearAuth(env)?.kind === "oauth"
-    ? keys.filter((key) => key !== "LINEAR_API_KEY")
-    : [...keys];
-}

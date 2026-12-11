@@ -62,9 +62,10 @@ import {
 } from "./worker-init-activation";
 import { readGitHubCliToken } from "./github-cli-token";
 import { pickReadyAgent } from "./worker-init-agent";
-import { flagsCredentialCheck, usesStoredLinearAuth } from "./worker-init-credential-probe";
+import { flagsCredentialCheck, usesStoredAuth } from "./worker-init-credential-probe";
 import { recordRepoDefaultBranch } from "./worker-init-branch";
 import { errorMessage } from "./worker-init-fs";
+import { jiraWizardConnect } from "./worker-init-jira";
 import { linearWizardConnect } from "./worker-init-linear";
 import { githubTokenStep } from "./worker-init-github-token";
 import { hostStep, withoutRepeatedHostFailures } from "./worker-init-host";
@@ -294,6 +295,7 @@ async function trackerStep(run: SetupRun): Promise<boolean> {
         ...(run.deps.githubCliToken ? { githubCliToken: run.deps.githubCliToken } : {}),
         ...(run.deps.tryMode ? { tryMode: tryModeOffer(run) } : {}),
         linear: linearWizardConnect(run),
+        jira: jiraWizardConnect(run),
       });
   if (!trackerType) {
     run.log("❌ Tracker setup did not finish. Re-run `devintern worker init`.");
@@ -493,7 +495,9 @@ async function handleDryRunFailure(
     const fix =
       run.trackerType === "linear"
         ? "Fix the Linear connection"
-        : `Fix the token or GITHUB_REPO in ${envPath}`;
+        : run.trackerType === "jira"
+          ? `Fix the Jira connection or the credentials in ${envPath}`
+          : `Fix the token or GITHUB_REPO in ${envPath}`;
     run.log(`   Keeping the query. ${fix}, then check with \`devintern worker doctor\`.`);
     return "keep";
   }
@@ -838,7 +842,7 @@ async function runFlagsChecks(run: FlagsRun): Promise<InitCheck[]> {
   const authFailed = auth.status === "fail";
   // The credential probe above already ran; do not repeat it inside doctor.
   const doctorDeps: WorkerDoctorDeps = {
-    ...(usesStoredLinearAuth(plan) ? {} : { probeCredentials: async () => {} }),
+    ...(usesStoredAuth(plan) ? {} : { probeCredentials: async () => {} }),
     ...deps.doctor,
   };
   // The license step already checked the entitlement; report its verdict.

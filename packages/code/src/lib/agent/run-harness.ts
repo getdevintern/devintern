@@ -29,7 +29,7 @@ import { WORKSPACE_REPO_ENV } from "../workspace/env";
 import { agentTimeoutMinutes, runAgentProcess } from "./agent-process";
 import { buildWorkerInvocation } from "./worker-mcp";
 import type { AgentProcessExit } from "./agent-process";
-import { postIncompleteAttempt, returnTaskToTodo } from "./session-halt";
+import { postIncompleteAttempt, recordAttemptForRetryGate, returnTaskToTodo } from "./session-halt";
 import { finalizeAgentRun } from "./run-harness-finalize";
 import { readHeadCommit, readPublishedBranch } from "./run-harness-git";
 import type { FinalizeContext } from "./run-harness-git";
@@ -92,8 +92,15 @@ interface RunAgentHarnessOptions {
   stackBase?: StackBase;
 }
 
+/** Outcome reason of each way a session halts before delivery. */
+const HALT_REASONS = {
+  maxTurns: "agent reached the max turns limit; handed back to a human",
+  openQuestions: "agent needs input to continue; handed back to a human",
+  incomplete: "implementation incomplete; handed back to a human",
+};
+
 export type AgentSessionResult =
-  | { kind: "halted" }
+  | { kind: "halted"; reason: string }
   | { kind: "complete"; context: Omit<FinalizeContext, "resolve" | "reject" | "pipelineDir"> };
 
 /**
@@ -241,7 +248,7 @@ export async function runAgentSession(
   if (detectMaxTurnsReached(stdoutOutput, stderrOutput, harness.supportsMaxTurns === true)) {
     await haltOnMaxTurns(halt, stdoutOutput, stderrOutput);
     // Return instead of throwing to allow batch processing to continue
-    return { kind: "halted" };
+    return { kind: "halted", reason: HALT_REASONS.maxTurns };
   }
 
   if (code !== 0) {
@@ -257,7 +264,8 @@ export async function runAgentSession(
     );
   }
 
-  if (await haltOnUnfinishedWork(halt, stdoutOutput)) return { kind: "halted" };
+  const haltReason = await haltOnUnfinishedWork(halt, stdoutOutput);
+  if (haltReason) return { kind: "halted", reason: haltReason };
 
   return {
     kind: "complete",
@@ -378,18 +386,20 @@ async function haltOnMaxTurns(halt: SessionHalt, stdout: string, stderr: string)
 
   // Save incomplete implementation for analysis
   const { taskKey, task, tracker, skipComments, projectSettings } = halt;
-  if (taskKey && stdout.trim()) {
+  // The diagnostic can arrive on stderr alone; the run still needs its report.
+  const report = stdout.trim() ? stdout : (matchedLine ?? HALT_REASONS.maxTurns);
+  if (taskKey) {
     try {
       const summaryFile = join(
         resolveOutputDir(),
         taskKey.toLowerCase(),
         "implementation-summary-incomplete.md",
       );
-      writeFileSync(summaryFile, stdout, "utf8");
+      writeFileSync(summaryFile, report, "utf8");
       console.log(`\n💾 Saved incomplete implementation to: ${summaryFile}`);
 
       if (tracker && !skipComments && task) {
-        await postIncompleteAttempt({ ...halt, taskKey, task, tracker }, stdout);
+        await postIncompleteAttempt({ ...halt, taskKey, task, tracker }, report);
       }
       if (tracker && !skipComments && projectSettings) {
         await returnTaskToTodo({ taskKey, task, tracker }, projectSettings, "max turns reached");
@@ -406,9 +416,12 @@ async function haltOnMaxTurns(halt: SessionHalt, stdout: string, stderr: string)
  * Save the report of a zero-exit run, then halt it when the output shows
  * incomplete work or open questions for the user.
  *
- * @returns True when the session halted
+ * @returns The halt reason, or undefined when the session completed
  */
-async function haltOnUnfinishedWork(halt: SessionHalt, stdout: string): Promise<boolean> {
+async function haltOnUnfinishedWork(
+  halt: SessionHalt,
+  stdout: string,
+): Promise<string | undefined> {
   const { taskKey, task, tracker, skipComments, projectSettings } = halt;
   // Even if exit code is 0, check if Agent actually completed meaningful work.
   // Only inspect stdout: stderr often contains transient "Error:" lines from
@@ -421,7 +434,9 @@ async function haltOnUnfinishedWork(halt: SessionHalt, stdout: string): Promise<
       const summaryFile = join(
         resolveOutputDir(),
         taskKey.toLowerCase(),
-        incomplete ? "implementation-summary-incomplete.md" : "implementation-summary.md",
+        incomplete || detectOpenQuestions(stdout).awaitingInput
+          ? "implementation-summary-incomplete.md"
+          : "implementation-summary.md",
       );
       // A late background-task notification can append a reply after
       // the report; the saved report ends at the summary block.
@@ -449,11 +464,11 @@ async function haltOnUnfinishedWork(halt: SessionHalt, stdout: string): Promise<
       );
     }
     // Don't commit or continue processing when implementation is incomplete
-    return true;
+    return HALT_REASONS.incomplete;
   }
   console.log("✅ Agent execution completed successfully");
 
-  return haltOnOpenQuestions(halt, stdout);
+  return (await haltOnOpenQuestions(halt, stdout)) ? HALT_REASONS.openQuestions : undefined;
 }
 
 /**
@@ -463,7 +478,7 @@ async function haltOnUnfinishedWork(halt: SessionHalt, stdout: string): Promise<
  * @returns True when the session halted
  */
 async function haltOnOpenQuestions(halt: SessionHalt, stdout: string): Promise<boolean> {
-  const { taskKey, tracker, skipComments } = halt;
+  const { taskKey, task, tracker, skipComments } = halt;
   // Agent finished by asking the user questions instead of implementing.
   // Committing here would ship an answer nobody gave, so surface the
   // questions and stop before the git/PR flow.
@@ -480,6 +495,8 @@ async function haltOnOpenQuestions(halt: SessionHalt, stdout: string): Promise<b
         body: formatAgentInputNeededMarkdown(openQuestions.questions),
       });
       console.log("💬 Posted the questions as a comment on the task");
+      // Otherwise the next poll re-runs the ticket and asks again.
+      if (task) recordAttemptForRetryGate({ taskKey, task, tracker });
     } catch (commentError) {
       console.warn(`⚠️  Failed to post questions comment: ${commentError}`);
     }
@@ -596,8 +613,12 @@ function recordHaltedImplementation(
   });
 }
 
-/** Run implementation and deliver it when the agent completed meaningful work. */
-export async function runAgentHarness(input: RunAgentHarnessOptions): Promise<void> {
+/**
+ * Run implementation and deliver it when the agent completed meaningful work.
+ *
+ * @returns The halt reason when the session stopped before delivery
+ */
+export async function runAgentHarness(input: RunAgentHarnessOptions): Promise<string | undefined> {
   // Select exactly one pipeline: a workspace per-repo override, the workspace
   // default, or the built-in default. The CLI `verify` fallback only applies
   // when no scope declared a pipeline, and is never merged into a selected one. Selection, file loading, plugin loading,
@@ -635,7 +656,7 @@ export async function runAgentHarness(input: RunAgentHarnessOptions): Promise<vo
 
   const implementationStartedAt = Date.now();
   const session = await runAgentSession(input);
-  if (session.kind === "halted") return;
+  if (session.kind === "halted") return session.reason;
   // Persist the report before commit/verify/auto-review: an interruption in
   // any later phase must still leave resumable implementation state.
   recordCompletedImplementation(input, implementationStartedAt);
@@ -663,4 +684,5 @@ export async function runAgentHarness(input: RunAgentHarnessOptions): Promise<vo
     }
     throw error;
   }
+  return undefined;
 }

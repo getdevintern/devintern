@@ -65,8 +65,9 @@ function closingLine(report: NonInteractiveInitReport, failed: InitCheck[]): str
     const actions = report.checks.filter((check) => check.status === "action");
     if (actions.some((check) => check.name === "credentials")) {
       const signInToo = actions.some((check) => check.name === "entitlement");
+      const jira = report.nextSteps.some((step) => step.id === "jira_authorize");
       return (
-        `👉 Configuration saved. Left for you: ${signInToo ? "sign in, then " : ""}connect Linear ` +
+        `👉 Configuration saved. Left for you: ${signInToo ? "sign in, then " : ""}connect ${jira ? "Jira" : "Linear"} ` +
         "(see the next steps above), then `devintern worker doctor`."
       );
     }

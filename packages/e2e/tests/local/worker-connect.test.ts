@@ -342,7 +342,22 @@ const validationCases: Array<{
   {
     name: "--disconnect with a non-gitlab target",
     args: () => ["linear", "--disconnect"],
-    error: "--disconnect is only valid for the GitLab connect target.",
+    error: "--disconnect is only valid for the GitLab and Jira connect targets.",
+  },
+  {
+    name: "--site with a non-jira target",
+    args: () => ["linear", "--site", "acme.atlassian.net"],
+    error: "--site is only valid for the Jira connect target.",
+  },
+  {
+    name: "--api-token with a non-jira target",
+    args: () => ["linear", "--api-token"],
+    error: "--api-token is only valid for the Jira connect target.",
+  },
+  {
+    name: "--disconnect with a Jira OAuth flag",
+    args: () => ["jira", "--disconnect", "--status"],
+    error: "--disconnect and --status cannot be combined.",
   },
   {
     name: "--workspace pointing at a missing file",
@@ -557,6 +572,39 @@ cliTest(
       const status = await fixture.run(["worker", "connect", "github", "--status", "--json"]);
       expect(status.exitCode).toBe(2);
       expect(JSON.parse(status.stdout).result).toBe("action_required");
+    } finally {
+      await fixture.release();
+    }
+  },
+  60_000,
+);
+
+cliTest(
+  "worker connect jira --json without a sign-in is action_required with the sign-in step and registers nothing",
+  async () => {
+    const fixture = new ConnectFixture();
+    try {
+      await fixture.bootstrap();
+      // Only a relay with Jira sign-in gets as far as asking for the DevIntern one.
+      const relay = startCapabilitiesRelay(false, true);
+      fixture.own(() => relay.cleanup());
+      fixture.env.WORKER_RELAY_URL = relay.url;
+
+      const result = await fixture.run(["worker", "connect", "jira", "--json"]);
+
+      expect(result.exitCode, result.stdout + result.stderr).toBe(2);
+      const doc = JSON.parse(result.stdout) as {
+        result: string;
+        code: string;
+        nextSteps: Array<{ id: string }>;
+      };
+      expect(doc).toMatchObject({
+        target: "jira",
+        result: "action_required",
+        code: "not_signed_in",
+      });
+      expect(doc.nextSteps[0]).toMatchObject({ id: "sign-in" });
+      expect(fixture.recorder.requests).toEqual([]);
     } finally {
       await fixture.release();
     }

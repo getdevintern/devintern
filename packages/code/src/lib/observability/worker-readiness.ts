@@ -37,8 +37,13 @@ import { automationPromptFileChecks } from "../automation/prompt";
 import type { RepoConfig, WorkspaceConfig } from "../workspace/config";
 import { buildRepoCredentialEnv, gitHubSlugFromRemote, parseEnvFile } from "../workspace/env";
 import { resolveWorkspaceDir, workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
-import { githubTokenGrantHint } from "@devintern/task-trackers";
-import { WORKER_PILOT_OFFER, signInCommand, workerLoginCommandFor } from "../account/worker-pilot";
+import { getTrackerDisplayName, githubTokenGrantHint } from "@devintern/task-trackers";
+import {
+  WORKER_PILOT_OFFER,
+  signInCommand,
+  workerLoginCommandFor,
+  workspaceFlagFor,
+} from "../account/worker-pilot";
 import { resolveDashboardPort } from "./dashboard-port";
 import { entitlementCheck } from "./worker-entitlement";
 import type { WorkerEntitlementLike } from "./worker-entitlement";
@@ -618,12 +623,15 @@ async function collectConfigScopedChecks(
       continue;
     }
     if (unconnected.has(source)) {
+      const tracker = getTrackerDisplayName(source.tracker);
+      const team = source.team ? ` --team ${source.team.name}` : "";
+      const flags = `${team}${workspaceFlagFor(workspaceConfigPath(workspaceDir))}`;
       checks.push({
         id: "query",
         label: "Task query",
         status: "warn",
-        detail: `${source.name}: not run (Linear is not connected yet)`,
-        hint: "Rerun `devintern worker doctor` after connecting Linear to dry-run the query",
+        detail: `${source.name}: not run (${tracker} is not connected yet)`,
+        hint: `Rerun \`devintern worker doctor\` after connecting ${tracker} (\`devintern worker connect ${source.tracker}${flags}\`) to dry-run the query`,
       });
       continue;
     }

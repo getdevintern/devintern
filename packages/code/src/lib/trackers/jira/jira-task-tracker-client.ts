@@ -14,7 +14,7 @@ import {
   formatIssueDetails,
   getRelatedWorkItems,
 } from "@devintern/task-trackers";
-import type { JiraIssue, PullRequestLink } from "@devintern/task-trackers";
+import type { JiraClientAuth, JiraIssue, PullRequestLink } from "@devintern/task-trackers";
 import { markdownToADFContent } from "@devintern/text-formatter";
 import {
   isAutomationFailureCommentText,
@@ -39,8 +39,15 @@ export class JiraTaskTrackerClient implements TaskTrackerClient {
     return this.jiraClient.jiraApiCall(method, url, body);
   };
 
-  constructor(baseUrl: string, email: string, apiToken: string) {
-    this.jiraClient = new BaseJiraClient(baseUrl, email, apiToken);
+  constructor(auth: JiraClientAuth);
+  constructor(baseUrl: string, email: string, apiToken: string);
+  constructor(authOrBaseUrl: JiraClientAuth | string, email?: string, apiToken?: string) {
+    this.jiraClient =
+      typeof authOrBaseUrl === "string"
+        ? new BaseJiraClient(authOrBaseUrl, email ?? "", apiToken ?? "")
+        : "getAccessToken" in authOrBaseUrl
+          ? new BaseJiraClient(authOrBaseUrl)
+          : new BaseJiraClient(authOrBaseUrl.baseUrl, authOrBaseUrl.email, authOrBaseUrl.apiToken);
 
     // Set up a mockable jiraApiCall proxy. When tests override
     // `client.jiraApiCall`, the internal BaseJiraClient also routes

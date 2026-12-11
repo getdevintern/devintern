@@ -8,6 +8,8 @@
  * from `requiredEnv`).
  */
 
+import { resolveJiraAuth } from "../jira-oauth/resolve.ts";
+import { resolveLinearAuth } from "../linear-oauth/resolve.ts";
 import type { TrackerType } from "./types.ts";
 
 export type TrackerId = TrackerType;
@@ -158,4 +160,32 @@ export function listConfiguredTrackers(env: Record<string, string>): ConfiguredT
 /** Env var that stores the active project key for `trackerId`, if any. */
 export function getProjectKeyEnvVar(trackerId: string): string | undefined {
   return isTrackerId(trackerId) ? TRACKER_META[trackerId].projectKeyEnv : undefined;
+}
+
+/** Jira variables a stored OAuth connection makes unnecessary. */
+const JIRA_TOKEN_KEYS = ["JIRA_BASE_URL", "JIRA_EMAIL", "JIRA_API_TOKEN"];
+
+/**
+ * Drop required variables that a stored OAuth connection makes unnecessary:
+ * `LINEAR_API_KEY` for a connected Linear, and the site URL and API token
+ * pair for a connected Jira (the site comes from the credential).
+ *
+ * Only `@getdevintern/code` calls this; devpm keeps reading its own variables.
+ */
+export function withoutOAuthSatisfiedKeys(
+  trackerId: string,
+  keys: readonly string[],
+  env: Record<string, string | undefined>,
+): string[] {
+  if (trackerId === "linear" && keys.includes("LINEAR_API_KEY")) {
+    return resolveLinearAuth(env)?.kind === "oauth"
+      ? keys.filter((key) => key !== "LINEAR_API_KEY")
+      : [...keys];
+  }
+  if (trackerId === "jira" && keys.some((key) => JIRA_TOKEN_KEYS.includes(key))) {
+    return resolveJiraAuth(env)?.kind === "oauth"
+      ? keys.filter((key) => !JIRA_TOKEN_KEYS.includes(key))
+      : [...keys];
+  }
+  return [...keys];
 }

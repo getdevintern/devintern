@@ -45,7 +45,14 @@ export const AddPlanTaskInput = z.object({
   title: z.string().min(1).max(200),
   brief: z.string().min(1).describe("Self-contained brief for one small fix-up task"),
   repo: z.string().min(1).max(200).optional().describe("Defaults to the repo of `after`"),
-  dependsOn: z.array(z.string()).max(MAX_PLAN_TASKS).optional(),
+  dependsOn: z
+    .array(z.string())
+    .max(MAX_PLAN_TASKS)
+    .optional()
+    .describe(
+      "Plan tasks to wait for. Name the task whose pull request this fixes or re-checks, so the " +
+        "fix-up builds on that PR's branch; a task whose PR URL the brief names is added anyway",
+    ),
   reason: Reason,
 });
 

@@ -1,5 +1,6 @@
 import { mkdirSync, unlinkSync } from "fs";
 import { basename, join } from "path";
+import { resolveJiraSiteUrl } from "../trackers/jira/auth";
 import { UsageLimitError } from "@devintern/agent-harness";
 import { isMarkdownFilePath } from "@devintern/task-trackers";
 import { runAnalysisWithFallback } from "../agent/analysis-mode";
@@ -116,7 +117,7 @@ async function runFeasibilityCheck(input: FeasibilityCheckInput): Promise<void> 
   TaskFormatter.saveClarityAssessment(
     taskDetails,
     clarityInputFile,
-    process.env.JIRA_BASE_URL,
+    resolveJiraSiteUrl(process.env),
     attachmentMap,
   );
 
@@ -247,7 +248,7 @@ async function runImplementation(input: ImplementationInput): Promise<void> {
   console.log(`\n🤖 Running ${resolvedAgent.harness.displayName} with task details...`);
   const implementationStartedAt = Date.now();
   await reportAgentSessionStarted();
-  await runAgentHarness({
+  const haltReason = await runAgentHarness({
     taskFile: outputFile,
     harness: resolvedAgent.harness,
     executablePath: resolvedAgent.path,
@@ -298,6 +299,7 @@ async function runImplementation(input: ImplementationInput): Promise<void> {
     workflowKey,
     taskDir,
     incomplete: implementationIncomplete,
+    haltReason,
     outcome,
   });
 }
@@ -357,8 +359,8 @@ function settledRunDisposition(outcome: ReturnType<typeof readImplementationRepo
 
 /**
  * Finish the run record after the agent session and clear the active task
- * context: mark a markdown task Done only on success, record the ticket as
- * actioned, and end the run with the disposition from the agent's outcome
+ * context: mark a markdown task Done only on success, record a delivered
+ * ticket (or a halted markdown task) as actioned, and end the run with the disposition from the agent's outcome
  * marker and any PR delivery failure the harness left on
  * `runContext.activeTaskContext`. Exported for pipeline-level tests.
  */
@@ -368,13 +370,17 @@ export async function settleImplementationRun(input: {
   workflowKey: string;
   taskDir: string;
   incomplete: boolean;
+  /** Why the agent session stopped before delivery, when it did. */
+  haltReason?: string;
   outcome: ReturnType<typeof readImplementationReport>["outcome"];
 }): Promise<void> {
-  const { tracker, task, workflowKey, taskDir, outcome } = input;
+  const { tracker, task, workflowKey, taskDir, haltReason, outcome } = input;
   // The in-memory halt flag backs up the incomplete-summary file, which may
   // have failed to write.
   const implementationIncomplete =
-    input.incomplete || runContext.activeTaskContext?.deliveryHalt !== undefined;
+    input.incomplete ||
+    haltReason !== undefined ||
+    runContext.activeTaskContext?.deliveryHalt !== undefined;
   const disposition = settledRunDisposition(outcome);
   // A closed stacked base escalates even without the incomplete summary (skipped during shutdown).
   const stackBlocked = runContext.activeTaskContext?.stackBlocked;
@@ -392,13 +398,19 @@ export async function settleImplementationRun(input: {
     await tracker.markDoneIfSuccessful(workflowKey, taskDir);
   }
   if (implementationIncomplete || stackBlocked) {
+    // Markdown tasks have no retry gate, and the run's own In Progress write
+    // changes the file's stamp: without a marker a query that ignores status
+    // re-runs a halted task on every poll.
+    if (haltReason !== undefined && isMarkdownTaskTracker(tracker)) {
+      await recordMarkdownTaskActioned(tracker, task, workflowKey);
+    }
     // Default classes for this path; a failure noted where it happened (the
     // verify machinery, a push) wins and names its stage and cause instead.
     await finishUnfinishedRun(
       "escalated",
       stackBlocked
         ? `implementation handed back to a human: ${stackBlocked}`
-        : "implementation incomplete; handed back to a human",
+        : (haltReason ?? "implementation incomplete; handed back to a human"),
       stackBlocked
         ? { outcomeClass: "review_hold", stage: "stack_base" }
         : { outcomeClass: "agent", stage: "implementation" },
@@ -957,7 +969,7 @@ async function materializeTaskPrompt(input: {
     TaskFormatter.saveFormattedTask(
       taskDetails,
       outputFile,
-      process.env.JIRA_BASE_URL!,
+      resolveJiraSiteUrl(process.env)!,
       attachmentMap,
       undefined,
       retryContext,

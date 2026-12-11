@@ -46,6 +46,16 @@ function reporterWith(
 }
 
 describe("bug reporter", () => {
+  test("includes the security flag only when set", async () => {
+    const { reporter } = reporterWith(() => new Response("{}"));
+    const draft = { title: "Token exposed", description: "details", diagnostics: false };
+
+    const flagged = await reporter.prepare({ ...draft, security: true });
+    expect(flagged.payload.schema).toBe(1);
+    expect(flagged.payload.security).toBe(true);
+    expect("security" in (await reporter.prepare(draft)).payload).toBe(false);
+  });
+
   test("prepares a redacted payload with a stable id and fingerprint", async () => {
     const { reporter } = reporterWith(() => new Response("{}"));
     const prepared = await reporter.prepare({

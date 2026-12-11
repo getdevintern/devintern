@@ -4,7 +4,7 @@ sidebarLabel: "Relay & Connections"
 description: "Use when the worker should receive PR and tracker events in seconds through the DevIntern relay instead of polling or self-hosted webhooks."
 section: "Automation"
 order: 5
-dateModified: 2026-12-08
+dateModified: 2026-12-10
 ---
 
 # Relay (Instant Events)
@@ -39,7 +39,7 @@ For trackers, set the tracker credentials (see the table below), then run `devin
 | `devintern worker connect asana`               | Register an Asana webhook for task events                                 |
 | `devintern worker connect trello`              | Register a Trello webhook for card events                                 |
 | `devintern worker connect azure-devops`        | Register work item service hooks                                          |
-| `devintern worker connect jira`                | Print your private ingest URL and the one-time Jira admin webhook steps   |
+| `devintern worker connect jira`                | Authorize Jira Cloud with OAuth and register its webhook (`--api-token` prints the manual webhook steps, for a relay without Jira sign-in; `--disconnect` removes it) |
 | `devintern worker connect sentry`              | Add a Sentry auto-fix project (polled directly; not sent through the relay). See [Sentry Auto-fixes](./sentry-integration.md) |
 | `devintern worker connect status`              | Show relay status and repositories still awaiting verification            |
 | `devintern worker connect <target> --takeover` | Move registrations another worker on your account serves to this worker. See [Multiple workers](#multiple-workers-on-one-account) |
@@ -62,7 +62,7 @@ devintern worker connect github --status --json    # finishes local registration
 
 With several GitHub accounts, each needs its own approval: run `--no-wait`, approve, `--status`, then repeat until nothing is left.
 
-`--json` prints `{"schema": "devintern.worker-connect", "version": 1, "target", "result", ...}`. `result` is `connected` (exit 0), `pending` (exit 0: `pairing` has `id`, `state`, `installUrl`, `expiresAt`, and, when the relay provides them, `authorizeUrl` and `appInstalled`; `nextSteps` lists the URL to open (the `authorizeUrl` when the App is already installed) and the `--status` command), `action_required` (exit 2: nobody is signed in, `code` is `not_signed_in`, and `nextSteps` holds the `devintern worker login github --no-wait --json` command; or `connect linear` is waiting for approval, with an `authorization` object and a `linear_authorize` step), or `failure` (exit 1: `error` and often a `code` such as `pairing_expired`, `no_pending_pairing`, `relay_unauthorized`, `relay_unavailable`, or `registration_owned_by_other_worker`). With a current relay every document also has `workerId`, this worker's relay identity. A `registration_owned_by_other_worker` failure lists `conflicts` (`kind`, `key`, optional `team`, `ownerWorkerId`, `ownerLabel`, and `lastSeenAt` as an ISO timestamp) and a `takeover` next step. Every next step has `id`, `message`, and `command` (for the page to open, `command` and `url` are the address). `devintern worker connect` with no target returns one document with a `targets` array and every target's `nextSteps` at the top level. Treat an unknown `result` as not finished.
+`--json` prints `{"schema": "devintern.worker-connect", "version": 1, "target", "result", ...}`. `result` is `connected` (exit 0), `disconnected` (exit 0: `connect jira --disconnect` removed the connection; the document has only `target` and `result`), `pending` (exit 0: `pairing` has `id`, `state`, `installUrl`, `expiresAt`, and, when the relay provides them, `authorizeUrl` and `appInstalled`; `nextSteps` lists the URL to open (the `authorizeUrl` when the App is already installed) and the `--status` command), `action_required` (exit 2: nobody is signed in, `code` is `not_signed_in`, and `nextSteps` holds the `devintern worker login github --no-wait --json` command; or `connect linear` / `connect jira` is waiting for approval, with an `authorization` object and a `linear_authorize` / `jira_authorize` step; `connect jira` with several sites and no `--site` lists `jira_site` steps), or `failure` (exit 1: `error` and often a `code` such as `pairing_expired`, `no_pending_pairing`, `relay_unauthorized`, `relay_unavailable`, or `registration_owned_by_other_worker`). A connected `jira` document reports `credential.kind` (`oauth` or `api-token`) and, for OAuth, the `site` and `account` that comments and transitions appear as. With a current relay every document also has `workerId`, this worker's relay identity. A `registration_owned_by_other_worker` failure lists `conflicts` (`kind`, `key`, optional `team`, `ownerWorkerId`, `ownerLabel`, and `lastSeenAt` as an ISO timestamp) and a `takeover` next step. Every next step has `id`, `message`, and `command` (for the page to open, `command` and `url` are the address). `devintern worker connect` with no target returns one document with a `targets` array and every target's `nextSteps` at the top level. Treat an unknown `result` as not finished.
 
 ## Environment variables
 
@@ -82,7 +82,7 @@ Each target uses the credentials you already set for that tracker or code host. 
 | `asana`        | `ASANA_API_TOKEN`, `ASANA_DEFAULT_PROJECT_GID`                  | Webhook scoped to that project                           |
 | `trello`       | `TRELLO_API_KEY`, `TRELLO_API_TOKEN`, `TRELLO_DEFAULT_BOARD_ID` | Webhook scoped to that board                             |
 | `azure-devops` | `AZURE_DEVOPS_ORG`, `AZURE_DEVOPS_PAT`, `AZURE_DEVOPS_PROJECT`  | Work item create/update service hooks                    |
-| `jira`         | none                                                            | Paste the printed ingest URL into Jira admin webhooks    |
+| `jira`         | None (OAuth); `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN` with `--api-token` | [Authorizes the app](./jira-integration.md#connect-with-oauth-jira-cloud), or you paste the printed ingest URL into Jira admin webhooks |
 
 The worker still needs the normal tracker credentials to fetch ticket bodies after an envelope arrives. Markdown tasks are local files and need no relay.
 
@@ -105,11 +105,11 @@ An envelope is normally a reference, not a payload:
 }
 ```
 
-The relay never receives diffs, file contents, ticket bodies, comment text, CI logs, agent prompts or output, or credentials, except with [Linear OAuth](./linear-integration.md#connect-with-oauth-recommended): token exchange, refresh, and registration pass Linear tokens through the relay, and delegation events carry Linear's agent guidance and prompt context. When an envelope arrives, the worker fetches the real data with your local credentials and runs everything on your machine.
+The relay never receives diffs, file contents, ticket bodies, comment text, CI logs, agent prompts or output, or credentials, except with OAuth: with [Linear](./linear-integration.md#connect-with-oauth-recommended) and [Jira Cloud](./jira-integration.md#connect-with-oauth-jira-cloud) the token exchange and refresh pass through the relay (it keeps the OAuth app's secret but stores no Jira tokens), Linear registration passes Linear tokens too, and delegation events carry Linear's agent guidance and prompt context. When an envelope arrives, the worker fetches the real data with your local credentials and runs everything on your machine.
 
 - **GitHub** uses the central DevIntern AI App. Its private key never reaches the worker; the worker reads and writes with its local `GITHUB_TOKEN`, so customer-owned App credentials are ignored in this mode. Connections created before verified pairing need `devintern worker connect github` once more.
 - **GitLab** hooks are created with your local token, which stays on your machine. Self-Managed instances need only outbound HTTPS to `relay.devintern.com`.
-- **Linear** and **Asana** deliveries are signature-verified. **Trello**, **Azure DevOps**, and **Jira** deliveries are authenticated by the unguessable ingest URL, so keep it secret.
+- **Linear**, **Asana**, and **Jira with OAuth** deliveries are signature-verified. **Trello**, **Azure DevOps**, and **Jira with `--api-token`** deliveries are authenticated by the unguessable ingest URL, so keep it secret.
 
 Pairing state and this worker's relay identity are stored in owner-only `~/.devintern/state/code/relay.json`.
 

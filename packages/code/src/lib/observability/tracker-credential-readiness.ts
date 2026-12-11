@@ -19,7 +19,10 @@ import {
   LINEAR_OAUTH_UNAVAILABLE,
   linearOAuthAvailability,
 } from "../relay/linear-oauth-availability";
+import { isJiraCloudSite } from "../relay/jira-fallback";
+import { jiraOAuthAvailability } from "../relay/jira-oauth-availability";
 import { resolveRelayUrl } from "../relay/state";
+import { resolveJiraAuthForApi } from "../trackers/jira/auth";
 import { resolveLinearAuthForApi } from "../trackers/linear/auth";
 import { trackerRequiredEnv } from "../trackers/manager";
 import { workspaceConfigPath } from "../workspace/paths";
@@ -29,6 +32,12 @@ import {
   linearAuthorizeStep,
   linearReauthorizeStep,
 } from "./linear-credential-check";
+import {
+  jiraNeedsReauth,
+  jiraNotConnected,
+  jiraOAuthRow,
+  probeJiraOAuth,
+} from "./jira-credential-check";
 import { withTimeout } from "./polled-sources";
 import type { PolledSource } from "./polled-sources";
 import type { ReadinessCheck } from "./readiness";
@@ -45,6 +54,11 @@ async function probeTrackerCredentials(tracker: string, env: Env): Promise<void>
   const linear = tracker === "linear" ? resolveLinearAuthForApi(env) : null;
   if (linear?.kind === "oauth") {
     await new LinearClient(linear.clientAuth).getTeams();
+    return;
+  }
+  const jira = tracker === "jira" ? resolveJiraAuthForApi(env) : null;
+  if (jira?.kind === "oauth") {
+    await probeJiraOAuth(jira);
     return;
   }
   await defaultProbe(
@@ -175,6 +189,21 @@ async function linearSignInUnavailable(source: PolledSource, ctx: RelayContext):
   return !(await linearOAuthAvailability(relayUrl));
 }
 
+/**
+ * Whether Jira sign-in is not an option for this source: a non-Cloud site,
+ * or a relay without it.
+ */
+async function jiraSignInUnavailable(source: PolledSource, ctx: RelayContext): Promise<boolean> {
+  const site = source.env.JIRA_BASE_URL?.trim();
+  if (site && !isJiraCloudSite(site)) return true;
+  // `--offline` cannot ask the relay, and missing token variables stay a failure there.
+  if (ctx.noRelay || ctx.offline) return true;
+  const relayUrl = resolveRelayUrl({
+    WORKER_RELAY_URL: ctx.processEnv?.WORKER_RELAY_URL || source.env.WORKER_RELAY_URL,
+  });
+  return !(await jiraOAuthAvailability(relayUrl));
+}
+
 /** The failed row for an OAuth connection that is revoked or whose probe failed. */
 async function linearOAuthRejection(
   source: PolledSource,
@@ -216,6 +245,48 @@ function linearNotConnected(source: PolledSource, workspaceDir: string): Readine
   };
 }
 
+/** What the authenticated probe found; empty when it passed or did not run. */
+interface ProbeResult {
+  probeError?: string;
+  probeFailure?: unknown;
+  authRejected: boolean;
+  relayLoginRequired: boolean;
+}
+
+/**
+ * Run the source's credential probe, unless offline or a stored connection is
+ * already known to need re-authorization (a probe could not succeed).
+ */
+async function runCredentialProbe(
+  source: PolledSource,
+  ctx: {
+    offline: boolean;
+    timeoutMs: number;
+    deps: { probeCredentials?: (tracker: string, env: Env) => Promise<void> };
+  },
+  linearBefore: LinearAuth | null,
+): Promise<ProbeResult> {
+  const revoked =
+    (linearBefore?.kind === "oauth" && linearBefore.credential.needsReauth) ||
+    jiraNeedsReauth(source);
+  if (ctx.offline || revoked) return { authRejected: false, relayLoginRequired: false };
+  try {
+    await withTimeout(
+      (ctx.deps.probeCredentials ?? probeTrackerCredentials)(source.tracker, source.env),
+      ctx.timeoutMs,
+      "credential check",
+    );
+    return { authRejected: false, relayLoginRequired: false };
+  } catch (error) {
+    return {
+      probeError: errorMessage(error),
+      probeFailure: error,
+      authRejected: isLinearAuthRejection(error),
+      relayLoginRequired: isLinearRelayLoginFailure(error),
+    };
+  }
+}
+
 /** One source's "Tracker credentials" row. */
 export async function credentialCheck(
   source: PolledSource,
@@ -237,6 +308,16 @@ export async function credentialCheck(
   ) {
     return { outcome: "unconnected", check: linearNotConnected(source, ctx.workspaceDir) };
   }
+  // Only a source with no token at all waits for a person: a half-set token is a mistake.
+  if (
+    source.tracker === "jira" &&
+    missing.length > 0 &&
+    !source.env.JIRA_EMAIL &&
+    !source.env.JIRA_API_TOKEN &&
+    !(await jiraSignInUnavailable(source, ctx))
+  ) {
+    return { outcome: "unconnected", check: jiraNotConnected(source, ctx.workspaceDir) };
+  }
   if (missing.length > 0) {
     return {
       outcome: "missing",
@@ -249,23 +330,15 @@ export async function credentialCheck(
     };
   }
   const linearAuth = () => (source.tracker === "linear" ? resolveLinearAuth(source.env) : null);
-  const before = linearAuth();
-  let probeError: string | undefined;
-  let authRejected = false;
-  let relayLoginRequired = false;
-  if (!ctx.offline && !(before?.kind === "oauth" && before.credential.needsReauth)) {
-    try {
-      await withTimeout(
-        (ctx.deps.probeCredentials ?? probeTrackerCredentials)(source.tracker, source.env),
-        ctx.timeoutMs,
-        "credential check",
-      );
-    } catch (error) {
-      probeError = errorMessage(error);
-      authRejected = isLinearAuthRejection(error);
-      relayLoginRequired = isLinearRelayLoginFailure(error);
-    }
-  }
+  const { probeError, probeFailure, authRejected, relayLoginRequired } = await runCredentialProbe(
+    source,
+    ctx,
+    linearAuth(),
+  );
+  const jira = jiraOAuthRow(source, ctx.workspaceDir, {
+    error: probeError === undefined ? undefined : probeFailure,
+  });
+  if (jira) return { outcome: jira.ok ? "ok" : "rejected", check: jira.check };
   // Re-read: the probe may have refreshed the token or found it revoked.
   const linear = linearAuth();
   if (linear?.kind === "oauth" && (linear.credential.needsReauth || probeError)) {

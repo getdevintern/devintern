@@ -1,7 +1,8 @@
 /**
  * Seed the Linear OAuth connection `devintern worker connect linear` would
- * have stored: `<workspace>/credentials/linear.json`, owner-only. The access
- * token is far from expiry, so the worker never asks the relay to refresh it.
+ * have stored: `<workspace>/credentials/linear.json`, owner-only. By default
+ * the access token is far from expiry, so the worker never asks the relay to
+ * refresh it.
  */
 
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
@@ -12,8 +13,12 @@ export function linearCredentialPath(workspaceDir: string): string {
   return join(workspaceDir, "credentials", "linear.json");
 }
 
-/** Write a non-expiring fake OAuth connection for `accessToken`. */
-export function writeLinearOAuthCredential(workspaceDir: string, accessToken: string): void {
+/** Write a fake OAuth connection for `accessToken`, non-expiring unless overridden. */
+export function writeLinearOAuthCredential(
+  workspaceDir: string,
+  accessToken: string,
+  overrides: { refreshToken?: string; expiresAt?: number } = {},
+): void {
   const path = linearCredentialPath(workspaceDir);
   mkdirSync(join(workspaceDir, "credentials"), { recursive: true, mode: 0o700 });
   writeFileSync(
@@ -29,6 +34,7 @@ export function writeLinearOAuthCredential(workspaceDir: string, accessToken: st
         appUserId: "fake-app-user",
         scopes: ["read", "write", "app:assignable", "app:mentionable"],
         clientId: "e2e-linear-client",
+        ...overrides,
       },
       null,
       2,

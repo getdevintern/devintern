@@ -36,7 +36,12 @@ import { Utils } from "../utils";
 import { isCommitAlreadyComplete, runAgentHarnessToFixGitHook } from "./git-hook-fixer";
 import { resolveAgentEffort, resolveAgentModel } from "./model";
 import { createPlanImplementationPrompt, detectPlanOnlyBehavior, logHookErrorToFile } from "./plan";
-import { createGitHelpers, headAdvancedDuringRun, readHeadCommit } from "./run-harness-git";
+import {
+  createGitHelpers,
+  headAdvancedDuringRun,
+  headMovedOntoExistingWork,
+  readHeadCommit,
+} from "./run-harness-git";
 import type { AutoReviewOutcome, FinalizeContext } from "./run-harness-git";
 import { agentSandboxPolicy, getSandbox } from "./sandbox";
 import { harnessSpawnEnv } from "./spawn";
@@ -344,11 +349,13 @@ export async function commitImplementation(state: DeliveryState): Promise<boolea
 
   const noChanges = outcome.result.message === "No changes to commit";
   const headAdvanced = noChanges && (await headAdvancedDuringRun(ctx));
+  // HEAD moved only onto another branch's commits: none are this run's work.
+  const borrowed = headAdvanced && (await headMovedOntoExistingWork(ctx));
 
   // The agent committed its own work during this run. A clean tree only means
   // the pipeline has nothing left to commit, so deliver those commits instead
   // of misreading the completion summary as plan-only work.
-  if (noChanges && headAdvanced && (await hasAgentCommitsToDeliver(ctx))) {
+  if (noChanges && headAdvanced && !borrowed && (await hasAgentCommitsToDeliver(ctx))) {
     state.committed = true;
     console.log("✅ Delivering implementation commits created by the agent");
     return true;
@@ -368,7 +375,7 @@ export async function commitImplementation(state: DeliveryState): Promise<boolea
     return false;
   }
 
-  if (noChanges) {
+  if (noChanges && !borrowed) {
     // Fallback when the pre-run HEAD could not be captured: agents sometimes
     // commit their own work. The branch starts at the PR target, so commits
     // ahead of it are this run's implementation; deliver them rather than

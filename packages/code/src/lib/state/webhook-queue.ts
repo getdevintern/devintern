@@ -13,31 +13,50 @@ import { dirname } from "path";
 import { resolveWorkspaceDir, workspaceDbPath } from "../workspace/paths";
 import { resolveBaseSyncExhausted as resolveBaseSyncExhaustedRow } from "../notifications/base-sync";
 import { configureSqliteConnection } from "./sqlite";
+import { parseRowObject, requireNonNegativeInteger } from "./row-parse";
 import {
-  RowParseError,
-  optionalString,
-  parseRowObject,
-  requireEnum,
-  requireNonNegativeInteger,
-  requireNumber,
-  requireString,
-} from "./row-parse";
+  beginBaseSyncAttempt,
+  completeBaseSyncEvent,
+  deferBaseSyncAttempt,
+  exhaustBaseSyncEvent,
+  getBaseSyncEvent,
+  noteBaseSyncBaseTip,
+  observeBaseSyncEvent,
+  recordBaseSyncFailure,
+  resetBaseSyncEvent,
+  reviveBaseSyncEvent,
+} from "./webhook-queue-base-sync";
+import type { BaseSyncEvent, BaseSyncObservation } from "./webhook-queue-base-sync";
+import {
+  countWebhookEvents,
+  readFailedEvents,
+  readRecoverableEvents,
+  readWebhookEvent,
+} from "./webhook-queue-event-reads";
+import type { WebhookEvent, WebhookQueueStats } from "./webhook-queue-event-reads";
+import {
+  deleteProcessedEvent,
+  hasProcessedEvent,
+  insertProcessedEvent,
+} from "./webhook-queue-processed-events";
+import {
+  deleteActiveHarness,
+  deleteRateLimit,
+  readActiveHarness,
+  readAllLastLimits,
+  readAllRateLimits,
+  readRateLimit,
+  writeActiveHarness,
+  writeRateLimit,
+} from "./webhook-queue-harness-meta";
+import type { LastLimitHit } from "./webhook-queue-harness-meta";
+import { initWebhookQueueSchema } from "./webhook-queue-schema";
 
-export type WebhookEventStatus = "pending" | "processing" | "completed" | "failed";
+export type { BaseSyncEvent } from "./webhook-queue-base-sync";
+export type { WebhookEvent } from "./webhook-queue-event-reads";
 
 /** Outcome of claiming a provider delivery for processing. */
 export type WebhookDeliveryClaim = "handled" | "inFlight" | "started";
-
-export interface WebhookEvent {
-  id: string;
-  eventType: string;
-  payload: string; // JSON stringified
-  status: WebhookEventStatus;
-  createdAt: number;
-  updatedAt: number;
-  attempts: number;
-  lastError?: string;
-}
 
 export interface WebhookQueueConfig {
   dbPath: string;
@@ -60,51 +79,9 @@ export interface WebhookQueueConfig {
 export const LEGACY_DB_PATH = "/tmp/devintern-webhooks/queue.db";
 
 /** How long processed-event ids are retained for dedupe (90 days). */
-/** `webhook_meta` key prefix for the most recent usage-limit hit per harness. */
-export const LAST_LIMIT_KEY_PREFIX = "last_limit:";
-
 const PROCESSED_EVENTS_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000;
 
 export const DEFAULT_MAX_RETRIES = 3;
-
-export type BaseSyncEventStatus = "pending" | "completed" | "failed";
-
-export interface BaseSyncEvent {
-  externalId: string;
-  repo: string;
-  prNumber: number;
-  baseSha: string;
-  headSha: string;
-  headObservedAt: number;
-  attempts: number;
-  status: BaseSyncEventStatus;
-  lastError?: string;
-  /**
-   * Last meaningful change (creation, head movement, attempt outcome) —
-   * deliberately NOT bumped by no-op observations, so it anchors retry
-   * backoff.
-   */
-  updatedAt: number;
-  /** Times this event was revived after exhausting, because its base branch moved. */
-  revivals: number;
-  /**
-   * Base branch tip last recorded for an exhausted event (when first seen
-   * exhausted, then at each revival); a different tip means the base moved.
-   */
-  reviveBaseTip?: string;
-}
-
-const WEBHOOK_EVENT_STATUSES = [
-  "pending",
-  "processing",
-  "completed",
-  "failed",
-] as const satisfies readonly WebhookEventStatus[];
-const BASE_SYNC_EVENT_STATUSES = [
-  "pending",
-  "completed",
-  "failed",
-] as const satisfies readonly BaseSyncEventStatus[];
 
 /**
  * Resolve the queue database path: the `WEBHOOK_QUEUE_DB` override, otherwise
@@ -196,100 +173,11 @@ export class WebhookQueue {
 
   /** Create tables and indexes if they do not exist. */
   private initializeSchema(): void {
-    this.db.run(`
-      CREATE TABLE IF NOT EXISTS webhook_events (
-        id TEXT PRIMARY KEY,
-        event_type TEXT NOT NULL,
-        payload TEXT NOT NULL,
-        status TEXT NOT NULL DEFAULT 'pending',
-        created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL,
-        attempts INTEGER NOT NULL DEFAULT 0,
-        last_error TEXT
-      )
-    `);
-
-    // Index for finding pending/processing events
-    this.db.run(`
-      CREATE INDEX IF NOT EXISTS idx_webhook_events_status
-      ON webhook_events(status)
-    `);
-
-    // Key/value store for cross-restart state (e.g. per-harness rate limits).
-    this.db.run(`
-      CREATE TABLE IF NOT EXISTS webhook_meta (
-        key TEXT PRIMARY KEY,
-        value TEXT NOT NULL
-      )
-    `);
-
-    // Provider delivery/comment ids already handled. Retention here is
-    // independent of the events table (completed event rows are deleted;
-    // dedupe state must outlive them).
-    this.db.run(`
-      CREATE TABLE IF NOT EXISTS processed_events (
-        source TEXT NOT NULL,
-        external_id TEXT NOT NULL,
-        processed_at INTEGER NOT NULL,
-        PRIMARY KEY (source, external_id)
-      )
-    `);
-
-    // Durable retry bookkeeping for relayed envelopes. The control plane owns
-    // redelivery, so a delivery that keeps failing must stop pinning the local
-    // cursor after a bounded number of attempts.
-    this.db.run(`
-      CREATE TABLE IF NOT EXISTS relay_delivery_attempts (
-        external_id TEXT PRIMARY KEY,
-        attempts INTEGER NOT NULL DEFAULT 0,
-        last_error TEXT,
-        updated_at INTEGER NOT NULL
-      )
-    `);
-
-    // Durable base-branch advancement events. This is deliberately separate
-    // from webhook_events: eligibility is discovered by polling, deferrals do
-    // not consume attempts, and the deterministic id is also the eventual
-    // processed_events key.
-    this.db.run(`
-      CREATE TABLE IF NOT EXISTS base_sync_events (
-        external_id TEXT PRIMARY KEY,
-        repo TEXT NOT NULL,
-        pr_number INTEGER NOT NULL,
-        base_sha TEXT NOT NULL,
-        head_sha TEXT NOT NULL,
-        head_observed_at INTEGER NOT NULL,
-        attempts INTEGER NOT NULL DEFAULT 0,
-        status TEXT NOT NULL DEFAULT 'pending',
-        last_error TEXT,
-        updated_at INTEGER NOT NULL
-      )
-    `);
-    // Columns added after the table shipped (base-sync revival).
-    const columnsContext = "PRAGMA table_info(base_sync_events)";
-    const baseSyncColumns = new Set(
-      this.db
-        .query(columnsContext)
-        .all()
-        .map((column) =>
-          requireString(parseRowObject(column, columnsContext), "name", columnsContext),
-        ),
-    );
-    if (!baseSyncColumns.has("revivals")) {
-      this.db.run("ALTER TABLE base_sync_events ADD COLUMN revivals INTEGER NOT NULL DEFAULT 0");
-    }
-    if (!baseSyncColumns.has("revive_base_tip")) {
-      this.db.run("ALTER TABLE base_sync_events ADD COLUMN revive_base_tip TEXT");
-    }
+    initWebhookQueueSchema(this.db);
 
     if (this.verbose) {
       console.log("[WebhookQueue] Database initialized");
     }
-  }
-
-  /** Meta key for a harness's rate-limit reset time. */
-  private rateLimitKey(harness: string): string {
-    return `rate_limit:${harness}`;
   }
 
   /**
@@ -299,46 +187,20 @@ export class WebhookQueue {
    * @param untilMs - Epoch ms when the limit resets
    */
   setRateLimit(harness: string, untilMs: number, hitAtMs: number = Date.now()): void {
-    const upsert = `INSERT INTO webhook_meta (key, value) VALUES (?, ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value`;
-    this.db.run(upsert, [this.rateLimitKey(harness), String(untilMs)]);
-    // Kept after the window elapses (unlike `rate_limit:`) so the dashboard can
-    // tell "quota confirmed available" from "window ran out, quota unchecked".
-    this.db.run(upsert, [
-      `${LAST_LIMIT_KEY_PREFIX}${harness}`,
-      JSON.stringify({ hitAt: hitAtMs, untilMs }),
-    ]);
+    writeRateLimit(this.db, harness, untilMs, hitAtMs);
   }
 
   /**
    * The most recent usage-limit hit per harness, including windows that have
    * already elapsed. Malformed rows are skipped.
    */
-  getAllLastLimits(): Record<string, { hitAt: number; untilMs: number }> {
-    const rows = this.db
-      .query(`SELECT key, value FROM webhook_meta WHERE key LIKE '${LAST_LIMIT_KEY_PREFIX}%'`)
-      .all();
-    const result: Record<string, { hitAt: number; untilMs: number }> = {};
-    for (const row of rows) {
-      try {
-        const record = parseRowObject(row, "webhook_meta row");
-        const key = requireString(record, "key", "webhook_meta row");
-        const parsed: unknown = JSON.parse(requireString(record, "value", "webhook_meta row"));
-        if (typeof parsed !== "object" || parsed === null) continue;
-        const { hitAt, untilMs } = parsed as Record<string, unknown>;
-        if (typeof hitAt === "number" && typeof untilMs === "number") {
-          result[key.slice(LAST_LIMIT_KEY_PREFIX.length)] = { hitAt, untilMs };
-        }
-      } catch {
-        // Skip a corrupt row; the dashboard treats the harness as never limited.
-      }
-    }
-    return result;
+  getAllLastLimits(): Record<string, LastLimitHit> {
+    return readAllLastLimits(this.db);
   }
 
   /** Remove a harness's persisted rate-limit, if any. */
   clearRateLimit(harness: string): void {
-    this.db.run(`DELETE FROM webhook_meta WHERE key = ?`, [this.rateLimitKey(harness)]);
+    deleteRateLimit(this.db, harness);
   }
 
   /**
@@ -348,14 +210,7 @@ export class WebhookQueue {
    * @returns Epoch ms, or `null` when not rate-limited
    */
   getRateLimit(harness: string): number | null {
-    const row = this.db
-      .query(`SELECT value FROM webhook_meta WHERE key = ?`)
-      .get(this.rateLimitKey(harness));
-    if (!row) {
-      return null;
-    }
-    const ms = Number(readMetaValue(row));
-    return Number.isFinite(ms) ? ms : null;
+    return readRateLimit(this.db, harness);
   }
 
   /**
@@ -368,31 +223,12 @@ export class WebhookQueue {
    * that must not fail on corrupt state should guard it (see `WorkerFailover`).
    */
   getAllRateLimits(): Record<string, number> {
-    const rows = this.db
-      .query(`SELECT key, value FROM webhook_meta WHERE key LIKE 'rate_limit:%'`)
-      .all();
-    const result: Record<string, number> = {};
-    for (const row of rows) {
-      try {
-        const record = parseRowObject(row, "webhook_meta row");
-        const key = requireString(record, "key", "webhook_meta row");
-        const ms = Number(requireString(record, "value", "webhook_meta row"));
-        if (Number.isFinite(ms)) {
-          result[key.slice("rate_limit:".length)] = ms;
-        }
-      } catch (error) {
-        if (this.verbose) {
-          const detail = error instanceof Error ? error.message : String(error);
-          console.warn(`[WebhookQueue] Skipping malformed rate-limit row: ${detail}`);
-        }
+    return readAllRateLimits(this.db, (error) => {
+      if (this.verbose) {
+        const detail = error instanceof Error ? error.message : String(error);
+        console.warn(`[WebhookQueue] Skipping malformed rate-limit row: ${detail}`);
       }
-    }
-    return result;
-  }
-
-  /** Meta key for the failover chain's active harness. */
-  private activeHarnessKey(): string {
-    return "failover:active_harness";
+    });
   }
 
   /**
@@ -402,16 +238,12 @@ export class WebhookQueue {
    * @param harness - Canonical harness name (e.g. `codex`)
    */
   setActiveHarness(harness: string): void {
-    this.db.run(
-      `INSERT INTO webhook_meta (key, value) VALUES (?, ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-      [this.activeHarnessKey(), harness],
-    );
+    writeActiveHarness(this.db, harness);
   }
 
   /** Forget the persisted active harness (e.g. when the chain changed). */
   clearActiveHarness(): void {
-    this.db.run(`DELETE FROM webhook_meta WHERE key = ?`, [this.activeHarnessKey()]);
+    deleteActiveHarness(this.db);
   }
 
   /**
@@ -426,10 +258,7 @@ export class WebhookQueue {
    * @throws {RowParseError} When the persisted value is not a string.
    */
   getActiveHarness(): string | null {
-    const row = this.db
-      .query(`SELECT value FROM webhook_meta WHERE key = ?`)
-      .get(this.activeHarnessKey());
-    return row ? readMetaValue(row) : null;
+    return readActiveHarness(this.db);
   }
 
   /**
@@ -439,10 +268,7 @@ export class WebhookQueue {
    * @param externalId - Provider delivery/comment/review id
    */
   hasProcessed(source: string, externalId: string): boolean {
-    const row = this.db
-      .query(`SELECT 1 FROM processed_events WHERE source = ? AND external_id = ?`)
-      .get(source, externalId);
-    return row !== null && row !== undefined;
+    return hasProcessedEvent(this.db, source, externalId);
   }
 
   /**
@@ -452,11 +278,7 @@ export class WebhookQueue {
    * @param externalId - Provider delivery/comment/review id
    */
   markProcessed(source: string, externalId: string): void {
-    this.db.run(
-      `INSERT INTO processed_events (source, external_id, processed_at) VALUES (?, ?, ?)
-       ON CONFLICT(source, external_id) DO NOTHING`,
-      [source, externalId, Date.now()],
-    );
+    insertProcessedEvent(this.db, source, externalId);
   }
 
   /**
@@ -469,20 +291,12 @@ export class WebhookQueue {
    * @returns `true` when this call acquired the claim
    */
   tryMarkProcessed(source: string, externalId: string): boolean {
-    const result = this.db.run(
-      `INSERT INTO processed_events (source, external_id, processed_at) VALUES (?, ?, ?)
-       ON CONFLICT(source, external_id) DO NOTHING`,
-      [source, externalId, Date.now()],
-    );
-    return result.changes === 1;
+    return insertProcessedEvent(this.db, source, externalId);
   }
 
   /** Release a provisional processed marker when work was deferred before execution. */
   unmarkProcessed(source: string, externalId: string): void {
-    this.db.run(`DELETE FROM processed_events WHERE source = ? AND external_id = ?`, [
-      source,
-      externalId,
-    ]);
+    deleteProcessedEvent(this.db, source, externalId);
   }
 
   /** Namespaced key for the in-memory in-flight set. */
@@ -602,58 +416,18 @@ export class WebhookQueue {
    * its quiet timer; a new base atomically supersedes older pending work for
    * the same PR.
    */
-  observeBaseSyncEvent(input: {
-    externalId: string;
-    repo: string;
-    prNumber: number;
-    baseSha: string;
-    headSha: string;
-    now?: number;
-  }): BaseSyncEvent {
-    const now = input.now ?? Date.now();
-    return this.db.transaction(() => {
-      this.db.run(
-        `DELETE FROM base_sync_events
-         WHERE repo = ? AND pr_number = ? AND status = 'pending' AND external_id <> ?`,
-        [input.repo, input.prNumber, input.externalId],
-      );
-      this.db.run(
-        `INSERT INTO base_sync_events
-           (external_id, repo, pr_number, base_sha, head_sha, head_observed_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(external_id) DO UPDATE SET
-           head_sha = excluded.head_sha,
-           head_observed_at = CASE
-             WHEN base_sync_events.head_sha <> excluded.head_sha THEN excluded.head_observed_at
-             ELSE base_sync_events.head_observed_at
-           END,
-           -- updated_at anchors retry backoff, so only meaningful changes
-           -- (a new head) may move it; routine polls must not.
-           updated_at = CASE
-             WHEN base_sync_events.head_sha <> excluded.head_sha THEN excluded.updated_at
-             ELSE base_sync_events.updated_at
-           END`,
-        [input.externalId, input.repo, input.prNumber, input.baseSha, input.headSha, now, now],
-      );
-      return this.getBaseSyncEvent(input.externalId)!;
-    })();
+  observeBaseSyncEvent(input: BaseSyncObservation): BaseSyncEvent {
+    return observeBaseSyncEvent(this.db, input);
   }
 
   /** Load durable retry and head-stability state for a base-sync event. */
   getBaseSyncEvent(externalId: string): BaseSyncEvent | null {
-    const row = this.db
-      .query(`SELECT * FROM base_sync_events WHERE external_id = ?`)
-      .get(externalId);
-    return row ? parseBaseSyncEventRow(row) : null;
+    return getBaseSyncEvent(this.db, externalId);
   }
 
   /** Consume one real execution attempt. Eligibility deferrals never call this. */
   beginBaseSyncAttempt(externalId: string, now: number = Date.now()): number {
-    this.db.run(
-      `UPDATE base_sync_events SET attempts = attempts + 1, updated_at = ? WHERE external_id = ?`,
-      [now, externalId],
-    );
-    return this.getBaseSyncEvent(externalId)?.attempts ?? 0;
+    return beginBaseSyncAttempt(this.db, externalId, now);
   }
 
   /**
@@ -662,38 +436,19 @@ export class WebhookQueue {
    * moving the retry-backoff anchor here would stall real retries.
    */
   deferBaseSyncAttempt(externalId: string): void {
-    this.db.run(
-      `UPDATE base_sync_events
-       SET attempts = MAX(0, attempts - 1) WHERE external_id = ?`,
-      [externalId],
-    );
+    deferBaseSyncAttempt(this.db, externalId);
   }
 
   /** Persist a retryable failure, or terminally exhaust the event. */
   failBaseSyncEvent(externalId: string, error: string, now: number = Date.now()): boolean {
     const event = this.getBaseSyncEvent(externalId);
     if (!event) return false;
-    const exhausted = event.attempts >= this.maxRetries;
-    this.db.run(
-      `UPDATE base_sync_events SET status = ?, last_error = ?, updated_at = ? WHERE external_id = ?`,
-      [exhausted ? "failed" : "pending", error, now, externalId],
-    );
-    return exhausted;
+    return recordBaseSyncFailure(this.db, event, error, now, this.maxRetries);
   }
 
   /** Mark a success/safe skip terminal and publish the canonical dedupe key. */
   completeBaseSyncEvent(source: string, externalId: string): void {
-    this.db.transaction(() => {
-      const event = this.getBaseSyncEvent(externalId);
-      this.db.run(
-        `UPDATE base_sync_events SET status = 'completed', updated_at = ? WHERE external_id = ?`,
-        [Date.now(), externalId],
-      );
-      this.markProcessed(source, externalId);
-      // Completing the event proves the conflict is gone, so an earlier
-      // restart-exhaustion row for the same PR is stale.
-      if (event) resolveBaseSyncExhaustedRow(this.db, event.repo, event.prNumber);
-    })();
+    completeBaseSyncEvent(this.db, source, externalId);
   }
 
   /**
@@ -707,22 +462,12 @@ export class WebhookQueue {
 
   /** Mark an exhausted event processed so restarts cannot revive it. */
   exhaustBaseSyncEvent(source: string, externalId: string, error: string): void {
-    this.db.transaction(() => {
-      this.db.run(
-        `UPDATE base_sync_events SET status = 'failed', last_error = ?, updated_at = ? WHERE external_id = ?`,
-        [error, Date.now(), externalId],
-      );
-      this.markProcessed(source, externalId);
-    })();
+    exhaustBaseSyncEvent(this.db, source, externalId, error);
   }
 
   /** Record the base branch tip seen for an exhausted event that has none yet. */
   noteBaseSyncBaseTip(externalId: string, baseTip: string): void {
-    this.db.run(
-      `UPDATE base_sync_events SET revive_base_tip = ?
-       WHERE external_id = ? AND status = 'failed' AND revive_base_tip IS NULL`,
-      [baseTip, externalId],
-    );
+    noteBaseSyncBaseTip(this.db, externalId, baseTip);
   }
 
   /**
@@ -732,36 +477,12 @@ export class WebhookQueue {
    * backoff and cooldown anchor), and the dedupe key is withdrawn.
    */
   reviveBaseSyncEvent(source: string, externalId: string, baseTip: string): void {
-    this.db.transaction(() => {
-      this.db.run(
-        `UPDATE base_sync_events
-         SET status = 'pending', attempts = ?, last_error = NULL,
-             revivals = revivals + 1, revive_base_tip = ?
-         WHERE external_id = ? AND status = 'failed'`,
-        [Math.max(0, this.maxRetries - 1), baseTip, externalId],
-      );
-      this.db.run(`DELETE FROM processed_events WHERE source = ? AND external_id = ?`, [
-        source,
-        externalId,
-      ]);
-    })();
+    reviveBaseSyncEvent(this.db, source, externalId, baseTip, Math.max(0, this.maxRetries - 1));
   }
 
   /** Explicit operator retry for an exhausted base-SHA event. */
   resetBaseSyncEvent(source: string, externalId: string): void {
-    this.db.transaction(() => {
-      this.db.run(
-        `UPDATE base_sync_events
-         SET status = 'pending', attempts = 0, last_error = NULL,
-             head_observed_at = ?, updated_at = ?
-         WHERE external_id = ?`,
-        [Date.now(), Date.now(), externalId],
-      );
-      this.db.run(`DELETE FROM processed_events WHERE source = ? AND external_id = ?`, [
-        source,
-        externalId,
-      ]);
-    })();
+    resetBaseSyncEvent(this.db, source, externalId);
   }
 
   /**
@@ -918,18 +639,7 @@ export class WebhookQueue {
    * @param id - Event id
    */
   getEvent(id: string): WebhookEvent | null {
-    const row = this.db
-      .query(
-        `SELECT id, event_type, payload, status, created_at, updated_at, attempts, last_error
-       FROM webhook_events WHERE id = ?`,
-      )
-      .get(id);
-
-    if (!row) {
-      return null;
-    }
-
-    return this.rowToEvent(row);
+    return readWebhookEvent(this.db, id);
   }
 
   /**
@@ -938,39 +648,12 @@ export class WebhookQueue {
    * healthy events from being recovered when the server starts.
    */
   getPendingEvents(): WebhookEvent[] {
-    const rows = this.db
-      .query(
-        `SELECT id, event_type, payload, status, created_at, updated_at, attempts, last_error
-       FROM webhook_events
-       WHERE status IN ('pending', 'processing')
-       ORDER BY created_at ASC`,
-      )
-      .all();
-
-    const events: WebhookEvent[] = [];
-    for (const row of rows) {
-      try {
-        events.push(this.rowToEvent(row));
-      } catch (error) {
-        if (!(error instanceof RowParseError)) throw error;
-        console.warn(`[WebhookQueue] Skipping malformed pending event: ${error.message}`);
-      }
-    }
-    return events;
+    return readRecoverableEvents(this.db);
   }
 
   /** Return permanently failed events for inspection or manual retry. */
   getFailedEvents(): WebhookEvent[] {
-    const rows = this.db
-      .query(
-        `SELECT id, event_type, payload, status, created_at, updated_at, attempts, last_error
-       FROM webhook_events
-       WHERE status = 'failed'
-       ORDER BY created_at ASC`,
-      )
-      .all();
-
-    return rows.map((row) => this.rowToEvent(row));
+    return readFailedEvents(this.db);
   }
 
   /**
@@ -993,31 +676,8 @@ export class WebhookQueue {
   }
 
   /** Return counts of events grouped by status. */
-  getStats(): { pending: number; processing: number; failed: number } {
-    const stats = this.db
-      .query(`
-      SELECT status, COUNT(*) as count
-      FROM webhook_events
-      GROUP BY status
-    `)
-      .all();
-
-    const result = { pending: 0, processing: 0, failed: 0 };
-    for (const row of stats) {
-      const record = parseRowObject(row, "webhook_events stats row");
-      const status = record.status;
-      // Aggregate/diagnostic read: skip unrecognized status groups (e.g. a
-      // corrupted BLOB) instead of throwing, so /health and startup reporting
-      // degrade gracefully rather than failing on one bad row.
-      if (typeof status !== "string") continue;
-      if (!(WEBHOOK_EVENT_STATUSES as readonly string[]).includes(status)) continue;
-      const count = requireNumber(record, "count", "webhook_events stats row");
-      if (status === "pending") result.pending = count;
-      else if (status === "processing") result.processing = count;
-      else if (status === "failed") result.failed = count;
-    }
-
-    return result;
+  getStats(): WebhookQueueStats {
+    return countWebhookEvents(this.db);
   }
 
   /**
@@ -1040,57 +700,10 @@ export class WebhookQueue {
     return result.changes;
   }
 
-  /** Map a SQLite row to a {@link WebhookEvent}. */
-  private rowToEvent(row: unknown): WebhookEvent {
-    return parseWebhookEventRow(row);
-  }
-
   /** Close the underlying SQLite connection. */
   close(): void {
     this.db.close();
   }
-}
-
-/** Read a required `value` column from a `webhook_meta` row. */
-function readMetaValue(row: unknown): string {
-  return requireString(parseRowObject(row, "webhook_meta row"), "value", "webhook_meta row");
-}
-
-/** Parse one `webhook_events` row read from SQLite into a {@link WebhookEvent}. */
-function parseWebhookEventRow(row: unknown): WebhookEvent {
-  const record = parseRowObject(row, "webhook_events row");
-  return {
-    id: requireString(record, "id", "webhook_events row"),
-    eventType: requireString(record, "event_type", "webhook_events row"),
-    payload: requireString(record, "payload", "webhook_events row"),
-    status: requireEnum(WEBHOOK_EVENT_STATUSES, record.status, "status", "webhook_events row"),
-    createdAt: requireNumber(record, "created_at", "webhook_events row"),
-    updatedAt: requireNumber(record, "updated_at", "webhook_events row"),
-    attempts: requireNonNegativeInteger(record, "attempts", "webhook_events row"),
-    lastError: optionalString(record, "last_error", "webhook_events row"),
-  };
-}
-
-/** Parse one `base_sync_events` row read from SQLite into a {@link BaseSyncEvent}. */
-function parseBaseSyncEventRow(row: unknown): BaseSyncEvent {
-  const record = parseRowObject(row, "base_sync_events row");
-  return {
-    externalId: requireString(record, "external_id", "base_sync_events row"),
-    repo: requireString(record, "repo", "base_sync_events row"),
-    prNumber: requireNumber(record, "pr_number", "base_sync_events row"),
-    baseSha: requireString(record, "base_sha", "base_sync_events row"),
-    headSha: requireString(record, "head_sha", "base_sync_events row"),
-    headObservedAt: requireNumber(record, "head_observed_at", "base_sync_events row"),
-    attempts: requireNonNegativeInteger(record, "attempts", "base_sync_events row"),
-    status: requireEnum(BASE_SYNC_EVENT_STATUSES, record.status, "status", "base_sync_events row"),
-    lastError: optionalString(record, "last_error", "base_sync_events row"),
-    updatedAt: requireNumber(record, "updated_at", "base_sync_events row"),
-    revivals:
-      record.revivals === undefined || record.revivals === null
-        ? 0
-        : requireNonNegativeInteger(record, "revivals", "base_sync_events row"),
-    reviveBaseTip: optionalString(record, "revive_base_tip", "base_sync_events row"),
-  };
 }
 
 /**
@@ -1103,11 +716,7 @@ function parseBaseSyncEventRow(row: unknown): BaseSyncEvent {
  *
  * @param dbPath - Database holding `webhook_events`
  */
-export function readRelayQueueStats(dbPath: string): {
-  pending: number;
-  processing: number;
-  failed: number;
-} {
+export function readRelayQueueStats(dbPath: string): WebhookQueueStats {
   if (!existsSync(dbPath)) {
     return { pending: 0, processing: 0, failed: 0 };
   }

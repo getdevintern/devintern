@@ -20,7 +20,11 @@ import {
   startPendingLogin,
 } from "@devintern/auth";
 import type { ResolvedLogin, StartedPendingLogin } from "@devintern/auth";
-import { PromptAttemptsExceededError, resolveLinearAuth } from "@devintern/task-trackers";
+import {
+  PromptAttemptsExceededError,
+  resolveJiraAuth,
+  resolveLinearAuth,
+} from "@devintern/task-trackers";
 
 import { pendingSignInSummary } from "../account/cli";
 import {
@@ -460,13 +464,10 @@ async function defaultConnectRelay(
   if (gitlabProjects.length === 0) {
     options.log("   No GitLab remote detected; skipping GitLab relay registration.");
   }
-  const linearOAuth =
-    options.trackerType === "linear" &&
-    resolveLinearAuth({ ...process.env, DEVINTERN_WORKSPACE_DIR: options.workspaceDir })?.kind ===
-      "oauth";
-  if (linearOAuth) {
-    // The OAuth connect already registered the organization with the relay.
-    options.log("   Linear is connected with OAuth; no webhook to register.");
+  const oauthTracker = oauthConnectedTracker(options.trackerType, options.workspaceDir);
+  if (oauthTracker) {
+    // The OAuth connect already registered the site with the relay and created its webhook.
+    options.log(`   ${oauthTracker} is connected with OAuth; no webhook to register.`);
   } else if (options.trackerType !== "github" && options.trackerType !== "markdown") {
     // A Linear API key keeps the webhook registration; OAuth would wait here
     // for a workspace admin.
@@ -476,6 +477,14 @@ async function defaultConnectRelay(
     );
   }
   return results.every(Boolean);
+}
+
+/** The tracker's display name when it is connected with OAuth, which registers its own webhook. */
+function oauthConnectedTracker(trackerType: string, workspaceDir: string): string | null {
+  const env = { ...process.env, DEVINTERN_WORKSPACE_DIR: workspaceDir };
+  if (trackerType === "linear" && resolveLinearAuth(env)?.kind === "oauth") return "Linear";
+  if (trackerType === "jira" && resolveJiraAuth(env)?.kind === "oauth") return "Jira";
+  return null;
 }
 
 /** The signed-in user for the workspace, or null (lookup errors count as signed out). */

@@ -16,6 +16,7 @@ import {
   withoutOAuthSatisfiedKeys,
 } from "@devintern/task-trackers";
 import type { TaskTrackerClient } from "./client";
+import { resolveJiraAuthForApi } from "./jira/auth";
 import { JiraTaskTrackerClient } from "./jira/jira-task-tracker-client";
 import { AsanaTaskTrackerClient } from "./asana/asana-task-tracker-client";
 import { AzureDevOpsTaskTrackerClient } from "./azure-devops/azure-devops-task-tracker-client";
@@ -78,17 +79,15 @@ export function createTrackerClient(
 ): TaskTrackerClient {
   switch (trackerType.toLowerCase()) {
     case "jira": {
-      const baseUrl = env.JIRA_BASE_URL;
-      const email = env.JIRA_EMAIL;
-      const apiToken = env.JIRA_API_TOKEN;
+      const auth = resolveJiraAuthForApi(env);
 
-      if (!baseUrl || !email || !apiToken) {
+      if (!auth) {
         throw new Error(
-          "Missing required JIRA credentials. Set JIRA_BASE_URL, JIRA_EMAIL, and JIRA_API_TOKEN environment variables.",
+          "Missing required JIRA credentials. Run `devintern worker connect jira` or set JIRA_BASE_URL, JIRA_EMAIL, and JIRA_API_TOKEN environment variables.",
         );
       }
 
-      return new JiraTaskTrackerClient(baseUrl, email, apiToken);
+      return new JiraTaskTrackerClient(auth.clientAuth);
     }
 
     case "linear": {

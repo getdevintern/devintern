@@ -264,6 +264,7 @@ describe("relay worker identity", () => {
     const outcomes: ConnectOutcome[] = [];
     const code = await connectRelayTarget("jira", {
       workingDir: dir,
+      jiraApiToken: true,
       relayUrl: RELAY_URL,
       fetchImpl: fakeRelay({ calls, sourceConflict: true }),
       getAccessToken: async () => "supa-access",
@@ -281,6 +282,7 @@ describe("relay worker identity", () => {
     calls.length = 0;
     const taken = await connectRelayTarget("jira", {
       workingDir: dir,
+      jiraApiToken: true,
       takeover: true,
       relayUrl: RELAY_URL,
       fetchImpl: fakeRelay({ calls, sourceConflict: true }),

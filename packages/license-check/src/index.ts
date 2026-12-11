@@ -609,13 +609,26 @@ export async function checkLicense(options: LicenseCheckOptions): Promise<Licens
   let denial: EntitlementDenial | undefined;
 
   if (user?.accessToken) {
-    const entitlementResult = await checkEntitlementViaWebsite(
-      productKey,
-      user.accessToken,
-      requireAutomation,
-      allowTrial,
-      retryBaseDelayMs ?? 500,
-    );
+    const check = (accessToken: string) =>
+      checkEntitlementViaWebsite(
+        productKey,
+        accessToken,
+        requireAutomation,
+        allowTrial,
+        retryBaseDelayMs ?? 500,
+      );
+    let entitlementResult = await check(user.accessToken);
+
+    // The token may have expired in transit or been replaced: refresh it and
+    // ask once more before calling the session rejected.
+    if (entitlementResult.status === "not_entitled" && entitlementResult.sessionRejected) {
+      const refreshed = await getAuthenticatedUser(supabaseConfig, {
+        rejectedAccessToken: user.accessToken,
+      }).catch(() => null);
+      if (refreshed?.accessToken) {
+        entitlementResult = await check(refreshed.accessToken);
+      }
+    }
 
     if (entitlementResult.status === "entitled") {
       const trial = trialResult(entitlementResult.response);
