@@ -2,10 +2,12 @@ import { writeFileSync } from "fs";
 import { join } from "path";
 import { runContext } from "../cli/context";
 import { isShuttingDown } from "../cli/shutdown-state";
+import { REMAINING_WORK_LABEL } from "../code-host/pr-body";
 import { resolveOutputDir } from "../config/output-dir";
 import { getTodoStatusForProject, resolveProjectKey } from "../config/project-settings";
 import { recordIncompleteAttempt } from "../state/retry-state";
 import type { DeliveryState } from "./run-harness-finalize";
+import { renderRemainingWork } from "./verify-scope";
 
 /**
  * Report a delivery that stopped short: save the incomplete summary, comment on
@@ -24,7 +26,10 @@ export async function reportPipelineHalt(
   if (runContext.activeTaskContext) runContext.activeTaskContext.deliveryHalt = reason; // survives a failed file write
   const ctx = state.context;
   const { taskKey, tracker, task } = ctx;
-  const report = `Pipeline stopped: ${reason}\n\n${state.output}`;
+  const remaining = state.briefing.remainingWork();
+  const remainingSection =
+    remaining.length > 0 ? `## ${REMAINING_WORK_LABEL}\n${renderRemainingWork(remaining)}\n\n` : "";
+  const report = `Pipeline stopped: ${reason}\n\n${remainingSection}${state.output}`;
   if (taskKey) {
     try {
       const taskDir = join(resolveOutputDir(), taskKey.toLowerCase());
