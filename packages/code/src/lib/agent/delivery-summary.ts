@@ -34,6 +34,7 @@ import type { PrBodySectionKey } from "../code-host/pr-body";
 import { OUTCOME_REASON_MAX_LENGTH, parseImplementationOutcome } from "./implementation-outcome";
 import type { ImplementationOutcome } from "./implementation-outcome";
 import { extractImplementationSummary } from "./implementation-summary";
+import { extractSuggestionsBlock } from "./run-suggestions";
 import { describeRemainingWork, renderRemainingWork } from "./verify-scope";
 import type { RemainingWorkItem } from "./verify-scope";
 import type { AutoReviewLoopResult, ReviewFeedbackItem } from "../../types/auto-review";
@@ -454,9 +455,11 @@ export function composeDeliverySummary(
 
 /**
  * Render the cumulative summary as agent-style output: the summary between
- * markers, followed by the outcome marker the latest session reported, so
- * consumers that parse outputs (summary extraction, outcome parsing, the
- * implementation report file) read it like a single session's report.
+ * markers, followed by the outcome marker the latest session reported and the
+ * suggestions block (the latest session's, else the original implementation's),
+ * so consumers that parse outputs (summary extraction, outcome parsing,
+ * suggestion cards, the implementation report file) read it like a single
+ * session's report.
  *
  * @param base - Output of the original implementation session
  * @param passes - Later code-changing passes, in order
@@ -473,7 +476,9 @@ export function renderDeliveryOutput(
   const marker = outcome
     ? `\n<!-- devintern:outcome status=${outcome.status}${outcome.reason ? ` reason="${outcome.reason.replace(/"/g, "'")}"` : ""} -->`
     : "";
-  return `${SUMMARY_START}\n${composeDeliverySummary(base, passes, remaining)}\n${SUMMARY_END}${marker}\n`;
+  const block = extractSuggestionsBlock(latestSessionOutput) ?? extractSuggestionsBlock(base);
+  const suggestions = block ? `\n${block}` : "";
+  return `${SUMMARY_START}\n${composeDeliverySummary(base, passes, remaining)}\n${SUMMARY_END}${marker}${suggestions}\n`;
 }
 
 /**

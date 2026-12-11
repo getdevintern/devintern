@@ -125,6 +125,16 @@ export function describeRemainingWork(item: RemainingWorkItem): string {
   return `${item.requirement} (${NEEDS[item.needs]})`;
 }
 
+/**
+ * The requirements listed in a remaining-work section, one line each, without
+ * their next step and evidence. A section without a list is returned whole.
+ */
+export function remainingRequirements(section: string): string[] {
+  const items = section.split("\n").flatMap((line) => /^[-*+]\s+(.+)/.exec(line)?.[1].trim() ?? []);
+  if (items.length > 0) return items;
+  return section.trim() ? [collapseWhitespace(section)] : [];
+}
+
 /** Markdown body of the remaining-work section in the PR body and run report. */
 export function renderRemainingWork(items: readonly RemainingWorkItem[]): string {
   const list = items.map(

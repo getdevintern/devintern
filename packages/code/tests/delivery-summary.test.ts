@@ -12,6 +12,7 @@ import {
 import { parseImplementationOutcome } from "../src/lib/agent/implementation-outcome";
 import { readImplementationReport } from "../src/lib/agent/implementation-report";
 import { extractImplementationSummary } from "../src/lib/agent/implementation-summary";
+import { parseRunSuggestions } from "../src/lib/agent/run-suggestions";
 import { buildPrBody, parsePrBodySections } from "../src/lib/code-host/pr-body";
 
 const START = "<!-- devintern:summary:start -->";
@@ -369,6 +370,34 @@ describe("DeliveryBriefing", () => {
     const summary = extractImplementationSummary(briefing.render(plan));
     expect(summary).toContain("finding count stayed flat");
     expect(summary).toContain("**Plan implementation 1:**\nImplemented the repair plan.");
+  });
+
+  test.each([
+    ["remaining work alone", false],
+    ["remaining work after a repair pass with no suggestions of its own", true],
+  ])("keeps the suggestions block when rewriting for %s", (_name, repaired) => {
+    dir = mkdtempSync(join(tmpdir(), "delivery-briefing-"));
+    const startedAt = Date.now() - 1_000;
+    const block =
+      '<!-- devintern:suggestions:start -->\n[{"title":"Add the page","body":"In the site repo.","kind":"task"}]\n<!-- devintern:suggestions:end -->';
+    const output = `${implementation}\n<!-- devintern:outcome status=done -->\n${block}`;
+    const briefing = new DeliveryBriefing(output, dir);
+    if (repaired) briefing.record("Verification fix", verifyFix);
+
+    briefing.setRemainingWork("verify", [
+      {
+        requirement: "Add the pricing page",
+        needs: "other-repository",
+        nextStep: "Open a ticket.",
+        evidence: { file: "AGENTS.md", quote: "The marketing site lives elsewhere." },
+      },
+    ]);
+
+    const { fullReport, outcome } = readImplementationReport(dir, startedAt);
+    expect(parseRunSuggestions(fullReport ?? "", { runId: 1 }).suggestions).toMatchObject([
+      { title: "Add the page" },
+    ]);
+    expect(outcome?.status).toBe("partial");
   });
 
   test("rewrites the implementation report the run stage is recorded from", () => {

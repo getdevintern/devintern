@@ -4,7 +4,8 @@
  *
  * A delegating agent reads this instead of scraping logs or asking the code
  * host: the outcome, the PR it opened or updated, the reviewer briefing's
- * "Why" and "What changed", the verification caveats the delivery summary
+ * "Why" and "What changed", the requirements left for outside the repository,
+ * the verification caveats the delivery summary
  * lifts to the top, and the run's timing. Everything comes from what the
  * worker already recorded in `queue.db` (the run row, its implementation
  * stage, and the agent PR registry); building it never calls the network.
@@ -16,6 +17,7 @@ import { existsSync } from "fs";
 import { deliveredVerificationCaveats } from "../agent/delivery-summary";
 import { IMPLEMENTATION_REPORT_EXCERPT_LENGTH } from "../agent/implementation-report";
 import { extractImplementationSummary } from "../agent/implementation-summary";
+import { remainingRequirements } from "../agent/verify-scope";
 import { parseSummary } from "../code-host/pr-body";
 import type { InjectedTask } from "../state/injected-tasks";
 import { RunStore } from "../state/run-recorder";
@@ -56,6 +58,8 @@ export interface DelegatedTaskResult {
   /** The briefing's "Why" and "What changed", at most {@link MAX_RESULT_SUMMARY_CHARS}. */
   summary?: string;
   summaryTruncated?: boolean;
+  /** Requirements the PR does not meet because they belong outside the repo; omitted when none. */
+  remainingWork?: string[];
   /** Checks that could not run or were bypassed; empty when none. */
   verification: string[];
   runId?: number;
@@ -138,22 +142,28 @@ function truncate(text: string, max: number): { text: string; truncated: boolean
   return { text: `${cut.trimEnd()}…`, truncated: true };
 }
 
-/** "Why" plus "What changed" of a report, and its verification caveats. */
+/** "Why" plus "What changed" of a report, its remaining work, and verification caveats. */
 function summarizeReport(report: string | undefined): {
   summary?: string;
   summaryTruncated?: boolean;
+  remainingWork?: string[];
   verification: string[];
 } {
   if (!report) return { verification: [] };
-  const { sections } = parseSummary(extractImplementationSummary(report));
+  const { sections, remainingWork } = parseSummary(extractImplementationSummary(report));
   const parts = [
     sections.why ? `## Why\n${sections.why}` : "",
     sections["what-changed"] ? `## What changed\n${sections["what-changed"]}` : "",
   ].filter(Boolean);
   const verification = deliveredVerificationCaveats(sections.verification);
-  if (parts.length === 0) return { verification };
+  const requirements = remainingRequirements(remainingWork);
+  const rest = {
+    ...(requirements.length > 0 ? { remainingWork: requirements } : {}),
+    verification,
+  };
+  if (parts.length === 0) return rest;
   const { text, truncated } = truncate(parts.join("\n\n"), MAX_RESULT_SUMMARY_CHARS);
-  return { summary: text, ...(truncated ? { summaryTruncated: true } : {}), verification };
+  return { summary: text, ...(truncated ? { summaryTruncated: true } : {}), ...rest };
 }
 
 function outcomeOf(input: DelegatedTaskResultInput): {
@@ -203,7 +213,7 @@ export function buildDelegatedTaskResult(input: DelegatedTaskResultInput): Deleg
   const { outcome, error } = outcomeOf(input);
   const run = input.run;
   const detail = implementationDetail(input.stages ?? []);
-  const { summary, summaryTruncated, verification } = summarizeReport(detail.report);
+  const { summary, summaryTruncated, remainingWork, verification } = summarizeReport(detail.report);
   return {
     outcome,
     ...(run ? runFields(run, input.dashboardBaseUrl) : {}),
@@ -211,6 +221,7 @@ export function buildDelegatedTaskResult(input: DelegatedTaskResultInput): Deleg
     ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}),
     ...(summary ? { summary } : {}),
     ...(summaryTruncated ? { summaryTruncated } : {}),
+    ...(remainingWork ? { remainingWork } : {}),
     verification,
     ...(detail.model ? { model: detail.model } : {}),
     ...(error ? { error } : {}),
@@ -390,8 +401,8 @@ function formatDuration(ms: number): string {
 }
 
 /**
- * The short human block for a result: the outcome, the PR link, verification
- * caveats when any, and the duration. Indented to sit under a status line.
+ * The short human block for a result: the outcome, the PR link, remaining work
+ * and verification caveats when any, and the duration. Indented to sit under a status line.
  *
  * @param result - A settled task's result
  */
@@ -402,6 +413,10 @@ export function formatTaskResultLines(result: DelegatedTaskResult): string[] {
       ? ` — branch ${result.branch}`
       : "";
   const lines = [`   Outcome: ${OUTCOME_LABELS[result.outcome]}${pr}`];
+  if (result.remainingWork) {
+    lines.push("   Not fully resolved, remaining work outside this repository:");
+    for (const item of result.remainingWork) lines.push(`     - ${item}`);
+  }
   if (result.verification.length > 0) {
     lines.push("   Verification caveats:");
     for (const caveat of result.verification) lines.push(`     - ${caveat}`);
