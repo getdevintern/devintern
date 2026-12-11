@@ -263,6 +263,7 @@ export class FakeLinearTracker implements TrackerFixture {
     labels?: string[];
     /** Initial workflow state name; defaults to the `todo` status. */
     state?: string;
+    attachments?: Array<Omit<FakeLinearAttachment, "id">>;
   }): Promise<TrackerTicket> {
     if (input.state !== undefined && !this.hasState(input.state)) {
       throw new Error(`Fake Linear workflow state not found: ${input.state}`);
@@ -286,7 +287,7 @@ export class FakeLinearTracker implements TrackerFixture {
       createdAt: timestamp,
       updatedAt: timestamp,
       comments: [],
-      attachments: [],
+      attachments: (input.attachments ?? []).map((file, i) => ({ id: `file-${i + 1}`, ...file })),
     };
     this.issues.set(identifier.toUpperCase(), issue);
     return { key: identifier, url: issue.url };

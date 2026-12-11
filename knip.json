@@ -34,7 +34,13 @@
       "project": ["*.ts", "lib/**/*.{ts,tsx}"]
     },
     "packages/e2e": {
-      "entry": ["scripts/*.ts", "tests/**/*.test.ts", "tests/setup/*.ts", "helpers/fake-agent.ts"],
+      "entry": [
+        "scripts/*.ts",
+        "tests/**/*.test.ts",
+        "tests/setup/*.ts",
+        "helpers/fake-agent.ts",
+        "helpers/linear-attachment-download.ts"
+      ],
       "project": ["**/*.ts"],
       "ignore": ["fixtures/**"],
       "ignoreDependencies": ["@getdevintern/code"]
