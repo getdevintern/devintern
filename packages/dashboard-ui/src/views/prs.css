@@ -24,6 +24,37 @@
   font-weight: 500;
 }
 
+/* Repository groups: a full-width header row above each repo's PRs. */
+.prs-group + .prs-group {
+  border-top: 1px solid var(--border);
+}
+
+.prs-group-row {
+  padding: 8px 16px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  background: var(--muted);
+}
+
+.prs-group-heading {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.25rem;
+}
+
+.prs-group-heading svg,
+.prs-group-count {
+  color: var(--subtle-foreground);
+}
+
+.prs-group-count {
+  font-variant-numeric: tabular-nums;
+}
+
 .prs-item {
   min-height: 44px;
   border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
