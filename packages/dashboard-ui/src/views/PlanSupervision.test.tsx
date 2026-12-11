@@ -186,6 +186,94 @@ test("answered questions fold away with their answers", async () => {
   expect(page.body.textContent).toContain("Answered (1)");
 });
 
+const resolutionOf = (localId: string) =>
+  [...page!.body.querySelectorAll("section[aria-label=Tasks] li")]
+    .find((row) => row.querySelector("code")?.textContent === localId)
+    ?.querySelector("[data-testid=task-resolution]") ?? null;
+
+test("a task shows its answered question next to it, without extra clicks", async () => {
+  const long = `The review found two deviations.\n\n${"Details. ".repeat(30)}`;
+  page = new AssistantHarness(
+    server(() =>
+      plan({
+        questions: [
+          question({
+            status: "answered",
+            question: long,
+            answer: "Accept both; treat `login` as optional",
+            answeredBy: "dashboard:local",
+            answeredAt: NOW,
+          }),
+        ],
+      }),
+    ),
+  );
+  await page.render(createElement(PlanDetailView, { planId: "plan_1" }));
+  const answered = resolutionOf("api")!.querySelector("[data-resolution=answered]")!;
+  expect(answered.textContent).toContain("Accept both; treat login as optional");
+  expect(answered.textContent).toContain("answered by dashboard:local");
+  expect(answered.querySelector("code")?.textContent).toBe("login");
+  // The long question folds; the answer is outside the fold.
+  expect(answered.querySelector("details")?.textContent).not.toContain("Accept both");
+  expect(resolutionOf("ui")).toBeNull();
+});
+
+test("a task with an open question points to the Questions section without a second form", async () => {
+  page = new AssistantHarness(server(() => plan()));
+  await page.render(createElement(PlanDetailView, { planId: "plan_1" }));
+  const resolution = resolutionOf("api")!;
+  expect(resolution.textContent).toContain("waiting for your answer in the Questions section");
+  expect(resolution.querySelector("textarea")).toBeNull();
+  expect(page.button("Retry api", resolution)).toBeNull();
+});
+
+test("a question that names no task stays only in the Questions section", async () => {
+  page = new AssistantHarness(
+    server(() => plan({ questions: [question({ localId: undefined })] })),
+  );
+  await page.render(createElement(PlanDetailView, { planId: "plan_1" }));
+  expect(page.body.querySelector("[data-question='7']")).not.toBeNull();
+  expect(page.body.querySelector("[data-testid=task-resolution]")).toBeNull();
+});
+
+test("a task shows the follow-up task and accepted gaps with their reasons", async () => {
+  const base = plan();
+  page = new AssistantHarness(
+    server(() =>
+      plan({
+        questions: [],
+        tasks: [
+          {
+            ...base.tasks[0]!,
+            decisions: [
+              {
+                eventId: 1,
+                at: NOW,
+                kind: "follow_up",
+                localId: "fix-identity",
+                title: "Fix identity",
+                reason: "login can be missing",
+              },
+              { eventId: 2, at: NOW, kind: "accepted", reason: "cosmetic only" },
+            ],
+          },
+          base.tasks[1]!,
+        ],
+      }),
+    ),
+  );
+  await page.render(createElement(PlanDetailView, { planId: "plan_1" }));
+  const resolution = resolutionOf("api")!;
+  expect(resolution.querySelector("[data-resolution=follow_up]")?.textContent).toContain(
+    "added follow-up task fix-identity: Fix identity",
+  );
+  expect(resolution.textContent).toContain("login can be missing");
+  expect(resolution.querySelector("[data-resolution=accepted]")?.textContent).toContain(
+    "cosmetic only",
+  );
+  expect(resolutionOf("ui")).toBeNull();
+});
+
 test("Pause supervisor posts to pause, and a paused plan offers Resume", async () => {
   let paused = false;
   page = new AssistantHarness(

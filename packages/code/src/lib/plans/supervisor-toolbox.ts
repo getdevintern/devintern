@@ -409,6 +409,22 @@ export class SupervisorToolbox {
       .map((task) => task.localId);
   }
 
+  /**
+   * localIds of the reviewed tasks a change addresses: those the call names,
+   * else the ones the turn's review gaps tie it to.
+   */
+  private fixedTasks(
+    tasks: readonly PlanTask[],
+    named: readonly string[] | undefined,
+    implied: readonly PlanTask[],
+  ): { fixes?: string[] } {
+    const fixed = named
+      ? named.map((ref) => this.resolveTask(tasks, ref))
+      : implied.filter((task) => task.taskKey && this.options.gaps?.taskKeys.has(task.taskKey));
+    const fixes = [...new Set(fixed.map((task) => task.localId))];
+    return fixes.length > 0 ? { fixes } : {};
+  }
+
   /** Refuse an addition past the cap; a cap of 0 asks even for a person's instruction. */
   private checkAddedTaskCap(
     plans: PlanStore,
@@ -438,6 +454,7 @@ export class SupervisorToolbox {
     brief: string;
     repo?: string;
     dependsOn?: string[];
+    fixes?: string[];
     reason: string;
   }): ToolOutcome {
     const policy = this.policy();
@@ -453,7 +470,9 @@ export class SupervisorToolbox {
         if (tasks.some((task) => task.localId === localId)) {
           throw new ToolError(`the plan already has a task "${localId}"`);
         }
-        const explicit = (input.dependsOn ?? []).map((ref) => this.resolveTask(tasks, ref).localId);
+        const named = (input.dependsOn ?? []).map((ref) => this.resolveTask(tasks, ref));
+        const explicit = named.map((task) => task.localId);
+        const fixes = this.fixedTasks(tasks, input.fixes, named);
         const reviewed = this.tasksWhosePrIsNamed(queue, tasks, input.brief);
         const dependsOn = [...new Set([...explicit, ...reviewed])].map((ref) =>
           this.resolveTask(tasks, ref),
@@ -501,6 +520,7 @@ export class SupervisorToolbox {
           localId,
           title: draft.title,
           dependsOn: draft.dependsOn,
+          ...fixes,
           reason: input.reason,
           personRequested,
         });
@@ -518,11 +538,19 @@ export class SupervisorToolbox {
     }
   }
 
-  private amendContract(input: { contract: string; reason: string }): ToolOutcome {
+  private amendContract(input: {
+    contract: string;
+    fixes?: string[];
+    reason: string;
+  }): ToolOutcome {
     const queue = new InjectedTaskStore(workspaceDbPath(this.options.workspaceDir));
     try {
       return this.withPlans((plans) => {
         const { plan, tasks } = this.loadPlan(plans);
+        // Unnamed, it is only tied to a review when the turn is about that one review alone.
+        const { gaps } = this.options;
+        const sole = gaps?.only && gaps.taskKeys.size === 1 ? tasks : [];
+        const fixes = this.fixedTasks(tasks, input.fixes, sole);
         const updated: string[] = [];
         const skipped: string[] = [];
         for (const task of tasks) {
@@ -542,6 +570,7 @@ export class SupervisorToolbox {
         }
         plans.setContract(plan.id, input.contract, this.now());
         this.event(plans, "supervisor_amend_contract", {
+          ...fixes,
           reason: input.reason,
           updated,
           skipped,
