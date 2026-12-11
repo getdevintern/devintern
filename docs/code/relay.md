@@ -13,6 +13,8 @@ dateModified: 2026-12-10
 
 If the relay is unreachable, the worker's regular [polling](./worker.md#polling-mode) keeps running, so an outage affects latency only. Every envelope is deduplicated, so relay delivery and polling never run the same work twice.
 
+While the relay is healthy, the worker checks paired GitHub repositories for PR feedback and `@mentions` only every 30 minutes, as a safety net. GitHub repositories that are not paired are still checked at the normal poll interval, and the worker log names them.
+
 ## Quick start
 
 ```bash
