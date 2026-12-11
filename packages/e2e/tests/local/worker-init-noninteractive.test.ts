@@ -332,6 +332,11 @@ cliTest(
       const report = parseReport(result.stdout);
       expect(report.result).toBe("failure");
       expect(report.signIn?.complete).toContain("--complete");
+      const code = report.signIn?.confirmationCode ?? "";
+      expect(code).toMatch(/^[B-Z]{4}-[B-Z]{4}$/);
+      expect(report.nextSteps?.find((step) => step.id === "complete-sign-in")?.message).toContain(
+        code,
+      );
       const ids = (report.nextSteps ?? []).map((step) => step.id);
       expect(ids[0]).toBe("fix-repo-access");
       expect(ids).toContain("complete-sign-in");

@@ -141,7 +141,7 @@ Workers on CLIs without relay identities keep receiving the account-wide event s
 
 ## Signing in over SSH or mosh
 
-On a remote host or in a container, run `devintern worker login github` (or `google`, `x`, `email`) and open the printed URL in a browser on your laptop or phone. After you sign in, the browser lands on a devintern.com page, and the waiting terminal finishes on its own. This works over SSH, mosh, and `docker run -it`. For email, the printed address is a devintern.com page where you enter your email; open the link it sends anywhere. If the terminal keeps waiting (for example when the host cannot reach devintern.com), paste the address the browser landed on into it and press Enter.
+On a remote host or in a container, run `devintern worker login github` (or `google`, `x`, `email`) and open the printed URL in a browser on your laptop or phone. After you sign in, the browser lands on a devintern.com page, and the waiting terminal finishes on its own. If the page asks for a code, enter the [confirmation code](./worker-setup.md#confirmation-code) shown in the terminal. This works over SSH, mosh, and `docker run -it`. For email, the printed address is a devintern.com page where you enter your email; open the link it sends anywhere. If the terminal keeps waiting (for example when the host cannot reach devintern.com), paste the address the browser landed on into it and press Enter.
 
 With no terminal at all (a coding agent, a script, `docker exec` without `-it`), split it in two: `devintern worker login github --no-wait` prints the URL and exits, and `devintern worker login --complete` on the same host waits for the sign-in and finishes it. See [Signing in without a terminal](./worker-setup.md#signing-in-without-a-terminal).
 
