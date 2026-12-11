@@ -1,4 +1,4 @@
-import { Check, Copy, ExternalLink } from "lucide-react";
+import { Check, Copy, ExternalLink, FolderGit2 } from "lucide-react";
 import { useState } from "react";
 import type { ReactNode } from "react";
 
@@ -40,6 +40,29 @@ export function sortOldestFirst(prs: AgentPrRecord[]): AgentPrRecord[] {
 /** Most recently merged first; rows without a merge time sink to the end. */
 export function sortRecentlyMergedFirst(prs: AgentPrRecord[]): AgentPrRecord[] {
   return [...prs].sort((a, b) => (b.mergedAt ?? 0) - (a.mergedAt ?? 0));
+}
+
+/** The PRs of one repository on one code host. */
+export interface AgentPrGroup {
+  key: string;
+  repo: string;
+  prs: AgentPrRecord[];
+}
+
+/**
+ * Group PRs by repository, keeping the incoming order: rows stay as sorted
+ * within a group, and groups follow their first row. So the repo with the
+ * oldest-waiting (or most recently merged) PR leads.
+ */
+export function groupPrsByRepo(prs: AgentPrRecord[]): AgentPrGroup[] {
+  const groups = new Map<string, AgentPrGroup>();
+  for (const pr of prs) {
+    const key = `${pr.provider ?? ""}:${pr.repo}`;
+    const group = groups.get(key);
+    if (group) group.prs.push(pr);
+    else groups.set(key, { key, repo: pr.repo, prs: [pr] });
+  }
+  return [...groups.values()];
 }
 
 function CopyBranch({ branch }: { branch: string }) {
@@ -110,7 +133,8 @@ function PrCells({ pr, chats }: { pr: AgentPrRecord; chats: PrChats }) {
       <span role="cell" className="prs-pr">
         <span className="prs-pr-line">
           <a href={pr.prUrl} target="_blank" rel="noreferrer" className="prs-pr-link">
-            <span className="subtle-text">{pr.repo}</span>
+            {/* The group header shows the repo; keep it in the link's name. */}
+            <span className="sr-only">{pr.repo}</span>
             <span className="prs-num">#{pr.prNumber}</span>
             <ExternalLink className="prs-ext size-3" aria-hidden="true" />
           </a>
@@ -160,8 +184,50 @@ function PrHead({ ageLabel }: { ageLabel: string }) {
   );
 }
 
+/** The column head, then one row group per repository headed by its name. */
+function PrList({
+  label,
+  ageLabel,
+  prs,
+  renderRow,
+}: {
+  label: string;
+  ageLabel: string;
+  prs: AgentPrRecord[];
+  renderRow: (pr: AgentPrRecord) => ReactNode;
+}) {
+  return (
+    <div role="table" aria-label={label} className="prs-list">
+      <PrHead ageLabel={ageLabel} />
+      {groupPrsByRepo(prs).map((group) => (
+        <div role="rowgroup" key={group.key} className="prs-group">
+          <div role="row" className="prs-group-row">
+            <span role="rowheader" aria-colspan={5}>
+              <h2 className="prs-group-heading">
+                <FolderGit2 className="size-3.5 shrink-0" aria-hidden="true" />
+                <span className="truncate font-mono" title={group.repo}>
+                  {group.repo}
+                </span>
+                <span className="prs-group-count">
+                  <span aria-hidden="true">{group.prs.length}</span>
+                  <span className="sr-only">
+                    {group.prs.length === 1
+                      ? "1 pull request"
+                      : `${group.prs.length} pull requests`}
+                  </span>
+                </span>
+              </h2>
+            </span>
+          </div>
+          {group.prs.map(renderRow)}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /**
- * The open agent PRs, oldest-waiting first. Each row links straight to the PR
+ * The open agent PRs, grouped by repository, oldest-waiting first. Each row links straight to the PR
  * on GitHub so a finished run is one click from review. Registry rows are
  * reconciled with GitHub by the worker's review polling, so merged or closed
  * PRs drop out within one poll cycle.
@@ -197,9 +263,11 @@ export function AgentPrsTable({
           ) : null}
         </p>
       </div>
-      <div role="table" aria-label="Open agent pull requests" className="prs-list">
-        <PrHead ageLabel="Waiting" />
-        {sorted.map((pr) => {
+      <PrList
+        label="Open agent pull requests"
+        ageLabel="Waiting"
+        prs={sorted}
+        renderRow={(pr) => {
           const waitingMs = now - pr.createdAt;
           const stale = waitingMs > STALE_AFTER_MS;
           return (
@@ -214,15 +282,15 @@ export function AgentPrsTable({
               </span>
             </div>
           );
-        })}
-      </div>
+        }}
+      />
     </div>
   );
 }
 
 /**
- * Agent PRs the worker saw merged, most recently merged first, so what landed
- * is visible without opening GitHub. Merges are recorded when the worker's
+ * Agent PRs the worker saw merged, grouped by repository, most recently merged
+ * first, so what landed is visible without opening GitHub. Merges are recorded when the worker's
  * polling observes them; PRs closed before that was recorded are not listed.
  */
 export function MergedAgentPrsTable({
@@ -248,9 +316,11 @@ export function MergedAgentPrsTable({
           merged PR{sorted.length === 1 ? "" : "s"}
         </p>
       </div>
-      <div role="table" aria-label="Merged agent pull requests" className="prs-list">
-        <PrHead ageLabel="Merged" />
-        {sorted.map((pr) => (
+      <PrList
+        label="Merged agent pull requests"
+        ageLabel="Merged"
+        prs={sorted}
+        renderRow={(pr) => (
           <div role="row" key={`${pr.provider ?? ""}:${pr.prUrl}`} className="prs-row prs-item">
             <PrCells pr={pr} chats={chats} />
             <span
@@ -265,8 +335,8 @@ export function MergedAgentPrsTable({
               {pr.mergedAt !== undefined ? formatAge(pr.mergedAt, now) : "–"}
             </span>
           </div>
-        ))}
-      </div>
+        )}
+      />
     </div>
   );
 }
@@ -311,7 +381,7 @@ function MergedAgentPrs({ controls }: { controls: ReactNode }) {
   );
 }
 
-/** Agent PRs with direct GitHub links: open ones awaiting review, or recently merged. */
+/** Agent PRs by repository with direct links: open ones awaiting review, or recently merged. */
 export function AgentPrsView() {
   const [filter, setFilter] = useState<AgentPrsFilter>("open");
   const controls = (
