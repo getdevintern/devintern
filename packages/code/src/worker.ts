@@ -14,7 +14,11 @@ import { flushErrorTracking } from "@devintern/utils";
 import { claimSignalHandling } from "./lib/cli/shutdown-state";
 import type { LockManager } from "./lib/lock-manager";
 import { writeWorkerLifecycle } from "./lib/worker/lifecycle";
-import { exitWorkerStartupPermanently, markWorkerStarted } from "./lib/worker/startup";
+import {
+  ACCESS_RETRY_DELAY_MS,
+  exitWorkerStartupPermanently,
+  markWorkerStarted,
+} from "./lib/worker/startup";
 import { acknowledgeWorkerHandover } from "./lib/worker/handover";
 import { initSentryOnce } from "./lib/observability/sentry-init";
 import { startWorkerCapture } from "./lib/observability/worker-capture";
@@ -72,8 +76,7 @@ export const DEFAULT_SHUTDOWN_TIMEOUT_MS = 30_000;
  */
 export const DEFAULT_SHUTDOWN_DEADLINE_MS = 90_000;
 export const DEFAULT_ACCESS_CHECK_INTERVAL_MS = 60 * 60 * 1000;
-/** Delay before the one early recheck after pausing on a retryable denial. */
-export const ACCESS_RETRY_DELAY_MS = 5 * 60 * 1000;
+export { ACCESS_RETRY_DELAY_MS };
 
 /**
  * An event acquirer turns "something changed at the source" into queued work.

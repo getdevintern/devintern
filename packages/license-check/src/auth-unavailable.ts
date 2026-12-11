@@ -29,5 +29,6 @@ export function authUnavailableResult(
       `Could not reach the sign-in server (${reason}), so your license could not be checked. ` +
       "The check will be retried. If this keeps happening, check this machine's network connection.",
     retryable: true,
+    authUnavailable: true,
   };
 }

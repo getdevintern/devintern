@@ -614,7 +614,12 @@ describe("sign-in server unreachable", () => {
 
     const result = await checkLicense({ ...worker, supabaseConfig: freshSupabaseConfig() });
 
-    expect(result).toMatchObject({ valid: false, source: "none", retryable: true });
+    expect(result).toMatchObject({
+      valid: false,
+      source: "none",
+      retryable: true,
+      authUnavailable: true,
+    });
     expect(result.signInRequired).toBeUndefined();
     expect(result.message).toStartWith("Could not reach the sign-in server (fetch failed)");
     expect(result.message).toContain("will be retried");

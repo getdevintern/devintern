@@ -140,6 +140,8 @@ export interface LicenseCheckResult {
    * can quote the server's own reason.
    */
   retryable?: boolean;
+  /** Denied only because the sign-in server was unreachable: a starting daemon waits. */
+  authUnavailable?: boolean;
 }
 
 export interface LicenseCheckOptions {

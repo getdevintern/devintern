@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- **An unreachable sign-in server no longer counts as signed out**: a signed-in worker with a paid license keeps running on its last successful license check for up to 72 hours when the sign-in server cannot be reached. Without such a check, it says the server is unreachable, rechecks after 5 minutes when paused, and keeps retrying at startup instead of exiting for good
+- **An unreachable sign-in server no longer counts as signed out**: a signed-in worker with a paid license keeps running on its last successful license check for up to 72 hours when the sign-in server cannot be reached. Without such a check, it says the server is unreachable, and rechecks after 5 minutes when paused. At startup, `devintern worker` and `devintern webhook serve` stay running and check again every 5 minutes until the server answers
 
 ## [2.47.0] - 2026-12-11
 
