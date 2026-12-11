@@ -395,6 +395,54 @@ describe("conformance review", () => {
     expect(view.tasks[0]!.conformance?.verdict).toBe("gaps");
     expect(view.supervisor.turns).toBe(1);
     expect(kinds(planId)).toContain("supervisor_add_task");
+    // Depending on the reviewed task in its gaps turn links the fix-up to it.
+    expect(view.tasks[0]!.decisions).toEqual([
+      expect.objectContaining({
+        kind: "follow_up",
+        localId: "fix-1",
+        title: "Add the retry test",
+        reason: "the review found no test",
+      }),
+    ]);
+    expect(view.tasks[1]!.decisions).toBeUndefined();
+  });
+
+  test("fixes links a follow-up and a contract change to the tasks they name, and only those", async () => {
+    const { planId } = enqueueDefaultPlan();
+    const { supervisor } = makeSupervisor((spec, index) => {
+      if (index === 0) {
+        says(spec, GAPS);
+        return;
+      }
+      spec.toolbox.call("add_plan_task", {
+        localId: "fix-identity",
+        title: "Fix identity",
+        brief: BRIEF("Make the login optional"),
+        repo: "web",
+        fixes: ["api", "ui"],
+        reason: "both reviews found it",
+      });
+      spec.toolbox.call("add_plan_task", {
+        localId: "docs",
+        title: "Document it",
+        brief: BRIEF("Write the docs"),
+        dependsOn: ["api"],
+        fixes: [],
+        reason: "not about the review",
+      });
+      spec.toolbox.call("amend_contract", { contract: "New.", reason: "the contract was wrong" });
+    });
+    finishNext(API_PR);
+    await pass(supervisor);
+    await pass(supervisor);
+
+    const [api, ui] = readPlanView(dir, planId, 1)!.tasks;
+    // Read from all events, not just the newest ones the view returns.
+    expect(api!.decisions).toMatchObject([
+      { kind: "follow_up", localId: "fix-identity" },
+      { kind: "contract_amended", reason: "the contract was wrong" },
+    ]);
+    expect(ui!.decisions).toMatchObject([{ kind: "follow_up", localId: "fix-identity" }]);
   });
 
   test("a fix-up whose brief names a task's PR depends on that task and stacks on its branch", async () => {
@@ -432,6 +480,10 @@ describe("conformance review", () => {
     const view = readPlanView(dir, planId)!;
     expect(view.tasks.find((task) => task.localId === "fix-1")!.dependsOn).toEqual(["api"]);
     expect(view.tasks.find((task) => task.localId === "fix-2")!.dependsOn).toEqual([]);
+    // The reviewed task lists only the fix-up tied to its PR as its follow-up.
+    expect(view.tasks.find((task) => task.localId === "api")!.decisions).toMatchObject([
+      { kind: "follow_up", localId: "fix-1" },
+    ]);
     const queue = new InjectedTaskStore(workspaceDbPath(dir));
     try {
       const fix = queue.getByTaskKey(
@@ -689,6 +741,9 @@ describe("accepting a verdict", () => {
       verdict: "gaps",
       reason: "the report lists it",
     });
+    expect(readPlanView(dir, planId)!.tasks[0]!.decisions).toMatchObject([
+      { kind: "accepted", reason: "the report lists it" },
+    ]);
   });
 
   test("a gaps turn with no action still asks a question", async () => {
