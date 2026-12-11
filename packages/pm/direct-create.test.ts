@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runDirectCreate } from "./lib/create-flow";
+import type { PmEngine } from "./lib/engine";
 
 const CLI = join(import.meta.dir, "index.ts");
 
@@ -83,4 +85,27 @@ describe("devpm inside an agent sandbox", () => {
     expect(result.stderr).toContain("logging in will not help");
     expect(result.stderr).toContain("devpm --title");
   }, 30_000);
+});
+
+describe("runDirectCreate attachments", () => {
+  test("fails before creating when the tracker cannot store them", async () => {
+    let created = 0;
+    const engine = {
+      backendName: "GitHub",
+      supportsAttachments: false,
+      createTask: async () => {
+        created += 1;
+        throw new Error("createTask should not run");
+      },
+    } as unknown as PmEngine;
+
+    await expect(
+      runDirectCreate(engine, {
+        draft: { summary: "Fix redirect", description: "Steps" },
+        issueType: "Task",
+        attachments: [{ path: "/tmp/shot.png" }],
+      }),
+    ).rejects.toThrow(/does not support attachments.*\/tmp\/shot\.png/);
+    expect(created).toBe(0);
+  });
 });

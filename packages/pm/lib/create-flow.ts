@@ -422,6 +422,13 @@ function printDecomposeSummary(params: {
 /** Create a ticket the caller already wrote, without running an agent. */
 export async function runDirectCreate(engine: PmEngine, args: DirectCreateArgs): Promise<void> {
   const { draft, issueType, epicKey, attachments } = args;
+  // With no agent to read them, files the tracker can't store would be silently dropped.
+  if (attachments?.length && !engine.supportsAttachments) {
+    throw new Error(
+      `${engine.backendName} does not support attachments, so no ticket was created. ` +
+        `Run again without --attach. Not uploadable: ${attachments.map((a) => a.path).join(", ")}`,
+    );
+  }
   const createResult = await engine.createTask(draft, { issueType, epicKey, attachments });
   reportCreateTaskResult({
     engine,
