@@ -37,6 +37,7 @@ export const PROPOSAL_KINDS = [
   "task",
   "run_automation",
   "pr_feedback",
+  "automation_prompt",
 ] as const;
 
 export const PROPOSAL_STATUSES = ["pending", "applying", "applied", "discarded"] as const;
@@ -105,6 +106,23 @@ export const PrFeedbackProposalPayload = z.object({
 });
 export type PrFeedbackProposalPayload = z.infer<typeof PrFeedbackProposalPayload>;
 
+/** A replacement for the prompt file of an automation. */
+export const AutomationPromptProposalPayload = z.object({
+  /** The automation the change was asked for; its `prompt_file` names the file. */
+  automationId: z.string(),
+  /** The file, relative to the workspace home (`prompts/<name>.md`). */
+  path: z.string(),
+  /** Every automation reading the file when it was proposed. */
+  automationIds: z.array(z.string()),
+  /** sha256 of the file the change was made against. */
+  baseHash: z.string(),
+  /** Full new file text. */
+  text: z.string(),
+  /** Unified diff against the base. */
+  diff: z.string(),
+});
+export type AutomationPromptProposalPayload = z.infer<typeof AutomationPromptProposalPayload>;
+
 /** What applying a proposal did, shown by `proposals show` and kept as history. */
 export const ProposalResult = z.object({
   summary: z.string(),
@@ -134,14 +152,16 @@ export type Proposal =
   | (ProposalBase & { kind: "workspace_config"; payload: WorkspaceConfigProposalPayload })
   | (ProposalBase & { kind: "task"; payload: TaskProposalPayload })
   | (ProposalBase & { kind: "run_automation"; payload: RunAutomationProposalPayload })
-  | (ProposalBase & { kind: "pr_feedback"; payload: PrFeedbackProposalPayload });
+  | (ProposalBase & { kind: "pr_feedback"; payload: PrFeedbackProposalPayload })
+  | (ProposalBase & { kind: "automation_prompt"; payload: AutomationPromptProposalPayload });
 
 /** Input of {@link ProposalStore.create}. */
 export type NewProposal =
   | { kind: "workspace_config"; payload: WorkspaceConfigProposalPayload; rationale?: string }
   | { kind: "task"; payload: TaskProposalPayload; rationale?: string }
   | { kind: "run_automation"; payload: RunAutomationProposalPayload; rationale?: string }
-  | { kind: "pr_feedback"; payload: PrFeedbackProposalPayload; rationale?: string };
+  | { kind: "pr_feedback"; payload: PrFeedbackProposalPayload; rationale?: string }
+  | { kind: "automation_prompt"; payload: AutomationPromptProposalPayload; rationale?: string };
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS assistant_proposals (
@@ -211,6 +231,8 @@ function parseProposalRow(value: unknown): Proposal {
       return { ...base, kind, payload: RunAutomationProposalPayload.parse(payload) };
     case "pr_feedback":
       return { ...base, kind, payload: PrFeedbackProposalPayload.parse(payload) };
+    case "automation_prompt":
+      return { ...base, kind, payload: AutomationPromptProposalPayload.parse(payload) };
   }
 }
 

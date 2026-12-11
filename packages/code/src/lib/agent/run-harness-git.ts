@@ -19,6 +19,8 @@ import { logHookErrorToFile } from "./plan";
 import type { VerifyConfig } from "./verify";
 import type { ResolvedPipelineStep } from "../task/pipeline-config";
 import type { StackBase } from "../dependencies/gate";
+import { isConfidentialTask } from "../task/confidential";
+import { neutralizeTaskCommits } from "../task/confidential-commits";
 
 /** What the local auto-review loop left behind, for the post-PR log line. */
 export interface AutoReviewOutcome {
@@ -297,6 +299,11 @@ export function createGitHelpers(ctx: FinalizeContext) {
     let attempt = 0;
     while (attempt <= hookRetries) {
       attempt++;
+      // Before every attempt: a hook fix may have added commits of its own.
+      if (taskKey && isConfidentialTask(task)) {
+        const neutral = await neutralizeTaskCommits({ taskKey, baseBranch: ctx.prTargetBranch });
+        if (!neutral.success) return { success: false, result: { message: neutral.error } };
+      }
       const pushResult = await Utils.pushCurrentBranch({
         verbose: runContext.options.verbose,
         ...publishTarget(),

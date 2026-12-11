@@ -163,6 +163,11 @@ export interface PrBodyInput {
    * `[defaults].pr_attribution = false` or `PR_ATTRIBUTION=false`.
    */
   attribution?: boolean;
+  /**
+   * Confidential task: the body names only the task key. The summary, agent
+   * report, and review findings are all left out.
+   */
+  confidential?: boolean;
 }
 
 /**
@@ -405,6 +410,18 @@ export function parseSummary(markdown: string | undefined): ParsedSummary {
   };
 }
 
+/** A body that says nothing about the task beyond its key. */
+function buildConfidentialPrBody({ taskKey, stackedOn, attribution }: PrBodyInput): string {
+  return [
+    stackedOn ? renderStackedOnNote(stackedOn) : "",
+    `Task ${taskKey} is confidential, so its title, description, and implementation ` +
+      "summary are not included here. See the ticket for details.",
+    attribution === false ? "" : `---\n\n${renderPrAttribution(taskKey)}`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
 /**
  * Build the PR body from task metadata and the agent's implementation summary.
  *
@@ -416,6 +433,7 @@ export function parseSummary(markdown: string | undefined): ParsedSummary {
  * @param input - Task identity plus the optional agent summary
  */
 export function buildPrBody(input: PrBodyInput): string {
+  if (input.confidential) return buildConfidentialPrBody(input);
   const {
     taskKey,
     taskSummary,

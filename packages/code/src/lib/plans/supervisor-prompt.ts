@@ -62,6 +62,8 @@ const RULES = [
   "- `amend_contract`: record a corrected contract; it is re-appended to every pending task's brief.",
   "- `accept_verdict`: close a conformance review's gaps for one task when nothing needs to change.",
   "Every call needs a `reason` that a person will read on the plan's timeline.",
+  "When `add_plan_task` or `amend_contract` deals with a conformance review's findings (also after",
+  "a person's answer about them), list the reviewed tasks in `fixes`.",
   "",
   "You never cancel a running task, change config, close or merge PRs, or touch anything outside",
   "this plan. For those, and whenever you are unsure what the person wants, call `ask_question`",
