@@ -93,6 +93,19 @@ const SENSITIVE: FixtureRun[] = [
   { id: 19, key: "PROJ-19" },
   { id: 40, key: "PROJ-40" },
   { id: 41, key: "PROJ-41", description: "**Security issue**\n\nAnyone can read invoices." },
+  // Marked by a heading or a line alone, or a severity with access wording.
+  { id: 43, key: "PROJ-43", description: "## Vulnerability\nAnyone can read files." },
+  { id: 44, key: "PROJ-44", description: "Security: anyone can read invoices." },
+  {
+    id: 45,
+    key: "PROJ-45",
+    description: "Severity: High\nSession tokens never expire after logout.",
+  },
+  {
+    id: 46,
+    key: "PROJ-46",
+    description: "Severity: Critical\nAny user can read other tenants' data without permission.",
+  },
   // A long title, quoted cut short elsewhere.
   {
     id: 42,
@@ -139,6 +152,16 @@ const NUMERIC_QUOTES = [
   '{"text":"{\\"ticketKey\\":\\"45\\"}"}',
   "Password reset tokens stay valid after the…",
   "feature/proj-x-password-reset-tokens-stay-valid-after-the-acc",
+];
+
+/** Text naming an excluded run that is recorded only on that run, or its PR. */
+const RUN_ONLY_QUOTES = [
+  "Admin cookie forgery in gateway",
+  "Tenant isolation broken in search",
+  "Upload endpoint runs arbitrary code",
+  "Gateway trusts forwarded host header",
+  "Stale grants survive role removal",
+  "see https://github.com/acme/app/pull/77",
 ];
 
 const QUOTE =
@@ -287,6 +310,26 @@ prompt = "SECRET-PROMPT"
     `INSERT INTO run_outputs (run_id, kind, ref_key, title, data, created_at)
      VALUES (1, 'tracker_issue', 'PROJ-15', 'Sanitise archive paths', '{}', 1)`,
   );
+  // Each of these is recorded on one excluded run only, and quoted by run 20.
+  db.run("UPDATE run_stages SET detail = ? WHERE run_id = 18", [
+    JSON.stringify({
+      pr: { prTitle: "[Security] Admin cookie forgery in gateway" },
+      report: "SECRET18X",
+    }),
+  ]);
+  addArtifact(db, "tagged-heading", 40, "Report", "# [Security] Tenant isolation broken in search");
+  db.run("UPDATE run_stages SET summary = ? WHERE run_id = 9", [
+    "[Security] Upload endpoint runs arbitrary code",
+  ]);
+  db.run("UPDATE run_stages SET detail = ? WHERE run_id = 2", [
+    JSON.stringify({ pr: { prTitle: "Gateway trusts forwarded host header" } }),
+  ]);
+  addArtifact(db, "finding", 1, "Report", "# Stale grants survive role removal\n\nSECRET1X");
+  RUN_ONLY_QUOTES.forEach((quote, index) =>
+    addArtifact(db, `run-only-${index}`, 20, "Notes", quote),
+  );
+  // A PR of an excluded task, known only through the registry.
+  addPr(db, 77, "PROJ-2");
   addPr(db, 30, "PROJ-3");
   addPr(db, 31, "PROJ-3");
   addPr(db, 200, "PROJ-20");
@@ -307,9 +350,6 @@ prompt = "SECRET-PROMPT"
     if (key.startsWith("local-") || key === "PROJ-15") continue;
     inject(key, `Neutral chore ${key}`, null);
   }
-  db.run("UPDATE run_stages SET detail = ? WHERE run_id = 18", [
-    JSON.stringify({ pr: { prTitle: "[Security] Fix auth hole" }, report: "SECRET18X" }),
-  ]);
   db.run("UPDATE runs SET outcome_reason = 'merged: [Security] Fix token leak' WHERE id = 19");
   addArtifact(db, "heading", 40, "Report", "# [Security] Session fixation in login\n\nSECRET40X");
   NUMERIC_QUOTES.forEach((quote, index) => addArtifact(db, `numeric-${index}`, 20, "Notes", quote));
@@ -393,6 +433,10 @@ describe("copy-workspace security exclusions", () => {
     ["[Security] tag in an artifact heading", 40],
     ["emphasised `Security issue` line", 41],
     ["[Security] tag on a long title", 42],
+    ["`Vulnerability` heading", 43],
+    ["`Security:` line", 44],
+    ["severity with session and token wording", 45],
+    ["severity with tenant and permission wording", 46],
   ])("excludes: %s", (_rule, id) => {
     expect(result.code).toBe(0);
     expect(exportedRunIds(result.to)).not.toContain(id);
@@ -422,7 +466,7 @@ describe("copy-workspace security exclusions", () => {
     expect(output).not.toMatch(/PROJ-1[0-5](?!\d)/i);
     expect(output).not.toMatch(/skips auth|leaks emails|nonce never|archive paths|other users/i);
     expect(output).not.toMatch(/acme\/app\/pull\/3[01](?!\d)/);
-    expect(output).not.toMatch(/PROJ-(?:18|19|4[012])(?!\d)/);
+    expect(output).not.toMatch(/PROJ-(?:18|19|4[0-6])(?!\d)/);
     expect(output).not.toMatch(/ignores the owner|never expires|auth hole|session fixation/i);
     expect(output).not.toMatch(/password.reset.tokens/i);
   });
@@ -453,6 +497,13 @@ describe("copy-workspace security exclusions", () => {
     };
     expect(JSON.parse(stage.detail)).toEqual({ summary: "Wrote a summary" });
     db.close();
+  });
+
+  test("drops another run's quotes of titles and PRs recorded only on excluded runs", () => {
+    const stored = readdirSync(join(result.to, "artifacts"), { recursive: true }).map(String);
+    expect(stored.filter((name) => name.includes("run-only-"))).toEqual([]);
+    const output = everything(result.to);
+    for (const quote of RUN_ONLY_QUOTES) expect(output).not.toContain(quote);
   });
 
   test("drops artifacts quoting a numeric key or a shortened title", () => {

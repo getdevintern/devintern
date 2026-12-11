@@ -4,8 +4,9 @@
  *
  * A run is sensitive when its automation id contains `security`, one of its
  * titles is tagged `[Security]`, its description is marked as a security
- * issue, or the operator names it (`--exclude-run`, `--exclude-task`).
- * The tag also counts in a stage summary, a title in stage detail, the outcome
+ * issue (a classifying line, a `Vulnerability` heading, a `Security:` line, or
+ * a `Severity:` line with security wording), or the operator names it
+ * (`--exclude-run`, `--exclude-task`). The tag also counts in a stage summary, a title in stage detail, the outcome
  * reason, and the opening headings of the run's artifacts.
  *
  * `runs` has no title column, so titles come from the description (frontmatter
@@ -31,13 +32,14 @@ const SECURITY_TAG = /\[\s*security\b[^\]\n]{0,40}\]/i;
 const SEVERITY_LINE =
   /^[\s>*_#|-]*severity(?:[\s*_]*(?:[:|=\u2013\u2014]|-(?=[\s*_])|$)|[\s*_]+(?:is[\s*_]+)?(?:critical|high|medium|moderate|low|[PS][0-4])\b)/im;
 const SECURITY_WORDING =
-  /secur|vulnerab|exploit|attack|malicious|\bCVE-\d|\bCWE-\d|\b(?:XSS|CSRF|SSRF|RCE|IDOR)\b|injection|traversal|escalation|bypass|sandbox escape|(?:secret|credential|token|password|data)s?\b.{0,20}(?:leak|expos|disclos|stolen|theft)|(?:leak|expos|disclos|steal)\w*\b.{0,20}(?:secret|credential|token|password)|unauthori[sz]ed/i;
+  /\bpermissions?\b|\bsessions?\b|\btokens?\b|\b(?:o?auth|authn|authz|authenticat\w*|authori[sz]\w*)\b|\btenants?\b|\bother (?:users?|accounts?|customers?|people|organi[sz]ations?)\b|secur|vulnerab|exploit|attack|malicious|\bCVE-\d|\bCWE-\d|\b(?:XSS|CSRF|SSRF|RCE|IDOR)\b|injection|traversal|escalation|bypass|sandbox escape|(?:secret|credential|token|password|data)s?\b.{0,20}(?:leak|expos|disclos|stolen|theft)|(?:leak|expos|disclos|steal)\w*\b.{0,20}(?:secret|credential|token|password)|unauthori[sz]ed/i;
 /**
  * A line that classifies the whole ticket, e.g. `Type: Security`,
- * `Security issue: ...`, or `## Security issue`.
+ * `Security: ...`, `Security issue: ...`, `## Security issue`, or
+ * `## Vulnerability`.
  */
 const SECURITY_MARKER =
-  /^[\s>*_-]*(?:type|category|labels?|kind|class(?:ification)?)[\s*_]*:.*\b(?:security|vulnerability)\b|^(?:#{1,6}\s*security (?:issue|vulnerability|bug|finding|advisory)\b|[\s>*_-]*security (?:issue|vulnerability|bug|finding|advisory)[\s*_]*:)/im;
+  /^[\s>*_-]*(?:type|category|labels?|kind|class(?:ification)?)[\s*_]*:.*\b(?:security|vulnerability)\b|^#{1,6}[\s*_]*(?:security (?:issue|vulnerability|bug|finding|advisory)|vulnerabilit(?:y|ies))\b|^[\s>*_#-]*security(?: (?:issue|vulnerability|bug|finding|advisory))?[\s*_]*:/im;
 /** The same classification as an emphasised line of its own: `**Security issue**`. */
 const EMPHASISED_MARKER =
   /^[ \t>-]*(\*{1,3}|_{1,3})[ \t]*security (?:issue|vulnerability|bug|finding|advisory)[ \t.!]*\1[ \t.!]*\r?$/im;
@@ -55,6 +57,21 @@ export interface Title {
   text: string;
   /** Recorded as a title, as opposed to guessed from a description's heading or first line. */
   explicit: boolean;
+}
+
+/**
+ * What each `[Security]`-tagged line names: the text after the tag, or before
+ * it when the tag ends the line. A bare tag names nothing.
+ */
+function taggedTitles(value: string): Title[] {
+  return value.split("\n").flatMap((line) => {
+    const tag = SECURITY_TAG.exec(line);
+    if (!tag) return [];
+    const after = line.slice(tag.index + tag[0].length).trim();
+    const named = /[\p{L}\p{N}]/u.test(after) ? after : line.slice(0, tag.index);
+    const title = named.replace(/^[\s#>*_:-]+/, "").trim();
+    return title ? [{ text: title, explicit: true }] : [];
+  });
 }
 
 interface DescriptionTitles {
@@ -117,10 +134,14 @@ interface Run {
   /** Ticket titles recovered from the run's saved prompts and transcripts. */
   promptTitles: string[];
   /**
-   * Stage summaries and detail titles, the outcome reason, artifact titles and
-   * headings: checked for the tag, too generic to search for.
+   * Stage summaries and detail titles, the outcome reason, and artifact titles:
+   * checked for the tag. Only tagged ones are specific enough to search for.
    */
   labels: string[];
+  /** Pull request titles recorded in stage detail. */
+  prTitles: string[];
+  /** Opening headings of the run's artifacts. */
+  headings: string[];
 }
 
 /** A ticket or ad-hoc task another table knows about. */
@@ -153,14 +174,21 @@ function readTickets(db: Database): Ticket[] {
 
 const TITLE_FIELDS = new Set(["title", "prtitle", "summary"]);
 
+interface DetailTitle {
+  /** Lowercased key it was stored under. */
+  field: string;
+  text: string;
+}
+
 /** Strings stored under a title-like key, at any depth of a stage's detail. */
-function detailTitles(value: unknown): string[] {
+function detailTitles(value: unknown): DetailTitle[] {
   if (typeof value !== "object" || value === null) return [];
-  return Object.entries(value).flatMap(([key, entry]) =>
-    typeof entry === "string" && TITLE_FIELDS.has(key.toLowerCase())
-      ? [entry]
-      : detailTitles(entry),
-  );
+  return Object.entries(value).flatMap(([key, entry]) => {
+    const field = key.toLowerCase();
+    return typeof entry === "string" && TITLE_FIELDS.has(field)
+      ? [{ field, text: entry.trim() }]
+      : detailTitles(entry);
+  });
 }
 
 function readRuns(
@@ -168,15 +196,20 @@ function readRuns(
   { canonicalRepo, promptTitles, artifactHeadings }: SensitivityOptions,
 ): Run[] {
   const labels = new Map<unknown, string[]>();
-  const label = (runId: unknown, value: unknown) => {
+  const prTitles = new Map<unknown, string[]>();
+  const add = (map: Map<unknown, string[]>, runId: unknown, value: unknown) => {
     if (!text(value)) return;
-    const list = labels.get(runId) ?? [];
+    const list = map.get(runId) ?? [];
     list.push(text(value));
-    labels.set(runId, list);
+    map.set(runId, list);
   };
+  const label = (runId: unknown, value: unknown) => add(labels, runId, value);
   for (const stage of rows(db, "run_stages")) {
     label(stage.run_id, stage.summary);
-    for (const title of detailTitles(parseObject(stage.detail))) label(stage.run_id, title);
+    for (const title of detailTitles(parseObject(stage.detail))) {
+      label(stage.run_id, title.text);
+      if (title.field === "prtitle") add(prTitles, stage.run_id, title.text);
+    }
   }
   for (const artifact of rows(db, "run_artifacts")) {
     label(artifact.run_id, parseObject(artifact.metadata).title);
@@ -196,11 +229,9 @@ function readRuns(
       automationId: text(row.automation_id),
       description: text(row.task_description),
       promptTitles: promptTitles.get(Number(row.id)) ?? [],
-      labels: [
-        ...(labels.get(row.id) ?? []),
-        ...(artifactHeadings.get(Number(row.id)) ?? []),
-        text(row.outcome_reason),
-      ],
+      labels: [...(labels.get(row.id) ?? []), text(row.outcome_reason)],
+      prTitles: prTitles.get(row.id) ?? [],
+      headings: artifactHeadings.get(Number(row.id)) ?? [],
     };
   });
 }
@@ -210,14 +241,33 @@ const isSensitiveTicket = (ticket: Ticket): boolean =>
   descriptionTitles(ticket.body).headings.some((line) => SECURITY_TAG.test(line)) ||
   isMarkedSecurityIssue(ticket.body);
 
+/** Every line of a run that may carry the tag. */
+const taggableLines = (run: Run): string[] => [
+  ...descriptionTitles(run.description).headings,
+  ...run.promptTitles,
+  ...run.labels,
+  ...run.headings,
+];
+
 function isSensitiveRun(run: Run): boolean {
   return (
     isSecurityAutomation(run.automationId) ||
-    [...descriptionTitles(run.description).headings, ...run.promptTitles, ...run.labels].some(
-      (line) => SECURITY_TAG.test(line),
-    ) ||
+    taggableLines(run).some((line) => SECURITY_TAG.test(line)) ||
     isMarkedSecurityIssue(run.description)
   );
+}
+
+/** Titles by which other output may quote an excluded run. */
+function runTitles(run: Run): Title[] {
+  // A security report's headings name its findings. Other runs' headings are
+  // mostly boilerplate ("Verification report").
+  const findings = isSecurityAutomation(run.automationId) ? run.headings : [];
+  return [
+    ...[...run.promptTitles, ...run.prTitles].map((title) => ({ text: title, explicit: true })),
+    ...descriptionTitles(run.description).titles,
+    ...taggableLines(run).flatMap(taggedTitles),
+    ...findings.map((heading) => ({ text: heading.replace(/^#{1,6}\s+/, ""), explicit: false })),
+  ];
 }
 
 export interface SensitivityOptions {
@@ -428,13 +478,12 @@ export function findSensitiveRuns(db: Database, options: SensitivityOptions): Se
 
   const sensitive = runs.filter((run) => excluded.runIds.has(run.id));
   const related = tickets.filter((ticket) => excluded.anyRepoKeys.has(ticket.key.toLowerCase()));
+  const excludedPrs = prRows.filter((pr) => matchesPr(excluded, canonicalRepo(pr.repo), pr));
   const keys = new Set([
     ...sensitive.flatMap((run) => run.keys),
     ...related.map((ticket) => ticket.key),
     ...options.excludeTasks,
-    ...prRows
-      .filter((pr) => matchesPr(excluded, canonicalRepo(pr.repo), pr))
-      .map((pr) => pr.taskKey),
+    ...excludedPrs.map((pr) => pr.taskKey),
   ]);
   const titled = tickets.filter(
     (ticket) =>
@@ -446,16 +495,16 @@ export function findSensitiveRuns(db: Database, options: SensitivityOptions): Se
     excludesPr: (pr) => matchesPr(excluded, canonicalRepo(pr.repo), pr),
     taskKeys: [...keys].filter(Boolean),
     titles: [
-      ...sensitive.flatMap((run) => [
-        ...run.promptTitles.map((title) => ({ text: title, explicit: true })),
-        ...descriptionTitles(run.description).titles,
-      ]),
+      ...sensitive.flatMap(runTitles),
       ...titled.flatMap((ticket) => [
         { text: ticket.title, explicit: true },
         ...descriptionTitles(ticket.body).titles,
+        ...taggedTitles(ticket.title),
       ]),
     ],
-    prUrls: [...new Set(sensitive.map((run) => run.prUrl).filter(Boolean))],
+    prUrls: [
+      ...new Set([...sensitive.map((run) => run.prUrl), ...excludedPrs.map((pr) => pr.url)]),
+    ].filter(Boolean),
     uncheckedRunIds: new Set([...excluded.runIds].filter((id) => !matched.has(id))),
   };
 }

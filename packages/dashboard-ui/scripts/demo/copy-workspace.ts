@@ -23,12 +23,14 @@
  * transcripts, and pull requests: runs of an automation whose id contains
  * `security`, tasks tagged `[Security]` in a title (tracker ticket titles are
  * read from saved prompts and transcripts), descriptions marked as a security
- * issue (such as a `Severity:` line with security wording), and
+ * issue (such as a `Security:` line, a `Vulnerability` heading, or a
+ * `Severity:` line with security wording), and
  * whatever `--exclude-run <id>` or `--exclude-task <key>` names. So are related
  * runs: same task key or PR in the repository, and runs they delegated. See
  * `sensitive-runs.ts` for the rules. `--keep-run` never brings one back.
  * Other runs' transcripts and artifacts that mention an excluded task key,
- * ticket title (or its first few words), or PR URL are dropped, and those
+ * ticket title (or its first few words), PR title, tagged line, security report
+ * heading, or PR URL are dropped, and those
  * strings are replaced with `[excluded]` everywhere else, except in fixed
  * fields such as status and stage. A task number of four or more digits matches
  * wherever it stands alone; a shorter one only where written as a reference
@@ -316,8 +318,8 @@ for (const row of db
   if (![row.scope, row.metadata, row.publication, body].some((v) => quotes.mentions(v ?? ""))) {
     continue;
   }
-  db.run("DELETE FROM run_artifact_uploads WHERE artifact_id = ?", [row.id]);
-  db.run("DELETE FROM run_artifacts WHERE id = ?", [row.id]);
+  db.run("DELETE FROM run_artifact_uploads WHERE artifact_id = ?", [String(row.id)]);
+  db.run("DELETE FROM run_artifacts WHERE id = ?", [String(row.id)]);
   quoting += 1;
 }
 
