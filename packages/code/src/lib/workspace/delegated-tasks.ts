@@ -12,7 +12,7 @@ import type { DelegatedTaskResult, ReadTaskResultOptions } from "./task-result";
 /** The parts of a {@link DelegatedTaskResult} worth listing. */
 type ShortTaskResult = Pick<
   DelegatedTaskResult,
-  "outcome" | "prUrl" | "prState" | "error" | "verification"
+  "outcome" | "prUrl" | "prState" | "error" | "remainingWork" | "verification"
 >;
 
 /** One listed task. */
@@ -41,6 +41,7 @@ function shortResult(result: DelegatedTaskResult): ShortTaskResult {
     ...(result.prUrl ? { prUrl: result.prUrl } : {}),
     ...(result.prState ? { prState: result.prState } : {}),
     ...(result.error ? { error: result.error } : {}),
+    ...(result.remainingWork ? { remainingWork: result.remainingWork } : {}),
     verification: result.verification,
   };
 }

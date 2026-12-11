@@ -7,8 +7,9 @@
  *   - `npm:<version>` or `npm:latest`: `@getdevintern/code` from the npm
  *     registry, i.e. the release build (license bypass flags ignored).
  *   - `release-tarball:<path>`: a packed release build
- *     (`DEVINTERN_RELEASE_BUILD=1 bun run build`, then `bun pm pack`), checked
- *     like the npm release. For trying release-mode changes before publishing.
+ *     (`DEVINTERN_RELEASE_BUILD=1 bun run build`, then `bun pm pack` or `npm pack`), checked
+ *     like the npm release. npm-release.yml runs this on the tarball it then
+ *     publishes; also for trying release-mode changes locally.
  *
  * Resolves the GitHub fixture repository and token (E2E_GITHUB_REPOSITORY,
  * E2E_GITHUB_TOKEN, or `gh auth token` locally) before any Docker work, so a

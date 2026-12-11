@@ -83,12 +83,22 @@ export interface FailureContext {
   harness?: { name: string; displayName?: string };
   /** Other configured harness names the user could switch to. */
   alternatives?: readonly string[];
+  /** True when devpm itself runs inside an agent's command sandbox. */
+  sandboxed?: boolean;
 }
 
 /** One-line "not signed in" message with the fix. */
 export function describeAuthFailure(failure: AuthFailure, context: FailureContext = {}): string {
   const name = context.harness?.name;
   const label = context.harness?.displayName ?? name ?? "The agent harness";
+  // Claude Code's sandbox hides its own sign-in from the commands it runs, so
+  // logging in cannot help; the calling agent can write the ticket itself.
+  if (context.sandboxed && name === "claude-code") {
+    return (
+      `${label} is not signed in (${failure.reason}): the agent sandbox hides the sign-in from commands, ` +
+      'so logging in will not help. Write the ticket yourself and create it without an agent: devpm --title "<title>" --description "<markdown>".'
+    );
+  }
   const login = name ? LOGIN_COMMANDS[name] : undefined;
   const fix = login ? `Run \`${login}\`, or pass` : "Sign in to it, or pass";
   const others = context.alternatives?.length

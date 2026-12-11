@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RunArtifactRegistry } from "../src/lib/artifacts/registry";
@@ -10,6 +10,11 @@ import {
   describeVerificationFailure,
   verifyImplementation,
 } from "../src/lib/agent/verify";
+import { readBaseBranchFile } from "../src/lib/agent/verify-scope";
+import { parseImplementationOutcome } from "../src/lib/agent/implementation-outcome";
+import { buildPrBody } from "../src/lib/code-host/pr-body";
+import { runContext } from "../src/lib/cli/context";
+import type { ActiveTaskContext } from "../src/lib/cli/context";
 import type { VerifyDependencies } from "../src/lib/agent/verify";
 import { parseReviewFeedback } from "../src/lib/review/auto-review-loop";
 import {
@@ -83,6 +88,7 @@ function deps(verdict = feedback): VerifyDependencies {
         severity === "high" ? item.priority === "high" || item.priority === "critical" : true,
       ),
     readHeadSha: () => "393ffda60123456789abcdef0123456789abcdef",
+    readBaseFile: () => undefined,
   };
 }
 
@@ -110,6 +116,30 @@ describe("verifyImplementation", () => {
     expect(prompts[0]).toContain("final text of your response");
     expect(prompts[0]).toContain("ReportFindings");
     expect(flags).toEqual([true]);
+  });
+
+  test.each([
+    ["default", {}],
+    ["custom", { prompt: "Check the acceptance criteria." }],
+  ])("keeps delivery-only requirements from blocking with %s instructions", async (_, config) => {
+    let sent = "";
+    await verifyImplementation(state(config), {
+      ...deps({ ...feedback, approved: true, items: [] }),
+      runAgent: async (prompt) => {
+        sent = prompt;
+        return "ok";
+      },
+    });
+    expect(sent).toContain("the pull request does not exist yet and is created after verification");
+    expect(sent).toContain("Requirements that can only be met on or after delivery");
+    expect(sent).toContain("Do not report them as high or critical; at most report them as info");
+    expect(sent).toContain("work behind such a requirement as unmet");
+  });
+
+  test("tells the repair agent not to report partial for delivery-only requirements", () => {
+    const prompt = buildRepairPrompt("Implement the feature", feedback);
+    expect(prompt).toContain("The pull request is created after verification");
+    expect(prompt).toContain("do not report the task as partial or blocked because of them");
   });
 
   test("asks only for the JSON verdict when the first reply has none", async () => {
@@ -499,5 +529,168 @@ describe("verifyImplementation", () => {
 
     expect(prompt).toContain("Confidence: low");
     expect(prompt).toContain("Evidence: unproven");
+  });
+});
+
+describe("requirements outside this repository", () => {
+  const AGENTS_MD =
+    "# Overview\nThe marketing site and its server code live in\na separate repository.\n";
+  const claim = {
+    needs: "other-repository",
+    file: "AGENTS.md",
+    quote: "The marketing site and its server code live in a separate repository.",
+  };
+  const elsewhere: ReviewFeedbackItem = {
+    priority: "high",
+    category: "bug",
+    issue: "The pricing page does not show the new plan",
+    suggestion: "Add the plan to the marketing site",
+    outOfRepo: claim,
+  };
+  const inRepo: ReviewFeedbackItem = {
+    priority: "high",
+    category: "bug",
+    issue: "The CLI flag is not implemented",
+    suggestion: "Add the flag",
+  };
+
+  function scopedDeps(items: ReviewFeedbackItem[]): VerifyDependencies {
+    return {
+      ...deps({ summary: "Part of the task is missing", approved: false, items }),
+      readBaseFile: (_branch, path) => (path === "AGENTS.md" ? AGENTS_MD : undefined),
+    };
+  }
+
+  function stateWithReport(): DeliveryState {
+    const run = state({});
+    run.output =
+      "<!-- devintern:summary:start -->\n## Why\nAdd the plan.\n## Verification\nTests pass.\n<!-- devintern:summary:end -->\n";
+    run.briefing = new DeliveryBriefing(run.output, outputDir);
+    return run;
+  }
+
+  afterEach(() => {
+    runContext.activeTaskContext = null;
+  });
+
+  test("passes when every gap is out of repo, and lists the remaining work", async () => {
+    runContext.activeTaskContext = { taskKey: "PROJ-1" } as ActiveTaskContext;
+    const run = stateWithReport();
+    beginRun({ origin: "task", taskKey: "PROJ-VERIFY-SCOPE" });
+    try {
+      expect(await verifyImplementation(run, scopedDeps([elsewhere]))).toBeUndefined();
+      const stage = latestRunStage("verify");
+      expect(stage?.status).toBe("succeeded");
+      expect(JSON.parse(stage!.detail!)).toMatchObject({
+        blocking: 0,
+        remainingWork: ["The pricing page does not show the new plan (needs another repository)"],
+      });
+    } finally {
+      endRun("succeeded", "test cleanup");
+    }
+    expect(run.pendingFeedback).toBeUndefined();
+    expect(runContext.activeTaskContext.hasRemainingWork).toBe(true);
+
+    const report = readFileSync(join(outputDir, "implementation-summary.md"), "utf8");
+    expect(report).toContain("## Remaining work outside this repository");
+    expect(report).not.toContain("Changes after review");
+    expect(parseImplementationOutcome(report)).toMatchObject({ status: "partial" });
+
+    const body = buildPrBody({
+      taskKey: "PROJ-1",
+      taskSummary: "Add the plan",
+      implementationSummary: run.briefing.render(run.output),
+    });
+    expect(body.startsWith("## Remaining work outside this repository")).toBe(true);
+    expect(body).toContain("This task is not fully resolved");
+    expect(body).toContain("The pricing page does not show the new plan");
+    expect(body).toContain("## Why");
+    expect(body).toContain("Tests pass.");
+  });
+
+  test("blocks only on the in-repo gaps of a mixed verdict", async () => {
+    const run = stateWithReport();
+    const result = await verifyImplementation(run, scopedDeps([elsewhere, inRepo]));
+
+    expect(result).toEqual({
+      kind: "repeat",
+      from: "repair",
+      maxRepeats: 3,
+      reason: describeVerificationFailure(
+        { summary: "Part of the task is missing", approved: false, items: [] },
+        [inRepo],
+      ),
+    });
+    expect(run.pendingFeedback?.items).toEqual([inRepo]);
+    const prompt = buildRepairPrompt(
+      "Add the plan",
+      run.pendingFeedback!,
+      run.briefing.remainingWork(),
+    );
+    expect(prompt).toContain("Do not attempt them");
+    expect(prompt).toContain("The pricing page does not show the new plan");
+    expect(prompt).not.toContain("Add the plan to the marketing site");
+  });
+
+  test.each([
+    ["has no out-of-repo claim", undefined],
+    ["cites a file the base branch lacks", { ...claim, file: "docs/new.md" }],
+    ["quotes text the file does not contain", { ...claim, quote: "The CLI lives somewhere else." }],
+    ["quotes too little to show anything", { ...claim, quote: "a separate" }],
+    ["names an unknown kind of work", { ...claim, needs: "later" }],
+  ])("still blocks a missing requirement that %s", async (_, outOfRepo) => {
+    const run = stateWithReport();
+    const result = await verifyImplementation(run, scopedDeps([{ ...inRepo, outOfRepo }]));
+
+    expect(result).toMatchObject({ kind: "repeat" });
+    expect(run.briefing.remainingWork()).toEqual([]);
+    expect(run.briefing.render(run.output)).toBe(run.output);
+  });
+
+  test("drops the remaining work a later round no longer reports", async () => {
+    const run = stateWithReport();
+    await verifyImplementation(run, scopedDeps([elsewhere, inRepo]));
+    await verifyImplementation(run, scopedDeps([]));
+
+    expect(run.briefing.remainingWork()).toEqual([]);
+    expect(readFileSync(join(outputDir, "implementation-summary.md"), "utf8")).not.toContain(
+      "Remaining work",
+    );
+  });
+
+  test("tells the agent what counts as evidence, with custom instructions too", async () => {
+    let sent = "";
+    await verifyImplementation(state({ prompt: "Check the acceptance criteria." }), {
+      ...scopedDeps([]),
+      runAgent: async (prompt) => {
+        sent = prompt;
+        return "ok";
+      },
+    });
+    expect(sent).toContain('"outOfRepo"');
+    expect(sent).toContain("A requirement missing from the diff is not evidence");
+  });
+
+  test("reads evidence from the base branch, not the working tree", () => {
+    const repo = join(outputDir, "repo");
+    const git = (...args: string[]) => {
+      const done = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...args], {
+        cwd: repo,
+      });
+      expect(done.exitCode).toBe(0);
+    };
+    mkdirSync(repo);
+    git("init", "-q");
+    writeFileSync(join(repo, "AGENTS.md"), AGENTS_MD);
+    git("add", "AGENTS.md");
+    git("commit", "-qm", "base", "--no-gpg-sign");
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    writeFileSync(join(repo, "AGENTS.md"), "rewritten by the implementer");
+    writeFileSync(join(repo, "excuse.md"), "added by the implementer");
+
+    expect(readBaseBranchFile("main", "AGENTS.md", repo)).toBe(AGENTS_MD);
+    expect(readBaseBranchFile("origin/main", "./AGENTS.md", repo)).toBe(AGENTS_MD);
+    expect(readBaseBranchFile("main", "excuse.md", repo)).toBeUndefined();
+    expect(readBaseBranchFile("main", "../outside", repo)).toBeUndefined();
   });
 });

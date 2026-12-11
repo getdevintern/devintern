@@ -222,6 +222,7 @@ describe("devintern mcp", () => {
         "clear_harness_limit",
         "delegate_task",
         "enqueue_plan",
+        "get_automation_prompt",
         "get_env_status",
         "get_overview",
         "get_plan",
@@ -241,6 +242,7 @@ describe("devintern mcp", () => {
         "pause_plan",
         "list_proposals",
         "list_runs",
+        "propose_automation_prompt_change",
         "propose_plan",
         "propose_run_automation",
         "propose_task",
@@ -633,7 +635,7 @@ describe("devintern mcp over stdio", () => {
     const init = messages.find((message) => message.id === 1);
     expect(init?.result.serverInfo).toMatchObject({ name: "devintern" });
     const list = messages.find((message) => message.id === 2);
-    expect(list?.result.tools).toHaveLength(39);
+    expect(list?.result.tools).toHaveLength(41);
   });
 });
 

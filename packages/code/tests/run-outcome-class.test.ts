@@ -353,6 +353,7 @@ describe("classifying the current run", () => {
         },
         filterItems: (items) => items,
         readHeadSha: () => undefined,
+        readBaseFile: () => undefined,
       });
       expect(result).toMatchObject({ kind: "halt" });
       // The pipeline then settles the halted run through its generic

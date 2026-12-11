@@ -104,7 +104,7 @@ export interface RunWorkspaceWorkerOptions {
   /** Activate an eligible Worker Pilot after validation, before sources acquire work. */
   beforeAcquirersStart?: () => Promise<void>;
   /** Revalidate paid or trial automation access while the daemon remains alive. */
-  accessCheck?: () => Promise<{ valid: boolean; message: string }>;
+  accessCheck?: () => Promise<{ valid: boolean; message: string; retryable?: boolean }>;
 }
 
 /** Shared durable queues the dashboard and `worker add` write into. */
