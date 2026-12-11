@@ -154,6 +154,7 @@ describe("executeLogin", () => {
     method: "github",
     url: "https://x.supabase.co/auth/v1/authorize?provider=github",
     redirectTo: "http://127.0.0.1:17865/auth/callback",
+    confirmationCode: "BCDF-GHJK",
     expiresAt: "2026-11-26T12:30:00.000Z",
   };
   const writeStdout = (text: string) => {
@@ -166,7 +167,7 @@ describe("executeLogin", () => {
     accessToken: "secret-access",
   };
 
-  test("--no-wait --json prints {url, method, expiresAt, complete} and exits 0", async () => {
+  test("--no-wait --json prints {url, confirmationCode, method, expiresAt, complete} and exits 0", async () => {
     const calls: unknown[] = [];
     const code = await executeLogin(
       { method: "github", noWait: true, json: true, help: false },
@@ -188,6 +189,7 @@ describe("executeLogin", () => {
       version: 1,
       result: "pending",
       url: started.url,
+      confirmationCode: "BCDF-GHJK",
       method: "github",
       expiresAt: started.expiresAt,
       complete: `${CMD} --complete`,
@@ -211,7 +213,7 @@ describe("executeLogin", () => {
     expect(doc.relay).toBeUndefined();
   });
 
-  test("--no-wait text names the URL and the complete command", async () => {
+  test("--no-wait text names the URL, the confirmation code, and the complete command", async () => {
     const code = await executeLogin(
       { method: "github", noWait: true, json: false, help: false },
       config,
@@ -221,6 +223,9 @@ describe("executeLogin", () => {
     expect(code).toBe(0);
     const text = logs.join("\n");
     expect(text).toContain(started.url!);
+    expect(text).toContain(
+      "If the page asks for a code, enter this one (never give it to anyone else):\n  BCDF-GHJK",
+    );
     expect(text).toContain(`${CMD} --complete`);
     expect(text).toContain("It waits until you have signed in");
   });
@@ -466,21 +471,16 @@ describe("worker-pilot helpers", () => {
   });
 
   test("pendingSignInSummary", () => {
-    expect(
-      pendingSignInSummary(
-        { method: "email", email: "me@acme.test", url: "u", redirectTo: "r", expiresAt: "e" },
-        CMD,
-      ),
-    ).toEqual({
+    const base = { url: "u", redirectTo: "r", confirmationCode: "c", expiresAt: "e" };
+    expect(pendingSignInSummary({ ...base, method: "email", email: "me@acme.test" }, CMD)).toEqual({
       url: "u",
+      confirmationCode: "c",
       method: "email",
       expiresAt: "e",
       complete: `${CMD} --complete`,
     });
     expect(
-      pendingSignInSummary({ method: "github", url: "u", redirectTo: "r", expiresAt: "e" }, CMD, {
-        noRelay: true,
-      }).complete,
+      pendingSignInSummary({ ...base, method: "github" }, CMD, { noRelay: true }).complete,
     ).toBe(`${CMD} --complete --no-relay`);
   });
 });

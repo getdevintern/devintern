@@ -25,12 +25,13 @@ Without a tracker account, use [Markdown task files](./markdown-tasks.md): `devi
 
 It writes `[defaults].tracker` and `task_query`, registers the current repository, and saves the tracker credentials to the workspace `.env`. A new workspace gets the same recommended worker settings as the interactive wizard (no CI repair, automatic conflict resolution, task pickup at any hour, no Sentry); an existing workspace keeps its own. `--customize` is for the wizard only. It then checks the credentials and runs the same checks as `worker doctor`: a dry run of the query (0 matches is a warning), repository access, license, agent harness, and sandbox. The text output lists agent CLI and sandbox problems first; the `--json` document is unchanged. It never prompts or opens a browser. With `--sign-in <method>` it starts the Worker Pilot sign-in when one is needed (see [Signing in without a terminal](#signing-in-without-a-terminal)); the `worker login --complete` that finishes it also pairs the relay. With `--start` it installs and starts the [background service](./worker-service.md) when the checks pass, the same as `worker service install`; when only signing in is left, it records that, and the `worker login` that finishes the sign-in (within 30 minutes) installs and starts it. Running `worker init` again without `--start`, or `worker service uninstall`, cancels that request. Without `--start` the service stays a next step.
 
-The shortest headless setup is two commands with a person opening one address in between:
+The shortest headless setup is two commands with a person signing in between them:
 
 ```bash
 devintern worker init --non-interactive --tracker jira --task-query '<query>' \
-  --repo-from-cwd --sign-in github --start --json      # prints signIn.url
-# on the worker host; it waits while a person opens signIn.url and signs in:
+  --repo-from-cwd --sign-in github --start --json      # prints signIn.url and signIn.confirmationCode
+# on the worker host; it waits while a person opens signIn.url and signs in
+# (entering signIn.confirmationCode if the page asks for a code):
 devintern worker login --complete --json   # signs in, pairs the relay, starts the worker
 ```
 
@@ -44,7 +45,7 @@ devintern worker login --complete --json   # signs in, pairs the relay, starts t
 | `--remove-env-file` | off                | Delete the `--env-file` once its values are saved. Never deleted when the command fails |
 | `--create-label`    | off                | Create the `devintern` label if the tracker lacks it (`github`, `gitlab`). Without it, a missing label is only a warning; setup never creates one on its own |
 | `--yes`             | off                | Update an existing `workspace.toml`: only the tracker, query, and repository named by the flags change. Not needed to re-run with the same flags |
-| `--sign-in <method>` | off               | If nobody is signed in, start the sign-in without waiting: `github`, `google`, `x`, or `email`. The output carries the address to open |
+| `--sign-in <method>` | off               | If nobody is signed in, start the sign-in without waiting: `github`, `google`, `x`, or `email`. The output carries the address to open and a [confirmation code](#confirmation-code) |
 | `--start`           | off                | Install and start the background service when the checks pass. When only signing in is left, the completing `worker login` does it. Cannot be combined with `--no-service` |
 | `--no-relay`        | off                | Leave relay pairing out: no `connect` next step, and the completing `worker login` skips pairing |
 | `--json`            | off                | Print one JSON document on stdout instead of text                                                     |
@@ -96,8 +97,8 @@ A signed-in account without an entitlement (for example a Pilot already used), o
   "changed": true,
   "persisted": true,
   "warnings": ["/home/me/devintern.env still holds the credentials; they are saved in /home/me/.devintern/.env now. ..."],
-  "nextSteps": [{ "id": "complete-sign-in", "message": "A person opens the sign-in url ...", "command": "devintern worker login --complete", "url": "https://..." }],
-  "signIn": { "url": "https://...supabase.co/auth/v1/authorize?provider=github&...", "method": "github", "expiresAt": "2026-11-26T12:30:00.000Z", "complete": "devintern worker login --complete" }
+  "nextSteps": [{ "id": "complete-sign-in", "message": "A person opens the sign-in url ... (if the page asks for a code, it is BCDF-GHJK) ...", "command": "devintern worker login --complete", "url": "https://..." }],
+  "signIn": { "url": "https://...supabase.co/auth/v1/authorize?provider=github&...", "confirmationCode": "BCDF-GHJK", "method": "github", "expiresAt": "2026-11-26T12:30:00.000Z", "complete": "devintern worker login --complete" }
 }
 ```
 
@@ -121,14 +122,22 @@ Every `nextSteps` entry has `id`, `message`, and `command`, plus `url` when a pe
 
 ### Signing in without a terminal
 
-The Worker Pilot belongs to your DevIntern account, so the worker host needs a sign-in even when nobody sits at it. Start it with `--no-wait`, open the printed address in any browser (on your laptop or phone), and finish on the worker host:
+The Worker Pilot belongs to your DevIntern account, so the worker host needs a sign-in even when nobody sits at it. Start it with `--no-wait`, open the printed address in any browser (on your laptop or phone), sign in, and finish on the worker host. If the page asks for a code, enter the [confirmation code](#confirmation-code):
 
 ```bash
 devintern worker login github --no-wait          # or google, x, email; add --json for a document
 devintern worker login --complete                # waits until you have signed in in the browser
 ```
 
-After you sign in, the browser lands on a devintern.com page that says you're signed in, and `--complete` picks the sign-in up from there. It waits up to 10 minutes; run it again to keep waiting. The sign-in finishes only on the host that started it, and it expires after 30 minutes. If the worker host cannot reach devintern.com, pass the address the browser landed on instead: `devintern worker login --complete '<address>'`. `worker init --non-interactive --sign-in <method>` runs the first step for you. Running the first step again while a sign-in for the same method is waiting (with more than 5 minutes left) prints the same address again (`"reused": true`), so an address you already shared keeps working. With `--json`, `worker login` prints `{"result": "pending", "url", "method", "expiresAt", "complete"}`, `{"result": "signed_in", "user"}`, or `{"result": "failure", "error"}`.
+After you sign in, the browser lands on a devintern.com page that says you're signed in, and `--complete` picks the sign-in up from there. It waits up to 10 minutes; run it again to keep waiting. The sign-in finishes only on the host that started it, and it expires after 30 minutes. If the worker host cannot reach devintern.com, pass the address the browser landed on instead: `devintern worker login --complete '<address>'`. `worker init --non-interactive --sign-in <method>` runs the first step for you. Running the first step again while a sign-in for the same method is waiting (with more than 5 minutes left) prints the same address and code again (`"reused": true`), so an address you already shared keeps working. With `--json`, `worker login` prints `{"result": "pending", "url", "confirmationCode", "method", "expiresAt", "complete"}`, `{"result": "signed_in", "user"}`, or `{"result": "failure", "error"}`.
+
+#### Confirmation code
+
+Every sign-in from the CLI (`login`, `worker login`, `worker init`, and `devpm login`) prints a code such as `BCDF-GHJK` with the sign-in address. If the page asks for a code, enter that one. The browser can be on another device.
+
+Enter only a code from a sign-in you just started yourself. Never enter a code someone sent you, and never share yours.
+
+If your CLI prints no code, update it and sign in again: `bun install -g @getdevintern/code@latest` for `devintern`, `bun install -g @getdevintern/pm@latest` for `devpm`.
 
 Once signed in, `worker login` pairs the workspace with the [relay](./relay.md), the same as `devintern worker connect --no-wait`: it never waits for the GitHub App approval. A `--no-wait` login while a session already exists pairs with that session too. When a `worker init --non-interactive --start` was waiting for the sign-in, the completed login then installs and starts the background service, the same as `worker service install`. Pass `--no-relay` to skip pairing. The JSON document gains `relay` (the `worker connect --json` document, or `{"result": "skipped", "code": "no_relay" | "no_relay_sources"}`), `service` (the `worker service install --json` document, when the service was started), and `nextSteps` (for example the GitHub App address to approve, then `devintern worker connect github --status --json`). The sign-in result does not depend on them: a relay or service problem still exits 0 with `result: "signed_in"`.
 

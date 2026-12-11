@@ -59,7 +59,13 @@ export interface WorkerInitReport {
     hint?: string;
   }>;
   nextSteps: Array<{ id: string; message: string; command: string }>;
-  signIn?: { url: string | null; method: string; expiresAt: string; complete: string };
+  signIn?: {
+    url: string | null;
+    confirmationCode: string;
+    method: string;
+    expiresAt: string;
+    complete: string;
+  };
   /** `--start`: what happened to the background service. */
   start?: { result: "installed" | "after_sign_in" | "not_ready" | "failed" };
   /** `--start`: the embedded `devintern.worker-service` document. */

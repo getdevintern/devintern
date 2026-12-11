@@ -15,7 +15,6 @@ import { uploadSelectedArtifacts } from "../artifacts/upload";
 import { RunArtifactRegistry } from "../artifacts/registry";
 import { buildArtifactComment } from "../artifacts/publication";
 import { resolveOutputDir } from "../config/output-dir";
-import { getTodoStatusForProject, resolveProjectKey } from "../config/project-settings";
 import {
   filterByPriority,
   getPRDiff,
@@ -24,7 +23,6 @@ import {
   runAutoReviewLoop,
 } from "../review/auto-review-loop";
 import { autoReviewStage, formatOpenReviewFindings } from "../review/auto-review-result";
-import { recordIncompleteAttempt } from "../state/retry-state";
 import { noteRunFailure, recordRunStage } from "../state/run-recorder";
 import {
   failureFromError,
@@ -63,6 +61,10 @@ import {
 import { DeliveryBriefing } from "./delivery-summary";
 import { resolveRunIdentity } from "../task/run-identity";
 import { describeMissingStackBase, ensureStackBase } from "./stack-base-guard";
+import { isConfidentialTask } from "../task/confidential";
+import { neutralizeTaskCommits } from "../task/confidential-commits";
+import { confidentialPushHold } from "./confidential-push-hold";
+import { reportPipelineHalt } from "./pipeline-halt-report";
 import type { RunStackDeps } from "../dependencies/stack-run";
 import { recordDeliveredHead } from "./run-delivery-head";
 import { postDeliverySummary, willPostTicketComment } from "./run-delivery-summary-comment";
@@ -104,6 +106,7 @@ async function commitWithHookRetry(ctx: FinalizeContext, taskKey: string, taskSu
     const result = await Utils.commitChanges(taskKey, taskSummary, {
       verbose: runContext.options.verbose,
       author: ctx.gitAuthor,
+      confidential: isConfidentialTask(ctx.task),
     });
     if (result.success) {
       console.log(`✅ ${result.message}`);
@@ -229,6 +232,7 @@ async function implementPlan(
   const result = await Utils.commitChanges(taskKey, taskSummary, {
     verbose: runContext.options.verbose,
     author: ctx.gitAuthor,
+    confidential: isConfidentialTask(ctx.task),
   });
   if (result.success) {
     console.log(`✅ ${result.message}`);
@@ -325,8 +329,19 @@ function acceptReportedNoChangeOutcome(state: DeliveryState): boolean {
   return true;
 }
 
-/** Commit the implementation, including the existing plan-only retry. */
+/**
+ * Commit the implementation, including the existing plan-only retry. A
+ * confidential task's commits, including any the agent made itself, are left
+ * with neutral messages.
+ */
 export async function commitImplementation(state: DeliveryState): Promise<boolean> {
+  if (!(await commitImplementationChanges(state))) return false;
+  const { taskKey, task, prTargetBranch } = state.context;
+  if (!(taskKey && isConfidentialTask(task))) return true;
+  return (await neutralizeTaskCommits({ taskKey, baseBranch: prTargetBranch })).success;
+}
+
+async function commitImplementationChanges(state: DeliveryState): Promise<boolean> {
   const ctx = state.context;
   const { taskKey, taskSummary } = ctx;
   if (!(ctx.enableGit && taskKey && taskSummary)) return false;
@@ -491,6 +506,8 @@ export async function reviewImplementation(
 async function prepareArtifactPublication(
   state: DeliveryState,
 ): Promise<ReturnType<typeof buildArtifactComment>> {
+  // Evidence (summaries, review output) quotes the ticket.
+  if (isConfidentialTask(state.context.task)) return undefined;
   try {
     const failures = new Map<string, string>();
     const urls =
@@ -553,6 +570,13 @@ export async function publishImplementation(state: DeliveryState): Promise<TaskS
   const { taskKey, taskSummary } = ctx;
   if (!(ctx.enableGit && taskKey && taskSummary)) return;
   if (ctx.createPr && ctx.task) {
+    const held = await confidentialPushHold(ctx.task, state.output);
+    if (held) {
+      noteRunFailure({ outcomeClass: "agent", stage: "publish", cause: held });
+      await reportPipelineHalt(state, held);
+      // Not a rejection: the run settles as escalated, which keeps the work.
+      return { kind: "halt", haltKind: "noop", reason: held };
+    }
     await reportAgentSessionOpeningPullRequest();
     if (!state.hookValidated) {
       console.log("\n🔍 Validating pre-push hook locally (before pushing)...");
@@ -601,7 +625,7 @@ async function repairImplementation(state: DeliveryState) {
     return { kind: "halt" as const, reason: "Implementation repair is unavailable" };
   }
   const result = await state.context.runRepair(
-    buildRepairPrompt(state.context.taskContent, feedback),
+    buildRepairPrompt(state.context.taskContent, feedback, state.briefing.remainingWork()),
     harnessRoundLabel("verify fix", currentAgentRound(state, "verify")),
   );
   if (result.kind === "halted") {
@@ -612,52 +636,6 @@ async function repairImplementation(state: DeliveryState) {
     return { kind: "halt" as const, reason: "Verification repairs were not committed" };
   }
   return;
-}
-
-async function reportPipelineHalt(
-  state: DeliveryState,
-  reason: string,
-  options: { countAttempt?: boolean } = {},
-): Promise<void> {
-  // The shutdown handler already reported this; a second report would contradict it.
-  if (isShuttingDown()) {
-    console.log(`⚠️  Pipeline halted during shutdown: ${reason}`);
-    return;
-  }
-  if (runContext.activeTaskContext) runContext.activeTaskContext.deliveryHalt = reason; // survives a failed file write
-  const ctx = state.context;
-  const { taskKey, tracker, task } = ctx;
-  const report = `Pipeline stopped: ${reason}\n\n${state.output}`;
-  if (taskKey) {
-    try {
-      const taskDir = join(resolveOutputDir(), taskKey.toLowerCase());
-      writeFileSync(join(taskDir, "implementation-summary-incomplete.md"), report, "utf8");
-    } catch (error) {
-      console.warn(`⚠️  Failed to save incomplete verification summary: ${error}`);
-    }
-  }
-  if (!(taskKey && tracker && task && !ctx.skipComments)) return;
-  try {
-    await tracker.postIncompleteImplementationComment(taskKey, report, ctx.taskSummary);
-    // A stacked base that closed is not the agent failing the task, so it
-    // does not count against the retry gate.
-    if (options.countAttempt !== false)
-      recordIncompleteAttempt(
-        taskKey,
-        process.env.TASK_TRACKER || "jira",
-        tracker.extractDescriptionText(task),
-      );
-  } catch (error) {
-    console.warn(`⚠️  Failed to post verification failure: ${error}`);
-  }
-  const todoStatus = getTodoStatusForProject(resolveProjectKey(taskKey, task), ctx.projectSettings);
-  if (todoStatus?.trim()) {
-    try {
-      await tracker.transitionStatus(taskKey, todoStatus.trim());
-    } catch (error) {
-      console.warn(`⚠️  Failed to move ${taskKey} back to '${todoStatus}': ${error}`);
-    }
-  }
 }
 
 const commitStep: TaskStep<DeliveryState> = {

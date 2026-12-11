@@ -199,7 +199,8 @@ function describeTarget(input: TargetDocumentInput): ConnectTargetJson {
           id: "sign-in",
           message:
             `Sign in first, then run connect again. The command prints a sign-in url for a person ` +
-            `to open and the --complete command to finish on this host. Other methods: ${OTHER_LOGIN_METHODS}`,
+            `to open, a confirmation code to enter if the page asks, and the --complete command to ` +
+            `finish on this host. Other methods: ${OTHER_LOGIN_METHODS}`,
           command: `devintern worker login${input.workspaceSuffix} github --no-wait --json`,
         },
       ],

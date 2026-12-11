@@ -459,7 +459,7 @@ function hasRelayRemote(remotes: readonly (string | undefined)[], env: Env): boo
 
 /** The step that finishes a started sign-in; on a failed run it is told to wait for the fixes. */
 function completeSignInStep(
-  signIn: { complete: string; url?: string | null },
+  signIn: { complete: string; confirmationCode: string; url?: string | null },
   afterSignIn: readonly string[],
   failed: boolean,
 ): InitNextStep {
@@ -468,7 +468,8 @@ function completeSignInStep(
   return {
     id: "complete-sign-in",
     message:
-      `${lead} opens the sign-in url in any browser and signs in${run} on this host ` +
+      `${lead} opens the sign-in url in any browser and signs in (if the page asks for a ` +
+      `code, it is ${signIn.confirmationCode})${run} on this host ` +
       "to wait for that and finish the sign-in" +
       (afterSignIn.length > 0 ? `. It also ${afterSignIn.join(" and ")}` : ""),
     command: signIn.complete,

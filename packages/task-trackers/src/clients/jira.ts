@@ -12,16 +12,19 @@
  * - Get project: https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-projects/#api-rest-api-3-project-projectidorkey-get
  */
 
-import { fetchWithPinnedAuth } from "./fetch-with-pinned-auth.ts";
 import { createHash } from "node:crypto";
 import type { PullRequestLink } from "./pull-request-link.ts";
 import { extractTextFromADF } from "@devintern/text-formatter";
-import { writeFileSync, mkdirSync, readFileSync } from "fs";
-import path from "path";
-import { fetchWithRetry } from "@devintern/utils";
-import { sanitizeDomain } from "../config/load-tracker-config.ts";
 import { textToADF } from "./jira-adf.ts";
-import { mimeTypeFromFilename } from "./mime.ts";
+import {
+  downloadAttachment,
+  downloadAttachmentList,
+  downloadAttachmentsFromContent,
+  uploadAttachment,
+} from "./jira-attachments.ts";
+import type { JiraAttachment } from "./jira-attachments.ts";
+import { JiraConnection } from "./jira-connection.ts";
+import type { JiraClientConfig } from "./jira-connection.ts";
 import {
   discoverStoryPointsField,
   findEstimationComment,
@@ -30,6 +33,9 @@ import {
   updateStoryPoints,
 } from "./jira-estimation.ts";
 import type { JiraEstimationResult } from "./jira-estimation.ts";
+
+export type { JiraAttachment } from "./jira-attachments.ts";
+export type { JiraClientConfig } from "./jira-connection.ts";
 
 /**
  * Fields requested on enhanced JQL search (`GET /rest/api/3/search/jql`).
@@ -51,25 +57,6 @@ export const JIRA_SEARCH_ISSUE_FIELDS = [
   "components",
   "fixVersions",
 ] as const;
-
-/**
- * A failed Jira REST API response.
- *
- * A 404 means the issue (or project) does not exist or the configured account
- * cannot see it: a wrong key or missing permission on the user's side, not a
- * DevIntern defect, so it opts out of error tracking.
- */
-class JiraApiError extends Error {
-  readonly status: number;
-  readonly reportToErrorTracking: boolean;
-
-  constructor(status: number, statusText: string, body: string) {
-    super(`JIRA API Error: ${status} ${statusText} - ${body}`);
-    this.name = "JiraApiError";
-    this.status = status;
-    this.reportToErrorTracking = status !== 404;
-  }
-}
 
 export interface JiraStory {
   key: string;
@@ -105,17 +92,6 @@ export interface JiraProject {
   projectTypeKey: string;
 }
 
-export interface JiraAttachment {
-  id: string;
-  filename: string;
-  size: number;
-  mimeType: string;
-  content: string;
-  thumbnail?: string;
-  created: string;
-  author: { displayName: string };
-}
-
 export interface JiraComment {
   id: string;
   body?: unknown;
@@ -125,53 +101,17 @@ export interface JiraComment {
   updated: string;
 }
 
-export type JiraClientConfig =
-  | {
-      domain: string;
-      email: string;
-      apiToken: string;
-      defaultProjectKey: string;
-      verbose?: boolean;
-    }
-  | {
-      baseUrl: string;
-      email: string;
-      apiToken: string;
-      defaultProjectKey?: string;
-      verbose?: boolean;
-    }
-  | {
-      /** OAuth 2.0 (3LO): bearer token against the `api.atlassian.com` gateway. */
-      getAccessToken: () => Promise<string>;
-      cloudId: string;
-      /** Site URL, used for browse links (not for API calls). */
-      siteUrl: string;
-      defaultProjectKey?: string;
-      verbose?: boolean;
-    };
-
-/** Gateway Jira Cloud OAuth tokens are valid on. */
-const ATLASSIAN_API_GATEWAY = "https://api.atlassian.com/ex/jira";
-
-type BasicJiraConfig = {
-  baseUrl: string;
-  email: string;
-  apiToken: string;
-  defaultProjectKey?: string;
-  verbose?: boolean;
-};
+/** Config for the deprecated positional `(baseUrl, email, apiToken)` constructor. */
+function legacyConfig(baseUrl: string, email?: string, apiToken?: string): JiraClientConfig {
+  if (!email || !apiToken) {
+    throw new Error("JiraClient requires baseUrl, email, and apiToken");
+  }
+  return { baseUrl, email, apiToken };
+}
 
 export class JiraClient {
-  private siteUrl!: string;
-  /** Origin that API paths are appended to: the site (basic) or the OAuth gateway. */
-  private requestBase!: string;
-  private apiBaseUrl!: string;
-  private domain!: string;
-  private email = "";
-  private apiToken = "";
-  private getAccessToken?: () => Promise<string>;
-  private defaultProjectKey?: string;
-  verbose!: boolean;
+  private readonly connection: JiraConnection;
+  private readonly defaultProjectKey?: string;
   private issueTypesCacheByProject = new Map<string, JiraIssueType[]>();
   private projectsCache: JiraProject[] | null = null;
 
@@ -190,63 +130,30 @@ export class JiraClient {
   constructor(baseUrl: string, email: string, apiToken: string);
   constructor(config: JiraClientConfig);
   constructor(configOrBaseUrl: JiraClientConfig | string, email?: string, apiToken?: string) {
-    if (typeof configOrBaseUrl === "string") {
-      if (!email || !apiToken) {
-        throw new Error("JiraClient requires baseUrl, email, and apiToken");
-      }
-      this.applyConfig({ baseUrl: configOrBaseUrl, email, apiToken });
-      return;
-    }
-
-    if ("getAccessToken" in configOrBaseUrl) {
-      this.applyOAuthConfig(configOrBaseUrl);
-      return;
-    }
-
-    if ("domain" in configOrBaseUrl) {
-      const domain = sanitizeDomain(configOrBaseUrl.domain);
-      this.applyConfig({
-        baseUrl: `https://${domain}`,
-        email: configOrBaseUrl.email,
-        apiToken: configOrBaseUrl.apiToken,
-        defaultProjectKey: configOrBaseUrl.defaultProjectKey,
-        verbose: configOrBaseUrl.verbose,
-      });
-      return;
-    }
-
-    this.applyConfig(configOrBaseUrl);
+    const config =
+      typeof configOrBaseUrl === "string"
+        ? legacyConfig(configOrBaseUrl, email, apiToken)
+        : configOrBaseUrl;
+    this.connection = new JiraConnection(config);
+    this.defaultProjectKey = config.defaultProjectKey;
   }
 
-  private applyOAuthConfig(config: Extract<JiraClientConfig, { getAccessToken: unknown }>): void {
-    if (!config.cloudId) throw new Error("cloudId is required for Jira OAuth");
-    this.siteUrl = config.siteUrl.replace(/\/$/, "");
-    this.domain = this.siteUrl.replace(/^https?:\/\//, "");
-    this.requestBase = `${ATLASSIAN_API_GATEWAY}/${encodeURIComponent(config.cloudId)}`;
-    this.apiBaseUrl = `${this.requestBase}/rest/api/3`;
-    this.getAccessToken = config.getAccessToken;
-    this.defaultProjectKey = config.defaultProjectKey;
-    this.verbose = config.verbose ?? false;
+  /** Whether requests and operations log diagnostics to the console. */
+  get verbose(): boolean {
+    return this.connection.verbose;
   }
 
-  private applyConfig(config: BasicJiraConfig): void {
-    this.siteUrl = config.baseUrl.replace(/\/$/, "");
-    this.domain = this.siteUrl.replace(/^https?:\/\//, "");
-    this.requestBase = this.siteUrl;
-    this.apiBaseUrl = `${this.siteUrl}/rest/api/3`;
-    this.email = config.email;
-    this.apiToken = config.apiToken;
-    this.defaultProjectKey = config.defaultProjectKey;
-    this.verbose = config.verbose ?? false;
-
-    if (!this.apiToken || this.apiToken.length === 0) {
-      throw new Error("API token is required");
-    }
+  set verbose(value: boolean) {
+    this.connection.verbose = value;
   }
 
   /** Site origin URL (e.g. `https://company.atlassian.net`). */
   get baseUrl(): string {
-    return this.siteUrl;
+    return this.connection.siteUrl;
+  }
+
+  private get siteUrl(): string {
+    return this.connection.siteUrl;
   }
 
   /**
@@ -259,53 +166,7 @@ export class JiraClient {
    * @throws When the API returns an error or JSON parsing fails
    */
   async jiraApiCall(method: string, url: string, body?: any): Promise<any> {
-    const fullUrl = `${this.requestBase}${url}`;
-    const authHeader = await this.getAuthHeader();
-    if (this.verbose) {
-      console.log(`🌐 JIRA API Call: ${method} ${fullUrl}`);
-    }
-
-    const response = await fetchWithRetry(
-      fullUrl,
-      {
-        method: method,
-        body: body ? Buffer.from(JSON.stringify(body), "utf-8") : undefined,
-        headers: {
-          "Content-Type": "application/json; charset=utf-8",
-          Authorization: authHeader,
-        },
-      },
-      { verbose: this.verbose },
-    );
-
-    if (!response.ok) {
-      const errorText = await response.text();
-      if (this.verbose) {
-        console.log(`❌ JIRA API Error: ${response.status} ${response.statusText}`);
-        console.log(`   Error details: ${errorText}`);
-      }
-      throw new JiraApiError(response.status, response.statusText, errorText);
-    }
-
-    if (response.status === 204) {
-      if (this.verbose) {
-        console.log(`📄 Received 204 No Content response for ${url}`);
-      }
-      return null;
-    }
-
-    try {
-      const jsonResponse = await response.json();
-      if (this.verbose) {
-        console.log(`📄 Successfully parsed JSON response for ${url}`);
-      }
-      return jsonResponse;
-    } catch (jsonError) {
-      if (this.verbose) {
-        console.error(`❌ Failed to parse JSON response for ${url}: ${jsonError}`);
-      }
-      throw new Error(`Failed to parse JSON response: ${jsonError}`);
-    }
+    return this.connection.request(method, url, body);
   }
 
   /**
@@ -370,7 +231,7 @@ export class JiraClient {
     if (this.verbose) {
       console.log(`🔍 Attempting to fetch issue: ${issueKey}`);
       console.log(`📡 JIRA Base URL: ${this.baseUrl}`);
-      console.log(this.getAccessToken ? "🔐 Auth: OAuth" : `👤 JIRA Email: ${this.email}`);
+      console.log(this.connection.describeAuth());
     }
 
     // Test authentication by making a simple request first
@@ -510,31 +371,7 @@ export class JiraClient {
     filePath: string,
     options?: { filename?: string; mimeType?: string },
   ): Promise<void> {
-    const filename = options?.filename || path.basename(filePath);
-    const mimeType = options?.mimeType || mimeTypeFromFilename(filename);
-    const bytes = new Uint8Array(readFileSync(filePath));
-    const form = new FormData();
-    form.append("file", new Blob([bytes], { type: mimeType }), filename);
-
-    const response = await fetchWithRetry(
-      `${this.apiBaseUrl}/issue/${encodeURIComponent(issueKey)}/attachments`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: await this.getAuthHeader(),
-          "X-Atlassian-Token": "no-check",
-          Accept: "application/json",
-        },
-        body: form,
-      },
-    );
-
-    if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(
-        `Failed to upload attachment to ${issueKey}: ${response.status} ${errorText}`,
-      );
-    }
+    return uploadAttachment(this.connection, issueKey, filePath, options);
   }
 
   /**
@@ -546,39 +383,7 @@ export class JiraClient {
    * @throws When download or write fails
    */
   async downloadAttachment(attachment: JiraAttachment, outputDir: string): Promise<string> {
-    try {
-      if (this.verbose) {
-        console.log(`📎 Downloading attachment: ${attachment.filename}...`);
-      }
-
-      // Create attachments directory if it doesn't exist
-      mkdirSync(outputDir, { recursive: true });
-
-      // Sanitize filename to avoid path traversal and filesystem issues
-      const sanitizedFilename = attachment.filename.replace(/[^a-zA-Z0-9._-]/g, "_");
-      const localPath = path.join(outputDir, sanitizedFilename);
-
-      // Download the attachment content
-      const response = await this.fetchFromSite(attachment.content);
-
-      if (!response.ok) {
-        throw new Error(`Failed to download attachment: ${response.status} ${response.statusText}`);
-      }
-
-      // Save to local file
-      const buffer = await response.arrayBuffer();
-      writeFileSync(localPath, Buffer.from(buffer));
-
-      if (this.verbose) {
-        console.log(`✅ Downloaded attachment to: ${localPath}`);
-      }
-      return localPath;
-    } catch (error) {
-      if (this.verbose) {
-        console.warn(`Failed to download attachment ${attachment.filename}: ${error}`);
-      }
-      throw error;
-    }
+    return downloadAttachment(this.connection, attachment, outputDir);
   }
 
   /**
@@ -592,46 +397,15 @@ export class JiraClient {
     issueKey: string,
     outputDir: string,
   ): Promise<Map<string, string>> {
-    const attachmentMap = new Map<string, string>();
-
     try {
       const attachments = await this.getIssueAttachments(issueKey);
-
-      if (attachments.length === 0) {
-        if (this.verbose) {
-          console.log(`📎 No attachments found for ${issueKey}`);
-        }
-        return attachmentMap;
-      }
-
-      if (this.verbose) {
-        console.log(`📎 Found ${attachments.length} attachments for ${issueKey}`);
-      }
-
-      for (const attachment of attachments) {
-        try {
-          const localPath = await this.downloadAttachment(attachment, outputDir);
-          // Map original content URL to local path
-          attachmentMap.set(attachment.content, localPath);
-        } catch (error) {
-          if (this.verbose) {
-            console.warn(`Skipping attachment ${attachment.filename}: ${error}`);
-          }
-        }
-      }
-
-      if (this.verbose) {
-        console.log(
-          `✅ Downloaded ${attachmentMap.size}/${attachments.length} attachments for ${issueKey}`,
-        );
-      }
+      return await downloadAttachmentList(this.connection, issueKey, attachments, outputDir);
     } catch (error) {
       if (this.verbose) {
         console.warn(`Failed to download attachments for ${issueKey}: ${error}`);
       }
+      return new Map<string, string>();
     }
-
-    return attachmentMap;
   }
 
   /**
@@ -646,130 +420,7 @@ export class JiraClient {
     outputDir: string,
     existingMap?: Map<string, string>,
   ): Promise<Map<string, string>> {
-    const attachmentMap = existingMap || new Map<string, string>();
-
-    // Extract JIRA attachment URLs from HTML content
-    // Pattern: /rest/api/[2|3]/attachment/content/[id] or full URLs
-    const attachmentUrlPattern =
-      /(?:https?:\/\/[^/\s]+)?\/rest\/api\/[23]\/attachment\/content\/(\d+)/g;
-    const urls = new Set<string>();
-
-    let match;
-    while ((match = attachmentUrlPattern.exec(htmlContent)) !== null) {
-      const fullUrl = match[0].startsWith("http") ? match[0] : `${this.baseUrl}${match[0]}`;
-      urls.add(fullUrl);
-    }
-
-    if (urls.size === 0) {
-      return attachmentMap;
-    }
-
-    if (this.verbose) {
-      console.log(`📎 Found ${urls.size} attachment URLs in content`);
-    }
-
-    for (const url of urls) {
-      // Skip if already downloaded
-      if (attachmentMap.has(url)) {
-        continue;
-      }
-
-      try {
-        // Extract attachment ID and create a temporary attachment object
-        const idMatch = url.match(/\/attachment\/content\/(\d+)/);
-        if (!idMatch) continue;
-
-        const attachmentId = idMatch[1];
-        if (!attachmentId) continue;
-
-        // Fetch attachment metadata first to get filename
-        const metadataUrl = url.replace("/content/", "/");
-        const metadataResponse = await this.fetchFromSite(metadataUrl);
-
-        if (!metadataResponse.ok) {
-          if (this.verbose) {
-            console.warn(`Failed to fetch attachment metadata for ${attachmentId}`);
-          }
-          continue;
-        }
-
-        const metadata = (await metadataResponse.json()) as any;
-
-        // Create a fake attachment object for download
-        const fakeAttachment = {
-          id: attachmentId,
-          filename: metadata.filename || `attachment-${attachmentId}`,
-          content: url,
-          size: metadata.size || 0,
-          mimeType: metadata.mimeType || "application/octet-stream",
-          created: metadata.created || new Date().toISOString(),
-          author: metadata.author || { displayName: "Unknown" },
-        };
-
-        const localPath = await this.downloadAttachment(fakeAttachment, outputDir);
-        attachmentMap.set(url, localPath);
-
-        if (this.verbose) {
-          console.log(`✅ Downloaded embedded attachment: ${metadata.filename}`);
-        }
-      } catch (error) {
-        if (this.verbose) {
-          console.warn(`Failed to download attachment from ${url}: ${error}`);
-        }
-      }
-    }
-
-    return attachmentMap;
-  }
-
-  /**
-   * In OAuth mode, point a site URL (`https://acme.atlassian.net/rest/...`)
-   * at the gateway, where the bearer token is valid. Other URLs pass through.
-   */
-  private toApiUrl(url: string): string {
-    if (this.getAccessToken && url.startsWith(`${this.siteUrl}/`)) {
-      return `${this.requestBase}${url.slice(this.siteUrl.length)}`;
-    }
-    return url;
-  }
-
-  /**
-   * Fetch an attachment URL. These can come from user-written content, so
-   * credentials only go to the configured site, or in OAuth mode to this
-   * site's path on the gateway; redirects elsewhere (the media CDN) are
-   * followed without them.
-   *
-   * @throws When the URL is not on the Jira site.
-   */
-  private async fetchFromSite(url: string): Promise<Response> {
-    const base = new URL(this.requestBase);
-    // The gateway origin is shared by every Jira site, so OAuth also pins the cloud ID path.
-    const isTrusted = (target: URL) =>
-      target.origin === base.origin &&
-      (!this.getAccessToken || target.pathname.startsWith(`${base.pathname}/`));
-    const apiUrl = this.toApiUrl(url);
-    if (!isTrusted(new URL(apiUrl))) {
-      throw new Error("Refusing to download an attachment from outside the Jira site");
-    }
-    return fetchWithPinnedAuth(
-      apiUrl,
-      { Authorization: await this.getAuthHeader() },
-      isTrusted,
-      fetchWithRetry,
-    );
-  }
-
-  /**
-   * Build the Authorization header for JIRA API calls: a bearer token in OAuth
-   * mode (refreshed by the accessor when due), HTTP Basic otherwise.
-   */
-  protected async getAuthHeader(): Promise<string> {
-    if (this.getAccessToken) return `Bearer ${await this.getAccessToken()}`;
-    if (this.apiToken.includes(":")) {
-      return `Basic ${Buffer.from(this.apiToken).toString("base64")}`;
-    } else {
-      return `Basic ${Buffer.from(`${this.email}:${this.apiToken}`).toString("base64")}`;
-    }
+    return downloadAttachmentsFromContent(this.connection, htmlContent, outputDir, existingMap);
   }
 
   /**

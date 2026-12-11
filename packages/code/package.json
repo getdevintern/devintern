@@ -1,6 +1,6 @@
 {
   "name": "@getdevintern/code",
-  "version": "2.46.0",
+  "version": "2.47.0",
   "mcpName": "io.github.getdevintern/devintern",
   "description": "Leave tickets, come back to pull requests. Self-hosted worker that runs Claude Code, Codex, Cursor or OpenCode on your Jira, Linear or GitHub backlog.",
   "type": "module",

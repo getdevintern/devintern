@@ -10,17 +10,17 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 
 - Surface: External dependency: GitHub.com (Issues and PRs on the fixture repository), systemd, npm registry (CLI dependencies) | `devintern worker` surface
 - Status: `live`
-- Evidence: `tests/golden-path/golden-path.test.ts` (`bun run --filter @devintern/e2e test:e2e:golden-path`; needs Docker and the GitHub fixture). Runs nightly, before every `@getdevintern/code` release, and on pull requests that change the suite (`.github/workflows/onboarding-golden-path.yml`). Cleanup: `afterAll` closes the run's issue and PR, deletes its `e2e/golden-<id>` base and `feature/<issue>` branches and its `e2e-golden-<id>` label, and removes the container; the shared `e2e: …` status labels are kept.
+- Evidence: `tests/golden-path/golden-path.test.ts` (`bun run --filter @devintern/e2e test:e2e:golden-path`; needs Docker and the GitHub fixture). Runs nightly and on pull requests that change the suite (`.github/workflows/onboarding-golden-path.yml`). Cleanup: `afterAll` closes the run's issue and PR, deletes its `e2e/golden-<id>` base and `feature/<issue>` branches and its `e2e-golden-<id>` label, and removes the container; the shared `e2e: …` status labels are kept.
 - Missing: real sign-in (the license skip flag stands in for it), relay pairing, a real agent CLI, launchd/macOS.
 - Last reviewed: 2026-11-27
 
-### Golden path against the published npm package (release build)
+### Golden path against the release build (packed tarball or npm)
 
 - Surface: External dependency: npm registry, GitHub.com | `devintern worker` surface
 - Status: `live`
-- Evidence: `tests/golden-path/golden-path.test.ts` with `DEVINTERN_CLI_SOURCE=npm:<version|latest>` (or `release-tarball:<path>` for a local release build). Runs after every code release against the version just published (`smoke-published-code` in `npm-release.yml`) and opens or updates an `onboarding-regression` issue on failure; a version still not on npm after 15 minutes opens an `npm-propagation` issue instead.
+- Evidence: `tests/golden-path/golden-path.test.ts` with `DEVINTERN_CLI_SOURCE=release-tarball:<path>` or `npm:<version|latest>`. Runs before every `@getdevintern/code` release against the packed release tarball (`pack-code` then `golden-path` in `npm-release.yml`); a red run blocks publishing, and `release-code` publishes that same tarball, so no post-release npm smoke is needed. `npm:<version|latest>` runs on demand from the workflow; with `report-failures`, a version still not on npm after 15 minutes opens an `npm-propagation` issue instead of an `onboarding-regression` one.
 - Missing: the PR and service lifecycle steps when `E2E_LICENSE_KEY` is not set (with it, a paid `LICENSE_KEY` in the workspace `.env` replaces sign-in and the release build runs the full path); the Worker Pilot sign-in itself.
-- Last reviewed: 2026-11-27
+- Last reviewed: 2026-12-11
 
 ## Backlog
 
