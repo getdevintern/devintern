@@ -1,6 +1,6 @@
 # Configure auto-merge
 
-Auto-merge lets the worker merge pull requests without a human. It covers the agent's own PRs and, per repository, teammates' PRs. It is off by default, GitHub-only, and turned off entirely by `[workspace].mode = "automations_only"`. Read the [auto-merge guide](https://devintern.com/docs/code/pr-follow-up#auto-merging-safe-prs) for full product behavior. In a source checkout, use `docs/code/pr-follow-up.md`, `packages/code/src/lib/workspace/config-auto-merge.ts`, and `packages/code/src/lib/review/auto-merge.ts`. Installed skills must work without that checkout.
+Auto-merge lets the worker merge pull requests without a human. It covers the agent's own PRs and, per repository, teammates' PRs. It is off by default, GitHub-only, and turned off entirely by `[workspace].mode = "automations_only"`. User guide: [auto-merge](https://devintern.com/docs/code/pr-follow-up#auto-merging-safe-prs). In a source checkout, use `docs/code/pr-follow-up.md`, `packages/code/src/lib/workspace/config-auto-merge.ts`, and `packages/code/src/lib/review/auto-merge.ts`. Installed skills must work without that checkout.
 
 ## Before enabling
 
