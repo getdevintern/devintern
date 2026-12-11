@@ -45,8 +45,10 @@ export function formsPair(
 
 /**
  * Queue a paired review of `localId`'s open pull request with each other open
- * pull request it forms a pair with. A pair already waiting is not queued
- * twice; one already reviewed at the same commits is dropped when it runs.
+ * pull request it forms a pair with. A pair has at most one pending trigger,
+ * and a new request replaces it, so a push made while the pair is being
+ * reviewed still gets its own review. A pair already reviewed at the same
+ * commits is dropped when it runs.
  *
  * @returns The pairs queued, each in the plan's task order
  */
@@ -80,6 +82,7 @@ export function queueInterfaceReviews(
         kind: INTERFACE_REVIEW_TRIGGER,
         detail: `Compare the interfaces of ${pair[0]} and ${pair[1]}`,
         pair,
+        replace: true,
       },
       now,
     );

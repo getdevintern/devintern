@@ -8,6 +8,7 @@ import { createGhHeadFetcher } from "../src/lib/plans/conformance";
 import { enqueuePlan } from "../src/lib/plans/enqueue-plan";
 import { parseInterfaceVerdict } from "../src/lib/plans/interface-check";
 import { formsPair } from "../src/lib/plans/interface-pairs";
+import { buildPlanReport } from "../src/lib/plans/plan-report";
 import { PlanSupervisor } from "../src/lib/plans/plan-supervisor";
 import { readPlanView } from "../src/lib/plans/plan-view";
 import { proposePlan } from "../src/lib/plans/propose-plan";
@@ -162,12 +163,15 @@ function fakeReview(prompt: string): string {
     : JSON.stringify(MISMATCH);
 }
 
-function makeSupervisor(answer: (prompt: string) => string = fakeReview) {
+function makeSupervisor(
+  answer: (prompt: string) => string = fakeReview,
+  duringReview: (supervisor: PlanSupervisor) => Promise<void> = async () => {},
+) {
   const paired: string[] = [];
   const turns: SupervisorTurnSpec[] = [];
   const heads: Record<string, string> = { [RELAY_PR]: "r1", [CLI_PR]: "c1" };
   const opts = { conformanceReview: true };
-  const supervisor = new PlanSupervisor({
+  const supervisor: PlanSupervisor = new PlanSupervisor({
     workspaceDir: dir,
     settings: () => ({ ...opts, maxSupervisorTurns: 10, maxTurnsPerTask: 5, maxAutoRetries: 3 }),
     assistant: () => ({
@@ -191,6 +195,7 @@ function makeSupervisor(answer: (prompt: string) => string = fakeReview) {
       if (spec.prompt.startsWith("You are the DevIntern interface reviewer")) {
         paired.push(spec.prompt);
         text = answer(spec.prompt);
+        await duringReview(supervisor);
       } else if (spec.prompt.startsWith("You are the DevIntern conformance reviewer")) {
         text = JSON.stringify({ verdict: "conforms", items: [] });
       } else {
@@ -330,6 +335,41 @@ describe("paired interface review", () => {
     await run();
     expect(paired).toHaveLength(2);
     expect(events(planId, "interface_verdict")).toHaveLength(2);
+  });
+
+  test("a push made while the pair is being reviewed gets its own review", async () => {
+    const planId = finishedPlan();
+    let pushed = false;
+    const { run, paired, heads } = makeSupervisor(
+      () => JSON.stringify({ verdict: "matches", items: [] }),
+      async (supervisor) => {
+        if (pushed) return;
+        pushed = true;
+        heads[CLI_PR] = "c2";
+        fixRound();
+        await supervisor.tick(); // the rules pass runs while the review does
+      },
+    );
+    await run();
+    expect(paired).toHaveLength(2);
+    expect(events(planId, "interface_verdict").map((event) => event.detail.heads)).toEqual([
+      ["r1", "c1"],
+      ["r1", "c2"],
+    ]);
+  });
+
+  test("the final report lists an unresolved mismatch once under open follow-ups", async () => {
+    const planId = finishedPlan();
+    const { run } = makeSupervisor();
+    await run();
+    const report = buildPlanReport(readPlanView(dir, planId, 500)!, {
+      outcome: "blocked",
+      endedAt: NOW,
+      runs: 2,
+    });
+    const followUps = report.split("## Open follow-ups")[1]!;
+    expect(followUps.match(/unresolved interface mismatch/g)).toHaveLength(1);
+    expect(followUps).toContain("relay and client have an unresolved interface mismatch");
   });
 
   test("an unusable answer is recorded, not guessed at, and not repeated", async () => {

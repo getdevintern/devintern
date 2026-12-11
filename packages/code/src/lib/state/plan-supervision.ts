@@ -452,7 +452,11 @@ export class PlanSupervisionStore {
     })();
   }
 
-  /** Ask for a supervisor turn. An identical unhandled trigger is not repeated. */
+  /**
+   * Ask for a supervisor turn or a review. An identical unhandled trigger is not
+   * repeated, unless `replace` is set: then the new one takes its place, because
+   * the old one may belong to a review that is already running on older commits.
+   */
   addTrigger(
     input: {
       planId: string;
@@ -461,18 +465,20 @@ export class PlanSupervisionStore {
       detail: string;
       recheck?: PlanRecheck;
       pair?: [string, string];
+      replace?: boolean;
     },
     now: number = Date.now(),
   ): void {
     const db = this.write();
     const existing = db
-      .query(
-        `SELECT 1 FROM plan_triggers
+      .query<{ id: number }, [string, string, string, string]>(
+        `SELECT id FROM plan_triggers
          WHERE plan_id = ? AND kind = ? AND COALESCE(task_key, '') = ? AND detail = ?
            AND handled_at IS NULL`,
       )
       .get(input.planId, input.kind, input.taskKey ?? "", input.detail);
-    if (existing) return;
+    if (existing && !input.replace) return;
+    if (existing) db.run("DELETE FROM plan_triggers WHERE id = ?", [existing.id]);
     db.run(
       `INSERT INTO plan_triggers (plan_id, kind, task_key, detail, recheck, pair, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,

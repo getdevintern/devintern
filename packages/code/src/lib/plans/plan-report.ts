@@ -158,6 +158,18 @@ function gapsAccepted(view: PlanView, taskKey: string | undefined, since: number
   );
 }
 
+/** One line per pair whose latest paired review is a mismatch. */
+function interfaceFollowUps(tasks: readonly PlanTaskView[]): string[] {
+  const seen = new Set<string>();
+  return tasks.flatMap((task) => {
+    seen.add(task.localId);
+    // Both tasks of a pair carry the verdict: list it under the first one only.
+    return (task.interfaces ?? [])
+      .filter((review) => review.verdict === "mismatch" && !seen.has(review.with))
+      .map((review) => `${task.localId} and ${review.with} have an unresolved interface mismatch`);
+  });
+}
+
 function followUps(view: PlanView): string[] {
   const lines: string[] = [];
   for (const question of view.questions.filter((entry) => entry.status === "open")) {
@@ -184,6 +196,7 @@ function followUps(view: PlanView): string[] {
       lines.push(`Review and merge ${task.result.prUrl} (${task.localId})`);
     }
   }
+  lines.push(...interfaceFollowUps(view.tasks));
   return lines;
 }
 
