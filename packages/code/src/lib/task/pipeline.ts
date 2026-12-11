@@ -248,7 +248,7 @@ async function runImplementation(input: ImplementationInput): Promise<void> {
   console.log(`\n🤖 Running ${resolvedAgent.harness.displayName} with task details...`);
   const implementationStartedAt = Date.now();
   await reportAgentSessionStarted();
-  await runAgentHarness({
+  const haltReason = await runAgentHarness({
     taskFile: outputFile,
     harness: resolvedAgent.harness,
     executablePath: resolvedAgent.path,
@@ -299,6 +299,7 @@ async function runImplementation(input: ImplementationInput): Promise<void> {
     workflowKey,
     taskDir,
     incomplete: implementationIncomplete,
+    haltReason,
     outcome,
   });
 }
@@ -369,13 +370,17 @@ export async function settleImplementationRun(input: {
   workflowKey: string;
   taskDir: string;
   incomplete: boolean;
+  /** Why the agent session stopped before delivery, when it did. */
+  haltReason?: string;
   outcome: ReturnType<typeof readImplementationReport>["outcome"];
 }): Promise<void> {
-  const { tracker, task, workflowKey, taskDir, outcome } = input;
+  const { tracker, task, workflowKey, taskDir, haltReason, outcome } = input;
   // The in-memory halt flag backs up the incomplete-summary file, which may
   // have failed to write.
   const implementationIncomplete =
-    input.incomplete || runContext.activeTaskContext?.deliveryHalt !== undefined;
+    input.incomplete ||
+    haltReason !== undefined ||
+    runContext.activeTaskContext?.deliveryHalt !== undefined;
   const disposition = settledRunDisposition(outcome);
   // A closed stacked base escalates even without the incomplete summary (skipped during shutdown).
   const stackBlocked = runContext.activeTaskContext?.stackBlocked;
@@ -399,7 +404,7 @@ export async function settleImplementationRun(input: {
       "escalated",
       stackBlocked
         ? `implementation handed back to a human: ${stackBlocked}`
-        : "implementation incomplete; handed back to a human",
+        : (haltReason ?? "implementation incomplete; handed back to a human"),
       stackBlocked
         ? { outcomeClass: "review_hold", stage: "stack_base" }
         : { outcomeClass: "agent", stage: "implementation" },
