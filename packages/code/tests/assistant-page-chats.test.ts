@@ -485,6 +485,8 @@ describe("page chat turns", () => {
     }
     for (const name of [
       "propose_run_automation",
+      "propose_automation_prompt_change",
+      "get_automation_prompt",
       "delegate_task",
       "cancel_task",
       "update_task",

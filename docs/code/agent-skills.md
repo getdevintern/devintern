@@ -4,7 +4,7 @@ sidebarLabel: "Agent Skills"
 description: "Use when you want Codex or Claude Code to set up a DevIntern worker, configure a workspace, delegate tasks, file a bug report, or inspect the worker through MCP."
 section: "Automation"
 order: 1
-dateModified: 2026-12-03
+dateModified: 2026-12-11
 tags: ["skills", "codex", "claude-code", "worker", "mcp"]
 ---
 
@@ -131,10 +131,12 @@ The dashboard assistant always uses `full`.
 | `list_runs`, `get_run`, `read_run_log`, `read_run_artifact`                                                                                       | Run history, one run's stages and retry eligibility, its agent transcripts and artifacts                                          |
 | `list_automations`, `get_stats`, `list_agent_prs`, `get_queue`, `get_worker_status`, `get_overview`, `read_worker_logs`                           | Same data as `devintern worker <automations\|stats\|prs\|queue\|status\|overview\|logs> --json`                                     |
 | `get_workspace_config`                                                                                                                            | `workspace.toml` (inline secrets replaced by placeholders), its validated summary, and whether the worker applied the last edit |
+| `get_automation_prompt` | The text of an automation's prompt file in `~/.devintern/prompts/`, and which automations share it |
 | `get_env_status`                                                                                                                                  | Which env keys each scope sets and which tracker, code host, and Sentry credentials are missing. Never returns values            |
 | `get_usage_status`                                                                                                                                | Whether an agent harness is paused by a usage limit and until when, and the daily caps left                                       |
 | `validate_workspace_config`                                                                                                                       | Checks a full `workspace.toml` the way a live reload would, without saving it                                                     |
 | `propose_workspace_change`, `propose_task`, `propose_run_automation`                                                                              | Store a proposal: a validated config edit with its diff, a one-off task, or a manual automation run                               |
+| `propose_automation_prompt_change` | Stores a proposal that replaces an automation's prompt file, with its diff |
 | `get_proposal`, `list_proposals` | Read-only follow-up: a proposal's status and outcome (applied, discarded, failed with the error, stale; the created task key or config hash), and proposals newest first with an optional status filter |
 | `get_task`, `update_task`, `cancel_task`, `clear_harness_limit`                                                                                   | Same as `devintern worker task show\|update`, `worker cancel`, and `worker harness clear-limit` (see [Delegation](delegation.md)) |
 
@@ -178,7 +180,7 @@ Every value in an inline `env` table counts as a secret and is hidden from the a
 
 The agent never sees inline secrets, and a config proposal must keep each secret where it was: URL credentials on the same host, env values under the same key. A proposal that sends a secret to another host or key is refused; make that change by hand.
 
-Applying a config proposal refuses when `workspace.toml` changed since the agent read it; ask the agent for a new proposal. When a worker is running, `apply` reports whether it applied the new config live or rejected it. If the change touches startup-only settings, the file is written and `apply` tells you to restart the worker with `devintern worker restart --when-idle`. A task proposal is enqueued like `devintern worker add`. An automation proposal starts through the running worker's dashboard, so it needs the worker running with `[workspace].dashboard` on. Each proposal can be applied once. If an `apply` is interrupted (Ctrl-C, a crash), the proposal shows as interrupted in the list; after 10 minutes you can run `apply` or `discard` on it again.
+Applying a config or prompt file proposal refuses when the file changed since the agent read it; ask the agent for a new proposal. When a worker is running, `apply` reports whether it applied the new config live or rejected it. If the change touches startup-only settings, the file is written and `apply` tells you to restart the worker with `devintern worker restart --when-idle`. A task proposal is enqueued like `devintern worker add`. An automation proposal starts through the running worker's dashboard, so it needs the worker running with `[workspace].dashboard` on. Each proposal can be applied once. If an `apply` is interrupted (Ctrl-C, a crash), the proposal shows as interrupted in the list; after 10 minutes you can run `apply` or `discard` on it again.
 
 ## Keep skills current
 

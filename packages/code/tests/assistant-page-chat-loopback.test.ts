@@ -6,14 +6,15 @@
  * forging Host and Origin. Runs the real page chat sandbox policy under nono,
  * with `curl` standing in for the agent, including an owner allowlist that
  * names this machine and a host proxy that nono chains to. Skipped when nono is
- * not installed.
+ * not installed, or when the checkout is under the temp dir.
  */
 
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "fs";
 import { createServer } from "net";
 import type { AddressInfo } from "net";
-import { join } from "path";
+import { tmpdir } from "os";
+import { join, sep } from "path";
 
 import { NonoSandboxProvider } from "@devintern/agent-harness";
 import type { SandboxPolicy } from "@devintern/agent-harness";
@@ -21,7 +22,18 @@ import type { SandboxPolicy } from "@devintern/agent-harness";
 import { assistantPolicy } from "../src/lib/assistant/turn-policy";
 import { resolveDashboardCaller } from "../src/lib/observability/dashboard-access-identity";
 
-const skipReason = Bun.which("nono") ? undefined : "nono is not installed on PATH";
+/** nono grants all of /tmp, even when TMPDIR points somewhere below it. */
+const checkoutInTemp = ["/tmp", tmpdir()].some((dir) =>
+  realpathSync(import.meta.dir).startsWith(`${realpathSync(dir)}${sep}`),
+);
+
+function findSkipReason(): string | undefined {
+  if (!Bun.which("nono")) return "nono is not installed on PATH";
+  if (checkoutInTemp) return "the checkout is under the temp dir, where nono refuses a HOME";
+  return undefined;
+}
+
+const skipReason = findSkipReason();
 
 /** nono refuses a HOME under the temp dir, so the fixture home lives in the checkout. */
 function fixtureHome(): string {
