@@ -222,7 +222,9 @@ export class NativeSandboxProvider implements SandboxProvider {
         },
         network: {
           allowedDomains: policy.network === "open" ? ["*"] : policy.network.allowedDomains,
-          allowLocalBinding: true,
+          // On macOS local binding also lets commands connect to localhost.
+          allowLocalBinding: !policy.blockLoopback,
+          ...(policy.blockLoopback ? { deniedDomains: ["localhost", "127.0.0.1", "::1"] } : {}),
           ...(sshAgentSocket ? { allowUnixSockets: [sshAgentSocket] } : {}),
         },
       },

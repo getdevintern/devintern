@@ -7,6 +7,7 @@ import { NativeSandboxProvider, NonoSandboxProvider } from "@devintern/agent-har
 import type { ResolvedSandbox, SandboxPolicy } from "@devintern/agent-harness";
 
 import { checkAssistantSandbox } from "../src/lib/assistant/harness-turn";
+import { pageChatAllowedDomains } from "../src/lib/assistant/page-chat-network";
 import { assistantPolicy } from "../src/lib/assistant/turn-policy";
 import type { AssistantWorkspaceView } from "../src/lib/assistant/selection";
 
@@ -91,9 +92,9 @@ const VIEW = { checkoutPaths: [] } as unknown as AssistantWorkspaceView;
 
 function pagePolicy(harnessName: string): SandboxPolicy {
   return {
+    network: "open",
     ...assistantPolicy(workspaceDir, chatDir, VIEW, { kind: "page", checkoutPath: checkout }),
     workingDir: chatDir,
-    network: "open",
     harnessName,
   } as SandboxPolicy;
 }
@@ -164,6 +165,105 @@ describe("page chat sandbox policy", () => {
       }
     } finally {
       await wrapped.cleanup?.();
+    }
+  });
+});
+
+describe("page chat network", () => {
+  test("a page chat gets an allowlist and no loopback; a workspace chat keeps the default", () => {
+    const page = pagePolicy("claude-code");
+    expect(page.blockLoopback).toBe(true);
+    expect(page.network).not.toBe("open");
+    const workspace = assistantPolicy(workspaceDir, chatDir, VIEW, { kind: "workspace" });
+    expect(workspace.network).toBeUndefined();
+    expect(workspace.blockLoopback).toBeUndefined();
+  });
+
+  test("native Claude Code gets no local binding and no localhost", async () => {
+    const wrapped = new NativeSandboxProvider().wrapCommand(
+      "claude",
+      ["-p"],
+      pagePolicy("claude-code"),
+    );
+    try {
+      const settingsFile = wrapped.args[wrapped.args.indexOf("--settings") + 1] as string;
+      const { network } = (
+        JSON.parse(readFileSync(settingsFile, "utf8")) as {
+          sandbox: {
+            network: {
+              allowedDomains: string[];
+              deniedDomains: string[];
+              allowLocalBinding: boolean;
+            };
+          };
+        }
+      ).sandbox;
+      expect(network.allowLocalBinding).toBe(false);
+      expect(network.deniedDomains).toContain("localhost");
+      expect(network.allowedDomains).toContain("api.anthropic.com");
+      expect(network.allowedDomains).not.toContain("*");
+    } finally {
+      await wrapped.cleanup?.();
+    }
+  });
+
+  test("nono gets the allowlist, which switches it to proxy-only networking", async () => {
+    const wrapped = new NonoSandboxProvider().wrapCommand(
+      "claude",
+      ["-p"],
+      pagePolicy("claude-code"),
+    );
+    try {
+      const allowed = wrapped.args.filter((_, i) => wrapped.args[i - 1] === "--allow-domain");
+      expect(allowed).toContain("api.anthropic.com");
+      expect(allowed).toContain("api.github.com");
+    } finally {
+      await wrapped.cleanup?.();
+    }
+  });
+
+  test("owner-configured hosts are added, but never a name for this machine", () => {
+    const domains = pageChatAllowedDomains({
+      ANTHROPIC_BASE_URL: "https://llm.example.com/v1",
+      GH_HOST: "github.example.com",
+      AGENT_SANDBOX_ALLOWED_DOMAINS: [
+        "registry.npmjs.org",
+        "*",
+        "*.com",
+        "localhost",
+        "app.localhost",
+        "127.0.0.1",
+        "127.1",
+        "0.0.0.0",
+        "::1",
+        "[::1]",
+        "workbox",
+        "workbox.local",
+        "workbox.tail1234.ts.net",
+        "*.ts.net",
+      ].join(","),
+    });
+    expect(domains).toEqual(
+      expect.arrayContaining(["llm.example.com", "github.example.com", "registry.npmjs.org"]),
+    );
+    const base = pageChatAllowedDomains({});
+    expect(domains.filter((domain) => !base.includes(domain)).sort()).toEqual([
+      "github.example.com",
+      "llm.example.com",
+      "registry.npmjs.org",
+    ]);
+  });
+
+  test("a cloud model provider's hosts are allowed only when it is selected", () => {
+    expect(pageChatAllowedDomains({})).not.toContain("*.amazonaws.com");
+    expect(pageChatAllowedDomains({ CLAUDE_CODE_USE_BEDROCK: "1" })).toContain("*.amazonaws.com");
+  });
+
+  test("a model endpoint on this machine is refused instead of opening loopback", () => {
+    for (const url of ["http://localhost:4000", "http://127.0.0.1:4000", "http://[::1]:4000"]) {
+      expect(() => pageChatAllowedDomains({ ANTHROPIC_BASE_URL: url })).toThrow(
+        "ANTHROPIC_BASE_URL",
+      );
     }
   });
 });

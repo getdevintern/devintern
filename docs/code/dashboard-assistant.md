@@ -84,9 +84,21 @@ Every chat has a kind, fixed when it starts:
 
 An empty page chat offers starter prompts such as "Why did this fail?" (failed runs), "Review this PR", "What's risky here?", or "What did the last run find?". The assistant reads the run's logs and artifacts, and reads the PR with `gh pr view`, `gh pr diff` and `gh pr checks`. It can read the subject repository's checkout, but nothing else in the workspace home: not `workspace.toml`, the env files, the worker's state, other chats, or other repositories and worktrees. Page chats run only on Claude Code under nono or the `native` sandbox, the setups that enforce this. With Codex (which keeps every session's transcript, including workspace chats, where a page chat could read it), or with no confining sandbox, they are refused, and `allow_unsandboxed` does not apply to them. A page chat also does not inherit the worker's environment, so tracker, Slack, email and license keys from `~/.devintern/.env` do not reach it. It gets only basic system settings (`PATH`, `HOME`, locale, temp directory), proxy and CA settings, the coding agent's own login variables (such as `ANTHROPIC_*`, `CLAUDE_*`, `OPENAI_*` and `CODEX_*`), and `GITHUB_TOKEN`, `GH_TOKEN` and `GH_HOST`, so it can use `gh` with the worker's GitHub credentials. Other files your user can read outside `~/.devintern` stay readable.
 
+A page chat has [limited network access](#network-access-in-chats-about-a-page).
+
 Each run, PR row, and automation page lists its earlier chats ("2 chats about this run"), and **Chats** in the drawer lists all of them, each with a badge naming its run, PR or automation.
 
 **Change the configuration.** Ask for a change, for example "Run this automation daily instead". The assistant reads `workspace.toml` through its tools, with inline secrets hidden, and proposes the edit as the same diff card a workspace chat shows. Nothing changes until you click **Apply**, even with `auto_apply` on, because the logs and PR text a page chat reads could try to steer it. Applying needs `admin`. Connect credentials yourself with `devintern worker connect`.
+
+### Network access in chats about a page
+
+A page chat can connect only to the Claude API, GitHub (including `GH_HOST`), your model endpoint (`ANTHROPIC_BASE_URL`, or Bedrock, Vertex or Foundry when enabled), and the hosts in [`AGENT_SANDBOX_ALLOWED_DOMAINS`](./sandboxing.md). It cannot reach anything on the worker machine, so it cannot call the dashboard and apply its own proposals. IP addresses, `localhost`, single-word and `.local` hostnames, and `*.ts.net` names are ignored even if you list them. Workspace chats are not limited this way.
+
+| Problem | Fix |
+| --- | --- |
+| The chat cannot fetch a site you need | Add its domain to `AGENT_SANDBOX_ALLOWED_DOMAINS`. |
+| The chat reports it cannot use the model endpoint in `ANTHROPIC_BASE_URL` | Page chats cannot use a gateway on the worker machine. Give it a public hostname, or use the workspace chat. |
+| The chat cannot reach the model, and your endpoint is set only in Claude Code's own settings | Add its domain to `AGENT_SANDBOX_ALLOWED_DOMAINS`. |
 
 **Ask DevIntern for changes.** On an agent PR, ask the assistant to have DevIntern change it, for example "Ask DevIntern to split the migration into its own commit". It drafts the request as a card. Edit the text if you like, then click **Send to DevIntern**. The request goes straight to the worker, which addresses it like review feedback on that PR. It does not wait for the relay or the mention sweep, and it needs no GitHub App or bot setup. Nothing is posted on the PR while the run works. When the run finishes, DevIntern replies on the PR, quoting the request and who sent it ("Addressed feedback requested from the DevIntern dashboard by …"). If the agent changed nothing, the reply says so. Long requests are shortened in the quote, and the run keeps the full text.
 
