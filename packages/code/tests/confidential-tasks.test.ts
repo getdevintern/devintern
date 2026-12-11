@@ -6,11 +6,13 @@ import { join } from "path";
 import { confidentialPushHold } from "../src/lib/agent/confidential-push-hold";
 import { buildGitHookFixPrompt } from "../src/lib/agent/git-hook-fixer";
 import { PRManager } from "../src/lib/code-host";
+import { InjectedTaskStore } from "../src/lib/state/injected-tasks";
 import { isConfidentialTask } from "../src/lib/task/confidential";
 import { preserveUnfinishedWork } from "../src/lib/task/preserve-work";
 import { Utils } from "../src/lib/utils";
 import { worktreeKeepReason } from "../src/lib/utils/worktree-keep";
-import { deriveInjectedTaskKey } from "../src/lib/workspace/injected-enqueue";
+import { deriveInjectedTaskKey, enqueueInjectedTask } from "../src/lib/workspace/injected-enqueue";
+import { workspaceDbPath } from "../src/lib/workspace/paths";
 import type { Task } from "../src/types/task-tracker";
 
 const SECRET = "Auth bypass in password reset";
@@ -56,6 +58,71 @@ describe("confidential signal", () => {
       "local-task-2",
     );
     expect(deriveInjectedTaskKey("Fix typo", () => false)).toBe("local-fix-typo");
+  });
+});
+
+describe("ad-hoc key with tags configured only for the run", () => {
+  let dir: string;
+  let store: InjectedTaskStore;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "confidential-enqueue-"));
+    store = new InjectedTaskStore(workspaceDbPath(dir));
+  });
+
+  afterEach(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  function configure(extra: string): void {
+    writeFileSync(
+      join(dir, "workspace.toml"),
+      `[defaults]\ntracker = "linear"\n[[repos]]\nname = "app"\nremote = "git@github.com:acme/app.git"\n${extra}`,
+    );
+  }
+
+  const keyFor = (team?: string) =>
+    enqueueInjectedTask(store, dir, {
+      repo: "app",
+      title: `[Embargo] ${SECRET}`,
+      body: "",
+      ...(team ? { team } : {}),
+    }).task.taskKey;
+
+  const TAGS = "CONFIDENTIAL_TITLE_TAGS=[Embargo]\n";
+  const INLINE_TAGS = 'CONFIDENTIAL_TITLE_TAGS = "[Embargo]"\n';
+
+  test("an unconfigured tag leaves the title in the key", () => {
+    configure("");
+    expect(keyFor()).toStartWith("local-embargo-auth-bypass");
+  });
+
+  test("workspace .env", () => {
+    configure("");
+    writeFileSync(join(dir, ".env"), TAGS);
+    expect(keyFor()).toBe("local-task");
+  });
+
+  test("repo env_file", () => {
+    configure('env_file = "app.env"\n');
+    writeFileSync(join(dir, "app.env"), TAGS);
+    expect(keyFor()).toBe("local-task");
+  });
+
+  test("inline [repos.env]", () => {
+    configure(`[repos.env]\n${INLINE_TAGS}`);
+    expect(keyFor()).toBe("local-task");
+  });
+
+  test("the credential team's env", () => {
+    configure(`[[teams]]\nname = "sec"\ntracker = "linear"\n[teams.env]\n${INLINE_TAGS}`);
+    expect(keyFor("sec")).toBe("local-task");
+  });
+
+  test("settings that cannot be read drop the title", () => {
+    writeFileSync(join(dir, "workspace.toml"), "not toml [");
+    expect(keyFor()).toBe("local-task");
   });
 });
 

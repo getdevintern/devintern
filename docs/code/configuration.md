@@ -138,7 +138,7 @@ Mark a ticket confidential when its title or description must not be published, 
 | A tracker label (`labels:` in a markdown task) | `confidential`                 | `CONFIDENTIAL_LABELS`     |
 | A tag anywhere in the title                    | `[Confidential]`, `[Security]` | `CONFIDENTIAL_TITLE_TAGS` |
 
-Both settings take a comma-separated list that replaces the default; an empty value turns that signal off. Set them in the worker's environment or workspace `.env`.
+Both settings take a comma-separated list that replaces the default; an empty value turns that signal off. Set them in the workspace `.env`, or in a repo's or team's `env_file` or inline env for just those tasks. A value set only in the worker's shell is not seen by `devintern worker add`, so an ad-hoc task's key could still include the title.
 
 For a confidential task:
 
