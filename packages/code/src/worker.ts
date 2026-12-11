@@ -36,7 +36,7 @@ export interface WorkerOptions {
   /** Runs after workspace validation and lock acquisition, before any source can acquire work. */
   beforeAcquirersStart?: () => Promise<void> | void;
   /** Periodically revalidate automation access; invalid access pauses all sources. */
-  accessCheck?: () => Promise<{ valid: boolean; message: string }>;
+  accessCheck?: () => Promise<{ valid: boolean; message: string; retryable?: boolean }>;
   /** Automation access recheck cadence (defaults to one hour). */
   accessCheckIntervalMs?: number;
   /**
@@ -72,6 +72,8 @@ export const DEFAULT_SHUTDOWN_TIMEOUT_MS = 30_000;
  */
 export const DEFAULT_SHUTDOWN_DEADLINE_MS = 90_000;
 export const DEFAULT_ACCESS_CHECK_INTERVAL_MS = 60 * 60 * 1000;
+/** Delay before the one early recheck after pausing on a retryable denial. */
+export const ACCESS_RETRY_DELAY_MS = 5 * 60 * 1000;
 
 /**
  * An event acquirer turns "something changed at the source" into queued work.
@@ -94,18 +96,29 @@ export interface WorkerAccessMonitor {
 /**
  * Pause acquisition when automation access expires and resume it after access is restored.
  * An in-flight acquirer tick is allowed to finish. Acquirers with destructive
- * stop behavior provide pause/resume so active work remains alive.
+ * stop behavior provide pause/resume so active work remains alive. A pause on
+ * a retryable denial is rechecked once after {@link ACCESS_RETRY_DELAY_MS},
+ * ahead of the regular interval.
  */
 export function startWorkerAccessMonitor(options: {
   acquirers: Acquirer[];
-  check: () => Promise<{ valid: boolean; message: string }>;
+  check: () => Promise<{ valid: boolean; message: string; retryable?: boolean }>;
   intervalMs?: number;
   setInterval?: typeof setInterval;
   clearInterval?: typeof clearInterval;
+  setTimeout?: typeof setTimeout;
+  clearTimeout?: typeof clearTimeout;
 }): WorkerAccessMonitor {
   let checking = false;
   let paused = false;
   let stopped = false;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const scheduleEarlyRecheck = (): void => {
+    if (stopped) return;
+    retryTimer = (options.setTimeout ?? setTimeout)(() => void checkNow(), ACCESS_RETRY_DELAY_MS);
+    retryTimer.unref?.();
+  };
 
   const checkNow = async (): Promise<void> => {
     if (checking || stopped) return;
@@ -120,6 +133,7 @@ export function startWorkerAccessMonitor(options: {
           else await acquirer.stop();
         }
         console.warn("   In-flight work may finish; no new work will be acquired.");
+        if (result.retryable) scheduleEarlyRecheck();
       } else if (result.valid && paused) {
         for (const acquirer of options.acquirers) {
           if (acquirer.resume) await acquirer.resume();
@@ -148,6 +162,7 @@ export function startWorkerAccessMonitor(options: {
     stop() {
       stopped = true;
       cancel(timer);
+      (options.clearTimeout ?? clearTimeout)(retryTimer);
     },
   };
 }

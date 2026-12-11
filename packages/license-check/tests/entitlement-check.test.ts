@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, mock, test, spyOn } from "bun:test";
-import { mkdtempSync, readFileSync, existsSync } from "node:fs";
+import { mkdtempSync, readFileSync, existsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   LicenseCheckError,
   WORKER_PILOT_DOCS_URL,
@@ -16,22 +16,32 @@ import {
 
 const originalFetch = globalThis.fetch;
 let authenticated = true;
+/** Set while a stored session exists but the auth server gives no answer. */
+let authUnavailable: string | undefined;
 /** Tokens the license check asked to have replaced. */
 let rejectedTokens: string[] = [];
 
+const getAuthenticatedUser = async (
+  _config: unknown,
+  options?: { rejectedAccessToken?: string },
+) => {
+  if (options?.rejectedAccessToken) rejectedTokens.push(options.rejectedAccessToken);
+  return authenticated && !authUnavailable
+    ? {
+        id: "user-1",
+        email: "test@example.com",
+        createdAt: new Date().toISOString(),
+        accessToken: options?.rejectedAccessToken ? "refreshed-access-token" : "test-access-token",
+      }
+    : null;
+};
+
 mock.module("@devintern/auth", () => ({
-  getAuthenticatedUser: async (_config: unknown, options?: { rejectedAccessToken?: string }) => {
-    if (options?.rejectedAccessToken) rejectedTokens.push(options.rejectedAccessToken);
-    return authenticated
-      ? {
-          id: "user-1",
-          email: "test@example.com",
-          createdAt: new Date().toISOString(),
-          accessToken: options?.rejectedAccessToken
-            ? "refreshed-access-token"
-            : "test-access-token",
-        }
-      : null;
+  getAuthenticatedUser,
+  getAuthStatus: async (config: unknown) => {
+    if (authUnavailable) return { status: "unavailable", reason: authUnavailable };
+    const user = await getAuthenticatedUser(config);
+    return user ? { status: "signed-in", user } : { status: "signed-out" };
   },
 }));
 
@@ -548,6 +558,91 @@ describe("worker licence messages", () => {
       supabaseConfig: freshSupabaseConfig(),
     });
     expect(noTrial.message).toBe("LICENSE_KEY is invalid or revoked.");
+  });
+});
+
+describe("sign-in server unreachable", () => {
+  const worker = {
+    productKey: "devintern/code",
+    requireAutomation: true,
+    allowTrial: true,
+    loginCommand: "devintern worker login",
+  };
+  let warnSpy: ReturnType<typeof spyOn>;
+
+  beforeEach(() => {
+    authenticated = true;
+    process.env.DEVINTERN_SKIP_LICENSE_CHECK = "0";
+    delete process.env.LICENSE_KEY;
+    process.env.DEVINTERN_API_BASE = "https://license.test";
+    warnSpy = spyOn(console, "warn").mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    authenticated = true;
+    authUnavailable = undefined;
+    globalThis.fetch = originalFetch;
+    delete process.env.DEVINTERN_API_BASE;
+    warnSpy.mockRestore();
+  });
+
+  /** A config whose cache was written by a successful check. */
+  async function entitledConfig() {
+    const supabaseConfig = freshSupabaseConfig();
+    globalThis.fetch = (async () =>
+      Response.json({ entitled: true, source: "solo-automation" })) as unknown as typeof fetch;
+    expect((await checkLicense({ ...worker, supabaseConfig })).source).toBe("entitlement");
+    return supabaseConfig;
+  }
+
+  test("honors the cached entitlement", async () => {
+    const supabaseConfig = await entitledConfig();
+    authUnavailable = "fetch failed";
+
+    const result = await checkLicense({ ...worker, supabaseConfig });
+
+    expect(result).toMatchObject({
+      valid: true,
+      source: "grace",
+      entitlementSource: "solo-automation",
+    });
+    expect(result.message).toContain("sign-in server: fetch failed");
+  });
+
+  test("without a cache: retryable, and does not claim to be signed out", async () => {
+    authUnavailable = "fetch failed";
+
+    const result = await checkLicense({ ...worker, supabaseConfig: freshSupabaseConfig() });
+
+    expect(result).toMatchObject({ valid: false, source: "none", retryable: true });
+    expect(result.signInRequired).toBeUndefined();
+    expect(result.message).toStartWith("Could not reach the sign-in server (fetch failed)");
+    expect(result.message).toContain("will be retried");
+    expect(result.message).not.toContain("Worker Pilot");
+    expect(result.message).not.toContain("Sign in to start");
+  });
+
+  test("does not use a cache older than the grace window", async () => {
+    const supabaseConfig = await entitledConfig();
+    const path = join(dirname(supabaseConfig.sessionFilePath), "license-cache.json");
+    const cached = JSON.parse(readFileSync(path, "utf8"));
+    const checkedAt = new Date(Date.now() - 73 * 60 * 60 * 1000).toISOString();
+    writeFileSync(path, JSON.stringify({ ...cached, checkedAt }));
+    authUnavailable = "fetch failed";
+
+    const result = await checkLicense({ ...worker, supabaseConfig });
+
+    expect(result).toMatchObject({ valid: false, retryable: true });
+  });
+
+  test("a refused session is still signed out, even with a cache", async () => {
+    const supabaseConfig = await entitledConfig();
+    authenticated = false;
+
+    const result = await checkLicense({ ...worker, supabaseConfig });
+
+    expect(result).toMatchObject({ valid: false, source: "none", signInRequired: true });
+    expect(result.message).toBe(workerPilotSignInMessage("devintern worker login"));
   });
 });
 

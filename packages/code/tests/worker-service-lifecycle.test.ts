@@ -149,6 +149,15 @@ describe("permanent startup failures", () => {
   });
 
   test("sign-in and license denials are permanent; network failures are not", () => {
+    // Signed in, but the sign-in server cannot be reached.
+    expect(
+      isPermanentLicenseDenial({
+        valid: false,
+        message:
+          "Could not reach the sign-in server (fetch failed), so your license could not be checked.",
+        retryable: true,
+      }),
+    ).toBe(false);
     expect(isPermanentLicenseDenial({ valid: false, message: "x", signInRequired: true })).toBe(
       true,
     );

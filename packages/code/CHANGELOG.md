@@ -1,5 +1,11 @@
 # @devintern/code Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- **An unreachable sign-in server no longer counts as signed out**: a signed-in worker with a paid license keeps running on its last successful license check for up to 72 hours when the sign-in server cannot be reached. Without such a check, it says the server is unreachable, rechecks after 5 minutes when paused, and keeps retrying at startup instead of exiting for good
+
 ## [2.47.0] - 2026-12-11
 
 Sign-in and confidentiality release: CLI sign-in now prints a confirmation code to type in the browser, confidential tasks keep their ticket text out of commits, PRs and pushed branches, and the dashboard demo export leaves out security-sensitive runs. Runs that stop on agent questions or the max-turns limit are escalated instead of recorded as succeeded, and verify no longer spends fix rounds on requirements that belong to another repository.

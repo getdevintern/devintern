@@ -9,16 +9,14 @@
  *                                       (covers Solo and Team/Business
  *                                       automation licenses).
  *
- * When the check server is unreachable (network error, 5xx), a cached
- * last-known-good entitlement is honored for a 72-hour grace window so an
- * outage on our side never blocks a paying customer's automation. Definitive
- * denials (invalid key, not entitled, 401) clear the cache and fail
+ * When the check server or the sign-in server is unreachable (network error,
+ * 5xx), a cached last-known-good entitlement is honored for a 72-hour grace
+ * window so an outage on our side never blocks a paying customer's automation.
+ * Definitive denials (invalid key, not entitled, 401) clear the cache and fail
  * immediately.
  */
 
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { getAuthenticatedUser } from "@devintern/auth";
+import { getAuthenticatedUser, getAuthStatus } from "@devintern/auth";
 import type { AuthenticatedUser, SupabaseAuthConfig } from "@devintern/auth";
 import { fetchWithRetry } from "@devintern/utils";
 import {
@@ -27,6 +25,13 @@ import {
   validatePolarLicenseKey,
 } from "@getdevintern/license-policy";
 import type { EntitlementSource, ValidatedPolarKey } from "@getdevintern/license-policy";
+import { authUnavailableResult } from "./auth-unavailable";
+import {
+  clearCachedEntitlement,
+  graceResult,
+  readCachedEntitlement,
+  writeCachedEntitlement,
+} from "./cache";
 
 export {
   type EntitlementSource,
@@ -104,9 +109,6 @@ function isPilotOverReason(reason: string | undefined): boolean {
   return /\b(trial|pilot)\b/i.test(reason) && /\b(ended|expired|over|used)\b/i.test(reason);
 }
 
-/** How long a cached last-known-good entitlement is honored when the license server is unreachable. */
-const GRACE_WINDOW_MS = 72 * 60 * 60 * 1000;
-
 export interface LicenseCheckResult {
   valid: boolean;
   source: "license-key" | "entitlement" | "trial" | "grace" | "none";
@@ -132,7 +134,8 @@ export interface LicenseCheckResult {
   skipped?: boolean;
   /**
    * True when a signed-in account was denied (no automation license, no
-   * Pilot granted, or the session was refused) and a later attempt can pass.
+   * Pilot granted, or the session was refused), or the sign-in server could
+   * not be reached, and a later attempt can pass.
    * Retry decisions read this flag, never the message, because the message
    * can quote the server's own reason.
    */
@@ -170,86 +173,6 @@ export interface LicenseCheckOptions {
    * without applying it to the process.
    */
   env?: Record<string, string | undefined>;
-}
-
-interface CachedEntitlement {
-  productKey: string;
-  automation: boolean;
-  source: "license-key" | "entitlement";
-  entitlementSource?: EntitlementSource;
-  checkedAt: string;
-}
-
-/** Cache lives next to the auth session file so it shares that directory's lifecycle. */
-function cacheFilePath(config: SupabaseAuthConfig): string {
-  return join(dirname(config.sessionFilePath), "license-cache.json");
-}
-
-/** Best-effort write of the last successful check; failures are ignored. */
-function writeCachedEntitlement(
-  config: SupabaseAuthConfig,
-  entry: Omit<CachedEntitlement, "checkedAt">,
-): void {
-  try {
-    const path = cacheFilePath(config);
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, JSON.stringify({ ...entry, checkedAt: new Date().toISOString() }), "utf8");
-  } catch {
-    // cache is best-effort
-  }
-}
-
-/** Best-effort removal of the cache after a definitive denial. */
-function clearCachedEntitlement(config: SupabaseAuthConfig): void {
-  try {
-    const path = cacheFilePath(config);
-    if (existsSync(path)) unlinkSync(path);
-  } catch {
-    // cache is best-effort
-  }
-}
-
-/**
- * Reads a cached entitlement if it matches the request and is inside the
- * grace window. Returns `null` otherwise.
- */
-function readCachedEntitlement(
-  config: SupabaseAuthConfig,
-  productKey: string,
-  automation: boolean,
-): CachedEntitlement | null {
-  try {
-    const raw = readFileSync(cacheFilePath(config), "utf8");
-    const cached = JSON.parse(raw) as CachedEntitlement;
-    if (cached.productKey !== productKey) return null;
-    // A cache written for an automation check also covers non-automation
-    // checks, but not the other way around.
-    if (automation && !cached.automation) return null;
-    const age = Date.now() - new Date(cached.checkedAt).getTime();
-    if (!Number.isFinite(age) || age < 0 || age > GRACE_WINDOW_MS) return null;
-    return cached;
-  } catch {
-    return null;
-  }
-}
-
-function graceEnd(checkedAt: string): string | undefined {
-  const checked = Date.parse(checkedAt);
-  return Number.isFinite(checked) ? new Date(checked + GRACE_WINDOW_MS).toISOString() : undefined;
-}
-
-/** Builds the grace-mode success result from a cached entitlement. */
-function graceResult(cached: CachedEntitlement, cause: string): LicenseCheckResult {
-  const checkedDate = cached.checkedAt.slice(0, 10);
-  return {
-    valid: true,
-    source: "grace",
-    entitlementSource: cached.entitlementSource,
-    graceEndsAt: graceEnd(cached.checkedAt),
-    message:
-      `License server unreachable (${cause}). ` +
-      `Using cached entitlement from ${checkedDate}; valid for up to 72 hours after the last successful check.`,
-  };
 }
 
 interface EntitlementResponse {
@@ -600,7 +523,9 @@ export async function checkLicense(options: LicenseCheckOptions): Promise<Licens
   // 2. Authenticated user → check Polar entitlements via devintern.com
   let user: AuthenticatedUser | null = null;
   try {
-    user = await getAuthenticatedUser(supabaseConfig);
+    const auth = await getAuthStatus(supabaseConfig);
+    if (auth.status === "unavailable") return authUnavailableResult(options, auth.reason);
+    if (auth.status === "signed-in") user = auth.user;
   } catch {
     // Auth error — treat as not logged in
   }

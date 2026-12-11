@@ -7,6 +7,7 @@ import {
   parsePastedCallback,
 } from "./auth-callback";
 import type { AuthCallbackServer } from "./auth-callback";
+import { getAuthenticatedUser } from "./auth-status";
 import { createEmailSignInLink } from "./email-link";
 import { createHandOff, handOffIdFrom, pollHandOff } from "./hand-off";
 import type { HandOffResult, PollHandOffOptions } from "./hand-off";
@@ -23,13 +24,12 @@ import {
 } from "./pending-login";
 import type { PendingLogin } from "./pending-login";
 import { canOpenBrowser, isRemoteCliSession, openBrowser, removeFileIfExists } from "./runtime";
-import { loadFreshSession } from "./session-refresh";
-import type { SessionOptions } from "./session-refresh";
 import { readStoredSession, withSessionLock, writeStoredSession } from "./session-store";
 import { createSupabaseClient } from "./supabase-client";
 import type { AuthenticatedUser, SupabaseAuthConfig } from "./types";
 
 export type { AuthenticatedUser, LoginMethod, OAuthProvider, SupabaseAuthConfig } from "./types";
+export { getAuthenticatedUser, getAuthStatus, type AuthStatus } from "./auth-status";
 export {
   extractLoginFromArgv,
   extractLoginProviderFromArgv,
@@ -830,37 +830,6 @@ export async function logout(config: SupabaseAuthConfig): Promise<void> {
     await client.auth.signOut();
     await removeFileIfExists(config.sessionFilePath);
   });
-}
-
-/**
- * Load the stored session and return the current user. An access token about to
- * expire is refreshed first, so the returned one stays valid for a few minutes.
- *
- * @param config - Supabase auth configuration.
- * @param options - A token to replace because a server refused it.
- * @returns Authenticated user, or `null` when no valid session is on disk.
- */
-export async function getAuthenticatedUser(
-  config: SupabaseAuthConfig,
-  options: SessionOptions = {},
-): Promise<AuthenticatedUser | null> {
-  const session = await loadFreshSession(config, options);
-  if (!session) {
-    return null;
-  }
-
-  const client = createSupabaseClient(config);
-  const { data: userData, error: userError } = await client.auth.getUser(session.accessToken);
-  if (userError || !userData.user) {
-    return null;
-  }
-
-  return {
-    id: userData.user.id,
-    email: userData.user.email ?? null,
-    createdAt: userData.user.created_at ?? null,
-    accessToken: session.accessToken,
-  };
 }
 
 /**
