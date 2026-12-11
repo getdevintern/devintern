@@ -598,6 +598,18 @@ const check = Bun.spawnSync([process.execPath, "test"], { stdout: "pipe", stderr
 if (check.exitCode !== 0) {
   throw new Error(check.stdout.toString() + check.stderr.toString());
 }
+// Confidential-task coverage: an agent that commits its own work with a message
+// quoting the ticket. `E2ECOMMITQUOTE<TOKEN>` (alphanumeric) ends up in it.
+const commitQuote = mode === "implement" ? /E2ECOMMITQUOTE[A-Z0-9]+/.exec(agentInput)?.[0] : null;
+if (commitQuote) {
+  const commit = Bun.spawnSync(["git", "commit", "-am", `fix: ${commitQuote}`], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (commit.exitCode !== 0) {
+    throw new Error(commit.stdout.toString() + commit.stderr.toString());
+  }
+}
 const greeting = replacement.match(/"([^"]+)"/)?.[1] ?? "Hello, world!";
 console.log(`<!-- devintern:summary:start -->
 ## Why
@@ -613,3 +625,7 @@ The greeting test consumes the export and still passes.
 ## Verification
 Ran bun test successfully in the fixture project.
 <!-- devintern:summary:end -->`);
+// A run the agent hands back: the edit is made, but the goal is reported blocked.
+if (mode === "implement" && agentInput.includes("E2EOUTCOMEBLOCKED")) {
+  console.log('<!-- devintern:outcome status=blocked reason="E2E fixture gate failed" -->');
+}
