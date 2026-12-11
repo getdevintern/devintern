@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomInt } from "node:crypto";
 
 /**
  * Sign-in hand-off through devintern.com.
@@ -10,6 +10,9 @@ import { randomBytes } from "node:crypto";
  * sign-in finishes wherever the browser runs: over SSH, in a container, on a
  * phone, or after `--no-wait`. The code is useless without the PKCE verifier,
  * which never leaves this machine, and the site hands each code out once.
+ *
+ * Each hand-off also has a confirmation code, shown in the terminal. The
+ * redirect carries a hash of it (`confirm`); see {@link hashConfirmationCode}.
  */
 
 /** Page sign-ins land on. */
@@ -24,26 +27,59 @@ export const HAND_OFF_POLL_INTERVAL_MS = 2_000;
 const REQUEST_TIMEOUT_MS = 10_000;
 const ID_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 
+/** Consonants only (RFC 8628): no look-alike characters and no accidental words. */
+const CONFIRMATION_ALPHABET = "BCDFGHJKLMNPQRSTVWXZ";
+const CONFIRMATION_LENGTH = 8;
+
 /** What the browser brought back. */
 export type HandOffResult = { code: string } | { error: string };
 
-/** A sign-in hand-off: its id and the redirect that carries it. */
+/** A sign-in hand-off: its id, the redirect that carries it, and the code to type. */
 export interface HandOff {
   id: string;
   redirectTo: string;
+  /** Shown in the terminal, for the person to type in the browser. */
+  confirmationCode: string;
+}
+
+/** A random confirmation code such as `BCDF-GHJK`. */
+function createConfirmationCode(): string {
+  const letters = Array.from(
+    { length: CONFIRMATION_LENGTH },
+    () => CONFIRMATION_ALPHABET[randomInt(CONFIRMATION_ALPHABET.length)],
+  ).join("");
+  return `${letters.slice(0, CONFIRMATION_LENGTH / 2)}-${letters.slice(CONFIRMATION_LENGTH / 2)}`;
 }
 
 /**
- * Start a hand-off with a fresh random id.
+ * The `confirm` value of a hand-off redirect:
+ * base64url(SHA-256(`devintern-cli-confirm:v1:<id>:<CODE>`)), where `<CODE>`
+ * is the code in upper case with everything but A-Z and 0-9 removed.
+ *
+ * @param id - Hand-off id.
+ * @param code - Confirmation code, in any case, with or without the dash.
+ * @returns The 43-character hash.
+ */
+export function hashConfirmationCode(id: string, code: string): string {
+  const normalized = code.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  return createHash("sha256")
+    .update(`devintern-cli-confirm:v1:${id}:${normalized}`)
+    .digest("base64url");
+}
+
+/**
+ * Start a hand-off with a fresh random id and confirmation code.
  *
  * @param callbackUrl - Page sign-ins land on (tests).
- * @returns The id and the redirect address to give Supabase.
+ * @returns The id, the redirect address to give Supabase, and the code to show.
  */
 export function createHandOff(callbackUrl: string = HAND_OFF_CALLBACK_URL): HandOff {
   const id = randomBytes(32).toString("base64url");
+  const confirmationCode = createConfirmationCode();
   const url = new URL(callbackUrl);
   url.searchParams.set("id", id);
-  return { id, redirectTo: url.toString() };
+  url.searchParams.set("confirm", hashConfirmationCode(id, confirmationCode));
+  return { id, redirectTo: url.toString(), confirmationCode };
 }
 
 /**

@@ -57,6 +57,7 @@ export {
   HAND_OFF_PICKUP_URL,
   createHandOff,
   handOffIdFrom,
+  hashConfirmationCode,
   pollHandOff,
   type HandOff,
   type HandOffResult,
@@ -165,6 +166,14 @@ const SIGN_IN_LINK_NOTE = "(DevIntern sign-in, hosted by our sign-in provider Su
 
 /** The email sign-in page is on devintern.com; the emailed link starts at Supabase. */
 const EMAIL_LINK_NOTE = "(on devintern.com)";
+
+/** Printed under every sign-in address. */
+function confirmationCodeNotice(code: string): string {
+  return [
+    `Confirmation code: ${code}`,
+    "If the page asks for a code, enter this one. Never give it to anyone else.",
+  ].join("\n");
+}
 
 const PASTE_CALLBACK_HINT = [
   "This terminal continues on its own once you sign in, in a browser on any machine.",
@@ -280,6 +289,7 @@ async function exchangeCodeAndPersist(
 function printRemoteLoginHints(
   onStatus: (message: string) => void,
   start: BrowserSignInStart,
+  confirmationCode: string,
   acceptPaste: boolean,
 ): void {
   onStatus(
@@ -287,6 +297,8 @@ function printRemoteLoginHints(
       "Remote shell detected (SSH/mosh): open this " +
         `${start.linkName} in a browser on your laptop or phone ${start.linkNote}:`,
       start.url,
+      "",
+      confirmationCodeNotice(confirmationCode),
       ...(acceptPaste ? ["", PASTE_CALLBACK_HINT] : []),
     ].join("\n"),
   );
@@ -333,14 +345,16 @@ async function loginInBrowser(
   try {
     const start = await begin(handOff.redirectTo);
     if (remote) {
-      printRemoteLoginHints(onStatus, start, acceptPaste);
+      printRemoteLoginHints(onStatus, start, handOff.confirmationCode, acceptPaste);
     } else if (!hooks?.openUrl && !canOpenBrowser()) {
       // Headless host without SSH: nothing to launch, so just print the address.
       onStatus(`Open this address in a browser to sign in with ${start.label}:\n${start.url}`);
+      onStatus(confirmationCodeNotice(handOff.confirmationCode));
       if (acceptPaste) onStatus(PASTE_CALLBACK_HINT);
     } else {
       onStatus(`Opening ${start.label} login in your browser...`);
       onStatus(`If the browser does not open, visit this link ${start.linkNote}:\n${start.url}`);
+      onStatus(confirmationCodeNotice(handOff.confirmationCode));
       try {
         await openUrl(start.url);
       } catch (error) {
@@ -507,6 +521,8 @@ export interface StartedPendingLogin {
   url: string;
   /** Address the browser lands on after sign-in. */
   redirectTo: string;
+  /** Code to show the person, who types it in the browser. */
+  confirmationCode: string;
   /** When the pending sign-in stops being accepted (ISO 8601). */
   expiresAt: string;
   /**
@@ -549,7 +565,8 @@ export const PENDING_LOGIN_WAIT_MS = 10 * 60_000;
 
 /**
  * The waiting sign-in to show again for this request, or `null`: same method
- * and address, handed off through devintern.com, with enough time left.
+ * and address, handed off through devintern.com with a confirmation code, with
+ * enough time left.
  * Never throws.
  */
 async function reusablePendingLogin(
@@ -569,13 +586,15 @@ async function reusablePendingLogin(
   if (!handOffIdFrom(pending.redirectTo, callbackUrl)) return null;
   const email = resolved.method === "email" ? resolved.email?.trim() : undefined;
   if ((pending.email ?? undefined) !== email) return null;
-  if (!pending.url) return null;
+  // One saved without a confirmation code has none to show, so it is replaced.
+  if (!pending.url || !pending.confirmationCode) return null;
   if (Date.parse(pending.expiresAt) - now < PENDING_LOGIN_REUSE_MIN_REMAINING_MS) return null;
   return {
     method: pending.method,
     ...(pending.email ? { email: pending.email } : {}),
     url: pending.url,
     redirectTo: pending.redirectTo,
+    confirmationCode: pending.confirmationCode,
     expiresAt: pending.expiresAt,
     reused: true,
   };
@@ -640,7 +659,7 @@ export async function startPendingLogin(
     );
     if (reused) return reused;
   }
-  const { redirectTo } = createHandOff(options.handOff?.callbackUrl);
+  const { redirectTo, confirmationCode } = createHandOff(options.handOff?.callbackUrl);
   const email = resolved.method === "email" ? resolved.email?.trim() || undefined : undefined;
   const { url, codeVerifier } = await beginPendingSignIn(config, resolved, redirectTo);
   const now = options.now?.() ?? Date.now();
@@ -651,11 +670,19 @@ export async function startPendingLogin(
     ...(email ? { email } : {}),
     redirectTo,
     url,
+    confirmationCode,
     codeVerifier,
     createdAt: new Date(now).toISOString(),
     expiresAt,
   });
-  return { method: resolved.method, ...(email ? { email } : {}), url, redirectTo, expiresAt };
+  return {
+    method: resolved.method,
+    ...(email ? { email } : {}),
+    url,
+    redirectTo,
+    confirmationCode,
+    expiresAt,
+  };
 }
 
 /**
@@ -684,10 +711,13 @@ async function waitForPendingHandOff(
     return await pollHandOff(id, { ...options.handOff, signal: AbortSignal.timeout(waitMs) });
   } catch {
     const again = options.completeCommand ?? "devintern login --complete";
+    const confirm = pending.confirmationCode
+      ? ` (if the page asks for a code, enter ${pending.confirmationCode})`
+      : "";
     throw new PendingLoginError(
       "not-finished",
       `Nobody has finished signing in yet. Open ${pending.url ?? "the sign-in address"} in a ` +
-        `browser and sign in, then run \`${again}\` again. ` +
+        `browser and sign in${confirm}, then run \`${again}\` again. ` +
         `The sign-in stays valid until ${pending.expiresAt}.`,
     );
   }
