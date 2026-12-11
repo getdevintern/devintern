@@ -1,4 +1,4 @@
-import { mkdirSync, unlinkSync } from "fs";
+import { appendFileSync, mkdirSync, unlinkSync } from "fs";
 import { basename, join } from "path";
 import { resolveJiraSiteUrl } from "../trackers/jira/auth";
 import { UsageLimitError } from "@devintern/agent-harness";
@@ -21,6 +21,7 @@ import {
   reportAgentSessionStarted,
 } from "./agent-session-report";
 import { appendLinearGuidance } from "./linear-guidance";
+import { confidentialPromptSection, isConfidentialTask } from "./confidential";
 import { moveToInProgress } from "./in-progress-transition";
 import { isShuttingDown } from "../cli/shutdown-state";
 import { runContext } from "../cli/context";
@@ -519,6 +520,7 @@ async function prepareTask(input: {
     projectKey,
     summary: task.summary,
     movedToInProgress: false,
+    confidential: isConfidentialTask(task),
   };
 
   // Fetch comments before the retry gate: a new comment since the last
@@ -976,6 +978,9 @@ async function materializeTaskPrompt(input: {
     );
   }
   appendLinearGuidance(outputFile, delegatedRunContext());
+  if (isConfidentialTask(task)) {
+    appendFileSync(outputFile, confidentialPromptSection(workflowKey), "utf8");
+  }
   return { taskDir, outputFile, attachmentMap };
 }
 
@@ -1253,6 +1258,9 @@ export async function processSingleTask(
       stackBase?.branch,
     );
     recordConfirmedStackBase(taskKey, stackBase, effectiveTargetBranch);
+    if (runContext.activeTaskContext) {
+      runContext.activeTaskContext.targetBranch = effectiveTargetBranch;
+    }
     // Before the prompt and PR body are built, so neither claims a dropped stack.
     dropUnusedStackBase(stackBase, effectiveTargetBranch, taskDetails);
 

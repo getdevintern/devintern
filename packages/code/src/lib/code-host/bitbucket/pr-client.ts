@@ -1,6 +1,6 @@
 import { Utils } from "../../utils";
 import { PRClient } from "../base-client";
-import type { PRInfo, PRResult } from "../shared";
+import type { PRInfo, PRResult, RepositoryVisibility } from "../shared";
 
 export class BitbucketPRClient extends PRClient {
   private workspace: string;
@@ -13,6 +13,18 @@ export class BitbucketPRClient extends PRClient {
   constructor(token: string, workspace: string, baseUrl = "https://api.bitbucket.org/2.0") {
     super(token, baseUrl);
     this.workspace = workspace;
+  }
+
+  /** Visibility of a repository in the workspace, or `undefined` when unknown. */
+  async getRepositoryVisibility(repository: string): Promise<RepositoryVisibility | undefined> {
+    const response = await Utils.fetchWithRetry(
+      `${this.baseUrl}/repositories/${this.workspace}/${repository}`,
+      { headers: { Authorization: `Bearer ${this.token}`, Accept: "application/json" } },
+    );
+    if (!response.ok) return undefined;
+    const body = (await response.json()) as { is_private?: unknown };
+    if (typeof body.is_private !== "boolean") return undefined;
+    return body.is_private ? "private" : "public";
   }
 
   /** @inheritdoc PRClient.createPullRequest */
