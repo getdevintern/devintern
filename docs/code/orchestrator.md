@@ -146,7 +146,7 @@ A task that already passed can fall out of step with later changes, so DevIntern
 | The supervisor amends the contract | Every such task, against the new contract. |
 | A task the supervisor added finishes with a PR | Every such task except the ones it fixes, also checked against what the new task changed. |
 
-Merged and closed PRs are skipped. The new verdict replaces the old one under the task, and the timeline says why it ran. A re-review never starts another by itself; gaps it finds are handled like any other.
+A later re-review of a fixed task counts its fix-ups, and gaps that you or the supervisor accepted are not meant to be reported again unless the new change affects them. Merged and closed PRs are skipped. The new verdict replaces the old one under the task, and the timeline says why it ran. A re-review never starts another by itself; gaps it finds are handled like any other.
 
 ## Final report
 

@@ -7,10 +7,15 @@
 
 import type { InjectedTask, InjectedTaskStore } from "../state/injected-tasks";
 import type { PlanRecheck } from "../state/plan-supervision";
-import type { PlanStore } from "../state/plans";
+import type { PlanEvent, PlanStore, PlanTask } from "../state/plans";
 import { readDelegatedTaskResult, readTaskImplementationReport } from "../workspace/task-result";
-import { CONFORMANCE_REVIEW_TRIGGER } from "./conformance";
-import type { RecheckBriefing } from "./conformance";
+import {
+  CONFORMANCE_REVIEW_TRIGGER,
+  CONFORMANCE_VERDICT_EVENT,
+  parseStoredVerdict,
+} from "./conformance";
+import type { AcceptedGap, FollowUpBriefing, RecheckBriefing } from "./conformance";
+import { ACCEPT_VERDICT_EVENT } from "./plain-acceptance";
 
 /** The stores a re-review is planned from. */
 interface RecheckStores {
@@ -75,26 +80,93 @@ export function queueRechecks(
   return queued;
 }
 
-/** What the reviewer is told about a queued re-review; undefined for a first review. */
-export function briefRecheck(
-  { plans, queue, dbPath }: RecheckStores,
-  planId: string,
-  recheck: PlanRecheck | undefined,
-): RecheckBriefing | undefined {
-  if (!recheck) return undefined;
-  const reason = recheckReason(recheck);
-  if (recheck.cause === "contract_amended") return { reason };
-  const task = plans.tasks(planId).find((entry) => entry.localId === recheck.followUp);
-  if (!task) return { reason };
+/** localIds a `supervisor_add_task` event says its task fixes. */
+export function fixedByAddition(event: PlanEvent): string[] {
+  const { fixes } = event.detail;
+  return Array.isArray(fixes) ? fixes.filter((id): id is string => typeof id === "string") : [];
+}
+
+function followUpBriefing({ queue, dbPath }: RecheckStores, task: PlanTask): FollowUpBriefing {
   const row = task.taskKey ? queue.getByTaskKey(task.taskKey) : null;
   const report = row ? readTaskImplementationReport(dbPath, row) : undefined;
   return {
-    reason,
-    followUp: {
-      localId: task.localId,
-      title: task.title,
-      brief: task.brief,
-      ...(report ? { report } : {}),
-    },
+    localId: task.localId,
+    title: task.title,
+    brief: task.brief,
+    ...(report ? { report } : {}),
+  };
+}
+
+/** Whether the task finished with a pull request that was not closed unmerged. */
+function delivered({ queue, dbPath }: RecheckStores, task: PlanTask): boolean {
+  const row = task.taskKey ? queue.getByTaskKey(task.taskKey) : null;
+  if (row?.status !== "done") return false;
+  const { prUrl, prState } = readDelegatedTaskResult(dbPath, row);
+  return prUrl !== undefined && prState !== "closed";
+}
+
+/** Delivered follow-ups that fixed `localId`, or fixed one of its fixes. */
+function deliveredFixes(
+  stores: RecheckStores,
+  planId: string,
+  localId: string,
+): FollowUpBriefing[] {
+  const tasks = stores.plans.tasks(planId);
+  const chain = new Set([localId]);
+  const found: FollowUpBriefing[] = [];
+  // Oldest first, and a fix is always added after what it fixes: one pass follows the chain.
+  for (const event of stores.plans.eventsOfKind(planId, "supervisor_add_task")) {
+    if (!fixedByAddition(event).some((id) => chain.has(id))) continue;
+    const task = tasks.find((entry) => entry.taskKey === event.detail.taskKey);
+    if (!task) continue;
+    chain.add(task.localId);
+    if (delivered(stores, task)) found.push(followUpBriefing(stores, task));
+  }
+  return found;
+}
+
+/**
+ * The unmet requirements the supervisor or a person accepted for a task: those
+ * of the verdict that stood when each acceptance was recorded.
+ */
+function acceptedGaps(plans: PlanStore, planId: string, taskKey: string): AcceptedGap[] {
+  const ofTask = (kind: string) =>
+    plans.eventsOfKind(planId, kind).filter((event) => event.detail.taskKey === taskKey);
+  const verdicts = ofTask(CONFORMANCE_VERDICT_EVENT);
+  const acceptances = [...ofTask("supervisor_accept_verdict"), ...ofTask(ACCEPT_VERDICT_EVENT)];
+  const accepted = new Map<string, string>();
+  for (const acceptance of acceptances.sort((a, b) => a.id - b.id)) {
+    const standing = verdicts.filter((event) => event.id < acceptance.id).at(-1);
+    const { reason } = acceptance.detail;
+    for (const item of (standing && parseStoredVerdict(standing)?.items) || []) {
+      if (item.status === "met") continue;
+      accepted.set(
+        item.requirement,
+        typeof reason === "string" ? reason : `by ${acceptance.actor}`,
+      );
+    }
+  }
+  return [...accepted].map(([requirement, reason]) => ({ requirement, reason }));
+}
+
+/** What the reviewer is told about a queued re-review of `task`; undefined for a first review. */
+export function briefRecheck(
+  stores: RecheckStores,
+  planId: string,
+  task: PlanTask,
+  recheck: PlanRecheck | undefined,
+): RecheckBriefing | undefined {
+  if (!recheck) return undefined;
+  const followUp =
+    recheck.cause === "follow_up_finished"
+      ? stores.plans.tasks(planId).find((entry) => entry.localId === recheck.followUp)
+      : undefined;
+  const fixes = deliveredFixes(stores, planId, task.localId);
+  const accepted = task.taskKey ? acceptedGaps(stores.plans, planId, task.taskKey) : [];
+  return {
+    reason: recheckReason(recheck),
+    ...(followUp ? { followUp: followUpBriefing(stores, followUp) } : {}),
+    ...(fixes.length > 0 ? { fixes } : {}),
+    ...(accepted.length > 0 ? { accepted } : {}),
   };
 }

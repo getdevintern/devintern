@@ -12,7 +12,7 @@ import { PlanStore } from "../state/plans";
 import type { Plan, PlanEvent, PlanTask } from "../state/plans";
 import type { OrchestratorSettings } from "../workspace/config-types";
 import { CONFORMANCE_REVIEW_TRIGGER } from "./conformance";
-import { queueRechecks } from "./conformance-recheck";
+import { fixedByAddition, queueRechecks } from "./conformance-recheck";
 import { notifyPlanBlocked, resolvePlanQuestionNotification } from "./plan-notifications";
 import { decideForEvent, taskEventFacts } from "./plan-rules";
 import type { RuleDecision } from "./plan-rules";
@@ -137,7 +137,8 @@ export class PlanEventRules {
   /**
    * A task the supervisor added may have changed behavior that already
    * finished tasks rely on: review their open pull requests again. The tasks
-   * it fixes are left out, since their own diffs cannot show the fix.
+   * it fixes are left out, since their own diffs cannot show the fix; a later
+   * re-review of one is told about the fix.
    */
   private recheckAfterFollowUp(
     context: PassContext,
@@ -150,11 +151,10 @@ export class PlanEventRules {
       .eventsOfKind(plan.id, "supervisor_add_task")
       .find((entry) => entry.detail.taskKey === taskKey);
     if (!added) return;
-    const fixes = Array.isArray(added.detail.fixes) ? added.detail.fixes : [];
     queueRechecks(context, {
       planId: plan.id,
       recheck: { cause: "follow_up_finished", followUp: task.localId },
-      skip: new Set([task.localId, ...fixes.filter((id): id is string => typeof id === "string")]),
+      skip: new Set([task.localId, ...fixedByAddition(added)]),
       now: this.deps.now(),
     });
   }

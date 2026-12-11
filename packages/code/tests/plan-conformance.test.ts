@@ -793,6 +793,114 @@ describe("re-reviews of finished tasks", () => {
     expect(new Set(diffs)).toEqual(new Set([WEB_PR, FIX_PR]));
   });
 
+  /** Enough passes to run a turn and every review it or a finished task queued. */
+  async function drain(supervisor: PlanSupervisor): Promise<void> {
+    for (let i = 0; i < 4; i += 1) await pass(supervisor);
+  }
+
+  /** The re-review prompts that judge `prUrl`. */
+  const rechecksOf = (turns: SupervisorTurnSpec[], prUrl: string) =>
+    turns
+      .map((turn) => turn.prompt)
+      .filter((prompt) => prompt.includes(`Pull request: ${prUrl}`))
+      .filter((prompt) => prompt.includes("## This is a re-review"));
+
+  test("a later re-review of a fixed task is told about its fixes", async () => {
+    const additions = [
+      { localId: "fix-api", title: "Fix the API", brief: BRIEF("Return 429"), fixes: ["api"] },
+      {
+        localId: "fix-fix",
+        title: "Fix the fix",
+        brief: BRIEF("Add Retry-After"),
+        fixes: ["fix-api"],
+      },
+      { localId: "other", title: "Add logging", brief: BRIEF("Log retries") },
+      // Never finished: it keeps the plan open for the amendment.
+      { localId: "later", title: "Later work", brief: BRIEF("Wait") },
+    ];
+    let turn = 0;
+    const { planId, supervisor, turns } = await finishedPlan((toolbox) => {
+      if (++turn > 1) return amend(toolbox);
+      for (const task of additions) {
+        toolbox.call("add_plan_task", { ...task, repo: "backend", reason: "needed" });
+      }
+    });
+    finishNext(WEB_PR);
+    await pass(supervisor);
+    instruct(planId);
+    await drain(supervisor);
+    for (const [index] of additions.slice(0, 3).entries()) {
+      turns.length = 0;
+      finishNext(`https://github.com/acme/backend/pull/${20 + index}`, {
+        report: briefingOf(`Delivered change ${index}.`),
+      });
+      await drain(supervisor);
+    }
+
+    // `other` finished last: api is reviewed again, together with both fixes in its chain.
+    const [afterOther] = rechecksOf(turns, API_PR);
+    expect(afterOther).toContain("### Fixes made since");
+    expect(afterOther).toContain("Return 429");
+    expect(afterOther).toContain("Delivered change 0.");
+    expect(afterOther).toContain("Add Retry-After");
+    expect(rechecksOf(turns, WEB_PR)[0]).not.toContain("### Fixes made since");
+
+    turns.length = 0;
+    instruct(planId);
+    await pass(supervisor);
+    await pass(supervisor);
+    const [afterAmendment] = rechecksOf(turns, API_PR);
+    expect(afterAmendment).toContain("The shared contract was amended");
+    expect(afterAmendment).toContain("Return 429");
+  });
+
+  test.each(["supervisor", "person"] as const)(
+    "a re-review is told which gaps the %s accepted",
+    async (who) => {
+      let reviews = 0;
+      let turn = 0;
+      const { planId } = enqueueDefaultPlan();
+      const { supervisor, turns } = makeSupervisor((spec) => {
+        if (isReview(spec)) says(spec, ++reviews === 1 ? GAPS : CONFORMS);
+        else if (++turn > 1) amend(spec.toolbox);
+        else if (who === "supervisor") {
+          spec.toolbox.call("accept_verdict", { task: "api", reason: "cosmetic only" });
+        }
+      });
+      finishNext(API_PR);
+      await pass(supervisor);
+      await pass(supervisor);
+      if (who === "person") {
+        const [asked] = readPlanView(dir, planId)!.questions;
+        answerPlanQuestion(dir, planId, asked!.id, "accept", "dashboard");
+        await pass(supervisor);
+      }
+      instruct(planId);
+      await pass(supervisor);
+      await pass(supervisor);
+
+      const [again] = rechecksOf(turns, API_PR);
+      expect(again).toContain("### Gaps already accepted");
+      const unmet = JSON.parse(GAPS).items.filter(
+        (item: { status: string }) => item.status !== "met",
+      );
+      expect(unmet.length).toBeGreaterThan(0);
+      const section = again!.slice(again!.indexOf("### Gaps already accepted"));
+      for (const item of unmet) expect(section).toContain(item.requirement);
+      expect(section).toContain(who === "supervisor" ? "cosmetic only" : "by dashboard");
+    },
+  );
+
+  test("gaps nobody accepted are not listed as accepted", async () => {
+    const { planId, supervisor, turns } = await finishedPlan(amend, () => GAPS);
+    instruct(planId);
+    await pass(supervisor);
+    await pass(supervisor);
+    await pass(supervisor);
+    expect(rechecksOf(turns, API_PR).length).toBeGreaterThan(0);
+    expect(rechecksOf(turns, API_PR)[0]).not.toContain("### Gaps already accepted");
+  });
+
   test("a re-review does not queue another one, whatever its verdict", async () => {
     let reviews = 0;
     const { planId, supervisor, diffs, opts } = await finishedPlan(amend, () =>

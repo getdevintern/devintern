@@ -154,7 +154,7 @@ async function reviewOne(
   const { plan } = run;
   const dbPath = workspaceDbPath(run.workspaceDir);
   const base = { taskKey: trigger.taskKey, localId: task.localId };
-  const recheck = briefRecheck({ plans, queue, dbPath }, plan.id, trigger.recheck);
+  const recheck = briefRecheck({ plans, queue, dbPath }, plan.id, task, trigger.recheck);
   const prefix = recheck ? `re-review (${recheck.reason}): ` : "";
   const note = (kind: string, reason: string, extra: Record<string, unknown> = {}) =>
     plans.appendEvent(
