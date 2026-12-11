@@ -1,8 +1,8 @@
 {
   "name": "@getdevintern/code",
-  "version": "2.45.0",
+  "version": "2.46.0",
   "mcpName": "io.github.getdevintern/devintern",
-  "description": "Self-hosted worker that turns tracker tickets and Sentry errors into pull requests with any coding agent. BYOK. Free interactive use.",
+  "description": "Leave tickets, come back to pull requests. Self-hosted worker that runs Claude Code, Codex, Cursor or OpenCode on your Jira, Linear or GitHub backlog.",
   "type": "module",
   "main": "dist/index.js",
   "exports": {
@@ -47,6 +47,10 @@
     "codex",
     "cursor",
     "task-automation",
+    "background-agent",
+    "code-review",
+    "sentry",
+    "mcp",
     "devtools",
     "workflow",
     "productivity"

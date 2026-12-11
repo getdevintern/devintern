@@ -134,8 +134,9 @@ export interface FakeLinearOptions {
   /**
    * OAuth access token the app acts with; any `Authorization` value other
    * than `Bearer <token>` gets Linear's 401. Ignored when `apiKey` is set.
+   * A function is read per request, for a token that rotates.
    */
-  oauthToken?: string;
+  oauthToken?: string | (() => string);
 }
 
 /** One `SearchIssues` request the fake received, recorded for assertions. */
@@ -210,7 +211,7 @@ export class FakeLinearTracker implements TrackerFixture {
   private readonly extraStates: string[];
   private readonly canceledStates: string[];
   private readonly apiKey: string | undefined;
-  private readonly oauthToken: string | undefined;
+  private readonly oauthToken: FakeLinearOptions["oauthToken"];
   private readonly searchRejections = new SearchRejections();
   /** Requests answered with Linear's authentication error. */
   unauthorizedRequests = 0;
@@ -463,7 +464,8 @@ export class FakeLinearTracker implements TrackerFixture {
     if (method !== "POST" || url.pathname !== "/graphql") {
       return this.unexpected(`Unmatched fake Linear request: ${method} ${url.pathname}`, 404);
     }
-    const expected = this.apiKey ?? (this.oauthToken ? `Bearer ${this.oauthToken}` : undefined);
+    const token = typeof this.oauthToken === "function" ? this.oauthToken() : this.oauthToken;
+    const expected = this.apiKey ?? (token === undefined ? undefined : `Bearer ${token}`);
     if (expected !== undefined && request.headers.get("authorization") !== expected) {
       this.unauthorizedRequests += 1;
       return linearAuthenticationError();

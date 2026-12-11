@@ -13,6 +13,20 @@ export interface SessionHaltTarget {
 }
 
 /**
+ * Record an incomplete attempt, so the retry gate skips the ticket until it
+ * changes.
+ *
+ * @param target - Ticket the attempt ran for
+ */
+export function recordAttemptForRetryGate({ taskKey, task, tracker }: SessionHaltTarget): void {
+  recordIncompleteAttempt(
+    taskKey,
+    process.env.TASK_TRACKER || "jira",
+    tracker.extractDescriptionText(task),
+  );
+}
+
+/**
  * Post the agent's output as an incomplete-implementation comment and record
  * the attempt for the retry gate. Failures are logged, never thrown.
  *
@@ -28,11 +42,7 @@ export async function postIncompleteAttempt(
   // already skipped by the retry gate.
   try {
     await tracker.postIncompleteImplementationComment(taskKey, stdout, taskSummary);
-    recordIncompleteAttempt(
-      taskKey,
-      process.env.TASK_TRACKER || "jira",
-      tracker.extractDescriptionText(task),
-    );
+    recordAttemptForRetryGate({ taskKey, task, tracker });
   } catch (commentError) {
     console.warn(`⚠️  Failed to post incomplete implementation comment to JIRA: ${commentError}`);
   }

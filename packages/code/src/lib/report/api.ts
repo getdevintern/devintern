@@ -127,6 +127,15 @@ function redactionFor(
   };
 }
 
+/** The contact block, omitted for an anonymous report without an address. */
+function contactBlock(
+  email: string | undefined,
+  signedIn: boolean,
+): Pick<BugReportPayload, "contact"> {
+  if (!email && !signedIn) return {};
+  return { contact: { ...(email ? { email } : {}), signedIn } };
+}
+
 /**
  * Create a reporter bound to a directory, endpoint, and optional identity.
  *
@@ -191,14 +200,8 @@ export function createBugReporter(options: BugReporterOptions = {}): BugReporter
         ...redaction,
         maxChars: MAX_DESCRIPTION_CHARS,
       }),
-      ...(contactEmail || signedIn
-        ? {
-            contact: {
-              ...(contactEmail ? { email: contactEmail } : {}),
-              signedIn,
-            },
-          }
-        : {}),
+      ...(draft.security ? { security: true } : {}),
+      ...contactBlock(contactEmail, signedIn),
       environment: collected.environment,
       ...(context && Object.keys(context).length > 0 ? { context } : {}),
       ...(readiness ? { readiness } : {}),

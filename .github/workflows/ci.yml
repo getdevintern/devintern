@@ -34,6 +34,11 @@ jobs:
       - name: Lint
         run: bun run lint
 
+      # Structural checks the Claude plugin directory runs on submission. Its
+      # policy review is server-side; lint:plugin-policy (in Lint) covers that.
+      - name: Validate Claude plugin
+        run: bun run validate:plugin
+
       - name: Typecheck
         run: bun run typecheck
 

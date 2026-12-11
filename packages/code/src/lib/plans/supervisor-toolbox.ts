@@ -69,6 +69,7 @@ export const REFUSAL_REASONS: Record<string, string> = {
   change_config: "changing config is a decision for a person",
   update_workspace_config: "changing config is a decision for a person",
   propose_workspace_change: "changing config is a decision for a person",
+  propose_automation_prompt_change: "changing an automation's prompt is a decision for a person",
   close_pr: "closing a pull request is a decision for a person",
   merge_pr: "merging a pull request is a decision for a person",
 };

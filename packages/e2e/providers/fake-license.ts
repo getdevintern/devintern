@@ -1,7 +1,8 @@
 /**
  * In-process fake of the two services that can judge a `LICENSE_KEY`: Polar's
  * public customer-portal validate route and devintern.com's
- * `/api/license/validate-key` fallback.
+ * `/api/license/validate-key` fallback. The devintern.com listener also serves
+ * `GET /api/license/check`, the entitlement check for a signed-in session.
  *
  * It is deliberately independent of the production license code: requests are
  * parsed as raw HTTP, and the organization id and benefit ids below are copied
@@ -12,7 +13,8 @@
  * while the other answers; both write to one request log, which keeps the order
  * they were asked in. The listeners bind `127.0.0.1:0` and never make outbound
  * requests. The license key travels in the request body: the log keeps only
- * whether it was the expected key, never the key or any header value.
+ * whether it was the expected key, never the key or any header value. The same
+ * holds for the session token: the log keeps only whether the bearer matched.
  */
 
 /** `POLAR_ORGANIZATION_ID` the product must send to Polar. */
@@ -24,6 +26,7 @@ export const TEAM_BENEFIT_ID = "5d9628d5-2ee8-44eb-9b32-f75c4c4daf0a";
 
 const POLAR_PATH = "/v1/customer-portal/license-keys/validate";
 const WEBSITE_PATH = "/api/license/validate-key";
+const CHECK_PATH = "/api/license/check";
 
 export type LicenseService = "polar" | "website";
 
@@ -39,13 +42,28 @@ export type LicenseAnswer =
   /** Nothing listens; connections are refused. */
   | { kind: "refused" };
 
+/** How `/api/license/check` answers a request carrying the accepted session token. */
+export type EntitlementAnswer =
+  /** 200 with this JSON body (`entitled`, `source`, `trial`, `reason`, …). */
+  | { kind: "verdict"; body: Record<string, unknown> }
+  /** 401: the session is rejected although the token is the accepted one. */
+  | { kind: "unauthorized" }
+  /** No verdict: an error status such as a 5xx outage. */
+  | { kind: "error"; status: number };
+
 export interface LicenseRequest {
   service: LicenseService;
   method: string;
   path: string;
   status: number;
-  /** The body carried the expected key (and, for Polar, the organization id). */
+  /**
+   * The body carried the expected key (and, for Polar, the organization id). For
+   * `/api/license/check`: a `GET` for `devintern/code` with `server=1`, `trial`
+   * absent or `1`, and the accepted bearer token.
+   */
   wellFormed: boolean;
+  /** `/api/license/check` only: whether the query asked for a Worker Pilot (`trial=1`). */
+  trial?: boolean;
 }
 
 export interface FakeLicenseServer {
@@ -57,6 +75,11 @@ export interface FakeLicenseServer {
   requests(): LicenseRequest[];
   /** Change how a service answers from now on. */
   answer(service: LicenseService, answer: LicenseAnswer): Promise<void>;
+  /**
+   * Change how `/api/license/check` answers requests bearing `accessToken`; any
+   * other bearer gets 401. To refuse connections, use `answer("website", …)`.
+   */
+  answerCheck(accessToken: string, answer: EntitlementAnswer): void;
   /** Forget recorded requests, e.g. between two runs sharing one fake. */
   reset(): void;
   close(): Promise<void>;
@@ -90,8 +113,43 @@ export async function startFakeLicenseServer(expectedKey: string): Promise<FakeL
     website: { kind: "not-found" },
   };
 
+  let session: { accessToken: string; answer: EntitlementAnswer } | undefined;
+
+  const handleCheck = (request: Request, url: URL): Response => {
+    const trial = url.searchParams.get("trial");
+    const expectedQuery =
+      request.method === "GET" &&
+      url.searchParams.get("productKey") === "devintern/code" &&
+      url.searchParams.get("server") === "1" &&
+      (trial === null || trial === "1");
+    const authorized =
+      session !== undefined &&
+      request.headers.get("authorization") === `Bearer ${session.accessToken}`;
+    let response: Response;
+    if (!expectedQuery) {
+      response = Response.json({ reason: "Unexpected request" }, { status: 422 });
+    } else if (!authorized || session!.answer.kind === "unauthorized") {
+      response = Response.json({ reason: "Invalid session" }, { status: 401 });
+    } else if (session!.answer.kind === "error") {
+      response = Response.json({ detail: "Fake outage" }, { status: session!.answer.status });
+    } else {
+      response = Response.json(session!.answer.body);
+    }
+    log.push({
+      service: "website",
+      method: request.method,
+      path: url.pathname,
+      status: response.status,
+      wellFormed: expectedQuery && authorized,
+      trial: trial === "1",
+    });
+    return response;
+  };
+
   const handle = async (service: LicenseService, request: Request): Promise<Response> => {
-    const path = new URL(request.url).pathname;
+    const url = new URL(request.url);
+    const path = url.pathname;
+    if (service === "website" && path === CHECK_PATH) return handleCheck(request, url);
     const body = (await request.json().catch(() => null)) as {
       key?: unknown;
       organization_id?: unknown;
@@ -136,6 +194,9 @@ export async function startFakeLicenseServer(expectedKey: string): Promise<FakeL
       answers[service] = answer;
       if (answer.kind === "refused") await stop(service);
       else servers[service] ??= listen(service, ports[service]);
+    },
+    answerCheck: (accessToken, answer) => {
+      session = { accessToken, answer };
     },
     reset: () => {
       log.length = 0;

@@ -199,13 +199,17 @@ export function isProcessingFailureCommentText(text: string): boolean {
 }
 
 /**
- * True when `text` is any automation failure comment (incomplete implementation
- * or processing failure). These mark a ticket whose last attempt failed, so
- * they are excluded from "user changed the ticket" detection and unlock a
- * retry when removed.
+ * True when `text` is any automation failure comment (incomplete implementation,
+ * processing failure, or questions awaiting an answer). These mark a ticket
+ * whose last attempt did not finish, so they are excluded from "user changed
+ * the ticket" detection and unlock a retry when removed.
  */
 export function isAutomationFailureCommentText(text: string): boolean {
-  return isIncompleteImplementationCommentText(text) || isProcessingFailureCommentText(text);
+  return (
+    isIncompleteImplementationCommentText(text) ||
+    isProcessingFailureCommentText(text) ||
+    text.includes(AGENT_INPUT_NEEDED_MARKER)
+  );
 }
 
 /** Format the assessment-failure comment body. */

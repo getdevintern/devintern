@@ -62,7 +62,7 @@ There is no `--verify` flag. Turn verification on by adding `{ "use": "verify" }
 
 ## Built-in verification (`verify`)
 
-`verify` asks the configured agent whether the committed diff meets the task's requirements. It is a model-driven check; for a reproducible gate, use a [deterministic step](#deterministic-checks-vs-agent-verification).
+`verify` asks the configured agent whether the committed diff meets the task's requirements. It is a model-driven check; for a reproducible gate, use a [deterministic step](#deterministic-checks-vs-agent-verification). It runs before the pull request exists, so requirements about the pull request itself (such as attaching screenshots to it) don't block, including with a custom `prompt`.
 
 ```json
 {

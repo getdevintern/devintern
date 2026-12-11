@@ -1,5 +1,27 @@
 # @devintern/code Changelog
 
+## [2.46.0] - 2026-12-11
+
+Bug report and conflict-resolution release: `devintern report` can flag a security issue, asks before attaching a run and sends shorter, more useful log tails. A base-sync conflict resolver now stops when its PR closes, its hook-fix prompt shows the failing lines, and its transcripts link to the run. Verify no longer blocks on requirements only PR delivery can meet.
+
+### Added
+
+- **`devintern report --security`**: flag a report as a security issue with `--security` or the new interactive question; the report is handled privately. The preview shows the attached run's status, reason and start time and asks "Attach this run?" unless `--run` was given. The description prompt shows a short template and warns once about very short descriptions, and non-security reports show an upgrade hint when a newer version is published. See `docs/code/reporting-bugs.md` and the new `SECURITY.md`
+
+### Fixed
+
+- **Conflict resolver stops when its PR closes**: when the worker sees a PR closed or merged while its base-sync conflict resolver is running, it kills the resolver and its agent and records the run as `abandoned` ("cancelled: the PR closed during base sync") without using up an attempt. A resolver timeout now also stops the agent's process tree
+- **Hook-fix prompt shows the failing lines**: when a pre-push or pre-commit hook rejects the conflict resolver's push, the prompt includes the failing tests, type errors and lint hits with context plus the tail of the output, and names a temporary file with the full output
+- **Conflict-resolution transcripts link to their run**: resolver agent transcripts are recorded under the run (origin `conflict_resolution`, label `conflict-resolution`) instead of an unlinked `address-review` log
+- **Verify no longer blocks on delivery-only requirements**: acceptance items that only opening the PR can satisfy (attachments, PR description, comments, labels, reviewers, merging, tracker posts) are no longer reported as blocking, so finished work is not escalated before its PR is created
+- **`devintern report` keeps pasted descriptions**: the multiline description prompt no longer drops pasted lines, which could leave it waiting for the closing `.`; repeated log blocks are collapsed and lines near the attached run are kept first
+- **Jira Data Center and Server are reported as unsupported**: `worker init`, `worker connect --help` and the `worker connect jira` fallback notice now say only Jira Cloud is supported, and the Jira guide puts the OAuth section first
+
+### Technical
+
+- Offline e2e coverage for Linear OAuth connect, token refresh and revoked grants; Jira OAuth token refresh, revoked grants and webhook refresh; and signed-in entitlement, Worker Pilot verdicts and offline grace for the worker
+- The `worker init` input-error e2e test no longer depends on the live relay
+
 ## [2.45.0] - 2026-12-10
 
 Jira OAuth release: on Jira Cloud you can now connect DevIntern with Atlassian OAuth through the relay instead of an email and API token, and the worker keeps a dynamic Jira webhook alive so issues are picked up without polling. This release also stops signed-in workers from pausing every few hours, keeps tracker credentials on tracker hosts when downloading attachments, and makes the merge-safety review see the task the operator asked for.

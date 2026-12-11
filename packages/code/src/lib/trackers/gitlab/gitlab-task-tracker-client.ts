@@ -32,7 +32,7 @@ import {
   formatImplementationCommentMarkdown,
   formatIncompleteImplementationCommentMarkdown,
   isDevInternCommentText,
-  isIncompleteImplementationCommentText,
+  isAutomationFailureCommentText,
 } from "../shared/markdown-comment-formatter";
 import type {
   ClarityAssessmentLike,
@@ -325,7 +325,7 @@ export class GitLabTaskTrackerClient implements TaskTrackerClient {
   async hasIncompleteImplementationMarker(taskKey: string): Promise<boolean> {
     try {
       const comments = await this.gitlabClient.listIssueComments(this.toIssueIid(taskKey));
-      return comments.some((c) => isIncompleteImplementationCommentText(c.body || ""));
+      return comments.some((c) => isAutomationFailureCommentText(c.body || ""));
     } catch (error) {
       console.warn(`Failed to check for duplicate comments: ${error}`);
       return false;
