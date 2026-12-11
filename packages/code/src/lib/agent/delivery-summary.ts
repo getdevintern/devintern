@@ -15,6 +15,9 @@
  * reports it could not run (or a `--no-verify` commit) is lifted to the top of
  * Verification, unless a pass after it reports that check again, so an earlier
  * "passes" is never the last word and a later rerun is not hidden either.
+ *
+ * Requirements verification found to belong outside this repository open the
+ * briefing, and turn a plain success outcome into `partial`.
  */
 import { writeFileSync } from "fs";
 import { join } from "path";
@@ -22,10 +25,17 @@ import {
   IMPLEMENTATION_SUMMARY_END as SUMMARY_END,
   IMPLEMENTATION_SUMMARY_START as SUMMARY_START,
 } from "@devintern/agent-harness";
-import { OPEN_REVIEW_FINDINGS_LABEL, parseSummary } from "../code-host/pr-body";
+import {
+  OPEN_REVIEW_FINDINGS_LABEL,
+  parseSummary,
+  REMAINING_WORK_LABEL,
+} from "../code-host/pr-body";
 import type { PrBodySectionKey } from "../code-host/pr-body";
-import { parseImplementationOutcome } from "./implementation-outcome";
+import { OUTCOME_REASON_MAX_LENGTH, parseImplementationOutcome } from "./implementation-outcome";
+import type { ImplementationOutcome } from "./implementation-outcome";
 import { extractImplementationSummary } from "./implementation-summary";
+import { describeRemainingWork, renderRemainingWork } from "./verify-scope";
+import type { RemainingWorkItem } from "./verify-scope";
 import type { AutoReviewLoopResult, ReviewFeedbackItem } from "../../types/auto-review";
 
 /** One code-changing pass after the original implementation session. */
@@ -362,21 +372,28 @@ export function deliveredVerificationCaveats(verification: string | undefined): 
  *
  * @param base - Output of the original implementation session
  * @param passes - Later code-changing passes, in order
- * @returns Summary markdown with the six briefing headings plus the "Open
- *   review findings" section when any pass reported one (no markers); the base
- *   summary unchanged when there were no later passes
+ * @param remaining - Requirements that belong outside this repository
+ * @returns Summary markdown with the six briefing headings, preceded by the
+ *   remaining work and followed by the "Open review findings" section when
+ *   there are any (no markers); the base summary unchanged when there were no
+ *   later passes and no remaining work
  */
-export function composeDeliverySummary(base: string, passes: readonly DeliveryPass[]): string {
+export function composeDeliverySummary(
+  base: string,
+  passes: readonly DeliveryPass[],
+  remaining: readonly RemainingWorkItem[] = [],
+): string {
   const baseSummary = extractImplementationSummary(base).trim();
-  if (passes.length === 0) return baseSummary;
+  if (passes.length === 0 && remaining.length === 0) return baseSummary;
 
   const parsedBase = parseSummary(baseSummary);
   const sections = parsedBase.sections;
   const parsedPasses = passes.map(parsePass);
 
+  const afterReview = parsedPasses.length > 0;
   const whatChanged = [
     sections["what-changed"] ?? "",
-    "### Changes after review",
+    afterReview ? "### Changes after review" : "",
     ...parsedPasses.map(renderPassChanges),
   ]
     .filter(Boolean)
@@ -394,8 +411,8 @@ export function composeDeliverySummary(base: string, passes: readonly DeliveryPa
   const verification = [
     caveats.length > 0 ? `${LIFTED_CAVEATS_HEADING}\n${caveats.join("\n")}` : "",
     sections.verification ?? "",
-    VERIFICATION_AFTER_REVIEW_HEADING,
-    "Later entries supersede earlier results for the same check.",
+    afterReview ? VERIFICATION_AFTER_REVIEW_HEADING : "",
+    afterReview ? "Later entries supersede earlier results for the same check." : "",
     ...parsedPasses.map(renderPassVerification),
   ]
     .filter(Boolean)
@@ -426,6 +443,9 @@ export function composeDeliverySummary(base: string, passes: readonly DeliveryPa
   const rendered = (Object.keys(headings) as PrBodySectionKey[])
     .filter((key) => content[key])
     .map((key) => `## ${headings[key]}\n${content[key]}`);
+  const remainingWork =
+    remaining.length > 0 ? renderRemainingWork(remaining) : parsedBase.remainingWork;
+  if (remainingWork) rendered.unshift(`## ${REMAINING_WORK_LABEL}\n${remainingWork}`);
   if (openReviewFindings) {
     rendered.push(`## ${OPEN_REVIEW_FINDINGS_LABEL}\n${openReviewFindings}`);
   }
@@ -441,17 +461,40 @@ export function composeDeliverySummary(base: string, passes: readonly DeliveryPa
  * @param base - Output of the original implementation session
  * @param passes - Later code-changing passes, in order
  * @param latestSessionOutput - Output whose outcome marker stays authoritative
+ * @param remaining - Requirements that belong outside this repository
  */
 export function renderDeliveryOutput(
   base: string,
   passes: readonly DeliveryPass[],
   latestSessionOutput: string,
+  remaining: readonly RemainingWorkItem[] = [],
 ): string {
-  const outcome = parseImplementationOutcome(latestSessionOutput);
+  const outcome = deliveryOutcome(parseImplementationOutcome(latestSessionOutput), remaining);
   const marker = outcome
     ? `\n<!-- devintern:outcome status=${outcome.status}${outcome.reason ? ` reason="${outcome.reason.replace(/"/g, "'")}"` : ""} -->`
     : "";
-  return `${SUMMARY_START}\n${composeDeliverySummary(base, passes)}\n${SUMMARY_END}${marker}\n`;
+  return `${SUMMARY_START}\n${composeDeliverySummary(base, passes, remaining)}\n${SUMMARY_END}${marker}\n`;
+}
+
+/**
+ * The outcome a delivery reports: with work left elsewhere the task is at best
+ * partly done. A `blocked` or `partial` the agent reported keeps its reason.
+ */
+function deliveryOutcome(
+  reported: ImplementationOutcome | undefined,
+  remaining: readonly RemainingWorkItem[],
+): ImplementationOutcome | undefined {
+  if (remaining.length === 0 || reported?.status === "blocked" || reported?.status === "partial") {
+    return reported;
+  }
+  const reason = `work remains outside this repository: ${remaining.map(describeRemainingWork).join("; ")}`;
+  return {
+    status: "partial",
+    reason:
+      reason.length > OUTCOME_REASON_MAX_LENGTH
+        ? `${reason.slice(0, OUTCOME_REASON_MAX_LENGTH - 1)}…`
+        : reason,
+  };
 }
 
 /** One line per finding a fix pass was asked to address. */
@@ -469,6 +512,8 @@ function describeAddressedFinding(item: ReviewFeedbackItem): string {
  */
 export class DeliveryBriefing {
   private readonly passes: DeliveryPass[] = [];
+  /** Out-of-repository requirements, per verify step. */
+  private readonly remaining = new Map<string, readonly RemainingWorkItem[]>();
   private base: string;
   private latestSessionOutput: string;
 
@@ -526,14 +571,37 @@ export class DeliveryBriefing {
   }
 
   /**
+   * Replace the out-of-repository requirements one verify step reported.
+   *
+   * @param step - The verify step; its latest verdict wins
+   * @param items - Its current remaining work (empty clears it)
+   */
+  setRemainingWork(step: string, items: readonly RemainingWorkItem[]): void {
+    if (items.length === 0 && !this.remaining.has(step)) return;
+    this.remaining.set(step, items);
+    this.persist();
+  }
+
+  /** Remaining work across all verify steps, without repeats. */
+  remainingWork(): RemainingWorkItem[] {
+    const unique = new Map<string, RemainingWorkItem>();
+    for (const item of [...this.remaining.values()].flat()) unique.set(item.requirement, item);
+    return [...unique.values()];
+  }
+
+  /**
    * The briefing as agent-style output: the latest session's output when
    * nothing ran after the implementation, otherwise the merged summary.
    *
-   * @param latestOutput - The delivery state's current output; it wins when no pass was recorded
+   * @param latestOutput - The delivery state's current output; it is the base when no pass was recorded
    */
   render(latestOutput: string): string {
-    if (this.passes.length === 0) return latestOutput;
-    return renderDeliveryOutput(this.base, this.passes, this.latestSessionOutput);
+    const remaining = this.remainingWork();
+    if (this.passes.length > 0) {
+      return renderDeliveryOutput(this.base, this.passes, this.latestSessionOutput, remaining);
+    }
+    if (remaining.length === 0) return latestOutput;
+    return renderDeliveryOutput(latestOutput, [], latestOutput, remaining);
   }
 
   private nextLabel(prefix: string): string {
@@ -543,11 +611,20 @@ export class DeliveryBriefing {
 
   private add(pass: DeliveryPass): void {
     this.passes.push(pass);
+    this.persist();
+  }
+
+  private persist(): void {
     if (!this.summaryDir) return;
     try {
       writeFileSync(
         join(this.summaryDir, "implementation-summary.md"),
-        renderDeliveryOutput(this.base, this.passes, this.latestSessionOutput),
+        renderDeliveryOutput(
+          this.base,
+          this.passes,
+          this.latestSessionOutput,
+          this.remainingWork(),
+        ),
         "utf8",
       );
     } catch (error) {

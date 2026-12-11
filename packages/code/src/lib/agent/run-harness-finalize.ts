@@ -61,6 +61,8 @@ import {
   trimAfterFinalReport,
 } from "./implementation-outcome";
 import { DeliveryBriefing } from "./delivery-summary";
+import { renderRemainingWork } from "./verify-scope";
+import { REMAINING_WORK_LABEL } from "../code-host/pr-body";
 import { resolveRunIdentity } from "../task/run-identity";
 import { describeMissingStackBase, ensureStackBase } from "./stack-base-guard";
 import type { RunStackDeps } from "../dependencies/stack-run";
@@ -601,7 +603,7 @@ async function repairImplementation(state: DeliveryState) {
     return { kind: "halt" as const, reason: "Implementation repair is unavailable" };
   }
   const result = await state.context.runRepair(
-    buildRepairPrompt(state.context.taskContent, feedback),
+    buildRepairPrompt(state.context.taskContent, feedback, state.briefing.remainingWork()),
     harnessRoundLabel("verify fix", currentAgentRound(state, "verify")),
   );
   if (result.kind === "halted") {
@@ -627,7 +629,10 @@ async function reportPipelineHalt(
   if (runContext.activeTaskContext) runContext.activeTaskContext.deliveryHalt = reason; // survives a failed file write
   const ctx = state.context;
   const { taskKey, tracker, task } = ctx;
-  const report = `Pipeline stopped: ${reason}\n\n${state.output}`;
+  const remaining = state.briefing.remainingWork();
+  const remainingSection =
+    remaining.length > 0 ? `## ${REMAINING_WORK_LABEL}\n${renderRemainingWork(remaining)}\n\n` : "";
+  const report = `Pipeline stopped: ${reason}\n\n${remainingSection}${state.output}`;
   if (taskKey) {
     try {
       const taskDir = join(resolveOutputDir(), taskKey.toLowerCase());

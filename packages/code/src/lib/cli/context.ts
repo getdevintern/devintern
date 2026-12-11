@@ -14,6 +14,11 @@ export interface ActiveTaskContext {
   summary?: string;
   movedToInProgress: boolean;
   /**
+   * Verification found requirements that belong outside this repository, so a
+   * delivered run does not resolve the task (a markdown task is not marked Done).
+   */
+  hasRemainingWork?: boolean;
+  /**
    * Status a deferred run (usage limit, agent CLI that could not start) hands
    * the ticket back to. Markdown files record the status they had before the
    * In Progress transition (e.g. `todo`) here and leave `movedToInProgress`

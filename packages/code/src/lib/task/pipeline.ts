@@ -388,7 +388,8 @@ export async function settleImplementationRun(input: {
   if (
     isMarkdownTaskTracker(tracker) &&
     disposition.status === "succeeded" &&
-    !implementationIncomplete
+    !implementationIncomplete &&
+    !runContext.activeTaskContext?.hasRemainingWork
   ) {
     await tracker.markDoneIfSuccessful(workflowKey, taskDir);
   }
