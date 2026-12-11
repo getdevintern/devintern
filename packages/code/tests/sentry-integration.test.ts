@@ -86,7 +86,12 @@ function relayAction(body: Record<string, unknown>): Response {
       return Response.json({ status: record.ready ? "authorized" : "pending" });
     case "sentry-oauth-claim":
       if (key === "EXPR-2345") return refusal(410, "claim_expired");
-      if (key === "USED-2345") return refusal(409, "claim_already_used");
+      if (key.startsWith("MANY-")) {
+        return Response.json(
+          { error: "too_many_claim_attempts" },
+          { status: 429, headers: key === "MANY-2345" ? { "Retry-After": "720" } : {} },
+        );
+      }
       if (!record) return refusal(404, "unknown_claim");
       record.ready = true;
       return Response.json({ status: "authorized", installationId: INSTALLATION_ID });
@@ -430,7 +435,8 @@ describe("connect sentry with a relay that has the integration", () => {
   test.each([
     ["WRNG-2345", "No Sentry install matches that claim code"],
     ["EXPR-2345", "That claim code expired"],
-    ["USED-2345", "already used by another DevIntern account"],
+    ["MANY-2345", "Too many wrong claim codes. Try again in 12 minutes."],
+    ["MANY-6789", "Too many wrong claim codes. Wait a while, then try again."],
   ])("reports the refused claim code %s and writes nothing", async (claim, message) => {
     expect(await connect(["--claim", claim, "--project", "api", "--json"])).toBe(1);
     expect(jsonDoc()).toMatchObject({ result: "failure", code: "sentry_claim_failed" });

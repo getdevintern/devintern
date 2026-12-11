@@ -34,7 +34,7 @@ const REFUSALS: Record<string, string> = {
   unknown_claim:
     "No Sentry install matches that claim code. Check it, or install again for a new one",
   claim_expired: "That claim code expired (codes last 15 minutes). Install again for a new one",
-  claim_already_used: "That claim code was already used by another DevIntern account",
+  too_many_claim_attempts: "Too many wrong claim codes. Wait a while, then try again",
   authorization_denied: "Sentry did not authorize the installation",
   unknown_state: "The relay no longer holds this authorization. Install the integration again",
   installation_not_registered:
@@ -47,6 +47,16 @@ const REFUSALS: Record<string, string> = {
     "This Sentry installation is already connected to another DevIntern account. " +
     "Run again with --takeover to move it to this account",
 };
+
+/** A refusal in words, with the relay's `Retry-After` (in seconds) when it limits claim attempts. */
+function refusalMessage(code: string, headers: Headers): string | undefined {
+  const seconds = Number(headers.get("retry-after"));
+  if (code === "too_many_claim_attempts" && Number.isFinite(seconds) && seconds > 0) {
+    const minutes = Math.ceil(seconds / 60);
+    return `Too many wrong claim codes. Try again in ${minutes} minute${minutes === 1 ? "" : "s"}`;
+  }
+  return REFUSALS[code];
+}
 
 type TokenAction = "claim" | "exchange" | "refresh";
 
@@ -71,7 +81,8 @@ async function tokenError(response: Response, action: TokenAction): Promise<neve
   throw new SentryTokenError(
     response.status,
     code,
-    (code && REFUSALS[code]) || `Sentry token ${action} failed (HTTP ${response.status})${detail}`,
+    (code && refusalMessage(code, response.headers)) ||
+      `Sentry token ${action} failed (HTTP ${response.status})${detail}`,
   );
 }
 
