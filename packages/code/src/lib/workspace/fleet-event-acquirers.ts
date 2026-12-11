@@ -3,6 +3,7 @@ import { createGitHubCiProvider } from "../code-host/github/ci-provider";
 import { parseEnvInteger } from "../config/env-integer";
 import { RunStore } from "../state/run-recorder";
 import { settleInProgressCiFixRun } from "../state/orphaned-follow-ups";
+import type { SentryPollTarget } from "../relay/sentry-events";
 import type { TaskExecutionResult } from "../acquirers/task-polling";
 import type {
   ConflictWindowStatus,
@@ -432,6 +433,8 @@ export interface FleetEventAcquirerOptions {
   isStackedBase?: (slug: string, baseRef: string) => boolean;
   /** Shared admission supervisor for every fleet execution path. */
   supervisor?: TaskSupervisor;
+  /** Error monitors a relayed Sentry event can poll immediately. */
+  sentryTargets?: SentryPollTarget[];
 }
 
 /**
@@ -829,6 +832,7 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
       await startRelayAutoVerify(options, relayUrl, relayToken);
       const { RelayAcquirer } = await import("../relay/acquirer");
       const { createRelayMentionHandlers } = await import("../relay/mention-handlers");
+      const { createSentryEventHandler } = await import("../relay/sentry-events");
       const relayGitHub = githubFor;
       const relayHandleMention = handleMention;
       const relayMentions =
@@ -936,6 +940,11 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
             },
             evaluateTask,
             ...delegation?.handlers,
+            handleSentryEvent: createSentryEventHandler({
+              workspaceDir,
+              targets: options.sentryTargets ?? [],
+              verbose,
+            }),
             reconcileCodeHost: async (envelope) => {
               if (envelope.codeHost.provider !== "gitlab") return;
               if (!reconcileGitLabRelay) {

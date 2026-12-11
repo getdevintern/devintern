@@ -40,7 +40,10 @@ export type RelayEventType =
   | "task.prompted"
   | "change.feedback"
   | "change.changed"
-  | "ci.changed";
+  | "ci.changed"
+  /** Sentry integration (`source: "sentry"`). */
+  | `issue.${string}`
+  | "installation.deleted";
 
 export interface RelayCodeHostIdentity {
   provider: "github" | "gitlab";
@@ -67,6 +70,13 @@ export interface RelayEnvelope {
     headSha?: string;
     /** Linear agent session id (`task.delegated`, `task.prompted`). */
     agentSession?: string;
+    /** Sentry organization slug (`source: "sentry"`). */
+    org?: string;
+    /** Sentry project slug (`issue.*`). */
+    project?: string;
+    issueId?: string | number;
+    /** Sentry installation id, when the relay sends it with `installation.deleted`. */
+    installationId?: string;
   };
   deliveryId: string;
   ts: string;
@@ -132,6 +142,8 @@ export interface RelayHandlers {
   delegateTask?(envelope: RelayEnvelope): Promise<void>;
   /** A user replied in an agent session → apply it, or say what is possible. */
   promptTask?(envelope: RelayEnvelope): Promise<void>;
+  /** Sentry integration event: poll the matching monitor, or flag an uninstall. */
+  handleSentryEvent?(envelope: RelayEnvelope): Promise<void>;
   /** Provider-neutral change hint; implementation must re-fetch authoritative state. */
   reconcileCodeHost?(envelope: RelayEnvelope & { codeHost: RelayCodeHostIdentity }): Promise<void>;
 }
@@ -594,8 +606,12 @@ export class RelayAcquirer implements Acquirer {
     }
   }
 
-  /** Agent session envelopes; anything else is unknown and ignored. */
+  /** Sentry and agent session envelopes; anything else is unknown and ignored. */
   private async runOtherHandler(envelope: RelayEnvelope): Promise<void> {
+    if (envelope.source === "sentry") {
+      await this.options.handlers.handleSentryEvent?.(envelope);
+      return;
+    }
     switch (envelope.eventType) {
       case "task.delegated":
         await this.options.handlers.delegateTask?.(envelope);
