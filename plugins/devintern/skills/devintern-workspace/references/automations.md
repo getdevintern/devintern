@@ -2,7 +2,7 @@
 
 Use `[[automations]]` in the selected `workspace.toml` for recurring prompt-based work. Each occurrence runs the normal task pipeline in the registered repository's persistent base worktree with shared workspace and repo environment layers. It does not create a tracker ticket or receive team-specific tracker credentials. An automation-only workspace can omit the task query and tracker credentials; the workspace schema still requires `[defaults].tracker` to name a supported tracker. Unattended execution needs worker automation access and a configured agent.
 
-Read the [recurring automation guide](https://devintern.com/docs/code/automations) for product behavior and [How occurrences run](https://devintern.com/docs/code/automations#how-occurrences-run) for execution context. In a source checkout, use `docs/code/automations.md`, `docs/code/workspaces.md`, and `packages/code/src/lib/automation/config.ts`. Installed skills must work without that checkout.
+User guides: [recurring automations](https://devintern.com/docs/code/automations) and [how occurrences run](https://devintern.com/docs/code/automations#how-occurrences-run). In a source checkout, use `docs/code/automations.md`, `docs/code/workspaces.md`, and `packages/code/src/lib/automation/config.ts`. Installed skills must work without that checkout.
 
 ## Start from a bundled pack when one fits
 

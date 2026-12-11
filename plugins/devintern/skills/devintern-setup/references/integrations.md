@@ -1,6 +1,6 @@
 # Connect source control and task trackers
 
-Read only the provider guide relevant to the requested setup. The links below work for installed skills; in a DevIntern source checkout their counterparts are under `docs/code/`. Prefer the installed CLI's help when its capabilities differ from the docs.
+This reference and the installed CLI's `--help` are the source for setup steps. The provider guides linked below are for the user, who may want the full detail; in a DevIntern source checkout they are under `docs/code/`.
 
 ## Source control has three separate connections
 
@@ -8,11 +8,11 @@ Read only the provider guide relevant to the requested setup. The links below wo
 2. **Code-host API:** local credentials read PR/MR data and perform requested API writes. Standard GitHub workspaces use local `GITHUB_TOKEN`; installing an App does not supply that token. `worker init --non-interactive` reuses `gh auth token` when `GITHUB_TOKEN` is unset, probes it, and saves a copy; until that copy is saved, a CLI's own login does not prove DevIntern received the credential. Check access to the actual repository and permissions required by the requested features using provider APIs or an authenticated provider CLI. Inspect remote URLs without exposing embedded credentials.
 3. **Event delivery:** recommend the hosted relay for new supported integrations. Provider webhooks terminate at DevIntern's ingest and the worker connects outbound to receive reference envelopes, so no public worker endpoint, inbound port, or tunnel is needed. The worker fetches content with its own local credentials. Keep polling as fallback; use polling-only when explicitly chosen or relay is unavailable, and preserve existing delivery choices during unrelated changes.
 
-For GitHub, follow [GitHub authentication](https://devintern.com/docs/code/configuration#github-authentication) and the [relay guide](https://devintern.com/docs/code/relay). Standard setup uses the central DevIntern AI App and local `GITHUB_TOKEN`; customer-owned App IDs/private keys and `devintern webhook serve` are advanced no-relay/custom-identity paths, not normal prerequisites. PR/content permissions depend on the requested operations; automatic CI repair additionally needs the documented Actions and commit-status read permissions.
+For GitHub (user guides: [GitHub authentication](https://devintern.com/docs/code/configuration#github-authentication), [relay](https://devintern.com/docs/code/relay)): standard setup uses the central DevIntern AI App and local `GITHUB_TOKEN`; customer-owned App IDs/private keys and `devintern webhook serve` are advanced no-relay/custom-identity paths, not normal prerequisites. PR/content permissions depend on the requested operations; automatic CI repair additionally needs the documented Actions and commit-status read permissions.
 
 For GitLab, distinguish [GitLab Issues and experimental code-host setup](https://devintern.com/docs/code/gitlab-integration). `GITLAB_TOKEN`/`GITLAB_PROJECT` configure the issue tracker. Experimental MR support has separate opt-in/code-host settings, including `DEVINTERN_EXPERIMENTAL_GITLAB_CODE_HOST`, and may target a different instance. Do not assume configuring an issue tracker enables MR delivery or feature parity with GitHub. Use the guide's credential/profile and Self-Managed instructions. GitLab relay hook installation needs a usable admin token with Maintainer/Owner access to the selected project; it is separate from ordinary git access.
 
-For other code hosts, consult [configuration](https://devintern.com/docs/code/configuration) and verify the installed provider supports the requested workflow; do not promise GitHub-style relay or review behavior for every remote.
+For other code hosts, verify with the installed CLI that the provider supports the requested workflow (user guide: [configuration](https://devintern.com/docs/code/configuration)); do not promise GitHub-style relay or review behavior for every remote.
 
 ## Configure the task source
 
@@ -50,7 +50,7 @@ Each worker workspace has its own relay identity, and each repository, GitLab pr
 
 When multiple teams use the same tracker, select `--team <name>` explicitly; with exactly one matching team the CLI can infer it. `--team` is not valid for GitHub/GitLab code-host pairing or status. GitHub Issues has no separate tracker connect step: distinguish its token/query setup from GitHub App pairing. Apart from Linear and Jira OAuth, tracker registration does not replace local API credentials. Jira/Trello/Azure private ingest URLs act as authentication material; keep them out of committed files and summaries.
 
-`devintern worker connect sentry --repo <registered-name>` (or `--org`/`--project`/`--env-file` flags without a terminal) is a separate, directly polled error-monitor setup, not relay pairing. Use the [Sentry guide](https://devintern.com/docs/code/sentry-integration) for the auth token, organization/project, and validation. A Sentry DSN cannot substitute for the polling token.
+`devintern worker connect sentry --repo <registered-name>` (or `--org`/`--project`/`--env-file` flags without a terminal) is a separate, directly polled error-monitor setup, not relay pairing. It needs `SENTRY_AUTH_TOKEN` (in the environment or a `0600` `--env-file`) plus the organization and project slugs, and validates them itself; the user can create the token as the [Sentry guide](https://devintern.com/docs/code/sentry-integration) shows. A Sentry DSN cannot substitute for the polling token.
 
 ## Browser-assisted completion
 
