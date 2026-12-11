@@ -92,14 +92,26 @@ function claudePathRule(tool: string, path: string, subtree: boolean): string {
  * reads of `denyReadPaths` are refused even though Read is allowed. The run
  * must not also pass `--dangerously-skip-permissions`, which bypasses these
  * rules' mode.
+ *
+ * WebFetch runs in the Claude Code process, outside the Bash sandbox, so under
+ * a network allowlist it is allowed for those hosts only.
  */
 function claudeFileToolPermissions(
   policy: SandboxPolicy,
 ): { defaultMode: "dontAsk"; allow: string[]; deny: string[] } | undefined {
   const writable = policy.fileToolWritablePaths;
   if (!writable) return undefined;
+  const { network } = policy;
+  const readTools =
+    network === "open"
+      ? CLAUDE_READ_TOOLS
+      : CLAUDE_READ_TOOLS.flatMap((tool) =>
+          tool === "WebFetch"
+            ? network.allowedDomains.map((domain) => `WebFetch(domain:${domain})`)
+            : [tool],
+        );
   const allow = [
-    ...CLAUDE_READ_TOOLS,
+    ...readTools,
     ...writable.flatMap((path) => [
       claudePathRule("Edit", path, true),
       claudePathRule("Write", path, true),

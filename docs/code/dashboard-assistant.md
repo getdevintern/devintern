@@ -92,13 +92,16 @@ Each run, PR row, and automation page lists its earlier chats ("2 chats about th
 
 ### Network access in chats about a page
 
-A page chat can connect only to the Claude API, GitHub (including `GH_HOST`), your model endpoint (`ANTHROPIC_BASE_URL`, or Bedrock, Vertex or Foundry when enabled), and the hosts in [`AGENT_SANDBOX_ALLOWED_DOMAINS`](./sandboxing.md). It cannot reach anything on the worker machine, so it cannot call the dashboard and apply its own proposals. IP addresses, `localhost`, single-word and `.local` hostnames, and `*.ts.net` names are ignored even if you list them. Workspace chats are not limited this way.
+A page chat can connect only to the Claude API, GitHub (including `GH_HOST`), your model endpoint (`ANTHROPIC_BASE_URL`, or Bedrock, Vertex or Foundry when enabled), and the hosts in [`AGENT_SANDBOX_ALLOWED_DOMAINS`](./sandboxing.md). It cannot reach anything on the worker machine, so it cannot call the dashboard and apply its own proposals. List plain domains (`example.com` or `*.example.com`); a scheme or port is stripped, and entries restricted to a URL path are ignored. IP addresses, `localhost` and `localdomain` names, single-word and `.local` hostnames, and `*.ts.net` names are ignored even if you list them. Under `native`, the same list limits the agent's web fetch tool. Workspace chats are not limited this way.
 
 | Problem | Fix |
 | --- | --- |
 | The chat cannot fetch a site you need | Add its domain to `AGENT_SANDBOX_ALLOWED_DOMAINS`. |
 | The chat reports it cannot use the model endpoint in `ANTHROPIC_BASE_URL` | Page chats cannot use a gateway on the worker machine. Give it a public hostname, or use the workspace chat. |
 | The chat cannot reach the model, and your endpoint is set only in Claude Code's own settings | Add its domain to `AGENT_SANDBOX_ALLOWED_DOMAINS`. |
+| Under nono, the chat reports it cannot use the proxy in `HTTPS_PROXY` | nono only chains to `http://` proxies without a password. Set `NONO_UPSTREAM_PROXY` to the `host:port` of a local forwarding proxy. |
+
+Under nono, page chats use your `HTTPS_PROXY` or `HTTP_PROXY`, and connect directly to the domains in `NO_PROXY`.
 
 **Ask DevIntern for changes.** On an agent PR, ask the assistant to have DevIntern change it, for example "Ask DevIntern to split the migration into its own commit". It drafts the request as a card. Edit the text if you like, then click **Send to DevIntern**. The request goes straight to the worker, which addresses it like review feedback on that PR. It does not wait for the relay or the mention sweep, and it needs no GitHub App or bot setup. Nothing is posted on the PR while the run works. When the run finishes, DevIntern replies on the PR, quoting the request and who sent it ("Addressed feedback requested from the DevIntern dashboard by …"). If the agent changed nothing, the reply says so. Long requests are shortened in the quote, and the run keeps the full text.
 

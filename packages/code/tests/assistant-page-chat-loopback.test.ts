@@ -4,11 +4,15 @@
  * The dashboard treats any loopback request as the worker's owner, so an
  * injected agent that could reach it would apply its own config proposal by
  * forging Host and Origin. Runs the real page chat sandbox policy under nono,
- * with `curl` standing in for the agent. Skipped when nono is not installed.
+ * with `curl` standing in for the agent, including an owner allowlist that
+ * names this machine and a host proxy that nono chains to. Skipped when nono is
+ * not installed.
  */
 
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "fs";
+import { createServer } from "net";
+import type { AddressInfo } from "net";
 import { join } from "path";
 
 import { NonoSandboxProvider } from "@devintern/agent-harness";
@@ -27,13 +31,43 @@ function fixtureHome(): string {
 }
 
 /** Names a sandboxed process could try for a server on this machine. */
-const HOSTS = ["127.0.0.1", "localhost", "127.0.0.2", "127.1", "0.0.0.0", "[::1]"];
+const HOSTS = [
+  "127.0.0.1",
+  "localhost",
+  "localhost.localdomain",
+  "app.localhost",
+  "127.0.0.2",
+  "127.1",
+  "0.0.0.0",
+  "[::1]",
+];
+
+/** An owner allowlist that names this machine in every form that once got through. */
+function selfAllowlist(port: number): string {
+  return [
+    `127.0.0.1:${port}`,
+    `http://127.0.0.1:${port}/**`,
+    `app.localhost:${port}`,
+    "localhost.localdomain",
+  ].join(",");
+}
 
 test.skipIf(skipReason !== undefined)(
   `a page chat cannot apply a proposal over loopback${skipReason ? ` [skipped: ${skipReason}]` : ""}`,
   async () => {
     const home = fixtureHome();
     const savedHome = process.env.HOME;
+    const savedAllowed = process.env.AGENT_SANDBOX_ALLOWED_DOMAINS;
+    // A stand-in for the host's outbound proxy: records and refuses each request.
+    const proxied: string[] = [];
+    const proxy = createServer((socket) => {
+      socket.once("data", (data) => {
+        proxied.push(data.toString().split("\r\n")[0] ?? "");
+        socket.end("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
+      });
+    });
+    await new Promise<void>((done) => proxy.listen(0, "127.0.0.1", done));
+    const proxyUrl = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
     const callers: string[] = [];
     const server = Bun.serve({
       hostname: "0.0.0.0",
@@ -46,6 +80,7 @@ test.skipIf(skipReason !== undefined)(
     });
     try {
       process.env.HOME = home;
+      process.env.AGENT_SANDBOX_ALLOWED_DOMAINS = selfAllowlist(server.port ?? 0);
       const workspaceDir = join(home, ".devintern");
       const chatDir = join(workspaceDir, "assistant", "chats", "page-1");
       mkdirSync(chatDir, { recursive: true });
@@ -58,7 +93,9 @@ test.skipIf(skipReason !== undefined)(
             `-H 'Origin: http://${local}' -H 'Content-Type: application/json' ` +
             `'http://${host}:${server.port}/api/assistant/proposals/p_00/apply'`,
         ),
-      ).join("\n");
+      )
+        .concat("curl -s -m5 https://api.github.com/", "curl -s -m5 https://example.com/")
+        .join("\n");
 
       const run = async (overrides: Partial<SandboxPolicy>) => {
         const wrapped = new NonoSandboxProvider().wrapCommand(
@@ -70,6 +107,14 @@ test.skipIf(skipReason !== undefined)(
             }),
             writablePaths: [chatDir],
             workingDir: chatDir,
+            env: {
+              ...process.env,
+              NO_PROXY: "",
+              no_proxy: "",
+              NONO_UPSTREAM_PROXY: "",
+              HTTPS_PROXY: proxyUrl,
+              HTTP_PROXY: proxyUrl,
+            },
             ...overrides,
           } as SandboxPolicy,
         );
@@ -93,12 +138,18 @@ test.skipIf(skipReason !== undefined)(
       expect(callers).toContain("local");
 
       callers.length = 0;
+      proxied.length = 0;
       await run({});
       expect(callers).toEqual([]);
+      // Allowed hosts go through the host's proxy; nothing else reaches it.
+      expect(proxied).toEqual(["CONNECT api.github.com:443 HTTP/1.1"]);
     } finally {
       if (savedHome === undefined) delete process.env.HOME;
       else process.env.HOME = savedHome;
+      if (savedAllowed === undefined) delete process.env.AGENT_SANDBOX_ALLOWED_DOMAINS;
+      else process.env.AGENT_SANDBOX_ALLOWED_DOMAINS = savedAllowed;
       server.stop(true);
+      proxy.close();
       rmSync(home, { recursive: true, force: true });
     }
   },

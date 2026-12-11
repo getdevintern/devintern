@@ -90,8 +90,10 @@ afterEach(() => {
 
 const VIEW = { checkoutPaths: [] } as unknown as AssistantWorkspaceView;
 
-function pagePolicy(harnessName: string): SandboxPolicy {
+function pagePolicy(harnessName: string, env: NodeJS.ProcessEnv = {}): SandboxPolicy {
   return {
+    // Not the test runner's environment, whose proxy settings would apply.
+    env,
     network: "open",
     ...assistantPolicy(workspaceDir, chatDir, VIEW, { kind: "page", checkoutPath: checkout }),
     workingDir: chatDir,
@@ -241,6 +243,25 @@ describe("page chat network", () => {
         "workbox.local",
         "workbox.tail1234.ts.net",
         "*.ts.net",
+        "127.0.0.1:4400",
+        "localhost:4400",
+        "[::1]:4400",
+        "http://127.0.0.1:4400/**",
+        "http://localhost:4400",
+        "app.localhost:4400",
+        "workbox.local:4400",
+        "workbox.tail1234.ts.net:443",
+        "https://workbox.tail1234.ts.net/**",
+        "workbox.tail1234.ts.net./",
+        "localhost.localdomain",
+        "localhost.localdomain:4400",
+        "localhost4.localdomain4",
+        "*.localdomain",
+        "http://user@127.0.0.1",
+        "https://example.org@127.0.0.1/",
+        "https://127.0.0.1\\@example.org",
+        "https://path.example.org/org/**",
+        "ftp://ftp.example.org",
       ].join(","),
     });
     expect(domains).toEqual(
@@ -252,6 +273,111 @@ describe("page chat network", () => {
       "llm.example.com",
       "registry.npmjs.org",
     ]);
+  });
+
+  test("an owner's URL or host:port entry is reduced to its hostname", () => {
+    const domains = pageChatAllowedDomains({
+      GH_HOST: "GitHub.Example.com:8443",
+      AGENT_SANDBOX_ALLOWED_DOMAINS:
+        "https://a.example.com/**, b.example.com:443,http://c.example.com/,*.d.example.com.",
+    });
+    const base = pageChatAllowedDomains({});
+    expect(domains.filter((domain) => !base.includes(domain)).sort()).toEqual([
+      "*.d.example.com",
+      "a.example.com",
+      "b.example.com",
+      "c.example.com",
+      "github.example.com",
+    ]);
+  });
+
+  test("a model endpoint at localhost.localdomain is refused", () => {
+    expect(() =>
+      pageChatAllowedDomains({ ANTHROPIC_BASE_URL: "http://localhost.localdomain:8080" }),
+    ).toThrow("ANTHROPIC_BASE_URL");
+  });
+
+  test("native Claude Code may WebFetch only the allowlisted hosts", async () => {
+    const policy = pagePolicy("claude-code");
+    const wrapped = new NativeSandboxProvider().wrapCommand("claude", ["-p"], policy);
+    try {
+      const settingsFile = wrapped.args[wrapped.args.indexOf("--settings") + 1] as string;
+      const { allow } = (
+        JSON.parse(readFileSync(settingsFile, "utf8")) as { permissions: { allow: string[] } }
+      ).permissions;
+      const { allowedDomains } = policy.network as { allowedDomains: string[] };
+      expect(allow).not.toContain("WebFetch");
+      expect(allow.filter((rule) => rule.startsWith("WebFetch("))).toEqual(
+        allowedDomains.map((domain) => `WebFetch(domain:${domain})`),
+      );
+      expect(allow).toContain("Read");
+    } finally {
+      await wrapped.cleanup?.();
+    }
+  });
+
+  test("nono chains to the host's proxy, bypassing it only for non-local NO_PROXY hosts", async () => {
+    const wrapped = new NonoSandboxProvider().wrapCommand(
+      "claude",
+      ["-p"],
+      pagePolicy("claude-code", {
+        HTTPS_PROXY: "http://proxy.corp.example:3128",
+        NO_PROXY: "localhost,127.0.0.1,::1,10.0.0.0/8,app.localhost,.corp.example:443",
+      }),
+    );
+    try {
+      const values = (flag: string) => wrapped.args.filter((_, i) => wrapped.args[i - 1] === flag);
+      expect(values("--upstream-proxy")).toEqual(["proxy.corp.example:3128"]);
+      expect(values("--upstream-bypass")).toEqual(["corp.example", "*.corp.example"]);
+    } finally {
+      await wrapped.cleanup?.();
+    }
+  });
+
+  test("nono gets no upstream proxy without one, or when NO_PROXY is *", async () => {
+    for (const env of [{}, { HTTPS_PROXY: "http://proxy.corp.example:3128", NO_PROXY: "*" }]) {
+      const wrapped = new NonoSandboxProvider().wrapCommand(
+        "claude",
+        ["-p"],
+        pagePolicy("claude-code", env),
+      );
+      try {
+        expect(wrapped.args).not.toContain("--upstream-proxy");
+      } finally {
+        await wrapped.cleanup?.();
+      }
+    }
+  });
+
+  test("a proxy nono cannot chain to is refused without printing its password", () => {
+    const wrap = (env: NodeJS.ProcessEnv) => () =>
+      new NonoSandboxProvider().wrapCommand("claude", ["-p"], pagePolicy("claude-code", env));
+    let message = "";
+    try {
+      wrap({ HTTPS_PROXY: "http://bob:hunter2@proxy.corp.example:3128" })();
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toContain("HTTPS_PROXY");
+    expect(message).toContain("NONO_UPSTREAM_PROXY");
+    expect(message).not.toContain("hunter2");
+    expect(wrap({ ALL_PROXY: "socks5://proxy.corp.example:1080" })).toThrow("socks5:");
+  });
+
+  test("NONO_UPSTREAM_PROXY wins over the proxy variables", async () => {
+    const wrapped = new NonoSandboxProvider().wrapCommand(
+      "claude",
+      ["-p"],
+      pagePolicy("claude-code", {
+        HTTPS_PROXY: "http://bob:hunter2@proxy.corp.example:3128",
+        NONO_UPSTREAM_PROXY: "127.0.0.1:3128",
+      }),
+    );
+    try {
+      expect(wrapped.args[wrapped.args.indexOf("--upstream-proxy") + 1]).toBe("127.0.0.1:3128");
+    } finally {
+      await wrapped.cleanup?.();
+    }
   });
 
   test("a cloud model provider's hosts are allowed only when it is selected", () => {

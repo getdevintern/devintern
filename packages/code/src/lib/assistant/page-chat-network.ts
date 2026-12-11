@@ -35,8 +35,16 @@ const CLOUD_PROVIDER_DOMAINS: ReadonlyArray<[string, readonly string[]]> = [
 ];
 
 /**
- * Whether an allowlist entry could lead back to this machine: a match-all, an
- * IP address, a single-label name (`localhost`, a LAN or MagicDNS host), or a
+ * The only entry forms an owner's allowlist may use: a hostname or `*.` wildcard
+ * with at least two labels, optionally with a scheme, a port, and a path that
+ * restricts nothing. The captured group is the hostname.
+ */
+const ALLOWLIST_ENTRY =
+  /^(?:https?:\/\/)?((?:\*\.)?(?:[a-z0-9_-]+\.)+[a-z0-9_-]+)\.?(?::\d+)?(?:\/(?:\*\*)?)?$/i;
+
+/**
+ * Whether a hostname could lead back to this machine: a match-all, an IP
+ * address, a single-label name (`localhost`, a LAN or MagicDNS host), or a
  * local or tailnet domain (Tailscale Serve publishes the dashboard there).
  */
 function mayReachThisMachine(domain: string): boolean {
@@ -47,7 +55,18 @@ function mayReachThisMachine(domain: string): boolean {
   // A numeric last label is a short or partial IP form (`127.1`).
   const last = labels.at(-1) ?? "";
   if (/^(0x[0-9a-f]*|\d+)$/.test(last)) return true;
-  return last === "localhost" || last === "local" || name.endsWith(".ts.net");
+  if (/^localhost\d*$/.test(labels[0] ?? "")) return true;
+  return /^(localhost|local|localdomain\d*)$/.test(last) || name.endsWith(".ts.net");
+}
+
+/**
+ * The hostname to allow for an owner's entry, or null to drop it. Only the
+ * hostname is passed on, so the sandbox cannot read the entry differently than
+ * this check did. A path restriction is dropped rather than widened to its host.
+ */
+function ownerHost(entry: string): string | null {
+  const host = ALLOWLIST_ENTRY.exec(entry.trim())?.[1]?.toLowerCase();
+  return host && !mayReachThisMachine(host) ? host : null;
 }
 
 function hostOf(url: string): string | null {
@@ -84,7 +103,7 @@ export function pageChatAllowedDomains(env: NodeJS.ProcessEnv = process.env): st
     if (env[flag] && env[flag] !== "0") domains.push(...hosts);
   }
   const extra = [env.GH_HOST ?? "", ...(env.AGENT_SANDBOX_ALLOWED_DOMAINS ?? "").split(",")]
-    .map((domain) => domain.trim())
-    .filter((domain) => domain && !mayReachThisMachine(domain));
+    .map(ownerHost)
+    .filter((host) => host !== null);
   return [...new Set([...domains, ...extra])];
 }
