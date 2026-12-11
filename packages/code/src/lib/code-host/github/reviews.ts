@@ -72,6 +72,13 @@ export class GitHubReviewsClient {
     );
   }
 
+  /** `fetchWithRetry`, reporting a rejected token to the stored connection. */
+  private async authorizedFetch(token: string, url: string, init: RequestInit): Promise<Response> {
+    const response = await Utils.fetchWithRetry(url, init);
+    if (response.status === 401) await this.oauth?.reportRejected(token);
+    return response;
+  }
+
   /**
    * Determine the bot username for the current auth mode.
    *
@@ -138,7 +145,7 @@ export class GitHubReviewsClient {
     const token = await this.getToken(owner, repo);
     const url = `${this.baseUrl}${path}`;
 
-    const response = await Utils.fetchWithRetry(url, {
+    const response = await this.authorizedFetch(token, url, {
       method,
       headers: {
         Authorization: `Bearer ${token}`,
@@ -190,7 +197,7 @@ export class GitHubReviewsClient {
       headers["If-None-Match"] = etag;
     }
 
-    const response = await Utils.fetchWithRetry(url, { method: "GET", headers });
+    const response = await this.authorizedFetch(token, url, { method: "GET", headers });
 
     if (response.status === 304) {
       return { data: null, etag, notModified: true };
@@ -693,7 +700,8 @@ export class GitHubReviewsClient {
   async getJobLogs(owner: string, repo: string, jobId: number): Promise<string | null> {
     const token = await this.getToken(owner, repo).catch(() => null);
     if (!token) return null;
-    const response = await Utils.fetchWithRetry(
+    const response = await this.authorizedFetch(
+      token,
       `${this.baseUrl}/repos/${owner}/${repo}/actions/jobs/${jobId}/logs`,
       {
         method: "GET",
@@ -838,7 +846,7 @@ export class GitHubReviewsClient {
     const token = await this.getToken(owner, repo);
     const url = `${this.baseUrl}/repos/${owner}/${repo}/pulls/${prNumber}`;
 
-    const response = await Utils.fetchWithRetry(url, {
+    const response = await this.authorizedFetch(token, url, {
       method: "GET",
       headers: {
         Authorization: `Bearer ${token}`,

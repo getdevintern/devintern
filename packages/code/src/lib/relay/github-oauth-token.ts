@@ -66,14 +66,16 @@ function expiryOf(at: unknown, inSeconds: unknown, now: () => number): number | 
 function tokenSetFrom(body: unknown, now: () => number): GitHubTokenSet {
   const data = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
   const { accessToken, refreshToken } = data;
-  const expiresAt = expiryOf(data.expiresAt, data.expiresIn, now);
-  if (typeof accessToken !== "string" || typeof refreshToken !== "string" || !expiresAt) {
+  if (typeof accessToken !== "string") {
     throw new GitHubTokenError(
       502,
       "invalid_response",
       "The relay returned an incomplete GitHub token response.",
     );
   }
+  // Older relays name it `accessTokenExpiresAt`. A non-expiring token has
+  // neither an expiry nor a refresh token.
+  const expiresAt = expiryOf(data.expiresAt ?? data.accessTokenExpiresAt, data.expiresIn, now);
   const refreshTokenExpiresAt = expiryOf(
     data.refreshTokenExpiresAt,
     data.refreshTokenExpiresIn,
@@ -81,8 +83,8 @@ function tokenSetFrom(body: unknown, now: () => number): GitHubTokenSet {
   );
   return {
     accessToken,
-    refreshToken,
-    expiresAt,
+    ...(typeof refreshToken === "string" ? { refreshToken } : {}),
+    ...(expiresAt !== undefined ? { expiresAt } : {}),
     ...(refreshTokenExpiresAt ? { refreshTokenExpiresAt } : {}),
   };
 }
