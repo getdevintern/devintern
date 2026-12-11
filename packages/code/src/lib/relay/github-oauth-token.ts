@@ -25,8 +25,6 @@ export interface PendingGitHubTokenExchange {
   state: string;
   /** The relay that started the authorization and holds its code. */
   relayUrl: string;
-  /** The pasted callback code, when `--complete` received it. */
-  code?: string;
 }
 
 /**
@@ -115,11 +113,7 @@ export async function exchangeGitHubOAuthToken(
 ): Promise<GitHubOAuthTokenResponse> {
   const response = await connectRequest(
     deps.accessToken,
-    {
-      action: "github-oauth-token",
-      state: pending.state,
-      ...(pending.code ? { code: pending.code } : {}),
-    },
+    { action: "github-oauth-token", state: pending.state },
     { ...deps, relayUrl: pending.relayUrl, fetchImpl: withTimeout(deps.fetchImpl) },
   );
   if (!response.ok) await tokenError(response, "exchange");

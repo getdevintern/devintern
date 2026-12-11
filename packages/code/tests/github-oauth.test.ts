@@ -269,18 +269,14 @@ describe("relay refresh", () => {
   };
 
   test("calls github-oauth-refresh and reads the token set", async () => {
-    const { requests, refresh } = relay(200, {
+    const tokens = {
       accessToken: "ghu_new",
-      refreshToken: "ghr_new",
-      expiresIn: 28_800,
-      refreshTokenExpiresIn: 100,
-    });
-    expect(await refresh(credential(), { workspaceDir })).toEqual({
-      accessToken: "ghu_new",
-      refreshToken: "ghr_new",
       expiresAt: 28_801_000,
-      refreshTokenExpiresAt: 101_000,
-    });
+      refreshToken: "ghr_new",
+      refreshTokenExpiresAt: 15_897_601_000,
+    };
+    const { requests, refresh } = relay(200, { ...tokens, login: "octocat", userId: 7 });
+    expect(await refresh(credential(), { workspaceDir })).toEqual(tokens);
     expect(requests[0]).toMatchObject({
       action: "github-oauth-refresh",
       refreshToken: "ghr_stored_refresh_token",
@@ -417,6 +413,14 @@ function anonymousCredential(
   return rest;
 }
 
+/** The relay's token response body, minus the identity it may omit. */
+const relayTokens = {
+  accessToken: "ghu_new",
+  expiresAt: 28_801_000,
+  refreshToken: "ghr_new",
+  refreshTokenExpiresAt: 15_897_601_000,
+};
+
 /** A `GET /user` stub that records the Authorization header of each call. */
 function userApi(respond: () => Response | Promise<Response>) {
   const calls: string[] = [];
@@ -441,11 +445,7 @@ describe("optional identity", () => {
         accessToken: "session",
         fetchImpl: (async (_url: string, init: RequestInit) => {
           requests.push(JSON.parse(String(init.body)));
-          return Response.json({
-            accessToken: "ghu_new",
-            refreshToken: "ghr_new",
-            expiresIn: 28800,
-          });
+          return Response.json(relayTokens);
         }) as unknown as typeof fetch,
       },
     );
@@ -469,15 +469,13 @@ describe("optional identity", () => {
         accessToken: "session",
         fetchImpl: (async () =>
           Response.json({
-            accessToken: "ghu_new",
-            refreshToken: "ghr_new",
-            expiresIn: 28800,
+            ...relayTokens,
             login: "octocat",
             userId: 7,
           })) as unknown as typeof fetch,
       },
     );
-    expect(tokens).toMatchObject({ login: "octocat", userId: 7 });
+    expect(tokens).toEqual({ ...relayTokens, login: "octocat", userId: 7 });
   });
 
   test("token resolution backfills the identity and persists it", async () => {
