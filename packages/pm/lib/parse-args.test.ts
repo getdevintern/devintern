@@ -204,3 +204,29 @@ describe("validateHarnessName", () => {
     });
   });
 });
+
+describe("parseArgs direct create (--title/--description)", () => {
+  test("returns the draft as written with the creation options", () => {
+    expect(
+      parseArgs(["--title", " Fix it ", "--description", "Body", "--type", "Bug", "-e", "P-1"]),
+    ).toEqual({
+      draft: { summary: "Fix it", description: "Body" },
+      issueType: "Bug",
+      epicKey: "P-1",
+      attachments: undefined,
+    });
+  });
+
+  test.each([
+    [["--title", "T"], "both required"],
+    [["--description", "D"], "both required"],
+    [["--title", "T", "--description", "  "], "both required"],
+    [["--title", "T", "--description", "D", "--prompt", "p"], "--figma/--log/--prompt"],
+    [["--title", "T", "--description", "D", "--decompose"], "--decompose"],
+  ])("rejects %p", (argv, message) => {
+    withExitAndErrorSpies((_exit, errSpy) => {
+      expect(() => parseArgs(argv)).toThrow("__process_exit__");
+      expect(String(errSpy.mock.calls[0]?.[0])).toContain(message);
+    });
+  });
+});
