@@ -4,7 +4,7 @@ description: "Use local markdown files as task input for @devintern/code, no tas
 section: "Automation"
 order: 6
 sidebarHidden: true
-dateModified: 2026-12-07
+dateModified: 2026-12-11
 ---
 
 # Markdown File Tasks
@@ -41,7 +41,7 @@ devintern --query "status=todo" --create-pr
 devintern --query 'status="In Progress" type=bug login' --create-pr
 ```
 
-`--query` takes space-separated `key=value` frontmatter filters (case-insensitive; quote values with spaces), plus optional free text matched against titles. Files without frontmatter only match queries with no filters. For the worker, put the filter in `[defaults].task_query`.
+`--query` takes space-separated `key=value` frontmatter filters (quote values with spaces), plus optional free text matched against titles. Files without frontmatter only match queries with no filters. For the worker, put the filter in `[defaults].task_query`.
 
 ## Try mode folder
 
@@ -54,7 +54,7 @@ The whole file is passed to the agent. Frontmatter is optional:
 ```markdown
 ---
 key: my-feature
-status: To Do
+status: todo
 type: Feature
 ---
 
@@ -69,6 +69,8 @@ Add a profile page at `/profile` that shows the signed-in user's name and avatar
 | `status`     | If present, updated in place: `In Progress` before the agent runs, `Done` after success, left `In Progress` on failure |
 | `type`       | Informational; defaults to `Task`                                                                 |
 | `created_at` | Informational                                                                                     |
+
+Query filters match `status` and other frontmatter values ignoring case, spaces, hyphens, and underscores (so `To Do` matches `status=todo`).
 
 The title is the first `# H1` heading, or the filename stem. If the file has no `## Implementation Instructions` section, a short default prompt is appended; add your own section to override it. Special characters in the key become hyphens in the branch name.
 
