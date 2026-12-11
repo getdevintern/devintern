@@ -11,6 +11,7 @@ import { pushWithTransientRetry } from "./git-push-retry";
 import { headOnlyRemovesPublishedCommit, readRemoteBranchTip } from "./git-remote-branch";
 import { Utils } from "./registry";
 import type { GitCommandResult } from "./types";
+import { implementationCommitMessage } from "../task/confidential";
 
 /**
  * Park uncommitted work (including untracked files) in a labelled stash
@@ -249,6 +250,8 @@ export async function commitChanges(
     verbose?: boolean;
     author?: { name: string; email: string };
     cwd?: string;
+    /** Confidential task: the message names only the key, never the summary. */
+    confidential?: boolean;
   },
 ): Promise<{ success: boolean; message: string; hookError?: string; configError?: string }> {
   const verbose = options?.verbose ?? false;
@@ -301,7 +304,11 @@ export async function commitChanges(
     }
 
     // Create commit message
-    const commitMessage = `feat: implement ${taskKey} - ${taskSummary}`;
+    const commitMessage = implementationCommitMessage(
+      taskKey,
+      taskSummary,
+      options?.confidential === true,
+    );
 
     // Build commit command with optional author override
     const commitArgs: string[] = [];

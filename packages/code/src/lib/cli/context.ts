@@ -49,6 +49,10 @@ export interface ActiveTaskContext {
    * escalates even when the incomplete-summary file cannot be written.
    */
   deliveryHalt?: string;
+  /** The ticket is marked confidential (`task/confidential.ts`). */
+  confidential?: boolean;
+  /** Branch the task branch is cut from, once resolved. */
+  targetBranch?: string;
 }
 
 /** A PR that was requested after a successful push but could not be created. */

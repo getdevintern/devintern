@@ -39,6 +39,7 @@ import { sanitizeAttachmentName } from "./attachment-files";
 import type { InjectedAttachment } from "./attachment-files";
 import { referencedChatUploads } from "./chat-uploads";
 import { injectedTasksDir } from "./paths";
+import { isConfidentialTitle } from "../task/confidential";
 
 /** Maximum body size accepted (matches the run recorder's description cap). */
 export const MAX_INJECTED_BODY_CHARS = 20_000;
@@ -148,9 +149,13 @@ export function slugifyTitle(title: string): string {
  * The `local-` prefix keeps generated keys (and therefore `feature/local-…`
  * branches) from colliding with tracker keys, which always carry a
  * `PROJ-123`-style shape.
+ *
+ * A confidential title (`task/confidential.ts`) contributes nothing: the key
+ * names the branch, so it is the neutral `local-task`.
  */
 export function deriveInjectedTaskKey(title: string, isTaken: (key: string) => boolean): string {
-  const base = `local-${slugifyTitle(title) || "task"}`;
+  const slug = isConfidentialTitle(title) ? "" : slugifyTitle(title);
+  const base = `local-${slug || "task"}`;
   if (!isTaken(base)) return base;
   for (let suffix = 2; ; suffix++) {
     const candidate = `${base}-${suffix}`;
