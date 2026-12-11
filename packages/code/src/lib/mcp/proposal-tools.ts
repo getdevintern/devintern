@@ -7,6 +7,11 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
 import {
+  MAX_AUTOMATION_PROMPT_CHARS,
+  proposeAutomationPromptChange,
+  readAutomationPromptFile,
+} from "../proposals/automation-prompt";
+import {
   proposeRunAutomation,
   proposeTask,
   proposeWorkspaceChange,
@@ -127,6 +132,82 @@ function registerProposeWorkspaceChange(server: McpServer, ctx: McpContext): voi
                 restartRequired: outcome.restartRequired,
               }
             : {},
+        );
+      }),
+  );
+}
+
+function registerGetAutomationPrompt(server: McpServer, ctx: McpContext): void {
+  server.registerTool(
+    "get_automation_prompt",
+    {
+      title: "Get automation prompt",
+      description:
+        "The current text of an automation's prompt_file, its baseHash for " +
+        "propose_automation_prompt_change, and every automation that shares the file. Only files " +
+        "in the workspace home's prompts/ directory; an inline prompt is part of workspace.toml " +
+        "(get_workspace_config).",
+      inputSchema: {
+        automationId: z.string().min(1).describe("Automation id from list_automations"),
+      },
+      outputSchema: z.looseObject({
+        ok: z.boolean(),
+        errors: z.array(z.string()).optional(),
+        path: z.string().optional(),
+        automationIds: z.array(z.string()).optional(),
+        text: z.string().optional(),
+        baseHash: z.string().optional(),
+      }),
+      annotations: READ_ONLY,
+    },
+    ({ automationId }) => {
+      const outcome = readAutomationPromptFile(ctx.workspaceDir, automationId);
+      return jsonResult(outcome.ok ? { ok: true, ...outcome.file } : outcome);
+    },
+  );
+}
+
+function registerProposeAutomationPromptChange(server: McpServer, ctx: McpContext): void {
+  server.registerTool(
+    "propose_automation_prompt_change",
+    {
+      title: "Propose automation prompt change",
+      description:
+        "Propose a full replacement of an automation's prompt file. Stored as a pending proposal " +
+        "with a unified diff; nothing is written until a person applies it. The file is chosen " +
+        "by automation id; automationIds in the result lists every automation the change " +
+        "affects. baseHash must be the one get_automation_prompt returned." +
+        CHECK_OUTCOME,
+      inputSchema: {
+        automationId: z.string().min(1).describe("Automation id from list_automations"),
+        text: z
+          .string()
+          .describe(`Full new prompt text (at most ${MAX_AUTOMATION_PROMPT_CHARS} characters)`),
+        baseHash: z
+          .string()
+          .regex(/^[0-9a-f]{64}$/)
+          .describe("baseHash from get_automation_prompt"),
+        rationale: Rationale,
+      },
+      outputSchema: ProposalOutput.extend({
+        diff: z.string().optional(),
+        automationIds: z.array(z.string()).optional(),
+      }),
+      annotations: PROPOSES,
+    },
+    (input) =>
+      withStore(ctx, (store) => {
+        const outcome = proposeAutomationPromptChange(
+          { workspaceDir: ctx.workspaceDir, store },
+          input,
+        );
+        const stored =
+          outcome.ok && outcome.proposal.kind === "automation_prompt"
+            ? outcome.proposal.payload
+            : undefined;
+        return proposalDocument(
+          outcome,
+          stored ? { diff: stored.diff, automationIds: stored.automationIds } : {},
         );
       }),
   );
@@ -317,6 +398,8 @@ function registerListProposals(server: McpServer, ctx: McpContext): void {
 export function registerProposalTools(server: McpServer, ctx: McpContext): void {
   registerValidate(server, ctx);
   registerProposeWorkspaceChange(server, ctx);
+  registerGetAutomationPrompt(server, ctx);
+  registerProposeAutomationPromptChange(server, ctx);
   registerProposeTask(server, ctx);
   registerProposeRunAutomation(server, ctx);
   registerGetProposal(server, ctx);
