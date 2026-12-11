@@ -266,7 +266,7 @@
   "packages/code/src/lib/task/formatter.ts": {
     "max-lines": 1,
     "max-lines-per-function": 1,
-    "max-params": 5
+    "max-params": 1
   },
   "packages/code/src/lib/task/pipeline-config.ts": {
     "complexity": 1

@@ -47,6 +47,19 @@ const GITHUB_ATTACHMENT_URL_REGEX =
   /https:\/\/(?:github\.com\/user-attachments\/(?:assets|files)\/[^\s)"'\]]+|user-images\.githubusercontent\.com\/[^\s)"'\]]+)/g;
 
 /**
+ * Whether the token may be sent to a URL. Checks the normalized path, so `..`
+ * segments cannot turn an attachment link into another github.com request.
+ */
+function isGitHubAttachmentUrl(url: URL): boolean {
+  if (url.protocol !== "https:") return false;
+  if (url.hostname === "user-images.githubusercontent.com") return true;
+  return (
+    url.hostname === "github.com" &&
+    /^\/user-attachments\/(?:assets|files)\/(?!.*%(?:2f|5c))./i.test(url.pathname)
+  );
+}
+
+/**
  * Extract a GitHub issue number from a raw CLI argument, accepting `123`,
  * `#123`, `owner/repo#123`, and full issue URLs.
  *
@@ -241,7 +254,9 @@ export class GitHubTaskTrackerClient implements TaskTrackerClient {
 
     for (const url of urls) {
       if (result.has(url)) continue;
-      const resolved = resolveAttachmentPath(outputDir, path.basename(new URL(url).pathname));
+      const parsed = new URL(url);
+      if (!isGitHubAttachmentUrl(parsed)) continue;
+      const resolved = resolveAttachmentPath(outputDir, path.basename(parsed.pathname));
       if (!resolved) continue;
       const { filePath } = uniqueAttachmentTarget(resolved, result);
       try {
@@ -249,9 +264,7 @@ export class GitHubTaskTrackerClient implements TaskTrackerClient {
         const response = await fetchWithPinnedAuth(
           url,
           { Authorization: `Bearer ${this.token}` },
-          (hop) =>
-            hop.protocol === "https:" &&
-            (hop.hostname === "github.com" || hop.hostname === "user-images.githubusercontent.com"),
+          isGitHubAttachmentUrl,
         );
         if (!response.ok) continue;
         const buffer = await response.arrayBuffer();

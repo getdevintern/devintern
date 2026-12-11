@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 import type { LinearClient, LinearIssueDetail } from "@devintern/task-trackers";
@@ -68,13 +68,13 @@ async function materialize(tracker: TaskTrackerClient, task: Task, comments: Com
     relatedIssues: [],
     attachmentDir,
   });
-  const prompt = TaskFormatter.formatTaskForAgent(
-    taskDetails,
-    undefined,
-    attachmentMap,
-    path.join(root, "task-details.md"),
-  );
+  const prompt = TaskFormatter.formatTaskForAgent(taskDetails, undefined, attachmentMap);
   return { attachmentMap, prompt };
+}
+
+/** A downloaded file as the prompt should name it. */
+function local(name: string): string {
+  return path.join(attachmentDir, name);
 }
 
 describe("downloadTaskAttachments with markdown-native trackers", () => {
@@ -109,9 +109,9 @@ describe("downloadTaskAttachments with markdown-native trackers", () => {
       [commented]: path.join(attachmentDir, "image-2.png"),
     });
     expect(readFileSync(path.join(attachmentDir, "image.png"), "utf8")).toBe(`body of ${embedded}`);
-    expect(prompt).toContain("![shot](attachments/image.png) and attachments/spec.txt");
-    expect(prompt).toContain("![other](attachments/image-2.png)");
-    expect(prompt).toContain("- **[spec.txt](attachments/spec.txt)**\n");
+    expect(prompt).toContain(`![shot](${local("image.png")}) and ${local("spec.txt")}`);
+    expect(prompt).toContain(`![other](${local("image-2.png")})`);
+    expect(prompt).toContain(`- **[spec.txt](${local("spec.txt")})**\n`);
     expect(prompt).not.toContain("uploads.linear.app");
   });
 
@@ -120,27 +120,54 @@ describe("downloadTaskAttachments with markdown-native trackers", () => {
       name: "GitHub",
       tracker: () => new GitHubTaskTrackerClient("token", "acme", "webapp"),
       url: "https://github.com/user-attachments/assets/1111",
+      request: (link: string) => link,
     },
     {
       name: "GitLab",
       tracker: () => new GitLabTaskTrackerClient("pat", "acme/webapp"),
-      url: "https://gitlab.com/acme/webapp/uploads/hash/shot.png",
+      url: "https://gitlab.com/acme/webapp/uploads/0123456789abcdef0123456789abcdef/shot.png",
+      request: (link: string) =>
+        `https://gitlab.com/api/v4/projects/acme%2Fwebapp/uploads/0123456789abcdef0123456789abcdef/${path.basename(link)}`,
     },
-  ])("$name: downloads uploads from the description and comments", async ({ tracker, url }) => {
-    const commented = url.replace(/[^/]+$/, "from-comment.png");
-    const foreign = "https://attacker.example/uploads/x.png";
+  ])(
+    "$name: downloads uploads from the description and comments",
+    async ({ tracker, url, request }) => {
+      const commented = url.replace(/[^/]+$/, "from-comment.png");
+      const foreign = "https://attacker.example/uploads/x.png";
 
-    const { attachmentMap, prompt } = await materialize(
-      tracker(),
-      makeTask(`<img src="${url}" /> ![x](${foreign})`),
-      [makeComment(`![c](${commented})`)],
+      const { attachmentMap, prompt } = await materialize(
+        tracker(),
+        makeTask(`<img src="${url}" /> ![x](${foreign})`),
+        [makeComment(`![c](${commented})`)],
+      );
+
+      expect(fetched).toEqual([request(url), request(commented)]);
+      expect([...attachmentMap.keys()]).toEqual([url, commented]);
+      expect(readdirSync(attachmentDir)).toHaveLength(2);
+      expect(prompt).toContain(`<img src="${local(path.basename(url))}" />`);
+      expect(prompt).toContain(`![c](${local("from-comment.png")})`);
+      expect(prompt).toContain(foreign);
+    },
+  );
+
+  test("links resolve from a directory other than the task directory", async () => {
+    const url = "https://github.com/user-attachments/assets/2222";
+    const task = makeTask(`![a](${url})`);
+    const tracker = new GitHubTaskTrackerClient("token", "acme", "webapp");
+    // A relative output directory, as with `--output-dir ./out`.
+    attachmentDir = path.relative(process.cwd(), attachmentDir);
+
+    const { prompt } = await materialize(tracker, task);
+    const rendered = TaskFormatter.formatTaskForAgent(
+      { ...tracker.formatTaskDetails(task, [], [], []), renderedDescription: `<img src="${url}">` },
+      undefined,
+      new Map([[url, path.join(attachmentDir, "2222")]]),
     );
 
-    expect(fetched).toEqual([url, commented]);
-    expect([...attachmentMap.keys()]).toEqual([url, commented]);
-    expect(readdirSync(attachmentDir)).toHaveLength(2);
-    expect(prompt).toContain(`<img src="attachments/${path.basename(url)}" />`);
-    expect(prompt).toContain("![c](attachments/from-comment.png)");
-    expect(prompt).toContain(foreign);
+    for (const text of [prompt, rendered]) {
+      const target = text.match(/!\[[^\]]*\]\(([^)]+)\)/)![1];
+      expect(path.isAbsolute(target)).toBe(true);
+      expect(existsSync(path.resolve("/", target))).toBe(true);
+    }
   });
 });

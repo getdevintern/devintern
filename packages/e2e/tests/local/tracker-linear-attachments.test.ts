@@ -227,7 +227,7 @@ test.skipIf(!existsSync(cliPath))(
       expect(readFileSync(specFile!, "utf8")).toBe("spec body");
 
       const agentInput = readFileSync(join(dirname(outputDir), "task-details.md"), "utf8");
-      for (const name of saved) expect(agentInput).toContain(`](attachments/${name})`);
+      for (const name of saved) expect(agentInput).toContain(`](${join(outputDir, name)})`);
       expect(agentInput).not.toContain(`${UPLOADS}/ws/`);
       expect(fakes.tracker.unexpectedOperations).toEqual([]);
     } finally {
