@@ -12,10 +12,15 @@ import { join } from "path";
 
 import { RunStore } from "../src/lib/state/run-recorder";
 import type { RunRecord, RunStageRecord } from "../src/lib/state/run-recorder";
+import { WorkerState } from "../src/lib/state/worker-state";
+import { createTaskActionedGate } from "../src/lib/task/actioned-state";
+import { MarkdownTaskTrackerClient } from "../src/lib/trackers/markdown/markdown-task-tracker-client";
 import { RUN_OUTCOME_FILE_ENV, readRunOutcomeHint } from "../src/lib/worker/run-outcome-protocol";
+import { ACTIONED_SOURCE_ENV } from "../src/lib/workspace/env";
 
 const CLI_PATH = join(__dirname, "..", "src", "index.ts");
 const CLI_TIMEOUT_MS = 30_000;
+const ACTIONED_SOURCE = "test-outcome-cli";
 
 const SUMMARY = `<!-- devintern:summary:start -->
 ## Why
@@ -247,12 +252,29 @@ describe("agent outcome marker → run status", () => {
           ["--no-git", "--agent-path", writeStubAgent(halt.stdout, halt.stderr)],
           dir,
           TASK_WITH_STATUS,
+          { [ACTIONED_SOURCE_ENV]: ACTIONED_SOURCE },
         );
         expect(result.exitCode).toBe(0);
         expect(result.run.status).toBe("escalated");
         expect(result.run.outcomeReason).toBe(halt.reason);
         expect(result.hint?.status).toBe("escalated");
         expect(taskStatus()).not.toBe("Done");
+        // A poll whose query ignores status must not run the halted task again.
+        const state = new WorkerState(join(dir, "queue.db"));
+        try {
+          const gate = createTaskActionedGate({
+            getTracker: () => new MarkdownTaskTrackerClient({ tasksDirectory: dir }),
+            workerState: state,
+            source: ACTIONED_SOURCE,
+          });
+          expect(state.getTaskActioned(ACTIONED_SOURCE, "release")?.verified).toBe(true);
+          expect(await gate("release")).toBe(true);
+          const taskFile = join(dir, "release.md");
+          writeFileSync(taskFile, `${readFileSync(taskFile, "utf8")}\nUse the public registry.\n`);
+          expect(await gate("release")).toBe(false);
+        } finally {
+          state.close();
+        }
       }, 40_000);
     }
 

@@ -359,8 +359,8 @@ function settledRunDisposition(outcome: ReturnType<typeof readImplementationRepo
 
 /**
  * Finish the run record after the agent session and clear the active task
- * context: mark a markdown task Done only on success, record the ticket as
- * actioned, and end the run with the disposition from the agent's outcome
+ * context: mark a markdown task Done only on success, record a delivered
+ * ticket (or a halted markdown task) as actioned, and end the run with the disposition from the agent's outcome
  * marker and any PR delivery failure the harness left on
  * `runContext.activeTaskContext`. Exported for pipeline-level tests.
  */
@@ -398,6 +398,12 @@ export async function settleImplementationRun(input: {
     await tracker.markDoneIfSuccessful(workflowKey, taskDir);
   }
   if (implementationIncomplete || stackBlocked) {
+    // Markdown tasks have no retry gate, and the run's own In Progress write
+    // changes the file's stamp: without a marker a query that ignores status
+    // re-runs a halted task on every poll.
+    if (haltReason !== undefined && isMarkdownTaskTracker(tracker)) {
+      await recordMarkdownTaskActioned(tracker, task, workflowKey);
+    }
     // Default classes for this path; a failure noted where it happened (the
     // verify machinery, a push) wins and names its stage and cause instead.
     await finishUnfinishedRun(
