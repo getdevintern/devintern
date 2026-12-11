@@ -1,0 +1,87 @@
+{
+  "justifications": {
+    "credentials": "The plugin sets up a self-hosted DevIntern worker, which needs the user's own code-host and tracker credentials. The skills never ask for secrets in chat or flags: the user writes them to an owner-only (0600) env file on their own machine, tracker sign-in uses the vendor's OAuth page in the user's browser, and the agent reports only whether each credential is present and valid.",
+    "outbound-data": "devintern-report files a bug report only through `devintern report`, which redacts the bundle, shows a preview, and submits after the user consents; the skill forbids attaching .env files, tokens, prompts, diffs, or customer data. Webhook and Slack mentions document notification settings the user opts into in their own workspace.toml; the skills send nothing themselves. The README documents that the installed CLI sends scrubbed crash reports to Sentry, with an opt-out.",
+    "remote-content": "Links point to DevIntern's public documentation, privacy policy, repository, and vendor settings pages (for example GitHub token settings) for the user to open. No skill, script, or hook downloads and runs anything from them.",
+    "remote-instructions": "Some lines tell the agent to read or follow a DevIntern documentation page for background beyond the skill. The steps the agent acts on are in the skill itself; the pages are DevIntern's own published docs (devintern.com/docs, mirrored in this repository under docs/code), not instructions served or changed at runtime. Each new instance should be weighed against moving the needed text into the skill."
+  },
+  "counts": {
+    "plugins/devintern/.claude-plugin/plugin.json": {
+      "remote-content": 4
+    },
+    "plugins/devintern/README.md": {
+      "remote-content": 4,
+      "credentials": 4,
+      "outbound-data": 2
+    },
+    "plugins/devintern/skills/devintern-delegate/SKILL.md": {
+      "remote-content": 4,
+      "credentials": 4,
+      "remote-instructions": 1
+    },
+    "plugins/devintern/skills/devintern-report/SKILL.md": {
+      "outbound-data": 8,
+      "credentials": 6,
+      "remote-content": 3,
+      "remote-instructions": 1
+    },
+    "plugins/devintern/skills/devintern-setup/SKILL.md": {
+      "credentials": 50,
+      "remote-content": 9,
+      "outbound-data": 2
+    },
+    "plugins/devintern/skills/devintern-setup/references/integrations.md": {
+      "credentials": 23,
+      "outbound-data": 8,
+      "remote-content": 12,
+      "remote-instructions": 3
+    },
+    "plugins/devintern/skills/devintern-setup/references/legacy-cli.md": {
+      "remote-content": 4,
+      "credentials": 9,
+      "remote-instructions": 1
+    },
+    "plugins/devintern/skills/devintern-workspace/SKILL.md": {
+      "credentials": 7,
+      "remote-content": 9,
+      "remote-instructions": 5,
+      "outbound-data": 2
+    },
+    "plugins/devintern/skills/devintern-workspace/references/auto-merge.md": {
+      "remote-content": 2,
+      "remote-instructions": 1,
+      "credentials": 4
+    },
+    "plugins/devintern/skills/devintern-workspace/references/automations.md": {
+      "credentials": 2,
+      "remote-content": 2,
+      "remote-instructions": 1
+    },
+    "plugins/devintern/skills/devintern-workspace/references/budgets-and-limits.md": {
+      "remote-content": 1,
+      "remote-instructions": 1,
+      "credentials": 1
+    },
+    "plugins/devintern/skills/devintern-workspace/references/notifications.md": {
+      "outbound-data": 8,
+      "remote-content": 3,
+      "remote-instructions": 1,
+      "credentials": 3
+    },
+    "plugins/devintern/skills/devintern-workspace/references/pr-identity-and-dashboard.md": {
+      "remote-content": 2,
+      "remote-instructions": 1,
+      "credentials": 4
+    },
+    "plugins/devintern/skills/devintern-workspace/references/run-policies.md": {
+      "remote-content": 1,
+      "remote-instructions": 1,
+      "credentials": 4
+    },
+    "plugins/devintern/skills/devintern-workspace/references/troubleshooting.md": {
+      "outbound-data": 1,
+      "remote-content": 1,
+      "credentials": 2
+    }
+  }
+}
