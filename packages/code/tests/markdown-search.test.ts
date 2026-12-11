@@ -53,6 +53,32 @@ describe("MarkdownTaskTrackerClient.searchTasks", () => {
     expect(result.tasks[0].key).toBe("task-a");
   });
 
+  test.each(["To Do", "TODO", "to-do", "to_do", "todo"])(
+    "status=todo matches status: %s",
+    async (status) => {
+      writeTask("a.md", { key: "task-a", status }, "Fix login bug");
+      writeTask("b.md", { key: "task-b", status: "Done" }, "Write docs");
+
+      const client = new MarkdownTaskTrackerClient({ tasksDirectory: tasksDir });
+      const result = await client.searchTasks("status=todo");
+
+      expect(result.tasks.map((t) => t.key)).toEqual(["task-a"]);
+    },
+  );
+
+  test.each(["In Progress", "in-progress"])(
+    'status="In Progress" matches status: %s',
+    async (status) => {
+      writeTask("a.md", { key: "task-a", status }, "Fix login bug");
+      writeTask("b.md", { key: "task-b", status: "To Do" }, "Write docs");
+
+      const client = new MarkdownTaskTrackerClient({ tasksDirectory: tasksDir });
+      const result = await client.searchTasks('status="In Progress"');
+
+      expect(result.tasks.map((t) => t.key)).toEqual(["task-a"]);
+    },
+  );
+
   test("matches free text against titles", async () => {
     writeTask("a.md", { key: "task-a", status: "Todo" }, "Fix login bug");
     writeTask("b.md", { key: "task-b", status: "Todo" }, "Write docs");

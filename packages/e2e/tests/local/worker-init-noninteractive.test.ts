@@ -186,6 +186,34 @@ cliTest(
 );
 
 cliTest(
+  "worker init --non-interactive: a task with `status: To Do` matches the default status=todo query",
+  async () => {
+    await withFixture(
+      async (fixture) => {
+        writeFileSync(
+          join(fixture.tasksDir, "my-feature.md"),
+          "---\nkey: my-feature\nstatus: To Do\ntype: Feature\n---\n\n# Add user profile page\n",
+        );
+        const result = await fixture.init(["--json"]);
+        expect(result.exitCode, result.stderr).toBe(0);
+        const report = parseReport(result.stdout);
+        expect(report.taskQuery).toBe("status=todo");
+
+        const doctor = await fixture.run(["worker", "doctor", "--json"]);
+        expect(doctor.exitCode, doctor.stdout).toBe(0);
+        for (const { checks } of [report, parseReport(doctor.stdout)]) {
+          const query = checks.find((check) => check.name === "query");
+          expect(query).toMatchObject({ status: "pass" });
+          expect(query!.message).toContain("1 task matches");
+        }
+      },
+      { tasks: 0 },
+    );
+  },
+  180_000,
+);
+
+cliTest(
   "worker init --non-interactive: text mode prints the report and next steps on stdout",
   async () => {
     await withFixture(async (fixture) => {

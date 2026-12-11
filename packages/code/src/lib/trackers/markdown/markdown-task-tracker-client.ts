@@ -65,6 +65,15 @@ export function toMarkdownTaskKey(token: string): string | null {
   return sanitizeMarkdownTaskKey(stem) || null;
 }
 
+/**
+ * Whether a frontmatter value satisfies a query filter value, ignoring case,
+ * spaces, hyphens and underscores, so `To Do` and `to-do` match `todo`.
+ */
+function matchesFilterValue(actual: string, expected: string): boolean {
+  const normalize = (value: string) => value.toLowerCase().replace(/[ _-]/g, "");
+  return normalize(actual) === normalize(expected);
+}
+
 export class MarkdownTaskTrackerClient implements TaskTrackerClient {
   private readonly tasksDirectory?: string;
   private readonly cwd: string;
@@ -158,9 +167,9 @@ export class MarkdownTaskTrackerClient implements TaskTrackerClient {
    * Search markdown task files by frontmatter filters.
    *
    * Query syntax: space-separated `key=value` pairs matched against
-   * frontmatter fields (case-insensitive values, quotes allowed), e.g.
-   * `status=todo` or `status="In Progress" type=bug`. Remaining free text
-   * matches the task title (case-insensitive contains).
+   * frontmatter fields (values compared by {@link matchesFilterValue}, quotes
+   * allowed), e.g. `status=todo` or `status="In Progress" type=bug`. Remaining
+   * free text matches the task title (case-insensitive contains).
    */
   async searchTasks(query: string): Promise<{ tasks: Task[]; total: number }> {
     if (!this.tasksDirectory) {
@@ -189,8 +198,8 @@ export class MarkdownTaskTrackerClient implements TaskTrackerClient {
       }
 
       const raw = task.raw as MarkdownTaskRaw;
-      const matchesFilters = Object.entries(filters).every(
-        ([key, value]) => (raw.frontmatter[key] ?? "").toLowerCase() === value.toLowerCase(),
+      const matchesFilters = Object.entries(filters).every(([key, value]) =>
+        matchesFilterValue(raw.frontmatter[key] ?? "", value),
       );
       if (!matchesFilters) continue;
 
