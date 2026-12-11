@@ -8,6 +8,7 @@
 #   bash scripts/demo/build-demo.sh <output-dir> --from-workspace ~/.devintern \
 #       --repo devintern --repo getdevintern/devintern \
 #       [--exclude-automation <id>]... [--exclude-status <status>]... [--keep-run <id>]...
+#       [--exclude-run <id>]... [--exclude-task <key>]...
 #       [--secrets-from <dotenv>]... [--deny <name>]...
 #       A real workspace, reduced to the allowlisted repositories
 #       (copy-workspace.ts) and recorded with scrubbing (snapshot.ts --scrub).
@@ -17,6 +18,13 @@
 #       debug artifacts (raw agent dumps) are left out. Writes
 #       <output-dir>.report.json listing what was dropped; review it and the
 #       output before publishing. Exits non-zero if scrubbing left a leak.
+#
+#       Security-sensitive runs are left out by default: security automations,
+#       tasks tagged [Security] or described as a security issue, and runs
+#       related to them (same task or PR, delegated work). --keep-run does not
+#       bring them back. Name any the rules miss with --exclude-run or
+#       --exclude-task. Other transcripts and artifacts that mention them are
+#       dropped. See copy-workspace.ts.
 #
 # The output is self-contained (index.html, assets/, data/) and works from any
 # static host under any path, e.g. devintern.com/demo/dashboard/. Timestamps
@@ -42,6 +50,8 @@ while [ $# -gt 0 ]; do
     --exclude-automation) REPOS+=(--exclude-automation "$2"); shift 2 ;;
     --exclude-status) REPOS+=(--exclude-status "$2"); shift 2 ;;
     --keep-run) REPOS+=(--keep-run "$2"); shift 2 ;;
+    --exclude-run) REPOS+=(--exclude-run "$2"); shift 2 ;;
+    --exclude-task) REPOS+=(--exclude-task "$2"); shift 2 ;;
     --secrets-from) SNAPSHOT_ARGS+=(--secrets-from "$(realpath "$2")"); shift 2 ;;
     --deny) SNAPSHOT_ARGS+=(--deny "$2"); shift 2 ;;
     *) echo "unknown argument: $1" >&2; exit 1 ;;
