@@ -9,6 +9,7 @@ import { TaskResolution } from "@/components/plans/TaskResolution";
 import type { InstructHandler } from "@/components/plans/SupervisorPanel";
 import {
   ConformancePill,
+  InterfacePill,
   PlanStatusPill,
   PlanTaskStatusPill,
   progressLabel,
@@ -29,7 +30,13 @@ import {
   planUrl,
   resumePlan,
 } from "@/lib/plans";
-import type { PlanConformance, PlanQuestion, PlanTaskView, PlanView } from "@/lib/plans";
+import type {
+  PlanConformance,
+  PlanInterfaceReview,
+  PlanQuestion,
+  PlanTaskView,
+  PlanView,
+} from "@/lib/plans";
 import { runHash } from "@/lib/routes";
 import { formatPastTime } from "@/lib/utils";
 
@@ -61,6 +68,37 @@ function ConformanceBlock({ conformance }: { conformance: PlanConformance }) {
                   (<CodeAndLinks>{item.evidence}</CodeAndLinks>)
                 </span>
               ) : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
+/** The paired interface reviews under a task, and what disagrees. */
+function InterfaceBlock({ review }: { review: PlanInterfaceReview }) {
+  return (
+    <div data-testid="interface-review" className="space-y-1 pt-1 text-xs">
+      <div className="flex flex-wrap items-center gap-2">
+        <InterfacePill verdict={review.verdict} />
+        <span className="text-muted-foreground">
+          with <code>{review.with}</code> · reviewed {formatPastTime(review.at)}
+          {review.accepted ? " · accepted as it is" : ""}
+        </span>
+      </div>
+      {review.items.length > 0 ? (
+        <ul className="space-y-0.5">
+          {review.items.map((item) => (
+            <li key={`${item.producer}:${item.detail}`}>
+              <span className="font-medium">
+                {item.producer} → {item.consumer}:
+              </span>{" "}
+              <CodeAndLinks>{item.detail}</CodeAndLinks>
+              <span className="text-muted-foreground">
+                {" "}
+                (<CodeAndLinks>{item.evidence}</CodeAndLinks>)
+              </span>
             </li>
           ))}
         </ul>
@@ -122,6 +160,9 @@ function TaskRow({
         {task.result?.error ? <span className="text-danger">{task.result.error}</span> : null}
       </div>
       {task.conformance ? <ConformanceBlock conformance={task.conformance} /> : null}
+      {task.interfaces?.map((review) => (
+        <InterfaceBlock key={review.with} review={review} />
+      ))}
       <TaskResolution questions={questions} decisions={task.decisions ?? []} />
     </li>
   );

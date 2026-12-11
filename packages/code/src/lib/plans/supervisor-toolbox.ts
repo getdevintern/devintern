@@ -10,6 +10,7 @@
  * tool that always works, and the answer to "whenever unsure".
  */
 
+import { latestInterfaceVerdicts, pairKey } from "./interface-check";
 import { unlinkSync } from "fs";
 
 import { resolveDependencyMode } from "../dependencies/gate";
@@ -99,7 +100,10 @@ export class SupervisorToolbox {
   asked = 0;
   /** Calls it refused. */
   refused = 0;
-  /** Task keys whose conformance gaps it accepted: a decision, but not a change. */
+  /**
+   * Task keys whose conformance gaps it accepted, and pair keys whose interface
+   * mismatch it did: a decision, but not a change.
+   */
   readonly accepted = new Set<string>();
   private readonly actor: string;
 
@@ -603,7 +607,34 @@ export class SupervisorToolbox {
     }
   }
 
-  private acceptVerdict(input: { task: string; reason: string }): ToolOutcome {
+  /** Leave an interface mismatch between two tasks as it is. */
+  private acceptMismatch(input: { task: string; with: string; reason: string }): ToolOutcome {
+    return this.withPlans((plans) => {
+      const { tasks } = this.loadPlan(plans);
+      const named = [input.task, input.with].map((ref) => this.resolveTask(tasks, ref).localId);
+      const found = latestInterfaceVerdicts(plans, this.options.planId).find(
+        ({ verdict, accepted, pair }) =>
+          verdict === "mismatch" && !accepted && named.every((id) => pair.includes(id)),
+      );
+      if (!found || named[0] === named[1]) {
+        throw new ToolError(`${named.join(" and ")} have no interface mismatch to accept`);
+      }
+      this.event(plans, "supervisor_accept_verdict", {
+        pair: found.pair,
+        verdict: found.verdict,
+        reason: input.reason,
+      });
+      this.accepted.add(pairKey(found.pair));
+      return {
+        ok: true as const,
+        message: `the interface mismatch of ${found.pair.join(" and ")} was accepted`,
+      };
+    });
+  }
+
+  private acceptVerdict(input: { task: string; with?: string; reason: string }): ToolOutcome {
+    const { with: other } = input;
+    if (other !== undefined) return this.acceptMismatch({ ...input, with: other });
     return this.withPlans((plans) => {
       const { tasks } = this.loadPlan(plans);
       const task = this.resolveTask(tasks, input.task);

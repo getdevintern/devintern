@@ -52,7 +52,7 @@ export type ParsedVerdict =
   | { ok: false; error: string };
 
 /** The JSON object in an agent's answer: the whole text, or one fenced block. */
-function jsonCandidates(text: string): string[] {
+export function jsonCandidates(text: string): string[] {
   const trimmed = text.trim();
   const fenced = [...trimmed.matchAll(/```(?:json)?\s*\n([\s\S]*?)```/g)].map((m) => m[1]!.trim());
   // The agent may narrate before the object: take from the verdict's opening brace.
@@ -157,7 +157,7 @@ const RULES = [
 ];
 
 /** Where to read the diff and which line each changed file starts on. */
-function diffSection(diff: string, diffFile: string): string[] {
+export function diffSection(diff: string, diffFile: string): string[] {
   const lines = diff ? diff.split("\n") : [];
   const files = lines.flatMap((line, index) =>
     line.startsWith("diff --git ") ? [`line ${index + 1}: ${line.slice(11)}`] : [],
@@ -189,7 +189,7 @@ function reportSection(briefing: ConformanceBriefing): string[] {
 }
 
 /** A follow-up's title, brief and report. */
-function followUpLines(followUp: FollowUpBriefing): string[] {
+export function followUpLines(followUp: FollowUpBriefing): string[] {
   return [
     `The title of ${followUp.localId}: ${singleLineText(followUp.title)}`,
     "Its brief:",
@@ -319,13 +319,16 @@ export interface GhResult {
   stderr: string;
 }
 
+/** Gets the commit a pull request's branch is at; tests inject a fake. */
+export type HeadFetcher = (request: DiffRequest) => Promise<string>;
+
 /** Runs `gh` with exactly this environment; tests inject a fake. */
 export type GhRunner = (
   args: string[],
   env: Record<string, string | undefined>,
 ) => Promise<GhResult>;
 
-/** Longest `gh pr diff` call. */
+/** Longest `gh` call. */
 const DIFF_TIMEOUT_MS = 60_000;
 
 const spawnGh: GhRunner = async (args, env) => {
@@ -344,18 +347,37 @@ const spawnGh: GhRunner = async (args, env) => {
 };
 
 /**
- * The default fetcher: `gh pr diff <url>` with the GitHub credentials a run in
- * the task's repo would use. Throws with gh's message and the credentials that
- * were tried (their source, never a token) when it fails.
+ * One `gh` call with the GitHub credentials a run in the task's repo would use.
+ * Throws with gh's message and the credentials that were tried (their source,
+ * never a token) when it fails.
  */
+async function ghWithTaskCredentials(
+  workspaceDir: string,
+  { repo, team }: DiffRequest,
+  args: string[],
+  run: GhRunner,
+): Promise<string> {
+  const credentials = resolveGitHubCliCredentials(workspaceDir, repo, team);
+  const env = { ...credentials.env, GH_PAGER: "", NO_COLOR: "1" };
+  const { code, stdout, stderr } = await run(args, env);
+  if (code === 0) return stdout;
+  const message = credentials.redact(stderr.trim()).slice(0, 300) || `gh exited with ${code}`;
+  throw new Error(`${message} (tried ${credentials.source}; ${credentials.hint})`);
+}
+
+/** The default diff fetcher: `gh pr diff <url>`. */
 export function createGhDiffFetcher(workspaceDir: string, run: GhRunner = spawnGh): DiffFetcher {
-  return async ({ prUrl, repo, team }) => {
-    const credentials = resolveGitHubCliCredentials(workspaceDir, repo, team);
-    const env = { ...credentials.env, GH_PAGER: "", NO_COLOR: "1" };
-    const { code, stdout, stderr } = await run(["pr", "diff", prUrl], env);
-    if (code === 0) return stdout;
-    const message = credentials.redact(stderr.trim()).slice(0, 300) || `gh exited with ${code}`;
-    throw new Error(`${message} (tried ${credentials.source}; ${credentials.hint})`);
+  return (request) =>
+    ghWithTaskCredentials(workspaceDir, request, ["pr", "diff", request.prUrl], run);
+}
+
+/** The default head fetcher: `gh pr view <url>`. */
+export function createGhHeadFetcher(workspaceDir: string, run: GhRunner = spawnGh): HeadFetcher {
+  return async (request) => {
+    const args = ["pr", "view", request.prUrl, "--json", "headRefOid", "--jq", ".headRefOid"];
+    const head = (await ghWithTaskCredentials(workspaceDir, request, args, run)).trim();
+    if (!head) throw new Error(`gh reported no head commit for ${request.prUrl}`);
+    return head;
   };
 }
 

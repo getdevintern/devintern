@@ -16,6 +16,8 @@ import { workspaceDbPath } from "../workspace/paths";
 import { readDelegatedTaskResult, taskResultOptions } from "../workspace/task-result";
 import { CONFORMANCE_VERDICT_EVENT, parseStoredVerdict } from "./conformance";
 import type { StoredVerdict } from "./conformance";
+import { latestInterfaceVerdicts } from "./interface-check";
+import type { PairVerdict } from "./interface-check";
 import { readOrchestratorSettings } from "./plan-settings";
 import { readSupervisorStatus } from "./supervisor-state";
 import type { SupervisorStatus } from "./supervisor-state";
@@ -42,6 +44,8 @@ export interface PlanTaskView {
   blockedBy?: string[];
   /** The latest conformance review of its pull request, once there is one. */
   conformance?: StoredVerdict;
+  /** The latest paired interface review with each task it was compared with. */
+  interfaces?: TaskInterfaceVerdict[];
   /** What the supervisor did about this task's review findings, oldest first. */
   decisions?: PlanTaskDecision[];
   /** Short result, once the task settled. */
@@ -52,6 +56,12 @@ export interface PlanTaskView {
     runId?: number;
     error?: string;
   };
+}
+
+/** A paired review as one of its two tasks shows it. */
+export interface TaskInterfaceVerdict extends Omit<PairVerdict, "pair"> {
+  /** localId of the other task. */
+  with: string;
 }
 
 /** A supervisor decision made because of a task's review findings. */
@@ -257,6 +267,21 @@ function latestVerdicts(events: readonly PlanEvent[]): Map<string, StoredVerdict
   return latest;
 }
 
+/** The newest paired verdict of each pair, listed under both of its tasks (by localId). */
+function interfaceVerdicts(verdicts: readonly PairVerdict[]): Map<string, TaskInterfaceVerdict[]> {
+  const byTask = new Map<string, TaskInterfaceVerdict[]>();
+  for (const { pair, ...verdict } of verdicts) {
+    const [a, b] = pair;
+    for (const [task, other] of [
+      [a, b],
+      [b, a],
+    ] as const) {
+      byTask.set(task, [...(byTask.get(task) ?? []), { ...verdict, with: other }]);
+    }
+  }
+  return byTask;
+}
+
 function textOf(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
@@ -398,6 +423,7 @@ export function readPlanView(
     const events = plans.events(plan.id, eventLimit);
     const verdicts = latestVerdicts(plans.eventsOfKind(plan.id, CONFORMANCE_VERDICT_EVENT));
     const decisions = taskDecisions(plans, plan.id, planTasks);
+    const paired = interfaceVerdicts(latestInterfaceVerdicts(plans, plan.id));
     const report = plans.report(plan.id);
     const supervision = plans.supervision();
     const state = supervision.state(plan.id);
@@ -443,9 +469,11 @@ export function readPlanView(
       tasks: tasks.map((task) => {
         const conformance = task.taskKey ? verdicts.get(task.taskKey) : undefined;
         const decided = decisions.get(task.localId);
+        const interfaces = paired.get(task.localId);
         return {
           ...task,
           ...(conformance ? { conformance } : {}),
+          ...(interfaces ? { interfaces } : {}),
           ...(decided ? { decisions: decided } : {}),
         };
       }),

@@ -54,3 +54,41 @@ export function recordPlanTaskEvent(
     // No plan tables yet, or a locked database: the queue write stands.
   }
 }
+
+/** Recorded when a fix round finished on a plan task's pull request. */
+export const PLAN_PR_UPDATED_EVENT = "task_pr_updated";
+
+/**
+ * When `runId` is a successful fix round (review feedback, CI fix, conflict
+ * resolution) on the pull request of a plan task, record that on the plan: the
+ * branch may have moved. Never throws, like {@link recordPlanTaskEvent}.
+ *
+ * @param db - Writable workspace DB connection
+ */
+export function recordPlanPrUpdate(db: Database, runId: number, now: number = Date.now()): void {
+  try {
+    const rows = db
+      .query(
+        `SELECT DISTINCT pt.plan_id, pt.local_id, pt.task_key, fix.pr_url
+         FROM runs fix
+         JOIN runs opened ON opened.pr_url = fix.pr_url
+         JOIN plan_tasks pt ON pt.task_key = opened.task_key
+         WHERE fix.id = ? AND fix.status = 'succeeded'
+           AND fix.origin IN ('pr_mention', 'ci_fix', 'conflict_resolution')`,
+      )
+      .all(runId) as Array<{ plan_id: string; local_id: string; task_key: string; pr_url: string }>;
+    for (const row of rows) {
+      db.run(
+        "INSERT INTO plan_events (plan_id, at, kind, actor, detail) VALUES (?, ?, ?, 'worker', ?)",
+        [
+          row.plan_id,
+          now,
+          PLAN_PR_UPDATED_EVENT,
+          JSON.stringify({ taskKey: row.task_key, localId: row.local_id, prUrl: row.pr_url }),
+        ],
+      );
+    }
+  } catch {
+    // No plan tables yet, or a locked database: the run's finish stands.
+  }
+}
