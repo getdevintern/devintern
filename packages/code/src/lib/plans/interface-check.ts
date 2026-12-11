@@ -7,9 +7,11 @@
 
 import { z } from "zod";
 
+import type { PlanStore } from "../state/plans";
 import { singleLineText, untrustedContentBlock } from "../prompts/untrusted-content";
 import { diffSection, followUpLines, jsonCandidates } from "./conformance";
 import type { FollowUpBriefing } from "./conformance";
+import { ACCEPT_VERDICT_EVENT } from "./plain-acceptance";
 
 /** Trigger kind that asks for a paired review of two tasks. */
 export const INTERFACE_REVIEW_TRIGGER = "interface_review";
@@ -44,6 +46,7 @@ export const InterfaceVerdictSchema = z
   });
 
 export type InterfaceVerdict = z.infer<typeof InterfaceVerdictSchema>;
+type InterfaceVerdictItem = z.infer<typeof Item>;
 
 /** Result of {@link parseInterfaceVerdict}. */
 export type ParsedInterfaceVerdict =
@@ -100,10 +103,16 @@ export interface InterfaceSide {
   fixes: FollowUpBriefing[];
 }
 
+/** A disagreement an earlier review of the pair found and that was then accepted. */
+export interface AcceptedMismatch extends InterfaceVerdictItem {
+  reason: string;
+}
+
 /** What the paired reviewer is told. */
 export interface InterfaceBriefing {
   plan: { id: string; title: string; goal: string; contract: string };
   sides: [InterfaceSide, InterfaceSide];
+  accepted: AcceptedMismatch[];
 }
 
 function rules([a, b]: InterfaceBriefing["sides"]): string {
@@ -154,8 +163,23 @@ function sideSection(side: InterfaceSide): string {
   ].join("\n");
 }
 
+/** Mismatches already decided, so the reviewer does not raise them again. */
+function acceptedSection(accepted: readonly AcceptedMismatch[]): string {
+  const list = accepted.map(
+    (item) => `- ${item.producer} → ${item.consumer}: ${item.detail} (accepted: ${item.reason})`,
+  );
+  return [
+    "## Mismatches already accepted",
+    "An earlier review of this pair found these and it was decided that nothing needs to change.",
+    "Do not list them again, even in other words; when nothing else disagrees, the verdict is",
+    "`matches`. Report one again only when what either side sends or reads there is no longer what",
+    "is described.",
+    untrustedContentBlock(list.join("\n"), "accepted mismatches"),
+  ].join("\n");
+}
+
 /** Build the prompt of one paired review. */
-export function buildInterfacePrompt({ plan, sides }: InterfaceBriefing): string {
+export function buildInterfacePrompt({ plan, sides, accepted }: InterfaceBriefing): string {
   return [
     rules(sides),
     [
@@ -166,6 +190,7 @@ export function buildInterfacePrompt({ plan, sides }: InterfaceBriefing): string
       "Shared contract:",
       untrustedContentBlock(plan.contract || "(none)", "plan contract"),
     ].join("\n"),
+    ...(accepted.length > 0 ? [acceptedSection(accepted)] : []),
     ...sides.map(sideSection),
   ].join("\n\n---\n\n");
 }
@@ -209,4 +234,66 @@ export function parseStoredInterfaceVerdict(event: {
     items: event.detail.items,
   });
   return pair && parsed.success ? { ...parsed.data, at: event.at, pair } : null;
+}
+
+/** What a pair is looked up by. */
+export function pairKey(pair: readonly [string, string]): string {
+  return JSON.stringify(pair);
+}
+
+/** The newest verdict of a pair, and whether it was accepted as it is since. */
+export interface PairVerdict extends StoredInterfaceVerdict {
+  accepted?: true;
+}
+
+/** The events by which the supervisor or a person accepts a verdict. */
+const ACCEPTANCE_EVENTS = ["supervisor_accept_verdict", ACCEPT_VERDICT_EVENT];
+
+/**
+ * The mismatches the supervisor or a person accepted for a pair: those of the
+ * verdict that stood when each acceptance was recorded.
+ */
+export function acceptedMismatches(
+  plans: Pick<PlanStore, "eventsOfKind">,
+  planId: string,
+  pair: readonly [string, string],
+): AcceptedMismatch[] {
+  const ofPair = (kind: string) =>
+    plans.eventsOfKind(planId, kind).filter((event) => {
+      const named = parsePair(event.detail.pair);
+      return named !== null && pairKey(named) === pairKey(pair);
+    });
+  const verdicts = ofPair(INTERFACE_VERDICT_EVENT);
+  const accepted = new Map<string, AcceptedMismatch>();
+  for (const acceptance of ACCEPTANCE_EVENTS.flatMap(ofPair).sort((a, b) => a.id - b.id)) {
+    const standing = verdicts.filter((event) => event.id < acceptance.id).at(-1);
+    const { reason } = acceptance.detail;
+    for (const item of (standing && parseStoredInterfaceVerdict(standing)?.items) || []) {
+      accepted.set(JSON.stringify([item.producer, item.consumer, item.detail]), {
+        ...item,
+        reason: typeof reason === "string" ? reason : `by ${acceptance.actor}`,
+      });
+    }
+  }
+  return [...accepted.values()];
+}
+
+/** The newest paired verdict of each pair of the plan. */
+export function latestInterfaceVerdicts(
+  plans: Pick<PlanStore, "eventsOfKind">,
+  planId: string,
+): PairVerdict[] {
+  const latest = new Map<string, { eventId: number; verdict: PairVerdict }>();
+  for (const event of plans.eventsOfKind(planId, INTERFACE_VERDICT_EVENT)) {
+    const verdict = parseStoredInterfaceVerdict(event);
+    if (verdict) latest.set(pairKey(verdict.pair), { eventId: event.id, verdict });
+  }
+  for (const kind of ACCEPTANCE_EVENTS) {
+    for (const event of plans.eventsOfKind(planId, kind)) {
+      const pair = parsePair(event.detail.pair);
+      const entry = pair ? latest.get(pairKey(pair)) : undefined;
+      if (entry && event.id > entry.eventId) entry.verdict.accepted = true;
+    }
+  }
+  return [...latest.values()].map((entry) => entry.verdict);
 }

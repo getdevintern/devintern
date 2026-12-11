@@ -84,6 +84,7 @@ function InterfaceBlock({ review }: { review: PlanInterfaceReview }) {
         <InterfacePill verdict={review.verdict} />
         <span className="text-muted-foreground">
           with <code>{review.with}</code> · reviewed {formatPastTime(review.at)}
+          {review.accepted ? " · accepted as it is" : ""}
         </span>
       </div>
       {review.items.length > 0 ? (

@@ -37,6 +37,12 @@ export function openPrUrl(dbPath: string, row: InjectedTask): string | undefined
   return (prState ?? "open") === "open" ? prUrl : undefined;
 }
 
+/** The task's pull request unless the worker recorded it closed unmerged. */
+export function unclosedPrUrl(dbPath: string, row: InjectedTask): string | undefined {
+  const { prUrl, prState } = readDelegatedTaskResult(dbPath, row);
+  return prState === "closed" ? undefined : prUrl;
+}
+
 /** Whether this is a re-review of a pull request recorded merged or closed since it was queued. */
 export function isStaleRecheck(
   recheck: RecheckBriefing | undefined,
@@ -100,9 +106,7 @@ function followUpBriefing({ queue, dbPath }: RecheckStores, task: PlanTask): Fol
 /** Whether the task finished with a pull request that was not closed unmerged. */
 function delivered({ queue, dbPath }: RecheckStores, task: PlanTask): boolean {
   const row = task.taskKey ? queue.getByTaskKey(task.taskKey) : null;
-  if (row?.status !== "done") return false;
-  const { prUrl, prState } = readDelegatedTaskResult(dbPath, row);
-  return prUrl !== undefined && prState !== "closed";
+  return row?.status === "done" && unclosedPrUrl(dbPath, row) !== undefined;
 }
 
 /** Delivered follow-ups that fixed `localId`, or fixed one of its fixes. */

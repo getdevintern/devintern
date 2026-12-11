@@ -16,8 +16,8 @@ import { workspaceDbPath } from "../workspace/paths";
 import { readDelegatedTaskResult, taskResultOptions } from "../workspace/task-result";
 import { CONFORMANCE_VERDICT_EVENT, parseStoredVerdict } from "./conformance";
 import type { StoredVerdict } from "./conformance";
-import { INTERFACE_VERDICT_EVENT, parseStoredInterfaceVerdict } from "./interface-check";
-import type { StoredInterfaceVerdict } from "./interface-check";
+import { latestInterfaceVerdicts } from "./interface-check";
+import type { PairVerdict } from "./interface-check";
 import { readOrchestratorSettings } from "./plan-settings";
 import { readSupervisorStatus } from "./supervisor-state";
 import type { SupervisorStatus } from "./supervisor-state";
@@ -59,7 +59,7 @@ export interface PlanTaskView {
 }
 
 /** A paired review as one of its two tasks shows it. */
-export interface TaskInterfaceVerdict extends Omit<StoredInterfaceVerdict, "pair"> {
+export interface TaskInterfaceVerdict extends Omit<PairVerdict, "pair"> {
   /** localId of the other task. */
   with: string;
 }
@@ -268,22 +268,18 @@ function latestVerdicts(events: readonly PlanEvent[]): Map<string, StoredVerdict
 }
 
 /** The newest paired verdict of each pair, listed under both of its tasks (by localId). */
-function interfaceVerdicts(events: readonly PlanEvent[]): Map<string, TaskInterfaceVerdict[]> {
-  const byTask = new Map<string, Map<string, TaskInterfaceVerdict>>();
-  for (const event of events) {
-    const stored = parseStoredInterfaceVerdict(event);
-    if (!stored) continue;
-    const { pair, ...verdict } = stored;
+function interfaceVerdicts(verdicts: readonly PairVerdict[]): Map<string, TaskInterfaceVerdict[]> {
+  const byTask = new Map<string, TaskInterfaceVerdict[]>();
+  for (const { pair, ...verdict } of verdicts) {
     const [a, b] = pair;
     for (const [task, other] of [
       [a, b],
       [b, a],
     ] as const) {
-      const others = byTask.get(task) ?? new Map<string, TaskInterfaceVerdict>();
-      byTask.set(task, others.set(other, { ...verdict, with: other }));
+      byTask.set(task, [...(byTask.get(task) ?? []), { ...verdict, with: other }]);
     }
   }
-  return new Map([...byTask].map(([task, others]) => [task, [...others.values()]]));
+  return byTask;
 }
 
 function textOf(value: unknown): string {
@@ -427,7 +423,7 @@ export function readPlanView(
     const events = plans.events(plan.id, eventLimit);
     const verdicts = latestVerdicts(plans.eventsOfKind(plan.id, CONFORMANCE_VERDICT_EVENT));
     const decisions = taskDecisions(plans, plan.id, planTasks);
-    const paired = interfaceVerdicts(plans.eventsOfKind(plan.id, INTERFACE_VERDICT_EVENT));
+    const paired = interfaceVerdicts(latestInterfaceVerdicts(plans, plan.id));
     const report = plans.report(plan.id);
     const supervision = plans.supervision();
     const state = supervision.state(plan.id);

@@ -38,7 +38,7 @@ import { dashboardUrlFor } from "../worker/service-report";
 import { workspaceDbPath } from "../workspace/paths";
 import { CONFORMANCE_GAPS_TRIGGER, createGhDiffFetcher, createGhHeadFetcher } from "./conformance";
 import type { DiffFetcher, HeadFetcher } from "./conformance";
-import { INTERFACE_MISMATCH_TRIGGER } from "./interface-check";
+import { INTERFACE_MISMATCH_TRIGGER, pairKey } from "./interface-check";
 import { pendingPlanWork, runPlanReviews } from "./review-batch";
 import { publishPlanReport } from "./plan-report";
 import { gatherBriefing } from "./supervisor-briefing";
@@ -89,6 +89,11 @@ const ACTIONABLE = new Set([
   CONFORMANCE_GAPS_TRIGGER,
   INTERFACE_MISMATCH_TRIGGER,
 ]);
+
+/** What makes a question about an interface mismatch one a person can accept. */
+function mismatchAcceptance({ kind, pair }: PlanTrigger) {
+  return kind === INTERFACE_MISMATCH_TRIGGER && pair ? { acceptance: {}, pair } : {};
+}
 
 /** The plan supervisor. */
 export class PlanSupervisor {
@@ -265,6 +270,8 @@ export class PlanSupervisor {
       taskKey?: string;
       askedBy: string;
       acceptance?: PlanQuestion["acceptance"];
+      /** The tasks whose interface mismatch the question is about. */
+      pair?: [string, string];
     },
   ): void {
     const { plans, queue } = context;
@@ -277,6 +284,7 @@ export class PlanSupervisor {
       {
         questionId: added.question.id,
         question: input.question,
+        ...(input.pair ? { pair: input.pair } : {}),
       },
       this.now(),
     );
@@ -502,6 +510,7 @@ export class PlanSupervisor {
           `own. ${trigger.detail}\nWhat should happen?`,
         ...(trigger.taskKey ? { taskKey: trigger.taskKey } : {}),
         ...(trigger.kind === CONFORMANCE_GAPS_TRIGGER ? { acceptance: {} } : {}),
+        ...mismatchAcceptance(trigger),
         askedBy: RULES_ACTOR,
       });
       plans.appendEvent(
@@ -752,13 +761,18 @@ export class PlanSupervisor {
       if (!ACTIONABLE.has(trigger.kind)) continue;
       const gapsAccepted =
         trigger.kind === CONFORMANCE_GAPS_TRIGGER && accepted.has(trigger.taskKey ?? "");
-      if (gapsAccepted) continue;
+      const mismatchAccepted =
+        trigger.kind === INTERFACE_MISMATCH_TRIGGER &&
+        trigger.pair !== undefined &&
+        accepted.has(pairKey(trigger.pair));
+      if (gapsAccepted || mismatchAccepted) continue;
       this.askQuestion(context, plan, {
         question:
           `The supervisor looked at this and changed nothing${summary ? ` ("${summary}")` : ""}. ` +
           `${trigger.detail}\nWhat should happen?`,
         ...(trigger.taskKey ? { taskKey: trigger.taskKey } : {}),
         acceptance: {},
+        ...mismatchAcceptance(trigger),
         askedBy: RULES_ACTOR,
       });
     }

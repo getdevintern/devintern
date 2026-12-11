@@ -89,6 +89,8 @@ export interface PlanInterfaceReview {
   /** localId of the other task. */
   with: string;
   verdict: "matches" | "mismatch";
+  /** The mismatch was accepted as it is. */
+  accepted?: boolean;
   items: Array<{ producer: string; consumer: string; detail: string; evidence: string }>;
   at: number;
 }

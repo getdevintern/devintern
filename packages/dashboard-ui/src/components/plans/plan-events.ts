@@ -65,7 +65,9 @@ const SIMPLE: Record<string, (event: PlanEvent) => string> = {
   supervisor_amend_contract: (event) =>
     `Supervisor amended the contract (${count(event.detail.updated)} pending brief(s) updated)${because(event.detail)}`,
   supervisor_accept_verdict: (event) =>
-    `Supervisor accepted the review gaps of ${subject(event.detail)}${because(event.detail)}`,
+    event.detail.pair
+      ? `Supervisor accepted the interface mismatch of ${pairOf(event.detail)}${because(event.detail)}`
+      : `Supervisor accepted the review gaps of ${subject(event.detail)}${because(event.detail)}`,
   conformance_verdict: (event) =>
     `Conformance review of ${subject(event.detail)}: ${text(event.detail.verdict).replace("_", " ")}`,
   conformance_failed: (event) =>
@@ -85,7 +87,9 @@ const SIMPLE: Record<string, (event: PlanEvent) => string> = {
   instruction: (event) => `${event.actor} instructed the supervisor: ${text(event.detail.message)}`,
   instruction_reply: (event) => `Supervisor replied${because(event.detail)}`,
   accept_verdict: (event) =>
-    `${event.actor} accepted ${subject(event.detail) || "the result"} as it is`,
+    event.detail.pair
+      ? `${event.actor} accepted the interface mismatch of ${pairOf(event.detail)}`
+      : `${event.actor} accepted ${subject(event.detail) || "the result"} as it is`,
   question_asked: (event) => `Question: ${text(event.detail.question)}`,
   question_answered: (event) => `Answered by ${event.actor}: ${text(event.detail.answer)}`,
 };
