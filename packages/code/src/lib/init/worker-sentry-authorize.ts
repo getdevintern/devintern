@@ -110,8 +110,10 @@ async function redeemClaim(
 
 /** A refusal that retrying the same authorization cannot get past. */
 function isFinalRefusal(error: unknown): boolean {
+  if (!(error instanceof SentryTokenError)) return false;
+  // A 500, but Sentry has already spent the code: only installing again helps.
+  if (error.code === "sentry_installation_not_saved") return true;
   return (
-    error instanceof SentryTokenError &&
     error.status < 500 &&
     error.status !== 429 &&
     error.code !== "sentry_installation_owned_by_other_account"

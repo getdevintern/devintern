@@ -24,7 +24,7 @@ import {
 import type { SentryRelayDeps } from "./sentry-oauth";
 import { connectRequest, workerFields } from "./state";
 
-/** A relay `error` that is safe to show: a short code or phrase, never a response body. */
+/** A relay `code` or `error` that is safe to show: a short code or phrase, never a response body. */
 const SAFE_ERROR = /^[\w .:'-]{1,80}$/;
 
 const OWNED_BY_OTHER_ACCOUNT = "sentry_installation_owned_by_other_account";
@@ -40,6 +40,9 @@ const REFUSALS: Record<string, string> = {
   installation_not_registered:
     "This Sentry installation is no longer registered to your DevIntern account. " +
     "Run `devintern worker connect sentry` again",
+  sentry_installation_not_saved:
+    "Sentry authorized the installation, but DevIntern could not save the connection. " +
+    "Uninstall the integration in Sentry, then run `devintern worker connect sentry` again",
   [OWNED_BY_OTHER_ACCOUNT]:
     "This Sentry installation is already connected to another DevIntern account. " +
     "Run again with --takeover to move it to this account",
@@ -52,8 +55,10 @@ async function tokenError(response: Response, action: TokenAction): Promise<neve
     error?: unknown;
     code?: unknown;
   } | null;
-  const raw = body?.code === OWNED_BY_OTHER_ACCOUNT ? body.code : body?.error;
-  const code = typeof raw === "string" && SAFE_ERROR.test(raw) ? raw : undefined;
+  // `code` wins: next to it, `error` may be a whole sentence that is not safe to show.
+  const code = [body?.code, body?.error].find(
+    (value): value is string => typeof value === "string" && SAFE_ERROR.test(value),
+  );
   if (isUnsupportedAction(response.status, code)) {
     throw new SentryTokenError(
       503,

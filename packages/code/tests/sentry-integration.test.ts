@@ -47,6 +47,8 @@ let refreshResponse: () => Response;
 /** Pending authorizations by `state` or claim code; `ready` once the caller may exchange. */
 let pendingInstalls: Map<string, { ready: boolean }>;
 let tokenOutage: boolean;
+/** The relay could not save the installation owner after Sentry accepted the code. */
+let installationNotSaved: boolean;
 const original = { log: console.log, error: console.error };
 const savedToken = process.env.SENTRY_AUTH_TOKEN;
 const savedWorkspaceDir = process.env.DEVINTERN_WORKSPACE_DIR;
@@ -92,6 +94,16 @@ function relayAction(body: Record<string, unknown>): Response {
       // Unclaimed, unapproved, and consumed authorizations all read as unknown.
       if (!record?.ready) return refusal(404, "unknown_state");
       if (tokenOutage) return refusal(502, "sentry_unavailable");
+      if (installationNotSaved) {
+        return Response.json(
+          {
+            error:
+              "Sentry authorized the installation, but DevIntern could not save the connection. Uninstall the integration in Sentry, then connect it again.",
+            code: "sentry_installation_not_saved",
+          },
+          { status: 500 },
+        );
+      }
       pendingInstalls.delete(key);
       return Response.json(tokens("access-1"));
     case "sentry-oauth-refresh":
@@ -182,6 +194,7 @@ beforeEach(() => {
   relayHasIntegration = true;
   pendingInstalls = new Map([[CLAIM, { ready: false }]]);
   tokenOutage = false;
+  installationNotSaved = false;
   refreshResponse = () => Response.json(tokens("access-2"));
   console.log = (...values: unknown[]) => logs.push(values.join(" "));
   console.error = console.log;
@@ -283,6 +296,24 @@ describe("connect sentry with a relay that has the integration", () => {
     tokenOutage = false;
     stdout = [];
     expect(await connect(["--status", "--json", "--project", "api"])).toBe(0);
+  });
+
+  test("an installation the relay could not save shows how to recover", async () => {
+    await connect(["--no-wait", "--json"]);
+    approveInstall();
+    installationNotSaved = true;
+    stdout = [];
+
+    expect(await connect(["--status", "--json", "--project", "api"])).toBe(1);
+    expect(jsonDoc().error).toBe(
+      "Sentry authorized the installation, but DevIntern could not save the connection. " +
+        "Uninstall the integration in Sentry, then run `devintern worker connect sentry` again.",
+    );
+
+    // The authorization is spent, so there is nothing left for --status to finish.
+    stdout = [];
+    expect(await connect(["--status", "--json"])).toBe(1);
+    expect(jsonDoc()).toMatchObject({ code: "no_pending_authorization" });
   });
 
   test("--status with nothing waiting says so", async () => {
