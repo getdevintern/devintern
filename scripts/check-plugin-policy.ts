@@ -34,7 +34,7 @@ const CATEGORIES: Record<string, RegExp[]> = {
   // An instruction to read or follow a remote page: the directory can treat it
   // as instructions fetched from a server. Prefer a self-contained skill.
   "remote-instructions": [
-    /\b(read|follow|check|consult|fetch|load|use)\b[^.\n]{0,60}\]\(https?:\/\//i,
+    /\b(read|follow|check|consult|fetch|load|use)\b(?!-)[^.\n]{0,60}\]\(https?:\/\//i,
   ],
   "package-install": [
     /\b(npm (i|install|exec)|npx|bunx|bun x|bun add|pnpm (add|dlx)|yarn (add|dlx)|pip3? install|pipx|uvx|brew install|go install|cargo install)\b/i,
