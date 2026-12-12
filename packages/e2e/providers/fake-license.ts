@@ -2,7 +2,8 @@
  * In-process fake of the two services that can judge a `LICENSE_KEY`: Polar's
  * public customer-portal validate route and devintern.com's
  * `/api/license/validate-key` fallback. The devintern.com listener also serves
- * `GET /api/license/check`, the entitlement check for a signed-in session.
+ * `GET /api/license/check`, the entitlement check for a signed-in session, and
+ * `POST /api/license/trial`, which starts its Worker Pilot.
  *
  * It is deliberately independent of the production license code: requests are
  * parsed as raw HTTP, and the organization id and benefit ids below are copied
@@ -27,6 +28,7 @@ export const TEAM_BENEFIT_ID = "5d9628d5-2ee8-44eb-9b32-f75c4c4daf0a";
 const POLAR_PATH = "/v1/customer-portal/license-keys/validate";
 const WEBSITE_PATH = "/api/license/validate-key";
 const CHECK_PATH = "/api/license/check";
+const TRIAL_PATH = "/api/license/trial";
 
 export type LicenseService = "polar" | "website";
 
@@ -51,6 +53,13 @@ export type EntitlementAnswer =
   /** No verdict: an error status such as a 5xx outage. */
   | { kind: "error"; status: number };
 
+/** How `POST /api/license/trial` answers a request carrying the accepted session token. */
+export type TrialAnswer =
+  /** 200 with an active Pilot; later checks of this session report it too. */
+  | { kind: "activated"; endsAt: string }
+  /** The activation fails with this status and `reason`. */
+  | { kind: "error"; status: number; reason: string };
+
 export interface LicenseRequest {
   service: LicenseService;
   method: string;
@@ -59,7 +68,8 @@ export interface LicenseRequest {
   /**
    * The body carried the expected key (and, for Polar, the organization id). For
    * `/api/license/check`: a `GET` for `devintern/code` with `server=1`, `trial`
-   * absent or `1`, and the accepted bearer token.
+   * absent or `1`, and the accepted bearer token. For `/api/license/trial`: a
+   * `POST` of `{ "productKey": "devintern/code" }` with that bearer.
    */
   wellFormed: boolean;
   /** `/api/license/check` only: whether the query asked for a Worker Pilot (`trial=1`). */
@@ -80,6 +90,12 @@ export interface FakeLicenseServer {
    * other bearer gets 401. To refuse connections, use `answer("website", …)`.
    */
   answerCheck(accessToken: string, answer: EntitlementAnswer): void;
+  /**
+   * Set how `/api/license/trial` answers the session given to `answerCheck`
+   * (unset: 404). `onRequest` runs as each activation arrives, before the
+   * answer, so a test can record the caller's state at that moment.
+   */
+  answerTrial(answer: TrialAnswer, onRequest?: () => void): void;
   /** Forget recorded requests, e.g. between two runs sharing one fake. */
   reset(): void;
   close(): Promise<void>;
@@ -146,10 +162,51 @@ export async function startFakeLicenseServer(expectedKey: string): Promise<FakeL
     return response;
   };
 
+  let trialRoute: { answer: TrialAnswer; onRequest?: () => void } | undefined;
+
+  const handleTrial = async (request: Request): Promise<Response> => {
+    const body = (await request.json().catch(() => null)) as { productKey?: unknown } | null;
+    const expected = request.method === "POST" && body?.productKey === "devintern/code";
+    const authorized =
+      session !== undefined &&
+      request.headers.get("authorization") === `Bearer ${session.accessToken}`;
+    let response: Response;
+    if (!expected) {
+      response = Response.json({ reason: "Unexpected request" }, { status: 422 });
+    } else if (!authorized) {
+      response = Response.json({ reason: "Invalid session" }, { status: 401 });
+    } else if (!trialRoute) {
+      response = Response.json({ reason: "No trial configured" }, { status: 404 });
+    } else {
+      const { answer, onRequest } = trialRoute;
+      onRequest?.();
+      if (answer.kind === "error") {
+        response = Response.json({ reason: answer.reason }, { status: answer.status });
+      } else {
+        const active = {
+          entitled: true,
+          source: "worker-trial",
+          trial: { status: "active", endsAt: answer.endsAt },
+        };
+        session!.answer = { kind: "verdict", body: active };
+        response = Response.json(active);
+      }
+    }
+    log.push({
+      service: "website",
+      method: request.method,
+      path: TRIAL_PATH,
+      status: response.status,
+      wellFormed: expected && authorized,
+    });
+    return response;
+  };
+
   const handle = async (service: LicenseService, request: Request): Promise<Response> => {
     const url = new URL(request.url);
     const path = url.pathname;
     if (service === "website" && path === CHECK_PATH) return handleCheck(request, url);
+    if (service === "website" && path === TRIAL_PATH) return handleTrial(request);
     const body = (await request.json().catch(() => null)) as {
       key?: unknown;
       organization_id?: unknown;
@@ -197,6 +254,9 @@ export async function startFakeLicenseServer(expectedKey: string): Promise<FakeL
     },
     answerCheck: (accessToken, answer) => {
       session = { accessToken, answer };
+    },
+    answerTrial: (answer, onRequest) => {
+      trialRoute = { answer, onRequest };
     },
     reset: () => {
       log.length = 0;
