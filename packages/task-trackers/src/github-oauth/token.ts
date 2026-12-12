@@ -7,12 +7,14 @@
  * expiring user tokens turned off issues neither an expiry nor a refresh token.
  */
 
+import { backfillGitHubIdentity, backfillGitHubIdentityIfDue } from "./identity.ts";
 import {
+  githubIdentityOf,
   loadGitHubOAuthCredential,
   withGitHubCredentialLock,
   writeGitHubOAuthCredential,
 } from "./store.ts";
-import type { GitHubCredentialScope, GitHubOAuthCredential } from "./store.ts";
+import type { GitHubCredentialScope, GitHubIdentity, GitHubOAuthCredential } from "./store.ts";
 
 /** Refresh once less than this much lifetime is left. */
 const REFRESH_MARGIN_MS = 15 * 60 * 1000;
@@ -74,6 +76,8 @@ export interface GitHubAccessTokenOptions extends GitHubCredentialScope {
   refreshTokens?: GitHubTokenRefresh;
   /** Refresh when less than this much lifetime is left (default 15 minutes). */
   minValidityMs?: number;
+  /** Used for the `GET /user` identity backfill. */
+  fetchImpl?: typeof fetch;
 }
 
 function requireUsableCredential(options: GitHubAccessTokenOptions): GitHubOAuthCredential {
@@ -114,14 +118,7 @@ async function refreshLocked(
   return tokens.accessToken;
 }
 
-/**
- * A valid access token for a stored connection, refreshing it when less than
- * `minValidityMs` is left. Concurrent callers share one refresh. A token
- * without an expiry or a refresh token is returned as it is.
- *
- * @throws {GitHubReauthRequiredError} When there is no usable authorization
- */
-export async function getGitHubAccessToken(options: GitHubAccessTokenOptions): Promise<string> {
+async function validAccessToken(options: GitHubAccessTokenOptions): Promise<string> {
   const now = options.now ?? Date.now;
   const margin = options.minValidityMs ?? REFRESH_MARGIN_MS;
   const fresh = ({ expiresAt, refreshToken }: GitHubOAuthCredential) =>
@@ -133,6 +130,42 @@ export async function getGitHubAccessToken(options: GitHubAccessTokenOptions): P
     const latest = requireUsableCredential(options);
     return fresh(latest) ? latest.accessToken : refreshLocked(latest, options);
   });
+}
+
+/**
+ * A valid access token for a stored connection, refreshing it when less than
+ * `minValidityMs` is left. Concurrent callers share one refresh. A token
+ * without an expiry or a refresh token is returned as it is.
+ *
+ * A connection saved without `login`/`userId` is backfilled on the way; a
+ * failed backfill never fails this call.
+ *
+ * @throws {GitHubReauthRequiredError} When there is no usable authorization
+ */
+export async function getGitHubAccessToken(options: GitHubAccessTokenOptions): Promise<string> {
+  const token = await validAccessToken(options);
+  await backfillGitHubIdentityIfDue(options);
+  return token;
+}
+
+/**
+ * The GitHub user of a stored connection, looking it up now when it is not
+ * stored yet. Null means it is not available yet (or there is no connection).
+ * Never throws.
+ */
+export async function getGitHubIdentity(
+  options: GitHubAccessTokenOptions,
+): Promise<GitHubIdentity | null> {
+  const credential = loadGitHubOAuthCredential(options);
+  if (!credential) return null;
+  const stored = githubIdentityOf(credential);
+  if (stored) return stored;
+  try {
+    await validAccessToken(options);
+  } catch {
+    return null;
+  }
+  return backfillGitHubIdentity(options);
 }
 
 /**
