@@ -13,16 +13,27 @@
 
 import { Database } from "bun:sqlite";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { delimiter, join, relative } from "node:path";
+import { inflateSync } from "node:zlib";
 import { FAKE_GITHUB_LOGIN } from "../providers/fake-github-pulls";
 import { GitHubStandaloneScenario } from "./github-standalone-scenario";
 import { AGENT_BRANCH, BASE_BRANCH } from "./gitlab-webhook-scenario";
+import { containsSecret } from "./notification-delivery";
 import { checkedCommand } from "./process";
 import { WebhookServerFixture } from "./webhook-server";
 
 const WAIT_TIMEOUT_MS = 90_000;
 const POLL_INTERVAL_MS = 100;
+/** Git stores these zlib-compressed, so they are inflated before a secret scan. */
+const LOOSE_GIT_OBJECT = /\/objects\/[0-9a-f]{2}\/[0-9a-f]{38,}$/;
 /** How long to watch for something that must NOT happen after a delivery settles. */
 export const QUIET_PERIOD_MS = 1_500;
 
@@ -297,6 +308,26 @@ export class GitHubWebhookScenario {
     return [this.github.token, this.webhookSecret].filter(
       (secret) => output.includes(secret) || output.includes(encodeURIComponent(secret)),
     );
+  }
+
+  /**
+   * Files under the scenario root (git argv log, agent invocations, state DB,
+   * checkouts, bare remote) holding the token or webhook secret, raw or
+   * URL-encoded. Both reach the server through its environment only, so no
+   * file is exempt.
+   */
+  secretsInFiles(): string[] {
+    const { root } = this.standalone;
+    const secrets = [this.github.token, this.webhookSecret];
+    return readdirSync(root, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => join(entry.parentPath, entry.name))
+      .filter((path) => {
+        const bytes = readFileSync(path);
+        const content = LOOSE_GIT_OBJECT.test(path) ? inflateSync(bytes) : bytes;
+        return containsSecret(content.toString("latin1"), secrets);
+      })
+      .map((path) => relative(root, path));
   }
 
   /** Stop the server and the fake and remove the root; throw listing anything left. */

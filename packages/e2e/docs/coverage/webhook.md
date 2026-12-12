@@ -369,6 +369,8 @@ HEAD:refs/heads/<branch>`. The run is recorded `succeeded` and the comment
   non-fast-forward, the run is recorded `failed`, nothing is written to GitHub,
   and the delivery settles.
 
-The token is checked absent from server output, raw and URL-encoded, as is the
-webhook secret. `afterEach` stops the server and fake and removes the temporary
+The token and webhook secret are checked absent, raw and URL-encoded, from
+server output and from every file under the scenario root (git argv log, agent
+invocation record, state database, checkouts and bare remote, with loose Git
+objects inflated). `afterEach` stops the server and fake and removes the temporary
 root and the gate directory, even after a failed assertion.

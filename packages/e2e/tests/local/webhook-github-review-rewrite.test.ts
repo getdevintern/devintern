@@ -98,6 +98,7 @@ async function expectLeasedRewrite(
   expect(s.github.unexpectedRequests).toEqual([]);
   expect(s.queuedEventStatuses()).toEqual([]);
   expect(s.secretsInOutput()).toEqual([]);
+  expect(s.secretsInFiles()).toEqual([]);
   return headAfter;
 }
 
@@ -182,6 +183,7 @@ cliTest(
     expect(s.github.unexpectedRequests).toEqual([]);
     expect(s.queuedEventStatuses()).toEqual([]);
     expect(s.secretsInOutput()).toEqual([]);
+    expect(s.secretsInFiles()).toEqual([]);
   },
   180_000,
 );
