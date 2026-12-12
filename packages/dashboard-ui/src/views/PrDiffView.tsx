@@ -1,60 +1,32 @@
 import { ExternalLink } from "lucide-react";
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
 
 import { DiffFileSection, LineCounts } from "@/components/pr-diff/DiffFileSection";
 import type { DiffStyle } from "@/components/pr-diff/DiffFileSection";
+import { PageVirtualizer } from "@/components/pr-diff/PageVirtualizer";
+import { PrDiscussion } from "@/components/pr-diff/PrDiscussion";
 import { EmptyState, FilterGroup } from "@/components/shared";
 import { Button } from "@/components/ui/button";
-import type { PrDiffResponse } from "@/lib/agent-prs";
+import type { PrDiffFile, PrDiffResponse } from "@/lib/agent-prs";
 import { diffTotals, initiallyOpenFiles, omissionText } from "@/lib/pr-diff";
 import { prDiffQuery } from "@/lib/routes";
 import type { PrDiffTarget } from "@/lib/routes";
+import { useHostRead } from "@/lib/use-host-read";
+import type { HostReadState } from "@/lib/use-host-read";
+import {
+  readViewedMarks,
+  storeViewedMark,
+  viewedPaths,
+  viewedStorageKey,
+} from "@/lib/viewed-files";
 
 // oxlint-disable-next-line import/no-unassigned-import -- view styles
 import "./pr-diff.css";
 
 type AvailableDiff = Extract<PrDiffResponse, { available: true }>;
 
-type LoadState =
-  | { status: "loading" }
-  | { status: "error"; error: string; prUrl?: string }
-  | { status: "loaded"; diff: PrDiffResponse };
-
 const DIFF_STYLES: readonly DiffStyle[] = ["unified", "split"];
 const NARROW_QUERY = "(max-width: 899px)";
-
-/** Fetched once per visit (and on retry): a diff is not worth polling. */
-function usePrDiff(url: string): { state: LoadState; retry: () => void } {
-  const [state, setState] = useState<LoadState>({ status: "loading" });
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    const controller = new AbortController();
-    setState({ status: "loading" });
-    fetch(url, { signal: controller.signal })
-      .then(async (response) => {
-        const body: unknown = await response.json().catch(() => null);
-        if (response.ok && body) {
-          return { status: "loaded", diff: body as PrDiffResponse } as const;
-        }
-        const failure = body as { error?: string; prUrl?: string } | null;
-        return {
-          status: "error",
-          error: failure?.error ?? `HTTP ${response.status}`,
-          prUrl: failure?.prUrl,
-        } as const;
-      })
-      .catch((cause: unknown) => ({
-        status: "error" as const,
-        error: cause instanceof Error ? cause.message : String(cause),
-      }))
-      .then((next) => {
-        if (!controller.signal.aborted) setState(next);
-      })
-      .catch(() => undefined);
-    return () => controller.abort();
-  }, [url, attempt]);
-  return { state, retry: useCallback(() => setAttempt((n) => n + 1), []) };
-}
 
 function subscribeNarrow(onChange: () => void): () => void {
   const media = window.matchMedia(NARROW_QUERY);
@@ -93,8 +65,11 @@ function TruncationNotice({ diff }: { diff: AvailableDiff }) {
   );
 }
 
-function DiffFiles({ diff }: { diff: AvailableDiff }) {
-  const [open, setOpen] = useState(() => initiallyOpenFiles(diff.files));
+function DiffFiles({ diff, storageKey }: { diff: AvailableDiff; storageKey: string }) {
+  const [viewed, setViewed] = useState(() =>
+    viewedPaths(diff.files, readViewedMarks(storageKey, diff.files)),
+  );
+  const [open, setOpen] = useState(() => initiallyOpenFiles(diff.files, viewed));
   const [preferred, setPreferred] = useState<DiffStyle>("unified");
   const narrow = useSyncExternalStore(subscribeNarrow, isNarrow, () => false);
   const totals = diffTotals(diff.files);
@@ -105,6 +80,17 @@ function DiffFiles({ diff }: { diff: AvailableDiff }) {
       if (!next.delete(path)) next.add(path);
       return next;
     });
+  const setFileViewed = (file: PrDiffFile, checked: boolean): void => {
+    storeViewedMark(storageKey, file, checked);
+    const update = (current: Set<string>, add: boolean): Set<string> => {
+      const next = new Set(current);
+      if (add) next.add(file.path);
+      else next.delete(file.path);
+      return next;
+    };
+    setViewed((current) => update(current, checked));
+    setOpen((current) => update(current, !checked));
+  };
   const reveal = (path: string, id: string): void => {
     setOpen((current) => new Set(current).add(path));
     document.getElementById(id)?.scrollIntoView({ block: "start" });
@@ -116,6 +102,9 @@ function DiffFiles({ diff }: { diff: AvailableDiff }) {
         <p className="muted-text flex items-center gap-2 text-sm">
           {diff.files.length} changed file{diff.files.length === 1 ? "" : "s"}
           <LineCounts additions={totals.additions} deletions={totals.deletions} />
+        </p>
+        <p className="muted-text text-sm" aria-live="polite">
+          {viewed.size} of {diff.files.length} file{diff.files.length === 1 ? "" : "s"} viewed
         </p>
         <HostLink href={diff.prUrl} />
         {narrow ? null : (
@@ -144,21 +133,33 @@ function DiffFiles({ diff }: { diff: AvailableDiff }) {
           </li>
         ))}
       </ul>
-      {diff.files.map((file, index) => (
-        <DiffFileSection
-          key={file.path}
-          id={`prd-file-${index}`}
-          file={file}
-          open={open.has(file.path)}
-          diffStyle={narrow ? "unified" : preferred}
-          onToggle={() => toggle(file.path)}
-        />
-      ))}
+      <PageVirtualizer>
+        {diff.files.map((file, index) => (
+          <DiffFileSection
+            key={file.path}
+            id={`prd-file-${index}`}
+            file={file}
+            open={open.has(file.path)}
+            diffStyle={narrow ? "unified" : preferred}
+            onToggle={() => toggle(file.path)}
+            viewed={viewed.has(file.path)}
+            onViewedChange={(checked) => setFileViewed(file, checked)}
+          />
+        ))}
+      </PageVirtualizer>
     </>
   );
 }
 
-function DiffBody({ state, retry }: { state: LoadState; retry: () => void }) {
+function DiffBody({
+  state,
+  retry,
+  storageKey,
+}: {
+  state: HostReadState<PrDiffResponse>;
+  retry: () => void;
+  storageKey: string;
+}) {
   if (state.status === "loading") {
     return (
       <div role="status" aria-label="Loading diff" className="space-y-2">
@@ -183,7 +184,7 @@ function DiffBody({ state, retry }: { state: LoadState; retry: () => void }) {
       />
     );
   }
-  const { diff } = state;
+  const diff = state.data;
   if (!diff.available) {
     return (
       <EmptyState
@@ -202,18 +203,20 @@ function DiffBody({ state, retry }: { state: LoadState; retry: () => void }) {
       />
     );
   }
-  return <DiffFiles diff={diff} />;
+  return <DiffFiles diff={diff} storageKey={storageKey} />;
 }
 
 /** One agent PR's diff, read in place. Read-only: reviewing happens on the host. */
 export default function PrDiffView({ target }: { target: PrDiffTarget }) {
-  const { state, retry } = usePrDiff(`/api/agent-prs/diff?${prDiffQuery(target)}`);
+  const query = prDiffQuery(target);
+  const { state, retry } = useHostRead<PrDiffResponse>(`/api/agent-prs/diff?${query}`);
   return (
     <div className="prd-view">
       <h2 className="section-title mb-3">
         <span className="subtle-text">{target.repo}</span> #{target.number}
       </h2>
-      <DiffBody state={state} retry={retry} />
+      <PrDiscussion url={`/api/agent-prs/discussion?${query}`} />
+      <DiffBody state={state} retry={retry} storageKey={viewedStorageKey(target)} />
     </div>
   );
 }
