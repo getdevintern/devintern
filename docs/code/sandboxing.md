@@ -175,7 +175,7 @@ With `AGENT_SANDBOX=native` and `AGENT_HARNESS=claude-code`, DevIntern generates
 | `sandbox.failIfUnavailable`         | `true`                                                | If the sandbox can't start (for example, `bubblewrap` is missing on Linux), the run fails instead of running unsandboxed      |
 | `sandbox.filesystem.allowWrite`     | Working, output, and temp directories; browser caches | What a task needs to write                                                                                                    |
 | `sandbox.network.allowedDomains`    | `["*"]` or your `AGENT_SANDBOX_ALLOWED_DOMAINS`       | Nobody is there to approve new domains during a headless run                                                                  |
-| `sandbox.network.allowLocalBinding` | `true`                                                | Dev servers and browser automation need localhost                                                                             |
+| `sandbox.network.allowLocalBinding` | `true`                                                | Dev servers and browser automation need localhost. `false` in [chats about a page](./dashboard-assistant.md#network-access-in-chats-about-a-page) |
 | `sandbox.network.allowUnixSockets`  | Your `SSH_AUTH_SOCK`, if set                          | `git push` over SSH                                                                                                           |
 | `sandbox.excludedCommands`          | `["docker *", "gh *"]`                                | `docker` doesn't work in the sandbox, and `gh` fails TLS checks on macOS; both run outside it as they would without a sandbox |
 

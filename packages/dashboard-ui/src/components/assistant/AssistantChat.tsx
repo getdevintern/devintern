@@ -4,24 +4,20 @@
  * prompts, the context chip, stop, the error state, and proposal follow-ups.
  *
  * A page chat (about one run, PR or automation) shows its subject's starter
- * prompts under the chip while it is empty, and a link to the workspace
- * assistant, which is where config changes happen.
+ * prompts under the chip while it is empty.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport } from "ai";
 import type { FileUIPart, UIMessage } from "ai";
-import { Settings2 } from "lucide-react";
 
 import { Conversation } from "@/components/ai/conversation";
 import { PromptInput } from "@/components/ai/prompt-input";
 import { Suggestion, Suggestions } from "@/components/ai/suggestion";
 import { Button } from "@/components/ui/button";
-import { useAccessGate } from "@/lib/access";
 import { ASSISTANT_CHAT_URL, assistantFetch, stopChatTurn } from "@/lib/assistant-api";
 import type { ChatKind, ProposalOutcome } from "@/lib/assistant-api";
-import { openAssistant } from "@/lib/assistant-bus";
 import type { ComposerDraft } from "@/lib/assistant-bus";
 import { fileToBase64 } from "@/lib/attachments";
 import {
@@ -122,23 +118,6 @@ function useProposalFollowUps(
       },
     }),
     [outcomes, flush],
-  );
-}
-
-/** "Open workspace assistant": config changes are not made in a page chat. */
-function OpenWorkspaceLink() {
-  const admin = useAccessGate("admin");
-  if (!admin.allowed) return null;
-  return (
-    <button
-      type="button"
-      className="inline-flex items-center gap-1 text-xs text-primary underline-offset-2 hover:underline"
-      onClick={() => openAssistant({ kind: "workspace" })}
-      data-testid="open-workspace-assistant"
-    >
-      <Settings2 className="size-3.5" aria-hidden="true" />
-      Open workspace assistant
-    </button>
   );
 }
 
@@ -340,7 +319,6 @@ export function AssistantChat({
         ) : null}
       </Conversation>
       <div ref={formRef} className="space-y-2 border-t border-border p-3">
-        {pageChat ? <OpenWorkspaceLink /> : null}
         <PromptInput
           value={input}
           onChange={setInput}

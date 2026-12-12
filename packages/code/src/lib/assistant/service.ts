@@ -492,10 +492,14 @@ export class AssistantService {
   }
 
   /**
-   * Emit the chunks of one agent event. A config proposal under `[assistant]
-   * auto_apply` is applied first, and its card carries the apply outcome as
-   * the tool output; one that changes a setting outside the auto-apply allowlist is held
-   * for a click instead (its card says why).
+   * Emit the chunks of one agent event. A workspace chat's config proposal
+   * under `[assistant] auto_apply` is applied first, and its card carries the
+   * apply outcome as the tool output; one that changes a setting outside the
+   * auto-apply allowlist is held for a click instead (its card says why).
+   *
+   * A page chat's proposal is never auto-applied, whatever the settings: the
+   * chat reads untrusted text (run logs, PRs, task descriptions), so only a
+   * person's click may change the config.
    */
   private async handleEvent(
     turn: ActiveTurn,

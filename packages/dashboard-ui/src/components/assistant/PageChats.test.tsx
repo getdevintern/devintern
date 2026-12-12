@@ -191,7 +191,6 @@ test("an empty page chat shows its starters under the chip; a click sends with t
   expect(starters?.textContent).toContain("Review this PR");
   expect(starters?.textContent).toContain("Ask DevIntern for changes…");
   expect(page.body.textContent).toContain("Ask about PR acme/widgets#42");
-  expect(page.body.querySelector("[data-testid=open-workspace-assistant]")).not.toBeNull();
   await page.click(page.button("Review this PR"));
   await page.settle(20);
   const post = page.calls.find((call) => call.url === "/api/assistant/chat");
@@ -257,8 +256,6 @@ test("below admin, a workspace chat is replaced by a notice; a page chat opens",
   );
   await page.settle();
   expect(page.body.querySelector("textarea")).not.toBeNull();
-  // The workspace assistant link is for admins only.
-  expect(page.body.querySelector("[data-testid=open-workspace-assistant]")).toBeNull();
   expect(displayedChatKind(null, { kind: "run", runId: 3 }, false)).toBe("workspace");
 });
 
