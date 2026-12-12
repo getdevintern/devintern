@@ -178,12 +178,29 @@ const NONO_CAPABILITY_LINE = /^(?:r|w|rw|r\+w)\s+\/\S.*\((?:dir|file)\)$/;
 /** An explicit error line printed by the CLI itself (`Error: UnexpectedStatus: 500`). */
 const EXPLICIT_ERROR_LINE = /^error:\s*\S/i;
 
+/**
+ * Notices agent CLIs print on stderr that do not mean the run failed. They also
+ * appear in successful runs, so they must not displace the real error. Match on
+ * stable wording: paths and entry counts vary.
+ */
+const ADVISORY_LINE_PATTERNS: RegExp[] = [
+  // Claude Code skipping `permissions.allow` entries of an untrusted checkout.
+  /this workspace has not been trusted/i,
+];
+
+function isAdvisoryLine(line: string): boolean {
+  return ADVISORY_LINE_PATTERNS.some((pattern) => pattern.test(line));
+}
+
+/** Account or billing problems that name no generic failure keyword. */
+const ACCOUNT_FAILURE_LINE = /can['’]t use your Claude subscription/i;
+
 /** Pick the line that best explains why the process could not start. */
 function firstActionableLine(stdout: string, stderr: string): string | undefined {
   const lines = stderr
     .split(/\r?\n/)
     .map((line) => line.trim())
-    .filter((line) => line !== "" && !NONO_CAPABILITY_LINE.test(line));
+    .filter((line) => line !== "" && !NONO_CAPABILITY_LINE.test(line) && !isAdvisoryLine(line));
   // Prefer an explicit `dsh: <CODE>: ...` error over generic phrases, because
   // agent reasoning can contain words like "failed" or "ENOENT".
   const dshError = lines.find((line) => DSH_ERROR_LINE.test(line));
@@ -195,7 +212,7 @@ function firstActionableLine(stdout: string, stderr: string): string | undefined
   const stdoutLine = stdout
     .split(/\r?\n/)
     .map((line) => line.trim())
-    .find(Boolean);
+    .find((line) => line !== "" && !isAdvisoryLine(line));
   return stdoutLine;
 }
 
@@ -235,9 +252,11 @@ function isBareKeyMaterialLine(line: string): boolean {
  * {@link detectHarnessStartupFailure}; this helper covers the remaining case,
  * where the agent ran and then failed. Without it the thrown error is only
  * "Agent exited with code 1", which is unattributable in Sentry and in ticket
- * feedback. Prefer the last stderr line that names a failure, then the last
- * stderr line, then the last stdout line, so the reason is the most specific
- * available without pasting the whole transcript.
+ * feedback. Prefer the last stderr line that names a failure, then a stdout
+ * line naming an account problem, then the last stderr line, then the last
+ * stdout line, so the reason is the most specific available without pasting the
+ * whole transcript. Advisory lines are picked only when nothing else was
+ * printed.
  *
  * @param stdout - Captured agent stdout.
  * @param stderr - Captured agent stderr.
@@ -258,14 +277,25 @@ export function describeAgentExitFailure(
       // by marker-based rules, so skip it rather than emit it in `outcome_reason`
       // and the posted tracker comment.
       .filter((line) => !isBareKeyMaterialLine(line));
-  const stderrLines = lines(stderr);
-  const stdoutLines = lines(stdout);
+  const allStderrLines = lines(stderr);
+  const allStdoutLines = lines(stdout);
+  const stderrLines = allStderrLines.filter((line) => !isAdvisoryLine(line));
+  const stdoutLines = allStdoutLines.filter((line) => !isAdvisoryLine(line));
   const failureLine = stderrLines
-    .filter((line) =>
-      /\b(?:error|failed|failure|denied|permission|not found|timed out|limit)\b/i.test(line),
+    .filter(
+      (line) =>
+        ACCOUNT_FAILURE_LINE.test(line) ||
+        /\b(?:error|failed|failure|denied|permission|not found|timed out|limit)\b/i.test(line),
     )
     .at(-1);
-  const reason = failureLine ?? stderrLines.at(-1) ?? stdoutLines.at(-1);
+  const reason =
+    failureLine ??
+    stdoutLines.filter((line) => ACCOUNT_FAILURE_LINE.test(line)).at(-1) ??
+    stderrLines.at(-1) ??
+    stdoutLines.at(-1) ??
+    // Only advisories were printed: name one rather than nothing.
+    allStderrLines.at(-1) ??
+    allStdoutLines.at(-1);
   if (!reason) return undefined;
   // Agent output can echo credentials (failed `git push`, API error bodies).
   // Redact before truncating so a cut token cannot slip past the patterns.
