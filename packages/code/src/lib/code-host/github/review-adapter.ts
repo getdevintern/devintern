@@ -25,6 +25,7 @@ import type {
 import { AuthorGate } from "../../review/author-gate";
 import { MENTION_KIND_LABEL, loadMention, mentionAuthorized } from "./mention-item";
 import type { FeedbackReview, MentionItem } from "./mention-item";
+import { hasGitHubCredential } from "./auth";
 /** Hidden marker that lets a retried run recognize its own fork-refusal comment. */
 const REFUSAL_MARKER = "<!-- devintern:fork-refusal -->";
 
@@ -505,7 +506,7 @@ export async function createGitHubReviewAdapter(
   const mention = options.mention?.kind === "dashboard" ? undefined : options.mention;
   // Get GitHub App author info if available (for commit attribution)
   let gitAuthor: { name: string; email: string } | undefined;
-  if (!process.env.GITHUB_TOKEN) {
+  if (!hasGitHubCredential()) {
     const githubAppAuth = GitHubAppAuth.fromEnvironment();
     if (githubAppAuth) {
       try {

@@ -10,6 +10,8 @@
  * errors carry only a status and our own wording.
  */
 
+import { GitHubReauthRequiredError } from "@devintern/task-trackers";
+
 import type { ChangeDiscussion } from "../code-host/change-discussion";
 import {
   ChangeDiffHostError,
@@ -20,6 +22,7 @@ import type { ChangeDiff } from "../code-host/change-diff";
 import { fetchBitbucketPrDiff } from "../code-host/bitbucket/pr-diff";
 import { fetchBitbucketPrDiscussion } from "../code-host/bitbucket/pr-discussion";
 import { GitHubAppAuth } from "../code-host/github/app-auth";
+import { resolveGitHubAuthForApi } from "../code-host/github/auth";
 import { fetchGitHubPrDiff } from "../code-host/github/pr-diff";
 import { fetchGitHubPrDiscussion } from "../code-host/github/pr-discussion";
 import { fetchGitLabMrDiff } from "../code-host/gitlab/mr-diff";
@@ -101,7 +104,12 @@ function repoCredentialEnv(workspaceDir: string, pr: AgentPr): Env {
     const env = buildFleetEventEnv(config!, repo, workspaceDir);
     if (remoteMatches(repo, pr, env)) return env;
   }
-  return { ...process.env, ...parseEnvFile(workspaceEnvPath(workspaceDir)) };
+  return {
+    ...process.env,
+    ...parseEnvFile(workspaceEnvPath(workspaceDir)),
+    // Where a stored GitHub connection is looked up.
+    DEVINTERN_WORKSPACE_DIR: workspaceDir,
+  };
 }
 
 /** Why a PR's diff cannot be read, in words for the dashboard. */
@@ -109,8 +117,18 @@ interface Unavailable {
   reason: string;
 }
 
+/** `GITHUB_TOKEN`, else the stored OAuth connection, else the GitHub App. */
 async function githubToken(env: Env, repo: string): Promise<string | Unavailable> {
-  if (env.GITHUB_TOKEN) return env.GITHUB_TOKEN;
+  const auth = resolveGitHubAuthForApi(env);
+  if (auth?.kind === "token") return auth.token;
+  if (auth) {
+    try {
+      return await auth.getToken();
+    } catch (error) {
+      if (error instanceof GitHubReauthRequiredError) return { reason: error.message };
+      throw new ChangeDiffHostError("Could not get a GitHub token for this repository.");
+    }
+  }
   const app = GitHubAppAuth.fromEnvironment(env);
   const [owner, name] = repo.split("/");
   if (!app || !owner || !name) {

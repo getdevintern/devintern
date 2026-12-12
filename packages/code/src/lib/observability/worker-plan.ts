@@ -51,6 +51,7 @@ import { workspaceConfigPath } from "../workspace/paths";
 import { fleetTaskArgs } from "../workspace/fleet-executor";
 import { formatTimeWindow } from "../worker/schedule";
 import { jobMemoryPercent } from "../worker/job-cgroup";
+import { resolveGitHubAuth } from "@devintern/task-trackers";
 
 type Env = Record<string, string | undefined>;
 
@@ -250,11 +251,14 @@ function githubRepoPlan(
   // gets no working review/mention/CI/auto-merge handling. Reporting it as off
   // matches the effective behavior.
   const env = input.repoEnvs[repo.name] ?? input.env;
-  const hasToken = Boolean(env.GITHUB_TOKEN);
+  // A stored OAuth connection stands in for GITHUB_TOKEN.
+  const auth = resolveGitHubAuth(env);
+  const hasToken = auth !== null;
   const appCreds = hasCustomGitHubApp(env);
   // Follow-ups use the custom App only when the relay does not deliver events.
   const followUpCreds = hasToken || (!relay.usesHostedApp && appCreds);
-  const credential = hasToken ? "GITHUB_TOKEN" : "GitHub App credentials";
+  const userCredential = auth?.kind === "oauth" ? "GitHub connection" : "GITHUB_TOKEN";
+  const credential = hasToken ? userCredential : "GitHub App credentials";
   const source = prSource(config, repo, taskArgs);
   const openPrs =
     !source.enabled || hasToken || appCreds

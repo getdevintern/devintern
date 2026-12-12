@@ -12,11 +12,14 @@ export class GitHubPRClient extends PRClient {
   /**
    * @param token - GitHub personal access token or installation token
    * @param baseUrl - GitHub API base URL
+   * @param authorLogin - Login that owns the artifact comment
+   * @param onUnauthorized - Called when GitHub rejects the token on PR creation
    */
   constructor(
     token: string,
     baseUrl = "https://api.github.com",
     private authorLogin?: string,
+    private onUnauthorized?: () => Promise<void>,
   ) {
     super(token, baseUrl);
   }
@@ -60,6 +63,7 @@ export class GitHubPRClient extends PRClient {
       });
 
       if (!response.ok) {
+        if (response.status === 401) await this.onUnauthorized?.();
         const errorData = (await response
           .json()
           .catch(() => ({ message: "Unknown error" }))) as any;

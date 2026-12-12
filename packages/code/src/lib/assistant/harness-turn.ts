@@ -42,6 +42,7 @@ import {
   harnessSpawnEnv,
 } from "../agent/spawn";
 import { pageChatSpawnEnv } from "./page-chat-env";
+import { withAgentGitHubToken } from "../code-host/github/auth";
 
 /** Everything one turn needs. */
 export interface AssistantTurnSpec {
@@ -336,26 +337,28 @@ async function launchTurn(
   const events = createAgentEventStream(harness, options);
   let spawned: Awaited<ReturnType<typeof spawnAgent>>;
   try {
-    spawned = await deps.spawnAgent({
-      resolvedPath,
-      args: invocation.args,
-      spawnOptions: {
-        cwd: spec.cwd,
-        stdio: HEADLESS_AGENT_STDIO,
-        // A page chat (open to `act`) must not inherit the workspace secrets
-        // the worker merged into process.env.
-        env: spec.pageChat ? pageChatSpawnEnv(invocation.env) : harnessSpawnEnv(invocation.env),
-      },
-      sandbox,
-      policy: { ...spec.policy, workingDir: spec.cwd },
-      sink: createHarnessLogSink({
-        harness,
-        label: "assistant",
-        streamJson: harness.name === "claude-code",
-        cwd: spec.cwd,
-        command: [resolvedPath, ...invocation.args],
+    spawned = await deps.spawnAgent(
+      await withAgentGitHubToken({
+        resolvedPath,
+        args: invocation.args,
+        spawnOptions: {
+          cwd: spec.cwd,
+          stdio: HEADLESS_AGENT_STDIO,
+          // A page chat (open to `act`) must not inherit the workspace secrets
+          // the worker merged into process.env.
+          env: spec.pageChat ? pageChatSpawnEnv(invocation.env) : harnessSpawnEnv(invocation.env),
+        },
+        sandbox,
+        policy: { ...spec.policy, workingDir: spec.cwd },
+        sink: createHarnessLogSink({
+          harness,
+          label: "assistant",
+          streamJson: harness.name === "claude-code",
+          cwd: spec.cwd,
+          command: [resolvedPath, ...invocation.args],
+        }),
       }),
-    });
+    );
   } catch (error) {
     invocation.cleanup?.();
     throw error;

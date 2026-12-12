@@ -24,6 +24,7 @@ import {
 import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 import { isAutomationsOnly } from "../workspace/worker-mode";
 import { describeEnvFile } from "./dashboard-workspace";
+import { hasGitHubCredential } from "../code-host/github/auth";
 
 /** One place keys are set. */
 export interface EnvScopeStatus {
@@ -177,7 +178,15 @@ function codeHostCredentials(config: WorkspaceConfig, workspaceDir: string): Cre
     const host = codeHostKeys(repo);
     if (!host) return [];
     const env = buildRepoCredentialEnv(repo, workspaceDir);
-    return [credential("code_host", `${host.host} repo ${repo.name}`, host.keys, env, "any")];
+    const status = credential("code_host", `${host.host} repo ${repo.name}`, host.keys, env, "any");
+    const connected =
+      host.host === "github" &&
+      hasGitHubCredential({
+        ...env,
+        DEVINTERN_WORKSPACE_DIR: workspaceDir,
+        DEVINTERN_WORKSPACE_REPO: repo.name,
+      });
+    return [{ ...status, satisfied: status.satisfied || connected }];
   });
 }
 

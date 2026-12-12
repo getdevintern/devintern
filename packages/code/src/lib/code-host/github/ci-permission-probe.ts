@@ -33,6 +33,11 @@ export type CiProbeCredential =
       kind: "app";
       /** Installation token for the repository. */
       getToken: () => Promise<string>;
+    }
+  | {
+      /** The stored GitHub OAuth connection (a DevIntern AI App user token). */
+      kind: "oauth";
+      getToken: () => Promise<string>;
     };
 
 /** `info` is healthy but worth a note; the other values match readiness rows. */
@@ -154,11 +159,33 @@ function unverified(what: string, reason: string): CiProbeFinding {
 }
 
 function permissionHint(credential: CiProbeCredential, permission: string, why: string): string {
-  const where =
-    credential.kind === "app"
-      ? `Add "${permission}" to your GitHub App's repository permissions and accept the updated permissions on the installation`
-      : `Add "${permission}" to the GitHub token (${credential.source}); a classic token needs the \`repo\` scope`;
-  return `${where}: ${why}. See ${CI_PERMISSION_DOCS}`;
+  const where = {
+    app: () =>
+      `Add "${permission}" to your GitHub App's repository permissions and accept the updated permissions on the installation`,
+    oauth: () =>
+      `Approve the DevIntern AI App's "${permission}" permission on the installation, and check that your own GitHub account has it`,
+    token: (source: string) =>
+      `Add "${permission}" to the GitHub token (${source}); a classic token needs the \`repo\` scope`,
+  };
+  const fix =
+    credential.kind === "token" ? where.token(credential.source) : where[credential.kind]();
+  return `${fix}: ${why}. See ${CI_PERMISSION_DOCS}`;
+}
+
+/** The finding when a credential could not produce a token. */
+function noTokenFinding(kind: "app" | "oauth", error: unknown): CiProbeFinding {
+  if (kind === "app") {
+    return {
+      status: "warn",
+      detail: "couldn't verify CI access (no GitHub App installation token for this repository)",
+      hint: "Check that the GitHub App is installed on this repository",
+    };
+  }
+  return {
+    status: "warn",
+    detail: "couldn't verify CI access (no token from the GitHub connection)",
+    hint: error instanceof Error ? error.message : String(error),
+  };
 }
 
 /**
@@ -177,21 +204,14 @@ export async function probeGitHubCiPermissions(options: CiProbeOptions): Promise
   });
 
   let token: string;
-  if (credential.kind === "app") {
+  if (credential.kind === "token") {
+    token = credential.token;
+  } else {
     try {
       token = await credential.getToken();
-    } catch {
-      return done([
-        {
-          status: "warn",
-          detail:
-            "couldn't verify CI access (no GitHub App installation token for this repository)",
-          hint: "Check that the GitHub App is installed on this repository",
-        },
-      ]);
+    } catch (error) {
+      return done([noTokenFinding(credential.kind, error)]);
     }
-  } else {
-    token = credential.token;
   }
 
   const repo = await request(fetchFn, `${API}/repos/${slug}`, token, timeoutMs);
@@ -254,7 +274,7 @@ export async function probeGitHubCiPermissions(options: CiProbeOptions): Promise
     findings.push({ status: "ok", detail: "check runs readable" });
   } else if (checks.kind === "denied") {
     findings.push(
-      credential.kind === "app"
+      credential.kind !== "token"
         ? {
             status: "warn",
             detail: "can't read check runs (HTTP 403)",

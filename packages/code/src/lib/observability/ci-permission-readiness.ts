@@ -45,7 +45,9 @@ export function ciPermissionRow(name: string, outcome: RepoCiPermissionOutcome):
   }
   const { result } = outcome;
   const hints = result.findings.flatMap((finding) => (finding.hint ? [finding.hint] : []));
-  const via = outcome.credential === "app" ? "GitHub App" : "GITHUB_TOKEN";
+  const via = { app: "GitHub App", oauth: "GitHub connection", token: "GITHUB_TOKEN" }[
+    outcome.credential
+  ];
   return {
     ...BASE,
     status: ROW_STATUS[result.status],

@@ -17,6 +17,7 @@ import { resolveFleetEventTeam } from "./config";
 import type { RepoConfig, WorkspaceConfig } from "./config";
 import { namespacedTeamEnv, parseEnvFile, repoGitHubSlug } from "./env";
 import { workspaceEnvPath } from "./paths";
+import { resolveGitHubAuthForApi } from "../code-host/github/auth";
 
 /**
  * GitHub slug of a repository whose worker runs read commit CI state
@@ -74,9 +75,9 @@ export function gitHubTokenSource(
  * (`createFleetGitHubClientResolver`): `GITHUB_TOKEN` for relay-hosted
  * workspaces (`token-only`); otherwise (`app-first`) a customer-owned GitHub
  * App when the worker's own environment configures one, as
- * `GitHubReviewsClient` reads it, else `GITHUB_TOKEN`. The token is
- * {@link fleetGitHubTokenForRepo}, so team, repo and workspace layers resolve
- * exactly as the fleet's CI reads do.
+ * `GitHubReviewsClient` reads it, else `GITHUB_TOKEN`, else the stored OAuth
+ * connection. Resolved from {@link fleetGitHubEnvForRepo}, so team, repo and
+ * workspace layers resolve exactly as the fleet's CI reads do.
  */
 export async function resolveCiProbeCredential(input: {
   config: WorkspaceConfig;
@@ -93,10 +94,15 @@ export async function resolveCiProbeCredential(input: {
       return { kind: "app", getToken: () => app.getTokenForRepository(owner, name) };
     }
   }
-  const { fleetGitHubTokenForRepo } = await import("./fleet-event-acquirers");
-  const token = fleetGitHubTokenForRepo(config, workspaceDir, slug);
-  if (!token) return undefined;
-  return { kind: "token", token, source: gitHubTokenSource(config, repo, workspaceDir) };
+  const { fleetGitHubEnvForRepo } = await import("./fleet-event-acquirers");
+  const auth = resolveGitHubAuthForApi(fleetGitHubEnvForRepo(config, workspaceDir, slug));
+  if (!auth) return undefined;
+  if (auth.kind === "oauth") return { kind: "oauth", getToken: () => auth.getToken() };
+  return {
+    kind: "token",
+    token: auth.token,
+    source: gitHubTokenSource(config, repo, workspaceDir),
+  };
 }
 
 /** Outcome for one repository: probed, or skipped because no credential is configured. */

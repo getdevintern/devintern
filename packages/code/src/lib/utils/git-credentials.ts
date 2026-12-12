@@ -8,6 +8,10 @@
  * git's `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n` environment
  * config, for the one git process being spawned.
  *
+ * Without an explicit `GITHUB_TOKEN`, a stored GitHub OAuth connection's
+ * access token is put into that one process's environment. Callers refresh it
+ * first (`refreshGitHubToken`); nothing here touches the network.
+ *
  * Security properties:
  * - The token never appears in argv, a remote URL, `.git/config`, or the
  *   helper definition. The helper is a fixed shell snippet that prints the
@@ -24,6 +28,8 @@
  */
 
 import { spawnSync } from "child_process";
+
+import { injectedGitHubTokenEnv, resolveGitHubAuth } from "@devintern/task-trackers";
 
 import { normalizeCodeHostUrl } from "../code-host/provider";
 
@@ -137,6 +143,16 @@ export function gitCredentialSources(env: Env): GitCredentialSource[] {
   return sources;
 }
 
+/**
+ * `env` with the stored GitHub connection's access token when no
+ * `GITHUB_TOKEN` is configured; unchanged otherwise.
+ */
+export function withStoredGitHubToken(env: Env): Env {
+  const auth = resolveGitHubAuth(env);
+  if (auth?.kind !== "oauth" || auth.credential.needsReauth) return env;
+  return { ...env, ...injectedGitHubTokenEnv(auth.credential.accessToken) };
+}
+
 /** Environment variables {@link gitCredentialSources} reads. */
 const CREDENTIAL_ENV_KEYS = [
   "GITHUB_TOKEN",
@@ -212,7 +228,8 @@ export function gitCredentialEnv(
   if (!isGitNetworkCommand(args)) return env;
   // An explicit askpass program is the caller's own credential source.
   if (env.GIT_ASKPASS?.trim()) return env;
-  const sources = gitCredentialSources(env);
+  const credentialed = withStoredGitHubToken(env);
+  const sources = gitCredentialSources(credentialed);
   if (sources.length === 0) return env;
 
   const rawCount = env.GIT_CONFIG_COUNT?.trim();
@@ -228,7 +245,7 @@ export function gitCredentialEnv(
     count += 1;
   }
   if (Object.keys(additions).length === 0) return env;
-  return { ...env, ...additions, GIT_CONFIG_COUNT: String(count) };
+  return { ...credentialed, ...additions, GIT_CONFIG_COUNT: String(count) };
 }
 
 /**

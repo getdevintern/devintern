@@ -23,6 +23,8 @@ import { runHarnessForRecording } from "../worker/failover";
 import type { TaskTrackerClient } from "../trackers/client";
 import type { WorkerReloadRegistry } from "./worker-runtime";
 import { manageMentionSweeps } from "./mention-sweep-manager";
+import { explicitGitHubToken, resolveGitHubAuth } from "@devintern/task-trackers";
+import { hasGitHubCredential } from "../code-host/github/auth";
 
 type FleetGitHubClient = import("../code-host/github/reviews").GitHubReviewsClient;
 type AutoMergeWatcherAcquirer = import("../acquirers/auto-merge-watcher").AutoMergeWatcherAcquirer;
@@ -96,20 +98,31 @@ export type RelayTaskSourceRuntime = Pick<
 >;
 
 /**
- * Resolve the GitHub credential used for events in one workspace repository.
- *
- * Uses the same credentials as the follow-up runs that push to the PR
+ * The environment whose GitHub credential events in one workspace repository
+ * use: the same one as the follow-up runs that push to the PR
  * ({@link buildFleetEventEnv}), so API calls read PRs with the account that
  * pushed them.
+ */
+export function fleetGitHubEnvForRepo(
+  config: WorkspaceConfig,
+  workspaceDir: string,
+  slug: string,
+): Record<string, string | undefined> {
+  const repo = findRepoBySlug(config, slug);
+  if (!repo) return { ...process.env, DEVINTERN_WORKSPACE_DIR: workspaceDir };
+  return buildFleetEventEnv(config, repo, workspaceDir);
+}
+
+/**
+ * The configured `GITHUB_TOKEN` for events in one workspace repository;
+ * undefined when it relies on a stored OAuth connection or has nothing.
  */
 export function fleetGitHubTokenForRepo(
   config: WorkspaceConfig,
   workspaceDir: string,
   slug: string,
 ): string | undefined {
-  const repo = findRepoBySlug(config, slug);
-  if (!repo) return process.env.GITHUB_TOKEN;
-  return buildFleetEventEnv(config, repo, workspaceDir).GITHUB_TOKEN;
+  return explicitGitHubToken(fleetGitHubEnvForRepo(config, workspaceDir, slug));
 }
 
 function findRepoBySlug(config: WorkspaceConfig, slug: string) {
@@ -164,14 +177,25 @@ export function createFleetGitHubClientResolver(
 ): (slug: string) => import("../code-host/github/reviews").GitHubReviewsClient {
   const clients = new Map<
     string,
-    { token: string | undefined; client: import("../code-host/github/reviews").GitHubReviewsClient }
+    { credential: string; client: import("../code-host/github/reviews").GitHubReviewsClient }
   >();
   return (slug) => {
-    const token = fleetGitHubTokenForRepo(config, workspaceDir, slug);
+    const env = fleetGitHubEnvForRepo(config, workspaceDir, slug);
+    // A client picks its credential once, so build a new one when the answer
+    // changes: another token, or a connection added or removed since.
+    const auth = resolveGitHubAuth(env);
+    const credential =
+      auth?.kind === "oauth" ? `oauth:${auth.scope.team ?? ""}` : `token:${auth?.token ?? ""}`;
     const cached = clients.get(slug);
-    if (cached && cached.token === token) return cached.client;
-    const client = new Client({ authMode: usesHostedApp ? "token-only" : "app-first", token });
-    clients.set(slug, { token, client });
+    if (cached && cached.credential === credential) return cached.client;
+    const token = explicitGitHubToken(env);
+    // Without a configured token the client resolves the OAuth connection per request.
+    const client = new Client({
+      authMode: usesHostedApp ? "token-only" : "app-first",
+      token,
+      ...(token ? {} : { env }),
+    });
+    clients.set(slug, { credential, client });
     return client;
   };
 }
@@ -187,9 +211,9 @@ function hasFleetGitHubCredentials(
     (process.env.GITHUB_APP_PRIVATE_KEY_PATH || process.env.GITHUB_APP_PRIVATE_KEY_BASE64),
   );
   return (
-    Boolean(process.env.GITHUB_TOKEN) ||
+    hasGitHubCredential({ ...process.env, DEVINTERN_WORKSPACE_DIR: workspaceDir }) ||
     (!usesHostedApp && hasCustomAppCredentials) ||
-    slugs.some((slug) => Boolean(fleetGitHubTokenForRepo(config, workspaceDir, slug)))
+    slugs.some((slug) => hasGitHubCredential(fleetGitHubEnvForRepo(config, workspaceDir, slug)))
   );
 }
 
