@@ -18,8 +18,8 @@ import {
   runWorkerScaffold,
   upsertWorkerOperatingPolicy,
   upsertWorkspaceDefaults,
-  writeSentryErrorMonitor,
 } from "../src/lib/workspace/init";
+import { writeSentryErrorMonitor } from "../src/lib/workspace/sentry-monitor";
 import { workspaceConfigPath, workspaceEnvPath } from "../src/lib/workspace/paths";
 
 function git(cwd: string, command: string): string {
@@ -333,7 +333,7 @@ catch_up_missed = true
       repo: "origin",
       query: "environment:production",
     });
-    const firstEnvPath = join(workspaceDir, first.envFile);
+    const firstEnvPath = join(workspaceDir, first.envFile!);
     chmodSync(firstEnvPath, 0o644);
     const duplicate = writeSentryErrorMonitor(workspaceDir, {
       authToken: "token-1",
@@ -378,7 +378,7 @@ catch_up_missed = true
 
     expect(result.id).toBe("sentry-api-2");
     expect(readFileSync(occupiedPath, "utf8")).toBe("KEEP_ME=1\n");
-    expect(readFileSync(join(workspaceDir, result.envFile), "utf8")).toBe(
+    expect(readFileSync(join(workspaceDir, result.envFile!), "utf8")).toBe(
       "SENTRY_AUTH_TOKEN=new-token\n",
     );
   });

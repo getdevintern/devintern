@@ -476,11 +476,11 @@ export function blockerNextSteps(
       add(check.nextStep ?? fixStep(check, options, fixes));
     }
   }
-  // Connecting Linear goes through the relay, so signing in comes first.
+  // Connecting Linear, Jira, or Sentry goes through the relay, so signing in comes first.
   if (steps.some((step) => step.id === "sign-in")) {
-    const isLinear = (step: NextStep) =>
-      step.id === "linear_authorize" || step.id === "jira_authorize";
-    return [...steps.filter((step) => !isLinear(step)), ...steps.filter(isLinear)];
+    const needsSignIn = (step: NextStep) =>
+      ["linear_authorize", "jira_authorize", "sentry_authorize"].includes(step.id);
+    return [...steps.filter((step) => !needsSignIn(step)), ...steps.filter(needsSignIn)];
   }
   return steps;
 }

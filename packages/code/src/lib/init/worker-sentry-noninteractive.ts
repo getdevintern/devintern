@@ -12,7 +12,7 @@ import {
   findSentryErrorMonitor,
   refreshSentryMonitorToken,
   writeSentryErrorMonitor,
-} from "../workspace/init";
+} from "../workspace/sentry-monitor";
 import { workspaceConfigPath } from "../workspace/paths";
 import { readEnvFile } from "./worker-init-noninteractive-plan";
 import { defaultValidateSentry } from "./worker-sentry-setup";
@@ -247,7 +247,7 @@ export async function runNonInteractiveSentrySetup(
         const envFile = refreshSentryMonitorToken(options.workspaceDir, found, token);
         if (!envFile) {
           warnings.push(
-            `Monitor "${found.id}" has no env_file; its token was not changed. Set SENTRY_AUTH_TOKEN where that monitor reads credentials.`,
+            `Monitor "${found.id}" sets SENTRY_AUTH_TOKEN inline; its token was not changed. Edit [[error_monitors]] in workspace.toml.`,
           );
         }
         if (flags.query && flags.query !== found.query) {

@@ -73,9 +73,9 @@ export interface ConnectTargetJson {
   site?: { url: string; name: string; cloudId?: string };
   /** Jira: the Atlassian account that authorized; actions appear as it. */
   account?: { id: string; name: string };
-  /** Jira: which credential serves the connection. */
+  /** Jira and Sentry: which credential serves the connection. */
   credential?: { kind: "oauth" | "api-token" };
-  /** Linear or Jira OAuth authorization that is not finished yet. */
+  /** Linear, Jira or Sentry authorization that is not finished yet. */
   authorization?: { state: "pending"; authorizeUrl: string; expiresAt: string };
   monitors?: SentryMonitorReport[];
   warnings?: string[];

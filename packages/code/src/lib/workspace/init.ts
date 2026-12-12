@@ -10,14 +10,13 @@
  * as text, so hand-written comments in the existing config survive.
  */
 
-import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "fs";
-import { basename, dirname, join } from "path";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
+import { basename, join } from "path";
 
 import { findProjectRoot } from "@devintern/utils";
 
 import { Utils } from "../utils";
 import { loadWorkspaceConfig, parseWorkspaceConfig } from "./config";
-import type { WorkspaceConfig } from "./config";
 import { parseEnvFile } from "./env";
 import { resolveWorkspaceDir, workspaceConfigPath, workspaceEnvPath } from "./paths";
 
@@ -353,138 +352,6 @@ export function writeWorkerOperatingPolicy(
   const updated = upsertWorkerOperatingPolicy(readFileSync(configPath, "utf8"), policy);
   parseWorkspaceConfig(updated, configPath);
   writeFileSync(configPath, updated);
-}
-
-export interface SentryMonitorInput {
-  authToken: string;
-  organization: string;
-  project: string;
-  repo: string;
-  baseUrl?: string;
-  query?: string;
-}
-
-export interface SentryMonitorWriteResult {
-  id: string;
-  envFile: string;
-  added: boolean;
-}
-
-const normalizeSentryBaseUrl = (value?: string) =>
-  (value ?? "https://sentry.io").replace(/\/+$/, "");
-
-/** The configured Sentry monitor for this organization, project, repo, and base URL, if any. */
-export function findSentryErrorMonitor(
-  config: WorkspaceConfig,
-  input: Pick<SentryMonitorInput, "organization" | "project" | "repo" | "baseUrl">,
-): WorkspaceConfig["errorMonitors"][number] | undefined {
-  return config.errorMonitors.find(
-    (monitor) =>
-      monitor.provider === "sentry" &&
-      monitor.organization === input.organization &&
-      monitor.project === input.project &&
-      monitor.repo === input.repo &&
-      normalizeSentryBaseUrl(monitor.baseUrl) === normalizeSentryBaseUrl(input.baseUrl),
-  );
-}
-
-/**
- * Replace `SENTRY_AUTH_TOKEN` in a monitor's own env file, keeping other lines
- * and the owner-only mode.
- *
- * @returns The workspace-relative env file path, or null when the monitor has none.
- */
-export function refreshSentryMonitorToken(
-  workspaceDir: string,
-  monitor: { envFile?: string },
-  authToken: string,
-): string | null {
-  if (!monitor.envFile) return null;
-  const path = join(workspaceDir, monitor.envFile);
-  const lines = existsSync(path)
-    ? readFileSync(path, "utf8")
-        .split("\n")
-        .filter((line) => line.length > 0 && !/^\s*SENTRY_AUTH_TOKEN\s*=/.test(line))
-    : [];
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `${[...lines, `SENTRY_AUTH_TOKEN=${authToken}`].join("\n")}\n`, {
-    mode: 0o600,
-  });
-  chmodSync(path, 0o600);
-  return monitor.envFile;
-}
-
-/**
- * Add one repo-bound Sentry monitor while preserving hand-written TOML.
- * Re-running setup for the same Sentry project is idempotent.
- */
-export function writeSentryErrorMonitor(
-  workspaceDir: string,
-  input: SentryMonitorInput,
-): SentryMonitorWriteResult {
-  const configPath = workspaceConfigPath(workspaceDir);
-  const content = readFileSync(configPath, "utf8");
-  const config = parseWorkspaceConfig(content, configPath);
-  const existing = findSentryErrorMonitor(config, input);
-  if (existing) {
-    const existingEnvPath = join(workspaceDir, existing.envFile ?? "");
-    if (existing.envFile && existsSync(existingEnvPath)) chmodSync(existingEnvPath, 0o600);
-    return {
-      id: existing.id,
-      envFile: existing.envFile ?? `env/sentry-${existing.id}.env`,
-      added: false,
-    };
-  }
-
-  const stem = `sentry-${input.project}`
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, "-")
-    .replace(/^[._-]+|[._-]+$/g, "");
-  const usedIds = new Set(config.errorMonitors.map((monitor) => monitor.id.toLowerCase()));
-  let id = stem || "sentry-project";
-  for (
-    let suffix = 2;
-    usedIds.has(id.toLowerCase()) || existsSync(join(workspaceDir, "env", `${id}.env`));
-    suffix++
-  ) {
-    id = `${stem || "sentry-project"}-${suffix}`;
-  }
-  const envFile = `env/${id}.env`;
-  const lines = [
-    "",
-    "# Sentry auto-fixes — written by DevIntern worker setup",
-    "[[error_monitors]]",
-    `id = ${tomlString(id)}`,
-    'provider = "sentry"',
-    `repo = ${tomlString(input.repo)}`,
-    `organization = ${tomlString(input.organization)}`,
-    `project = ${tomlString(input.project)}`,
-  ];
-  if (input.baseUrl && normalizeSentryBaseUrl(input.baseUrl) !== "https://sentry.io") {
-    lines.push(`base_url = ${tomlString(normalizeSentryBaseUrl(input.baseUrl))}`);
-  }
-  if (input.query) lines.push(`query = ${tomlString(input.query)}`);
-  lines.push(`env_file = ${tomlString(envFile)}`, "");
-
-  const updated = `${content.trimEnd()}${lines.join("\n")}`;
-  parseWorkspaceConfig(updated, configPath);
-
-  // Write credentials first: if the later config write fails, the worker is
-  // left unchanged instead of gaining an enabled source with no token.
-  const envPath = join(workspaceDir, envFile);
-  mkdirSync(join(workspaceDir, "env"), { recursive: true });
-  writeFileSync(envPath, `SENTRY_AUTH_TOKEN=${input.authToken}\n`, {
-    mode: 0o600,
-    flag: "wx",
-  });
-  chmodSync(envPath, 0o600);
-  try {
-    writeFileSync(configPath, updated);
-  } catch (error) {
-    unlinkSync(envPath);
-    throw error;
-  }
-  return { id, envFile, added: true };
 }
 
 export type WorkspaceLogFn = (message: string) => void;

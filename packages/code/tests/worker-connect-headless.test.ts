@@ -363,7 +363,9 @@ remote = "git@github.com:acme/api.git"
       expect(doc().error).toContain("cannot be combined");
       stdout.length = 0;
       expect(await run(["asana", "--no-wait", "--json"])).toBe(1);
-      expect(doc().error).toContain("--no-wait is only valid for the GitHub, Linear and Jira");
+      expect(doc().error).toContain(
+        "--no-wait is only valid for the GitHub, Linear, Jira and Sentry",
+      );
       stdout.length = 0;
       expect(await run(["github", "--org", "acme", "--json"])).toBe(1);
       expect(doc().error).toContain("--org is only valid for the Sentry");

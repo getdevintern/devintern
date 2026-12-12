@@ -1,0 +1,211 @@
+/**
+ * Sentry integration token store: `<workspace>/credentials/sentry.json`, one
+ * entry per installation (organization), owner-only. Sentry needs the
+ * integration's client secret for every refresh, so the caller injects a
+ * relay-backed refresh. Refresh tokens rotate, so a refresh runs under the
+ * file lock and is persisted before the new token is used.
+ */
+
+import { readFileSync } from "fs";
+
+import {
+  credentialFilePath,
+  withCredentialLock,
+  writeCredentialFile,
+} from "@devintern/task-trackers";
+
+/** Refresh once less than this much lifetime is left. */
+const REFRESH_MARGIN_MS = 10 * 60 * 1000;
+
+/** A token response, from whichever relay action returned it. */
+export interface SentryTokenSet {
+  accessToken: string;
+  refreshToken: string;
+  /** Access token expiry, epoch milliseconds. */
+  expiresAt: number;
+  scopes: string[];
+}
+
+/** One installation of the DevIntern integration in a Sentry organization. */
+export interface SentryInstallation extends SentryTokenSet {
+  installationId: string;
+  orgSlug: string;
+  /** The authorization is dead; the integration has to be connected again. */
+  needsReauth?: boolean;
+  /** Why, when the relay's explanation says more than "not authorized". */
+  reauthReason?: string;
+}
+
+export type SentryTokenRefresh = (
+  installation: SentryInstallation,
+  workspaceDir: string,
+) => Promise<SentryTokenSet>;
+
+/** A token request was refused. `code` is the relay's `error` field. */
+export class SentryTokenError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string | undefined,
+    message: string,
+  ) {
+    super(message);
+    this.name = "SentryTokenError";
+  }
+}
+
+/** The stored authorization no longer works; only connecting again helps. */
+export class SentryReauthRequiredError extends Error {
+  constructor(
+    readonly orgSlug: string,
+    reason?: string,
+  ) {
+    super(
+      reason ??
+        `The Sentry integration for "${orgSlug}" is not authorized any more. Run ` +
+          `\`devintern worker connect sentry --org ${orgSlug}\` to install it again.`,
+    );
+    this.name = "SentryReauthRequiredError";
+  }
+}
+
+export function sentryCredentialPath(workspaceDir: string): string {
+  return credentialFilePath("Sentry", { workspaceDir });
+}
+
+/** The relay no longer has the installation registered to this account. */
+const NOT_REGISTERED = "installation_not_registered";
+
+/**
+ * The relay answers `reauth_required` once the grant is gone, including after
+ * the integration was uninstalled; `invalid_grant` is Sentry's own wording.
+ */
+const DEAD_GRANT_CODES = new Set(["reauth_required", "invalid_grant", NOT_REGISTERED]);
+
+function isInstallation(value: unknown): value is SentryInstallation {
+  if (typeof value !== "object" || value === null) return false;
+  const data = value as Record<string, unknown>;
+  return (
+    ["installationId", "orgSlug", "accessToken", "refreshToken"].every(
+      (key) => typeof data[key] === "string",
+    ) &&
+    typeof data.expiresAt === "number" &&
+    Array.isArray(data.scopes)
+  );
+}
+
+/** Every stored installation; empty when there is no readable file. */
+export function loadSentryInstallations(workspaceDir: string): SentryInstallation[] {
+  try {
+    const data = JSON.parse(readFileSync(sentryCredentialPath(workspaceDir), "utf8")) as {
+      version?: unknown;
+      installations?: unknown;
+    };
+    return data.version === 1 && Array.isArray(data.installations)
+      ? data.installations.filter(isInstallation)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+/** The installation for an organization slug (case-insensitive). */
+export function findSentryInstallation(
+  workspaceDir: string,
+  organization: string,
+): SentryInstallation | undefined {
+  const wanted = organization.toLowerCase();
+  return loadSentryInstallations(workspaceDir).find(
+    (entry) => entry.orgSlug.toLowerCase() === wanted,
+  );
+}
+
+function withLock<T>(workspaceDir: string, fn: () => Promise<T>): Promise<T> {
+  return withCredentialLock("Sentry", sentryCredentialPath(workspaceDir), fn);
+}
+
+/** Replace the entry for this installation or organization. Call only while holding the lock. */
+function writeInstallation(workspaceDir: string, installation: SentryInstallation): void {
+  const org = installation.orgSlug.toLowerCase();
+  const others = loadSentryInstallations(workspaceDir).filter(
+    (entry) =>
+      entry.installationId !== installation.installationId && entry.orgSlug.toLowerCase() !== org,
+  );
+  writeCredentialFile(sentryCredentialPath(workspaceDir), {
+    version: 1,
+    installations: [...others, installation],
+  });
+}
+
+/** Store an installation (mode 0600, atomic, under the lock). */
+export async function saveSentryInstallation(
+  workspaceDir: string,
+  installation: SentryInstallation,
+): Promise<void> {
+  await withLock(workspaceDir, async () => writeInstallation(workspaceDir, installation));
+}
+
+export interface SentryAccessTokenOptions {
+  workspaceDir: string;
+  organization: string;
+  refreshTokens: SentryTokenRefresh;
+  now?: () => number;
+}
+
+function requireUsable(options: SentryAccessTokenOptions): SentryInstallation {
+  const installation = findSentryInstallation(options.workspaceDir, options.organization);
+  if (!installation || installation.needsReauth) {
+    throw new SentryReauthRequiredError(options.organization, installation?.reauthReason);
+  }
+  return installation;
+}
+
+/** Rotate the pair and persist it. Call only while holding the lock. */
+async function refreshLocked(
+  installation: SentryInstallation,
+  options: SentryAccessTokenOptions,
+): Promise<string> {
+  const now = options.now ?? Date.now;
+  let tokens: SentryTokenSet;
+  try {
+    tokens = await options.refreshTokens(installation, options.workspaceDir);
+  } catch (error) {
+    // Only the relay saying so proves the grant is dead; anything else may be the relay,
+    // the DevIntern session, or the network, which installing again would not fix.
+    if (error instanceof SentryTokenError && DEAD_GRANT_CODES.has(error.code ?? "")) {
+      const reauthReason = error.code === NOT_REGISTERED ? error.message : undefined;
+      writeInstallation(options.workspaceDir, {
+        ...installation,
+        needsReauth: true,
+        reauthReason,
+      });
+      throw new SentryReauthRequiredError(installation.orgSlug, reauthReason);
+    }
+    // A transient failure inside the margin: the current token still works.
+    if (installation.expiresAt > now()) return installation.accessToken;
+    throw error;
+  }
+  writeInstallation(options.workspaceDir, {
+    ...installation,
+    ...tokens,
+    scopes: tokens.scopes.length > 0 ? tokens.scopes : installation.scopes,
+  });
+  return tokens.accessToken;
+}
+
+/**
+ * A valid access token for an organization, refreshing it when less than ten
+ * minutes are left. Concurrent callers share one refresh.
+ *
+ * @throws {SentryReauthRequiredError} When there is no usable authorization
+ */
+export async function getSentryAccessToken(options: SentryAccessTokenOptions): Promise<string> {
+  const now = options.now ?? Date.now;
+  const fresh = (entry: SentryInstallation) => entry.expiresAt - now() >= REFRESH_MARGIN_MS;
+  const current = requireUsable(options);
+  if (fresh(current)) return current.accessToken;
+  return withLock(options.workspaceDir, async () => {
+    // Re-read: another process may have refreshed while we waited.
+    const latest = requireUsable(options);
+    return fresh(latest) ? latest.accessToken : refreshLocked(latest, options);
+  });
+}
