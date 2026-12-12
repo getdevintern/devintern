@@ -395,6 +395,36 @@ if (mode === "incomplete" || mode === "incomplete-empty") {
   );
   process.exit(0);
 }
+// Sessions that halt before delivery. Both leave a partial, uncommitted edit so
+// a test can prove the product neither commits nor pushes it.
+// `questions` ends exit 0 on decision questions (`detectOpenQuestions`).
+// `max-turns` prints Claude Code's turn-limit diagnostic (`detectMaxTurnsReached`)
+// and exits 1; `max-turns-stderr` prints it on stderr with nothing on stdout.
+if (mode === "questions" || mode === "max-turns" || mode === "max-turns-stderr") {
+  writeFileSync("src/greeting.ts", 'export const greeting = "Hello, partial";\n');
+  if (mode === "questions") {
+    console.log(
+      [
+        "I read the greeting module and drafted part of the change.",
+        "",
+        "Which option do you prefer for the greeting?",
+        "",
+        "1. Should the greeting stay in English?",
+        "2. Should the greeting include the user name?",
+      ].join("\n"),
+    );
+    process.exit(0);
+  }
+  if (mode === "max-turns") {
+    console.log("I started editing src/greeting.ts.\nError: Reached max turns (500)");
+  } else {
+    // A non-zero exit within 2s with empty stdout is classified as a harness
+    // that could not start; a real turn-limited session runs far longer.
+    await Bun.sleep(2_500);
+    console.error("Error: Reached max turns (500)");
+  }
+  process.exit(1);
+}
 // Tracker scenarios seed unique markers into the ticket description and a
 // comment; both must reach the agent's actual input before it edits anything.
 const missingMarkers: string[] = [];
@@ -598,6 +628,18 @@ const check = Bun.spawnSync([process.execPath, "test"], { stdout: "pipe", stderr
 if (check.exitCode !== 0) {
   throw new Error(check.stdout.toString() + check.stderr.toString());
 }
+// Confidential-task coverage: an agent that commits its own work with a message
+// quoting the ticket. `E2ECOMMITQUOTE<TOKEN>` (alphanumeric) ends up in it.
+const commitQuote = mode === "implement" ? /E2ECOMMITQUOTE[A-Z0-9]+/.exec(agentInput)?.[0] : null;
+if (commitQuote) {
+  const commit = Bun.spawnSync(["git", "commit", "-am", `fix: ${commitQuote}`], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (commit.exitCode !== 0) {
+    throw new Error(commit.stdout.toString() + commit.stderr.toString());
+  }
+}
 const greeting = replacement.match(/"([^"]+)"/)?.[1] ?? "Hello, world!";
 console.log(`<!-- devintern:summary:start -->
 ## Why
@@ -613,3 +655,7 @@ The greeting test consumes the export and still passes.
 ## Verification
 Ran bun test successfully in the fixture project.
 <!-- devintern:summary:end -->`);
+// A run the agent hands back: the edit is made, but the goal is reported blocked.
+if (mode === "implement" && agentInput.includes("E2EOUTCOMEBLOCKED")) {
+  console.log('<!-- devintern:outcome status=blocked reason="E2E fixture gate failed" -->');
+}

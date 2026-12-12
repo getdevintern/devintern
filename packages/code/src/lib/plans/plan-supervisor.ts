@@ -36,13 +36,10 @@ import {
 import type { OrchestratorSettings } from "../workspace/config-types";
 import { dashboardUrlFor } from "../worker/service-report";
 import { workspaceDbPath } from "../workspace/paths";
-import {
-  CONFORMANCE_GAPS_TRIGGER,
-  CONFORMANCE_REVIEW_TRIGGER,
-  createGhDiffFetcher,
-} from "./conformance";
-import type { DiffFetcher } from "./conformance";
-import { runConformanceReviews } from "./conformance-review";
+import { CONFORMANCE_GAPS_TRIGGER, createGhDiffFetcher, createGhHeadFetcher } from "./conformance";
+import type { DiffFetcher, HeadFetcher } from "./conformance";
+import { INTERFACE_MISMATCH_TRIGGER, pairKey } from "./interface-check";
+import { pendingPlanWork, runPlanReviews } from "./review-batch";
 import { publishPlanReport } from "./plan-report";
 import { gatherBriefing } from "./supervisor-briefing";
 import { PlanEventRules, RULES_ACTOR } from "./plan-event-rules";
@@ -74,6 +71,8 @@ export interface PlanSupervisorOptions {
   startBridge?: SupervisorBridgeStarter;
   /** Reads a pull request's diff for conformance reviews (default: `gh pr diff`). */
   fetchDiff?: DiffFetcher;
+  /** Reads a pull request's head commit for paired reviews (default: `gh pr view`). */
+  fetchHead?: HeadFetcher;
   /** Called once for each plan this supervisor sees complete, after its report is written. */
   onPlanCompleted?: (planId: string) => void;
   now?: () => number;
@@ -88,7 +87,13 @@ const ACTIONABLE = new Set([
   "verify_rejected",
   "escalated",
   CONFORMANCE_GAPS_TRIGGER,
+  INTERFACE_MISMATCH_TRIGGER,
 ]);
+
+/** What makes a question about an interface mismatch one a person can accept. */
+function mismatchAcceptance({ kind, pair }: PlanTrigger) {
+  return kind === INTERFACE_MISMATCH_TRIGGER && pair ? { acceptance: {}, pair } : {};
+}
 
 /** The plan supervisor. */
 export class PlanSupervisor {
@@ -265,6 +270,8 @@ export class PlanSupervisor {
       taskKey?: string;
       askedBy: string;
       acceptance?: PlanQuestion["acceptance"];
+      /** The tasks whose interface mismatch the question is about. */
+      pair?: [string, string];
     },
   ): void {
     const { plans, queue } = context;
@@ -277,6 +284,7 @@ export class PlanSupervisor {
       {
         questionId: added.question.id,
         question: input.question,
+        ...(input.pair ? { pair: input.pair } : {}),
       },
       this.now(),
     );
@@ -312,7 +320,10 @@ export class PlanSupervisor {
   private maybeStartTurn(context: PassContext, plan: Plan): void {
     const supervision = context.plans.supervision();
     const settings = this.options.settings();
-    const { reviews, triggers } = this.pendingWork(context, plan);
+    const { reviews, triggers } = pendingPlanWork(context.plans, plan.id, {
+      reviewsEnabled: settings.conformanceReview,
+      now: this.now(),
+    });
     const instructions = supervision.pendingInstructions(plan.id);
     if (triggers.length + reviews.length + instructions.length === 0) return;
     const selection = this.selection();
@@ -342,7 +353,7 @@ export class PlanSupervisor {
     if (reviews.length === 0 && runnable.length === 0 && heard.length === 0) return;
     const label =
       reviews.length > 0
-        ? `conformance review of ${reviews.length} task(s)`
+        ? `${reviews.length} review(s)`
         : describeTurn({
             triggers: runnable,
             instructions: heard,
@@ -398,28 +409,6 @@ export class PlanSupervisor {
     } finally {
       plans?.close();
     }
-  }
-
-  /** The plan's pending triggers: conformance reviews (when still wanted) and the rest. */
-  private pendingWork(
-    context: PassContext,
-    plan: Plan,
-  ): { reviews: PlanTrigger[]; triggers: PlanTrigger[] } {
-    const supervision = context.plans.supervision();
-    const pending = supervision.pendingTriggers(plan.id);
-    let reviews = pending.filter((trigger) => trigger.kind === CONFORMANCE_REVIEW_TRIGGER);
-    if (reviews.length > 0 && !this.options.settings().conformanceReview) {
-      // Turned off since the task finished: nothing to review.
-      supervision.markTriggersHandled(
-        reviews.map((trigger) => trigger.id),
-        this.now(),
-      );
-      reviews = [];
-    }
-    return {
-      reviews,
-      triggers: pending.filter((trigger) => trigger.kind !== CONFORMANCE_REVIEW_TRIGGER),
-    };
   }
 
   /** Wait out a usage limit: the work stays pending and nothing is spent. */
@@ -521,6 +510,7 @@ export class PlanSupervisor {
           `own. ${trigger.detail}\nWhat should happen?`,
         ...(trigger.taskKey ? { taskKey: trigger.taskKey } : {}),
         ...(trigger.kind === CONFORMANCE_GAPS_TRIGGER ? { acceptance: {} } : {}),
+        ...mismatchAcceptance(trigger),
         askedBy: RULES_ACTOR,
       });
       plans.appendEvent(
@@ -573,14 +563,16 @@ export class PlanSupervisor {
     selection: Extract<SupervisorHarnessSelection, { enabled: true }>,
   ): Promise<void> {
     const view = this.assistantView();
-    await runConformanceReviews({
+    const { workspaceDir } = this.options;
+    await runPlanReviews({
       workspaceDir: this.options.workspaceDir,
       plan,
       triggers: reviews,
       harness: selection.harness,
       ownHarness: selection.ownHarness,
       assistant: view,
-      fetchDiff: this.options.fetchDiff ?? createGhDiffFetcher(this.options.workspaceDir),
+      fetchDiff: this.options.fetchDiff ?? createGhDiffFetcher(workspaceDir),
+      fetchHead: this.options.fetchHead ?? createGhHeadFetcher(workspaceDir),
       ...(this.options.launcher ? { launcher: this.options.launcher } : {}),
       ...(this.options.startBridge ? { startBridge: this.options.startBridge } : {}),
       signal: this.abort.signal,
@@ -769,13 +761,18 @@ export class PlanSupervisor {
       if (!ACTIONABLE.has(trigger.kind)) continue;
       const gapsAccepted =
         trigger.kind === CONFORMANCE_GAPS_TRIGGER && accepted.has(trigger.taskKey ?? "");
-      if (gapsAccepted) continue;
+      const mismatchAccepted =
+        trigger.kind === INTERFACE_MISMATCH_TRIGGER &&
+        trigger.pair !== undefined &&
+        accepted.has(pairKey(trigger.pair));
+      if (gapsAccepted || mismatchAccepted) continue;
       this.askQuestion(context, plan, {
         question:
           `The supervisor looked at this and changed nothing${summary ? ` ("${summary}")` : ""}. ` +
           `${trigger.detail}\nWhat should happen?`,
         ...(trigger.taskKey ? { taskKey: trigger.taskKey } : {}),
         acceptance: {},
+        ...mismatchAcceptance(trigger),
         askedBy: RULES_ACTOR,
       });
     }

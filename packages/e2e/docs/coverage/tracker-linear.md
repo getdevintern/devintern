@@ -119,6 +119,15 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: The live status and error body the relay returns for a revoked grant (the fake answers `400 {"error":"invalid_grant"}`); reconnecting afterwards; a revoked access token that has not reached its expiry.
 - Last reviewed: 2026-12-10
 
+### Linear: issue attachments and embedded uploads download to the output dir with the credential pinned to uploads.linear.app (gap `e2e-tracker-linear-attachment-auth-pinning`)
+
+- Surface: External dependency: Linear uploads host (`uploads.linear.app`)
+- Status: `partial`
+- Evidence: `tests/local/tracker-linear-attachments.test.ts`, `bun run --filter @devintern/e2e test`. The production tracker client (from source, in a child process) covers download, credential pinning, redirect, and path confinement over loopback HTTP; the built CLI run covers only that nothing reaches a foreign host with the key and nothing escapes the output dir.
+- Missing: Downloads through the built CLI and the agent prompt referencing the downloaded files (the product does not do either, see below); live Linear upload URL shapes and signed-URL redirects.
+- Observed (unconfirmed intent): a run on a Linear issue never downloads attachments. `LinearTaskTrackerClient.formatTaskDetails` returns `attachments: []` and sets no `renderedDescription` or comment `renderedBody`, so `materializeTaskPrompt` calls neither `downloadAttachments` nor `downloadAttachmentsFromContent`. The agent prompt keeps the remote `https://uploads.linear.app/...` URLs. Worker runs use the same pipeline (read from code, not run).
+- Last reviewed: 2026-12-11
+
 ## Tracker plan status
 
 ### Linear
@@ -444,3 +453,31 @@ or PKCE verifier appears in CLI output, worker logs, or run records, and that
 the recording proxy saw no request. No prerequisites beyond the built CLI; they
 skip when `packages/code/dist/index.js` is absent. Run them alone with
 `bun test tests/local/worker-linear-oauth.test.ts` from `packages/e2e`.
+
+### Linear attachment downloads
+
+`tests/local/tracker-linear-attachments.test.ts` serves an issue with
+attachments and embedded upload links from the Linear fake
+(`createTicket({ attachments })`). `helpers/linear-uploads-redirect-preload.cjs` sends
+`https://uploads.linear.app/*` to one loopback `FakeUploadHost`
+(`providers/fake-linear-uploads.ts`) and `*.e2e.invalid` or plain-http
+`uploads.linear.app` URLs to a second, foreign one. It rewrites only the URL,
+so the product still handles each redirect hop itself. The hosts record the
+path and whether the Linear key arrived, never the header value.
+
+- Client test: `helpers/linear-attachment-download.ts` calls the production
+  `downloadAttachments` and `downloadAttachmentsFromContent` in a child
+  process. Uploads are fetched with the key and saved under their titles.
+  Foreign, lookalike-host, and plain-http attachments and the embedded foreign
+  image are never requested. A 302 from the upload host to the foreign host is
+  followed without the key, and its body is saved. `../../escape.txt` is saved
+  as `escape.txt` and `..` falls back to the URL's base name; nothing is
+  written outside the output dir.
+- Built CLI test: a one-shot run on the same issue succeeds, never prints the
+  key, sends nothing to the foreign host with it, and writes no `escape.txt`
+  outside the attachments dir. It does not assert that files are downloaded,
+  because the run currently downloads none (see the coverage row).
+
+The client test needs no build; the CLI test skips when
+`packages/code/dist/index.js` is absent. Run them with
+`bun test tests/local/tracker-linear-attachments.test.ts` from `packages/e2e`.

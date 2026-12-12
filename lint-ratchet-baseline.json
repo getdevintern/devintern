@@ -473,8 +473,7 @@
     "complexity": 1
   },
   "packages/license-check/src/index.ts": {
-    "complexity": 1,
-    "max-lines": 1
+    "complexity": 1
   },
   "packages/pm-desktop/src/main/auto-update.ts": {
     "complexity": 1

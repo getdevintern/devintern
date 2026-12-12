@@ -84,6 +84,18 @@ There is no `--verify` flag. Turn verification on by adding `{ "use": "verify" }
 | `maxIterations` | `3`             | Maximum repair cycles when `onFail` is `loopback`.                          |
 | `onFail`        | `"loopback"`    | What happens on a failed verdict: `loopback`, `halt`, or `warn`.            |
 
+### Requirements outside the repository
+
+A ticket can ask for work this repository can't deliver: a change in another repository, or an operational step such as updating a setting in an external console. `verify` doesn't block on those or spend repair cycles on them, as long as a file on the base branch shows the work happens elsewhere (for example, your `AGENTS.md` saying "the marketing site lives in a separate repository"). A requirement that is only missing from the diff, or that only the ticket says belongs elsewhere, still blocks.
+
+When requirements are left over, the task isn't presented as resolved:
+
+- The PR description, run report, and ticket comment open with **Remaining work outside this repository**, listing each requirement and the evidence for it.
+- The run is recorded as partially complete.
+- A Markdown task file is not marked `Done`.
+
+If `verify` keeps blocking on work that belongs elsewhere, document where that component or process lives in the repository.
+
 On a failed verdict:
 
 - `loopback`: the agent repairs the findings, the repair is committed, and `verify` runs again, up to `maxIterations` times.

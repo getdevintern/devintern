@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
-import { createWorkerShutdownHandler, startWorkerAccessMonitor } from "../src/worker";
+import {
+  ACCESS_RETRY_DELAY_MS,
+  createWorkerShutdownHandler,
+  startWorkerAccessMonitor,
+} from "../src/worker";
 
 describe("startWorkerAccessMonitor", () => {
   test("pauses sources after expiry and resumes after a license is added", async () => {
@@ -83,6 +87,90 @@ describe("startWorkerAccessMonitor", () => {
       console.warn = warn;
       console.log = log;
     }
+  });
+});
+
+describe("startWorkerAccessMonitor early recheck", () => {
+  const originalLog = console.log;
+  const originalWarn = console.warn;
+
+  beforeEach(() => {
+    console.log = () => undefined;
+    console.warn = () => undefined;
+  });
+
+  afterEach(() => {
+    console.log = originalLog;
+    console.warn = originalWarn;
+  });
+
+  function monitorWith(result: { valid: boolean; retryable?: boolean }) {
+    const timeouts: Array<{ callback: () => void; delay: number }> = [];
+    const cancelled: unknown[] = [];
+    const events: string[] = [];
+    let current = result;
+    const monitor = startWorkerAccessMonitor({
+      acquirers: [
+        {
+          name: "poll:test",
+          start: () => {
+            events.push("start");
+          },
+          stop: () => {
+            events.push("stop");
+          },
+        },
+      ],
+      check: async () => ({ ...current, message: "x" }),
+      setTimeout: ((callback: () => void, delay: number) => {
+        timeouts.push({ callback, delay });
+        return timeouts.length as unknown as ReturnType<typeof setTimeout>;
+      }) as unknown as typeof setTimeout,
+      clearTimeout: ((timer: unknown) => {
+        cancelled.push(timer);
+      }) as typeof clearTimeout,
+    });
+    return {
+      monitor,
+      timeouts,
+      cancelled,
+      events,
+      recover: () => {
+        current = { valid: true };
+      },
+    };
+  }
+
+  test("rechecks once after 5 minutes when it pauses on a retryable denial", async () => {
+    const { monitor, timeouts, events, recover } = monitorWith({ valid: false, retryable: true });
+
+    await monitor.checkNow();
+    expect(timeouts.map((timeout) => timeout.delay)).toEqual([ACCESS_RETRY_DELAY_MS]);
+    expect(ACCESS_RETRY_DELAY_MS).toBe(5 * 60 * 1000);
+
+    // Still denied: the regular interval takes over.
+    await monitor.checkNow();
+    expect(timeouts).toHaveLength(1);
+
+    recover();
+    timeouts[0]?.callback();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(events).toEqual(["stop", "start"]);
+    monitor.stop();
+  });
+
+  test("waits for the regular interval after a denial that is not retryable", async () => {
+    const { monitor, timeouts } = monitorWith({ valid: false });
+    await monitor.checkNow();
+    expect(timeouts).toEqual([]);
+    monitor.stop();
+  });
+
+  test("stop cancels the pending recheck", async () => {
+    const { monitor, cancelled } = monitorWith({ valid: false, retryable: true });
+    await monitor.checkNow();
+    monitor.stop();
+    expect(cancelled).toEqual([1]);
   });
 });
 

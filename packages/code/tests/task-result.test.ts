@@ -66,6 +66,26 @@ function implementationStage(detail: Record<string, unknown>): RunStageRecord {
 }
 
 describe("buildDelegatedTaskResult", () => {
+  test("a PR that leaves work for another repository says so", () => {
+    const report = renderDeliveryOutput(REPORT, [], REPORT, [
+      {
+        requirement: "Add the pricing page",
+        needs: "other-repository",
+        nextStep: "Open a ticket for the website repo.",
+        evidence: { file: "AGENTS.md", quote: "The marketing site lives elsewhere." },
+      },
+    ]);
+    const result = buildDelegatedTaskResult({
+      task: { status: "done" },
+      run: run({ prUrl: "https://github.com/acme/backend/pull/12", prNumber: 12 }),
+      stages: [implementationStage({ report })],
+    });
+    expect(result.remainingWork).toEqual(["Add the pricing page (needs another repository)"]);
+    expect(formatTaskResultLines(result).join("\n")).toContain(
+      "Not fully resolved, remaining work outside this repository:\n     - Add the pricing page (needs another repository)",
+    );
+  });
+
   test("a PR opened carries the PR, summary, caveats, timing, harness, and model", () => {
     const result = buildDelegatedTaskResult({
       task: { status: "done" },

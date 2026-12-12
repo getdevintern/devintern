@@ -19,6 +19,14 @@ import type { DeliveryState } from "./run-harness-finalize";
 import { harnessRoundLabel } from "../observability/harness-logs";
 import { nextAgentRound } from "./agent-rounds";
 import { readHeadSha } from "../utils/git-head";
+import { runContext } from "../cli/context";
+import {
+  describeRemainingWork,
+  OUT_OF_REPO_NOTE,
+  partitionByRepoScope,
+  readBaseBranchFile,
+} from "./verify-scope";
+import type { RemainingWorkItem } from "./verify-scope";
 
 export interface VerifyConfig {
   /** Inline instructions or a prompt file relative to the working directory. */
@@ -35,6 +43,8 @@ export interface VerifyDependencies {
   filterItems: typeof filterByPriority;
   /** Commit `HEAD` points at, i.e. the code this verification reviews. */
   readHeadSha: (cwd: string) => string | undefined;
+  /** A file as of the base branch, to check out-of-repository evidence. */
+  readBaseFile: typeof readBaseBranchFile;
 }
 
 const defaultDeps: VerifyDependencies = {
@@ -43,6 +53,7 @@ const defaultDeps: VerifyDependencies = {
   parseFeedback: parseReviewFeedback,
   filterItems: filterByPriority,
   readHeadSha,
+  readBaseFile: readBaseBranchFile,
 };
 
 const DEFAULT_INSTRUCTIONS = `Verify whether the implementation satisfies the task's functional requirements. Check completeness, correctness, acceptance criteria, and regressions. Then apply a blast-radius lens: trace the callers, callees, and sibling consumers of the changed code beyond the diff and name the one fact the change is safe because of. Back each finding with evidence on this ladder (weakest to strongest): asserted, pointed at a real file:line, shown can't-happen, ran a check. Mark each item with a confidence of high (ran it), medium (pointed or can't-happen), or low (asserted or unproven); findings without evidence are reported with low confidence rather than dropped. Return only JSON with this shape: {"summary":"...","items":[{"priority":"critical|high|medium|low|info","confidence":"high|medium|low","category":"bug|testing|documentation|code-quality|performance|security|style","file":"path","line":"42","issue":"...","evidence":"command run and result, file:line, or unproven","suggestion":"..."}],"approved":true}. Report each unmet requirement as a high or critical item. Set approved true only when every requirement is satisfied.`;
@@ -68,11 +79,20 @@ function buildVerifyPrompt(config: VerifyConfig, taskContent: string, diff: stri
   // external diff here; re-framing the task would nest frames and neutralize the
   // authentic inner boundary markers.
   const framedDiff = untrustedContentBlock(`\`\`\`diff\n${diff}\n\`\`\``, "implementation diff");
-  return `${instructionsFor(config, cwd)}\n\n${PRE_DELIVERY_NOTE}\n\n${VERDICT_DELIVERY_NOTE}\n\n## Task\n${taskContent.trimEnd()}\n\n## Implementation diff\n${framedDiff}`;
+  return `${instructionsFor(config, cwd)}\n\n${PRE_DELIVERY_NOTE}\n\n${OUT_OF_REPO_NOTE}\n\n${VERDICT_DELIVERY_NOTE}\n\n## Task\n${taskContent.trimEnd()}\n\n## Implementation diff\n${framedDiff}`;
 }
 
-/** Build a focused repair prompt for the next implementation run. */
-export function buildRepairPrompt(taskContent: string, feedback: ReviewFeedback): string {
+/**
+ * Build a focused repair prompt for the next implementation run.
+ *
+ * @param remaining - Requirements that belong outside this repository, so the
+ *   agent neither attempts them nor reports itself blocked on them
+ */
+export function buildRepairPrompt(
+  taskContent: string,
+  feedback: ReviewFeedback,
+  remaining: readonly RemainingWorkItem[] = [],
+): string {
   const findings = feedback.items
     .map(
       (item, index) =>
@@ -81,7 +101,11 @@ export function buildRepairPrompt(taskContent: string, feedback: ReviewFeedback)
     .join("\n");
   // `taskContent` is our own already-framed task prompt; only the raw findings
   // from the verifier are external and need framing.
-  return `Your implementation did not fully satisfy the task. Address these findings with focused changes:\n\n${untrustedContentBlock(findings, "verification findings")}\n\nOriginal task:\n${taskContent.trimEnd()}\n\nDo not commit or push; the task runner handles delivery. The pull request is created after verification, so requirements that can only be met on or after delivery (such as attaching screenshots to it) are not yours to complete: prepare any files they need, and do not report the task as partial or blocked because of them.`;
+  const elsewhere =
+    remaining.length > 0
+      ? `\n\nThese requirements cannot be met in this repository and are tracked as remaining work. Do not attempt them, and do not report the task as partial or blocked because of them:\n\n${untrustedContentBlock(remaining.map((item) => `- ${describeRemainingWork(item)}`).join("\n"), "remaining work")}`
+      : "";
+  return `Your implementation did not fully satisfy the task. Address these findings with focused changes:\n\n${untrustedContentBlock(findings, "verification findings")}\n\nOriginal task:\n${taskContent.trimEnd()}\n\nDo not commit or push; the task runner handles delivery. The pull request is created after verification, so requirements that can only be met on or after delivery (such as attaching screenshots to it) are not yours to complete: prepare any files they need, and do not report the task as partial or blocked because of them.${elsewhere}`;
 }
 
 /** Directory holding the task's verification artifacts. */
@@ -121,6 +145,9 @@ async function saveVerification(
 
 /** Longest summary the bounded verify detail keeps; the stage summary has it in full. */
 const MAX_DETAIL_SUMMARY_LENGTH = 4_000;
+/** Bounds on the remaining work in the detail; the run report lists it all. */
+const MAX_DETAIL_REMAINING_WORK = 10;
+const MAX_DETAIL_REQUIREMENT_LENGTH = 300;
 
 /**
  * Build the `verify` stage detail so its serialized form stays under
@@ -136,6 +163,7 @@ function boundedVerifyDetail(
   feedback: ReviewFeedback,
   blocking: ReviewFeedbackItem[],
   commitSha: string | undefined,
+  remaining: readonly RemainingWorkItem[],
 ) {
   const findings = blocking.length > 0 ? blocking : feedback.items;
   const summary =
@@ -147,16 +175,23 @@ function boundedVerifyDetail(
     summary,
     blocking: blocking.length,
     total: feedback.items.length,
+    ...(remaining.length > 0
+      ? {
+          remainingWork: remaining
+            .slice(0, MAX_DETAIL_REMAINING_WORK)
+            .map((item) => describeRemainingWork(item).slice(0, MAX_DETAIL_REQUIREMENT_LENGTH)),
+        }
+      : {}),
     ...(commitSha ? { commitSha } : {}),
   };
   // Leave room for `,"items":[`, the closing `]}` and the dropped closing brace.
-  let remaining = MAX_DETAIL_LENGTH - JSON.stringify(base).length - 64;
+  let budget = MAX_DETAIL_LENGTH - JSON.stringify(base).length - 64;
   const items: ReviewFeedbackItem[] = [];
   for (const item of findings) {
     const size = JSON.stringify(item).length + 1;
-    if (size > remaining) break;
+    if (size > budget) break;
     items.push(item);
-    remaining -= size;
+    budget -= size;
   }
   return { ...base, items };
 }
@@ -242,7 +277,26 @@ export function verifyDependencies(state: DeliveryState): VerifyDependencies {
     parseFeedback: (output) => state.parseReviewFeedback(output, { enforceApproval: false }),
     filterItems: (items, minPriority) => state.filterByPriority(items, minPriority),
     readHeadSha,
+    readBaseFile: readBaseBranchFile,
   };
+}
+
+/**
+ * Carry this step's latest out-of-repository requirements into the run report,
+ * PR body, and ticket comment. Each verify step replaces only its own list.
+ */
+function reportRemainingWork(
+  state: DeliveryState,
+  step: string,
+  remaining: readonly RemainingWorkItem[],
+): void {
+  state.briefing.setRemainingWork(step, remaining);
+  if (runContext.activeTaskContext) {
+    runContext.activeTaskContext.hasRemainingWork = state.briefing.remainingWork().length > 0;
+  }
+  if (remaining.length === 0) return;
+  console.log(`📌 Remaining work outside this repository (not blocking):`);
+  for (const item of remaining) console.log(`   - ${describeRemainingWork(item)}`);
 }
 
 /** Verify the committed diff before auto-review and publishing. */
@@ -355,7 +409,10 @@ export async function verifyImplementation(
     }
   }
   if (!feedback) return { kind: "halt", reason: "Verification returned no verdict" };
-  const blocking = deps.filterItems(feedback.items, minSeverity);
+  const { inRepo, remaining } = partitionByRepoScope(feedback.items, (path) =>
+    deps.readBaseFile(state.context.prTargetBranch, path, workingDir),
+  );
+  const blocking = deps.filterItems(inRepo, minSeverity);
   // A verdict that approves the work while listing findings at or above the
   // blocking threshold is contradictory. Resolve it here instead of rejecting
   // it: the findings are real, so the step's `onFail` policy decides — `warn`
@@ -368,11 +425,12 @@ export async function verifyImplementation(
   }
   await saveVerification(state, prompt, feedback);
   console.log(`\n🔎 Verification: ${feedback.summary}`);
+  reportRemainingWork(state, repairStep, remaining);
   recordRunStage("verify", {
     startedAt,
     status: blocking.length === 0 ? "succeeded" : "failed",
     summary: feedback.summary,
-    detail: boundedVerifyDetail(feedback, blocking, commitSha),
+    detail: boundedVerifyDetail(feedback, blocking, commitSha, remaining),
   });
   if (blocking.length === 0) return;
 
@@ -384,6 +442,6 @@ export async function verifyImplementation(
   if (config.onFail === "halt") {
     return { kind: "halt", reason: failure };
   }
-  state.pendingFeedback = feedback;
+  state.pendingFeedback = { ...feedback, items: inRepo };
   return { kind: "repeat", from: repairStep, maxRepeats: maxIterations, reason: failure };
 }

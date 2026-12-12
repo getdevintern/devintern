@@ -625,7 +625,7 @@ async function repairImplementation(state: DeliveryState) {
     return { kind: "halt" as const, reason: "Implementation repair is unavailable" };
   }
   const result = await state.context.runRepair(
-    buildRepairPrompt(state.context.taskContent, feedback),
+    buildRepairPrompt(state.context.taskContent, feedback, state.briefing.remainingWork()),
     harnessRoundLabel("verify fix", currentAgentRound(state, "verify")),
   );
   if (result.kind === "halted") {

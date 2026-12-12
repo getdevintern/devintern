@@ -3,6 +3,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { UsageLimitError } from "@devintern/agent-harness";
 import { captureError } from "@devintern/utils";
+import { readPublishedBranch } from "../agent/run-harness-git";
 import { GitHubReviewsClient } from "../code-host/github/reviews";
 import { beginRun, endRun } from "../state/run-recorder";
 import { failureFromError } from "../state/run-outcome";
@@ -630,6 +631,9 @@ async function processOpenPrReviewAsync(
     // Format prompt for Agent
     const prompt = formatReviewPrompt(feedback);
 
+    // Recorded before the agent can rebase or amend the PR branch.
+    const lease = await readPublishedBranch({ cwd: worktreePath });
+
     // Run Agent to address the feedback
     console.log("🤖 Running Agent to address review feedback...");
     const agentResult = await runAgentWithPromptFile(prompt, prNumber, worktreePath);
@@ -670,6 +674,7 @@ async function processOpenPrReviewAsync(
       executablePath,
       maxTurns,
       hookRetries,
+      lease,
     };
 
     // Verify Agent didn't switch branches during execution (e.g., checking out main for comparison)

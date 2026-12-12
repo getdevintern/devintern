@@ -1,5 +1,33 @@
 # @devintern/code Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- **An unreachable sign-in server no longer counts as signed out**: a signed-in worker with a paid license keeps running on its last successful license check for up to 72 hours when the sign-in server cannot be reached. Without such a check, it says the server is unreachable, and rechecks after 5 minutes when paused. At startup, `devintern worker` and `devintern webhook serve` stay running and check again every 5 minutes until the server answers
+
+## [2.47.0] - 2026-12-11
+
+Sign-in and confidentiality release: CLI sign-in now prints a confirmation code to type in the browser, confidential tasks keep their ticket text out of commits, PRs and pushed branches, and the dashboard demo export leaves out security-sensitive runs. Runs that stop on agent questions or the max-turns limit are escalated instead of recorded as succeeded, and verify no longer spends fix rounds on requirements that belong to another repository.
+
+### Added
+
+- **Sign-in confirmation code**: every `devintern login` method prints a short code such as `BCDF-GHJK` next to the sign-in link. If the devintern.com page asks for it, type the code from your own terminal; never enter one someone sent you. `--no-wait` prints the code (and includes it in `--json`), and re-showing the same pending sign-in shows the same code. See `docs/code/worker-setup.md`
+- **Confidential tasks**: a task labeled `confidential`, or whose title contains `[Confidential]` or `[Security]`, commits as `feat: implement KEY`, opens its PR as `[KEY] Confidential change` with no ticket text or run artifacts, and pushes an unfinished branch only when the code host confirms the repository is private. `CONFIDENTIAL_LABELS` and `CONFIDENTIAL_TITLE_TAGS` replace the defaults
+- **Dashboard: how gaps were addressed**: a task with conformance gaps or contract violations shows a "How this was addressed" block with answered and open questions and supervisor decisions, each with its reason
+- **Dashboard assistant can edit automation prompt files**: changes to an automation's `prompt_file` are submitted as a proposal you apply or discard; the next run reads the new file without a reload
+
+### Fixed
+
+- **Agent questions and max turns escalate**: a run that stops because the agent asks for input or hits the max-turns limit is recorded as escalated with that reason, and a markdown task is no longer marked Done
+- **Verify and cross-repository requirements**: requirements that belong to another repository or need a person no longer block verify or use fix rounds; they are listed as remaining work
+- **Unverified repos are polled at normal cadence**: while the relay is healthy, GitHub repos without a verified relay registration are polled every tick instead of every 30 minutes, and the worker logs which repos it polls directly
+- **Demo export leaves out security-sensitive runs** by default
+
+### Technical
+
+- Fixed a timing flake in the Markdown dependency e2e test
+
 ## [2.46.0] - 2026-12-11
 
 Bug report and conflict-resolution release: `devintern report` can flag a security issue, asks before attaching a run and sends shorter, more useful log tails. A base-sync conflict resolver now stops when its PR closes, its hook-fix prompt shows the failing lines, and its transcripts link to the run. Verify no longer blocks on requirements only PR delivery can meet.

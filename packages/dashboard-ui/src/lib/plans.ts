@@ -84,6 +84,17 @@ export interface PlanConformance {
   prUrl?: string;
 }
 
+/** The latest paired interface review of a task with one other task. */
+export interface PlanInterfaceReview {
+  /** localId of the other task. */
+  with: string;
+  verdict: "matches" | "mismatch";
+  /** The mismatch was accepted as it is. */
+  accepted?: boolean;
+  items: Array<{ producer: string; consumer: string; detail: string; evidence: string }>;
+  at: number;
+}
+
 /** The plan's final report. */
 export interface PlanReport {
   markdown: string;
@@ -111,6 +122,7 @@ export interface PlanTaskView {
   /** Plan tasks that failed or were cancelled and keep this one from starting. */
   blockedBy?: string[];
   conformance?: PlanConformance;
+  interfaces?: PlanInterfaceReview[];
   /** What the supervisor did about the review findings, oldest first. */
   decisions?: PlanTaskDecision[];
   result?: PlanTaskResult;

@@ -4,7 +4,7 @@
  * reports after a clean stop or a failed start.
  */
 
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { workerPilotSignInMessage } from "@devintern/license-check";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
@@ -55,6 +55,7 @@ import type { ServiceCommandArgs } from "../src/lib/worker/service-command";
 import { loadWorkerStartIntent, saveWorkerStartIntent } from "../src/lib/worker/start-intent";
 import {
   WORKER_CONFIG_EXIT_CODE,
+  checkLicenseWaitingForSignInServer,
   isPermanentLicenseDenial,
   permanentStartupExitCode,
 } from "../src/lib/worker/startup";
@@ -149,6 +150,15 @@ describe("permanent startup failures", () => {
   });
 
   test("sign-in and license denials are permanent; network failures are not", () => {
+    // Signed in, but the sign-in server cannot be reached.
+    expect(
+      isPermanentLicenseDenial({
+        valid: false,
+        message:
+          "Could not reach the sign-in server (fetch failed), so your license could not be checked.",
+        retryable: true,
+      }),
+    ).toBe(false);
     expect(isPermanentLicenseDenial({ valid: false, message: "x", signInRequired: true })).toBe(
       true,
     );
@@ -183,22 +193,66 @@ describe("permanent startup failures", () => {
   });
 });
 
-describe("startup guard (real process exits)", () => {
+/** Run `body` in a real process with the startup module imported as `startup`. */
+async function runStartupScript(
+  dir: string,
+  body: string,
+  env: Record<string, string> = {},
+): Promise<number> {
   const startupModule = join(import.meta.dir, "../src/lib/worker/startup.ts");
+  const script = join(dir, "guard.ts");
+  writeFileSync(
+    script,
+    `import * as startup from ${JSON.stringify(startupModule)};\nconst dir = ${JSON.stringify(dir)};\n${body}\n`,
+  );
+  const child = Bun.spawn([process.execPath, script], {
+    env: { ...process.env, ...env },
+    stdout: "ignore",
+    stderr: "ignore",
+  });
+  return child.exited;
+}
 
-  async function runScript(body: string, env: Record<string, string> = {}): Promise<number> {
-    const script = join(workspaceDir, "guard.ts");
-    writeFileSync(
-      script,
-      `import * as startup from ${JSON.stringify(startupModule)};\nconst dir = ${JSON.stringify(workspaceDir)};\n${body}\n`,
+describe("startup license check with an unreachable sign-in server", () => {
+  test("waits past systemd's start limit until the server answers", async () => {
+    const warnSpy = spyOn(console, "warn").mockImplementation(() => {});
+    const listeners = process.listenerCount("SIGTERM");
+    const delays: number[] = [];
+    let attempts = 0;
+    const result = await checkLicenseWaitingForSignInServer(
+      async () => ({ message: "x", authUnavailable: ++attempts <= 10 }),
+      async (ms) => {
+        delays.push(ms);
+      },
     );
-    const child = Bun.spawn([process.execPath, script], {
-      env: { ...process.env, ...env },
-      stdout: "ignore",
-      stderr: "ignore",
+    warnSpy.mockRestore();
+    expect(result.authUnavailable).toBe(false);
+    expect(delays).toEqual(Array(10).fill(5 * 60 * 1000));
+    expect(process.listenerCount("SIGTERM")).toBe(listeners);
+  });
+
+  test("returns any other result at once", async () => {
+    let attempts = 0;
+    await checkLicenseWaitingForSignInServer(async () => {
+      attempts++;
+      return { message: "License key is invalid or revoked." };
     });
-    return child.exited;
-  }
+    expect(attempts).toBe(1);
+  });
+
+  test.each(["SIGTERM", "SIGINT"])("%s during the wait exits 0 as a clean stop", async (signal) => {
+    const code = await runStartupScript(
+      workspaceDir,
+      `startup.armWorkerStartupGuard(dir);\nsetTimeout(() => process.kill(process.pid, "${signal}"), 50);\nawait startup.checkLicenseWaitingForSignInServer(async () => ({ message: "x", authUnavailable: true }));`,
+    );
+    expect(code).toBe(0);
+    expect(readWorkerLifecycle(workspaceDir)).toMatchObject({ state: "stopped", exitCode: 0 });
+  });
+});
+
+describe("startup guard (real process exits)", () => {
+  const runScript = (body: string, env: Record<string, string> = {}) =>
+    runStartupScript(workspaceDir, body, env);
 
   test("an exit before the worker started records the last error lines", async () => {
     const code = await runScript(
