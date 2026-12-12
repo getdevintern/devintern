@@ -26,8 +26,16 @@
  *   `--skip-git-repo-check` are accepted on both.
  * - `mcpServers` → `-c mcp_servers.<name>.command=…` / `.args=[…]`
  *   overrides (values are TOML; JSON strings and string arrays are valid
- *   TOML). Server `env` is rejected by `assertRunFeaturesSupported`: as a
- *   `-c` override its values (often tokens) would show in the process list.
+ *   TOML). The user's own `config.toml` servers keep loading. Server `env`
+ *   never goes on the command line (its values are often tokens): the
+ *   override is `env_vars=["NAME"]`, which makes Codex forward those
+ *   variables from its own environment, and `buildEnv` puts the values there.
+ *   A server's `allowedTools` list becomes `enabled_tools=[…]` (tools not
+ *   listed are not exposed to the model) and sets
+ *   `default_tools_approval_mode="approve"`, so listed tools run unattended.
+ *   Verified against Codex 0.175: `mcp list` accepts these keys, and a key an
+ *   older Codex does not know is rejected at startup ("unknown configuration
+ *   field"), so an old CLI fails the run instead of dropping the allow-list.
  *
  * `readonlyModeAllowsInjectedMcpTools` is unset (it is not needed for the
  * dashboard assistant, which runs in the default mode inside the agent sandbox):
@@ -134,12 +142,12 @@ export function buildCodexEffortArgs(effort: AgentEffort): string[] {
 
 /**
  * Build Codex `-c mcp_servers.<name>.*` overrides for injected MCP servers.
- * Server names are validated by `assertRunFeaturesSupported` (bare TOML keys),
- * which also rejects `env` so secrets never reach the command line.
+ * Server names are validated by `assertRunFeaturesSupported` (bare TOML keys).
+ * `env` appears only as variable names (`env_vars`); the values travel in the
+ * process environment, see {@link buildCodexMcpEnv}.
  *
  * @param servers - Servers keyed by name.
  * @returns Config-override args appended to `codex exec`.
- * @throws {Error} when a server sets `env` (defense in depth).
  */
 export function buildCodexMcpArgs(servers: Readonly<Record<string, McpServerConfig>>): string[] {
   const args: string[] = [];
@@ -147,11 +155,43 @@ export function buildCodexMcpArgs(servers: Readonly<Record<string, McpServerConf
     const key = `mcp_servers.${name}`;
     args.push("-c", `${key}.command=${JSON.stringify(server.command)}`);
     args.push("-c", `${key}.args=${JSON.stringify(server.args)}`);
-    if (Object.keys(server.env ?? {}).length > 0) {
-      throw new Error(`Codex cannot take MCP server "${name}" env without exposing it in argv`);
+    const envNames = Object.keys(server.env ?? {});
+    if (envNames.length > 0) {
+      args.push("-c", `${key}.env_vars=${JSON.stringify(envNames)}`);
+    }
+    if (server.allowedTools !== undefined) {
+      if (server.allowedTools !== "all") {
+        args.push("-c", `${key}.enabled_tools=${JSON.stringify(server.allowedTools)}`);
+      }
+      args.push("-c", `${key}.default_tools_approval_mode="approve"`);
     }
   }
   return args;
+}
+
+/**
+ * Environment overlay carrying the values of injected servers' `env`, which
+ * Codex forwards by name (`env_vars`).
+ *
+ * @param servers - Servers keyed by name.
+ * @returns The variables, or `undefined` when no server sets any.
+ * @throws {Error} when two servers need different values under one name.
+ */
+function buildCodexMcpEnv(
+  servers: Readonly<Record<string, McpServerConfig>>,
+): Record<string, string> | undefined {
+  const env: Record<string, string> = {};
+  for (const [name, server] of Object.entries(servers)) {
+    for (const [key, value] of Object.entries(server.env ?? {})) {
+      if (key in env && env[key] !== value) {
+        throw new Error(
+          `Codex forwards MCP env by name, but MCP server "${name}" needs a different ${key} than another server.`,
+        );
+      }
+      env[key] = value;
+    }
+  }
+  return Object.keys(env).length > 0 ? env : undefined;
 }
 
 export class CodexHarness implements AgentHarness {
@@ -179,9 +219,18 @@ export class CodexHarness implements AgentHarness {
   readonly supportsStreamEvents = true;
   readonly supportsResume = true;
   readonly supportsMcpConfig = true;
+  /** `enabled_tools`; see the module comment. */
+  readonly supportsMcpToolAllowList = true;
+  /** `env_vars` names plus {@link buildEnv}; see the module comment. */
+  readonly mcpEnvViaProcessEnv = true;
 
   createStreamParser(sink: AgentStreamParserSink): AgentStreamLineParser {
     return createCodexStreamParser(sink);
+  }
+
+  /** Values of injected MCP servers' `env`, forwarded by name (`env_vars`). */
+  buildEnv(options: AgentRunOptions): Record<string, string> | undefined {
+    return options.mcpServers ? buildCodexMcpEnv(options.mcpServers) : undefined;
   }
 
   /**

@@ -124,6 +124,12 @@ export interface AgentRunOptions {
    * Where the CLI allows it, the user's own MCP servers are not loaded.
    */
   mcpServers?: Readonly<Record<string, McpServerConfig>>;
+  /**
+   * Keep the user's own MCP servers loaded next to {@link mcpServers}. Off by
+   * default (an injected set replaces them where the CLI allows it); worker
+   * runs turn it on so servers a run could use before keep working.
+   */
+  keepUserMcpServers?: boolean;
   /** Called with each stdout chunk as the agent runs (for live output streaming). */
   onStdout?: (chunk: string) => void;
   /** Called with each stderr chunk as the agent runs (for live status updates). */
@@ -135,6 +141,13 @@ export interface McpServerConfig {
   command: string;
   args: string[];
   env?: Record<string, string>;
+  /**
+   * Tools of this server the agent may call, by the server's own tool names
+   * (`get_design_context`), or `"all"` to allow every tool. A list needs
+   * `AgentHarness.supportsMcpToolAllowList` (runs fail closed otherwise) and
+   * must not be empty. Left unset, the harness applies no per-server rule.
+   */
+  allowedTools?: readonly string[] | "all";
 }
 
 /** Token counts reported by the agent CLI at the end of a turn. */
@@ -343,6 +356,17 @@ export interface AgentHarness {
   readonly supportsResume?: boolean;
   /** Whether {@link AgentRunOptions.mcpServers} is supported. */
   readonly supportsMcpConfig?: boolean;
+  /**
+   * Whether the CLI enforces {@link McpServerConfig.allowedTools}: tools of an
+   * injected server that are not listed cannot be called.
+   */
+  readonly supportsMcpToolAllowList?: boolean;
+  /**
+   * Whether server `env` values reach the MCP server through the agent
+   * process's own environment ({@link AgentHarness.buildEnv}) instead of the
+   * command line, for CLIs that take no config file.
+   */
+  readonly mcpEnvViaProcessEnv?: boolean;
   /**
    * For CLIs that read injected MCP servers from a file: render the file
    * contents. The invocation builder writes it to a private temp file, passes

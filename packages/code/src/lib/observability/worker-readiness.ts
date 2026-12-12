@@ -65,6 +65,7 @@ import { defaultCheckHarness, harnessEnvScopes } from "./harness-readiness";
 import type { HarnessEnvScope } from "./harness-readiness";
 import { notificationDoctorCheck } from "../notifications/delivery/doctor";
 import { gitCommitIdentityCheck } from "./git-identity-readiness";
+import { workerMcpCheck } from "./worker-mcp-readiness";
 import { isAutomationsOnly } from "../workspace/worker-mode";
 import { workSourcesCheck } from "./work-sources-readiness";
 import { relayReadinessCheck } from "./relay-readiness";
@@ -880,6 +881,10 @@ export async function collectWorkerDoctorChecks(
       });
     }
   }
+
+  // 6a. Extra MCP servers for worker runs (config + env only; runs under --offline too)
+  const mcpCheck = config ? workerMcpCheck(config, scopes) : undefined;
+  if (mcpCheck) checks.push(mcpCheck);
 
   // 6b. Relay pairing (local state only; runs under --offline too)
   checks.push(relayReadinessCheck(workspaceDir, config));
