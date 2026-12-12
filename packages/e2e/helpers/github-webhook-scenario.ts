@@ -17,6 +17,8 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { delimiter, join } from "node:path";
 import { FAKE_GITHUB_LOGIN } from "../providers/fake-github-pulls";
 import { GitHubStandaloneScenario } from "./github-standalone-scenario";
+import { AGENT_BRANCH, BASE_BRANCH } from "./gitlab-webhook-scenario";
+import { checkedCommand } from "./process";
 import { WebhookServerFixture } from "./webhook-server";
 
 const WAIT_TIMEOUT_MS = 90_000;
@@ -52,11 +54,24 @@ export class GitHubWebhookScenario {
     return this.standalone.github;
   }
 
-  /** Seed everything, then start `webhook serve` with the review queue live. */
-  async open(): Promise<void> {
+  /**
+   * Seed everything, then start `webhook serve` with the review queue live.
+   * `prBranch` serves PR #7 from a new branch at the agent branch's head
+   * instead; `env` is added to the server environment.
+   */
+  async open(options: { prBranch?: string; env?: Record<string, string> } = {}): Promise<void> {
     const s = this.standalone;
     await s.open();
     s.github.userType = "Bot";
+    if (options.prBranch) {
+      await checkedCommand(
+        [s.gitBin, "--git-dir", s.remote, "branch", options.prBranch, AGENT_BRANCH],
+        s.root,
+        s.env,
+      );
+      s.github.servePull(options.prBranch, BASE_BRANCH);
+    }
+    Object.assign(s.env, options.env);
     this.installGitLog();
     this.server = await WebhookServerFixture.start({
       root: s.root,
@@ -233,6 +248,19 @@ export class GitHubWebhookScenario {
       ).map((row) => row.status);
     } catch {
       return [];
+    } finally {
+      db.close();
+    }
+  }
+
+  /** Run records the server wrote, oldest first. */
+  runs(): Array<{ status: string; outcome_reason: string | null; failure_stage: string | null }> {
+    const db = new Database(this.server.queueDbPath, { readonly: true });
+    try {
+      db.run("PRAGMA busy_timeout = 5000");
+      return db
+        .query("SELECT status, outcome_reason, failure_stage FROM runs ORDER BY id")
+        .all() as ReturnType<GitHubWebhookScenario["runs"]>;
     } finally {
       db.close();
     }

@@ -103,6 +103,23 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Review `commented` without an `@mention`, `dismissed` reviews and closed or merged PRs (payload-level skips not exercised); a reviewer without write access (the fake answers `write` for everyone); a real GitHub instance.
 - Last reviewed: 2026-12-05
 
+### webhook serve: a GitHub review run that rebases or amends the PR branch replaces it with a lease
+
+- Surface: External dependency: source control / webhook delivery
+- Status: `default`
+- Evidence: `tests/local/webhook-github-review-rewrite.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: A real GitHub instance (branch protection or a server rule refusing the force push); an agent that pushes its own rewrite; the rewrite combined with a pre-push hook or auto-review; `devintern address-review`, which uses the same lease.
+- Last reviewed: 2026-12-12
+
+### webhook serve: a concurrent push to the PR branch blocks a review run's rewrite
+
+- Surface: External dependency: source control / webhook delivery
+- Status: `default`
+- Evidence: `tests/local/webhook-github-review-rewrite.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: A push that lands between the run's remote read and its lease push (only Git's lease check covers it; the test pushes while the agent runs, so the run sends a plain push that Git rejects).
+- Observed (unconfirmed intent): the run is recorded `failed` (stage `publish`, "Failed to publish review changes") and nothing is posted to the PR, no comment or reaction; the delivery is marked processed and the queue row removed, so the review is not retried. The reviewer only learns of it from the worker's logs or run records.
+- Last reviewed: 2026-12-12
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -324,3 +341,34 @@ fixed quiet period afterwards. The webhook secret and token are random per run,
 and the test asserts neither appears in server output, raw or URL-encoded.
 Everything lives under one temporary root; `afterEach` stops the server and the
 fake and removes it, even after a failed assertion.
+
+### GitHub review runs that rewrite the PR branch
+
+`tests/local/webhook-github-review-rewrite.test.ts` uses the scenario above
+with PR #7 on `feature/e2e-greeting`, because only `feature/` branches may be
+rewritten. It needs only the built CLI and runs in the default offline suite:
+
+```sh
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test
+```
+
+- Amend (`E2E_REVIEW_AMEND` in the inline comment): the agent amends the head
+  commit. The bare remote's PR branch points at a new commit with the same
+  parent, the old head is no longer in its history, and the only logged push is
+  `push --force-with-lease=refs/heads/<branch>:<start sha> origin
+HEAD:refs/heads/<branch>`. The run is recorded `succeeded` and the comment
+  gets its `hooray` reaction (the usual answer; no reply text is posted).
+- Rebase (`E2E_REVIEW_REBASE`): the base branch gains a commit first. The agent
+  rebases onto it and leaves the review edit for the CLI to commit. The same
+  lease push and success checks apply, and the new head contains the new base
+  commit.
+- Concurrent push: the agent waits on `E2E_AGENT_GATE` while the test pushes a
+  second commit to the PR branch from a throwaway clone, then amends. The remote
+  branch stays at that commit, the only push is a plain one that Git rejects as
+  non-fast-forward, the run is recorded `failed`, nothing is written to GitHub,
+  and the delivery settles.
+
+The token is checked absent from server output, raw and URL-encoded, as is the
+webhook secret. `afterEach` stops the server and fake and removes the temporary
+root and the gate directory, even after a failed assertion.

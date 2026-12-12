@@ -249,20 +249,21 @@ export function isAncestor(
 }
 
 /**
- * Push one commit adding `path` on top of the agent branch, through a
- * throwaway clone of the bare remote, so the MR head the fake forge reports
- * moves on. Leaves `src/greeting.ts` alone, so conflict and CI-repair runs
+ * Push one commit adding `path` on top of the agent branch (or `branch`),
+ * through a throwaway clone of the bare remote, so the MR head the fake forge
+ * reports moves on. Leaves `src/greeting.ts` alone, so conflict and CI-repair runs
  * still apply to the new head. Returns the new head SHA.
  */
 export async function advanceAgentBranch(
   scenario: Pick<Scenario, "root" | "remote" | "gitBin">,
   path: string,
+  branch: string = AGENT_BRANCH,
 ): Promise<string> {
   const env = isolatedEnvironment(scenario.root);
   const clone = mkdtempSync(join(scenario.root, "advance-"));
   try {
     await checkedCommand(
-      [scenario.gitBin, "clone", "--quiet", "--branch", AGENT_BRANCH, scenario.remote, clone],
+      [scenario.gitBin, "clone", "--quiet", "--branch", branch, scenario.remote, clone],
       scenario.root,
       env,
     );
@@ -270,11 +271,11 @@ export async function advanceAgentBranch(
     const git = (...args: string[]) => checkedCommand([scenario.gitBin, ...args], clone, env);
     await git("add", path);
     await git("-c", "commit.gpgsign=false", "commit", "--quiet", "-m", `Advance ${path}`);
-    await git("push", "--quiet", "origin", AGENT_BRANCH);
+    await git("push", "--quiet", "origin", branch);
   } finally {
     rmSync(clone, { recursive: true, force: true });
   }
-  return revParse(scenario.gitBin, scenario.remote, AGENT_BRANCH);
+  return revParse(scenario.gitBin, scenario.remote, branch);
 }
 
 /** `true` when `head` merges into `base` without conflicts. */
