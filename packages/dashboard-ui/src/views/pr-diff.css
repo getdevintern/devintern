@@ -47,8 +47,78 @@
   scroll-margin-top: 80px;
 }
 
-.prd-file-head[aria-expanded="true"] {
+.prd-file-bar {
+  display: flex;
+  align-items: stretch;
+}
+
+.prd-file-bar[data-open="true"] {
   border-bottom: 1px solid var(--border);
+}
+
+.prd-file-head {
+  min-width: 0;
+  flex: 1;
+}
+
+.prd-viewed {
+  display: flex;
+  flex: none;
+  cursor: pointer;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  font-size: 0.75rem;
+}
+
+.prd-viewed:hover {
+  background: var(--hover);
+}
+
+/* Description and comments, above the diff. Long ones scroll inside the panel. */
+.prd-panel {
+  margin-bottom: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+}
+
+.prd-panel summary {
+  cursor: pointer;
+  padding: 6px 12px;
+  font-size: 0.8125rem;
+  font-weight: 500;
+}
+
+.prd-panel[open] summary {
+  border-bottom: 1px solid var(--border);
+}
+
+.prd-panel-body {
+  max-height: 24rem;
+  overflow: auto;
+  padding: 8px 12px;
+  overflow-wrap: anywhere;
+  font-size: 0.8125rem;
+}
+
+.prd-comment + .prd-comment {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.prd-comment-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  margin-bottom: 2px;
+  font-size: 0.75rem;
+}
+
+.prd-comment-location {
+  font-family: var(--font-mono, ui-monospace, monospace);
 }
 
 .prd-path {

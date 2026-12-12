@@ -34,6 +34,7 @@ import { handleOverview } from "./lib/observability/dashboard-overview";
 import {
   DIFF_ROUTE_IDLE_TIMEOUT_SECONDS,
   handleAgentPrDiff,
+  handleAgentPrDiscussion,
 } from "./lib/observability/dashboard-pr-diff";
 import { routeRunSuggestions } from "./lib/observability/dashboard-run-suggestions";
 import { DashboardPlans } from "./lib/observability/dashboard-plans";
@@ -279,7 +280,7 @@ async function runAutomationForProposal(
 
 /**
  * `GET /api/tasks/options`, `GET /api/tasks/:key`, `GET /api/runs/:id/suggestions`
- * and `GET /api/agent-prs/diff` (kept out of the server's route body).
+ * and `GET /api/agent-prs/{diff,discussion}` (kept out of the server's route body).
  */
 async function readLeafRoute(
   data: DashboardData,
@@ -287,10 +288,12 @@ async function readLeafRoute(
   params: URLSearchParams,
   setIdleTimeout: (seconds: number) => void,
 ): Promise<ApiResponse | null> {
-  if (pathname === "/api/agent-prs/diff") {
-    // Reading a diff waits on the code host, past Bun's 10s default.
+  if (pathname === "/api/agent-prs/diff" || pathname === "/api/agent-prs/discussion") {
+    // Both wait on the code host, past Bun's 10s default.
     setIdleTimeout(DIFF_ROUTE_IDLE_TIMEOUT_SECONDS);
-    return handleAgentPrDiff(data, params);
+    return pathname.endsWith("/diff")
+      ? handleAgentPrDiff(data, params)
+      : handleAgentPrDiscussion(data, params);
   }
   if (pathname === "/api/tasks/options") return handleTaskOptions();
   const detail = /^\/api\/tasks\/([^/]+)$/.exec(pathname);

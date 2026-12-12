@@ -9,8 +9,16 @@ import {
   MAX_DIFF_FILES,
   MAX_DIFF_FILE_BYTES,
 } from "../src/lib/code-host/change-diff";
+import {
+  MAX_COMMENTS,
+  MAX_COMMENT_CHARS,
+  MAX_DESCRIPTION_CHARS,
+} from "../src/lib/code-host/change-discussion";
 import { defaultDashboardAccessSettings } from "../src/lib/observability/dashboard-access";
-import type { AgentPrDiffResponse } from "../src/lib/observability/dashboard-pr-diff";
+import type {
+  AgentPrDiffResponse,
+  AgentPrDiscussionResponse,
+} from "../src/lib/observability/dashboard-pr-diff";
 import { WorkerState } from "../src/lib/state/worker-state";
 
 const GITHUB_TOKEN = "ghp_secretRepoToken";
@@ -403,5 +411,221 @@ describe("GET /api/agent-prs/diff", () => {
       `Bearer ${BITBUCKET_TOKEN}`,
       `Bearer ${BITBUCKET_TOKEN}`,
     ]);
+  });
+});
+
+describe("GET /api/agent-prs/discussion", () => {
+  async function getDiscussion(query: string) {
+    const response = await fetch(
+      `http://127.0.0.1:${server.port}/api/agent-prs/discussion?${query}`,
+    );
+    const text = await response.text();
+    return {
+      status: response.status,
+      text,
+      body: JSON.parse(text) as AgentPrDiscussionResponse & { error?: string },
+    };
+  }
+
+  function discussion(body: AgentPrDiscussionResponse) {
+    if (!body.available) throw new Error(`discussion unavailable: ${body.reason}`);
+    return body;
+  }
+
+  const at = (minute: number) => `2026-01-01T00:${String(minute).padStart(2, "0")}:00Z`;
+  const user = { login: "rev" };
+
+  function githubDiscussionHost(parts: {
+    body?: string | null;
+    comments?: unknown[];
+    reviews?: unknown[];
+    lines?: unknown[];
+    more?: boolean;
+  }): HostHandler {
+    return (url) => {
+      const path = url.pathname.replace("/repos/acme/backend", "");
+      if (path === "/pulls/7") return Response.json({ body: parts.body ?? null });
+      const list =
+        path === "/issues/7/comments"
+          ? parts.comments
+          : path === "/pulls/7/reviews"
+            ? parts.reviews
+            : parts.lines;
+      return Response.json(list ?? [], {
+        headers: parts.more ? { link: '<https://api.github.com/next>; rel="next"' } : {},
+      });
+    };
+  }
+
+  test("GitHub: description, conversation, review summaries and line comments", async () => {
+    host = githubDiscussionHost({
+      body: "What this does",
+      comments: [{ id: 1, user, body: "general", created_at: at(3) }],
+      reviews: [
+        { id: 2, user, body: "", state: "APPROVED", submitted_at: at(4) },
+        { id: 3, user, body: "", state: "COMMENTED", submitted_at: at(1) },
+        { id: 4, user, body: "my draft", state: "PENDING" },
+      ],
+      lines: [
+        { id: 5, user, body: "here", created_at: at(2), path: "a.ts", line: 4 },
+        { id: 6, user: null, body: "old", created_at: at(5), path: "a.ts", original_line: 9 },
+      ],
+    });
+
+    const { status, body, text } = await getDiscussion(GITHUB_QUERY);
+
+    expect(status).toBe(200);
+    const read = discussion(body);
+    expect(read.description).toBe("What this does");
+    expect(read.errors).toEqual([]);
+    expect(read.commentsTruncated).toBe(false);
+    expect(read.comments.map((c) => c.id)).toEqual([
+      "inline-5",
+      "conversation-1",
+      "review-2",
+      "inline-6",
+    ]);
+    expect(read.comments[0]).toMatchObject({ kind: "inline", path: "a.ts", line: 4 });
+    expect(read.comments[2]).toMatchObject({ reviewState: "approved", author: "rev" });
+    expect(read.comments[3]).toMatchObject({ author: "unknown", line: 9, outdated: true });
+    expect(text).not.toContain(GITHUB_TOKEN);
+  });
+
+  test("bounds bodies and counts, and says when it did", async () => {
+    host = githubDiscussionHost({
+      body: "d".repeat(MAX_DESCRIPTION_CHARS + 1),
+      comments: Array.from({ length: MAX_COMMENTS + 1 }, (_, id) => ({
+        id,
+        user,
+        body: id === 0 ? "x".repeat(MAX_COMMENT_CHARS + 1) : "ok",
+        created_at: at(0),
+      })),
+    });
+
+    const read = discussion((await getDiscussion(GITHUB_QUERY)).body);
+
+    expect(read.description).toHaveLength(MAX_DESCRIPTION_CHARS);
+    expect(read.descriptionTruncated).toBe(true);
+    expect(read.comments).toHaveLength(MAX_COMMENTS);
+    expect(read.commentsTruncated).toBe(true);
+    expect(read.comments[0]?.body).toHaveLength(MAX_COMMENT_CHARS);
+    expect(read.comments[0]?.bodyTruncated).toBe(true);
+  });
+
+  test("stops after the page limit and reports more comments", async () => {
+    host = githubDiscussionHost({ more: true });
+
+    const read = discussion((await getDiscussion(GITHUB_QUERY)).body);
+
+    expect(read.commentsTruncated).toBe(true);
+    expect(hostRequests.filter((r) => r.url.includes("/issues/7/comments"))).toHaveLength(3);
+  });
+
+  test("keeps what it could read, without the token or the host's body", async () => {
+    const ok = githubDiscussionHost({ body: "Still here" });
+    host = (url, init) =>
+      url.pathname.endsWith("/reviews")
+        ? new Response(`nope ${GITHUB_TOKEN}`, { status: 403 })
+        : ok(url, init);
+
+    const { status, body, text } = await getDiscussion(GITHUB_QUERY);
+
+    expect(status).toBe(200);
+    expect(discussion(body).description).toBe("Still here");
+    expect(discussion(body).errors).toEqual([
+      "Reviews: GitHub answered 403: the token lacks access, or the rate limit is exhausted.",
+    ]);
+    expect(text).not.toContain(GITHUB_TOKEN);
+  });
+
+  test("GitLab: notes without system or internal ones, across pages", async () => {
+    const note = (id: number, extra: Record<string, unknown> = {}) => ({
+      id,
+      body: `note ${id}`,
+      author: { username: "rev" },
+      created_at: at(id),
+      system: false,
+      ...extra,
+    });
+    host = (url) => {
+      if (!url.pathname.endsWith("/discussions")) return Response.json({ description: "MR text" });
+      return url.searchParams.get("page") === "1"
+        ? Response.json(
+            [{ notes: [note(1), note(2, { system: true }), note(3, { internal: true })] }],
+            { headers: { "x-next-page": "2" } },
+          )
+        : Response.json([{ notes: [note(4, { position: { new_path: "a.rb", new_line: 3 } })] }]);
+    };
+
+    const read = discussion((await getDiscussion("provider=gitlab&repo=acme/web&number=8")).body);
+
+    expect(read.description).toBe("MR text");
+    expect(read.comments.map((c) => [c.id, c.kind])).toEqual([
+      ["note-1", "conversation"],
+      ["note-4", "inline"],
+    ]);
+    expect(read.comments[1]).toMatchObject({ path: "a.rb", line: 3 });
+    expect(hostRequests[0]?.headers.get("private-token")).toBe(GITLAB_TOKEN);
+  });
+
+  test("Bitbucket: comments without deleted or draft ones", async () => {
+    const comment = (id: number, extra: Record<string, unknown> = {}) => ({
+      id,
+      content: { raw: `c${id}` },
+      user: { display_name: "Rev" },
+      created_on: at(id),
+      ...extra,
+    });
+    host = (url) =>
+      url.pathname.endsWith("/comments")
+        ? Response.json({
+            next: "https://evil.example/steal",
+            values: [
+              comment(1),
+              comment(2, { deleted: true }),
+              comment(3, { pending: true }),
+              comment(4, { inline: { path: "a.py", to: null, from: 7 } }),
+            ],
+          })
+        : Response.json({ description: "BB text" });
+
+    const read = discussion(
+      (await getDiscussion("provider=bitbucket&repo=acme/legacy&number=9")).body,
+    );
+
+    expect(read.description).toBe("BB text");
+    expect(read.comments.map((c) => c.id)).toEqual(["comment-1", "comment-4"]);
+    expect(read.comments[1]).toMatchObject({ kind: "inline", path: "a.py", line: 7 });
+    expect(hostRequests.every((r) => r.url.startsWith("https://api.bitbucket.org/"))).toBe(true);
+  });
+
+  test("an expired deadline is reported as a timeout for the part it stopped", async () => {
+    const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+    const timeout = spyOn(AbortSignal, "timeout").mockImplementation(() => realTimeout(50));
+    const ok = githubDiscussionHost({ body: "Fast part" });
+    host = (url, init) => {
+      if (!url.pathname.endsWith("/reviews")) return ok(url, init);
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            init!.signal!.addEventListener("abort", () => controller.error(init!.signal!.reason));
+          },
+        }),
+      );
+    };
+
+    const read = discussion((await getDiscussion(GITHUB_QUERY)).body);
+    timeout.mockRestore();
+
+    expect(read.description).toBe("Fast part");
+    expect(read.errors).toEqual(["Reviews: GitHub did not answer in time."]);
+  });
+
+  test("an unknown PR is 404 and missing credentials are unavailable", async () => {
+    expect((await getDiscussion("provider=github&repo=evil/repo&number=7")).status).toBe(404);
+    expect(hostRequests).toEqual([]);
+
+    writeFileSync(join(dir, "workspace.toml"), "");
+    expect((await getDiscussion(GITHUB_QUERY)).body).toMatchObject({ available: false });
   });
 });
