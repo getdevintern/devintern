@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { FORWARDED_OUTPUT_ENV } from "../src/lib/observability/child-output";
 import { RUN_ID_ENV, RUN_OUTPUTS_ENV } from "../src/lib/state/run-outputs";
 import { MAX_CONCURRENCY_PER_REPO_ENV } from "../src/lib/utils/review-worktree";
 import { stripWorkerInjectedEnv, WORKER_INJECTED_ENV_VARS } from "./setup/worker-env";
@@ -34,6 +35,15 @@ describe("stripWorkerInjectedEnv", () => {
     const env: NodeJS.ProcessEnv = { [MAX_CONCURRENCY_PER_REPO_ENV]: "8" };
     stripWorkerInjectedEnv(env);
     expect(env[MAX_CONCURRENCY_PER_REPO_ENV]).toBeUndefined();
+  });
+
+  test("strips the forwarded-output marker that silences agent echo", () => {
+    // Regression: agent-process tests failed inside worker runs, which
+    // inherit DEVINTERN_FORWARDED_OUTPUT=1.
+    expect(WORKER_INJECTED_ENV_VARS).toContain(FORWARDED_OUTPUT_ENV);
+    const env: NodeJS.ProcessEnv = { [FORWARDED_OUTPUT_ENV]: "1" };
+    stripWorkerInjectedEnv(env);
+    expect(env[FORWARDED_OUTPUT_ENV]).toBeUndefined();
   });
 
   test("drops worker state but keeps unrelated and pinned variables", () => {

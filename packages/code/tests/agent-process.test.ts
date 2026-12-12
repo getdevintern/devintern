@@ -112,8 +112,11 @@ describe("runAgentProcess", () => {
     let errWrites: string[];
     let realOut: typeof process.stdout.write;
     let realErr: typeof process.stderr.write;
+    let realMarker: string | undefined;
 
     beforeEach(() => {
+      realMarker = process.env.DEVINTERN_FORWARDED_OUTPUT;
+      delete process.env.DEVINTERN_FORWARDED_OUTPUT;
       outWrites = [];
       errWrites = [];
       realOut = process.stdout.write;
@@ -124,7 +127,8 @@ describe("runAgentProcess", () => {
     afterEach(() => {
       process.stdout.write = realOut;
       process.stderr.write = realErr;
-      delete process.env.DEVINTERN_FORWARDED_OUTPUT;
+      if (realMarker === undefined) delete process.env.DEVINTERN_FORWARDED_OUTPUT;
+      else process.env.DEVINTERN_FORWARDED_OUTPUT = realMarker;
     });
 
     async function runEcho(withSink: boolean) {
