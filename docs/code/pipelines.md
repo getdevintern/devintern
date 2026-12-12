@@ -106,7 +106,7 @@ A relative `prompt` is used as a file path if that file exists next to the decla
 
 If the agent cannot produce a valid verdict after one retry, the task is marked incomplete before anything is pushed. With `--no-git`, `verify` is skipped because there is no committed diff.
 
-The prompt sent and the parsed verdict are saved as `verify-prompt.txt` and `verify-feedback.json` in the task output directory (default `/tmp/devintern-tasks/<task-key>`), and as the `verification-prompt` and `verification` [artifacts](./artifacts.md) in the dashboard.
+The prompt sent and the parsed verdict are saved as `verify-prompt.txt` and `verify-feedback.json` in the task output directory (default `<tmpdir>/devintern-tasks-<uid>/<task-key>`), and as the `verification-prompt` and `verification` [artifacts](./artifacts.md) in the dashboard.
 
 ### Deterministic checks vs agent verification
 

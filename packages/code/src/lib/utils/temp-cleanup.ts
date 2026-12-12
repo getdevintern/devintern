@@ -28,8 +28,11 @@ export const DEFAULT_STALE_TEMP_MAX_AGE_MS = 24 * 60 * 60 * 1000;
  */
 const PROTECTED_NAMES = new Set(["devintern-tasks", "devintern-prompts", "devintern-webhooks"]);
 
+/** Per-user variants (`<name>-<uid>`) of the long-lived dirs above. */
+const PROTECTED_PREFIXES_PER_USER = ["devintern-tasks-", "devintern-prompts-"];
+
 /** Review worktree roots (`devintern-review-*`) are managed by their leases. */
-const PROTECTED_PREFIXES = ["devintern-review-"];
+const PROTECTED_PREFIXES = ["devintern-review-", ...PROTECTED_PREFIXES_PER_USER];
 
 export interface StaleTempSweepOptions {
   /** Directory to scan; defaults to the OS tmpdir. */

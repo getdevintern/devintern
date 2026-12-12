@@ -1,4 +1,7 @@
 import type { ResolvedHarness } from "@devintern/agent-harness";
+import { mkdtempSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
 import { GitHubAppAuth } from "../code-host/github/app-auth";
 import { WorkerState } from "../state/worker-state";
 import { Utils } from "../utils";
@@ -103,7 +106,7 @@ export async function runTriggeredAutoReview(params: {
   console.log(`\n🔄 Auto-review trigger detected: "${reviewBody?.trim()}"`);
   console.log("   Skipping normal review flow, running auto-review loop directly...");
 
-  const autoReviewOutputDir = `/tmp/devintern-auto-review-${prNumber}`;
+  const autoReviewOutputDir = mkdtempSync(join(tmpdir(), `devintern-auto-review-${prNumber}-`));
   const { harness: reviewHarness, path: reviewPath } = resolveActiveHarness();
   try {
     const autoReviewResult = await runAutoReviewLoop({
@@ -293,7 +296,7 @@ export async function runAutoReviewBeforePush(
   }
 
   console.log("\n🔄 Running auto-review loop (without pushing)...");
-  const autoReviewOutputDir = `/tmp/devintern-auto-review-${ctx.prNumber}`;
+  const autoReviewOutputDir = mkdtempSync(join(tmpdir(), `devintern-auto-review-${ctx.prNumber}-`));
   const { harness: reviewHarness, path: reviewPath } = resolveActiveHarness();
   try {
     const autoReviewResult = await runAutoReviewLoop({
