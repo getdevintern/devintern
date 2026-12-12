@@ -4,7 +4,7 @@ sidebarLabel: "Dashboard"
 description: "Use when checking what the worker is doing, reading agent transcripts, diagnosing failed runs, retrying work, or delegating an ad-hoc task from the local dashboard."
 section: "Automation"
 order: 4
-dateModified: 2026-12-07
+dateModified: 2026-12-12
 ---
 
 # Worker Dashboard
@@ -17,7 +17,7 @@ The dashboard shows what the worker has been doing: current and past runs, agent
 | **Inbox**       | Notifications: what needs you, and what DevIntern changed outside itself. See [Inbox](#inbox).                 |
 | **Runs**        | Full run history, filterable by status, origin, and [outcome class](#why-a-run-did-not-succeed). Open a run to follow its stages, read each agent transcript, open the task or PR, retry, or report a problem. |
 | **Automations** | Recurring automations, estimations, and scheduled jobs, with **Run now**.                                      |
-| **Pull requests** | The agent's PRs, grouped by repository and switchable between **Open** (awaiting review, oldest first) and **Merged** (up to the 50 most recently merged, newest first), each linked to its ticket. The repository with the first PR in that order is listed first. Merges are recorded when the worker sees them, so PRs merged before this feature and PRs closed without merging are not listed. **Last activity** shows the worker's latest run on each PR (such as an auto-merge escalation or a CI fix), with its status and reason, and links to that run. **Diff** opens the changes in place; see [Read a PR diff](#read-a-pr-diff). |
+| **Pull requests** | The agent's PRs, grouped by repository and switchable between **Open** (awaiting review, oldest first) and **Merged** (up to the 50 most recently merged, newest first), each linked to its ticket. The repository with the first PR in that order is listed first. Merges are recorded when the worker sees them, so PRs merged before this feature and PRs closed without merging are not listed. **Last activity** shows the worker's latest run on each PR (such as an auto-merge escalation or a CI fix), with its status and reason, and links to that run. **Diff** opens the changes, description, and comments in place; see [Read a PR diff](#read-a-pr-diff). |
 | **Workspace**   | A read-only view of `workspace.toml`: routing, repositories, automations, credentials (key names only), and policy. |
 | **Stats**       | Success rates, durations, **PRs merged** (agent PRs whose merge time falls in the window), and **When runs happen**, a weekday × hour heatmap. Use it to move automations into quiet hours, or [share your results](#share-your-results). Success and escalation rates and the median duration exclude auto-merge decisions and runs interrupted by a worker stop or restart (the work resumes in a new run); each is shown on its own line. |
 
@@ -48,7 +48,11 @@ Below the running rows:
 
 On **Pull requests**, choose **Diff** on an open or merged PR to read its changes without leaving the dashboard. Switch between **Unified** and **Split** (narrow screens always use unified). Big files, lockfiles, and test files (`*.test.*`, `*.spec.*`, or under `test/`, `tests/`, or `__tests__/`) start collapsed. It is read-only: comment, approve, and merge on the code host.
 
-The worker reads the diff with the repository's own credentials:
+Tick **Viewed** on a file to collapse it and count it in the progress line. The mark stays in this browser only, is not synced with the code host, and is cleared when the file's diff changes. For a file shown without a diff (binary or too large), only a change in its status or line counts clears it. Only the lines near the screen are rendered, so the browser's find (Ctrl+F) does not reach the rest of a long diff.
+
+The PR's description and comments appear above the diff: conversation comments, review summaries (GitHub), and line comments with their file and line. GitLab system and internal notes are left out. Markdown is shown without raw HTML or images. If they cannot be read, the page says why and still shows the diff.
+
+The worker reads all of this with the repository's own credentials:
 
 | Host      | Needs                                                                    |
 | --------- | ------------------------------------------------------------------------ |
@@ -56,9 +60,9 @@ The worker reads the diff with the repository's own credentials:
 | GitLab    | The [GitLab code-host settings](gitlab-integration.md), including its token |
 | Bitbucket | `BITBUCKET_TOKEN`                                                        |
 
-Up to 300 files are listed, with at most 200 KB of diff per file and 2 MB per PR. The page says which files are binary, too large, or not listed. If it shows **Diff not available** or **Could not load the diff**, the message names the missing setting or the code host's response.
+Up to 300 files are listed, with at most 200 KB of diff per file and 2 MB per PR. Up to 200 comments are shown, oldest first, and very long text is cut. The page says which files are binary, too large, or not listed, and when text or comments are truncated. If it shows **Diff not available** or **Could not load the diff**, the message names the missing setting or the code host's response.
 
-Anyone with [`read` access](dashboard-access.md) to the dashboard can see these diffs, including those of private repositories.
+Anyone with [`read` access](dashboard-access.md) to the dashboard can see these diffs, descriptions, and comments, including those of private repositories.
 
 ## Inbox
 

@@ -1,5 +1,7 @@
 /**
- * `GET /api/agent-prs/diff` — the diff of one PR/MR in the agent PR registry.
+ * `GET /api/agent-prs/diff` and `GET /api/agent-prs/discussion` — the diff, and
+ * the description and comments, of one PR/MR in the agent PR registry. They are
+ * separate requests so a failure reading comments never hides the diff.
  *
  * The caller names a registry row (`provider`, `repo`, `number`, and
  * optionally `instance` to tell two hosts apart). Nothing from the request is
@@ -10,6 +12,7 @@
 
 import { GitHubReauthRequiredError } from "@devintern/task-trackers";
 
+import type { ChangeDiscussion } from "../code-host/change-discussion";
 import {
   ChangeDiffHostError,
   DIFF_READ_TIMEOUT_MS,
@@ -17,10 +20,13 @@ import {
 } from "../code-host/change-diff";
 import type { ChangeDiff } from "../code-host/change-diff";
 import { fetchBitbucketPrDiff } from "../code-host/bitbucket/pr-diff";
+import { fetchBitbucketPrDiscussion } from "../code-host/bitbucket/pr-discussion";
 import { GitHubAppAuth } from "../code-host/github/app-auth";
 import { resolveGitHubAuthForApi } from "../code-host/github/auth";
 import { fetchGitHubPrDiff } from "../code-host/github/pr-diff";
+import { fetchGitHubPrDiscussion } from "../code-host/github/pr-discussion";
 import { fetchGitLabMrDiff } from "../code-host/gitlab/mr-diff";
+import { fetchGitLabMrDiscussion } from "../code-host/gitlab/mr-discussion";
 import { parseGitLabHostAliases, parseGitRemoteUrl } from "../code-host/provider";
 import type { CodeHostProvider } from "../code-host/provider";
 import { resolveGitLabCodeHostConfig } from "../code-host/shared";
@@ -37,6 +43,11 @@ import type { ApiResponse } from "./dashboard-responses";
 export type AgentPrDiffResponse =
   | ({ available: true; prUrl: string } & ChangeDiff)
   /** The diff cannot be read with this configuration; open the PR on the host. */
+  | { available: false; prUrl: string; reason: string };
+
+/** Body of a successful `GET /api/agent-prs/discussion`. */
+export type AgentPrDiscussionResponse =
+  | ({ available: true; prUrl: string } & ChangeDiscussion)
   | { available: false; prUrl: string; reason: string };
 
 /**
@@ -130,15 +141,35 @@ async function githubToken(env: Env, repo: string): Promise<string | Unavailable
   }
 }
 
-async function readDiff(
+/** The host reads one route needs; each gets that host's credentials. */
+interface HostReaders<T> {
+  github: (...args: Parameters<typeof fetchGitHubPrDiff>) => Promise<T>;
+  gitlab: (...args: Parameters<typeof fetchGitLabMrDiff>) => Promise<T>;
+  bitbucket: (...args: Parameters<typeof fetchBitbucketPrDiff>) => Promise<T>;
+}
+
+const DIFF_READERS: HostReaders<ChangeDiff> = {
+  github: fetchGitHubPrDiff,
+  gitlab: fetchGitLabMrDiff,
+  bitbucket: fetchBitbucketPrDiff,
+};
+
+const DISCUSSION_READERS: HostReaders<ChangeDiscussion> = {
+  github: fetchGitHubPrDiscussion,
+  gitlab: fetchGitLabMrDiscussion,
+  bitbucket: fetchBitbucketPrDiscussion,
+};
+
+async function readFromHost<T>(
+  readers: HostReaders<T>,
   pr: AgentPr,
   env: Env,
   deadline: AbortSignal,
-): Promise<ChangeDiff | Unavailable> {
+): Promise<T | Unavailable> {
   if (pr.provider === "github") {
     const token = await githubToken(env, pr.projectPath);
     if (typeof token !== "string") return token;
-    return fetchGitHubPrDiff(token, pr.projectPath, pr.changeNumber, deadline);
+    return readers.github(token, pr.projectPath, pr.changeNumber, deadline);
   }
   if (pr.provider === "gitlab") {
     // Also refuses when the stored instance is not the configured one, so the
@@ -146,27 +177,31 @@ async function readDiff(
     const config = resolveGitLabCodeHostConfig(pr.instanceUrl, env);
     if (!config.ok) return { reason: config.message };
     const project = pr.projectId ?? pr.projectPath;
-    return fetchGitLabMrDiff(config, project, pr.changeNumber, deadline);
+    return readers.gitlab(config, project, pr.changeNumber, deadline);
   }
   if (!env.BITBUCKET_TOKEN) {
     return { reason: "No BITBUCKET_TOKEN is configured for this repository." };
   }
-  return fetchBitbucketPrDiff(env.BITBUCKET_TOKEN, pr.projectPath, pr.changeNumber, deadline);
+  return readers.bitbucket(env.BITBUCKET_TOKEN, pr.projectPath, pr.changeNumber, deadline);
 }
 
 /**
- * {@link readDiff} under one overall deadline. The race also bounds steps that
- * take no abort signal, such as GitHub App token requests.
+ * {@link readFromHost} under one overall deadline. The race also bounds steps
+ * that take no abort signal, such as GitHub App token requests.
  */
-function readDiffInTime(
+function readInTime<T>(
+  readers: HostReaders<T>,
   pr: AgentPr,
   env: Env,
   deadline: AbortSignal,
-): Promise<ChangeDiff | Unavailable> {
+): Promise<T | Unavailable> {
   const expired = new Promise<never>((_, reject) => {
-    deadline.addEventListener("abort", () => reject(deadline.reason), { once: true });
+    // A turn later, so readers that keep partial results can settle first.
+    deadline.addEventListener("abort", () => setTimeout(() => reject(deadline.reason), 50), {
+      once: true,
+    });
   });
-  return Promise.race([readDiff(pr, env, deadline), expired]);
+  return Promise.race([readFromHost(readers, pr, env, deadline), expired]);
 }
 
 /** Message for a failure that may quote host data, which is never passed on. */
@@ -178,13 +213,12 @@ function failureMessage(provider: CodeHostProvider, error: unknown): string {
   return "The code host sent a response the dashboard could not read.";
 }
 
-/**
- * @param data - Dashboard data source (registry and workspace home)
- * @param params - `provider`, `repo`, `number`, optional `instance`
- */
-export async function handleAgentPrDiff(
+/** Look up the PR named by `params` and read it with `readers`. */
+async function handleAgentPrRead<T extends object>(
+  readers: HostReaders<T>,
   data: DashboardData,
   params: URLSearchParams,
+  shape: (result: T) => object,
 ): Promise<ApiResponse> {
   const query = parseQuery(params);
   if (!query) return badRequest("provider, repo, and a positive number are required");
@@ -193,16 +227,12 @@ export async function handleAgentPrDiff(
 
   const deadline = AbortSignal.timeout(DIFF_READ_TIMEOUT_MS);
   try {
-    const result = await readDiffInTime(pr, repoCredentialEnv(data.workspaceDir, pr), deadline);
-    const body: AgentPrDiffResponse =
+    const env = repoCredentialEnv(data.workspaceDir, pr);
+    const result = await readInTime(readers, pr, env, deadline);
+    const body =
       "reason" in result
         ? { available: false, prUrl: pr.webUrl, reason: result.reason }
-        : {
-            available: true,
-            prUrl: pr.webUrl,
-            ...result,
-            files: applyDiffLimits(result.files),
-          };
+        : { available: true, prUrl: pr.webUrl, ...shape(result) };
     return { status: 200, body };
   } catch (error) {
     // An expired deadline surfaces as whatever step it interrupted (connect,
@@ -212,4 +242,26 @@ export async function handleAgentPrDiff(
       : failureMessage(pr.provider, error);
     return { status: 502, body: { error: message, prUrl: pr.webUrl } };
   }
+}
+
+/**
+ * @param data - Dashboard data source (registry and workspace home)
+ * @param params - `provider`, `repo`, `number`, optional `instance`
+ */
+export function handleAgentPrDiff(
+  data: DashboardData,
+  params: URLSearchParams,
+): Promise<ApiResponse> {
+  return handleAgentPrRead(DIFF_READERS, data, params, (diff) => ({
+    ...diff,
+    files: applyDiffLimits(diff.files),
+  }));
+}
+
+/** Same parameters as {@link handleAgentPrDiff}. */
+export function handleAgentPrDiscussion(
+  data: DashboardData,
+  params: URLSearchParams,
+): Promise<ApiResponse> {
+  return handleAgentPrRead(DISCUSSION_READERS, data, params, (discussion) => discussion);
 }
