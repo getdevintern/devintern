@@ -83,6 +83,7 @@ import { resolveWorkspaceDir, worktreesDir } from "../workspace/paths";
 import { handleTaskFailure } from "./task-failure";
 import { resolveRunIdentity } from "./run-identity";
 import { runTaskSteps } from "./step-runner";
+import { downloadTaskAttachments } from "./task-attachments";
 import type { TaskStep } from "./step-runner";
 import { hasGitHubCredential } from "../code-host/github/auth";
 
@@ -887,48 +888,16 @@ async function materializeTaskPrompt(input: {
   const attachmentDir = join(taskDir, "attachments");
 
   // Download attachments automatically - both direct attachments and embedded ones
-  let attachmentMap: Map<string, string> | undefined;
-
-  // First, download direct attachments
-  if (taskDetails.attachments.length > 0) {
-    console.log(`\n📎 Downloading ${taskDetails.attachments.length} direct attachments...`);
-    attachmentMap = await tracker.downloadAttachments(workflowKey, attachmentDir);
-  } else {
-    attachmentMap = new Map<string, string>();
-  }
-
   if (!isMarkdownTaskTracker(tracker)) {
     console.log("\n🔍 Scanning content for embedded attachments...");
   }
-  let allHtmlContent = "";
-
-  // Collect all HTML content from descriptions and comments
-  if (taskDetails.renderedDescription) {
-    allHtmlContent += taskDetails.renderedDescription;
-  }
-
-  // Add comments
-  taskDetails.comments.forEach((comment) => {
-    if (comment.renderedBody) {
-      allHtmlContent += comment.renderedBody;
-    }
+  const attachmentMap = await downloadTaskAttachments({
+    tracker,
+    taskKey: workflowKey,
+    taskDetails,
+    relatedIssues,
+    attachmentDir,
   });
-
-  // Add related issues HTML content
-  relatedIssues.forEach((relatedIssue) => {
-    if (relatedIssue.renderedDescription) {
-      allHtmlContent += relatedIssue.renderedDescription;
-    }
-  });
-
-  // Download embedded attachments
-  if (allHtmlContent) {
-    attachmentMap = await tracker.downloadAttachmentsFromContent(
-      allHtmlContent,
-      attachmentDir,
-      attachmentMap,
-    );
-  }
 
   if (attachmentMap.size > 0) {
     console.log(`✅ Downloaded ${attachmentMap.size} total attachments to: ${attachmentDir}`);

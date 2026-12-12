@@ -113,7 +113,6 @@ function formatEstimationPrompt(details: FormattedTaskDetails): string {
     undefined,
     undefined,
     undefined,
-    undefined,
     BUNDLED_PROMPT_OPTIONS,
   );
 }

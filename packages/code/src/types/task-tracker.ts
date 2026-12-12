@@ -92,11 +92,13 @@ export interface FormattedTaskDetails {
   relatedIssues: DetailedRelatedIssue[];
   comments: Comment[];
   attachments: Array<{
+    id?: string;
     filename: string;
-    size: number;
-    mimeType: string;
-    created: string;
-    author: string;
+    /** Metadata is absent for trackers that only report a name and URL (Linear). */
+    size?: number;
+    mimeType?: string;
+    created?: string;
+    author?: string;
     content: string;
   }>;
   /**

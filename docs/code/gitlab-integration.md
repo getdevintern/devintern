@@ -48,7 +48,7 @@ Batch runs accept familiar qualifiers, always scoped to `GITLAB_PROJECT`: `is:op
 devintern --query "is:open label:bug assignee:@me" --create-pr
 ```
 
-Files embedded in the issue (`/uploads/...`) are downloaded for the agent. Use `--skip-clarity-check` to skip the feasibility check and `--skip-comments` to skip comments and label changes. `--estimate` posts a comment only; see [Story Points Estimation](./story-points-estimation.md).
+Uploads linked by full URL on your GitLab instance (`https://.../uploads/...`) in the issue description or comments are downloaded for the agent. This needs GitLab 17.4 or later, and only uploads of the configured project are downloaded. Relative `/uploads/...` links are not downloaded. Use `--skip-clarity-check` to skip the feasibility check and `--skip-comments` to skip comments and label changes. `--estimate` posts a comment only; see [Story Points Estimation](./story-points-estimation.md).
 
 The merge or pull request shows up on the issue: GitLab links a merge request in the same project whose description references the issue (`#123`), otherwise DevIntern posts one comment with the link.
 
