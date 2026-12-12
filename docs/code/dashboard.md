@@ -46,7 +46,7 @@ Below the running rows:
 
 ## Read a PR diff
 
-On **Pull requests**, choose **Diff** on an open or merged PR to read its changes without leaving the dashboard. Switch between **Unified** and **Split** (narrow screens always use unified). Big files and lockfiles start collapsed. It is read-only: comment, approve, and merge on the code host.
+On **Pull requests**, choose **Diff** on an open or merged PR to read its changes without leaving the dashboard. Switch between **Unified** and **Split** (narrow screens always use unified). Big files, lockfiles, and test files (`*.test.*`, `*.spec.*`, or under `test/`, `tests/`, or `__tests__/`) start collapsed. It is read-only: comment, approve, and merge on the code host.
 
 The worker reads the diff with the repository's own credentials:
 

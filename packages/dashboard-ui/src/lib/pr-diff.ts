@@ -10,6 +10,8 @@ const BIG_FILE_CHARS = 40_000;
 export const OPEN_LINES_BUDGET = 1500;
 
 const LOCKFILE = /(^|\/)(bun\.lock|package-lock\.json|pnpm-lock\.yaml|[^/]+\.lock)$/;
+/** `*.test.*` and `*.spec.*` names, and anything under a test directory. */
+const TEST_FILE = /(^|\/)(test|tests|__tests__)\/|\.(test|spec)\.[^/]*$/;
 
 const OMISSION_TEXT: Record<PrDiffOmission, string> = {
   binary: "Binary file, or no text changes.",
@@ -25,7 +27,7 @@ export function omissionText(omitted: PrDiffOmission | undefined): string {
 
 /**
  * Paths expanded when the view opens: small text diffs, in order, until the
- * line budget is spent. Lockfiles and big files stay collapsed.
+ * line budget is spent. Lockfiles, test files and big files stay collapsed.
  */
 export function initiallyOpenFiles(files: readonly PrDiffFile[]): Set<string> {
   const open = new Set<string>();
@@ -33,9 +35,10 @@ export function initiallyOpenFiles(files: readonly PrDiffFile[]): Set<string> {
   for (const file of files) {
     const changed = (file.additions ?? 0) + (file.deletions ?? 0);
     const big = changed > BIG_FILE_LINES || (file.patch?.length ?? 0) > BIG_FILE_CHARS;
+    const skipped = LOCKFILE.test(file.path) || TEST_FILE.test(file.path);
     // A file without a patch costs nothing to open and says why it is empty.
     if (file.patch === undefined) open.add(file.path);
-    else if (!big && !LOCKFILE.test(file.path) && lines + changed <= OPEN_LINES_BUDGET) {
+    else if (!big && !skipped && lines + changed <= OPEN_LINES_BUDGET) {
       open.add(file.path);
       lines += changed;
     }
