@@ -19,7 +19,7 @@ import {
   statSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join, sep } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 import { isolatedEnvironment } from "../../helpers/environment";
 import { cliPath, FixtureWorkspace } from "../../helpers/fixture-workspace";
 import { checkedCommand, command } from "../../helpers/process";
@@ -140,8 +140,20 @@ test("Linear attachment downloads pin the credential to uploads.linear.app and s
       "dot-dot": "dot-dot body",
       "embedded.png": "embedded body",
     };
+    const sources = {
+      "spec.txt": "spec",
+      "redirected.txt": "redirect",
+      "escape.txt": "traversal",
+      "dot-dot": "dot-dot",
+      "embedded.png": "embedded.png",
+    };
     expect(JSON.parse(result.stdout.trim().split("\n").at(-1) ?? "")).toEqual(
-      Object.fromEntries(Object.keys(expected).map((name) => [name, join(outputDir, name)])),
+      Object.fromEntries(
+        Object.entries(sources).map(([name, path]) => [
+          `${UPLOADS}/ws/${path}`,
+          join(outputDir, name),
+        ]),
+      ),
     );
     expect(filesUnder(sandbox).sort()).toEqual(
       Object.keys(expected)
@@ -174,7 +186,7 @@ test("Linear attachment downloads pin the credential to uploads.linear.app and s
 }, 90_000);
 
 test.skipIf(!existsSync(cliPath))(
-  "built CLI run on a Linear issue with attachments never sends the credential to a foreign host",
+  "built CLI run on a Linear issue downloads its uploads without sending the credential to a foreign host",
   async () => {
     const run = new FixtureWorkspace();
     let fakes: Fakes | undefined;
@@ -194,18 +206,29 @@ test.skipIf(!existsSync(cliPath))(
       expect(result.exitCode).toBe(0);
       expect(run.agentInvocations().map((invocation) => invocation.mode)).toEqual(["implement"]);
 
-      // Whether the run downloads anything is deliberately not asserted: today
-      // it does not (see docs/coverage/tracker-linear.md). These must hold
-      // either way.
-      expect(fakes.foreign.requests.filter((r) => r.authorization !== "none")).toEqual([]);
-      expect(fakes.foreign.requests.filter((r) => r.path !== "/redirect-target")).toEqual([]);
-      expect(fakes.uploads.requests.filter((r) => r.authorization !== "expected")).toEqual([]);
-      const attachmentDir = `${sep}${key.toLowerCase()}${sep}attachments${sep}`;
-      expect(
-        filesUnder(run.root).filter(
-          (path) => basename(path) === "escape.txt" && !path.includes(attachmentDir),
-        ),
-      ).toEqual([]);
+      // Direct attachments first, then the upload embedded in the description.
+      expect(fakes.uploads.requests).toEqual(
+        ["spec", "redirect", "traversal", "dot-dot", "embedded.png"].map((name) => ({
+          path: `/ws/${name}`,
+          authorization: "expected",
+        })),
+      );
+      expect(fakes.foreign.requests).toEqual([{ path: "/redirect-target", authorization: "none" }]);
+
+      const files = filesUnder(run.root);
+      const saved = ["spec.txt", "redirected.txt", "escape.txt", "dot-dot", "embedded.png"];
+      const attachmentDir = `${sep}${key.toLowerCase()}${sep}attachments`;
+      const specFile = files.find((path) => path.endsWith(`${attachmentDir}${sep}spec.txt`));
+      expect(specFile).toBeDefined();
+      const outputDir = dirname(specFile!);
+      expect(files.filter((path) => saved.includes(basename(path))).sort()).toEqual(
+        saved.map((name) => join(outputDir, name)).sort(),
+      );
+      expect(readFileSync(specFile!, "utf8")).toBe("spec body");
+
+      const agentInput = readFileSync(join(dirname(outputDir), "task-details.md"), "utf8");
+      for (const name of saved) expect(agentInput).toContain(`](${join(outputDir, name)})`);
+      expect(agentInput).not.toContain(`${UPLOADS}/ws/`);
       expect(fakes.tracker.unexpectedOperations).toEqual([]);
     } finally {
       try {

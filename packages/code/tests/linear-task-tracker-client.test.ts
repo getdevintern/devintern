@@ -267,7 +267,7 @@ describe("LinearTaskTrackerClient.downloadAttachments", () => {
     expect(calls).toEqual([
       { url: "https://uploads.linear.app/org/a.png", authorization: "lin_api_test" },
     ]);
-    expect(result.get("a.png")).toBe(path.join(outputDir, "a.png"));
+    expect(result.get("https://uploads.linear.app/org/a.png")).toBe(path.join(outputDir, "a.png"));
   });
 
   test("drops Authorization when redirected to another host", async () => {
@@ -291,7 +291,7 @@ describe("LinearTaskTrackerClient.downloadAttachments", () => {
       url: "https://uploads.linear.app/org/a.png",
     });
 
-    expect(result.get("evil.sh")).toBe(path.join(outputDir, "evil.sh"));
+    expect([...result.values()]).toEqual([path.join(outputDir, "evil.sh")]);
     expect(readdirSync(outputDir)).toEqual(["evil.sh"]);
     expect(existsSync(path.join(root, "evil.sh"))).toBe(false);
   });

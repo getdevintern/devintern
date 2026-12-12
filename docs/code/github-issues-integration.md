@@ -48,7 +48,7 @@ Batch runs use [GitHub search qualifiers](https://docs.github.com/en/search-gith
 devintern --query "is:open label:bug" --create-pr
 ```
 
-Use `--skip-clarity-check` to skip the feasibility check and `--skip-comments` to skip comments and label changes. `--estimate` posts a comment only (GitHub has no estimate field); see [Story Points Estimation](./story-points-estimation.md).
+Files uploaded to GitHub and embedded in the issue description or comments are downloaded for the agent; if a download fails, the agent gets the original link. Use `--skip-clarity-check` to skip the feasibility check and `--skip-comments` to skip comments and label changes. `--estimate` posts a comment only (GitHub has no estimate field); see [Story Points Estimation](./story-points-estimation.md).
 
 The pull request shows up on the issue: GitHub links it when its description references the issue (`#123`), otherwise DevIntern posts one comment with the link.
 
