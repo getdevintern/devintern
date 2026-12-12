@@ -428,6 +428,34 @@ describe("redactAgentOutput", () => {
   });
 });
 
+describe("workspace-trust advisory at startup", () => {
+  const advisory =
+    "Ignoring 1 permissions.allow entry from .claude/settings.json: this workspace has not been trusted.";
+
+  test("reports the real error line on a fast exit", () => {
+    for (const error of ["Invalid API key · Please run /login", "Error: connection refused"]) {
+      const result = detectHarnessStartupFailure({
+        exitCode: 1,
+        stdout: "",
+        stderr: `${advisory}\n${error}\n`,
+        durationMs: 500,
+      });
+      expect(result?.reason).toContain(error);
+      expect(result?.reason).not.toContain("trusted");
+    }
+  });
+
+  test("still names the advisory when it is the only output", () => {
+    const result = detectHarnessStartupFailure({
+      exitCode: 1,
+      stdout: "",
+      stderr: `${advisory}\n`,
+      durationMs: 500,
+    });
+    expect(result?.reason).toContain(advisory);
+  });
+});
+
 describe("describeAgentExitFailure", () => {
   test("prefers the last failure-shaped stderr line over routine progress output", () => {
     expect(
@@ -494,5 +522,32 @@ describe("describeAgentExitFailure", () => {
     // A long prose line is not key material: whitespace keeps it selectable.
     const prose = "error: the agent could not resolve the dependency graph because of network";
     expect(describeAgentExitFailure("", `${prose}\n`)).toBe(prose);
+  });
+
+  const advisory =
+    "Ignoring 1 permissions.allow entry from .claude/settings.json: this workspace has not been trusted. Run Claude Code interactively here once and accept the trust dialog.";
+  const billing =
+    "Claude Code can't use your Claude subscription, usually because a payment is past due · Pay or renew at https://claude.ai/settings/billing";
+
+  test("skips the workspace-trust advisory for a billing line on stdout", () => {
+    expect(describeAgentExitFailure(`${billing}\n`, `${advisory}\n`)).toBe(billing);
+  });
+
+  test("skips the workspace-trust advisory for a billing line printed before it", () => {
+    expect(describeAgentExitFailure("", `${billing}\n${advisory}\n`)).toBe(billing);
+  });
+
+  test("prefers an account problem over generic lines on either stream", () => {
+    expect(describeAgentExitFailure(`${billing}\ndone\n`, "shutting down\n")).toBe(billing);
+    expect(describeAgentExitFailure("", `${billing}\nshutting down\n`)).toBe(billing);
+  });
+
+  test("returns the advisory, redacted and truncated, when it is the only output", () => {
+    expect(describeAgentExitFailure("", `${advisory}\n`)).toBe(advisory);
+    expect(describeAgentExitFailure(`${advisory}\n`, "")).toBe(advisory);
+    const token = `ghp_${"a".repeat(36)}`;
+    const reason = describeAgentExitFailure("", `${advisory} ${token}\n`, 1000);
+    expect(reason).not.toContain(token);
+    expect(describeAgentExitFailure("", `${advisory}\n`, 8)).toBe("Ignoring…");
   });
 });
