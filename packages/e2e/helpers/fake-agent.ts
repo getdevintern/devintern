@@ -27,6 +27,10 @@ const promptMarkers = [...agentInput.matchAll(/E2EPROMPTMARKER[A-Z0-9]+/g)].map(
 // the same run that implemented the task, so it is keyed on its bundled prompt.
 // A pipeline `verify` step whose configured prompt carries E2EVERIFYVERDICT is
 // answered with an approving JSON verdict (see the `verify` branch below).
+// Opt-in copy of what the agent was given, for asserting on the prompt itself.
+if (process.env.E2E_AGENT_PROMPT_FILE) {
+  appendFileSync(process.env.E2E_AGENT_PROMPT_FILE, `${agentInput}\n`);
+}
 const promptMode = agentInput.includes("# Suggest first tasks")
   ? "suggest"
   : agentInput.includes("E2EVERIFYVERDICT")
