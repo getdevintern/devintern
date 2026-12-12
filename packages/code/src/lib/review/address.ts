@@ -45,6 +45,8 @@ import { restoreWorktreeGitIdentity, setWorktreeGitIdentity } from "../utils/wor
 import type { GitIdentityRestore } from "../utils/worktree-setup";
 import { isCommitAlreadyComplete, runAgentHarnessToFixGitHook } from "../agent/git-hook-fixer";
 import { withAgentGitHubToken } from "../code-host/github/auth";
+import type { PushFixLease } from "../agent/git-hook-fixer";
+import { readPublishedBranch } from "../agent/run-harness-git";
 
 export interface AddressReviewOptions {
   noPush?: boolean;
@@ -505,7 +507,6 @@ async function commitWithHookRetry(params: {
   }
 }
 
-/** Push the branch, retrying through fixable pre-push hook failures. */
 /** Push the review fix, letting the agent repair a failing pre-push hook. Exported for tests. */
 export async function pushWithHookRetry(params: {
   workDir: string;
@@ -515,6 +516,8 @@ export async function pushWithHookRetry(params: {
   executablePath: string;
   maxTurns: number;
   prBranch: string;
+  /** PR branch and commit recorded before the agent ran, so a rebase can be published. */
+  lease?: PushFixLease;
 }): Promise<void> {
   let pushAttempt = 0;
   let pushSuccess = false;
@@ -525,6 +528,7 @@ export async function pushWithHookRetry(params: {
       verbose: params.verbose,
       cwd: params.workDir,
       expectedBranch: params.prBranch,
+      lease: params.lease,
     });
 
     if (pushResult.success) {
@@ -542,7 +546,7 @@ export async function pushWithHookRetry(params: {
         params.harness,
         params.executablePath,
         params.maxTurns,
-        { cwd: params.workDir, expectedBranch: params.prBranch },
+        { cwd: params.workDir, expectedBranch: params.prBranch, lease: params.lease },
       );
       if (fixed) {
         console.log(
@@ -875,6 +879,9 @@ export async function addressReview(
   const identityRestore = await configureBotGitAuthor(workDir, gitAuthor, verbose);
 
   try {
+    // Recorded before the agent can rebase or amend the PR branch.
+    const lease = await readPublishedBranch({ cwd: workDir });
+
     // Run Agent (prompt is passed via stdin, no file created)
     console.log("\n🤖 Running Agent to address review feedback...");
     const agentResult = await runAgent(prompt, workDir, verbose);
@@ -945,6 +952,7 @@ export async function addressReview(
         executablePath,
         maxTurns,
         prBranch,
+        lease,
       });
     } else {
       console.log("\n⏭️  Skipping push (--no-push flag)");

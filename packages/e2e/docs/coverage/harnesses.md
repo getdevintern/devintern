@@ -75,7 +75,7 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: agent harness CLIs
 - Status: `partial`
 - Evidence: `tests/local/harness-session-halts.test.ts` (`e2e-harnesses-max-turns-halt`). `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test harness-session-halts`.
-- Missing: The stderr-only comment body is not asserted. Observed (unconfirmed intent): Jira replaces agent output under 50 characters with "@devintern completed the implementation successfully. Please check the committed changes for details.", so the incomplete comment for a stderr-only diagnostic says that instead of the matched line (the saved report does hold the line). Observed (unconfirmed intent): a stderr-only diagnostic with a non-zero exit within 2 seconds and empty stdout is treated as "could not start" and the run is recorded `failed`, not handed back (checked by hand; the test's agent waits 2.5 seconds). Real max-turns text drift; other harnesses that support a turn limit.
+- Missing: Observed (unconfirmed intent): a stderr-only diagnostic with a non-zero exit within 2 seconds and empty stdout is treated as "could not start" and the run is recorded `failed`, not handed back (checked by hand; the test's agent waits 2.5 seconds). Real max-turns text drift; other harnesses that support a turn limit.
 - Last reviewed: 2026-12-11
 
 ### Worker records a halted run as handed back in its run history
@@ -303,7 +303,8 @@ continue; handed back to a human`, one comment lists the questions,
   comment, or transition. After the partial edit is discarded, `--force`
   delivers the branch.
 - **Max turns (stdout, then stderr only).** The run is `escalated` with the max
-  turns reason, one incomplete-implementation comment is posted, the ticket
+  turns reason, one incomplete-implementation comment quotes the diagnostic
+  without claiming success, the ticket
   goes In Progress and back to To Do, the incomplete report is written, and
   nothing is committed or pushed. The stderr-only agent waits 2.5 seconds
   before exiting so the run is not classified as a startup failure.
