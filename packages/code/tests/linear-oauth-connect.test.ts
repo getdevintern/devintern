@@ -28,6 +28,7 @@ import {
 import { describeWorkerConflicts } from "../src/lib/relay/worker-identity";
 import { resetLinearOAuthAvailability } from "../src/lib/relay/linear-oauth-availability";
 import { startMockRelay } from "./helpers/mock-linear-relay";
+import { shortenRelayProbeTimeout } from "./helpers/short-relay-probe-timeout";
 
 let workspaceDir: string;
 let output: string[];
@@ -88,6 +89,8 @@ function backend(
     refresh?: Array<{ status?: number; body?: unknown }>;
   } = {},
 ) {
+  // Restored with the console spies after each test.
+  if (options.capabilities === "timeout") spies.push(shortenRelayProbeTimeout());
   const viewerStatus = [...(options.viewerStatus ?? [])];
   const polls = [...(options.polls ?? [{ status: "authorized", code: "code-1" }])];
   const registerStatus = [...(options.registerStatus ?? [])];
