@@ -1,11 +1,14 @@
 /**
- * Loopback file host standing in for `uploads.linear.app`, a foreign host an
- * issue links to, or the object storage a GitLab upload redirects to. A Linear
- * CLI child reaches it through `helpers/linear-uploads-redirect-preload.cjs`.
+ * Loopback file host standing in for a tracker's upload host
+ * (`uploads.linear.app`, GitHub user attachments), a foreign host an issue links
+ * to, or the object storage a GitLab upload redirects to. A Linear or GitHub CLI
+ * child reaches it through `helpers/linear-uploads-redirect-preload.cjs` or
+ * `helpers/github-uploads-redirect-preload.cjs`.
  *
  * Each request records only its path and how its credential header
  * (`Authorization` unless configured) compared to the expected credential;
- * header values are never stored or logged.
+ * header values are never stored or logged. Full request targets are kept apart
+ * in `targets`, to check query strings.
  */
 
 export interface FakeUploadRequest {
@@ -14,11 +17,14 @@ export interface FakeUploadRequest {
   authorization: "none" | "expected" | "other";
 }
 
-type FakeUploadRoute = { body: string } | { location: string };
+type FakeUploadRoute = { body: string } | { location: string } | { status: number };
 
 export class FakeUploadHost {
   /** Every request received, oldest first. */
   readonly requests: FakeUploadRequest[] = [];
+
+  /** Path plus query of every request, in the same order as `requests`. */
+  readonly targets: string[] = [];
 
   private readonly routes = new Map<string, FakeUploadRoute>();
   private readonly server: ReturnType<typeof Bun.serve>;
@@ -52,12 +58,18 @@ export class FakeUploadHost {
     this.routes.set(path, { location });
   }
 
+  /** Answer `path` with an error `status`. */
+  fail(path: string, status: number): void {
+    this.routes.set(path, { status });
+  }
+
   stop(): void {
     this.server.stop(true);
   }
 
   private handle(request: Request): Response {
-    const path = new URL(request.url).pathname;
+    const { pathname: path, search } = new URL(request.url);
+    this.targets.push(path + search);
     const header = request.headers.get(this.header);
     const carried = [...request.headers.values()].some((value) => value.includes(this.credential));
     this.requests.push({
@@ -69,6 +81,7 @@ export class FakeUploadHost {
     if ("location" in route) {
       return new Response(null, { status: 302, headers: { location: route.location } });
     }
+    if ("status" in route) return new Response("unavailable", { status: route.status });
     return new Response(route.body);
   }
 }
