@@ -77,6 +77,30 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Auto-resolve of `escalated` rows by a PR merge/close and of `internal_error`/environment rows that fold several tasks.
 - Last reviewed: 2026-11-27
 
+### GET /api/agent-prs/diff and /discussion for a GitHub agent PR
+
+- Surface: External dependency: GitHub pull request reads
+- Status: `default`
+- Evidence: `tests/local/dashboard-agent-pr-diff-github.test.ts` (first case: a PR opened by a real worker run; two and three pages of files, patches and omission reasons, the 300-file cap, description, paginated conversation comments, review and line comments, the repo's own token) (`bun run --filter @devintern/e2e test`)
+- Missing: Bitbucket PRs; GitHub App credentials; the 2 MiB total patch budget and the description/comment size limits; the Diff view in the UI (only the HTTP API is driven); the worker-embedded dashboard (the worker is stopped so it does not act on the seeded reviews).
+- Last reviewed: 2026-12-12
+
+### GET /api/agent-prs/diff and /discussion: bad queries, unknown PRs, missing credentials, and host errors
+
+- Surface: External dependency: GitHub pull request reads
+- Status: `default`
+- Evidence: `tests/local/dashboard-agent-pr-diff-github.test.ts` (second case: 400s, 404s, rebound Host and cross-origin write refusals, host 500/403 and truncated JSON on `/files`, a failing comment list, no token or App; first case: a rejected token) (`bun run --filter @devintern/e2e test`)
+- Missing: A failing GitHub App token request, an unreachable host, the 45 s read deadline and the route's longer idle timeout, and a PR whose repo is no longer registered. Observed (unconfirmed intent): a GET with a foreign `Origin` and a loopback `Host` is answered (200, no CORS header, so a page cannot read it), although it makes the dashboard call the code host with the repo's token.
+- Last reviewed: 2026-12-12
+
+### GET /api/agent-prs/diff and /discussion for a GitLab agent MR
+
+- Surface: External dependency: GitLab merge request reads
+- Status: `default`
+- Evidence: `tests/local/dashboard-agent-pr-diff-gitlab.test.ts` (an MR opened by a real worker run; paginated diffs and discussions, system and internal notes left out, the repo's own token, `instance` choosing between two hosts, host 500/403, no token) (`bun run --filter @devintern/e2e test`)
+- Missing: A self-managed instance under a relative path, custom CA or proxy settings, the 300-file cap, and Bitbucket PRs.
+- Last reviewed: 2026-12-12
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -387,3 +411,31 @@ cd packages/e2e && bun test tests/local/dashboard-inbox.test.ts
 
 Prerequisites: the built CLI only (the `dist/` skip guard is the only skip).
 The file takes about 10 s.
+
+### Agent PR diff and discussion
+
+Proves: the dashboard reads a registered PR/MR from its code host with the
+credentials of that repository, and answers failures without credentials or
+upstream text.
+
+How: both files let a real worker run open the PR (GitHub:
+`GitHubOfflineWorker`; GitLab: `startForgeRemote`), so the `agent_prs` row is
+the product's own. The worker is then stopped and the built CLI's standalone
+`devintern dashboard` reads over the same database. Stopping it first matters:
+its pollers would treat the seeded reviews and notes as feedback to address.
+`providers/fake-github-pr-diff.ts` and `providers/fake-gitlab-mr-reads.ts`
+serve the diff and discussion once a test sets them. For the token check, the
+fake is switched to a new random token that only the repo's `[repos.env]`
+holds, while the process keeps the old one. The one hand-inserted row is the
+second GitLab host used for `instance`. Each test ends by scanning response
+bodies, dashboard and worker output, and the fixture's files for the tokens.
+
+Run:
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test tests/local/dashboard-agent-pr-diff
+```
+
+Prerequisites: the built CLI only (the `dist/` skip guard is the only skip).
+The two files take about 10 s.
