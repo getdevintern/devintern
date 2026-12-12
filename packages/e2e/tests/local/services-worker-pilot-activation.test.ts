@@ -172,15 +172,17 @@ cliTest(
 
         const agentRuns = worker.agentInvocations().length;
         const branches = await worker.remoteBranches();
-        license.reset();
         const after = await enqueue(worker, "Task queued after the refusal");
-        // Two more rechecks span several of the 1 s drain intervals.
+        license.reset();
+        // Two more daemon rechecks (`trial`) span several of the 1 s drain intervals.
         await worker.waitFor(
-          "two rechecks while paused",
-          () => (license.requests().length >= 2 ? true : undefined),
+          "two daemon rechecks while paused",
+          () => (checks(license).filter(([, trial]) => trial).length >= 2 ? true : undefined),
           20_000,
         );
         expect(worker.running, worker.tail()).toBe(true);
+        // A started task subprocess would have checked the license without `trial`.
+        expect(checks(license).filter(([, trial]) => !trial)).toEqual([]);
         expect(worker.injectedTask(after.id)?.status).toBe("pending");
         expect(worker.agentInvocations()).toHaveLength(agentRuns);
         expect(await worker.remoteBranches()).toEqual(branches);
