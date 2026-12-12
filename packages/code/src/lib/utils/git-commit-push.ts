@@ -543,10 +543,11 @@ async function rewritePublishedBranchWithLease(input: {
  * Push the current branch to `origin`, setting upstream on first push.
  *
  * @param options - Push safety, verbose logging, and working directory.
- *   `lease` names the branch and commit this run started from; a task run may
- *   rewrite that branch when origin still points at exactly that commit and
- *   HEAD no longer contains it. `transientRetryDelayMs` overrides the pause
- *   before the single retry of a push the remote refused with a bare `failed`.
+ *   `lease` names the branch and commit this run started from; a task or
+ *   review run may rewrite that branch when origin still points at exactly that
+ *   commit and HEAD no longer contains it. `transientRetryDelayMs` overrides
+ *   the pause before the single retry of a push the remote refused with a bare
+ *   `failed`.
  */
 export async function pushCurrentBranch(options?: {
   verbose?: boolean;
@@ -653,9 +654,10 @@ export async function pushCurrentBranch(options?: {
       pushResult = leaseRewrite.pushResult;
     } else if (expectedRemoteSha || remoteTip) {
       // The ancestry check above guarantees this update is a fast-forward.
-      // Conflict-resolution and review paths do not pass `lease`, so
-      // a normal push keeps their remote history untouched. A concurrent
-      // update is rejected by Git and handled as divergence below.
+      // Task and review runs pass `lease`; reaching here with one means the
+      // rewrite did not apply. Conflict resolution passes no lease, so a
+      // normal push keeps its remote history untouched. A concurrent update
+      // is rejected by Git and handled as divergence below.
       pushResult = await pushWithTransientRetry(["push", "origin", currentBranch], currentBranch, {
         verbose,
         cwd,

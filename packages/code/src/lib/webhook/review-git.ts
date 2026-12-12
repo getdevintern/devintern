@@ -6,6 +6,7 @@ import { switchBackKeepingWork } from "../utils/git-stage";
 import { WorktreeBusyError } from "../worker/usage-limit-protocol";
 import { setWorktreeGitIdentity } from "../utils/worktree-setup";
 import { isCommitAlreadyComplete, runAgentHarnessToFixGitHook } from "../agent/git-hook-fixer";
+import type { PushFixLease } from "../agent/git-hook-fixer";
 import { runAutoReviewLoop } from "../review/auto-review-loop";
 import { processReviewComment } from "../code-host/github/webhook";
 import type { WebhookServerConfig } from "../../types/github-webhooks";
@@ -26,6 +27,8 @@ export interface ReviewGitContext {
   executablePath: string;
   maxTurns: number;
   hookRetries: number;
+  /** PR branch and commit recorded before the agent ran, so a rebase can be published. */
+  lease: PushFixLease | undefined;
 }
 
 /** Raw review comment shape accepted by {@link processReviewComment}. */
@@ -256,7 +259,7 @@ export async function validateLocalPrePushHook(
         ctx.harness,
         ctx.executablePath,
         ctx.maxTurns,
-        { cwd: ctx.worktreePath, expectedBranch: ctx.branch },
+        { cwd: ctx.worktreePath, expectedBranch: ctx.branch, lease: ctx.lease },
       );
 
       if (fixed) {
@@ -350,6 +353,7 @@ export async function pushReviewedChanges(
       verbose: ctx.config.debug,
       cwd: ctx.worktreePath,
       expectedBranch: ctx.branch,
+      lease: ctx.lease,
     });
 
     if (pushResult.success) {
@@ -370,7 +374,7 @@ export async function pushReviewedChanges(
         ctx.harness,
         ctx.executablePath,
         ctx.maxTurns,
-        { cwd: ctx.worktreePath, expectedBranch: ctx.branch },
+        { cwd: ctx.worktreePath, expectedBranch: ctx.branch, lease: ctx.lease },
       );
 
       if (fixed) {
