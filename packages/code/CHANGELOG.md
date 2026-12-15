@@ -1,5 +1,29 @@
 # @devintern/code Changelog
 
+## [2.49.0] - 2026-12-15
+
+Sentry integration release: `devintern worker connect sentry` can connect Sentry through the DevIntern integration instead of a hand-made auth token, and new Sentry issues now start a fix right away instead of waiting for the next poll. `worker doctor` checks that `GITHUB_TOKEN` can open pull requests, stacked PRs no longer stay stale after a restack conflict, and the setup wizard asks GitLab and Bitbucket checkouts for their own token.
+
+### Added
+
+- **Connect Sentry through the DevIntern integration**: on sentry.io, `devintern worker connect sentry` installs the integration in Sentry, takes a one-time claim code and lets you pick projects; tokens are stored in `~/.devintern/credentials/sentry.json` and renewed through the relay. New flags `--no-wait`, `--claim <code>` and `--token` (the auth-token flow, still required for self-hosted Sentry), and `--json` emits `sentry_authorize` and `sentry_project` steps. `worker init --customize` offers the integration first, and `worker doctor` reports its state. See `docs/code/sentry-integration.md`
+- **Sentry issues trigger an immediate poll**: with the integration, a new Sentry issue polls the matching monitors right away, and uninstalling the integration flags the credential and logs `devintern worker connect sentry --org <slug>` to reconnect
+- **`worker doctor` checks that `GITHUB_TOKEN` can open pull requests**: a token that can push but lacks Pull requests: Read and write fails the check with the permission to grant
+
+### Fixed
+
+- **Sentry issue webhooks reach the worker**: connecting the integration registers the Sentry installation with the relay, so issue events are delivered instead of dropped. Re-run `devintern worker connect sentry` to repair an installation connected earlier
+- **Sentry integration for allowlisted accounts**: the capability check sends your sign-in token, and a relay that refuses the integration shows a message pointing to `devintern worker connect sentry --token`
+- **PR creation 403 is actionable**: a GitHub token without pull request permission fails PR creation with the permission to grant instead of GitHub's bare "Resource not accessible" text, and the failure is no longer retried
+- **Stacked PRs no longer stay stale after a restack conflict**: when rebasing onto the new base conflicts, the base is merged in instead; a real conflict is left for base sync, and a rewritten base asks for a manual rebase. A conflict is retried when the base moves, without restarting the worker
+- **Wizard asks GitLab and Bitbucket checkouts for their own token**: `devintern worker init` follows the `origin` host, asking GitLab checkouts for a `GITLAB_TOKEN` and naming `BITBUCKET_TOKEN` for Bitbucket, instead of asking for a GitHub token
+
+### Technical
+
+- Bitbucket PR responses are parsed with zod instead of cast to `any`
+- Lockfile updates for `tar` and `minimatch` security advisories
+- Offline e2e coverage for Sentry relay events, the PR-permission doctor probe, stacked PR restack conflicts, GitHub address-review `--ci-feedback`, the GitHub Issues one-shot lifecycle, and relay registration for Trello, Asana and Azure DevOps
+
 ## [2.48.0] - 2026-12-15
 
 PR review and plans release: the dashboard shows agent PR diffs in place with the PR description, comments and a per-file "Viewed" checkbox, and groups PRs by repository. Plans compare open PRs of the same plan in pairs and re-review finished tasks after contract changes. Linear, GitHub and GitLab attachments are now downloaded during task runs, rebased review branches are pushed with a lease, and an unreachable sign-in server no longer counts as signed out.
