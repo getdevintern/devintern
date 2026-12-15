@@ -228,7 +228,8 @@ async function buildWorkerAcquirers(deps: WorkerAcquirerDeps): Promise<{
   acquirers.push(scheduled.automations, scheduled.estimations);
 
   const sourceDeps = { runtime, config, workspaceDir, state, repoManager, supervisor, verbose };
-  acquirers.push(...(await buildErrorMonitorAcquirers(sourceDeps)));
+  const errorMonitors = await buildErrorMonitorAcquirers(sourceDeps);
+  acquirers.push(...errorMonitors.acquirers);
 
   // Tracker identities and credentials are startup-only; none in automations-only mode.
   const sources = await buildTrackerSources({
@@ -260,6 +261,7 @@ async function buildWorkerAcquirers(deps: WorkerAcquirerDeps): Promise<{
     runtime,
     supervisor,
     isStackedBase: createStackedBaseChecker(config, deps.injectedTasks),
+    sentryTargets: errorMonitors.sentryTargets,
   });
   acquirers.push(...fleetEvents.acquirers);
 

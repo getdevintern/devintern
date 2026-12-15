@@ -65,6 +65,10 @@ const FAILURE_LOG_HEARTBEAT_MS = 15 * 60 * 1000;
 const RETRY_WINDOW_MAX_POLLS = 10;
 /** Floor for the retry-window cap so short poll intervals still honor normal hints. */
 const RETRY_WINDOW_MIN_CAP_MS = 60 * 60 * 1000;
+/** How long a requested poll waits so a burst of events becomes one read. */
+const REQUESTED_POLL_DEBOUNCE_MS = 5_000;
+/** Minimum spacing between requested polls, so an event storm cannot hammer the provider. */
+const REQUESTED_POLL_MIN_GAP_MS = 30_000;
 
 /** Adapter contract implemented once per error-monitoring vendor. */
 export interface ErrorMonitorProvider<TIssue extends ErrorMonitorIssue> {
@@ -94,6 +98,10 @@ export interface ErrorMonitorAcquirerOptions<TIssue extends ErrorMonitorIssue> {
   statusStore?: SourceStatusSink;
   /** Clock override for deterministic status timestamps. */
   now?: () => number;
+  /** Override of the {@link ErrorMonitorAcquirer.requestPoll} debounce window (tests). */
+  requestedPollDebounceMs?: number;
+  /** Override of the minimum spacing between requested polls (tests). */
+  requestedPollMinGapMs?: number;
 }
 
 /** Build the configured vendor adapter without leaking vendor logic into the worker. */
@@ -136,6 +144,11 @@ export class ErrorMonitorAcquirer<TIssue extends ErrorMonitorIssue> implements A
   };
   private timer: ReturnType<typeof setInterval> | null = null;
   private busy = false;
+  /** Armed while a requested poll waits out its debounce window. */
+  private requestedPollTimer: ReturnType<typeof setTimeout> | null = null;
+  /** A requested poll came due during a tick; run it once that tick ends. */
+  private requestedPollQueued = false;
+  private lastRequestedPollAt: number | null = null;
   /** Most recent read outcome; returned while a tick is already in flight. */
   private lastOutcome: SourceFetchOutcome<TIssue> = { status: "ok", issues: [] };
   /**
@@ -192,6 +205,37 @@ export class ErrorMonitorAcquirer<TIssue extends ErrorMonitorIssue> implements A
       clearInterval(this.timer);
       this.timer = null;
     }
+    if (this.requestedPollTimer) {
+      clearTimeout(this.requestedPollTimer);
+      this.requestedPollTimer = null;
+    }
+    this.requestedPollQueued = false;
+  }
+
+  /**
+   * Poll soon, ahead of the interval (an event says something changed).
+   * Requests are coalesced, and the poll is an ordinary {@link tick}, so an
+   * open provider retry window still applies. Ignored while not started.
+   */
+  requestPoll(): void {
+    if (!this.timer || this.requestedPollTimer || this.requestedPollQueued) return;
+    const debounceMs = this.options.requestedPollDebounceMs ?? REQUESTED_POLL_DEBOUNCE_MS;
+    const minGapMs = this.options.requestedPollMinGapMs ?? REQUESTED_POLL_MIN_GAP_MS;
+    const gapLeftMs =
+      this.lastRequestedPollAt === null ? 0 : this.lastRequestedPollAt + minGapMs - this.now();
+    this.requestedPollTimer = setTimeout(
+      () => {
+        this.requestedPollTimer = null;
+        // The running tick may have read before the event, so it does not count.
+        if (this.busy) {
+          this.requestedPollQueued = true;
+          return;
+        }
+        this.lastRequestedPollAt = this.now();
+        void this.tick();
+      },
+      Math.max(debounceMs, gapLeftMs),
+    );
   }
 
   /**
@@ -282,6 +326,10 @@ export class ErrorMonitorAcquirer<TIssue extends ErrorMonitorIssue> implements A
       return this.lastOutcome;
     } finally {
       this.busy = false;
+      if (this.requestedPollQueued) {
+        this.requestedPollQueued = false;
+        this.requestPoll();
+      }
     }
   }
 
