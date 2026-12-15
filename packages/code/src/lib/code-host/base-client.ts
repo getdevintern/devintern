@@ -1,4 +1,4 @@
-import type { AtlassianDocument, JiraIssue } from "../../types/jira";
+import type { JiraIssue } from "../../types/jira";
 import type { Task } from "../../types/task-tracker";
 import { buildPrBody, stackedOnFromDescription } from "./pr-body";
 import { parsePrAttribution } from "./shared";
@@ -28,36 +28,6 @@ export abstract class PRClient {
    */
   protected createPRTitle(taskKey: string, taskSummary: string): string {
     return `[${taskKey}] ${taskSummary}`;
-  }
-
-  /**
-   * Extract plain text from an Atlassian Document or string body.
-   *
-   * @param doc - ADF document or plain string
-   */
-  protected convertAtlassianDocumentToString(doc: AtlassianDocument | string): string {
-    if (typeof doc === "string") {
-      return doc;
-    }
-
-    // Simple conversion - extract text content from Atlassian Document Format
-    const extractText = (nodes: any[]): string => {
-      if (!nodes) return "";
-
-      return nodes
-        .map((node) => {
-          if (node.type === "text") {
-            return node.text || "";
-          }
-          if (node.content) {
-            return extractText(node.content);
-          }
-          return "";
-        })
-        .join("");
-    };
-
-    return extractText(doc.content);
   }
 
   /**

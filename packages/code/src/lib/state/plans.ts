@@ -284,6 +284,15 @@ export class PlanStore {
     return db;
   }
 
+  /**
+   * Run `read` in one read transaction, so everything it reads from this store
+   * sees the same database state while another process keeps writing.
+   */
+  snapshot<T>(read: () => T): T {
+    const db = this.readDb();
+    return db ? db.transaction(read)() : read();
+  }
+
   /** Store a plan and its tasks as `draft`, with a `proposed` event. */
   create(input: NewPlan, now: number = Date.now()): Plan {
     const db = this.writeDb();

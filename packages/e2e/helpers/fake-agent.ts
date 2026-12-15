@@ -27,6 +27,10 @@ const promptMarkers = [...agentInput.matchAll(/E2EPROMPTMARKER[A-Z0-9]+/g)].map(
 // the same run that implemented the task, so it is keyed on its bundled prompt.
 // A pipeline `verify` step whose configured prompt carries E2EVERIFYVERDICT is
 // answered with an approving JSON verdict (see the `verify` branch below).
+// Opt-in copy of what the agent was given, for asserting on the prompt itself.
+if (process.env.E2E_AGENT_PROMPT_FILE) {
+  appendFileSync(process.env.E2E_AGENT_PROMPT_FILE, `${agentInput}\n`);
+}
 const promptMode = agentInput.includes("# Suggest first tasks")
   ? "suggest"
   : agentInput.includes("E2EVERIFYVERDICT")
@@ -580,6 +584,21 @@ Not run.
 <!-- devintern:summary:end -->`);
   process.exit(0);
 }
+/** Run one git step for a history rewrite, failing the agent run when it fails. */
+function rewriteGit(...args: string[]): void {
+  const identity = ["-c", "user.name=DevIntern E2E", "-c", "user.email=e2e@example.com"];
+  const step = Bun.spawnSync(["git", ...identity, ...args], { stdout: "pipe", stderr: "pipe" });
+  if (step.exitCode !== 0) {
+    throw new Error(step.stdout.toString() + step.stderr.toString());
+  }
+}
+// A reviewer asked for a rebase: move the published commits onto the updated
+// `E2E_REVIEW_REBASE_ONTO` branch first, then apply the review edit on top.
+if (mode === "review" && agentInput.includes("E2E_REVIEW_REBASE")) {
+  const onto = requiredEnv("E2E_REVIEW_REBASE_ONTO");
+  rewriteGit("fetch", "origin", onto);
+  rewriteGit("rebase", `origin/${onto}`);
+}
 const path = "src/greeting.ts";
 if (mode === "no-change") {
   console.log(
@@ -627,6 +646,10 @@ if (mode === "fail") {
 const check = Bun.spawnSync([process.execPath, "test"], { stdout: "pipe", stderr: "pipe" });
 if (check.exitCode !== 0) {
   throw new Error(check.stdout.toString() + check.stderr.toString());
+}
+// A review run that rewrites the published head commit instead of adding one.
+if (mode === "review" && agentInput.includes("E2E_REVIEW_AMEND")) {
+  rewriteGit("commit", "-a", "--amend", "--no-edit");
 }
 // Confidential-task coverage: an agent that commits its own work with a message
 // quoting the ticket. `E2ECOMMITQUOTE<TOKEN>` (alphanumeric) ends up in it.

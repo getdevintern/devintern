@@ -1,10 +1,32 @@
 # @devintern/code Changelog
 
-## [Unreleased]
+## [2.48.0] - 2026-12-15
+
+PR review and plans release: the dashboard shows agent PR diffs in place with the PR description, comments and a per-file "Viewed" checkbox, and groups PRs by repository. Plans compare open PRs of the same plan in pairs and re-review finished tasks after contract changes. Linear, GitHub and GitLab attachments are now downloaded during task runs, rebased review branches are pushed with a lease, and an unreachable sign-in server no longer counts as signed out.
+
+### Added
+
+- **Dashboard: view agent PR diffs in place**: each row on **Pull requests** has a **Diff** link to an in-dashboard page with the changed files, additions and deletions, collapsible files and a unified/split toggle. Large files and lockfiles start collapsed, and very large PRs say what was left out
+- **Dashboard PR diff: description, comments and "Viewed"**: the diff page shows the PR description and comments (sanitized markdown, read-only), a "Viewed" checkbox per file with an "N of M files viewed" count, and renders only the diff lines near the screen so large diffs stay fast
+- **Dashboard: PRs grouped by repository**: the Pull requests page shows a header with each repository's name and PR count, followed by its PRs
+- **Plans: paired interface review**: open PRs of the same plan in different repositories, or with no dependency between them, are compared in pairs; a mismatch goes to the supervisor with both sides and shows under both tasks in `plans show`, the dashboard plan page and the final report
+- **Plans: exact interfaces for cross-repo tasks**: proposing a plan warns when tasks in different repositories have no `Interfaces` section with a literal JSON or HTTP example, and finished open PRs are reviewed again after `amend_contract` or when a follow-up task finishes. See `docs/code/orchestrator.md`
 
 ### Fixed
 
 - **An unreachable sign-in server no longer counts as signed out**: a signed-in worker with a paid license keeps running on its last successful license check for up to 72 hours when the sign-in server cannot be reached. Without such a check, it says the server is unreachable, and rechecks after 5 minutes when paused. At startup, `devintern worker` and `devintern webhook serve` stay running and check again every 5 minutes until the server answers
+- **Linear, GitHub and GitLab attachments are downloaded**: files attached to or embedded in issue descriptions and comments are saved to the task's `attachments` folder and `task-details.md` links to the local copies; a second file with the same name is saved as `image-2.png` instead of being skipped. Credentials stay pinned to each tracker's upload host
+- **Rebased review branches are pushed with a lease**: when review feedback asks for a rebase, `address-review` and the webhook review pipeline publish the rewritten PR branch with a lease instead of failing as diverged
+- **Jira incomplete-run comments no longer claim success**: short agent output on an incomplete run is shown as printed, or "The agent produced no output." when there is none
+- **Agent exit reason skips the Claude Code workspace-trust notice**: the real error, such as a Claude subscription billing problem, is recorded instead
+- **Markdown tasks with `status: To Do` match the default query**: status values now match ignoring case, spaces, `-` and `_`, so `To Do`, `TODO`, `to-do` and `to_do` all match `status=todo`
+- **Plan view reads a consistent snapshot**: `plans show` and the plan list no longer report an open question alongside an idle supervisor
+
+### Technical
+
+- The release workflow smoke-tests the packed tarball before publishing it
+- Offline e2e coverage for agent PR diff and discussion, attachment downloads for Linear, GitHub Issues and GitLab, confidential tasks on GitHub, open-question and max-turns halts, review pushes with a lease, and Worker Pilot activation and session expiry
+- Faster unit tests for relay capability probes, and agent-process tests no longer inherit worker output forwarding
 
 ## [2.47.0] - 2026-12-11
 

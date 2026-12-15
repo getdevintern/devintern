@@ -38,6 +38,8 @@ const EnvStatusOutput = z.looseObject({
       requires: z.enum(["all", "any"]),
       keys: z.array(z.object({ name: z.string(), set: z.boolean() })),
       satisfied: z.boolean(),
+      credentialKind: z.enum(["api-token", "oauth"]).optional(),
+      needsReauth: z.boolean().optional(),
     }),
   ),
   note: z.string(),

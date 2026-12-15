@@ -26,6 +26,7 @@ import { FakeAsanaDependencies } from "./fake-asana-dependencies";
 import type { FakeAsanaDependencyRequest } from "./fake-asana-dependencies";
 import { parseOptFields, projectTaskPayload } from "./fake-asana-fields";
 import { asRecord, json, readJson } from "./fake-asana-http";
+import { FakeAsanaWebhooks } from "./fake-asana-webhooks";
 import { rejectWrongAsanaToken } from "./fake-auth";
 
 /** Task statuses are project sections in Asana. */
@@ -273,6 +274,7 @@ export class FakeAsanaTracker implements TrackerFixture {
 
   private readonly tasks = new Map<string, FakeAsanaTask>();
   private readonly dependencies = new FakeAsanaDependencies();
+  readonly webhooks: FakeAsanaWebhooks;
   /** Append-only Events API log for the watched project. */
   private readonly events: FakeAsanaEvent[] = [];
   /** Live sync tokens mapped to the event-log position they were issued at. */
@@ -290,6 +292,7 @@ export class FakeAsanaTracker implements TrackerFixture {
     this.openState = this.statuses.todo;
     this.enforcedToken = options.apiToken;
     this.apiToken = options.apiToken ?? crypto.randomUUID();
+    this.webhooks = new FakeAsanaWebhooks(this.projectGidValue, this.enforcedToken);
 
     this.server = Bun.serve({
       hostname: "127.0.0.1",
@@ -544,7 +547,7 @@ export class FakeAsanaTracker implements TrackerFixture {
     const unauthorized = rejectWrongAsanaToken(request, this.enforcedToken, () => {
       this.unauthorizedRequests++;
     });
-    return unauthorized ?? this.handle(request, url);
+    return unauthorized ?? this.webhooks.route(request) ?? this.handle(request, url);
   }
 
   private async handle(request: Request, url: URL): Promise<Response> {

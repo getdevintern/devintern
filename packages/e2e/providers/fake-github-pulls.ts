@@ -64,7 +64,8 @@ export class FakeGitHubPulls {
   readonly owner = "e2e-org";
   readonly repo = "fixture";
   readonly number = 7;
-  readonly token = `ghp_e2e_${crypto.randomUUID().replace(/-/g, "")}`;
+  /** The only accepted bearer token; a test may replace it. */
+  token = `ghp_e2e_${crypto.randomUUID().replace(/-/g, "")}`;
   readonly requests: FakeGitHubPullsRequest[] = [];
   readonly unexpectedRequests: FakeGitHubPullsRequest[] = [];
   labels: string[] = [];
