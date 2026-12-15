@@ -5,7 +5,7 @@ description: "Implement GitLab issues and experimentally create merge requests o
 section: "Automation"
 order: 6
 sidebarHidden: true
-dateModified: 2026-11-26
+dateModified: 2026-12-15
 tags: ["gitlab", "gitlab-self-hosted", "devintern/code", "integration"]
 ---
 
@@ -89,6 +89,8 @@ GitLab code-host support is **experimental**. Enable it with a separate code-hos
 | `GITLAB_CODE_HOST_CA_FILE`                | PEM bundle for an internal certificate authority (do not disable TLS verification)                |
 | `GITLAB_CODE_HOST_PROXY`                  | Proxy for GitLab requests; overrides `HTTP_PROXY` / `HTTPS_PROXY`                                  |
 | `GITLAB_REVIEWER_ALLOWLIST`               | Comma-separated usernames allowed to trigger automatic review addressing                           |
+
+On a GitLab checkout, `devintern worker init` asks for a merge request token, unless one is already saved or exported, and saves it to `~/.devintern/.env`: as `GITLAB_TOKEN` if your tracker is GitLab on the same instance, otherwise as `GITLAB_CODE_HOST_TOKEN`. It does not turn merge requests on: set the flag above.
 
 `devintern PROJ-123 --create-pr` then opens a merge request on a GitLab remote. `--pr-target-branch` overrides the default branch; `PR_LABELS` applies only labels that already exist in the project. If MR creation fails, the pushed branch remains and the run reports the failure.
 

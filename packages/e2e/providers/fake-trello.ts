@@ -26,7 +26,9 @@
  */
 
 import { SearchRejections, textResponse } from "./fake-auth";
+import { json, readForm } from "./fake-trello-http";
 import { parseTrelloSearch } from "./fake-trello-search";
+import { FakeTrelloWebhooks } from "./fake-trello-webhooks";
 import type { TrackerComment, TrackerFixture, TrackerTicket, TrackerTicketState } from "./tracker";
 
 interface FakeTrelloBoard {
@@ -171,6 +173,7 @@ export class FakeTrelloTracker implements TrackerFixture {
   /** The `query` of every `GET /1/search`, in order. */
   readonly searches: string[] = [];
   private readonly searchRejections = new SearchRejections();
+  readonly webhooks: FakeTrelloWebhooks;
   private readonly options: FakeTrelloOptions;
   /** `since`/`filter`/`limit` received by each board actions request, in order. */
   readonly boardActionRequests: FakeTrelloBoardActionsRequest[] = [];
@@ -215,6 +218,7 @@ export class FakeTrelloTracker implements TrackerFixture {
       name: "E2E Trello Board",
       shortLink: "e2eboard",
     };
+    this.webhooks = new FakeTrelloWebhooks(this.board.id);
 
     [
       ...new Set([
@@ -489,6 +493,7 @@ export class FakeTrelloTracker implements TrackerFixture {
   private routePost(path: string, request: Request): Promise<Response> | undefined {
     if (path === "/cards") return this.postCard(request);
     if (path === "/checklists") return this.postChecklist(request);
+    if (path === "/webhooks") return this.webhooks.create(request);
 
     const commentsMatch = path.match(/^\/cards\/([^/]+)\/actions\/comments$/);
     if (commentsMatch?.[1]) return this.postComment(commentsMatch[1], request);
@@ -969,13 +974,6 @@ export class FakeTrelloTracker implements TrackerFixture {
   }
 }
 
-function json(value: unknown, status = 200): Response {
-  return new Response(JSON.stringify(value), {
-    status,
-    headers: { "content-type": "application/json; charset=utf-8" },
-  });
-}
-
 function listRef(list: FakeTrelloList | undefined): Record<string, string> | undefined {
   return list ? { id: list.id, name: list.name } : undefined;
 }
@@ -986,15 +984,4 @@ function cardNotFound(cardId: string): Response {
 
 function boardNotFound(boardId: string): Response {
   return json({ error: `Fake Trello board not found: ${boardId}` }, 404);
-}
-
-async function readForm(request: Request): Promise<Record<string, string>> {
-  try {
-    const params = new URLSearchParams(await request.text());
-    const form: Record<string, string> = {};
-    for (const [key, value] of params) form[key] = value;
-    return form;
-  } catch {
-    return {};
-  }
 }

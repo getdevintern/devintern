@@ -12,10 +12,14 @@
  *   `updated:>=` qualifiers; anything else in `q` fails the request)
  * - `GET|PATCH /repos/:owner/:repo/issues/:number`
  * - `GET|POST /repos/:owner/:repo/issues/:number/comments`
+ * - `PATCH /repos/:owner/:repo/issues/comments/:id`
+ * - `POST /repos/:owner/:repo/issues/:number/labels`,
+ *   `DELETE /repos/:owner/:repo/issues/:number/labels/:name`
  * - `GET  /repos/:owner/:repo/issues/:number/dependencies/blocked_by` (404:
  *   the API is not available, which the client treats as no blockers)
  * - `GET  /repos/:owner/:repo/labels`, `GET /repos/:owner/:repo/labels/:name`
- * - `GET|POST /repos/:owner/:repo/pulls`
+ * - `GET|POST /repos/:owner/:repo/pulls`; `GET .../issues/:n` also answers
+ *   for a created pull request, as GitHub's does
  *
  * Search is hidden from an issue until {@link FakeGitHubIssues.publish} is
  * called, standing in for GitHub's search index catching up with the REST
@@ -35,6 +39,8 @@ interface FakeIssue {
   created_at: string;
   updated_at: string;
   comments: Array<{ id: number; body: string; created_at: string; updated_at: string }>;
+  /** Label set after each change, oldest first. */
+  labelHistory: string[][];
   /** Visible to `/search/issues` (the search index caught up). */
   searchable: boolean;
 }
@@ -59,6 +65,7 @@ export class FakeGitHubIssues {
   private readonly labels: string[];
   private nextNumber = 100;
   private nextCommentId = 1;
+  private createdPull?: { number: number; body?: string };
   private stalledSearches = 0;
   private readonly server: ReturnType<typeof Bun.serve>;
 
@@ -85,15 +92,21 @@ export class FakeGitHubIssues {
   }
 
   /** Create an open issue; it stays out of search until {@link publish}. */
-  createIssue(title: string, body: string, labels: string[]): number {
-    const now = new Date().toISOString();
+  createIssue(
+    title: string,
+    body: string,
+    labels: string[],
+    options: { createdAt?: string; state?: "open" | "closed" } = {},
+  ): number {
+    const now = options.createdAt ?? new Date().toISOString();
     const number = this.nextNumber++;
     this.issues.set(number, {
       number,
       title,
       body,
-      state: "open",
+      state: options.state ?? "open",
       labels: [...labels],
+      labelHistory: [],
       created_at: now,
       updated_at: now,
       comments: [],
@@ -118,6 +131,29 @@ export class FakeGitHubIssues {
   /** Current labels of an issue. */
   issueLabels(number: number): string[] {
     return [...this.issue(number).labels];
+  }
+
+  /** Label set of an issue after each change the API made, oldest first. */
+  labelHistory(number: number): string[][] {
+    return this.issue(number).labelHistory.map((labels) => [...labels]);
+  }
+
+  issueState(number: number): "open" | "closed" {
+    return this.issue(number).state;
+  }
+
+  issueComments(number: number): Array<{ id: number; body: string }> {
+    return this.issue(number).comments.map(({ id, body }) => ({ id, body }));
+  }
+
+  /** A human edit: bumps `updated_at` without going through the API. */
+  touch(number: number): void {
+    this.issue(number).updated_at = new Date().toISOString();
+  }
+
+  /** Requests that could change the repository (anything but `GET`). */
+  writes(): FakeGitHubRequest[] {
+    return this.requests.filter((request) => request.method !== "GET");
   }
 
   /** Search requests whose `q` contains `fragment`. */
@@ -197,7 +233,10 @@ export class FakeGitHubIssues {
     if (rest === "/pulls") {
       if (method === "GET") return Response.json([]);
       if (method === "POST") {
-        const body = (await request.json()) as { title?: string; head?: string; base?: string };
+        const body = (await request.json()) as Partial<
+          Record<"title" | "head" | "base" | "body", string>
+        >;
+        this.createdPull = { number: 1, body: body.body };
         return Response.json(
           {
             number: 1,
@@ -211,13 +250,29 @@ export class FakeGitHubIssues {
         );
       }
     }
+    const comment = /^\/issues\/comments\/(\d+)$/.exec(rest);
+    if (method === "PATCH" && comment) return this.editComment(request, Number(comment[1]));
     return this.issueRoute(request, rest);
+  }
+
+  private async editComment(request: Request, id: number): Promise<Response> {
+    const comment = [...this.issues.values()]
+      .flatMap((issue) => issue.comments)
+      .find((entry) => entry.id === id);
+    if (!comment) return notFound();
+    comment.body = ((await request.json()) as { body: string }).body;
+    comment.updated_at = new Date().toISOString();
+    return Response.json(commentJson(comment));
   }
 
   private async issueRoute(request: Request, rest: string): Promise<Response> {
     const match =
       /^\/issues\/(\d+)(\/comments|\/labels(?:\/.+)?|\/dependencies\/blocked_by)?$/.exec(rest);
     const issue = match ? this.issues.get(Number(match[1])) : undefined;
+    if (request.method === "GET" && match && !match[2]) {
+      const pull = this.createdPull;
+      if (pull && pull.number === Number(match[1])) return Response.json(pull);
+    }
     if (!match || !issue) return notFound();
     const method = request.method;
     const sub = match[2];
@@ -236,11 +291,16 @@ export class FakeGitHubIssues {
       return notFound();
     }
     if (method === "PATCH") {
-      const patch = (await request.json()) as { labels?: Array<string | { name: string }> };
+      const patch = (await request.json()) as {
+        labels?: Array<string | { name: string }>;
+        state?: "open" | "closed";
+      };
+      if (patch.state) issue.state = patch.state;
       if (patch.labels) {
         issue.labels = patch.labels.map((entry) =>
           typeof entry === "string" ? entry : entry.name,
         );
+        issue.labelHistory.push([...issue.labels]);
       }
       issue.updated_at = new Date().toISOString();
     } else if (method !== "GET") {
@@ -260,6 +320,7 @@ export class FakeGitHubIssues {
     } else {
       return notFound();
     }
+    issue.labelHistory.push([...issue.labels]);
     issue.updated_at = new Date().toISOString();
     return Response.json(issue.labels.map((name) => ({ name })));
   }

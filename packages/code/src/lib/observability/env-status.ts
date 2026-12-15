@@ -8,6 +8,7 @@
  * set only in the worker service's own environment are not visible here.
  */
 
+import { resolveSentryAuth } from "./sentry-auth";
 import { isAbsolute, join } from "path";
 
 import { withoutOAuthSatisfiedKeys } from "@devintern/task-trackers";
@@ -55,6 +56,10 @@ export interface CredentialStatus {
   requires: "all" | "any";
   keys: { name: string; set: boolean }[];
   satisfied: boolean;
+  /** Error monitors: which credential is used, when there is one. */
+  credentialKind?: "api-token" | "oauth";
+  /** Sentry integration: it has to be installed again. */
+  needsReauth?: boolean;
 }
 
 export interface EnvStatus {
@@ -210,14 +215,19 @@ function errorMonitorCredentials(
       ...fileEnv,
       ...monitor.env,
     };
-    return [
-      credential(
-        "error_monitor",
-        `${monitor.provider} monitor ${monitor.id}`,
-        ["SENTRY_AUTH_TOKEN"],
-        env,
-      ),
-    ];
+    const status = credential(
+      "error_monitor",
+      `${monitor.provider} monitor ${monitor.id}`,
+      ["SENTRY_AUTH_TOKEN"],
+      env,
+    );
+    // The Sentry integration stands in for the token.
+    const auth = resolveSentryAuth(monitor, env, workspaceDir);
+    if (auth?.kind !== "oauth") {
+      return [{ ...status, ...(auth ? { credentialKind: auth.kind } : {}) }];
+    }
+    const needsReauth = auth.installation.needsReauth === true;
+    return [{ ...status, satisfied: !needsReauth, credentialKind: auth.kind, needsReauth }];
   });
 }
 

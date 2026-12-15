@@ -145,9 +145,13 @@ choices as above, and its work is
 A stacked PR with a review, CI-fix, or conflict-resolution run in progress is
 rebased only after that run finishes.
 
-If a rebase conflicts, the worker pushes nothing and leaves the PR to the
+If a rebase conflicts, the worker merges the new base into the stacked branch
+instead, which works when an earlier conflict resolution already settled that
+conflict. If the merge conflicts too, it pushes nothing and leaves the PR to the
 regular [conflict resolution](./pr-follow-up.md#merge-conflicts-on-the-agents-prs)
 (an agent run), which picks it up once GitHub reports the PR as conflicting.
+If the base was force-pushed or squash-merged in a way that makes the merge
+unsafe, the worker log asks you to rebase the branch by hand.
 Auto-merge never merges a PR whose base is another agent PR's branch. It
 considers the PR once the PR targets the default branch. **GitLab** stacked
 merge requests are not retargeted or restacked yet, and **Bitbucket** is not

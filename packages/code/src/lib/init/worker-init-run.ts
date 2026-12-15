@@ -38,6 +38,7 @@ import type {
 import type { AgentReuseOffer } from "./agent-reuse";
 import type { TryDeps, TryTask } from "./try-mode";
 import type { LogFn, PromptFn } from "./worker-init-policy";
+import type { SentryIntegrationOptions } from "./worker-sentry-integration";
 import type { SentryValidationOptions } from "./worker-sentry-setup";
 
 export type { GitHubAppOutcome } from "../observability/analytics";
@@ -144,6 +145,10 @@ export interface WorkerInitDeps {
   detectGithubRepo?: () => Promise<string | null>;
   /** Validate Sentry credentials and project access; returns the current issue count. */
   validateSentry?: (options: SentryValidationOptions) => Promise<number>;
+  /** Override the relay and browser the Sentry integration setup uses (tests). */
+  sentryIntegration?: Partial<
+    Pick<SentryIntegrationOptions, "fetchImpl" | "openUrl" | "getAccessToken">
+  >;
   /** Override the guided workspace operating-policy step. */
   configureOperatingPolicy?: (ctx: {
     workspaceDir: string;

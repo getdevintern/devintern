@@ -1,6 +1,7 @@
 /** A local relay that only answers `GET /v1/capabilities`. */
 
 import { resetLinearOAuthAvailability } from "../../src/lib/relay/linear-oauth-availability";
+import { shortenRelayProbeTimeout } from "./short-relay-probe-timeout";
 
 export type CapabilityMode = "available" | "disabled" | "older" | "timeout";
 
@@ -10,6 +11,7 @@ export const UNAVAILABLE_MODES = ["disabled", "older", "timeout"] as const;
 export function startMockRelay(mode: CapabilityMode) {
   resetLinearOAuthAvailability();
   const requests: string[] = [];
+  const probeTimeout = mode === "timeout" ? shortenRelayProbeTimeout() : undefined;
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -28,6 +30,7 @@ export function startMockRelay(mode: CapabilityMode) {
     requests,
     stop: () => {
       void server.stop(true);
+      probeTimeout?.mockRestore();
       resetLinearOAuthAvailability();
     },
   };
