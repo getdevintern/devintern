@@ -14,6 +14,7 @@ import type { InjectedTaskStore } from "../state/injected-tasks";
 import type { ScheduledRetryStore } from "../state/run-retry";
 import type { WorkerState } from "../state/worker-state";
 import { createTaskActionedGate } from "../task/actioned-state";
+import type { SentryPollTarget } from "../relay/sentry-events";
 import { getWorkerFailover } from "../worker/failover";
 import type { PickupGate } from "../worker/schedule";
 import type { TaskSupervisor } from "../worker/supervisor";
@@ -145,13 +146,18 @@ export interface WorkerSourceDeps {
  * pinned to a repo (and optionally a team), so projects with different
  * credentials cannot be dispatched into the wrong codebase.
  * `[[error_monitors]]` is startup-only, so the set is built once.
+ *
+ * @returns The acquirers, plus what relayed Sentry events need to poll one now
  */
-export async function buildErrorMonitorAcquirers(deps: WorkerSourceDeps): Promise<Acquirer[]> {
+export async function buildErrorMonitorAcquirers(
+  deps: WorkerSourceDeps,
+): Promise<{ acquirers: Acquirer[]; sentryTargets: SentryPollTarget[] }> {
   const { runtime, config, workspaceDir, state, repoManager, supervisor, verbose } = deps;
   const { ErrorMonitorAcquirer, createErrorMonitorProvider } =
     await import("../acquirers/error-monitor");
   const errorTaskDir = join(workspaceDir, "error-fixes");
   const acquirers: Acquirer[] = [];
+  const sentryTargets: SentryPollTarget[] = [];
   // One durable health store for every error source, so the dashboard can
   // show a source as "unreadable" instead of silently empty. Closed on
   // shutdown after the acquirers stop.
@@ -177,28 +183,34 @@ export async function buildErrorMonitorAcquirers(deps: WorkerSourceDeps): Promis
         extraArgs: () => errorMonitorTaskArgs(config),
       },
     );
-    acquirers.push(
-      new ErrorMonitorAcquirer({
-        sourceId: source.id,
-        intervalSeconds: source.intervalSeconds,
-        minOccurrences: source.minOccurrences,
-        maxIssuesPerTick: source.maxIssuesPerTick,
-        commentOnAction: source.commentOnAction,
-        queue: state.queue,
-        provider,
-        statusStore,
-        verbose,
-        executeTask: async (issue, markdown) => {
-          mkdirSync(errorTaskDir, { recursive: true });
-          const safeId = `${source.id}-${issue.displayId}`.replace(/[^a-zA-Z0-9._-]+/g, "-");
-          const taskFile = join(errorTaskDir, `${safeId}.md`);
-          writeFileSync(taskFile, markdown);
-          return execute(taskFile, { key: issue.externalId, labels: [], components: [] });
-        },
-      }),
-    );
+    const acquirer = new ErrorMonitorAcquirer({
+      sourceId: source.id,
+      intervalSeconds: source.intervalSeconds,
+      minOccurrences: source.minOccurrences,
+      maxIssuesPerTick: source.maxIssuesPerTick,
+      commentOnAction: source.commentOnAction,
+      queue: state.queue,
+      provider,
+      statusStore,
+      verbose,
+      executeTask: async (issue, markdown) => {
+        mkdirSync(errorTaskDir, { recursive: true });
+        const safeId = `${source.id}-${issue.displayId}`.replace(/[^a-zA-Z0-9._-]+/g, "-");
+        const taskFile = join(errorTaskDir, `${safeId}.md`);
+        writeFileSync(taskFile, markdown);
+        return execute(taskFile, { key: issue.externalId, labels: [], components: [] });
+      },
+    });
+    acquirers.push(acquirer);
+    sentryTargets.push({
+      id: source.id,
+      organization: source.organization,
+      project: source.project,
+      baseUrl: source.baseUrl,
+      requestPoll: () => acquirer.requestPoll(),
+    });
   }
-  return acquirers;
+  return { acquirers, sentryTargets };
 }
 
 /**

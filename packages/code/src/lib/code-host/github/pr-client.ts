@@ -1,5 +1,7 @@
 import { upsertArtifactComment } from "./artifact-comment";
 import { Utils } from "../../utils";
+import { classifyGitHubAuthError } from "./github-errors";
+import { githubTokenGrantHint } from "@devintern/task-trackers";
 import { PRClient } from "../base-client";
 import { prNumberFromUrl } from "../shared";
 import type { PRInfo, PRResult, RepositoryVisibility } from "../shared";
@@ -101,6 +103,21 @@ export class GitHubPRClient extends PRClient {
         // base, unknown repo) that a re-run cannot fix. 401/403/429/5xx stay
         // retryable: they cover expired tokens and rate limits.
         const permanent = [400, 404, 422].includes(response.status);
+        // A 403 credential denial ("Resource not accessible by ...") fails the
+        // same way every time: say what to grant instead of leaving it retryable.
+        const message = errorData.message || response.statusText;
+        if (
+          response.status === 403 &&
+          classifyGitHubAuthError(`GitHub API error (403): ${message}`) === "missing-permission"
+        ) {
+          return {
+            success: false,
+            permanent: true,
+            message:
+              `GitHub PR creation failed: ${message}. ` +
+              `${githubTokenGrantHint(prInfo.repository)} (Pull requests: Read and write)`,
+          };
+        }
         return {
           success: false,
           ...(permanent ? { permanent: true } : {}),

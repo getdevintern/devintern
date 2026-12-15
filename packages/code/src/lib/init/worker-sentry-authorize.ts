@@ -16,12 +16,14 @@ import {
 import type { SentryInstallation } from "../observability/sentry-oauth-store";
 import {
   clearPendingSentryAuthorization,
+  SentryIntegrationNotAllowedError,
   loadPendingSentryAuthorization,
   pollSentryAuthorization,
   startSentryAuthorization,
 } from "../relay/sentry-oauth";
 import type { PendingSentryAuthorization, SentryRelayDeps } from "../relay/sentry-oauth";
 import { connectWorkerIdentity } from "../relay/connect-worker";
+import { SENTRY_INTEGRATION_UNAVAILABLE_CODE } from "../relay/sentry-integration-availability";
 import { claimSentryInstall, exchangeSentryAuthorization } from "../relay/sentry-oauth-token";
 import { ensureRelayToken } from "../relay/state";
 import { verifySentryInstallation } from "./sentry-integration-api";
@@ -103,7 +105,11 @@ async function redeemClaim(
     await claimSentryInstall(claimCode, relay);
     installation = await exchangeSentryAuthorization({ claimCode }, relay);
   } catch (error) {
-    return sentryFailure("sentry_claim_failed", `${(error as Error).message}.`);
+    const code =
+      error instanceof SentryTokenError && error.code === SENTRY_INTEGRATION_UNAVAILABLE_CODE
+        ? SENTRY_INTEGRATION_UNAVAILABLE_CODE
+        : "sentry_claim_failed";
+    return sentryFailure(code, `${(error as Error).message}.`);
   }
   return saveInstallation(installation, options);
 }
@@ -270,6 +276,9 @@ export async function authorizeSentry(
       options,
     );
   } catch (error) {
+    if (error instanceof SentryIntegrationNotAllowedError) {
+      return sentryFailure(SENTRY_INTEGRATION_UNAVAILABLE_CODE, error.message);
+    }
     return sentryFailure("sentry_authorization_failed", (error as Error).message);
   }
 }
