@@ -243,6 +243,10 @@ test.skipIf(skip)(
       expect(checks["working-dir-write"]?.ok).toBe(true);
       expect(checks["temp-write"]?.ok).toBe(true);
       expect(checks["output-write"]?.ok).toBe(true);
+      expect(
+        checks["probe-cleanup"],
+        "probe-cleanup: probe file could not be removed",
+      ).toBeUndefined();
       expect(checks["repo-edit"]?.ok).toBe(true);
       // The v1 policy keeps reads open but confines writes.
       expect(checks["home-read"]?.ok).toBe(true);
