@@ -4,6 +4,8 @@
  * Shared by `worker connect sentry` and the `worker init` Sentry step.
  */
 
+import { registerSentryApp } from "../relay/sentry-register";
+import type { SentryInstallation } from "../observability/sentry-oauth-store";
 import { DEFAULT_SENTRY_BASE_URL } from "../observability/sentry-client";
 import { sentryOAuthTokenProvider } from "../observability/sentry-auth";
 import { loadWorkspaceConfig } from "../workspace/config";
@@ -187,6 +189,35 @@ async function writeMonitors(
   return { status: "connected", monitors, warnings };
 }
 
+/**
+ * Bind the installation to this workspace at the relay, so issue events arrive
+ * at once. A saved installation is registered again, which repairs one connected
+ * before registration existed. Failure keeps the credential: polling still works.
+ *
+ * @returns A warning for the person, or undefined once registered
+ */
+async function registerWithRelay(
+  installation: SentryInstallation,
+  options: SentryIntegrationOptions,
+): Promise<string | undefined> {
+  try {
+    await registerSentryApp(installation, {
+      workingDir: options.workspaceDir,
+      relayUrl: options.relayUrl,
+      accessToken: await options.getAccessToken(),
+      takeover: options.takeover,
+      fetchImpl: options.fetchImpl,
+    });
+    options.log("✅ Sentry events are registered with the relay; issues are picked up at once.");
+    return undefined;
+  } catch (error) {
+    return (
+      `Sentry instant events are off: ${(error as Error).message}. The connection still works ` +
+      "by polling; run `devintern worker connect sentry` again to retry."
+    );
+  }
+}
+
 /** Authorize the integration (when needed) and add monitors for the chosen projects. */
 export async function runSentryIntegrationSetup(
   options: SentryIntegrationOptions,
@@ -205,7 +236,13 @@ export async function runSentryIntegrationSetup(
 
   const installation = await authorizeSentry(options);
   if ("status" in installation) return installation;
+  // Before the projects are chosen, so a run that stops for `--project` still routes events.
+  const registrationWarning = await registerWithRelay(installation, options);
   const result = await addMonitors(installation.orgSlug, config, options);
+  if (registrationWarning) {
+    if (result.status === "connected") result.warnings.push(registrationWarning);
+    else options.log(`⚠️  ${registrationWarning}`);
+  }
   // The claim code and the pending approval are spent, so rerunning with them can fail.
   if (result.status !== "failed" || !(options.claim || options.resume)) return result;
   return {

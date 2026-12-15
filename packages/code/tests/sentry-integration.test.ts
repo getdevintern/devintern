@@ -53,6 +53,8 @@ let pendingInstalls: Map<string, { ready: boolean }>;
 let tokenOutage: boolean;
 /** The relay could not save the installation owner after Sentry accepted the code. */
 let installationNotSaved: boolean;
+/** The relay's answer to `register-sentry-app`. */
+let registerResponse: () => Response;
 const original = { log: console.log, error: console.error };
 const savedToken = process.env.SENTRY_AUTH_TOKEN;
 const savedWorkspaceDir = process.env.DEVINTERN_WORKSPACE_DIR;
@@ -122,6 +124,8 @@ function relayAction(body: Record<string, unknown>): Response {
       return Response.json(tokens("access-1"));
     case "sentry-oauth-refresh":
       return refreshResponse();
+    case "register-sentry-app":
+      return registerResponse();
     default:
       return refusal(400, "unsupported action");
   }
@@ -211,6 +215,12 @@ beforeEach(() => {
   pendingInstalls = new Map([[CLAIM, { ready: false }]]);
   tokenOutage = false;
   installationNotSaved = false;
+  registerResponse = () =>
+    Response.json({
+      installationId: INSTALLATION_ID,
+      orgSlug: "acme",
+      registrations: [{ kind: "source", key: "sentry", createdAt: 1, lastEventAt: null }],
+    });
   refreshResponse = () => Response.json(tokens("access-2"));
   console.log = (...values: unknown[]) => logs.push(values.join(" "));
   console.error = console.log;
@@ -251,6 +261,7 @@ describe("connect sentry with a relay that has the integration", () => {
       "sentry-oauth-start",
       "sentry-oauth-poll",
       "sentry-oauth-token",
+      "register-sentry-app",
     ]);
     expect(monitors()).toMatchObject([
       { id: "sentry-api", organization: "acme", project: "api", repo: "backend" },
@@ -270,7 +281,12 @@ describe("connect sentry with a relay that has the integration", () => {
     const { prompt } = answers([[CLAIM_QUESTION, CLAIM], ...selection]);
 
     expect(await connect([], { prompt })).toBe(0);
-    expect(relayActions()).toEqual(["issue-token", "sentry-oauth-claim", "sentry-oauth-token"]);
+    expect(relayActions()).toEqual([
+      "issue-token",
+      "sentry-oauth-claim",
+      "sentry-oauth-token",
+      "register-sentry-app",
+    ]);
     expect(findSentryInstallation(workspaceDir, "acme")?.accessToken).toBe("access-1");
   });
 
@@ -357,7 +373,7 @@ describe("connect sentry with a relay that has the integration", () => {
         { project: "web", action: "added" },
       ],
     });
-    expect(relayActions()).toEqual([]);
+    expect(relayActions()).toEqual(["register-sentry-app"]);
   });
 
   const addWebRepo = () =>
@@ -381,7 +397,7 @@ describe("connect sentry with a relay that has the integration", () => {
     stdout = [];
     expect(await connect(["--status", "--project", "api", "--repo", "web", "--json"])).toBe(0);
     expect(monitors()).toMatchObject([{ project: "api", repo: "web" }]);
-    expect(relayActions()).toEqual([]);
+    expect(relayActions()).toEqual(["register-sentry-app"]);
   });
 
   test("without a known repository, each project step names one and runs as written", async () => {
@@ -440,6 +456,100 @@ describe("connect sentry with a relay that has the integration", () => {
       claimCode: CLAIM,
       workerId: WORKER_ID,
       takeover: true,
+    });
+  });
+
+  describe("registering the installation with the relay", () => {
+    const registerBody = () =>
+      calls.find((call) => call.body?.action === "register-sentry-app")?.body;
+
+    test("sends the installation, org and worker, and records the source", async () => {
+      expect(await connect(["--claim", CLAIM, "--project", "api", "--json"])).toBe(0);
+      expect(registerBody()).toEqual({
+        action: "register-sentry-app",
+        installationId: INSTALLATION_ID,
+        orgSlug: "acme",
+        workerId: WORKER_ID,
+      });
+      const state = JSON.parse(
+        readFileSync(join(workspaceDir, "state", "code", "relay.json"), "utf8"),
+      );
+      expect(state.sources).toEqual([{ source: "sentry" }]);
+      expect(state.registrations).toMatchObject([{ kind: "source", key: "sentry" }]);
+      expect(jsonDoc().warnings).toBeUndefined();
+    });
+
+    test("sends --takeover with the registration", async () => {
+      expect(await connect(["--claim", CLAIM, "--takeover", "--project", "api", "--json"])).toBe(0);
+      expect(registerBody()).toMatchObject({ takeover: true });
+    });
+
+    test("registers a saved installation again, repairing one connected earlier", async () => {
+      await saveSentryInstallation(workspaceDir, installation());
+      expect(await connect(["--project", "api", "--json"])).toBe(0);
+      expect(relayActions()).toEqual(["issue-token", "register-sentry-app"]);
+      expect(registerBody()).toMatchObject({ installationId: INSTALLATION_ID, orgSlug: "acme" });
+      // Running it again registers again (idempotent on the relay).
+      calls = [];
+      stdout = [];
+      expect(await connect(["--project", "api", "--json"])).toBe(0);
+      expect(relayActions()).toEqual(["register-sentry-app"]);
+    });
+
+    test("--status that finished earlier registers too", async () => {
+      expect(await connect(["--no-wait", "--json"])).toBe(2);
+      approveInstall();
+      stdout = [];
+      expect(await connect(["--status", "--project", "api", "--json"])).toBe(0);
+      expect(relayActions()).toContain("register-sentry-app");
+    });
+
+    test("a project-less run still registers", async () => {
+      expect(await connect(["--claim", CLAIM, "--json"])).toBe(2);
+      expect(relayActions()).toContain("register-sentry-app");
+    });
+
+    test("403 not verified explains the account mismatch and keeps the credential", async () => {
+      registerResponse = () => refusal(403, "sentry_installation_not_verified");
+      expect(await connect(["--claim", CLAIM, "--project", "api", "--json"])).toBe(0);
+      expect(jsonDoc().warnings.join("\n")).toContain("did not install this Sentry integration");
+      expect(jsonDoc().warnings.join("\n")).toContain("instant events are off");
+      expect(findSentryInstallation(workspaceDir, "acme")).toBeDefined();
+      expect(monitors()).toHaveLength(1);
+    });
+
+    test("409 owned by another account suggests --takeover", async () => {
+      registerResponse = () =>
+        Response.json(
+          { error: "Owned elsewhere.", code: "sentry_installation_owned_by_other_account" },
+          { status: 409 },
+        );
+      expect(await connect(["--claim", CLAIM, "--project", "api", "--json"])).toBe(0);
+      expect(jsonDoc().warnings.join("\n")).toContain("--takeover");
+      expect(findSentryInstallation(workspaceDir, "acme")).toBeDefined();
+    });
+
+    test("another failure keeps the credential, warns and still exits 0", async () => {
+      registerResponse = () => refusal(500, "boom");
+      expect(await connect(["--claim", CLAIM, "--project", "api", "--json"])).toBe(0);
+      expect(jsonDoc().warnings.join("\n")).toContain("boom");
+      expect(jsonDoc().warnings.join("\n")).toContain(
+        "run `devintern worker connect sentry` again",
+      );
+      expect(findSentryInstallation(workspaceDir, "acme")?.accessToken).toBe("access-1");
+      expect(monitors()).toHaveLength(1);
+    });
+
+    test("a repair without a sign-in warns and keeps polling working", async () => {
+      await saveSentryInstallation(workspaceDir, installation());
+      const code = await connect(["--project", "api", "--json"], {
+        getAccessToken: async () => {
+          throw new Error("Not logged in");
+        },
+      });
+      expect(code).toBe(0);
+      expect(jsonDoc().warnings.join("\n")).toContain("Not logged in");
+      expect(monitors()).toHaveLength(1);
     });
   });
 
