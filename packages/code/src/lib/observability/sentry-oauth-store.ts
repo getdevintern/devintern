@@ -148,19 +148,33 @@ export async function saveSentryInstallation(
   );
 }
 
-/** An uninstall reported for an organization. */
+/** An uninstall report; the installation id is the key, the org slug a fallback. */
 export interface SentryUninstall {
-  orgSlug: string;
-  /** The removed installation, when the report names it. */
+  /** The removed installation (always sent by the relay). */
   installationId?: string;
+  /** Organization slug; the relay only includes it when Sentry sends one. */
+  orgSlug?: string;
   /** When it was removed (ISO). */
   removedAt?: string;
 }
 
+function findRemoved(
+  workspaceDir: string,
+  uninstall: SentryUninstall,
+): SentryInstallation | undefined {
+  if (uninstall.installationId) {
+    // An id that is not the stored one is an earlier installation.
+    return loadSentryInstallations(workspaceDir).find(
+      (entry) => entry.installationId === uninstall.installationId,
+    );
+  }
+  return uninstall.orgSlug ? findSentryInstallation(workspaceDir, uninstall.orgSlug) : undefined;
+}
+
 /**
- * Flag an organization's authorization as dead because the integration was
- * uninstalled. A report about an earlier installation (another id, or removed
- * before the saved tokens were connected) changes nothing.
+ * Flag an authorization as dead because the integration was uninstalled. A
+ * report about an earlier installation (another id, or removed before the
+ * saved tokens were connected) changes nothing.
  *
  * @returns The flagged installation, or undefined when none matched
  */
@@ -169,13 +183,10 @@ export async function markSentryInstallationRemoved(
   uninstall: SentryUninstall,
 ): Promise<SentryInstallation | undefined> {
   // Nothing to lock (or create a credentials directory for) without a record.
-  if (!findSentryInstallation(workspaceDir, uninstall.orgSlug)) return undefined;
+  if (!findRemoved(workspaceDir, uninstall)) return undefined;
   return withLock(workspaceDir, async () => {
-    const current = findSentryInstallation(workspaceDir, uninstall.orgSlug);
+    const current = findRemoved(workspaceDir, uninstall);
     if (!current) return undefined;
-    if (uninstall.installationId && uninstall.installationId !== current.installationId) {
-      return undefined;
-    }
     if (Date.parse(uninstall.removedAt ?? "") < Date.parse(current.connectedAt ?? "")) {
       return undefined;
     }

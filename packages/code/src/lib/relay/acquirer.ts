@@ -75,8 +75,8 @@ export interface RelayEnvelope {
     /** Sentry project slug (`issue.*`). */
     project?: string;
     issueId?: string | number;
-    /** Sentry installation id, when the relay sends it with `installation.deleted`. */
-    installationId?: string;
+    /** Sentry installation uuid (`installation.deleted`). */
+    installation?: string;
   };
   deliveryId: string;
   ts: string;

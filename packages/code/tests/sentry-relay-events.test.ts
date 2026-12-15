@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
@@ -8,6 +8,7 @@ import type { ErrorMonitorIssue } from "../src/lib/acquirers/error-monitor";
 import {
   findSentryInstallation,
   saveSentryInstallation,
+  sentryCredentialPath,
 } from "../src/lib/observability/sentry-oauth-store";
 import { RelayAcquirer } from "../src/lib/relay/acquirer";
 import type { RelayEnvelope } from "../src/lib/relay/acquirer";
@@ -235,7 +236,11 @@ describe("requested polls", () => {
 
 describe("installation.deleted", () => {
   const uninstalled = (overrides: Partial<RelayEnvelope> = {}) =>
-    envelope({ eventType: "installation.deleted", ref: { org: "acme" }, ...overrides });
+    envelope({
+      eventType: "installation.deleted",
+      ref: { installation: "inst-1", org: "acme" },
+      ...overrides,
+    });
 
   beforeEach(async () => {
     await saveSentryInstallation(dir, {
@@ -263,19 +268,32 @@ describe("installation.deleted", () => {
   });
 
   test("leaves other organizations alone", async () => {
-    await relay([uninstalled({ ref: { org: "other" } })], []);
+    await relay([uninstalled({ ref: { installation: "inst-9", org: "other" } })], []);
     expect(findSentryInstallation(dir, "acme")?.needsReauth).toBeUndefined();
   });
 
-  test("ignores the removal of an earlier installation", async () => {
-    await relay(
-      [
-        uninstalled({ seq: 1, ref: { org: "acme", installationId: "inst-0" } }),
-        // Delivered late: removed before the saved tokens were connected.
-        uninstalled({ seq: 2, ts: new Date(Date.now() - 3_600_000).toISOString() }),
-      ],
-      [],
-    );
+  test("matches by installation id when the relay sends no org", async () => {
+    await relay([uninstalled({ ref: { installation: "inst-1" } })], []);
+    expect(findSentryInstallation(dir, "acme")?.needsReauth).toBe(true);
+  });
+
+  test("ignores the removal of an older installation id", async () => {
+    await relay([uninstalled({ ref: { installation: "inst-0", org: "acme" } })], []);
+    expect(findSentryInstallation(dir, "acme")?.needsReauth).toBeUndefined();
+  });
+
+  test("ignores an older installation id for a record without connectedAt", async () => {
+    const path = sentryCredentialPath(dir);
+    const data = JSON.parse(readFileSync(path, "utf8"));
+    delete data.installations[0].connectedAt;
+    writeFileSync(path, JSON.stringify(data));
+
+    await relay([uninstalled({ ref: { installation: "inst-0" } })], []);
+    expect(findSentryInstallation(dir, "acme")?.needsReauth).toBeUndefined();
+  });
+
+  test("ignores a removal reported before the saved tokens were connected", async () => {
+    await relay([uninstalled({ ts: new Date(Date.now() - 3_600_000).toISOString() })], []);
     expect(findSentryInstallation(dir, "acme")?.needsReauth).toBeUndefined();
   });
 });

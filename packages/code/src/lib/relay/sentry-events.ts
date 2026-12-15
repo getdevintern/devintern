@@ -52,16 +52,18 @@ export function createSentryEventHandler(
   };
 
   return async (envelope) => {
-    const { org, project, installationId } = envelope.ref;
-    if (typeof org !== "string") return;
+    const { org, project, installation } = envelope.ref;
     if (envelope.eventType.startsWith("issue.")) {
-      if (typeof project === "string") pollMatching(org, project);
+      if (typeof org === "string" && typeof project === "string") pollMatching(org, project);
       return;
     }
     if (envelope.eventType !== "installation.deleted") return;
+    const installationId = typeof installation === "string" ? installation : undefined;
+    const orgSlug = typeof org === "string" ? org : undefined;
+    if (!installationId && !orgSlug) return;
     const removed = await markSentryInstallationRemoved(workspaceDir, {
-      orgSlug: org,
-      installationId: typeof installationId === "string" ? installationId : undefined,
+      installationId,
+      orgSlug,
       removedAt: envelope.ts,
     });
     if (removed) {
