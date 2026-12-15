@@ -199,6 +199,147 @@ describe("deterministic restack (git)", () => {
     expect(fx.remoteHead("feature/b")).toBe(bHead);
   });
 
+  /**
+   * A and B change shared.txt, conflict resolution merges A into B, then A
+   * gains an unrelated commit. Returns the base head B was recorded on.
+   */
+  function stackWithResolvedMerge(): { aHead: string; bHead: string } {
+    fx.branch("feature/a", "main");
+    const aHead = fx.commit("a.txt", "a1\n", "a1");
+    fx.push("feature/a");
+    fx.branch("feature/b", "feature/a");
+    fx.commit("shared.txt", "from b\n", "b1");
+    fx.branch("feature/a", "feature/a");
+    git(fx.work, "checkout", "feature/a");
+    fx.commit("shared.txt", "from a\n", "a2");
+    fx.push("feature/a");
+    git(fx.work, "checkout", "feature/b");
+    expect(() => git(fx.work, "merge", "feature/a")).toThrow();
+    const bHead = fx.commit("shared.txt", "from a and b\n", "resolve");
+    fx.push("feature/b");
+    git(fx.work, "checkout", "feature/a");
+    fx.commit("a.txt", "a1\na3\n", "a3");
+    fx.push("feature/a");
+    return { aHead, bHead };
+  }
+
+  test("a rebase that only conflicts for dropping a resolution merges the base instead", async () => {
+    const { aHead, bHead } = stackWithResolvedMerge();
+
+    const result = await fx.stack().restack({
+      repo: "backend",
+      branch: "feature/b",
+      expectedHeadSha: bHead,
+      onto: "feature/a",
+      oldBaseCandidates: [aHead],
+    });
+
+    const head = fx.remoteHead("feature/b");
+    const baseSha = fx.remoteHead("feature/a");
+    expect(result).toEqual({ kind: "restacked", headSha: head, baseSha, merged: true });
+    expect(git(fx.remote, "log", "-1", "--format=%P", head)).toBe(`${bHead} ${baseSha}`);
+    expect(git(fx.remote, "show", `${head}:shared.txt`)).toBe("from a and b");
+    expect(fx.diffNames("feature/a", "feature/b")).toEqual(["shared.txt"]);
+  });
+
+  test("the merge fallback pushes with the lease", async () => {
+    const { aHead, bHead } = stackWithResolvedMerge();
+    let moved = "";
+    const stack = fx.stack({
+      prepare: () => {
+        fx.branch("feature/b", bHead);
+        moved = fx.commit("b2.txt", "b2\n", "b2");
+        fx.push("feature/b");
+      },
+    });
+
+    const result = await stack.restack({
+      repo: "backend",
+      branch: "feature/b",
+      expectedHeadSha: bHead,
+      onto: "feature/a",
+      oldBaseCandidates: [aHead],
+    });
+
+    expect(result.kind).toBe("stale");
+    expect(fx.remoteHead("feature/b")).toBe(moved);
+  });
+
+  test("a base that also conflicts with a merge is left for conflict resolution", async () => {
+    const { aHead, bHead } = stackWithResolvedMerge();
+    fx.commit("shared.txt", "a again\n", "a4");
+    fx.push("feature/a");
+
+    const result = await fx.stack().restack({
+      repo: "backend",
+      branch: "feature/b",
+      expectedHeadSha: bHead,
+      onto: "feature/a",
+      oldBaseCandidates: [aHead],
+    });
+
+    expect(result).toMatchObject({ kind: "conflict" });
+    expect(result).not.toHaveProperty("mergesCleanly");
+    expect(fx.remoteHead("feature/b")).toBe(bHead);
+  });
+
+  test("a clean merge that would revive commits the base dropped is not pushed", async () => {
+    const { bHead } = stackWithResolvedMerge();
+    // A is rewritten: a3 is amended away from the head B was recorded on.
+    const recorded = fx.remoteHead("feature/a");
+    await fx.stack().restack({
+      repo: "backend",
+      branch: "feature/b",
+      expectedHeadSha: bHead,
+      onto: "feature/a",
+      oldBaseCandidates: [],
+    });
+    const restacked = fx.remoteHead("feature/b");
+    git(fx.work, "checkout", "feature/a");
+    git(fx.work, "reset", "--hard", "HEAD~1");
+    fx.commit("a4.txt", "a4\n", "rewritten");
+    fx.push("feature/a");
+
+    const result = await fx.stack().restack({
+      repo: "backend",
+      branch: "feature/b",
+      expectedHeadSha: restacked,
+      onto: "feature/a",
+      oldBaseCandidates: [recorded],
+    });
+
+    expect(result).toMatchObject({ kind: "conflict", mergesCleanly: true });
+    expect(fx.remoteHead("feature/b")).toBe(restacked);
+  });
+
+  test("after a squash merge, a resolved conflict with main is kept by merging main", async () => {
+    const { aHead } = stackAB();
+    // B and main change the same file; conflict resolution merges main into B.
+    fx.branch("feature/b", "feature/b");
+    git(fx.work, "checkout", "feature/b");
+    fx.commit("shared.txt", "from b\n", "b2");
+    git(fx.work, "checkout", "main");
+    fx.commit("shared.txt", "from main\n", "m1");
+    fx.push("main");
+    git(fx.work, "checkout", "feature/b");
+    expect(() => git(fx.work, "merge", "main")).toThrow();
+    const bHead = fx.commit("shared.txt", "from main and b\n", "resolve");
+    fx.push("feature/b");
+    fx.squashMerge("feature/a");
+
+    const result = await fx.stack().restack({
+      repo: "backend",
+      branch: "feature/b",
+      expectedHeadSha: bHead,
+      onto: "main",
+      oldBaseCandidates: [aHead],
+      mergedBaseHead: aHead,
+    });
+
+    expect(result).toMatchObject({ kind: "restacked", merged: true });
+    expect(fx.diffNames("main", "feature/b")).toEqual(["b.txt", "shared.txt"]);
+  });
+
   test("chain A → B → C: B follows A's review fix, then C follows B's new head", async () => {
     const { aHead, bHead } = stackAB();
     fx.branch("feature/c", "feature/b");
