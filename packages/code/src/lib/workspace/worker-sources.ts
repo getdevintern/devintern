@@ -162,7 +162,7 @@ export async function buildErrorMonitorAcquirers(deps: WorkerSourceDeps): Promis
     const team = source.team ? findTeam(config, source.team) : undefined;
     const env = buildErrorMonitorEnv(source, repo, team, workspaceDir);
 
-    const provider = createErrorMonitorProvider(source, env);
+    const provider = createErrorMonitorProvider(source, env, workspaceDir);
     if (!statusStore) {
       const store = new AutomationStateStore(state.dbPath);
       statusStore = store;

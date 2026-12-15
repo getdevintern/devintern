@@ -4,7 +4,7 @@ sidebarLabel: "Sentry Auto-fixes"
 description: "Turn Sentry error groups into repo-routed fixes from the workspace worker"
 section: "Automation Reference"
 order: 3
-dateModified: 2026-11-26
+dateModified: 2026-12-10
 ---
 
 # Sentry Auto-fixes
@@ -14,40 +14,75 @@ The workspace [worker](./worker.md) can poll Sentry projects for unresolved erro
 ## Prerequisites
 
 - A running workspace worker (`devintern worker init`)
-- A Sentry auth token with `event:write` access, plus the organization and project slugs. A DSN does not work: it only sends events into Sentry.
+- Access to your Sentry organization, through either:
+  - the **DevIntern integration** (recommended, sentry.io only): install it in Sentry, with no token to create. It needs a DevIntern sign-in (`devintern worker login`).
+  - an **auth token** with `event:write` access, plus the organization and project slugs. Use this for self-hosted Sentry. A DSN does not work: it only sends events into Sentry.
 
-## Setup
-
-`devintern worker init` has an optional Sentry step for the first project. It validates the token and project, writes an enabled monitor pinned to the initial repository, and stores the token in an owner-only file. To add a project later:
+## Setup with the integration
 
 ```bash
 devintern worker connect sentry
 devintern worker connect sentry --repo backend   # pick the repository explicitly
 ```
 
+1. Press Enter at the claim code question. The command opens Sentry's install page for DevIntern.
+2. Approve the integration for your organization, then confirm on the DevIntern page. The terminal continues on its own.
+3. Pick the projects to watch. Each becomes an `[[error_monitors]]` entry pinned to the repository.
+
+If you installed DevIntern from Sentry's integration directory instead, the page you land on shows a claim code, valid for 15 minutes. Run `devintern worker connect sentry` and paste it at the question.
+
+The tokens are stored in `~/.devintern/credentials/sentry.json` (mode 0600) and renewed automatically through the DevIntern relay; the relay does not store them. To add projects later, run the command again: the saved installation is reused. To connect another organization, pass `--org <slug>`. Restart a running worker after adding monitors.
+
+`devintern worker init --customize` offers the same setup in its optional Sentry step.
+
 ### Without a terminal
 
-A coding agent or SSH session with no TTY passes the non-secret settings as flags. The token comes from `SENTRY_AUTH_TOKEN` in the environment or from a file passed with `--env-file`, never from a flag:
+```bash
+devintern worker connect sentry --no-wait --json          # prints the install URL (sentry_authorize step), exits 2
+# a person installs the integration and confirms, then:
+devintern worker connect sentry --status --project api,web --repo backend --json
+```
+
+`--status` reports `pending` until the install is confirmed. If you already have a claim code from Sentry, use `--claim <code>` in place of both commands. Without `--project`, the authorization is saved and the command exits 2 with one `sentry_project` step per project to choose from. In a workspace with several repositories, pass `--repo <name>` or run from that repository's checkout; otherwise there is one step for each project and repository.
+
+## Setup with an auth token
+
+`devintern worker connect sentry --token` asks for the URL, organization, project, and token, validates them, and stores the token in an owner-only file. This flow is also used when `SENTRY_AUTH_TOKEN` is already set, with `--env-file` or a self-hosted `--sentry-url`, and when your relay does not offer the integration.
+
+A `SENTRY_AUTH_TOKEN` you set always wins over the integration. To move a monitor to the integration, remove the token (from its `env_file`, `[error_monitors.env]`, or the workspace `.env`) and run `devintern worker connect sentry`.
+
+Without a terminal, pass the non-secret settings as flags. The token comes from `SENTRY_AUTH_TOKEN` in the environment or from a file passed with `--env-file`, never from a flag:
 
 ```bash
 devintern worker connect sentry --org acme --project api,web --repo backend \
   --env-file ~/sentry.env --json
 ```
 
-| Flag                   | Default             | Description                                                                   |
-| ---------------------- | ------------------- | ----------------------------------------------------------------------------- |
-| `--org <slug>`         | (required)          | Sentry organization slug                                                      |
-| `--project <slug>`     | (required)          | Project slug; repeat the flag or comma-separate for several projects          |
-| `--sentry-url <url>`   | `https://sentry.io` | Self-hosted or regional Sentry URL, such as `https://de.sentry.io`            |
-| `--query <filter>`     | none                | Sentry issue search filter                                                    |
-| `--repo <name>`        | only repo           | Repository that owns the code; required with several repositories             |
-| `--env-file <path>`    | none                | File holding `SENTRY_AUTH_TOKEN`. It must be mode `0600` or it is refused     |
-| `--yes`                | off                 | Refresh the stored token of a monitor that already exists                     |
-| `--json`               | off                 | One JSON document on stdout. Implies no prompts                               |
+## Flags
 
-Every project is checked against Sentry first; if any check fails nothing is written. The result is the same `[[error_monitors]]` entry and 0600 token file as the interactive setup. An existing monitor for the same organization, project, and repository is left alone unless you pass `--yes`, which replaces its token. To change `query`, edit `workspace.toml`. The output lists each monitor as `{id, organization, project, repo, baseUrl, envFile, action, unresolvedIssues}` where `action` is `added`, `updated`, or `unchanged`. Failures set `result` to `failure` with an `error` and a `code` such as `missing_token`, `missing_flags`, `env_file_unreadable`, `monitor_exists`, or `sentry_validation_failed`.
+| Flag                 | Default                | Description                                                                     |
+| -------------------- | ---------------------- | ------------------------------------------------------------------------------- |
+| `--org <slug>`       | from the integration   | Sentry organization slug; required with an auth token                           |
+| `--project <slug>`   | asked                  | Project slug; repeat the flag or comma-separate for several projects            |
+| `--repo <name>`      | only repo              | Repository that owns the code; required with several repositories               |
+| `--query <filter>`   | none                   | Sentry issue search filter                                                      |
+| `--sentry-url <url>` | `https://sentry.io`    | Self-hosted or regional Sentry URL, such as `https://de.sentry.io`              |
+| `--no-wait`          | off                    | Integration: print the install URL and exit                                     |
+| `--status`           | off                    | Integration: finish the install started with `--no-wait` (alias: `--resume`)    |
+| `--claim <code>`     | none                   | Integration: the code shown after installing from Sentry                        |
+| `--takeover`         | off                    | Integration: move an installation connected to another DevIntern account        |
+| `--token`            | off                    | Use an auth token instead of the integration                                    |
+| `--env-file <path>`  | none                   | File holding `SENTRY_AUTH_TOKEN`. It must be mode `0600` or it is refused       |
+| `--yes`              | off                    | Auth token: replace the stored token of a monitor that already exists           |
+| `--json`             | off                    | One JSON document on stdout. Implies no prompts                                 |
 
-For manual setup, add one `[[error_monitors]]` entry per Sentry project in `workspace.toml`:
+Every project is checked against Sentry first; if any check fails, no monitor is written. An existing monitor for the same organization, project, and repository is left alone (with an auth token and flags you must pass `--yes`, which replaces its token, or gives an integration monitor an `env_file` for it). To change `query`, edit `workspace.toml`.
+
+With `--json`, a connected result has `credential.kind` (`oauth` or `api-token`) and lists each monitor as `{id, organization, project, repo, baseUrl, envFile, action, unresolvedIssues}` where `action` is `added`, `updated`, or `unchanged`; integration monitors have no `envFile`. Failures set `result` to `failure` with an `error` and a `code` such as `missing_token`, `missing_flags`, `env_file_unreadable`, `monitor_exists`, `sentry_validation_failed`, `sentry_claim_failed`, `sentry_authorization_failed`, `authorization_denied`, `authorization_expired`, `no_pending_authorization`, or `sentry_integration_unavailable`.
+
+## Manual configuration
+
+Add one `[[error_monitors]]` entry per Sentry project in `workspace.toml`:
 
 ```toml
 [[error_monitors]]
@@ -57,7 +92,7 @@ repo = "backend"
 organization = "acme"
 project = "api"
 query = "environment:production level:error"
-env_file = "env/sentry-api.env"   # contains SENTRY_AUTH_TOKEN=sntrys_...
+env_file = "env/sentry-api.env"   # contains SENTRY_AUTH_TOKEN=sntrys_...; omit to use the integration
 ```
 
 | Key                 | Default                       | Description                                                                         |
@@ -77,7 +112,9 @@ env_file = "env/sentry-api.env"   # contains SENTRY_AUTH_TOKEN=sntrys_...
 | `comment_on_action` | `false`                       | Comment on the Sentry issue when a fix run succeeds or fails (best effort)          |
 | `env_file` / `[error_monitors.env]` | —             | Credentials for this source, such as `SENTRY_AUTH_TOKEN`                            |
 
-Credentials resolve from lowest to highest precedence: process environment, workspace `.env`, repo `env_file`, `[repos.env]`, team credentials, the monitor's `env_file`, then `[error_monitors.env]`. Projects with different tokens can share one worker.
+Auth tokens resolve from lowest to highest precedence: process environment, workspace `.env`, repo `env_file`, `[repos.env]`, team credentials, the monitor's `env_file`, then `[error_monitors.env]`. A monitor with no token in any of these uses the integration installed in its `organization`. Projects with different credentials can share one worker.
+
+`devintern worker doctor` shows which credential each monitor uses and whether the integration needs to be installed again.
 
 Changes to `[[error_monitors]]` are validated on live reload but need a worker restart to take effect.
 
@@ -99,7 +136,10 @@ When any source is unhealthy, the [dashboard](./dashboard.md) header shows a war
 
 | Symptom                                       | Fix                                                                                      |
 | --------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `Error monitor "<id>" is missing SENTRY_AUTH_TOKEN` | Add the token to the monitor's `env_file`, `[error_monitors.env]`, or the workspace `.env`. |
-| Source shows `auth-failed`                    | The token was rejected; create a new auth token with `event:write` and restart the worker. |
+| `Error monitor "<id>" is missing SENTRY_AUTH_TOKEN` | Run `devintern worker connect sentry`, or add the token to the monitor's `env_file`, `[error_monitors.env]`, or the workspace `.env`. |
+| Doctor says `needs re-authorization`          | The integration was removed or revoked in Sentry; run `devintern worker connect sentry --org <slug>` to install it again. |
+| Doctor says `no longer registered to your DevIntern account` | Run `devintern worker connect sentry --org <slug>` again while signed in to the account that should own it. |
+| The code is refused                           | It works once and expires after 15 minutes; install the integration again for a new one. |
+| Source shows `auth-failed`                    | Auth token: create a new one with `event:write` and restart the worker. Integration: run `devintern worker connect sentry --org <slug>`. |
 | Errors never get picked up                    | Check `min_occurrences` and `query`; run the worker with `--verbose` to see skipped issues. |
 | Config change has no effect                   | Restart the worker; error monitors are loaded at startup.                                 |

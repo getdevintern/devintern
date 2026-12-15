@@ -11,6 +11,7 @@ import type { TaskExecutionResult } from "./task-polling";
 import type { WebhookQueue } from "../state/webhook-queue";
 import type { Acquirer } from "../../worker";
 import type { ErrorMonitorConfig } from "../workspace/config";
+import { resolveSentryAuth, sentryOAuthTokenProvider } from "../observability/sentry-auth";
 import { SentryClient } from "../observability/sentry-client";
 import { SourceFetchError } from "./source-fetch";
 import type {
@@ -99,18 +100,23 @@ export interface ErrorMonitorAcquirerOptions<TIssue extends ErrorMonitorIssue> {
 export function createErrorMonitorProvider(
   config: ErrorMonitorConfig,
   env: Record<string, string | undefined>,
+  workspaceDir: string,
 ): ErrorMonitorProvider<ErrorMonitorIssue> {
   switch (config.provider) {
     case "sentry": {
-      const authToken = env.SENTRY_AUTH_TOKEN;
-      if (!authToken) {
+      const auth = resolveSentryAuth(config, env, workspaceDir);
+      if (!auth) {
         throw new Error(
-          `Error monitor "${config.id}" is missing SENTRY_AUTH_TOKEN. ` +
-            "Add it to the workspace, repo, team, or source env_file/env layer.",
+          `Error monitor "${config.id}" is missing SENTRY_AUTH_TOKEN and the Sentry integration ` +
+            `is not connected for "${config.organization}". Run \`devintern worker connect sentry\`, ` +
+            "or add the token to the workspace, repo, team, or source env_file/env layer.",
         );
       }
       return new SentryClient({
-        authToken,
+        authToken:
+          auth.kind === "api-token"
+            ? auth.token
+            : sentryOAuthTokenProvider(config.organization, workspaceDir),
         organization: config.organization,
         project: config.project,
         baseUrl: config.baseUrl,
