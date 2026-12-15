@@ -5,9 +5,17 @@
  * Contents: write (a working push) says nothing about Pull requests: write,
  * and `GET /repos/{slug}` reports the token owner's role, not the token's. The
  * probe POSTs an intentionally invalid body (no `head`/`base`) to the
- * pull-request endpoint. GitHub authorizes before it validates, so a token
- * that may open pull requests gets 422 and nothing is created, while one
- * that may not gets a 403 credential denial.
+ * pull-request endpoint. The assumption is that GitHub authorizes before it
+ * validates, so a token that may open pull requests gets 422 and nothing is
+ * created, while one that may not gets a 403 credential denial.
+ *
+ * Verification status: an unauthenticated POST was observed to return 401
+ * ("Requires authentication") rather than 422, which is consistent with
+ * authorization running first, but the per-token 422/403 split has NOT been
+ * confirmed against real fine-grained tokens (the unit tests mock fetch).
+ * `tests/repo-pr-probe-live.test.ts` checks it when given an allowed and a
+ * denied token; run it before relying on the result. Any other status
+ * (404, a non-credential 403, 5xx) is `unknown` and never fails the doctor.
  */
 
 import { classifyGitHubAuthError } from "../code-host/github/github-errors";
