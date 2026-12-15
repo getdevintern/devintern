@@ -73,6 +73,8 @@ import type { GitIdentityCheckInput } from "./git-identity-readiness";
 import { workerLivenessCheck } from "./worker-liveness-readiness";
 import { ciPermissionChecks } from "./ci-permission-readiness";
 import type { CiPermissionDoctorDeps } from "./ci-permission-readiness";
+import { probePullRequestAccess } from "./repo-pr-probe";
+import type { PrProbeOutcome } from "./repo-pr-probe";
 import { gitPushDryRun, readRepoPermissions } from "./repo-push-probe";
 import { repoFailureHint } from "./github-token-readiness";
 import type { PushProbeOutcome } from "./repo-push-probe";
@@ -272,6 +274,8 @@ export interface RepoAccessProbes {
   hasHelper?: (url: string, env: Env) => boolean;
   /** Dry-run push with the worker's git credentials (default: {@link gitPushDryRun}). */
   pushDryRun?: (remote: string, env: Env, timeoutMs: number) => Promise<PushProbeOutcome>;
+  /** Whether the token may open pull requests (default: {@link probePullRequestAccess}). */
+  prProbe?: (slug: string, token: string, timeoutMs: number) => Promise<PrProbeOutcome>;
 }
 
 /**
@@ -295,12 +299,15 @@ export function createDefaultRepoAccessCheck(
     probes.pushDryRun ??
     ((remote: string, env: Env, ms: number) =>
       gitPushDryRun(remote, (args) => gitCredentialEnv(args, gitProbeEnv(env)), ms));
+  const prProbe =
+    probes.prProbe ??
+    ((slug: string, token: string, ms: number) => probePullRequestAccess(slug, token, ms, fetchFn));
   return async (repo, env) => {
     const slug = gitHubSlugFromRemote(repo.remote);
     const token = env.GITHUB_TOKEN;
     if (slug && token) {
       // In parallel: the caller bounds the whole check with one timeout.
-      const [response, git, push] = await Promise.all([
+      const [response, git, push, pr] = await Promise.all([
         fetchFn(`https://api.github.com/repos/${slug}`, {
           headers: {
             Accept: "application/vnd.github+json",
@@ -311,6 +318,10 @@ export function createDefaultRepoAccessCheck(
         }),
         lsRemote(repo.remote, env, timeoutMs),
         pushDryRun(repo.remote, env, timeoutMs).catch((error: unknown): PushProbeOutcome => ({
+          status: "unknown",
+          reason: errorMessage(error),
+        })),
+        prProbe(slug, token, timeoutMs).catch((error: unknown): PrProbeOutcome => ({
           status: "unknown",
           reason: errorMessage(error),
         })),
@@ -345,9 +356,27 @@ export function createDefaultRepoAccessCheck(
           reason: `GITHUB_TOKEN can read ${slug} but cannot push branches or open pull requests${cause}`,
         };
       }
-      return push.status === "ok"
-        ? { ok: true, detail: `GitHub ${slug} readable and writable (push verified)` }
-        : { ok: true, detail: `GitHub ${slug} readable; push not verified (${push.reason})` };
+      if (pr.status === "denied") {
+        return {
+          ok: false,
+          reason:
+            `GITHUB_TOKEN can push to ${slug} but cannot open pull requests (GitHub: ${pr.reason}). ` +
+            `Grant Pull requests: Read and write. ${githubTokenGrantHint(slug)}`,
+        };
+      }
+      const prAllowed = pr.status === "allowed";
+      if (push.status === "ok") {
+        return {
+          ok: true,
+          detail: prAllowed
+            ? `GitHub ${slug} readable and writable (push verified, pull requests allowed)`
+            : `GitHub ${slug} readable and writable (push verified); pull requests not verified (${(pr as { reason: string }).reason})`,
+        };
+      }
+      return {
+        ok: true,
+        detail: `GitHub ${slug} readable; push not verified (${push.reason})${prAllowed ? "; pull requests allowed" : ""}`,
+      };
     }
     return lsRemote(repo.remote, env, timeoutMs);
   };
