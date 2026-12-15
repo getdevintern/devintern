@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.10.1] - 2026-12-15
+
+Steadier Linear connections.
+
+### Fixed
+
+- Linear lookups retry transient network failures instead of failing; ticket creation is still sent once so it can't create duplicates.
+
 ## [0.10.0] - 2026-12-08
 
 GitLab support, harness failover, effort control, safer credential reuse, and the latest devpm engine.

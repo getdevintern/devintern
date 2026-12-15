@@ -1,5 +1,23 @@
 # Changelog
 
+## [2.7.0] - 2026-12-15
+
+Create tickets without an agent, a safer browser sign-in, and steadier license and Linear checks.
+
+### Added
+
+- `devpm --title "<title>" --description "<markdown>"` creates a ticket you already wrote, without running an AI agent. `--type`, `--epic`, and `--attach` still apply; `--attach` fails before creating anything on trackers that can't store attachments (GitHub, GitLab).
+- `devpm login` prints a confirmation code; enter it if the sign-in page asks for one.
+
+### Fixed
+
+- Running `devpm --prompt` inside a sandboxed Claude Code run now explains that logging in will not help there and points to `devpm --title/--description` instead.
+- `devpm login` finishes through a devintern.com hand-off, so signing in over SSH or on a headless machine no longer needs a tunnel or pasting the callback address.
+- Email sign-in works again: it opens a devintern.com page to request the link instead of failing.
+- Signed-in sessions are refreshed before they expire, and the license check in `devpm serve` retries once after an expired token instead of failing.
+- An unreachable sign-in server is no longer treated as being signed out.
+- Linear lookups retry transient network failures instead of failing the run; ticket creation is still sent once so it can't create duplicates.
+
 ## [2.6.0] - 2026-12-08
 
 GitLab support, harness failover, new agent harnesses, effort control, and sturdier story drafting and setup.
