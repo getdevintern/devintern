@@ -126,6 +126,22 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: The tag setting from a repo's or team's `env_file` or inline env, and the dashboard's `POST /api/tasks`. The `CONFIDENTIAL_TITLE_TAGS` variants check only the generated key, not delivery.
 - Last reviewed: 2026-12-11
 
+### GitHub: `worker doctor` checks GITHUB_TOKEN can open pull requests
+
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-doctor-github-pr-permission.test.ts` (`bun run --filter @devintern/e2e test`), the built CLI's online `worker doctor` on a workspace whose repo is `https://github.com/e2e-org/fixture.git` (mapped by a `git` wrapper to a local bare remote) with `GITHUB_TOKEN` only in the workspace `.env`, and `api.github.com` redirected to `providers/fake-github-worker-pulls.ts`. Only the answer to the probe's `POST /pulls` varies. 422: exit 0, "pull requests allowed". 403 "Resource not accessible by personal access token": exit 1, `❌ Repository access` naming `Pull requests: Read and write` and the GitHub message, and `--json` has `result: "failure"` with the failing `repo` check carrying the hint. 404, 500 and a non-credential 403: exit 0, "pull requests not verified (GitHub API <status>...)". Every case asserts exactly one probe whose body has no `head`/`base`, no PR created, no route the fake lacks, and the token absent (raw and URL-encoded) from stdout and stderr.
+- Missing: Whether real GitHub answers 422 vs 403 per token type is unconfirmed offline (`packages/code/tests/repo-pr-probe-live.test.ts` is the gated live check). Not covered: a timeout or network error on the probe, and the combined push-denied plus PR-denied wording.
+- Last reviewed: 2026-12-15
+
+### GitHub: PR creation denied for a token without Pull requests: write fails permanently with the grant hint
+
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-pr-create-403.test.ts` (`bun run --filter @devintern/e2e test`), a real `devintern worker` running one injected task against `providers/fake-github-worker-pulls.ts` whose `POST /pulls` answers 403 "Resource not accessible by personal access token". Asserts: `feature/<key>` is pushed to the local bare remote, no PR exists, one run recorded `failed`, the run outcome or `worker runs show --json` contains `Pull requests: Read and write` and the GitHub message, and after a further wait the fake saw exactly one PR-create attempt (no retry loop). The token never appears in the surfaced text.
+- Missing: Not asserted: whether the failure is also posted to the tracker (injected tasks have no tracker), the one-shot `--create-pr` path, and non-credential 403s (rate limits, which stay retryable).
+- Last reviewed: 2026-12-15
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -183,3 +199,13 @@ Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devint
 Uses the same worker harness. The first test runs the built CLI one-shot from the fixture checkout (its `origin` repointed at the `https://github.com/` URL) with a pipeline file, passed as `DEVINTERN_WORKSPACE_PIPELINE_DEFAULT`, that publishes the `auto-review` artifact. `providers/fake-github-worker-pulls.ts` takes `repoPrivate` (`undefined` omits the field) and `repoStatus` (HTTP error) for `GET /repos/:o/:r`. The fake agent commits on its own with a message containing `E2ECOMMITQUOTE<TOKEN>` when the prompt carries that token, and reports a blocked outcome for `E2EOUTCOMEBLOCKED`. Each test has its own HOME, workspace, queue database, bare repository and per-run fake token; nothing reaches the network, and the worker, fake and temporary directories (including kept worktrees) are removed after each test. About 50 s for the three tests.
 
 Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test tests/local/worker-github-confidential.test.ts` from `packages/e2e`). Prerequisites: none beyond the built CLI; the file skips when `packages/code/dist/index.js` is missing.
+
+### `tests/local/worker-doctor-github-pr-permission.test.ts` (default offline suite)
+
+Proves the CLI's side of the doctor PR-permission contract: the probe request shape (a `POST /repos/:o/:r/pulls` with no `head`/`base`, nothing created), classification of 422 / credential 403 / 404 / 500 / non-credential 403, the doctor's text and `--json` output, exit codes, and that the token never reaches output. Reuses `GitHubOfflineWorker` (git URL rewrite and `api.github.com` preload) and the fake's `probeResponse` option. The repo read, git `ls-remote` and push dry run all succeed locally, so only the PR outcome varies.
+
+Run: `bun run --filter @getdevintern/code build`, then `bun test tests/local/worker-doctor-github-pr-permission.test.ts` from `packages/e2e`. Prerequisites: the built CLI; no credentials or network. The test skips when the CLI is not built.
+
+### `tests/local/worker-github-pr-create-403.test.ts` (default offline suite)
+
+Proves that a credential-denying 403 from PR creation ends the run `failed` once, after the branch was pushed, with the `Pull requests: Read and write` hint, and is not retried (the fake's `createResponse` option, and its `pullCreateAttempts` count). Run and prerequisites as above, with the test file name replaced.
