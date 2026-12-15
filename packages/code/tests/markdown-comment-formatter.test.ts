@@ -137,7 +137,8 @@ describe("markdown-comment-formatter - comment bodies", () => {
     expect(body).toContain("- Which port should the server use?");
     expect(body).toContain("Answer in the task description or a comment");
     expect(isDevInternCommentText(body)).toBe(true);
-    expect(isAutomationFailureCommentText(body)).toBe(false);
+    // The retry gate holds the ticket only while this comment is on it.
+    expect(isAutomationFailureCommentText(body)).toBe(true);
   });
 
   test("automation failure detection covers both failure comment kinds", () => {

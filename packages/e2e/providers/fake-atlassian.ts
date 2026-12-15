@@ -7,11 +7,15 @@
  * `GET /oauth/token/accessible-resources`, and the per-site gateway
  * `/ex/jira/<cloudId>/rest/api/3/...`. Webhook calls are answered here; every
  * other path is forwarded to a {@link FakeJiraTracker}, which keeps the issues.
- * Gateway requests must carry the OAuth bearer token; anything else gets 401.
+ * Gateway requests must carry the current OAuth access token; anything else,
+ * including a token a refresh has replaced, gets 401. Each webhook has its own
+ * expiry, which `PUT .../webhook/refresh` extends.
  *
  * {@link FakeAtlassian.relayAction} answers the `/v1/connect` actions the CLI
- * sends the relay (`jira-oauth-start`, `-poll`, `-token`, `register-jira-app`,
- * `disconnect-jira-app`), as the relay does. Nothing here leaves the machine.
+ * sends the relay (`jira-oauth-start`, `-poll`, `-token`, `-refresh`,
+ * `register-jira-app`, `disconnect-jira-app`), as the relay does. A refresh
+ * rotates both tokens, and a spent refresh token is `invalid_grant`. Nothing
+ * here leaves the machine.
  */
 
 import { FakeJiraTracker } from "./fake-jira";
@@ -28,7 +32,12 @@ export interface FakeAtlassianWebhook {
   url: string;
   jqlFilter: string;
   events: string[];
+  /** ISO time Atlassian stops delivering unless the webhook is refreshed. */
+  expirationDate: string;
 }
+
+const WEBHOOK_LIFETIME_MS = 30 * 86_400_000;
+const SCOPES = ["read:jira-work", "write:jira-work", "manage:jira-webhook", "offline_access"];
 
 export class FakeAtlassian {
   readonly site: FakeAtlassianSite = {
@@ -36,8 +45,20 @@ export class FakeAtlassian {
     url: "https://e2e-jira.atlassian.net",
     name: "E2E Jira",
   };
-  readonly accessToken = `e2e-jira-access-${crypto.randomUUID()}`;
-  readonly refreshToken = `e2e-jira-refresh-${crypto.randomUUID()}`;
+  /** The only access token the gateway accepts; a refresh replaces it. */
+  accessToken = `e2e-jira-access-${crypto.randomUUID()}`;
+  /** The only refresh token the relay accepts; a refresh replaces it. */
+  refreshToken = `e2e-jira-refresh-${crypto.randomUUID()}`;
+  /** Every token ever valid here, for leak checks. */
+  readonly issuedTokens: string[] = [this.accessToken, this.refreshToken];
+  /** Expiry (epoch ms) of the token set the last refresh returned. */
+  refreshedExpiresAt: number | undefined;
+  /** Makes every `jira-oauth-refresh` answer with this instead of rotating. */
+  refreshFailure: { status: number; error: string } | null = null;
+  /** Makes `PUT .../webhook/refresh` answer with this HTTP status. */
+  webhookRefreshFailure: number | null = null;
+  /** Webhook ids of every `PUT .../webhook/refresh`, including failed ones. */
+  readonly webhookRefreshes: number[][] = [];
   /** Webhooks registered through the gateway, by id. */
   readonly webhooks = new Map<number, FakeAtlassianWebhook>();
   /** `METHOD /path` of every gateway request that carried the right bearer token. */
@@ -91,9 +112,11 @@ export class FakeAtlassian {
             accessToken: this.accessToken,
             refreshToken: this.refreshToken,
             expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
-            scopes: ["read:jira-work", "write:jira-work", "manage:jira-webhook", "offline_access"],
+            scopes: SCOPES,
           },
         };
+      case "jira-oauth-refresh":
+        return this.refresh(body);
       case "register-jira-app":
         return {
           body: {
@@ -110,8 +133,43 @@ export class FakeAtlassian {
     }
   };
 
+  /** Register a webhook directly, as an earlier `worker connect jira` would have. */
+  seedWebhook(url: string, expiresAt: number): FakeAtlassianWebhook {
+    const hook = {
+      id: this.nextWebhookId++,
+      url,
+      jqlFilter: `project IN (${this.tracker.projectKey()})`,
+      events: ["jira:issue_created", "jira:issue_updated", "comment_created"],
+      expirationDate: new Date(expiresAt).toISOString(),
+    };
+    this.webhooks.set(hook.id, hook);
+    return hook;
+  }
+
   async cleanup(): Promise<void> {
     await this.server.stop(true);
+  }
+
+  private refresh(body: Record<string, unknown>): { status?: number; body: unknown } {
+    if (this.refreshFailure) {
+      const { status, error } = this.refreshFailure;
+      return { status, body: { error } };
+    }
+    if (body.refreshToken !== this.refreshToken || body.cloudId !== this.site.id) {
+      return { status: 400, body: { error: "invalid_grant" } };
+    }
+    this.accessToken = `e2e-jira-access-${crypto.randomUUID()}`;
+    this.refreshToken = `e2e-jira-refresh-${crypto.randomUUID()}`;
+    this.issuedTokens.push(this.accessToken, this.refreshToken);
+    this.refreshedExpiresAt = Date.now() + 3_600_000;
+    return {
+      body: {
+        accessToken: this.accessToken,
+        refreshToken: this.refreshToken,
+        expiresAt: new Date(this.refreshedExpiresAt).toISOString(),
+        scopes: SCOPES,
+      },
+    };
   }
 
   private async handle(request: Request): Promise<Response> {
@@ -146,28 +204,36 @@ export class FakeAtlassian {
 
   private async webhook(request: Request, path: string): Promise<Response> {
     const body = request.method === "GET" ? undefined : await request.json().catch(() => ({}));
-    const expiry = () => new Date(Date.now() + 30 * 86_400_000).toISOString();
+    const expiry = () => new Date(Date.now() + WEBHOOK_LIFETIME_MS).toISOString();
     if (request.method === "POST") {
       const created = (body.webhooks as Array<{ jqlFilter: string; events: string[] }>).map(
         (entry) => {
           const id = this.nextWebhookId++;
-          this.webhooks.set(id, { id, url: body.url, ...entry });
+          this.webhooks.set(id, { id, url: body.url, expirationDate: expiry(), ...entry });
           return { createdWebhookId: id };
         },
       );
       return Response.json({ webhookRegistrationResult: created });
     }
     if (request.method === "GET") {
-      return Response.json({
-        values: [...this.webhooks.values()].map((hook) => ({
-          ...hook,
-          expirationDate: expiry(),
-        })),
-        isLast: true,
-      });
+      return Response.json({ values: [...this.webhooks.values()], isLast: true });
     }
     if (request.method === "PUT" && path.endsWith("/refresh")) {
-      return Response.json({ expirationDate: expiry() });
+      const ids = body.webhookIds as number[];
+      this.webhookRefreshes.push(ids);
+      if (this.webhookRefreshFailure) {
+        return Response.json(
+          { errorMessages: ["scripted webhook refresh failure"] },
+          { status: this.webhookRefreshFailure },
+        );
+      }
+      const hooks = ids.map((id) => this.webhooks.get(id));
+      if (hooks.some((hook) => !hook)) {
+        return Response.json({ errorMessages: ["unknown webhook id"] }, { status: 400 });
+      }
+      const expirationDate = expiry();
+      for (const hook of hooks) hook!.expirationDate = expirationDate;
+      return Response.json({ expirationDate });
     }
     if (request.method === "DELETE") {
       for (const id of body.webhookIds as number[]) this.webhooks.delete(id);

@@ -16,6 +16,7 @@ import { queryRunStats } from "./run-stats";
 import type { RunStats } from "./run-stats";
 import { configureSqliteConnection } from "./sqlite";
 import { cancelRunForTask } from "./run-cancel";
+import { recordPlanPrUpdate } from "./plan-task-events";
 import { initRunsSchema } from "./run-schema";
 import { listShippedRunCandidates } from "./run-shipped";
 import type { ShippedRunCandidates } from "./run-shipped";
@@ -405,6 +406,7 @@ export class RunStore {
     })();
     // Best-effort and outside the transaction: never fails or rolls back the finish.
     notifyRunFinished(this.db, runId);
+    recordPlanPrUpdate(this.db, runId);
   }
 
   /**

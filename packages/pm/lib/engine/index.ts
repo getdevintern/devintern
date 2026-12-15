@@ -542,6 +542,7 @@ export async function createEngine(
             messages.failure,
             describeAgentFailure(result, {
               harness: candidate.harness,
+              sandboxed: process.env.SANDBOX_RUNTIME === "1",
               alternatives: agentCandidates(config, model, effort)
                 .map((entry) => entry.harness.name)
                 .filter((name) => name !== candidate.harness.name),

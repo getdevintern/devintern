@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 jobs:
   verify:
@@ -33,6 +34,28 @@ jobs:
 
       - name: Lint
         run: bun run lint
+
+      # TEMPORARY: the plugin directory appeal (CASE-CA511391, sent 2026-12-11)
+      # is closed by any new plugin version, and the directory picks up main
+      # about every 6 hours. Remove this step once the appeal is decided.
+      - name: Plugin appeal freeze
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          frozen=$(gh api --paginate "repos/${{ github.repository }}/pulls/$PR/files" --jq '.[].filename' \
+            | grep -E '^(plugins/|\.claude-plugin/)' || true)
+          if [ -n "$frozen" ]; then
+            echo "::error::plugins/** and .claude-plugin/** are frozen while plugin directory appeal CASE-CA511391 is open: a new plugin version closes the appeal. Move these changes to a later PR:"
+            echo "$frozen"
+            exit 1
+          fi
+
+      # Structural checks the Claude plugin directory runs on submission. Its
+      # policy review is server-side; lint:plugin-policy (in Lint) covers that.
+      - name: Validate Claude plugin
+        run: bun run validate:plugin
 
       - name: Typecheck
         run: bun run typecheck

@@ -139,6 +139,27 @@ function unwrapJson(text: string): string {
   return (fenced ? fenced[2] : text).trim();
 }
 
+/** The last complete block inside the final report, which is the one that counts. */
+function finalReportBlock(lines: string[]): BlockRange | undefined {
+  const fenced = classifyLines(lines);
+  const reportStart = finalReportStart(lines, fenced);
+  return findBlocks(lines, fenced)
+    .filter((candidate) => candidate.start >= reportStart)
+    .pop();
+}
+
+/**
+ * The raw suggestions block of an output's final report, markers included, for
+ * carrying it into a rewritten report.
+ *
+ * @param output - Agent stdout or the saved implementation summary file
+ */
+export function extractSuggestionsBlock(output: string): string | undefined {
+  const lines = output.split(/\r?\n/);
+  const block = finalReportBlock(lines);
+  return block ? lines.slice(block.start, block.end + 1).join("\n") : undefined;
+}
+
 /**
  * Read the agent's suggestions block from its final report.
  *
@@ -157,11 +178,7 @@ export function parseRunSuggestions(
   const notes: string[] = [];
   const none: ParsedSuggestions = { suggestions: [], notes };
   const lines = output.split(/\r?\n/);
-  const fenced = classifyLines(lines);
-  const reportStart = finalReportStart(lines, fenced);
-  const block = findBlocks(lines, fenced)
-    .filter((candidate) => candidate.start >= reportStart)
-    .pop();
+  const block = finalReportBlock(lines);
   if (!block) return none;
 
   const json = unwrapJson(lines.slice(block.start + 1, block.end).join("\n"));

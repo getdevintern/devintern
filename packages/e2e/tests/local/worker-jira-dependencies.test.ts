@@ -119,7 +119,11 @@ async function waitForTrackerItem(
   }
 }
 
-/** Wait until the fake has served `reads` more blocker reads of `key` (gate evaluations). */
+/**
+ * Wait until the fake has served `reads` more blocker reads of `key` (gate
+ * evaluations). Each one is forced by bumping the ticket's `updated` stamp, so
+ * the wait does not depend on how far the waiting backoff has advanced.
+ */
 async function waitForBlockerReads(
   worker: WorkerFixture,
   tracker: FakeJiraTracker,
@@ -127,12 +131,15 @@ async function waitForBlockerReads(
   reads: number,
 ): Promise<void> {
   const of = () => tracker.blockerReads.filter((read) => read === key).length;
-  const target = of() + reads;
-  await worker.waitFor(
-    `${reads} more blocker read(s) of ${key}`,
-    () => (of() >= target ? true : undefined),
-    60_000,
-  );
+  for (let read = 1; read <= reads; read++) {
+    const seen = of();
+    await tracker.editTicket(key, {});
+    await worker.waitFor(
+      `blocker re-read ${read}/${reads} of ${key}`,
+      () => (of() > seen ? true : undefined),
+      60_000,
+    );
+  }
 }
 
 /** Wait until the worker has evaluated the user query `ticks` more times. */

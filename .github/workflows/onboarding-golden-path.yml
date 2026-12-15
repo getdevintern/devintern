@@ -10,10 +10,9 @@ name: onboarding-golden-path
 # Runs:
 #   - nightly from main (from source), opening or updating an
 #     `onboarding-regression` issue when it fails;
-#   - before every @getdevintern/code release (npm-release.yml calls it with
-#     cli-source "source"; a red run blocks publishing);
-#   - after a release against the just-published npm package (npm-release.yml
-#     calls it with cli-source "npm:<version>" and report-failures);
+#   - before every @getdevintern/code release, against the packed release
+#     tarball (npm-release.yml passes it as the cli-artifact artifact; a red
+#     run blocks publishing, and that same tarball is what gets published);
 #   - on pull requests that change the suite itself;
 #   - on demand: Actions -> onboarding-golden-path -> Run workflow.
 #
@@ -42,6 +41,11 @@ on:
       cli-source:
         type: string
         default: source
+      # Name of an artifact in the calling run holding one packed release
+      # build (.tgz). Overrides cli-source with "release-tarball:<path>".
+      cli-artifact:
+        type: string
+        default: ""
       report-failures:
         type: boolean
         default: false
@@ -61,7 +65,8 @@ permissions:
 jobs:
   golden-path:
     runs-on: ubuntu-latest
-    # npm mode may first wait up to 15 minutes for a fresh publish to propagate.
+    # npm:<version> mode may first wait up to 15 minutes for a fresh publish
+    # to propagate.
     timeout-minutes: 45
     # The fixture repository is shared: never run two golden paths at once
     # (job level, so it also holds when another workflow calls this one).
@@ -104,6 +109,24 @@ jobs:
       - name: Install dependencies
         if: steps.creds.outputs.run == 'true'
         run: bun install --frozen-lockfile
+
+      - name: Download release tarball
+        if: steps.creds.outputs.run == 'true' && inputs.cli-artifact != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.cli-artifact }}
+          path: ${{ runner.temp }}/cli-artifact
+
+      - name: Use the release tarball
+        if: steps.creds.outputs.run == 'true' && inputs.cli-artifact != ''
+        run: |
+          shopt -s nullglob
+          tarballs=("$RUNNER_TEMP"/cli-artifact/*.tgz)
+          if [ "${#tarballs[@]}" -ne 1 ]; then
+            echo "::error::Expected one .tgz in artifact ${{ inputs.cli-artifact }}, found ${#tarballs[@]}." >&2
+            exit 1
+          fi
+          echo "CLI_SOURCE=release-tarball:${tarballs[0]}" >> "$GITHUB_ENV"
 
       # A development build: it honours DEVINTERN_SKIP_LICENSE_CHECK, which
       # the suite uses in place of signing in. Not needed for npm mode.

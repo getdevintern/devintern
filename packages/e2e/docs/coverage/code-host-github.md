@@ -102,6 +102,30 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Observed (unconfirmed intent): the poller skips every bot author, so a `GITHUB_TRUSTED_BOTS` bot's review alone starts no polling run (seen with a one-off probe, not pinned by a test); the allowlist only admits its feedback into a run something else started, here a maintainer's review. Not covered: the worker's own bot identity and `GITHUB_BOT_ALIASES`, rate-limit (403/429) lookups, a lookup that fails inside an already started run, `maintain`/`triage` role names, comment-only feedback, fork PRs, and the webhook and relay paths. GitHub's real permission responses and `[bot]` conventions are not exercised offline.
 - Last reviewed: 2026-12-07
 
+### GitHub: confidential task delivers with neutral commit messages, PR title/body, and no artifacts
+
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-confidential.test.ts` (`bun run --filter @devintern/e2e test`). One built-CLI `--create-pr --auto-review` batch over three Markdown tasks (confidential by `labels: confidential`, confidential by a `[Security]` title tag, and an ordinary control) against a local bare remote and `providers/fake-github-worker-pulls.ts`. For both confidential tasks, every pushed commit (implementation and auto-review fix round, including one the agent made itself quoting the ticket) reads `feat: implement <key>`, the PR is titled `[<key>] Confidential change`, the body names the key and carries neither title, description marker nor agent summary, and the branch is `feature/<key>`. With artifact publication configured, the whole run writes exactly one PR comment, the control's. The control keeps its titled commit, PR title and summary body.
+- Missing: Observed (unconfirmed intent): the YAML list form `labels: [confidential]` parses as a label literally named `[confidential]`, so such a task is not treated as confidential and its text would be published; only the comma-separated form `labels: confidential` matches (seen by calling the frontmatter parser, not pinned by a test). Not covered: `CONFIDENTIAL_LABELS`, the pre-push hook fixer and `verify` repair rounds, stacked PRs, GitLab and Bitbucket, and tracker-sourced labels. GitHub's real responses are not exercised offline.
+- Last reviewed: 2026-12-11
+
+### GitHub: a confidential run the agent hands back is not pushed unless the repository is confirmed private
+
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-confidential.test.ts` (`bun run --filter @devintern/e2e test`). A real `devintern worker` runs `[Security]` tasks whose fake agent reports `status=blocked`. With `GET /repos/:o/:r` answering `private: false`, omitting `private`, or failing with 404 or 403, the run is `escalated`, its outcome reason says the branch was not pushed (public, or visibility unconfirmed), no PR is requested, the remote gets no branch, and the neutrally named commit stays on the local branch checked out in a kept worktree. With `private: true` the branch is pushed and a PR with the neutral title is opened.
+- Missing: Runs that fail rather than report blocked (the preserve-unfinished-work push gate with uncommitted changes), resuming a held run, a missing token, and network errors on the visibility read. Whether real GitHub still returns `private` for the token types in use is not exercised offline.
+- Last reviewed: 2026-12-11
+
+### `worker add`: a confidential-tagged ad-hoc title gets a neutral key (`local-task`, `local-task-2`)
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-github-confidential.test.ts` (`bun run --filter @devintern/e2e test`). `worker add --json` with `[Security]` and `[confidential]` titles returns `local-task` and `local-task-2`; the worker delivers both on `feature/local-task` and `feature/local-task-2` with neutral commits and PR payloads that do not repeat the titles. With `CONFIDENTIAL_TITLE_TAGS=[Embargo]` in the workspace `.env` the custom tag yields `local-task-3` and `[Security]` is slugged into the key; with an empty value `[Security]` is slugged too.
+- Missing: The tag setting from a repo's or team's `env_file` or inline env, and the dashboard's `POST /api/tasks`. The `CONFIDENTIAL_TITLE_TAGS` variants check only the generated key, not delivery.
+- Last reviewed: 2026-12-11
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -153,3 +177,9 @@ Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devint
 Uses the same worker harness. `providers/fake-github-worker-pulls.ts` takes the author (`User` or `Bot`) in `addReview()` / `addReviewComment()`, answers permission lookups from `readOnlyLogins` or `permissionStatus` (login to HTTP error status), records `permissionProbes`, and serves the review list with an ETag. "No run" is judged after further review polls rather than a fixed sleep. Each test has its own HOME, workspace, queue database, bare repository and per-run fake token; nothing reaches the network. About 85 s for the five tests.
 
 Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test tests/local/worker-github-review-author-gate.test.ts` from `packages/e2e`). Prerequisites: none beyond the built CLI; the file skips when `packages/code/dist/index.js` is missing.
+
+### `tests/local/worker-github-confidential.test.ts` (default offline suite)
+
+Uses the same worker harness. The first test runs the built CLI one-shot from the fixture checkout (its `origin` repointed at the `https://github.com/` URL) with a pipeline file, passed as `DEVINTERN_WORKSPACE_PIPELINE_DEFAULT`, that publishes the `auto-review` artifact. `providers/fake-github-worker-pulls.ts` takes `repoPrivate` (`undefined` omits the field) and `repoStatus` (HTTP error) for `GET /repos/:o/:r`. The fake agent commits on its own with a message containing `E2ECOMMITQUOTE<TOKEN>` when the prompt carries that token, and reports a blocked outcome for `E2EOUTCOMEBLOCKED`. Each test has its own HOME, workspace, queue database, bare repository and per-run fake token; nothing reaches the network, and the worker, fake and temporary directories (including kept worktrees) are removed after each test. About 50 s for the three tests.
+
+Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test tests/local/worker-github-confidential.test.ts` from `packages/e2e`). Prerequisites: none beyond the built CLI; the file skips when `packages/code/dist/index.js` is missing.

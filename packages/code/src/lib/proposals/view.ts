@@ -2,7 +2,8 @@
  * Public view of a proposal for `worker proposals --json` and MCP responses.
  *
  * A config proposal's stored text has inline secrets restored, so the view
- * carries only its redacted diff and base hash, never the text.
+ * carries only its redacted diff and base hash, never the text. A prompt
+ * proposal is shown the same way: by its diff.
  */
 
 import { isStaleApplying } from "../state/proposals";
@@ -39,6 +40,10 @@ function detailsOf(proposal: Proposal): Record<string, unknown> {
       return { ...proposal.payload };
     case "pr_feedback":
       return { ...proposal.payload };
+    case "automation_prompt": {
+      const { text: _text, ...details } = proposal.payload;
+      return details;
+    }
   }
 }
 
@@ -53,6 +58,8 @@ export function describeProposal(proposal: Proposal): string {
       return `Run automation "${proposal.payload.automationId}" now`;
     case "pr_feedback":
       return `Ask DevIntern for changes on ${proposal.payload.slug}#${proposal.payload.prNumber}`;
+    case "automation_prompt":
+      return `Change ${proposal.payload.path} (used by ${proposal.payload.automationIds.join(", ")})`;
   }
 }
 

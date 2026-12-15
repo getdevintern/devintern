@@ -11,6 +11,11 @@ import {
 } from "@devintern/text-formatter";
 import { RETRY_PICKUP_BODY, RETRY_PICKUP_HEADING } from "../shared/markdown-comment-formatter";
 
+/** A one-paragraph ADF body holding plain text. */
+function plainTextADF(text: string): any[] {
+  return [{ type: "paragraph", content: [{ type: "text", text }] }];
+}
+
 /** ADF warning panel telling the user how to unlock another pickup. */
 function retryPickupPanel(): Record<string, unknown> {
   return {
@@ -60,9 +65,11 @@ export class JiraFormatter {
    * Convert agent output into ADF content nodes for rich JIRA comments.
    *
    * @param output - Raw agent stdout
+   * @param context - How the run ended. Only `success` may replace short output
+   *   with a success message; `incomplete` shows whatever the agent printed.
    * @returns Array of ADF block nodes
    */
-  static formatAgentOutputToADF(output: string): any[] {
+  static formatAgentOutputToADF(output: string, context: "success" | "incomplete"): any[] {
     // Clean the output first (remove ANSI codes, normalize line breaks, trim)
     const cleaned = sanitizeJiraOutput(output, {
       maxLength: 8000,
@@ -70,19 +77,13 @@ export class JiraFormatter {
       collapseExcessNewlines: false,
     });
 
-    // Preserve existing fallback behavior for short output
-    if (cleaned.length < 50) {
-      return [
-        {
-          type: "paragraph",
-          content: [
-            {
-              type: "text",
-              text: "@devintern completed the implementation successfully. Please check the committed changes for details.",
-            },
-          ],
-        },
-      ];
+    if (context === "success" && cleaned.length < 50) {
+      return plainTextADF(
+        "@devintern completed the implementation successfully. Please check the committed changes for details.",
+      );
+    }
+    if (!cleaned) {
+      return plainTextADF("The agent produced no output.");
     }
 
     // Convert markdown-ish output to ADF nodes
@@ -95,19 +96,8 @@ export class JiraFormatter {
       paragraphJoinWith: " ",
     });
 
-    return adfContent.length > 0
-      ? adfContent
-      : [
-          {
-            type: "paragraph",
-            content: [
-              {
-                type: "text",
-                text: "Implementation completed.",
-              },
-            ],
-          },
-        ];
+    if (adfContent.length > 0) return adfContent;
+    return plainTextADF(context === "success" ? "Implementation completed." : cleaned);
   }
 
   /**
@@ -185,7 +175,7 @@ export class JiraFormatter {
     });
 
     // Add Agent's output formatted as ADF
-    const formattedOutput = JiraFormatter.formatAgentOutputToADF(agentOutput);
+    const formattedOutput = JiraFormatter.formatAgentOutputToADF(agentOutput, "success");
     content.push(...formattedOutput);
 
     // Add disclaimer
@@ -608,7 +598,7 @@ export class JiraFormatter {
     });
 
     // Add Agent's output formatted as ADF
-    const formattedOutput = JiraFormatter.formatAgentOutputToADF(agentOutput);
+    const formattedOutput = JiraFormatter.formatAgentOutputToADF(agentOutput, "incomplete");
     content.push(...formattedOutput);
 
     content.push(retryPickupPanel());

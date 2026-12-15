@@ -4,7 +4,7 @@ sidebarLabel: "Using DevIntern PM"
 description: "Interactive drafting, source inputs, and posting flows for @devintern/pm."
 section: "Create Tasks"
 order: 1
-dateModified: 2026-11-18
+dateModified: 2026-12-11
 ---
 
 # DevIntern PM Usage Guide
@@ -44,6 +44,8 @@ devpm --log <text> [options]
 devpm --prompt <text> [options]
 ```
 
+To create a ticket you have already written, see [Create without an agent](#create-without-an-agent).
+
 | Option                | Description                                                                                                                                           |
 | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--figma <url>`       | Figma design node URL. Needs Claude Code with the [Figma MCP server](https://developers.figma.com/docs/figma-mcp-server/remote-server-installation/). |
@@ -72,6 +74,18 @@ devpm --log "$(cat error.log)" --type Bug --style technical
 devpm --prompt "Implement OAuth login" --decompose --confirm
 devpm --prompt "Refine checkout" --attach ./notes.md --attach ./shot.png
 ```
+
+## Create without an agent
+
+Pass the title and body yourself and `devpm` creates the ticket as is, without running an AI agent:
+
+```bash
+devpm --title "Fix login redirect" --description "$(cat ticket.md)" --type Bug
+```
+
+Both flags are required. `--type`, `--epic`, and `--attach` work as above, except that GitHub and GitLab can't store attachments, so `--attach` fails there without creating a ticket; `--prompt`, `--log`, `--figma`, `--custom`, `--decompose`, and `--confirm` are rejected.
+
+Use this from inside a sandboxed Claude Code run, such as a scheduled automation. Claude Code's sandbox hides its sign-in from the commands it runs, so `devpm --prompt` fails there with `Claude Code is not signed in`. Logging in again does not help.
 
 ## Attachments
 

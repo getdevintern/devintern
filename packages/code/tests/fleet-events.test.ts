@@ -128,6 +128,7 @@ describe("fleet event handlers", () => {
     expectedBaseSha?: string;
   }> = [];
   const resolveAgents: Array<Record<string, string | undefined>> = [];
+  const resolveRunIds: Array<number | undefined> = [];
 
   const deps = () => ({
     config: CONFIG,
@@ -171,8 +172,10 @@ describe("fleet event handlers", () => {
         expectedHeadSha?: string;
         expectedBaseSha?: string;
         harnessPin?: string;
+        runId?: number;
       } = {},
     ) => {
+      resolveRunIds.push(opts.runId);
       resolutions.push({
         slug,
         prNumber,
@@ -198,6 +201,7 @@ describe("fleet event handlers", () => {
     pushAccess = true;
     resolutions.length = 0;
     resolveAgents.length = 0;
+    resolveRunIds.length = 0;
     ciFixes.length = 0;
   });
 
@@ -360,6 +364,13 @@ describe("fleet event handlers", () => {
     expect(calls).toBe(2);
   });
 
+  test("base sync forwards the recorded run id to the resolver", async () => {
+    const resolve = createFleetResolveConflicts(deps());
+    await resolve("acme/backend", 42, { headSha: "head1", baseSha: "base1" }, 2056);
+
+    expect(resolveRunIds).toEqual([2056]);
+  });
+
   test("base sync uses the fleet repo worktree and forwards expected SHAs", async () => {
     const resolve = createFleetResolveConflicts(deps());
     const result = await resolve("acme/backend", 42, {
@@ -378,6 +389,45 @@ describe("fleet event handlers", () => {
       },
     ]);
     expect(repoManager.calls).toContain("fetch:backend");
+  });
+
+  test("base sync's cancel signal reaches the resolver alongside the job signal", async () => {
+    const supervisor = createTaskSupervisor({ maxConcurrency: 1, maxConcurrencyPerRepo: 1 });
+    const cancel = new AbortController();
+    let received: AbortSignal | undefined;
+    const resolve = createFleetResolveConflicts({
+      ...deps(),
+      supervisor,
+      runResolve: async (_slug, _prNumber, opts) => {
+        received = opts?.signal;
+        cancel.abort();
+        return { outcome: "failed", message: "resolver cancelled" };
+      },
+    });
+
+    await resolve(
+      "acme/backend",
+      42,
+      { headSha: "head1", baseSha: "base1" },
+      undefined,
+      cancel.signal,
+    );
+
+    expect(received?.aborted).toBe(true);
+  });
+
+  test("a base sync cancelled before it starts never runs the resolver", async () => {
+    const resolve = createFleetResolveConflicts(deps());
+    const result = await resolve(
+      "acme/backend",
+      42,
+      { headSha: "head1", baseSha: "base1" },
+      undefined,
+      AbortSignal.abort(),
+    );
+
+    expect(result).toEqual({ outcome: "skipped", message: "PR closed" });
+    expect(resolutions).toEqual([]);
   });
 
   test("base sync runs on the configured conflict-resolution agent", async () => {

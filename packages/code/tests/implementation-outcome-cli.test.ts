@@ -12,10 +12,15 @@ import { join } from "path";
 
 import { RunStore } from "../src/lib/state/run-recorder";
 import type { RunRecord, RunStageRecord } from "../src/lib/state/run-recorder";
+import { WorkerState } from "../src/lib/state/worker-state";
+import { createTaskActionedGate } from "../src/lib/task/actioned-state";
+import { MarkdownTaskTrackerClient } from "../src/lib/trackers/markdown/markdown-task-tracker-client";
 import { RUN_OUTCOME_FILE_ENV, readRunOutcomeHint } from "../src/lib/worker/run-outcome-protocol";
+import { ACTIONED_SOURCE_ENV } from "../src/lib/workspace/env";
 
 const CLI_PATH = join(__dirname, "..", "src", "index.ts");
 const CLI_TIMEOUT_MS = 30_000;
+const ACTIONED_SOURCE = "test-outcome-cli";
 
 const SUMMARY = `<!-- devintern:summary:start -->
 ## Why
@@ -42,12 +47,14 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-/** Write an executable stub agent that prints `stdout` and exits 0. */
-function writeStubAgent(stdout: string): string {
+/** Write an executable stub agent that prints `stdout` (and `stderr`) and exits 0. */
+function writeStubAgent(stdout: string, stderr = ""): string {
   const reportPath = join(dir, "agent-report.txt");
   writeFileSync(reportPath, stdout);
+  const errorPath = join(dir, "agent-error.txt");
+  writeFileSync(errorPath, stderr);
   const agentPath = join(dir, "agent.sh");
-  writeFileSync(agentPath, `#!/bin/sh\ncat "${reportPath}"\nexit 0\n`);
+  writeFileSync(agentPath, `#!/bin/sh\ncat "${reportPath}"\ncat "${errorPath}" >&2\nexit 0\n`);
   chmodSync(agentPath, 0o755);
   return agentPath;
 }
@@ -221,6 +228,55 @@ describe("agent outcome marker → run status", () => {
       expect(result.run.status).toBe("escalated");
       expect(taskStatus()).not.toBe("Done");
     }, 40_000);
+
+    const HALTS = [
+      {
+        name: "a report ending in a question",
+        stdout:
+          "I prepared the release notes and bumped the version.\nThe build passes and the changelog is up to date.\n\nWhich registry should I publish to?\n",
+        stderr: "",
+        reason: "agent needs input to continue; handed back to a human",
+      },
+      {
+        name: "max turns reported on stderr with empty stdout",
+        stdout: "",
+        stderr: "Error: Reached max turns (10)\n",
+        reason: "agent reached the max turns limit; handed back to a human",
+      },
+    ];
+
+    for (const halt of HALTS) {
+      test(`${halt.name} escalates and leaves the task file out of Done`, async () => {
+        const result = await runCli(
+          halt.stdout,
+          ["--no-git", "--agent-path", writeStubAgent(halt.stdout, halt.stderr)],
+          dir,
+          TASK_WITH_STATUS,
+          { [ACTIONED_SOURCE_ENV]: ACTIONED_SOURCE },
+        );
+        expect(result.exitCode).toBe(0);
+        expect(result.run.status).toBe("escalated");
+        expect(result.run.outcomeReason).toBe(halt.reason);
+        expect(result.hint?.status).toBe("escalated");
+        expect(taskStatus()).not.toBe("Done");
+        // A poll whose query ignores status must not run the halted task again.
+        const state = new WorkerState(join(dir, "queue.db"));
+        try {
+          const gate = createTaskActionedGate({
+            getTracker: () => new MarkdownTaskTrackerClient({ tasksDirectory: dir }),
+            workerState: state,
+            source: ACTIONED_SOURCE,
+          });
+          expect(state.getTaskActioned(ACTIONED_SOURCE, "release")?.verified).toBe(true);
+          expect(await gate("release")).toBe(true);
+          const taskFile = join(dir, "release.md");
+          writeFileSync(taskFile, `${readFileSync(taskFile, "utf8")}\nUse the public registry.\n`);
+          expect(await gate("release")).toBe(false);
+        } finally {
+          state.close();
+        }
+      }, 40_000);
+    }
 
     test("a clean run still marks the task file Done", async () => {
       const result = await runCli(

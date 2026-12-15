@@ -129,6 +129,33 @@ git_author_email = "devintern@acme.example"
 
 For runs outside a workspace, set `DEVINTERN_GIT_AUTHOR_NAME` and `DEVINTERN_GIT_AUTHOR_EMAIL` in `.env`. The customer-owned GitHub App mode commits as `slug[bot]` instead. `devintern worker doctor` shows the identity in its **Git commit identity** row.
 
+## Confidential tasks
+
+Mark a ticket confidential when its title or description must not be published, for example a security fix in a public repository. Either signal is enough (both are case-insensitive):
+
+| Signal                                         | Default                        | Change it with            |
+| ---------------------------------------------- | ------------------------------ | ------------------------- |
+| A tracker label (`labels:` in a markdown task) | `confidential`                 | `CONFIDENTIAL_LABELS`     |
+| A tag anywhere in the title                    | `[Confidential]`, `[Security]` | `CONFIDENTIAL_TITLE_TAGS` |
+
+Both settings take a comma-separated list that replaces the default; an empty value turns that signal off. Set them in the workspace `.env`, or in a repo's or team's `env_file` or inline env for just those tasks. A value set only in the worker's shell is not seen by `devintern worker add`, so an ad-hoc task's key could still include the title.
+
+For a confidential task:
+
+- Commit messages are `feat: implement <key>`, including fix rounds. Messages of unpushed commits the agent made itself are rewritten to match.
+- The PR is titled `[<key>] Confidential change`, its body names only the key, and no run artifacts are attached.
+- An ad-hoc task with a tagged title gets a neutral key (`local-task`, `local-task-2`), so its branch name does not repeat the title.
+- A run that fails or is handed back does not push its branch unless the code host confirms the repository is private. The work stays on the local branch in a kept worktree, the run's outcome says it was not pushed, and a re-run on the same machine resumes it. If visibility cannot be checked (missing token or permission), nothing is pushed.
+
+Limits:
+
+- **Code is not redacted.** File names, code, comments, and tests in the diff can still reveal the issue, so review them before merging. A successful run pushes its branch and opens a PR even on a public repository.
+- Ticket keys are published as they are. In a markdown task file, set a neutral `key:`; otherwise the file name becomes the key and branch name.
+- Mark the task before its first run. Already pushed commits and branches are not rewritten, and an ad-hoc task keeps the key it was created with.
+- The agent is told not to push or open a PR itself, but this is an instruction, not an enforced block.
+- Ticket comments and the local dashboard still show the full details. If your tracker is public (such as issues on a public repository), the ticket itself is not hidden.
+- Later PR review replies are written from the PR discussion and the code, and are not filtered.
+
 ## Agent harness
 
 `AGENT_HARNESS` selects the AI agent CLI. The default is `claude-code`. A comma-separated list such as `claude-code,codex` makes the worker switch to the next agent when one hits a usage limit. For models, effort, CLI paths, and per-harness notes, see [Agent Harness](./agent-harness.md).

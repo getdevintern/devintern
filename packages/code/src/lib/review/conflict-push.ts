@@ -8,8 +8,10 @@
 import type { ChangeRequestInfo } from "./conflict-change-adapter";
 import { postOutcomeComment, successCommentBody } from "./conflict-comments";
 import type { FailureKind } from "./conflict-comments";
+import { CONFLICT_AGENT_LOG } from "./conflict-merge";
 import type { ConflictAgentRunner } from "./conflict-merge";
 import { buildHookFixPrompt } from "./conflict-prompts";
+import { withHookOutputFile } from "./hook-output-excerpt";
 import { Utils } from "../utils";
 import { hasStagedChanges, hasUncommittedWork, stageWorkTreeChanges } from "../utils/git-stage";
 
@@ -183,10 +185,14 @@ export async function pushWithHookFixLoop(params: {
     );
     let fixResult: { success: boolean; output: string };
     try {
-      fixResult = await params.agentRunner(
-        buildHookFixPrompt({ branch: params.branch, hookError: push.hookError }),
-        params.workDir,
-        params.verbose,
+      const hookError = push.hookError;
+      fixResult = await withHookOutputFile(hookError, (hookOutputPath) =>
+        params.agentRunner(
+          buildHookFixPrompt({ branch: params.branch, hookError, hookOutputPath }),
+          params.workDir,
+          params.verbose,
+          CONFLICT_AGENT_LOG,
+        ),
       );
     } catch (error) {
       if (error instanceof Error && error.name === "UsageLimitError") {

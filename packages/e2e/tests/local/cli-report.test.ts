@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync
 import { join } from "node:path";
 import { FixtureWorkspace, cliPath } from "../../helpers/fixture-workspace";
 import { checkedCommand, command } from "../../helpers/process";
+import { PtySession, ptyAvailable } from "../../helpers/pty";
 import { ReportServerFixture } from "../../helpers/report-server";
 
 interface ReportPayload {
@@ -10,6 +11,7 @@ interface ReportPayload {
   reportId: string;
   title: string;
   description: string;
+  security?: boolean;
   context?: {
     run?: {
       id?: number;
@@ -78,6 +80,54 @@ describe.skipIf(!builtCli)("devintern report", () => {
     // developer's report URL from the ambient environment.
     delete env.DEVINTERN_REPORT_URL;
     return command([process.execPath, cliPath, "report", ...args], workspace.cwd, env, timeout);
+  }
+
+  /** Run the built report command on a terminal, answering each prompt as it appears. */
+  async function runInteractive(
+    args: string[],
+    answers: Array<[prompt: string, reply: string]>,
+    extraEnv: Record<string, string> = {},
+  ): Promise<{ exitCode: number; output: string }> {
+    const env: Record<string, string> = {
+      ...workspace.env,
+      ...extraEnv,
+      AGENT_CLI_PATH: join(workspace.root, "bin/agent.ts"),
+    };
+    delete env.DEVINTERN_REPORT_URL;
+    const session = new PtySession([process.execPath, cliPath, "report", ...args], {
+      cwd: workspace.cwd,
+      env,
+    });
+    const deadline = Date.now() + 25_000;
+    try {
+      let seen = 0;
+      for (const [prompt, reply] of answers) {
+        while (!session.output.includes(prompt, seen)) {
+          if (Date.now() > deadline || session.exitCode !== null) {
+            throw new Error(`Prompt "${prompt}" never appeared.\n${session.output}`);
+          }
+          await Bun.sleep(20);
+        }
+        seen = session.output.indexOf(prompt, seen) + prompt.length;
+        session.write(`${reply}\r`);
+      }
+      const exitCode = await session.waitForExit(deadline, "devintern report");
+      return { exitCode, output: session.output };
+    } finally {
+      session.close();
+    }
+  }
+
+  /** Pretend the registry already reported a newer release, so no request is made. */
+  function seedNewerRelease(): void {
+    const dir = join(workspace.env.HOME, ".devintern");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, "update-check.json"),
+      JSON.stringify({
+        "@getdevintern/code": { checkedAt: Date.now(), latestVersion: "999.0.0" },
+      }),
+    );
   }
 
   /** Create a redacted payload and return both the file and its parsed body. */
@@ -431,6 +481,126 @@ describe.skipIf(!builtCli)("devintern report", () => {
       server.dispose();
     }
   }, 30_000);
+
+  test("--security flags the payload and says it is handled privately", async () => {
+    const result = await runReport([
+      "--title",
+      "Token exposed",
+      "--body",
+      "Token exposed",
+      "--security",
+      "--print",
+    ]);
+    expect(result.exitCode, `--security --print failed: ${result.stderr}`).toBe(0);
+    expect(parseJson<ReportPayload>(result.stdout).security).toBe(true);
+    expect(result.stderr).toContain("handled privately");
+    expect(result.stderr).toContain("only repeats the title");
+  }, 30_000);
+
+  test("--yes suggests upgrading for ordinary reports but not security reports", async () => {
+    const server = await ReportServerFixture.start();
+    try {
+      seedNewerRelease();
+      const args = ["--title", "Old CLI", "--body", "Broken.", "--last", "--yes"];
+      const submit = [...args, "--email", "me@example.test", "--endpoint", server.endpoint];
+      server.respond(201, { id: "hint-1" });
+
+      const ordinary = await runReport(submit, 30_000, { DEVINTERN_NO_UPDATE: "0" });
+      expect(ordinary.exitCode, ordinary.stderr).toBe(0);
+      expect(ordinary.stdout).toContain("latest is 999.0.0");
+      expect(ordinary.stdout).not.toContain("Attach this run?");
+
+      const security = await runReport([...submit, "--security"], 30_000, {
+        DEVINTERN_NO_UPDATE: "0",
+      });
+      expect(security.exitCode, security.stderr).toBe(0);
+      expect(security.stdout).not.toContain("latest is 999.0.0");
+      expect(server.requests).toHaveLength(2);
+    } finally {
+      server.dispose();
+    }
+  }, 30_000);
+
+  test.skipIf(!ptyAvailable)(
+    "an interactive report asks about security, prompts with a template, and confirms the run",
+    async () => {
+      const server = await ReportServerFixture.start();
+      try {
+        server.respond(201, { id: "interactive-1" });
+        const result = await runInteractive(
+          ["--last", "--email", "me@example.test", "--endpoint", server.endpoint],
+          [
+            ["Title: ", "Task run fails"],
+            ["Is this a security issue? (y/N)", "y"],
+            ["Description (end with a line", "It failed.\r."],
+            ["Attach this run? It should be related to the problem (Y/n)", "n"],
+            ["Send? (Y/n)", "y"],
+          ],
+        );
+        expect(result.exitCode, result.output).toBe(0);
+        expect(result.output).toContain("handled privately");
+        expect(result.output).toContain("Affected component or behavior");
+        expect(result.output).toContain("The description is very short");
+        expect(result.output).toContain("status: failed");
+        expect(result.output).toContain("started: ");
+        expect(result.output).toContain("Run not attached.");
+
+        const payload = parseJson<ReportPayload>(server.requests[0]!.body);
+        expect(payload.security).toBe(true);
+        expect(payload.context?.run).toBeUndefined();
+      } finally {
+        server.dispose();
+      }
+    },
+    30_000,
+  );
+
+  test.skipIf(!ptyAvailable)(
+    "an interactive report attaches the confirmed run, and --run needs no confirmation",
+    async () => {
+      const server = await ReportServerFixture.start();
+      try {
+        server.respond(201, { id: "interactive-2" });
+        const common = [
+          "--title",
+          "Task run fails",
+          "--body",
+          "It failed.",
+          "--email",
+          "me@example.test",
+          "--endpoint",
+          server.endpoint,
+        ];
+        const security: [string, string] = ["Is this a security issue? (y/N)", ""];
+        const send: [string, string] = ["Send? (Y/n)", "y"];
+
+        const confirmed = await runInteractive(
+          [...common, "--last"],
+          [security, ["Attach this run?", ""], send],
+        );
+        expect(confirmed.exitCode, confirmed.output).toBe(0);
+
+        const runId = parseJson<ReportPayload>(server.requests[0]!.body).context?.run?.id;
+        expect(runId).toBeDefined();
+        const explicit = await runInteractive(
+          [...common, "--run", String(runId)],
+          [security, send],
+        );
+        expect(explicit.exitCode, explicit.output).toBe(0);
+        expect(explicit.output).not.toContain("Attach this run?");
+
+        for (const request of server.requests) {
+          const payload = parseJson<ReportPayload>(request.body);
+          expect(payload.context?.run?.status).toBe("failed");
+          expect(payload.security).toBeUndefined();
+        }
+        expect(server.requests).toHaveLength(2);
+      } finally {
+        server.dispose();
+      }
+    },
+    30_000,
+  );
 
   test("a worker workspace adds redacted offline readiness and the sandbox verdict", async () => {
     // A separate workspace home so the other cases keep the plain-checkout shape.

@@ -39,8 +39,12 @@ import {
   resolveDashboardQueueDbPath,
 } from "./dashboard-db";
 import { WorkerState } from "../state/worker-state";
-import type { Cursor } from "../state/worker-state";
-import { DEFAULT_MERGED_PR_LIMIT, toAgentPrViews } from "./dashboard-agent-prs";
+import type { Cursor, AgentPr } from "../state/worker-state";
+import {
+  DEFAULT_MERGED_PR_LIMIT,
+  MAX_MERGED_PR_LIMIT,
+  toAgentPrViews,
+} from "./dashboard-agent-prs";
 import type { AgentPrView } from "./dashboard-agent-prs";
 import { deriveTaskTitle } from "./task-title";
 import {
@@ -579,6 +583,33 @@ export class DashboardData {
     return this.read([], (stores) =>
       toAgentPrViews(stores.state.listMergedAgentChangeRequests(limit), stores.runs),
     );
+  }
+
+  /**
+   * One listed (open or merged) PR by its identity, or null. `instance` is only needed when
+   * two code hosts hold the same project path and number.
+   */
+  findAgentPr(wanted: {
+    provider: string;
+    repo: string;
+    number: number;
+    instance: string | null;
+  }): AgentPr | null {
+    const repo = wanted.repo.toLowerCase();
+    return this.read(null, (stores) => {
+      const listed = [
+        ...stores.state.listOpenAgentChangeRequests(),
+        ...stores.state.listMergedAgentChangeRequests(MAX_MERGED_PR_LIMIT),
+      ];
+      const found = listed.find(
+        (pr) =>
+          pr.changeNumber === wanted.number &&
+          pr.provider === wanted.provider &&
+          pr.projectPath.toLowerCase() === repo &&
+          (wanted.instance === null || pr.instanceUrl === wanted.instance),
+      );
+      return found ?? null;
+    });
   }
 
   getCursors(): Cursor[] {

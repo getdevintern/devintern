@@ -15,5 +15,12 @@
     "baseUrl": ".",
     "paths": { "@/*": ["./src/*"] }
   },
-  "include": ["src", "vite.config.ts"]
+  "include": [
+    "src",
+    "vite.config.ts",
+    "scripts/demo/copy-workspace.ts",
+    "scripts/demo/prompt-titles.ts",
+    "scripts/demo/quote-filter.ts",
+    "scripts/demo/sensitive-runs.ts"
+  ]
 }

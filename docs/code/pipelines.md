@@ -62,7 +62,7 @@ There is no `--verify` flag. Turn verification on by adding `{ "use": "verify" }
 
 ## Built-in verification (`verify`)
 
-`verify` asks the configured agent whether the committed diff meets the task's requirements. It is a model-driven check; for a reproducible gate, use a [deterministic step](#deterministic-checks-vs-agent-verification).
+`verify` asks the configured agent whether the committed diff meets the task's requirements. It is a model-driven check; for a reproducible gate, use a [deterministic step](#deterministic-checks-vs-agent-verification). It runs before the pull request exists, so requirements about the pull request itself (such as attaching screenshots to it) don't block, including with a custom `prompt`.
 
 ```json
 {
@@ -83,6 +83,18 @@ There is no `--verify` flag. Turn verification on by adding `{ "use": "verify" }
 | `minSeverity`   | `"high"`        | Lowest priority that blocks: `critical`, `high`, `medium`, `low`, `info`.   |
 | `maxIterations` | `3`             | Maximum repair cycles when `onFail` is `loopback`.                          |
 | `onFail`        | `"loopback"`    | What happens on a failed verdict: `loopback`, `halt`, or `warn`.            |
+
+### Requirements outside the repository
+
+A ticket can ask for work this repository can't deliver: a change in another repository, or an operational step such as updating a setting in an external console. `verify` doesn't block on those or spend repair cycles on them, as long as a file on the base branch shows the work happens elsewhere (for example, your `AGENTS.md` saying "the marketing site lives in a separate repository"). A requirement that is only missing from the diff, or that only the ticket says belongs elsewhere, still blocks.
+
+When requirements are left over, the task isn't presented as resolved:
+
+- The PR description, run report, and ticket comment open with **Remaining work outside this repository**, listing each requirement and the evidence for it.
+- The run is recorded as partially complete.
+- A Markdown task file is not marked `Done`.
+
+If `verify` keeps blocking on work that belongs elsewhere, document where that component or process lives in the repository.
 
 On a failed verdict:
 

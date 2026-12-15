@@ -103,7 +103,13 @@ describe("pipeline session pickup wiring", () => {
         effectiveTargetBranch: "main",
         resumeBranch: "feature/proj-1",
         task: {},
-        tracker: {},
+        tracker: {
+          downloadAttachmentsFromContent: async (
+            _content: string,
+            _dir: string,
+            map: Map<string, string>,
+          ) => map,
+        },
         relatedIssues: [],
         priorRetryState: null,
         taskDetails: {

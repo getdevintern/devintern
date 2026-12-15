@@ -5,6 +5,7 @@ import { formatCliError } from "./runtime/proxy.js";
 import { loadConfig } from "./config";
 import { EngineError } from "./engine";
 import type { PmEngine, SourceInput, StoryDraft } from "./engine";
+import type { DirectCreateArgs } from "./parse-args";
 import { runInteractiveMode } from "./components/interactive";
 
 /** Extract the last non-empty line from an agent stderr chunk for status display. */
@@ -416,6 +417,27 @@ function printDecomposeSummary(params: {
     console.log(`  Epic: ${epicKey}`);
   }
   console.log("\n🎉 Done!");
+}
+
+/** Create a ticket the caller already wrote, without running an agent. */
+export async function runDirectCreate(engine: PmEngine, args: DirectCreateArgs): Promise<void> {
+  const { draft, issueType, epicKey, attachments } = args;
+  // With no agent to read them, files the tracker can't store would be silently dropped.
+  if (attachments?.length && !engine.supportsAttachments) {
+    throw new Error(
+      `${engine.backendName} does not support attachments, so no ticket was created. ` +
+        `Run again without --attach. Not uploadable: ${attachments.map((a) => a.path).join(", ")}`,
+    );
+  }
+  const createResult = await engine.createTask(draft, { issueType, epicKey, attachments });
+  reportCreateTaskResult({
+    engine,
+    createResult,
+    createdTask: createResult.task,
+    interactiveHandle: null,
+    issueType,
+    epicKey,
+  });
 }
 
 /**

@@ -31,6 +31,7 @@ export function defaultRunStackDeps(cwd: string = process.cwd()): RunStackDeps {
         env: { GIT_EDITOR: "true", GIT_SEQUENCE_EDITOR: "true", GIT_TERMINAL_PROMPT: "0", ...env },
       }),
     defaultBranch: () => Utils.getMainBranchName(),
+    deferPush: runContext.activeTaskContext?.confidential,
   };
 }
 

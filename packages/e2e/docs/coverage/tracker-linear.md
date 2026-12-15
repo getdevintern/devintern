@@ -84,7 +84,7 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: Linear Agent API + DevIntern relay
 - Status: `default`
 - Evidence: `tests/local/worker-linear-agent-session.test.ts`, `bun run --filter @devintern/e2e test`
-- Missing: Live Linear Agent API (GraphQL `agentActivityCreate`, `agentSessionUpdate`, `delegate`) and the live relay envelope; an OAuth token refresh through the relay; envelope `guidance` and `promptContext` reaching the agent prompt (only sent, not asserted); a `LINEAR_API_KEY`-only delegation (no session activities); a reply that is not a stop.
+- Missing: Live Linear Agent API (GraphQL `agentActivityCreate`, `agentSessionUpdate`, `delegate`) and the live relay envelope; envelope `guidance` and `promptContext` reaching the agent prompt (only sent, not asserted); a `LINEAR_API_KEY`-only delegation (no session activities); a reply that is not a stop.
 - Last reviewed: 2026-12-09
 
 ### Linear agent session: a stop signal from task.prompted halts the running run (offline)
@@ -94,6 +94,38 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Evidence: `tests/local/worker-linear-agent-session.test.ts`, `bun run --filter @devintern/e2e test`
 - Missing: Live Linear prompt activities and their `signal` field; the "cannot stop this run" wording (a stop while the run has already started its agent is not distinguished here); a stop for a queued, not yet started delegation.
 - Last reviewed: 2026-12-09
+
+### Linear OAuth: `worker connect linear` round trip through the relay, then the worker polls with the stored token (gap `e2e-tracker-linear-oauth-connect`)
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-linear-oauth.test.ts`, `bun run --filter @devintern/e2e test`
+- Missing: Live Linear consent page, token exchange, and relay action contract; `--complete` with a pasted callback address, the browser-waiting form, a denied or expired authorization, and `--team` connections.
+- Last reviewed: 2026-12-10
+
+### Linear OAuth: expired access token refreshed through the relay during worker polling (gap `e2e-tracker-linear-oauth-token-refresh`)
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-linear-oauth.test.ts`, `bun run --filter @devintern/e2e test`
+- Missing: Live Linear refresh-token rotation; a transient relay failure inside the refresh margin; concurrent refreshes from several processes (unit-tested only).
+- Last reviewed: 2026-12-10
+
+### Linear OAuth: revoked grant marks the credential for re-authorization (gap `e2e-tracker-linear-oauth-revoked-grant`)
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-linear-oauth.test.ts`, `bun run --filter @devintern/e2e test`
+- Missing: The live status and error body the relay returns for a revoked grant (the fake answers `400 {"error":"invalid_grant"}`); reconnecting afterwards; a revoked access token that has not reached its expiry.
+- Last reviewed: 2026-12-10
+
+### Linear: issue attachments and embedded uploads download to the output dir with the credential pinned to uploads.linear.app (gap `e2e-tracker-linear-attachment-auth-pinning`)
+
+- Surface: External dependency: Linear uploads host (`uploads.linear.app`)
+- Status: `default`
+- Evidence: `tests/local/tracker-linear-attachments.test.ts`, `bun run --filter @devintern/e2e test`. The production tracker client (from source, in a child process) covers download, credential pinning, redirect, and path confinement over loopback HTTP; the built CLI run covers the same fetches, the files saved under the task's `attachments` dir, and the agent input referencing them.
+- Missing: Live Linear upload URL shapes and signed-URL redirects; an upload embedded only in a comment through the built CLI (unit-tested); worker runs (same pipeline, not run).
+- Last reviewed: 2026-12-11
 
 ## Tracker plan status
 
@@ -384,3 +416,67 @@ Both tests record no unexpected GraphQL operation or relay request, and no
 token reaches the worker logs. No prerequisites beyond the built CLI; they skip
 when `packages/code/dist/index.js` is absent. Run them alone with
 `bun test tests/local/worker-linear-agent-session.test.ts` from `packages/e2e`.
+
+### Linear OAuth through the relay
+
+`tests/local/worker-linear-oauth.test.ts` runs the built CLI and worker with
+Linear OAuth as the only Linear credential (no `LINEAR_API_KEY`), a stored
+DevIntern session checked against `FakeSupabaseAuth` through
+`helpers/supabase-redirect-preload.cjs`, and a `FakeRelay` that advertises
+`linearOAuth`. `providers/fake-linear-oauth.ts` answers `linear-oauth-start`,
+`-poll`, `-token`, `-refresh`, and `register-linear-app` through the relay's
+`connectActions` hook: the exchange checks the PKCE verifier, each refresh
+rotates both tokens, and a spent or revoked refresh token gets
+`400 invalid_grant`. The GraphQL fake (`LINEAR_API_URL`) accepts only the
+OAuth fake's current access token.
+
+- Connect: `worker connect linear --no-wait --json` exits `2` with
+  `result: "action_required"`, the authorize URL, and a `--status` command.
+  Run as printed it reports `pending` and stores nothing; after approval it
+  reports `connected` and writes `credentials/linear.json` (mode `0600`) with
+  the relay's access token, refresh token, and expiry. The exchange request
+  carries only `state`, `code`, and the PKCE verifier. The worker then polls
+  with that bearer token and implements the ready issue without refreshing.
+- Refresh: with an expired stored token, the worker sends exactly one
+  `linear-oauth-refresh` with the stored refresh token, saves the rotated pair,
+  implements the issue using only the new bearer, and does not refresh again on
+  later ticks.
+- Revoked grant: after one refused refresh the credential keeps its tokens and
+  gains `needsReauth`; later ticks fail without another refresh or any Linear
+  request, the worker stays up and runs no agent, and
+  `worker doctor --json` fails the `credentials` check with a
+  `linear_authorize` step running `devintern worker connect linear`.
+
+Every test asserts that no sign-in, relay, or Linear token, authorization code,
+or PKCE verifier appears in CLI output, worker logs, or run records, and that
+the recording proxy saw no request. No prerequisites beyond the built CLI; they
+skip when `packages/code/dist/index.js` is absent. Run them alone with
+`bun test tests/local/worker-linear-oauth.test.ts` from `packages/e2e`.
+
+### Linear attachment downloads
+
+`tests/local/tracker-linear-attachments.test.ts` serves an issue with
+attachments and embedded upload links from the Linear fake
+(`createTicket({ attachments })`). `helpers/linear-uploads-redirect-preload.cjs` sends
+`https://uploads.linear.app/*` to one loopback `FakeUploadHost`
+(`providers/fake-linear-uploads.ts`) and `*.e2e.invalid` or plain-http
+`uploads.linear.app` URLs to a second, foreign one. It rewrites only the URL,
+so the product still handles each redirect hop itself. The hosts record the
+path and whether the Linear key arrived, never the header value.
+
+- Client test: `helpers/linear-attachment-download.ts` calls the production
+  `downloadAttachments` and `downloadAttachmentsFromContent` in a child
+  process. Uploads are fetched with the key and saved under their titles.
+  Foreign, lookalike-host, and plain-http attachments and the embedded foreign
+  image are never requested. A 302 from the upload host to the foreign host is
+  followed without the key, and its body is saved. `../../escape.txt` is saved
+  as `escape.txt` and `..` falls back to the URL's base name; nothing is
+  written outside the output dir.
+- Built CLI test: a one-shot run on the same issue succeeds, never prints the
+  key, fetches each upload with it, sends nothing to the foreign host with it,
+  saves the files only under the task's `attachments` dir, and writes
+  `task-details.md` that links the local files instead of the upload URLs.
+
+The client test needs no build; the CLI test skips when
+`packages/code/dist/index.js` is absent. Run them with
+`bun test tests/local/tracker-linear-attachments.test.ts` from `packages/e2e`.

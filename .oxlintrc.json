@@ -175,8 +175,7 @@
       // once the file is split; do not add new ones.
       "files": [
         "packages/code/src/lib/task/pipeline.ts",
-        "packages/e2e/helpers/worker.ts",
-        "packages/task-trackers/src/clients/jira.ts"
+        "packages/e2e/helpers/worker.ts"
       ],
       "rules": {
         "max-lines": ["error", 1500]

@@ -725,6 +725,7 @@ describe("runNonInteractiveWorkerInit", () => {
         method: "github" as const,
         url: "https://example.supabase.co/auth/v1/authorize?provider=github",
         redirectTo: "http://127.0.0.1:17865/auth/callback",
+        confirmationCode: "BCDF-GHJK",
         expiresAt: "2026-11-26T12:30:00.000Z",
       };
     };
@@ -843,7 +844,7 @@ describe("runNonInteractiveWorkerInit", () => {
       );
     });
 
-    test("--sign-in starts the sign-in and puts {url, method, expiresAt, complete} in the report", async () => {
+    test("--sign-in starts the sign-in and puts it, with its confirmation code, in the report", async () => {
       const calls: unknown[] = [];
       const report = await run(
         { tracker: "jira", taskQuery: "project = APP", signIn: { method: "github" } },
@@ -857,17 +858,16 @@ describe("runNonInteractiveWorkerInit", () => {
       const complete = `devintern worker login --workspace ${join(workspaceDir, "workspace.toml")} --complete`;
       expect(report.signIn).toEqual({
         url: "https://example.supabase.co/auth/v1/authorize?provider=github",
+        confirmationCode: "BCDF-GHJK",
         method: "github",
         expiresAt: "2026-11-26T12:30:00.000Z",
         complete,
       });
-      expect(Object.keys(JSON.parse(JSON.stringify(report)).signIn).sort()).toEqual([
-        "complete",
-        "expiresAt",
-        "method",
-        "url",
-      ]);
+      expect(Object.keys(JSON.parse(JSON.stringify(report)).signIn).sort()).toEqual(
+        ["complete", "confirmationCode", "expiresAt", "method", "url"].sort(),
+      );
       expect(report.result).toBe("action_required");
+      expect(report.nextSteps[0].message).toContain("if the page asks for a code, it is BCDF-GHJK");
       expect(report.nextSteps[0]).toMatchObject({
         id: "complete-sign-in",
         command: complete,
@@ -879,7 +879,10 @@ describe("runNonInteractiveWorkerInit", () => {
       );
       expect(text).toContain("https://example.supabase.co/auth/v1/authorize?provider=github");
       expect(text).toContain(complete);
-      expect(text).toContain("open the address above, then run");
+      expect(text).toContain("BCDF-GHJK");
+      expect(text).toContain(
+        "open the address above and sign in (if the page asks for a code, enter BCDF-GHJK), then run",
+      );
     });
 
     describe("--start and --no-relay", () => {

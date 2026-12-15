@@ -102,7 +102,7 @@ Each integration guide documents its query syntax, for example the [Linear `Issu
 6. With `--create-pr`, pushes the branch and opens a GitHub or Bitbucket pull request titled `[TASK-123] Task Summary`.
 7. Posts the result to the tracker, unless `--skip-comments` is set.
 
-If the agent ends by asking you a decision question, devintern posts the questions on the task and stops without committing or opening a PR. Answer in the task and run it again.
+If the agent ends by asking you a decision question, devintern posts the questions on the task and stops without committing or opening a PR. The run is recorded as escalated, and a tracker ticket is not picked up again until you answer in a comment or edit its description (or pass `--force`). A run that hits the max turns limit is also recorded as escalated. A [markdown task](./markdown-tasks.md) that stops either way is not picked up by polling again until you change its title, description, status, or labels.
 
 The PR body uses a fixed template: Why, What changed, Scope, Tradeoffs, Blast Radius, and Verification. A section shows `N/A` when the agent did not supply it. When verification repairs or `--auto-review` fix passes change the code after the first implementation, the PR body keeps the original summary and adds each later pass under "Changes after review" and "Verification after review". A check a later pass could not run, or a commit it made with `--no-verify`, is listed at the top of Verification.
 

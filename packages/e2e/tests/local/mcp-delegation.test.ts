@@ -97,6 +97,8 @@ cliTest(
         "cancel_task",
         "propose_task",
         "propose_workspace_change",
+        "get_automation_prompt",
+        "propose_automation_prompt_change",
         "propose_plan",
         "enqueue_plan",
         "get_plan",

@@ -34,6 +34,11 @@
  * lease and the non-fast-forward checks in `Utils.pushCurrentBranch` are the
  * explicit guards that keep a concurrent human push from being overwritten.
  *
+ * Cancellation: `resolve-conflicts` installs no SIGINT/SIGTERM handler (the
+ * entry point registers its own only after subcommand dispatch returns), so a
+ * signal kills the process outright. Nothing further is pushed or commented,
+ * and no cleanup runs. Adding a handler would need guards before those steps.
+ *
  * This module orchestrates the attempts; the steps live in
  * `conflict-merge.ts` (merge and agent resolution), `conflict-push.ts`
  * (push, hook fixes, verification), `conflict-dependencies.ts` (reinstalls),

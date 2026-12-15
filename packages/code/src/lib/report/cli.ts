@@ -13,6 +13,16 @@ import { createInterface } from "node:readline/promises";
 import { VERSION, loadEnvironment } from "../cli/bootstrap";
 import { resolveRuntimeStateDir } from "../config/config-dir";
 import { createBugReporter, resolveReportEndpoint } from "./api";
+import { readLocalRunTitle } from "./collect";
+import {
+  SECURITY_NOTICE,
+  askAttachRun,
+  askSecurityIssue,
+  describeRun,
+  descriptionTemplate,
+  descriptionWarning,
+  upgradeHint,
+} from "./consent";
 import { resolveReportDir } from "./paths";
 import { DEFAULT_REPORT_ENDPOINT } from "./client";
 import { resolveIdentity } from "./identity";
@@ -28,7 +38,7 @@ import {
   readSpoolFile,
 } from "./store";
 import { currentInstallKind, isValidContactEmail, submitWithSpool } from "./submission";
-import type { BugReportPayload, PreparedReport } from "./types";
+import type { BugReportDraft, BugReportPayload, PreparedReport } from "./types";
 
 interface ReportCliOptions {
   title?: string;
@@ -44,6 +54,7 @@ interface ReportCliOptions {
   print: boolean;
   save?: string;
   from?: string;
+  security: boolean;
   yes: boolean;
   json: boolean;
   endpoint?: string;
@@ -71,6 +82,7 @@ Options:
   --log <path>          Attach a log tail (repeatable)
   --no-logs             Do not attach log text
   --no-diagnostics      Skip run metadata, logs, and worker readiness
+  --security            Mark as a security issue, handled privately
   --email <address>     Contact address for an anonymous report
   --share-identifiers   Include the task key and repository slug
   --print               Print the redacted payload and exit (no network)
@@ -88,6 +100,7 @@ Subcommands:
 Examples:
   devintern report
   devintern report --last --log ./run.log
+  devintern report --security
   devintern report --title "Worker stops" --body-file ./notes.md --yes
   devintern report --last --print
   devintern report --from ~/.devintern/state/code/reports/report-....json
@@ -102,6 +115,7 @@ export function parseReportArgs(argv: string[]): ReportCliOptions {
     diagnostics: true,
     logs: true,
     print: false,
+    security: false,
     yes: false,
     json: false,
     shareIdentifiers: false,
@@ -171,6 +185,9 @@ export function parseReportArgs(argv: string[]): ReportCliOptions {
       case "--from":
         options.from = takeValue(i, arg);
         i++;
+        break;
+      case "--security":
+        options.security = true;
         break;
       case "--yes":
       case "-y":
@@ -273,18 +290,21 @@ async function promptLine(question: string): Promise<string | null> {
   }
 }
 
-/** Prompt for a multiline description terminated by a lone dot. */
-async function promptMultiline(): Promise<string | null> {
+/** Prompt for a multiline description terminated by a lone dot; null on EOF. */
+async function promptMultiline(security: boolean): Promise<string | null> {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   const lines: string[] = [];
   try {
+    console.log(descriptionTemplate(security));
     console.log("Description (end with a line containing only '.'):");
-    for (;;) {
-      const line = await rl.question("");
-      if (line.trim() === ".") break;
+    rl.setPrompt("");
+    // Iterating buffers lines, so a pasted block arrives whole; `question()`
+    // per line drops everything after the first.
+    for await (const line of rl) {
+      if (line.trim() === ".") return lines.join("\n").trim();
       lines.push(line);
     }
-    return lines.join("\n").trim();
+    return null;
   } catch {
     return null;
   } finally {
@@ -307,7 +327,11 @@ function renderReadinessLine(readiness: NonNullable<ReportPreviewSummary["readin
 }
 
 /** Human-readable preview of what the payload contains. */
-function renderPreview(payload: BugReportPayload, bytes: number): string {
+function renderPreview(
+  payload: BugReportPayload,
+  bytes: number,
+  runTitle: string | null = null,
+): string {
   const summary = summarizeReportPayload(payload, {
     shareIdentifiers: Boolean(payload.context?.run?.taskKey),
   });
@@ -324,6 +348,7 @@ function renderPreview(payload: BugReportPayload, bytes: number): string {
         (run.failedStep ? ` at ${run.failedStep}` : "") +
         (run.durationMs !== undefined ? `, ${Math.round(run.durationMs / 1000)}s` : ""),
     );
+    if (payload.context?.run) lines.push(...describeRun(payload.context.run, runTitle));
   }
   if (logs.length > 0) {
     const logBytes = Buffer.byteLength(JSON.stringify(payload.context?.logs ?? []), "utf8");
@@ -341,6 +366,7 @@ function renderPreview(payload: BugReportPayload, bytes: number): string {
       ? `  • identifiers: ${REPORT_IDENTIFIERS} included`
       : `  • identifiers: ${REPORT_IDENTIFIERS} redacted`,
   );
+  if (payload.security) lines.push("  • marked as a security issue");
   lines.push("", `Payload: ${formatBytes(bytes)}`);
   return lines.join("\n");
 }
@@ -397,11 +423,19 @@ function handleShow(reportDir: string, id: string, json: boolean): never {
   finish(0);
 }
 
-/** Resolve title and description from flags or interactive prompts. */
+/**
+ * Whether optional questions may be asked. `--yes`, `--json`, and `--print`
+ * keep stdout and behavior free of them.
+ */
+function canAsk(options: ReportCliOptions, interactive: boolean): boolean {
+  return interactive && !options.yes && !options.json && !options.print;
+}
+
+/** Resolve title, security flag, and description from flags or interactive prompts. */
 async function resolveDraftText(
   options: ReportCliOptions,
   interactive: boolean,
-): Promise<{ title: string; description: string }> {
+): Promise<{ title: string; description: string; security: boolean }> {
   let title = options.title?.trim();
   if (!title && interactive) {
     title = (await promptLine("Title: "))?.trim() ?? "";
@@ -410,6 +444,11 @@ async function resolveDraftText(
     console.error("❌ A report title is required (--title).");
     finish(2);
   }
+
+  const security =
+    options.security || (canAsk(options, interactive) && (await askSecurityIssue(promptLine)));
+  // stderr, so `--print` and `--json` output stays parseable.
+  if (security) console.error(SECURITY_NOTICE);
 
   let description = options.body;
   if (options.bodyFile) {
@@ -421,14 +460,16 @@ async function resolveDraftText(
     }
   }
   if (description === undefined && interactive) {
-    description = (await promptMultiline()) ?? undefined;
+    description = (await promptMultiline(security)) ?? undefined;
   }
   const trimmed = description?.trim();
   if (!trimmed) {
     console.error("❌ A description is required (--body or --body-file).");
     finish(2);
   }
-  return { title, description: trimmed };
+  const warning = descriptionWarning(title, trimmed);
+  if (warning) console.error(warning);
+  return { title, description: trimmed, security };
 }
 
 /** Require a contact email for anonymous submissions. */
@@ -450,6 +491,18 @@ async function resolveContactEmail(
     finish(2);
   }
   return email;
+}
+
+/** Suggest upgrading before a non-security report is sent by a person. */
+async function showUpgradeHint(
+  options: ReportCliOptions,
+  interactive: boolean,
+  security: boolean,
+): Promise<void> {
+  // Without --yes a non-interactive run is refused, so there is nothing to advise.
+  if (security || options.json || (!options.yes && !interactive)) return;
+  const hint = await upgradeHint(VERSION);
+  if (hint) console.log(`\n${hint}`);
 }
 
 /** Submit a prepared payload and persist the outcome. */
@@ -502,6 +555,10 @@ async function handleFrom(
     console.error(`❌ ${from} is not a saved DevIntern report.`);
     finish(1);
   }
+  if (options.security) {
+    payload.security = true;
+  }
+  if (payload.security) console.error(SECURITY_NOTICE);
   if (options.print) {
     console.log(JSON.stringify(payload, null, 2));
     finish(0);
@@ -516,6 +573,7 @@ async function handleFrom(
     console.log(JSON.stringify(payload, null, 2));
     console.log(`\nDestination: ${resolveReportEndpoint(options.endpoint)}`);
   }
+  await showUpgradeHint(options, interactive, payload.security === true);
   await confirmSubmission(options, interactive);
   const identity = await resolveIdentity(configDir);
   const reporter = createBugReporter({
@@ -549,6 +607,59 @@ async function confirmSubmission(options: ReportCliOptions, interactive: boolean
   }
 }
 
+/** Prepare a payload, exiting with a message when that fails. */
+async function prepareOrExit(
+  reporter: ReturnType<typeof createBugReporter>,
+  draft: BugReportDraft,
+): Promise<PreparedReport> {
+  try {
+    return await reporter.prepare(draft);
+  } catch (error) {
+    console.error(`❌ Could not prepare the report: ${(error as Error).message}`);
+    finish(1);
+  }
+}
+
+/**
+ * Show the preview and, when the run was picked for the user rather than named
+ * with `--run`, confirm it belongs to this report.
+ *
+ * @returns The payload to send, prepared again without the run if declined.
+ */
+async function previewAndConfirmRun(
+  reporter: ReturnType<typeof createBugReporter>,
+  draft: BugReportDraft,
+  context: { options: ReportCliOptions; interactive: boolean },
+): Promise<PreparedReport> {
+  const { options, interactive } = context;
+  const prepared = await prepareOrExit(reporter, draft);
+  if (options.print || options.save || options.json) return prepared;
+
+  const { payload } = prepared;
+  const runId = payload.context?.run?.id;
+  console.log(`\n🐞 DevIntern bug report\n`);
+  console.log(`Title: ${payload.title}`);
+  const descriptionLines = payload.description.split("\n");
+  console.log(
+    descriptionLines
+      .slice(0, 12)
+      .map((line) => `  ${line}`)
+      .join("\n") + (descriptionLines.length > 12 ? "\n  …" : ""),
+  );
+  const runTitle = runId === undefined ? null : readLocalRunTitle(runId);
+  console.log(renderPreview(payload, prepared.bytes, runTitle));
+
+  if (runId === undefined || options.runId !== undefined || !canAsk(options, interactive)) {
+    return prepared;
+  }
+  console.log("");
+  if (await askAttachRun(promptLine)) return prepared;
+  const without = await prepareOrExit(reporter, { ...draft, attachRun: false, runId });
+  console.log("Run not attached.");
+  console.log(renderPreview(without.payload, without.bytes));
+  return without;
+}
+
 /** Run the `devintern report` command. */
 export async function runReportCommand(argv: string[]): Promise<never> {
   loadEnvironment();
@@ -576,7 +687,7 @@ export async function runReportCommand(argv: string[]): Promise<never> {
   if (options.from) return handleFrom(options, options.from, configDir, reportDir);
 
   const interactive = process.stdin.isTTY === true && process.stdout.isTTY === true;
-  const { title, description } = await resolveDraftText(options, interactive);
+  const { title, description, security } = await resolveDraftText(options, interactive);
   const identity =
     options.print || options.save
       ? readStoredIdentity(configDir)
@@ -596,25 +707,21 @@ export async function runReportCommand(argv: string[]): Promise<never> {
       (await import("./readiness-source")).collectWorkspaceReadiness(process.env, { signal }),
   });
 
-  let prepared: PreparedReport;
-  try {
-    prepared = await reporter.prepare({
-      title,
-      description,
-      source: "cli",
-      last: options.last,
-      runId: options.runId,
-      taskKey: options.taskKey,
-      logPaths: options.logPaths,
-      diagnostics: options.diagnostics,
-      logs: options.logs,
-      shareIdentifiers: options.shareIdentifiers,
-      ...(email ? { contactEmail: email } : {}),
-    });
-  } catch (error) {
-    console.error(`❌ Could not prepare the report: ${(error as Error).message}`);
-    finish(1);
-  }
+  const draft: BugReportDraft = {
+    title,
+    description,
+    security,
+    source: "cli",
+    last: options.last,
+    runId: options.runId,
+    taskKey: options.taskKey,
+    logPaths: options.logPaths,
+    diagnostics: options.diagnostics,
+    logs: options.logs,
+    shareIdentifiers: options.shareIdentifiers,
+    ...(email ? { contactEmail: email } : {}),
+  };
+  const prepared = await previewAndConfirmRun(reporter, draft, { options, interactive });
 
   if (options.print) {
     console.log(JSON.stringify(prepared.payload, null, 2));
@@ -627,19 +734,10 @@ export async function runReportCommand(argv: string[]): Promise<never> {
   }
 
   if (!options.json) {
-    console.log(`\n🐞 DevIntern bug report\n`);
-    console.log(`Title: ${prepared.payload.title}`);
-    const descriptionLines = prepared.payload.description.split("\n");
-    console.log(
-      descriptionLines
-        .slice(0, 12)
-        .map((line) => `  ${line}`)
-        .join("\n") + (descriptionLines.length > 12 ? "\n  …" : ""),
-    );
-    console.log(renderPreview(prepared.payload, prepared.bytes));
     console.log(`\nDestination: ${options.endpoint ?? DEFAULT_REPORT_ENDPOINT}`);
   }
 
+  await showUpgradeHint(options, interactive, security);
   await confirmSubmission(options, interactive);
   return submitReport(reporter, prepared, { options, reportDir });
 }

@@ -106,6 +106,12 @@ export class FakeLinearAgentSessions {
     issueIdOf: (value: string) => string | undefined,
   ): FakeAgentAnswer | undefined {
     switch (operation) {
+      case "Viewer": // `connect linear` reads the app user and its organization
+        return {
+          data: {
+            viewer: { id: this.viewerId, organization: { id: "e2e-org", name: "E2E Org" } },
+          },
+        };
       case "AgentActivityCreate":
         return this.activityCreate(variables);
       case "AgentSessionUpdate":

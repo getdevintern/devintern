@@ -294,7 +294,8 @@ mock.module("../src/lib/review/auto-review-loop", () => ({
     verifyVerdicts.shift() ?? { summary: "approved", items: [], approved: true },
   filterByPriority: realAutoReview.filterByPriority,
 }));
-mock.module("../src/lib/state/retry-state", () => ({ recordIncompleteAttempt: () => {} }));
+const recordIncompleteAttempt = mock((_taskKey: string) => {});
+mock.module("../src/lib/state/retry-state", () => ({ recordIncompleteAttempt }));
 mock.module("../src/lib/state/run-recorder", () => ({
   recordRunPr: () => {},
   recordRunPrFailure: (message: string) => {
@@ -546,11 +547,17 @@ describe("runAgentHarness non-commit outcomes", () => {
   test("open questions resolve and post the questions as a comment", async () => {
     scenario.stdout = "Which database should I use?";
     scenario.openQuestions = { awaitingInput: true, questions: ["Which database?"] };
+    recordIncompleteAttempt.mockClear();
 
     await runAgentHarness(baseInput());
 
     expect(tracker.postComment).toHaveBeenCalledTimes(1);
     expect(tracker.postIncompleteImplementationComment).not.toHaveBeenCalled();
+    expect(recordIncompleteAttempt).toHaveBeenCalledWith(
+      "TASK-1",
+      expect.any(String),
+      "description",
+    );
   });
 
   test("success without git resolves and posts no tracker comments", async () => {

@@ -9,6 +9,8 @@
  * - `run_automation`: the dashboard's Run now (`handleRunAutomation`).
  * - `pr_feedback`: the worker's PR feedback pipeline, with an optional plain PR
  *   comment (see `pr-feedback.ts`).
+ * - `automation_prompt`: conflict-checked atomic write of the automation's
+ *   prompt file under `prompts/` (see `automation-prompt.ts`).
  */
 
 import { isStaleApplying, STALE_APPLY_MS } from "../state/proposals";
@@ -24,6 +26,7 @@ import { markSuggestionDelegated } from "../state/run-suggestions";
 import { MAX_INJECTED_BODY_CHARS } from "../workspace/injected-enqueue";
 import { workspaceConfigPath } from "../workspace/paths";
 import { applyWorkspaceConfigProposal } from "./apply-config";
+import { applyAutomationPromptProposal } from "./automation-prompt";
 import type { ApplyStepResult, ConfigApplyOptions } from "./apply-config";
 import { dispatchPrFeedback, MAX_PR_FEEDBACK_CHARS } from "./pr-feedback";
 import type { DispatchPrFeedbackDeps, DispatchPrFeedbackRequest } from "./pr-feedback";
@@ -254,6 +257,8 @@ function applyStep(
     }
     case "run_automation":
       return runAutomationStep(deps, proposal.payload.automationId, request.actor);
+    case "automation_prompt":
+      return Promise.resolve(applyAutomationPromptProposal(deps.workspaceDir, proposal.payload));
     case "pr_feedback": {
       const payload = editedFeedbackPayload(proposal.payload, request.commentEdits);
       if ("error" in payload) return Promise.resolve({ ok: false, error: payload.error });

@@ -20,6 +20,7 @@ import { Utils } from "../utils";
 import { headOnlyRemovesPublishedCommit } from "../utils/git-remote-branch";
 import { hasUncommittedWork, stageWorkTreeChanges } from "../utils/git-stage";
 import { resolveOutputDir } from "../config/output-dir";
+import { runContext } from "../cli/context";
 
 /**
  * Check whether the working tree is clean after a hook-fix attempt.
@@ -213,12 +214,15 @@ export async function verifyPushHookFix(options?: {
  * @param gitHookErrorLog - Glob path to previous hook error logs
  * @param lease - Branch and commit a resumed run started from, when publish
  *   rewrites that already-published branch under an explicit lease
+ * @param confidential - The task is confidential: the agent must not push, so
+ *   the runner can rewrite commit messages before it publishes
  * @returns The prompt handed to the agent harness
  */
 export function buildGitHookFixPrompt(
   hookType: "commit" | "push",
   gitHookErrorLog: string,
   lease?: PushFixLease,
+  confidential = false,
 ): string {
   // A resumed run's branch is published and was rewritten by the agent, so a
   // plain push is rejected as non-fast-forward. Probe with the same explicit
@@ -231,21 +235,25 @@ export function buildGitHookFixPrompt(
 
   // Concise prompt asking the agent to re-run the git command; avoids context
   // length issues from including full error output.
-  const gitCommand = hookType === "commit" ? "git commit" : (leasedPush ?? "git push origin HEAD");
+  const plainPush = confidential ? "git push origin HEAD --dry-run" : "git push origin HEAD";
+  const gitCommand = hookType === "commit" ? "git commit" : (leasedPush ?? plainPush);
+  const verifyPush = confidential ? `\`${plainPush}\`` : "the push command";
 
   const retryStep =
     hookType === "commit"
       ? '**Retry the commit** with an explicit message (never omit `-m` — unattended runs have no editor):\n   ```bash\n   git commit -m "fix: resolve pre-commit hook failures"\n   ```'
       : leasedPush
         ? `**Amend the existing commit** with your fixes:\n   \`\`\`bash\n   git commit --amend --no-edit\n   \`\`\`\n\n6. **Verify the fix** with the lease (dry run — do not publish):\n   \`\`\`bash\n   ${leasedPush}\n   \`\`\`\n   Do not run \`git push --force\` or a plain \`git push\`: this branch is already published and was rewritten, so the runner publishes it under \`--force-with-lease\` after your fix.`
-        : "**Amend the existing commit** with your fixes:\n   ```bash\n   git commit --amend --no-edit\n   ```\n\n6. **Verify the fix** by running the push command again to ensure it succeeds.";
+        : `**Amend the existing commit** with your fixes:\n   \`\`\`bash\n   git commit --amend --no-edit\n   \`\`\`\n\n6. **Verify the fix** by running ${verifyPush} again to ensure it succeeds.`;
 
-  const pushNote =
-    hookType === "push"
-      ? leasedPush
-        ? "\n- Do not push: the runner publishes this rewritten branch under `--force-with-lease` after verification"
-        : ""
-      : "";
+  let pushNote = "";
+  if (leasedPush) {
+    pushNote =
+      "\n- Do not push: the runner publishes this rewritten branch under `--force-with-lease` after verification";
+  } else if (hookType === "push" && confidential) {
+    pushNote =
+      "\n- Do not push: this task is confidential and the runner publishes the branch after verification";
+  }
 
   return `# Git Hook Error - Fix Required
 
@@ -378,7 +386,12 @@ export async function runAgentHarnessToFixGitHook(
 
     // Get the path to the git-hook-errors.log file
     const gitHookErrorLog = `${resolveOutputDir()}/*/git-hook-errors.log`;
-    const fixPrompt = buildGitHookFixPrompt(hookType, gitHookErrorLog, lease);
+    const fixPrompt = buildGitHookFixPrompt(
+      hookType,
+      gitHookErrorLog,
+      lease,
+      runContext.activeTaskContext?.confidential,
+    );
 
     const { args: agentArgs, env: agentEnv } = await buildHeadlessAgentInvocation(
       harness,

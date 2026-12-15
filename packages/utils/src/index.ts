@@ -14,6 +14,7 @@ export type { CredentialPattern } from "./redact.ts";
 export {
   detectInstallKind,
   fetchLatestVersion,
+  getLatestCliVersion,
   installGlobalCli,
   installGlobalCliAsync,
   isCliUpdateCheckDue,

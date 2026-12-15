@@ -382,6 +382,7 @@ describe("assistant service", () => {
     expect(spec.prompt).toContain("`propose_workspace_change`");
     expect(spec.prompt).toContain("`propose_task`");
     expect(spec.prompt).toContain("`propose_run_automation`");
+    expect(spec.prompt).toContain("`propose_automation_prompt_change`");
     expect(spec.prompt).toContain("`get_env_status`");
     expect(spec.prompt).toContain("devintern worker connect");
     expect(spec.prompt).toContain("If the `devintern` MCP tools are missing");

@@ -192,6 +192,8 @@ const FULL_INSTRUCTIONS = [
   "Never edit files: to change workspace.toml, call",
   "get_workspace_config, edit the full text (keep __DEVINTERN_SECRET_<n>__ placeholders as they are),",
   "check it with validate_workspace_config, then call propose_workspace_change with the baseHash.",
+  "To change the prompt file of an automation, call get_automation_prompt, then",
+  "propose_automation_prompt_change with the full new text and the baseHash.",
   "Automation runs are proposed the same way. To queue a task, one rule: a coding agent handing off agreed",
   "work calls delegate_task, which enqueues directly when [mcp].allow_direct_delegation allows it;",
   "when a person must approve, call propose_task (or propose_plan for several tasks) and they apply it.",

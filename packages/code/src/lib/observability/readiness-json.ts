@@ -238,8 +238,9 @@ export function signInStep(
   return {
     id: "sign-in",
     message:
-      `${WORKER_PILOT_NOT_STARTED}. The command prints a sign-in url for a person to open and ` +
-      `the --complete command to finish on this host. Other methods: ${OTHER_LOGIN_METHODS}. ` +
+      `${WORKER_PILOT_NOT_STARTED}. The command prints a sign-in url for a person to open, a ` +
+      "confirmation code to enter if the page asks, and the --complete command to finish on this host. " +
+      `Other methods: ${OTHER_LOGIN_METHODS}. ` +
       "A paid LICENSE_KEY in the workspace .env works instead",
     command: signInNoWaitCommand(workspaceDir, home, options.noRelay),
   };

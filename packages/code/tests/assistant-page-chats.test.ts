@@ -468,6 +468,8 @@ describe("page chat turns", () => {
     for (const name of [
       "propose_workspace_change",
       "propose_run_automation",
+      "propose_automation_prompt_change",
+      "get_automation_prompt",
       "validate_workspace_config",
       "get_workspace_config",
       "delegate_task",
