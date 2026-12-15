@@ -4,12 +4,12 @@ sidebarLabel: "Relay & Connections"
 description: "Use when the worker should receive PR and tracker events in seconds through the DevIntern relay instead of polling or self-hosted webhooks."
 section: "Automation"
 order: 5
-dateModified: 2026-12-10
+dateModified: 2026-12-11
 ---
 
 # Relay (Instant Events)
 
-`devintern worker connect` pairs your worker with the DevIntern relay. Webhooks from GitHub, GitLab, Linear, Asana, Trello, Azure DevOps, and Jira reach DevIntern's ingest, are reduced to reference envelopes, and your worker picks them up within seconds instead of waiting for the next poll. You need no public endpoint and no tunnel.
+`devintern worker connect` pairs your worker with the DevIntern relay. Webhooks from GitHub, GitLab, Linear, Asana, Trello, Azure DevOps, Jira, and Sentry reach DevIntern's ingest, are reduced to reference envelopes, and your worker picks them up within seconds instead of waiting for the next poll. You need no public endpoint and no tunnel.
 
 If the relay is unreachable, the worker's regular [polling](./worker.md#polling-mode) keeps running, so an outage affects latency only. Every envelope is deduplicated, so relay delivery and polling never run the same work twice.
 
@@ -42,7 +42,7 @@ For trackers, set the tracker credentials (see the table below), then run `devin
 | `devintern worker connect trello`              | Register a Trello webhook for card events                                 |
 | `devintern worker connect azure-devops`        | Register work item service hooks                                          |
 | `devintern worker connect jira`                | Authorize Jira Cloud with OAuth and register its webhook (`--api-token` prints the manual webhook steps, for a relay without Jira sign-in; `--disconnect` removes it) |
-| `devintern worker connect sentry`              | Install the DevIntern Sentry integration and add auto-fix projects (`--token` uses an auth token instead). Issues are polled directly from Sentry. See [Sentry Auto-fixes](./sentry-integration.md) |
+| `devintern worker connect sentry`              | Install the DevIntern Sentry integration and add auto-fix projects (`--token` uses an auth token instead). With the integration, new issues are picked up right away. See [Sentry Auto-fixes](./sentry-integration.md#instant-issue-events) |
 | `devintern worker connect status`              | Show relay status and repositories still awaiting verification            |
 | `devintern worker connect <target> --takeover` | Move registrations another worker on your account serves to this worker. See [Multiple workers](#multiple-workers-on-one-account) |
 
@@ -74,7 +74,7 @@ With several GitHub accounts, each needs its own approval: run `--no-wait`, appr
 | `LICENSE_KEY`         | Worker   | Automation license for unattended runs; not needed during the [Worker Pilot](./worker.md#worker-pilot-and-licenses) |
 | `WORKER_RELAY_URL`    | No       | Relay base URL (default `https://relay.devintern.com`)                         |
 
-Each target uses the credentials you already set for that tracker or code host. They are listed on its integration page.
+Each target uses the credentials you already set for that tracker, code host, or error monitor. They are listed on its integration page.
 
 | Target         | Required env vars                                               | Notes                                                    |
 | -------------- | --------------------------------------------------------------- | -------------------------------------------------------- |
@@ -85,6 +85,7 @@ Each target uses the credentials you already set for that tracker or code host. 
 | `trello`       | `TRELLO_API_KEY`, `TRELLO_API_TOKEN`, `TRELLO_DEFAULT_BOARD_ID` | Webhook scoped to that board                             |
 | `azure-devops` | `AZURE_DEVOPS_ORG`, `AZURE_DEVOPS_PAT`, `AZURE_DEVOPS_PROJECT`  | Work item create/update service hooks                    |
 | `jira`         | None (OAuth); `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN` with `--api-token` | [Authorizes the app](./jira-integration.md#connect-with-oauth-jira-cloud), or you paste the printed ingest URL into Jira admin webhooks |
+| `sentry`       | None (integration); `SENTRY_AUTH_TOKEN` with `--token`          | Instant issue events need the [integration](./sentry-integration.md#instant-issue-events) (sentry.io only) |
 
 The worker still needs the normal tracker credentials to fetch ticket bodies after an envelope arrives. Markdown tasks are local files and need no relay.
 
@@ -107,11 +108,12 @@ An envelope is normally a reference, not a payload:
 }
 ```
 
-The relay never receives diffs, file contents, ticket bodies, comment text, CI logs, agent prompts or output, or credentials, except with OAuth: with [Linear](./linear-integration.md#connect-with-oauth-recommended) and [Jira Cloud](./jira-integration.md#connect-with-oauth-jira-cloud) the token exchange and refresh pass through the relay (it keeps the OAuth app's secret but stores no Jira tokens), Linear registration passes Linear tokens too, and delegation events carry Linear's agent guidance and prompt context. When an envelope arrives, the worker fetches the real data with your local credentials and runs everything on your machine.
+The relay never receives diffs, file contents, ticket bodies, comment text, CI logs, agent prompts or output, or credentials, except with OAuth and the Sentry integration: with [Linear](./linear-integration.md#connect-with-oauth-recommended) and [Jira Cloud](./jira-integration.md#connect-with-oauth-jira-cloud) the token exchange and refresh pass through the relay (it keeps the OAuth app's secret but stores no Jira tokens), Linear registration passes Linear tokens too, and delegation events carry Linear's agent guidance and prompt context. The [Sentry integration](./sentry-integration.md#setup-with-the-integration)'s token exchange and refresh pass through the relay the same way, and it stores no Sentry tokens. When an envelope arrives, the worker fetches the real data with your local credentials and runs everything on your machine.
 
 - **GitHub** uses the central DevIntern AI App. Its private key never reaches the worker; the worker reads and writes with its local `GITHUB_TOKEN`, so customer-owned App credentials are ignored in this mode. Connections created before verified pairing need `devintern worker connect github` once more.
 - **GitLab** hooks are created with your local token, which stays on your machine. Self-Managed instances need only outbound HTTPS to `relay.devintern.com`.
-- **Linear**, **Asana**, and **Jira with OAuth** deliveries are signature-verified. **Trello**, **Azure DevOps**, and **Jira with `--api-token`** deliveries are authenticated by the unguessable ingest URL, so keep it secret.
+- **Sentry** envelopes carry only ids: the organization, project, and issue, for example `"ref": { "org": "acme", "project": "api", "issueId": "1001" }`. No titles, stack traces, or event data.
+- **Linear**, **Asana**, **Sentry**, and **Jira with OAuth** deliveries are signature-verified. **Trello**, **Azure DevOps**, and **Jira with `--api-token`** deliveries are authenticated by the unguessable ingest URL, so keep it secret.
 
 Pairing state and this worker's relay identity are stored in owner-only `~/.devintern/state/code/relay.json`.
 
@@ -120,6 +122,7 @@ Pairing state and this worker's relay identity are stored in owner-only `~/.devi
 - Reviews on the agent's own PRs are addressed automatically, as in polling mode.
 - PR comments and reviews that mention `@devintern-ai` are acted on, on any PR, only for users with push access. See [Mention the bot on any PR](./pr-follow-up.md#mention-the-bot-on-any-pr).
 - Tracker events re-run your configured ready-tasks query before acting, so "ready" still means what your query says. A Linear issue [delegated to DevIntern](./linear-integration.md#delegate-an-issue-to-devintern) runs without that check.
+- Sentry issue events make the matching [error monitor](./sentry-integration.md#instant-issue-events) poll right away.
 - GitLab events are hints: the worker re-fetches MR, discussion, and CI state before acting.
 
 ## Multiple workers on one account

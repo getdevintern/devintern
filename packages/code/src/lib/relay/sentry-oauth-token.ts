@@ -22,6 +22,10 @@ import {
   withTimeout,
 } from "./oauth-relay-common";
 import type { SentryRelayDeps } from "./sentry-oauth";
+import {
+  SENTRY_INTEGRATION_NOT_ALLOWED,
+  SENTRY_INTEGRATION_UNAVAILABLE_CODE,
+} from "./sentry-integration-availability";
 import { connectRequest, workerFields } from "./state";
 
 /** A relay `code` or `error` that is safe to show: a short code or phrase, never a response body. */
@@ -43,6 +47,7 @@ const REFUSALS: Record<string, string> = {
   sentry_installation_not_saved:
     "Sentry authorized the installation, but DevIntern could not save the connection. " +
     "Uninstall the integration in Sentry, then run `devintern worker connect sentry` again",
+  [SENTRY_INTEGRATION_UNAVAILABLE_CODE]: SENTRY_INTEGRATION_NOT_ALLOWED,
   [OWNED_BY_OTHER_ACCOUNT]:
     "This Sentry installation is already connected to another DevIntern account. " +
     "Run again with --takeover to move it to this account",

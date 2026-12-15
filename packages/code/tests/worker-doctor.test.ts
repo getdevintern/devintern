@@ -1136,12 +1136,74 @@ describe("default repository access check", () => {
         remotes.push(`push ${remote}`);
         return { status: "ok" };
       },
+      prProbe: async () => ({ status: "allowed" }),
     });
     expect(await check(repo, env)).toEqual({
       ok: true,
-      detail: "GitHub acme/backend readable and writable (push verified)",
+      detail: "GitHub acme/backend readable and writable (push verified, pull requests allowed)",
     });
     expect(remotes.sort()).toEqual([repo.remote, `push ${repo.remote}`]);
+  });
+
+  describe("pull-request probe", () => {
+    const makeCheck = (prFetch: (url: string, init: RequestInit) => Promise<Response>) => {
+      const bodies: string[] = [];
+      const check = createDefaultRepoAccessCheck(1_000, {
+        fetch: async (url, init) => {
+          if (init.method === "POST") {
+            bodies.push(String(init.body));
+            return prFetch(url, init);
+          }
+          return apiOk();
+        },
+        lsRemote: async () => ({ ok: true, detail: "remote reachable" }),
+        pushDryRun: async () => ({ status: "ok" }),
+      });
+      return { check, bodies };
+    };
+
+    test("403 credential denial fails naming the slug and the permission", async () => {
+      const { check, bodies } = makeCheck(
+        async () =>
+          new Response(
+            JSON.stringify({ message: "Resource not accessible by personal access token" }),
+            { status: 403 },
+          ),
+      );
+      const result = await check(repo, env);
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.reason).toContain("can push to acme/backend but cannot open pull requests");
+      expect(result.reason).toContain("Resource not accessible by personal access token");
+      expect(result.reason).toContain("Pull requests: Read and write");
+      expect(bodies.join()).not.toMatch(/head|base/);
+    });
+
+    test("422 means allowed", async () => {
+      const { check } = makeCheck(async () => new Response("{}", { status: 422 }));
+      expect(await check(repo, env)).toEqual({
+        ok: true,
+        detail: "GitHub acme/backend readable and writable (push verified, pull requests allowed)",
+      });
+    });
+
+    test.each([
+      ["rate limit", () => new Response('{"message":"API rate limit exceeded"}', { status: 403 })],
+      ["5xx", () => new Response("{}", { status: 502 })],
+      [
+        "network error",
+        () => {
+          throw new Error("ECONNRESET");
+        },
+      ],
+    ])("%s stays unknown and passes", async (_name, respond) => {
+      const { check } = makeCheck(async () => respond());
+      const result = await check(repo, env);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.detail).toContain("push verified");
+      expect(result.detail).toContain("pull requests not verified");
+    });
   });
 
   test("a token that can read but not push fails with the fix", async () => {

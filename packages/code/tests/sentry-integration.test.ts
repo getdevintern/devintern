@@ -43,12 +43,18 @@ let calls: Call[];
 let logs: string[];
 let stdout: string[];
 let relayHasIntegration: boolean;
+/** The relay offers the integration to signed-in allowlisted accounts only. */
+let integrationNeedsSignIn: boolean;
+/** The relay answers the start and claim actions with 403 `sentry_integration_unavailable`. */
+let accountNotAllowed: boolean;
 let refreshResponse: () => Response;
 /** Pending authorizations by `state` or claim code; `ready` once the caller may exchange. */
 let pendingInstalls: Map<string, { ready: boolean }>;
 let tokenOutage: boolean;
 /** The relay could not save the installation owner after Sentry accepted the code. */
 let installationNotSaved: boolean;
+/** The relay's answer to `register-sentry-app`. */
+let registerResponse: () => Response;
 const original = { log: console.log, error: console.error };
 const savedToken = process.env.SENTRY_AUTH_TOKEN;
 const savedWorkspaceDir = process.env.DEVINTERN_WORKSPACE_DIR;
@@ -60,6 +66,9 @@ const tokens = (accessToken: string) => ({
   installationId: INSTALLATION_ID,
   orgSlug: "acme",
 });
+
+const notAllowed = () =>
+  Response.json({ error: "not allowed", code: "sentry_integration_unavailable" }, { status: 403 });
 
 const refusal = (status: number, error: string) => Response.json({ error }, { status });
 
@@ -76,6 +85,7 @@ function relayAction(body: Record<string, unknown>): Response {
     case "issue-token":
       return Response.json({ customerId: "c1", licenseSource: "trial", relayToken: "drt_1" });
     case "sentry-oauth-start":
+      if (accountNotAllowed) return notAllowed();
       pendingInstalls.set(key, { ready: false });
       return Response.json({
         authorizeUrl: `${INSTALL_BASE}?state=${key}`,
@@ -85,6 +95,7 @@ function relayAction(body: Record<string, unknown>): Response {
       if (!record) return Response.json({ status: "expired" });
       return Response.json({ status: record.ready ? "authorized" : "pending" });
     case "sentry-oauth-claim":
+      if (accountNotAllowed) return notAllowed();
       if (key === "EXPR-2345") return refusal(410, "claim_expired");
       if (key.startsWith("MANY-")) {
         return Response.json(
@@ -113,6 +124,8 @@ function relayAction(body: Record<string, unknown>): Response {
       return Response.json(tokens("access-1"));
     case "sentry-oauth-refresh":
       return refreshResponse();
+    case "register-sentry-app":
+      return registerResponse();
     default:
       return refusal(400, "unsupported action");
   }
@@ -127,7 +140,7 @@ const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => 
   calls.push({ url, method: init?.method ?? "GET", body, authorization });
   if (url === `${RELAY}/v1/capabilities`) {
     // The relay reports booleans only; the slug is in the start action's URL.
-    return relayHasIntegration
+    return relayHasIntegration && (!integrationNeedsSignIn || authorization)
       ? Response.json({ linearOAuth: false, sentryIntegration: true })
       : new Response("not found", { status: 404 });
   }
@@ -197,9 +210,17 @@ beforeEach(() => {
   logs = [];
   stdout = [];
   relayHasIntegration = true;
+  integrationNeedsSignIn = false;
+  accountNotAllowed = false;
   pendingInstalls = new Map([[CLAIM, { ready: false }]]);
   tokenOutage = false;
   installationNotSaved = false;
+  registerResponse = () =>
+    Response.json({
+      installationId: INSTALLATION_ID,
+      orgSlug: "acme",
+      registrations: [{ kind: "source", key: "sentry", createdAt: 1, lastEventAt: null }],
+    });
   refreshResponse = () => Response.json(tokens("access-2"));
   console.log = (...values: unknown[]) => logs.push(values.join(" "));
   console.error = console.log;
@@ -240,6 +261,7 @@ describe("connect sentry with a relay that has the integration", () => {
       "sentry-oauth-start",
       "sentry-oauth-poll",
       "sentry-oauth-token",
+      "register-sentry-app",
     ]);
     expect(monitors()).toMatchObject([
       { id: "sentry-api", organization: "acme", project: "api", repo: "backend" },
@@ -259,7 +281,12 @@ describe("connect sentry with a relay that has the integration", () => {
     const { prompt } = answers([[CLAIM_QUESTION, CLAIM], ...selection]);
 
     expect(await connect([], { prompt })).toBe(0);
-    expect(relayActions()).toEqual(["issue-token", "sentry-oauth-claim", "sentry-oauth-token"]);
+    expect(relayActions()).toEqual([
+      "issue-token",
+      "sentry-oauth-claim",
+      "sentry-oauth-token",
+      "register-sentry-app",
+    ]);
     expect(findSentryInstallation(workspaceDir, "acme")?.accessToken).toBe("access-1");
   });
 
@@ -346,7 +373,7 @@ describe("connect sentry with a relay that has the integration", () => {
         { project: "web", action: "added" },
       ],
     });
-    expect(relayActions()).toEqual([]);
+    expect(relayActions()).toEqual(["register-sentry-app"]);
   });
 
   const addWebRepo = () =>
@@ -370,7 +397,7 @@ describe("connect sentry with a relay that has the integration", () => {
     stdout = [];
     expect(await connect(["--status", "--project", "api", "--repo", "web", "--json"])).toBe(0);
     expect(monitors()).toMatchObject([{ project: "api", repo: "web" }]);
-    expect(relayActions()).toEqual([]);
+    expect(relayActions()).toEqual(["register-sentry-app"]);
   });
 
   test("without a known repository, each project step names one and runs as written", async () => {
@@ -432,6 +459,100 @@ describe("connect sentry with a relay that has the integration", () => {
     });
   });
 
+  describe("registering the installation with the relay", () => {
+    const registerBody = () =>
+      calls.find((call) => call.body?.action === "register-sentry-app")?.body;
+
+    test("sends the installation, org and worker, and records the source", async () => {
+      expect(await connect(["--claim", CLAIM, "--project", "api", "--json"])).toBe(0);
+      expect(registerBody()).toEqual({
+        action: "register-sentry-app",
+        installationId: INSTALLATION_ID,
+        orgSlug: "acme",
+        workerId: WORKER_ID,
+      });
+      const state = JSON.parse(
+        readFileSync(join(workspaceDir, "state", "code", "relay.json"), "utf8"),
+      );
+      expect(state.sources).toEqual([{ source: "sentry" }]);
+      expect(state.registrations).toMatchObject([{ kind: "source", key: "sentry" }]);
+      expect(jsonDoc().warnings).toBeUndefined();
+    });
+
+    test("sends --takeover with the registration", async () => {
+      expect(await connect(["--claim", CLAIM, "--takeover", "--project", "api", "--json"])).toBe(0);
+      expect(registerBody()).toMatchObject({ takeover: true });
+    });
+
+    test("registers a saved installation again, repairing one connected earlier", async () => {
+      await saveSentryInstallation(workspaceDir, installation());
+      expect(await connect(["--project", "api", "--json"])).toBe(0);
+      expect(relayActions()).toEqual(["issue-token", "register-sentry-app"]);
+      expect(registerBody()).toMatchObject({ installationId: INSTALLATION_ID, orgSlug: "acme" });
+      // Running it again registers again (idempotent on the relay).
+      calls = [];
+      stdout = [];
+      expect(await connect(["--project", "api", "--json"])).toBe(0);
+      expect(relayActions()).toEqual(["register-sentry-app"]);
+    });
+
+    test("--status that finished earlier registers too", async () => {
+      expect(await connect(["--no-wait", "--json"])).toBe(2);
+      approveInstall();
+      stdout = [];
+      expect(await connect(["--status", "--project", "api", "--json"])).toBe(0);
+      expect(relayActions()).toContain("register-sentry-app");
+    });
+
+    test("a project-less run still registers", async () => {
+      expect(await connect(["--claim", CLAIM, "--json"])).toBe(2);
+      expect(relayActions()).toContain("register-sentry-app");
+    });
+
+    test("403 not verified explains the account mismatch and keeps the credential", async () => {
+      registerResponse = () => refusal(403, "sentry_installation_not_verified");
+      expect(await connect(["--claim", CLAIM, "--project", "api", "--json"])).toBe(0);
+      expect(jsonDoc().warnings.join("\n")).toContain("did not install this Sentry integration");
+      expect(jsonDoc().warnings.join("\n")).toContain("instant events are off");
+      expect(findSentryInstallation(workspaceDir, "acme")).toBeDefined();
+      expect(monitors()).toHaveLength(1);
+    });
+
+    test("409 owned by another account suggests --takeover", async () => {
+      registerResponse = () =>
+        Response.json(
+          { error: "Owned elsewhere.", code: "sentry_installation_owned_by_other_account" },
+          { status: 409 },
+        );
+      expect(await connect(["--claim", CLAIM, "--project", "api", "--json"])).toBe(0);
+      expect(jsonDoc().warnings.join("\n")).toContain("--takeover");
+      expect(findSentryInstallation(workspaceDir, "acme")).toBeDefined();
+    });
+
+    test("another failure keeps the credential, warns and still exits 0", async () => {
+      registerResponse = () => refusal(500, "boom");
+      expect(await connect(["--claim", CLAIM, "--project", "api", "--json"])).toBe(0);
+      expect(jsonDoc().warnings.join("\n")).toContain("boom");
+      expect(jsonDoc().warnings.join("\n")).toContain(
+        "run `devintern worker connect sentry` again",
+      );
+      expect(findSentryInstallation(workspaceDir, "acme")?.accessToken).toBe("access-1");
+      expect(monitors()).toHaveLength(1);
+    });
+
+    test("a repair without a sign-in warns and keeps polling working", async () => {
+      await saveSentryInstallation(workspaceDir, installation());
+      const code = await connect(["--project", "api", "--json"], {
+        getAccessToken: async () => {
+          throw new Error("Not logged in");
+        },
+      });
+      expect(code).toBe(0);
+      expect(jsonDoc().warnings.join("\n")).toContain("Not logged in");
+      expect(monitors()).toHaveLength(1);
+    });
+  });
+
   test.each([
     ["WRNG-2345", "No Sentry install matches that claim code"],
     ["EXPR-2345", "That claim code expired"],
@@ -455,6 +576,63 @@ describe("connect sentry with a relay that has the integration", () => {
 
     expect(code).toBe(2);
     expect(jsonDoc()).toMatchObject({ code: "not_signed_in", nextSteps: [{ id: "sign-in" }] });
+  });
+
+  test("sends the sign-in token on the capability probe", async () => {
+    integrationNeedsSignIn = true;
+    expect(await connect(["--no-wait", "--json"])).toBe(2);
+    const probe = calls.find((call) => call.url === `${RELAY}/v1/capabilities`);
+    expect(probe?.authorization).toBe("Bearer session");
+    expect(jsonDoc()).toMatchObject({ result: "action_required" });
+  });
+
+  test("probes anonymously when nobody is signed in", async () => {
+    integrationNeedsSignIn = true;
+    const code = await connect(["--no-wait", "--json"], {
+      getAccessToken: async () => {
+        throw new Error("Not logged in");
+      },
+    });
+    const probe = calls.find((call) => call.url === `${RELAY}/v1/capabilities`);
+    expect(probe?.authorization).toBeUndefined();
+    // The anonymous answer is "no", so --no-wait cannot use the integration.
+    expect(code).toBe(1);
+    expect(jsonDoc()).toMatchObject({ code: "sentry_integration_unavailable" });
+  });
+
+  test("a 403 on start falls back to the token flow with a hint", async () => {
+    accountNotAllowed = true;
+    const { prompt, asked } = answers([
+      [/Claim code/, ""],
+      [/Sentry URL/, ""],
+      [/organization slug/, "acme"],
+      [/project slug/, "api"],
+      [/search filter/, ""],
+      [/Sentry auth token/, "sntrys_manual"],
+    ]);
+
+    expect(await connect([], { prompt })).toBe(0);
+    expect(logs.join("\n")).toContain("connect sentry --token");
+    expect(asked.join("\n")).toContain("Sentry auth token");
+    expect(monitors()[0]!.envFile).toBe("env/sentry-api.env");
+  });
+
+  test("a 403 with --no-wait fails and names --token", async () => {
+    accountNotAllowed = true;
+    expect(await connect(["--no-wait", "--json"])).toBe(1);
+    expect(jsonDoc()).toMatchObject({
+      code: "sentry_integration_unavailable",
+      error: expect.stringContaining("connect sentry --token"),
+    });
+  });
+
+  test("a 403 on --claim fails and names --token", async () => {
+    accountNotAllowed = true;
+    expect(await connect(["--claim", CLAIM, "--json"])).toBe(1);
+    expect(jsonDoc()).toMatchObject({
+      code: "sentry_integration_unavailable",
+      error: expect.stringContaining("connect sentry --token"),
+    });
   });
 
   test("answering token switches to the auth-token questions", async () => {
@@ -828,5 +1006,55 @@ describe("worker init Sentry step", () => {
     await runWizardSentrySetup(wizard(prompt));
 
     expect(asked[0]).toContain("Sentry URL");
+  });
+
+  test("sends the sign-in token on the probe, so a gated relay offers the integration", async () => {
+    integrationNeedsSignIn = true;
+    const { prompt, asked } = answers([
+      [/Enter 1 or 2/, ""],
+      [/Claim code if Sentry showed you one/, CLAIM],
+      [/Projects to watch/, "api"],
+      [/search filter/, ""],
+    ]);
+
+    await runWizardSentrySetup(wizard(prompt));
+
+    const probe = calls.find((call) => call.url === `${RELAY}/v1/capabilities`);
+    expect(probe?.authorization).toBe("Bearer session");
+    expect(asked[0]).toBe("Enter 1 or 2 [1]: ");
+    expect(monitors()).toMatchObject([{ project: "api", repo: "backend" }]);
+  });
+
+  test("goes to the token questions when the gated relay is probed without a sign-in", async () => {
+    integrationNeedsSignIn = true;
+    const { prompt, asked } = answers([[/.*/, ""]]);
+    const run = wizard(prompt);
+    run.deps.sentryIntegration = {
+      ...run.deps.sentryIntegration,
+      getAccessToken: async () => {
+        throw new Error("not signed in");
+      },
+    };
+
+    await runWizardSentrySetup(run);
+
+    expect(calls.find((call) => call.url === `${RELAY}/v1/capabilities`)?.authorization).toBe(
+      undefined,
+    );
+    expect(asked[0]).toContain("Sentry URL");
+  });
+
+  test("falls back to the token questions when the relay refuses this account", async () => {
+    accountNotAllowed = true;
+    const { prompt, asked } = answers([
+      [/Enter 1 or 2/, ""],
+      [/Claim code if Sentry showed you one/, ""],
+      [/.*/, ""],
+    ]);
+
+    await runWizardSentrySetup(wizard(prompt));
+
+    expect(logs.join("\n")).toContain("devintern worker connect sentry --token");
+    expect(asked.some((question) => question.includes("Sentry URL"))).toBe(true);
   });
 });

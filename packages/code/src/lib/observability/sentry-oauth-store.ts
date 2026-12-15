@@ -30,6 +30,8 @@ export interface SentryTokenSet {
 export interface SentryInstallation extends SentryTokenSet {
   installationId: string;
   orgSlug: string;
+  /** When these tokens were first saved (ISO); absent on older records. */
+  connectedAt?: string;
   /** The authorization is dead; the integration has to be connected again. */
   needsReauth?: boolean;
   /** Why, when the relay's explanation says more than "not authorized". */
@@ -141,7 +143,57 @@ export async function saveSentryInstallation(
   workspaceDir: string,
   installation: SentryInstallation,
 ): Promise<void> {
-  await withLock(workspaceDir, async () => writeInstallation(workspaceDir, installation));
+  await withLock(workspaceDir, async () =>
+    writeInstallation(workspaceDir, { connectedAt: new Date().toISOString(), ...installation }),
+  );
+}
+
+/** An uninstall report; the installation id is the key, the org slug a fallback. */
+export interface SentryUninstall {
+  /** The removed installation (always sent by the relay). */
+  installationId?: string;
+  /** Organization slug; the relay only includes it when Sentry sends one. */
+  orgSlug?: string;
+  /** When it was removed (ISO). */
+  removedAt?: string;
+}
+
+function findRemoved(
+  workspaceDir: string,
+  uninstall: SentryUninstall,
+): SentryInstallation | undefined {
+  if (uninstall.installationId) {
+    // An id that is not the stored one is an earlier installation.
+    return loadSentryInstallations(workspaceDir).find(
+      (entry) => entry.installationId === uninstall.installationId,
+    );
+  }
+  return uninstall.orgSlug ? findSentryInstallation(workspaceDir, uninstall.orgSlug) : undefined;
+}
+
+/**
+ * Flag an authorization as dead because the integration was uninstalled. A
+ * report about an earlier installation (another id, or removed before the
+ * saved tokens were connected) changes nothing.
+ *
+ * @returns The flagged installation, or undefined when none matched
+ */
+export async function markSentryInstallationRemoved(
+  workspaceDir: string,
+  uninstall: SentryUninstall,
+): Promise<SentryInstallation | undefined> {
+  // Nothing to lock (or create a credentials directory for) without a record.
+  if (!findRemoved(workspaceDir, uninstall)) return undefined;
+  return withLock(workspaceDir, async () => {
+    const current = findRemoved(workspaceDir, uninstall);
+    if (!current) return undefined;
+    if (Date.parse(uninstall.removedAt ?? "") < Date.parse(current.connectedAt ?? "")) {
+      return undefined;
+    }
+    const removed = { ...current, needsReauth: true, reauthReason: undefined };
+    writeInstallation(workspaceDir, removed);
+    return removed;
+  });
 }
 
 export interface SentryAccessTokenOptions {

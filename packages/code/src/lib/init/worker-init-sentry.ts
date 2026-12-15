@@ -5,7 +5,10 @@
 
 import { createDefaultSupabaseAuthConfig, requireAuthenticatedUser } from "@devintern/auth";
 
-import { sentryIntegrationSupport } from "../relay/sentry-integration-availability";
+import {
+  SENTRY_INTEGRATION_UNAVAILABLE_CODE,
+  sentryIntegrationSupport,
+} from "../relay/sentry-integration-availability";
 import { resolveRelayUrl } from "../relay/state";
 import { parseEnvFile } from "../workspace/env";
 import { workspaceEnvPath } from "../workspace/paths";
@@ -43,7 +46,17 @@ export async function runWizardSentrySetup(run: PromptRun): Promise<void> {
   if (run.deps.noRelay || env.SENTRY_AUTH_TOKEN?.trim()) return tokenSetup();
   const relayUrl = resolveRelayUrl(env);
   const overrides = run.deps.sentryIntegration;
-  const integration = await sentryIntegrationSupport(relayUrl, overrides?.fetchImpl);
+  const sessionToken = async () => {
+    const config = createDefaultSupabaseAuthConfig(
+      workerAuthSessionPath(run.projectRoot, workspaceDir),
+    );
+    return (await requireAuthenticatedUser(config, "devintern worker login")).accessToken;
+  };
+  const integration = await sentryIntegrationSupport(
+    relayUrl,
+    overrides?.fetchImpl,
+    overrides?.getAccessToken ?? sessionToken,
+  );
   if (integration !== "yes" || !(await choosesIntegration(run))) return tokenSetup();
   if (!(await ensureSignedIn(run, workspaceDir, "Sentry"))) {
     run.log("⚠️  Sentry setup skipped: the integration needs your sign-in.");
@@ -53,12 +66,7 @@ export async function runWizardSentrySetup(run: PromptRun): Promise<void> {
   const result = await runSentryIntegrationSetup({
     workspaceDir,
     relayUrl,
-    getAccessToken: async () => {
-      const config = createDefaultSupabaseAuthConfig(
-        workerAuthSessionPath(run.projectRoot, workspaceDir),
-      );
-      return (await requireAuthenticatedUser(config, "devintern worker login")).accessToken;
-    },
+    getAccessToken: sessionToken,
     ...overrides,
     prompt: run.prompt,
     log: run.log,
@@ -67,6 +75,10 @@ export async function runWizardSentrySetup(run: PromptRun): Promise<void> {
     validateSentry: run.deps.validateSentry,
   });
   if (result.status === "use_token") return tokenSetup();
+  if (result.status === "failed" && result.code === SENTRY_INTEGRATION_UNAVAILABLE_CODE) {
+    run.log(`   ${result.error}`);
+    return tokenSetup();
+  }
   if (result.status === "connected") return logSentryMonitors(result, run.log);
   run.log(`⚠️  Sentry setup skipped: ${"error" in result ? result.error : "not authorized"}`);
   run.log(LATER);
