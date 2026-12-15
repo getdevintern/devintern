@@ -128,7 +128,7 @@ Changes to `[[error_monitors]]` are validated on live reload but need a worker r
 
 ## Instant issue events
 
-With the integration, Sentry tells the [relay](./relay.md) when an issue is created or reopened, and the worker polls the matching monitor within seconds instead of waiting for `poll_interval`. There is nothing extra to turn on. The relay receives only the organization, project, and issue ids.
+With the integration, Sentry tells the [relay](./relay.md) when an issue is created or reopened, and the worker polls the matching monitor within seconds instead of waiting for `poll_interval`. `devintern worker connect sentry` registers the installation with the relay each time it runs, so an installation connected earlier is fixed by running the command again. If registration fails, the connection keeps working by polling and the command prints a warning; an installation connected to another DevIntern account needs `--takeover`. The relay receives only the organization, project, and issue ids.
 
 - The usual rules still apply, including `min_occurrences` and `query`. A new issue below the threshold is picked up by a later poll.
 - Bursts of events are combined into one poll, at most one every 30 seconds per monitor, and a `Retry-After` window from Sentry is still honored.
@@ -153,5 +153,5 @@ When any source is unhealthy, the [dashboard](./dashboard.md) header shows a war
 | The code is refused                           | It works once and expires after 15 minutes; install the integration again for a new one. |
 | Source shows `auth-failed`                    | Auth token: create a new one with `event:write` and restart the worker. Integration: run `devintern worker connect sentry --org <slug>`. |
 | Errors never get picked up                    | Check `min_occurrences` and `query`; run the worker with `--verbose` to see skipped issues. |
-| New issues wait for the next poll             | Instant events need the integration on sentry.io and a running worker; see [Instant issue events](#instant-issue-events). Run the worker with `--verbose` to see events arrive. |
+| New issues wait for the next poll             | Run `devintern worker connect sentry` again to register the installation with the relay. Instant events also need the integration on sentry.io and a running worker; see [Instant issue events](#instant-issue-events). Run the worker with `--verbose` to see events arrive. |
 | Config change has no effect                   | Restart the worker; error monitors are loaded at startup.                                 |
