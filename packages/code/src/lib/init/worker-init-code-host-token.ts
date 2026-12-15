@@ -10,7 +10,11 @@ import { dirname } from "path";
 import { parseEnvContent, promptSteps } from "@devintern/task-trackers";
 import { upsertEnvVars } from "@devintern/utils";
 
-import { parseGitLabHostAliases, parseGitRemoteUrl } from "../code-host/provider";
+import {
+  normalizeCodeHostUrl,
+  parseGitLabHostAliases,
+  parseGitRemoteUrl,
+} from "../code-host/provider";
 import { isGitLabCodeHostEnabled, resolveGitLabCodeHostConfig } from "../code-host/shared";
 import { Utils } from "../utils";
 import { writeSecretFile } from "../utils/secret-file";
@@ -24,6 +28,7 @@ const GITLAB_DOCS = "https://devintern.com/docs/code/gitlab-integration";
 const BITBUCKET_DOCS = "https://devintern.com/docs/code/configuration#bitbucket";
 
 type Env = Record<string, string | undefined>;
+type GitLabTokenKey = "GITLAB_TOKEN" | "GITLAB_CODE_HOST_TOKEN";
 
 /** Where a remote's pull requests would be opened. */
 type RemoteHost =
@@ -97,7 +102,7 @@ function readEnvFile(envPath: string): Record<string, string> {
  */
 export function saveEnvToken(
   envPath: string,
-  key: "GITHUB_TOKEN" | "GITLAB_TOKEN",
+  key: "GITHUB_TOKEN" | GitLabTokenKey,
   token: string,
   log: LogFn,
 ): void {
@@ -113,8 +118,27 @@ export function saveEnvToken(
   log(`💾 Saved ${key} to ${envPath}`);
 }
 
-/** Ask for the optional `GITLAB_TOKEN`, linking to the instance's token page. */
-async function promptGitLabToken(run: PromptRun, instanceUrl: string): Promise<string | undefined> {
+/**
+ * The key merge requests on `instanceUrl` read the token from. The code-host
+ * layer and git credentials reuse the tracker's `GITLAB_TOKEN` only for the
+ * GitLab tracker on that same instance.
+ */
+function gitLabTokenKey(run: PromptRun, env: Env, instanceUrl: string): GitLabTokenKey {
+  if (run.trackerType !== "gitlab") return "GITLAB_CODE_HOST_TOKEN";
+  try {
+    const trackerUrl = normalizeCodeHostUrl(env.GITLAB_BASE_URL || "https://gitlab.com");
+    return trackerUrl === instanceUrl ? "GITLAB_TOKEN" : "GITLAB_CODE_HOST_TOKEN";
+  } catch {
+    return "GITLAB_CODE_HOST_TOKEN";
+  }
+}
+
+/** Ask for the optional GitLab token, linking to the instance's token page. */
+async function promptGitLabToken(
+  run: PromptRun,
+  key: GitLabTokenKey,
+  instanceUrl: string,
+): Promise<string | undefined> {
   const trackerStep = TRACKER_SETUP.gitlab!.find((step) => step.key === "GITLAB_TOKEN")!;
   const link =
     typeof trackerStep.link === "function"
@@ -129,7 +153,7 @@ async function promptGitLabToken(run: PromptRun, instanceUrl: string): Promise<s
   await promptSteps(
     [
       {
-        key: "GITLAB_TOKEN",
+        key,
         label: "GitLab token for creating merge requests",
         secret: true,
         optional: true,
@@ -140,11 +164,11 @@ async function promptGitLabToken(run: PromptRun, instanceUrl: string): Promise<s
     values,
     run.promptSecret,
   );
-  return values.GITLAB_TOKEN;
+  return values[key];
 }
 
 /**
- * A `GITLAB_TOKEN` alone does not open merge requests: name what the code-host
+ * A saved token alone does not open merge requests: name what the code-host
  * layer would still refuse at run time.
  */
 function noteMissingGitLabSettings(run: PromptRun, envPath: string, instanceUrl: string): void {
@@ -169,11 +193,17 @@ async function gitLabTokenStep(
   envPath: string,
   instanceUrl: string,
 ): Promise<void> {
-  if (!readEnvFile(envPath).GITLAB_TOKEN) {
+  const saved = readEnvFile(envPath);
+  const key = gitLabTokenKey(run, { ...process.env, ...saved }, instanceUrl);
+  // A code-host token serves merge requests whatever the tracker is.
+  const configured =
+    saved.GITLAB_CODE_HOST_TOKEN || (!process.env.GITLAB_CODE_HOST_TOKEN && saved[key]);
+  if (!configured) {
     // A shell export is saved because the service does not inherit the shell.
-    const token = process.env.GITLAB_TOKEN || (await promptGitLabToken(run, instanceUrl));
+    const exportedKey = process.env.GITLAB_CODE_HOST_TOKEN ? "GITLAB_CODE_HOST_TOKEN" : key;
+    const token = process.env[exportedKey] || (await promptGitLabToken(run, key, instanceUrl));
     if (!token) return;
-    saveEnvToken(envPath, "GITLAB_TOKEN", token, run.log);
+    saveEnvToken(envPath, exportedKey, token, run.log);
   }
   noteMissingGitLabSettings(run, envPath, instanceUrl);
 }

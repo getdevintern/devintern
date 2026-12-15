@@ -264,7 +264,7 @@ ptyTest(
       expect(run.output).not.toContain("DevIntern opens pull requests on GitHub");
       expect(run.output).not.toContain(token);
       expect(run.output).toContain("DEVINTERN_EXPERIMENTAL_GITLAB_CODE_HOST=true");
-      expect(readFileSync(fixture.envPath, "utf8")).toContain(`GITLAB_TOKEN=${token}`);
+      expect(readFileSync(fixture.envPath, "utf8")).toContain(`GITLAB_CODE_HOST_TOKEN=${token}`);
       expect(statSync(fixture.envPath).mode & 0o777).toBe(0o600);
     }),
   240_000,
