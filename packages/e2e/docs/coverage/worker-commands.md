@@ -107,8 +107,32 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern worker` surface (external dependency: the GitHub PR API, `PATCH /pulls/:n`)
 - Status: `default`
 - Evidence: `tests/local/worker-github-stacked-dependencies.test.ts` ("GitHub repos stack by default, and A merging retargets and rebases B", "A's PR closed without merging …"), with `WORKER_STACKED_PRS_INTERVAL_SECONDS=5` and `--after` without a mode flag (the GitHub default is stacked). A new commit pushed to A's open branch makes the worker rebase and force-push B's branch, which keeps exactly one commit on top of A's new head. When A's PR is merged on the fake (a squash commit on the bare remote's default branch, state `closed`, `merged: true`), the worker sends `PATCH /pulls/<B>` with `base` = the default branch, force-pushes B's branch again, and B then carries exactly one commit on top of the default branch. When A's PR closes without merging, the worker posts the `devintern:stack-blocked` comment on B's PR ("closed without merging"), never patches B's base, and a `--wait-merge` dependent of B shows `blocked` in `worker queue --json` with the reason `<A> PR #<n> closed without merging`. `unexpectedRequests` is empty (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
-- Missing: a rebase that conflicts (left to conflict resolution); reopening A to lift the block; a chain A → B → C following along; a stacked PR merged into its base's branch; the 60-second default interval; a base closed while B is still running (`escalated`).
+- Missing: a rebase that conflicts (see the three restack-conflict rows below); reopening A to lift the block; a chain A → B → C following along; a stacked PR merged into its base's branch; the 60-second default interval; a base closed while B is still running (`escalated`).
 - Last reviewed: 2026-12-06
+
+### Stacked-PR maintainer: a rebase that conflicts only because of an earlier conflict-resolution merge falls back to merging the base
+
+- Surface: `devintern worker` surface (external dependency: the GitHub PR and mergeability API)
+- Status: `default`
+- Evidence: `tests/local/worker-github-stacked-restack.test.ts` ("… earlier resolution merge falls back to merging the base"). B is stacked on A's open PR; a merge commit resolving an add/add conflict with A is pushed to B's branch in the bare remote, then A moves (a commit that leaves that file alone). The worker pushes a merge to B's branch: two parents, subject `Merge branch '<A branch>' into <B branch>`, B's old head and A's new head both ancestors (so the lease held). B's PR stays open on A's branch, no conflict-resolution run record and no `conflict`-mode agent invocation exist, and `unexpectedRequests` is empty (`bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`)
+- Missing: the same fallback after A squash-merges (retarget plus merge with `mergedBaseHead`); a merge that needs the stand-in commit for reverted work; push rejection by the remote.
+- Last reviewed: 2026-12-15
+
+### Stacked-PR maintainer: a restack whose merge also conflicts pushes nothing and leaves the PR to conflict resolution
+
+- Surface: `devintern worker` surface (external dependency: the GitHub mergeability API)
+- Status: `default`
+- Evidence: `tests/local/worker-github-stacked-restack.test.ts` ("… a merge that conflicts too pushes nothing …"). B and A both edit one file differently, then A moves. The worker log reports the conflict and `leaving it to base sync`, B's branch head in the bare remote is unchanged, and no conflict-resolution run exists. The test then makes the fake report B's PR `mergeable: false` / `dirty` (the stacked fake gained `deriveMergeability`, as in the single-PR fake), and the review poller's base sync starts a `conflict_resolution` run record for B's branch (the deterministic agent resolves it and pushes). `unexpectedRequests` is empty
+- Missing: mergeability is switched on only after the maintainer's report, because with it on from the start the base sync reaches B first and the maintainer only logs `agent run in progress` (the nothing-pushed claim cannot then be isolated). A real host's `unknown` mergeable state; `conflict_resolution = disabled` leaving the hint to run `resolve-conflicts` by hand. The "no half-done rebase or merge left in the checkout" claim is not asserted: the restack checkout is a disposable worktree.
+- Last reviewed: 2026-12-15
+
+### Stacked-PR maintainer: a base rewritten by force-push is not merged back in
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-github-stacked-restack.test.ts` ("… a base rewritten by force-push is not merged back in"). A gains a commit that changes `src/greeting.ts` and the worker restacks B onto it; B then gets a commit changing the same line, and A is force-pushed back to its earlier head plus an unrelated commit (dropping the commit B was built on). The rebase conflicts, a merge would be clean but would restore the dropped commit, so B's branch head in the bare remote is unchanged, no conflict-resolution run starts, and the worker log carries `Rebase <B branch> by hand` and `no conflict resolution will run`
+- Missing: the squash-merged variant (a base PR merged with commits B was built on dropped); the log wording is asserted by two stable fragments only.
+- Last reviewed: 2026-12-15
 
 ### `worker add --wait-merge` on GitHub: the dependent waits for the dependency's PR to merge
 
@@ -401,6 +425,24 @@ the built CLI (`bun run --filter @getdevintern/code build`). No network is used.
   leaves B untouched with the blocked notice and a blocked dependent;
   `--wait-merge` waits `waiting` until A is merged, then branches from the
   default branch.
+
+### Worker GitHub stacked restack conflicts
+
+`tests/local/worker-github-stacked-restack.test.ts` reuses the stacked fixture
+(task A's and B's PRs open, B stacked on A, `WORKER_STACKED_PRS_INTERVAL_SECONDS=5`)
+with `providers/fake-github-stacked-pulls.ts`, which now supports
+`deriveMergeability` (an open PR is `dirty` while its head cannot merge into its
+base). Content conflicts are built in a scratch clone and pushed straight to the
+local bare remote; branch heads are read from the bare remote. Prerequisite: the
+built CLI (`bun run --filter @getdevintern/code build`); run with
+`bun test tests/local/worker-github-stacked-restack.test.ts` from `packages/e2e`.
+
+- Merge fallback: an earlier resolution merge on B's branch makes the rebase
+  conflict again; the worker pushes a two-parent merge of A's new head.
+- Real conflict: nothing is pushed; once the fake reports B dirty, base sync
+  starts a conflict-resolution run.
+- Rewritten base: A is force-pushed past a commit B built on; nothing is pushed
+  and the log asks for a hand rebase.
 
 ### Worker `worker cancel`
 
