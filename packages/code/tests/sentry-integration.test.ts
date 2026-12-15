@@ -897,4 +897,54 @@ describe("worker init Sentry step", () => {
 
     expect(asked[0]).toContain("Sentry URL");
   });
+
+  test("sends the sign-in token on the probe, so a gated relay offers the integration", async () => {
+    integrationNeedsSignIn = true;
+    const { prompt, asked } = answers([
+      [/Enter 1 or 2/, ""],
+      [/Claim code if Sentry showed you one/, CLAIM],
+      [/Projects to watch/, "api"],
+      [/search filter/, ""],
+    ]);
+
+    await runWizardSentrySetup(wizard(prompt));
+
+    const probe = calls.find((call) => call.url === `${RELAY}/v1/capabilities`);
+    expect(probe?.authorization).toBe("Bearer session");
+    expect(asked[0]).toBe("Enter 1 or 2 [1]: ");
+    expect(monitors()).toMatchObject([{ project: "api", repo: "backend" }]);
+  });
+
+  test("goes to the token questions when the gated relay is probed without a sign-in", async () => {
+    integrationNeedsSignIn = true;
+    const { prompt, asked } = answers([[/.*/, ""]]);
+    const run = wizard(prompt);
+    run.deps.sentryIntegration = {
+      ...run.deps.sentryIntegration,
+      getAccessToken: async () => {
+        throw new Error("not signed in");
+      },
+    };
+
+    await runWizardSentrySetup(run);
+
+    expect(calls.find((call) => call.url === `${RELAY}/v1/capabilities`)?.authorization).toBe(
+      undefined,
+    );
+    expect(asked[0]).toContain("Sentry URL");
+  });
+
+  test("falls back to the token questions when the relay refuses this account", async () => {
+    accountNotAllowed = true;
+    const { prompt, asked } = answers([
+      [/Enter 1 or 2/, ""],
+      [/Claim code if Sentry showed you one/, ""],
+      [/.*/, ""],
+    ]);
+
+    await runWizardSentrySetup(wizard(prompt));
+
+    expect(logs.join("\n")).toContain("devintern worker connect sentry --token");
+    expect(asked.some((question) => question.includes("Sentry URL"))).toBe(true);
+  });
 });
