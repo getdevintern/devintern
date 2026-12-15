@@ -18,10 +18,41 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 
 - Surface: External dependency: relay, auth, licensing, and observability services
 - Status: `partial`
-- Evidence: `status` offline by default (gap `e2e-relay-worker-connect-status`): `tests/local/worker-connect-status.test.ts` (built CLI, fake Supabase auth, loopback relay; `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`). `gitlab` live only: `tests/code/gitlab-relay.test.ts`
-- Missing: `github`, `linear`, `asana`, `trello`, `azure-devops`, and `jira` connect flows; offline `gitlab`. For `status`: refreshing an expired session, the "Unverified workspace repositories" and GitLab project footer lines (the fixture workspace has no repositories), and an unreachable relay.
+- Evidence: `status` offline by default (gap `e2e-relay-worker-connect-status`): `tests/local/worker-connect-status.test.ts` (built CLI, fake Supabase auth, loopback relay; `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`). `trello`, `asana`, and `azure-devops` offline by default: `tests/local/worker-connect-trackers.test.ts` (next three rows). Linear and Jira OAuth sign-in offline by default: `tests/local/worker-linear-oauth.test.ts` ([tracker-linear](tracker-linear.md)) and `tests/local/worker-jira-oauth.test.ts` ([tracker-jira](tracker-jira.md)). `gitlab` live only: `tests/code/gitlab-relay.test.ts`
+- Missing: the `github` connect flow; the `linear --api-key` webhook flow and the `jira --api-token` ingest-URL flow (only their OAuth forms are covered); offline `gitlab`. For `status`: refreshing an expired session, the "Unverified workspace repositories" and GitLab project footer lines (the fixture workspace has no repositories), and an unreachable relay.
 - Observed (unconfirmed intent), not asserted beyond the error text and exit code: when the relay rejects the stored relay token, `status` reuses it and prints only `Relay status failed: <relay error>`. No product caller passes `force` to `ensureRelayToken`, so a new token is not requested and no recovery step is named.
-- Last reviewed: 2026-12-08
+- Last reviewed: 2026-12-15
+
+### `worker connect trello` (offline): relay source, then the board webhook
+
+- Gap id: `e2e-relay-connect-trello-webhook`
+- Surface: External dependency: relay `register-source`, Trello webhooks
+- Status: `default`
+- Evidence: `tests/local/worker-connect-trackers.test.ts`; `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`. Text and `--json` success with a short board id, missing variables, and a 401 on webhook creation
+- Missing: the live Trello and relay contracts; `--team`; connecting a board that already has the webhook; an unknown board id; a callback URL that fails Trello's `HEAD` probe.
+- Observed (unconfirmed intent), asserted: when webhook creation fails, the relay source stays registered and stays in `relay.json`.
+- Last reviewed: 2026-12-15
+
+### `worker connect asana` (offline): relay source, then the project webhook with its handshake
+
+- Gap id: `e2e-relay-connect-asana-webhook`
+- Surface: External dependency: relay `register-source`, Asana webhooks (`X-Hook-Secret` handshake)
+- Status: `default`
+- Evidence: `tests/local/worker-connect-trackers.test.ts`; `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`. Text and `--json` success, missing variables, a 403 on webhook creation, and a relay that does not echo `X-Hook-Secret`
+- Missing: the live Asana and relay contracts (the fakes only model the handshake: the fake Asana posts a secret to the fake ingest route, which echoes it); `X-Hook-Signature` on later deliveries; `--team`; connecting a project that already has the webhook.
+- Observed (unconfirmed intent), asserted: when webhook creation fails, the relay source stays registered and stays in `relay.json`.
+- Last reviewed: 2026-12-15
+
+### `worker connect azure-devops` (offline): relay source, then two service-hook subscriptions
+
+- Gap id: `e2e-relay-connect-azure-devops-service-hooks`
+- Surface: External dependency: relay `register-source`, Azure DevOps service-hooks subscriptions
+- Status: `default`
+- Evidence: `tests/local/worker-connect-trackers.test.ts`; `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`. Text and `--json` success, missing variables, and a 403 on the second subscription
+- Missing: the live Azure DevOps and relay contracts; `--team`; running connect again (existing subscriptions).
+- Observed (unconfirmed intent), asserted: when the second subscription fails, the first one remains in Azure DevOps (its id is not printed) and the relay source stays registered.
+- Observed (unconfirmed intent), from the code: connect builds its client without `AZURE_DEVOPS_BASE_URL`, so the fake opt-in that other Azure DevOps commands honor does not apply; the test redirects `https://dev.azure.com` with a Bun preload instead.
+- Last reviewed: 2026-12-15
 
 ### Relay instant events
 
@@ -243,6 +274,43 @@ test proves:
   refusing proxy (`helpers/recording-proxy.ts`) records no request.
 
 Prerequisite: the built CLI only. No account, relay, or network access.
+
+```sh
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test
+```
+
+### `worker connect trello`, `asana`, and `azure-devops` (offline)
+
+`tests/local/worker-connect-trackers.test.ts` runs the built CLI in a workspace
+made by `worker scaffold` with a stored session, checked against
+`providers/fake-supabase-auth.ts`. `helpers/fake-relay.ts` (option `sources`)
+accepts `register-source`, returns a per-registration ingest URL plus a
+`source` registration, and serves that URL. The tracker fakes add the webhook
+routes: `providers/fake-trello-webhooks.ts` probes the callback with `HEAD`,
+`fake-asana-webhooks.ts` posts `X-Hook-Secret` and requires the echo (both
+through `fake-webhook-probe.ts`, loopback targets only), and
+`fake-azure-devops-hooks.ts` takes the project lookup and subscription posts.
+`helpers/azure-devops-redirect-preload.cjs` sends `https://dev.azure.com` to the
+Azure DevOps fake. For each tracker the test proves:
+
+- success, in text and `--json`: exit 0, one `register-source` with that
+  source, this worker's id, and a valid bearer; the webhook (or both
+  `workitem.created` and `workitem.updated` subscriptions) targets exactly the
+  returned ingest URL, Trello's `idModel` being the 24-character id resolved
+  from the short URL id; the success line names every created id; `relay.json`
+  lists the source;
+- with the tracker variables unset: exit 1 naming all of them, no
+  `register-source`, and no tracker request. Observed: the sign-in check, relay
+  token mint, and worker registration still happen first;
+- a tracker API error: exit 1 with `<Tracker> connect failed: …`, and the
+  relay source stays registered;
+- no unrouted relay or tracker request, the refusing proxy records nothing, no
+  tracker credential (raw, URL-encoded, or the Basic form) appears in output or
+  any fixture file, and no session or relay token appears outside its store.
+
+Prerequisite: the built CLI only. No account, board, project, or network
+access.
 
 ```sh
 bun run --filter @getdevintern/code build
