@@ -13,7 +13,11 @@ import { mkdirSync, readFileSync, rmSync } from "fs";
 import { dirname, join } from "path";
 
 import { writeFileAtomic } from "../init/worker-init-fs";
-import { SENTRY_INTEGRATION_UNAVAILABLE } from "./sentry-integration-availability";
+import {
+  SENTRY_INTEGRATION_NOT_ALLOWED,
+  SENTRY_INTEGRATION_UNAVAILABLE,
+  SENTRY_INTEGRATION_UNAVAILABLE_CODE,
+} from "./sentry-integration-availability";
 import { connectRequest, relayConfigDir, relayResponseError, workerFields } from "./state";
 import type { RelayConnectDeps } from "./state";
 
@@ -69,6 +73,14 @@ function isSentryInstallUrl(value: unknown): value is string {
   return url.protocol === "https:" && url.hostname === "sentry.io";
 }
 
+/** The relay does not allow this account to use the integration. */
+export class SentryIntegrationNotAllowedError extends Error {
+  constructor() {
+    super(SENTRY_INTEGRATION_NOT_ALLOWED);
+    this.name = "SentryIntegrationNotAllowedError";
+  }
+}
+
 /** Ask the relay to start an install and remember it (owner-only file). */
 export async function startSentryAuthorization(
   deps: SentryRelayDeps,
@@ -80,6 +92,15 @@ export async function startSentryAuthorization(
     deps,
   );
   if (!response.ok) {
+    if (response.status === 403) {
+      const body = (await response
+        .clone()
+        .json()
+        .catch(() => null)) as { code?: unknown } | null;
+      if (body?.code === SENTRY_INTEGRATION_UNAVAILABLE_CODE) {
+        throw new SentryIntegrationNotAllowedError();
+      }
+    }
     const error = await relayResponseError(response);
     if (response.status === 503 || error.message.includes("unsupported action")) {
       throw new Error(`${SENTRY_INTEGRATION_UNAVAILABLE}. Use an auth token with --token instead.`);

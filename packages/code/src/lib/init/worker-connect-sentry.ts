@@ -13,6 +13,7 @@ import { Utils } from "../utils";
 import { isSentryCloudUrl } from "../observability/sentry-auth";
 import {
   SENTRY_INTEGRATION_UNAVAILABLE,
+  SENTRY_INTEGRATION_UNAVAILABLE_CODE,
   sentryIntegrationSupport,
 } from "../relay/sentry-integration-availability";
 import { authSessionPath, resolveRelayUrl } from "../relay/state";
@@ -262,9 +263,21 @@ function report(
   }
 }
 
+/** The DevIntern session token for the relay, rejecting when nobody is signed in. */
+function accessTokenGetter(context: SentryConnectContext): () => Promise<string> {
+  return (
+    context.deps.getAccessToken ??
+    (async () => {
+      const config = createDefaultSupabaseAuthConfig(authSessionPath(context.workspaceDir));
+      return (await requireAuthenticatedUser(config, "devintern worker login")).accessToken;
+    })
+  );
+}
+
 async function connectWithIntegration(
   context: SentryConnectContext,
   relayUrl: string,
+  integrationOnly: boolean,
 ): Promise<number> {
   const { workspaceDir, parsed, deps } = context;
   const canPrompt =
@@ -280,12 +293,7 @@ async function connectWithIntegration(
     result = await runSentryIntegrationSetup({
       workspaceDir,
       relayUrl,
-      getAccessToken:
-        deps.getAccessToken ??
-        (async () => {
-          const config = createDefaultSupabaseAuthConfig(authSessionPath(workspaceDir));
-          return (await requireAuthenticatedUser(config, "devintern worker login")).accessToken;
-        }),
+      getAccessToken: accessTokenGetter(context),
       prompt: session?.prompt,
       log: console.log,
       repoName: repo,
@@ -305,6 +313,15 @@ async function connectWithIntegration(
     session?.close();
   }
   if (result.status === "use_token") return connectWithToken(context);
+  // The relay allows the integration to some accounts only: a plain run falls back to a token.
+  if (
+    result.status === "failed" &&
+    result.code === SENTRY_INTEGRATION_UNAVAILABLE_CODE &&
+    !integrationOnly
+  ) {
+    console.log(`   ${result.error}`);
+    return connectWithToken(context);
+  }
   // Follow-up commands keep a repository inferred from the checkout they ran in.
   return report({ ...context, parsed: { ...parsed, repo } }, result);
 }
@@ -355,8 +372,12 @@ export async function runSentryConnectTarget(context: SentryConnectContext): Pro
   }
 
   const relayUrl = deps.relayUrl ?? resolveRelayUrl();
-  const integration = await sentryIntegrationSupport(relayUrl, deps.fetchImpl);
+  const integration = await sentryIntegrationSupport(
+    relayUrl,
+    deps.fetchImpl,
+    accessTokenGetter(context),
+  );
   return integration === "yes"
-    ? connectWithIntegration(context, relayUrl)
+    ? connectWithIntegration(context, relayUrl, integrationOnly)
     : connectWithoutIntegration(context, integration, integrationOnly);
 }
