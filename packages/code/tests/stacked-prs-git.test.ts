@@ -80,12 +80,18 @@ class GitFixture {
     return Number(git(this.remote, "rev-list", "--count", `${from}..${to}`));
   }
 
-  stack(options: { env?: NodeJS.ProcessEnv; prepare?: (cwd: string) => void } = {}): StackGit {
+  stack(
+    options: {
+      env?: NodeJS.ProcessEnv;
+      prepare?: (cwd: string) => void;
+      cloneArgs?: string[];
+    } = {},
+  ): StackGit {
     return createGitStack({
       env: options.env ?? GIT_ENV,
       checkout: async () => {
         const cwd = join(this.root, `checkout-${++this.checkouts}`);
-        git(this.root, "clone", "--quiet", this.remote, cwd);
+        git(this.root, "clone", "--quiet", ...(options.cloneArgs ?? []), this.remote, cwd);
         options.prepare?.(cwd);
         return { cwd, release: async () => rmSync(cwd, { recursive: true, force: true }) };
       },
@@ -137,13 +143,11 @@ describe("deterministic restack (git)", () => {
     expect(fx.diffNames("main", "feature/b")).toEqual(["b.txt"]);
   });
 
-  test("a host with no git identity restacks as the branch tip's committer", async () => {
-    const { aHead, bHead } = stackAB();
-    fx.squashMerge("feature/a");
+  /** No identity anywhere, and git may not guess one from the hostname. */
+  function noIdentityEnv(): NodeJS.ProcessEnv {
     const emptyGlobal = join(fx.root, "empty-gitconfig");
     writeFileSync(emptyGlobal, "");
-    // No identity anywhere, and git may not guess one from the hostname.
-    const env = {
+    return {
       GIT_CONFIG_NOSYSTEM: "1",
       GIT_CONFIG_GLOBAL: emptyGlobal,
       HOME: fx.root,
@@ -153,6 +157,12 @@ describe("deterministic restack (git)", () => {
       GIT_COMMITTER_EMAIL: "",
       EMAIL: "",
     };
+  }
+
+  test("a host with no git identity restacks as the branch tip's committer", async () => {
+    const { aHead, bHead } = stackAB();
+    fx.squashMerge("feature/a");
+    const env = noIdentityEnv();
     const prepare = (cwd: string): void => {
       git(cwd, "config", "user.useConfigOnly", "true");
       // Precondition: a plain commit in this checkout is refused.
@@ -335,6 +345,133 @@ describe("deterministic restack (git)", () => {
       oldBaseCandidates: [aHead],
       mergedBaseHead: aHead,
     });
+
+    expect(result).toMatchObject({ kind: "restacked", merged: true });
+    expect(fx.diffNames("main", "feature/b")).toEqual(["b.txt", "shared.txt"]);
+  });
+
+  /** B and main change shared.txt and conflict resolution merges main into B. */
+  function resolveMainIntoB(): string {
+    git(fx.work, "checkout", "feature/b");
+    fx.commit("shared.txt", "from b\n", "b2");
+    git(fx.work, "checkout", "main");
+    fx.commit("shared.txt", "from main\n", "m1");
+    fx.commit("main-only.txt", "m\n", "m2");
+    fx.push("main");
+    git(fx.work, "checkout", "feature/b");
+    expect(() => git(fx.work, "merge", "main")).toThrow();
+    const bHead = fx.commit("shared.txt", "from main and b\n", "resolve");
+    fx.push("feature/b");
+    return bHead;
+  }
+
+  function revertOnMain(commit: string): void {
+    git(fx.work, "checkout", "main");
+    git(fx.work, "revert", "--no-edit", commit);
+    fx.push("main");
+  }
+
+  function restackOntoMain(
+    bHead: string,
+    mergedBaseHead: string,
+    oldBaseCandidates = [mergedBaseHead],
+    stack = fx.stack(),
+  ) {
+    return stack.restack({
+      repo: "backend",
+      branch: "feature/b",
+      expectedHeadSha: bHead,
+      onto: "main",
+      oldBaseCandidates,
+      mergedBaseHead,
+    });
+  }
+
+  test("a squash-merged base main then reverted stays reverted", async () => {
+    const { aHead } = stackAB();
+    const bHead = resolveMainIntoB();
+    fx.squashMerge("feature/a");
+    revertOnMain("HEAD");
+
+    const result = await restackOntoMain(bHead, aHead);
+
+    expect(result).toMatchObject({ kind: "restacked", merged: true });
+    const head = fx.remoteHead("feature/b");
+    expect(git(fx.remote, "log", "-1", "--format=%P", head)).toBe(
+      `${bHead} ${fx.remoteHead("main")}`,
+    );
+    expect(fx.diffNames("main", "feature/b")).toEqual(["b.txt", "shared.txt"]);
+  });
+
+  test("a host with no git identity can merge past a squash-then-revert", async () => {
+    const { aHead } = stackAB();
+    const bHead = resolveMainIntoB();
+    fx.squashMerge("feature/a");
+    revertOnMain("HEAD");
+    const stack = fx.stack({
+      env: noIdentityEnv(),
+      prepare: (cwd) => git(cwd, "config", "user.useConfigOnly", "true"),
+    });
+
+    const result = await restackOntoMain(bHead, aHead, [aHead], stack);
+
+    expect(result).toMatchObject({ kind: "restacked", merged: true });
+    expect(git(fx.remote, "log", "-1", "--format=%an %cn", "feature/b")).toBe("Test Test");
+  });
+
+  test("after a squash merge, a revert of merged-in main work stays reverted", async () => {
+    const { aHead } = stackAB();
+    const bHead = resolveMainIntoB();
+    fx.squashMerge("feature/a");
+    revertOnMain("HEAD~1"); // m2, which B already merged
+
+    const result = await restackOntoMain(bHead, aHead);
+
+    expect(result).toMatchObject({ kind: "restacked", merged: true });
+    expect(fx.diffNames("main", "feature/b")).toEqual(["b.txt", "shared.txt"]);
+  });
+
+  test("a reverted base file the branch also changed is left for a person", async () => {
+    const { aHead } = stackAB();
+    git(fx.work, "checkout", "feature/b");
+    fx.commit("a.txt", "a1\na2\nfrom b\n", "b edits a");
+    const bHead = resolveMainIntoB();
+    fx.squashMerge("feature/a");
+    revertOnMain("HEAD");
+
+    const result = await restackOntoMain(bHead, aHead);
+
+    expect(result).toMatchObject({ kind: "conflict", mergesCleanly: true });
+    expect(fx.remoteHead("feature/b")).toBe(bHead);
+  });
+
+  test.each([
+    ["kept", false],
+    ["deleted and only fetchable by SHA", true],
+  ])("a base that moved before its squash merge, branch %s", async (_name, deleted) => {
+    fx.branch("feature/a", "main");
+    fx.commit("a.txt", "a1\n", "a1");
+    const aOld = fx.commit("drop.txt", "drop\n", "a1 extra");
+    fx.push("feature/a");
+    fx.branch("feature/b", "feature/a");
+    fx.commit("b.txt", "b1\n", "b1");
+    const bHead = resolveMainIntoB();
+    // A gets a review fix, and is squash-merged before B is restacked.
+    git(fx.work, "checkout", "feature/a");
+    git(fx.work, "rm", "--quiet", "drop.txt");
+    const aFinal = fx.commit("fix.txt", "fix\n", "a2");
+    fx.push("feature/a");
+    fx.squashMerge("feature/a");
+    if (deleted) git(fx.work, "push", "origin", "--delete", "feature/a");
+    const stack = fx.stack({
+      cloneArgs: ["--no-local"],
+      prepare: (cwd) => {
+        const has = Bun.spawnSync(["git", "cat-file", "-e", aFinal], { cwd, stderr: "pipe" });
+        expect(has.exitCode === 0).toBe(!deleted);
+      },
+    });
+
+    const result = await restackOntoMain(bHead, aFinal, [aFinal, aOld], stack);
 
     expect(result).toMatchObject({ kind: "restacked", merged: true });
     expect(fx.diffNames("main", "feature/b")).toEqual(["b.txt", "shared.txt"]);

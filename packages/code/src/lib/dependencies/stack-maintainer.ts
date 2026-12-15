@@ -32,7 +32,7 @@
  * When the merge conflicts too, the PR is left to the review poller's base
  * sync (a conflict-resolution agent run), which picks it up once the code host
  * reports it conflicting. When the rebase conflicts and a merge would be clean
- * but would bring back commits the base dropped, nothing is pushed and the log
+ * but could bring back changes the base dropped, nothing is pushed and the log
  * asks for a restack by hand. Only providers whose {@link StackHost} answers
  * are maintained (GitHub today); others are skipped. A PR with a follow-up
  * agent run in progress (review fixes, CI fix, base sync) is not restacked
@@ -444,8 +444,8 @@ export class StackMaintainer {
     if (result.mergesCleanly) {
       this.warn(
         `⚠️  [stacked-prs] ${label} cannot be restacked onto ${onto} automatically, and no ` +
-          `conflict resolution will run: the rebase conflicts, and merging would bring back ` +
-          `commits the base dropped. Rebase ${pr.headRef} by hand: ${result.detail}`,
+          `conflict resolution will run: the rebase conflicts, and a plain merge could bring ` +
+          `back changes the base dropped. Rebase ${pr.headRef} by hand: ${result.detail}`,
       );
       return;
     }
