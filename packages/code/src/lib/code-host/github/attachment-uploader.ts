@@ -1,5 +1,6 @@
 import { Utils } from "../../utils";
 import type { ArtifactUploader, RunArtifact } from "../../artifacts/types";
+import type { GitHubClientToken } from "@devintern/task-trackers";
 
 const MB = 1024 * 1024;
 
@@ -51,7 +52,8 @@ export const GITHUB_APP_INSTALLATION_UNSUPPORTED =
   "GitHub App installation tokens are not supported for native attachments. Set GITHUB_TOKEN to an OAuth or personal access token with write access, or use the files-sdk or a custom uploader.";
 
 export interface GitHubAttachmentUploaderOptions {
-  token: string;
+  /** A fixed token, or a getter called before each upload. */
+  token: GitHubClientToken;
   /** `owner/repo` on github.com. */
   repository: string;
   apiBaseUrl?: string;
@@ -77,18 +79,20 @@ export function createGitHubAttachmentUploader(
 ): ArtifactUploader {
   const apiBaseUrl = (options.apiBaseUrl ?? "https://api.github.com").replace(/\/+$/, "");
   const uploadBaseUrl = (options.uploadBaseUrl ?? "https://uploads.github.com").replace(/\/+$/, "");
-  const headers = {
-    Authorization: `Bearer ${options.token}`,
+  const token = async () =>
+    typeof options.token === "string" ? options.token : await options.token();
+  const requestHeaders = async () => ({
+    Authorization: `Bearer ${await token()}`,
     Accept: "application/vnd.github+json",
     "User-Agent": "devintern",
-  };
+  });
   let repositoryId: Promise<number> | undefined;
 
   const resolveRepositoryId = async (): Promise<number> => {
-    if (classifyGitHubToken(options.token) === "app-installation")
+    if (classifyGitHubToken(await token()) === "app-installation")
       throw new Error(GITHUB_APP_INSTALLATION_UNSUPPORTED);
     const response = await Utils.fetchWithRetry(`${apiBaseUrl}/repos/${options.repository}`, {
-      headers,
+      headers: await requestHeaders(),
     });
     if (response.status === 401) throw new Error("GitHub rejected GITHUB_TOKEN (401)");
     if (response.status === 403 || response.status === 404)
@@ -137,7 +141,7 @@ export function createGitHubAttachmentUploader(
         `${uploadBaseUrl}/user-attachments/assets?${params}`,
         {
           method: "POST",
-          headers: { ...headers, "Content-Type": "application/octet-stream" },
+          headers: { ...(await requestHeaders()), "Content-Type": "application/octet-stream" },
           body: bytes,
         },
         { maxRetries: 0 },

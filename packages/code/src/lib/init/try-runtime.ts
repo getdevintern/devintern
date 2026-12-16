@@ -35,6 +35,7 @@ import { SETUP_ID_ENV } from "../observability/analytics";
 import { funnelProps } from "../observability/setup-funnel";
 import { gitStatusPorcelain } from "./try-git";
 import type { TryDeps } from "./try-mode";
+import { withAgentGitHubToken } from "../code-host/github/auth";
 
 /** Turn cap for the scan: enough to read around, not to wander. */
 const SCAN_MAX_TURNS = 30;
@@ -58,13 +59,15 @@ export async function runReadOnlyScan(input: {
     skipPermissions: false,
     workingDir: input.cwd,
   });
-  const { child, cleanup } = await spawnAgent({
-    resolvedPath: executable,
-    args,
-    spawnOptions: { cwd: input.cwd, stdio: HEADLESS_AGENT_STDIO, env: harnessSpawnEnv(env) },
-    sandbox: await getSandbox(harness.name),
-    policy: agentSandboxPolicy(),
-  });
+  const { child, cleanup } = await spawnAgent(
+    await withAgentGitHubToken({
+      resolvedPath: executable,
+      args,
+      spawnOptions: { cwd: input.cwd, stdio: HEADLESS_AGENT_STDIO, env: harnessSpawnEnv(env) },
+      sandbox: await getSandbox(harness.name),
+      policy: agentSandboxPolicy(),
+    }),
+  );
   let stdout = "";
   let stderr = "";
   child.stdout?.on("data", (chunk: Buffer) => (stdout += chunk.toString()));

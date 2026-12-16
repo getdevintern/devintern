@@ -56,7 +56,7 @@ The worker reads all of this with the repository's own credentials:
 
 | Host      | Needs                                                                    |
 | --------- | ------------------------------------------------------------------------ |
-| GitHub    | `GITHUB_TOKEN`, or your GitHub App                                       |
+| GitHub    | `GITHUB_TOKEN`, your GitHub connection, or your GitHub App               |
 | GitLab    | The [GitLab code-host settings](gitlab-integration.md), including its token |
 | Bitbucket | `BITBUCKET_TOKEN`                                                        |
 

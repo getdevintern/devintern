@@ -146,18 +146,20 @@ export function assertOnExpectedBranch(expectedBranch: string, workingDir: strin
  * @throws When `git push` fails
  */
 export function pushChanges(branch: string, workingDir: string, forceWithLease = false): void {
+  // Never push the bare current HEAD; always target the explicit branch
+  // ref (argv, no shell) so a drifted HEAD cannot publish a stray branch.
+  const args = ["push", ...(forceWithLease ? ["--force-with-lease"] : []), "origin", branch];
+  let env: NodeJS.ProcessEnv = process.env;
   try {
-    // Never push the bare current HEAD; always target the explicit branch
-    // ref (argv, no shell) so a drifted HEAD cannot publish a stray branch.
-    const args = ["push", ...(forceWithLease ? ["--force-with-lease"] : []), "origin", branch];
+    env = gitCredentialEnv(args, process.env, { cwd: workingDir });
     execFileSync("git", args, {
       cwd: workingDir,
       maxBuffer: 10 * 1024 * 1024, // 10MB buffer for git hooks output
       encoding: "utf-8",
-      env: gitCredentialEnv(args, process.env, { cwd: workingDir }),
+      env,
     });
     console.log(`Pushed changes to ${branch}`);
   } catch (error) {
-    throw new Error(`Failed to push changes: ${redactGitCredentials(String(error), process.env)}`);
+    throw new Error(`Failed to push changes: ${redactGitCredentials(String(error), env)}`);
   }
 }

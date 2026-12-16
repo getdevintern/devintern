@@ -11,7 +11,7 @@
 import { existsSync, readFileSync } from "fs";
 import { isAbsolute, join } from "path";
 
-import { withoutOAuthSatisfiedKeys } from "@devintern/task-trackers";
+import { GITHUB_CREDENTIAL_TEAM_ENV, withoutOAuthSatisfiedKeys } from "@devintern/task-trackers";
 import { parseEnvText, repoCredentialEnv } from "@devintern/workspace";
 
 import {
@@ -318,6 +318,7 @@ function composeRepoEnv(
   delete env[WORKSPACE_TEAM_ENV];
   delete env[LINEAR_CREDENTIAL_TEAM_ENV];
   delete env[JIRA_CREDENTIAL_TEAM_ENV];
+  delete env[GITHUB_CREDENTIAL_TEAM_ENV];
   if (options.actionedSource) {
     env[ACTIONED_SOURCE_ENV] = options.actionedSource;
   }
@@ -599,6 +600,8 @@ export function buildRepoRunEnv(
   delete env[WORKSPACE_TEAM_ENV];
   if (team.tracker === "linear") env[LINEAR_CREDENTIAL_TEAM_ENV] = team.name;
   if (team.tracker === "jira") env[JIRA_CREDENTIAL_TEAM_ENV] = team.name;
+  // GitHub is the code host for teams of any tracker.
+  env[GITHUB_CREDENTIAL_TEAM_ENV] = team.name;
   return env;
 }
 

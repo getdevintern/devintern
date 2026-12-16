@@ -8,7 +8,7 @@
 import { z } from "zod";
 
 import { singleLineText, untrustedContentBlock } from "../prompts/untrusted-content";
-import { resolveGitHubCliCredentials } from "../workspace/github-cli-credentials";
+import { resolveGitHubCliCredentialsForCall } from "../workspace/github-cli-credentials";
 
 /** Trigger kind that asks for a conformance review of one task. */
 export const CONFORMANCE_REVIEW_TRIGGER = "conformance_review";
@@ -357,7 +357,7 @@ async function ghWithTaskCredentials(
   args: string[],
   run: GhRunner,
 ): Promise<string> {
-  const credentials = resolveGitHubCliCredentials(workspaceDir, repo, team);
+  const credentials = await resolveGitHubCliCredentialsForCall(workspaceDir, repo, team);
   const env = { ...credentials.env, GH_PAGER: "", NO_COLOR: "1" };
   const { code, stdout, stderr } = await run(args, env);
   if (code === 0) return stdout;

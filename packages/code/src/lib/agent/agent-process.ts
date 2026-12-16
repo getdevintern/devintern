@@ -1,6 +1,7 @@
 import { detectUsageLimit, reapTree, spawnAgent } from "@devintern/agent-harness";
 import { shouldEchoAgentOutput } from "../observability/child-output";
 import type { AgentHarness, SpawnAgentOptions } from "@devintern/agent-harness";
+import { withAgentGitHubToken } from "../code-host/github/auth";
 
 type UsageLimit = ReturnType<typeof detectUsageLimit>;
 
@@ -44,7 +45,8 @@ export function agentTimeoutMinutes(): number {
  * closes. Never rejects for a process outcome; callers map the returned
  * {@link AgentProcessExit} to their own errors or results.
  *
- * @param spawnOptions - Passed to `spawnAgent` unchanged
+ * @param spawnOptions - Passed to `spawnAgent`, with a stored GitHub
+ *   connection's token added to the env (see {@link withAgentGitHubToken})
  * @param options - Timeout, echo, and the harness name used in messages
  */
 export async function runAgentProcess(
@@ -53,7 +55,9 @@ export async function runAgentProcess(
 ): Promise<AgentProcessExit> {
   const { harness, timeoutMinutes, activity = "process" } = options;
   const echo = (options.echo ?? false) && shouldEchoAgentOutput(spawnOptions.sink !== undefined);
-  const { child, cleanup: sandboxCleanup } = await spawnAgent(spawnOptions);
+  const { child, cleanup: sandboxCleanup } = await spawnAgent(
+    await withAgentGitHubToken(spawnOptions),
+  );
 
   return new Promise<AgentProcessExit>((resolve) => {
     let settled = false;

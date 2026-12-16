@@ -28,8 +28,9 @@ import { spawnSync } from "child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync } from "fs";
 import { dirname, join } from "path";
 
+import { githubTokenEnv } from "../code-host/github/auth";
 import { workspaceCodeStateDir } from "../workspace/paths";
-import { gitCredentialSources, gitSubcommand } from "./git-credentials";
+import { gitCredentialSources, gitSubcommand, withStoredGitHubToken } from "./git-credentials";
 import { writeSecretFile } from "./secret-file";
 
 type Env = NodeJS.ProcessEnv;
@@ -397,7 +398,9 @@ export async function resolveCommitIdentity(
   if (name && email) return { name, email, source: "workspace" };
 
   const host = remoteHost((deps.remoteUrl ?? defaultRemoteUrl)(options.cwd, env));
-  const sources = tokenSources(env, host);
+  // A stored GitHub connection counts as the GitHub token.
+  const credentialed = options.offline ? withStoredGitHubToken(env) : await githubTokenEnv(env);
+  const sources = tokenSources(credentialed, host);
   const key = JSON.stringify([
     options.offline === true,
     sources.map((s) => tokenKey(s.provider, s.url, s.token)),

@@ -2,7 +2,8 @@ import { spawn } from "child_process";
 import { statSync } from "fs";
 import { lstat } from "fs/promises";
 import { join } from "path";
-import { gitCredentialEnv, redactGitCredentials } from "./git-credentials";
+import { refreshGitHubToken } from "../code-host/github/auth";
+import { gitCredentialEnv, isGitNetworkCommand, redactGitCredentials } from "./git-credentials";
 import { commitIdentityEnv, isGitCommitCommand } from "./git-identity";
 import { isSandboxPlaceholderEntry } from "./git-stage";
 import { Utils } from "./registry";
@@ -38,13 +39,15 @@ export async function executeGitCommand(
     ? await commitIdentityEnv(args, spawnCwd, callerEnv)
     : undefined;
   const baseEnv = identity ? { ...callerEnv, ...identity } : callerEnv;
+  if (isGitNetworkCommand(args)) await refreshGitHubToken(baseEnv);
 
   return new Promise((resolve) => {
+    const gitEnv = gitCredentialEnv(args, baseEnv, { cwd: spawnCwd });
     const useProcessGroup = Boolean(options?.timeoutMs) && process.platform !== "win32";
     const git = spawn("git", args, {
       stdio: ["pipe", "pipe", "pipe"],
       cwd: spawnCwd,
-      env: gitCredentialEnv(args, baseEnv, { cwd: spawnCwd }),
+      env: gitEnv,
       detached: useProcessGroup,
     });
 
@@ -64,10 +67,10 @@ export async function executeGitCommand(
       settled = true;
       const result = {
         success: !timedOut && !spawnError && code === 0,
-        output: redactGitCredentials(output.trim(), baseEnv),
+        output: redactGitCredentials(output.trim(), gitEnv),
         error: timedOut
           ? `Git command timed out after ${options?.timeoutMs}ms`
-          : redactGitCredentials(spawnError?.message || error.trim(), baseEnv),
+          : redactGitCredentials(spawnError?.message || error.trim(), gitEnv),
       };
 
       if (verbose) {

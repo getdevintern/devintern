@@ -26,6 +26,7 @@ export type {
 
 export { GitHubClient } from "./github.ts";
 export type {
+  GitHubClientToken,
   GitHubIssue,
   GitHubIssueBlocker,
   GitHubIssueComment,
