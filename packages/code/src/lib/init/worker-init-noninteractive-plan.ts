@@ -246,9 +246,18 @@ async function githubTokenRequired(
 ): Promise<boolean> {
   if (tracker !== "github" || credentialEnv.GITHUB_TOKEN) return false;
   if (hasStoredGitHubSignIn(credentialEnv, workspaceDir)) return false;
-  if (args.noRelay) return true;
+  return !(await githubSignInAvailable(args, credentialEnv, support));
+}
+
+/** Whether "Sign in with GitHub" is an option for this run. */
+async function githubSignInAvailable(
+  args: { noRelay?: boolean },
+  credentialEnv: Env,
+  support: PlanQueryDeps["githubOAuthSupport"],
+): Promise<boolean> {
+  if (args.noRelay) return false;
   const ask = support ?? ((url: string) => githubOAuthSupport(url));
-  return (await ask(resolveRelayUrl(credentialEnv))) !== "yes";
+  return (await ask(resolveRelayUrl(credentialEnv))) === "yes";
 }
 
 function hasStoredGitHubSignIn(credentialEnv: Env, workspaceDir: string): boolean {
@@ -482,7 +491,7 @@ async function githubCliTokenForPlan(
   tracker: string | undefined,
   draft: PlanDraft,
   credentialEnv: Env,
-  deps: PlanQueryDeps,
+  deps: PlanQueryDeps & { signInAvailable: () => Promise<boolean> },
   notes: string[],
 ): Promise<{
   token?: string;
@@ -498,7 +507,9 @@ async function githubCliTokenForPlan(
   } catch {
     token = null;
   }
-  if (!token) return {};
+  // Signing in comes first: with it on offer the checks ask for that, and no
+  // `gh` token is saved over it. Asked only when there is a token to decide on.
+  if (!token || (await deps.signInAvailable())) return {};
 
   const slug = githubSlugForToken(draft, credentialEnv);
   const probeEnv: Record<string, string> = { GITHUB_TOKEN: token.token };
@@ -600,10 +611,21 @@ export async function planQuery(
     envFileValues = await resolveMarkdownTasksDir(args, envFileValues, credentialEnv, ctx, notes);
   }
 
-  // A saved `gh` token would take precedence over a sign-in this workspace already has.
+  // A saved `gh` token would take precedence over a sign-in, so `gh` is read
+  // only when no sign-in is stored and none can be offered.
   const githubCli = hasStoredGitHubSignIn(credentialEnv, ctx.workspaceDir)
     ? {}
-    : await githubCliTokenForPlan(tracker, draft, credentialEnv, deps, notes);
+    : await githubCliTokenForPlan(
+        tracker,
+        draft,
+        credentialEnv,
+        {
+          ...deps,
+          signInAvailable: () =>
+            githubSignInAvailable(args, credentialEnv, deps.githubOAuthSupport),
+        },
+        notes,
+      );
   if (githubCli.token) credentialEnv.GITHUB_TOKEN = githubCli.token;
   const tokenSource = githubCli.source ?? credentialTokenSource(draft, ctx, workspaceEnv, repoEnv);
 

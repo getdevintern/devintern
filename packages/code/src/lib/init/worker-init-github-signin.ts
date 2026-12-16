@@ -22,12 +22,13 @@ import {
 import { workerAuthSessionPath } from "./worker-init-activation";
 import { ensureSignedIn } from "./worker-init-linear";
 import type { PromptRun } from "./worker-init-run";
-import type { GitHubWizardConnect } from "./github-credential-prompt";
+import type { GitHubCredentialChoice, GitHubWizardConnect } from "./github-credential-prompt";
 
-/** The workspace-wide or implied-team GitHub sign-in already stored, if any. */
-export function hasStoredGitHubSignIn(workspaceDir: string): boolean {
-  const env = { DEVINTERN_WORKSPACE_DIR: workspaceDir };
-  return resolveGitHubAuth(env)?.kind === "oauth";
+/** The state of the workspace-wide or implied-team GitHub sign-in already stored. */
+function storedGitHubSignIn(workspaceDir: string): "usable" | "revoked" | "none" {
+  const auth = resolveGitHubAuth({ DEVINTERN_WORKSPACE_DIR: workspaceDir });
+  if (auth?.kind !== "oauth") return "none";
+  return auth.credential.needsReauth ? "revoked" : "usable";
 }
 
 async function signIn(run: PromptRun, workspaceDir: string, relayUrl: string): Promise<boolean> {
@@ -49,7 +50,7 @@ async function signIn(run: PromptRun, workspaceDir: string, relayUrl: string): P
         ...run.deps.githubSignIn,
       }),
     );
-    return code === 0 && hasStoredGitHubSignIn(workspaceDir);
+    return code === 0 && storedGitHubSignIn(workspaceDir) === "usable";
   } catch (error) {
     if (isPromptAbort(error)) throw error;
     run.log(`❌ GitHub sign-in failed: ${(error as Error).message}`);
@@ -61,27 +62,45 @@ async function signIn(run: PromptRun, workspaceDir: string, relayUrl: string): P
  * Ask how to connect GitHub and run the sign-in when chosen. A sign-in that
  * does not finish asks again, so a token stays one answer away.
  *
- * @returns `oauth` when the workspace now signs in with GitHub, else `token`
+ * @returns `oauth` when the workspace now signs in with GitHub, else how to ask
+ *   for a token: `paste` while a revoked sign-in is stored, otherwise `token`
  */
 async function chooseGitHubCredential(
   run: PromptRun,
   workspaceDir: string,
   relayUrl: string,
-): Promise<"oauth" | "token"> {
-  if (hasStoredGitHubSignIn(workspaceDir)) {
+): Promise<GitHubCredentialChoice> {
+  const stored = storedGitHubSignIn(workspaceDir);
+  if (stored === "usable") {
     run.log("   Using the saved GitHub sign-in.");
     return "oauth";
   }
-  if (run.deps.noRelay || !run.deps.githubSignIn) return "token";
-  if ((await githubOAuthSupport(relayUrl)) !== "yes") return "token";
+  const token = stored === "revoked" ? "paste" : "token";
+  if (stored === "revoked") {
+    run.log("   The saved GitHub sign-in expired or was revoked.");
+  }
+  if (
+    run.deps.noRelay ||
+    !run.deps.githubSignIn ||
+    (await githubOAuthSupport(relayUrl)) !== "yes"
+  ) {
+    if (stored === "revoked") {
+      run.log("   Run `devintern worker connect github` to sign in again, or paste a token.");
+    }
+    return token;
+  }
   const reject = createPromptAttempts("GitHub connection");
   for (;;) {
     run.log("\nHow should DevIntern connect to GitHub?");
     run.log("   1. Sign in with GitHub (recommended; pull requests will appear as your account,");
     run.log("      with a “via DevIntern AI” badge)");
-    run.log("   2. Use a token (your GitHub CLI token, or paste one)");
+    run.log(
+      token === "paste"
+        ? "   2. Use a token (paste one)"
+        : "   2. Use a token (your GitHub CLI token, or paste one)",
+    );
     const answer = (await run.prompt("Enter 1 or 2 [1]: ")).trim();
-    if (answer === "2") return "token";
+    if (answer === "2") return token;
     if (answer !== "" && answer !== "1") {
       run.log(`❌ Invalid choice: '${answer}'. Enter 1 or 2.`);
       reject();

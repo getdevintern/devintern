@@ -89,6 +89,37 @@ async function signInAvailable(ctx: RelayQuestion): Promise<boolean> {
   return (await (ctx.githubOAuthSupport ?? githubOAuthSupport)(relayUrl)) === "yes";
 }
 
+/** How git reports an HTTPS remote that wants credentials it was not given. */
+const GIT_NEEDS_CREDENTIALS =
+  /could not read (?:Username|Password)|terminal prompts disabled|Authentication failed|Repository not found|returned error: 40[134]/i;
+
+/**
+ * The "Repository access" row of a GitHub HTTPS remote that git was refused
+ * only because GitHub is not connected yet: access cannot be checked before
+ * the sign-in, so it warns, and the credential row asks for the sign-in.
+ *
+ * @returns Null when the failure stands
+ */
+export async function repoAccessAwaitingSignIn(
+  remote: string,
+  name: string,
+  env: Env,
+  reason: string,
+  ctx: RelayQuestion,
+): Promise<ReadinessCheck | null> {
+  if (!/^https:/i.test(remote) || !gitHubSlugFromRemote(remote)) return null;
+  if (!GIT_NEEDS_CREDENTIALS.test(reason)) return null;
+  if (resolveGitHubAuth(env) || env.GITHUB_APP_ID) return null;
+  if (!(await signInAvailable(ctx))) return null;
+  return {
+    id: "repo",
+    label: "Repository access",
+    status: "warn",
+    detail: `${name}: not checked yet (GitHub is not connected)`,
+    hint: "Sign in with GitHub, then rerun `devintern worker doctor` to check repository access",
+  };
+}
+
 /** Environments that decide a GitHub credential: each GitHub repository and Issues team. */
 function githubEnvs(config: WorkspaceConfig, workspaceDir: string, processEnv: Env): Env[] {
   const envs: Env[] = config.repos

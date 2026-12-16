@@ -6,7 +6,15 @@
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execSync } from "child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
@@ -19,6 +27,7 @@ import {
 import { runWorkerConnectCommand } from "../src/lib/init/worker-connect";
 import type { WorkerConnectCommandDeps } from "../src/lib/init/worker-connect";
 import { githubTokenStep } from "../src/lib/init/worker-init-github-token";
+import { reconfigureTracker } from "../src/lib/init/worker-init-tracker";
 import {
   initExitCode,
   runNonInteractiveWorkerInit,
@@ -436,6 +445,100 @@ describe("worker init with Sign in with GitHub", () => {
     expect(relay.actions).toEqual([]);
   });
 
+  const revoke = () =>
+    saveGitHubOAuthCredential(
+      { version: 1, accessToken: "ghu_old", clientId: "Iv1.test", needsReauth: true },
+      { workspaceDir },
+    );
+
+  test("a revoked sign-in is offered again instead of being reused", async () => {
+    startServer("supported");
+    await revoke();
+    const questions: string[] = [];
+    const logged: string[] = [];
+
+    expect(await githubTokenStep(wizardRun(["1"], questions, logged))).toBe(true);
+
+    expect(logged.join("\n")).toContain("saved GitHub sign-in expired or was revoked");
+    expect(logged.join("\n")).not.toContain("Using the saved GitHub sign-in");
+    expect(questions).toEqual(["Enter 1 or 2 [1]: "]);
+    expect(stored()?.accessToken).toBe("ghu_test");
+    expect(stored()?.needsReauth).toBeUndefined();
+  });
+
+  test("a revoked sign-in never falls back to the GitHub CLI token", async () => {
+    startServer("supported");
+    await revoke();
+    const run = wizardRun(["2", "ghp_pasted"], [], []);
+    let ghReads = 0;
+    run.deps.githubCliToken = () => {
+      ghReads++;
+      return null;
+    };
+
+    await githubTokenStep(run);
+
+    expect(ghReads).toBe(0);
+    expect(readFileSync(join(workspaceDir, ".env"), "utf8")).toContain("ghp_pasted");
+  });
+
+  describe("going back to the tracker step", () => {
+    function githubRun(answers: string[], questions: string[]): PromptRun {
+      writeFileSync(join(workspaceDir, ".env"), "TASK_TRACKER=github\nGITHUB_REPO=acme/api\n");
+      const run = wizardRun(answers, questions, []);
+      run.trackerType = "github";
+      run.trackerName = "GitHub Issues";
+      run.deps.trackerProbe = async () => {};
+      return run;
+    }
+
+    test("a stored sign-in asks only for the repository", async () => {
+      startServer("supported");
+      await saveGitHubOAuthCredential(
+        { version: 1, accessToken: "ghu_x", clientId: "Iv1.test", login: "octocat", userId: 1 },
+        { workspaceDir },
+      );
+      const questions: string[] = [];
+      let ghReads = 0;
+      const run = githubRun(["acme/issues"], questions);
+      run.deps.githubCliToken = () => {
+        ghReads++;
+        return null;
+      };
+      const before = process.env.GITHUB_REPO;
+      try {
+        expect(await reconfigureTracker(run)).toBe(true);
+      } finally {
+        if (before === undefined) delete process.env.GITHUB_REPO;
+        else process.env.GITHUB_REPO = before;
+      }
+
+      expect(questions).toHaveLength(2);
+      expect(questions.join("\n")).not.toContain("token");
+      expect(ghReads).toBe(0);
+      const env = readFileSync(join(workspaceDir, ".env"), "utf8");
+      expect(env).toContain("GITHUB_REPO=acme/issues");
+      expect(env).not.toContain("GITHUB_TOKEN");
+    });
+
+    test("an available sign-in is offered before any token question", async () => {
+      startServer("supported");
+      const questions: string[] = [];
+      const before = process.env.GITHUB_REPO;
+      try {
+        expect(await reconfigureTracker(githubRun(["1", ""], questions))).toBe(true);
+      } finally {
+        if (before === undefined) delete process.env.GITHUB_REPO;
+        else process.env.GITHUB_REPO = before;
+      }
+
+      expect(questions[0]).toBe("Enter 1 or 2 [1]: ");
+      expect(questions).toHaveLength(3);
+      expect(stored()?.login).toBe("octocat");
+      expect(readFileSync(join(workspaceDir, ".env"), "utf8")).not.toContain("GITHUB_TOKEN");
+    });
+  });
+
   test("is not offered when the relay has no GitHub sign-in", async () => {
     startServer("old");
     const logged: string[] = [];
@@ -447,12 +550,18 @@ describe("worker init with Sign in with GitHub", () => {
 });
 
 describe("worker init --non-interactive with GitHub Issues and no token", () => {
-  function init(support: "yes" | "no", args: { noRelay?: boolean } = {}) {
+  function init(
+    support: "yes" | "no",
+    options: {
+      origin?: string;
+      githubCliToken?: () => { token: string } | null;
+      checkRepoAccess?: () => Promise<{ ok: true } | { ok: false; reason: string }>;
+    } = {},
+  ) {
     const repoDir = join(workspaceDir, "checkout");
     mkdirSync(repoDir, { recursive: true });
-    execSync("git init -q -b main && git remote add origin git@github.com:acme/api.git", {
-      cwd: repoDir,
-    });
+    const origin = options.origin ?? "git@github.com:acme/api.git";
+    execSync(`git init -q -b main && git remote add origin ${origin}`, { cwd: repoDir });
     const home = join(workspaceDir, "init-workspace");
     process.env.DEVINTERN_WORKSPACE_DIR = home;
     const ok = (id: string) => ({ id, label: id, status: "ok" as const });
@@ -463,19 +572,18 @@ describe("worker init --non-interactive with GitHub Issues and no token", () => 
         repoFromCwd: true,
         yes: true,
         json: true,
-        ...args,
       } as Parameters<typeof runNonInteractiveWorkerInit>[0],
       {
         cwd: repoDir,
         processEnv: {},
-        githubCliToken: () => null,
+        githubCliToken: (options.githubCliToken ?? (() => null)) as () => null,
         githubOAuthSupport: async () => support,
         probe: async () => {},
         devinternLabelOps: () => undefined,
         doctor: {
           githubOAuthSupport: async () => support,
           dryRunQuery: async () => 0,
-          checkRepoAccess: async () => ({ ok: true }),
+          checkRepoAccess: options.checkRepoAccess ?? (async () => ({ ok: true })),
           checkEntitlement: async () => ({ valid: true, source: "entitlement", message: "" }),
           checkHarness: async () => ok("harness"),
           checkSandbox: async () => ok("sandbox"),
@@ -494,6 +602,52 @@ describe("worker init --non-interactive with GitHub Issues and no token", () => 
     expect(report.result).toBe("action_required");
     expect(initExitCode(report.result)).toBe(2);
     expect(report.nextSteps.map((step) => step.id)).toContain("github_authorize");
+  });
+
+  test("offers the sign-in before a signed-in GitHub CLI and saves no gh token", async () => {
+    const report = await init("yes", { githubCliToken: () => ({ token: "gho_fake" }) });
+
+    expect(report.result).toBe("action_required");
+    expect(report.tokenSource).toBeUndefined();
+    expect(report.nextSteps.map((step) => step.id)).toContain("github_authorize");
+    const envPath = join(workspaceDir, "init-workspace", ".env");
+    expect(existsSync(envPath) ? readFileSync(envPath, "utf8") : "").not.toContain("gho_fake");
+  });
+
+  test("uses the GitHub CLI token when the relay has no sign-in", async () => {
+    const report = await init("no", { githubCliToken: () => ({ token: "gho_fake" }) });
+
+    expect(report.tokenSource).toBe("gh");
+  });
+
+  test("a private HTTPS repository waits for the sign-in instead of failing", async () => {
+    const report = await init("yes", {
+      origin: "https://github.com/acme/api.git",
+      checkRepoAccess: async () => ({
+        ok: false,
+        reason:
+          "git ls-remote exited 128: fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+      }),
+    });
+
+    expect(report.code).toBeUndefined();
+    expect(report.result).toBe("action_required");
+    expect(initExitCode(report.result)).toBe(2);
+    expect(report.persisted).toBe(true);
+    expect(existsSync(join(workspaceDir, "init-workspace", "workspace.toml"))).toBe(true);
+    expect(report.checks.find((check) => check.name === "repo")?.status).toBe("warn");
+    expect(report.nextSteps.map((step) => step.id)).toContain("github_authorize");
+    expect(report.nextSteps.map((step) => step.id)).not.toContain("fix-repo-access");
+  });
+
+  test("a repository failure that is not about credentials still fails", async () => {
+    const report = await init("yes", {
+      origin: "https://github.com/acme/api.git",
+      checkRepoAccess: async () => ({ ok: false, reason: "git ls-remote timed out after 10s" }),
+    });
+
+    expect(report.result).toBe("failure");
+    expect(report.code).toBe("repo_access_denied");
   });
 
   test("still requires GITHUB_TOKEN when the relay has no sign-in", async () => {

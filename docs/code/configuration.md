@@ -93,7 +93,7 @@ If GitHub asks you to approve new permissions for the App, approve them on the i
 
 Set `GITHUB_TOKEN` for CLI runs and for workspace automation.
 
-If `GITHUB_TOKEN` is unset and the [GitHub CLI](https://cli.github.com) is signed in, `devintern init` and `devintern worker init` offer to use `gh auth token` instead of asking you to create a token; `worker init --non-interactive` uses it automatically. Setup checks that the token can reach the repository and never saves one that GitHub rejects. CI status access is checked separately by `worker doctor` when auto-merge or automatic CI fixes need it.
+If `GITHUB_TOKEN` is unset and the [GitHub CLI](https://cli.github.com) is signed in, `devintern init` and `devintern worker init` offer to use `gh auth token` instead of asking you to create a token; `worker init --non-interactive` uses it automatically when GitHub sign-in is not available. `worker init` offers GitHub sign-in first. Setup checks that the token can reach the repository and never saves one that GitHub rejects. CI status access is checked separately by `worker doctor` when auto-merge or automatic CI fixes need it.
 
 The saved token is a copy for DevIntern alone. It does not change when `gh` re-authenticates or when you sign in to a different GitHub account. To update it, replace `GITHUB_TOKEN` in the workspace `.env` (`~/.devintern/.env`) or the repo's env file under `~/.devintern/env/`, or re-run setup with a fresh token in an env file passed with `--env-file`.
 

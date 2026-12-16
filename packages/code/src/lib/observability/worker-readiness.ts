@@ -78,7 +78,7 @@ import type { CiPermissionDoctorDeps } from "./ci-permission-readiness";
 import { probePullRequestAccess } from "./repo-pr-probe";
 import type { PrProbeOutcome } from "./repo-pr-probe";
 import { gitPushDryRun, readRepoPermissions } from "./repo-push-probe";
-import { githubCredentialChecks } from "./github-credential-check";
+import { githubCredentialChecks, repoAccessAwaitingSignIn } from "./github-credential-check";
 import { repoFailureHint } from "./github-token-readiness";
 import type { PushProbeOutcome } from "./repo-push-probe";
 import { githubTokenEnv } from "../code-host/github/auth";
@@ -601,6 +601,71 @@ function loadWorkspace(
   }
 }
 
+/** One "Repository access" row per registered repository. */
+async function repositoryAccessChecks(ctx: {
+  config: WorkspaceConfig;
+  workspaceDir: string;
+  processEnv: Env;
+  offline: boolean;
+  noRelay?: boolean;
+  timeoutMs: number;
+  deps: WorkerDoctorDeps;
+}): Promise<ReadinessCheck[]> {
+  const { config, workspaceDir, processEnv, offline, timeoutMs, deps } = ctx;
+  const checkRepoAccess = deps.checkRepoAccess ?? createDefaultRepoAccessCheck(timeoutMs);
+  const row = { id: "repo", label: "Repository access" } as const;
+  const checks: ReadinessCheck[] = [];
+  for (const repo of config.repos) {
+    const name = `[[repos]] "${repo.name}" (${repo.remote})`;
+    if (offline) {
+      checks.push({
+        ...row,
+        status: "warn",
+        detail: `${name}: skipped (--offline)`,
+        hint: "Rerun `devintern worker doctor` without --offline to check repository access",
+      });
+      continue;
+    }
+    try {
+      const env: Env = {
+        ...processEnv,
+        ...buildRepoCredentialEnv(repo, workspaceDir),
+        DEVINTERN_WORKSPACE_DIR: workspaceDir,
+        DEVINTERN_WORKSPACE_REPO: repo.name,
+      };
+      const result = await withTimeout(checkRepoAccess(repo, env), timeoutMs, "repository check");
+      if (result.ok) {
+        checks.push({
+          ...row,
+          status: "ok",
+          detail: `${name}${result.detail ? `: ${result.detail}` : ""}`,
+        });
+        continue;
+      }
+      const awaitingSignIn = await repoAccessAwaitingSignIn(repo.remote, name, env, result.reason, {
+        ...ctx,
+        githubOAuthSupport: deps.githubOAuthSupport,
+      });
+      checks.push(
+        awaitingSignIn ?? {
+          ...row,
+          status: "fail",
+          detail: `${name}: ${result.reason}`,
+          hint: repoFailureHint(repo.name, result.reason),
+        },
+      );
+    } catch (error) {
+      checks.push({
+        ...row,
+        status: "fail",
+        detail: `${name}: ${errorMessage(error)}`,
+        hint: `Check the remote URL for "${repo.name}" and your network / credentials`,
+      });
+    }
+  }
+  return checks;
+}
+
 /** Checks that need a parsed config: work sources, credentials, queries, repos. */
 async function collectConfigScopedChecks(
   ctx: {
@@ -725,53 +790,7 @@ async function collectConfigScopedChecks(
   }
 
   // 4. Repository access
-  const checkRepoAccess = deps.checkRepoAccess ?? createDefaultRepoAccessCheck(timeoutMs);
-  for (const repo of config.repos) {
-    const name = `[[repos]] "${repo.name}" (${repo.remote})`;
-    if (offline) {
-      checks.push({
-        id: "repo",
-        label: "Repository access",
-        status: "warn",
-        detail: `${name}: skipped (--offline)`,
-        hint: "Rerun `devintern worker doctor` without --offline to check repository access",
-      });
-      continue;
-    }
-    try {
-      const env: Env = {
-        ...processEnv,
-        ...buildRepoCredentialEnv(repo, workspaceDir),
-        DEVINTERN_WORKSPACE_DIR: workspaceDir,
-        DEVINTERN_WORKSPACE_REPO: repo.name,
-      };
-      const result = await withTimeout(checkRepoAccess(repo, env), timeoutMs, "repository check");
-      checks.push(
-        result.ok
-          ? {
-              id: "repo",
-              label: "Repository access",
-              status: "ok",
-              detail: `${name}${result.detail ? `: ${result.detail}` : ""}`,
-            }
-          : {
-              id: "repo",
-              label: "Repository access",
-              status: "fail",
-              detail: `${name}: ${result.reason}`,
-              hint: repoFailureHint(repo.name, result.reason),
-            },
-      );
-    } catch (error) {
-      checks.push({
-        id: "repo",
-        label: "Repository access",
-        status: "fail",
-        detail: `${name}: ${errorMessage(error)}`,
-        hint: `Check the remote URL for "${repo.name}" and your network / credentials`,
-      });
-    }
-  }
+  checks.push(...(await repositoryAccessChecks(ctx)));
 
   // 4a. Which GitHub credential the worker uses (after the probes, which may refresh it)
   const trackerWaits = [...unconnected].some((source) => source.tracker === "github");

@@ -57,15 +57,11 @@ export async function githubTokenStep(run: SetupRun): Promise<boolean> {
   // step returns early for an existing workspace whose `.env` has TASK_TRACKER.
   const githubTracker = run.trackerType === "github";
   if (!githubTracker) logGitHubPrTokenIntro(run.log);
-  if (run.deps.githubSignIn && (await githubWizardConnect(run)()) === "oauth") return true;
+  const choice = await githubWizardConnect(run)();
+  if (choice === "oauth") return true;
   const repoSlug = await githubSlugForWorkspace(run);
 
-  let token: GitHubCliToken | null;
-  try {
-    token = (run.deps.githubCliToken ?? readGitHubCliToken)();
-  } catch {
-    token = null;
-  }
+  const token = choice === "paste" ? null : readCliToken(run);
   const offer = await offerGitHubCliToken({
     token,
     prompt: run.prompt,
@@ -89,6 +85,14 @@ export async function githubTokenStep(run: SetupRun): Promise<boolean> {
   await promptSteps([tokenStep], run.prompt, run.log, values, run.promptSecret);
   if (values.GITHUB_TOKEN) saveGitHubToken(envPath, values.GITHUB_TOKEN, run.log);
   return true;
+}
+
+function readCliToken(run: PromptRun): GitHubCliToken | null {
+  try {
+    return (run.deps.githubCliToken ?? readGitHubCliToken)();
+  } catch {
+    return null;
+  }
 }
 
 /** `owner/repo` of this workspace's GitHub remote, for the PR-token probe. */

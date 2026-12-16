@@ -34,6 +34,7 @@ import { askJiraCredential, reauthorizeJira } from "./jira-credential-prompt";
 import type { JiraWizardConnect } from "./jira-credential-prompt";
 import { TRACKER_SETUP } from "./scaffold";
 import { jiraWizardConnect } from "./worker-init-jira";
+import { githubWizardConnect } from "./worker-init-github-signin";
 import { linearWizardConnect } from "./worker-init-linear";
 import type { LogFn, PromptFn } from "./worker-init-policy";
 import type { PromptRun } from "./worker-init-run";
@@ -107,6 +108,7 @@ export async function reconfigureTracker(run: PromptRun): Promise<boolean> {
     log: run.log,
     probe: run.deps.trackerProbe ?? defaultProbe,
     ...(run.deps.githubCliToken ? { githubCliToken: run.deps.githubCliToken } : {}),
+    github: githubWizardConnect(run),
     // The worker's own GitHub-token step offers the PR token.
     offerPrToken: false,
     ...(sharedBy
