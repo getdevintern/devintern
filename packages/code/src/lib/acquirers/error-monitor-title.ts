@@ -29,6 +29,23 @@ function inertLine(text: string): string {
     .trim();
 }
 
+/**
+ * Words that GitHub, Linear, Sentry, and Jira commit parsers read as "this
+ * commit closes the issue that follows". Reference formats vary per tracker
+ * (`ENG-123`, `PAY-9, AUTH-2`, ...), so the keyword is broken instead.
+ */
+const CLOSING_KEYWORD =
+  /(?<![\p{L}\p{N}])(?:clos(?:e[sd]?|ing)|fix(?:e[sd]|ing)?|resolv(?:e[sd]?|ing)|complet(?:e[sd]?|ing))(?![\p{L}\p{N}])/giu;
+
+/**
+ * Put a zero-width space after the first letter of every closing keyword, so
+ * the text reads the same and no parser sees the keyword. Run after
+ * {@link inertLine}, which turns format characters such as U+200B into spaces.
+ */
+function breakClosingKeywords(text: string): string {
+  return text.replace(CLOSING_KEYWORD, (word) => `${word.charAt(0)}\u200B${word.slice(1)}`);
+}
+
 /** Cut at a word boundary when one is reasonably close, without splitting a code point. */
 function truncate(text: string, maxLength: number): string {
   const chars = Array.from(text);
@@ -45,6 +62,9 @@ function truncate(text: string, maxLength: number): string {
  */
 export function errorMonitorTaskTitle(displayId: string, title: string): string {
   const id = inertLine(displayId);
-  const rest = inertLine(title);
+  const rest = breakClosingKeywords(inertLine(title));
+  // The `Fix <displayId>:` prefix is trusted and stays intact on purpose: it is
+  // Sentry's resolve-by-commit syntax, so with Sentry commit tracking the issue
+  // resolves when the fix ships (and reopens as a regression if it recurs).
   return truncate(rest ? `Fix ${id}: ${rest}` : `Fix ${id}`, MAX_HEADING_LENGTH);
 }

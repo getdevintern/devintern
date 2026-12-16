@@ -18,10 +18,10 @@ import { untrustedContentBlock } from "../prompts/untrusted-content";
 export const DEFAULT_SENTRY_BASE_URL = "https://sentry.io";
 export const SENTRY_ACTION_SUCCEEDED_COMMENT =
   "🤖 DevIntern completed an automated remediation run for this issue. " +
-  "The issue remains unresolved pending deployment and verification.";
+  "If it produced a fix, the issue stays open in Sentry until the fix ships.";
 /** Success comment for a run that opened or updated a pull request. */
 export function sentryActionPrComment(prUrl: string): string {
-  return `🤖 DevIntern opened a fix: ${prUrl}. The issue stays unresolved until the fix is deployed.`;
+  return `🤖 DevIntern opened a fix: ${prUrl}. The issue stays open in Sentry until the fix ships.`;
 }
 export const SENTRY_ACTION_FAILED_COMMENT =
   "🤖 DevIntern attempted automated remediation, but the run did not complete successfully. " +

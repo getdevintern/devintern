@@ -121,6 +121,7 @@ Changes to `[[error_monitors]]` are validated on live reload but need a worker r
 ## Behavior
 
 - An issue is eligible when it reaches `min_occurrences` and has a title plus a culprit, exception type, or filename. Sentry runs skip the feasibility check and go straight to implementation.
+- The Sentry issue title (sanitized) appears in the PR title and commit message. Their `Fix <SHORT-ID>` prefix lets Sentry's [commit tracking](https://docs.sentry.io/product/releases/associate-commits/) resolve the issue when the fix ships.
 - A run that concludes no code change is needed (already fixed, not reproducible, environment-specific) is a successful no-op: no branch, no PR, and the Sentry issue stays unresolved.
 - A failed fix is not retried automatically. A run deferred because the repository or agent is busy is retried on a later poll.
 - Issues below the threshold are skipped quietly; run the worker with `--verbose` to see why.

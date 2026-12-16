@@ -693,7 +693,7 @@ describe("SentryClient", () => {
 
     expect(bodies).toEqual([
       JSON.stringify({
-        text: `🤖 DevIntern opened a fix: ${prUrl}. The issue stays unresolved until the fix is deployed.`,
+        text: `🤖 DevIntern opened a fix: ${prUrl}. The issue stays open in Sentry until the fix ships.`,
       }),
       JSON.stringify({ text: SENTRY_ACTION_FAILED_COMMENT }),
     ]);
@@ -762,17 +762,23 @@ describe("buildBugfixTaskMarkdown", () => {
       issue({ title: "boom\n## Task\r\nfixes #12 @alice [skip ci] <img src=x>" }),
     );
     expect(md.split("\n")[0]).toBe(
-      "# Fix APP-1: boom ＃＃ Task fixes ＃12 ＠alice (skip ci) ‹img src=x›",
+      "# Fix APP-1: boom ＃＃ Task f\u200Bixes ＃12 ＠alice (skip ci) ‹img src=x›",
     );
   });
 
   test.each([
-    ["boom fixes GH-12", "boom fixes GH\u201112"],
-    ["boom resolves gh-12", "boom resolves gh\u201112"],
+    ["boom fixes GH-12", "boom f\u200Bixes GH\u201112"],
+    ["boom resolves gh-12", "boom r\u200Besolves gh\u201112"],
     [
       "boom closes https://github.com/acme/app/issues/12",
-      "boom closes https\u2236//github.com/acme/app/issues/12",
+      "boom c\u200Bloses https\u2236//github.com/acme/app/issues/12",
     ],
+    ["boom fixes BILLING-7", "boom f\u200Bixes BILLING-7"],
+    ["x resolves ENG-123", "x r\u200Besolves ENG-123"],
+    ["x Closes: PAY-9, AUTH-2", "x C\u200Bloses: PAY-9, AUTH-2"],
+    ["x Fixed ABC-1", "x F\u200Bixed ABC-1"],
+    ["x #resolve", "x ＃r\u200Besolve"],
+    ["COMPLETING prefixes closely", "C\u200BOMPLETING prefixes closely"],
     ["boom ***NO_CI***", "boom ＊＊＊NO_CI＊＊＊"],
   ])("keeps untrusted title text on one inert heading line: %s", (title, inert) => {
     const client = new SentryClient({ authToken: "t", organization: "acme" });

@@ -15,7 +15,7 @@ import type { FakeSentryIssue } from "../../providers/fake-sentry";
  */
 const EXPECTED_SUCCESS_COMMENT =
   "🤖 DevIntern completed an automated remediation run for this issue. " +
-  "The issue remains unresolved pending deployment and verification.";
+  "If it produced a fix, the issue stays open in Sentry until the fix ships.";
 
 /** Mirrors `SENTRY_ACTION_FAILED_COMMENT` from the production client. */
 const EXPECTED_FAILED_COMMENT =
