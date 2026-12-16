@@ -190,6 +190,30 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: A task already running when access is lost, the extra recheck 5 minutes after a retryable denial, a Worker Pilot ending mid-run (only a paid entitlement is withdrawn), and pausing sources other than the injected-task drain.
 - Last reviewed: 2026-12-12
 
+### Sentry: a handled issue that regresses is picked up again, once per regression
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-sentry-regression.test.ts` (`bun run --filter @devintern/e2e test`; gap `e2e-services-sentry-regression-rerun`). Two fake issues are each handled once. While both list rows are `ongoing`, later polls make no issue-details read and start no run, even with a fresh `set_regression` entry in one issue's activity. A `regressed` row whose only `set_regression` predates the handled run costs one details read (cached while `lastSeen` holds) and starts nothing. A `set_regression` newer than the handled run starts exactly one `error_monitor` run with task key `...-regression-<unix seconds>`, and the agent's input contains `regressed on <ISO date>`. Later polls with the same regression start nothing; a second, newer entry with a changed `lastSeen` starts exactly one more (runs for the issue: 1, 2, 2, 3). The Sentry token, raw or URL-encoded, is absent from the daemon's output, its capture log files, and dashboard `/api/runs`.
+- Missing: Live Sentry project, so drift in the real `substatus` or `activity` payload shape is not detected. A failing or rate-limited issue-details read is not driven here.
+- Last reviewed: 2026-12-16
+
+### Sentry: a regression is not re-run while the earlier fix PR is still open
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-sentry-regression.test.ts` (`bun run --filter @devintern/e2e test`; gap `e2e-services-sentry-regression-open-fix-pr`). The first fix run opens a PR on a GitHub remote (local bare repo, loopback `api.github.com`). A regression while the fake serves the PR as open starts no run and opens no PR, and the worker logs `regressed, but its fix PR is still open` with the PR URL. After the fake reports the PR closed (one case) or merged (the other), the next regression starts exactly one run with its own branch and PR, and later polls start no more.
+- Missing: Live GitHub and Sentry; GitLab and Bitbucket fix-PR lookups (unit-tested only); a code host that errors or times out during the lookup. Observed: a regression first seen while the PR is open stays claimed by design (`IssueClaimer.claim`), so closing or merging the PR does not replay it, and the re-run needs a newer `set_regression`. The test asserts this. Unconfirmed intent for a PR closed without merging: that regression then gets no fix run at all until the issue regresses again.
+- Last reviewed: 2026-12-16
+
+### Sentry: fix PR title and commit use "<SHORT-ID>: <title>" with no closing keyword
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-sentry-regression.test.ts` (`bun run --filter @devintern/e2e test`; gap `e2e-services-sentry-pr-title-no-closing-keyword`). The fake issue's own title starts with `Fixes <SHORT-ID>` and contains brackets. The recorded create-PR request's title is exactly `[<task key>] <SHORT-ID>: <sanitized title>` (keyword broken with a zero-width space, brackets as parentheses), and the fix commit's subject in the bare repo contains the same heading. Neither the PR title, the PR body, nor the commit message has `fix`/`close`/`resolve`/`implement` (or their `s`/`d` forms) in front of the short ID. The Sentry success comment links the PR URL. Fake Sentry and GitHub tokens are absent from the daemon's output, its capture log files, and dashboard `/api/runs`.
+- Missing: Whether real Sentry, GitHub, or GitLab parse the text as non-closing; a GitLab merge request; commits the agent writes itself.
+- Last reviewed: 2026-12-16
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -290,3 +314,10 @@ Priority numbers are the global ranking from the
 - How: `helpers/sentry-source-health.ts` starts a `WorkerFixture` with the embedded dashboard on a free port, one `[[error_monitors]]` source (`poll_interval = 1`) on `providers/fake-sentry.ts`, a signed `[notifications.webhook]` with `notify_resolved = true` on `helpers/notification-receiver.ts`, `FAST_TICK_BUN_ARGS`, and a refusing recording proxy. The fake now has `setIssueListFailure({ status, retryAfterSeconds })`, which fails reads even with the right token, and `issueListRequests`, which records every issue-list request with the status it got. Each test waits for a first `ok` read and the first delivery tick before it injects a failure, because a channel delivers only notifications newer than its first tick. Streaks come from the persisted `source_status` row, statuses and notifications from the dashboard API, and ticks from `notification_delivery_ticks`. The rate-limit test restarts the worker with `stop()`/`start()` inside the 20 s window. Leak checks assert booleans, and diagnostics redact the token and the channel secrets.
 - Run: `bun run --filter @devintern/e2e test`, or `bun test tests/local/worker-sentry-source-health.test.ts` from `packages/e2e`.
 - Prerequisites: the built CLI (`bun run --filter @getdevintern/code build`); otherwise the file skips. No network or account. About 60 s for all three tests, most of it the 20 s `Retry-After` window and 5xx retry backoff.
+
+### `tests/local/worker-sentry-regression.test.ts`
+
+- Proves: a handled Sentry issue is re-run once per regression, not while its earlier fix PR is open, and a Sentry fix PR's title and commit carry `<SHORT-ID>: <title>` without a closing keyword.
+- How: `providers/fake-sentry.ts` (now with `updateIssue` for `substatus`/`lastSeen`, `addRegression` for the issue-details `activity` feed, and `issueDetailsRequestCount`) behind the monitor's `base_url`. The PR scenarios add `helpers/github-offline-worker.ts`, so only the GitHub API needs a fetch preload, and flip `FakeGitHubWorkerPulls.pullState` to close or merge the PR. A regression run's task key has one-second resolution, so consecutive regressions are dated in different seconds.
+- Run: `bun run --filter @devintern/e2e test`, or `bun test tests/local/worker-sentry-regression.test.ts` from `packages/e2e`.
+- Prerequisites: the built CLI (`bun run --filter @getdevintern/code build`); otherwise the file skips. `git` on `PATH`. No network or account. About 55 s for all four tests.

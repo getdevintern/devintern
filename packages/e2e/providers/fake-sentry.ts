@@ -2,8 +2,9 @@
  * In-process fake of the Sentry issues API.
  *
  * The fake implements only the endpoints the worker's error-monitor acquirer
- * calls: the project-scoped (and organization-wide) unresolved-issue list and
- * the organization issue-comment endpoint. It is deliberately independent of
+ * calls: the project-scoped (and organization-wide) unresolved-issue list, the
+ * organization issue-details read (with its `activity` feed, read only for
+ * regressed issues), and the organization issue-comment endpoint. It is deliberately independent of
  * the production Sentry client: requests are parsed as raw HTTP, and the
  * fixture owns its own in-memory issue and comment state, so a client
  * regression (wrong path, query, or response field) fails instead of being
@@ -34,6 +35,11 @@
  * even when the token is right, to model a revoked token, a rate limit, or an
  * outage. {@link FakeSentryServer.issueListRequests} counts every issue-list
  * request with the status it got, answered or rejected.
+ *
+ * A regression is modelled like Sentry reports it: the list row's `substatus`
+ * ({@link FakeSentryServer.updateIssue}) plus a `set_regression` entry in the
+ * issue-details `activity` array ({@link FakeSentryServer.addRegression}).
+ * {@link FakeSentryServer.issueDetailsRequestCount} counts the details reads.
  */
 
 /** Issue fields the product reads from a Sentry issue-list row. */
@@ -44,6 +50,8 @@ export interface FakeSentryIssue {
   culprit: string | null;
   level: string;
   status: string;
+  /** Sentry's substatus, such as `ongoing` or `regressed`; omitted from the payload when unset. */
+  substatus?: string;
   /** Event count; Sentry serializes it as a string. */
   count: string;
   firstSeen: string;
@@ -147,6 +155,14 @@ const DEFAULT_ISSUE: FakeSentryIssue = {
   projectSlug: "e2e-project",
 };
 
+/** One entry of the issue-details `activity` array. */
+interface FakeSentryActivity {
+  id: string;
+  type: string;
+  dateCreated: string;
+  data: Record<string, unknown>;
+}
+
 /** Sentry API fake backed entirely by in-memory state. */
 export class FakeSentryServer {
   /** Requests the fake could not route, for an explicit end-of-test assertion. */
@@ -169,6 +185,8 @@ export class FakeSentryServer {
   private commentRejection: number | undefined;
   private readonly commentRejectionsByIssue: Map<string, number>;
   private readCount = 0;
+  private readonly activity = new Map<string, FakeSentryActivity[]>();
+  private readonly detailsReads: string[] = [];
   private readonly server: ReturnType<typeof Bun.serve>;
   private readonly baseUrl: string;
 
@@ -242,6 +260,39 @@ export class FakeSentryServer {
     const issue = this.issues.find((candidate) => candidate.id === id);
     if (!issue) throw new Error(`FakeSentryServer has no seeded issue "${id}"`);
     issue.count = String(count);
+  }
+
+  /** Change what later list reads report for one seeded issue. Unknown ids throw. */
+  updateIssue(id: string, changes: Partial<Pick<FakeSentryIssue, "substatus" | "lastSeen">>): void {
+    const issue = this.issues.find((candidate) => candidate.id === id);
+    if (!issue) throw new Error(`FakeSentryServer has no seeded issue "${id}"`);
+    Object.assign(issue, changes);
+  }
+
+  /**
+   * Record that the issue regressed at `dateCreated` (ISO time): a
+   * `set_regression` entry is prepended to its activity, newest first as Sentry
+   * orders it. The list row is unchanged; use {@link updateIssue} for that.
+   */
+  addRegression(id: string, dateCreated: string): void {
+    if (!this.issues.some((issue) => issue.id === id)) {
+      throw new Error(`FakeSentryServer has no seeded issue "${id}"`);
+    }
+    const entries = this.activity.get(id) ?? [];
+    entries.unshift({
+      id: String(entries.length + 1),
+      type: "set_regression",
+      dateCreated,
+      data: {},
+    });
+    this.activity.set(id, entries);
+  }
+
+  /** Issue-details requests received for `id`, or for every issue when omitted. */
+  issueDetailsRequestCount(id?: string): number {
+    return id === undefined
+      ? this.detailsReads.length
+      : this.detailsReads.filter((read) => read === id).length;
   }
 
   /** Issue-list reads rejected with 401 because of a wrong or missing token. */
@@ -348,6 +399,11 @@ export class FakeSentryServer {
       return json([{ slug: this.project }]);
     }
 
+    const details = path.match(/^\/api\/0\/organizations\/([^/]+)\/issues\/([^/]+)\/$/);
+    if (method === "GET" && details) {
+      return this.issueDetails(request, path, decode(details[1]), decode(details[2]));
+    }
+
     const comments = path.match(/^\/api\/0\/organizations\/([^/]+)\/issues\/([^/]+)\/comments\/$/);
     if (method === "POST" && comments) {
       return this.addComment(request, path, decode(comments[1]), decode(comments[2]));
@@ -401,6 +457,36 @@ export class FakeSentryServer {
     });
 
     return json(this.issuePayloads());
+  }
+
+  private issueDetails(
+    request: Request,
+    path: string,
+    organization: string,
+    issueId: string,
+  ): Response {
+    this.detailsReads.push(issueId);
+    if (
+      this.expectedToken !== undefined &&
+      request.headers.get("authorization") !== `Bearer ${this.expectedToken}`
+    ) {
+      return json({ detail: "Invalid token" }, 401);
+    }
+    const issue = this.issues.find((candidate) => candidate.id === issueId);
+    if (organization !== this.organization || !issue) {
+      return this.unmatched(
+        "GET",
+        path,
+        `unexpected organization "${organization}" or issue id "${issueId}"`,
+      );
+    }
+    return json({
+      ...issuePayload(issue),
+      activity: [
+        ...(this.activity.get(issueId) ?? []),
+        { id: "0", type: "first_seen", dateCreated: issue.firstSeen, data: {} },
+      ],
+    });
   }
 
   private async addComment(
@@ -461,6 +547,7 @@ function issuePayload(issue: FakeSentryIssue): Record<string, unknown> {
     culprit: issue.culprit,
     level: issue.level,
     status: issue.status,
+    ...(issue.substatus === undefined ? {} : { substatus: issue.substatus }),
     count: issue.count,
     firstSeen: issue.firstSeen,
     lastSeen: issue.lastSeen,
