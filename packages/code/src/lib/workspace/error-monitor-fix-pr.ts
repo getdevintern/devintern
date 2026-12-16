@@ -7,6 +7,8 @@
  * (and therefore its own branch) instead of reopening the merged one.
  */
 
+import { createHash } from "node:crypto";
+
 import { sanitizeMarkdownTaskKey } from "@devintern/task-trackers";
 
 import type { ErrorMonitorIssue } from "../acquirers/error-monitor";
@@ -16,6 +18,32 @@ import { createFixPrClosedCheck } from "./error-monitor-fix-pr-state";
 
 const REGRESSION_SUFFIX = "-regression-";
 
+/**
+ * Deadline for one whole lookup, code host requests and their retries
+ * included. It runs inside a poll tick, so an unanswered request would
+ * otherwise stop the monitor from polling at all.
+ */
+const LOOKUP_TIMEOUT_MS = 15_000;
+
+/** Run `run` with a signal that aborts it, and reject even if it ignores the signal. */
+async function withDeadline<T>(
+  timeoutMs: number,
+  run: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const controller = new AbortController();
+  const { promise: expired, reject } = Promise.withResolvers<never>();
+  const timer = setTimeout(() => {
+    const error = new Error(`the code host did not answer within ${timeoutMs}ms`);
+    reject(error);
+    controller.abort(error);
+  }, timeoutMs);
+  try {
+    return await Promise.race([run(controller.signal), expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function errorMonitorTaskFileStem(
   sourceId: string,
   displayId: string,
@@ -23,10 +51,14 @@ export function errorMonitorTaskFileStem(
 ): string {
   const stem = `${sourceId}-${displayId}`.replace(/[^a-zA-Z0-9._-]+/g, "-");
   if (regressedAt === undefined) return stem;
-  // Seconds keep the suffix short; the base is cut so the suffix survives the
-  // task key's 80-character cap.
+  // Seconds keep the suffix short. A stem too long for the task key's
+  // 80-character cap is cut so the suffix survives, and gets a hash of the full
+  // ids: the cut drops the end of the display id, which tells issues apart.
   const suffix = `${REGRESSION_SUFFIX}${Math.floor(regressedAt / 1000)}`;
-  return `${stem.slice(0, 80 - suffix.length)}${suffix}`;
+  if (stem.length + suffix.length <= 80) return `${stem}${suffix}`;
+  const hash = createHash("sha256").update(`${sourceId}\0${displayId}`).digest("hex").slice(0, 10);
+  const tail = `-${hash}${suffix}`;
+  return `${stem.slice(0, 80 - tail.length)}${tail}`;
 }
 
 /** Whether a recorded task key belongs to the first or a regression run of the issue. */
@@ -56,16 +88,20 @@ export function createOpenFixPrLookup(options: {
   sourceId: string;
   repo: string;
   /** Test seam for the code host confirmation. */
-  isClosedOnHost?: (pr: AgentPr) => Promise<boolean>;
+  isClosedOnHost?: (pr: AgentPr, signal: AbortSignal) => Promise<boolean>;
+  /** Override of the lookup deadline (tests). */
+  timeoutMs?: number;
 }): (issue: ErrorMonitorIssue) => Promise<string | null> {
   const { workerState, sourceId } = options;
   const isClosedOnHost = options.isClosedOnHost ?? createFixPrClosedCheck(options);
-  return async (issue) => {
-    for (const pr of workerState.listOpenAgentChangeRequests()) {
-      if (!pr.taskKey || !isTaskKeyOfIssue(pr.taskKey, sourceId, issue.displayId)) continue;
-      if (await isClosedOnHost(pr)) continue;
-      return pr.webUrl;
-    }
-    return null;
-  };
+  return (issue) =>
+    withDeadline(options.timeoutMs ?? LOOKUP_TIMEOUT_MS, async (signal) => {
+      for (const pr of workerState.listOpenAgentChangeRequests()) {
+        if (!pr.taskKey || !isTaskKeyOfIssue(pr.taskKey, sourceId, issue.displayId)) continue;
+        signal.throwIfAborted();
+        if (await isClosedOnHost(pr, signal)) continue;
+        return pr.webUrl;
+      }
+      return null;
+    });
 }

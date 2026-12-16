@@ -8,6 +8,7 @@
  */
 
 import type { WebhookQueue } from "../state/webhook-queue";
+import { SourceFetchError } from "./source-fetch";
 import type { ErrorMonitorIssue, ErrorMonitorProvider } from "./error-monitor";
 
 export interface ErrorMonitorClaim {
@@ -41,15 +42,35 @@ export class IssueClaimer<TIssue extends ErrorMonitorIssue> {
 
   constructor(private readonly options: IssueClaimerOptions<TIssue>) {}
 
-  /** Atomically claim the issue for a run, or return null when it must not run now. */
+  /** The provider refused a regression read this tick; first-time claims still work. */
+  private regressionReadsDenied = false;
+
+  /** Call once per poll, before its first {@link claim}. */
+  startTick(): void {
+    this.regressionReadsDenied = false;
+  }
+
+  /**
+   * Atomically claim the issue for a run, or return null when it must not run now.
+   *
+   * @throws {SourceFetchError} `rate-limited`, so the caller stops polling and
+   *   honors the provider's retry window.
+   */
   async claim(issue: TIssue): Promise<ErrorMonitorClaim | null> {
     const { name, queue, provider } = this.options;
     if (queue.tryMarkProcessed(name, issue.externalId)) return { key: issue.externalId };
-    if (!provider.regressedAt) return null;
+    if (!provider.regressedAt || this.regressionReadsDenied) return null;
 
-    const regressedAt = await this.lookup(issue, "check for a regression", () =>
-      provider.regressedAt!(issue),
-    );
+    const regressedAt = await this.lookup(issue, "check for a regression", async () => {
+      try {
+        return await provider.regressedAt!(issue);
+      } catch (error) {
+        if (error instanceof SourceFetchError && error.status === "auth-failed") {
+          this.regressionReadsDenied = true;
+        }
+        throw error;
+      }
+    });
     if (regressedAt === undefined || regressedAt === null) return null;
     const handledAt = queue.latestProcessedAt(name, issue.externalId, "@regressed:");
     if (handledAt !== null && regressedAt <= handledAt) return null;
@@ -91,6 +112,7 @@ export class IssueClaimer<TIssue extends ErrorMonitorIssue> {
       this.loggedFailures.delete(failureKey);
       return value;
     } catch (error) {
+      if (error instanceof SourceFetchError && error.status === "rate-limited") throw error;
       const message = (error as Error).message;
       if (this.loggedFailures.get(failureKey) !== message) {
         this.loggedFailures.set(failureKey, message);

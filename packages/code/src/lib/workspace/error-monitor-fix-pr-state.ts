@@ -38,11 +38,14 @@ const gitLabMrSchema = z.object({
   target_branch: z.string().nullish(),
 });
 
-async function readBitbucket(pr: AgentPr, env: Env): Promise<HostAnswer> {
+async function readBitbucket(pr: AgentPr, env: Env, signal: AbortSignal): Promise<HostAnswer> {
   if (!env.BITBUCKET_TOKEN) throw new Error(`no BITBUCKET_TOKEN to read the state of ${pr.webUrl}`);
   const response = await Utils.fetchWithRetry(
     `https://api.bitbucket.org/2.0/repositories/${pr.projectPath}/pullrequests/${pr.changeNumber}`,
-    { headers: { Authorization: `Bearer ${env.BITBUCKET_TOKEN}`, Accept: "application/json" } },
+    {
+      headers: { Authorization: `Bearer ${env.BITBUCKET_TOKEN}`, Accept: "application/json" },
+      signal,
+    },
   );
   if (!response.ok) throw new Error(`Bitbucket answered ${response.status} for ${pr.webUrl}`);
   const data = bitbucketPrSchema.parse(await response.json());
@@ -53,7 +56,7 @@ async function readBitbucket(pr: AgentPr, env: Env): Promise<HostAnswer> {
   };
 }
 
-async function readGitLab(pr: AgentPr, env: Env): Promise<HostAnswer> {
+async function readGitLab(pr: AgentPr, env: Env, signal: AbortSignal): Promise<HostAnswer> {
   // Also refuses when the recorded instance is not the configured one, so the
   // token is never sent anywhere else.
   const config = resolveGitLabCodeHostConfig(pr.instanceUrl, env);
@@ -62,6 +65,7 @@ async function readGitLab(pr: AgentPr, env: Env): Promise<HostAnswer> {
   const data = gitLabMrSchema.parse(
     await new GitLabApi(config).json<unknown>(
       `/projects/${project}/merge_requests/${pr.changeNumber}`,
+      { signal },
     ),
   );
   if (data.state === "opened" || data.state === "locked") return { closed: false };
@@ -89,18 +93,24 @@ export function createFixPrClosedCheck(options: {
   workspaceDir: string;
   workerState: Pick<WorkerState, "markAgentPrClosed" | "markAgentChangeRequestClosed">;
   repo: string;
-}): (pr: AgentPr) => Promise<boolean> {
+}): (pr: AgentPr, signal: AbortSignal) => Promise<boolean> {
   const { config, workspaceDir, workerState } = options;
   const resolveMergeState = createDependencyMergeStateResolver(options);
-  return async (pr) => {
+  return async (pr, signal) => {
     const repo = config.repos.find((candidate) => candidate.name === options.repo);
     if (!repo) throw new Error(`repo ${options.repo} is not registered`);
     if (pr.provider === "github") {
       if (!repoGitHubSlug(repo)) throw new Error(`no GitHub repository to read ${pr.webUrl} from`);
-      return (await resolveMergeState({ repo: repo.name, pr: { number: pr.prNumber } })) !== null;
+      return (
+        (await resolveMergeState({ repo: repo.name, pr: { number: pr.prNumber }, signal })) !== null
+      );
     }
     const env = buildFleetEventEnv(config, repo, workspaceDir);
-    const { closed } = await (pr.provider === "gitlab" ? readGitLab : readBitbucket)(pr, env);
+    const { closed } = await (pr.provider === "gitlab" ? readGitLab : readBitbucket)(
+      pr,
+      env,
+      signal,
+    );
     if (!closed) return false;
     workerState.markAgentChangeRequestClosed(
       {

@@ -293,6 +293,7 @@ export class ErrorMonitorAcquirer<TIssue extends ErrorMonitorIssue> implements A
       const outcome: SourceFetchOutcome<TIssue> = { status: "ok", issues };
       this.lastOutcome = outcome;
 
+      this.claimer.startTick();
       let handled = 0;
       for (const issue of issues) {
         if (handled >= maxIssuesPerTick) break;
@@ -361,10 +362,7 @@ export class ErrorMonitorAcquirer<TIssue extends ErrorMonitorIssue> implements A
       }
       return outcome;
     } catch (error) {
-      // A processing failure is not a read failure: the source was readable,
-      // so the read outcome stands and only this dispatch is logged.
-      console.warn(`⚠️  [${this.name}] polling tick failed: ${(error as Error).message}`);
-      return this.lastOutcome;
+      return this.processingFailure(error);
     } finally {
       this.busy = false;
       if (this.requestedPollQueued) {
@@ -372,6 +370,19 @@ export class ErrorMonitorAcquirer<TIssue extends ErrorMonitorIssue> implements A
         this.requestPoll();
       }
     }
+  }
+
+  /** Outcome of a tick that failed after the issue list was read. */
+  private processingFailure(error: unknown): SourceFetchOutcome<TIssue> {
+    // Throttled while checking for a regression: wait out the provider's retry
+    // window, like a throttled list read.
+    if (error instanceof SourceFetchError && error.status === "rate-limited") {
+      return this.recordReadFailure(error);
+    }
+    // Any other processing failure is not a read failure: the source was
+    // readable, so the read outcome stands and only this dispatch is logged.
+    console.warn(`⚠️  [${this.name}] polling tick failed: ${(error as Error).message}`);
+    return this.lastOutcome;
   }
 
   /**

@@ -9,6 +9,7 @@ import { SentryClient } from "../src/lib/observability/sentry-client";
 import type { SentryIssue } from "../src/lib/observability/sentry-client";
 import { WebhookQueue } from "../src/lib/state/webhook-queue";
 import { WorkerState } from "../src/lib/state/worker-state";
+import { sanitizeMarkdownTaskKey } from "@devintern/task-trackers";
 import type { WorkspaceConfig } from "../src/lib/workspace/config";
 import {
   createOpenFixPrLookup,
@@ -197,6 +198,81 @@ describe("regressed issues", () => {
   });
 });
 
+describe("regression read failures", () => {
+  function setup(respond: () => Response) {
+    let now = Date.now();
+    let issues = Array.from({ length: 8 }, (_, i) =>
+      issue({ id: String(i), externalId: `issue:${i}`, substatus: "regressed" }),
+    );
+    for (const handled of issues) queue.tryMarkProcessed("errors:sentry:test", handled.externalId);
+    const requests = { list: 0, details: 0 };
+    const client = new SentryClient({
+      authToken: "t",
+      organization: "acme",
+      fetchImpl: (async () => {
+        requests.details++;
+        return respond();
+      }) as unknown as typeof fetch,
+    });
+    const runs: string[] = [];
+    const acquirer = new ErrorMonitorAcquirer<SentryIssue>({
+      sourceId: "test",
+      intervalSeconds: 60,
+      queue,
+      now: () => now,
+      provider: {
+        providerName: "sentry",
+        fetchIssues: async () => {
+          requests.list++;
+          return issues;
+        },
+        validateIssue: () => ({ valid: true }),
+        buildTaskMarkdown: () => "task",
+        regressedAt: (candidate) => client.regressedAt(candidate),
+      },
+      executeTask: async (candidate) => {
+        runs.push(candidate.externalId);
+        return true;
+      },
+    });
+    return {
+      acquirer,
+      requests,
+      runs,
+      advance: (ms: number) => (now += ms),
+      add: (next: SentryIssue) => (issues = [...issues, next]),
+    };
+  }
+
+  test("a 429 stops the tick and pauses polling until Retry-After passes", async () => {
+    const { acquirer, requests, advance } = setup(
+      () => new Response(null, { status: 429, headers: { "Retry-After": "600" } }),
+    );
+    expect((await acquirer.tick()).status).toBe("rate-limited");
+    expect(requests).toEqual({ list: 1, details: 1 });
+
+    advance(599_000);
+    expect((await acquirer.tick()).skipped).toBe(true);
+    expect(requests).toEqual({ list: 1, details: 1 });
+
+    advance(2_000);
+    await acquirer.tick();
+    expect(requests).toEqual({ list: 2, details: 2 });
+  });
+
+  test("a 403 stops regression reads for the tick but not new issues", async () => {
+    spies.push(spyOn(console, "error").mockImplementation(() => {}));
+    const { acquirer, requests, runs, add } = setup(() => new Response(null, { status: 403 }));
+    add(issue({ id: "new", externalId: "issue:new" }));
+    await acquirer.tick();
+    expect(requests.details).toBe(1);
+    expect(runs).toEqual(["issue:new"]);
+
+    await acquirer.tick();
+    expect(requests.details).toBe(2);
+  });
+});
+
 describe("SentryClient.regressedAt", () => {
   function client(requests: string[], activity: unknown[]) {
     return new SentryClient({
@@ -285,7 +361,7 @@ describe("createOpenFixPrLookup", () => {
       merged: { state: "merged", merged_at: "2026-12-15T12:00:00Z", target_branch: "main" },
     },
   ])("$host fix PR recorded as open", (host) => {
-    async function regress(respond: () => Response) {
+    async function regress(respond: () => Response | Promise<Response>, timeoutMs?: number) {
       const workerState = new WorkerState(join(dir, "queue.db"));
       workerState.recordAgentChangeRequest(
         {
@@ -298,9 +374,14 @@ describe("createOpenFixPrLookup", () => {
         { taskKey: "sentry-app-app-1" },
       );
       const requests: string[] = [];
+      const signals: (AbortSignal | null | undefined)[] = [];
       spies.push(
-        spyOn(globalThis, "fetch").mockImplementation((async (input: string | URL | Request) => {
+        spyOn(globalThis, "fetch").mockImplementation((async (
+          input: string | URL | Request,
+          init?: RequestInit,
+        ) => {
           requests.push(String(input));
+          signals.push(init?.signal);
           return respond();
         }) as typeof fetch),
       );
@@ -328,6 +409,7 @@ describe("createOpenFixPrLookup", () => {
           workerState,
           sourceId: "sentry-app",
           repo: "app",
+          timeoutMs,
         }),
         executeTask: async (_issue, _markdown, _onOutcome, at) => {
           runs.push(at);
@@ -339,7 +421,7 @@ describe("createOpenFixPrLookup", () => {
       await acquirer.tick();
       const open = workerState.listOpenAgentChangeRequests().length;
       workerState.close();
-      return { runs, requests, open, regressedAt };
+      return { runs, requests, signals, open, regressedAt };
     }
 
     test("re-runs after a merge nobody recorded, and records the merge", async () => {
@@ -369,6 +451,51 @@ describe("createOpenFixPrLookup", () => {
         ),
       ).toBe(true);
     });
+
+    test("gives up on a host that never responds, leaving the regression unclaimed", async () => {
+      // Ignores the signal too, so the deadline itself has to end the tick.
+      const result = await regress(() => new Promise<Response>(() => {}), 50);
+      expect(result.requests).toEqual([host.apiUrl]);
+      expect(result.signals[0]?.aborted).toBe(true);
+      expect(result.runs).toEqual([undefined]);
+      expect(result.open).toBe(1);
+      expect(
+        queue.tryMarkProcessed(
+          "errors:sentry:sentry-app",
+          `issue:1001@regressed:${result.regressedAt}`,
+        ),
+      ).toBe(true);
+    });
+  });
+
+  test("long ids sharing a prefix keep separate regression keys and open PRs", async () => {
+    const sourceId = "sentry-production-payments-backend-service";
+    const ids = ["PAYMENTS-BACKEND-API-1A2", "PAYMENTS-BACKEND-API-3B4"] as const;
+    const keys = ids.map((id) =>
+      sanitizeMarkdownTaskKey(errorMonitorTaskFileStem(sourceId, id, 1_797_000_000_123)),
+    );
+    expect(keys[0]).not.toBe(keys[1]);
+
+    const workerState = new WorkerState(join(dir, "queue.db"));
+    try {
+      const find = createOpenFixPrLookup({
+        config: {} as WorkspaceConfig,
+        workspaceDir: dir,
+        workerState,
+        sourceId,
+        repo: "app",
+        isClosedOnHost: async () => false,
+      });
+      workerState.recordAgentPr({ repo: "acme/app", prNumber: 7, taskKey: keys[0] });
+      expect(await find(issue({ displayId: ids[0] }))).toBe("https://github.com/acme/app/pull/7");
+      expect(await find(issue({ displayId: ids[1] }))).toBeNull();
+      workerState.markAgentPrClosed("acme/app", 7);
+      workerState.recordAgentPr({ repo: "acme/app", prNumber: 8, taskKey: keys[1] });
+      expect(await find(issue({ displayId: ids[0] }))).toBeNull();
+      expect(await find(issue({ displayId: ids[1] }))).toBe("https://github.com/acme/app/pull/8");
+    } finally {
+      workerState.close();
+    }
   });
 
   test("the regression suffix survives a long source id", () => {
