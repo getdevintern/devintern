@@ -46,6 +46,11 @@ interface ExpectedRoute {
   /** Whether the worker still picks this work up by polling without the route. */
   polled: boolean;
   matches: (registration: RelayRegistration) => boolean;
+  /** Matchers to use instead when the status has no registration `shape` recognizes. */
+  fallback?: {
+    shape: (registration: RelayRegistration) => boolean;
+    matches: (registration: RelayRegistration) => boolean;
+  };
 }
 
 function sameTeam(registrationTeam: string | undefined, team: string | undefined): boolean {
@@ -61,17 +66,27 @@ function matchesSource(source: string, team?: string): ExpectedRoute["matches"] 
 }
 
 /**
- * Matcher for a `<source>-app` registration keyed by the provider's id. A plain
- * `source` registration never stands in for it: the relay routes the app's
- * webhooks by that id.
+ * Matchers for an app connection. The app route is a `<source>-app` registration
+ * keyed by the provider's id, but relays also report app connections as a plain
+ * `source` row (see `sourceKey` in `relay/sentry-register.ts`). That row carries
+ * no id, so it only counts while the relay reports no app rows for the provider.
  */
-function matchesApp(source: string, id: string): ExpectedRoute["matches"] {
+function appMatchers(
+  source: string,
+  id: string,
+  sourceRow: ExpectedRoute["matches"],
+): Pick<ExpectedRoute, "matches" | "fallback"> {
   const app = `${source}-app`;
   const wanted = id.toLowerCase();
-  return (registration) => {
-    const key = registration.key.toLowerCase();
-    if (key === `${app}:${wanted}`) return true;
-    return (registration.kind as string) === app && key === wanted;
+  const shape: ExpectedRoute["matches"] = (registration) =>
+    (registration.kind as string) === app || registration.key.toLowerCase().startsWith(`${app}:`);
+  return {
+    matches: (registration) => {
+      const key = registration.key.toLowerCase();
+      if (key === `${app}:${wanted}`) return true;
+      return (registration.kind as string) === app && key === wanted;
+    },
+    fallback: { shape, matches: sourceRow },
   };
 }
 
@@ -92,7 +107,12 @@ function sentryRoutes(ctx: RouteContext): ExpectedRoute[] {
       polled: monitors.some(
         (monitor) => monitor.organization.toLowerCase() === installation.orgSlug.toLowerCase(),
       ),
-      matches: matchesApp("sentry", installation.installationId),
+      // Installations are stored per workspace, so a source row of any team counts.
+      ...appMatchers(
+        "sentry",
+        installation.installationId,
+        (registration) => registration.kind === "source" && /^sentry/.test(registration.key),
+      ),
     }));
 }
 
@@ -121,7 +141,7 @@ function linearRoutes(ctx: RouteContext): ExpectedRoute[] {
             auth?.kind === "oauth" && auth.credential.organizationId === credential.organizationId
           );
         }),
-        matches: matchesApp("linear", credential.organizationId),
+        ...appMatchers("linear", credential.organizationId, matchesSource("linear", team)),
       },
     ];
   });
@@ -142,7 +162,7 @@ function jiraRoutes(ctx: RouteContext): ExpectedRoute[] {
           const auth = resolveJiraAuth(source.env);
           return auth?.kind === "oauth" && auth.credential.cloudId === credential.cloudId;
         }),
-        matches: matchesApp("jira", credential.cloudId),
+        ...appMatchers("jira", credential.cloudId, matchesSource("jira", team)),
       },
     ];
   });
@@ -168,14 +188,23 @@ function teamSuffix(team: string | undefined): string {
 /** Extra `worker connect` flag that selects the token-based flow of a source. */
 const TOKEN_FLAGS: Record<string, string> = { linear: " --api-key", jira: " --api-token" };
 
+function hasOAuthCredential(ctx: RouteContext, source: string, team: string | undefined): boolean {
+  const options = { workspaceDir: ctx.workspaceDir, team };
+  if (source === "linear") return readCredential(() => loadLinearOAuthCredential(options)) !== null;
+  if (source === "jira") return readCredential(() => loadJiraOAuthCredential(options)) !== null;
+  return false;
+}
+
 /**
  * Sources this workspace registered with a token or ingest URL. A source and
- * team with an OAuth connection is covered by its app route instead.
+ * team with an OAuth connection is covered by its app route instead, or by the
+ * credential checks while that connection needs reauthorization.
  */
 function tokenSourceRoutes(ctx: RouteContext, appRoutes: ExpectedRoute[]): ExpectedRoute[] {
   return (ctx.state.sources ?? []).flatMap(({ source, team }) => {
     if (/^sentry/.test(source)) return [];
     if (appRoutes.some((route) => route.connectArgs === `${source}${teamFlag(team)}`)) return [];
+    if (hasOAuthCredential(ctx, source, team)) return [];
     return [
       {
         name: `${source} webhook${teamSuffix(team)}`,
@@ -294,7 +323,10 @@ function compareRoutes(
   if (routes.length === 0) return [];
   const checks: ReadinessCheck[] = [];
   for (const route of routes) {
-    const held = status.registrations.filter(route.matches);
+    const { fallback } = route;
+    const matches =
+      fallback && !status.registrations.some(fallback.shape) ? fallback.matches : route.matches;
+    const held = status.registrations.filter(matches);
     if (held.length === 0) {
       checks.push(missingRouteCheck(route, flags));
       continue;

@@ -163,8 +163,21 @@ describe("relay route checks", () => {
       ]);
     });
 
-    test("a plain source row is not a route for the installation", async () => {
-      expect(await check(REPO, [route("source", "sentry")])).toMatchObject([{ status: "fail" }]);
+    test("accepts a plain source row when the relay reports no app rows", async () => {
+      expect(await check(REPO, [route("source", "sentry")])).toMatchObject([{ status: "ok" }]);
+      expect(await check(REPO, [route("source", "linear")])).toMatchObject([{ status: "fail" }]);
+    });
+
+    test("a plain source row does not stand in once the relay reports app rows", async () => {
+      expect(
+        await check(REPO, [route("source", "sentry"), route("sentry-app", "inst-2")]),
+      ).toMatchObject([{ status: "fail" }]);
+    });
+
+    test("checks the owner of a plain source row", async () => {
+      const checks = await check(REPO, [route("source", "sentry", { ownerWorkerId: OTHER })]);
+      expect(checks).toMatchObject([{ status: "warn" }]);
+      expect(checks[0]!.detail).toContain(`served by worker "${OTHER}"`);
     });
 
     test("names the worker that owns the route and suggests --takeover", async () => {
@@ -206,11 +219,54 @@ describe("relay route checks", () => {
       expect(missing[0]!.hint).toContain("devintern worker connect linear");
     });
 
-    test("a plain source row is not a route for the Linear organization", async () => {
+    test("accepts a plain Linear source row only when the relay reports no app rows", async () => {
       pair({ sources: [{ source: "linear" }] });
-      const checks = await check(REPO, [route("source", "linear")]);
+      expect(await check(REPO, [route("source", "linear")])).toMatchObject([{ status: "ok" }]);
+      const checks = await check(REPO, [route("source", "linear"), route("linear-app", "org-2")]);
       expect(checks).toMatchObject([{ status: "fail" }]);
       expect(checks[0]!.detail).toContain('Linear organization "Acme"');
+    });
+
+    test("a Linear connection that needs reauthorization is not a token webhook", async () => {
+      await saveLinearOAuthCredential(
+        {
+          version: 1,
+          ...tokens,
+          organizationId: "org-1",
+          organizationName: "Acme",
+          appUserId: "app-1",
+          clientId: "client",
+          needsReauth: true,
+        },
+        { workspaceDir: dir },
+      );
+      pair({ sources: [{ source: "linear" }] });
+      expect(await check(REPO, [route("linear-app", "org-1")])).toEqual([]);
+      expect(await check(REPO, [])).toEqual([]);
+    });
+
+    test("a Jira connection that needs reauthorization is not a token webhook", async () => {
+      rmSync(join(dir, "credentials"), { recursive: true, force: true });
+      await saveJiraOAuthCredential(
+        {
+          version: 1,
+          ...tokens,
+          cloudId: "cloud-1",
+          siteUrl: "https://acme.atlassian.net",
+          siteName: "acme",
+          accountId: "acct",
+          accountName: "Bot",
+          clientId: "client",
+          needsReauth: true,
+        },
+        { workspaceDir: dir },
+      );
+      pair({ sources: [{ source: "jira" }] });
+      expect(await check(REPO, [route("jira-app", "cloud-1")])).toEqual([]);
+      expect(await check(REPO, [])).toEqual([]);
+      // Another team's token webhook is still checked.
+      pair({ sources: [{ source: "jira", team: "growth" }] });
+      expect(await check(REPO, [])).toMatchObject([{ status: "fail" }]);
     });
 
     test("warns instead when the Linear organization is polled", async () => {
@@ -255,6 +311,9 @@ repo = "web"
       expect(missing[0]!.detail).toContain('Jira site "acme" (team platform)');
       expect(missing[0]!.hint).toContain("connect jira --team");
       expect(await check(toml, [route("source", "jira", { team: "platform" })])).toMatchObject([
+        { status: "ok" },
+      ]);
+      expect(await check(toml, [route("source", "jira", { team: "growth" })])).toMatchObject([
         { status: "warn", detail: expect.stringContaining("the relay has no route for it") },
       ]);
     });
