@@ -25,6 +25,8 @@ import type { PendingSentryAuthorization, SentryRelayDeps } from "../relay/sentr
 import { connectWorkerIdentity } from "../relay/connect-worker";
 import { SENTRY_INTEGRATION_UNAVAILABLE_CODE } from "../relay/sentry-integration-availability";
 import { claimSentryInstall, exchangeSentryAuthorization } from "../relay/sentry-oauth-token";
+import type { SentryExchangeResult } from "../relay/sentry-oauth-token";
+import { recordSentryRegistration } from "../relay/sentry-register";
 import { ensureRelayToken } from "../relay/state";
 import { verifySentryInstallation } from "./sentry-integration-api";
 
@@ -51,6 +53,13 @@ export interface SentryAuthorizeOptions {
   /** Opens the install page (tests); defaults to the system browser when there is one. */
   openUrl?: (url: string) => Promise<void>;
   pollIntervalMs?: number;
+}
+
+/** An installation this run can use. */
+export interface AuthorizedSentry {
+  installation: SentryInstallation;
+  /** The relay bound the installation during this run's exchange. */
+  registered: boolean;
 }
 
 export type SentryAuthorizationOutcome =
@@ -81,29 +90,44 @@ function savedInstallation(options: SentryAuthorizeOptions): SentryInstallation 
   return others.length === 0 && !only?.needsReauth ? only : undefined;
 }
 
+/** False when the relay did not register, or it cannot be recorded: the caller registers. */
+function recordExchangeRegistration(
+  exchange: SentryExchangeResult,
+  options: SentryAuthorizeOptions,
+): boolean {
+  if (!exchange.registrations) return false;
+  try {
+    recordSentryRegistration(exchange.registrations, options.workspaceDir);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Save the tokens at once: the relay hands them out only once. */
 async function saveInstallation(
-  installation: SentryInstallation,
+  exchange: SentryExchangeResult,
   options: SentryAuthorizeOptions,
-): Promise<SentryInstallation> {
+): Promise<AuthorizedSentry> {
+  const { installation } = exchange;
   await saveSentryInstallation(options.workspaceDir, installation);
   await verifySentryInstallation(installation, options.fetchImpl);
   options.log(
     `✅ Sentry integration authorized for "${installation.orgSlug}"; tokens stored in ` +
       `${sentryCredentialPath(options.workspaceDir)} (mode 0600).`,
   );
-  return installation;
+  return { installation, registered: recordExchangeRegistration(exchange, options) };
 }
 
 async function redeemClaim(
   claimCode: string,
   relay: SentryRelayDeps,
   options: SentryAuthorizeOptions,
-): Promise<SentryInstallation | SentryFailure> {
-  let installation: SentryInstallation;
+): Promise<AuthorizedSentry | SentryFailure> {
+  let exchange: SentryExchangeResult;
   try {
     await claimSentryInstall(claimCode, relay);
-    installation = await exchangeSentryAuthorization({ claimCode }, relay);
+    exchange = await exchangeSentryAuthorization({ claimCode }, relay);
   } catch (error) {
     const code =
       error instanceof SentryTokenError && error.code === SENTRY_INTEGRATION_UNAVAILABLE_CODE
@@ -111,7 +135,7 @@ async function redeemClaim(
         : "sentry_claim_failed";
     return sentryFailure(code, `${(error as Error).message}.`);
   }
-  return saveInstallation(installation, options);
+  return saveInstallation(exchange, options);
 }
 
 /** A refusal that retrying the same authorization cannot get past. */
@@ -130,10 +154,10 @@ async function exchangeApproved(
   pending: PendingSentryAuthorization,
   relay: SentryRelayDeps,
   options: SentryAuthorizeOptions,
-): Promise<SentryInstallation | SentryFailure> {
-  let installation: SentryInstallation;
+): Promise<AuthorizedSentry | SentryFailure> {
+  let exchange: SentryExchangeResult;
   try {
-    installation = await exchangeSentryAuthorization(
+    exchange = await exchangeSentryAuthorization(
       { state: pending.state },
       { ...relay, takeover: relay.takeover || pending.takeover },
     );
@@ -146,7 +170,7 @@ async function exchangeApproved(
         (final ? "" : " The approval is kept; finish with `--status`."),
     );
   }
-  const saved = await saveInstallation(installation, options);
+  const saved = await saveInstallation(exchange, options);
   clearPendingSentryAuthorization(options.workspaceDir, pending.state);
   return saved;
 }
@@ -169,7 +193,7 @@ function ended(
 async function resumeAuthorization(
   relay: SentryRelayDeps,
   options: SentryAuthorizeOptions,
-): Promise<SentryInstallation | SentryAuthorizationOutcome> {
+): Promise<AuthorizedSentry | SentryAuthorizationOutcome> {
   const pending = loadPendingSentryAuthorization(options.workspaceDir);
   if (!pending || pending.relayUrl !== relay.relayUrl) {
     return sentryFailure(
@@ -193,7 +217,7 @@ async function waitForApproval(
   pending: PendingSentryAuthorization,
   relay: SentryRelayDeps,
   options: SentryAuthorizeOptions,
-): Promise<SentryInstallation | SentryFailure> {
+): Promise<AuthorizedSentry | SentryFailure> {
   options.log("Install the DevIntern integration in Sentry, then confirm on the DevIntern page:");
   options.log(`   ${pending.authorizeUrl}`);
   if (options.openUrl || canOpenBrowser()) {
@@ -212,7 +236,7 @@ async function waitForApproval(
 async function startOrClaim(
   relay: SentryRelayDeps,
   options: SentryAuthorizeOptions,
-): Promise<SentryInstallation | SentryAuthorizationOutcome> {
+): Promise<AuthorizedSentry | SentryAuthorizationOutcome> {
   if (options.resume) return resumeAuthorization(relay, options);
   let claim = options.claim?.trim();
   const prompt = options.noWait ? undefined : options.prompt;
@@ -238,7 +262,7 @@ async function startOrClaim(
 /** Reuse a saved installation, or walk through authorizing one. */
 export async function authorizeSentry(
   options: SentryAuthorizeOptions,
-): Promise<SentryInstallation | SentryAuthorizationOutcome> {
+): Promise<AuthorizedSentry | SentryAuthorizationOutcome> {
   const { workspaceDir, fetchImpl } = options;
   // `--status` with nothing waiting: an earlier run already exchanged the approval,
   // then stopped on something else (such as a missing `--repo`).
@@ -247,7 +271,7 @@ export async function authorizeSentry(
     const saved = savedInstallation(options);
     if (saved) {
       options.log(`   Using the Sentry integration installed in "${saved.orgSlug}".`);
-      return saved;
+      return { installation: saved, registered: false };
     }
   }
   let accessToken: string;
