@@ -8,13 +8,20 @@ import { githubCredentialRow } from "./worker-init-query-failure";
 import { withTimeout } from "./worker-init-run";
 import { trackerDisplayName } from "./worker-init-tracker";
 
-/** Linear without an API key, or Jira without a token: an OAuth connection, or none yet. */
+/** Linear without an API key, or Jira or GitHub without a token: an OAuth connection, or none yet. */
 export function usesStoredAuth(plan: Plan): boolean {
+  if (plan.tracker === "github") return !plan.credentialEnv.GITHUB_TOKEN;
   if (plan.tracker === "jira") {
     return !plan.credentialEnv.JIRA_API_TOKEN && !plan.credentialEnv.JIRA_EMAIL;
   }
   return plan.tracker === "linear" && !plan.credentialEnv.LINEAR_API_KEY;
 }
+
+const STORED_AUTH_MESSAGES: Record<string, string> = {
+  github: "no GITHUB_TOKEN: the Tracker credentials check covers the GitHub sign-in",
+  jira: "no JIRA_API_TOKEN: the Tracker credentials check covers the Jira connection",
+  linear: "no LINEAR_API_KEY: the Tracker credentials check covers the Linear connection",
+};
 
 /** Probe the tracker credentials the way the wizard does. */
 export async function flagsCredentialCheck(
@@ -29,10 +36,7 @@ export async function flagsCredentialCheck(
     return {
       ...base,
       status: "skipped",
-      message:
-        plan.tracker === "jira"
-          ? "no JIRA_API_TOKEN: the Tracker credentials check covers the Jira connection"
-          : "no LINEAR_API_KEY: the Tracker credentials check covers the Linear connection",
+      message: STORED_AUTH_MESSAGES[plan.tracker] ?? "",
     };
   }
   if (plan.tracker === "markdown") {

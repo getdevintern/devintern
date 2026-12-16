@@ -479,7 +479,9 @@ export function blockerNextSteps(
   // Connecting Linear, Jira, or Sentry goes through the relay, so signing in comes first.
   if (steps.some((step) => step.id === "sign-in")) {
     const needsSignIn = (step: NextStep) =>
-      ["linear_authorize", "jira_authorize", "sentry_authorize"].includes(step.id);
+      ["github_authorize", "linear_authorize", "jira_authorize", "sentry_authorize"].includes(
+        step.id,
+      );
     return [...steps.filter((step) => !needsSignIn(step)), ...steps.filter(needsSignIn)];
   }
   return steps;
@@ -515,10 +517,8 @@ export function setupStateFor(
     const left = [
       ...(actions.some((check) => check.id === "entitlement") ? ["signing in"] : []),
       ...actions
-        .filter((check) => check.id === "credentials")
-        .map((check) =>
-          check.nextStep?.id === "jira_authorize" ? "connecting Jira" : "connecting Linear",
-        )
+        .filter((check) => check.id === "credentials" || check.id === "github-credential")
+        .map((check) => connectingLabel(check.nextStep?.id))
         .slice(0, 1),
     ];
     return {
@@ -553,6 +553,12 @@ export function setupStateFor(
     setup: "ready",
     summary: `every check passed${withWarnings}; start the worker (background service) to finish setup.`,
   };
+}
+
+/** What an open authorize step is called in the summary line. */
+function connectingLabel(stepId: string | undefined): string {
+  if (stepId === "github_authorize") return "connecting GitHub";
+  return stepId === "jira_authorize" ? "connecting Jira" : "connecting Linear";
 }
 
 /** `schema` value of the `worker doctor --json` document. Bump `version` on breaking changes. */

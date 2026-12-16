@@ -68,6 +68,8 @@ import { DEFAULT_MARKDOWN_TASKS_DIR, createMarkdownTasksDir } from "./markdown-t
 import type { GitHubCliToken } from "./github-cli-token";
 import { askLinearTeamKey, chooseLinearCredential } from "./linear-credential-prompt";
 import type { LinearWizardConnect } from "./linear-credential-prompt";
+import { askGitHubCredential } from "./github-credential-prompt";
+import type { GitHubWizardConnect } from "./github-credential-prompt";
 import { askJiraCredential } from "./jira-credential-prompt";
 import type { JiraWizardConnect } from "./jira-credential-prompt";
 import { TRACKER_CAPABILITIES } from "../trackers/capabilities";
@@ -513,6 +515,7 @@ async function collectTrackerCredentials(options: {
   envLabel?: string;
   linear?: LinearWizardConnect;
   jira?: JiraWizardConnect;
+  github?: GitHubWizardConnect;
 }): Promise<void> {
   const { trackerId, values, reusedExisting, linear, jira } = options;
   const { prompt, promptSecret, log, probe, readGh } = options.io;
@@ -530,6 +533,16 @@ async function collectTrackerCredentials(options: {
     !reusedExisting &&
     jira &&
     (await askJiraCredential(jira, { prompt, promptSecret, log }, options.steps, values))
+  ) {
+    return;
+  }
+
+  const { github } = options;
+  if (
+    trackerId === "github" &&
+    !reusedExisting &&
+    github &&
+    (await askGitHubCredential(github, options.io, options.steps, values, options.stepDefaults))
   ) {
     return;
   }
@@ -614,6 +627,8 @@ export async function runTrackerSetup(
     linear?: LinearWizardConnect;
     /** Offer "Connect with Atlassian" for Jira Cloud before the API token prompts (`worker init`). */
     jira?: JiraWizardConnect;
+    /** Offer "Sign in with GitHub" before the GitHub tracker's token prompt (`worker init`). */
+    github?: GitHubWizardConnect;
   },
 ): Promise<{
   trackerId: string;
@@ -730,6 +745,7 @@ export async function runTrackerSetup(
     envLabel: options.envLabel,
     linear: options.linear,
     jira: options.jira,
+    github: options.github,
   });
 
   // Optional PR-integration token when the tracker itself is not GitHub.

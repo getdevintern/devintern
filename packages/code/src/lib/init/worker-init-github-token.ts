@@ -15,6 +15,7 @@ import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 import { describeGitHubCliToken, readGitHubCliToken } from "./github-cli-token";
 import type { GitHubCliToken } from "./github-cli-token";
 import { GITHUB_PR_TOKEN_STEP, TRACKER_SETUP } from "./scaffold";
+import { githubWizardConnect } from "./worker-init-github-signin";
 import { nonGitHubTokenStep, saveEnvToken } from "./worker-init-code-host-token";
 import type { LogFn } from "./worker-init-policy";
 import type { PromptRun, SetupRun } from "./worker-init-run";
@@ -56,6 +57,7 @@ export async function githubTokenStep(run: SetupRun): Promise<boolean> {
   // step returns early for an existing workspace whose `.env` has TASK_TRACKER.
   const githubTracker = run.trackerType === "github";
   if (!githubTracker) logGitHubPrTokenIntro(run.log);
+  if (run.deps.githubSignIn && (await githubWizardConnect(run)()) === "oauth") return true;
   const repoSlug = await githubSlugForWorkspace(run);
 
   let token: GitHubCliToken | null;

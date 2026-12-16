@@ -67,6 +67,7 @@ import { recordRepoDefaultBranch } from "./worker-init-branch";
 import { errorMessage } from "./worker-init-fs";
 import { jiraWizardConnect } from "./worker-init-jira";
 import { linearWizardConnect } from "./worker-init-linear";
+import { githubWizardConnect } from "./worker-init-github-signin";
 import { githubTokenStep } from "./worker-init-github-token";
 import { hostStep, withoutRepeatedHostFailures } from "./worker-init-host";
 import { defaultDevinternLabelOps } from "./worker-init-label";
@@ -296,6 +297,7 @@ async function trackerStep(run: SetupRun): Promise<boolean> {
         ...(run.deps.tryMode ? { tryMode: tryModeOffer(run) } : {}),
         linear: linearWizardConnect(run),
         jira: jiraWizardConnect(run),
+        ...(run.deps.githubSignIn ? { github: githubWizardConnect(run) } : {}),
       });
   if (!trackerType) {
     run.log("❌ Tracker setup did not finish. Re-run `devintern worker init`.");
@@ -414,6 +416,7 @@ async function queryStep(run: SetupRun): Promise<StepResult> {
       probe: run.deps.probe ?? defaultProbe,
       githubCliToken,
       ...(run.deps.probeTimeoutMs ? { probeTimeoutMs: run.deps.probeTimeoutMs } : {}),
+      ...(run.deps.githubOAuthSupport ? { githubOAuthSupport: run.deps.githubOAuthSupport } : {}),
     });
     if (!planned.ok) return failFlags(run, planned);
     run.plan = planned.plan;
@@ -977,7 +980,10 @@ export function readinessBlockers(
       .map((check) => ({
         text: `${check.label}: ${check.hint ? humanText(check.hint) : (check.detail ?? "see the check above")}`,
         action: check.status === "action",
-        ...(check.status === "action" && check.id === "credentials" ? { linear: true } : {}),
+        ...(check.status === "action" &&
+        (check.id === "credentials" || check.id === "github-credential")
+          ? { linear: true }
+          : {}),
       }));
   }
   if (licenseFailure) {

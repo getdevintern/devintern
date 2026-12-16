@@ -15,4 +15,5 @@ export const GUARD_FILES = [
   "guard-workspace-dir.ts",
   "guard-sentry.ts",
   "guard-worker-env.ts",
+  "guard-relay-capabilities.ts",
 ] as const;

@@ -38,6 +38,7 @@ import { linearWizardConnect } from "./worker-init-linear";
 import type { LogFn, PromptFn } from "./worker-init-policy";
 import type { PromptRun } from "./worker-init-run";
 import { runTrackerSetup, updateTrackerCredentials } from "./wizard";
+import type { GitHubWizardConnect } from "./github-credential-prompt";
 
 /** How often one wizard run may go back from the query step to the tracker step. */
 export const MAX_TRACKER_REVISITS = 3;
@@ -332,7 +333,12 @@ function hasWorkspaceCredentials(tracker: string, shared: Record<string, string>
   const has = (key: string) => Boolean(shared[key] || process.env[key]);
   if (tracker === "linear") return true;
   if (tracker === "jira" && !has("JIRA_API_TOKEN") && !has("JIRA_EMAIL")) return true;
-  return trackerRequiredEnv(tracker).every(has);
+  const missing = withoutOAuthSatisfiedKeys(
+    tracker,
+    trackerRequiredEnv(tracker).filter((key) => !has(key)),
+    { DEVINTERN_WORKSPACE_DIR: resolveWorkspaceDir() },
+  );
+  return missing.length === 0;
 }
 
 /**
@@ -369,9 +375,11 @@ export async function defaultEnsureTracker(
     linear?: LinearWizardConnect;
     /** Offer "Connect with Atlassian" when the tracker is Jira Cloud. */
     jira?: JiraWizardConnect;
+    /** Offer "Sign in with GitHub" when the tracker is GitHub Issues. */
+    github?: GitHubWizardConnect;
   } = {},
 ): Promise<string | null> {
-  const { githubCliToken, tryMode, linear, jira } = options;
+  const { githubCliToken, tryMode, linear, jira, github } = options;
   const saved = async (tracker: string): Promise<string> => {
     await ensureSavedCredential(tracker, { cwd, prompt, promptSecret, log }, { linear, jira });
     return tracker;
@@ -422,6 +430,7 @@ export async function defaultEnsureTracker(
     ...(tryMode ? { tryMode: { folder: tryMode.folder } } : {}),
     ...(linear ? { linear } : {}),
     ...(jira ? { jira } : {}),
+    ...(github ? { github } : {}),
     writeEnv: async (envContent) => {
       mergeIntoSharedEnv(sharedEnvPath, envContent, log);
       return sharedEnvPath;

@@ -27,10 +27,16 @@ Options:
   --json               Print one JSON document on stdout (text goes to stderr)
   -h, --help           Display this help message
 
-GitHub without waiting for the browser:
-  --no-wait            Print the App install URL, record the pairing, and exit 0
-  --status             Check the recorded pairing once and finish registration
-                       when it is complete (alias: --resume)
+GitHub (App pairing, then "Sign in with GitHub" unless GITHUB_TOKEN is set; pull
+requests, comments and commits appear as the GitHub account that approves):
+  --no-wait            Print the App install URL, record the pairing, and exit 0.
+                       Already paired: print the sign-in URL and exit 2
+  --status             Check the recorded pairing or sign-in once and finish it
+                       when it is complete (alias: --resume). Exits 2 when the
+                       pairing just finished and the sign-in still needs approval
+  --pat                Skip the sign-in and use a personal access token
+  --reauthorize        Sign in again, for example as another GitHub account
+  --team <name>        Store the sign-in for one team
 
 Linear (OAuth by default; a workspace admin approves it):
   --no-wait            Print the authorize URL, record it, and exit 2

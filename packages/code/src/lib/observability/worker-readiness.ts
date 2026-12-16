@@ -78,6 +78,7 @@ import type { CiPermissionDoctorDeps } from "./ci-permission-readiness";
 import { probePullRequestAccess } from "./repo-pr-probe";
 import type { PrProbeOutcome } from "./repo-pr-probe";
 import { gitPushDryRun, readRepoPermissions } from "./repo-push-probe";
+import { githubCredentialChecks } from "./github-credential-check";
 import { repoFailureHint } from "./github-token-readiness";
 import type { PushProbeOutcome } from "./repo-push-probe";
 import { githubTokenEnv } from "../code-host/github/auth";
@@ -126,6 +127,8 @@ export interface WorkerDoctorDeps extends CiPermissionDoctorDeps {
   checkGitIdentity?: (input: GitIdentityCheckInput) => Promise<ReadinessCheck>;
   /** True when the TCP port is already bound on the dashboard host. */
   isPortInUse?: (port: number) => Promise<boolean>;
+  /** Whether the relay offers "Sign in with GitHub"; defaults to asking it. */
+  githubOAuthSupport?: (relayUrl: string) => Promise<"yes" | "no" | "unknown">;
   /** `GET /v1/status` behind the Relay routes check (one call per run). */
   fetchRelayStatus?: FetchRelayStatus;
   /** Timeout for each query/repository probe. */
@@ -770,7 +773,17 @@ async function collectConfigScopedChecks(
     }
   }
 
-  // 4a. CI status access (auto-merge / CI fixes only)
+  // 4a. Which GitHub credential the worker uses (after the probes, which may refresh it)
+  const trackerWaits = [...unconnected].some((source) => source.tracker === "github");
+  checks.push(
+    ...(await githubCredentialChecks(config, {
+      ...ctx,
+      trackerWaits,
+      githubOAuthSupport: deps.githubOAuthSupport,
+    })),
+  );
+
+  // 4b. CI status access (auto-merge / CI fixes only)
   if (!isAutomationsOnly(config)) {
     checks.push(...(await ciPermissionChecks({ config, workspaceDir, offline, timeoutMs, deps })));
   }
