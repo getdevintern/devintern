@@ -736,6 +736,28 @@ describe("buildBugfixTaskMarkdown", () => {
     expect(md).toContain("successful no-op");
   });
 
+  test.each([
+    ["fresh", undefined],
+    ["regressed", Date.parse("2026-12-16T12:00:00Z")],
+  ])("tells the agent not to turn the crash into a silent fallback: %s issue", (_, regressedAt) => {
+    const client = new SentryClient({ authToken: "t", organization: "acme" });
+    const md = client.buildTaskMarkdown(issue(), regressedAt);
+    const task = md.slice(md.indexOf("\n## Task\n")).replace(/\s+/g, " ");
+    const rootCause = task.indexOf("Reproduce the root cause");
+    const closingKeyword = task.indexOf("do not put a closing keyword");
+    expect(rootCause).toBeGreaterThan(-1);
+    for (const guidance of [
+      "Fix the cause, not the symptom.",
+      "Do not catch and ignore the error, return a default or empty value, or skip the failing step",
+      "validate where it enters and reject it with a clear, specific error",
+      "replace the crash, not the failure.",
+      "raise the explicit error and say in your summary what a person should decide.",
+    ]) {
+      expect(task.indexOf(guidance)).toBeGreaterThan(rootCause);
+      expect(task.indexOf(guidance)).toBeLessThan(closingKeyword);
+    }
+  });
+
   test("the heading, which becomes the PR title, carries the issue", () => {
     const client = new SentryClient({ authToken: "t", organization: "acme" });
     const md = client.buildTaskMarkdown(
