@@ -18,6 +18,8 @@ export const RUN_OUTCOME_FILE_ENV = "DEVINTERN_RUN_OUTCOME_FILE";
 
 /** Bound on the reason read back from the hint file. */
 const MAX_REASON_LENGTH = 500;
+/** Bound on the PR URL read back from the hint file. */
+const MAX_PR_URL_LENGTH = 2_000;
 
 const TERMINAL_STATUSES: ReadonlySet<string> = new Set([
   "succeeded",
@@ -31,6 +33,21 @@ const TERMINAL_STATUSES: ReadonlySet<string> = new Set([
 export interface RunOutcomeHint {
   status: Exclude<RunStatus, "in_progress">;
   reason?: string;
+  /** Web URL of the pull/merge request the run opened or updated. */
+  prUrl?: string;
+}
+
+/** A single http(s) URL of sane length, else undefined. */
+function parsePrUrl(value: unknown): string | undefined {
+  if (typeof value !== "string" || value.length > MAX_PR_URL_LENGTH || /\s/.test(value)) {
+    return undefined;
+  }
+  try {
+    const { protocol } = new URL(value);
+    return protocol === "https:" || protocol === "http:" ? value : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Best-effort: write the recorded status when the parent asked for it. */
@@ -57,13 +74,23 @@ export function readRunOutcomeHint(path: string | undefined): RunOutcomeHint | u
     return undefined;
   }
   if (typeof parsed !== "object" || parsed === null) return undefined;
-  const { status, reason } = parsed as { status?: unknown; reason?: unknown };
+  const {
+    status,
+    reason,
+    prUrl: rawPrUrl,
+  } = parsed as {
+    status?: unknown;
+    reason?: unknown;
+    prUrl?: unknown;
+  };
+  const prUrl = parsePrUrl(rawPrUrl);
   if (typeof status !== "string" || !TERMINAL_STATUSES.has(status)) return undefined;
   return {
     status: status as RunOutcomeHint["status"],
     ...(typeof reason === "string" && reason.trim()
       ? { reason: reason.trim().slice(0, MAX_REASON_LENGTH) }
       : {}),
+    ...(prUrl ? { prUrl } : {}),
   };
 }
 

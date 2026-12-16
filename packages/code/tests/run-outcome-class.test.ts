@@ -23,12 +23,14 @@ import { baseSyncFailure } from "../src/lib/acquirers/review-polling";
 import {
   RunStore,
   beginRun,
+  recordRunPr,
   endRun,
   getActiveRunContext,
   noteRunFailure,
   pendingRunFailure,
 } from "../src/lib/state/run-recorder";
 import { resolveQueueDbPath } from "../src/lib/state/webhook-queue";
+import { readRunOutcomeHint, RUN_OUTCOME_FILE_ENV } from "../src/lib/worker/run-outcome-protocol";
 import { composeOutcomeReason, finishTaskRun } from "../src/lib/state/task-run";
 import { deliveryDispositionFailure } from "../src/lib/agent/implementation-outcome";
 import { preservedWorkStatus } from "../src/lib/task/preserve-work";
@@ -306,6 +308,28 @@ describe("classifying the current run", () => {
     });
     // Cleared for the next run.
     expect(pendingRunFailure()).toBeUndefined();
+  });
+
+  test("the outcome hint carries the run's PR URL, and not into the next run", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "run-outcome-hint-"));
+    const path = join(dir, "outcome.json");
+    const previous = process.env[RUN_OUTCOME_FILE_ENV];
+    process.env[RUN_OUTCOME_FILE_ENV] = path;
+    try {
+      const url = "https://github.com/acme/app/pull/2";
+      beginRun({ origin: "task", taskKey: "C-PR" });
+      recordRunPr({ url });
+      await finishTaskRun("succeeded");
+      expect(readRunOutcomeHint(path)?.prUrl).toBe(url);
+
+      beginRun({ origin: "task", taskKey: "C-NO-PR" });
+      await finishTaskRun("succeeded");
+      expect(readRunOutcomeHint(path)).toEqual({ status: "succeeded" });
+    } finally {
+      if (previous === undefined) delete process.env[RUN_OUTCOME_FILE_ENV];
+      else process.env[RUN_OUTCOME_FILE_ENV] = previous;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("a default without a cause keeps the caller's (prefix-bearing) reason", () => {

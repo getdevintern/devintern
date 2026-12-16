@@ -193,12 +193,12 @@ export async function buildErrorMonitorAcquirers(
       provider,
       statusStore,
       verbose,
-      executeTask: async (issue, markdown) => {
+      executeTask: async (issue, markdown, onOutcome) => {
         mkdirSync(errorTaskDir, { recursive: true });
         const safeId = `${source.id}-${issue.displayId}`.replace(/[^a-zA-Z0-9._-]+/g, "-");
         const taskFile = join(errorTaskDir, `${safeId}.md`);
         writeFileSync(taskFile, markdown);
-        return execute(taskFile, { key: issue.externalId, labels: [], components: [] });
+        return execute(taskFile, { key: issue.externalId, labels: [], components: [] }, onOutcome);
       },
     });
     acquirers.push(acquirer);

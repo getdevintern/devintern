@@ -8,6 +8,7 @@
  */
 
 import type { TaskExecutionResult } from "./task-polling";
+import type { RunOutcomeHint } from "../worker/run-outcome-protocol";
 import type { WebhookQueue } from "../state/webhook-queue";
 import type { Acquirer } from "../../worker";
 import type { ErrorMonitorConfig } from "../workspace/config";
@@ -76,8 +77,11 @@ export interface ErrorMonitorProvider<TIssue extends ErrorMonitorIssue> {
   fetchIssues(): Promise<TIssue[]>;
   validateIssue(issue: TIssue): IssueValidity;
   buildTaskMarkdown(issue: TIssue): string;
-  /** Optionally leave provider-native feedback after a terminal automation run. */
-  reportAction?(issue: TIssue, succeeded: boolean): Promise<void>;
+  /**
+   * Optionally leave provider-native feedback after a terminal automation run.
+   * `prUrl` is set when a successful run opened or updated a pull request.
+   */
+  reportAction?(issue: TIssue, succeeded: boolean, prUrl?: string): Promise<void>;
 }
 
 export interface ErrorMonitorAcquirerOptions<TIssue extends ErrorMonitorIssue> {
@@ -85,7 +89,11 @@ export interface ErrorMonitorAcquirerOptions<TIssue extends ErrorMonitorIssue> {
   intervalSeconds: number;
   queue: WebhookQueue;
   provider: ErrorMonitorProvider<TIssue>;
-  executeTask: (issue: TIssue, markdown: string) => Promise<TaskExecutionResult>;
+  executeTask: (
+    issue: TIssue,
+    markdown: string,
+    onOutcome: (outcome: RunOutcomeHint) => void,
+  ) => Promise<TaskExecutionResult>;
   minOccurrences?: number;
   maxIssuesPerTick?: number;
   commentOnAction?: boolean;
@@ -295,7 +303,16 @@ export class ErrorMonitorAcquirer<TIssue extends ErrorMonitorIssue> implements A
           `\n📌 [${this.name}] ${projectLabel}${issue.displayId} picked up ` +
             `(${issue.occurrenceCount} occurrences): ${issue.title}`,
         );
-        const result = await this.options.executeTask(issue, provider.buildTaskMarkdown(issue));
+        // A clean exit can still be an escalated or failed run; only a
+        // succeeded one may announce its PR as the fix.
+        let prUrl: string | undefined;
+        const result = await this.options.executeTask(
+          issue,
+          provider.buildTaskMarkdown(issue),
+          (outcome) => {
+            prUrl = outcome.status === "succeeded" ? outcome.prUrl : undefined;
+          },
+        );
         if (result === "deferred") {
           queue.unmarkProcessed(dedupeSource, issue.externalId);
           console.log(`⏳ [${this.name}] ${issue.displayId} deferred; it will be retried`);
@@ -311,7 +328,7 @@ export class ErrorMonitorAcquirer<TIssue extends ErrorMonitorIssue> implements A
           );
           continue;
         }
-        await this.reportAction(issue, result === true);
+        await this.reportAction(issue, result === true, result === true ? prUrl : undefined);
         console.log(
           result
             ? `✅ [${this.name}] fix for ${issue.displayId} completed`
@@ -560,12 +577,12 @@ export class ErrorMonitorAcquirer<TIssue extends ErrorMonitorIssue> implements A
     return (this.options.now ?? Date.now)();
   }
 
-  private async reportAction(issue: TIssue, succeeded: boolean): Promise<void> {
+  private async reportAction(issue: TIssue, succeeded: boolean, prUrl?: string): Promise<void> {
     const { provider, commentOnAction } = this.options;
     if (!commentOnAction || !provider.reportAction) return;
 
     try {
-      await provider.reportAction(issue, succeeded);
+      await provider.reportAction(issue, succeeded, prUrl);
     } catch (error) {
       console.warn(
         `⚠️  [${this.name}] could not comment on ${issue.displayId}: ${(error as Error).message}`,
