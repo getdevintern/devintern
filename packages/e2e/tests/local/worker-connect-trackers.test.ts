@@ -1,5 +1,6 @@
 /**
- * `devintern worker connect trello|asana|azure-devops`, fully offline.
+ * `devintern worker connect trello|asana|azure-devops`, `linear --api-key`, and
+ * `jira --api-token`, fully offline.
  *
  * The built CLI runs against a temp workspace from `worker scaffold` with a
  * stored sign-in session. The relay (`FakeRelay`), Supabase auth, and each
@@ -29,6 +30,9 @@ import type { RecordingProxy } from "../../helpers/recording-proxy";
 import { relayStatePath } from "../../helpers/relay-state";
 import { FakeAsanaTracker } from "../../providers/fake-asana";
 import { FakeAzureDevOpsTracker } from "../../providers/fake-azure-devops";
+import { FakeLinearTracker } from "../../providers/fake-linear";
+import type { FakeLinearWebhookFailure } from "../../providers/fake-linear-webhooks";
+import { linearAuthenticationError } from "../../providers/fake-auth";
 import { FakeSupabaseAuth, fakeAccessToken } from "../../providers/fake-supabase-auth";
 import { FakeTrelloTracker } from "../../providers/fake-trello";
 
@@ -450,5 +454,250 @@ cliTest(
       fixture.expectContained(result);
     });
   },
+  60_000,
+);
+
+/** A Linear fake that only accepts its own per-run API key. */
+function linearTracker() {
+  const apiKey = `lin_api_e2e/${crypto.randomUUID()}+=`;
+  const fake = new FakeLinearTracker({ apiKey });
+  return {
+    apiKey,
+    fake,
+    env: fake.environment(),
+    // The generated webhook secret is added once a run has produced it.
+    secrets: [apiKey],
+    unexpectedRequests: fake.unexpectedOperations,
+    stop: () => fake.stop(),
+  };
+}
+
+type LinearTracker = ReturnType<typeof linearTracker>;
+
+async function withLinearFixture(
+  body: (fixture: ConnectFixture, tracker: LinearTracker) => Promise<void>,
+): Promise<void> {
+  const tracker = linearTracker();
+  // Linear has its own cases below instead of an entry in TRACKERS.
+  await withFixture(
+    {
+      ...tracker,
+      requestCount: () => tracker.fake.operations.length,
+      expectCreated: () => "",
+      fail: () => {},
+      expectFailed: () => "",
+    },
+    (fixture) => body(fixture, tracker),
+  );
+}
+
+/**
+ * The one registered `linear` source, after checking it got a generated secret.
+ * The secret joins the values `expectContained` refuses to see leaked.
+ */
+function expectLinearSource(fixture: ConnectFixture, tracker: LinearTracker) {
+  fixture.expectConnectActions("issue-token", "register-source");
+  const { ingestUrl } = fixture.relay.sourceRegistrations[0]!;
+  expect(fixture.relay.sourceRegistrations).toEqual([
+    { source: "linear", team: null, workerId: FAKE_RELAY_WORKER_ID, ingestUrl },
+  ]);
+  const secret = fixture.relay.sourceSecret(ingestUrl) ?? "";
+  // Compared as a boolean, so a failure does not print the secret.
+  expect(/^[0-9a-f]{64}$/.test(secret)).toBe(true);
+  tracker.secrets.push(secret);
+  return { ingestUrl, secret };
+}
+
+/** The single mutation carried the expected input, the relay's secret, and the API key. */
+function expectWebhookCreate(tracker: LinearTracker, ingestUrl: string, secret: string): void {
+  expect(tracker.fake.operations).toEqual(["CreateWebhook"]);
+  expect(tracker.fake.unauthorizedRequests).toBe(0);
+  const { requests } = tracker.fake.webhooks;
+  expect(requests).toHaveLength(1);
+  const { input, authorization } = requests[0]!;
+  expect(authorization === tracker.apiKey).toBe(true);
+  const { secret: sent, ...rest } = input as Record<string, unknown>;
+  expect(sent === secret).toBe(true);
+  expect(rest).toEqual({ url: ingestUrl, allPublicTeams: true, resourceTypes: ["Issue"] });
+}
+
+function expectSingleFailureLine(result: CommandResult, line: string): void {
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr.split("\n").filter((text) => text.includes("❌"))).toEqual([line]);
+  expect(result.stderr).not.toMatch(/^\s+at /m);
+  expect(result.stdout).not.toContain("❌");
+  expect(result.stdout).not.toContain("✅");
+}
+
+cliTest(
+  "worker connect linear --api-key registers the relay source and a Linear webhook",
+  () =>
+    withLinearFixture(async (fixture, tracker) => {
+      const result = await fixture.connect("linear", "--api-key");
+
+      expect(result.exitCode, "connect linear --api-key failed").toBe(0);
+      const { ingestUrl, secret } = expectLinearSource(fixture, tracker);
+      expectWebhookCreate(tracker, ingestUrl, secret);
+      expect(result.stdout).toContain(
+        `✅ Linear webhook registered (${tracker.fake.webhooks.requests[0]!.id}); Issue events now relay instantly.\n` +
+          "   Undo in Linear: Settings > API > Webhooks.",
+      );
+      expect(fixture.storedSources()).toEqual([{ source: "linear" }]);
+      fixture.expectContained(result);
+    }),
+  60_000,
+);
+
+cliTest(
+  "worker connect linear --api-key without LINEAR_API_KEY registers no source",
+  () =>
+    withLinearFixture(async (fixture, tracker) => {
+      delete fixture.env.LINEAR_API_KEY;
+
+      const result = await fixture.connect("linear", "--api-key");
+
+      expectSingleFailureLine(
+        result,
+        "❌ LINEAR_API_KEY is required to register a Linear webhook.",
+      );
+      // Observed: the sign-in check, token mint, and worker registration run first.
+      fixture.expectConnectActions("issue-token");
+      expect(fixture.relay.registrations).toHaveLength(1);
+      expect(fixture.relay.sourceRegistrations).toEqual([]);
+      expect(tracker.fake.operations).toEqual([]);
+      expect(tracker.fake.unauthorizedRequests).toBe(0);
+      expect(fixture.storedSources()).toBeUndefined();
+      fixture.expectContained(result);
+    }),
+  60_000,
+);
+
+const LINEAR_WEBHOOK_FAILURES: Array<{ failure: FakeLinearWebhookFailure; error: string }> = [
+  { failure: "unsuccessful", error: "Linear webhook creation did not succeed" },
+  {
+    failure: "authentication-error",
+    error: "Linear GraphQL error: Authentication required, not authenticated",
+  },
+];
+
+for (const { failure, error } of LINEAR_WEBHOOK_FAILURES) {
+  cliTest(
+    `worker connect linear --api-key exits 1 on webhookCreate ${failure} and keeps the relay source`,
+    () =>
+      withLinearFixture(async (fixture, tracker) => {
+        tracker.fake.webhooks.fail(failure);
+
+        const result = await fixture.connect("linear", "--api-key");
+
+        expectSingleFailureLine(result, `❌ Linear connect failed: ${error}`);
+        const { ingestUrl, secret } = expectLinearSource(fixture, tracker);
+        expectWebhookCreate(tracker, ingestUrl, secret);
+        // Observed: the source registered before the webhook call is not rolled back.
+        expect(fixture.storedSources()).toEqual([{ source: "linear" }]);
+        fixture.expectContained(result);
+      }),
+    60_000,
+  );
+}
+
+cliTest(
+  "worker connect linear --api-key exits 1 on an HTTP 401 and keeps the relay source",
+  () =>
+    withLinearFixture(async (fixture, tracker) => {
+      const wrongKey = `lin_api_e2e_wrong/${crypto.randomUUID()}+=`;
+      tracker.secrets.push(wrongKey);
+      fixture.env.LINEAR_API_KEY = wrongKey;
+
+      const result = await fixture.connect("linear", "--api-key");
+
+      const body = await linearAuthenticationError().text();
+      expectSingleFailureLine(result, `❌ Linear connect failed: Linear API error (401): ${body}`);
+      expectLinearSource(fixture, tracker);
+      // The mutation is sent once; the fake refuses the key before reading it.
+      expect(tracker.fake.unauthorizedRequests).toBe(1);
+      expect(tracker.fake.webhooks.requests).toEqual([]);
+      expect(fixture.storedSources()).toEqual([{ source: "linear" }]);
+      fixture.expectContained(result);
+    }),
+  60_000,
+);
+
+/** `jira --api-token` talks only to the relay, so there is no tracker fake. */
+function jiraTracker(): Tracker {
+  const apiToken = `e2e-jira-token/${crypto.randomUUID()}+=`;
+  return {
+    env: {
+      JIRA_BASE_URL: "https://e2e-devintern.atlassian.net",
+      JIRA_EMAIL: "e2e@example.invalid",
+      JIRA_API_TOKEN: apiToken,
+    },
+    secrets: [apiToken, Buffer.from(`e2e@example.invalid:${apiToken}`).toString("base64")],
+    unexpectedRequests: [],
+    requestCount: () => 0,
+    expectCreated: () => "",
+    fail: () => {},
+    expectFailed: () => "",
+    stop: () => {},
+  };
+}
+
+/** No OAuth: no capability probe, no `jira-oauth-*` action, no authorize URL. */
+function expectNoJiraOAuth(fixture: ConnectFixture, result: CommandResult): void {
+  expect(fixture.relay.received).not.toContain("GET /v1/capabilities");
+  const actions = fixture.relay.connectRequests.map(({ action }) => action);
+  expect(actions.filter((action) => action?.startsWith("jira-oauth"))).toEqual([]);
+  expect(result.stdout + result.stderr).not.toMatch(/auth\.atlassian\.com|\/authorize/);
+}
+
+cliTest(
+  "worker connect jira --api-token registers the relay source and prints the ingest-URL admin steps",
+  () =>
+    withFixture(jiraTracker(), async (fixture) => {
+      const result = await fixture.connect("jira", "--api-token");
+
+      expect(result.exitCode, result.stderr).toBe(0);
+      fixture.expectConnectActions("issue-token", "register-source");
+      const { ingestUrl } = fixture.relay.sourceRegistrations[0]!;
+      expect(fixture.relay.sourceRegistrations).toEqual([
+        { source: "jira", team: null, workerId: FAKE_RELAY_WORKER_ID, ingestUrl },
+      ]);
+      expect(result.stdout).toContain(
+        [
+          "✅ Jira ingest URL registered. Jira webhooks need one-time admin setup:",
+          "",
+          "   1. Open Jira: Settings (gear) > System > WebHooks > Create a WebHook",
+          `   2. URL: ${ingestUrl}`,
+          "   3. Events: Issue - created, updated (optionally scope with a JQL filter)",
+          "   4. Save. Issue events now relay instantly.",
+          "",
+          "   Keep the URL secret; it authenticates deliveries for your account.",
+        ].join("\n"),
+      );
+      expectNoJiraOAuth(fixture, result);
+      expect(fixture.relay.ingestRequests).toEqual([]);
+      expect(fixture.storedSources()).toEqual([{ source: "jira" }]);
+      fixture.expectContained(result);
+    }),
+  60_000,
+);
+
+cliTest(
+  "worker connect jira --api-token exits 1 when the relay refuses register-source",
+  () =>
+    withFixture(jiraTracker(), async (fixture) => {
+      fixture.relay.rejectSourceRegistrations(403, "scripted refusal");
+
+      const result = await fixture.connect("jira", "--api-token");
+
+      expectSingleFailureLine(result, "❌ Jira connect failed: scripted refusal");
+      expect(fixture.relay.connectRequests).toEqual([
+        { authorized: true, status: 200, action: "issue-token" },
+        { authorized: true, status: 403, action: "register-source" },
+      ]);
+      expect(fixture.relay.sourceRegistrations).toEqual([]);
+      expectNoJiraOAuth(fixture, result);
+      expect(fixture.storedSources()).toBeUndefined();
+      fixture.expectContained(result);
+    }),
   60_000,
 );
