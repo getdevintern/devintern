@@ -155,7 +155,6 @@
       // named domain type and remove its file from this list. Never add a file
       // here to silence a newly introduced `any`.
       "files": [
-        "packages/code/src/lib/code-host/github/app-auth.ts",
         "packages/code/src/lib/code-host/github/pr-client.ts",
         "packages/code/src/lib/trackers/jira/jira-formatter.ts",
         "packages/code/src/lib/trackers/jira/jira-task-tracker-client.ts",
