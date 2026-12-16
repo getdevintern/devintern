@@ -10,14 +10,18 @@ const MAX_HEADING_LENGTH = 140;
 /**
  * Flatten provider-supplied text to one inert line. Issue titles are untrusted
  * (anyone who can trigger an error picks them), and commit messages and PR text
- * give some characters a meaning: `@name` notifies, `fixes #12` closes an
- * issue, `[skip ci]` skips checks, `<…>` and `[…](…)` render as markup.
+ * give some text a meaning: `@name` notifies, `fixes #12`, `fixes GH-12` and
+ * `fixes <issue URL>` close an issue, `[skip ci]` and `***NO_CI***` skip
+ * checks, `<…>` and `[…](…)` render as markup.
  */
 function inertLine(text: string): string {
   return text
     .replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
     .replace(/@/g, "＠")
     .replace(/#/g, "＃")
+    .replace(/\b(GH)-(?=\d)/gi, "$1\u2011")
+    .replace(/:\/\//g, "\u2236//")
+    .replace(/\*\*\*(NO_CI)\*\*\*/gi, "＊＊＊$1＊＊＊")
     .replace(/\[/g, "(")
     .replace(/\]/g, ")")
     .replace(/</g, "‹")
