@@ -26,6 +26,8 @@ import {
 
 import { runWorkerConnectCommand } from "../src/lib/init/worker-connect";
 import type { WorkerConnectCommandDeps } from "../src/lib/init/worker-connect";
+import { defaultSampleTicketOps, offerFirstTask } from "../src/lib/init/worker-init-first-task";
+import { defaultDevinternLabelOps } from "../src/lib/init/worker-init-label";
 import { githubTokenStep } from "../src/lib/init/worker-init-github-token";
 import { reconfigureTracker } from "../src/lib/init/worker-init-tracker";
 import {
@@ -556,6 +558,8 @@ describe("worker init --non-interactive with GitHub Issues and no token", () => 
       origin?: string;
       githubCliToken?: () => { token: string } | null;
       checkRepoAccess?: () => Promise<{ ok: true } | { ok: false; reason: string }>;
+      /** Pass `--create-label`, with the real label operations. */
+      createLabel?: boolean;
     } = {},
   ) {
     const repoDir = join(workspaceDir, "checkout");
@@ -572,6 +576,7 @@ describe("worker init --non-interactive with GitHub Issues and no token", () => 
         repoFromCwd: true,
         yes: true,
         json: true,
+        createLabel: options.createLabel,
       } as Parameters<typeof runNonInteractiveWorkerInit>[0],
       {
         cwd: repoDir,
@@ -579,7 +584,7 @@ describe("worker init --non-interactive with GitHub Issues and no token", () => 
         githubCliToken: (options.githubCliToken ?? (() => null)) as () => null,
         githubOAuthSupport: async () => support,
         probe: async () => {},
-        devinternLabelOps: () => undefined,
+        devinternLabelOps: options.createLabel ? defaultDevinternLabelOps : () => undefined,
         doctor: {
           githubOAuthSupport: async () => support,
           dryRunQuery: async () => 0,
@@ -594,6 +599,41 @@ describe("worker init --non-interactive with GitHub Issues and no token", () => 
       },
     );
   }
+
+  test("--create-label creates the label with a stored sign-in", async () => {
+    await saveGitHubOAuthCredential(
+      {
+        version: 1,
+        clientId: "Iv1.test",
+        accessToken: "ghu_stored",
+        refreshToken: "ghr_stored",
+        expiresAt: Date.now() + 8 * 3600_000,
+        login: "octocat",
+        userId: 583231,
+      },
+      { workspaceDir: join(workspaceDir, "init-workspace") },
+    );
+    const posts: (string | null)[] = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const request =
+        input instanceof Request ? new Request(input, init) : new Request(String(input), init);
+      if (!request.url.startsWith("https://api.github.com/repos/acme/api/labels")) {
+        return originalFetch(input, init);
+      }
+      if (request.method !== "POST") return Response.json({}, { status: 404 });
+      posts.push(request.headers.get("authorization"));
+      return Response.json({ name: "devintern" }, { status: 201 });
+    }) as typeof fetch;
+    try {
+      const report = await init("yes", { createLabel: true });
+      expect(report.labelCreated).toBe(true);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).toContain("ghu_stored");
+  });
 
   test("returns the authorize step instead of failing", async () => {
     const report = await init("yes");
@@ -717,5 +757,81 @@ describe("worker doctor GitHub credential", () => {
   test("nothing configured is a step for the user only when sign-in is available", async () => {
     expect((await checks("yes")).map((check) => check.status)).toEqual(["action"]);
     expect(await checks("no")).toEqual([]);
+  });
+});
+
+describe("init label and sample issue with a stored GitHub sign-in", () => {
+  const originalFetch = globalThis.fetch;
+  let requests: { url: string; method: string; authorization: string | null }[];
+
+  beforeEach(async () => {
+    await saveGitHubOAuthCredential(
+      {
+        version: 1,
+        clientId: "Iv1.test",
+        accessToken: "ghu_stored",
+        refreshToken: "ghr_stored",
+        expiresAt: Date.now() + 8 * 3600_000,
+        login: "octocat",
+        userId: 583231,
+      },
+      { workspaceDir },
+    );
+    // Only the option / workspace the caller passes may locate the sign-in.
+    delete process.env.DEVINTERN_WORKSPACE_DIR;
+    requests = [];
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const request =
+        input instanceof Request ? new Request(input, init) : new Request(String(input), init);
+      requests.push({
+        url: request.url,
+        method: request.method,
+        authorization: request.headers.get("authorization"),
+      });
+      return Response.json({ number: 7, html_url: "https://github.com/acme/api/issues/7" });
+    }) as typeof fetch;
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const env = () => ({ GITHUB_REPO: "acme/api", DEVINTERN_WORKSPACE_DIR: workspaceDir });
+
+  test("label lookup and creation use the stored token", async () => {
+    const ops = defaultDevinternLabelOps("github", env());
+    expect(ops).toBeDefined();
+    await ops!.exists();
+    await ops!.create();
+    expect(requests.map((r) => r.method)).toEqual(["GET", "POST"]);
+    for (const request of requests) expect(request.authorization).toContain("ghu_stored");
+  });
+
+  test("the sample issue is created with the stored token", async () => {
+    const ops = defaultSampleTicketOps("github", env());
+    expect(ops).toBeDefined();
+    const task = await ops!.create({ labels: ["devintern"], fields: {}, unmatched: [] });
+    expect(task.key).toBe("7");
+    expect(requests[0]?.authorization).toContain("ghu_stored");
+  });
+
+  test("the first-task offer resolves the sign-in from its workspace", async () => {
+    let location: string | undefined;
+    await offerFirstTask({
+      trackerType: "github",
+      trackerName: "GitHub Issues",
+      workspaceDir,
+      log: () => {},
+      prompt: async () => "n",
+      env: { GITHUB_REPO: "acme/api" },
+      deps: {
+        sampleTicketOps: (tracker, opsEnv) => {
+          const ops = defaultSampleTicketOps(tracker, opsEnv);
+          location = ops?.location;
+          return ops;
+        },
+      },
+    });
+    expect(location).toBe("acme/api");
   });
 });
