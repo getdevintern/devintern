@@ -1,5 +1,31 @@
 # @devintern/code Changelog
 
+## [2.50.0] - 2026-12-16
+
+Error monitors and GitHub connection release: Sentry issues that regress after a fix are worked again, fix PRs get issue-based titles that no longer resolve the Sentry issue on open, and the Sentry comment links the PR. The CLI can use a stored GitHub connection token refreshed through the relay, `worker doctor` checks that the relay holds a route for every connected integration, and the webhook server caps request bodies.
+
+### Added
+
+- **Error monitors act again on regressed issues**: a Sentry issue that regresses after being fixed runs once more for each regression, on its own task key and branch, unless an earlier fix PR for it is still open
+- **Error-monitor PR titles name the issue, and the Sentry comment links the PR**: fix PRs read `[<task-key>] <SHORT-ID>: <issue title>`, and a successful run comments `DevIntern opened a fix: <PR URL>` on the Sentry issue. Titles carry no closing keyword, so opening a fix PR no longer marks the Sentry issue resolved
+- **`worker doctor` checks relay routes**: a new **Relay routes** row compares connected Sentry, Linear, Jira, GitLab and GitHub integrations with the relay's registrations and prints the `devintern worker connect …` command (or `--takeover`) for anything missing. See `docs/code/relay.md`
+- **Stored GitHub connection**: GitHub access can come from a GitHub connection stored in the workspace and refreshed through the relay, after an explicit `GITHUB_TOKEN` and before a custom GitHub App. It is used by PRs, reviews, GitHub Issues, git operations and agent processes
+- **Hint for mistyped worker commands**: `devintern connect sentry` and similar word-only arguments print ``Did you mean `devintern worker connect sentry`?`` instead of pulling the repo and failing with tracker errors
+
+### Fixed
+
+- **Webhook server caps the request body**: bodies over 25 MiB get `413 Payload too large` before any signature or JSON work
+- **Sentry fix agent rejects bad input instead of hiding crashes**: the task brief tells the agent to validate invalid input or state with a clear error rather than swallow it or fall back to a default
+- **Wizard try run no longer causes a base-branch prompt**: after "Try it on this repo first", `devintern worker init` switches back to the starting branch and does not offer the run's branch as the base
+- **`worker logs` levels**: lines with `error` or `warn` inside a path or hyphenated name (such as `error-fixes/…`) are no longer shown as errors, and the fleet start line shows the task file name
+- **Linear and Sentry connect with newer relays**: when the relay registers the Sentry installation or Linear organization during the token exchange, the separate registration call is skipped; older relays still work
+- **GitHub connections without a login**: a GitHub token saved without the user's login and id is still used, and the identity is filled in later
+
+### Technical
+
+- GitHub App API responses are parsed with zod instead of cast to `any`
+- Offline e2e coverage for Sentry regressions and fix PR titles, the stored GitHub OAuth token, and `worker connect linear --api-key` and `jira --api-token` relay registration
+
 ## [2.49.0] - 2026-12-15
 
 Sentry integration release: `devintern worker connect sentry` can connect Sentry through the DevIntern integration instead of a hand-made auth token, and new Sentry issues now start a fix right away instead of waiting for the next poll. `worker doctor` checks that `GITHUB_TOKEN` can open pull requests, stacked PRs no longer stay stale after a restack conflict, and the setup wizard asks GitLab and Bitbucket checkouts for their own token.
