@@ -156,7 +156,7 @@ You can also copy `~/.devintern/state/code/.auth-session.json` from a machine wh
 
 `devintern worker doctor` has a **Relay** row: `polling only` when you have not paired, the number of paired repositories, relay URL, this worker's label, and what it owns when you have, and a warning when a pairing is still pending, a workspace repository is not covered, or another worker serves one of this workspace's registrations. It reads local state as of the last connect or worker start, so it also works with `--offline`.
 
-Without `--offline`, a paired workspace also gets a **Relay routes** row, which asks the relay whether it has a route for every GitHub repository, GitLab project, tracker webhook, and Linear, Jira, or Sentry connection set up here. A missing route is a warning while polling still picks up the work and a failure otherwise; the row names the `devintern worker connect` command that registers it. A route served by another worker is a warning with the `--takeover` command. The row is left out when the relay cannot be reached.
+Without `--offline`, a paired workspace also gets a **Relay routes** row, which asks the relay whether it has a route for every GitHub repository, GitLab project, tracker webhook, and Linear, Jira, or Sentry connection set up here. A missing route is a warning while polling still picks up the work and a failure otherwise; the row names the `devintern worker connect` command that registers it. A route served by another worker is a warning with the `--takeover` command. It never blocks `devintern worker service install` or `devintern worker init`, because the worker starts without the route. The row is left out when the relay cannot be reached.
 
 | Symptom | Fix |
 | ------- | --- |

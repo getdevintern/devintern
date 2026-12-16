@@ -14,7 +14,9 @@ import {
 import { shellQuote, workspaceFlagFor } from "../account/worker-pilot";
 import { fetchRelayStatus, loadRelayState, verifiedGitHubRelayRepositories } from "../relay/state";
 import type { RelayConnectState, RelayRegistration, RelayStatusResponse } from "../relay/state";
+import { gitHubSlugFromRemote } from "../workspace/config";
 import type { WorkspaceConfig } from "../workspace/config";
+import { buildFleetEventEnv } from "../workspace/env";
 import { workspaceConfigPath } from "../workspace/paths";
 import { isAutomationsOnly, polledErrorMonitors } from "../workspace/worker-mode";
 import { polledSources, withTimeout } from "./polled-sources";
@@ -59,25 +61,17 @@ function matchesSource(source: string, team?: string): ExpectedRoute["matches"] 
 }
 
 /**
- * Matcher for a `<source>-app` registration keyed by the provider's id. A relay
- * that reports no app registrations for the source lists the plain source
- * instead, which is then the best available evidence.
+ * Matcher for a `<source>-app` registration keyed by the provider's id. A plain
+ * `source` registration never stands in for it: the relay routes the app's
+ * webhooks by that id.
  */
-function matchesApp(
-  registrations: RelayRegistration[],
-  source: string,
-  id: string,
-  team?: string,
-): ExpectedRoute["matches"] {
+function matchesApp(source: string, id: string): ExpectedRoute["matches"] {
   const app = `${source}-app`;
-  const isApp = (registration: RelayRegistration) =>
-    (registration.kind as string) === app || registration.key.startsWith(`${app}:`);
-  if (!registrations.some(isApp)) return matchesSource(source, team);
   const wanted = id.toLowerCase();
   return (registration) => {
-    if (!isApp(registration)) return false;
     const key = registration.key.toLowerCase();
-    return key === wanted || key === `${app}:${wanted}`;
+    if (key === `${app}:${wanted}`) return true;
+    return (registration.kind as string) === app && key === wanted;
   };
 }
 
@@ -85,7 +79,6 @@ interface RouteContext {
   config: WorkspaceConfig;
   workspaceDir: string;
   state: RelayConnectState;
-  registrations: RelayRegistration[];
   sources: PolledSource[];
 }
 
@@ -99,7 +92,7 @@ function sentryRoutes(ctx: RouteContext): ExpectedRoute[] {
       polled: monitors.some(
         (monitor) => monitor.organization.toLowerCase() === installation.orgSlug.toLowerCase(),
       ),
-      matches: matchesApp(ctx.registrations, "sentry", installation.installationId),
+      matches: matchesApp("sentry", installation.installationId),
     }));
 }
 
@@ -128,7 +121,7 @@ function linearRoutes(ctx: RouteContext): ExpectedRoute[] {
             auth?.kind === "oauth" && auth.credential.organizationId === credential.organizationId
           );
         }),
-        matches: matchesApp(ctx.registrations, "linear", credential.organizationId, team),
+        matches: matchesApp("linear", credential.organizationId),
       },
     ];
   });
@@ -149,7 +142,7 @@ function jiraRoutes(ctx: RouteContext): ExpectedRoute[] {
           const auth = resolveJiraAuth(source.env);
           return auth?.kind === "oauth" && auth.credential.cloudId === credential.cloudId;
         }),
-        matches: matchesApp(ctx.registrations, "jira", credential.cloudId, team),
+        matches: matchesApp("jira", credential.cloudId),
       },
     ];
   });
@@ -218,6 +211,21 @@ function gitLabRoutes(ctx: RouteContext): ExpectedRoute[] {
   });
 }
 
+/** The worker's review and mention sweeps need a token; a paired workspace never uses App credentials. */
+function canPollGitHub(ctx: RouteContext, slug: string): boolean {
+  const repo = ctx.config.repos.find(
+    (entry) =>
+      (entry.env.GITHUB_REPO ?? gitHubSlugFromRemote(entry.remote))?.toLowerCase() === slug,
+  );
+  if (!repo) return false;
+  try {
+    return Boolean(buildFleetEventEnv(ctx.config, repo, ctx.workspaceDir).GITHUB_TOKEN);
+  } catch {
+    // An unreadable env file is reported by the config checks; do not claim polling.
+    return false;
+  }
+}
+
 function gitHubRoutes(ctx: RouteContext): ExpectedRoute[] {
   // Unpaired repositories are the Relay row's finding; this is for paired ones.
   const paired = new Set(verifiedGitHubRelayRepositories(ctx.state).map((entry) => entry.repo));
@@ -226,7 +234,7 @@ function gitHubRoutes(ctx: RouteContext): ExpectedRoute[] {
     .map((repo) => ({
       name: `GitHub repository ${repo}`,
       connectArgs: "github",
-      polled: true,
+      polled: canPollGitHub(ctx, repo),
       matches: (registration) =>
         registration.kind === "repo" && registration.key.toLowerCase() === repo,
     }));
@@ -348,7 +356,7 @@ export async function relayRouteChecks(options: {
   } catch {
     // An unreadable env file is reported by the config checks; treat as not polled.
   }
-  const routes = expectedRoutes({ config, workspaceDir, state, registrations, sources });
+  const routes = expectedRoutes({ config, workspaceDir, state, sources });
   return compareRoutes(
     routes,
     { ...status, registrations },

@@ -163,8 +163,8 @@ describe("relay route checks", () => {
       ]);
     });
 
-    test("accepts a plain source when the relay reports no app registrations", async () => {
-      expect(await check(REPO, [route("source", "sentry")])).toMatchObject([{ status: "ok" }]);
+    test("a plain source row is not a route for the installation", async () => {
+      expect(await check(REPO, [route("source", "sentry")])).toMatchObject([{ status: "fail" }]);
     });
 
     test("names the worker that owns the route and suggests --takeover", async () => {
@@ -204,6 +204,13 @@ describe("relay route checks", () => {
       const missing = await check(REPO, [route("linear-app", "org-2")]);
       expect(missing).toMatchObject([{ status: "fail" }]);
       expect(missing[0]!.hint).toContain("devintern worker connect linear");
+    });
+
+    test("a plain source row is not a route for the Linear organization", async () => {
+      pair({ sources: [{ source: "linear" }] });
+      const checks = await check(REPO, [route("source", "linear")]);
+      expect(checks).toMatchObject([{ status: "fail" }]);
+      expect(checks[0]!.detail).toContain('Linear organization "Acme"');
     });
 
     test("warns instead when the Linear organization is polled", async () => {
@@ -247,6 +254,9 @@ repo = "web"
       expect(missing).toHaveLength(1);
       expect(missing[0]!.detail).toContain('Jira site "acme" (team platform)');
       expect(missing[0]!.hint).toContain("connect jira --team");
+      expect(await check(toml, [route("source", "jira", { team: "platform" })])).toMatchObject([
+        { status: "warn", detail: expect.stringContaining("the relay has no route for it") },
+      ]);
     });
   });
 
@@ -277,10 +287,22 @@ repo = "web"
   });
 
   describe("code hosts", () => {
-    test("a paired GitHub repository without a relay route warns", async () => {
+    test("a paired GitHub repository without a relay route warns only when it can be polled", async () => {
       pair({ githubRepositories: [{ repo: "acme/web", installationId: 1, repositoryId: 2 }] });
+      const ambient = process.env.GITHUB_TOKEN;
+      delete process.env.GITHUB_TOKEN;
+      let unpolled;
+      try {
+        unpolled = await check(REPO, []);
+        writeFileSync(join(dir, ".env"), "GITHUB_TOKEN=ghp_test\n");
+      } finally {
+        if (ambient !== undefined) process.env.GITHUB_TOKEN = ambient;
+      }
+      expect(unpolled).toMatchObject([{ status: "fail" }]);
+      expect(unpolled[0]!.detail).not.toContain("polling");
       const checks = await check(REPO, []);
       expect(checks).toMatchObject([{ status: "warn" }]);
+      expect(checks[0]!.detail).toContain("polling still picks up work");
       expect(checks[0]!.hint).toContain("devintern worker connect github");
       expect(await check(REPO, [route("repo", "Acme/Web")])).toMatchObject([{ status: "ok" }]);
     });
