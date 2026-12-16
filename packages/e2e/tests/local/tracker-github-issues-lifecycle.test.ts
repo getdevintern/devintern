@@ -155,10 +155,15 @@ test.skipIf(!existsSync(cliPath))(
     try {
       const issue = github.createIssue(TITLE, BODY, [STATUS.todo]);
       await scenario.setup(TRACKER_STATUS_SETTINGS);
-      for (const taskRef of ["abc", `https://github.com/${github.slug}/pull/${issue}`]) {
+      const pullUrl = `https://github.com/${github.slug}/pull/${issue}`;
+      for (const [taskRef, message] of [
+        // A bare word is refused as a mistyped command, before the tracker is called.
+        ["abc", '"abc" is not a command or a github task key'],
+        [pullUrl, `Invalid GitHub issue reference: "${pullUrl}"`],
+      ] as const) {
         const result = await scenario.cli({ taskRef });
         expect(result.exitCode, output(result)).not.toBe(0);
-        expect(output(result)).toContain(`Invalid GitHub issue reference: "${taskRef}"`);
+        expect(output(result)).toContain(message);
       }
       expect(github.writes()).toEqual([]);
       expect(run.agentInvocations()).toEqual([]);
