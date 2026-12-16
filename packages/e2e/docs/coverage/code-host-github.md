@@ -142,6 +142,30 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Not asserted: whether the failure is also posted to the tracker (injected tasks have no tracker), the one-shot `--create-pr` path, and non-credential 403s (rate limits, which stay retryable).
 - Last reviewed: 2026-12-15
 
+### Worker delivers with a stored GitHub OAuth user token (no GITHUB_TOKEN)
+
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-oauth-token.test.ts` (`bun run --filter @devintern/e2e test`), a real `devintern worker` with no `GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_APP_*` and only `<workspace>/credentials/github.json`, against `providers/fake-github-user-token.ts`, which accepts one `ghu_` token. Asserts: PR #7 is created with `Bearer <ghu_ token>` and no GitHub request carries anything else; for every clone, fetch, pull, ls-remote and push, `git credential fill` for `https://github.com` in that command's environment returns the user token (compared by SHA-256); author and committer of the pushed commit are `name` and `<userId>+<login>@users.noreply.github.com`; a token far from expiry is not refreshed; neither token appears raw or URL-encoded in the worker log, fixture files (run records, state database, task output) or the dashboard's `/api/runs` and `/api/runs/:id`.
+- Missing: Git is rewritten to a local bare remote, so the credential git resolves is asserted, not GitHub accepting an HTTPS push with it. Not covered: team-scoped `credentials/github-<team>.json`, a non-expiring token without a refresh token (including its 401 handling), identity backfill for a credential without `login`/`userId`, a user's own git credential helper taking precedence, and follow-up loops (review polling, CI repair, conflicts, auto-merge) on a user token.
+- Last reviewed: 2026-12-16
+
+### Expired GitHub user token is refreshed through the relay before use
+
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-oauth-token.test.ts`, one scenario with `expiresAt` in the past and one inside the 15 minute refresh margin, against `helpers/fake-relay.ts` (`connectActions`). Asserts: exactly one `POST /v1/connect` with body `{ action: "github-oauth-refresh", refreshToken: <stored> }` and the signed-in session bearer; the rotated access token, refresh token and both expiries are persisted at mode 0600; the old access token never reaches GitHub; clone through push and PR creation all use the new token; a user without a profile name commits as `login`. Same leak checks as above, including both token pairs.
+- Missing: The real relay and GitHub's real rotation are not exercised. Not covered: a transient refresh failure (5xx, relay too old, signed out), concurrent refreshes from several processes, a token expiring in the middle of a run, and the `expiresIn` / `accessTokenExpiresAt` response spellings.
+- Last reviewed: 2026-12-16
+
+### Relay refusal of a GitHub refresh marks the connection for re-authorization
+
+- Surface: External dependency: source control
+- Status: `partial`
+- Evidence: `tests/local/worker-github-oauth-token.test.ts`, one scenario each for a relay `400 { "error": "reauth_required" }` and `400 { "error": "bad_refresh_token" }`. Asserts: `needsReauth: true` persisted at mode 0600 after exactly one refresh request; the task and run fail with no PR and no PR creation attempt; `worker runs show --json` names `devintern worker connect github`; GitHub receives no request at all, and no network git command has a credential for `https://github.com`; no token appears raw or URL-encoded in the worker log, fixture files, `runs show` output or the dashboard API.
+- Missing: Product bug: the run does not stop at the refused refresh. It runs the agent, commits as the placeholder identity `DevIntern <devintern@users.noreply.github.com>` (`FALLBACK_COMMIT_IDENTITY`) and runs `git push` without an injected credential, failing only at PR creation ("pushed but PR creation failed: ..."). The local remote accepts that push; on a real host it would fail, or succeed as whoever owns any other git credential available to it. So "no fallback identity" is pinned for tokens only, and the commit author and pre-PR push are deliberately not asserted. A fix should fail the run before the agent starts, then this test should assert no agent run, commit or push. Not covered: a team-scoped connection needing re-authorization while a workspace-wide one is valid.
+- Last reviewed: 2026-12-16
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -209,3 +233,9 @@ Run: `bun run --filter @getdevintern/code build`, then `bun test tests/local/wor
 ### `tests/local/worker-github-pr-create-403.test.ts` (default offline suite)
 
 Proves that a credential-denying 403 from PR creation ends the run `failed` once, after the branch was pushed, with the `Pull requests: Read and write` hint, and is not retried (the fake's `createResponse` option, and its `pullCreateAttempts` count). Run and prerequisites as above, with the test file name replaced.
+
+### `tests/local/worker-github-oauth-token.test.ts` (default offline suite)
+
+Runs the built CLI as a `devintern worker` whose only GitHub credential is a seeded `credentials/github.json` (`helpers/github-oauth-credential.ts`). `helpers/github-oauth-worker.ts` puts `GitHubOfflineWorker` behind `providers/fake-github-user-token.ts`, adds a signed-in session (`providers/fake-supabase-auth.ts`), `helpers/fake-relay.ts` for `github-oauth-refresh`, and a refusing recording proxy. It removes `GIT_AUTHOR_*` / `GIT_COMMITTER_*` from the worker environment so the commit identity comes from the product. Because the remote URL is rewritten to a local path, git never asks for a credential itself: a `git` wrapper runs `git credential fill` for `https://github.com` before each network command and logs a SHA-256 of the answer. Each test has its own HOME, workspace, queue database, bare repository and per-run fake tokens. About 20 s for the five tests.
+
+Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test tests/local/worker-github-oauth-token.test.ts` from `packages/e2e`). Prerequisites: the built CLI and `sha256sum` or `shasum`; no credentials or network. The tests skip when `packages/code/dist/index.js` is missing.

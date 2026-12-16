@@ -109,7 +109,16 @@ export class FakeGitHubPulls {
     this.server.stop(true);
   }
 
+  /** Hook for subclasses: observe every request before it is routed. */
+  protected onRequest(_request: Request): void {}
+
+  /** Body of `GET /user` for the accepted token. */
+  protected userJson(): Record<string, unknown> {
+    return { login: LOGIN, id: 1, type: this.userType };
+  }
+
   private async handle(request: Request): Promise<Response> {
+    this.onRequest(request);
     const url = new URL(request.url);
     let body: unknown;
     if (request.method !== "GET" && request.method !== "DELETE") {
@@ -139,7 +148,7 @@ export class FakeGitHubPulls {
     }
     const method = request.method;
     if (method === "GET" && pathname === "/user") {
-      return Response.json({ login: LOGIN, id: 1, type: this.userType });
+      return Response.json(this.userJson());
     }
     const prefix = `/repos/${this.slug}`;
     if (!pathname.startsWith(prefix)) return notFound();
