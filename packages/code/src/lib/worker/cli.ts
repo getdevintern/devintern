@@ -26,6 +26,7 @@ import { sweepStaleDevinternTempDirs } from "../utils/temp-cleanup";
 import { parseRunNowArgs, runWorkerRunNow } from "./run-now";
 import {
   armWorkerStartupGuard,
+  checkLicenseWaitingForSignInServer,
   exitWorkerStartupPermanently,
   isPermanentLicenseDenial,
 } from "./startup";
@@ -688,13 +689,15 @@ async function runWorkerDaemon(args: string[]): Promise<void> {
   const loginCommand = workerLoginCommandFor(
     workspacePath ? resolve(workspacePath) : workspaceConfigPath(selectedWorkspaceDir),
   );
-  const licenseResult = await checkLicense({
-    productKey: "devintern/code",
-    supabaseConfig,
-    requireAutomation: true,
-    allowTrial: true,
-    loginCommand,
-  });
+  const licenseResult = await checkLicenseWaitingForSignInServer(() =>
+    checkLicense({
+      productKey: "devintern/code",
+      supabaseConfig,
+      requireAutomation: true,
+      allowTrial: true,
+      loginCommand,
+    }),
+  );
   if (!licenseResult.valid) {
     await exitOnLicenseDenial(licenseResult, loginCommand);
   }

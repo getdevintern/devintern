@@ -1,4 +1,4 @@
-import { mkdirSync, unlinkSync } from "fs";
+import { appendFileSync, mkdirSync, unlinkSync } from "fs";
 import { basename, join } from "path";
 import { resolveJiraSiteUrl } from "../trackers/jira/auth";
 import { UsageLimitError } from "@devintern/agent-harness";
@@ -21,6 +21,7 @@ import {
   reportAgentSessionStarted,
 } from "./agent-session-report";
 import { appendLinearGuidance } from "./linear-guidance";
+import { confidentialPromptSection, isConfidentialTask } from "./confidential";
 import { moveToInProgress } from "./in-progress-transition";
 import { isShuttingDown } from "../cli/shutdown-state";
 import { runContext } from "../cli/context";
@@ -82,6 +83,7 @@ import { resolveWorkspaceDir, worktreesDir } from "../workspace/paths";
 import { handleTaskFailure } from "./task-failure";
 import { resolveRunIdentity } from "./run-identity";
 import { runTaskSteps } from "./step-runner";
+import { downloadTaskAttachments } from "./task-attachments";
 import type { TaskStep } from "./step-runner";
 
 /** Inputs for {@link runFeasibilityCheck}. */
@@ -393,7 +395,8 @@ export async function settleImplementationRun(input: {
   if (
     isMarkdownTaskTracker(tracker) &&
     disposition.status === "succeeded" &&
-    !implementationIncomplete
+    !implementationIncomplete &&
+    !runContext.activeTaskContext?.hasRemainingWork
   ) {
     await tracker.markDoneIfSuccessful(workflowKey, taskDir);
   }
@@ -519,6 +522,7 @@ async function prepareTask(input: {
     projectKey,
     summary: task.summary,
     movedToInProgress: false,
+    confidential: isConfidentialTask(task),
   };
 
   // Fetch comments before the retry gate: a new comment since the last
@@ -883,48 +887,16 @@ async function materializeTaskPrompt(input: {
   const attachmentDir = join(taskDir, "attachments");
 
   // Download attachments automatically - both direct attachments and embedded ones
-  let attachmentMap: Map<string, string> | undefined;
-
-  // First, download direct attachments
-  if (taskDetails.attachments.length > 0) {
-    console.log(`\n📎 Downloading ${taskDetails.attachments.length} direct attachments...`);
-    attachmentMap = await tracker.downloadAttachments(workflowKey, attachmentDir);
-  } else {
-    attachmentMap = new Map<string, string>();
-  }
-
   if (!isMarkdownTaskTracker(tracker)) {
     console.log("\n🔍 Scanning content for embedded attachments...");
   }
-  let allHtmlContent = "";
-
-  // Collect all HTML content from descriptions and comments
-  if (taskDetails.renderedDescription) {
-    allHtmlContent += taskDetails.renderedDescription;
-  }
-
-  // Add comments
-  taskDetails.comments.forEach((comment) => {
-    if (comment.renderedBody) {
-      allHtmlContent += comment.renderedBody;
-    }
+  const attachmentMap = await downloadTaskAttachments({
+    tracker,
+    taskKey: workflowKey,
+    taskDetails,
+    relatedIssues,
+    attachmentDir,
   });
-
-  // Add related issues HTML content
-  relatedIssues.forEach((relatedIssue) => {
-    if (relatedIssue.renderedDescription) {
-      allHtmlContent += relatedIssue.renderedDescription;
-    }
-  });
-
-  // Download embedded attachments
-  if (allHtmlContent) {
-    attachmentMap = await tracker.downloadAttachmentsFromContent(
-      allHtmlContent,
-      attachmentDir,
-      attachmentMap,
-    );
-  }
 
   if (attachmentMap.size > 0) {
     console.log(`✅ Downloaded ${attachmentMap.size} total attachments to: ${attachmentDir}`);
@@ -976,6 +948,9 @@ async function materializeTaskPrompt(input: {
     );
   }
   appendLinearGuidance(outputFile, delegatedRunContext());
+  if (isConfidentialTask(task)) {
+    appendFileSync(outputFile, confidentialPromptSection(workflowKey), "utf8");
+  }
   return { taskDir, outputFile, attachmentMap };
 }
 
@@ -1253,6 +1228,9 @@ export async function processSingleTask(
       stackBase?.branch,
     );
     recordConfirmedStackBase(taskKey, stackBase, effectiveTargetBranch);
+    if (runContext.activeTaskContext) {
+      runContext.activeTaskContext.targetBranch = effectiveTargetBranch;
+    }
     // Before the prompt and PR body are built, so neither claims a dropped stack.
     dropUnusedStackBase(stackBase, effectiveTargetBranch, taskDetails);
 

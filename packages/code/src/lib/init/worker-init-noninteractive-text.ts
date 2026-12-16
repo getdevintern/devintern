@@ -73,7 +73,7 @@ function closingLine(report: NonInteractiveInitReport, failed: InitCheck[]): str
     }
     const signIn = report.nextSteps.find((step) => step.id === "sign-in");
     const how = report.signIn
-      ? `open the address above, then run \`${report.signIn.complete}\` on this host`
+      ? `open the address above and sign in (if the page asks for a code, enter ${report.signIn.confirmationCode}), then run \`${report.signIn.complete}\` on this host`
       : `run \`${signIn ? humanNextStep(signIn).command : signInCommand()}\``;
     const then =
       report.start?.result === "after_sign_in"

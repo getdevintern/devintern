@@ -73,9 +73,9 @@ export interface ConnectTargetJson {
   site?: { url: string; name: string; cloudId?: string };
   /** Jira: the Atlassian account that authorized; actions appear as it. */
   account?: { id: string; name: string };
-  /** Jira: which credential serves the connection. */
+  /** Jira and Sentry: which credential serves the connection. */
   credential?: { kind: "oauth" | "api-token" };
-  /** Linear or Jira OAuth authorization that is not finished yet. */
+  /** Linear, Jira or Sentry authorization that is not finished yet. */
   authorization?: { state: "pending"; authorizeUrl: string; expiresAt: string };
   monitors?: SentryMonitorReport[];
   warnings?: string[];
@@ -199,7 +199,8 @@ function describeTarget(input: TargetDocumentInput): ConnectTargetJson {
           id: "sign-in",
           message:
             `Sign in first, then run connect again. The command prints a sign-in url for a person ` +
-            `to open and the --complete command to finish on this host. Other methods: ${OTHER_LOGIN_METHODS}`,
+            `to open, a confirmation code to enter if the page asks, and the --complete command to ` +
+            `finish on this host. Other methods: ${OTHER_LOGIN_METHODS}`,
           command: `devintern worker login${input.workspaceSuffix} github --no-wait --json`,
         },
       ],

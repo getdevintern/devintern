@@ -1,6 +1,6 @@
 # Configure notifications
 
-Use `[notifications]` when the user wants the worker to tell them about work that needs attention (escalations, exhausted retries, broken automations, unhealthy sources) through desktop notifications, Slack, or a webhook. Nothing is delivered unless a channel table exists; the dashboard inbox works either way. Read the [notifications guide](https://devintern.com/docs/code/notifications). In a source checkout, use `docs/code/notifications.md` and `packages/code/src/lib/notifications/delivery/config.ts`. Installed skills must work without that checkout.
+Use `[notifications]` when the user wants the worker to tell them about work that needs attention (escalations, exhausted retries, broken automations, unhealthy sources) through desktop notifications, Slack, or a webhook. Nothing is delivered unless a channel table exists; the dashboard inbox works either way. User guide: [notifications](https://devintern.com/docs/code/notifications). In a source checkout, use `docs/code/notifications.md` and `packages/code/src/lib/notifications/delivery/config.ts`. Installed skills must work without that checkout.
 
 ## Keys
 

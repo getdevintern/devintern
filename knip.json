@@ -34,13 +34,19 @@
       "project": ["*.ts", "lib/**/*.{ts,tsx}"]
     },
     "packages/e2e": {
-      "entry": ["scripts/*.ts", "tests/**/*.test.ts", "tests/setup/*.ts", "helpers/fake-agent.ts"],
+      "entry": [
+        "scripts/*.ts",
+        "tests/**/*.test.ts",
+        "tests/setup/*.ts",
+        "helpers/fake-agent.ts",
+        "helpers/linear-attachment-download.ts"
+      ],
       "project": ["**/*.ts"],
       "ignore": ["fixtures/**"],
       "ignoreDependencies": ["@getdevintern/code"]
     },
     "packages/dashboard-ui": {
-      "entry": ["scripts/demo/*.ts"],
+      "entry": ["scripts/demo/*.ts", "src/lib/diff-highlighter/*.ts"],
       "ignore": ["src/components/ui/**"],
       "ignoreDependencies": ["zod"]
     },

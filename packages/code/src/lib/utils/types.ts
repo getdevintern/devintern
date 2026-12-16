@@ -84,6 +84,7 @@ export interface UtilsSurface {
       verbose?: boolean;
       author?: { name: string; email: string };
       cwd?: string;
+      confidential?: boolean;
     },
   ): Promise<{ success: boolean; message: string; hookError?: string; configError?: string }>;
   fetchRemoteBranch(

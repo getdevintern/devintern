@@ -41,7 +41,7 @@ import type {
   ClarityAssessmentLike,
   EstimationResultLike,
 } from "../shared/markdown-comment-formatter";
-import { resolveAttachmentPath } from "../shared/attachment-path";
+import { resolveAttachmentPath, uniqueAttachmentTarget } from "../shared/attachment-path";
 import { mkdirSync, writeFileSync } from "fs";
 import path from "path";
 
@@ -270,7 +270,14 @@ export class LinearTaskTrackerClient implements TaskTrackerClient {
       linkedResources,
       relatedIssues,
       comments,
-      attachments: [],
+      // Only uploads are files; other records are links (PRs, designs, ...).
+      attachments: (task.raw as LinearIssueDetail).attachments
+        .filter((a) => isLinearUploadUrl(a.url))
+        .map((a) => ({
+          id: a.id,
+          filename: a.title || path.basename(new URL(a.url).pathname),
+          content: a.url,
+        })),
     };
   }
 
@@ -278,14 +285,13 @@ export class LinearTaskTrackerClient implements TaskTrackerClient {
   // Attachments
   // ------------------------------------------------------------------
 
+  /** @returns Map of upload URL to local file path. */
   async downloadAttachments(taskKey: string, outputDir: string): Promise<Map<string, string>> {
     const issue = await this.requireIssue(taskKey);
     const result = new Map<string, string>();
 
     for (const attachment of issue.attachments) {
-      if (!isLinearUploadUrl(attachment.url)) continue;
-      const saved = await this.downloadUpload(attachment.url, outputDir, attachment.title);
-      if (saved) result.set(saved.filename, saved.filePath);
+      await this.downloadUpload(attachment.url, outputDir, attachment.title, result);
     }
 
     return result;
@@ -300,10 +306,7 @@ export class LinearTaskTrackerClient implements TaskTrackerClient {
     const urls = htmlContent.match(LINEAR_UPLOAD_URL_REGEX) || [];
 
     for (const url of urls) {
-      const filename = path.basename(new URL(url).pathname);
-      if (result.has(filename)) continue;
-      const saved = await this.downloadUpload(url, outputDir, filename);
-      if (saved) result.set(saved.filename, saved.filePath);
+      await this.downloadUpload(url, outputDir, undefined, result);
     }
 
     return result;
@@ -312,32 +315,34 @@ export class LinearTaskTrackerClient implements TaskTrackerClient {
   /**
    * Download a Linear-hosted upload. Linear's upload host requires the API
    * key in the Authorization header, which is never sent anywhere else.
+   * Non-uploads, URLs already downloaded, and failed downloads are skipped.
    *
    * @param title - Preferred file name; falls back to the URL's base name.
-   * @returns Saved file, or `null` when the URL is not a Linear upload or the
-   *   download fails.
+   * @param downloaded - Map of URL to local path; the saved file is added to it.
    */
   private async downloadUpload(
     url: string,
     outputDir: string,
     title: string | undefined,
-  ): Promise<{ filename: string; filePath: string } | null> {
-    if (!isLinearUploadUrl(url)) return null;
-    const target = resolveAttachmentPath(outputDir, title, path.basename(new URL(url).pathname));
-    if (!target) return null;
+    downloaded: Map<string, string>,
+  ): Promise<void> {
+    if (!isLinearUploadUrl(url) || downloaded.has(url)) return;
+    const resolved = resolveAttachmentPath(outputDir, title, path.basename(new URL(url).pathname));
+    if (!resolved) return;
+    const { filePath } = uniqueAttachmentTarget(resolved, downloaded);
     try {
       const response = await fetchWithPinnedAuth(
         url,
         { Authorization: await this.linearClient.authorizationHeader() },
         (hop) => isLinearUploadUrl(hop.href),
       );
-      if (!response.ok) return null;
+      if (!response.ok) return;
       const buffer = await response.arrayBuffer();
       mkdirSync(outputDir, { recursive: true });
-      writeFileSync(target.filePath, Buffer.from(buffer));
-      return target;
+      writeFileSync(filePath, Buffer.from(buffer));
+      downloaded.set(url, filePath);
     } catch {
-      return null;
+      // Skip attachments that fail to download
     }
   }
 

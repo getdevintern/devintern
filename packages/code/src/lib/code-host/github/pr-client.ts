@@ -1,8 +1,10 @@
 import { upsertArtifactComment } from "./artifact-comment";
 import { Utils } from "../../utils";
+import { classifyGitHubAuthError } from "./github-errors";
+import { githubTokenGrantHint } from "@devintern/task-trackers";
 import { PRClient } from "../base-client";
 import { prNumberFromUrl } from "../shared";
-import type { PRInfo, PRResult } from "../shared";
+import type { PRInfo, PRResult, RepositoryVisibility } from "../shared";
 import type { ChangeRequestIdentity } from "../provider";
 import { parseStackPr } from "../../dependencies/stack-pr-snapshot";
 import type { GitHubPrPayload } from "../../dependencies/stack-pr-snapshot";
@@ -19,6 +21,21 @@ export class GitHubPRClient extends PRClient {
     private authorLogin?: string,
   ) {
     super(token, baseUrl);
+  }
+
+  /** Visibility of `owner/repo`, or `undefined` when GitHub does not say. */
+  async getRepositoryVisibility(repository: string): Promise<RepositoryVisibility | undefined> {
+    const response = await Utils.fetchWithRetry(`${this.baseUrl}/repos/${repository}`, {
+      headers: {
+        Authorization: `Bearer ${this.token}`,
+        Accept: "application/vnd.github.v3+json",
+        "User-Agent": "devintern",
+      },
+    });
+    if (!response.ok) return undefined;
+    const body = (await response.json()) as { private?: unknown };
+    if (typeof body.private !== "boolean") return undefined;
+    return body.private ? "private" : "public";
   }
 
   /** @inheritdoc PRClient.createPullRequest */
@@ -82,6 +99,21 @@ export class GitHubPRClient extends PRClient {
         // base, unknown repo) that a re-run cannot fix. 401/403/429/5xx stay
         // retryable: they cover expired tokens and rate limits.
         const permanent = [400, 404, 422].includes(response.status);
+        // A 403 credential denial ("Resource not accessible by ...") fails the
+        // same way every time: say what to grant instead of leaving it retryable.
+        const message = errorData.message || response.statusText;
+        if (
+          response.status === 403 &&
+          classifyGitHubAuthError(`GitHub API error (403): ${message}`) === "missing-permission"
+        ) {
+          return {
+            success: false,
+            permanent: true,
+            message:
+              `GitHub PR creation failed: ${message}. ` +
+              `${githubTokenGrantHint(prInfo.repository)} (Pull requests: Read and write)`,
+          };
+        }
         return {
           success: false,
           ...(permanent ? { permanent: true } : {}),

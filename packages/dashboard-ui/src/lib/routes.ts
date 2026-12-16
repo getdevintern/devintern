@@ -6,6 +6,15 @@ export interface ShareLink {
   window: ShareWindow;
 }
 
+/** Registry identity of the agent PR whose diff is open. */
+export interface PrDiffTarget {
+  provider: string;
+  repo: string;
+  number: number;
+  /** Code host URL, to tell apart equal project paths on two hosts. */
+  instance?: string;
+}
+
 /** Hash routes of the dashboard SPA. */
 export type Route =
   | { view: "overview" }
@@ -14,6 +23,7 @@ export type Route =
   | { view: "automations" }
   | { view: "automation"; id: string }
   | { view: "prs" }
+  | { view: "pr-diff"; target: PrDiffTarget }
   | { view: "stats"; share?: ShareLink }
   | { view: "logs" }
   | { view: "workspace" }
@@ -43,6 +53,34 @@ export function runHash(id: number): string {
 /** Hash route of one automation's detail page. */
 export function automationHash(id: string): string {
   return `#/automations/${encodeURIComponent(id)}`;
+}
+
+/** Query naming one agent PR, shared by the diff page's hash and its API call. */
+export function prDiffQuery(target: PrDiffTarget): string {
+  return new URLSearchParams({
+    provider: target.provider,
+    repo: target.repo,
+    number: String(target.number),
+    ...(target.instance ? { instance: target.instance } : {}),
+  }).toString();
+}
+
+/** Hash of one agent PR's diff page. */
+export function prDiffHash(target: PrDiffTarget): string {
+  return `#/prs/diff?${prDiffQuery(target)}`;
+}
+
+function parsePrDiffQuery(query: string): Route {
+  const params = new URLSearchParams(query);
+  const provider = params.get("provider");
+  const repo = params.get("repo");
+  const number = Number(params.get("number"));
+  if (!provider || !repo || !Number.isSafeInteger(number) || number < 1) return { view: "prs" };
+  const instance = params.get("instance");
+  return {
+    view: "pr-diff",
+    target: { provider, repo, number, ...(instance ? { instance } : {}) },
+  };
 }
 
 const SHARE_KINDS: readonly ShareCardKind[] = ["shipped", "agent-time"];
@@ -103,6 +141,7 @@ export function parseHash(hash: string): Route {
     return share ? { view: "stats", share } : { view: "stats" };
   }
   if (hash === "#/prs") return { view: "prs" };
+  if (hash.startsWith("#/prs/diff?")) return parsePrDiffQuery(hash.slice("#/prs/diff?".length));
   if (hash === "#/logs") return { view: "logs" };
   if (hash === "#/workspace") return { view: "workspace" };
   if (hash === INBOX_HASH) return { view: "inbox" };

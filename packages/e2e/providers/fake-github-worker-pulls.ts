@@ -8,7 +8,9 @@
  * - `POST /repos/:o/:r/pulls` creates the PR (number 7); `GET .../pulls?head=`
  *   finds it. The head SHA and changed files are read from the local bare
  *   remote on every request, so a push by the worker is visible at once.
- * - `GET /repos/:o/:r` serves the repository metadata (default branch, push access).
+ * - `GET /repos/:o/:r` serves the repository metadata (default branch, push
+ *   access, and `private` per {@link repoPrivate}), or the HTTP error set in
+ *   {@link repoStatus}.
  * - `GET .../collaborators/:login/permission` answers `write` for everyone (the
  *   review author gate only lets people with write access steer a run), `read`
  *   for {@link readOnlyLogins}, and the HTTP error set in
@@ -123,9 +125,21 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
   permissionStatus = new Map<string, number>();
   /** Logins whose collaborator permission was probed, in request order. */
   permissionProbes: string[] = [];
+  /** `private` in the repository metadata; `undefined` omits the field. */
+  repoPrivate: boolean | undefined;
+  /** Fail the repository metadata read with this HTTP status (403, 404, …). */
+  repoStatus: number | undefined;
   private readonly failedStatuses = new Map<string, FakeFailedStatus[]>();
   private readonly failedRuns = new Map<string, FakeWorkflowRun[]>();
   created: { title: string; body: string; head: string; base: string } | undefined;
+  /** Bodies of `POST /pulls` without head/base (the doctor's permission probe). */
+  readonly pullProbes: unknown[] = [];
+  /** Bodies of `POST /pulls` that tried to create a PR. */
+  readonly pullCreateAttempts: unknown[] = [];
+  /** Answer the doctor's probe with this status instead of 422 (403, 404, 5xx). */
+  probeResponse: { status: number; message: string } | undefined;
+  /** Answer a real PR creation with this status instead of creating the PR. */
+  createResponse: { status: number; message: string } | undefined;
   private nextId = 100;
 
   /** @param bare Local bare repository serving as `https://github.com/<slug>.git`. */
@@ -249,8 +263,10 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
       .flatMap((r) => new URLSearchParams(r.query).get("since") ?? []);
   }
 
-  /** A permission-lookup 404 the test configured is not an unknown route. */
+  /** A 404 the test configured is not an unknown route. */
   protected override isExpected404(entry: FakeGitHubPullsRequest): boolean {
+    if (this.repoStatus === 404 && entry.path === `/repos/${this.slug}`) return true;
+    if (entry.method === "POST" && entry.path === `/repos/${this.slug}/pulls`) return true;
     const login = /\/collaborators\/(.+)\/permission$/.exec(entry.path)?.[1];
     if (login && this.permissionStatus.get(login) === 404) return true;
     return super.isExpected404(entry);
@@ -263,13 +279,7 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
   ): Response | undefined {
     const method = request.method;
     if (method === "POST" && rest === "/pulls") return this.createPull(body);
-    if (method === "GET" && rest === "") {
-      return Response.json({
-        full_name: this.slug,
-        default_branch: this.pr.baseRef,
-        permissions: { admin: false, push: true, pull: true },
-      });
-    }
+    if (method === "GET" && rest === "") return this.repository();
     const feed =
       this.feedRoute(request, rest) ??
       this.permissionRoute(request, rest) ??
@@ -310,6 +320,19 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
       return Response.json({ id: this.nextId++, content }, { status: 201 });
     }
     return undefined;
+  }
+
+  /** `GET /repos/:o/:r`, with the visibility the test configured. */
+  private repository(): Response {
+    if (this.repoStatus !== undefined) {
+      return Response.json({ message: "Unavailable" }, { status: this.repoStatus });
+    }
+    return Response.json({
+      full_name: this.slug,
+      default_branch: this.pr.baseRef,
+      permissions: { admin: false, push: true, pull: true },
+      ...(this.repoPrivate === undefined ? {} : { private: this.repoPrivate }),
+    });
   }
 
   /**
@@ -479,6 +502,19 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
   }
 
   private createPull(body: unknown): Response {
+    const request = (body ?? {}) as { head?: unknown; base?: unknown };
+    // The worker doctor's permission probe sends no head/base: GitHub authorizes,
+    // then fails validation with 422 and creates nothing.
+    const isProbe = request.head === undefined && request.base === undefined;
+    if (isProbe) this.pullProbes.push(body);
+    else this.pullCreateAttempts.push(body);
+    const configured = isProbe ? this.probeResponse : this.createResponse;
+    if (configured) {
+      return Response.json({ message: configured.message }, { status: configured.status });
+    }
+    if (isProbe) {
+      return Response.json({ message: "Validation Failed" }, { status: 422 });
+    }
     const {
       title,
       body: text,

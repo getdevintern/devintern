@@ -77,6 +77,7 @@ instead of looking the PR up separately. Every field except `outcome` and
 | `prState`                                        | `open`, `merged`, or `closed`, as the worker last recorded it                                                                 |
 | `branch`, `baseBranch`                           | Task branch, and the branch it targets (the stacked-on task's branch or the repo's `default_branch`)                          |
 | `summary`, `summaryTruncated`                    | The PR briefing's "Why" and "What changed", at most 2,000 characters; `summaryTruncated` is `true` when cut                   |
+| `remainingWork`                                  | Requirements left for another repository or a person, so the task is not fully resolved; omitted when none                    |
 | `verification`                                   | Checks the agent reported it could not run or bypassed (for example `--no-verify`); empty when none                           |
 | `runId`, `startedAt`, `finishedAt`, `durationMs` | The run of the task's latest attempt (epoch milliseconds)                                                                     |
 | `harness`, `model`                               | Agent harness and model the run used                                                                                          |
@@ -84,8 +85,8 @@ instead of looking the PR up separately. Every field except `outcome` and
 | `error`                                          | Why the task failed; the same text as the top-level `error`                                                                   |
 
 Without `--json`, `--wait`, `worker wait`, and `task show` print the same facts
-as a short block: the outcome, the PR link, any verification caveats, and the
-duration. Cost and token usage are not recorded yet, so they are not reported.
+as a short block: the outcome, the PR link, any remaining work and verification
+caveats, and the duration. Cost and token usage are not recorded yet, so they are not reported.
 
 ## Waiting on several tasks (`worker wait`)
 
@@ -170,6 +171,8 @@ Under `--json`, a wait that did not succeed adds `errorCode` and `nextSteps`; se
   (`escalated`) after the agent started implementing, uncommitted changes are
   committed to the task branch as a `wip(<taskKey>)` commit and the branch is
   pushed to `origin` (never force-pushed), so `--resume` continues from it.
+  A [confidential task](./configuration.md#confidential-tasks) is pushed only
+  to a private repository.
   That commit is unreviewed agent output, and everything not covered by
   `.gitignore` goes into it except secret-looking files (`.env*` other than
   templates such as `.env.example`, `*.pem`, `*.key`, `id_rsa`, `.npmrc`,

@@ -238,8 +238,9 @@ export function signInStep(
   return {
     id: "sign-in",
     message:
-      `${WORKER_PILOT_NOT_STARTED}. The command prints a sign-in url for a person to open and ` +
-      `the --complete command to finish on this host. Other methods: ${OTHER_LOGIN_METHODS}. ` +
+      `${WORKER_PILOT_NOT_STARTED}. The command prints a sign-in url for a person to open, a ` +
+      "confirmation code to enter if the page asks, and the --complete command to finish on this host. " +
+      `Other methods: ${OTHER_LOGIN_METHODS}. ` +
       "A paid LICENSE_KEY in the workspace .env works instead",
     command: signInNoWaitCommand(workspaceDir, home, options.noRelay),
   };
@@ -475,11 +476,11 @@ export function blockerNextSteps(
       add(check.nextStep ?? fixStep(check, options, fixes));
     }
   }
-  // Connecting Linear goes through the relay, so signing in comes first.
+  // Connecting Linear, Jira, or Sentry goes through the relay, so signing in comes first.
   if (steps.some((step) => step.id === "sign-in")) {
-    const isLinear = (step: NextStep) =>
-      step.id === "linear_authorize" || step.id === "jira_authorize";
-    return [...steps.filter((step) => !isLinear(step)), ...steps.filter(isLinear)];
+    const needsSignIn = (step: NextStep) =>
+      ["linear_authorize", "jira_authorize", "sentry_authorize"].includes(step.id);
+    return [...steps.filter((step) => !needsSignIn(step)), ...steps.filter(needsSignIn)];
   }
   return steps;
 }

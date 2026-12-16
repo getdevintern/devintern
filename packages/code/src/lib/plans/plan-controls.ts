@@ -14,6 +14,7 @@ import {
   resolvePlanQuestionNotification,
 } from "./plan-notifications";
 import { getPlanSupervisor } from "./plan-supervisor-registry";
+import { parsePair } from "./interface-check";
 import { ACCEPT_VERDICT_EVENT, isPlainAcceptance } from "./plain-acceptance";
 
 /** Longest answer accepted. */
@@ -119,11 +120,15 @@ export function answerPlanQuestion(
     if (accepted) {
       const { taskKey } = answered;
       const localId = plans.tasks(planId).find((task) => task.taskKey === taskKey)?.localId;
-      plans.appendEvent(planId, ACCEPT_VERDICT_EVENT, actor, {
-        questionId,
-        ...(taskKey ? { taskKey } : {}),
-        ...(localId ? { localId } : {}),
-      });
+      const asked = plans
+        .eventsOfKind(planId, "question_asked")
+        .find((event) => event.detail.questionId === questionId);
+      const pair = parsePair(asked?.detail.pair);
+      // A mismatch is accepted for its pair, not for the conformance gaps of one task.
+      const subject = pair
+        ? { pair }
+        : { ...(taskKey ? { taskKey } : {}), ...(localId ? { localId } : {}) };
+      plans.appendEvent(planId, ACCEPT_VERDICT_EVENT, actor, { questionId, ...subject });
     }
     queue.immediateTransactionOn((db) => {
       resolvePlanQuestionNotification(db, questionId);

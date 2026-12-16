@@ -114,16 +114,24 @@ export function parseTimestampPrefix(line: string): { timestampMs: number; rest:
 }
 
 /**
+ * Severity words, unless they are part of a path, file name, or identifier:
+ * `error-fixes/…`, `[error-monitor]`, and `src/error.ts` appear in ordinary
+ * progress lines.
+ */
+const ERROR_WORD = /(?<![\w./\\-])(?:FATAL|ERROR)(?![\w/\\-]|\.\w)/i;
+const WARN_WORD = /(?<![\w./\\-])WARN(?:ING)?(?![\w/\\-]|\.\w)/i;
+
+/**
  * Classify a line's severity. Explicit markers win over the stream heuristic,
  * because the daemon writes warnings through console.error too. The line must
  * already be ANSI-stripped (see {@link stripAnsi}); callers pass the same
  * stripped line they keep as the message, so levels always match what renders.
  */
 export function classifyLevel(stream: LogStream, line: string): WorkerLogLevel {
-  if (line.includes("❌") || /\b(?:FATAL|ERROR)\b/i.test(line)) {
+  if (line.includes("❌") || ERROR_WORD.test(line)) {
     return "error";
   }
-  if (line.includes("⚠") || /\bWARN(?:ING)?\b/i.test(line)) {
+  if (line.includes("⚠") || WARN_WORD.test(line)) {
     return "warn";
   }
   return stream === "err" ? "error" : "info";

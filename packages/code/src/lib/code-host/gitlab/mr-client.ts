@@ -5,12 +5,13 @@ import { normalizeCodeHostUrl } from "../provider";
 import { VALIDATED_GITLAB_VERSION } from "../shared";
 import { GitLabApi } from "./api";
 import { upsertArtifactNote } from "./artifact-note";
-import type { PRInfo, PRResult } from "../shared";
+import type { PRInfo, PRResult, RepositoryVisibility } from "../shared";
 
 interface GitLabProject {
   id: number;
   path_with_namespace: string;
   default_branch: string | null;
+  visibility?: string;
   web_url: string;
 }
 
@@ -49,6 +50,13 @@ export class GitLabMRClient extends PRClient {
     if (options.caFile) {
       this.ca = readFileSync(options.caFile, "utf8");
     }
+  }
+
+  /** Visibility of a project (`internal` counts as private), or `undefined` when unknown. */
+  async getRepositoryVisibility(projectPath: string): Promise<RepositoryVisibility | undefined> {
+    const { visibility } = await this.resolveProject(projectPath);
+    if (!visibility) return undefined;
+    return visibility === "public" ? "public" : "private";
   }
 
   /** @inheritdoc PRClient.createPullRequest */

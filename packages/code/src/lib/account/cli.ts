@@ -49,7 +49,8 @@ function loginUsage(commandName: string): string {
     "Options:",
     "  --provider <method>     OAuth provider or 'email'",
     "  --email <address>       Email sign-in with this address filled in",
-    "  --no-wait               Print the sign-in address and exit; finish with --complete",
+    "  --no-wait               Print the sign-in address and confirmation code and exit;",
+    "                          finish with --complete",
     "  --complete [<address>]  Finish a --no-wait sign-in: waits until you sign in in",
     "                          the browser, or takes the address the browser landed on",
     "  --json                  Print one JSON document on stdout",
@@ -62,6 +63,7 @@ function loginUsage(commandName: string): string {
     "  -h, --help              Display this help message",
     "",
     "When no method is given, an interactive prompt asks how to sign in.",
+    "If the sign-in page asks for a code, enter the confirmation code printed here.",
     ...(worker
       ? [
           "Once signed in, the workspace is paired with the DevIntern relay for instant",
@@ -77,6 +79,8 @@ function loginUsage(commandName: string): string {
 /** JSON summary of a started `--no-wait` sign-in (also embedded by `worker init`). */
 export interface PendingSignIn {
   url: string;
+  /** Code for the person to enter if the sign-in page asks for one. */
+  confirmationCode: string;
   method: StartedPendingLogin["method"];
   expiresAt: string;
   /** Command that finishes the sign-in on this host. */
@@ -92,7 +96,7 @@ export interface PendingSignIn {
  * @param commandName - Login command (may include `--workspace <path>`).
  * @param options.noRelay - Carry `--no-relay` over to the `--complete` command,
  *   so finishing the sign-in skips relay pairing like the start did.
- * @returns The `{url, method, expiresAt, complete}` summary.
+ * @returns The `{url, confirmationCode, method, expiresAt, complete}` summary.
  */
 export function pendingSignInSummary(
   started: StartedPendingLogin,
@@ -101,6 +105,7 @@ export function pendingSignInSummary(
 ): PendingSignIn {
   return {
     url: started.url,
+    confirmationCode: started.confirmationCode,
     method: started.method,
     expiresAt: started.expiresAt,
     complete: `${commandName} --complete${options.noRelay ? " --no-relay" : ""}`,
@@ -128,6 +133,9 @@ export function renderPendingSignIn(signIn: PendingSignIn): string[] {
       ? ["A sign-in started earlier is still waiting; this is the same address, still valid.", ""]
       : []),
     ...first,
+    "",
+    "If the page asks for a code, enter this one (never give it to anyone else):",
+    `  ${signIn.confirmationCode}`,
     "",
     "Then run this on this host. It waits until you have signed in:",
     `  ${signIn.complete}`,

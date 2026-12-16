@@ -27,6 +27,10 @@ const promptMarkers = [...agentInput.matchAll(/E2EPROMPTMARKER[A-Z0-9]+/g)].map(
 // the same run that implemented the task, so it is keyed on its bundled prompt.
 // A pipeline `verify` step whose configured prompt carries E2EVERIFYVERDICT is
 // answered with an approving JSON verdict (see the `verify` branch below).
+// Opt-in copy of what the agent was given, for asserting on the prompt itself.
+if (process.env.E2E_AGENT_PROMPT_FILE) {
+  appendFileSync(process.env.E2E_AGENT_PROMPT_FILE, `${agentInput}\n`);
+}
 const promptMode = agentInput.includes("# Suggest first tasks")
   ? "suggest"
   : agentInput.includes("E2EVERIFYVERDICT")
@@ -395,6 +399,36 @@ if (mode === "incomplete" || mode === "incomplete-empty") {
   );
   process.exit(0);
 }
+// Sessions that halt before delivery. Both leave a partial, uncommitted edit so
+// a test can prove the product neither commits nor pushes it.
+// `questions` ends exit 0 on decision questions (`detectOpenQuestions`).
+// `max-turns` prints Claude Code's turn-limit diagnostic (`detectMaxTurnsReached`)
+// and exits 1; `max-turns-stderr` prints it on stderr with nothing on stdout.
+if (mode === "questions" || mode === "max-turns" || mode === "max-turns-stderr") {
+  writeFileSync("src/greeting.ts", 'export const greeting = "Hello, partial";\n');
+  if (mode === "questions") {
+    console.log(
+      [
+        "I read the greeting module and drafted part of the change.",
+        "",
+        "Which option do you prefer for the greeting?",
+        "",
+        "1. Should the greeting stay in English?",
+        "2. Should the greeting include the user name?",
+      ].join("\n"),
+    );
+    process.exit(0);
+  }
+  if (mode === "max-turns") {
+    console.log("I started editing src/greeting.ts.\nError: Reached max turns (500)");
+  } else {
+    // A non-zero exit within 2s with empty stdout is classified as a harness
+    // that could not start; a real turn-limited session runs far longer.
+    await Bun.sleep(2_500);
+    console.error("Error: Reached max turns (500)");
+  }
+  process.exit(1);
+}
 // Tracker scenarios seed unique markers into the ticket description and a
 // comment; both must reach the agent's actual input before it edits anything.
 const missingMarkers: string[] = [];
@@ -550,6 +584,21 @@ Not run.
 <!-- devintern:summary:end -->`);
   process.exit(0);
 }
+/** Run one git step for a history rewrite, failing the agent run when it fails. */
+function rewriteGit(...args: string[]): void {
+  const identity = ["-c", "user.name=DevIntern E2E", "-c", "user.email=e2e@example.com"];
+  const step = Bun.spawnSync(["git", ...identity, ...args], { stdout: "pipe", stderr: "pipe" });
+  if (step.exitCode !== 0) {
+    throw new Error(step.stdout.toString() + step.stderr.toString());
+  }
+}
+// A reviewer asked for a rebase: move the published commits onto the updated
+// `E2E_REVIEW_REBASE_ONTO` branch first, then apply the review edit on top.
+if (mode === "review" && agentInput.includes("E2E_REVIEW_REBASE")) {
+  const onto = requiredEnv("E2E_REVIEW_REBASE_ONTO");
+  rewriteGit("fetch", "origin", onto);
+  rewriteGit("rebase", `origin/${onto}`);
+}
 const path = "src/greeting.ts";
 if (mode === "no-change") {
   console.log(
@@ -598,6 +647,22 @@ const check = Bun.spawnSync([process.execPath, "test"], { stdout: "pipe", stderr
 if (check.exitCode !== 0) {
   throw new Error(check.stdout.toString() + check.stderr.toString());
 }
+// A review run that rewrites the published head commit instead of adding one.
+if (mode === "review" && agentInput.includes("E2E_REVIEW_AMEND")) {
+  rewriteGit("commit", "-a", "--amend", "--no-edit");
+}
+// Confidential-task coverage: an agent that commits its own work with a message
+// quoting the ticket. `E2ECOMMITQUOTE<TOKEN>` (alphanumeric) ends up in it.
+const commitQuote = mode === "implement" ? /E2ECOMMITQUOTE[A-Z0-9]+/.exec(agentInput)?.[0] : null;
+if (commitQuote) {
+  const commit = Bun.spawnSync(["git", "commit", "-am", `fix: ${commitQuote}`], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (commit.exitCode !== 0) {
+    throw new Error(commit.stdout.toString() + commit.stderr.toString());
+  }
+}
 const greeting = replacement.match(/"([^"]+)"/)?.[1] ?? "Hello, world!";
 console.log(`<!-- devintern:summary:start -->
 ## Why
@@ -613,3 +678,7 @@ The greeting test consumes the export and still passes.
 ## Verification
 Ran bun test successfully in the fixture project.
 <!-- devintern:summary:end -->`);
+// A run the agent hands back: the edit is made, but the goal is reported blocked.
+if (mode === "implement" && agentInput.includes("E2EOUTCOMEBLOCKED")) {
+  console.log('<!-- devintern:outcome status=blocked reason="E2E fixture gate failed" -->');
+}

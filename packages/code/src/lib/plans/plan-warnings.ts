@@ -1,6 +1,7 @@
 /**
- * Non-blocking checks on a proposed plan: briefs a worker may misread, and
- * tasks that could edit the same files at the same time.
+ * Non-blocking checks on a proposed plan: briefs a worker may misread, tasks
+ * that could edit the same files at the same time, and tasks in different
+ * repos that may disagree about an interface the contract does not spell out.
  */
 
 import type { NewPlanTask } from "../state/plans";
@@ -40,6 +41,81 @@ function ancestors(localId: string, byId: ReadonlyMap<string, NewPlanTask>): Set
   return seen;
 }
 
+/** Whether neither task depends on the other, even through other tasks. */
+function unlinked(a: NewPlanTask, b: NewPlanTask, byId: ReadonlyMap<string, NewPlanTask>): boolean {
+  return !ancestors(a.localId, byId).has(b.localId) && !ancestors(b.localId, byId).has(a.localId);
+}
+
+const EXAMPLE_LANGUAGES = new Set(["json", "jsonc", "json5", "http"]);
+/** How an untagged example starts: a JSON value, an HTTP request line, or a status line. */
+const EXAMPLE_START =
+  /^(?:[{[]|(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)\s+(?:\/|https?:)|HTTP\/\d)/;
+
+function isInterfaceExample(language: string, body: string): boolean {
+  const text = body.trim();
+  if (!text) return false;
+  return EXAMPLE_LANGUAGES.has(language) || (!language && EXAMPLE_START.test(text));
+}
+
+/**
+ * Whether the contract has an `Interfaces` heading with at least one fenced
+ * JSON or HTTP example under it (subsections included).
+ */
+export function hasInterfaceExample(contract: string): boolean {
+  /** Level of the open `Interfaces` heading; 0 outside its section. */
+  let section = 0;
+  let fence: { marker: string; language: string; body: string[] } | undefined;
+  for (const line of contract.split(/\r?\n/)) {
+    if (fence) {
+      if (!line.trim().startsWith(fence.marker)) fence.body.push(line);
+      else {
+        if (section && isInterfaceExample(fence.language, fence.body.join("\n"))) return true;
+        fence = undefined;
+      }
+      continue;
+    }
+    const opening = /^\s*(`{3,}|~{3,})\s*([\w-]*)/.exec(line);
+    if (opening) {
+      fence = { marker: opening[1]!, language: opening[2]!.toLowerCase(), body: [] };
+      continue;
+    }
+    const heading = /^\s{0,3}(#{1,6})\s+(.*)$/.exec(line);
+    if (!heading) continue;
+    const level = heading[1]!.length;
+    if (/^[*_`]*interfaces\b/i.test(heading[2]!)) section = level;
+    else if (level <= section) section = 0;
+  }
+  return false;
+}
+
+/** Most task pairs the interface warning names. */
+const MAX_NAMED_PAIRS = 3;
+
+/**
+ * One warning when tasks in different repos run without a dependency between
+ * them and the contract gives no literal interface example: each side would
+ * guess the other's field names and test against its own guess.
+ */
+export function interfaceWarnings(tasks: readonly NewPlanTask[], contract: string): string[] {
+  if (hasInterfaceExample(contract)) return [];
+  const byId = new Map(tasks.map((task) => [task.localId, task]));
+  const pairs = tasks.flatMap((a, i) =>
+    tasks
+      .slice(i + 1)
+      .filter((b) => a.repo !== b.repo && unlinked(a, b, byId))
+      .map((b) => `"${a.localId}" (${a.repo}) and "${b.localId}" (${b.repo})`),
+  );
+  if (pairs.length === 0) return [];
+  const more = pairs.length - MAX_NAMED_PAIRS;
+  return [
+    `Tasks ${pairs.slice(0, MAX_NAMED_PAIRS).join("; ")}${more > 0 ? `; and ${more} more pair(s)` : ""} ` +
+      "are in different repos with no dependency between them, and the contract has no " +
+      "`Interfaces` section with an example. If they talk to each other, add that heading with " +
+      "literal request/response examples in fenced JSON or HTTP blocks: field names, units, " +
+      "optional fields, and error codes.",
+  ];
+}
+
 /** Warnings about briefs that look too thin to act on. */
 export function clarityWarnings(tasks: readonly NewPlanTask[]): string[] {
   const warnings: string[] = [];
@@ -74,10 +150,7 @@ export function fileOverlapWarnings(tasks: readonly NewPlanTask[]): string[] {
     for (let j = i + 1; j < tasks.length; j++) {
       const a = tasks[i]!;
       const b = tasks[j]!;
-      if (a.repo !== b.repo) continue;
-      if (ancestors(a.localId, byId).has(b.localId) || ancestors(b.localId, byId).has(a.localId)) {
-        continue;
-      }
+      if (a.repo !== b.repo || !unlinked(a, b, byId)) continue;
       const shared = [...paths.get(a.localId)!].filter((path) => paths.get(b.localId)!.has(path));
       if (shared.length === 0) continue;
       warnings.push(

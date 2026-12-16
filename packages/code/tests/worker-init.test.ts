@@ -206,6 +206,11 @@ describe("runWorkerInit", () => {
       bootstrapWorkspace: async () => ({ workspaceDir }),
       configureOperatingPolicy: async () => {},
       githubCliToken: () => null,
+      // A relay without the Sentry integration; the real one is never asked.
+      sentryIntegration: {
+        fetchImpl: (async () =>
+          new Response("not found", { status: 404 })) as unknown as typeof fetch,
+      },
       // Detection is real otherwise: PRManager inspects the *runner's* cwd.
       detectGithubRepo: async () => null,
       // Hermetic service step: detection stays in the temp home and never
@@ -294,7 +299,7 @@ describe("runWorkerInit", () => {
       );
     });
 
-    test("asks for the token when the remote is not GitHub", async () => {
+    test("asks for no GitHub token when the only remote is on another host", async () => {
       writeFileSync(
         path.join(workspaceDir, "workspace.toml"),
         '[defaults]\ntracker = "markdown"\n\n[[repos]]\nname = "mirror"\nremote = "https://git.example.com/acme/api.git"\n',
@@ -303,16 +308,14 @@ describe("runWorkerInit", () => {
       const result = await runWorkerInit(
         deps([], {
           githubCliToken: () => null,
-          prompt: scriptedPrompt(questions, "ghp_from_mirror"),
+          prompt: scriptedPrompt(questions, "unused"),
         }),
       );
       expect(result.ok).toBe(true);
       expect(questions.some((question) => question.startsWith("GitHub token for creating"))).toBe(
-        true,
+        false,
       );
-      expect(readFileSync(path.join(workspaceDir, ".env"), "utf8")).toContain(
-        "GITHUB_TOKEN=ghp_from_mirror",
-      );
+      expect(logs.join("\n")).toContain("Pull requests can't be opened for git.example.com");
     });
 
     test("persists a shell GITHUB_TOKEN to the workspace .env without prompting", async () => {

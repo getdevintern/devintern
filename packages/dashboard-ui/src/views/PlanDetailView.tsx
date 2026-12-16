@@ -5,9 +5,11 @@ import { AskAboutPlan } from "@/components/plans/AskAboutPlan";
 import { EmptyState, StatusPill } from "@/components/shared";
 import { describeEvent, isSupervisorAction } from "@/components/plans/plan-events";
 import { SupervisorPanel } from "@/components/plans/SupervisorPanel";
+import { TaskResolution } from "@/components/plans/TaskResolution";
 import type { InstructHandler } from "@/components/plans/SupervisorPanel";
 import {
   ConformancePill,
+  InterfacePill,
   PlanStatusPill,
   PlanTaskStatusPill,
   progressLabel,
@@ -28,7 +30,13 @@ import {
   planUrl,
   resumePlan,
 } from "@/lib/plans";
-import type { PlanConformance, PlanTaskView, PlanView } from "@/lib/plans";
+import type {
+  PlanConformance,
+  PlanInterfaceReview,
+  PlanQuestion,
+  PlanTaskView,
+  PlanView,
+} from "@/lib/plans";
 import { runHash } from "@/lib/routes";
 import { formatPastTime } from "@/lib/utils";
 
@@ -68,7 +76,47 @@ function ConformanceBlock({ conformance }: { conformance: PlanConformance }) {
   );
 }
 
-function TaskRow({ task, depth }: { task: PlanTaskView; depth: number }) {
+/** The paired interface reviews under a task, and what disagrees. */
+function InterfaceBlock({ review }: { review: PlanInterfaceReview }) {
+  return (
+    <div data-testid="interface-review" className="space-y-1 pt-1 text-xs">
+      <div className="flex flex-wrap items-center gap-2">
+        <InterfacePill verdict={review.verdict} />
+        <span className="text-muted-foreground">
+          with <code>{review.with}</code> · reviewed {formatPastTime(review.at)}
+          {review.accepted ? " · accepted as it is" : ""}
+        </span>
+      </div>
+      {review.items.length > 0 ? (
+        <ul className="space-y-0.5">
+          {review.items.map((item) => (
+            <li key={`${item.producer}:${item.detail}`}>
+              <span className="font-medium">
+                {item.producer} → {item.consumer}:
+              </span>{" "}
+              <CodeAndLinks>{item.detail}</CodeAndLinks>
+              <span className="text-muted-foreground">
+                {" "}
+                (<CodeAndLinks>{item.evidence}</CodeAndLinks>)
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
+function TaskRow({
+  task,
+  depth,
+  questions,
+}: {
+  task: PlanTaskView;
+  depth: number;
+  /** The plan's questions that name this task. */
+  questions: PlanQuestion[];
+}) {
   const pr = task.result?.prUrl;
   return (
     <li
@@ -112,6 +160,10 @@ function TaskRow({ task, depth }: { task: PlanTaskView; depth: number }) {
         {task.result?.error ? <span className="text-danger">{task.result.error}</span> : null}
       </div>
       {task.conformance ? <ConformanceBlock conformance={task.conformance} /> : null}
+      {task.interfaces?.map((review) => (
+        <InterfaceBlock key={review.with} review={review} />
+      ))}
+      <TaskResolution questions={questions} decisions={task.decisions ?? []} />
     </li>
   );
 }
@@ -215,7 +267,12 @@ export function PlanDetail({
         <h3 className="text-xs font-semibold uppercase text-muted-foreground">Tasks</h3>
         <ul className="space-y-2">
           {dependencyOutline(plan.tasks).map(({ task, depth }) => (
-            <TaskRow key={task.localId} task={task} depth={depth} />
+            <TaskRow
+              key={task.localId}
+              task={task}
+              depth={depth}
+              questions={plan.questions.filter((question) => question.localId === task.localId)}
+            />
           ))}
         </ul>
       </section>

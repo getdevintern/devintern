@@ -1,5 +1,79 @@
 # @devintern/code Changelog
 
+## [2.49.0] - 2026-12-15
+
+Sentry integration release: `devintern worker connect sentry` can connect Sentry through the DevIntern integration instead of a hand-made auth token, and new Sentry issues now start a fix right away instead of waiting for the next poll. `worker doctor` checks that `GITHUB_TOKEN` can open pull requests, stacked PRs no longer stay stale after a restack conflict, and the setup wizard asks GitLab and Bitbucket checkouts for their own token.
+
+### Added
+
+- **Connect Sentry through the DevIntern integration**: on sentry.io, `devintern worker connect sentry` installs the integration in Sentry, takes a one-time claim code and lets you pick projects; tokens are stored in `~/.devintern/credentials/sentry.json` and renewed through the relay. New flags `--no-wait`, `--claim <code>` and `--token` (the auth-token flow, still required for self-hosted Sentry), and `--json` emits `sentry_authorize` and `sentry_project` steps. `worker init --customize` offers the integration first, and `worker doctor` reports its state. See `docs/code/sentry-integration.md`
+- **Sentry issues trigger an immediate poll**: with the integration, a new Sentry issue polls the matching monitors right away, and uninstalling the integration flags the credential and logs `devintern worker connect sentry --org <slug>` to reconnect
+- **`worker doctor` checks that `GITHUB_TOKEN` can open pull requests**: a token that can push but lacks Pull requests: Read and write fails the check with the permission to grant
+
+### Fixed
+
+- **Sentry issue webhooks reach the worker**: connecting the integration registers the Sentry installation with the relay, so issue events are delivered instead of dropped. Re-run `devintern worker connect sentry` to repair an installation connected earlier
+- **Sentry integration for allowlisted accounts**: the capability check sends your sign-in token, and a relay that refuses the integration shows a message pointing to `devintern worker connect sentry --token`
+- **PR creation 403 is actionable**: a GitHub token without pull request permission fails PR creation with the permission to grant instead of GitHub's bare "Resource not accessible" text, and the failure is no longer retried
+- **Stacked PRs no longer stay stale after a restack conflict**: when rebasing onto the new base conflicts, the base is merged in instead; a real conflict is left for base sync, and a rewritten base asks for a manual rebase. A conflict is retried when the base moves, without restarting the worker
+- **Wizard asks GitLab and Bitbucket checkouts for their own token**: `devintern worker init` follows the `origin` host, asking GitLab checkouts for a `GITLAB_TOKEN` and naming `BITBUCKET_TOKEN` for Bitbucket, instead of asking for a GitHub token
+
+### Technical
+
+- Bitbucket PR responses are parsed with zod instead of cast to `any`
+- Lockfile updates for `tar` and `minimatch` security advisories
+- Offline e2e coverage for Sentry relay events, the PR-permission doctor probe, stacked PR restack conflicts, GitHub address-review `--ci-feedback`, the GitHub Issues one-shot lifecycle, and relay registration for Trello, Asana and Azure DevOps
+
+## [2.48.0] - 2026-12-15
+
+PR review and plans release: the dashboard shows agent PR diffs in place with the PR description, comments and a per-file "Viewed" checkbox, and groups PRs by repository. Plans compare open PRs of the same plan in pairs and re-review finished tasks after contract changes. Linear, GitHub and GitLab attachments are now downloaded during task runs, rebased review branches are pushed with a lease, and an unreachable sign-in server no longer counts as signed out.
+
+### Added
+
+- **Dashboard: view agent PR diffs in place**: each row on **Pull requests** has a **Diff** link to an in-dashboard page with the changed files, additions and deletions, collapsible files and a unified/split toggle. Large files and lockfiles start collapsed, and very large PRs say what was left out
+- **Dashboard PR diff: description, comments and "Viewed"**: the diff page shows the PR description and comments (sanitized markdown, read-only), a "Viewed" checkbox per file with an "N of M files viewed" count, and renders only the diff lines near the screen so large diffs stay fast
+- **Dashboard: PRs grouped by repository**: the Pull requests page shows a header with each repository's name and PR count, followed by its PRs
+- **Plans: paired interface review**: open PRs of the same plan in different repositories, or with no dependency between them, are compared in pairs; a mismatch goes to the supervisor with both sides and shows under both tasks in `plans show`, the dashboard plan page and the final report
+- **Plans: exact interfaces for cross-repo tasks**: proposing a plan warns when tasks in different repositories have no `Interfaces` section with a literal JSON or HTTP example, and finished open PRs are reviewed again after `amend_contract` or when a follow-up task finishes. See `docs/code/orchestrator.md`
+
+### Fixed
+
+- **An unreachable sign-in server no longer counts as signed out**: a signed-in worker with a paid license keeps running on its last successful license check for up to 72 hours when the sign-in server cannot be reached. Without such a check, it says the server is unreachable, and rechecks after 5 minutes when paused. At startup, `devintern worker` and `devintern webhook serve` stay running and check again every 5 minutes until the server answers
+- **Linear, GitHub and GitLab attachments are downloaded**: files attached to or embedded in issue descriptions and comments are saved to the task's `attachments` folder and `task-details.md` links to the local copies; a second file with the same name is saved as `image-2.png` instead of being skipped. Credentials stay pinned to each tracker's upload host
+- **Rebased review branches are pushed with a lease**: when review feedback asks for a rebase, `address-review` and the webhook review pipeline publish the rewritten PR branch with a lease instead of failing as diverged
+- **Jira incomplete-run comments no longer claim success**: short agent output on an incomplete run is shown as printed, or "The agent produced no output." when there is none
+- **Agent exit reason skips the Claude Code workspace-trust notice**: the real error, such as a Claude subscription billing problem, is recorded instead
+- **Markdown tasks with `status: To Do` match the default query**: status values now match ignoring case, spaces, `-` and `_`, so `To Do`, `TODO`, `to-do` and `to_do` all match `status=todo`
+- **Plan view reads a consistent snapshot**: `plans show` and the plan list no longer report an open question alongside an idle supervisor
+
+### Technical
+
+- The release workflow smoke-tests the packed tarball before publishing it
+- Offline e2e coverage for agent PR diff and discussion, attachment downloads for Linear, GitHub Issues and GitLab, confidential tasks on GitHub, open-question and max-turns halts, review pushes with a lease, and Worker Pilot activation and session expiry
+- Faster unit tests for relay capability probes, and agent-process tests no longer inherit worker output forwarding
+
+## [2.47.0] - 2026-12-11
+
+Sign-in and confidentiality release: CLI sign-in now prints a confirmation code to type in the browser, confidential tasks keep their ticket text out of commits, PRs and pushed branches, and the dashboard demo export leaves out security-sensitive runs. Runs that stop on agent questions or the max-turns limit are escalated instead of recorded as succeeded, and verify no longer spends fix rounds on requirements that belong to another repository.
+
+### Added
+
+- **Sign-in confirmation code**: every `devintern login` method prints a short code such as `BCDF-GHJK` next to the sign-in link. If the devintern.com page asks for it, type the code from your own terminal; never enter one someone sent you. `--no-wait` prints the code (and includes it in `--json`), and re-showing the same pending sign-in shows the same code. See `docs/code/worker-setup.md`
+- **Confidential tasks**: a task labeled `confidential`, or whose title contains `[Confidential]` or `[Security]`, commits as `feat: implement KEY`, opens its PR as `[KEY] Confidential change` with no ticket text or run artifacts, and pushes an unfinished branch only when the code host confirms the repository is private. `CONFIDENTIAL_LABELS` and `CONFIDENTIAL_TITLE_TAGS` replace the defaults
+- **Dashboard: how gaps were addressed**: a task with conformance gaps or contract violations shows a "How this was addressed" block with answered and open questions and supervisor decisions, each with its reason
+- **Dashboard assistant can edit automation prompt files**: changes to an automation's `prompt_file` are submitted as a proposal you apply or discard; the next run reads the new file without a reload
+
+### Fixed
+
+- **Agent questions and max turns escalate**: a run that stops because the agent asks for input or hits the max-turns limit is recorded as escalated with that reason, and a markdown task is no longer marked Done
+- **Verify and cross-repository requirements**: requirements that belong to another repository or need a person no longer block verify or use fix rounds; they are listed as remaining work
+- **Unverified repos are polled at normal cadence**: while the relay is healthy, GitHub repos without a verified relay registration are polled every tick instead of every 30 minutes, and the worker logs which repos it polls directly
+- **Demo export leaves out security-sensitive runs** by default
+
+### Technical
+
+- Fixed a timing flake in the Markdown dependency e2e test
+
 ## [2.46.0] - 2026-12-11
 
 Bug report and conflict-resolution release: `devintern report` can flag a security issue, asks before attaching a run and sends shorter, more useful log tails. A base-sync conflict resolver now stops when its PR closes, its hook-fix prompt shows the failing lines, and its transcripts link to the run. Verify no longer blocks on requirements only PR delivery can meet.

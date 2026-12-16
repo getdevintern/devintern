@@ -39,6 +39,17 @@ describe("worker log parsing", () => {
     expect(classifyLevel("out", "ALL CAPS ERROR TEXT")).toBe("error");
     expect(classifyLevel("err", "console.error output")).toBe("error");
     expect(classifyLevel("out", "polling jira")).toBe("info");
+    expect(classifyLevel("out", "Error: request failed")).toBe("error");
+    expect(classifyLevel("out", "it ended with an error.")).toBe("error");
+    expect(classifyLevel("out", "[WARN] slow poll")).toBe("warn");
+    expect(
+      classifyLevel(
+        "out",
+        "🏗️  [fleet] /home/u/.devintern/error-fixes/sentry-demo-DEMO-1.md → demo (/w/demo/error-fixes-demo-1)",
+      ),
+    ).toBe("info");
+    expect(classifyLevel("out", "[error-monitor] polling sentry")).toBe("info");
+    expect(classifyLevel("out", "editing src/error.ts and warn-banner.tsx")).toBe("info");
   });
 
   test("extractTaskKey skips stop-listed prefixes", () => {

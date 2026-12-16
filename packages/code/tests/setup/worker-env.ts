@@ -59,6 +59,9 @@ export const WORKER_INJECTED_ENV_VARS = [
   "DEVINTERN_RUN_OUTCOME_FILE",
   "DEVINTERN_RESULT_FD",
   "DEVINTERN_HARNESS_LOG_RUN_ID",
+  // Worker log-forwarding marker (child-output.ts forwardedOutputEnv);
+  // inherited, it silences agent echo in tests.
+  "DEVINTERN_FORWARDED_OUTPUT",
   // Run lineage channel (run-outputs.ts runIdentityEnv, run-recorder.ts).
   "DEVINTERN_RUN_ID",
   "DEVINTERN_RUN_OUTPUTS",

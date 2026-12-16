@@ -10,6 +10,7 @@ import { readStoredSession, withSessionLock, writeStoredSession } from "./sessio
 import type { StoredSession } from "./session-store";
 import { createSupabaseClient } from "./supabase-client";
 import type { SupabaseAuthConfig } from "./types";
+import { AuthUnavailableError, isAuthServerUnavailable } from "./unavailable";
 
 /** Refresh an access token that expires within this long. */
 const REFRESH_MARGIN_SECONDS = 5 * 60;
@@ -72,6 +73,7 @@ function refreshLocked(
     const { data, error } = await createSupabaseClient(config).auth.refreshSession({
       refresh_token: stored.refreshToken,
     });
+    if (isAuthServerUnavailable(error)) throw new AuthUnavailableError(error);
     if (error || !data.session) return null;
 
     const { session } = data;
@@ -116,8 +118,10 @@ async function refreshOnce(
  * When the refresh fails (auth server unreachable, lock unavailable), a token
  * that has not expired yet is still returned, unless it was rejected.
  *
- * @returns A usable session, or `null` when there is none.
- * @throws When refreshing throws and no unexpired token is left to fall back on.
+ * @returns A usable session, or `null` when there is none or the auth server
+ *   refused to refresh it.
+ * @throws When refreshing throws and no unexpired token is left to fall back on:
+ *   {@link AuthUnavailableError} when the auth server cannot be reached.
  */
 export async function loadFreshSession(
   config: SupabaseAuthConfig,

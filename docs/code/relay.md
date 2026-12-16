@@ -4,14 +4,16 @@ sidebarLabel: "Relay & Connections"
 description: "Use when the worker should receive PR and tracker events in seconds through the DevIntern relay instead of polling or self-hosted webhooks."
 section: "Automation"
 order: 5
-dateModified: 2026-12-10
+dateModified: 2026-12-11
 ---
 
 # Relay (Instant Events)
 
-`devintern worker connect` pairs your worker with the DevIntern relay. Webhooks from GitHub, GitLab, Linear, Asana, Trello, Azure DevOps, and Jira reach DevIntern's ingest, are reduced to reference envelopes, and your worker picks them up within seconds instead of waiting for the next poll. You need no public endpoint and no tunnel.
+`devintern worker connect` pairs your worker with the DevIntern relay. Webhooks from GitHub, GitLab, Linear, Asana, Trello, Azure DevOps, Jira, and Sentry reach DevIntern's ingest, are reduced to reference envelopes, and your worker picks them up within seconds instead of waiting for the next poll. You need no public endpoint and no tunnel.
 
 If the relay is unreachable, the worker's regular [polling](./worker.md#polling-mode) keeps running, so an outage affects latency only. Every envelope is deduplicated, so relay delivery and polling never run the same work twice.
+
+While the relay is healthy, the worker checks paired GitHub repositories for PR feedback and `@mentions` only every 30 minutes, as a safety net. GitHub repositories that are not paired are still checked at the normal poll interval, and the worker log names them.
 
 ## Quick start
 
@@ -40,7 +42,7 @@ For trackers, set the tracker credentials (see the table below), then run `devin
 | `devintern worker connect trello`              | Register a Trello webhook for card events                                 |
 | `devintern worker connect azure-devops`        | Register work item service hooks                                          |
 | `devintern worker connect jira`                | Authorize Jira Cloud with OAuth and register its webhook (`--api-token` prints the manual webhook steps, for a relay without Jira sign-in; `--disconnect` removes it) |
-| `devintern worker connect sentry`              | Add a Sentry auto-fix project (polled directly; not sent through the relay). See [Sentry Auto-fixes](./sentry-integration.md) |
+| `devintern worker connect sentry`              | Install the DevIntern Sentry integration and add auto-fix projects (`--token` uses an auth token instead). With the integration, new issues are picked up right away. See [Sentry Auto-fixes](./sentry-integration.md#instant-issue-events) |
 | `devintern worker connect status`              | Show relay status and repositories still awaiting verification            |
 | `devintern worker connect <target> --takeover` | Move registrations another worker on your account serves to this worker. See [Multiple workers](#multiple-workers-on-one-account) |
 
@@ -62,7 +64,7 @@ devintern worker connect github --status --json    # finishes local registration
 
 With several GitHub accounts, each needs its own approval: run `--no-wait`, approve, `--status`, then repeat until nothing is left.
 
-`--json` prints `{"schema": "devintern.worker-connect", "version": 1, "target", "result", ...}`. `result` is `connected` (exit 0), `disconnected` (exit 0: `connect jira --disconnect` removed the connection; the document has only `target` and `result`), `pending` (exit 0: `pairing` has `id`, `state`, `installUrl`, `expiresAt`, and, when the relay provides them, `authorizeUrl` and `appInstalled`; `nextSteps` lists the URL to open (the `authorizeUrl` when the App is already installed) and the `--status` command), `action_required` (exit 2: nobody is signed in, `code` is `not_signed_in`, and `nextSteps` holds the `devintern worker login github --no-wait --json` command; or `connect linear` / `connect jira` is waiting for approval, with an `authorization` object and a `linear_authorize` / `jira_authorize` step; `connect jira` with several sites and no `--site` lists `jira_site` steps), or `failure` (exit 1: `error` and often a `code` such as `pairing_expired`, `no_pending_pairing`, `relay_unauthorized`, `relay_unavailable`, or `registration_owned_by_other_worker`). A connected `jira` document reports `credential.kind` (`oauth` or `api-token`) and, for OAuth, the `site` and `account` that comments and transitions appear as. With a current relay every document also has `workerId`, this worker's relay identity. A `registration_owned_by_other_worker` failure lists `conflicts` (`kind`, `key`, optional `team`, `ownerWorkerId`, `ownerLabel`, and `lastSeenAt` as an ISO timestamp) and a `takeover` next step. Every next step has `id`, `message`, and `command` (for the page to open, `command` and `url` are the address). `devintern worker connect` with no target returns one document with a `targets` array and every target's `nextSteps` at the top level. Treat an unknown `result` as not finished.
+`--json` prints `{"schema": "devintern.worker-connect", "version": 1, "target", "result", ...}`. `result` is `connected` (exit 0), `disconnected` (exit 0: `connect jira --disconnect` removed the connection; the document has only `target` and `result`), `pending` (exit 0: `pairing` has `id`, `state`, `installUrl`, `expiresAt`, and, when the relay provides them, `authorizeUrl` and `appInstalled`; `nextSteps` lists the URL to open (the `authorizeUrl` when the App is already installed) and the `--status` command), `action_required` (exit 2: nobody is signed in, `code` is `not_signed_in`, and `nextSteps` holds the `devintern worker login github --no-wait --json` command; or `connect linear` / `connect jira` / `connect sentry` is waiting for approval, with an `authorization` object and a `linear_authorize` / `jira_authorize` / `sentry_authorize` step; `connect jira` with several sites and no `--site` lists `jira_site` steps, and `connect sentry` without `--project` lists `sentry_project` steps with `code` `sentry_project_required`), or `failure` (exit 1: `error` and often a `code` such as `pairing_expired`, `no_pending_pairing`, `relay_unauthorized`, `relay_unavailable`, or `registration_owned_by_other_worker`). A connected `jira` or `sentry` document reports `credential.kind` (`oauth` or `api-token`) and, for Jira OAuth, the `site` and `account` that comments and transitions appear as. With a current relay every document also has `workerId`, this worker's relay identity. A `registration_owned_by_other_worker` failure lists `conflicts` (`kind`, `key`, optional `team`, `ownerWorkerId`, `ownerLabel`, and `lastSeenAt` as an ISO timestamp) and a `takeover` next step. Every next step has `id`, `message`, and `command` (for the page to open, `command` and `url` are the address). `devintern worker connect` with no target returns one document with a `targets` array and every target's `nextSteps` at the top level. Treat an unknown `result` as not finished.
 
 ## Environment variables
 
@@ -72,7 +74,7 @@ With several GitHub accounts, each needs its own approval: run `--no-wait`, appr
 | `LICENSE_KEY`         | Worker   | Automation license for unattended runs; not needed during the [Worker Pilot](./worker.md#worker-pilot-and-licenses) |
 | `WORKER_RELAY_URL`    | No       | Relay base URL (default `https://relay.devintern.com`)                         |
 
-Each target uses the credentials you already set for that tracker or code host. They are listed on its integration page.
+Each target uses the credentials you already set for that tracker, code host, or error monitor. They are listed on its integration page.
 
 | Target         | Required env vars                                               | Notes                                                    |
 | -------------- | --------------------------------------------------------------- | -------------------------------------------------------- |
@@ -83,6 +85,7 @@ Each target uses the credentials you already set for that tracker or code host. 
 | `trello`       | `TRELLO_API_KEY`, `TRELLO_API_TOKEN`, `TRELLO_DEFAULT_BOARD_ID` | Webhook scoped to that board                             |
 | `azure-devops` | `AZURE_DEVOPS_ORG`, `AZURE_DEVOPS_PAT`, `AZURE_DEVOPS_PROJECT`  | Work item create/update service hooks                    |
 | `jira`         | None (OAuth); `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN` with `--api-token` | [Authorizes the app](./jira-integration.md#connect-with-oauth-jira-cloud), or you paste the printed ingest URL into Jira admin webhooks |
+| `sentry`       | None (integration); `SENTRY_AUTH_TOKEN` with `--token`          | Instant issue events need the [integration](./sentry-integration.md#instant-issue-events) (sentry.io only) |
 
 The worker still needs the normal tracker credentials to fetch ticket bodies after an envelope arrives. Markdown tasks are local files and need no relay.
 
@@ -105,11 +108,12 @@ An envelope is normally a reference, not a payload:
 }
 ```
 
-The relay never receives diffs, file contents, ticket bodies, comment text, CI logs, agent prompts or output, or credentials, except with OAuth: with [Linear](./linear-integration.md#connect-with-oauth-recommended) and [Jira Cloud](./jira-integration.md#connect-with-oauth-jira-cloud) the token exchange and refresh pass through the relay (it keeps the OAuth app's secret but stores no Jira tokens), Linear registration passes Linear tokens too, and delegation events carry Linear's agent guidance and prompt context. When an envelope arrives, the worker fetches the real data with your local credentials and runs everything on your machine.
+The relay never receives diffs, file contents, ticket bodies, comment text, CI logs, agent prompts or output, or credentials, except with OAuth and the Sentry integration: with [Linear](./linear-integration.md#connect-with-oauth-recommended) and [Jira Cloud](./jira-integration.md#connect-with-oauth-jira-cloud) the token exchange and refresh pass through the relay (it keeps the OAuth app's secret but stores no Jira tokens), Linear registration passes Linear tokens too, and delegation events carry Linear's agent guidance and prompt context. The [Sentry integration](./sentry-integration.md#setup-with-the-integration)'s token exchange and refresh pass through the relay the same way, and it stores no Sentry tokens. When an envelope arrives, the worker fetches the real data with your local credentials and runs everything on your machine.
 
 - **GitHub** uses the central DevIntern AI App. Its private key never reaches the worker; the worker reads and writes with its local `GITHUB_TOKEN`, so customer-owned App credentials are ignored in this mode. Connections created before verified pairing need `devintern worker connect github` once more.
 - **GitLab** hooks are created with your local token, which stays on your machine. Self-Managed instances need only outbound HTTPS to `relay.devintern.com`.
-- **Linear**, **Asana**, and **Jira with OAuth** deliveries are signature-verified. **Trello**, **Azure DevOps**, and **Jira with `--api-token`** deliveries are authenticated by the unguessable ingest URL, so keep it secret.
+- **Sentry** envelopes carry only ids: the organization, project, and issue, for example `"ref": { "org": "acme", "project": "api", "issueId": "1001" }`. No titles, stack traces, or event data.
+- **Linear**, **Asana**, **Sentry**, and **Jira with OAuth** deliveries are signature-verified. **Trello**, **Azure DevOps**, and **Jira with `--api-token`** deliveries are authenticated by the unguessable ingest URL, so keep it secret.
 
 Pairing state and this worker's relay identity are stored in owner-only `~/.devintern/state/code/relay.json`.
 
@@ -118,6 +122,7 @@ Pairing state and this worker's relay identity are stored in owner-only `~/.devi
 - Reviews on the agent's own PRs are addressed automatically, as in polling mode.
 - PR comments and reviews that mention `@devintern-ai` are acted on, on any PR, only for users with push access. See [Mention the bot on any PR](./pr-follow-up.md#mention-the-bot-on-any-pr).
 - Tracker events re-run your configured ready-tasks query before acting, so "ready" still means what your query says. A Linear issue [delegated to DevIntern](./linear-integration.md#delegate-an-issue-to-devintern) runs without that check.
+- Sentry issue events make the matching [error monitor](./sentry-integration.md#instant-issue-events) poll right away.
 - GitLab events are hints: the worker re-fetches MR, discussion, and CI state before acting.
 
 ## Multiple workers on one account
@@ -141,7 +146,7 @@ Workers on CLIs without relay identities keep receiving the account-wide event s
 
 ## Signing in over SSH or mosh
 
-On a remote host or in a container, run `devintern worker login github` (or `google`, `x`, `email`) and open the printed URL in a browser on your laptop or phone. After you sign in, the browser lands on a devintern.com page, and the waiting terminal finishes on its own. This works over SSH, mosh, and `docker run -it`. For email, the printed address is a devintern.com page where you enter your email; open the link it sends anywhere. If the terminal keeps waiting (for example when the host cannot reach devintern.com), paste the address the browser landed on into it and press Enter.
+On a remote host or in a container, run `devintern worker login github` (or `google`, `x`, `email`) and open the printed URL in a browser on your laptop or phone. After you sign in, the browser lands on a devintern.com page, and the waiting terminal finishes on its own. If the page asks for a code, enter the [confirmation code](./worker-setup.md#confirmation-code) shown in the terminal. This works over SSH, mosh, and `docker run -it`. For email, the printed address is a devintern.com page where you enter your email; open the link it sends anywhere. If the terminal keeps waiting (for example when the host cannot reach devintern.com), paste the address the browser landed on into it and press Enter.
 
 With no terminal at all (a coding agent, a script, `docker exec` without `-it`), split it in two: `devintern worker login github --no-wait` prints the URL and exits, and `devintern worker login --complete` on the same host waits for the sign-in and finishes it. See [Signing in without a terminal](./worker-setup.md#signing-in-without-a-terminal).
 
@@ -150,6 +155,8 @@ You can also copy `~/.devintern/state/code/.auth-session.json` from a machine wh
 ## Troubleshooting
 
 `devintern worker doctor` has a **Relay** row: `polling only` when you have not paired, the number of paired repositories, relay URL, this worker's label, and what it owns when you have, and a warning when a pairing is still pending, a workspace repository is not covered, or another worker serves one of this workspace's registrations. It reads local state as of the last connect or worker start, so it also works with `--offline`.
+
+Without `--offline`, a paired workspace also gets a **Relay routes** row, which asks the relay whether it has a route for every GitHub repository, GitLab project, tracker webhook, and Linear, Jira, or Sentry connection set up here. A missing route is a warning while polling still picks up the work and a failure otherwise; the row names the `devintern worker connect` command that registers it. A route served by another worker is a warning with the `--takeover` command. It never blocks `devintern worker service install` or `devintern worker init`, because the worker starts without the route. The row is left out when the relay cannot be reached.
 
 | Symptom | Fix |
 | ------- | --- |

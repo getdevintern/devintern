@@ -30,12 +30,15 @@ export interface PendingLogin {
   /** Address the sign-in link was sent to (email only). */
   email?: string;
   /**
-   * Redirect address the browser lands on: `https://devintern.com/auth/cli-callback?id=<id>`,
+   * Redirect address the browser lands on:
+   * `https://devintern.com/auth/cli-callback?id=<id>&confirm=<hash>`,
    * or `http://127.0.0.1:<port>/auth/callback` for a sign-in an older CLI started.
    */
   redirectTo: string;
   /** Sign-in address that was shown, so a repeated start can show it again. */
   url?: string;
+  /** Code the person types in the browser; absent for a sign-in an older CLI started. */
+  confirmationCode?: string;
   /** Supabase storage value for the PKCE code verifier. */
   codeVerifier: string;
   createdAt: string;
@@ -101,7 +104,8 @@ export function parsePendingLogin(text: string): PendingLogin | null {
     return null;
   }
   if (!isRecord(raw) || raw.version !== PENDING_LOGIN_VERSION) return null;
-  const { method, email, redirectTo, url, codeVerifier, createdAt, expiresAt } = raw;
+  const { method, email, redirectTo, url, confirmationCode, codeVerifier, createdAt, expiresAt } =
+    raw;
   if (
     !isLoginMethod(method) ||
     typeof redirectTo !== "string" ||
@@ -111,7 +115,8 @@ export function parsePendingLogin(text: string): PendingLogin | null {
     !isTimestamp(createdAt) ||
     !isTimestamp(expiresAt) ||
     (email !== undefined && typeof email !== "string") ||
-    (url !== undefined && typeof url !== "string")
+    (url !== undefined && typeof url !== "string") ||
+    (confirmationCode !== undefined && typeof confirmationCode !== "string")
   ) {
     return null;
   }
@@ -121,6 +126,7 @@ export function parsePendingLogin(text: string): PendingLogin | null {
     ...(email ? { email } : {}),
     redirectTo,
     ...(url ? { url } : {}),
+    ...(confirmationCode ? { confirmationCode } : {}),
     codeVerifier,
     createdAt,
     expiresAt,

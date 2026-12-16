@@ -11,6 +11,9 @@
  * - `GET /pulls/:n/files|reviews|comments` (empty), commit status/check-runs
  *   (green), issue comments and labels per PR
  *
+ * With `deriveMergeability` an open PR reports `dirty` while its head cannot
+ * merge into its base, like the single-PR fake.
+ *
  * Tests drive the host side with {@link mergePr} (a squash commit on the bare
  * remote's target branch plus the merged state) and {@link closePr}. Every
  * write is in the base class's `requests` log; unknown routes stay in
@@ -220,6 +223,7 @@ export class FakeGitHubStackedPulls extends FakeGitHubWorkerPulls {
       "rev-parse",
       `refs/heads/${pr.base}`,
     ]);
+    const mergeable = this.mergeableState(pr);
     return {
       number: pr.number,
       html_url: `https://github.com/${this.slug}/pull/${pr.number}`,
@@ -229,14 +233,31 @@ export class FakeGitHubStackedPulls extends FakeGitHubWorkerPulls {
       merged: pr.merged,
       merged_at: pr.mergedAt ?? null,
       draft: false,
-      mergeable: true,
-      mergeable_state: "clean",
+      mergeable: mergeable !== "dirty",
+      mergeable_state: mergeable,
       author_association: "OWNER",
       user: { login: FAKE_GITHUB_LOGIN },
       labels: pr.labels.map((name) => ({ name })),
       head: { ref: pr.head, sha: this.headSha(pr), repo: { full_name: this.slug } },
       base: { ref: pr.base, sha: baseSha.exitCode === 0 ? baseSha.stdout.toString().trim() : "" },
     };
+  }
+
+  /**
+   * `dirty` when {@link deriveMergeability} is on, the PR is open, and its
+   * head cannot merge cleanly into its base (`merge-tree` exits 1); else `clean`.
+   */
+  private mergeableState(pr: StackedFakePr): "clean" | "dirty" {
+    if (!this.deriveMergeability || pr.state !== "open") return "clean";
+    const merge = Bun.spawnSync([
+      "git",
+      `--git-dir=${this.bareRemote}`,
+      "merge-tree",
+      "--write-tree",
+      `refs/heads/${pr.base}`,
+      `refs/heads/${pr.head}`,
+    ]);
+    return merge.exitCode === 0 ? "clean" : "dirty";
   }
 
   private git(...args: string[]): string {

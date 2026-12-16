@@ -52,7 +52,7 @@ export type ParsedVerdict =
   | { ok: false; error: string };
 
 /** The JSON object in an agent's answer: the whole text, or one fenced block. */
-function jsonCandidates(text: string): string[] {
+export function jsonCandidates(text: string): string[] {
   const trimmed = text.trim();
   const fenced = [...trimmed.matchAll(/```(?:json)?\s*\n([\s\S]*?)```/g)].map((m) => m[1]!.trim());
   // The agent may narrate before the object: take from the verdict's opening brace.
@@ -87,6 +87,32 @@ export function parseConformanceVerdict(text: string): ParsedVerdict {
 /** Longest report carried in the prompt itself; a longer one is handed over as a file. */
 export const MAX_INLINE_REPORT_CHARS = 8_000;
 
+/** A task the supervisor added, as a re-review is told about it. */
+export interface FollowUpBriefing {
+  localId: string;
+  title: string;
+  brief: string;
+  report?: string;
+}
+
+/** A requirement an earlier review found unmet and that was then accepted. */
+export interface AcceptedGap {
+  requirement: string;
+  /** Why it needs no change. */
+  reason: string;
+}
+
+/** What changed since the first review, when this one repeats it. */
+export interface RecheckBriefing {
+  /** The reason as the timeline records it. */
+  reason: string;
+  /** The follow-up task that finished; absent after a contract amendment. */
+  followUp?: FollowUpBriefing;
+  /** Finished follow-ups that fixed the reviewed task, oldest first. */
+  fixes?: FollowUpBriefing[];
+  accepted?: AcceptedGap[];
+}
+
 /** What the reviewer is told. */
 export interface ConformanceBriefing {
   plan: { id: string; title: string; goal: string; contract: string };
@@ -100,6 +126,7 @@ export interface ConformanceBriefing {
   diff: string;
   /** File holding the whole diff; the prompt points to it instead of carrying it. */
   diffFile: string;
+  recheck?: RecheckBriefing;
 }
 
 const RULES = [
@@ -130,7 +157,7 @@ const RULES = [
 ];
 
 /** Where to read the diff and which line each changed file starts on. */
-function diffSection(diff: string, diffFile: string): string[] {
+export function diffSection(diff: string, diffFile: string): string[] {
   const lines = diff ? diff.split("\n") : [];
   const files = lines.flatMap((line, index) =>
     line.startsWith("diff --git ") ? [`line ${index + 1}: ${line.slice(11)}`] : [],
@@ -161,6 +188,79 @@ function reportSection(briefing: ConformanceBriefing): string[] {
   ];
 }
 
+/** A follow-up's title, brief and report. */
+export function followUpLines(followUp: FollowUpBriefing): string[] {
+  return [
+    `The title of ${followUp.localId}: ${singleLineText(followUp.title)}`,
+    "Its brief:",
+    untrustedContentBlock(followUp.brief, `brief of ${followUp.localId}`),
+    ...(followUp.report
+      ? [
+          "What it reported:",
+          untrustedContentBlock(
+            followUp.report.slice(0, MAX_INLINE_REPORT_CHARS),
+            `report of ${followUp.localId}`,
+          ),
+        ]
+      : []),
+  ];
+}
+
+/** What changed since the first review. */
+function changeLines({ followUp }: RecheckBriefing): string[] {
+  if (!followUp) {
+    return [
+      "The shared contract was amended after this pull request was opened. Judge it against the",
+      "contract as it is now; where the brief and the contract disagree, the contract wins.",
+    ];
+  }
+  return [
+    `A follow-up task, ${followUp.localId}, finished after this pull request was opened and may`,
+    "have changed behavior it relies on. Besides the brief and the contract, check that this pull",
+    "request still agrees with what the follow-up changed (field names, units, error codes); list",
+    "a disagreement as `deviates`. A change the follow-up makes on top of this pull request's own",
+    "code is not a gap.",
+    "",
+    ...followUpLines(followUp),
+  ];
+}
+
+/** The follow-ups that already fixed this task: their changes are not in its diff. */
+function fixLines(fixes: readonly FollowUpBriefing[]): string[] {
+  return [
+    "",
+    "### Fixes made since",
+    "These follow-up tasks fixed this pull request in pull requests of their own, so the diff",
+    "below does not show their changes. Judge it together with them: a requirement that a",
+    "follow-up's brief and report show it fixed is `met`, with the follow-up named in `evidence`.",
+    ...fixes.flatMap((fix) => ["", ...followUpLines(fix)]),
+  ];
+}
+
+/** Gaps already decided, so the reviewer does not raise them again. */
+function acceptedLines(accepted: readonly AcceptedGap[]): string[] {
+  const list = accepted.map((gap) => `- ${gap.requirement} (accepted: ${gap.reason})`);
+  return [
+    "",
+    "### Gaps already accepted",
+    "An earlier review found these unmet and it was decided that nothing needs to change. List",
+    "each as `met` with `accepted earlier` in `evidence`. Report one again only when the contract",
+    "amendment or follow-up described above changes what it asks or makes it worse.",
+    untrustedContentBlock(list.join("\n"), "accepted gaps"),
+  ];
+}
+
+/** Why a pull request is being reviewed again, and what to compare it with. */
+function recheckSection(recheck: RecheckBriefing): string {
+  const { fixes, accepted } = recheck;
+  return [
+    "## This is a re-review",
+    ...changeLines(recheck),
+    ...(fixes ? fixLines(fixes) : []),
+    ...(accepted ? acceptedLines(accepted) : []),
+  ].join("\n");
+}
+
 /** Build the prompt of one conformance review. */
 export function buildConformancePrompt(briefing: ConformanceBriefing): string {
   const { plan, task } = briefing;
@@ -183,6 +283,7 @@ export function buildConformancePrompt(briefing: ConformanceBriefing): string {
       "",
       ...reportSection(briefing),
     ].join("\n"),
+    ...(briefing.recheck ? [recheckSection(briefing.recheck)] : []),
     ["## The pull request's diff", ...diffSection(briefing.diff, briefing.diffFile)].join("\n"),
   ].join("\n\n---\n\n");
 }
@@ -218,13 +319,16 @@ export interface GhResult {
   stderr: string;
 }
 
+/** Gets the commit a pull request's branch is at; tests inject a fake. */
+export type HeadFetcher = (request: DiffRequest) => Promise<string>;
+
 /** Runs `gh` with exactly this environment; tests inject a fake. */
 export type GhRunner = (
   args: string[],
   env: Record<string, string | undefined>,
 ) => Promise<GhResult>;
 
-/** Longest `gh pr diff` call. */
+/** Longest `gh` call. */
 const DIFF_TIMEOUT_MS = 60_000;
 
 const spawnGh: GhRunner = async (args, env) => {
@@ -243,18 +347,37 @@ const spawnGh: GhRunner = async (args, env) => {
 };
 
 /**
- * The default fetcher: `gh pr diff <url>` with the GitHub credentials a run in
- * the task's repo would use. Throws with gh's message and the credentials that
- * were tried (their source, never a token) when it fails.
+ * One `gh` call with the GitHub credentials a run in the task's repo would use.
+ * Throws with gh's message and the credentials that were tried (their source,
+ * never a token) when it fails.
  */
+async function ghWithTaskCredentials(
+  workspaceDir: string,
+  { repo, team }: DiffRequest,
+  args: string[],
+  run: GhRunner,
+): Promise<string> {
+  const credentials = resolveGitHubCliCredentials(workspaceDir, repo, team);
+  const env = { ...credentials.env, GH_PAGER: "", NO_COLOR: "1" };
+  const { code, stdout, stderr } = await run(args, env);
+  if (code === 0) return stdout;
+  const message = credentials.redact(stderr.trim()).slice(0, 300) || `gh exited with ${code}`;
+  throw new Error(`${message} (tried ${credentials.source}; ${credentials.hint})`);
+}
+
+/** The default diff fetcher: `gh pr diff <url>`. */
 export function createGhDiffFetcher(workspaceDir: string, run: GhRunner = spawnGh): DiffFetcher {
-  return async ({ prUrl, repo, team }) => {
-    const credentials = resolveGitHubCliCredentials(workspaceDir, repo, team);
-    const env = { ...credentials.env, GH_PAGER: "", NO_COLOR: "1" };
-    const { code, stdout, stderr } = await run(["pr", "diff", prUrl], env);
-    if (code === 0) return stdout;
-    const message = credentials.redact(stderr.trim()).slice(0, 300) || `gh exited with ${code}`;
-    throw new Error(`${message} (tried ${credentials.source}; ${credentials.hint})`);
+  return (request) =>
+    ghWithTaskCredentials(workspaceDir, request, ["pr", "diff", request.prUrl], run);
+}
+
+/** The default head fetcher: `gh pr view <url>`. */
+export function createGhHeadFetcher(workspaceDir: string, run: GhRunner = spawnGh): HeadFetcher {
+  return async (request) => {
+    const args = ["pr", "view", request.prUrl, "--json", "headRefOid", "--jq", ".headRefOid"];
+    const head = (await ghWithTaskCredentials(workspaceDir, request, args, run)).trim();
+    if (!head) throw new Error(`gh reported no head commit for ${request.prUrl}`);
+    return head;
   };
 }
 

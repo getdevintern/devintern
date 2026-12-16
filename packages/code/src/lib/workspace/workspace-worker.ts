@@ -104,7 +104,7 @@ export interface RunWorkspaceWorkerOptions {
   /** Activate an eligible Worker Pilot after validation, before sources acquire work. */
   beforeAcquirersStart?: () => Promise<void>;
   /** Revalidate paid or trial automation access while the daemon remains alive. */
-  accessCheck?: () => Promise<{ valid: boolean; message: string }>;
+  accessCheck?: () => Promise<{ valid: boolean; message: string; retryable?: boolean }>;
 }
 
 /** Shared durable queues the dashboard and `worker add` write into. */
@@ -228,7 +228,8 @@ async function buildWorkerAcquirers(deps: WorkerAcquirerDeps): Promise<{
   acquirers.push(scheduled.automations, scheduled.estimations);
 
   const sourceDeps = { runtime, config, workspaceDir, state, repoManager, supervisor, verbose };
-  acquirers.push(...(await buildErrorMonitorAcquirers(sourceDeps)));
+  const errorMonitors = await buildErrorMonitorAcquirers(sourceDeps);
+  acquirers.push(...errorMonitors.acquirers);
 
   // Tracker identities and credentials are startup-only; none in automations-only mode.
   const sources = await buildTrackerSources({
@@ -260,6 +261,7 @@ async function buildWorkerAcquirers(deps: WorkerAcquirerDeps): Promise<{
     runtime,
     supervisor,
     isStackedBase: createStackedBaseChecker(config, deps.injectedTasks),
+    sentryTargets: errorMonitors.sentryTargets,
   });
   acquirers.push(...fleetEvents.acquirers);
 

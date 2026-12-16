@@ -3,6 +3,7 @@ import { createGitHubCiProvider } from "../code-host/github/ci-provider";
 import { parseEnvInteger } from "../config/env-integer";
 import { RunStore } from "../state/run-recorder";
 import { settleInProgressCiFixRun } from "../state/orphaned-follow-ups";
+import type { SentryPollTarget } from "../relay/sentry-events";
 import type { TaskExecutionResult } from "../acquirers/task-polling";
 import type {
   ConflictWindowStatus,
@@ -432,6 +433,8 @@ export interface FleetEventAcquirerOptions {
   isStackedBase?: (slug: string, baseRef: string) => boolean;
   /** Shared admission supervisor for every fleet execution path. */
   supervisor?: TaskSupervisor;
+  /** Error monitors a relayed Sentry event can poll immediately. */
+  sentryTargets?: SentryPollTarget[];
 }
 
 /**
@@ -508,12 +511,13 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
   const { relayState, relayUrl, usesHostedApp } = await resolveFleetGitHubHosting(workspaceDir);
   const relayToken = relayState?.relayToken;
   const relayEnabled = Boolean(relayToken && relayUrl);
-  let relayLastSuccessAt = 0;
-  const relayHealthGraceMs = Math.max(90, intervalSeconds * 2) * 1000;
-  const shouldPollFeedback = () =>
-    !relayEnabled ||
-    relayLastSuccessAt === 0 ||
-    Date.now() - relayLastSuccessAt >= relayHealthGraceMs;
+  const { createRelayFeedbackGate } = await import("../relay/feedback-gate");
+  const relayGate = createRelayFeedbackGate({
+    relayEnabled,
+    workspaceDir,
+    healthGraceMs: Math.max(90, intervalSeconds * 2) * 1000,
+    repos: () => fleetGitHubSlugs(config),
+  });
 
   // Hosted workspaces use the central App only for event delivery. All
   // follow-up GitHub reads/writes stay local and authenticate with the user's
@@ -583,7 +587,7 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
     const runStore = new RunStore(state.dbPath);
     const reviewAcquirer = new ReviewPollingAcquirer({
       intervalSeconds,
-      shouldPollFeedback,
+      shouldPollFeedback: relayGate.shouldPollFeedback,
       workerState: state.workerState,
       queue: state.queue,
       // Read at run time so a live reload of the conflict agent applies.
@@ -710,7 +714,7 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
       return new MentionSweepAcquirer({
         repo: slug,
         intervalSeconds: currentIntervalSeconds(),
-        shouldPollFeedback,
+        shouldPollFeedback: () => relayGate.shouldPollFeedback(slug),
         workerState: state.workerState,
         queue: state.queue,
         github: {
@@ -828,6 +832,7 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
       await startRelayAutoVerify(options, relayUrl, relayToken);
       const { RelayAcquirer } = await import("../relay/acquirer");
       const { createRelayMentionHandlers } = await import("../relay/mention-handlers");
+      const { createSentryEventHandler } = await import("../relay/sentry-events");
       const relayGitHub = githubFor;
       const relayHandleMention = handleMention;
       const relayMentions =
@@ -935,6 +940,11 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
             },
             evaluateTask,
             ...delegation?.handlers,
+            handleSentryEvent: createSentryEventHandler({
+              workspaceDir,
+              targets: options.sentryTargets ?? [],
+              verbose,
+            }),
             reconcileCodeHost: async (envelope) => {
               if (envelope.codeHost.provider !== "gitlab") return;
               if (!reconcileGitLabRelay) {
@@ -949,9 +959,7 @@ async function buildPrAndRelayAcquirers(options: FleetEventAcquirerOptions): Pro
               await reconcileGitLabRelay(envelope);
             },
           },
-          onPollSuccess: () => {
-            relayLastSuccessAt = Date.now();
-          },
+          onPollSuccess: relayGate.noteRelaySuccess,
           verbose,
         }),
       );

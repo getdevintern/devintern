@@ -67,12 +67,17 @@ import { notificationDoctorCheck } from "../notifications/delivery/doctor";
 import { gitCommitIdentityCheck } from "./git-identity-readiness";
 import { workerMcpCheck } from "./worker-mcp-readiness";
 import { isAutomationsOnly } from "../workspace/worker-mode";
+import { sentryCredentialChecks } from "./sentry-credential-check";
 import { workSourcesCheck } from "./work-sources-readiness";
 import { relayReadinessCheck } from "./relay-readiness";
+import { relayRouteChecks } from "./relay-routes-readiness";
+import type { FetchRelayStatus } from "./relay-routes-readiness";
 import type { GitIdentityCheckInput } from "./git-identity-readiness";
 import { workerLivenessCheck } from "./worker-liveness-readiness";
 import { ciPermissionChecks } from "./ci-permission-readiness";
 import type { CiPermissionDoctorDeps } from "./ci-permission-readiness";
+import { probePullRequestAccess } from "./repo-pr-probe";
+import type { PrProbeOutcome } from "./repo-pr-probe";
 import { gitPushDryRun, readRepoPermissions } from "./repo-push-probe";
 import { repoFailureHint } from "./github-token-readiness";
 import type { PushProbeOutcome } from "./repo-push-probe";
@@ -121,6 +126,8 @@ export interface WorkerDoctorDeps extends CiPermissionDoctorDeps {
   checkGitIdentity?: (input: GitIdentityCheckInput) => Promise<ReadinessCheck>;
   /** True when the TCP port is already bound on the dashboard host. */
   isPortInUse?: (port: number) => Promise<boolean>;
+  /** `GET /v1/status` behind the Relay routes check (one call per run). */
+  fetchRelayStatus?: FetchRelayStatus;
   /** Timeout for each query/repository probe. */
   probeTimeoutMs?: number;
   /** Liveness of a worker already running on this workspace (lock file, local only). */
@@ -272,6 +279,8 @@ export interface RepoAccessProbes {
   hasHelper?: (url: string, env: Env) => boolean;
   /** Dry-run push with the worker's git credentials (default: {@link gitPushDryRun}). */
   pushDryRun?: (remote: string, env: Env, timeoutMs: number) => Promise<PushProbeOutcome>;
+  /** Whether the token may open pull requests (default: {@link probePullRequestAccess}). */
+  prProbe?: (slug: string, token: string, timeoutMs: number) => Promise<PrProbeOutcome>;
 }
 
 /**
@@ -295,12 +304,15 @@ export function createDefaultRepoAccessCheck(
     probes.pushDryRun ??
     ((remote: string, env: Env, ms: number) =>
       gitPushDryRun(remote, (args) => gitCredentialEnv(args, gitProbeEnv(env)), ms));
+  const prProbe =
+    probes.prProbe ??
+    ((slug: string, token: string, ms: number) => probePullRequestAccess(slug, token, ms, fetchFn));
   return async (repo, env) => {
     const slug = gitHubSlugFromRemote(repo.remote);
     const token = env.GITHUB_TOKEN;
     if (slug && token) {
       // In parallel: the caller bounds the whole check with one timeout.
-      const [response, git, push] = await Promise.all([
+      const [response, git, push, pr] = await Promise.all([
         fetchFn(`https://api.github.com/repos/${slug}`, {
           headers: {
             Accept: "application/vnd.github+json",
@@ -311,6 +323,10 @@ export function createDefaultRepoAccessCheck(
         }),
         lsRemote(repo.remote, env, timeoutMs),
         pushDryRun(repo.remote, env, timeoutMs).catch((error: unknown): PushProbeOutcome => ({
+          status: "unknown",
+          reason: errorMessage(error),
+        })),
+        prProbe(slug, token, timeoutMs).catch((error: unknown): PrProbeOutcome => ({
           status: "unknown",
           reason: errorMessage(error),
         })),
@@ -345,9 +361,27 @@ export function createDefaultRepoAccessCheck(
           reason: `GITHUB_TOKEN can read ${slug} but cannot push branches or open pull requests${cause}`,
         };
       }
-      return push.status === "ok"
-        ? { ok: true, detail: `GitHub ${slug} readable and writable (push verified)` }
-        : { ok: true, detail: `GitHub ${slug} readable; push not verified (${push.reason})` };
+      if (pr.status === "denied") {
+        return {
+          ok: false,
+          reason:
+            `GITHUB_TOKEN can push to ${slug} but cannot open pull requests (GitHub: ${pr.reason}). ` +
+            `Grant Pull requests: Read and write. ${githubTokenGrantHint(slug)}`,
+        };
+      }
+      const prAllowed = pr.status === "allowed";
+      if (push.status === "ok") {
+        return {
+          ok: true,
+          detail: prAllowed
+            ? `GitHub ${slug} readable and writable (push verified, pull requests allowed)`
+            : `GitHub ${slug} readable and writable (push verified); pull requests not verified (${(pr as { reason: string }).reason})`,
+        };
+      }
+      return {
+        ok: true,
+        detail: `GitHub ${slug} readable; push not verified (${push.reason})${prAllowed ? "; pull requests allowed" : ""}`,
+      };
     }
     return lsRemote(repo.remote, env, timeoutMs);
   };
@@ -579,6 +613,7 @@ async function collectConfigScopedChecks(
   const { config, workspaceDir, processEnv, offline, timeoutMs, deps } = ctx;
   checks.push(workSourcesCheck(config, ctx.manualOnlyRepos));
   checks.push(...automationPromptFileChecks(config.automations, workspaceDir));
+  checks.push(...sentryCredentialChecks(config, workspaceDir));
   const sources = polledSources(config, workspaceDir, processEnv);
 
   // 2. Tracker credentials per source
@@ -886,8 +921,20 @@ export async function collectWorkerDoctorChecks(
   const mcpCheck = config ? workerMcpCheck(config, scopes) : undefined;
   if (mcpCheck) checks.push(mcpCheck);
 
-  // 6b. Relay pairing (local state only; runs under --offline too)
+  // 6b. Relay pairing (local state only; runs under --offline too), then
+  // whether the relay holds a route for each connected integration.
   checks.push(relayReadinessCheck(workspaceDir, config));
+  if (!offline && !options.noRelay) {
+    checks.push(
+      ...(await relayRouteChecks({
+        config,
+        workspaceDir,
+        processEnv,
+        timeoutMs,
+        fetchStatus: deps.fetchRelayStatus,
+      })),
+    );
+  }
 
   // 7. Worker liveness (local lock file only; runs under --offline too)
   let worker: WorkerStatusView = { status: "stopped" };

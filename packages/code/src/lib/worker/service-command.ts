@@ -308,8 +308,8 @@ async function runInstall(
   if (deps.collectReadiness) {
     log("📋 Readiness (the same checks as `devintern worker doctor`):");
     try {
-      checks = await deps.collectReadiness(workspaceDir);
-      const { renderReadinessReport } = await import("../observability/readiness");
+      const { asStartupChecks, renderReadinessReport } = await import("../observability/readiness");
+      checks = asStartupChecks(await deps.collectReadiness(workspaceDir));
       for (const line of renderReadinessReport(checks).lines) log(`   ${line}`);
     } catch (error) {
       log(`   ⚠️  Could not run the checks: ${(error as Error).message}`);
