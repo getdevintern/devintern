@@ -63,3 +63,12 @@ test("a repo recorded as owner/name and as bare name is the same repo", () => {
 
   expect(groups).toHaveLength(1);
 });
+
+test("a task retry of an error monitor run is the same work", () => {
+  const groups = groupRunAttempts([
+    run(2, { origin: "task", taskKey: "SEN-1" }),
+    run(1, { origin: "error_monitor", taskKey: "SEN-1" }),
+  ]);
+
+  expect(groups.map((g) => [g.latest.id, g.earlier.length])).toEqual([[2, 1]]);
+});
