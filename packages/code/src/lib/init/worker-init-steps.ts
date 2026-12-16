@@ -26,7 +26,7 @@ import {
 import { trackFunnelStep, trackWorkerInitFailed } from "../observability/analytics";
 import { hasReachedFunnelStep } from "../observability/setup-funnel";
 import { humanText } from "../observability/next-steps-text";
-import { renderReadinessReport } from "../observability/readiness";
+import { asStartupChecks, renderReadinessReport } from "../observability/readiness";
 import type { ReadinessCheck } from "../observability/readiness";
 import { toReportCheck, queryMatchCount } from "../observability/readiness-json";
 import { collectWorkerDoctorChecks } from "../observability/worker-readiness";
@@ -791,7 +791,7 @@ async function readinessStep(run: SetupRun): Promise<boolean> {
   if (run.deps.collectReadiness) {
     run.log("\n📋 Readiness (the same checks as `devintern worker doctor`):");
     try {
-      checks = await run.deps.collectReadiness(run.workspaceDir);
+      checks = asStartupChecks(await run.deps.collectReadiness(run.workspaceDir));
       const shown = withoutRepeatedHostFailures(checks, run.host);
       for (const line of renderReadinessReport(shown).lines) run.log(`   ${line}`);
     } catch (error) {
@@ -845,9 +845,11 @@ async function runFlagsChecks(run: FlagsRun): Promise<InitCheck[]> {
     // The query cannot pass with rejected credentials; skip the API call.
     doctorDeps.dryRunQuery = () => Promise.reject(new Error("skipped"));
   }
-  const readiness = await collectWorkerDoctorChecks(
-    { workspacePath: workspaceConfigPath(workspaceDir), noRelay: run.args.noRelay },
-    { processEnv: deps.processEnv ?? process.env, probeTimeoutMs: timeoutMs, ...doctorDeps },
+  const readiness = asStartupChecks(
+    await collectWorkerDoctorChecks(
+      { workspacePath: workspaceConfigPath(workspaceDir), noRelay: run.args.noRelay },
+      { processEnv: deps.processEnv ?? process.env, probeTimeoutMs: timeoutMs, ...doctorDeps },
+    ),
   );
 
   run.outcome.queryMatches = queryMatchCount(readiness);
