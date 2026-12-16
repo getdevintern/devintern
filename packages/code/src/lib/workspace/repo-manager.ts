@@ -30,7 +30,47 @@ import type { RepoConfig } from "./config";
 import { reposDir, resolveWorkspaceDir, worktreesDir } from "./paths";
 import { buildRepoCredentialEnv } from "./env";
 import { pickGitCredentialEnv } from "../utils/git-credentials";
+import { storedGitHubReauthError } from "../code-host/github/reauth-guard";
 import { migrateCommittedTrackerSettings } from "./migrate-checkout";
+
+type Env = Record<string, string | undefined>;
+
+/** Variables besides the git tokens that decide whether a stored GitHub connection is selected. */
+const GITHUB_SELECTION_ENV_KEYS = [
+  "GITHUB_APP_ID",
+  "GITHUB_APP_PRIVATE_KEY_PATH",
+  "GITHUB_APP_PRIVATE_KEY_BASE64",
+  "DEVINTERN_GITHUB_OAUTH",
+];
+
+function pickGitHubSelectionEnv(env: Env): Record<string, string> {
+  const picked: Record<string, string> = pickGitCredentialEnv(env);
+  for (const key of GITHUB_SELECTION_ENV_KEYS) {
+    const value = env[key];
+    if (value !== undefined) picked[key] = value;
+  }
+  return picked;
+}
+
+/**
+ * Credential variables of a run's environment, for git calls made on the run's
+ * behalf from this process. Only returned when `baseEnv` alone would be refused
+ * for a stored GitHub connection that needs re-authorization and the run selects
+ * something usable (a team's token or App); otherwise git keeps `baseEnv`.
+ */
+export function runGitEnvPastStaleConnection(
+  baseEnv: Env,
+  runEnv: Env | undefined,
+): Record<string, string> | undefined {
+  if (!runEnv || !storedGitHubReauthError({ ...process.env, ...baseEnv })) return undefined;
+  if (storedGitHubReauthError(runEnv)) return undefined;
+  const picked = pickGitHubSelectionEnv(runEnv);
+  for (const key of ["DEVINTERN_WORKSPACE_TEAM", "DEVINTERN_GITHUB_CREDENTIAL_TEAM"]) {
+    const value = runEnv[key];
+    if (value !== undefined) picked[key] = value;
+  }
+  return { ...baseEnv, ...picked } as Record<string, string>;
+}
 
 /** Name of the persistent per-repo worktree used for review/mention runs. */
 export const BASE_WORKTREE_NAME = "base";
@@ -75,7 +115,7 @@ export class RepoManager {
 
   private rememberGitEnv(repo: RepoConfig): void {
     try {
-      const env = pickGitCredentialEnv(buildRepoCredentialEnv(repo, this.workspaceDir));
+      const env = pickGitHubSelectionEnv(buildRepoCredentialEnv(repo, this.workspaceDir));
       // Without a repo token, name the repo so its OAuth connection is found.
       const context = {
         DEVINTERN_WORKSPACE_DIR: this.workspaceDir,
@@ -87,8 +127,9 @@ export class RepoManager {
     }
   }
 
-  private gitEnvOption(repoName: string): { env?: NodeJS.ProcessEnv } {
-    const env = this.gitEnvs.get(repoName);
+  private gitEnvOption(repoName: string, runEnv?: Env): { env?: NodeJS.ProcessEnv } {
+    const remembered = this.gitEnvs.get(repoName);
+    const env = runGitEnvPastStaleConnection(remembered ?? {}, runEnv) ?? remembered;
     return env ? { env } : {};
   }
 
@@ -118,14 +159,16 @@ export class RepoManager {
    * Clones on first use, then fixes the missing fetch refspec and resolves
    * `origin/HEAD`. Idempotent; cheap when the clone already exists.
    *
+   * @param options.runEnv - Environment of the run this clone is for, so a team
+   *   token or App it selects is not refused over a stale stored connection
    * @throws When cloning or configuring the repository fails.
    */
-  async ensureBareClone(repo: RepoConfig): Promise<string> {
+  async ensureBareClone(repo: RepoConfig, options: { runEnv?: Env } = {}): Promise<string> {
     this.rememberGitEnv(repo);
-    return this.withAdminLock(repo.name, () => this.ensureBareCloneUnlocked(repo));
+    return this.withAdminLock(repo.name, () => this.ensureBareCloneUnlocked(repo, options.runEnv));
   }
 
-  private async ensureBareCloneUnlocked(repo: RepoConfig): Promise<string> {
+  private async ensureBareCloneUnlocked(repo: RepoConfig, runEnv?: Env): Promise<string> {
     const clonePath = this.bareClonePath(repo.name);
     if (existsSync(clonePath)) {
       const currentRemote = await Utils.executeGitCommand(["remote", "get-url", "origin"], {
@@ -164,7 +207,7 @@ export class RepoManager {
 
     const clone = await Utils.executeGitCommand(["clone", "--bare", repo.remote, clonePath], {
       cwd: parent,
-      ...this.gitEnvOption(repo.name),
+      ...this.gitEnvOption(repo.name, runEnv),
     });
     if (!clone.success) {
       throw new Error(`Failed to clone ${repo.remote} for repo "${repo.name}": ${clone.error}`);
@@ -185,13 +228,13 @@ export class RepoManager {
       );
     }
 
-    await this.fetchUnlocked(repo.name);
+    await this.fetchUnlocked(repo.name, { runEnv });
 
     // origin/HEAD backs Utils.getMainBranchName; ignore failure (repos with
     // an explicit default_branch never consult it).
     await Utils.executeGitCommand(["remote", "set-head", "origin", "-a"], {
       cwd: clonePath,
-      ...this.gitEnvOption(repo.name),
+      ...this.gitEnvOption(repo.name, runEnv),
     });
 
     return clonePath;
@@ -209,19 +252,23 @@ export class RepoManager {
    * @param repoName - Configured repository name
    * @param options.timeoutMs - Bound the network operation (startup probes
    *   that must not block on an unreachable remote, and PR jobs)
+   * @param options.runEnv - As for {@link ensureBareClone}
    * @throws When the fetch fails (network, auth, missing clone, timeout).
    */
-  async fetch(repoName: string, options?: { timeoutMs?: number }): Promise<void> {
+  async fetch(repoName: string, options?: { timeoutMs?: number; runEnv?: Env }): Promise<void> {
     await this.withAdminLock(repoName, () => this.fetchUnlocked(repoName, options), {
       crossProcess: false,
     });
   }
 
-  private async fetchUnlocked(repoName: string, options?: { timeoutMs?: number }): Promise<void> {
+  private async fetchUnlocked(
+    repoName: string,
+    options?: { timeoutMs?: number; runEnv?: Env },
+  ): Promise<void> {
     const gitOptions = {
       cwd: this.bareClonePath(repoName),
       ...(options?.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
-      ...this.gitEnvOption(repoName),
+      ...this.gitEnvOption(repoName, options?.runEnv),
     };
     for (let attempt = 1; ; attempt++) {
       const result = await Utils.executeGitCommand(["fetch", "--prune", "origin"], gitOptions);

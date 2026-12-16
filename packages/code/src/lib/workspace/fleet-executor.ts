@@ -128,8 +128,14 @@ export interface FleetTask {
 
 /** Structural slice of {@link RepoManager} the acquirer uses (injectable). */
 export interface RepoManagerLike {
-  ensureBareClone(repo: RepoConfig): Promise<string>;
-  fetch(repoName: string, options?: { timeoutMs?: number }): Promise<void>;
+  ensureBareClone(
+    repo: RepoConfig,
+    options?: { runEnv?: Record<string, string | undefined> },
+  ): Promise<string>;
+  fetch(
+    repoName: string,
+    options?: { timeoutMs?: number; runEnv?: Record<string, string | undefined> },
+  ): Promise<void>;
   ensureBaseWorktree(repo: RepoConfig): Promise<string>;
   ensurePrJobWorktree(repo: RepoConfig): Promise<string>;
   createTaskWorktree(repo: RepoConfig, taskKey: string): Promise<string>;
@@ -792,8 +798,8 @@ export function createGatedFleetTaskExecutor(
           let worktree: string;
           try {
             await assertGitHubConnectionUsable(repo.remote, childEnv);
-            await repoManager.ensureBareClone(repo);
-            await repoManager.fetch(repo.name);
+            await repoManager.ensureBareClone(repo, { runEnv: childEnv });
+            await repoManager.fetch(repo.name, { runEnv: childEnv });
             worktree = await repoManager.createTaskWorktree(repo, taskKey);
           } catch (error) {
             // The task subprocess records the run, so a failure before it

@@ -5,7 +5,7 @@
 
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { execFileSync } from "child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
@@ -34,6 +34,7 @@ import { parseWorkspaceConfig } from "../src/lib/workspace/config";
 import { createFleetTaskExecutor } from "../src/lib/workspace/fleet-executor";
 import type { RepoManagerLike } from "../src/lib/workspace/fleet-executor";
 import { workspaceDbPath } from "../src/lib/workspace/paths";
+import { RepoManager } from "../src/lib/workspace/repo-manager";
 import { RoutingSkipStore } from "../src/lib/workspace/state";
 
 const REMOTE = "https://github.com/acme/widgets.git";
@@ -216,6 +217,159 @@ remote = "${REMOTE}"
       } finally {
         runs.close();
       }
+    });
+  }
+});
+
+describe("credential precedence through clone and fetch", () => {
+  const APP = { GITHUB_APP_ID: "1", GITHUB_APP_PRIVATE_KEY_BASE64: "a2V5" };
+  const gitConfigKeys = ["PATH", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"];
+  const savedGitConfig: Record<string, string | undefined> = {};
+
+  // Serve the github.com remote from a local repository, so git really runs.
+  beforeEach(() => {
+    const upstream = join(workspaceDir, "upstream.git");
+    const seed = join(workspaceDir, "seed");
+    execFileSync("git", ["init", "-q", "--bare", "-b", "main", upstream]);
+    execFileSync("git", ["init", "-q", "-b", "main", seed]);
+    execFileSync(
+      "git",
+      [
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.com",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "seed",
+      ],
+      { cwd: seed },
+    );
+    execFileSync("git", ["push", "-q", upstream, "main"], { cwd: seed });
+    for (const key of gitConfigKeys) savedGitConfig[key] = process.env[key];
+    // `remote get-url` applies insteadOf; keep it answering with the github.com URL.
+    const bin = join(workspaceDir, "bin");
+    mkdirSync(bin);
+    const realGit = Bun.which("git");
+    writeFileSync(
+      join(bin, "git"),
+      `#!/bin/sh\nif [ "$1 $2" = "remote get-url" ]; then unset GIT_CONFIG_COUNT; fi\nexec "${realGit}" "$@"\n`,
+    );
+    chmodSync(join(bin, "git"), 0o755);
+    process.env.PATH = `${bin}:${process.env.PATH}`;
+    process.env.GIT_CONFIG_COUNT = "1";
+    process.env.GIT_CONFIG_KEY_0 = `url.${upstream}.insteadOf`;
+    process.env.GIT_CONFIG_VALUE_0 = REMOTE;
+  });
+
+  afterEach(() => {
+    for (const key of gitConfigKeys) {
+      if (savedGitConfig[key] === undefined) delete process.env[key];
+      else process.env[key] = savedGitConfig[key];
+    }
+  });
+
+  function config(repoEnv: Record<string, string>, teamEnv: Record<string, string> = {}) {
+    const inline = (values: Record<string, string>) =>
+      Object.entries(values)
+        .map(([key, value]) => `${key} = "${value}"`)
+        .join("\n");
+    return parseWorkspaceConfig(`
+[workspace]
+
+[defaults]
+task_query = "project = PROJ"
+
+[[repos]]
+name = "widgets"
+remote = "${REMOTE}"
+
+[repos.env]
+${inline(repoEnv)}
+
+[[teams]]
+name = "platform"
+tracker = "jira"
+repo = "widgets"
+task_query = "project = PROJ"
+
+[teams.env]
+${inline(teamEnv)}
+`);
+  }
+
+  function repoOf(parsed: ReturnType<typeof config>) {
+    const repo = parsed.repos[0];
+    if (!repo) throw new Error("no repo parsed");
+    return repo;
+  }
+
+  test("a repo-scoped GitHub App clones and fetches past a stale connection", async () => {
+    await connect({ needsReauth: true });
+    const repo = repoOf(config(APP));
+    const manager = new RepoManager(workspaceDir);
+    await manager.ensureBareClone(repo);
+    await manager.fetch(repo.name);
+  });
+
+  test("a repo without an App or token is still refused", async () => {
+    await connect({ needsReauth: true });
+    const manager = new RepoManager(workspaceDir);
+    const error: unknown = await manager
+      .ensureBareClone(repoOf(config({})))
+      .catch((caught: unknown) => caught);
+    expect((error as Error | undefined)?.message).toContain(HINT);
+  });
+
+  const runEnvs = [
+    { name: "explicit token", values: { GITHUB_TOKEN: "ghp_team" } },
+    { name: "GitHub App", values: APP },
+  ];
+  for (const { name, values } of runEnvs) {
+    test(`a run's ${name} clones and fetches past a stale connection`, async () => {
+      await connect({ needsReauth: true });
+      const repo = repoOf(config({}));
+      const manager = new RepoManager(workspaceDir);
+      const runEnv = env(values);
+      await manager.ensureBareClone(repo, { runEnv });
+      await manager.fetch(repo.name, { runEnv });
+      // The run's credential does not stick to later calls for the repo.
+      const error: unknown = await manager.fetch(repo.name).catch((caught: unknown) => caught);
+      expect((error as Error | undefined)?.message).toContain(HINT);
+    });
+  }
+
+  for (const { name, repoEnv, teamEnv } of [
+    { name: "repo-scoped App", repoEnv: APP, teamEnv: {} },
+    { name: "team-scoped App", repoEnv: {}, teamEnv: APP },
+    { name: "team-scoped token", repoEnv: {}, teamEnv: { GITHUB_TOKEN: "ghp_team" } },
+  ]) {
+    test(`fleet task with a ${name} reaches the agent`, async () => {
+      await connect({ needsReauth: true });
+      const parsed = config(repoEnv, teamEnv);
+      mkdirSync(join(workspaceDir, "state"), { recursive: true });
+      const skips = new RoutingSkipStore(workspaceDbPath(workspaceDir));
+      let agentRuns = 0;
+      try {
+        const execute = createFleetTaskExecutor({
+          config: parsed,
+          workspaceDir,
+          skips,
+          repoManager: new RepoManager(workspaceDir),
+          team: parsed.teams[0],
+          isHarnessExhausted: () => false,
+          runTask: async () => {
+            agentRuns += 1;
+            return true;
+          },
+        });
+        await execute("PROJ-1", { key: "PROJ-1", labels: [], components: [] });
+      } finally {
+        skips.close();
+      }
+      expect(agentRuns).toBe(1);
     });
   }
 });

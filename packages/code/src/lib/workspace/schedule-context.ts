@@ -106,17 +106,18 @@ export async function resolveWorkspaceAutomationContext(
   }
   const credentialTeam = credentials.ok ? credentials.team : undefined;
 
-  await repoManager.ensureBareClone(repo);
-  await repoManager.fetch(repo.name);
+  const env = buildRepoRunEnv(repo, credentialTeam, workspaceDir, {
+    pipelineDefaultFile: config.defaults.pipelineFile
+      ? resolveWorkspacePipelinePath(workspaceDir, config.defaults.pipelineFile)
+      : undefined,
+    agentSelection,
+  });
+  await repoManager.ensureBareClone(repo, { runEnv: env });
+  await repoManager.fetch(repo.name, { runEnv: env });
   const cwd = await repoManager.ensureBaseWorktree(repo);
   return {
     cwd,
-    env: buildRepoRunEnv(repo, credentialTeam, workspaceDir, {
-      pipelineDefaultFile: config.defaults.pipelineFile
-        ? resolveWorkspacePipelinePath(workspaceDir, config.defaults.pipelineFile)
-        : undefined,
-      agentSelection,
-    }),
+    env,
     repo: repo.name,
     taskFileDir,
     release() {},
