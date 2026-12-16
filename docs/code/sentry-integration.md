@@ -4,7 +4,7 @@ sidebarLabel: "Sentry Auto-fixes"
 description: "Turn Sentry error groups into repo-routed fixes from the workspace worker"
 section: "Automation Reference"
 order: 3
-dateModified: 2026-12-11
+dateModified: 2026-12-16
 ---
 
 # Sentry Auto-fixes
@@ -123,6 +123,7 @@ Changes to `[[error_monitors]]` are validated on live reload but need a worker r
 - An issue is eligible when it reaches `min_occurrences` and has a title plus a culprit, exception type, or filename. Sentry runs skip the feasibility check and go straight to implementation.
 - The Sentry issue title (sanitized) appears in the PR title and commit message. Their `Fix <SHORT-ID>` prefix lets Sentry's [commit tracking](https://docs.sentry.io/product/releases/associate-commits/) resolve the issue when the fix ships.
 - A run that concludes no code change is needed (already fixed, not reproducible, environment-specific) is a successful no-op: no branch, no PR, and the Sentry issue stays unresolved.
+- A handled issue is picked up again when it regresses (you resolved it and Sentry saw it again), once per regression, unless its earlier fix PR is still open.
 - A failed fix is not retried automatically. A run deferred because the repository or agent is busy is retried on a later poll.
 - Issues below the threshold are skipped quietly; run the worker with `--verbose` to see why.
 - Runs appear in the dashboard with an `error_monitor` origin rather than as tracker tasks.
