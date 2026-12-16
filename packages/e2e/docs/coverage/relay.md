@@ -18,8 +18,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 
 - Surface: External dependency: relay, auth, licensing, and observability services
 - Status: `partial`
-- Evidence: `status` offline by default (gap `e2e-relay-worker-connect-status`): `tests/local/worker-connect-status.test.ts` (built CLI, fake Supabase auth, loopback relay; `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`). `trello`, `asana`, and `azure-devops` offline by default: `tests/local/worker-connect-trackers.test.ts` (next three rows). Linear and Jira OAuth sign-in offline by default: `tests/local/worker-linear-oauth.test.ts` ([tracker-linear](tracker-linear.md)) and `tests/local/worker-jira-oauth.test.ts` ([tracker-jira](tracker-jira.md)). `gitlab` live only: `tests/code/gitlab-relay.test.ts`
-- Missing: the `github` connect flow; the `linear --api-key` webhook flow and the `jira --api-token` ingest-URL flow (only their OAuth forms are covered); offline `gitlab`. For `status`: refreshing an expired session, the "Unverified workspace repositories" and GitLab project footer lines (the fixture workspace has no repositories), and an unreachable relay.
+- Evidence: `status` offline by default (gap `e2e-relay-worker-connect-status`): `tests/local/worker-connect-status.test.ts` (built CLI, fake Supabase auth, loopback relay; `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`). `trello`, `asana`, and `azure-devops` offline by default: `tests/local/worker-connect-trackers.test.ts` (next three rows). `linear --api-key` and `jira --api-token` offline by default, in the same file: see the rows "`worker connect linear --api-key` registers the relay source and a Linear webhook" and "`worker connect jira --api-token` registers the relay source and prints the ingest-URL admin steps". Linear and Jira OAuth sign-in offline by default: `tests/local/worker-linear-oauth.test.ts` ([tracker-linear](tracker-linear.md)) and `tests/local/worker-jira-oauth.test.ts` ([tracker-jira](tracker-jira.md)). `gitlab` live only: `tests/code/gitlab-relay.test.ts`
+- Missing: the `github` connect flow; offline `gitlab`. For `status`: refreshing an expired session, the "Unverified workspace repositories" and GitLab project footer lines (the fixture workspace has no repositories), and an unreachable relay.
 - Observed (unconfirmed intent), not asserted beyond the error text and exit code: when the relay rejects the stored relay token, `status` reuses it and prints only `Relay status failed: <relay error>`. No product caller passes `force` to `ensureRelayToken`, so a new token is not requested and no recovery step is named.
 - Last reviewed: 2026-12-15
 
@@ -138,6 +138,26 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Observed (unconfirmed intent), asserted: re-running with `--takeover` does not re-register the saved installation. `authorizeSentry` skips saved installations when `takeover` is set, so the run asks the relay for a new authorization (`sentry-oauth-start` with `takeover: true`) and exits 2 with an `action_required` document, which is not the path the 409 hint suggests for a saved installation.
 - Missing: finishing that takeover authorization (`--status`, the relay token exchange) and the `takeover` flag on the `register-sentry-app` request that follows; the interactive OAuth hand-off; a 5xx or malformed registration answer; the real relay contract.
 - Last reviewed: 2026-12-15
+
+### worker connect linear --api-key registers the relay source and a Linear webhook
+
+- Gap id: `e2e-relay-worker-connect-linear-api-key`
+- Surface: External dependency: relay `register-source`, Linear GraphQL `webhookCreate`
+- Status: `default`
+- Evidence: `tests/local/worker-connect-trackers.test.ts`; `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test`. Success: one `register-source` for `linear` with a generated 64-hex-character secret, then one `webhookCreate` with the returned ingest URL, that same secret, `allPublicTeams: true`, `resourceTypes: ["Issue"]`, and the API key as `Authorization`. Failures, each exit 1 with one error line and no stack trace: `LINEAR_API_KEY` unset, `webhookCreate.success: false`, a GraphQL `AUTHENTICATION_ERROR`, and an HTTP 401 for a wrong key. Neither the key nor the secret appears in output or fixture files.
+- Missing: the live Linear and relay contracts; `Linear-Signature` verification of later deliveries; `--team`; `--json`; connecting a workspace that already has the webhook; the automatic API-key fallback on a relay without Linear OAuth.
+- Observed (unconfirmed intent), asserted: when webhook creation fails (all three Linear failures above), the relay source stays registered with its secret and stays in `relay.json`.
+- Observed (unconfirmed intent), asserted: without `LINEAR_API_KEY` no source is registered, but the key is checked only after relay requests have been sent (`issue-token` and the worker registration).
+- Last reviewed: 2026-12-16
+
+### worker connect jira --api-token registers the relay source and prints the ingest-URL admin steps
+
+- Gap id: `e2e-relay-worker-connect-jira-api-token`
+- Surface: External dependency: relay `register-source`
+- Status: `default`
+- Evidence: `tests/local/worker-connect-trackers.test.ts`; same run commands. Success: exit 0, one `register-source` for `jira` with this worker's id, the four numbered admin steps with exactly the ingest URL the fake relay returned, the "Keep the URL secret" line, and the source in `relay.json`. No capability probe, `jira-oauth-*` action, or Atlassian authorize URL, with a Cloud `JIRA_BASE_URL` set. A 403 on `register-source` exits 1 with one `Jira connect failed:` line and stores no source.
+- Missing: the live relay contract; a real Jira webhook posting to the ingest URL; `--team`; `--json`; the automatic fallbacks to this flow (Data Center site, relay without Jira OAuth).
+- Last reviewed: 2026-12-16
 
 ## Test notes
 
@@ -339,6 +359,26 @@ Azure DevOps fake. For each tracker the test proves:
 
 Prerequisite: the built CLI only. No account, board, project, or network
 access.
+
+```sh
+bun run --filter @getdevintern/code build
+bun run --filter @devintern/e2e test
+```
+
+### `worker connect linear --api-key` and `jira --api-token` (offline)
+
+Both live in `tests/local/worker-connect-trackers.test.ts` and reuse the fixture
+described in the previous section. `providers/fake-linear.ts` answers
+`webhookCreate` through `providers/fake-linear-webhooks.ts`, which records each
+mutation's input and `Authorization` header and can answer `success: false` or a
+GraphQL authentication error; `LINEAR_API_URL` points at the fake. `FakeRelay`
+keeps each source's signing secret out of its registration log
+(`sourceSecret(ingestUrl)`) and can refuse `register-source`
+(`rejectSourceRegistrations`). Secrets are compared as booleans, so a failing
+assertion does not print them.
+
+Prerequisite: the built CLI only. No account, Linear workspace, Jira site, or
+network access.
 
 ```sh
 bun run --filter @getdevintern/code build
