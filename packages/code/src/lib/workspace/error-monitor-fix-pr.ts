@@ -12,7 +12,7 @@ import { sanitizeMarkdownTaskKey } from "@devintern/task-trackers";
 import type { ErrorMonitorIssue } from "../acquirers/error-monitor";
 import type { AgentPr, WorkerState } from "../state/worker-state";
 import type { WorkspaceConfig } from "./config";
-import { createDependencyMergeStateResolver } from "./dependency-merge-state";
+import { createFixPrClosedCheck } from "./error-monitor-fix-pr-state";
 
 const REGRESSION_SUFFIX = "-regression-";
 
@@ -41,29 +41,29 @@ function isTaskKeyOfIssue(taskKey: string, sourceId: string, displayId: string):
 }
 
 /**
- * Build the acquirer's open-fix-PR lookup. A GitHub PR the registry still
- * lists as open is confirmed with GitHub (which also records a merge or close
- * nobody observed yet); other hosts rely on the registry.
+ * Build the acquirer's open-fix-PR lookup. A PR the registry still lists as
+ * open is confirmed with its code host (which also records a merge or close
+ * nobody observed yet). When the host cannot answer, the lookup throws, so the
+ * regression stays unclaimed and is decided on a later poll.
  */
 export function createOpenFixPrLookup(options: {
   config: WorkspaceConfig;
   workspaceDir: string;
-  workerState: Pick<WorkerState, "listOpenAgentChangeRequests" | "markAgentPrClosed">;
+  workerState: Pick<
+    WorkerState,
+    "listOpenAgentChangeRequests" | "markAgentPrClosed" | "markAgentChangeRequestClosed"
+  >;
   sourceId: string;
   repo: string;
-  /** Test seam for the GitHub confirmation. */
+  /** Test seam for the code host confirmation. */
   isClosedOnHost?: (pr: AgentPr) => Promise<boolean>;
 }): (issue: ErrorMonitorIssue) => Promise<string | null> {
   const { workerState, sourceId } = options;
-  const resolveMergeState = createDependencyMergeStateResolver(options);
-  const isClosedOnHost =
-    options.isClosedOnHost ??
-    (async (pr: AgentPr) =>
-      (await resolveMergeState({ repo: options.repo, pr: { number: pr.prNumber } })) !== null);
+  const isClosedOnHost = options.isClosedOnHost ?? createFixPrClosedCheck(options);
   return async (issue) => {
     for (const pr of workerState.listOpenAgentChangeRequests()) {
       if (!pr.taskKey || !isTaskKeyOfIssue(pr.taskKey, sourceId, issue.displayId)) continue;
-      if (pr.provider === "github" && (await isClosedOnHost(pr))) continue;
+      if (await isClosedOnHost(pr)) continue;
       return pr.webUrl;
     }
     return null;

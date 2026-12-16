@@ -261,6 +261,116 @@ describe("createOpenFixPrLookup", () => {
     expect(await lookup(taskKey, closed)).toBe(expected);
   });
 
+  describe.each([
+    {
+      host: "Bitbucket",
+      provider: "bitbucket" as const,
+      instanceUrl: "https://bitbucket.org",
+      webUrl: "https://bitbucket.org/acme/app/pull-requests/7",
+      remote: "git@bitbucket.org:acme/app.git",
+      env: { BITBUCKET_TOKEN: "t" },
+      apiUrl: "https://api.bitbucket.org/2.0/repositories/acme/app/pullrequests/7",
+      open: { state: "OPEN" },
+      merged: { state: "MERGED", destination: { branch: { name: "main" } } },
+    },
+    {
+      host: "GitLab",
+      provider: "gitlab" as const,
+      instanceUrl: "https://gitlab.com",
+      webUrl: "https://gitlab.com/acme/app/-/merge_requests/7",
+      remote: "git@gitlab.com:acme/app.git",
+      env: { DEVINTERN_EXPERIMENTAL_GITLAB_CODE_HOST: "true", GITLAB_CODE_HOST_TOKEN: "t" },
+      apiUrl: "https://gitlab.com/api/v4/projects/acme%2Fapp/merge_requests/7",
+      open: { state: "opened" },
+      merged: { state: "merged", merged_at: "2026-12-15T12:00:00Z", target_branch: "main" },
+    },
+  ])("$host fix PR recorded as open", (host) => {
+    async function regress(respond: () => Response) {
+      const workerState = new WorkerState(join(dir, "queue.db"));
+      workerState.recordAgentChangeRequest(
+        {
+          provider: host.provider,
+          instanceUrl: host.instanceUrl,
+          projectPath: "acme/app",
+          number: 7,
+          webUrl: host.webUrl,
+        },
+        { taskKey: "sentry-app-app-1" },
+      );
+      const requests: string[] = [];
+      spies.push(
+        spyOn(globalThis, "fetch").mockImplementation((async (input: string | URL | Request) => {
+          requests.push(String(input));
+          return respond();
+        }) as typeof fetch),
+      );
+      const runs: (number | undefined)[] = [];
+      let regressedAt: number | null = null;
+      const config = {
+        repos: [{ name: "app", remote: host.remote, env: host.env }],
+        teams: [],
+        defaults: {},
+      } as unknown as WorkspaceConfig;
+      const acquirer = new ErrorMonitorAcquirer<SentryIssue>({
+        sourceId: "sentry-app",
+        intervalSeconds: 60,
+        queue,
+        provider: {
+          providerName: "sentry",
+          fetchIssues: async () => [issue()],
+          validateIssue: () => ({ valid: true }),
+          buildTaskMarkdown: () => "task",
+          regressedAt: async () => regressedAt,
+        },
+        findOpenFixPr: createOpenFixPrLookup({
+          config,
+          workspaceDir: dir,
+          workerState,
+          sourceId: "sentry-app",
+          repo: "app",
+        }),
+        executeTask: async (_issue, _markdown, _onOutcome, at) => {
+          runs.push(at);
+          return true;
+        },
+      });
+      await acquirer.tick();
+      regressedAt = Date.now() + HOUR;
+      await acquirer.tick();
+      const open = workerState.listOpenAgentChangeRequests().length;
+      workerState.close();
+      return { runs, requests, open, regressedAt };
+    }
+
+    test("re-runs after a merge nobody recorded, and records the merge", async () => {
+      const result = await regress(() => Response.json(host.merged));
+      expect(result.requests).toEqual([host.apiUrl]);
+      expect(result.runs).toEqual([undefined, result.regressedAt]);
+      expect(result.open).toBe(0);
+    });
+
+    test("does not re-run while the host reports it open", async () => {
+      const result = await regress(() => Response.json(host.open));
+      expect(result.requests).toEqual([host.apiUrl]);
+      expect(result.runs).toEqual([undefined]);
+      expect(
+        queue.latestProcessedAt("errors:sentry:sentry-app", "issue:1001", "@regressed:"),
+      ).not.toBeNull();
+    });
+
+    test("leaves the regression unclaimed when the host cannot answer", async () => {
+      const result = await regress(() => Response.json({}, { status: 403 }));
+      expect(result.runs).toEqual([undefined]);
+      expect(result.open).toBe(1);
+      expect(
+        queue.tryMarkProcessed(
+          "errors:sentry:sentry-app",
+          `issue:1001@regressed:${result.regressedAt}`,
+        ),
+      ).toBe(true);
+    });
+  });
+
   test("the regression suffix survives a long source id", () => {
     const stem = errorMonitorTaskFileStem("x".repeat(120), "APP-1", 1_797_000_000_123);
     expect(stem).toHaveLength(80);
