@@ -109,7 +109,7 @@ env_file = "env/sentry-api.env"   # contains SENTRY_AUTH_TOKEN=sntrys_...; omit 
 | `poll_interval`     | `[defaults].poll_interval`    | Seconds between polls                                                               |
 | `min_occurrences`   | `5`                           | Minimum event count before an issue is eligible                                     |
 | `max_per_tick`      | `3`                           | Maximum issues dispatched per poll                                                  |
-| `comment_on_action` | `false`                       | Comment on the Sentry issue when a fix run succeeds or fails (best effort)          |
+| `comment_on_action` | `false`                       | Comment on the Sentry issue when a fix run succeeds (with a link to the PR, if one was opened) or fails (best effort) |
 | `env_file` / `[error_monitors.env]` | —             | Credentials for this source, such as `SENTRY_AUTH_TOKEN`                            |
 
 Auth tokens resolve from lowest to highest precedence: process environment, workspace `.env`, repo `env_file`, `[repos.env]`, team credentials, the monitor's `env_file`, then `[error_monitors.env]`. A monitor with no token in any of these uses the integration installed in its `organization`. Projects with different credentials can share one worker.

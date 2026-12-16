@@ -11,6 +11,7 @@ import type {
   ErrorMonitorProvider,
   IssueValidity,
 } from "../acquirers/error-monitor";
+import { errorMonitorTaskTitle } from "../acquirers/error-monitor-title";
 import { SourceFetchError } from "../acquirers/source-fetch";
 import { untrustedContentBlock } from "../prompts/untrusted-content";
 
@@ -18,6 +19,10 @@ export const DEFAULT_SENTRY_BASE_URL = "https://sentry.io";
 export const SENTRY_ACTION_SUCCEEDED_COMMENT =
   "🤖 DevIntern completed an automated remediation run for this issue. " +
   "The issue remains unresolved pending deployment and verification.";
+/** Success comment for a run that opened or updated a pull request. */
+export function sentryActionPrComment(prUrl: string): string {
+  return `🤖 DevIntern opened a fix: ${prUrl}. The issue stays unresolved until the fix is deployed.`;
+}
 export const SENTRY_ACTION_FAILED_COMMENT =
   "🤖 DevIntern attempted automated remediation, but the run did not complete successfully. " +
   "The issue remains unresolved.";
@@ -357,7 +362,9 @@ export class SentryClient implements ErrorMonitorProvider<SentryIssue> {
   }
 
   /** Leave best-effort human-visible feedback without changing issue status. */
-  async reportAction(issue: SentryIssue, succeeded: boolean): Promise<void> {
+  async reportAction(issue: SentryIssue, succeeded: boolean, prUrl?: string): Promise<void> {
+    let text = SENTRY_ACTION_FAILED_COMMENT;
+    if (succeeded) text = prUrl ? sentryActionPrComment(prUrl) : SENTRY_ACTION_SUCCEEDED_COMMENT;
     const url =
       `${this.baseUrl}/api/0/organizations/${encodeURIComponent(this.organization)}` +
       `/issues/${encodeURIComponent(issue.id)}/comments/`;
@@ -370,9 +377,7 @@ export class SentryClient implements ErrorMonitorProvider<SentryIssue> {
           Authorization: `Bearer ${token}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({
-          text: succeeded ? SENTRY_ACTION_SUCCEEDED_COMMENT : SENTRY_ACTION_FAILED_COMMENT,
-        }),
+        body: JSON.stringify({ text }),
         // The comment is posted from inside a poll tick, so it needs the same
         // bound as a read: a hung comment must not keep the tick busy forever.
         signal: AbortSignal.timeout(this.requestTimeoutMs),
@@ -422,7 +427,7 @@ export class SentryClient implements ErrorMonitorProvider<SentryIssue> {
     if (issue.metadata?.value) errorLines.push(`- **Exception message**: ${issue.metadata.value}`);
     if (issue.metadata?.filename) errorLines.push(`- **File**: ${issue.metadata.filename}`);
     return [
-      "# Fix Sentry error",
+      `# ${errorMonitorTaskTitle(issue.shortId, issue.title)}`,
       "",
       "## Error",
       "",

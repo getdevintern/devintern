@@ -59,6 +59,7 @@ let currentRunId: number | null = null;
 let currentRunMeta: RunMeta | null = null;
 /** First classified failure noted for the current run (see {@link noteRunFailure}). */
 let pendingFailure: RunFailure | null = null;
+let currentRunPrUrl: string | null = null;
 
 /**
  * Identity of the run currently being processed, for ambient consumers such
@@ -98,6 +99,7 @@ export function resetRunRecorder(): void {
   currentStore = null;
   currentRunId = null;
   currentRunMeta = null;
+  currentRunPrUrl = null;
   pendingFailure = null;
   restoreRunIdentity();
 }
@@ -109,6 +111,7 @@ export function resetRunRecorder(): void {
  */
 export function beginRun(meta: RunMeta): void {
   pendingFailure = null;
+  currentRunPrUrl = null;
   try {
     currentStore ??= new RunStore();
     currentRunId = currentStore.createRun(meta);
@@ -302,12 +305,18 @@ export function recordRunSuggestions(suggestions: readonly RunSuggestion[]): voi
   }
 }
 
+/** URL of the PR the current run opened or updated, if any. */
+export function getActiveRunPrUrl(): string | undefined {
+  return currentRunId === null ? undefined : (currentRunPrUrl ?? undefined);
+}
+
 /**
  * Attach the created PR to the current run (no-op when no run is active).
  *
  * @param pr - Repo slug, PR number, and URL
  */
 export function recordRunPr(pr: { repo?: string; prNumber?: number; url?: string }): void {
+  if (currentRunId !== null && pr.url) currentRunPrUrl = pr.url;
   if (currentStore === null || currentRunId === null) {
     return;
   }

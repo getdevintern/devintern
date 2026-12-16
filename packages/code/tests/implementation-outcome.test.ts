@@ -436,6 +436,17 @@ describe("run outcome hint protocol", () => {
     expect(readRunOutcomeHint(path)).toEqual({ status: "escalated", reason: "blocked: gate" });
   });
 
+  test("carries an http(s) PR URL and drops anything else", () => {
+    const path = join(dir, "pr.json");
+    const prUrl = "https://github.com/acme/app/pull/2";
+    writeRunOutcomeHint({ status: "succeeded", prUrl }, { [RUN_OUTCOME_FILE_ENV]: path });
+    expect(readRunOutcomeHint(path)).toEqual({ status: "succeeded", prUrl });
+    for (const bad of ["javascript:alert(1)", "not a url", "https://a.test/ injected", 42]) {
+      writeFileSync(path, JSON.stringify({ status: "succeeded", prUrl: bad }));
+      expect(readRunOutcomeHint(path)).toEqual({ status: "succeeded" });
+    }
+  });
+
   test("is a no-op without the env var and rejects malformed files", () => {
     writeRunOutcomeHint({ status: "succeeded" }, {});
     expect(readRunOutcomeHint(undefined)).toBeUndefined();
