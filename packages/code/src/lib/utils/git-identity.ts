@@ -502,6 +502,22 @@ function needsStoredGitHubIdentity(
   return remote !== undefined && isGitHubRemote(remote);
 }
 
+/**
+ * The error for a checkout where {@link commitIdentityEnv} would supply no
+ * identity because of a stored GitHub connection that needs re-authorization:
+ * git would refuse the run's commits. `undefined` when commits can be authored.
+ */
+export async function commitIdentityReauthError(
+  cwd: string,
+  env: Env = process.env,
+): Promise<ReturnType<typeof storedGitHubReauthError>> {
+  if (isIdentityComplete(readConfiguredIdentity(cwd, env))) return undefined;
+  // Refreshes a connection that is due, so a revoked grant is marked by now.
+  const identity = await resolveCommitIdentity(env, { cwd });
+  if (identity.source !== "fallback" || !needsStoredGitHubIdentity(cwd, env)) return undefined;
+  return storedGitHubReauthError(env);
+}
+
 /** Git's messages for a missing or unusable commit identity. */
 const IDENTITY_ERROR =
   /Author identity unknown|Committer identity unknown|Please tell me who you are|empty ident name|unable to auto-detect email address|name consists only of disallowed characters/i;

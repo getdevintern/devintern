@@ -234,6 +234,12 @@ Run: `bun run --filter @getdevintern/code build`, then `bun test tests/local/wor
 
 Proves that a credential-denying 403 from PR creation ends the run `failed` once, after the branch was pushed, with the `Pull requests: Read and write` hint, and is not retried (the fake's `createResponse` option, and its `pullCreateAttempts` count). Run and prerequisites as above, with the test file name replaced.
 
+### `tests/local/cli-github-reauth-preflight.test.ts` (default offline suite)
+
+Runs the built CLI as a one-shot `devintern <task>` with a seeded `needsReauth` connection and no other GitHub credential. The run stops before the agent for `--create-pr` (HTTPS and SSH), for HTTPS without a PR, and for SSH without a PR when git has no commit identity; it reaches the agent for SSH without a PR when git has an identity, and with `--no-git`.
+
+Run: `bun run --filter @getdevintern/code build`, then `bun test tests/local/cli-github-reauth-preflight.test.ts` from `packages/e2e`. No credentials or network. About 10 s.
+
 ### `tests/local/worker-github-oauth-token.test.ts` (default offline suite)
 
 Runs the built CLI as a `devintern worker` whose only GitHub credential is a seeded `credentials/github.json` (`helpers/github-oauth-credential.ts`). `helpers/github-oauth-worker.ts` puts `GitHubOfflineWorker` behind `providers/fake-github-user-token.ts`, adds a signed-in session (`providers/fake-supabase-auth.ts`), `helpers/fake-relay.ts` for `github-oauth-refresh`, and a refusing recording proxy. It removes `GIT_AUTHOR_*` / `GIT_COMMITTER_*` from the worker environment so the commit identity comes from the product. Because the remote URL is rewritten to a local path, git never asks for a credential itself: a `git` wrapper runs `git credential fill` for `https://github.com` before each network command and logs a SHA-256 of the answer. Each test has its own HOME, workspace, queue database, bare repository and per-run fake tokens. About 20 s for the five tests.

@@ -27,6 +27,7 @@ import { taggedOutcomeClass } from "../src/lib/state/run-outcome";
 import { executeGitCommand } from "../src/lib/utils/git-exec";
 import {
   commitIdentityEnv,
+  commitIdentityReauthError,
   FALLBACK_COMMIT_IDENTITY,
   setCommitIdentityDepsForTests,
 } from "../src/lib/utils/git-identity";
@@ -425,6 +426,32 @@ describe("git", () => {
       await connect({ needsReauth: true });
       setCommitIdentityDepsForTests({ warn: () => {} });
       expect(await commitIdentityEnv(["commit"], repo, bareEnv())).toBeUndefined();
+    });
+
+    test("an SSH checkout with no identity fails preflight with the reconnect hint", async () => {
+      init("git@github.com:acme/widgets.git");
+      await connect({ needsReauth: true });
+      expect((await commitIdentityReauthError(repo, bareEnv()))?.message).toBe(HINT);
+    });
+
+    test("no preflight failure when git or the workspace setting has an author", async () => {
+      init("git@github.com:acme/widgets.git");
+      await connect({ needsReauth: true });
+      const setting = {
+        DEVINTERN_GIT_AUTHOR_NAME: "Bot",
+        DEVINTERN_GIT_AUTHOR_EMAIL: "bot@example.invalid",
+      };
+      expect(await commitIdentityReauthError(repo, { ...bareEnv(), ...setting })).toBeUndefined();
+      execFileSync("git", ["config", "user.name", "t"], { cwd: repo });
+      execFileSync("git", ["config", "user.email", "t@example.com"], { cwd: repo });
+      expect(await commitIdentityReauthError(repo, bareEnv())).toBeUndefined();
+    });
+
+    test("no preflight failure for another host or without a stored connection", async () => {
+      init("git@gitlab.com:acme/widgets.git");
+      expect(await commitIdentityReauthError(repo, bareEnv())).toBeUndefined();
+      await connect({ needsReauth: true });
+      expect(await commitIdentityReauthError(repo, bareEnv())).toBeUndefined();
     });
 
     test("the placeholder still applies without a stored connection", async () => {

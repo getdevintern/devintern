@@ -90,6 +90,7 @@ import {
   assertGitHubConnectionUsable,
   isGitHubHttpsRemote,
 } from "../code-host/github/reauth-guard";
+import { commitIdentityReauthError } from "../utils/git-identity";
 
 /** Inputs for {@link runFeasibilityCheck}. */
 interface FeasibilityCheckInput {
@@ -763,9 +764,9 @@ function displayTaskSummary(input: {
 }
 
 /**
- * Fail a run that needs GitHub (a PR, or an HTTPS github.com remote) before any
- * network git command or agent work when the stored connection needs
- * re-authorization.
+ * Fail a run that needs GitHub (a PR, an HTTPS github.com remote, or commits
+ * only the connected user can author) before any network git command or agent
+ * work when the stored connection needs re-authorization.
  */
 async function assertGitHubDeliveryCredential(): Promise<void> {
   const options = runContext.options;
@@ -773,8 +774,12 @@ async function assertGitHubDeliveryCredential(): Promise<void> {
   const origin = await Utils.executeGitCommand(["remote", "get-url", "origin"]);
   if (!origin.success) return;
   const remote = origin.output.trim();
-  if (!options.createPr && !isGitHubHttpsRemote(remote)) return;
-  await assertGitHubConnectionUsable(remote, process.env);
+  if (options.createPr || isGitHubHttpsRemote(remote)) {
+    await assertGitHubConnectionUsable(remote, process.env);
+    return;
+  }
+  const error = await commitIdentityReauthError(process.cwd());
+  if (error) throw error;
 }
 
 /**
