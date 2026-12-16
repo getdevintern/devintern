@@ -37,6 +37,9 @@ import {
 import { emptyOutcome } from "../src/lib/init/worker-init-run";
 import type { PromptRun } from "../src/lib/init/worker-init-run";
 import { githubCredentialChecks } from "../src/lib/observability/github-credential-check";
+import { collectWorkerDoctorChecks } from "../src/lib/observability/worker-readiness";
+import type { WorkerDoctorDeps } from "../src/lib/observability/worker-readiness";
+import { runServiceAction } from "../src/lib/worker/service-command";
 import {
   markGitHubOAuthSupport,
   resetGitHubOAuthAvailability,
@@ -754,9 +757,124 @@ describe("worker doctor GitHub credential", () => {
     expect(check?.nextStep?.id).toBe("github_authorize");
   });
 
-  test("nothing configured is a step for the user only when sign-in is available", async () => {
-    expect((await checks("yes")).map((check) => check.status)).toEqual(["action"]);
+  test("nothing configured warns with the sign-in only when sign-in is available", async () => {
+    const [check, ...rest] = await checks("yes");
+    expect(rest).toEqual([]);
+    expect(check?.status).toBe("warn");
+    expect(check?.nextStep?.id).toBe("github_authorize");
     expect(await checks("no")).toEqual([]);
+  });
+
+  test("a polling-only workspace gets no row", async () => {
+    rmSync(join(workspaceDir, "state"), { recursive: true, force: true });
+    expect(await checks("yes")).toEqual([]);
+  });
+
+  test("an automation that opens pull requests makes the sign-in a required step", async () => {
+    writeFileSync(
+      join(workspaceDir, "workspace.toml"),
+      `${readFileSync(join(workspaceDir, "workspace.toml"), "utf8")}
+[[automations]]
+id = "deps"
+enabled = true
+repo = "api"
+interval = "24h"
+prompt = "Update dependencies"
+open_pr = true
+`,
+    );
+    expect((await checks("yes")).map((check) => check.status)).toEqual(["action"]);
+  });
+
+  describe("readiness of a tokenless worker with a non-GitHub tracker", () => {
+    const doctor = (remote: string, overrides: WorkerDoctorDeps = {}) => {
+      writeFileSync(
+        join(workspaceDir, "workspace.toml"),
+        `[defaults]
+tracker = "markdown"
+task_query = "status=todo"
+
+[[repos]]
+name = "api"
+remote = "${remote}"
+`,
+      );
+      writeFileSync(join(workspaceDir, ".env"), `MARKDOWN_TASKS_DIR=${workspaceDir}\n`, {
+        mode: 0o600,
+      });
+      return collectWorkerDoctorChecks(
+        { workspacePath: join(workspaceDir, "workspace.toml") },
+        {
+          processEnv: {},
+          dryRunQuery: async () => 1,
+          checkRepoAccess: async () => ({ ok: true }),
+          checkEntitlement: async () => ({ valid: true, source: "license-key", message: "ok" }),
+          checkHarness: async () => ({ id: "harness", label: "Agent harness", status: "ok" }),
+          checkSandbox: async () => ({ id: "sandbox", label: "Agent sandbox", status: "ok" }),
+          checkGitIdentity: async () => ({
+            id: "git-identity",
+            label: "Git identity",
+            status: "ok",
+          }),
+          isPortInUse: async () => false,
+          workerStatus: () => ({ status: "stopped" }),
+          fetchRelayStatus: async () => {
+            throw new Error("relay status is not under test");
+          },
+          githubOAuthSupport: async () => "yes",
+          ...overrides,
+        },
+      );
+    };
+    const blockers = (rows: Awaited<ReturnType<typeof doctor>>) =>
+      rows.filter((row) => row.status === "action" || row.status === "fail");
+
+    test("doctor stays ready against a relay that supports sign-in", async () => {
+      const rows = await doctor("git@github.com:acme/api.git");
+      expect(blockers(rows)).toEqual([]);
+      expect(rows.find((row) => row.id === "github-credential")?.status).toBe("warn");
+    });
+
+    test("service install is not refused", async () => {
+      const home = join(workspaceDir, "home");
+      mkdirSync(home);
+      const report = await runServiceAction(
+        { action: "install", json: true, force: false, waitMs: 1_000, lines: 100 },
+        {
+          workspaceDir,
+          service: {
+            platform: "linux",
+            homedir: home,
+            username: "tester",
+            run: async (command) => ({
+              status: 0,
+              stdout: command === "loginctl" ? "yes\n" : "",
+              stderr: "",
+            }),
+          },
+          collectReadiness: () => doctor("git@github.com:acme/api.git"),
+          execPath: "/usr/local/bin/devintern",
+          runtimePath: "/usr/local/bin/bun",
+          environmentPath: "/usr/bin",
+          waitForStart: async () => ({ state: "running", pid: process.pid }),
+        },
+      );
+      expect(report.result).toBe("running");
+    });
+
+    test("a remote refused as Repository not found waits for sign-in and questions the URL", async () => {
+      const rows = await doctor("https://github.com/acme/typo.git", {
+        checkRepoAccess: async () => ({
+          ok: false,
+          reason:
+            "git ls-remote exited 128: remote: Repository not found. fatal: repository 'https://github.com/acme/typo.git/' not found",
+        }),
+      });
+      const repo = rows.find((row) => row.id === "repo");
+      expect(repo?.status).toBe("warn");
+      expect(repo?.hint).toContain("check that the remote URL is right");
+      expect(rows.find((row) => row.id === "github-credential")?.status).toBe("action");
+    });
   });
 });
 

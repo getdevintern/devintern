@@ -610,8 +610,9 @@ async function repositoryAccessChecks(ctx: {
   noRelay?: boolean;
   timeoutMs: number;
   deps: WorkerDoctorDeps;
-}): Promise<ReadinessCheck[]> {
+}): Promise<{ checks: ReadinessCheck[]; awaitingSignIn: boolean }> {
   const { config, workspaceDir, processEnv, offline, timeoutMs, deps } = ctx;
+  let waits = false;
   const checkRepoAccess = deps.checkRepoAccess ?? createDefaultRepoAccessCheck(timeoutMs);
   const row = { id: "repo", label: "Repository access" } as const;
   const checks: ReadinessCheck[] = [];
@@ -646,6 +647,7 @@ async function repositoryAccessChecks(ctx: {
         ...ctx,
         githubOAuthSupport: deps.githubOAuthSupport,
       });
+      waits ||= awaitingSignIn !== null;
       checks.push(
         awaitingSignIn ?? {
           ...row,
@@ -663,7 +665,7 @@ async function repositoryAccessChecks(ctx: {
       });
     }
   }
-  return checks;
+  return { checks, awaitingSignIn: waits };
 }
 
 /** Checks that need a parsed config: work sources, credentials, queries, repos. */
@@ -790,7 +792,8 @@ async function collectConfigScopedChecks(
   }
 
   // 4. Repository access
-  checks.push(...(await repositoryAccessChecks(ctx)));
+  const repoAccess = await repositoryAccessChecks(ctx);
+  checks.push(...repoAccess.checks);
 
   // 4a. Which GitHub credential the worker uses (after the probes, which may refresh it)
   const trackerWaits = [...unconnected].some((source) => source.tracker === "github");
@@ -798,6 +801,7 @@ async function collectConfigScopedChecks(
     ...(await githubCredentialChecks(config, {
       ...ctx,
       trackerWaits,
+      repoWaits: repoAccess.awaitingSignIn,
       githubOAuthSupport: deps.githubOAuthSupport,
     })),
   );

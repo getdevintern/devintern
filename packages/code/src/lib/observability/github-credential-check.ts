@@ -15,7 +15,7 @@ import type { GitHubCredentialScope } from "@devintern/task-trackers";
 import { workspaceFlagFor } from "../account/worker-pilot";
 import { resolveGitHubAuthForApi } from "../code-host/github/auth";
 import { githubOAuthSupport } from "../relay/github-oauth";
-import { resolveRelayUrl } from "../relay/state";
+import { loadRelayState, resolveRelayUrl } from "../relay/state";
 import type { WorkspaceConfig } from "../workspace/config";
 import {
   buildRepoCredentialEnv,
@@ -24,6 +24,7 @@ import {
   teamTrackerEnv,
 } from "../workspace/env";
 import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
+import { isAutomationsOnly } from "../workspace/worker-mode";
 import type { PolledSource } from "./polled-sources";
 import type { ReadinessCheck } from "./readiness";
 
@@ -70,6 +71,8 @@ function needsReauthRow(
 interface RelayQuestion {
   /** A GitHub Issues source already reports the missing sign-in. */
   trackerWaits?: boolean;
+  /** A GitHub HTTPS remote could not be checked until someone signs in. */
+  repoWaits?: boolean;
   /** Whether the relay offers "Sign in with GitHub"; defaults to asking it. */
   githubOAuthSupport?: (relayUrl: string) => Promise<"yes" | "no" | "unknown">;
   offline: boolean;
@@ -116,13 +119,19 @@ export async function repoAccessAwaitingSignIn(
     label: "Repository access",
     status: "warn",
     detail: `${name}: not checked yet (GitHub is not connected)`,
-    hint: "Sign in with GitHub, then rerun `devintern worker doctor` to check repository access",
+    hint:
+      "Sign in with GitHub, then rerun `devintern worker doctor` to check repository access. " +
+      "GitHub answers the same way for a repository that does not exist, so also check that the remote URL is right",
   };
 }
 
 /** Environments that decide a GitHub credential: each GitHub repository and Issues team. */
-function githubEnvs(config: WorkspaceConfig, workspaceDir: string, processEnv: Env): Env[] {
-  const envs: Env[] = config.repos
+function githubEnvs(
+  config: WorkspaceConfig,
+  workspaceDir: string,
+  processEnv: Env,
+): (Env & { DEVINTERN_WORKSPACE_REPO?: string })[] {
+  const envs: (Env & { DEVINTERN_WORKSPACE_REPO?: string })[] = config.repos
     .filter((repo) => repo.env.GITHUB_REPO ?? gitHubSlugFromRemote(repo.remote))
     .map((repo) => ({
       ...processEnv,
@@ -178,6 +187,40 @@ async function oauthRow(
 }
 
 /**
+ * The row for GitHub repositories with no credential. A token is optional for
+ * a worker that takes its tasks elsewhere, so this only blocks when a remote
+ * waits for the sign-in or an automation asks for pull requests; otherwise it
+ * warns, and polling-only workspaces get no row at all.
+ *
+ * @param repos - Names of the GitHub repositories without a credential
+ */
+function unconnectedRow(
+  config: WorkspaceConfig,
+  ctx: RelayQuestion,
+  repos: ReadonlySet<string | undefined>,
+): ReadinessCheck | null {
+  if (!ctx.repoWaits) {
+    if (isAutomationsOnly(config) || !loadRelayState(ctx.workspaceDir)?.relayToken) return null;
+  }
+  const required =
+    ctx.repoWaits ||
+    config.automations.some(
+      (automation) =>
+        automation.enabled && automation.openPr && (!automation.repo || repos.has(automation.repo)),
+    );
+  const flags = commandFlags(ctx.workspaceDir, undefined);
+  return {
+    ...ROW,
+    status: required ? "action" : "warn",
+    detail: required
+      ? "GitHub is not connected yet"
+      : "GitHub is not connected (needed only to open pull requests)",
+    hint: `Run \`devintern worker connect github${flags}\` to sign in with GitHub, or set GITHUB_TOKEN in ${workspaceEnvPath(ctx.workspaceDir)}`,
+    nextStep: githubAuthorizeStep(flags),
+  };
+}
+
+/**
  * The "GitHub credential" rows: one per credential the workspace's GitHub
  * repositories and Issues teams use. None when nothing is configured and
  * signing in is not an option (the repository checks cover that).
@@ -190,24 +233,19 @@ export async function githubCredentialChecks(
   const checks: ReadinessCheck[] = [];
   const scopes = new Map<string, { scope: GitHubCredentialScope; env: Env }>();
   let pat = false;
-  let unconnected = false;
+  const unconnected = new Set<string | undefined>();
   for (const env of envs) {
     const auth = resolveGitHubAuth(env);
     if (auth?.kind === "oauth") scopes.set(auth.scope.team ?? "", { scope: auth.scope, env });
     else if (auth) pat = true;
-    else if (!env.GITHUB_APP_ID) unconnected = true;
+    else if (!env.GITHUB_APP_ID) unconnected.add(env.DEVINTERN_WORKSPACE_REPO);
   }
   if (pat) checks.push({ ...ROW, status: "ok", detail: "pat (GITHUB_TOKEN)" });
   for (const { scope, env } of scopes.values()) checks.push(await oauthRow(scope, env, ctx));
-  if (unconnected && !ctx.trackerWaits && (await signInAvailable(ctx))) {
-    const flags = commandFlags(ctx.workspaceDir, undefined);
-    checks.push({
-      ...ROW,
-      status: "action",
-      detail: "GitHub is not connected yet",
-      hint: `Run \`devintern worker connect github${flags}\` to sign in with GitHub, or set GITHUB_TOKEN in ${workspaceEnvPath(ctx.workspaceDir)}`,
-      nextStep: githubAuthorizeStep(flags),
-    });
+  if (unconnected.size > 0 && !ctx.trackerWaits) {
+    // Decide from local state first, so a row that is skipped never asks the relay.
+    const row = unconnectedRow(config, ctx, unconnected);
+    if (row && (await signInAvailable(ctx))) checks.push(row);
   }
   return checks;
 }
