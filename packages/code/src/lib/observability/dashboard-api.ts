@@ -29,6 +29,7 @@ import { withAgentStartFailures } from "./agent-start-health";
 import { withDailyCap } from "../worker/daily-cap";
 import { resolveWorkerStatus } from "./dashboard-worker-status";
 import { DashboardData } from "./dashboard-data";
+import type { RunRetryInfo } from "./dashboard-data";
 import { badRequest, conflict } from "./dashboard-responses";
 import type { ApiResponse } from "./dashboard-responses";
 
@@ -222,6 +223,22 @@ export function handleRuns(data: DashboardData, params: URLSearchParams): ApiRes
   return { status: 200, body: result };
 }
 
+/** Retry result runs followed from a run, so a re-run of a re-run still counts. */
+const MAX_RETRY_RESULT_RUNS = 20;
+
+function retryRunIds(data: DashboardData, retry: RunRetryInfo): number[] {
+  const ids = new Set<number>();
+  const collect = (info: RunRetryInfo | null) => {
+    for (const entry of info?.audit ?? []) {
+      if (entry.resultRun && ids.size < MAX_RETRY_RESULT_RUNS) ids.add(entry.resultRun.id);
+    }
+  };
+  collect(retry);
+  // A Set visits values added during iteration, so this walks the whole chain.
+  for (const id of ids) collect(data.getRetryInfo(id));
+  return [...ids];
+}
+
 /**
  * `GET /api/runs/:id` — a run with its stages in insertion order and its
  * retry action metadata (eligibility + audit trail). `newerAttempt` is present
@@ -240,7 +257,7 @@ export function handleRunDetail(data: DashboardData, idParam: string): ApiRespon
     return { status: 404, body: { error: `run ${id} not found` } };
   }
   const retry = data.retryInfoFor(detail.run);
-  const newerAttempt = readNewerAttempt(data.dbPath, detail.run);
+  const newerAttempt = readNewerAttempt(data.dbPath, detail.run, retryRunIds(data, retry));
   return {
     status: 200,
     body: {

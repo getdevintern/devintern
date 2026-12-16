@@ -47,6 +47,36 @@ describe("readNewerAttempt", () => {
     expect(readNewerAttempt(path, first)).toBeUndefined();
   });
 
+  test("a task run counts as a newer attempt at an error monitor run, and vice versa", () => {
+    const work = { taskKey: "SEN-1", repo: "acme/web" };
+    const first = add({ ...work, origin: "error_monitor" });
+    const retried = add({ ...work, origin: "task" });
+    expect(readNewerAttempt(path, first)).toMatchObject({ id: retried.id, count: 1 });
+    const regression = add({ ...work, origin: "error_monitor" });
+    expect(readNewerAttempt(path, retried)).toMatchObject({ id: regression.id, count: 1 });
+  });
+
+  test("links an automation run to its re-runs, including a re-run of the re-run", () => {
+    const automation = { automationId: "nightly", repo: "acme/web" };
+    const first = add({ ...automation, origin: "scheduled", taskKey: "nightly-1" });
+    add({ ...automation, origin: "scheduled", taskKey: "nightly-2" });
+    const data = new DashboardData({ dbPath: path, queueDbPath: path, workspaceDir: dir });
+    const detail = () =>
+      (handleRunDetail(data, String(first.id)).body as { newerAttempt?: unknown }).newerAttempt;
+    expect(detail()).toBeUndefined();
+
+    const audit = data.getRetryAuditStore();
+    const retry = { actor: "test", action: "triggered" as const };
+    audit.record({ ...retry, runId: first.id, createdAt: Date.now() - 1000 });
+    const rerun = add({ ...automation, origin: "manual", taskKey: "nightly-3" });
+    expect(detail()).toMatchObject({ id: rerun.id, count: 1 });
+
+    audit.record({ ...retry, runId: rerun.id });
+    const second = add({ ...automation, origin: "manual", taskKey: "nightly-4" });
+    expect(detail()).toMatchObject({ id: second.id, count: 2 });
+    audit.close();
+  });
+
   test("matches bare and owner/name repos, but not another repo", () => {
     const first = add({ taskKey: "PRD-214", repo: "web" });
     const same = add({ taskKey: "PRD-214", repo: "acme/Web" });
