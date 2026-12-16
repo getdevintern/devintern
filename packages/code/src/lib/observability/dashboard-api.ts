@@ -17,6 +17,7 @@ import { RUN_OUTCOME_CLASSES, isRunOutcomeClass } from "../state/run-outcome";
 import { hostTimeZone, isValidTimeZone } from "../state/run-activity";
 import type { RunOrigin, RunStatus } from "../state/run-recorder";
 import { readRunLineage } from "../state/run-lineage";
+import { readNewerAttempt } from "../state/run-newer-attempt";
 import { readRunSuggestions } from "../state/run-suggestions";
 import { readTaskDependents } from "./task-links";
 import type { RetryActor } from "../state/run-retry";
@@ -223,7 +224,8 @@ export function handleRuns(data: DashboardData, params: URLSearchParams): ApiRes
 
 /**
  * `GET /api/runs/:id` — a run with its stages in insertion order and its
- * retry action metadata (eligibility + audit trail).
+ * retry action metadata (eligibility + audit trail). `newerAttempt` is present
+ * when a later run attempted the same work.
  *
  * @param data - Dashboard data source
  * @param idParam - Raw id path segment
@@ -238,6 +240,7 @@ export function handleRunDetail(data: DashboardData, idParam: string): ApiRespon
     return { status: 404, body: { error: `run ${id} not found` } };
   }
   const retry = data.retryInfoFor(detail.run);
+  const newerAttempt = readNewerAttempt(data.dbPath, detail.run);
   return {
     status: 200,
     body: {
@@ -249,6 +252,7 @@ export function handleRunDetail(data: DashboardData, idParam: string): ApiRespon
       lineage: readRunLineage(data.dbPath, data.queueDbPath, detail.run),
       suggestions: readRunSuggestions(data.dbPath, id),
       blocks: readTaskDependents(data.dbPath, data.queueDbPath, detail.run.taskKey),
+      ...(newerAttempt ? { newerAttempt } : {}),
     },
   };
 }

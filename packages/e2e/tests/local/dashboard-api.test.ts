@@ -30,6 +30,7 @@ interface RunsResponse {
 }
 
 interface RunDetailResponse {
+  newerAttempt?: { id: number; status: string; startedAt: number; count: number };
   run: {
     id: number;
     status: string;
@@ -550,6 +551,7 @@ test.skipIf(!builtCli)(
       );
       expect(before.run.status).toBe("failed");
       expect(before.retry).toMatchObject({ eligible: true, kind: "injected", audit: [] });
+      expect(before.newerAttempt).toBeUndefined();
 
       const retryResponses = await Promise.all([
         fetch(`${baseUrl}/api/runs/${failedRun.id}/retry`, {
@@ -703,6 +705,14 @@ test.skipIf(!builtCli)(
       expect(failedDetail.run.status).toBe("failed");
       expect(failedDetail.retry.audit).toHaveLength(1);
       expect(failedDetail.retry.audit[0]?.action).toBe("scheduled");
+      // The older attempt points at the run that superseded it; the newest does not.
+      expect(failedDetail.newerAttempt).toEqual({
+        id: successRun.id,
+        status: "succeeded",
+        startedAt: expect.any(Number),
+        count: 1,
+      });
+      expect(successDetail).not.toHaveProperty("newerAttempt");
 
       const stats = await readJson<StatsResponse>(await fetch(`${baseUrl}/api/stats?window=all`));
       expect(stats.stats.totals.byStatus.failed).toBeGreaterThanOrEqual(1);
