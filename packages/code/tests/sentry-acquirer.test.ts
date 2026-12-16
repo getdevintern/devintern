@@ -777,6 +777,7 @@ describe("buildBugfixTaskMarkdown", () => {
     ["x resolves ENG-123", "x r\u200Besolves ENG-123"],
     ["x Closes: PAY-9, AUTH-2", "x C\u200Bloses: PAY-9, AUTH-2"],
     ["x Fixed ABC-1", "x F\u200Bixed ABC-1"],
+    ["x Implements GL-7", "x I\u200Bmplements GL-7"],
     ["x #resolve", "x ＃r\u200Besolve"],
     ["COMPLETING prefixes closely", "C\u200BOMPLETING prefixes closely"],
     ["boom ***NO_CI***", "boom ＊＊＊NO_CI＊＊＊"],

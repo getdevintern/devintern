@@ -30,12 +30,12 @@ function inertLine(text: string): string {
 }
 
 /**
- * Words that GitHub, Linear, Sentry, and Jira commit parsers read as "this
+ * Words that GitHub, GitLab, Linear, Sentry, and Jira commit parsers read as "this
  * commit closes the issue that follows". Reference formats vary per tracker
  * (`ENG-123`, `PAY-9, AUTH-2`, ...), so the keyword is broken instead.
  */
 const CLOSING_KEYWORD =
-  /(?<![\p{L}\p{N}])(?:clos(?:e[sd]?|ing)|fix(?:e[sd]|ing)?|resolv(?:e[sd]?|ing)|complet(?:e[sd]?|ing))(?![\p{L}\p{N}])/giu;
+  /(?<![\p{L}\p{N}])(?:clos(?:e[sd]?|ing)|fix(?:e[sd]|ing)?|resolv(?:e[sd]?|ing)|complet(?:e[sd]?|ing)|implement(?:s|ed|ing)?)(?![\p{L}\p{N}])/giu;
 
 /**
  * Put a zero-width space after the first letter of every closing keyword, so
