@@ -28,6 +28,8 @@ import { spawnSync } from "child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync } from "fs";
 import { dirname, join } from "path";
 
+import { parseGitHubIdentityFields } from "@devintern/task-trackers";
+
 import { githubTokenEnv } from "../code-host/github/auth";
 import { workspaceCodeStateDir } from "../workspace/paths";
 import { gitCredentialSources, gitSubcommand, withStoredGitHubToken } from "./git-credentials";
@@ -209,12 +211,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /** Parse GitHub's `GET /user`. */
 export function parseGitHubUser(body: unknown): HostUser | undefined {
-  if (!isRecord(body) || typeof body.login !== "string" || typeof body.id !== "number") {
-    return undefined;
-  }
-  const login = body.login;
+  if (!isRecord(body)) return undefined;
+  const { login, userId } = parseGitHubIdentityFields({ login: body.login, userId: body.id });
+  if (login === undefined || userId === undefined) return undefined;
   const name = typeof body.name === "string" && body.name.trim() ? body.name.trim() : login;
-  return { name, email: `${body.id}+${login}@users.noreply.github.com` };
+  return { name, email: `${userId}+${login}@users.noreply.github.com` };
 }
 
 /** Parse GitLab's `GET /api/v4/user`; `host` names the noreply domain. */

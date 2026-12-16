@@ -5,6 +5,7 @@ import { join } from "path";
 
 import {
   getGitHubAccessToken,
+  getGitHubIdentity,
   GitHubClient,
   githubOAuthCredentialPath,
   GitHubReauthRequiredError,
@@ -22,8 +23,12 @@ import {
   withAgentGitHubToken,
 } from "../src/lib/code-host/github/auth";
 import { GitHubReviewsClient } from "../src/lib/code-host/github/reviews";
-import { createRelayGitHubRefresh } from "../src/lib/relay/github-oauth-token";
+import {
+  createRelayGitHubRefresh,
+  exchangeGitHubOAuthToken,
+} from "../src/lib/relay/github-oauth-token";
 import { gitCredentialEnv } from "../src/lib/utils/git-credentials";
+import { parseGitHubUser, resolveCommitIdentity } from "../src/lib/utils/git-identity";
 import { buildRepoRunEnv } from "../src/lib/workspace/env";
 import { createFleetGitHubClientResolver } from "../src/lib/workspace/fleet-event-acquirers";
 
@@ -512,5 +517,192 @@ describe("consumers", () => {
       globalThis.fetch = originalFetch;
     }
     expect(seen).toEqual(["Bearer ghu_1", "Bearer ghu_2"]);
+  });
+});
+
+/** A connection saved while GitHub's `GET /user` was failing. */
+function anonymousCredential(
+  overrides: Partial<GitHubOAuthCredential> = {},
+): GitHubOAuthCredential {
+  const { login: _login, userId: _userId, ...rest } = credential(overrides);
+  return rest;
+}
+
+/** The relay's token response body, minus the identity it may omit. */
+const relayTokens = {
+  accessToken: "ghu_new",
+  expiresAt: 28_801_000,
+  refreshToken: "ghr_new",
+  refreshTokenExpiresAt: 15_897_601_000,
+};
+
+/** A `GET /user` stub that records the Authorization header of each call. */
+function userApi(respond: () => Response | Promise<Response>) {
+  const calls: string[] = [];
+  const fetchImpl = (async (_url: string, init: RequestInit) => {
+    calls.push((init.headers as Record<string, string>).Authorization ?? "");
+    return respond();
+  }) as unknown as typeof fetch;
+  return { calls, fetchImpl };
+}
+
+const octocat = () => Response.json({ id: 7, login: "octocat" });
+const unavailable = () => new Response("", { status: 502 });
+
+describe("optional identity", () => {
+  const stored = () => loadGitHubOAuthCredential({ workspaceDir });
+
+  test("a token response without login/userId is parsed and saved", async () => {
+    const requests: unknown[] = [];
+    const tokens = await exchangeGitHubOAuthToken(
+      { state: "state-1", relayUrl: "https://relay.test" },
+      {
+        accessToken: "session",
+        fetchImpl: (async (_url: string, init: RequestInit) => {
+          requests.push(JSON.parse(String(init.body)));
+          return Response.json(relayTokens);
+        }) as unknown as typeof fetch,
+      },
+    );
+    expect(requests).toEqual([{ action: "github-oauth-token", state: "state-1" }]);
+    expect(tokens).not.toHaveProperty("login");
+    expect(tokens).not.toHaveProperty("userId");
+
+    await saveGitHubOAuthCredential(
+      { version: 1, clientId: "Iv1.test", ...tokens },
+      { workspaceDir },
+    );
+    expect(stored()?.accessToken).toBe("ghu_new");
+    expect(stored()?.refreshToken).toBe("ghr_new");
+    expect(resolveGitHubAuth(env())?.kind).toBe("oauth");
+  });
+
+  test("a token response with login/userId keeps them", async () => {
+    const tokens = await exchangeGitHubOAuthToken(
+      { state: "state-1", relayUrl: "https://relay.test" },
+      {
+        accessToken: "session",
+        fetchImpl: (async () =>
+          Response.json({
+            ...relayTokens,
+            login: "octocat",
+            userId: 7,
+          })) as unknown as typeof fetch,
+      },
+    );
+    expect(tokens).toEqual({ ...relayTokens, login: "octocat", userId: 7 });
+  });
+
+  test("token resolution backfills the identity and persists it", async () => {
+    await saveGitHubOAuthCredential(anonymousCredential(), { workspaceDir });
+    const api = userApi(octocat);
+    const options = { workspaceDir, fetchImpl: api.fetchImpl };
+    expect(await getGitHubAccessToken(options)).toBe("ghu_stored_access_token");
+    expect(stored()).toMatchObject({ login: "octocat", userId: 7 });
+    expect(await getGitHubIdentity(options)).toEqual({ login: "octocat", userId: 7 });
+    expect(api.calls).toEqual(["Bearer ghu_stored_access_token"]);
+  });
+
+  test("a failed backfill leaves the tokens usable and is tried again later", async () => {
+    await saveGitHubOAuthCredential(anonymousCredential(), { workspaceDir });
+    let respond: () => Response = () => {
+      throw new Error("network down");
+    };
+    const api = userApi(() => respond());
+    let time = Date.now();
+    const options = { workspaceDir, fetchImpl: api.fetchImpl, now: () => time };
+
+    expect(await getGitHubAccessToken(options)).toBe("ghu_stored_access_token");
+    respond = unavailable;
+    expect(await getGitHubIdentity(options)).toBeNull();
+    expect(stored()).toEqual(anonymousCredential({ expiresAt: stored()?.expiresAt }));
+
+    // Not on every request, but again once the retry interval has passed.
+    respond = octocat;
+    await getGitHubAccessToken(options);
+    expect(api.calls).toHaveLength(2);
+    time += 6 * MINUTE;
+    await getGitHubAccessToken(options);
+    expect(stored()?.login).toBe("octocat");
+  });
+
+  test.each([{ id: 7 }, { login: "octocat" }, { id: 7, login: "" }])(
+    "an incomplete GET /user response (%j) is not an identity",
+    async (body) => {
+      await saveGitHubOAuthCredential(anonymousCredential(), { workspaceDir });
+      const api = userApi(() => Response.json(body));
+      expect(await getGitHubIdentity({ workspaceDir, fetchImpl: api.fetchImpl })).toBeNull();
+      expect(stored()).not.toHaveProperty("login");
+      expect(stored()).not.toHaveProperty("userId");
+    },
+  );
+
+  test("backfill keeps tokens rotated while GET /user was in flight", async () => {
+    await saveGitHubOAuthCredential(anonymousCredential(), { workspaceDir });
+    const api = userApi(async () => {
+      await saveGitHubOAuthCredential(
+        anonymousCredential({ accessToken: "ghu_rotated", refreshToken: "ghr_rotated" }),
+        { workspaceDir },
+      );
+      return octocat();
+    });
+    await getGitHubIdentity({ workspaceDir, fetchImpl: api.fetchImpl });
+    expect(stored()).toMatchObject({
+      accessToken: "ghu_rotated",
+      refreshToken: "ghr_rotated",
+      login: "octocat",
+      userId: 7,
+    });
+  });
+
+  test("backfill does not label a newer authorization with the old user", async () => {
+    await saveGitHubOAuthCredential(anonymousCredential({ authorizationState: "first" }), {
+      workspaceDir,
+    });
+    const api = userApi(async () => {
+      await saveGitHubOAuthCredential(anonymousCredential({ authorizationState: "second" }), {
+        workspaceDir,
+      });
+      return octocat();
+    });
+    expect(await getGitHubIdentity({ workspaceDir, fetchImpl: api.fetchImpl })).toBeNull();
+    expect(stored()).not.toHaveProperty("login");
+  });
+
+  test("a refresh keeps a stored identity", async () => {
+    await saveGitHubOAuthCredential(credential({ expiresAt: Date.now() + MINUTE }), {
+      workspaceDir,
+    });
+    const { refresh } = rotatingRefresh();
+    await getGitHubAccessToken({ workspaceDir, refreshTokens: refresh });
+    expect(stored()).toMatchObject({
+      refreshToken: "ghr_rotated_1",
+      login: "octocat",
+      userId: 7,
+    });
+  });
+
+  test("no commit identity is built from missing values", async () => {
+    expect(parseGitHubUser({ id: 7 })).toBeUndefined();
+    expect(parseGitHubUser({ id: 7, login: "", name: "Octo Cat" })).toBeUndefined();
+    expect(parseGitHubUser({ login: "octocat", name: "Octo Cat" })).toBeUndefined();
+
+    await saveGitHubOAuthCredential(anonymousCredential(), { workspaceDir });
+    const api = userApi(unavailable);
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = api.fetchImpl;
+    try {
+      const identity = await resolveCommitIdentity(env(), {
+        deps: {
+          fetch: api.fetchImpl,
+          cachePath: join(workspaceDir, "git-identity.json"),
+          remoteUrl: () => undefined,
+        },
+      });
+      expect(identity.source).toBe("fallback");
+      expect(`${identity.name} ${identity.email}`).not.toContain("undefined");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });

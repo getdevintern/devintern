@@ -1,11 +1,13 @@
 export {
   githubOAuthCredentialPath,
   loadGitHubOAuthCredential,
+  parseGitHubIdentityFields,
   saveGitHubOAuthCredential,
 } from "./store.ts";
-export type { GitHubCredentialScope, GitHubOAuthCredential } from "./store.ts";
+export type { GitHubCredentialScope, GitHubIdentity, GitHubOAuthCredential } from "./store.ts";
 export {
   getGitHubAccessToken,
+  getGitHubIdentity,
   GITHUB_REFRESH_UNAVAILABLE,
   GitHubReauthRequiredError,
   GitHubTokenError,

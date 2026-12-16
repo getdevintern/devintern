@@ -1,11 +1,10 @@
 /**
- * GitHub user token refresh through the relay. GitHub needs the App's client
- * secret for every refresh, so the secret stays on the relay: it runs the
- * refresh and returns the token set without storing it. The worker owns the
- * tokens.
+ * GitHub user token exchange and refresh through the relay. GitHub needs the
+ * App's client secret for both, so the secret stays on the relay: it runs them
+ * and returns the token set without storing it. The worker owns the tokens.
  */
 
-import { GitHubTokenError } from "@devintern/task-trackers";
+import { GitHubTokenError, parseGitHubIdentityFields } from "@devintern/task-trackers";
 import type {
   GitHubOAuthCredential,
   GitHubTokenRefresh,
@@ -19,6 +18,23 @@ import {
   withTimeout,
 } from "./oauth-relay-common";
 import { connectRequest } from "./state";
+import type { RelayConnectDeps } from "./state";
+
+/** A code exchange's relay identifier; the code itself stays with the relay. */
+export interface PendingGitHubTokenExchange {
+  state: string;
+  /** The relay that started the authorization and holds its code. */
+  relayUrl: string;
+}
+
+/**
+ * The `github-oauth-token` response. The relay omits `login` and `userId` when
+ * GitHub's `GET /user` fails right after the code exchange.
+ */
+export interface GitHubOAuthTokenResponse extends GitHubTokenSet {
+  login?: string;
+  userId?: number;
+}
 
 /** What a refresh needs beyond the stored credential. */
 export interface RelayGitHubRefreshOptions {
@@ -39,8 +55,8 @@ function refreshUnavailable(): GitHubTokenError {
   );
 }
 
-/** A refresh the relay may refuse for good or only temporarily. */
-async function refreshError(response: Response): Promise<never> {
+/** A token request the relay may refuse for good or only temporarily. */
+async function tokenError(response: Response, action: "exchange" | "refresh"): Promise<never> {
   const body = (await response.json().catch(() => null)) as { error?: unknown } | null;
   const code = typeof body?.error === "string" ? body.error : undefined;
   if (isUnsupportedAction(response.status, code)) {
@@ -48,12 +64,12 @@ async function refreshError(response: Response): Promise<never> {
     throw new GitHubTokenError(
       503,
       "relay_too_old",
-      "This relay cannot refresh GitHub user tokens yet. Update the relay, or use " +
+      "This relay cannot exchange or refresh GitHub user tokens yet. Update the relay, or use " +
         "GITHUB_TOKEN instead.",
     );
   }
   const detail = code ? ` (${code})` : "";
-  throw new GitHubTokenError(response.status, code, `GitHub token refresh failed${detail}`);
+  throw new GitHubTokenError(response.status, code, `GitHub token ${action} failed${detail}`);
 }
 
 /** Expiry as epoch milliseconds from an ISO string, a number, or seconds from now. */
@@ -90,6 +106,25 @@ function tokenSetFrom(body: unknown, now: () => number): GitHubTokenSet {
 }
 
 /**
+ * Trade the pending authorization's held code for tokens at the relay. A
+ * response without the user's identity is still a successful exchange.
+ */
+export async function exchangeGitHubOAuthToken(
+  pending: PendingGitHubTokenExchange,
+  deps: RelayConnectDeps & { accessToken: string; now?: () => number },
+): Promise<GitHubOAuthTokenResponse> {
+  const response = await connectRequest(
+    deps.accessToken,
+    { action: "github-oauth-token", state: pending.state },
+    { ...deps, relayUrl: pending.relayUrl, fetchImpl: withTimeout(deps.fetchImpl) },
+  );
+  if (!response.ok) await tokenError(response, "exchange");
+  const body: unknown = await response.json().catch(() => null);
+  const tokens = tokenSetFrom(body, deps.now ?? Date.now);
+  return { ...tokens, ...parseGitHubIdentityFields(body as { login?: unknown; userId?: unknown }) };
+}
+
+/**
  * A refresh implementation backed by the relay. Only `reauth_required` (or
  * GitHub's `bad_refresh_token`) marks the connection as needing a reconnect.
  */
@@ -106,7 +141,7 @@ export function createRelayGitHubRefresh(
       { action: "github-oauth-refresh", refreshToken: credential.refreshToken },
       { relayUrl, fetchImpl: withTimeout(options.fetchImpl) },
     );
-    if (!response.ok) await refreshError(response);
+    if (!response.ok) await tokenError(response, "refresh");
     return tokenSetFrom(await response.json().catch(() => null), options.now ?? Date.now);
   };
 }
