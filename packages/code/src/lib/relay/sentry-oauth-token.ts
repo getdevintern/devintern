@@ -27,6 +27,7 @@ import {
   SENTRY_INTEGRATION_UNAVAILABLE_CODE,
 } from "./sentry-integration-availability";
 import { connectRequest, workerFields } from "./state";
+import type { RelayRegistration } from "./state";
 
 /** A relay `code` or `error` that is safe to show: a short code or phrase, never a response body. */
 const SAFE_ERROR = /^[\w .:'-]{1,80}$/;
@@ -139,11 +140,25 @@ export async function claimSentryInstall(claimCode: string, deps: SentryRelayDep
   await relayAction({ action: "sentry-oauth-claim", claimCode }, "claim", deps);
 }
 
+/** What a code exchange returns. */
+export interface SentryExchangeResult {
+  installation: SentryInstallation;
+  /** Set when the relay bound the installation during the exchange; older relays do not. */
+  registrations?: RelayRegistration[];
+}
+
+function exchangeRegistrations(value: unknown): RelayRegistration[] | undefined {
+  const registration = value as { status?: unknown; registrations?: unknown } | null | undefined;
+  return registration?.status === "registered" && Array.isArray(registration.registrations)
+    ? (registration.registrations as RelayRegistration[])
+    : undefined;
+}
+
 /** Trade an approved install, named by its `state` or claimed code, for its tokens. */
 export async function exchangeSentryAuthorization(
   grant: { state: string } | { claimCode: string },
   deps: SentryRelayDeps,
-): Promise<SentryInstallation> {
+): Promise<SentryExchangeResult> {
   const body = await relayAction(
     { action: "sentry-oauth-token", ...grant, ...workerFields(deps) },
     "exchange",
@@ -151,7 +166,11 @@ export async function exchangeSentryAuthorization(
   );
   const { installationId, orgSlug } = body;
   if (typeof installationId !== "string" || typeof orgSlug !== "string") throw incompleteResponse();
-  return { installationId, orgSlug, ...tokenSetFrom(body) };
+  const registrations = exchangeRegistrations(body.registration);
+  return {
+    installation: { installationId, orgSlug, ...tokenSetFrom(body) },
+    ...(registrations ? { registrations } : {}),
+  };
 }
 
 /** What a refresh needs beyond the stored installation. */

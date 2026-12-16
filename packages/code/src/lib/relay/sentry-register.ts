@@ -79,6 +79,27 @@ function sourceKey(registrations: RelayRegistration[]): string {
 }
 
 /**
+ * Remember a Sentry registration the relay made, here or during the code
+ * exchange, so this workspace's worker claims the source on startup.
+ *
+ * @throws {Error} When this workspace has no relay pairing to record it in
+ */
+export function recordSentryRegistration(
+  registrations: RelayRegistration[],
+  workingDir: string,
+  team?: string,
+): void {
+  const state = loadRelayState(workingDir);
+  if (!state) throw new Error("This workspace is not paired with the relay");
+  const source = sourceKey(registrations);
+  const sources = (state.sources ?? []).filter(
+    (entry) => !(entry.source === source && (entry.team ?? "") === (team ?? "")),
+  );
+  sources.push({ source, ...(team ? { team } : {}) });
+  saveRelayState({ ...state, registrations, sources }, workingDir);
+}
+
+/**
  * Register the installation with the relay and remember the source, so this
  * workspace's worker claims it on startup.
  *
@@ -114,11 +135,5 @@ export async function registerSentryApp(
   if (typeof data?.installationId !== "string" || !Array.isArray(data.registrations)) {
     throw new SentryRegistrationError("The relay returned an invalid Sentry registration");
   }
-  const source = sourceKey(data.registrations);
-  const latest = loadRelayState(options.workingDir) ?? state;
-  const sources = (latest.sources ?? []).filter(
-    (entry) => !(entry.source === source && (entry.team ?? "") === (options.team ?? "")),
-  );
-  sources.push({ source, ...(options.team ? { team: options.team } : {}) });
-  saveRelayState({ ...latest, registrations: data.registrations, sources }, options.workingDir);
+  recordSentryRegistration(data.registrations, options.workingDir, options.team);
 }

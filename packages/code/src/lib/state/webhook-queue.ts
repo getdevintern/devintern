@@ -38,6 +38,7 @@ import {
   deleteProcessedEvent,
   hasProcessedEvent,
   insertProcessedEvent,
+  latestProcessedEventAt,
 } from "./webhook-queue-processed-events";
 import {
   deleteActiveHarness,
@@ -292,6 +293,11 @@ export class WebhookQueue {
    */
   tryMarkProcessed(source: string, externalId: string): boolean {
     return insertProcessedEvent(this.db, source, externalId);
+  }
+
+  /** When an id, or any `<externalId><suffix>…` id, was last recorded as handled (epoch ms). */
+  latestProcessedAt(source: string, externalId: string, suffix: string): number | null {
+    return latestProcessedEventAt(this.db, source, externalId, suffix);
   }
 
   /** Release a provisional processed marker when work was deferred before execution. */

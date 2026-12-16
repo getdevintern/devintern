@@ -132,6 +132,14 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
   private readonly failedStatuses = new Map<string, FakeFailedStatus[]>();
   private readonly failedRuns = new Map<string, FakeWorkflowRun[]>();
   created: { title: string; body: string; head: string; base: string } | undefined;
+  /** Bodies of `POST /pulls` without head/base (the doctor's permission probe). */
+  readonly pullProbes: unknown[] = [];
+  /** Bodies of `POST /pulls` that tried to create a PR. */
+  readonly pullCreateAttempts: unknown[] = [];
+  /** Answer the doctor's probe with this status instead of 422 (403, 404, 5xx). */
+  probeResponse: { status: number; message: string } | undefined;
+  /** Answer a real PR creation with this status instead of creating the PR. */
+  createResponse: { status: number; message: string } | undefined;
   private nextId = 100;
 
   /** @param bare Local bare repository serving as `https://github.com/<slug>.git`. */
@@ -258,6 +266,7 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
   /** A 404 the test configured is not an unknown route. */
   protected override isExpected404(entry: FakeGitHubPullsRequest): boolean {
     if (this.repoStatus === 404 && entry.path === `/repos/${this.slug}`) return true;
+    if (entry.method === "POST" && entry.path === `/repos/${this.slug}/pulls`) return true;
     const login = /\/collaborators\/(.+)\/permission$/.exec(entry.path)?.[1];
     if (login && this.permissionStatus.get(login) === 404) return true;
     return super.isExpected404(entry);
@@ -493,6 +502,19 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
   }
 
   private createPull(body: unknown): Response {
+    const request = (body ?? {}) as { head?: unknown; base?: unknown };
+    // The worker doctor's permission probe sends no head/base: GitHub authorizes,
+    // then fails validation with 422 and creates nothing.
+    const isProbe = request.head === undefined && request.base === undefined;
+    if (isProbe) this.pullProbes.push(body);
+    else this.pullCreateAttempts.push(body);
+    const configured = isProbe ? this.probeResponse : this.createResponse;
+    if (configured) {
+      return Response.json({ message: configured.message }, { status: configured.status });
+    }
+    if (isProbe) {
+      return Response.json({ message: "Validation Failed" }, { status: 422 });
+    }
     const {
       title,
       body: text,

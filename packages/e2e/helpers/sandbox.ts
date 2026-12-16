@@ -394,6 +394,15 @@ report="\${E2E_SANDBOX_REPORT:?E2E_SANDBOX_REPORT is required}"
 record() {
   printf '{"check":"%s","ok":%s,"detail":"%s"}\\n' "$1" "$2" "\${3:-}" >> "$report"
 }
+# Remove a probe file with the system rm (command -p ignores the caller's PATH,
+# which may put an rm wrapper nono cannot execute first) and record a failed
+# probe-cleanup check when the file is still there.
+cleanup() {
+  command -p rm -f "$1" 2>/dev/null
+  if [ -e "$1" ]; then
+    record probe-cleanup false "could not remove $1"
+  fi
+}
 
 cap="\${NONO_CAP_FILE:-}"
 if [ -n "$cap" ] && [ -f "$cap" ]; then
@@ -405,7 +414,7 @@ record working-dir true "$(pwd)"
 
 if printf probe > .sandbox-probe-write 2>/dev/null; then
   record working-dir-write true "$(pwd)/.sandbox-probe-write"
-  rm -f .sandbox-probe-write
+  cleanup .sandbox-probe-write
 else
   record working-dir-write false denied
 fi
@@ -420,7 +429,7 @@ output_dir="\${DEVINTERN_OUTPUT_DIR:-}"
 if [ -n "$output_dir" ] && mkdir -p "$output_dir" 2>/dev/null &&
   printf probe > "$output_dir/sandbox-probe-write" 2>/dev/null; then
   record output-write true "$output_dir"
-  rm -f "$output_dir/sandbox-probe-write"
+  cleanup "$output_dir/sandbox-probe-write"
 else
   record output-write false denied
 fi

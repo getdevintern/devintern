@@ -724,6 +724,26 @@ describe("devintern worker service", () => {
     );
   });
 
+  test("install is not refused for an integration without a relay route", async () => {
+    const report = await runServiceAction(baseArgs(), {
+      workspaceDir,
+      service: freshLinux().deps,
+      collectReadiness: async () => [
+        {
+          id: "relay-routes",
+          label: "Relay routes",
+          status: "fail",
+          detail: 'Sentry integration for "acme": the relay has no route for it',
+        },
+      ],
+      execPath: "/usr/local/bin/devintern",
+      runtimePath: "/usr/local/bin/bun",
+      environmentPath: "/usr/bin",
+      waitForStart: async () => ({ state: "running", pid: 4242 }),
+    });
+    expect(report.result).toBe("running");
+  });
+
   test("install reports running only after the start check confirms it", async () => {
     const { deps, commands } = freshLinux();
     const waits: number[] = [];

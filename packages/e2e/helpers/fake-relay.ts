@@ -42,6 +42,14 @@ export interface FakeRelayEnvelope {
     headSha?: string;
     /** Linear agent session id (`task.delegated`, `task.prompted`). */
     agentSession?: string;
+    /** Sentry organization slug (`source: "sentry"`). */
+    org?: string;
+    /** Sentry project slug (`issue.*`). */
+    project?: string;
+    /** Sentry issue id (`issue.*`). */
+    issueId?: string;
+    /** Sentry installation uuid (`installation.deleted`). */
+    installation?: string;
   };
   deliveryId: string;
   ts: string;
@@ -332,6 +340,41 @@ export class FakeRelay {
       ref: input.ref,
       deliveryId: input.deliveryId,
     });
+  }
+
+  /**
+   * Buffer one `source: "sentry"` envelope (`issue.created`, `installation.deleted`, …).
+   * Only the ref fields given are set, so a test can also publish the sparse
+   * shapes the worker must tolerate (a deletion with only an organization).
+   *
+   * @returns The published envelope, with its assigned `seq`
+   */
+  bufferSentryEvent(input: {
+    eventType: string;
+    org?: string;
+    project?: string;
+    issueId?: string;
+    installation?: string;
+    deliveryId?: string;
+  }): FakeRelayEnvelope {
+    const seq = this.nextSeq++;
+    const envelope: FakeRelayEnvelope = {
+      version: 1,
+      seq,
+      source: "sentry",
+      eventType: input.eventType,
+      ref: {
+        ...(input.org === undefined ? {} : { org: input.org }),
+        ...(input.project === undefined ? {} : { project: input.project }),
+        ...(input.issueId === undefined ? {} : { issueId: input.issueId }),
+        ...(input.installation === undefined ? {} : { installation: input.installation }),
+      },
+      deliveryId: input.deliveryId ?? `sentry-e2e-${seq}-${crypto.randomUUID()}`,
+      ts: new Date().toISOString(),
+    };
+    this.envelopes.push(envelope);
+    this.wakeHolds();
+    return envelope;
   }
 
   /** Answer the next `count` polls with `status` (default 503) instead of events. */

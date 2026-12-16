@@ -69,6 +69,8 @@ import { isAutomationsOnly } from "../workspace/worker-mode";
 import { sentryCredentialChecks } from "./sentry-credential-check";
 import { workSourcesCheck } from "./work-sources-readiness";
 import { relayReadinessCheck } from "./relay-readiness";
+import { relayRouteChecks } from "./relay-routes-readiness";
+import type { FetchRelayStatus } from "./relay-routes-readiness";
 import type { GitIdentityCheckInput } from "./git-identity-readiness";
 import { workerLivenessCheck } from "./worker-liveness-readiness";
 import { ciPermissionChecks } from "./ci-permission-readiness";
@@ -124,6 +126,8 @@ export interface WorkerDoctorDeps extends CiPermissionDoctorDeps {
   checkGitIdentity?: (input: GitIdentityCheckInput) => Promise<ReadinessCheck>;
   /** True when the TCP port is already bound on the dashboard host. */
   isPortInUse?: (port: number) => Promise<boolean>;
+  /** `GET /v1/status` behind the Relay routes check (one call per run). */
+  fetchRelayStatus?: FetchRelayStatus;
   /** Timeout for each query/repository probe. */
   probeTimeoutMs?: number;
   /** Liveness of a worker already running on this workspace (lock file, local only). */
@@ -920,8 +924,20 @@ export async function collectWorkerDoctorChecks(
     }
   }
 
-  // 6b. Relay pairing (local state only; runs under --offline too)
+  // 6b. Relay pairing (local state only; runs under --offline too), then
+  // whether the relay holds a route for each connected integration.
   checks.push(relayReadinessCheck(workspaceDir, config));
+  if (!offline && !options.noRelay) {
+    checks.push(
+      ...(await relayRouteChecks({
+        config,
+        workspaceDir,
+        processEnv,
+        timeoutMs,
+        fetchStatus: deps.fetchRelayStatus,
+      })),
+    );
+  }
 
   // 7. Worker liveness (local lock file only; runs under --offline too)
   let worker: WorkerStatusView = { status: "stopped" };
