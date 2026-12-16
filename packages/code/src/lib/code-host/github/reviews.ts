@@ -176,14 +176,14 @@ export class GitHubReviewsClient {
    * @param owner - Repository owner
    * @param repo - Repository name
    * @param etag - ETag from the previous response, if any
-   * @returns `notModified: true` (data null) on 304; otherwise the parsed
-   *          body and the new ETag to store
+   * @returns `notModified: true` on 304; otherwise the parsed body and new ETag
    */
   async conditionalGet<T>(
     path: string,
     owner: string,
     repo: string,
     etag?: string,
+    signal?: AbortSignal,
   ): Promise<{ data: T | null; etag?: string; notModified: boolean }> {
     const token = await this.getToken(owner, repo);
     const url = `${this.baseUrl}${path}`;
@@ -197,7 +197,7 @@ export class GitHubReviewsClient {
       headers["If-None-Match"] = etag;
     }
 
-    const response = await this.authorizedFetch(token, url, { method: "GET", headers });
+    const response = await this.authorizedFetch(token, url, { method: "GET", headers, signal });
 
     if (response.status === 304) {
       return { data: null, etag, notModified: true };

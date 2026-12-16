@@ -342,6 +342,12 @@ export class FakeSentryServer {
       return this.listIssues(request, url, path, decode(organizationIssues[1]));
     }
 
+    // The project list `worker connect sentry` reads to validate `--project`.
+    const projects = path.match(/^\/api\/0\/organizations\/([^/]+)\/projects\/$/);
+    if (method === "GET" && projects && decode(projects[1]) === this.organization) {
+      return json([{ slug: this.project }]);
+    }
+
     const comments = path.match(/^\/api\/0\/organizations\/([^/]+)\/issues\/([^/]+)\/comments\/$/);
     if (method === "POST" && comments) {
       return this.addComment(request, path, decode(comments[1]), decode(comments[2]));

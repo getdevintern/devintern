@@ -11,13 +11,18 @@ import type {
   ErrorMonitorProvider,
   IssueValidity,
 } from "../acquirers/error-monitor";
+import { errorMonitorTaskTitle } from "../acquirers/error-monitor-title";
 import { SourceFetchError } from "../acquirers/source-fetch";
 import { untrustedContentBlock } from "../prompts/untrusted-content";
 
 export const DEFAULT_SENTRY_BASE_URL = "https://sentry.io";
 export const SENTRY_ACTION_SUCCEEDED_COMMENT =
   "🤖 DevIntern completed an automated remediation run for this issue. " +
-  "The issue remains unresolved pending deployment and verification.";
+  "If it produced a fix, the issue stays open in Sentry until the fix ships.";
+/** Success comment for a run that opened or updated a pull request. */
+export function sentryActionPrComment(prUrl: string): string {
+  return `🤖 DevIntern opened a fix: ${prUrl}. The issue stays open in Sentry until the fix ships.`;
+}
 export const SENTRY_ACTION_FAILED_COMMENT =
   "🤖 DevIntern attempted automated remediation, but the run did not complete successfully. " +
   "The issue remains unresolved.";
@@ -138,6 +143,8 @@ export interface SentryIssue extends ErrorMonitorIssue {
   culprit: string | null;
   level: string | null;
   status: string;
+  /** Sentry's substatus, such as `regressed`; null when the server sends none. */
+  substatus?: string | null;
   /** Total event count as reported by Sentry (string in the API). */
   count: string;
   firstSeen: string;
@@ -182,6 +189,11 @@ export class SentryClient implements ErrorMonitorProvider<SentryIssue> {
   private readonly requestTimeoutMs: number;
   private readonly maxTotalDurationMs: number;
   private readonly sleepImpl: (ms: number) => Promise<void>;
+  /**
+   * Regression time per issue id, valid while `lastSeen` is unchanged: a
+   * regression is caused by a new event, so a quiet issue needs no new read.
+   */
+  private readonly regressions = new Map<string, { lastSeen: string; at: number }>();
 
   constructor(options: SentryClientOptions) {
     const { authToken } = options;
@@ -245,6 +257,7 @@ export class SentryClient implements ErrorMonitorProvider<SentryIssue> {
         culprit: typeof raw.culprit === "string" ? raw.culprit : null,
         level: typeof raw.level === "string" ? raw.level : null,
         status: String(raw.status ?? ""),
+        substatus: typeof raw.substatus === "string" ? raw.substatus : null,
         count,
         firstSeen: String(raw.firstSeen ?? ""),
         lastSeen: String(raw.lastSeen ?? ""),
@@ -356,8 +369,31 @@ export class SentryClient implements ErrorMonitorProvider<SentryIssue> {
     return this.fetchUnresolvedIssues();
   }
 
+  /**
+   * When the issue last regressed, or null when it is not currently regressed.
+   *
+   * The issue list only says *that* an issue is regressed (`substatus`), and
+   * keeps saying so for days, so the time comes from the newest
+   * `set_regression` entry in the issue's activity. That costs one extra read,
+   * made only for regressed issues.
+   */
+  async regressedAt(issue: SentryIssue): Promise<number | null> {
+    if (issue.substatus !== "regressed") return null;
+    const cached = this.regressions.get(issue.id);
+    if (cached?.lastSeen === issue.lastSeen) return cached.at;
+    const url =
+      `${this.baseUrl}/api/0/organizations/${encodeURIComponent(this.organization)}` +
+      `/issues/${encodeURIComponent(issue.id)}/`;
+    const response = await this.requestWithRetry(url);
+    const at = latestRegressionAt(await response.json());
+    if (at !== null) this.regressions.set(issue.id, { lastSeen: issue.lastSeen, at });
+    return at;
+  }
+
   /** Leave best-effort human-visible feedback without changing issue status. */
-  async reportAction(issue: SentryIssue, succeeded: boolean): Promise<void> {
+  async reportAction(issue: SentryIssue, succeeded: boolean, prUrl?: string): Promise<void> {
+    let text = SENTRY_ACTION_FAILED_COMMENT;
+    if (succeeded) text = prUrl ? sentryActionPrComment(prUrl) : SENTRY_ACTION_SUCCEEDED_COMMENT;
     const url =
       `${this.baseUrl}/api/0/organizations/${encodeURIComponent(this.organization)}` +
       `/issues/${encodeURIComponent(issue.id)}/comments/`;
@@ -370,9 +406,7 @@ export class SentryClient implements ErrorMonitorProvider<SentryIssue> {
           Authorization: `Bearer ${token}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({
-          text: succeeded ? SENTRY_ACTION_SUCCEEDED_COMMENT : SENTRY_ACTION_FAILED_COMMENT,
-        }),
+        body: JSON.stringify({ text }),
         // The comment is posted from inside a poll tick, so it needs the same
         // bound as a read: a hung comment must not keep the tick busy forever.
         signal: AbortSignal.timeout(this.requestTimeoutMs),
@@ -407,7 +441,7 @@ export class SentryClient implements ErrorMonitorProvider<SentryIssue> {
   }
 
   /** Render a Sentry issue as a local markdown task for the normal pipeline. */
-  buildTaskMarkdown(issue: SentryIssue): string {
+  buildTaskMarkdown(issue: SentryIssue, regressedAt?: number): string {
     const errorLines = [
       `- **Title**: ${issue.title}`,
       `- **Sentry ID**: ${issue.shortId} (${issue.id})`,
@@ -422,7 +456,7 @@ export class SentryClient implements ErrorMonitorProvider<SentryIssue> {
     if (issue.metadata?.value) errorLines.push(`- **Exception message**: ${issue.metadata.value}`);
     if (issue.metadata?.filename) errorLines.push(`- **File**: ${issue.metadata.filename}`);
     return [
-      "# Fix Sentry error",
+      `# ${errorMonitorTaskTitle(issue.shortId, issue.title)}`,
       "",
       "## Error",
       "",
@@ -430,6 +464,13 @@ export class SentryClient implements ErrorMonitorProvider<SentryIssue> {
       "",
       "## Task",
       "",
+      ...(regressedAt === undefined
+        ? []
+        : [
+            `This issue was handled before, marked resolved, and regressed on ${new Date(regressedAt).toISOString()}.`,
+            "Check why any earlier fix did not hold before changing code.",
+            "",
+          ]),
       "Reproduce the root cause of this error from the details above, implement the",
       "minimal fix in this repository, and add or adjust tests covering the failure",
       "path. Do not change unrelated behavior.",
@@ -440,6 +481,21 @@ export class SentryClient implements ErrorMonitorProvider<SentryIssue> {
       "",
     ].join("\n");
   }
+}
+
+/** Newest `set_regression` time (epoch ms) in a Sentry issue-details payload. */
+function latestRegressionAt(body: unknown): number | null {
+  if (typeof body !== "object" || body === null || !("activity" in body)) return null;
+  if (!Array.isArray(body.activity)) return null;
+  let latest: number | null = null;
+  for (const entry of body.activity as unknown[]) {
+    if (typeof entry !== "object" || entry === null) continue;
+    if (!("type" in entry) || entry.type !== "set_regression") continue;
+    if (!("dateCreated" in entry) || typeof entry.dateCreated !== "string") continue;
+    const at = Date.parse(entry.dateCreated);
+    if (Number.isFinite(at) && (latest === null || at > latest)) latest = at;
+  }
+  return latest;
 }
 
 /** Interpret a `Retry-After` header as milliseconds, when the server sent one. */

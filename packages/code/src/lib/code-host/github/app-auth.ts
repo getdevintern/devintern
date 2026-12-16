@@ -1,5 +1,7 @@
 import { createSign } from "crypto";
 import { readFileSync } from "fs";
+import { z } from "zod";
+
 import { Utils } from "../../utils";
 
 export interface GitHubAppConfig {
@@ -16,6 +18,42 @@ export interface GitHubAppInfo {
   id: number;
   slug: string;
   name: string;
+}
+
+/** `GET /repos/{owner}/{repo}/installation`: the App installation covering a repo. */
+const installationSchema = z.object({ id: z.number() });
+
+/** `POST /app/installations/{id}/access_tokens`: a short-lived installation token. */
+const accessTokenSchema = z.object({ token: z.string(), expires_at: z.string() });
+
+/** `GET /app`: the authenticated App's identity. */
+const appInfoSchema = z.object({ id: z.number(), slug: z.string(), name: z.string() });
+
+/** Error body GitHub returns on failed REST calls; only `message` is used. */
+const apiErrorSchema = z.object({ message: z.string().optional() });
+
+/**
+ * Read the `message` of a failed GitHub API response, if its body has one.
+ *
+ * @param response - Non-OK response whose body has not been consumed
+ */
+async function readApiErrorMessage(response: Response): Promise<string | undefined> {
+  const body: unknown = await response.json().catch(() => ({ message: "Unknown error" }));
+  return apiErrorSchema.safeParse(body).data?.message;
+}
+
+/**
+ * Throw the standard `GitHub API error (status): ...` error for a failed App
+ * API call, keeping the status prefix callers classify errors by.
+ *
+ * @param response - Non-OK response whose body has not been consumed
+ * @param action - What failed, e.g. `Failed to get GitHub App info`
+ */
+async function throwApiError(response: Response, action: string): Promise<never> {
+  const message = await readApiErrorMessage(response);
+  throw new Error(
+    `GitHub API error (${response.status}): ${action}: ${message || response.statusText}`,
+  );
 }
 
 interface InstallationCache {
@@ -149,6 +187,23 @@ export class GitHubAppAuth {
   }
 
   /**
+   * Call a GitHub App endpoint authenticated with a fresh App JWT.
+   *
+   * @param method - HTTP method
+   * @param path - API path below the base URL, starting with `/`
+   */
+  private requestAsApp(method: "GET" | "POST", path: string): Promise<Response> {
+    return Utils.fetchWithRetry(`${this.baseUrl}${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${this.generateJWT()}`,
+        Accept: "application/vnd.github.v3+json",
+        "User-Agent": "devintern",
+      },
+    });
+  }
+
+  /**
    * Get the App installation ID for a repository.
    *
    * @param owner - Repository owner
@@ -164,17 +219,7 @@ export class GitHubAppAuth {
       return this.cache[cacheKey].installationId;
     }
 
-    const jwt = this.generateJWT();
-    const url = `${this.baseUrl}/repos/${owner}/${repo}/installation`;
-
-    const response = await Utils.fetchWithRetry(url, {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${jwt}`,
-        Accept: "application/vnd.github.v3+json",
-        "User-Agent": "devintern",
-      },
-    });
+    const response = await this.requestAsApp("GET", `/repos/${owner}/${repo}/installation`);
 
     if (!response.ok) {
       if (response.status === 404) {
@@ -183,16 +228,10 @@ export class GitHubAppAuth {
             "Install the customer-owned App on that repository and try again.",
         );
       }
-      const error = (await response.json().catch(() => ({ message: "Unknown error" }))) as any;
-      throw new Error(
-        `GitHub API error (${response.status}): Failed to get installation for ${owner}/${repo}: ${
-          error.message || response.statusText
-        }`,
-      );
+      await throwApiError(response, `Failed to get installation for ${owner}/${repo}`);
     }
 
-    const data = (await response.json()) as any;
-    const installationId = data.id;
+    const installationId = installationSchema.parse(await response.json()).id;
 
     // Cache the installation ID
     this.cache[cacheKey] = { installationId };
@@ -208,28 +247,16 @@ export class GitHubAppAuth {
    * @throws When token creation fails
    */
   async getInstallationToken(installationId: number): Promise<InstallationToken> {
-    const jwt = this.generateJWT();
-    const url = `${this.baseUrl}/app/installations/${installationId}/access_tokens`;
-
-    const response = await Utils.fetchWithRetry(url, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${jwt}`,
-        Accept: "application/vnd.github.v3+json",
-        "User-Agent": "devintern",
-      },
-    });
+    const response = await this.requestAsApp(
+      "POST",
+      `/app/installations/${installationId}/access_tokens`,
+    );
 
     if (!response.ok) {
-      const error = (await response.json().catch(() => ({ message: "Unknown error" }))) as any;
-      throw new Error(
-        `GitHub API error (${response.status}): Failed to create installation access token: ${
-          error.message || response.statusText
-        }`,
-      );
+      await throwApiError(response, "Failed to create installation access token");
     }
 
-    const data = (await response.json()) as any;
+    const data = accessTokenSchema.parse(await response.json());
 
     return {
       token: data.token,
@@ -249,34 +276,14 @@ export class GitHubAppAuth {
       return this.appInfoCache;
     }
 
-    const jwt = this.generateJWT();
-    const url = `${this.baseUrl}/app`;
-
-    const response = await Utils.fetchWithRetry(url, {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${jwt}`,
-        Accept: "application/vnd.github.v3+json",
-        "User-Agent": "devintern",
-      },
-    });
+    const response = await this.requestAsApp("GET", "/app");
 
     if (!response.ok) {
-      const error = (await response.json().catch(() => ({ message: "Unknown error" }))) as any;
-      throw new Error(
-        `GitHub API error (${response.status}): Failed to get GitHub App info: ${
-          error.message || response.statusText
-        }`,
-      );
+      await throwApiError(response, "Failed to get GitHub App info");
     }
 
-    const data = (await response.json()) as any;
-
-    this.appInfoCache = {
-      id: data.id,
-      slug: data.slug,
-      name: data.name,
-    };
+    const { id, slug, name } = appInfoSchema.parse(await response.json());
+    this.appInfoCache = { id, slug, name };
 
     return this.appInfoCache;
   }

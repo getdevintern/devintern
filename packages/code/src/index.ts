@@ -44,6 +44,7 @@ import {
 import { isSubcommandCommand, createProgram } from "./lib/cli/program";
 import type { ProgramOptions } from "./lib/cli/program";
 import { hasHelpArg } from "./lib/cli/help";
+import { mistypedCommandMessage } from "./lib/cli/mistyped-command";
 import { validateEnvironment } from "./lib/config/validate-environment";
 import { isWorkerTaskProcess, runContext } from "./lib/cli/context";
 import { AUTOMATION_ACCESS_EXIT_CODE } from "./lib/worker/usage-limit-protocol";
@@ -216,6 +217,17 @@ if (options.envFile) {
   } else {
     console.log("⚠️  No .env file found in standard locations");
     console.log("   Searched upward from current directory, then home and package directories.");
+  }
+}
+
+// `devintern connect sentry` (a forgotten `worker`) would otherwise pull the
+// repository and look both words up in the tracker. Checked after the env is
+// loaded (the tracker decides what a key looks like) and before anything else.
+if (!isSubcommand && !options.query) {
+  const hint = mistypedCommandMessage(taskKeys, process.env.TASK_TRACKER || "jira");
+  if (hint) {
+    for (const line of hint) console.error(line);
+    process.exit(1);
   }
 }
 

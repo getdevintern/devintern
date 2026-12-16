@@ -53,6 +53,22 @@ export interface ReadinessCheck {
   matches?: number;
 }
 
+/** Checks that `worker doctor` may fail but that do not stop the worker from starting. */
+const NON_STARTUP_CHECKS = new Set(["relay-routes"]);
+
+/**
+ * The checks as setup and `worker service install` should weigh them: a failure
+ * that does not stop the worker from starting becomes a warning, so it is still
+ * shown but never refuses the install.
+ */
+export function asStartupChecks(checks: ReadinessCheck[]): ReadinessCheck[] {
+  return checks.map((check) =>
+    check.status === "fail" && NON_STARTUP_CHECKS.has(check.id)
+      ? { ...check, status: "warn" }
+      : check,
+  );
+}
+
 export interface ReadinessUserLike {
   id: string;
   email: string | null;

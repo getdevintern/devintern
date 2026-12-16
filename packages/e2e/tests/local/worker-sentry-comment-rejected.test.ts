@@ -18,7 +18,7 @@ import type { FakeSentryIssue } from "../../providers/fake-sentry";
 /** Mirrors `SENTRY_ACTION_SUCCEEDED_COMMENT` (duplicated on purpose; see `worker-sentry-monitor.test.ts`). */
 const EXPECTED_SUCCESS_COMMENT =
   "🤖 DevIntern completed an automated remediation run for this issue. " +
-  "The issue remains unresolved pending deployment and verification.";
+  "If it produced a fix, the issue stays open in Sentry until the fix ships.";
 
 /**
  * Upper bound on comment attempts per issue. The read path retries a 5xx at

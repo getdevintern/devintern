@@ -4,7 +4,7 @@ sidebarLabel: "Sentry Auto-fixes"
 description: "Turn Sentry error groups into repo-routed fixes from the workspace worker"
 section: "Automation Reference"
 order: 3
-dateModified: 2026-12-11
+dateModified: 2026-12-16
 ---
 
 # Sentry Auto-fixes
@@ -109,7 +109,7 @@ env_file = "env/sentry-api.env"   # contains SENTRY_AUTH_TOKEN=sntrys_...; omit 
 | `poll_interval`     | `[defaults].poll_interval`    | Seconds between polls                                                               |
 | `min_occurrences`   | `5`                           | Minimum event count before an issue is eligible                                     |
 | `max_per_tick`      | `3`                           | Maximum issues dispatched per poll                                                  |
-| `comment_on_action` | `false`                       | Comment on the Sentry issue when a fix run succeeds or fails (best effort)          |
+| `comment_on_action` | `false`                       | Comment on the Sentry issue when a fix run succeeds (with a link to the PR, if one was opened) or fails (best effort) |
 | `env_file` / `[error_monitors.env]` | —             | Credentials for this source, such as `SENTRY_AUTH_TOKEN`                            |
 
 Auth tokens resolve from lowest to highest precedence: process environment, workspace `.env`, repo `env_file`, `[repos.env]`, team credentials, the monitor's `env_file`, then `[error_monitors.env]`. A monitor with no token in any of these uses the integration installed in its `organization`. Projects with different credentials can share one worker.
@@ -121,7 +121,9 @@ Changes to `[[error_monitors]]` are validated on live reload but need a worker r
 ## Behavior
 
 - An issue is eligible when it reaches `min_occurrences` and has a title plus a culprit, exception type, or filename. Sentry runs skip the feasibility check and go straight to implementation.
+- The Sentry issue title (sanitized) appears in the PR title and commit message. Their `Fix <SHORT-ID>` prefix lets Sentry's [commit tracking](https://docs.sentry.io/product/releases/associate-commits/) resolve the issue when the fix ships.
 - A run that concludes no code change is needed (already fixed, not reproducible, environment-specific) is a successful no-op: no branch, no PR, and the Sentry issue stays unresolved.
+- A handled issue is picked up again when it regresses (you resolved it and Sentry saw it again), once per regression, unless its earlier fix PR is still open.
 - A failed fix is not retried automatically. A run deferred because the repository or agent is busy is retried on a later poll.
 - Issues below the threshold are skipped quietly; run the worker with `--verbose` to see why.
 - Runs appear in the dashboard with an `error_monitor` origin rather than as tracker tasks.

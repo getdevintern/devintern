@@ -1,5 +1,8 @@
 import { randomUUID } from "crypto";
 import { existsSync, readFileSync } from "fs";
+import { basename } from "path";
+
+import { isMarkdownFilePath } from "@devintern/task-trackers";
 
 import { TaskPollingAcquirer } from "../acquirers/task-polling";
 import { runTaskViaCli, workerTaskArgs } from "../acquirers/run-task-cli";
@@ -811,7 +814,9 @@ export function createGatedFleetTaskExecutor(
             await repoManager.removeTaskWorktree(repo.name, worktree);
             return "interrupted";
           }
-          console.log(`🏗️  ${scope} ${taskKey} → ${repo.name} (${worktree})`);
+          // Error-monitor and file-based runs are keyed by their task file.
+          const label = isMarkdownFilePath(taskKey) ? basename(taskKey, ".md") : taskKey;
+          console.log(`🏗️  ${scope} ${label} → ${repo.name} (${worktree})`);
           const stopper = new AbortController();
           claim.stop = () => stopper.abort({ cancelGraceMs: STOP_GRACE_MS });
           claim.started = true;

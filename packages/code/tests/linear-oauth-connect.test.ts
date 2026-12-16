@@ -25,6 +25,7 @@ import {
   loadPendingLinearAuthorization,
   parseLinearCallback,
 } from "../src/lib/relay/linear-oauth";
+import { exchangeLinearOAuthToken } from "../src/lib/relay/linear-oauth-token";
 import { describeWorkerConflicts } from "../src/lib/relay/worker-identity";
 import { resetLinearOAuthAvailability } from "../src/lib/relay/linear-oauth-availability";
 import { startMockRelay } from "./helpers/mock-linear-relay";
@@ -883,6 +884,120 @@ describe("follow-up commands", () => {
 
     const failed = await runJson(["--status"], fetchImpl);
     expect(failed.doc.error).toContain(`${flag} --status`);
+  });
+});
+
+describe("registration during the code exchange", () => {
+  const workerId = `wkr_${"a".repeat(32)}`;
+  const exchanged = (registration: unknown) => ({
+    token: [
+      {
+        body: {
+          accessToken: "lin-access",
+          refreshToken: "lin-refresh",
+          expiresIn: 86_400,
+          scope: "read write",
+          registration,
+        },
+      },
+    ],
+  });
+  const registers = (calls: ReturnType<typeof backend>["calls"]) =>
+    calls.relay.filter((body) => body.action === "register-linear-app");
+
+  test("sends the worker fields and takeover with the exchange", async () => {
+    const { fetchImpl, calls } = backend({ workerId });
+    await runJson(["--no-wait", "--takeover"], fetchImpl);
+    await runJson(["--status"], fetchImpl);
+
+    expect(tokenExchanges(calls)).toEqual([expect.objectContaining({ workerId, takeover: true })]);
+  });
+
+  test("sends the team with the exchange", async () => {
+    let sent: Record<string, unknown> = {};
+    const fetchImpl = (async (_input: unknown, init?: RequestInit) => {
+      sent = JSON.parse(String(init?.body));
+      return Response.json({ accessToken: "a", refreshToken: "r", expiresIn: 60 });
+    }) as typeof fetch;
+
+    await exchangeLinearOAuthToken(
+      { state: "s", codeVerifier: "v", relayUrl: "https://relay.test", team: "web" },
+      { accessToken: "session", fetchImpl },
+    );
+
+    expect(sent.team).toBe("web");
+  });
+
+  test("a registered response skips register-linear-app and records the source", async () => {
+    const registrations = [{ kind: "source", key: "linear", createdAt: 7, lastEventAt: null }];
+    const { fetchImpl, calls } = backend(
+      exchanged({
+        status: "registered",
+        organizationId: "org-1",
+        organizationName: "Acme",
+        registrations,
+      }),
+    );
+    await runJson(["--no-wait"], fetchImpl);
+
+    const result = await runJson(["--status"], fetchImpl);
+
+    expect(result.code).toBe(0);
+    expect(result.doc.result).toBe("connected");
+    expect(output.join("\n")).toContain("✅ Connected Linear (Acme) with OAuth");
+    expect(registers(calls)).toEqual([]);
+    expect(loadRelayState(workspaceDir)).toMatchObject({
+      sources: [{ source: "linear" }],
+      registrations,
+    });
+    expect(loadPendingLinearAuthorization(workspaceDir)).toBeNull();
+    expect(stored()?.accessToken).toBe("lin-access");
+  });
+
+  test.each([
+    ["an older relay (no registration field)", undefined],
+    ["a failed registration", { status: "failed", error: "Linear is down" }],
+    ["an unknown status", { status: "later" }],
+  ])("calls register-linear-app after %s", async (_name, registration) => {
+    const { fetchImpl, calls } = backend(exchanged(registration));
+    await runJson(["--no-wait"], fetchImpl);
+
+    expect((await runJson(["--status"], fetchImpl)).code).toBe(0);
+    expect(registers(calls)).toHaveLength(1);
+  });
+
+  test("a refused response fails like the 409, and --takeover registers separately", async () => {
+    const error = "Organization is connected to another account. Rerun with --takeover.";
+    const code = "linear_org_owned_by_other_account";
+    const refused = backend({ workerId, ...exchanged({ status: "refused", code, error }) });
+    await runJson(["--no-wait"], refused.fetchImpl);
+
+    output = [];
+    const result = await runJson(["--status"], refused.fetchImpl);
+    const refusedOutput = output.filter((line) => line.includes("Linear connect failed"));
+
+    expect(result.code).toBe(1);
+    expect(result.doc.error).toContain(error);
+    expect(registers(refused.calls)).toEqual([]);
+    expect(stored()?.accessToken).toBe("lin-access");
+    expect(pending().registrationOnly).toBe(true);
+
+    // The same attempt against a relay that refuses at register-linear-app.
+    const conflicting = (async (input: unknown, init?: RequestInit) => {
+      const body = init?.body ? String(init.body) : "";
+      return body.includes('"register-linear-app"')
+        ? Response.json({ error, code }, { status: 409 })
+        : refused.fetchImpl(input as string, init);
+    }) as typeof fetch;
+    output = [];
+    const conflict = await runJson(["--status"], conflicting);
+    expect(conflict.code).toBe(result.code);
+    expect(conflict.doc).toEqual(result.doc);
+    expect(output.filter((line) => line.includes("Linear connect failed"))).toEqual(refusedOutput);
+
+    expect((await runJson(["--status", "--takeover"], refused.fetchImpl)).code).toBe(0);
+    expect(tokenExchanges(refused.calls)).toHaveLength(1);
+    expect(registers(refused.calls)).toEqual([expect.objectContaining({ takeover: true })]);
   });
 });
 
