@@ -14,6 +14,7 @@ import type { Acquirer } from "../../worker";
 import type { ErrorMonitorConfig } from "../workspace/config";
 import { resolveSentryAuth, sentryOAuthTokenProvider } from "../observability/sentry-auth";
 import { SentryClient } from "../observability/sentry-client";
+import { IssueClaimer, pickupLabel } from "./error-monitor-claim";
 import { SourceFetchError } from "./source-fetch";
 import type {
   SourceFetchFailureStatus,
@@ -76,7 +77,13 @@ export interface ErrorMonitorProvider<TIssue extends ErrorMonitorIssue> {
   readonly providerName: string;
   fetchIssues(): Promise<TIssue[]>;
   validateIssue(issue: TIssue): IssueValidity;
-  buildTaskMarkdown(issue: TIssue): string;
+  buildTaskMarkdown(issue: TIssue, regressedAt?: number): string;
+  /**
+   * Optionally report when the issue last regressed (was resolved, then
+   * unresolved again by a new event), in epoch ms; null when it is not
+   * currently regressed. Providers without this never re-run a handled issue.
+   */
+  regressedAt?(issue: TIssue): Promise<number | null>;
   /**
    * Optionally leave provider-native feedback after a terminal automation run.
    * `prUrl` is set when a successful run opened or updated a pull request.
@@ -93,7 +100,14 @@ export interface ErrorMonitorAcquirerOptions<TIssue extends ErrorMonitorIssue> {
     issue: TIssue,
     markdown: string,
     onOutcome: (outcome: RunOutcomeHint) => void,
+    /** Set when this run handles a regression of an already handled issue. */
+    regressedAt?: number,
   ) => Promise<TaskExecutionResult>;
+  /**
+   * URL of an earlier fix PR for the issue that is still open, or null. A
+   * regression is not re-run while one exists. Throws when it cannot tell.
+   */
+  findOpenFixPr?: (issue: TIssue) => Promise<string | null>;
   minOccurrences?: number;
   maxIssuesPerTick?: number;
   commentOnAction?: boolean;
@@ -150,6 +164,7 @@ export class ErrorMonitorAcquirer<TIssue extends ErrorMonitorIssue> implements A
     maxIssuesPerTick: number;
     commentOnAction: boolean;
   };
+  private readonly claimer: IssueClaimer<TIssue>;
   private timer: ReturnType<typeof setInterval> | null = null;
   private busy = false;
   /** Armed while a requested poll waits out its debounce window. */
@@ -191,6 +206,12 @@ export class ErrorMonitorAcquirer<TIssue extends ErrorMonitorIssue> implements A
       ...options,
     };
     this.name = `errors:${options.provider.providerName}:${options.sourceId}`;
+    this.claimer = new IssueClaimer({
+      name: this.name,
+      queue: options.queue,
+      provider: options.provider,
+      findOpenFixPr: options.findOpenFixPr,
+    });
   }
 
   async start(): Promise<void> {
@@ -272,6 +293,7 @@ export class ErrorMonitorAcquirer<TIssue extends ErrorMonitorIssue> implements A
       const outcome: SourceFetchOutcome<TIssue> = { status: "ok", issues };
       this.lastOutcome = outcome;
 
+      this.claimer.startTick();
       let handled = 0;
       for (const issue of issues) {
         if (handled >= maxIssuesPerTick) break;
@@ -297,10 +319,12 @@ export class ErrorMonitorAcquirer<TIssue extends ErrorMonitorIssue> implements A
         // Claim atomically before execution so competing watcher processes
         // cannot both submit the same issue. A capacity deferral is explicitly
         // unclaimed so it can run on a later tick.
-        if (!queue.tryMarkProcessed(dedupeSource, issue.externalId)) continue;
+        const claim = await this.claimer.claim(issue);
+        if (!claim) continue;
         const projectLabel = issue.projectSlug ? `${issue.projectSlug} ` : "";
         console.log(
-          `\n📌 [${this.name}] ${projectLabel}${issue.displayId} picked up ` +
+          `\n📌 [${this.name}] ${projectLabel}${issue.displayId} ` +
+            `${pickupLabel(claim)} ` +
             `(${issue.occurrenceCount} occurrences): ${issue.title}`,
         );
         // A clean exit can still be an escalated or failed run; only a
@@ -308,13 +332,14 @@ export class ErrorMonitorAcquirer<TIssue extends ErrorMonitorIssue> implements A
         let prUrl: string | undefined;
         const result = await this.options.executeTask(
           issue,
-          provider.buildTaskMarkdown(issue),
+          provider.buildTaskMarkdown(issue, claim.regressedAt),
           (outcome) => {
             prUrl = outcome.status === "succeeded" ? outcome.prUrl : undefined;
           },
+          claim.regressedAt,
         );
         if (result === "deferred") {
-          queue.unmarkProcessed(dedupeSource, issue.externalId);
+          queue.unmarkProcessed(dedupeSource, claim.key);
           console.log(`⏳ [${this.name}] ${issue.displayId} deferred; it will be retried`);
           break;
         }
@@ -337,10 +362,7 @@ export class ErrorMonitorAcquirer<TIssue extends ErrorMonitorIssue> implements A
       }
       return outcome;
     } catch (error) {
-      // A processing failure is not a read failure: the source was readable,
-      // so the read outcome stands and only this dispatch is logged.
-      console.warn(`⚠️  [${this.name}] polling tick failed: ${(error as Error).message}`);
-      return this.lastOutcome;
+      return this.processingFailure(error);
     } finally {
       this.busy = false;
       if (this.requestedPollQueued) {
@@ -348,6 +370,19 @@ export class ErrorMonitorAcquirer<TIssue extends ErrorMonitorIssue> implements A
         this.requestPoll();
       }
     }
+  }
+
+  /** Outcome of a tick that failed after the issue list was read. */
+  private processingFailure(error: unknown): SourceFetchOutcome<TIssue> {
+    // Throttled while checking for a regression: wait out the provider's retry
+    // window, like a throttled list read.
+    if (error instanceof SourceFetchError && error.status === "rate-limited") {
+      return this.recordReadFailure(error);
+    }
+    // Any other processing failure is not a read failure: the source was
+    // readable, so the read outcome stands and only this dispatch is logged.
+    console.warn(`⚠️  [${this.name}] polling tick failed: ${(error as Error).message}`);
+    return this.lastOutcome;
   }
 
   /**

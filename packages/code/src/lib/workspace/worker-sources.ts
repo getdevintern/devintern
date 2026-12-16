@@ -18,6 +18,7 @@ import type { SentryPollTarget } from "../relay/sentry-events";
 import { getWorkerFailover } from "../worker/failover";
 import type { PickupGate } from "../worker/schedule";
 import type { TaskSupervisor } from "../worker/supervisor";
+import { createOpenFixPrLookup, errorMonitorTaskFileStem } from "./error-monitor-fix-pr";
 import { findRepo, findTeam, requireInjectedTaskTeam } from "./config";
 import type { WorkspaceConfig } from "./config";
 import { buildErrorMonitorEnv } from "./env";
@@ -193,10 +194,17 @@ export async function buildErrorMonitorAcquirers(
       provider,
       statusStore,
       verbose,
-      executeTask: async (issue, markdown, onOutcome) => {
+      findOpenFixPr: createOpenFixPrLookup({
+        config,
+        workspaceDir,
+        workerState: state.workerState,
+        sourceId: source.id,
+        repo: repo.name,
+      }),
+      executeTask: async (issue, markdown, onOutcome, regressedAt) => {
         mkdirSync(errorTaskDir, { recursive: true });
-        const safeId = `${source.id}-${issue.displayId}`.replace(/[^a-zA-Z0-9._-]+/g, "-");
-        const taskFile = join(errorTaskDir, `${safeId}.md`);
+        const fileStem = errorMonitorTaskFileStem(source.id, issue.displayId, regressedAt);
+        const taskFile = join(errorTaskDir, `${fileStem}.md`);
         writeFileSync(taskFile, markdown);
         return execute(taskFile, { key: issue.externalId, labels: [], components: [] }, onOutcome);
       },
