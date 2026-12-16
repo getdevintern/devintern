@@ -248,6 +248,45 @@ ptyTest(
 );
 
 ptyTest(
+  "try mode: a first run that pushes its branch does not cause a base-branch prompt",
+  () =>
+    withFixture({}, async ({ fixture, proxy }) => {
+      // A GitHub origin that fetch and push reach, so the run really pushes its branch.
+      await useHostedOrigin(fixture, "https://github.com/example-group/demo.git");
+      // What `git clone` records; without it the wizard never compares against the default.
+      await checkedCommand(
+        ["git", "remote", "set-head", "origin", "main"],
+        fixture.repoDir,
+        fixture.env,
+      );
+      // `runWizard` answers exactly these prompts: an extra one stalls the wizard and fails.
+      const answers: Answer[] = [
+        [TRACKER_PROMPT, "\r"],
+        [FIRST_PROMPT, "\r"],
+        [WORKER_PROMPT, "\r"],
+        [TOKEN_PROMPT, "\r"],
+        [SIGN_IN_PROMPT, "n\r"],
+      ];
+      const run = await runWizard(fixture, proxy, answers);
+      expect(run.output).not.toContain("Base tasks and PRs on");
+      // Every question ends in "]: " or a hidden-input colon; only the expected ones appeared.
+      expect(run.output.match(/\[[^\]\n]*\]: /g) ?? []).toHaveLength(answers.length - 1);
+      const git = (...args: string[]) =>
+        checkedCommand(["git", ...args], fixture.repoDir, fixture.env);
+      const pushed = await git(
+        "for-each-ref",
+        "--format=%(refname:strip=3)",
+        "refs/remotes/origin/feature/",
+      );
+      expect(pushed, run.output).toContain("feature/try-1-");
+      expect(run.output).toContain(`Back on main; the run's branch is ${pushed.trim()}`);
+      expect((await git("branch", "--show-current")).trim()).toBe("main");
+      expect(fixture.config().repos?.[0]?.default_branch).toBe("main");
+    }),
+  240_000,
+);
+
+ptyTest(
   "try mode: a GitLab checkout is asked for a GitLab token, not a GitHub one",
   () =>
     withFixture({}, async ({ fixture, proxy }) => {
