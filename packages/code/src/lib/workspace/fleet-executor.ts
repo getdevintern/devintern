@@ -4,6 +4,7 @@ import { basename } from "path";
 
 import { isMarkdownFilePath } from "@devintern/task-trackers";
 
+import { assertGitHubConnectionUsable } from "../code-host/github/reauth-guard";
 import { TaskPollingAcquirer } from "../acquirers/task-polling";
 import { runTaskViaCli, workerTaskArgs } from "../acquirers/run-task-cli";
 import type { TaskExecutionResult, TaskPollOutcome } from "../acquirers/task-polling";
@@ -790,6 +791,7 @@ export function createGatedFleetTaskExecutor(
 
           let worktree: string;
           try {
+            await assertGitHubConnectionUsable(repo.remote, childEnv);
             await repoManager.ensureBareClone(repo);
             await repoManager.fetch(repo.name);
             worktree = await repoManager.createTaskWorktree(repo, taskKey);

@@ -161,9 +161,9 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 ### Relay refusal of a GitHub refresh marks the connection for re-authorization
 
 - Surface: External dependency: source control
-- Status: `partial`
-- Evidence: `tests/local/worker-github-oauth-token.test.ts`, one scenario each for a relay `400 { "error": "reauth_required" }` and `400 { "error": "bad_refresh_token" }`. Asserts: `needsReauth: true` persisted at mode 0600 after exactly one refresh request; the task and run fail with no PR and no PR creation attempt; `worker runs show --json` names `devintern worker connect github`; GitHub receives no request at all, and no network git command has a credential for `https://github.com`; no token appears raw or URL-encoded in the worker log, fixture files, `runs show` output or the dashboard API.
-- Missing: Product bug: the run does not stop at the refused refresh. It runs the agent, commits as the placeholder identity `DevIntern <devintern@users.noreply.github.com>` (`FALLBACK_COMMIT_IDENTITY`) and runs `git push` without an injected credential, failing only at PR creation ("pushed but PR creation failed: ..."). The local remote accepts that push; on a real host it would fail, or succeed as whoever owns any other git credential available to it. So "no fallback identity" is pinned for tokens only, and the commit author and pre-PR push are deliberately not asserted. A fix should fail the run before the agent starts, then this test should assert no agent run, commit or push. Not covered: a team-scoped connection needing re-authorization while a workspace-wide one is valid.
+- Status: `default`
+- Evidence: `tests/local/worker-github-oauth-token.test.ts`, one scenario each for a relay `400 { "error": "reauth_required" }` and `400 { "error": "bad_refresh_token" }`. Asserts: `needsReauth: true` persisted at mode 0600 after exactly one refresh request; the task and run fail before the agent starts, with no agent invocation, no branch or commit on the remote, no network git command (clone, fetch or push), and no PR creation attempt; `worker runs show --json` and the worker log name `devintern worker connect github`; GitHub receives no request at all; no token appears raw or URL-encoded in the worker log, fixture files, `runs show` output or the dashboard API.
+- Missing: Not covered: a team-scoped connection needing re-authorization while a workspace-wide one is valid, and a grant revoked in the middle of a run.
 - Last reviewed: 2026-12-16
 
 ## Backlog

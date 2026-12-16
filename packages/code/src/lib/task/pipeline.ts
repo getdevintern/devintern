@@ -86,6 +86,10 @@ import { runTaskSteps } from "./step-runner";
 import { downloadTaskAttachments } from "./task-attachments";
 import type { TaskStep } from "./step-runner";
 import { hasGitHubCredential } from "../code-host/github/auth";
+import {
+  assertGitHubConnectionUsable,
+  isGitHubHttpsRemote,
+} from "../code-host/github/reauth-guard";
 
 /** Inputs for {@link runFeasibilityCheck}. */
 interface FeasibilityCheckInput {
@@ -759,6 +763,21 @@ function displayTaskSummary(input: {
 }
 
 /**
+ * Fail a run that needs GitHub (a PR, or an HTTPS github.com remote) before any
+ * network git command or agent work when the stored connection needs
+ * re-authorization.
+ */
+async function assertGitHubDeliveryCredential(): Promise<void> {
+  const options = runContext.options;
+  if (!options.git) return;
+  const origin = await Utils.executeGitCommand(["remote", "get-url", "origin"]);
+  if (!origin.success) return;
+  const remote = origin.output.trim();
+  if (!options.createPr && !isGitHubHttpsRemote(remote)) return;
+  await assertGitHubConnectionUsable(remote, process.env);
+}
+
+/**
  * Resolve the PR target branch: per-task override from the description, else the
  * CLI option, validated against the remote default branch.
  */
@@ -1220,6 +1239,8 @@ export async function processSingleTask(
     } = prepared;
 
     displayTaskSummary({ taskDetails, tracker, linkedResources, relatedIssues, comments });
+
+    await assertGitHubDeliveryCredential();
 
     resetStackBaseRelease();
     // Set only for a tracker ticket the worker stacked (see prepareTask).
