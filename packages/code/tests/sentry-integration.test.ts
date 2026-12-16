@@ -55,6 +55,8 @@ let tokenOutage: boolean;
 let installationNotSaved: boolean;
 /** The relay's answer to `register-sentry-app`. */
 let registerResponse: () => Response;
+/** `registration` on the exchange response; an older relay sends none. */
+let exchangeRegistration: unknown;
 const original = { log: console.log, error: console.error };
 const savedToken = process.env.SENTRY_AUTH_TOKEN;
 const savedWorkspaceDir = process.env.DEVINTERN_WORKSPACE_DIR;
@@ -121,7 +123,7 @@ function relayAction(body: Record<string, unknown>): Response {
         );
       }
       pendingInstalls.delete(key);
-      return Response.json(tokens("access-1"));
+      return Response.json({ ...tokens("access-1"), registration: exchangeRegistration });
     case "sentry-oauth-refresh":
       return refreshResponse();
     case "register-sentry-app":
@@ -215,6 +217,7 @@ beforeEach(() => {
   pendingInstalls = new Map([[CLAIM, { ready: false }]]);
   tokenOutage = false;
   installationNotSaved = false;
+  exchangeRegistration = undefined;
   registerResponse = () =>
     Response.json({
       installationId: INSTALLATION_ID,
@@ -477,6 +480,56 @@ describe("connect sentry with a relay that has the integration", () => {
       expect(state.sources).toEqual([{ source: "sentry" }]);
       expect(state.registrations).toMatchObject([{ kind: "source", key: "sentry" }]);
       expect(jsonDoc().warnings).toBeUndefined();
+    });
+
+    test("an exchange that registered the installation needs no register call", async () => {
+      exchangeRegistration = {
+        status: "registered",
+        registrations: [{ kind: "source", key: "sentry", createdAt: 1, lastEventAt: null }],
+      };
+      const { prompt } = answers([
+        [CLAIM_QUESTION, CLAIM],
+        [/Projects to watch/, "1"],
+        [/search filter/, ""],
+      ]);
+      expect(await connect([], { prompt })).toBe(0);
+      expect(relayActions()).toEqual(["issue-token", "sentry-oauth-claim", "sentry-oauth-token"]);
+      expect(logs.join("\n")).toContain("✅ Sentry events are registered with the relay");
+      const state = JSON.parse(
+        readFileSync(join(workspaceDir, "state", "code", "relay.json"), "utf8"),
+      );
+      expect(state.sources).toEqual([{ source: "sentry" }]);
+      expect(state.registrations).toMatchObject([{ kind: "source", key: "sentry" }]);
+      expect(readFileSync(sentryCredentialPath(workspaceDir), "utf8")).not.toContain(
+        "registration",
+      );
+
+      // A later run with the saved installation still registers, to repair it.
+      calls = [];
+      stdout = [];
+      expect(await connect(["--project", "api", "--json"])).toBe(0);
+      expect(relayActions()).toEqual(["register-sentry-app"]);
+    });
+
+    test("--status skips the register call when its exchange registered", async () => {
+      exchangeRegistration = { status: "registered", registrations: [] };
+      expect(await connect(["--no-wait", "--json"])).toBe(2);
+      approveInstall();
+      stdout = [];
+      expect(await connect(["--status", "--project", "api", "--json"])).toBe(0);
+      expect(relayActions()).toContain("sentry-oauth-token");
+      expect(relayActions()).not.toContain("register-sentry-app");
+      expect(jsonDoc().warnings).toBeUndefined();
+    });
+
+    test.each([
+      ["an older relay (no registration field)", undefined],
+      ["a failed registration", { status: "failed", error: "boom" }],
+      ["a malformed registration", { status: "registered" }],
+    ])("registers separately after %s", async (_name, registration) => {
+      exchangeRegistration = registration;
+      expect(await connect(["--claim", CLAIM, "--project", "api", "--json"])).toBe(0);
+      expect(relayActions()).toContain("register-sentry-app");
     });
 
     test("sends --takeover with the registration", async () => {

@@ -253,7 +253,13 @@ test.skipIf(!existsSync(cliPath))(
 
       // The CLI sends its PKCE verifier; the client secret lives only at the relay.
       const [exchange] = oauth.requests("linear-oauth-token");
-      expect(Object.keys(exchange!).sort()).toEqual(["action", "code", "codeVerifier", "state"]);
+      expect(Object.keys(exchange!).sort()).toEqual([
+        "action",
+        "code",
+        "codeVerifier",
+        "state",
+        "workerId",
+      ]);
       expect(JSON.stringify(oauth.relayActions)).not.toMatch(/client_?secret/i);
       expect(oauth.requests("register-linear-app")).toMatchObject([
         { accessToken: oauth.current.accessToken, workerId: FAKE_RELAY_WORKER_ID },
