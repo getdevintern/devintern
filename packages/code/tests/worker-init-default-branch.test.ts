@@ -202,6 +202,8 @@ describe("worker init interactive default_branch", () => {
               return 0;
             },
           },
+          // A signed-in `gh` on the host would preselect GitHub Issues instead of "Try".
+          githubCliToken: () => null,
           detectGithubRepo: async () => null,
           checkAutomationLicense: async () => null,
           getUser: async () => null,
