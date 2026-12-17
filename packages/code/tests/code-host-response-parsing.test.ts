@@ -623,24 +623,47 @@ describe("GitLab", () => {
   });
 
   test.each([
-    ["a null job", [null], []],
-    ["a null status entry", [], [null]],
-    ["a mistyped job status", [{ id: 2, name: "test", status: 7 }], []],
-    ["a mistyped status field", [], [{ id: 9, status: false }]],
+    ["a null job", [null], [], undefined],
+    ["a null status entry", [], [null], undefined],
+    ["a mistyped job status", [{ id: 2, name: "test", status: 7 }], [], undefined],
+    ["a mistyped status field", [], [{ id: 9, status: false }], undefined],
+    ["a null pipeline entry", [], [], [null]],
+    ["an array pipeline entry", [], [], [[1]]],
   ])(
     "CI snapshot is not success with %s next to a successful pipeline",
-    async (_name, jobs, statuses) => {
+    async (_name, jobs, statuses, pipelines) => {
+      const urls: string[] = [];
       const client = gitlab((url) => {
+        urls.push(url);
         if (url.includes("/jobs")) return json(jobs);
         if (url.includes("/statuses")) return json(statuses);
-        if (url.includes("/pipelines")) return json([{ id: 1, status: "success" }]);
+        if (url.includes("/pipelines")) return json(pipelines ?? [{ id: 1, status: "success" }]);
         return json(project);
       });
       const snapshot = await client.getCiSnapshot("g/p", "abc");
       expect(snapshot.state).toBe("unknown");
       expect(snapshot.failures).toEqual([]);
+      expect(urls.some((url) => url.includes("/pipelines/0/jobs"))).toBe(false);
     },
   );
+
+  test.each([
+    ["a null pipeline entry", [null]],
+    ["an array pipeline entry", [[1]]],
+  ])("CI snapshot with only %s does not request jobs for id 0", async (_name, pipelines) => {
+    const urls: string[] = [];
+    const client = gitlab((url) => {
+      urls.push(url);
+      if (url.includes("/jobs")) return json([]);
+      if (url.includes("/statuses")) return json([]);
+      if (url.includes("/pipelines")) return json(pipelines);
+      return json(project);
+    });
+    const snapshot = await client.getCiSnapshot("g/p", "abc");
+    expect(snapshot.state).toBe("unknown");
+    expect(snapshot.failures).toEqual([]);
+    expect(urls.some((url) => url.includes("/jobs"))).toBe(false);
+  });
 
   test("CI snapshot still reports success when every entry is readable", async () => {
     const client = gitlab((url) => {

@@ -407,6 +407,9 @@ export class GitLabReviewsClient {
     );
     const jobs: z.infer<typeof jobSchema>[] = [];
     for (const pipeline of pipelines) {
+      // An unreadable pipeline keeps its empty-status slot for ciSnapshotState,
+      // but has no usable id to request jobs for.
+      if (pipeline.id <= 0) continue;
       jobs.push(
         ...(await this.getAllPages(
           jobSchema,
