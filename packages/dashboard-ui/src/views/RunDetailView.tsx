@@ -1,3 +1,4 @@
+import { parseRunDetailResponse } from "@/lib/parsers/runs";
 import { useAccessGate } from "@/lib/access";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -711,7 +712,7 @@ function useTaskResumable(data: RunDetailResponse | null): { reason: string } | 
 
 /** One run: answer-first header, stage timeline, and reference tabs. */
 export function RunDetailView({ runId }: { runId: number; onBack?: () => void }) {
-  const { data, error, loading, refresh } = usePoll<RunDetailResponse>(`/api/runs/${runId}`);
+  const { data, error, loading, refresh } = usePoll(`/api/runs/${runId}`, parseRunDetailResponse);
   const retry = useRetry(data, refresh);
   const resumable = useTaskResumable(data);
 

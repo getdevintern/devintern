@@ -68,7 +68,7 @@ export interface AssistantSandbox {
   confined: AssistantConfinement;
 }
 
-const CONFINEMENTS: ReadonlySet<string> = new Set(["process", "shell+file-rules", "none"]);
+const CONFINEMENTS: readonly AssistantConfinement[] = ["process", "shell+file-rules", "none"];
 
 /** `GET /api/assistant/status`. */
 export interface AssistantStatus {
@@ -102,12 +102,9 @@ export function parseAssistantStatus(body: unknown): AssistantStatus | null {
     typeof body.limitedUntil === "number" && Number.isFinite(body.limitedUntil)
       ? body.limitedUntil
       : undefined;
-  const sandbox =
-    optionalString(body.sandbox) &&
-    typeof body.confined === "string" &&
-    CONFINEMENTS.has(body.confined)
-      ? { name: body.sandbox as string, confined: body.confined as AssistantConfinement }
-      : undefined;
+  const name = optionalString(body.sandbox);
+  const confined = CONFINEMENTS.find((value) => value === body.confined);
+  const sandbox = name && confined ? { name, confined } : undefined;
   return {
     enabled: body.enabled,
     supportedHarnesses: supported,
@@ -304,7 +301,7 @@ export async function fetchChat(chatId: string): Promise<StoredChat> {
     throw new Error("This chat needs admin access: it is a workspace assistant chat.");
   }
   if (!response.ok) throw new Error(`Could not load the conversation (HTTP ${response.status})`);
-  const body = (await response.json()) as unknown;
+  const body: unknown = await response.json();
   return {
     messages: parseChatHistory(body),
     chat: isRecord(body) ? parseChatSummary(body.chat) : null,
@@ -346,14 +343,14 @@ export type ProposalOutcome =
   /** The request did not reach the server. */
   | { status: "error"; message: string };
 
-const APPLY_STATUSES: ReadonlySet<string> = new Set([
+const APPLY_STATUSES: readonly ProposalStatus[] = [
   "applied",
   "rejected",
   "conflict",
   "enqueued",
   "started",
   "dispatched",
-]);
+];
 
 /**
  * An apply or discard response body, or null when it is neither. An error
@@ -370,9 +367,10 @@ export function parseProposalOutcome(body: unknown): ProposalOutcome | null {
   }
   if (typeof body.status !== "string") return null;
   if (body.status === "discarded") return { status: "discarded" };
-  if (!APPLY_STATUSES.has(body.status)) return null;
+  const status = APPLY_STATUSES.find((value) => value === body.status);
+  if (!status) return null;
   return {
-    status: body.status as ProposalStatus,
+    status,
     message: typeof body.message === "string" ? body.message : "",
     ...(body.detail !== undefined ? { detail: body.detail } : {}),
     ...(body.autoApplied === true ? { autoApplied: true } : {}),
@@ -410,7 +408,7 @@ async function postProposal(url: string, payload?: object): Promise<ProposalOutc
       headers: { "Content-Type": "application/json" },
       ...(payload ? { body: JSON.stringify(payload) } : {}),
     });
-    const body = (await response.json().catch(() => null)) as unknown;
+    const body: unknown = await response.json().catch(() => null);
     const outcome = parseProposalOutcome(body);
     if (outcome) return outcome;
     return { status: "error", message: `Request failed (HTTP ${response.status})` };

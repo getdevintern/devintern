@@ -1,3 +1,4 @@
+import { parsePrDiffResponse } from "@/lib/parsers/agent-prs";
 import { ExternalLink } from "lucide-react";
 import { useState, useSyncExternalStore } from "react";
 
@@ -209,7 +210,7 @@ function DiffBody({
 /** One agent PR's diff, read in place. Read-only: reviewing happens on the host. */
 export default function PrDiffView({ target }: { target: PrDiffTarget }) {
   const query = prDiffQuery(target);
-  const { state, retry } = useHostRead<PrDiffResponse>(`/api/agent-prs/diff?${query}`);
+  const { state, retry } = useHostRead(`/api/agent-prs/diff?${query}`, parsePrDiffResponse);
   return (
     <div className="prd-view">
       <h2 className="section-title mb-3">

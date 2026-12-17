@@ -1,3 +1,4 @@
+import { parseWorkspaceResponse } from "@/lib/parsers/workspace";
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import {
@@ -514,7 +515,7 @@ export function WorkspaceScreen({ response }: { response: WorkspaceResponse }) {
 
 /** Read-only view of `workspace.toml`. */
 export function WorkspaceView() {
-  const { data, error, loading, refresh } = usePoll<WorkspaceResponse>(WORKSPACE_URL, 15_000);
+  const { data, error, loading, refresh } = usePoll(WORKSPACE_URL, parseWorkspaceResponse, 15_000);
   if (!data && loading) return <LoadingWorkspace />;
   if (!data) {
     return (

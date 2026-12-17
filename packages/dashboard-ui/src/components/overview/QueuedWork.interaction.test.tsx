@@ -13,6 +13,9 @@ import type { Root } from "react-dom/client";
 import { QueuedWork } from "@/components/overview/QueuedWork";
 import { QUEUE_CHANGED_EVENT, usePoll } from "@/lib/api";
 import type { QueuedWorkItem } from "@/lib/api";
+import { num, object, must, response } from "@/lib/parse";
+
+const parsePending = response(object<{ pending: number }>({ pending: must(num) }));
 
 const NOW = new Date(2026, 10, 18, 12, 0, 0).getTime();
 const realFetch = globalThis.fetch;
@@ -189,7 +192,7 @@ test("a poll with refreshOn re-fetches at once when the queue changes", async ()
     return new Response(JSON.stringify({ pending: workerFetches }), { status: 200 });
   }) as unknown as typeof fetch;
   function Probe() {
-    const { data } = usePoll<{ pending: number }>("/api/worker", 60_000, {
+    const { data } = usePoll("/api/worker", parsePending, 60_000, {
       refreshOn: QUEUE_CHANGED_EVENT,
     });
     return createElement("span", { id: "probe" }, data ? String(data.pending) : "");

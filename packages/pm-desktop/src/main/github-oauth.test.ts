@@ -38,6 +38,101 @@ describe("github-oauth", () => {
     }
   });
 
+  describe("response parsing", () => {
+    function respondWith(...bodies: unknown[]): () => number {
+      let calls = 0;
+      setGitHubOAuthClientIdForTests("Iv23lizCPMPWFM5LO9lK");
+      setGitHubOAuthPollIntervalForTests(1);
+      setGitHubOAuthFetchForTests(async () => {
+        const body = bodies[Math.min(calls, bodies.length - 1)];
+        calls += 1;
+        return jsonResponse(200, body);
+      });
+      return () => calls;
+    }
+
+    const code = {
+      device_code: "dc",
+      user_code: "AB-CD",
+      verification_uri: "https://github.com/login/device",
+    };
+
+    test("device code defaults missing timings and ignores extra fields", async () => {
+      respondWith({ ...code, future_field: true });
+      expect(await requestDeviceCode()).toEqual({
+        deviceCode: "dc",
+        userCode: "AB-CD",
+        verificationUri: "https://github.com/login/device",
+        expiresIn: 900,
+        interval: 5,
+      });
+    });
+
+    test("device code defaults timings of the wrong type", async () => {
+      respondWith({ ...code, expires_in: "900", interval: null });
+      expect(await requestDeviceCode()).toMatchObject({ expiresIn: 900, interval: 5 });
+    });
+
+    test.each([
+      [{ device_code: "dc", user_code: "AB-CD" }],
+      [{ ...code, user_code: 12 }],
+      [{ error: "device_flow_disabled" }],
+      [null],
+    ])("device code rejects an incomplete body: %p", async (body) => {
+      respondWith(body);
+      await expect(requestDeviceCode()).rejects.toThrow(
+        "GitHub returned an incomplete sign-in response.",
+      );
+    });
+
+    test("poll keeps going through authorization_pending and slow_down", async () => {
+      const calls = respondWith(
+        { error: "authorization_pending", error_description: "waiting", interval: 5 },
+        { error: "slow_down", interval: 10 },
+        { access_token: "ghu_ok", scope: "", future_field: 1 },
+      );
+      expect(await pollForToken("dc", 1, 60)).toEqual({
+        accessToken: "ghu_ok",
+        refreshToken: undefined,
+        expiresAt: undefined,
+      });
+      expect(calls()).toBe(3);
+    });
+
+    test.each([
+      [{ error: "expired_token" }, "expired", "expired_token"],
+      [{ error: "access_denied", error_description: "User said no" }, "denied", "User said no"],
+      [{ error: "future_error", error_description: 42 }, "denied", "future_error"],
+      [{}, "error", "GitHub did not return an access token."],
+      [{ access_token: 123 }, "error", "GitHub did not return an access token."],
+      [null, "error", "GitHub did not return an access token."],
+    ])("poll maps %p to %s", async (body, errorCode, message) => {
+      respondWith(body);
+      await expect(pollForToken("dc", 1, 60)).rejects.toMatchObject({ code: errorCode, message });
+    });
+
+    test.each([
+      [{ error: "bad_refresh_token" }, "bad_refresh_token"],
+      [{ error: "bad_refresh_token", error_description: "Token revoked" }, "Token revoked"],
+      [{ expires_in: 100 }, "GitHub did not return a refreshed token."],
+    ])("refresh rejects %p", async (body, message) => {
+      respondWith(body);
+      await expect(refreshOAuthToken("ghr_old")).rejects.toMatchObject({
+        code: "refresh_failed",
+        message,
+      });
+    });
+
+    test("refresh keeps the old refresh token and ignores a malformed expiry", async () => {
+      respondWith({ access_token: "ghu_new", refresh_token: null, expires_in: "soon" });
+      expect(await refreshOAuthToken("ghr_old")).toEqual({
+        accessToken: "ghu_new",
+        refreshToken: "ghr_old",
+        expiresAt: undefined,
+      });
+    });
+  });
+
   test("isGitHubOAuthAvailable reflects the configured Client ID", () => {
     setGitHubOAuthClientIdForTests("Iv23lizCPMPWFM5LO9lK");
     expect(isGitHubOAuthAvailable()).toBe(true);

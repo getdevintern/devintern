@@ -1,6 +1,8 @@
 /** Task-detail read used by the queue's cancelled rows. */
 
 import { TASKS_URL } from "@/lib/api-create-task";
+import { errorOf } from "@/lib/parse";
+import { parseTaskDetails } from "@/lib/parsers/tasks";
 
 /** Full task details from `GET /api/tasks/:key`. */
 export interface TaskDetails {
@@ -25,7 +27,7 @@ export async function fetchTaskDetails(taskKey: string): Promise<TaskDetails | n
       credentials: "same-origin",
     });
     if (!response.ok) return null;
-    return (await response.json()) as TaskDetails;
+    return parseTaskDetails(await response.json());
   } catch {
     return null;
   }
@@ -41,8 +43,8 @@ export async function resumeTask(taskKey: string): Promise<{ ok: boolean; error?
       body: "{}",
     });
     if (response.ok) return { ok: true };
-    const body = (await response.json().catch(() => null)) as { error?: string } | null;
-    return { ok: false, error: body?.error ?? `HTTP ${response.status}` };
+    const body: unknown = await response.json().catch(() => null);
+    return { ok: false, error: errorOf(body) ?? `HTTP ${response.status}` };
   } catch (cause) {
     return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
   }

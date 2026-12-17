@@ -1,3 +1,7 @@
+import { parseQueuedWorkResponse, parseWorkerResponse } from "@/lib/parsers/worker";
+import { parseTaskActivityResponse } from "@/lib/parsers/runs";
+import { parseNotificationListResponse } from "@/lib/parsers/notifications";
+import { parseStatsResponse } from "@/lib/parsers/stats";
 import type { ReactNode } from "react";
 
 import { EmptyState } from "@/components/shared";
@@ -5,13 +9,7 @@ import { overviewAlerts } from "@/components/overview/overview-model";
 import { useOverviewPoll } from "@/components/overview/overview-store";
 import { useNow } from "@/components/overview/use-now";
 import { QUEUE_CHANGED_EVENT, usePoll } from "@/lib/api";
-import type {
-  QueuedWorkResponse,
-  RunRecord,
-  StatsResponse,
-  TaskActivityResponse,
-  WorkerResponse,
-} from "@/lib/api";
+import type { QueuedWorkResponse, RunRecord, WorkerResponse } from "@/lib/api";
 import type { OverviewResponse } from "@/lib/api-overview";
 import { browserTimeZone } from "@/lib/run-activity";
 import type { NotificationListResponse } from "@/lib/api-notifications";
@@ -158,23 +156,25 @@ const SHARE_POLL_MS = 5 * 60_000;
 export function OverviewView() {
   // Shared with the status strip's harness pill: one request, one truth.
   const { data, error } = useOverviewPoll();
-  const { data: workerInfo } = usePoll<WorkerResponse>("/api/worker", 5000, {
+  const { data: workerInfo } = usePoll("/api/worker", parseWorkerResponse, 5000, {
     refreshOn: QUEUE_CHANGED_EVENT,
   });
   // Row detail, waiting and finished tasks; the in-progress set stays the overview's.
-  const { data: activity } = usePoll<TaskActivityResponse>("/api/task-activity");
+  const { data: activity } = usePoll("/api/task-activity", parseTaskActivityResponse);
   // Pending work the worker has accepted but not started. Both polls re-fetch
   // at once when a cancel changes the queue.
-  const { data: queuedWork } = usePoll<QueuedWorkResponse>("/api/queue", 5000, {
+  const { data: queuedWork } = usePoll("/api/queue", parseQueuedWorkResponse, 5000, {
     refreshOn: QUEUE_CHANGED_EVENT,
   });
-  const { data: needsYou } = usePoll<NotificationListResponse>(
+  const { data: needsYou } = usePoll(
     NEEDS_YOU_URL,
+    parseNotificationListResponse,
     NOTIFICATION_POLL_MS,
     { refreshOn: NOTIFICATIONS_CHANGED_EVENT },
   );
-  const { data: waitingOnReview } = usePoll<NotificationListResponse>(
+  const { data: waitingOnReview } = usePoll(
     WAITING_ON_REVIEW_URL,
+    parseNotificationListResponse,
     NOTIFICATION_POLL_MS,
     { refreshOn: NOTIFICATIONS_CHANGED_EVENT },
   );
@@ -182,9 +182,14 @@ export function OverviewView() {
   // timezone like the share dialog. Slow-moving, so poll rarely.
   const zone = browserTimeZone();
   const tz = zone ? `&tz=${encodeURIComponent(zone)}` : "";
-  const { data: weekStats } = usePoll<StatsResponse>(`/api/stats?window=7d${tz}`, SHARE_POLL_MS);
-  const { data: allTimeStats } = usePoll<StatsResponse>(
+  const { data: weekStats } = usePoll(
+    `/api/stats?window=7d${tz}`,
+    parseStatsResponse,
+    SHARE_POLL_MS,
+  );
+  const { data: allTimeStats } = usePoll(
     `/api/stats?window=all${tz}`,
+    parseStatsResponse,
     SHARE_POLL_MS,
   );
   // Elapsed times and countdowns tick between polls.

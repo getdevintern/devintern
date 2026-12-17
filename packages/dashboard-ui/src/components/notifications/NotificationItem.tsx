@@ -1,10 +1,10 @@
+import { parseRunDetailResponse } from "@/lib/parsers/runs";
 import { useAccessGate } from "@/lib/access";
 import { useState } from "react";
 import { BellOff, Check, ChevronDown, CircleCheck } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { usePoll } from "@/lib/api";
-import type { RunDetailResponse } from "@/lib/api";
 import { isUnread, markNotificationRead, resolveNotification } from "@/lib/api-notifications";
 import type { NotificationActionResult, NotificationRecord } from "@/lib/api-notifications";
 import { CodeAndLinks } from "@/lib/markdown";
@@ -26,7 +26,7 @@ import "./notifications.css";
  * run's lineage (the same data the run detail page's "Follow-ups" shows).
  */
 export function SpawnedWorkLive({ runId, idPrefix }: { runId: number; idPrefix: string }) {
-  const { data, error } = usePoll<RunDetailResponse>(`/api/runs/${runId}`);
+  const { data, error } = usePoll(`/api/runs/${runId}`, parseRunDetailResponse);
   if (error && !data) {
     return <p className="text-xs text-danger">Could not load spawned work: {error}</p>;
   }

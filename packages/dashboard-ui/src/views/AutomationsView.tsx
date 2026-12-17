@@ -1,3 +1,4 @@
+import { parseAutomationsResponse, parseSourcesResponse } from "@/lib/parsers/worker";
 import { useAccessGate } from "@/lib/access";
 import { useEffect, useState } from "react";
 import { consumeSourceHealthFocus, SOURCE_HEALTH_SECTION_ID } from "@/components/overview/focus";
@@ -22,12 +23,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { triggerAutomation, usePoll } from "@/lib/api";
-import type {
-  AutomationSchedule,
-  AutomationsResponse,
-  SourceHealth,
-  SourcesResponse,
-} from "@/lib/api";
+import type { AutomationSchedule, SourceHealth } from "@/lib/api";
 import { isDemoMode } from "@/lib/demo";
 import { groupAutomationsByRepo, showsGroupHeaders } from "@/lib/automation-groups";
 import {
@@ -478,7 +474,7 @@ export function SourceHealthSection({
 
 /** Source health fed by its own poll, so a failing read never blocks automations. */
 function SourceHealthPanel() {
-  const { data } = usePoll<SourcesResponse>("/api/sources");
+  const { data } = usePoll("/api/sources", parseSourcesResponse);
   return data ? <SourceHealthSection sources={data.sources ?? []} /> : null;
 }
 
@@ -531,7 +527,7 @@ export function useRunNow(refresh: () => void) {
  * its prompt (or query) and recent runs.
  */
 export function AutomationsView({ onOpenRun }: { onOpenRun: (id: number) => void }) {
-  const { data, error, refresh } = usePoll<AutomationsResponse>("/api/automations");
+  const { data, error, refresh } = usePoll("/api/automations", parseAutomationsResponse);
   const { busyId, startedId, feedback, runNow } = useRunNow(refresh);
 
   return (

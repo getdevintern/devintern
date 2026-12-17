@@ -1,3 +1,4 @@
+import { parsePrDiscussionResponse } from "@/lib/parsers/agent-prs";
 import { RenderBoundary } from "@/components/RenderBoundary";
 import { Button } from "@/components/ui/button";
 import type { PrComment, PrDiscussionResponse } from "@/lib/agent-prs";
@@ -114,7 +115,7 @@ function Discussion({ discussion }: { discussion: AvailableDiscussion }) {
  * hides the diff. Read-only: replying happens on the host.
  */
 export function PrDiscussion({ url }: { url: string }) {
-  const { state, retry } = useHostRead<PrDiscussionResponse>(url);
+  const { state, retry } = useHostRead(url, parsePrDiscussionResponse);
   if (state.status === "loading") {
     return (
       <p role="status" className="muted-text mb-3 text-sm">

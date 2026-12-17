@@ -9,6 +9,8 @@ import { useSyncExternalStore } from "react";
 
 import { OVERVIEW_URL } from "@/lib/api";
 import type { OverviewResponse } from "@/lib/api-overview";
+import { errorOf } from "@/lib/parse";
+import { parseOverviewResponse } from "@/lib/parsers/overview";
 
 const INTERVAL_MS = 5000;
 
@@ -34,10 +36,10 @@ function load(): void {
   fetch(OVERVIEW_URL, { signal: current.signal })
     .then(async (response) => {
       if (!response.ok) {
-        const body = (await response.json().catch(() => null)) as { error?: string } | null;
-        throw new Error(body?.error ?? `HTTP ${response.status}`);
+        const body: unknown = await response.json().catch(() => null);
+        throw new Error(errorOf(body) ?? `HTTP ${response.status}`);
       }
-      return (await response.json()) as OverviewResponse;
+      return parseOverviewResponse(await response.json());
     })
     .then((data) => {
       if (controller === current) publish({ data, error: null });

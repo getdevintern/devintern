@@ -2,17 +2,13 @@ import { useState } from "react";
 import { ChevronDown, ChevronRight, Download, ExternalLink } from "lucide-react";
 
 import { TaskDescription } from "@/components/TaskDescription";
-import type {
-  HarnessLogContent,
-  HarnessLogFile,
-  RunRecord,
-  TaskArtifactContent,
-  TaskArtifactFile,
-} from "@/lib/api";
+import type { HarnessLogFile, RunRecord, TaskArtifactFile } from "@/lib/api";
 import { apiResourceUrl, isDemoMode } from "@/lib/demo";
 import { formatHarnessLogLabel, groupHarnessLogs } from "@/lib/harness-log-groups";
 import type { HarnessLogGroup } from "@/lib/harness-log-groups";
 import { Markdown } from "@/lib/markdown";
+import type { Parser } from "@/lib/parse";
+import { parseHarnessLogContent, parseTaskArtifactContent } from "@/lib/parsers/runs";
 import { formatRunOriginLabel } from "@/lib/run-origin";
 import { formatTime } from "@/lib/utils";
 import { formatBytes, formatStageLabel, runTitle, taskTabLabel } from "./helpers";
@@ -26,7 +22,7 @@ type RowFetch<T> = {
 };
 
 /** Lazy-loading toggle shared by transcript and artifact rows. */
-function useLazyContent<T>(url: string, enabled = true): RowFetch<T> {
+function useLazyContent<T>(url: string, parse: Parser<T>, enabled = true): RowFetch<T> {
   const [open, setOpen] = useState(false);
   const [content, setContent] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -47,7 +43,7 @@ function useLazyContent<T>(url: string, enabled = true): RowFetch<T> {
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`);
       }
-      setContent((await response.json()) as T);
+      setContent(parse(await response.json()));
       setError(null);
     } catch (cause: unknown) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -93,8 +89,9 @@ function HarnessLogItem({
   file: HarnessLogFile;
   taskKey?: string;
 }) {
-  const { open, content, error, loading, toggle } = useLazyContent<HarnessLogContent>(
+  const { open, content, error, loading, toggle } = useLazyContent(
     `/api/runs/${runId}/harness-logs/${encodeURIComponent(file.name)}`,
+    parseHarnessLogContent,
   );
 
   return (
@@ -203,8 +200,9 @@ function HarnessLogs({ run, logs }: { run: RunRecord; logs: HarnessLogFile[] }) 
 
 /** One task artifact (explainer, verify output, review iteration): lazily loads content. */
 function ArtifactItem({ runId, file }: { runId: number; file: TaskArtifactFile }) {
-  const { open, content, error, loading, toggle } = useLazyContent<TaskArtifactContent>(
+  const { open, content, error, loading, toggle } = useLazyContent(
     `/api/runs/${runId}/artifacts/${file.id}`,
+    parseTaskArtifactContent,
     file.available,
   );
   const markdown = file.mediaType === "text/markdown";

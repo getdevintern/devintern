@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 
 import { ReviewItemList } from "@/components/StageDetailFields";
-import type { RunStageRecord, TaskArtifactContent, TaskArtifactFile } from "@/lib/api";
+import type { RunStageRecord, TaskArtifactFile } from "@/lib/api";
+import { parseTaskArtifactContent } from "@/lib/parsers/runs";
 import { Markdown, MarkdownText } from "@/lib/markdown";
 import {
   roundArtifacts,
@@ -17,7 +18,7 @@ import { cn } from "@/lib/utils";
 async function artifactText(runId: number, id: string): Promise<string | null> {
   const response = await fetch(`/api/runs/${runId}/artifacts/${id}`);
   if (!response.ok) return null;
-  const body = (await response.json()) as TaskArtifactContent;
+  const body = parseTaskArtifactContent(await response.json());
   return body.truncated ? null : body.content;
 }
 

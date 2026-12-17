@@ -1,3 +1,7 @@
+import {
+  parseNotificationListResponse,
+  parseNotificationUnreadResponse,
+} from "@/lib/parsers/notifications";
 import { useState } from "react";
 import { ArrowRight, Bell } from "lucide-react";
 
@@ -9,7 +13,7 @@ import {
   NOTIFICATIONS_CHANGED_EVENT,
   notificationsUrl,
 } from "@/lib/api-notifications";
-import type { NotificationListResponse, NotificationUnreadResponse } from "@/lib/api-notifications";
+import type { NotificationUnreadResponse } from "@/lib/api-notifications";
 import { INBOX_HASH } from "@/lib/routes";
 import { cn } from "@/lib/utils";
 import { NotificationSummaryList } from "./NotificationSummaryList";
@@ -62,8 +66,9 @@ export function BellIndicator({ counts }: { counts: NotificationUnreadResponse |
 }
 
 function PopoverList({ onNavigate }: { onNavigate: () => void }) {
-  const { data, error } = usePoll<NotificationListResponse>(
+  const { data, error } = usePoll(
     notificationsUrl({ unresolved: true, limit: POPOVER_LIMIT }),
+    parseNotificationListResponse,
     NOTIFICATION_POLL_MS,
     { refreshOn: NOTIFICATIONS_CHANGED_EVENT },
   );
@@ -91,8 +96,9 @@ function PopoverList({ onNavigate }: { onNavigate: () => void }) {
 /** Header bell: unread count, and a popover with the latest open items. */
 export function NotificationBell() {
   const [open, setOpen] = useState(false);
-  const { data } = usePoll<NotificationUnreadResponse>(
+  const { data } = usePoll(
     NOTIFICATION_UNREAD_URL,
+    parseNotificationUnreadResponse,
     NOTIFICATION_POLL_MS,
     { refreshOn: NOTIFICATIONS_CHANGED_EVENT },
   );

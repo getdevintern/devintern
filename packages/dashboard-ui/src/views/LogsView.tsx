@@ -1,10 +1,11 @@
+import { parseLogsResponse } from "@/lib/parsers/worker";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { X, Search, ArrowDown } from "lucide-react";
 
 import { EmptyState, FilterGroup } from "@/components/shared";
 import { usePoll } from "@/lib/api";
-import type { LogSourceInfo, LogsResponse, WorkerLogLevel } from "@/lib/api";
+import type { LogSourceInfo, WorkerLogLevel } from "@/lib/api";
 import { matchesQuery, severityCounts } from "@/lib/log-view";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -114,7 +115,10 @@ export function LogsView() {
   const [query, setQuery] = useState("");
   const [following, setFollowing] = useState(true);
 
-  const { data, error } = usePoll<LogsResponse>(`/api/logs?level=${encodeURIComponent(level)}`);
+  const { data, error } = usePoll(
+    `/api/logs?level=${encodeURIComponent(level)}`,
+    parseLogsResponse,
+  );
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const followRef = useRef(following);

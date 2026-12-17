@@ -1,3 +1,4 @@
+import { parseAgentPrsResponse } from "@/lib/parsers/agent-prs";
 import { Check, Copy, ExternalLink, FileDiff, FolderGit2 } from "lucide-react";
 import { useState } from "react";
 import type { ReactNode } from "react";
@@ -6,7 +7,7 @@ import { AskButton, SubjectChatList, usePrChats } from "@/components/assistant/A
 import { EmptyState, FilterGroup, StatusBadge } from "@/components/shared";
 import { TicketKey } from "@/components/TicketKey";
 import { usePoll } from "@/lib/api";
-import type { AgentPrLatestRun, AgentPrRecord, AgentPrsResponse } from "@/lib/agent-prs";
+import type { AgentPrLatestRun, AgentPrRecord } from "@/lib/agent-prs";
 import { prChatKey } from "@/lib/assistant-api";
 import type { ChatSummary } from "@/lib/assistant-api";
 import type { SubjectContext } from "@/lib/assistant-context";
@@ -359,7 +360,7 @@ export function MergedAgentPrsTable({
 }
 
 function OpenAgentPrs({ controls }: { controls: ReactNode }) {
-  const { data, error } = usePoll<AgentPrsResponse>("/api/agent-prs");
+  const { data, error } = usePoll("/api/agent-prs", parseAgentPrsResponse);
   const chats = usePrChats();
   if (data && data.prs.length > 0) {
     return <AgentPrsTable prs={data.prs} controls={controls} chats={chats} />;
@@ -379,7 +380,7 @@ function OpenAgentPrs({ controls }: { controls: ReactNode }) {
 }
 
 function MergedAgentPrs({ controls }: { controls: ReactNode }) {
-  const { data, error } = usePoll<AgentPrsResponse>("/api/agent-prs?state=merged", 30_000);
+  const { data, error } = usePoll("/api/agent-prs?state=merged", parseAgentPrsResponse, 30_000);
   const chats = usePrChats();
   if (data && data.prs.length > 0) {
     return <MergedAgentPrsTable prs={data.prs} controls={controls} chats={chats} />;

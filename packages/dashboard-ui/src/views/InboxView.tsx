@@ -1,3 +1,7 @@
+import {
+  parseNotificationListResponse,
+  parseNotificationMutesResponse,
+} from "@/lib/parsers/notifications";
 import { useEffect, useRef, useState } from "react";
 import { BellOff, CheckCheck, Inbox } from "lucide-react";
 
@@ -30,12 +34,7 @@ import {
   notificationsUrl,
   unmuteNotificationGroup,
 } from "@/lib/api-notifications";
-import type {
-  InboxTab,
-  NotificationListResponse,
-  NotificationMutesResponse,
-  NotificationRecord,
-} from "@/lib/api-notifications";
+import type { InboxTab, NotificationRecord } from "@/lib/api-notifications";
 import { isDemoMode } from "@/lib/demo";
 import { centerHorizontally } from "@/lib/scroll";
 import { formatTime } from "@/lib/utils";
@@ -180,7 +179,7 @@ function MuteDialog({
 
 /** Muted group keys with an Unmute action, collapsed by default. */
 function MutedGroups({ actionsEnabled }: { actionsEnabled: boolean }) {
-  const { data } = usePoll<NotificationMutesResponse>(NOTIFICATION_MUTES_URL, 30_000, {
+  const { data } = usePoll(NOTIFICATION_MUTES_URL, parseNotificationMutesResponse, 30_000, {
     refreshOn: NOTIFICATIONS_CHANGED_EVENT,
   });
   const [error, setError] = useState<string | null>(null);
@@ -235,8 +234,9 @@ export function InboxView() {
   const [markAllError, setMarkAllError] = useState<string | null>(null);
   const actionsEnabled = !isDemoMode();
   const now = useNow(15_000);
-  const { data, error } = usePoll<NotificationListResponse>(
+  const { data, error } = usePoll(
     notificationsUrl(inboxQuery(tab, showResolved, limit)),
+    parseNotificationListResponse,
     NOTIFICATION_POLL_MS,
     { refreshOn: NOTIFICATIONS_CHANGED_EVENT },
   );

@@ -6,7 +6,8 @@
 
 import { useEffect, useState } from "react";
 
-import type { RunRecord, RunsResponse } from "./api";
+import type { RunRecord } from "./api";
+import { parseRunsResponse } from "./parsers/runs";
 
 const POLL_MS = 5_000;
 /** Stop asking after this many tries (~10 minutes); the card keeps its message. */
@@ -36,8 +37,7 @@ export function useFeedbackRun(
       let latest: Pick<RunRecord, "id" | "status"> | null = null;
       try {
         const response = await fetch(feedbackRunUrl(proposalId));
-        const body = (await response.json()) as Partial<RunsResponse>;
-        const first = response.ok ? body.runs?.[0] : undefined;
+        const first = response.ok ? parseRunsResponse(await response.json()).runs[0] : undefined;
         if (first) latest = { id: first.id, status: first.status };
       } catch {
         // Offline or restarting: try again.

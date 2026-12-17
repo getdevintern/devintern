@@ -239,7 +239,8 @@ export async function shortenShareLink(
       signal: controller.signal,
     });
     if (!response.ok) return longUrl;
-    const { url } = (await response.json()) as { url?: unknown };
+    const body: unknown = await response.json();
+    const url = typeof body === "object" && body !== null && "url" in body ? body.url : null;
     return typeof url === "string" && url.startsWith("https://devintern.com/s/") ? url : longUrl;
   } catch {
     return longUrl;

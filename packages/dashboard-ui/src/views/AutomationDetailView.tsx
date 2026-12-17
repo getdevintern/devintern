@@ -1,3 +1,5 @@
+import { parseAutomationsResponse } from "@/lib/parsers/worker";
+import { parseRunsResponse } from "@/lib/parsers/runs";
 import { useAccessGate } from "@/lib/access";
 import { useState } from "react";
 import { ArrowLeft, Check, Copy, GitPullRequest, Play, RefreshCcw } from "lucide-react";
@@ -12,7 +14,7 @@ import { RunResult } from "@/components/RunResult";
 import { EmptyState, StatusBadge, StatusPill } from "@/components/shared";
 import { Button } from "@/components/ui/button";
 import { runMatchesFilter, scheduledJobRunsUrl, usePoll } from "@/lib/api";
-import type { AutomationSchedule, AutomationsResponse, RunRecord, RunsResponse } from "@/lib/api";
+import type { AutomationSchedule, RunRecord } from "@/lib/api";
 import { isDemoMode } from "@/lib/demo";
 import { Markdown } from "@/lib/markdown";
 import { formatRunOrigin } from "@/lib/run-origin";
@@ -328,10 +330,10 @@ function AutomationAsk({
  */
 export function AutomationDetailView({ automationId }: { automationId: string }) {
   const act = useAccessGate("act");
-  const { data, error, loading, refresh } = usePoll<AutomationsResponse>("/api/automations");
+  const { data, error, loading, refresh } = usePoll("/api/automations", parseAutomationsResponse);
   const automation = data?.automations.find((candidate) => candidate.id === automationId);
   const runFilter = automation?.runFilter ?? runFilterForJobId(automationId);
-  const runsState = usePoll<RunsResponse>(scheduledJobRunsUrl(runFilter, FETCH_RUNS));
+  const runsState = usePoll(scheduledJobRunsUrl(runFilter, FETCH_RUNS), parseRunsResponse);
   const { busyId, startedId, feedback, runNow } = useRunNow(() => {
     refresh();
     runsState.refresh();

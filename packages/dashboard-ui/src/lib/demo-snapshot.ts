@@ -8,7 +8,9 @@
  * (writing one), so both sides agree on every file name.
  */
 
-import type { RunLineage, RunRecord, RunsResponse, SpawnedWork } from "./api";
+import { isRecord } from "./parse";
+import { runLineage, runRecord } from "./parsers/runs";
+import type { RunRecord, RunsResponse, SpawnedWork } from "./api";
 import type {
   NotificationLink,
   NotificationListResponse,
@@ -314,8 +316,8 @@ function isShippedAutomationRun(run: ShippedDemoRun): boolean {
 function mergedWeeks(record: Record<string, unknown>): Map<string, number> {
   const merged = new Map<string, number>();
   if (!Array.isArray(record.mergedPrsPerWeek)) return merged;
-  for (const entry of record.mergedPrsPerWeek as { weekStart?: unknown; count?: unknown }[]) {
-    if (typeof entry?.weekStart === "string" && typeof entry.count === "number") {
+  for (const entry of record.mergedPrsPerWeek) {
+    if (isRecord(entry) && typeof entry.weekStart === "string" && typeof entry.count === "number") {
       merged.set(entry.weekStart, entry.count);
     }
   }
@@ -406,19 +408,17 @@ export function isRunDetailUrl(apiUrl: string): boolean {
  */
 export function pruneUnrecordedLineage(detail: unknown, recordedIds: ReadonlySet<number>): unknown {
   if (detail === null || typeof detail !== "object") return detail;
-  const lineage = (detail as { lineage?: RunLineage }).lineage;
-  if (!lineage || typeof lineage !== "object") return detail;
+  const lineage = isRecord(detail) ? runLineage(detail.lineage) : undefined;
+  if (!lineage) return detail;
   const parent = lineage.parent && recordedIds.has(lineage.parent.runId) ? lineage.parent : null;
-  const spawned = (Array.isArray(lineage.spawned) ? lineage.spawned : []).flatMap(
-    (item): SpawnedWork[] => {
-      if (item.kind === "follow_up_run") return recordedIds.has(item.runId) ? [item] : [];
-      if (item.kind === "delegated_task" && item.latestRunId !== undefined) {
-        if (recordedIds.has(item.latestRunId)) return [item];
-        return [{ ...item, latestRunId: undefined }];
-      }
-      return [item];
-    },
-  );
+  const spawned = lineage.spawned.flatMap((item): SpawnedWork[] => {
+    if (item.kind === "follow_up_run") return recordedIds.has(item.runId) ? [item] : [];
+    if (item.kind === "delegated_task" && item.latestRunId !== undefined) {
+      if (recordedIds.has(item.latestRunId)) return [item];
+      return [{ ...item, latestRunId: undefined }];
+    }
+    return [item];
+  });
   return { ...detail, lineage: { parent, spawned } };
 }
 
@@ -485,14 +485,13 @@ export function classifyDemoRuns(runs: readonly RunRecord[]): RunRecord[] {
  * @param classified - Classified run list
  */
 export function classifyDemoRunDetail(body: unknown, classified: readonly RunRecord[]): unknown {
-  if (typeof body !== "object" || body === null) return body;
-  const detail = body as { run?: RunRecord };
-  const run = detail.run;
-  if (!run || typeof run.id !== "number") return body;
+  if (!isRecord(body)) return body;
+  const run = runRecord(body.run);
+  if (!run) return body;
   const match = classified.find((candidate) => candidate.id === run.id);
   if (!match || match.outcomeClass === undefined) return body;
   return {
-    ...detail,
+    ...body,
     run: { ...run, outcomeReason: match.outcomeReason, ...classificationFields(match) },
   };
 }

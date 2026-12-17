@@ -9,6 +9,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { AutomationActivity, AutomationDeferral } from "@/lib/api-automations";
 import type { RunActivity, StatsShipped } from "@/lib/api-stats";
 import { TASKS_URL } from "@/lib/api-create-task";
+import { errorOf, isRecord, num, str } from "@/lib/parse";
+import type { Parser } from "@/lib/parse";
+import { parseClearHarnessLimitResult } from "@/lib/parsers/worker";
 import type { RunSuggestion } from "./api-suggestions";
 
 export type { RunActivity } from "@/lib/api-stats";
@@ -331,11 +334,13 @@ export async function triggerRunRetry(runId: number): Promise<{
     method: "POST",
     headers: { "Content-Type": "application/json" },
   });
-  const body = (await response.json().catch(() => ({}))) as {
-    error?: string;
-    status?: string;
-    command?: string;
-    pid?: number;
+  const raw: unknown = await response.json().catch(() => null);
+  const record = isRecord(raw) ? raw : {};
+  const body = {
+    error: str(record.error),
+    status: str(record.status),
+    command: str(record.command),
+    pid: num(record.pid),
   };
   return { ok: response.ok, body };
 }
@@ -412,11 +417,9 @@ export async function triggerAutomation(automationId: string): Promise<{
     method: "POST",
     headers: { "Content-Type": "application/json" },
   });
-  const body = (await response.json().catch(() => ({}))) as {
-    error?: string;
-    status?: string;
-  };
-  return { ok: response.ok, body };
+  const raw: unknown = await response.json().catch(() => null);
+  const record = isRecord(raw) ? raw : {};
+  return { ok: response.ok, body: { error: str(record.error), status: str(record.status) } };
 }
 
 /** Outcome of `POST /api/tasks/:id/cancel` (same values as `worker cancel --json`). */
@@ -486,7 +489,7 @@ export async function clearHarnessLimit(
         : `HTTP ${response.status}`;
     return { ok: false, error };
   }
-  return { ok: true, result: body as ClearHarnessLimitResult };
+  return { ok: true, result: parseClearHarnessLimitResult(body) };
 }
 
 /**
@@ -507,7 +510,7 @@ export async function cancelTask(taskKey: string): Promise<CancelTaskResult> {
     return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
   }
   const body: unknown = await response.json().catch(() => null);
-  const record = typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
+  const record = isRecord(body) ? body : {};
   const outcome = CANCEL_OUTCOMES.find((value) => value === record.outcome);
   const message = typeof record.message === "string" ? record.message : undefined;
   if (response.ok && outcome) {
@@ -839,9 +842,11 @@ export interface PollOptions {
 /**
  * Fetch a JSON endpoint now and on an interval, pausing while the tab is
  * hidden. Stale responses (superseded by a newer request) are discarded.
+ * `parse` turns the body into `T` and must be stable (module-level).
  */
 export function usePoll<T>(
   url: string,
+  parse: Parser<T>,
   intervalMs = 5000,
   options: PollOptions = {},
 ): PollState<T> {
@@ -857,10 +862,10 @@ export function usePoll<T>(
     fetch(url, { signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) {
-          const body = (await response.json().catch(() => null)) as { error?: string } | null;
-          throw new Error(body?.error ?? `HTTP ${response.status}`);
+          const body: unknown = await response.json().catch(() => null);
+          throw new Error(errorOf(body) ?? `HTTP ${response.status}`);
         }
-        return (await response.json()) as T;
+        return parse(await response.json());
       })
       .then((payload) => {
         if (seq === requestSeq.current) {
@@ -876,7 +881,7 @@ export function usePoll<T>(
         }
       });
     return controller;
-  }, [url]);
+  }, [url, parse]);
 
   useEffect(() => {
     setLoading(true);

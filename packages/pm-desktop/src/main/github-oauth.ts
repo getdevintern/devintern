@@ -70,6 +70,18 @@ export interface DeviceCodeResponse {
   interval: number;
 }
 
+function fieldsOf(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null ? { ...value } : {};
+}
+
+function optionalString(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+function optionalNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
 /** Raw GitHub device-code response (snake_case). */
 interface DeviceCodeApiResponse {
   device_code?: string;
@@ -77,6 +89,17 @@ interface DeviceCodeApiResponse {
   verification_uri?: string;
   expires_in?: number;
   interval?: number;
+}
+
+function parseDeviceCodeApiResponse(value: unknown): DeviceCodeApiResponse {
+  const data = fieldsOf(value);
+  return {
+    device_code: optionalString(data.device_code),
+    user_code: optionalString(data.user_code),
+    verification_uri: optionalString(data.verification_uri),
+    expires_in: optionalNumber(data.expires_in),
+    interval: optionalNumber(data.interval),
+  };
 }
 
 export interface DeviceCodePrompt {
@@ -122,7 +145,7 @@ export async function requestDeviceCode(
       `Could not start GitHub sign-in (HTTP ${response.status}). Try again.`,
     );
   }
-  const data = (await response.json()) as DeviceCodeApiResponse;
+  const data = parseDeviceCodeApiResponse(await response.json());
   if (!data.device_code || !data.user_code || !data.verification_uri) {
     throw new GitHubOAuthError("error", "GitHub returned an incomplete sign-in response.");
   }
@@ -135,16 +158,27 @@ export async function requestDeviceCode(
   };
 }
 
+/** Raw GitHub token-endpoint response: a token set, or an `error` (including pending). */
 interface TokenResponse {
   access_token?: string;
   refresh_token?: string;
   expires_in?: number;
-  token_type?: string;
   error?: string;
   error_description?: string;
 }
 
-function parseTokenResponse(data: TokenResponse): OAuthTokenSet {
+function parseTokenResponse(value: unknown): TokenResponse {
+  const data = fieldsOf(value);
+  return {
+    access_token: optionalString(data.access_token),
+    refresh_token: optionalString(data.refresh_token),
+    expires_in: optionalNumber(data.expires_in),
+    error: optionalString(data.error),
+    error_description: optionalString(data.error_description),
+  };
+}
+
+function toTokenSet(data: TokenResponse): OAuthTokenSet {
   if (data.error) {
     throw new GitHubOAuthError(
       data.error === "expired_token" ? "expired" : "denied",
@@ -208,7 +242,7 @@ export async function pollForToken(
         `GitHub sign-in failed (HTTP ${response.status}). Try again.`,
       );
     }
-    const data = (await response.json()) as TokenResponse;
+    const data = parseTokenResponse(await response.json());
     if (data.error === "authorization_pending") {
       continue;
     }
@@ -216,7 +250,7 @@ export async function pollForToken(
       await sleep(intervalMs, options.signal);
       continue;
     }
-    return parseTokenResponse(data);
+    return toTokenSet(data);
   }
   throw new GitHubOAuthError("expired", "The sign-in code expired. Try again.");
 }
@@ -266,7 +300,7 @@ export async function refreshOAuthToken(
       `Could not refresh GitHub sign-in (HTTP ${response.status}).`,
     );
   }
-  const data = (await response.json()) as TokenResponse;
+  const data = parseTokenResponse(await response.json());
   if (data.error) {
     throw new GitHubOAuthError("refresh_failed", data.error_description ?? data.error);
   }

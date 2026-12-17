@@ -1,3 +1,4 @@
+import { parsePlansResponse } from "@/lib/parsers/plans";
 import { ListTree } from "lucide-react";
 
 import { DemoComposer, OrchestratorComposer } from "@/components/plans/OrchestratorComposer";
@@ -7,7 +8,7 @@ import { usePoll } from "@/lib/api";
 import { isDemoMode } from "@/lib/demo";
 import { DOCS_URL } from "@/lib/feedback-links";
 import { PLANS_URL } from "@/lib/plans";
-import type { PlanSummary, PlansResponse } from "@/lib/plans";
+import type { PlanSummary } from "@/lib/plans";
 import { planHash } from "@/lib/routes";
 import { formatAge } from "@/lib/utils";
 
@@ -96,7 +97,7 @@ function GettingStarted() {
 }
 
 function PlanList() {
-  const { data, error, loading } = usePoll<PlansResponse>(PLANS_URL, POLL_MS);
+  const { data, error, loading } = usePoll(PLANS_URL, parsePlansResponse, POLL_MS);
   const empty = data?.plans.length === 0;
   return (
     <div className="space-y-4">

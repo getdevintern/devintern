@@ -1,3 +1,4 @@
+import { parsePlanView } from "@/lib/parsers/plans";
 import { useState } from "react";
 import { ExternalLink } from "lucide-react";
 
@@ -303,7 +304,7 @@ export function PlanDetail({
 }
 
 function LivePlan({ planId }: { planId: string }) {
-  const { data, error, loading, refresh } = usePoll<PlanView>(planUrl(planId), POLL_MS);
+  const { data, error, loading, refresh } = usePoll(planUrl(planId), parsePlanView, POLL_MS);
   const gate = useAccessGate("act");
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);

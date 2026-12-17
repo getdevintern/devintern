@@ -1,3 +1,4 @@
+import { parseWorkerResponse } from "@/lib/parsers/worker";
 import { useLayoutEffect, useRef } from "react";
 import {
   Activity,
@@ -401,7 +402,7 @@ function useStripFit(ref: React.RefObject<HTMLDivElement | null>, ready: boolean
 /** Header strip: worker liveness, queue counts, open agent PRs, and polling state. */
 export function StatusStrip() {
   // Re-fetch at once after a cancel so the pending count drops without waiting a poll.
-  const { data, error } = usePoll<WorkerResponse>("/api/worker", 5000, {
+  const { data, error } = usePoll("/api/worker", parseWorkerResponse, 5000, {
     refreshOn: QUEUE_CHANGED_EVENT,
   });
   const stripRef = useRef<HTMLDivElement>(null);

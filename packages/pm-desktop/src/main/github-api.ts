@@ -33,6 +33,32 @@ export interface GitHubRepoListItem {
   defaultBranch: string;
 }
 
+/** The fields read from a GitHub REST repository object. */
+interface GitHubRepoApiRow {
+  full_name?: string;
+  private: boolean;
+  default_branch?: string;
+  clone_url?: string;
+}
+
+function optionalString(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+function parseRepoResponse(value: unknown): GitHubRepoApiRow {
+  const record = isRecord(value) ? value : {};
+  return {
+    full_name: optionalString(record.full_name),
+    private: record.private === true,
+    default_branch: optionalString(record.default_branch),
+    clone_url: optionalString(record.clone_url),
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 /** Minimal fetch surface for tests (avoids requiring `fetch.preconnect`). */
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -136,12 +162,7 @@ export async function probeGitHubRepo(
     };
   }
 
-  const data = (await response.json()) as {
-    full_name?: string;
-    private?: boolean;
-    default_branch?: string;
-    clone_url?: string;
-  };
+  const data = parseRepoResponse(await response.json());
   const fullName = data.full_name ?? `${ref.owner}/${ref.repo}`;
   return {
     ok: true,
@@ -184,22 +205,14 @@ async function throwIfListFailed(response: Response): Promise<void> {
   throw listError("error", `GitHub returned ${response.status}. Try again later.`);
 }
 
-interface GitHubRepoApiRow {
-  full_name?: string;
-  private?: boolean;
-  default_branch?: string;
-}
-
-function mapRepoRows(rows: GitHubRepoApiRow[]): GitHubRepoListItem[] {
+function mapRepoRows(rows: readonly unknown[]): GitHubRepoListItem[] {
   return rows
-    .filter((r): r is GitHubRepoApiRow & { full_name: string } => {
-      return typeof r.full_name === "string" && r.full_name.includes("/");
-    })
-    .map((r) => ({
-      fullName: r.full_name,
-      private: r.private === true,
-      defaultBranch: r.default_branch ?? "main",
-    }));
+    .map(parseRepoResponse)
+    .flatMap((r) =>
+      r.full_name?.includes("/")
+        ? [{ fullName: r.full_name, private: r.private, defaultBranch: r.default_branch ?? "main" }]
+        : [],
+    );
 }
 
 /** PAT / classic OAuth: first page of `/user/repos`. */
@@ -218,7 +231,7 @@ async function listUserRepos(
   if (!Array.isArray(data)) {
     throw listError("error", "GitHub returned an unexpected repository list.");
   }
-  return mapRepoRows(data as GitHubRepoApiRow[]);
+  return mapRepoRows(data);
 }
 
 /**
@@ -258,18 +271,12 @@ async function listInstallationIds(token: string, fetchImpl: FetchLike): Promise
     );
     await throwIfListFailed(response);
     const data: unknown = await response.json();
-    const installations =
-      data && typeof data === "object" && "installations" in data
-        ? (data as { installations?: unknown }).installations
-        : undefined;
+    const installations = isRecord(data) ? data.installations : undefined;
     if (!Array.isArray(installations)) {
       throw listError("error", "GitHub returned an unexpected installations list.");
     }
     for (const installation of installations) {
-      const id =
-        installation && typeof installation === "object" && "id" in installation
-          ? (installation as { id?: unknown }).id
-          : undefined;
+      const id = isRecord(installation) ? installation.id : undefined;
       if (typeof id === "number" && Number.isFinite(id)) ids.push(id);
     }
     if (installations.length < perPage) break;
@@ -293,14 +300,11 @@ async function listReposForInstallation(
     );
     await throwIfListFailed(response);
     const data: unknown = await response.json();
-    const rows =
-      data && typeof data === "object" && "repositories" in data
-        ? (data as { repositories?: unknown }).repositories
-        : undefined;
+    const rows = isRecord(data) ? data.repositories : undefined;
     if (!Array.isArray(rows)) {
       throw listError("error", "GitHub returned an unexpected repository list.");
     }
-    for (const repo of mapRepoRows(rows as GitHubRepoApiRow[])) {
+    for (const repo of mapRepoRows(rows)) {
       repos.push(repo);
       if (repos.length >= limit) break;
     }
@@ -347,6 +351,7 @@ export async function validateGitHubToken(
   if (!response.ok) {
     return { ok: false, message: `Could not verify token (GitHub ${response.status}).` };
   }
-  const data = (await response.json()) as { login?: string };
-  return { ok: true, login: data.login ?? "authenticated" };
+  const data: unknown = await response.json();
+  const login = isRecord(data) ? optionalString(data.login) : undefined;
+  return { ok: true, login: login ?? "authenticated" };
 }

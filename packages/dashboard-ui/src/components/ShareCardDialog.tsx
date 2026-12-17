@@ -1,3 +1,4 @@
+import { parseStatsResponse } from "@/lib/parsers/stats";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Copy, Download, Share, Share2 } from "lucide-react";
 
@@ -21,7 +22,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { usePoll } from "@/lib/api";
-import type { StatsResponse } from "@/lib/api";
 import { browserTimeZone, formatHour } from "@/lib/run-activity";
 import {
   agentTimeCardContent,
@@ -167,7 +167,11 @@ function ShareCardBody({
   // Working hours are the viewer's, so bucket activity in the viewer's timezone.
   const zone = browserTimeZone();
   const tz = zone ? `&tz=${encodeURIComponent(zone)}` : "";
-  const { data, error } = usePoll<StatsResponse>(`/api/stats?window=${statsWindow}${tz}`, 60_000);
+  const { data, error } = usePoll(
+    `/api/stats?window=${statsWindow}${tz}`,
+    parseStatsResponse,
+    60_000,
+  );
   const stats = data?.stats ?? null;
 
   const [hours, setHours] = useState<WorkingHours>(() =>

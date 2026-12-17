@@ -173,3 +173,38 @@ describe("listGitHubRepos", () => {
     ).rejects.toMatchObject({ code: "error" });
   });
 });
+
+describe("GitHub response parsing", () => {
+  const respond = (body: unknown) => async () =>
+    new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
+
+  test("probe falls back for missing or mistyped fields", async () => {
+    const result = await probeGitHubRepo(
+      { owner: "acme", repo: "web", slug: "acme/web" },
+      "token",
+      respond({ private: "yes", default_branch: null, future_field: 1 }),
+    );
+    expect(result).toEqual({
+      ok: true,
+      fullName: "acme/web",
+      private: false,
+      defaultBranch: "main",
+      cloneUrl: "https://github.com/acme/web.git",
+    });
+  });
+
+  test("repo list skips rows that are not usable", async () => {
+    const repos = await listGitHubRepos(
+      "ghp_token",
+      respond([null, 3, { full_name: 9 }, { full_name: "acme/web", private: true, extra: 1 }]),
+    );
+    expect(repos).toEqual([{ fullName: "acme/web", private: true, defaultBranch: "main" }]);
+  });
+
+  test("token validation falls back when login is missing", async () => {
+    expect(await validateGitHubToken("token", respond({ id: 1 }))).toEqual({
+      ok: true,
+      login: "authenticated",
+    });
+  });
+});

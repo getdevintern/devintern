@@ -1,3 +1,6 @@
+import { parseRunsResponse } from "@/lib/parsers/runs";
+import { parseWorkspaceResponse } from "@/lib/parsers/workspace";
+import { parseTaskOptionsResponse } from "@/lib/parsers/tasks";
 import { useRef, useState } from "react";
 import type { ClipboardEvent, FormEvent, KeyboardEvent, Ref } from "react";
 import { CircleCheck, Info, Send, X } from "lucide-react";
@@ -39,7 +42,6 @@ import { Textarea } from "@/components/ui/textarea";
 import { createTask, TASK_OPTIONS_URL } from "@/lib/api-create-task";
 import type { CreatedTask, TaskOptionsResponse } from "@/lib/api-create-task";
 import { usePoll, WORKSPACE_URL } from "@/lib/api";
-import type { RunsResponse } from "@/lib/api";
 import type { WorkspaceResponse } from "@/lib/api-workspace";
 import { RUNS_HASH, runHash } from "@/lib/routes";
 import {
@@ -394,7 +396,7 @@ function CreatedTaskPanel({
   onNavigate: () => void;
 }) {
   const params = new URLSearchParams({ taskKey: task.taskKey, limit: "1" });
-  const { data } = usePoll<RunsResponse>(`/api/runs?${params}`, 3000);
+  const { data } = usePoll(`/api/runs?${params}`, parseRunsResponse, 3000);
   return (
     <NewTaskResult
       task={task}
@@ -436,8 +438,8 @@ function NewTaskSession({
   lineage?: TaskLineage;
   onCreated?: (task: CreatedTask) => void;
 }) {
-  const workspace = usePoll<WorkspaceResponse>(WORKSPACE_URL, 30_000);
-  const taskOptions = usePoll<TaskOptionsResponse>(TASK_OPTIONS_URL, 5 * 60_000);
+  const workspace = usePoll(WORKSPACE_URL, parseWorkspaceResponse, 30_000);
+  const taskOptions = usePoll(TASK_OPTIONS_URL, parseTaskOptionsResponse, 5 * 60_000);
   const repos =
     workspace.data?.status === "ok" ? workspace.data.config.repos.map((repo) => repo.name) : [];
   const fixedTeams = fixedTeamsByRepo(

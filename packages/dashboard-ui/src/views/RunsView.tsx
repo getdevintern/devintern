@@ -1,3 +1,4 @@
+import { parseRunsResponse } from "@/lib/parsers/runs";
 import { Fragment, useMemo, useState } from "react";
 import { ChevronDown, ChevronLeft, ChevronRight, CornerDownRight } from "lucide-react";
 
@@ -15,7 +16,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { usePoll } from "@/lib/api";
-import type { RunOrigin, RunOutcomeClass, RunRecord, RunStatus, RunsResponse } from "@/lib/api";
+import type { RunOrigin, RunOutcomeClass, RunRecord, RunStatus } from "@/lib/api";
 import { groupRunAttempts } from "@/lib/run-groups";
 import { formatRunOrigin } from "@/lib/run-origin";
 import {
@@ -80,7 +81,7 @@ export function RunsView({
     return `/api/runs?${params}`;
   }, [status, origin, outcomeClass, page]);
 
-  const { data, error } = usePoll<RunsResponse>(url);
+  const { data, error } = usePoll(url, parseRunsResponse);
   const totalPages = data ? Math.max(1, Math.ceil(data.total / PAGE_SIZE)) : 1;
 
   return (

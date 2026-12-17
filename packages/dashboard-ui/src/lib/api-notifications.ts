@@ -5,6 +5,8 @@
  * write helpers the bell, inbox, and overview call.
  */
 
+import { errorOf } from "@/lib/parse";
+
 export type NotificationKind =
   | "escalated"
   | "retries_exhausted"
@@ -168,8 +170,8 @@ async function post(url: string, body?: unknown): Promise<NotificationActionResu
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     });
     if (!response.ok) {
-      const payload = (await response.json().catch(() => null)) as { error?: string } | null;
-      return { ok: false, error: payload?.error ?? `HTTP ${response.status}` };
+      const payload: unknown = await response.json().catch(() => null);
+      return { ok: false, error: errorOf(payload) ?? `HTTP ${response.status}` };
     }
     notifyNotificationsChanged();
     return { ok: true };

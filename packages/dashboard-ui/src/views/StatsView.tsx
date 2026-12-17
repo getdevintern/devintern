@@ -1,3 +1,4 @@
+import { parseStatsResponse } from "@/lib/parsers/stats";
 import { useEffect, useRef, useState } from "react";
 
 import { ActivityHeatmap } from "@/components/ActivityHeatmap";
@@ -573,7 +574,7 @@ export function StatsView({ share }: { share?: ShareLink }) {
   const [zone, setZone] = useState<"worker" | "browser">("worker");
   const viewerZone = browserTimeZone();
   const tzParam = zone === "browser" && viewerZone ? `&tz=${encodeURIComponent(viewerZone)}` : "";
-  const { data, error } = usePoll<StatsResponse>(`/api/stats?window=${window}${tzParam}`);
+  const { data, error } = usePoll(`/api/stats?window=${window}${tzParam}`, parseStatsResponse);
   return (
     <>
       <StatsContent

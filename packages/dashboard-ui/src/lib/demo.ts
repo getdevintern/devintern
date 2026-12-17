@@ -11,6 +11,8 @@
 
 import type { RunRecord } from "./api";
 import type { NotificationRecord } from "./api-notifications";
+import { isRecord, list, num, object } from "./parse";
+import { runList } from "./parsers/runs";
 import {
   answerDemoNotifications,
   classifyDemoRunDetail,
@@ -54,6 +56,8 @@ export function demoCtaUrl(): string {
 
 /** Message returned for any request that would change state. */
 export const DEMO_READ_ONLY_MESSAGE = "This is a read-only demo; actions are disabled.";
+
+const recordedPrs = list(object<{ mergedAt?: number }>({ mergedAt: num }));
 
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -102,7 +106,8 @@ export function createDemoFetch(options: DemoFetchOptions): typeof fetch {
     // shell, so a non-JSON body is "not recorded", not a parse error.
     if (!response.ok) return undefined;
     try {
-      return (await response.json()) as unknown;
+      const body: unknown = await response.json();
+      return body;
     } catch {
       return undefined;
     }
@@ -120,11 +125,7 @@ export function createDemoFetch(options: DemoFetchOptions): typeof fetch {
     // Recordings that predate outcome classes get them here, including one
     // DevIntern-side failure, so the banner, badges, and inbox tab have data.
     runs ??= load(RUNS_ALL_FILE).then((body) =>
-      classifyDemoRuns(
-        body && typeof body === "object" && Array.isArray((body as { runs?: unknown }).runs)
-          ? (body as { runs: RunRecord[] }).runs
-          : [],
-      ),
+      classifyDemoRuns(runList(isRecord(body) ? body.runs : undefined)),
     );
     return runs;
   };
@@ -136,8 +137,7 @@ export function createDemoFetch(options: DemoFetchOptions): typeof fetch {
     // Older snapshots predate the stats fields; the merged list is recorded
     // either way, so derive the counts from it.
     mergedPrs ??= load(mergedPrsFile).then((body) => {
-      const prs = body && typeof body === "object" ? (body as { prs?: unknown }).prs : undefined;
-      return Array.isArray(prs) ? (prs as { mergedAt?: number }[]) : [];
+      return recordedPrs(isRecord(body) ? body.prs : undefined);
     });
     return mergedPrs;
   };
