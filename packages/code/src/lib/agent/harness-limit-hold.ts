@@ -3,13 +3,19 @@
  *
  * Such a limit does not throw: the finished stage is accepted and the run
  * continues with its deterministic steps. The limit still has to be recorded,
- * here for this process (no further agent session starts on the harness) and,
- * in a worker child, in the hint file the parent reads when the child exits.
+ * here for this process (no further agent session starts on the harness) and
+ * with whoever owns failover: in a worker child the hint file the parent reads
+ * when the child exits, in a long-lived process its own failover controller.
  */
 
-import { resetHintToMs, UsageLimitError } from "@devintern/agent-harness";
+import { UsageLimitError } from "@devintern/agent-harness";
 import type { AgentHarness, detectUsageLimit } from "@devintern/agent-harness";
-import { isWorkerChild, writeUsageLimitHint } from "../worker/usage-limit-protocol";
+import { getWorkerFailover } from "../worker/failover";
+import {
+  isWorkerChild,
+  usageLimitRetryAt,
+  writeUsageLimitHint,
+} from "../worker/usage-limit-protocol";
 
 type UsageLimit = ReturnType<typeof detectUsageLimit>;
 
@@ -23,9 +29,17 @@ const held = new Map<string, { usage: UsageLimit; untilMs: number }>();
  */
 export function holdLimitedHarness(harness: Pick<AgentHarness, "name">, usage: UsageLimit): void {
   const now = Date.now();
-  // Without a parsable reset time the hold lasts for the rest of the process.
-  held.set(harness.name, { usage, untilMs: resetHintToMs(usage.resetsAt, now) ?? Infinity });
-  if (!isWorkerChild()) return;
+  const hint = {
+    ...(usage.resetsAt ? { resetsAt: usage.resetsAt } : {}),
+    ...(usage.period ? { period: usage.period } : {}),
+  };
+  // Without a parsable reset time the hold lasts for the fallback cooldown:
+  // a long-lived process (`webhook serve`) must get the harness back.
+  held.set(harness.name, { usage, untilMs: usageLimitRetryAt(hint, now) });
+  if (!isWorkerChild()) {
+    getWorkerFailover()?.recordLimit(harness.name, hint);
+    return;
+  }
   try {
     writeUsageLimitHint(new UsageLimitError(usage.resetsAt, usage.period));
   } catch (error) {

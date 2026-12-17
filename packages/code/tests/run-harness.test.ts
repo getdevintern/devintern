@@ -72,6 +72,8 @@ interface Scenario {
   maxTurns?: boolean;
   incomplete?: { incomplete: boolean; reasons: string[] };
   openQuestions?: { awaitingInput: boolean; questions: string[] };
+  /** Overrides applied when the second, third, ... agent session spawns. */
+  laterSpawns?: Scenario[];
 }
 
 let scenario: Scenario;
@@ -153,6 +155,8 @@ mock.module("@devintern/agent-harness", () => ({
   reapTree: () => {},
   spawnAgent: async () => {
     spawnCalls++;
+    const next = scenario.laterSpawns?.[spawnCalls - 2];
+    if (next) scenario = { ...scenario, ...next };
     const child = new FakeChild();
     const emitClose = () => {
       if (scenario.stdout) child.stdout.emit("data", Buffer.from(scenario.stdout));
@@ -589,6 +593,30 @@ describe("runAgentHarness early failures", () => {
       expect(deliveryEvents).toEqual(["commit", "verify"]);
       expect(spawnCalls).toBe(1);
     });
+
+    for (const [name, retryOutput, accepted] of [
+      ["a complete summary", summary, true],
+      ["no summary", "Working on it.", false],
+    ] as const) {
+      test(`a plan retry that hit the limit after ${name}`, async () => {
+        scenario.usageLine = limitLine;
+        scenario.closeCode = 0;
+        scenario.stdout = "I've created a plan for the requested change.";
+        scenario.laterSpawns = [{ closeCode: 143, stdout: `${retryOutput}\n${limitLine}\n` }];
+        commitResults = [{ success: false, message: "No changes to commit" }];
+
+        const run = runAgentHarness({ ...baseInput(), createPr: true });
+        if (accepted) {
+          await run;
+          expect(deliveryEvents).toContain("push");
+          expect(heldUsageLimit(harness)).toBeDefined();
+        } else {
+          await expect(run).rejects.toThrow(realHarness.UsageLimitError);
+          expect(deliveryEvents).not.toContain("push");
+        }
+        expect(spawnCalls).toBe(2);
+      });
+    }
 
     for (const [name, stdout] of [
       ["no summary", `Working on it.\n${limitLine}\n`],

@@ -4,7 +4,6 @@ import {
   buildHarnessInvocation,
   buildPromptArgs,
   resolveExecutablePathWithRetry,
-  spawnAgent,
   UsageLimitError,
 } from "@devintern/agent-harness";
 import { captureError } from "@devintern/utils";
@@ -43,7 +42,8 @@ import {
 } from "./run-harness-git";
 import type { AutoReviewOutcome, FinalizeContext } from "./run-harness-git";
 import { agentSandboxPolicy, getSandbox } from "./sandbox";
-import { heldUsageLimit } from "./harness-limit-hold";
+import { agentTimeoutMinutes, runAgentProcess } from "./agent-process";
+import { completedSummaryBeforeLimit } from "./completed-before-limit";
 import { harnessSpawnEnv } from "./spawn";
 import { createHarnessLogSink, harnessRoundLabel } from "../observability/harness-logs";
 import { currentAgentRound, nextAgentRound } from "./agent-rounds";
@@ -71,7 +71,6 @@ import { reportPipelineHalt } from "./pipeline-halt-report";
 import type { RunStackDeps } from "../dependencies/stack-run";
 import { recordDeliveredHead } from "./run-delivery-head";
 import { postDeliverySummary, willPostTicketComment } from "./run-delivery-summary-comment";
-import { withAgentGitHubToken } from "../code-host/github/auth";
 
 type GitHelpers = ReturnType<typeof createGitHelpers>;
 
@@ -164,9 +163,6 @@ async function implementPlan(
     "\n🔄 Agent created a plan but didn't implement it. Re-running to execute the plan...",
   );
   if (planPath !== "PLAN_DETECTED_NO_PATH") console.log(`   Plan file detected: ${planPath}`);
-  // This spawn does not go through `runAgentProcess`, which holds the others back.
-  const held = heldUsageLimit(ctx.harness);
-  if (held) throw new UsageLimitError(held.resetsAt, held.period);
   const prompt = withImplementationSummary(
     createPlanImplementationPrompt(planPath, ctx.taskContent),
     // A plan retry only comments when it opens a PR (see postDeliverySummary).
@@ -183,8 +179,8 @@ async function implementPlan(
     effort: resolveAgentEffort(),
   });
   const spawnArgs = [...args, ...buildPromptArgs(ctx.harness, prompt)];
-  const { child, cleanup } = await spawnAgent(
-    await withAgentGitHubToken({
+  const exit = await runAgentProcess(
+    {
       resolvedPath,
       args: spawnArgs,
       spawnOptions: { stdio: ["ignore", "pipe", "pipe"], env: harnessSpawnEnv(agentEnv) },
@@ -197,34 +193,27 @@ async function implementPlan(
         cwd: process.cwd(),
         command: [resolvedPath, ...spawnArgs],
       }),
-    }),
+    },
+    {
+      harness: ctx.harness,
+      timeoutMinutes: agentTimeoutMinutes(),
+      echo: true,
+      completedOutput: completedSummaryBeforeLimit,
+    },
   );
-
-  const output = await new Promise<string | undefined>((resolve) => {
-    let stdout = "";
-    child.stdout?.on("data", (data: Buffer) => {
-      const text = data.toString();
-      stdout += text;
-      process.stdout.write(text);
-    });
-    child.stderr?.on("data", (data: Buffer) => process.stderr.write(data.toString()));
-    child.on("error", (error: Error) => {
-      cleanup().catch(() => {});
-      console.error(`❌ Failed to re-run Agent: ${error.message}`);
-      resolve(undefined);
-    });
-    child.on("close", (code: number | null) => {
-      cleanup().catch(() => {});
-      console.log("\n" + "=".repeat(60));
-      if (code !== 0) {
-        console.log("⚠️  Plan implementation failed");
-        resolve(undefined);
-        return;
-      }
-      resolve(stdout);
-    });
-  });
-  if (output === undefined) return undefined;
+  if (exit.kind === "usage_limited") {
+    throw new UsageLimitError(exit.usage.resetsAt, exit.usage.period);
+  }
+  if (exit.kind === "spawn_error") {
+    console.error(`❌ Failed to re-run Agent: ${exit.error.message}`);
+    return undefined;
+  }
+  console.log("\n" + "=".repeat(60));
+  if (exit.kind === "timed_out" || exit.code !== 0) {
+    console.log("⚠️  Plan implementation failed");
+    return undefined;
+  }
+  const output = exit.stdout;
 
   console.log("✅ Plan implementation completed");
   if (output.trim()) {
