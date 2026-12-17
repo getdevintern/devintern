@@ -23,6 +23,19 @@ import {
   uploadAttachment,
 } from "./jira-attachments.ts";
 import type { JiraAttachment } from "./jira-attachments.ts";
+import type { JiraIssue, JiraIssueAttachment } from "../jira/types.ts";
+import {
+  parseJiraComments,
+  parseJiraCreatedIssue,
+  parseJiraIssue,
+  parseJiraIssueDetails,
+  parseJiraIssueTypes,
+  parseJiraLabelPage,
+  parseJiraProjects,
+  parseJiraSearchResponse,
+  parseJiraTransitions,
+  parseJiraUser,
+} from "./jira-responses.ts";
 import { JiraConnection } from "./jira-connection.ts";
 import type { JiraClientConfig } from "./jira-connection.ts";
 import {
@@ -165,7 +178,7 @@ export class JiraClient {
    * @returns Parsed JSON body, or `null` for 204 responses
    * @throws When the API returns an error or JSON parsing fails
    */
-  async jiraApiCall(method: string, url: string, body?: any): Promise<any> {
+  async jiraApiCall(method: string, url: string, body?: unknown): Promise<unknown> {
     return this.connection.request(method, url, body);
   }
 
@@ -186,7 +199,7 @@ export class JiraClient {
     jql: string,
     startAt: number = 0,
     maxResults: number = 50,
-  ): Promise<{ issues: any[]; total: number }> {
+  ): Promise<{ issues: JiraIssue[]; total: number }> {
     const url = `/rest/api/3/search/jql?jql=${encodeURIComponent(
       jql,
     )}&startAt=${startAt}&maxResults=${maxResults}&fields=${encodeURIComponent(
@@ -194,15 +207,12 @@ export class JiraClient {
     )}&expand=names,schema`;
 
     try {
-      const response = await this.jiraApiCall("GET", url);
+      const result = parseJiraSearchResponse(await this.jiraApiCall("GET", url));
       if (this.verbose) {
-        console.log(`🔍 Found ${response.issues?.length || 0} issues (${response.total} total)`);
+        console.log(`🔍 Found ${result.issues.length} issues (${result.total} total)`);
       }
 
-      return {
-        issues: response.issues || [],
-        total: response.total || 0,
-      };
+      return result;
     } catch (error) {
       if (this.verbose) {
         console.error("Failed to search issues:", error);
@@ -227,7 +237,7 @@ export class JiraClient {
    * @param issueKey - Issue key (e.g. `PROJ-123`)
    * @throws When authentication fails or the issue cannot be loaded
    */
-  async getIssue(issueKey: string): Promise<any> {
+  async getIssue(issueKey: string): Promise<JiraIssue> {
     if (this.verbose) {
       console.log(`🔍 Attempting to fetch issue: ${issueKey}`);
       console.log(`📡 JIRA Base URL: ${this.baseUrl}`);
@@ -239,7 +249,7 @@ export class JiraClient {
       console.log(`🔐 Testing authentication...`);
     }
     try {
-      const authTest = await this.jiraApiCall("GET", "/rest/api/3/myself");
+      const authTest = parseJiraUser(await this.jiraApiCall("GET", "/rest/api/3/myself"));
       if (this.verbose) {
         console.log(
           `✅ Authentication successful - logged in as: ${authTest.displayName} (${authTest.emailAddress})`,
@@ -256,50 +266,60 @@ export class JiraClient {
       if (this.verbose) {
         console.log(`⏳ Making request to JIRA API...`);
       }
-      // Use a simpler expand parameter to ensure we get the essential fields
-      const response = await this.jiraApiCall(
-        "GET",
-        `/rest/api/3/issue/${issueKey}?expand=renderedFields`,
-      );
-
-      if (this.verbose) {
-        console.log(`✅ Successfully fetched issue ${issueKey}`);
-        console.log(`📝 Issue summary: ${response.fields?.summary || "No summary"}`);
-        console.log(`🔍 Response keys: ${Object.keys(response)}`);
-        console.log(`🔍 Has fields: ${!!response.fields}`);
-        if (response.fields) {
-          console.log(`🔍 Fields keys: ${Object.keys(response.fields)}`);
-        } else {
-          console.log(
-            `⚠️  No fields found in response, this might indicate an API issue or permissions problem`,
-          );
-          console.log(`🔍 Full response structure:`, JSON.stringify(response, null, 2));
-        }
-      }
-
-      // If fields is missing, try a fallback request without expand
-      if (!response.fields) {
-        if (this.verbose) {
-          console.log(`🔄 Retrying without expand parameter...`);
-        }
-        const fallbackResponse = await this.jiraApiCall("GET", `/rest/api/3/issue/${issueKey}`);
-        if (this.verbose) {
-          console.log(`🔍 Fallback response has fields: ${!!fallbackResponse.fields}`);
-        }
-        if (fallbackResponse.fields) {
-          // Add renderedFields manually if needed
-          fallbackResponse.renderedFields = response.renderedFields || {};
-          return fallbackResponse;
-        }
-      }
-
-      return response;
+      return await this.fetchIssue(issueKey);
     } catch (error) {
       if (this.verbose) {
         console.error(`❌ Error fetching issue ${issueKey}:`, error);
       }
       throw error;
     }
+  }
+
+  /** Load an issue, retrying without `expand` when the response has no fields. */
+  private async fetchIssue(issueKey: string): Promise<JiraIssue> {
+    // Use a simpler expand parameter to ensure we get the essential fields
+    const response = await this.jiraApiCall(
+      "GET",
+      `/rest/api/3/issue/${issueKey}?expand=renderedFields`,
+    );
+    const issue = parseJiraIssue(response);
+    if (!issue) throw new Error(`Unexpected Jira response for issue ${issueKey}`);
+
+    if (this.verbose) {
+      console.log(`✅ Successfully fetched issue ${issueKey}`);
+      console.log(`📝 Issue summary: ${issue.fields?.summary || "No summary"}`);
+      console.log(`🔍 Response keys: ${Object.keys(issue)}`);
+      console.log(`🔍 Has fields: ${!!issue.fields}`);
+      if (issue.fields) {
+        console.log(`🔍 Fields keys: ${Object.keys(issue.fields)}`);
+      } else {
+        console.log(
+          `⚠️  No fields found in response, this might indicate an API issue or permissions problem`,
+        );
+        console.log(`🔍 Full response structure:`, JSON.stringify(response, null, 2));
+      }
+    }
+
+    // If fields is missing, try a fallback request without expand
+    if (!issue.fields) {
+      if (this.verbose) {
+        console.log(`🔄 Retrying without expand parameter...`);
+      }
+      const fallback = parseJiraIssue(
+        await this.jiraApiCall("GET", `/rest/api/3/issue/${issueKey}`),
+      );
+      if (!fallback) throw new Error(`Unexpected Jira response for issue ${issueKey}`);
+      if (this.verbose) {
+        console.log(`🔍 Fallback response has fields: ${!!fallback.fields}`);
+      }
+      if (fallback.fields) {
+        // Add renderedFields manually if needed
+        fallback.renderedFields = issue.renderedFields || {};
+        return fallback;
+      }
+    }
+
+    return issue;
   }
 
   /**
@@ -331,7 +351,7 @@ export class JiraClient {
         return [];
       }
 
-      return response.comments || [];
+      return parseJiraComments(response);
     } catch (error) {
       if (this.verbose) {
         console.warn(`Failed to fetch comments for ${issueKey}: ${error}`);
@@ -346,10 +366,11 @@ export class JiraClient {
    * @param issueKey - Issue key
    * @returns Attachment objects from issue fields
    */
-  async getIssueAttachments(issueKey: string): Promise<any[]> {
+  async getIssueAttachments(issueKey: string): Promise<JiraIssueAttachment[]> {
     try {
       const issue = await this.getIssue(issueKey);
-      return issue.fields.attachment || [];
+      const attachments = issue.fields.attachment || [];
+      return attachments.filter((attachment) => typeof attachment === "object" && attachment);
     } catch (error) {
       if (this.verbose) {
         console.warn(`Failed to fetch attachments for ${issueKey}: ${error}`);
@@ -528,19 +549,18 @@ export class JiraClient {
       }
 
       // First, get available transitions for the issue
-      const transitionsResponse = await this.jiraApiCall(
-        "GET",
-        `/rest/api/3/issue/${issueKey}/transitions`,
+      const transitions = parseJiraTransitions(
+        await this.jiraApiCall("GET", `/rest/api/3/issue/${issueKey}/transitions`),
+        issueKey,
       );
-      const transitions = transitionsResponse.transitions;
 
       // Find the transition that matches the desired status
       const targetTransition = transitions.find(
-        (transition: any) => transition.to.name.toLowerCase() === statusName.toLowerCase(),
+        (transition) => transition.to.name.toLowerCase() === statusName.toLowerCase(),
       );
 
       if (!targetTransition) {
-        const availableStatuses = transitions.map((t: any) => t.to.name).join(", ");
+        const availableStatuses = transitions.map((t) => t.to.name).join(", ");
         throw new Error(
           `Status "${statusName}" not available for ${issueKey}. Available: ${availableStatuses}`,
         );
@@ -660,7 +680,9 @@ export class JiraClient {
       },
     };
 
-    const result = await this.jiraApiCall("POST", "/rest/api/3/issue", issueData);
+    const result = parseJiraCreatedIssue(
+      await this.jiraApiCall("POST", "/rest/api/3/issue", issueData),
+    );
 
     return {
       key: result.key,
@@ -706,7 +728,9 @@ export class JiraClient {
       },
     };
 
-    const result = await this.jiraApiCall("POST", "/rest/api/3/issue", issueData);
+    const result = parseJiraCreatedIssue(
+      await this.jiraApiCall("POST", "/rest/api/3/issue", issueData),
+    );
 
     return {
       key: result.key,
@@ -765,9 +789,11 @@ export class JiraClient {
    * @throws When the Jira API request fails.
    */
   async getIssueDetails(issueKey: string): Promise<JiraIssueDetails> {
-    const result = await this.jiraApiCall(
-      "GET",
-      `/rest/api/3/issue/${issueKey}?fields=summary,description,issuetype,status`,
+    const result = parseJiraIssueDetails(
+      await this.jiraApiCall(
+        "GET",
+        `/rest/api/3/issue/${issueKey}?fields=summary,description,issuetype,status`,
+      ),
     );
 
     const description = result.fields.description
@@ -795,8 +821,8 @@ export class JiraClient {
    * @throws When the credentials are rejected or the request fails.
    */
   async verifyCredentials(): Promise<{ displayName?: string }> {
-    const me = await this.jiraApiCall("GET", "/rest/api/3/myself");
-    return { displayName: me?.displayName };
+    const me = parseJiraUser(await this.jiraApiCall("GET", "/rest/api/3/myself"));
+    return { displayName: me.displayName };
   }
 
   /**
@@ -810,14 +836,9 @@ export class JiraClient {
       return this.projectsCache;
     }
 
-    const result = await this.jiraApiCall("GET", "/rest/api/3/project/search?maxResults=100");
-    const projects: JiraProject[] =
-      result.values?.map((project: any) => ({
-        id: project.id,
-        key: project.key,
-        name: project.name,
-        projectTypeKey: project.projectTypeKey,
-      })) || [];
+    const projects: JiraProject[] = parseJiraProjects(
+      await this.jiraApiCall("GET", "/rest/api/3/project/search?maxResults=100"),
+    );
 
     this.projectsCache = projects;
     return projects;
@@ -841,16 +862,9 @@ export class JiraClient {
       return cached;
     }
 
-    const result = await this.jiraApiCall("GET", `/rest/api/3/project/${targetProjectKey}`);
-    const issueTypes: JiraIssueType[] =
-      result.issueTypes
-        ?.filter((type: any) => !type.subtask)
-        .map((type: any) => ({
-          id: type.id,
-          name: type.name,
-          description: type.description,
-          subtask: type.subtask,
-        })) || [];
+    const issueTypes: JiraIssueType[] = parseJiraIssueTypes(
+      await this.jiraApiCall("GET", `/rest/api/3/project/${targetProjectKey}`),
+    ).filter((type) => !type.subtask);
 
     this.issueTypesCacheByProject.set(targetProjectKey, issueTypes);
     return issueTypes;
@@ -876,16 +890,17 @@ export class JiraClient {
 
     while (labels.length < maxLabels) {
       const maxResults = Math.min(pageSize, maxLabels - labels.length);
-      const result = await this.jiraApiCall(
-        "GET",
-        `/rest/api/3/label?startAt=${startAt}&maxResults=${maxResults}`,
+      const page = parseJiraLabelPage(
+        await this.jiraApiCall(
+          "GET",
+          `/rest/api/3/label?startAt=${startAt}&maxResults=${maxResults}`,
+        ),
       );
-      const values: string[] = Array.isArray(result.values) ? result.values : [];
-      labels.push(...values);
-      if (result.isLast || values.length === 0) {
+      labels.push(...page.labels);
+      if (page.isLast || page.received === 0) {
         break;
       }
-      startAt += values.length;
+      startAt += page.received;
       if (labels.length >= maxLabels) {
         truncated = true;
         break;

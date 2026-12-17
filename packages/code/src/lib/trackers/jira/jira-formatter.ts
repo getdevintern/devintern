@@ -9,15 +9,45 @@ import {
   parseTextWithFormatting as sharedParseTextWithFormatting,
   sanitizeJiraOutput,
 } from "@devintern/text-formatter";
+import type { ADFNode } from "@devintern/text-formatter";
+import { z } from "zod";
 import { RETRY_PICKUP_BODY, RETRY_PICKUP_HEADING } from "../shared/markdown-comment-formatter";
 
+const optionalText = z.string().optional().catch(undefined);
+
+/** A list where a malformed element is skipped instead of failing the list. */
+function listOf<T>(schema: z.ZodType<T>) {
+  return z
+    .array(z.unknown())
+    .catch([])
+    .transform((values) =>
+      values.flatMap((value) => {
+        const parsed = schema.safeParse(value);
+        return parsed.success ? [parsed.data] : [];
+      }),
+    );
+}
+
+/** The parts of an agent's clarity assessment that the Jira comment renders. */
+const clarityAssessmentSchema = z.object({
+  clarityScore: z.unknown(),
+  isImplementable: z.unknown(),
+  summary: optionalText,
+  issues: listOf(
+    z.object({ severity: z.unknown(), category: optionalText, description: z.unknown() }),
+  ),
+  recommendations: listOf(z.string()),
+  assumptions: listOf(z.string()),
+  outOfScope: listOf(z.string()),
+});
+
 /** A one-paragraph ADF body holding plain text. */
-function plainTextADF(text: string): any[] {
+function plainTextADF(text: string): ADFNode[] {
   return [{ type: "paragraph", content: [{ type: "text", text }] }];
 }
 
 /** ADF warning panel telling the user how to unlock another pickup. */
-function retryPickupPanel(): Record<string, unknown> {
+function retryPickupPanel(): ADFNode {
   return {
     type: "panel",
     attrs: { panelType: "warning" },
@@ -69,7 +99,7 @@ export class JiraFormatter {
    *   with a success message; `incomplete` shows whatever the agent printed.
    * @returns Array of ADF block nodes
    */
-  static formatAgentOutputToADF(output: string, context: "success" | "incomplete"): any[] {
+  static formatAgentOutputToADF(output: string, context: "success" | "incomplete"): ADFNode[] {
     // Clean the output first (remove ANSI codes, normalize line breaks, trim)
     const cleaned = sanitizeJiraOutput(output, {
       maxLength: 8000,
@@ -105,7 +135,7 @@ export class JiraFormatter {
    *
    * @param text - Plain text with optional bold/italic/code markers
    */
-  static parseTextWithFormatting(text: string): any[] {
+  static parseTextWithFormatting(text: string): ADFNode[] {
     return sharedParseTextWithFormatting(text);
   }
 
@@ -115,7 +145,7 @@ export class JiraFormatter {
    * @param tableLines - Lines comprising a markdown table
    * @returns ADF table node, or `null` when parsing fails
    */
-  static parseMarkdownTable(tableLines: string[]): any | null {
+  static parseMarkdownTable(tableLines: string[]): ADFNode | null {
     return sharedParseMarkdownTable(tableLines);
   }
 
@@ -125,8 +155,8 @@ export class JiraFormatter {
    * @param agentOutput - Agent stdout to embed
    * @param taskSummary - Optional task summary line
    */
-  static createImplementationCommentADF(agentOutput: string, taskSummary?: string): any[] {
-    const content: any[] = [
+  static createImplementationCommentADF(agentOutput: string, taskSummary?: string): ADFNode[] {
+    const content: ADFNode[] = [
       // Header with robot emoji and title
       {
         type: "heading",
@@ -204,8 +234,9 @@ export class JiraFormatter {
    *
    * @param assessment - Parsed clarity assessment object
    */
-  static createClarityAssessmentADF(assessment: any): any[] {
-    const content: any[] = [
+  static createClarityAssessmentADF(input: unknown): ADFNode[] {
+    const assessment = clarityAssessmentSchema.parse(input);
+    const content: ADFNode[] = [
       // Header
       {
         type: "heading",
@@ -301,8 +332,8 @@ export class JiraFormatter {
         ],
       });
 
-      const bulletList: any[] = [];
-      assessment.issues.forEach((issue: any) => {
+      const bulletList: ADFNode[] = [];
+      assessment.issues.forEach((issue) => {
         const severityEmoji =
           issue.severity === "critical" ? "🔴" : issue.severity === "major" ? "🟡" : "🔵";
         bulletList.push({
@@ -349,8 +380,8 @@ export class JiraFormatter {
         ],
       });
 
-      const orderedList: any[] = [];
-      assessment.recommendations.forEach((rec: string) => {
+      const orderedList: ADFNode[] = [];
+      assessment.recommendations.forEach((rec) => {
         orderedList.push({
           type: "listItem",
           content: [
@@ -404,7 +435,7 @@ export class JiraFormatter {
     }
 
     // Add success message for passing assessments
-    if (assessment.isImplementable && assessment.clarityScore >= 7) {
+    if (assessment.isImplementable && Number(assessment.clarityScore) >= 7) {
       content.push({
         type: "panel",
         attrs: { panelType: "success" },
@@ -474,8 +505,8 @@ export class JiraFormatter {
   static createIncompleteImplementationCommentADF(
     agentOutput: string,
     taskSummary?: string,
-  ): any[] {
-    const content: any[] = [
+  ): ADFNode[] {
+    const content: ADFNode[] = [
       // Header with warning emoji and title
       {
         type: "heading",
@@ -611,7 +642,7 @@ export class JiraFormatter {
    *
    * @param failureType - Whether the agent hit max turns or returned unparseable output
    */
-  static createAssessmentFailureADF(failureType: "max-turns" | "parse-error"): unknown[] {
+  static createAssessmentFailureADF(failureType: "max-turns" | "parse-error"): ADFNode[] {
     const isMaxTurns = failureType === "max-turns";
 
     return [
@@ -814,7 +845,7 @@ export class JiraFormatter {
    *
    * @param items - Text lines, one per bullet
    */
-  private static buildTextBulletList(items: string[]): any {
+  private static buildTextBulletList(items: string[]): ADFNode {
     return {
       type: "bulletList",
       content: items.map((item) => ({

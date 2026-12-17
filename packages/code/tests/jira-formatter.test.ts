@@ -10,8 +10,8 @@ describe("JiraFormatter - @devintern/code Comment Markers", () => {
 
     // Should have header with robot emoji
     expect(adf[0].type).toBe("heading");
-    expect(adf[0].content[0].type).toBe("emoji");
-    expect(adf[0].content[1].text).toContain("Implementation Completed by @devintern/code");
+    expect(adf[0].content?.[0].type).toBe("emoji");
+    expect(adf[0].content?.[1].text).toContain("Implementation Completed by @devintern/code");
 
     // Verify marker text is present (emoji is separate in ADF)
     const adfString = JSON.stringify(adf);
@@ -32,8 +32,8 @@ describe("JiraFormatter - @devintern/code Comment Markers", () => {
 
     // Should have header with robot emoji
     expect(adf[0].type).toBe("heading");
-    expect(adf[0].content[0].type).toBe("emoji");
-    expect(adf[0].content[1].text).toContain("Automated Task Feasibility Assessment");
+    expect(adf[0].content?.[0].type).toBe("emoji");
+    expect(adf[0].content?.[1].text).toContain("Automated Task Feasibility Assessment");
 
     // Verify marker text is present (emoji is separate in ADF)
     const adfString = JSON.stringify(adf);
@@ -49,8 +49,8 @@ describe("JiraFormatter - @devintern/code Comment Markers", () => {
 
     // Should have header with warning emoji
     expect(adf[0].type).toBe("heading");
-    expect(adf[0].content[0].type).toBe("emoji");
-    expect(adf[0].content[1].text).toContain("Implementation Incomplete");
+    expect(adf[0].content?.[0].type).toBe("emoji");
+    expect(adf[0].content?.[1].text).toContain("Implementation Incomplete");
 
     // Verify marker text is present (emoji is separate in ADF)
     const adfString = JSON.stringify(adf);
@@ -126,11 +126,11 @@ describe("JiraFormatter - @devintern/code Comment Markers", () => {
     const incompleteADF = JiraFormatter.createIncompleteImplementationCommentADF("test");
 
     // Each should have its unique header text for identification
-    expect(implementationADF[0].content[1].text).toBe(
+    expect(implementationADF[0].content?.[1].text).toBe(
       " Implementation Completed by @devintern/code",
     );
-    expect(assessmentADF[0].content[1].text).toBe(" Automated Task Feasibility Assessment");
-    expect(incompleteADF[0].content[1].text).toBe(" Implementation Incomplete");
+    expect(assessmentADF[0].content?.[1].text).toBe(" Automated Task Feasibility Assessment");
+    expect(incompleteADF[0].content?.[1].text).toBe(" Implementation Incomplete");
 
     // These text markers (without emoji) should be sufficient for filtering in getComments
     const implementationStr = JSON.stringify(implementationADF);

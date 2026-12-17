@@ -575,7 +575,6 @@
     "max-lines": 1
   },
   "packages/task-trackers/src/clients/azure-devops.ts": {
-    "complexity": 1,
     "max-lines": 1
   },
   "packages/task-trackers/src/clients/gitlab.ts": {
