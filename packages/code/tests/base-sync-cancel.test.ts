@@ -50,7 +50,7 @@ describe("base sync of a PR that closes mid-resolve", () => {
    * An acquirer over conflicting PRs whose resolver runs until it is aborted
    * (answering like the killed subprocess) or released.
    */
-  function make(options: { own?: number[]; team?: number[] }) {
+  function make(options: { own?: number[]; team?: number[]; admissionsBlocked?: () => boolean }) {
     const own = options.own ?? [];
     const team = options.team ?? [];
     for (const prNumber of own) workerState.recordAgentPr({ repo: REPO, prNumber });
@@ -67,6 +67,7 @@ describe("base sync of a PR that closes mid-resolve", () => {
       workerState,
       queue,
       runStore,
+      admissionsBlocked: options.admissionsBlocked,
       allowedRepos: [REPO],
       syncTeamPrsRepos: () => teamRepos,
       github: {
@@ -125,6 +126,25 @@ describe("base sync of a PR that closes mid-resolve", () => {
     expect(run?.outcomeClass).toBeUndefined();
     expect(warns.some((line) => line.includes("base sync failed"))).toBe(false);
   }
+
+  test("starts no base sync while admissions are blocked, then syncs afterwards", async () => {
+    let blocked = true;
+    const { acquirer, signals, release } = make({ own: [1], admissionsBlocked: () => blocked });
+    await acquirer.tick();
+    await acquirer.tick();
+    await acquirer.waitForBaseSyncs();
+
+    expect(signals.size).toBe(0);
+    expect(runStore.listRuns({ limit: 10 })).toEqual([]);
+    expect(queue.getBaseSyncEvent(eventId(1))).toMatchObject({ status: "pending", attempts: 0 });
+
+    blocked = false;
+    await acquirer.tick();
+    expect(signals.has(1)).toBe(true);
+    release.get(1)?.({ outcome: "resolved", message: "pushed" });
+    await acquirer.waitForBaseSyncs();
+    expect(queue.getBaseSyncEvent(eventId(1))?.status).toBe("completed");
+  });
 
   test("aborts the resolver and records neither a failure nor an attempt", async () => {
     const { acquirer, states, signals } = make({ own: [1] });

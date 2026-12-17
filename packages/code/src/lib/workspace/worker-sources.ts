@@ -109,6 +109,7 @@ export function buildInjectedTaskAcquirer(
         ...(task.agent ? { agentSelection: task.agent } : {}),
         // A cancellation request aborts this run's child from the acquirer.
         ...(options?.signal ? { signal: options.signal } : {}),
+        ...(options?.onNotAdmitted ? { onNotAdmitted: options.onNotAdmitted } : {}),
         // Persist the detached child pid for hard-kill startup recovery.
         onChildSpawn: (pid) => {
           if (!store.isClosed()) store.setChildPid(task.id, pid);
@@ -126,6 +127,7 @@ export function buildInjectedTaskAcquirer(
     maxConcurrency: () => deps.config.workspace.execution.maxConcurrency,
     maxConcurrencyPerRepo: () => deps.config.workspace.execution.maxConcurrencyPerRepo,
     isDraining: () => deps.supervisor?.isDraining() ?? false,
+    admissionsBlocked: () => deps.supervisor?.admissionsBlocked() ?? false,
     isPaused: isHarnessChainPaused,
     ownChainWait: (task) => queuedHarnessWait(deps.config, deps.workspaceDir, task),
     waitingHarness: (task) => {
