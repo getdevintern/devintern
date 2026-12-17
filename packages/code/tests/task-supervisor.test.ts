@@ -501,6 +501,20 @@ describe("TaskSupervisor", () => {
     expect(admitted).toBe("ran");
   });
 
+  test("admissionsBlocked follows hold, resume, and drain", async () => {
+    const supervisor = createTaskSupervisor({ maxConcurrency: 1, maxConcurrencyPerRepo: 1 });
+    expect(supervisor.admissionsBlocked()).toBe(false);
+    supervisor.holdAdmissions();
+    expect(supervisor.admissionsBlocked()).toBe(true);
+    expect(supervisor.isDraining()).toBe(false);
+    supervisor.resume();
+    expect(supervisor.admissionsBlocked()).toBe(false);
+    await supervisor.drain();
+    expect(supervisor.admissionsBlocked()).toBe(true);
+    supervisor.resume();
+    expect(supervisor.admissionsBlocked()).toBe(true);
+  });
+
   test("resume cannot lift a shutdown drain", async () => {
     const supervisor = createTaskSupervisor({ maxConcurrency: 1, maxConcurrencyPerRepo: 1 });
     await supervisor.drain();

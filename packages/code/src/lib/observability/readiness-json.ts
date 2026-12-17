@@ -24,6 +24,7 @@ import {
 } from "../account/worker-pilot";
 import { sampleTaskAddCommand } from "../init/worker-init-first-task";
 import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
+import { SIGN_IN_FOR_GITHUB_LEAD } from "./next-steps-text";
 import type { ReadinessCheck } from "./readiness";
 import type { WorkerPlan } from "./worker-plan";
 
@@ -243,6 +244,22 @@ export function signInStep(
       `Other methods: ${OTHER_LOGIN_METHODS}. ` +
       "A paid LICENSE_KEY in the workspace .env works instead",
     command: signInNoWaitCommand(workspaceDir, home, options.noRelay),
+  };
+}
+
+/**
+ * The sign-in step for a workspace whose entitlement needs no session (a paid
+ * LICENSE_KEY) but that still has to sign in with GitHub, which does.
+ */
+export function signInForGitHubStep(workspaceDir: string, home?: string): NextStep {
+  return {
+    id: "sign-in",
+    message:
+      `${SIGN_IN_FOR_GITHUB_LEAD}. The command prints a sign-in url for a person to open, a ` +
+      "confirmation code to enter if the page asks, and the --complete command to finish on this host. " +
+      `Other methods: ${OTHER_LOGIN_METHODS}. ` +
+      "To skip both sign-ins, set GITHUB_TOKEN instead",
+    command: signInNoWaitCommand(workspaceDir, home),
   };
 }
 

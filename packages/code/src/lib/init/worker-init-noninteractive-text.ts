@@ -78,7 +78,9 @@ function pendingConnectTargets(report: NonInteractiveInitReport): string[] {
 /** Closing line when only actions (steps for a person) remain. */
 function actionRequiredClosingLine(report: NonInteractiveInitReport): string {
   const actions = report.checks.filter((check) => check.status === "action");
-  const signIn = actions.some((check) => check.name === "entitlement");
+  const signIn =
+    actions.some((check) => check.name === "entitlement") ||
+    report.nextSteps.some((step) => step.id === "sign-in");
   const targets = pendingConnectTargets(report);
   if (targets.length > 0) {
     return (

@@ -127,6 +127,11 @@ export interface TaskSupervisor {
    * settling their durable rows as failures while the process is exiting.
    */
   isDraining(): boolean;
+  /**
+   * Whether new admissions are rejected right now: an admission hold or a
+   * shutdown drain. Durable sources check this before claiming work.
+   */
+  admissionsBlocked(): boolean;
   /** How many admitted jobs are currently running. */
   inFlightCount(): number;
   /**
@@ -601,6 +606,8 @@ export function createTaskSupervisor(
     isDraining(): boolean {
       return draining;
     },
+
+    admissionsBlocked,
 
     inFlightCount(): number {
       return running.size;

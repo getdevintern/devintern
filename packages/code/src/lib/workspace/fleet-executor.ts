@@ -393,6 +393,8 @@ export type FleetExecutorOptions = {
   callerReportsDeferral?: boolean;
   /** Why a run was deferred before its task subprocess could start. */
   onDeferred?: (reason: "claimed" | "no_agent") => void;
+  /** The supervisor rejected the run before it started (admission hold or drain). */
+  onNotAdmitted?: () => void;
   /** Called when routing picks no single repo, before the task is skipped. */
   onUnrouted?: (reason: "ambiguous" | "unrouted") => void;
   /**
@@ -921,7 +923,10 @@ export function createGatedFleetTaskExecutor(
           }),
       });
     } catch (error) {
-      if (error instanceof JobNotStartedError) return "deferred";
+      if (error instanceof JobNotStartedError) {
+        options.onNotAdmitted?.();
+        return "deferred";
+      }
       console.error(
         `❌ ${scope} ${taskKey} failed in repo "${repo.name}": ${(error as Error).message}`,
       );
