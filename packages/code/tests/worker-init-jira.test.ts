@@ -386,7 +386,7 @@ describe("worker init --non-interactive with Jira and no API token", () => {
   test("--no-relay accepts a stored OAuth connection", async () => {
     await connectStoredCredential();
     const report = await init(
-      {},
+      { GITHUB_TOKEN: "ghp_test" },
       { doctor: { ...doctorStubs(), probeCredentials: async () => {} } },
       { noRelay: true },
     );

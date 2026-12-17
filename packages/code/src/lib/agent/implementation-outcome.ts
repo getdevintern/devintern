@@ -75,7 +75,7 @@ function parseMarkerLine(line: string): ImplementationOutcome | undefined {
 }
 
 /** Mark each line as inside or outside a fenced code block. */
-function classifyLines(lines: string[]): boolean[] {
+export function classifyLines(lines: string[]): boolean[] {
   let fence: { marker: string; length: number } | undefined;
   return lines.map((line) => {
     const delimiter = line.match(/^\s{0,3}(`{3,}|~{3,})/);

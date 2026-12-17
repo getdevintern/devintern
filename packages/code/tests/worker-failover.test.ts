@@ -54,6 +54,49 @@ describe("runWithFailover", () => {
     expect(result).toBe("failed");
   });
 
+  test("records a limit a child hit after its agent finished, without re-running it", async () => {
+    const failover = await startWorkerFailover({
+      checkInstalled: false,
+      sandboxName: "none",
+      raw: "codex,grok",
+      log: () => {},
+    });
+
+    const seen: string[] = [];
+    const result = await runWithFailover(async (env) => {
+      seen.push(env.AGENT_HARNESS ?? "");
+      writeFileSync(env[USAGE_LIMIT_FILE_ENV]!, JSON.stringify({ untilMs: Date.now() + 60_000 }));
+      return 0;
+    });
+
+    expect(result).toBe("ok");
+    expect(seen).toEqual(["codex"]);
+    expect(failover.limitedUntil("codex")).toBeGreaterThan(Date.now());
+    expect(failover.activeName).toBe("grok");
+  });
+
+  test("a pinned child's limit after its agent finished is recorded too", async () => {
+    const failover = await startWorkerFailover({
+      checkInstalled: false,
+      sandboxName: "none",
+      raw: "codex,grok",
+      log: () => {},
+    });
+
+    const result = await runWithFailover(
+      async (env) => {
+        writeFileSync(env[USAGE_LIMIT_FILE_ENV]!, JSON.stringify({ untilMs: Date.now() + 60_000 }));
+        return 0;
+      },
+      {},
+      { harnessPin: "grok" },
+    );
+
+    expect(result).toBe("ok");
+    expect(failover.limitedUntil("grok")).toBeGreaterThan(Date.now());
+    expect(failover.activeName).toBe("codex");
+  });
+
   test("retries the same spawn on the next harness after exit 75", async () => {
     await startWorkerFailover({
       checkInstalled: false,

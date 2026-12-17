@@ -46,6 +46,8 @@ export interface WorkerInitReport {
   taskQuery: string | null;
   repo: { name: string; remote: string; added: boolean } | null;
   filesWritten: string[];
+  persisted?: boolean;
+  tokenSource?: "env" | "env-file" | "gh";
   warnings?: string[];
   /** `--remove-env-file`: the `--env-file` was deleted after a successful run. */
   envFileRemoved?: boolean;

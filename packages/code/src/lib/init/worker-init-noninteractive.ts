@@ -477,17 +477,28 @@ function completeSignInStep(
   };
 }
 
-/** Whether the run has only the optional GitHub CLI token warning left to offer. */
-function needsOptionalGithubTokenStep(
+/**
+ * A non-GitHub tracker still runs without the pull request token, so a `gh`
+ * token that was not saved comes with the same fix step a required credential
+ * failure uses, unless a failure or an earlier step already covers it.
+ */
+function optionalTokenStep(
   checks: readonly InitCheck[],
   steps: readonly InitNextStep[],
-  failed: boolean,
-): boolean {
-  return (
-    !failed &&
-    !steps.some((step) => step.id === "fix-credentials") &&
-    checks.some((check) => check.name === "github-token" && check.status === "warn")
-  );
+  command: string,
+): InitNextStep | null {
+  if (checks.some((check) => check.status === "fail")) return null;
+  if (steps.some((step) => step.id === "fix-credentials")) return null;
+  if (!checks.some((check) => check.name === "github-token" && check.status === "warn")) {
+    return null;
+  }
+  return {
+    id: "fix-credentials",
+    message:
+      "Optional: the GitHub CLI token was not saved. Add a GITHUB_TOKEN that can open pull " +
+      "requests to the workspace .env, or pass one with --env-file",
+    command,
+  };
 }
 
 function nextStepsFor(options: {
@@ -545,7 +556,9 @@ function nextStepsFor(options: {
     .filter(
       (check) => !(options.signIn && check.name === "entitlement" && check.status === "action"),
     )
-    .map((check) => asReadinessCheck(check, options.checkSteps?.get(check)));
+    .map((check) => asReadinessCheck(check, options.checkSteps?.get(check)))
+    // A restored run leaves no workspace for a sign-in to connect: the re-run asks again.
+    .filter((check) => options.persisted || check.nextStep?.id !== "github_authorize");
   const blockerSteps = blockerNextSteps(blockers, {
     workspaceDir,
     env: options.env,
@@ -567,18 +580,12 @@ function nextStepsFor(options: {
       (step) => options.serviceUnavailable === undefined || step.id !== "fix-service",
     ),
   );
-  // A non-GitHub tracker still runs without the optional PR token, so the
-  // warning comes with the same fix step a required credential failure uses.
-  // A GitHub remote without a credential already has its own fix-credentials.
-  if (needsOptionalGithubTokenStep(options.checks, steps, failed)) {
-    steps.push({
-      id: "fix-credentials",
-      message:
-        "Optional: the GitHub CLI token was not saved. Add a GITHUB_TOKEN that can open pull " +
-        "requests to the workspace .env, or pass one with --env-file",
-      command: initRerunCommand(args, ctx, { envFile: options.envFilePath ?? "<path>" }),
-    });
-  }
+  const tokenStep = optionalTokenStep(
+    options.checks,
+    steps,
+    initRerunCommand(args, ctx, { envFile: options.envFilePath ?? "<path>" }),
+  );
+  if (tokenStep) steps.push(tokenStep);
   // Warn-only, so not a blocker above: a label the query names is missing.
   const missingLabel = options.checks.find(
     (check) => check.name === QUERY_LABELS_CHECK && check.status === "warn",

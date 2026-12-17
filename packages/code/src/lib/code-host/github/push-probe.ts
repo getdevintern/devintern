@@ -90,10 +90,16 @@ export function classifyPushProbe(
 export async function probePushAccess(options: {
   cwd: string;
   timeoutMs?: number;
+  /** Extra environment for git, e.g. the credentials of the runs that will push. */
+  env?: NodeJS.ProcessEnv;
 }): Promise<PushProbeResult> {
   const result = await Utils.executeGitCommand(
     ["push", "--dry-run", "origin", `HEAD:refs/heads/${PROBE_REF}`],
-    { cwd: options.cwd, timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS },
+    {
+      cwd: options.cwd,
+      timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+      ...(options.env ? { env: options.env } : {}),
+    },
   );
   return classifyPushProbe(result.success, result.output, result.error);
 }

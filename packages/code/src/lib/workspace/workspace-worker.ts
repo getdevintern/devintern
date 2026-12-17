@@ -433,7 +433,7 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
   const pickupGate = startWorkspacePickupGate(config, workspaceDir);
   await startWorktreeMaintenance(runtime, config, repoManager);
   if (!isAutomationsOnly(config)) {
-    await warnOnPushAuthIssues(config, repoManager);
+    await warnOnPushAuthIssues(config, workspaceDir, repoManager);
     // Runs in the background: CI-read permission problems are warnings only.
     void warnOnCiPermissionIssues(config, workspaceDir);
   }
