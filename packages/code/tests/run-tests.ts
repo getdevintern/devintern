@@ -188,6 +188,8 @@ const ALLOWED_TEMP_LEFTOVERS = [
   /^devintern-prompts(?:-\d+)?$/,
   /^devintern-tasks(?:-\d+)?$/,
   /^node-compile-cache$/,
+  // Created by the v8-compile-cache package in tools tests spawn (e.g. yarn 1).
+  /^v8-compile-cache(?:-\d+)?$/,
 ];
 const tempLeftovers = readdirSync(runTempRoot).sort();
 const unexpectedLeftovers = tempLeftovers.filter(
