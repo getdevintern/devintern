@@ -61,6 +61,9 @@ export class GitHubTokenError extends Error {
 
 /** The stored authorization no longer works; only connecting again helps. */
 export class GitHubReauthRequiredError extends Error {
+  /** Only the user can fix this by connecting again; it is not a DevIntern defect. */
+  readonly reportToErrorTracking = false;
+
   constructor(readonly team?: string) {
     super(
       "GitHub authorization expired or was revoked. Run " +

@@ -240,6 +240,20 @@ describe("refresh", () => {
     );
   });
 
+  test("a dead grant is the user's to fix and opts out of error tracking", async () => {
+    await saveGitHubOAuthCredential(credential({ expiresAt: 0 }), { workspaceDir });
+    const refreshTokens: GitHubTokenRefresh = async () => {
+      throw new GitHubTokenError(400, "bad_refresh_token");
+    };
+    // Both ways in: the refusal that marks the connection, and the stored mark.
+    for (const options of [{ workspaceDir, refreshTokens }, { workspaceDir }]) {
+      await expect(getGitHubAccessToken(options)).rejects.toMatchObject({
+        name: "GitHubReauthRequiredError",
+        reportToErrorTracking: false,
+      });
+    }
+  });
+
   test("a transient failure keeps a still-valid token and the connection", async () => {
     await saveGitHubOAuthCredential(credential({ expiresAt: Date.now() + 5 * MINUTE }), {
       workspaceDir,
