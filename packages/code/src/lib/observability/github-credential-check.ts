@@ -18,13 +18,9 @@ import { resolveGitHubAuthForApi } from "../code-host/github/auth";
 import { githubOAuthSupport } from "../relay/github-oauth";
 import { loadRelayState, resolveRelayUrl } from "../relay/state";
 import type { WorkspaceConfig } from "../workspace/config";
-import {
-  buildRepoCredentialEnv,
-  gitHubSlugFromRemote,
-  parseEnvFile,
-  teamTrackerEnv,
-} from "../workspace/env";
+import { gitHubSlugFromRemote, parseEnvFile, teamTrackerEnv } from "../workspace/env";
 import { fleetTaskArgs } from "../workspace/fleet-executor";
+import { gitHubRepoRunEnvs } from "../workspace/github-run-envs";
 import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 import { isAutomationsOnly } from "../workspace/worker-mode";
 import { polledSources } from "./polled-sources";
@@ -129,27 +125,26 @@ export async function repoAccessAwaitingSignIn(
 }
 
 /**
- * Environments that decide a GitHub credential: each GitHub repository and
- * Issues team, or the `[defaults]` Issues source when there is neither.
+ * Environments that decide a GitHub credential: the runs of each GitHub
+ * repository (with the env of every team that can route to it) and each Issues
+ * team, or the `[defaults]` Issues source (which does not read `[repos.env]`)
+ * when there are no teams.
  */
 function githubEnvs(
   config: WorkspaceConfig,
   workspaceDir: string,
   processEnv: Env,
 ): (Env & { DEVINTERN_WORKSPACE_REPO?: string })[] {
-  const envs: (Env & { DEVINTERN_WORKSPACE_REPO?: string })[] = config.repos
-    .filter((repo) => repo.env.GITHUB_REPO ?? gitHubSlugFromRemote(repo.remote))
-    .map((repo) => ({
-      ...processEnv,
-      ...buildRepoCredentialEnv(repo, workspaceDir),
-      DEVINTERN_WORKSPACE_DIR: workspaceDir,
-      DEVINTERN_WORKSPACE_REPO: repo.name,
-    }));
+  const envs: (Env & { DEVINTERN_WORKSPACE_REPO?: string })[] = gitHubRepoRunEnvs(
+    config,
+    workspaceDir,
+    processEnv,
+  );
   for (const team of config.teams) {
     if (team.tracker !== "github") continue;
     envs.push({ ...processEnv, ...teamTrackerEnv(team, workspaceDir) });
   }
-  if (envs.length === 0) {
+  if (config.teams.length === 0) {
     const issues = polledSources(config, workspaceDir, processEnv).filter(
       (source) => source.tracker === "github",
     );

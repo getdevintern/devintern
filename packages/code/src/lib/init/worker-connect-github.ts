@@ -9,9 +9,11 @@ import { explicitGitHubToken } from "@devintern/task-trackers";
 import { resolveAccessToken } from "../relay/connect";
 import type { ConnectOutcome, WorkspaceRelayConnectDeps } from "../relay/connect";
 import { connectGitHubSignIn, hasPendingGitHubSignIn } from "../relay/github-connect";
+import { polledSources } from "../observability/polled-sources";
 import { loadPendingGitHubPairing } from "../relay/github-pairing";
 import type { WorkspaceConfig } from "../workspace/config";
-import { buildRepoCredentialEnv, buildTeamEnv, gitHubSlugFromRemote } from "../workspace/env";
+import { buildTeamEnv, gitHubSlugFromRemote } from "../workspace/env";
+import { gitHubRepoRunEnvs } from "../workspace/github-run-envs";
 
 /** What the command line adds to a `connect github` run. */
 export interface GitHubConnectFlags {
@@ -30,26 +32,31 @@ export interface GitHubSignInDeps {
 
 /**
  * Whether a `GITHUB_TOKEN` is configured for everything the workspace (or the
- * selected team) does on GitHub. A repository or GitHub Issues team without
- * one still needs the sign-in.
+ * selected team) does on GitHub, resolved from the envs its runs get, team
+ * layers included. A repository run, GitHub Issues team, or `[defaults]` GitHub
+ * Issues poller without one still needs the sign-in.
  */
 export function githubTokenConfigured(
   config: WorkspaceConfig,
   workspaceDir: string,
   team?: string,
 ): boolean {
-  const selected = config.teams.filter((candidate) =>
-    team ? candidate.name === team : candidate.tracker === "github",
-  );
-  const envs: Array<Record<string, string | undefined>> = selected.map((candidate) => ({
-    ...process.env,
-    ...buildTeamEnv(candidate, workspaceDir),
-  }));
-  if (!team) {
-    for (const repo of config.repos) {
-      if (!(repo.env.GITHUB_REPO ?? gitHubSlugFromRemote(repo.remote))) continue;
-      envs.push({ ...process.env, ...buildRepoCredentialEnv(repo, workspaceDir) });
-    }
+  const selected = team ? config.teams.find((candidate) => candidate.name === team) : undefined;
+  const envs = gitHubRepoRunEnvs(config, workspaceDir, process.env, selected);
+  // GitHub Issues teams poll with their own env; a team without a GitHub
+  // repository has nothing else to read a token from.
+  const polling = selected
+    ? selected.tracker === "github" || envs.length === 0
+      ? [selected]
+      : []
+    : config.teams.filter((candidate) => candidate.tracker === "github");
+  for (const candidate of polling) {
+    envs.push({ ...process.env, ...buildTeamEnv(candidate, workspaceDir) });
+  }
+  // The `[defaults]` poller reads the workspace env, never `[repos.env]`.
+  if (!selected && config.teams.length === 0) {
+    const sources = polledSources(config, workspaceDir, process.env);
+    envs.push(...sources.filter((s) => s.tracker === "github").map((s) => s.env));
   }
   if (envs.length === 0) envs.push(process.env);
   return envs.every((env) => explicitGitHubToken(env) !== undefined);

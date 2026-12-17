@@ -332,6 +332,41 @@ repo = "api"
     expect(doc.credential).toEqual({ kind: "pat" });
   });
 
+  describe("a token only in a non-GitHub team's env_file", () => {
+    const withLinearTeams = (teams: Array<{ name: string; token?: string }>) => {
+      const entries = teams.map(({ name, token }) => {
+        writeFileSync(join(workspaceDir, `${name}.env`), token ? `GITHUB_TOKEN=${token}\n` : "");
+        return `
+[[teams]]
+name = "${name}"
+tracker = "linear"
+task_query = "q"
+repo = "api"
+env_file = "${name}.env"
+`;
+      });
+      const path = join(workspaceDir, "workspace.toml");
+      writeFileSync(path, `${readFileSync(path, "utf8")}${entries.join("")}`);
+    };
+
+    test.each([[[]], [["--team", "web"]]])("needs no sign-in (%j)", async (args: string[]) => {
+      withLinearTeams([{ name: "web", token: "ghp_team" }]);
+      const relay = mockRelay("supported");
+
+      expect(await connect(relay, args)).toBe(0);
+      expect(relay.actions).toEqual([]);
+      expect(logs.join("\n")).toContain("using the personal access token in GITHUB_TOKEN");
+    });
+
+    test("still signs in when another team on the repository has no token", async () => {
+      withLinearTeams([{ name: "web", token: "ghp_team" }, { name: "infra" }]);
+      const relay = mockRelay("supported");
+
+      expect(await connect(relay)).toBe(0);
+      expect(relay.actions).toContain("github-oauth-start");
+    });
+  });
+
   test("--pat skips the sign-in", async () => {
     const relay = mockRelay("supported");
 
@@ -1106,6 +1141,51 @@ open_pr = ${openPr}
       expect(credentialRow(rows)).toMatchObject({ status: "ok", detail: "pat (GITHUB_TOKEN)" });
     });
 
+    describe("with the token only in a non-GitHub team's env_file", () => {
+      const createPr = { defaults: 'worker_task_args = "--create-pr"' };
+      const team = (name: string, routing: string, token?: string) => {
+        writeFileSync(
+          join(workspaceDir, `${name}.env`),
+          `LINEAR_API_KEY=lin_x\n${token ? `GITHUB_TOKEN=${token}\n` : ""}`,
+          { mode: 0o600 },
+        );
+        return `
+[[teams]]
+name = "${name}"
+tracker = "linear"
+task_query = "q"
+env_file = "${name}.env"
+${routing}
+`;
+      };
+      const fixed = 'repo = "api"';
+
+      test("a fixed team's token satisfies --create-pr", async () => {
+        const rows = await doctor(ssh, {}, { ...createPr, extra: team("web", fixed, "ghp_team") });
+        expect(credentialRow(rows)).toMatchObject({ status: "ok", detail: "pat (GITHUB_TOKEN)" });
+      });
+
+      test("a routing team's token satisfies --create-pr", async () => {
+        const rows = await doctor(ssh, {}, { ...createPr, extra: team("web", "", "ghp_team") });
+        expect(credentialRow(rows)).toMatchObject({ status: "ok", detail: "pat (GITHUB_TOKEN)" });
+      });
+
+      test("a fixed team's token also covers an automation with open_pr", async () => {
+        const extra = team("web", fixed, "ghp_team") + automation(true);
+        const rows = await doctor(ssh, {}, { extra });
+        expect(credentialRow(rows)).toMatchObject({ status: "ok", detail: "pat (GITHUB_TOKEN)" });
+      });
+
+      test("another team on the repository without a token still requires the sign-in", async () => {
+        const extra = team("web", fixed, "ghp_team") + team("infra", fixed);
+        const rows = await doctor(ssh, {}, { ...createPr, extra });
+        expect(rows.filter((row) => row.id === "github-credential").map((r) => r.status)).toEqual([
+          "ok",
+          "action",
+        ]);
+      });
+    });
+
     test("--create-pr against a relay without sign-in gets no sign-in step", async () => {
       unpair();
       const rows = await doctor(
@@ -1477,5 +1557,71 @@ remote = "${remote}"
     expect(code).toBe(2);
     expect(doc).toMatchObject({ result: "action_required" });
     expect((doc.nextSteps as Array<{ id: string }>)[0]?.id).toBe("github_authorize");
+  });
+});
+
+describe("[defaults] GitHub Issues with a token only in [repos.env]", () => {
+  beforeEach(() => {
+    writeFileSync(
+      join(workspaceDir, "workspace.toml"),
+      `[defaults]
+tracker = "github"
+task_query = "is:open label:devintern"
+
+[[repos]]
+name = "api"
+remote = "git@github.com:acme/api.git"
+  [repos.env]
+  GITHUB_TOKEN = "ghp_repo"
+`,
+    );
+    writeFileSync(join(workspaceDir, ".env"), "TASK_TRACKER=github\nGITHUB_REPO=acme/api\n", {
+      mode: 0o600,
+    });
+  });
+
+  afterEach(() => {
+    // `connect` layers the workspace `.env` into the process environment.
+    delete process.env.TASK_TRACKER;
+    delete process.env.GITHUB_REPO;
+  });
+
+  test("connect github --no-wait starts the sign-in the poller needs", async () => {
+    const relay = mockRelay("supported");
+    const { code, doc } = await connectJson(relay, ["--no-wait"]);
+
+    expect(relay.actions).toEqual(["github-oauth-start"]);
+    expect(code).toBe(2);
+    expect(doc).toMatchObject({
+      result: "action_required",
+      authorization: { state: "pending", authorizeUrl: AUTHORIZE_URL },
+    });
+  });
+
+  test("a token in the workspace .env needs no sign-in", async () => {
+    writeFileSync(
+      join(workspaceDir, ".env"),
+      "TASK_TRACKER=github\nGITHUB_REPO=acme/api\nGITHUB_TOKEN=ghp_workspace\n",
+      { mode: 0o600 },
+    );
+    const relay = mockRelay("supported");
+    const { code, doc } = await connectJson(relay, ["--no-wait"]);
+
+    expect(code).toBe(0);
+    expect(doc.credential).toEqual({ kind: "pat" });
+    expect(relay.actions).toEqual([]);
+  });
+
+  test("doctor reports the poller's sign-in next to the repository token", async () => {
+    await saveGitHubOAuthCredential(
+      { version: 1, accessToken: "ghu_x", clientId: "Iv1.test", login: "octocat", userId: 1 },
+      { workspaceDir },
+    );
+
+    const rows = await githubCredentialChecks(
+      loadWorkspaceConfig(join(workspaceDir, "workspace.toml")),
+      { workspaceDir, processEnv: {}, offline: false, githubOAuthSupport: async () => "yes" },
+    );
+    expect(rows.map((row) => row.detail)).toEqual(["pat (GITHUB_TOKEN)", "oauth, login octocat"]);
   });
 });
