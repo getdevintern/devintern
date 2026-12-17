@@ -47,6 +47,9 @@ export function prNumberFromUrl(url: string | undefined): number | undefined {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
 }
 
+/** Machine-readable causes a PR could not be created, when one is known. */
+export type PrFailureCode = "github_not_configured";
+
 export interface PRResult {
   success: boolean;
   url?: string;
@@ -64,6 +67,8 @@ export interface PRResult {
   permanent?: boolean;
   /** The create request was never sent because {@link PRInfo.isCancelled} said so. */
   cancelled?: boolean;
+  /** Structured cause of a failure, so callers do not parse the English message. */
+  failureCode?: PrFailureCode;
 }
 
 /** Result of a create that {@link PRInfo.isCancelled} called off. */

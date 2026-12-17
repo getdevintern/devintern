@@ -93,12 +93,12 @@ export function isSecretLikePath(path: string): boolean {
 }
 
 /** `a, b, c (+N more)` for an outcome note. */
-function listPaths(paths: string[], max = 5): string {
+export function listPaths(paths: string[], max = 5): string {
   const shown = paths.slice(0, max).join(", ");
   return paths.length > max ? `${shown} (+${paths.length - max} more)` : shown;
 }
 
-function tail(text: string): string {
+export function tail(text: string): string {
   return text
     .trim()
     .split("\n")
@@ -108,7 +108,7 @@ function tail(text: string): string {
 }
 
 /** Result of {@link commitUnfinished}: what went into the WIP commit, or why it failed. */
-type WipCommit =
+export type WipCommit =
   | { committedPaths: string[]; withheld: string[]; message?: string }
   | { error: string };
 
@@ -116,10 +116,10 @@ type WipCommit =
  * Stage the worktree's real work, unstage secret-like paths, and commit the
  * rest as the WIP commit. Nothing is committed when only secrets changed.
  */
-async function commitUnfinished(
+export async function commitUnfinished(
   git: Git,
   cwd: string,
-  input: PreserveWorkInput,
+  input: Pick<PreserveWorkInput, "taskKey" | "runId">,
 ): Promise<WipCommit> {
   const staged = stageWorkTreeChanges(cwd);
   if (!staged.success) return { error: tail(staged.error ?? "staging failed") };

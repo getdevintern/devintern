@@ -25,7 +25,12 @@ import { randomUUID } from "crypto";
 
 import { Utils } from "../utils";
 import { withRepoGitLock } from "../utils/repo-git-lock";
-import { worktreeKeepReason } from "../utils/worktree-keep";
+import { hasUncommittedWork } from "../utils/git-stage";
+import {
+  clearWorktreeKept,
+  isPersistentBaseCheckout,
+  worktreeKeepReason,
+} from "../utils/worktree-keep";
 import type { RepoConfig } from "./config";
 import { reposDir, resolveWorkspaceDir, worktreesDir } from "./paths";
 import { buildRepoCredentialEnv } from "./env";
@@ -305,18 +310,77 @@ export class RepoManager {
    * automation can leave it on its own feature branch at an old commit;
    * without the reset the next automation would start from that stale head
    * instead of the default branch.
+   *
+   * A checkout marked as holding uncommitted work (a deferred or failed run
+   * that could not commit) is never reset: it is moved aside, still on its
+   * branch and still marked, and a fresh base checkout takes its place. The
+   * run that resumes the branch takes the work back from there. A checkout git
+   * refuses to move (initialized submodules, a locked worktree) stays where it
+   * is, untouched, and the next free sibling (`base-alt`, `base-alt-2`, ...)
+   * serves as the base checkout until someone removes it.
+   *
+   * @returns Absolute path of the checkout to use
    */
   async ensureBaseWorktree(repo: RepoConfig): Promise<string> {
     return this.withAdminLock(repo.name, async () => {
-      const path = this.baseWorktreePath(repo.name);
       const branch = await this.resolveDefaultBranch(repo);
-      if (!existsSync(path)) {
-        await this.addWorktreeUnlocked(repo.name, path, `origin/${branch}`);
+      for (let index = 0; ; index++) {
+        const path = this.baseWorktreeCandidate(repo.name, index);
+        if (!existsSync(path)) {
+          await this.addWorktreeUnlocked(repo.name, path, `origin/${branch}`);
+          return path;
+        }
+        const kept = await this.setAsideKeptWorktreeUnlocked(repo.name, path);
+        if (kept === "stuck") continue;
+        if (kept === "moved") {
+          await this.addWorktreeUnlocked(repo.name, path, `origin/${branch}`);
+        } else {
+          await this.syncBaseWorktreeUnlocked(path, branch);
+        }
         return path;
       }
-      await this.syncBaseWorktreeUnlocked(path, branch);
-      return path;
     });
+  }
+
+  private baseWorktreeCandidate(repoName: string, index: number): string {
+    const base = this.baseWorktreePath(repoName);
+    if (index === 0) return base;
+    return index === 1 ? `${base}-alt` : `${base}-alt-${index}`;
+  }
+
+  /**
+   * Move a marked worktree with uncommitted work out of `path`. A marker on a
+   * clean worktree is dropped instead: its commits live on their branch.
+   *
+   * @returns `free` when `path` can be synced in place, `moved` when the
+   *   worktree was moved away, `stuck` when it holds work and git refused the move
+   */
+  private async setAsideKeptWorktreeUnlocked(
+    repoName: string,
+    path: string,
+  ): Promise<"free" | "moved" | "stuck"> {
+    const reason = await worktreeKeepReason(path);
+    if (!reason) return "free";
+    const work = hasUncommittedWork(path);
+    if (work.success && !work.dirty) {
+      await clearWorktreeKept(path, "");
+      return "free";
+    }
+    const aside = join(
+      this.repoWorktreesDir(repoName),
+      `${BASE_WORKTREE_NAME}-kept-${Date.now()}-${randomUUID()}`,
+    );
+    const moved = await Utils.executeGitCommand(["worktree", "move", path, aside], {
+      cwd: this.bareClonePath(repoName),
+    });
+    if (!moved.success) {
+      console.warn(
+        `⚠️  [fleet] base worktree at ${path} holds unsaved work (${reason}) and could not be moved aside (${moved.error}); leaving it in place and using another checkout. Remove it by hand once the work is saved.`,
+      );
+      return "stuck";
+    }
+    console.warn(`⚠️  [fleet] base worktree holds unsaved work (${reason}); moved it to ${aside}`);
+    return "moved";
   }
 
   /**
@@ -461,8 +525,8 @@ export class RepoManager {
   /**
    * Remove leftover task worktrees older than the TTL.
    *
-   * Runs on worker start. The base and PR-job worktrees are never swept, nor
-   * is a worktree marked as holding unsaved work (`utils/worktree-keep.ts`).
+   * Runs on worker start. The base checkouts (including `base-alt` siblings)
+   * and the PR-job worktree are never swept, nor is a worktree marked as holding unsaved work (`utils/worktree-keep.ts`).
    *
    * @returns Paths that were removed.
    */
@@ -474,7 +538,7 @@ export class RepoManager {
     const cutoff = Date.now() - ttlDays * 24 * 60 * 60 * 1000;
     const removed: string[] = [];
     for (const entry of readdirSync(dir)) {
-      if (entry === BASE_WORKTREE_NAME || entry === PR_JOB_WORKTREE_NAME) {
+      if (isPersistentBaseCheckout(entry) || entry === PR_JOB_WORKTREE_NAME) {
         continue;
       }
       const path = join(dir, entry);

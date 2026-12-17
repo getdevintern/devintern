@@ -474,6 +474,16 @@ export function currentRunStep(): string | undefined {
   }
 }
 
+/** The branch recorded for the current run, if any. */
+export function currentRunBranch(): string | undefined {
+  if (currentStore === null || currentRunId === null) return undefined;
+  try {
+    return currentStore.getRun(currentRunId)?.branch;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The failure noted for the current run, if any. */
 export function pendingRunFailure(): RunFailure | undefined {
   return pendingFailure ?? undefined;

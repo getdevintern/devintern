@@ -48,6 +48,8 @@ import { createHarnessLogSink, harnessRoundLabel } from "../observability/harnes
 import { currentAgentRound, nextAgentRound } from "./agent-rounds";
 import type { AgentRounds } from "./agent-rounds";
 import { runTaskSteps } from "../task/step-runner";
+import { skipCompletedSteps } from "../task/skip-completed-steps";
+import { restoreDeliveryCheckpoint, withDeliveryCheckpoint } from "../task/delivery-checkpoint";
 import type { TaskStep, TaskStepResult } from "../task/step-runner";
 import type { ReviewFeedback, ReviewPriority } from "../../types/auto-review";
 import type { PipelineContext } from "../task/pipeline-registry";
@@ -375,7 +377,9 @@ async function commitImplementationChanges(state: DeliveryState): Promise<boolea
 
   // Only a run whose HEAD never moved can be plan-only. Plan language in the
   // transcript is otherwise just part of an ordinary completion report.
-  const planPath = noChanges && !headAdvanced ? detectPlanOnlyBehavior(state.output) : null;
+  // A resumed delivery ran no agent session: its output is the earlier report.
+  const planPath =
+    noChanges && !headAdvanced && !ctx.resumeFromStep ? detectPlanOnlyBehavior(state.output) : null;
   if (planPath && !ctx.isPlanRetry) {
     const output = await implementPlan(ctx, taskKey, taskSummary, planPath);
     if (output !== undefined) {
@@ -926,7 +930,11 @@ export function finalizeAgentRun(ctx: FinalizeContext): void {
     noChanges: false,
     briefing: new DeliveryBriefing(ctx.stdoutOutput, ctx.taskKey ? outputDir : undefined),
   };
-  runTaskSteps(deliverySteps(state), state)
+  restoreDeliveryCheckpoint(state, ctx.resumeCheckpoint);
+  const steps = skipCompletedSteps(deliverySteps(state), ctx.resumeFromStep, {
+    resultsRestored: ctx.resumeCheckpoint !== undefined,
+  });
+  runTaskSteps(withDeliveryCheckpoint(steps, ctx.taskKey ? outputDir : undefined, state), state)
     .then(async (result) => {
       if (
         result.kind === "halted" &&

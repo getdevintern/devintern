@@ -19,7 +19,6 @@ import { readAgentStartFailureStreak } from "../observability/agent-start-health
 import { flushAnalytics, trackInteractiveTaskRun } from "../observability/analytics";
 import { failureFromError, formatFailureCause } from "../state/run-outcome";
 import { currentRunStep, getActiveRunContext } from "../state/run-recorder";
-import { finishTaskRun } from "../state/task-run";
 import { resolveQueueDbPath } from "../state/webhook-queue";
 import {
   HARNESS_UNAVAILABLE_EXIT_CODE,
@@ -28,6 +27,7 @@ import {
   writeUsageLimitHint,
 } from "../worker/usage-limit-protocol";
 import { reportDevInternDefect } from "./defect-report";
+import { finishDeferredRun } from "./preserve-deferred-work";
 import { finishUnfinishedRun } from "./preserve-work";
 import { reportProcessingFailure, returnDeferredTaskToReady } from "./processing-failure";
 
@@ -52,7 +52,8 @@ export async function handleTaskFailure(error: unknown, attempt: TaskAttempt): P
   const options = runContext.options;
 
   if (error instanceof UsageLimitError) {
-    await finishTaskRun("deferred", error.message);
+    // Before anything else: the retry continues from the work saved here.
+    await finishDeferredRun(error.message);
     if (isWorkerChild()) {
       console.warn(`\n⏳ ${error.message}. Signaling worker to fail over.`);
       await returnDeferredTaskToReady();
@@ -94,12 +95,10 @@ export async function handleTaskFailure(error: unknown, attempt: TaskAttempt): P
         : 0) + 1;
     const maxAttempts = agentStartMaxAttempts();
     if (attempt >= maxAttempts) {
-      await finishTaskRun("failed", agentStartReason(error.message), {
-        failure: {
-          outcomeClass: "environment",
-          stage: AGENT_START_STAGE,
-          cause: formatFailureCause(error.message),
-        },
+      await finishDeferredRun(agentStartReason(error.message), {
+        outcomeClass: "environment",
+        stage: AGENT_START_STAGE,
+        cause: formatFailureCause(error.message),
       });
       console.error(
         `\n❌ ${error.message}. The agent CLI failed to start ${attempt} time(s) in a row; ` +
@@ -110,7 +109,7 @@ export async function handleTaskFailure(error: unknown, attempt: TaskAttempt): P
       }
       await flushAnalyticsAndExit(1);
     }
-    await finishTaskRun("deferred", agentStartReason(error.message));
+    await finishDeferredRun(agentStartReason(error.message));
     console.warn(
       `\n🛠️  ${error.message}. Start attempt ${attempt}/${maxAttempts}; ` +
         "signaling worker to try the next harness or retry later.",

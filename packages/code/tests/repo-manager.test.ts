@@ -317,6 +317,27 @@ describe("RepoManager", () => {
     expect(existsSync(base)).toBe(true);
   });
 
+  test("sweepStaleWorktrees never removes base-alt checkouts but sweeps base-kept ones", async () => {
+    await manager.ensureBareClone(repo);
+    const dir = manager.repoWorktreesDir(repo.name);
+    const add = (name: string): string => {
+      const path = join(dir, name);
+      execSync(`git worktree add --detach "${path}" origin/main`, {
+        cwd: manager.bareClonePath(repo.name),
+      });
+      return path;
+    };
+    const persistent = ["base-alt", "base-alt-2", "base-alt-13"].map(add);
+    const setAside = add("base-kept-1-abc");
+    writeFileSync(join(persistent[0]!, "wip.txt"), "running automation\n");
+    const oldTime = new Date(Date.now() - 60 * 24 * 60 * 60 * 1000);
+    for (const path of [...persistent, setAside]) utimesSync(path, oldTime, oldTime);
+
+    expect(await manager.sweepStaleWorktrees(repo.name, 7)).toEqual([setAside]);
+    for (const path of persistent) expect(existsSync(path)).toBe(true);
+    expect(existsSync(join(persistent[0]!, "wip.txt"))).toBe(true);
+  });
+
   test("sweepStaleWorktrees keeps a worktree marked as holding unsaved work", async () => {
     await manager.ensureBareClone(repo);
     await manager.ensureBaseWorktree(repo);

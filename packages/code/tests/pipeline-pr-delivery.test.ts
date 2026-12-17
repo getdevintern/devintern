@@ -84,10 +84,11 @@ function readRun(runId: number) {
   }
 }
 
-function readHint(): { status: string; reason?: string } {
+function readHint(): { status: string; reason?: string; prFailureCode?: string } {
   return JSON.parse(readFileSync(join(workDir, "outcome.json"), "utf8")) as {
     status: string;
     reason?: string;
+    prFailureCode?: string;
   };
 }
 
@@ -144,6 +145,30 @@ describe("settleImplementationRun with a PR delivery failure", () => {
     expect(workerMeta("PROJ-PERM")).toEqual({ failures: null, actioned: true });
     expect(getRetryState("PROJ-PERM")).toBeNull();
     expect(runContext.activeTaskContext).toBeNull();
+  });
+
+  test("a structured PR failure code is carried on the run outcome hint", async () => {
+    const runId = startRun("PROJ-CODE", {
+      message: "GitHub client not configured",
+      permanent: true,
+      failureCode: "github_not_configured",
+    });
+
+    await settleImplementationRun({
+      tracker: trackerStub(),
+      task: task as never,
+      workflowKey: "PROJ-CODE",
+      taskDir: workDir,
+      incomplete: false,
+      outcome: undefined,
+    });
+
+    expect(readRun(runId)?.status).toBe("failed");
+    expect(readHint()).toEqual({
+      status: "failed",
+      reason: `${PR_DELIVERY_FAILED_REASON_PREFIX}GitHub client not configured`,
+      prFailureCode: "github_not_configured",
+    });
   });
 
   test("retryable failure: run failed, prCreationFailure counted, ticket left unmarked", async () => {
