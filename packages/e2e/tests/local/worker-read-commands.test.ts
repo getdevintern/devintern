@@ -48,6 +48,8 @@ const AUTOMATION_ID = "e2e-read-parity";
  * Only inherently time-varying values belong here:
  * - `/api/overview` `generatedAt`: the wall-clock time the handler ran, so it
  *   differs between two calls by construction.
+ * - `/api/worker` `usage.checkedAt`: the wall-clock time the usage-limit state
+ *   was read, for the same reason.
  *
  * Every other route is compared byte-for-byte (after JSON parsing). Values
  * that change while the idle worker keeps logging (log entries, log source
@@ -56,6 +58,7 @@ const AUTOMATION_ID = "e2e-read-parity";
  */
 const TIME_VARYING_FIELDS: Record<string, string[]> = {
   "/api/overview": ["generatedAt"],
+  "/api/worker": ["usage.checkedAt"],
 };
 
 /**
@@ -99,7 +102,14 @@ function normalize(route: string, body: unknown, surface: "route" | "cli"): unkn
   }
   for (const field of fields) {
     expect(copy).toHaveProperty(field);
-    delete copy[field];
+    const keys = field.split(".");
+    const leaf = keys.pop()!;
+    // Copy each object on the way down, so the delete leaves `body` untouched.
+    let parent = copy;
+    for (const key of keys) {
+      parent = parent[key] = { ...(parent[key] as Record<string, unknown>) };
+    }
+    delete parent[leaf];
   }
   for (const field of routeOnly) {
     if (surface === "cli") {
