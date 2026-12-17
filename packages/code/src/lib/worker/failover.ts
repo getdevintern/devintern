@@ -37,9 +37,11 @@ import { HarnessFailover } from "../agent/harness-failover";
 import type { FailoverOutcome } from "../agent/harness-failover";
 import { HARNESS_CHAIN_ENV, resolveAgentModel } from "../agent/model";
 import { runHarnessChain } from "../agent/run-harness-chain";
-import { dropForeignHarnessCliPaths, pinnedHarnessChildEnv } from "../agent/selection";
+import { dropForeignHarnessCliPaths } from "../agent/selection";
 import { resetSandboxResolutionCache } from "../agent/sandbox";
 import type { WebhookQueue } from "../state/webhook-queue";
+import { runPinned } from "./failover-run";
+import type { CliFailoverResult } from "./failover-run";
 import { waitingRoute } from "./harness-route";
 import type { UsageLimitWaitOptions } from "./harness-route";
 import {
@@ -48,6 +50,7 @@ import {
   RATE_LIMIT_FALLBACK_MAX_MS,
   RATE_LIMIT_FALLBACK_MS,
   RATE_LIMIT_PERIOD_FLOOR_MS,
+  readReportedUsageLimit,
   readUsageLimitHint,
   TASK_SKIP_EXIT_CODE,
   USAGE_LIMIT_EXIT_CODE,
@@ -57,7 +60,8 @@ import {
 } from "./usage-limit-protocol";
 import type { UsageLimitHint } from "./usage-limit-protocol";
 
-export type CliFailoverResult = "ok" | "failed" | "deferred" | "skipped";
+export { cliResultToTaskResult, pinnedChildEnvWithHint } from "./failover-run";
+export type { CliFailoverResult } from "./failover-run";
 
 /** Why no harness in the chain can run ({@link WorkerFailover.exhaustionCause}). */
 export type HarnessExhaustionCause = "usage_limit" | "start_failure" | "mixed";
@@ -686,26 +690,7 @@ export async function runWithFailover(
   options: { harnessPin?: string; usageLimitWait?: UsageLimitWaitOptions } = {},
 ): Promise<CliFailoverResult> {
   const failover = getWorkerFailover();
-  if (options.harnessPin) {
-    const hintDir = mkdtempSync(join(tmpdir(), "devintern-usage-limit-"));
-    const hintPath = join(hintDir, "hint.json");
-    try {
-      const code = await spawnOnce(pinnedChildEnvWithHint(baseEnv, options.harnessPin, hintPath));
-      if (code === USAGE_LIMIT_EXIT_CODE) {
-        // Never re-spawn elsewhere, but record the window so later runs
-        // pinned to (or failing over onto) this harness wait for its reset.
-        failover?.recordLimit(options.harnessPin, readUsageLimitHint(hintPath));
-        return "deferred";
-      }
-      if (code === AUTOMATION_ACCESS_EXIT_CODE) return "deferred";
-      if (code === HARNESS_UNAVAILABLE_EXIT_CODE) return "deferred";
-      if (code === WORKTREE_BUSY_EXIT_CODE) return "deferred";
-      if (code === TASK_SKIP_EXIT_CODE) return "skipped";
-      return code === 0 ? "ok" : "failed";
-    } finally {
-      rmSync(hintDir, { recursive: true, force: true });
-    }
-  }
+  if (options.harnessPin) return runPinned(spawnOnce, baseEnv, options.harnessPin, failover);
   if (!failover) {
     const code = await spawnOnce(baseEnv);
     if (code === AUTOMATION_ACCESS_EXIT_CODE) return "deferred";
@@ -729,6 +714,10 @@ export async function runWithFailover(
     const hintPath = join(hintDir, "hint.json");
     try {
       const code = await spawnOnce(failover.childEnv(baseEnv, hintPath, route.waitingFor));
+      // A limit hit after the agent finished: the run went on without exiting 75.
+      const reported =
+        code === USAGE_LIMIT_EXIT_CODE ? undefined : readReportedUsageLimit(hintPath);
+      if (reported) route.usageLimit(harness, reported);
       if (code === AUTOMATION_ACCESS_EXIT_CODE) return "deferred";
       if (code === WORKTREE_BUSY_EXIT_CODE) return "deferred";
       if (code === TASK_SKIP_EXIT_CODE) return "skipped";
@@ -741,7 +730,7 @@ export async function runWithFailover(
         continue;
       }
       if (code !== USAGE_LIMIT_EXIT_CODE) {
-        if (code === 0) failover.recordSuccess(harness);
+        if (code === 0 && !reported) failover.recordSuccess(harness);
         return code === 0 ? "ok" : "failed";
       }
       const exhausted = route.usageLimit(harness, readUsageLimitHint(hintPath));
@@ -761,40 +750,4 @@ export async function runWithFailover(
     }
   }
   return "deferred";
-}
-
-/**
- * Child env for a run pinned to `harnessPin` that still reports its usage
- * limit: {@link pinnedHarnessChildEnv} (pinned `AGENT_HARNESS`, worker-child
- * marker so a limit exits 75) plus a hint file for the reset time. The
- * failover child-env overlay is deliberately not applied.
- *
- * @param base - Composed environment
- * @param harnessPin - Harness the job pinned
- * @param hintPath - File the child writes its usage-limit hint into
- */
-export function pinnedChildEnvWithHint(
-  base: Record<string, string | undefined>,
-  harnessPin: string,
-  hintPath: string,
-): Record<string, string | undefined> {
-  return { ...pinnedHarnessChildEnv(base, harnessPin), [USAGE_LIMIT_FILE_ENV]: hintPath };
-}
-
-/**
- * Map {@link runWithFailover} onto the poller's `TaskExecutionResult`
- * (`boolean | "deferred" | "skipped"`). The union is spelled out here rather
- * than imported so this module stays free of an import cycle with the acquirer.
- */
-export function cliResultToTaskResult(result: CliFailoverResult): boolean | "deferred" | "skipped" {
-  if (result === "ok") {
-    return true;
-  }
-  if (result === "deferred") {
-    return "deferred";
-  }
-  if (result === "skipped") {
-    return "skipped";
-  }
-  return false;
 }

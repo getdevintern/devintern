@@ -71,6 +71,8 @@ const { runEstimation } = await import("../src/lib/automation/estimation");
 const { runAgentHarnessForReview } = await import("../src/lib/webhook/agent-review");
 const { runAgentHarnessToFixGitHook } = await import("../src/lib/agent/git-hook-fixer");
 const { HarnessUnavailableError } = await import("../src/lib/agent/harness-startup");
+const { holdLimitedHarness, resetHeldUsageLimits } =
+  await import("../src/lib/agent/harness-limit-hold");
 
 afterAll(() => {
   mock.module("@devintern/agent-harness", () => ({ ...realHarness }));
@@ -320,6 +322,18 @@ describe("git hook fix", () => {
   test("rejects with UsageLimitError", async () => {
     exits(0, LIMIT);
     await expect(fix()).rejects.toBeInstanceOf(realHarness.UsageLimitError);
+  });
+
+  test("keeps the reset time of a harness held after it finished on its last quota", async () => {
+    holdLimitedHarness(harness, { limited: true, resetsAt: "5pm" });
+    script = () => {
+      throw new Error("must not spawn");
+    };
+    try {
+      await expect(fix()).rejects.toMatchObject({ resetHint: "5pm" });
+    } finally {
+      resetHeldUsageLimits();
+    }
   });
 
   test("returns false for spawn errors and rejections", async () => {

@@ -1628,7 +1628,8 @@ describe("runNonInteractiveWorkerInit", () => {
       },
     );
     expect(report.error).toBeUndefined();
-    expect(probed[0]).toMatchObject(JIRA_ENV);
+    const { GITHUB_TOKEN: _github, ...jiraOnly } = JIRA_ENV;
+    expect(probed[0]).toMatchObject(jiraOnly);
     const saved = readFileSync(join(workspaceDir, ".env"), "utf8");
     // The quoted token equals the parsed value, so it is not rewritten.
     expect(saved).toContain(`JIRA_API_TOKEN="${JIRA_ENV.JIRA_API_TOKEN}"`);

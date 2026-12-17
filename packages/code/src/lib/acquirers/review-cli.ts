@@ -21,6 +21,7 @@ import { harnessLogRunEnv } from "../observability/harness-logs";
 import { DASHBOARD_FEEDBACK_ENV, formatMentionArg } from "../review/mention-trigger";
 import type { DashboardFeedbackTrigger, MentionTrigger } from "../review/mention-trigger";
 import { jobMemoryLimitReason, jobMemorySpawn } from "../worker/job-cgroup";
+import { reportedPinnedRetryAt } from "../worker/pinned-usage-limit";
 import { stopProcessTree } from "../worker/process-group";
 import type { TaskExecutionResult } from "./task-polling";
 import { cliResultToTaskResult, harnessRunBlockedUntil, runWithFailover } from "../worker/failover";
@@ -357,6 +358,7 @@ async function runPinnedResolve(
         retryAt: usageLimitRetryAt(readUsageLimitHint(hintPath), Date.now()),
       };
     }
+    const retryAt = reportedPinnedRetryAt(hintPath, harnessPin);
     if (
       spawned.code === AUTOMATION_ACCESS_EXIT_CODE ||
       spawned.code === HARNESS_UNAVAILABLE_EXIT_CODE ||
@@ -366,7 +368,11 @@ async function runPinnedResolve(
         outcome: "deferred",
         message: "agent unavailable; retrying later",
         capacity: true,
+        ...(retryAt !== undefined ? { retryAt } : {}),
       };
+    }
+    if (spawned.result?.outcome === "deferred" && retryAt !== undefined) {
+      return { ...spawned.result, retryAt: Math.max(spawned.result.retryAt ?? 0, retryAt) };
     }
     return (
       spawned.result ?? {

@@ -445,8 +445,10 @@ export async function runAgentHarnessToFixGitHook(
     }
     if (exit.kind === "usage_limited") {
       // Re-read the whole output: the reset time can arrive after the line
-      // that first showed the limit.
-      const usage = detectUsageLimit(exit.stdout, exit.stderr);
+      // that first showed the limit. A held harness never spawned, so its
+      // reset time is only in `exit.usage`.
+      const full = detectUsageLimit(exit.stdout, exit.stderr);
+      const usage = full.limited && full.resetsAt ? full : exit.usage;
       throw new UsageLimitError(usage.resetsAt, usage.period);
     }
     if (exit.code !== 0) {
