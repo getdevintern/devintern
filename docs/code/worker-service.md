@@ -125,7 +125,7 @@ A hand-written launchd agent must set `DEVINTERN_SERVICE=1` in its `EnvironmentV
 
 ## Restarting after config changes
 
-When a save changes only settings that need a restart (see [Editing the config while running](./workspaces.md#editing-the-config-while-running)), the worker schedules a restart for when running jobs finish. It waits up to the same 3600s timeout as `devintern worker restart --when-idle`, and releases new work again if jobs are still running at the timeout.
+When a save changes only settings that need a restart (see [Editing the config while running](./workspaces.md#editing-the-config-while-running)), the worker schedules a restart for when running jobs finish. It waits up to the same 3600s timeout as `devintern worker restart --when-idle`, and releases new work again if jobs are still running at the timeout. If the timeout passes, it keeps watching and restarts the worker the next time it becomes idle. Reverting the setting, or turning off `restart_on_config_change`, cancels a scheduled restart even after the worker has accepted it.
 
 | Setting                             | Default | What it does                                                                                 |
 | ----------------------------------- | ------- | -------------------------------------------------------------------------------------------- |

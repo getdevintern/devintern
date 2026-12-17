@@ -20,6 +20,7 @@
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 
 import {
+  workspaceWorkerRestartCancelPath,
   workspaceWorkerRestartRequestPath,
   workspaceWorkerRestartStatusPath,
 } from "../workspace/paths";
@@ -49,6 +50,29 @@ export interface WorkerRestartRequest {
   timeoutMs: number;
   /** Why the restart was requested (e.g. a config change); shown in the status/dashboard. */
   reason?: string;
+  /**
+   * Config-triggered restarts keep watching after the idle timeout releases
+   * admissions and restart when the worker next becomes idle. The CLI leaves
+   * this false so `worker restart --when-idle --timeout` still ends at the
+   * timeout without a surprise restart later.
+   */
+  retryAfterTimeout?: boolean;
+}
+
+/** Cancellation marker for a request the worker already accepted. */
+export interface WorkerRestartCancel {
+  /** Id of the request being cancelled. */
+  id: string;
+  /** Pid the request named. */
+  pid: number;
+  /** Epoch ms when the cancellation was written. */
+  requestedAt: number;
+  /**
+   * The request was originally a CLI `worker restart --when-idle` wait that a
+   * config edit upgraded to retry after its timeout. Only the config follow-up
+   * is cancelled; the CLI's own idle wait must still run to completion.
+   */
+  followUpOnly?: boolean;
 }
 
 /** The running worker's answer to one request. */
@@ -67,6 +91,12 @@ export interface WorkerRestartStatus {
   timeoutAt: number;
   /** Why the restart was requested (copied from the request). */
   reason?: string;
+  /**
+   * Copied from the request: the worker will restart once idle even after the
+   * timeout released admissions. Lets a later config edit see that the restart
+   * is already armed instead of scheduling a duplicate.
+   */
+  retryAfterTimeout?: boolean;
   /** `released`: why the worker stopped waiting. */
   message?: string;
 }
@@ -95,6 +125,22 @@ function parseWorkerRestartRequest(raw: unknown): WorkerRestartRequest | null {
     requestedAt: value.requestedAt,
     timeoutMs: value.timeoutMs,
     ...(typeof value.reason === "string" ? { reason: value.reason } : {}),
+    ...(value.retryAfterTimeout === true ? { retryAfterTimeout: true } : {}),
+  };
+}
+
+/** Parse a cancellation marker read from disk; null when it is not one. */
+function parseWorkerRestartCancel(raw: unknown): WorkerRestartCancel | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const value = raw as Record<string, unknown>;
+  if (typeof value.id !== "string" || !value.id.trim()) return null;
+  if (typeof value.pid !== "number" || !Number.isInteger(value.pid) || value.pid <= 0) return null;
+  if (typeof value.requestedAt !== "number" || !Number.isFinite(value.requestedAt)) return null;
+  return {
+    id: value.id,
+    pid: value.pid,
+    requestedAt: value.requestedAt,
+    ...(value.followUpOnly === true ? { followUpOnly: true } : {}),
   };
 }
 
@@ -122,6 +168,7 @@ function parseWorkerRestartStatus(raw: unknown): WorkerRestartStatus | null {
     queued: value.queued,
     timeoutAt: value.timeoutAt as number,
     ...(typeof value.reason === "string" ? { reason: value.reason } : {}),
+    ...(value.retryAfterTimeout === true ? { retryAfterTimeout: true } : {}),
     ...(typeof value.message === "string" ? { message: value.message } : {}),
   };
 }
@@ -185,4 +232,28 @@ export function clearWorkerRestartRequest(workspaceDir: string): void {
 /** Delete the status file (the CLI removes it after reporting the outcome). */
 export function clearWorkerRestartStatus(workspaceDir: string): void {
   rmSync(workspaceWorkerRestartStatusPath(workspaceDir), { force: true });
+}
+
+/** Read the accepted-request cancellation marker, or null when it is absent or malformed. */
+export function readWorkerRestartCancel(workspaceDir: string): WorkerRestartCancel | null {
+  try {
+    return parseWorkerRestartCancel(
+      JSON.parse(readFileSync(workspaceWorkerRestartCancelPath(workspaceDir), "utf8")),
+    );
+  } catch {
+    return null;
+  }
+}
+
+/** Write an accepted-request cancellation marker (atomic). Returns false on write failure. */
+export function writeWorkerRestartCancel(
+  workspaceDir: string,
+  cancel: WorkerRestartCancel,
+): boolean {
+  return writeRecord(workspaceWorkerRestartCancelPath(workspaceDir), cancel);
+}
+
+/** Delete the cancellation marker once the watcher consumed it. */
+export function clearWorkerRestartCancel(workspaceDir: string): void {
+  rmSync(workspaceWorkerRestartCancelPath(workspaceDir), { force: true });
 }

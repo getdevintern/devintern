@@ -17,8 +17,10 @@ import { randomUUID } from "node:crypto";
 import {
   clearWorkerRestartRequest,
   DEFAULT_WORKER_RESTART_TIMEOUT_MS,
+  readWorkerRestartCancel,
   readWorkerRestartRequest,
   readWorkerRestartStatus,
+  writeWorkerRestartCancel,
   writeWorkerRestartRequest,
 } from "../worker/restart-request";
 import type { WorkerRestartRequest, WorkerRestartStatus } from "../worker/restart-request";
@@ -48,18 +50,11 @@ export interface ConfigRestartScheduler {
    */
   schedule(sections: readonly string[]): boolean;
   /**
-   * Cancel the request this scheduler wrote if the watcher has not consumed it
-   * yet (e.g. the config edit was reverted or the reload now applies).
+   * Cancel the request this scheduler wrote: removes it while still queued, or
+   * signals the watcher's accepted wait/follow-up to release its hold and stop
+   * (e.g. the config edit was reverted or the reload now applies).
    */
   cancelIfQueued(): boolean;
-}
-
-function isPendingStatus(status: WorkerRestartStatus | null, pid: number): boolean {
-  return (
-    status !== null &&
-    status.pid === pid &&
-    (status.state === "waiting" || status.state === "restarting")
-  );
 }
 
 /** Build the config-triggered restart scheduler for one workspace worker. */
@@ -77,59 +72,171 @@ export function createConfigRestartScheduler(
   const writeRequest = options.writeRequest ?? writeWorkerRestartRequest;
   const clearRequest = options.clearRequest ?? clearWorkerRestartRequest;
   let ownRequestId: string | null = null;
+  /** Original CLI request when schedule() upgraded one in place. */
+  let ownOriginalCliRequest: WorkerRestartRequest | null = null;
 
-  const isPending = (): boolean => {
-    if (options.isRestartPending?.()) return true;
-    if (isPendingStatus(readStatus(workspaceDir), pid)) return true;
-    const request = readRequest(workspaceDir);
-    return request !== null && request.pid === pid;
+  const logAlreadyPending = (label: string): void => {
+    log(
+      `🔄 [config] Restart-only settings changed (${label}); ` +
+        "a restart is already pending, so no new request was scheduled.",
+    );
+  };
+
+  const logScheduled = (label: string): void => {
+    log(
+      `🔄 [config] Restart-only settings changed (${label}); ` +
+        "restart scheduled once running jobs finish.",
+    );
+  };
+
+  const warnNotScheduled = (label: string): void => {
+    warn(
+      `⚠️  [config] Could not schedule a restart for restart-only settings (${label}); ` +
+        "restart the worker manually.",
+    );
+  };
+
+  const isStatusBeingCancelled = (status: WorkerRestartStatus): boolean => {
+    const cancel = readWorkerRestartCancel(workspaceDir);
+    return cancel !== null && cancel.pid === pid && cancel.id === status.id;
   };
 
   return {
     schedule(sections: readonly string[]): boolean {
       const label = sections.length > 0 ? sections.join(", ") : "startup-only settings";
-      if (isPending()) return false;
+      if (options.isRestartPending?.()) {
+        logAlreadyPending(label);
+        return false;
+      }
+      const existingRequest = readRequest(workspaceDir);
+      if (existingRequest !== null && existingRequest.pid === pid) {
+        if (existingRequest.retryAfterTimeout === true || existingRequest.id === ownRequestId) {
+          logAlreadyPending(label);
+          return false;
+        }
+        // A queued `worker restart --when-idle` request keeps its id (the CLI
+        // is watching it) but gains the config follow-up so a timeout does not
+        // silently drop this edit.
+        const upgraded: WorkerRestartRequest = {
+          ...existingRequest,
+          reason: existingRequest.reason
+            ? `${existingRequest.reason}; config change (${label})`
+            : `config change (${label})`,
+          retryAfterTimeout: true,
+        };
+        if (!writeRequest(workspaceDir, upgraded)) {
+          warnNotScheduled(label);
+          return false;
+        }
+        ownRequestId = upgraded.id;
+        ownOriginalCliRequest = existingRequest;
+        logScheduled(label);
+        return true;
+      }
+      const existingStatus = readStatus(workspaceDir);
+      if (
+        existingStatus !== null &&
+        existingStatus.pid === pid &&
+        !isStatusBeingCancelled(existingStatus)
+      ) {
+        const alreadyArmed =
+          existingStatus.state === "restarting" ||
+          ((existingStatus.state === "waiting" || existingStatus.state === "released") &&
+            existingStatus.retryAfterTimeout === true);
+        if (alreadyArmed) {
+          logAlreadyPending(label);
+          return false;
+        }
+        // A CLI wait without retryAfterTimeout may release at its timeout
+        // without restarting; queue this request alongside it instead of
+        // treating the wait as satisfying the config edit. The watcher leaves
+        // the request queued until its current wait finishes.
+      }
       // A leftover request for another pid is stale; replace it so only one
       // request exists in the workspace.
-      if (readRequest(workspaceDir) !== null) clearRequest(workspaceDir);
+      if (existingRequest !== null) clearRequest(workspaceDir);
       const request: WorkerRestartRequest = {
         id: randomUUID(),
         pid,
         requestedAt: now(),
         timeoutMs,
         reason: `config change (${label})`,
+        retryAfterTimeout: true,
       };
       if (!writeRequest(workspaceDir, request)) {
-        warn(
-          `⚠️  [config] Could not schedule a restart for restart-only settings (${label}); ` +
-            "restart the worker manually.",
-        );
+        warnNotScheduled(label);
         return false;
       }
       ownRequestId = request.id;
-      log(
-        `🔄 [config] Restart-only settings changed (${label}); ` +
-          "restart scheduled once running jobs finish.",
-      );
+      ownOriginalCliRequest = null;
+      logScheduled(label);
       return true;
     },
 
     cancelIfQueued(): boolean {
       if (ownRequestId === null) return false;
+      const id = ownRequestId;
+      const originalCliRequest = ownOriginalCliRequest;
       const request = readRequest(workspaceDir);
-      if (request?.id !== ownRequestId) {
-        // The watcher already consumed the request (or another request
-        // replaced it); never clear a request this scheduler does not own.
+      if (request?.id === id) {
+        if (originalCliRequest !== null) {
+          // Drop only the config follow-up from a queued CLI request; the
+          // operator's own restart request must survive the revert.
+          if (!writeRequest(workspaceDir, originalCliRequest)) {
+            warn(
+              "⚠️  [config] Could not cancel the scheduled restart; " +
+                "restart the worker manually if it still restarts.",
+            );
+            return false;
+          }
+        } else {
+          clearRequest(workspaceDir);
+        }
         ownRequestId = null;
-        return false;
+        ownOriginalCliRequest = null;
+        log(
+          "🔄 [config] Restart-only config change is no longer pending; " +
+            "cancelled the scheduled restart.",
+        );
+        return true;
       }
-      clearRequest(workspaceDir);
+      // The watcher consumed the request: signal an accepted wait (or a
+      // post-timeout follow-up) to release admissions and stop. Never cancel a
+      // request that already moved on to `restarting` or that we do not own.
+      const status = readStatus(workspaceDir);
+      if (
+        status !== null &&
+        status.pid === pid &&
+        status.id === id &&
+        (status.state === "waiting" || status.state === "released")
+      ) {
+        // While an upgraded CLI request is still in its own idle wait, only
+        // the config follow-up is cancelled; the CLI's wait keeps running.
+        const followUpOnly = originalCliRequest !== null && status.state === "waiting";
+        const written = writeWorkerRestartCancel(workspaceDir, {
+          id,
+          pid,
+          requestedAt: now(),
+          ...(followUpOnly ? { followUpOnly: true } : {}),
+        });
+        if (!written) {
+          warn(
+            "⚠️  [config] Could not cancel the scheduled restart; " +
+              "restart the worker manually if it still restarts.",
+          );
+          return false;
+        }
+        ownRequestId = null;
+        ownOriginalCliRequest = null;
+        log(
+          "🔄 [config] Restart-only config change is no longer pending; " +
+            "cancelled the scheduled restart.",
+        );
+        return true;
+      }
       ownRequestId = null;
-      log(
-        "🔄 [config] Restart-only config change is no longer pending; " +
-          "cancelled the scheduled restart.",
-      );
-      return true;
+      ownOriginalCliRequest = null;
+      return false;
     },
   };
 }

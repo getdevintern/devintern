@@ -5,6 +5,7 @@ import { join } from "node:path";
 
 import {
   clearWorkerRestartRequest,
+  readWorkerRestartCancel,
   readWorkerRestartRequest,
   writeWorkerRestartStatus,
 } from "../src/lib/worker/restart-request";
@@ -207,6 +208,7 @@ describe("startWorkerConfigReloader restart-only scheduling", () => {
       f.reloader.reload("second save");
       expect(readWorkerRestartRequest(f.dir)).toEqual(first);
       expect(f.logs.filter((line) => line.includes("restart scheduled"))).toHaveLength(1);
+      expect(f.logs.some((line) => line.includes("a restart is already pending"))).toBe(true);
     } finally {
       void f.runtime.stop();
     }
@@ -249,6 +251,33 @@ describe("startWorkerConfigReloader restart-only scheduling", () => {
       const outcome = f.write(BASE_TOML);
       expect(outcome.unchanged).toBe(true);
       expect(readWorkerRestartRequest(f.dir)).toBeNull();
+      expect(f.logs.some((line) => line.includes("cancelled the scheduled restart"))).toBe(true);
+    } finally {
+      void f.runtime.stop();
+    }
+  });
+
+  test("reverting the change after the watcher accepted it cancels the accepted wait", () => {
+    const f = fixture(BASE_TOML);
+    try {
+      f.write(BASE_TOML.replace('tracker = "markdown"', 'tracker = "jira"'));
+      const first = readWorkerRestartRequest(f.dir);
+      expect(first).not.toBeNull();
+      // The watcher consumed the request and wrote its waiting status.
+      clearWorkerRestartRequest(f.dir);
+      writeWorkerRestartStatus(f.dir, {
+        id: first!.id,
+        pid: 4242,
+        state: "waiting",
+        requestedAt: 1_000,
+        updatedAt: 1_000,
+        running: 1,
+        queued: 0,
+        timeoutAt: 3_601_000,
+      });
+      const outcome = f.write(BASE_TOML);
+      expect(outcome.unchanged).toBe(true);
+      expect(readWorkerRestartCancel(f.dir)).toMatchObject({ id: first!.id, pid: 4242 });
       expect(f.logs.some((line) => line.includes("cancelled the scheduled restart"))).toBe(true);
     } finally {
       void f.runtime.stop();

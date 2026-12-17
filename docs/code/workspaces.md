@@ -78,7 +78,7 @@ Keys not shown here are documented on the page for their feature:
 | `[[estimations]]`                                                                                        | [Story Points Estimation](./story-points-estimation.md#scheduled-estimation-with-the-worker) |
 | `[[error_monitors]]`                                                                                     | [Sentry Auto-fixes](./sentry-integration.md)                                       |
 | `[workspace].conflict_resolution*`, `auto_merge*`, `ci_failure_fix`; `[[repos]].sync_team_prs`, `auto_merge_team_prs`, `auto_merge_safe_paths`, `auto_merge_deny_paths`, `auto_merge_review_paths` | [PR Follow-up](./pr-follow-up.md) |
-| `[worker.schedule]`, `[worker].auto_update`, `[worker].restart_on_config_change`, `[workspace].dashboard_port` | [Worker Daemon](./worker.md)                                                       |
+| `[worker.schedule]`, `[worker].auto_update`, `[worker].restart_on_config_change`, `[workspace].dashboard_port` | [Worker Daemon](./worker-service.md)                                                |
 | `[dashboard].allowed_origins`, `tailscale_autodetect`                                                    | [Dashboard](./dashboard-access.md#allowed-origins)                                        |
 | `[dashboard.access]`                                                                                     | [Dashboard access levels](./dashboard-access.md)                                   |
 | `[reporting].auto_report`, `contact_email`                                                               | [Reporting Bugs](./reporting-bugs.md#automatic-defect-reports)                     |
@@ -254,6 +254,6 @@ Most settings apply on reload, including repos, routing rules, queries, team `re
 - `[dashboard]` `allowed_origins` and `tailscale_autodetect` (`[dashboard.access]` applies live)
 - `[workspace].mode`
 
-A reload that changes a restart-only setting is rejected as a whole while the running worker keeps its previous config. Once running jobs finish, the worker restarts itself on the new config. Set `[worker] restart_on_config_change = false` to keep the old behavior and restart manually. A reload with errors does not schedule a restart.
+A reload that changes a restart-only setting is rejected as a whole while the running worker keeps its previous config. Once running jobs finish, the worker restarts itself on the new config; if the idle timeout released the hold first, it restarts the next time the worker is idle. Reverting the setting or setting `[worker] restart_on_config_change = false` cancels the scheduled restart, even after the worker accepted it. Set `restart_on_config_change = false` to keep the old behavior and restart manually. A reload with errors does not schedule a restart.
 
 The `memory_high_percent`, `memory_max_percent`, and `memory_swap_max_percent` settings in `[workspace.execution]` are accepted on reload but change nothing yet: only `devintern worker service install` rewrites the systemd unit with the new values (see [Memory limits](./worker-service.md#memory-limits)). The per-job cap (`job_memory_max_percent`) is resolved when the worker starts, so restart the worker to change it.
