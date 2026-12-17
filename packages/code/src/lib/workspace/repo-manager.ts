@@ -19,8 +19,8 @@
  * default-branch resolution behave like a normal clone.
  */
 
-import { existsSync, mkdirSync, readdirSync, statSync } from "fs";
-import { join } from "path";
+import { existsSync, mkdirSync, readdirSync, realpathSync, statSync } from "fs";
+import { basename, dirname, join } from "path";
 import { randomUUID } from "crypto";
 
 import { Utils } from "../utils";
@@ -445,11 +445,31 @@ export class RepoManager {
    *
    * @param repo - Workspace repo the task routed to
    * @param taskKey - Task key; used in the directory name for debuggability
-   * @returns Absolute worktree path (unique per call).
+   * @param options.reusePath - Path of an earlier worktree of this task to
+   *   create this one at, when it is gone or holds nothing unsaved. Agent CLIs
+   *   scope their sessions to a directory, so resuming one needs the same path.
+   * @returns Absolute worktree path: `reusePath` when it could be taken, else unique per call.
    */
-  async createTaskWorktree(repo: RepoConfig, taskKey: string): Promise<string> {
+  async createTaskWorktree(
+    repo: RepoConfig,
+    taskKey: string,
+    options: { reusePath?: string } = {},
+  ): Promise<string> {
     return this.withAdminLock(repo.name, async () => {
       const branch = await this.resolveDefaultBranch(repo);
+      const reused = options.reusePath
+        ? await this.reuseTaskWorktreePathUnlocked(repo.name, taskKey, options.reusePath)
+        : undefined;
+      if (reused) {
+        try {
+          await this.addWorktreeUnlocked(repo.name, reused, `origin/${branch}`);
+          return reused;
+        } catch (error) {
+          console.warn(
+            `⚠️  [fleet] could not recreate the worktree at ${reused}; using a new path (${(error as Error).message})`,
+          );
+        }
+      }
       const path = join(
         this.repoWorktreesDir(repo.name),
         `${taskWorktreePrefix(taskKey)}-${Date.now()}-${randomUUID()}`,
@@ -457,6 +477,37 @@ export class RepoManager {
       await this.addWorktreeUnlocked(repo.name, path, `origin/${branch}`);
       return path;
     });
+  }
+
+  /**
+   * Free `requested` for a new worktree of `taskKey`.
+   *
+   * @returns The free path, or undefined when it is not a worktree path of this
+   *   task or what is there must stay (unsaved work, a detached HEAD)
+   */
+  private async reuseTaskWorktreePathUnlocked(
+    repoName: string,
+    taskKey: string,
+    requested: string,
+  ): Promise<string | undefined> {
+    const parent = this.repoWorktreesDir(repoName);
+    const name = basename(requested);
+    if (!name.startsWith(`${taskWorktreePrefix(taskKey)}-`) || !existsSync(parent)) return;
+    // A recorded path can outlive its workspace directory (moved or restored elsewhere).
+    if (!existsSync(dirname(requested))) return;
+    if (realpathSync(dirname(requested)) !== realpathSync(parent)) return;
+    const path = join(parent, name);
+    if (!existsSync(path)) return path;
+    if (await worktreeKeepReason(path)) return;
+    const work = hasUncommittedWork(path);
+    if (!work.success || work.dirty) return;
+    // Commits on a branch outlive the worktree; a detached HEAD's may not.
+    const head = await Utils.executeGitCommand(["symbolic-ref", "--quiet", "HEAD"], { cwd: path });
+    if (!head.success) return;
+    const removed = await Utils.executeGitCommand(["worktree", "remove", "--force", path], {
+      cwd: this.bareClonePath(repoName),
+    });
+    return removed.success ? path : undefined;
   }
 
   /**

@@ -52,6 +52,10 @@ import { resolveAgentEffort, resolveAgentModel } from "./model";
 import { agentSandboxPolicy, getSandbox } from "./sandbox";
 import { harnessSpawnEnv } from "./spawn";
 import type { VerifyConfig } from "./verify";
+import { runResumableSession } from "./session-resume";
+import type { AgentSessionTracker, SessionResumeRequest } from "./session-resume";
+import { parseRecordedAgentSession } from "../state/agent-session-record";
+import type { RecordedAgentSession } from "../state/agent-session-record";
 import { withImplementationSummary } from "./implementation-summary";
 import { willPostTicketComment } from "./run-delivery-summary-comment";
 import { trimAfterFinalReport } from "./implementation-outcome";
@@ -96,6 +100,8 @@ interface RunAgentHarnessOptions {
    * it (`summary` is its report) and was deferred during `step`.
    */
   resumeDelivery?: { step: string; summary: string; checkpoint?: DeliveryCheckpoint };
+  /** Agent session of a run a usage limit interrupted, for the implementation session to continue. */
+  resumeSession?: SessionResumeRequest;
 }
 
 /** Outcome reason of each way a session halts before delivery. */
@@ -136,11 +142,13 @@ function withSessionDefaults(input: RunAgentHarnessOptions) {
  * Run the main agent harness implementation session for a formatted task.
  *
  * @param input - Implementation run inputs
+ * @param sessionTracker - Session id bookkeeping, for a session that may be resumed later
  */
 export async function runAgentSession(
   input: RunAgentHarnessOptions,
   promptOverride?: string,
   label = "implementation",
+  sessionTracker?: AgentSessionTracker,
 ): Promise<AgentSessionResult> {
   const options = withSessionDefaults(input);
   const {
@@ -184,6 +192,7 @@ export async function runAgentSession(
     workingDir: process.cwd(),
     model: resolveAgentModel(harness.name),
     effort: resolveAgentEffort(),
+    ...sessionTracker?.runOptions(),
   });
   console.log(`🚀 Launching ${harness.displayName}...`);
   console.log(`   Command: ${executablePath} ${agentArgs.join(" ")}`);
@@ -234,6 +243,7 @@ export async function runAgentSession(
     },
     { harness, timeoutMinutes, echo: true },
   );
+  sessionTracker?.observe(exit);
 
   const {
     code,
@@ -557,8 +567,13 @@ async function haltOnOpenQuestions(halt: SessionHalt, stdout: string): Promise<b
  *
  * @param input - The implementation run inputs
  * @param startedAt - Epoch ms when the agent session started
+ * @param session - The agent CLI's session, when its id is known
  */
-function recordCompletedImplementation(input: RunAgentHarnessOptions, startedAt: number): void {
+function recordCompletedImplementation(
+  input: RunAgentHarnessOptions,
+  startedAt: number,
+  session: RecordedAgentSession | undefined,
+): void {
   const taskDir = input.taskKey ? join(resolveOutputDir(), input.taskKey.toLowerCase()) : undefined;
   if (!taskDir) return;
   const { incomplete, report, briefing } = readImplementationReport(taskDir, startedAt);
@@ -577,6 +592,7 @@ function recordCompletedImplementation(input: RunAgentHarnessOptions, startedAt:
       durationMs: Date.now() - startedAt,
       ...(report === undefined ? {} : { report }),
       ...(briefing === undefined ? {} : { briefing }),
+      ...(session === undefined ? {} : { session }),
     },
   });
 }
@@ -630,6 +646,7 @@ function recordHaltedImplementation(
   if (!taskDir || !hasRunStage("implementation")) return;
   const fresh = readImplementationReport(taskDir, startedAt);
   const recorded = recordedImplementation();
+  const session = parseRecordedAgentSession(latestRunStage("implementation")?.detail);
   // The briefing belongs to the report it was cut from.
   const { report: preservedReport, briefing } = fresh.report === undefined ? recorded : fresh;
   const reason = error instanceof Error ? error.message : String(error);
@@ -648,6 +665,7 @@ function recordHaltedImplementation(
       durationMs: recorded.durationMs ?? Date.now() - startedAt,
       ...(preservedReport === undefined ? {} : { report: preservedReport }),
       ...(briefing === undefined ? {} : { briefing }),
+      ...(session === undefined ? {} : { session }),
       deliveryError: reason,
     },
   });
@@ -695,13 +713,18 @@ export async function runAgentHarness(input: RunAgentHarnessOptions): Promise<st
   console.log(`🧩 Pipeline: ${describePipelineSelection(selection, configuredPipeline)}`);
 
   const implementationStartedAt = Date.now();
-  const session = input.resumeDelivery
-    ? await resumedSession(input, input.resumeDelivery)
-    : await runAgentSession(input);
+  const { result: session, session: agentSession } = input.resumeDelivery
+    ? { result: await resumedSession(input, input.resumeDelivery), session: undefined }
+    : await runResumableSession({
+        harness: input.harness,
+        resume: input.resumeSession,
+        startedAt: implementationStartedAt,
+        run: (tracker, prompt) => runAgentSession(input, prompt, "implementation", tracker),
+      });
   if (session.kind === "halted") return session.reason;
   // Persist the report before commit/verify/auto-review: an interruption in
   // any later phase must still leave resumable implementation state.
-  recordCompletedImplementation(input, implementationStartedAt);
+  recordCompletedImplementation(input, implementationStartedAt, agentSession);
   try {
     await new Promise<void>((resolve, reject) => {
       finalizeAgentRun({

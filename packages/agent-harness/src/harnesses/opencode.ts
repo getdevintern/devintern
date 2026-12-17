@@ -21,6 +21,10 @@
  * When the version cannot be determined the harness assumes v1 (the baseline),
  * so a probe failure degrades to today's behavior instead of breaking a run.
  *
+ * No `sessionResume`: `opencode run --session <id>` can continue a session, but
+ * a plain-text `run` does not print its session id (only `--format json` events
+ * carry it), so an unattended run has no id to resume with.
+ *
  * Modes:
  * - plan / readonly → `--agent plan` (built-in plan agent; edits denied)
  * - Never pass `--dangerously-skip-permissions` in constrained modes.
