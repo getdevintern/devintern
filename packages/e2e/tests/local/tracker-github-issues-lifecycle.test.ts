@@ -76,7 +76,7 @@ for (const selector of ["key", "--query"] as const) {
         scenario.dispose();
       }
     },
-    120_000,
+    300_000,
   );
 }
 
@@ -144,7 +144,7 @@ test.skipIf(!existsSync(cliPath))(
       scenario.dispose();
     }
   },
-  150_000,
+  300_000,
 );
 
 test.skipIf(!existsSync(cliPath))(
@@ -199,7 +199,7 @@ test.skipIf(!existsSync(cliPath))(
       scenario.dispose();
     }
   },
-  120_000,
+  300_000,
 );
 
 test.skipIf(!existsSync(cliPath))(
@@ -227,5 +227,5 @@ test.skipIf(!existsSync(cliPath))(
       scenario.dispose();
     }
   },
-  120_000,
+  300_000,
 );

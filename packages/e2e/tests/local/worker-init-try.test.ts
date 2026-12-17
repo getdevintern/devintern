@@ -21,7 +21,7 @@ import { cliPath } from "../../helpers/fixture-workspace";
 import { proxyEnvironment, startRecordingProxy } from "../../helpers/recording-proxy";
 import type { RecordingProxy } from "../../helpers/recording-proxy";
 import { agentModes, installFakeAgent } from "../../helpers/try-mode";
-import { checkedCommand } from "../../helpers/process";
+import { checkedCommand, AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
 import {
   STACK_TRACE_PATTERNS,
   WorkerInitFixture,
@@ -358,5 +358,5 @@ test.skipIf(!existsSync(cliPath))(
       expect(agentModes(invocations)).toEqual(["suggest"]);
       expect(readdirSync(tryDir(fixture)).length).toBe(3);
     }),
-  240_000,
+  AGENT_TEST_TIMEOUT_MS,
 );

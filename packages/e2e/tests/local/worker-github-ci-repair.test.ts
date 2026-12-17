@@ -13,7 +13,8 @@
  * Every scenario also asserts the product called no route the fake lacks.
  */
 
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
+import { afterEachCleanup } from "../../helpers/cleanup-hooks";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { GitHubOfflineWorker } from "../../helpers/github-offline-worker";
@@ -22,7 +23,7 @@ import { cliPath } from "../../helpers/fixture-workspace";
 const cliTest = test.skipIf(!existsSync(cliPath));
 
 const cleanups: Array<{ label: string; run: () => Promise<void> }> = [];
-afterEach(async () => {
+afterEachCleanup(async () => {
   const residue: string[] = [];
   for (const cleanup of cleanups.splice(0).reverse()) {
     try {
