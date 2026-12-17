@@ -221,6 +221,29 @@ test.skipIf(!builtCli)(
       ]) {
         expect(noToken.stdout).toContain(line);
       }
+      // A GitHub repository with no PR credential is an action, not ready:
+      // branches push, but pull requests cannot be opened.
+      const noTokenJson = await doctor(["--offline", "--json"], { GITHUB_TOKEN: "" });
+      expect(noTokenJson.exitCode).toBe(2);
+      const noTokenDocument = JSON.parse(noTokenJson.stdout) as {
+        result: string;
+        setup: string;
+        checks: Array<{ name: string; status: string; message: string }>;
+        nextSteps: Array<{ id: string; command: string }>;
+      };
+      expect(noTokenDocument.result).toBe("action_required");
+      expect(noTokenDocument.setup).toBe("action_required");
+      expect(noTokenDocument.checks).toContainEqual(
+        expect.objectContaining({
+          name: "repo",
+          status: "action",
+          message: expect.stringContaining("branches push, pull requests cannot be opened"),
+        }),
+      );
+      const fixCredentials = noTokenDocument.nextSteps.find(
+        (step) => step.id === "fix-credentials",
+      );
+      expect(fixCredentials?.command).toContain("--env-file");
       writeFileSync(configPath, original);
       writeFileSync(join(worker.workspaceDir, ".env"), `GITHUB_TOKEN=${fakeToken}\n`, {
         mode: 0o600,

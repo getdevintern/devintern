@@ -112,7 +112,7 @@ If the agent had already finished when the limit message appeared (it wrote its 
 
 A task run stopped by a usage limit is recorded as deferred, not failed. Its uncommitted changes are committed to the task branch as a `wip(<taskKey>)` commit and are not pushed. The retry, on the next agent or after the reset, continues on the same branch:
 
-- If the limit hit during implementation, the agent continues from the work already on the branch.
+- If the limit hit during implementation, the agent continues from the work already on the branch. With Claude Code and Codex, a retry on the same agent also continues the agent's own session, so it keeps what it had read and planned. If the session is gone, the task changed or got a new comment, or the original worktree path is not free, the retry starts a new session.
 - If implementation had finished (the limit hit in verification, a verification fix, or auto-review), the retry goes straight back to that step. A task whose description changed, or that got a new comment, in the meantime is implemented again.
 - If the branch's pull request was merged or closed while the task waited, the retry starts on a new branch.
 

@@ -125,9 +125,10 @@ export function saveGitHubAppRecord(
  * (`GITHUB_APP_ID` plus a private key path or base64 blob). Mirrors what
  * `GitHubAppAuth.fromEnvironment` accepts without reading key contents.
  */
-export function hasGitHubAppCredentials(): boolean {
+export function hasGitHubAppCredentials(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
   return Boolean(
-    process.env.GITHUB_APP_ID &&
-    (process.env.GITHUB_APP_PRIVATE_KEY_PATH || process.env.GITHUB_APP_PRIVATE_KEY_BASE64),
+    env.GITHUB_APP_ID && (env.GITHUB_APP_PRIVATE_KEY_PATH || env.GITHUB_APP_PRIVATE_KEY_BASE64),
   );
 }

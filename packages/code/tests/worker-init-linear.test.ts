@@ -81,7 +81,7 @@ function useRelay(mode: CapabilityMode): void {
 }
 
 /** The flags-mode `processEnv`, pointing at the mock relay. */
-const relayEnv = () => ({ WORKER_RELAY_URL: relay.url });
+const relayEnv = () => ({ WORKER_RELAY_URL: relay.url, GITHUB_TOKEN: "ghp_test" });
 
 /** `devintern init` for this checkout: the key lands in `env/<repo>.env` only. */
 async function saveCheckoutKey(): Promise<void> {
@@ -470,7 +470,7 @@ describe("worker init --non-interactive with Linear and no API key", () => {
       {
         cwd: repoDir,
         workspaceDir,
-        processEnv: {},
+        processEnv: { GITHUB_TOKEN: "ghp_test" },
         githubCliToken: () => null,
         checkServiceManager: async () => ({ available: true }),
         doctor: { ...doctorStubs(), probeCredentials: async () => {} },
@@ -623,7 +623,7 @@ describe("worker init --non-interactive with Linear and no API key", () => {
       {
         cwd: repoDir,
         workspaceDir,
-        processEnv: {},
+        processEnv: { GITHUB_TOKEN: "ghp_test" },
         probe: async () => {},
         githubCliToken: () => null,
         checkServiceManager: async () => ({ available: true }),

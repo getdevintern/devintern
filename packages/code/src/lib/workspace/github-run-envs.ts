@@ -15,7 +15,7 @@ function isGitHubRepo(repo: RepoConfig): boolean {
 }
 
 /** Whether an automation opens pull requests in `repo` without a team's task env. */
-function hasPullRequestAutomation(config: WorkspaceConfig, repo: RepoConfig): boolean {
+export function hasPullRequestAutomation(config: WorkspaceConfig, repo: RepoConfig): boolean {
   return config.automations.some(
     (automation) =>
       automation.enabled &&
@@ -43,6 +43,16 @@ function repoRunEnvs(
     );
   }
   return envs;
+}
+
+/** The run environments for one GitHub repository (see {@link gitHubRepoRunEnvs}). */
+export function gitHubRepoRunEnvsFor(
+  config: WorkspaceConfig,
+  repo: RepoConfig,
+  workspaceDir: string,
+  processEnv: Env,
+): Env[] {
+  return isGitHubRepo(repo) ? repoRunEnvs(config, repo, workspaceDir, processEnv) : [];
 }
 
 /**

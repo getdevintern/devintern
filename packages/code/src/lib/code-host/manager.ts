@@ -373,6 +373,7 @@ export class PRManager {
       return {
         success: false,
         permanent: true,
+        failureCode: "github_not_configured",
         message:
           "GitHub client not configured. Please set GITHUB_TOKEN or configure GitHub App (GITHUB_APP_ID + GITHUB_APP_PRIVATE_KEY_PATH).",
       };
