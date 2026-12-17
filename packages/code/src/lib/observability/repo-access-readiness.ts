@@ -7,9 +7,13 @@ import { GITHUB_CREDENTIAL_TEAM_ENV, resolveGitHubAuth } from "@devintern/task-t
 
 import type { RepoConfig, WorkspaceConfig } from "../workspace/config";
 import { WORKSPACE_TEAM_ENV, buildRepoCredentialEnv, gitHubSlugFromRemote } from "../workspace/env";
-import { repoRunEnvs } from "../workspace/github-run-envs";
+import { repoCloneEnvs } from "../workspace/github-run-envs";
 import { gitCredentialSources } from "../utils/git-credentials";
-import { repoAccessAwaitingSignIn } from "./github-credential-check";
+import {
+  missingGitHubPrCredentialCheck,
+  repoAccessAwaitingSignIn,
+  repoMissingPrCredential,
+} from "./github-credential-check";
 import { repoFailureHint } from "./github-token-readiness";
 import { withTimeout } from "./polled-sources";
 import type { ReadinessCheck } from "./readiness";
@@ -68,7 +72,7 @@ function repoProbes(
     github,
   );
   const probes = new Map<string, RepoProbe>();
-  for (const env of repoRunEnvs(config, repo, workspaceDir, processEnv)) {
+  for (const env of repoCloneEnvs(config, repo, workspaceDir, processEnv)) {
     const key = probeCredentialKey(env, github);
     const team = env[WORKSPACE_TEAM_ENV] || env[GITHUB_CREDENTIAL_TEAM_ENV];
     const probe = probes.get(key) ?? { env, runs: [], teams: [] };
@@ -146,13 +150,18 @@ export async function repositoryAccessChecks(ctx: {
   const checks: ReadinessCheck[] = [];
   for (const repo of config.repos) {
     const name = `[[repos]] "${repo.name}" (${repo.remote})`;
+    const missingPrCredential = repoMissingPrCredential(config, repo, workspaceDir, processEnv);
     if (offline) {
-      checks.push({
-        ...row,
-        status: "warn",
-        detail: `${name}: skipped (--offline)`,
-        hint: "Rerun `devintern worker doctor` without --offline to check repository access",
-      });
+      checks.push(
+        missingPrCredential
+          ? await missingGitHubPrCredentialCheck(name, "skipped (--offline)", ctx)
+          : {
+              ...row,
+              status: "warn",
+              detail: `${name}: skipped (--offline)`,
+              hint: "Rerun `devintern worker doctor` without --offline to check repository access",
+            },
+      );
       continue;
     }
     try {
@@ -171,15 +180,14 @@ export async function repositoryAccessChecks(ctx: {
         }
         // With several credentials, say whose runs this one breaks.
         const named = probes.length > 1 ? `${name}, ${probe.runs.join(", ")}` : name;
-        const failure = await repositoryFailureCheck(named, repo, probe, result, {
-          ...ctx,
-          githubOAuthSupport: ctx.githubOAuthSupport,
-        });
+        const failure = await repositoryFailureCheck(named, repo, probe, result, ctx);
         waits ||= failure.waits;
         failures.push(failure.check);
       }
       if (failures.length > 0) checks.push(...failures);
-      else checks.push({ ...row, status: "ok", detail: `${name}${detail ? `: ${detail}` : ""}` });
+      else if (missingPrCredential) {
+        checks.push(await missingGitHubPrCredentialCheck(name, detail ?? "", ctx));
+      } else checks.push({ ...row, status: "ok", detail: `${name}${detail ? `: ${detail}` : ""}` });
     } catch (error) {
       checks.push({
         ...row,

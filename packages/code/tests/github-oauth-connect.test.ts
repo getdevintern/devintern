@@ -909,19 +909,17 @@ describe("worker init --non-interactive with a non-GitHub tracker and --create-p
       expect(report.nextSteps.map((step) => step.id)).toContain("github_authorize");
     });
 
-    test(`${tracker}: sign-in available returns github_authorize without gh or --create-pr`, async () => {
+    test(`${tracker}: a worker that opens no pull requests needs no GitHub credential`, async () => {
       mkdirSync(home(), { recursive: true });
       writeFileSync(
         join(home(), "workspace.toml"),
         `[defaults]\ntracker = "${tracker}"\nworker_task_args = "--skip-clarity-check"\n`,
       );
 
-      const report = await init(tracker, { githubCliToken: () => null });
+      const report = await init(tracker);
 
-      expect(report.result).toBe("action_required");
-      expect(initExitCode(report.result)).toBe(2);
-      expect(report.persisted).toBe(true);
-      expect(report.nextSteps.map((step) => step.id)).toContain("github_authorize");
+      expect(report.result).toBe("success");
+      expect(report.nextSteps.map((step) => step.id)).not.toContain("github_authorize");
     });
 
     test(`${tracker}: paired workspace upgrades its GitHub warning to one authorize action`, async () => {
@@ -931,7 +929,7 @@ describe("worker init --non-interactive with a non-GitHub tracker and --create-p
         `[defaults]\ntracker = "${tracker}"\nworker_task_args = "--skip-clarity-check"\n`,
       );
 
-      const report = await init(tracker, { paired: true, githubCliToken: () => null });
+      const report = await init(tracker, { paired: true, githubCliToken: gh });
 
       expect(report.result).toBe("action_required");
       expect(report.nextSteps.map((step) => step.id)).toContain("github_authorize");
@@ -1170,17 +1168,17 @@ ${toml.extra ?? ""}
     const blockers = (rows: Awaited<ReturnType<typeof doctor>>) =>
       rows.filter((row) => row.status === "action" || row.status === "fail");
 
-    test("doctor stays ready against a relay that supports sign-in", async () => {
-      const rows = await doctor(
-        "git@github.com:acme/api.git",
-        {},
-        { defaults: 'worker_task_args = "--auto-commit"' },
-      );
-      expect(blockers(rows)).toEqual([]);
+    test("doctor asks for a GitHub credential against a relay that supports sign-in", async () => {
+      const rows = await doctor("git@github.com:acme/api.git");
+      expect(blockers(rows).map((row) => row.id)).toEqual(["repo"]);
+      const repo = rows.find((row) => row.id === "repo");
+      expect(repo?.status).toBe("action");
+      expect(repo?.detail).toContain("branches push, pull requests cannot be opened");
+      expect(repo?.nextStep?.id).toBe("github_authorize");
       expect(rows.find((row) => row.id === "github-credential")?.status).toBe("warn");
     });
 
-    test("service install is not refused", async () => {
+    test("service install waits for the GitHub credential", async () => {
       const home = join(workspaceDir, "home");
       mkdirSync(home);
       const report = await runServiceAction(
@@ -1197,19 +1195,16 @@ ${toml.extra ?? ""}
               stderr: "",
             }),
           },
-          collectReadiness: () =>
-            doctor(
-              "git@github.com:acme/api.git",
-              {},
-              { defaults: 'worker_task_args = "--auto-commit"' },
-            ),
+          collectReadiness: () => doctor("git@github.com:acme/api.git"),
           execPath: "/usr/local/bin/devintern",
           runtimePath: "/usr/local/bin/bun",
           environmentPath: "/usr/bin",
           waitForStart: async () => ({ state: "running", pid: process.pid }),
         },
       );
-      expect(report.result).toBe("running");
+      expect(report.result).toBe("action_required");
+      expect(report.error).toContain("worker would not start");
+      expect(report.nextSteps.map((step) => step.id)).toContain("github_authorize");
     });
 
     const ssh = "git@github.com:acme/api.git";
@@ -1244,6 +1239,7 @@ open_pr = ${openPr}
           { defaults: 'worker_task_args = "--auto-commit"', extra: automation(true) },
         );
         expect(credentialRow(rows)?.status).toBe("action");
+        expect(rows.find((row) => row.id === "repo")?.status).toBe("action");
       });
 
       test(`${label}: no --create-pr and no open_pr stays ready`, async () => {
@@ -1257,11 +1253,11 @@ open_pr = ${openPr}
       });
     }
 
-    test("polling only with the implicit default task args requires the sign-in", async () => {
+    test("polling only with the implicit task args still needs a GitHub PR credential", async () => {
       unpair();
       const rows = await doctor(ssh);
-      expect(credentialRow(rows)?.status).toBe("action");
-      expect(credentialRow(rows)?.nextStep?.id).toBe("github_authorize");
+      expect(blockers(rows).map((row) => row.id)).toEqual(["repo"]);
+      expect(credentialRow(rows)).toBeUndefined();
     });
 
     test("--create-pr=false does not require the sign-in", async () => {
@@ -1309,20 +1305,41 @@ ${routing}
       };
       const fixed = 'repo = "api"';
 
+      const repoRow = (rows: Awaited<ReturnType<typeof doctor>>) =>
+        rows.find((row) => row.id === "repo");
+
       test("a fixed team's token satisfies --create-pr", async () => {
         const rows = await doctor(ssh, {}, { ...createPr, extra: team("web", fixed, "ghp_team") });
         expect(credentialRow(rows)).toMatchObject({ status: "ok", detail: "pat (GITHUB_TOKEN)" });
+        expect(repoRow(rows)?.status).toBe("ok");
       });
 
       test("a routing team's token satisfies --create-pr", async () => {
         const rows = await doctor(ssh, {}, { ...createPr, extra: team("web", "", "ghp_team") });
         expect(credentialRow(rows)).toMatchObject({ status: "ok", detail: "pat (GITHUB_TOKEN)" });
+        expect(repoRow(rows)?.status).toBe("ok");
       });
 
       test("a fixed team's token also covers an automation with open_pr", async () => {
         const extra = team("web", fixed, "ghp_team") + automation(true);
         const rows = await doctor(ssh, {}, { extra });
         expect(credentialRow(rows)).toMatchObject({ status: "ok", detail: "pat (GITHUB_TOKEN)" });
+        expect(repoRow(rows)?.status).toBe("ok");
+      });
+
+      test("a team-scoped GitHub sign-in satisfies repository access", async () => {
+        await saveGitHubOAuthCredential(
+          {
+            version: 1,
+            accessToken: "ghu_team",
+            clientId: "Iv1.test",
+            login: "octocat",
+            userId: 1,
+          },
+          { workspaceDir, team: "web" },
+        );
+        const rows = await doctor(ssh, {}, { ...createPr, extra: team("web", fixed) });
+        expect(repoRow(rows)?.status).toBe("ok");
       });
 
       test("another team on the repository without a token still requires the sign-in", async () => {

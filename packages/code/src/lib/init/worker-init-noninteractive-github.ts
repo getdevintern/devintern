@@ -16,7 +16,7 @@ import type { FlagsRun } from "./worker-init-run";
  * no credential, or while a `gh` token was left unsaved in favor of the
  * sign-in.
  *
- * @param readiness - The doctor checks; nothing is added when they already ask for the sign-in
+ * @param readiness - The doctor checks; nothing is added when they already ask for a GitHub credential
  * @param rerun - The setup command to run again with a token
  */
 export function missingGitHubCredentialCheck(
@@ -27,8 +27,7 @@ export function missingGitHubCredentialCheck(
   const asked = readiness.some(
     (check) =>
       check.status === "action" &&
-      check.nextStep?.id === "github_authorize" &&
-      (check.id === "github-credential" || check.id === "credentials"),
+      (check.id === "repo" || check.nextStep?.id === "github_authorize"),
   );
   if (asked) return null;
   let config: WorkspaceConfig;

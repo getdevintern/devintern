@@ -16,7 +16,7 @@ export function readinessBlockers(
         text: `${check.label}: ${check.hint ? humanText(check.hint) : (check.detail ?? "see the check above")}`,
         action: check.status === "action",
         ...(check.status === "action" &&
-        (check.id === "credentials" || check.id === "github-credential")
+        (check.id === "credentials" || check.id === "github-credential" || check.id === "repo")
           ? { linear: true }
           : {}),
       }));

@@ -22,10 +22,17 @@ export interface PrStateFields {
 /**
  * `"merged"` or `"closed"` for a PR that is not open, otherwise `null`.
  *
+ * Throws when the state is unreadable (`unknown`, null, or missing): treating
+ * it as closed would answer a valid mention with a closed-PR reply instead of
+ * retrying the read. Callers let the error propagate as a transient failure.
+ *
  * @param pr - PR state fields
  */
 export function closedPrState(pr: PrStateFields): ClosedPrState | null {
   if (pr.state === "open") return null;
+  if (pr.state !== "closed") {
+    throw new Error(`GitHub returned an unreadable PR state: ${String(pr.state)}`);
+  }
   return pr.merged || pr.merged_at ? "merged" : "closed";
 }
 

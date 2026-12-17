@@ -81,7 +81,7 @@ function useRelay(mode: CapabilityMode): void {
 }
 
 /** The flags-mode `processEnv`, pointing at the mock relay. */
-const relayEnv = () => ({ WORKER_RELAY_URL: relay.url });
+const relayEnv = () => ({ WORKER_RELAY_URL: relay.url, GITHUB_TOKEN: "ghp_test" });
 
 /** `devintern init` for this checkout: the key lands in `env/<repo>.env` only. */
 async function saveCheckoutKey(): Promise<void> {
@@ -590,9 +590,8 @@ describe("worker init --non-interactive with Linear and no API key", () => {
       const { row, report: doctor } = await doctorReport();
       expect(row).toMatchObject({ status: "ok", detail: "linear ([defaults]): API key" });
       expect(doctor.nextSteps.map((s) => s.id)).not.toContain("linear_authorize");
-      // Only the GitHub remote's sign-in capability probe reached the relay's
-      // /v1/capabilities; nothing asked it about Linear OAuth.
-      expect(relay.requests).toEqual(["/v1/capabilities"]);
+      // Nothing asked the relay about OAuth.
+      expect(relay.requests).toEqual([]);
     },
   );
 
@@ -624,7 +623,7 @@ describe("worker init --non-interactive with Linear and no API key", () => {
       {
         cwd: repoDir,
         workspaceDir,
-        processEnv: {},
+        processEnv: { GITHUB_TOKEN: "ghp_test" },
         probe: async () => {},
         githubCliToken: () => null,
         checkServiceManager: async () => ({ available: true }),

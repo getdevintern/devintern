@@ -852,6 +852,7 @@ async function runFlagsChecks(run: FlagsRun): Promise<InitCheck[]> {
   // The credential probe above already ran; do not repeat it inside doctor.
   const doctorDeps: WorkerDoctorDeps = {
     ...(usesStoredAuth(plan) ? {} : { probeCredentials: async () => {} }),
+    ...(deps.githubOAuthSupport ? { githubOAuthSupport: deps.githubOAuthSupport } : {}),
     ...deps.doctor,
   };
   // The license step already checked the entitlement; report its verdict.

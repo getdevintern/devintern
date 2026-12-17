@@ -72,13 +72,12 @@ cliTest(
       expect(invocationCount(stubs.fallbackInvocations), diagnostics()).toBe(1);
 
       // The primary hit its limit after `prepare-branch` had already created
-      // the unsuffixed feature ref (nothing was pushed), so the failover retry
-      // is a fresh attempt and lands on the documented `-attempt-2` suffix.
-      // Assert against the branch the successful run recorded, which is the
+      // the feature branch, so the failover retry resumes that branch instead
+      // of cutting an `-attempt-2` next to it. Assert against the branch the successful run recorded, which is the
       // ref the daemon actually pushed.
       const expectedBranch = `feature/${task.task_key}`;
       const branch = succeeded[0]?.branch ?? "";
-      expect(branch, diagnostics()).toBe(`${expectedBranch}-attempt-2`);
+      expect(branch, diagnostics()).toBe(expectedBranch);
       expect(await worker.branchFile(branch, "src/greeting.ts")).toBe(
         'export const greeting = "Hello, world!";',
       );

@@ -648,6 +648,77 @@ describe("runAgentHarness git delivery", () => {
     expect(tracker.transitionStatus).toHaveBeenCalledWith("TASK-1", "In Review");
   });
 
+  describe("delivery resumed after a usage limit", () => {
+    const summary = "Implemented the parser before the limit hit.";
+
+    beforeEach(() => {
+      // The WIP commit is already on the branch: nothing left to commit.
+      commitResult = { success: false, message: "No changes to commit" };
+      inheritedCommitCount = 1;
+    });
+
+    test("starts at verify without running the implementation agent", async () => {
+      await runAgentHarness({
+        ...baseInput(),
+        createPr: true,
+        verify: {},
+        resumeDelivery: { step: "verify", summary },
+      });
+
+      expect(agentPrompts).toEqual([]);
+      expect(deliveryEvents).toEqual(["commit", "verify", "push"]);
+      const implementation = recordedStages.find((entry) => entry.stage === "implementation");
+      expect(implementation?.data).toMatchObject({
+        status: "succeeded",
+        detail: { report: summary },
+      });
+    });
+
+    test("a limit in auto-review does not repeat the verification that passed", async () => {
+      await runAgentHarness({
+        ...baseInput(),
+        createPr: true,
+        verify: {},
+        autoReview: true,
+        resumeDelivery: {
+          step: "auto-review",
+          summary,
+          checkpoint: { autoReviewOutcome: null, remainingWork: [] },
+        },
+      });
+
+      expect(agentPrompts).toEqual([]);
+      expect(verifyCalls).toBe(0);
+      expect(autoReviewCalls).toBe(1);
+      expect(deliveryEvents).toContain("push");
+    });
+
+    test("verification runs again when its earlier results were not saved", async () => {
+      await runAgentHarness({
+        ...baseInput(),
+        createPr: true,
+        verify: {},
+        autoReview: true,
+        resumeDelivery: { step: "auto-review", summary },
+      });
+
+      expect(verifyCalls).toBe(1);
+      expect(autoReviewCalls).toBe(1);
+    });
+
+    test("an unknown step re-runs every delivery step", async () => {
+      await runAgentHarness({
+        ...baseInput(),
+        createPr: true,
+        verify: {},
+        resumeDelivery: { step: "a-plugin-since-removed", summary },
+      });
+
+      expect(agentPrompts).toEqual([]);
+      expect(deliveryEvents).toEqual(["commit", "verify", "push"]);
+    });
+  });
+
   test("publishes commits the agent created on a fresh run", async () => {
     scenario.stdout = "The implementation is complete.";
     commitResult = { success: false, message: "No changes to commit" };

@@ -1,6 +1,7 @@
-import { existsSync, readFileSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import type { StackBase } from "../dependencies/gate";
 import { join } from "path";
+import type { DeliveryCheckpoint } from "../task/delivery-checkpoint";
 import {
   buildHarnessInvocation,
   buildPromptArgs,
@@ -90,6 +91,11 @@ interface RunAgentHarnessOptions {
   resumeBranch?: string;
   /** The PR this run is stacked on; delivery follows it if it merges mid-run. */
   stackBase?: StackBase;
+  /**
+   * Skip the implementation session and resume delivery: a prior run completed
+   * it (`summary` is its report) and was deferred during `step`.
+   */
+  resumeDelivery?: { step: string; summary: string; checkpoint?: DeliveryCheckpoint };
 }
 
 /** Outcome reason of each way a session halts before delivery. */
@@ -273,6 +279,44 @@ export async function runAgentSession(
       taskContent,
       stdoutOutput,
       projectSettings,
+    },
+  };
+}
+
+/**
+ * The session result of a delivery resumed after a usage limit: no agent runs,
+ * the prior run's report stands in for its output, and `HEAD` as checked out
+ * now is the baseline.
+ */
+async function resumedSession(
+  input: RunAgentHarnessOptions,
+  resume: NonNullable<RunAgentHarnessOptions["resumeDelivery"]>,
+): Promise<AgentSessionResult> {
+  const options = withSessionDefaults(input);
+  console.log(
+    `\n♻️  Implementation completed before the usage limit; resuming delivery at '${resume.step}'`,
+  );
+  if (options.enableGit && !options.gitAuthor) await primeAgentCommitIdentity(process.cwd());
+  if (options.taskKey) {
+    // Rewritten so the report counts as this run's (summary files are read by mtime).
+    const taskDir = join(resolveOutputDir(), options.taskKey.toLowerCase());
+    mkdirSync(taskDir, { recursive: true });
+    writeFileSync(join(taskDir, "implementation-summary.md"), resume.summary, "utf8");
+  }
+  return {
+    kind: "complete",
+    context: {
+      ...options,
+      resumeFromStep: resume.step,
+      resumeCheckpoint: resume.checkpoint,
+      headBeforeRun: await readHeadCommit(),
+      startedBranch: options.enableGit
+        ? ((await Utils.getCurrentBranch()) ?? undefined)
+        : undefined,
+      publishedBeforeRun: options.enableGit ? await readPublishedBranch() : undefined,
+      taskContent: readFileSync(options.taskFile, "utf8"),
+      stdoutOutput: resume.summary,
+      projectSettings: loadProjectSettings(),
     },
   };
 }
@@ -651,7 +695,9 @@ export async function runAgentHarness(input: RunAgentHarnessOptions): Promise<st
   console.log(`🧩 Pipeline: ${describePipelineSelection(selection, configuredPipeline)}`);
 
   const implementationStartedAt = Date.now();
-  const session = await runAgentSession(input);
+  const session = input.resumeDelivery
+    ? await resumedSession(input, input.resumeDelivery)
+    : await runAgentSession(input);
   if (session.kind === "halted") return session.reason;
   // Persist the report before commit/verify/auto-review: an interruption in
   // any later phase must still leave resumable implementation state.

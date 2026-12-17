@@ -22,9 +22,10 @@ import { parseEnvFile } from "../workspace/env";
 import { resolveWorkspaceDir, workspaceEnvPath } from "../workspace/paths";
 import { SAMPLE_MARKDOWN_STEM } from "./worker-init-first-task";
 import { foregroundRunBlocker, suggestTasks, writeTryTasks } from "./try-mode";
-import type { TryTask } from "./try-mode";
+import type { TryDeps, TryRunResult, TryTask } from "./try-mode";
 import { askYesNo } from "./worker-init-policy";
 import type { FlagsRun, PromptRun } from "./worker-init-run";
+import { originGitHubSlug } from "./worker-init-github-token";
 import { shellQuote } from "../account/worker-pilot";
 
 /** The command that resumes setup (keeps the answers saved so far). */
@@ -37,6 +38,26 @@ export const REAL_TRACKER_HINT =
 /** `devintern <task file> --create-pr`: run one try task yourself. */
 export function tryRunCommand(task: TryTask): string {
   return `devintern ${shellQuote(task.path)} --create-pr`;
+}
+
+/** GitHub's browser page for opening a PR from a pushed branch. */
+export function tryCompareUrl(slug: string, base: string, branch: string): string {
+  return `https://github.com/${slug}/compare/${base}...${branch}?expand=1`;
+}
+
+/** After a try run that pushed its branch but had no GitHub client to open the PR with. */
+function logMissingGithubClient(
+  log: (message: string) => void,
+  first: TryTask,
+  compareUrl?: string,
+): void {
+  log("\n⚠️  The branch was pushed, but there is no GitHub token to open the pull request with.");
+  if (compareUrl) {
+    log("   Open the pull request in your browser:");
+    log(`   ${compareUrl}`);
+  }
+  log(`   ${compareUrl ? "Or set" : "Set"} GITHUB_TOKEN and run again:`);
+  log(`   ${tryRunCommand(first)}`);
 }
 
 /** Ask which suggestion runs first; Enter picks the first. */
@@ -70,9 +91,14 @@ function applyWorkspaceEnv(): void {
  * checkout was on before when that is safe; otherwise record the run's branch
  * on the trial so the base-branch question skips it.
  */
-async function leaveRunBranch(run: PromptRun, preRunBranch: string | undefined): Promise<void> {
+async function leaveRunBranch(
+  run: PromptRun,
+  preRunBranch: string | undefined,
+): Promise<{ runBranch?: string; defaultBranch?: string }> {
   const { branch, defaultBranch } = await detectCheckoutBranches(run.cwd);
-  if (!branch || branch === preRunBranch || !run.trial) return;
+  if (!branch || branch === preRunBranch || !run.trial) {
+    return { runBranch: branch, defaultBranch };
+  }
   if (preRunBranch) {
     const status = await Utils.executeGitCommand(["status", "--porcelain"], { cwd: run.cwd });
     const clean = status.success && status.output.trim() === "";
@@ -83,10 +109,47 @@ async function leaveRunBranch(run: PromptRun, preRunBranch: string | undefined):
       // A run that stopped before creating its branch can leave the default branch checked out.
       const runBranch = branch === defaultBranch ? "" : `; the run's branch is ${branch}`;
       run.log(`   Back on ${preRunBranch}${runBranch}`);
-      return;
+      return { runBranch: branch, defaultBranch };
     }
   }
   run.trial.leftOn = { runBranch: branch, ...(preRunBranch ? { preRunBranch } : {}) };
+  return { runBranch: branch, defaultBranch };
+}
+
+/** Compare URL for a pushed try branch, or undefined when there is no GitHub remote. */
+async function tryBranchCompareUrl(
+  cwd: string,
+  branch: string,
+  base: string | undefined,
+): Promise<string | undefined> {
+  const slug = await originGitHubSlug(cwd);
+  return slug ? tryCompareUrl(slug, base ?? "main", branch) : undefined;
+}
+
+/** Run the chosen task in the foreground and report what it pushed/opened. */
+async function runTryForeground(
+  run: PromptRun,
+  first: TryTask,
+  runForeground: NonNullable<TryDeps["runForeground"]>,
+): Promise<{ code: number; missingGithubClient: boolean; compareUrl?: string }> {
+  const { branch: preRunBranch } = await detectCheckoutBranches(run.cwd);
+  let result: TryRunResult;
+  try {
+    const raw = await runForeground({ cwd: run.cwd, taskPath: first.path });
+    result = typeof raw === "number" ? { code: raw } : raw;
+  } catch (error) {
+    run.log(
+      `⚠️  Could not start the run: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    result = { code: 1 };
+  }
+  const { runBranch, defaultBranch } = await leaveRunBranch(run, preRunBranch);
+  const missingGithubClient = result.outcome?.prFailureCode === "github_not_configured";
+  const compareUrl =
+    missingGithubClient && runBranch && runBranch !== preRunBranch
+      ? await tryBranchCompareUrl(run.cwd, runBranch, defaultBranch ?? preRunBranch)
+      : undefined;
+  return { code: result.code, missingGithubClient, ...(compareUrl ? { compareUrl } : {}) };
 }
 
 /**
@@ -131,22 +194,21 @@ export async function tryStep(run: PromptRun): Promise<boolean> {
       taskKind: "try",
       tryMode: true,
     });
-    const { branch: preRunBranch } = await detectCheckoutBranches(run.cwd);
-    let code: number;
-    try {
-      code = await deps.runForeground({ cwd: run.cwd, taskPath: first.path });
-    } catch (error) {
-      log(`⚠️  Could not start the run: ${error instanceof Error ? error.message : String(error)}`);
-      code = 1;
-    }
-    await leaveRunBranch(run, preRunBranch);
-    if (code === 0) {
+    const runResult = await runTryForeground(run, first, deps.runForeground);
+    if (runResult.code === 0) {
       log("\n✅ The run finished; its result (pull request or branch, summary, caveats) is above.");
     } else {
-      log(`\n⚠️  The run ended with exit code ${code}; what it did is above.`);
-      log("   If it could not push or open a pull request (for example, no GitHub token), the");
-      log("   branch stays in this checkout: push it yourself, or set GITHUB_TOKEN and run again:");
-      log(`   ${tryRunCommand(first)}`);
+      log(`\n⚠️  The run ended with exit code ${runResult.code}; what it did is above.`);
+      if (!runResult.missingGithubClient) {
+        log("   If it could not push or open a pull request (for example, no GitHub token), the");
+        log(
+          "   branch stays in this checkout: push it yourself, or set GITHUB_TOKEN and run again:",
+        );
+        log(`   ${tryRunCommand(first)}`);
+      }
+    }
+    if (runResult.missingGithubClient) {
+      logMissingGithubClient(log, first, runResult.compareUrl);
     }
   }
 

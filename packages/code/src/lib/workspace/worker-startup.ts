@@ -16,7 +16,7 @@ import { harnessPinnedJobs } from "./config";
 import type { WorkspaceConfig } from "./config";
 import { applyWorkspaceProcessEnv } from "./env";
 import type { RepoManagerLike } from "./fleet-executor";
-import { repoRunEnvs } from "./github-run-envs";
+import { repoCloneEnvs } from "./github-run-envs";
 import { workspaceDbPath, workspaceRunNowPath } from "./paths";
 import { runGitEnv } from "./repo-manager";
 
@@ -61,7 +61,7 @@ export async function warnOnPushAuthIssues(
     }
     try {
       // As a run would: the credential may only be in a routing team's env.
-      const runEnvs = repoRunEnvs(config, repo, workspaceDir, process.env);
+      const runEnvs = repoCloneEnvs(config, repo, workspaceDir, process.env);
       const runEnv = runEnvs.find((env) => resolveGitHubAuth(env)) ?? runEnvs[0];
       const clonePath = await repoManager.ensureBareClone(repo, { runEnv });
       const env = runGitEnv({}, runEnv);

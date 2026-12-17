@@ -447,6 +447,25 @@ describe("run outcome hint protocol", () => {
     }
   });
 
+  test("carries a structured PR failure code and drops unknown ones", () => {
+    const path = join(dir, "pr-failure.json");
+    writeRunOutcomeHint(
+      {
+        status: "failed",
+        reason: "pushed but PR creation failed: missing",
+        prFailureCode: "github_not_configured",
+      },
+      { [RUN_OUTCOME_FILE_ENV]: path },
+    );
+    expect(readRunOutcomeHint(path)).toEqual({
+      status: "failed",
+      reason: "pushed but PR creation failed: missing",
+      prFailureCode: "github_not_configured",
+    });
+    writeFileSync(path, JSON.stringify({ status: "failed", prFailureCode: "something_else" }));
+    expect(readRunOutcomeHint(path)).toEqual({ status: "failed" });
+  });
+
   test("is a no-op without the env var and rejects malformed files", () => {
     writeRunOutcomeHint({ status: "succeeded" }, {});
     expect(readRunOutcomeHint(undefined)).toBeUndefined();

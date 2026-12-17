@@ -806,7 +806,7 @@ function seedGitHubRemoteWorkspace(fixture: WorkerInitFixture, slug = "e2e-org/f
       "[defaults]",
       'tracker = "markdown"',
       'task_query = "status=todo"',
-      'worker_task_args = "--skip-clarity-check"',
+      'worker_task_args = "--create-pr"',
       "",
       "[[repos]]",
       'name = "acme-app"',
