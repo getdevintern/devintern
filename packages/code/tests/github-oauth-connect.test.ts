@@ -821,10 +821,12 @@ describe("worker init --non-interactive with a non-GitHub tracker and --create-p
       signedIn?: boolean;
       /** Extra process environment, such as an explicit token. */
       env?: Record<string, string>;
-      /** Pass `--sign-in github`; the entitlement then asks for the sign-in. */
+      /** Pass `--sign-in github`; the entitlement then asks for the sign-in unless a LICENSE_KEY is set. */
       signIn?: boolean;
       /** The entitlement needs the DevIntern sign-in (no license, nobody signed in). */
       entitlementNeedsSignIn?: boolean;
+      /** Called whenever `--sign-in` starts a pending sign-in. */
+      onStartSignIn?: () => void;
       /** Save a paired relay state for the init workspace. */
       paired?: boolean;
       /** Makes the tracker query check fail, so the run restores what it wrote. */
@@ -865,14 +867,17 @@ describe("worker init --non-interactive with a non-GitHub tracker and --create-p
       {
         cwd: repoDir,
         processEnv: { ...env, ...options.env },
-        startSignIn: async () => ({
-          method: "github",
-          redirectTo: "https://login.test/callback",
-          url: "https://login.test/approve",
-          confirmationCode: "ABCD",
-          expiresAt: new Date(Date.now() + 600_000).toISOString(),
-          reused: false,
-        }),
+        startSignIn: async () => {
+          options.onStartSignIn?.();
+          return {
+            method: "github",
+            redirectTo: "https://login.test/callback",
+            url: "https://login.test/approve",
+            confirmationCode: "ABCD",
+            expiresAt: new Date(Date.now() + 600_000).toISOString(),
+            reused: false,
+          };
+        },
         githubCliToken: (options.githubCliToken ?? (() => null)) as () => null,
         signedIn: async () => options.signedIn ?? true,
         githubOAuthSupport: async () => options.relay ?? "yes",
@@ -887,7 +892,7 @@ describe("worker init --non-interactive with a non-GitHub tracker and --create-p
           probeCredentials: async () => {},
           checkRepoAccess: options.checkRepoAccess ?? (async () => ({ ok: true })),
           checkEntitlement: async () =>
-            options.signIn || options.entitlementNeedsSignIn
+            options.entitlementNeedsSignIn || (options.signIn && !options.env?.LICENSE_KEY)
               ? {
                   valid: false,
                   source: "none",
@@ -1097,6 +1102,46 @@ describe("worker init --non-interactive with a non-GitHub tracker and --create-p
       expect(text).toContain("Left for you: sign in, then connect GitHub");
       expect(text).toContain("Sign in to DevIntern first");
       expect(text).not.toContain("Sign in to begin your");
+    });
+
+    test(`${tracker}: a LICENSE_KEY with --sign-in starts the sign-in before github_authorize`, async () => {
+      let started = 0;
+      const report = await init(tracker, {
+        signedIn: false,
+        signIn: true,
+        env: { LICENSE_KEY: "CODE-TEST" },
+        githubCliToken: gh,
+        onStartSignIn: () => {
+          started += 1;
+        },
+      });
+
+      expect(started).toBe(1);
+      expect(report.result).toBe("action_required");
+      expect(report.tokenSource).toBeUndefined();
+      expect(savedEnv()).not.toContain("GITHUB_TOKEN=");
+      expect(report.signIn?.confirmationCode).toBe("ABCD");
+      expect(ids(report).slice(0, 2)).toEqual(["complete-sign-in", "github_authorize"]);
+      expect(ids(report)).not.toContain("sign-in");
+    });
+
+    test(`${tracker}: a signed-in LICENSE_KEY with --sign-in starts no sign-in before github_authorize`, async () => {
+      let started = 0;
+      const report = await init(tracker, {
+        signedIn: true,
+        signIn: true,
+        env: { LICENSE_KEY: "CODE-TEST" },
+        githubCliToken: gh,
+        onStartSignIn: () => {
+          started += 1;
+        },
+      });
+
+      expect(started).toBe(0);
+      expect(report.signIn).toBeUndefined();
+      expect(ids(report)).toContain("github_authorize");
+      expect(ids(report)).not.toContain("complete-sign-in");
+      expect(ids(report)).not.toContain("sign-in");
     });
 
     test(`${tracker}: an explicit GITHUB_TOKEN wins over the sign-in`, async () => {

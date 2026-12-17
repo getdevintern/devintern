@@ -54,6 +54,7 @@ import {
   relayStep,
   serviceStep,
 } from "./worker-init-activation";
+import { flagsSignInStep } from "./worker-init-flags-signin";
 import { readGitHubCliToken } from "./github-cli-token";
 import { pickReadyAgent } from "./worker-init-agent";
 import { flagsCredentialCheck, usesStoredAuth } from "./worker-init-credential-probe";
@@ -788,6 +789,7 @@ function noteRepo(run: FlagsRun): void {
 async function readinessStep(run: SetupRun): Promise<boolean> {
   if (run.input === "flags") {
     run.report.checks = await runFlagsChecks(run);
+    await flagsSignInStep(run);
     if (run.agentCheck) run.report.checks.push(run.agentCheck);
     if (run.signInCheck) run.report.checks.push(run.signInCheck);
     return true;
