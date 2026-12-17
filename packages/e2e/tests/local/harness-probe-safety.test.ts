@@ -1,8 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
   lstatSync,
+  lutimesSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -20,7 +22,7 @@ import {
   discoverHarnesses,
   probeHarnessInvocation,
 } from "../../helpers/harness-invocation";
-import { resolveProbeExecutable } from "../../helpers/harness-probe-safety";
+import { buildProbeEnvironment, resolveProbeExecutable } from "../../helpers/harness-probe-safety";
 
 const tempDirs: string[] = [];
 
@@ -222,6 +224,36 @@ test("probe runs the real CLI and its version check without invoking interpreter
   expect(existsSync(fake.installLog)).toBe(false);
 });
 
+test("probe environment shadows an interpreter shim beside the resolved CLI", () => {
+  const root = tempRoot();
+  const tools = join(root, "tools");
+  const real = join(root, "real");
+  mkdirSync(tools);
+  mkdirSync(real);
+  const invocationLog = join(root, "invocations.log");
+  const realNode = join(real, "node");
+  writeExecutable(
+    realNode,
+    ["#!/bin/sh", `printf '%s\\n' "$*" >> ${shellQuote(invocationLog)}`, "exit 0"].join("\n"),
+  );
+  const fake = createFakeMise(root, { node: realNode });
+  const mycli = join(tools, "mycli");
+  writeExecutable(mycli, "#!/usr/bin/env node\n// fake CLI\n");
+  // A mixed directory: the resolved CLI lives beside an interpreter shim.
+  symlinkSync(join(root, "bin", "mise"), join(tools, "node"));
+  const env = { ...fake.env, PATH: [tools, fake.env.PATH].join(delimiter) };
+
+  const resolved = resolveProbeExecutable("mycli", env);
+  expect(resolved).toBe(mycli);
+  const probeEnv = buildProbeEnvironment(root, resolved!, env);
+  const result = spawnSync(resolved!, ["--hello"], { env: probeEnv, encoding: "utf8" });
+
+  expect(result.status).toBe(0);
+  expect(readFileSync(invocationLog, "utf8")).toContain(mycli);
+  expect(readFileSync(invocationLog, "utf8")).toContain("--hello");
+  expect(existsSync(fake.installLog)).toBe(false);
+});
+
 test("cleanup removes only old owned probe directories and never fails the suite", () => {
   const root = tempRoot();
   const oldDir = join(root, "devintern-harness-probe-old");
@@ -240,6 +272,9 @@ test("cleanup removes only old owned probe directories and never fails the suite
   for (const path of [oldDir, unrelatedDir, symlinkTarget, oldFile]) {
     utimesSync(path, oldTime, oldTime);
   }
+  // Update the symlink's own mtime without following it, so removing the
+  // symlink guard would fail this test.
+  lutimesSync(oldSymlink, oldTime, oldTime);
 
   const removed = cleanupStaleHarnessProbeDirs({ root });
   expect(removed).toEqual([oldDir]);
@@ -250,4 +285,18 @@ test("cleanup removes only old owned probe directories and never fails the suite
   expect(lstatSync(oldSymlink).isSymbolicLink()).toBe(true);
   expect(existsSync(symlinkTarget)).toBe(true);
   expect(() => cleanupStaleHarnessProbeDirs({ root: join(root, "missing") })).not.toThrow();
+});
+
+test("cleanup keeps old probe directories owned by another user", () => {
+  if (typeof process.getuid !== "function") return;
+  const root = tempRoot();
+  const oldDir = join(root, "devintern-harness-probe-other-owner");
+  mkdirSync(oldDir);
+  const oldTime = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  utimesSync(oldDir, oldTime, oldTime);
+
+  const removed = cleanupStaleHarnessProbeDirs({ root, uid: process.getuid() + 1 });
+
+  expect(removed).toEqual([]);
+  expect(existsSync(oldDir)).toBe(true);
 });

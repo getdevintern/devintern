@@ -118,14 +118,22 @@ continues to cover the implementation, git, and pull-request lifecycle.
 Version-manager shims are resolved to the real installed executable under the
 developer's normal environment (`mise which <cmd>`) and that executable runs
 directly; an unresolved shim marks the harness not installed. The isolated
-probe environment drops shim directories from `PATH` and resolves a script
-CLI's `env` interpreter the same way, so an interpreter shim (such as `node`)
-cannot trigger an install either. Leftover `devintern-harness-probe-*`
+probe environment drops shim entries from `PATH`, including the resolved
+harness and interpreter directories, and resolves a script CLI's `env`
+interpreter the same way, so an interpreter shim (such as `node`) cannot
+trigger an install either. Leftover `devintern-harness-probe-*`
 directories older than an hour, owned by the current user and real directories
 (not symlinks) are removed when the suite starts; cleanup failures are ignored.
 `tests/local/harness-probe-safety.test.ts` covers shim resolution, missing
 tools, interpreter shebangs, and stale-directory cleanup with a fake `mise`
 and no network access.
+
+Measured on 2026-12-17 with mise 2026.11.8 and its mise-managed `claude`:
+a `claude-code` probe peaked at 556,832 KiB in its temporary directory with
+the old shim launch (it timed out while mise was still downloading claude
+2.1.351), and at 368 KiB after shim resolution. A `codex` probe still peaked
+at 116,392 KiB because Codex clones plugins into `.codex/.tmp/plugins-clone-*`;
+that clone is not suppressed in probes.
 
 ### Worker harness failover (usage limit)
 

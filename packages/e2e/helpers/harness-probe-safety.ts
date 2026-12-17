@@ -321,12 +321,12 @@ export function buildProbeEnvironment(
     ...(isAbsolute(executablePath) ? [dirname(executablePath)] : []),
     ...interpreterDirs(executablePath, env),
   ];
-  const safePath = sanitizeProbePath(root, base.PATH, env);
-  if (extraDirs.length > 0) {
-    base.PATH = [...new Set(extraDirs), safePath].join(delimiter);
-  } else {
-    base.PATH = safePath;
-  }
+  // Analyze the harness and interpreter directories with the same shim
+  // shadowing as PATH: the resolved CLI may live beside an interpreter shim
+  // (for example a mixed developer bin directory), and prepending that
+  // directory unsanitized would let its `node` shim trigger an install.
+  const pathEntries = [...new Set([...extraDirs, ...base.PATH.split(delimiter)])];
+  base.PATH = sanitizeProbePath(root, pathEntries.join(delimiter), env);
   Object.assign(base, MISE_NO_INSTALL_ENV);
   return base;
 }
