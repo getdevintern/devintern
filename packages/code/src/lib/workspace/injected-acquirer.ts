@@ -725,7 +725,6 @@ export class InjectedTaskAcquirer implements Acquirer {
         // under a durable consecutive-deferral budget so an unrecognized
         // harness failure cannot re-run the task every tick forever.
         // A run rejected by an admission hold costs no budget or backoff.
-        // A run rejected by an admission hold costs no budget or backoff.
         this.settleDeferred(task, notAdmitted);
       } else if (result === "interrupted") {
         // A graceful shutdown aborted this run's child, so its failure is an
