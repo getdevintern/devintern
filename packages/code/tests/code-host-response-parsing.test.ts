@@ -623,6 +623,37 @@ describe("GitLab", () => {
   });
 
   test.each([
+    ["a null job", [null], []],
+    ["a null status entry", [], [null]],
+    ["a mistyped job status", [{ id: 2, name: "test", status: 7 }], []],
+    ["a mistyped status field", [], [{ id: 9, status: false }]],
+  ])(
+    "CI snapshot is not success with %s next to a successful pipeline",
+    async (_name, jobs, statuses) => {
+      const client = gitlab((url) => {
+        if (url.includes("/jobs")) return json(jobs);
+        if (url.includes("/statuses")) return json(statuses);
+        if (url.includes("/pipelines")) return json([{ id: 1, status: "success" }]);
+        return json(project);
+      });
+      const snapshot = await client.getCiSnapshot("g/p", "abc");
+      expect(snapshot.state).toBe("unknown");
+      expect(snapshot.failures).toEqual([]);
+    },
+  );
+
+  test("CI snapshot still reports success when every entry is readable", async () => {
+    const client = gitlab((url) => {
+      if (url.includes("/jobs")) return json([{ id: 2, name: "test", status: "success" }]);
+      if (url.includes("/statuses")) return json([{ id: 9, status: "success" }]);
+      if (url.includes("/pipelines")) return json([{ id: 1, status: "success" }]);
+      return json(project);
+    });
+    const snapshot = await client.getCiSnapshot("g/p", "abc");
+    expect(snapshot.state).toBe("success");
+  });
+
+  test.each([
     [{ access_level: 30 }, 30],
     [{ access_level: null }, null],
     [{}, null],

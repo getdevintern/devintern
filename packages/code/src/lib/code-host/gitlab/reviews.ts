@@ -106,6 +106,34 @@ export interface GitLabCiSnapshot {
   jobIds: number[];
 }
 
+const ACTIVE_CI_STATUSES = new Set([
+  "created",
+  "waiting_for_resource",
+  "preparing",
+  "pending",
+  "running",
+  "scheduled",
+]);
+
+/** Resolve the aggregate CI state from parsed pipelines, jobs, and commit statuses. */
+function ciSnapshotState(
+  pipelines: ReadonlyArray<{ status: string }>,
+  jobs: ReadonlyArray<{ status: string }>,
+  statuses: ReadonlyArray<{ status: string }>,
+  hasFailures: boolean,
+): GitLabCiSnapshot["state"] {
+  if (hasFailures) return "failure";
+  const entries = [...pipelines, ...jobs, ...statuses];
+  if (entries.some((entry) => ACTIVE_CI_STATUSES.has(entry.status))) return "pending";
+  // An unreadable entry parses to an empty status. It could hide a failure,
+  // so never report success while one is present.
+  if (entries.some((entry) => entry.status === "")) return "unknown";
+  const hasSuccess =
+    pipelines.some((pipeline) => pipeline.status === "success") ||
+    (pipelines.length === 0 && statuses.some((status) => status.status === "success"));
+  return hasSuccess ? "success" : "unknown";
+}
+
 /** REST API v4 client for manual GitLab merge-request review addressing. */
 export class GitLabReviewsClient {
   readonly instanceUrl: string;
@@ -420,31 +448,8 @@ export class GitLabReviewsClient {
       });
     }
 
-    const active = new Set([
-      "created",
-      "waiting_for_resource",
-      "preparing",
-      "pending",
-      "running",
-      "scheduled",
-    ]);
-    const hasPending =
-      pipelines.some((pipeline) => active.has(pipeline.status)) ||
-      jobs.some((job) => active.has(job.status)) ||
-      statuses.some((status) => active.has(status.status));
-    const hasSuccess =
-      pipelines.some((pipeline) => pipeline.status === "success") ||
-      (pipelines.length === 0 && statuses.some((status) => status.status === "success"));
-
     return {
-      state:
-        failures.length > 0
-          ? "failure"
-          : hasPending
-            ? "pending"
-            : hasSuccess
-              ? "success"
-              : "unknown",
+      state: ciSnapshotState(pipelines, jobs, statuses, failures.length > 0),
       failures,
       jobIds: [...failedJobIds],
     };
