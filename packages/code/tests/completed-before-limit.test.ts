@@ -25,6 +25,14 @@ describe("completedSummaryBeforeLimit", () => {
     expect(completedSummaryBeforeLimit(SUMMARY, LIMIT)).toBe(SUMMARY);
   });
 
+  test.each([
+    "AI_RetryError: Failed after 4 attempts. Last error: Too Many Requests",
+    "Error: rate limit exceeded, retry after 30s",
+    '{"type":"error","error":{"type":"rate_limit_error","message":"Request failed"}}',
+  ])("accepts the provider message %s", (message) => {
+    expect(completedSummaryBeforeLimit(`${SUMMARY}\n${message}`, "")).toBeDefined();
+  });
+
   test("rejects a summary followed by tool activity on stderr", () => {
     const activity = "\u001b[0m| Edit src/index.ts\n".repeat(6);
     expect(
@@ -65,6 +73,14 @@ describe("completedSummaryBeforeLimit", () => {
     [
       "an unclosed suggestions block",
       `${SUMMARY}\n<!-- devintern:suggestions:start -->\nWait, let me fix a test.\n${LIMIT}`,
+    ],
+    [
+      "prose about a failed request",
+      `${SUMMARY}\nWait, the e2e request failed with too many requests.\n${LIMIT}`,
+    ],
+    [
+      "prose that starts like an error",
+      `${SUMMARY}\nError: rate limit exceeded in the retry test, so I need to fix it.`,
     ],
     ["a limit phrase only inside the summary", `${START}\n## Why\n${LIMIT}\n${END}\n`],
   ])("rejects %s", (_name, stdout) => {
@@ -178,6 +194,10 @@ describe("completedJsonBeforeLimit", () => {
     ["a truncated verdict", `{"summary":"looks right","items":[\n${LIMIT}`],
     ["a verdict followed by more work", `${json}\nLet me check one more file.\n${LIMIT}`],
     ["JSON of another shape", `{"ok":true}\n${LIMIT}`],
+    [
+      "a verdict followed by prose about a failed request",
+      `${json}\nWait, the e2e request failed with too many requests.\n${LIMIT}`,
+    ],
   ])("rejects %s", (_name, stdout) => {
     expect(verdict(stdout, "")).toBeUndefined();
   });

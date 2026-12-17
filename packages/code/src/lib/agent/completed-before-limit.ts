@@ -39,8 +39,21 @@ function workContinuedOnStderr(stderr: string): boolean {
 /** A line of the prompt's summary template: an echoed prompt is not a report. */
 const TEMPLATE_LINE = "Explain the problem and the resulting behavior.";
 
+/** Wording the detector trusts anywhere in a line, so prose containing it matches too. */
+const LOOSE_ERROR_PHRASE =
+  /\b(?:last error|provider (?:error|response)|response status|returned (?:an? )?(?:error|status)|request failed)\b/gi;
+
+/** Providers do not speak in the first person; an agent that keeps working does. */
+const FIRST_PERSON = /\b(?:I|I['’](?:ll|m|ve|d)|let me|let['’]s)\b/i;
+
+/**
+ * Whether a line is the harness's limit message. Stricter than the detector:
+ * accepting prose here would deliver unfinished work, while missing a real
+ * message only defers the run.
+ */
 function isLimitLine(line: string): boolean {
-  return detectUsageLimit(line, "").limited;
+  if (FIRST_PERSON.test(line)) return false;
+  return detectUsageLimit(line.replace(LOOSE_ERROR_PHRASE, "-"), "").limited;
 }
 
 /** A reset time printed on its own line, under the limit message. */
