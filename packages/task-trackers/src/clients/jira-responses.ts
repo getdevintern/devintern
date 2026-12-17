@@ -63,6 +63,31 @@ const issueFieldsShape = {
   issuelinks: list,
 };
 
+const attachmentShape = {
+  filename: nullableText,
+  content: nullableText,
+  mimeType: nullableText,
+  size: z.number().nullish(),
+};
+
+const linkedIssueValue = z
+  .looseObject({ key: nullableText, fields: z.record(z.string(), z.unknown()).nullish() })
+  .nullish();
+
+const issueLinkShape = {
+  type: namedValue,
+  inwardIssue: linkedIssueValue,
+  outwardIssue: linkedIssueValue,
+};
+
+/** Object elements of a list, each minus its malformed known keys. */
+function parseObjectElements(
+  values: unknown[],
+  shape: Record<string, z.ZodType>,
+): Record<string, unknown>[] {
+  return values.flatMap((value) => (isRecord(value) ? [dropMalformed(value, shape)] : []));
+}
+
 /** Keep list elements as received, minus a `name` that is not a string. */
 function parseNamedElements(value: unknown[]): unknown[] {
   return value.map((element) =>
@@ -78,6 +103,12 @@ function parseIssueFields(value: Record<string, unknown>): Record<string, unknow
   for (const key of ["components", "fixVersions"] as const) {
     const elements = fields[key];
     if (Array.isArray(elements)) fields[key] = parseNamedElements(elements);
+  }
+  if (Array.isArray(fields.attachment)) {
+    fields.attachment = parseObjectElements(fields.attachment, attachmentShape);
+  }
+  if (Array.isArray(fields.issuelinks)) {
+    fields.issuelinks = parseObjectElements(fields.issuelinks, issueLinkShape);
   }
   return fields;
 }
@@ -95,8 +126,10 @@ export function parseJiraIssue(value: unknown): JiraIssue | null {
   if (isRecord(issue.renderedFields)) {
     issue.renderedFields = dropMalformed(issue.renderedFields, { description: nullableText });
   }
-  // Validated above for every field consumers dereference; `JiraIssue` marks
-  // fields as present that they already read with fallbacks.
+  // Every known field is now absent, null or of the right outer type, and list
+  // elements that consumers dereference are objects. `JiraIssue` still declares
+  // fields non-null that Jira may omit; it is the public type, so consumers keep
+  // reading those with fallbacks.
   return issue as unknown as JiraIssue;
 }
 
@@ -120,7 +153,7 @@ export function parseJiraSearchResponse(value: unknown): { issues: JiraIssue[]; 
 
 const commentSchema = z.looseObject({
   id,
-  body: z.unknown(),
+  body: z.unknown().optional(),
   renderedBody: optionalText,
   author: z
     .looseObject({ displayName: text, accountId: optionalText })

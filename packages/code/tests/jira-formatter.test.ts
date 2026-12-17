@@ -101,6 +101,49 @@ describe("JiraFormatter - @devintern/code Comment Markers", () => {
     expect(adfString).toContain("Migrating existing sessions");
   });
 
+  test("renders issues with a missing severity or description", () => {
+    const adfString = JSON.stringify(
+      JiraFormatter.createClarityAssessmentADF({
+        clarityScore: 4,
+        isImplementable: false,
+        summary: "Unclear",
+        issues: [
+          { category: "Scope", description: "No acceptance criteria" },
+          { severity: "major", category: "Data" },
+        ],
+      }),
+    );
+    expect(adfString).toContain("Critical Issues Identified:");
+    expect(adfString).toContain('"text":"🔵 "');
+    expect(adfString).toContain('"text":"Scope"');
+    expect(adfString).toContain(": No acceptance criteria");
+    expect(adfString).toContain('"text":"🟡 "');
+    expect(adfString).toContain('"text":"Data"');
+    expect(adfString).toContain(": undefined");
+  });
+
+  test("renders an assessment without a score or verdict", () => {
+    const adfString = JSON.stringify(JiraFormatter.createClarityAssessmentADF({}));
+    expect(adfString).toContain("undefined/10");
+    expect(adfString).toContain("Needs fundamental clarification");
+  });
+
+  test("keeps non-string list items as their JSON text", () => {
+    const adfString = JSON.stringify(
+      JiraFormatter.createClarityAssessmentADF({
+        clarityScore: 6,
+        isImplementable: true,
+        recommendations: [42],
+        assumptions: [{ area: "auth" }],
+        outOfScope: ["Sessions", false],
+      }),
+    );
+    expect(adfString).toContain("Recommendations:");
+    expect(adfString).toContain('"text":"42"');
+    expect(adfString).toContain(JSON.stringify(JSON.stringify({ area: "auth" })));
+    expect(adfString).toContain('"text":"false"');
+  });
+
   test("omits assumptions and out-of-scope sections when absent", () => {
     const adf = JiraFormatter.createClarityAssessmentADF({
       clarityScore: 8,

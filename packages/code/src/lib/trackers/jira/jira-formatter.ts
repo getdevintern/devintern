@@ -16,7 +16,7 @@ import { RETRY_PICKUP_BODY, RETRY_PICKUP_HEADING } from "../shared/markdown-comm
 const optionalText = z.string().optional().catch(undefined);
 
 /** A list where a malformed element is skipped instead of failing the list. */
-function listOf<T>(schema: z.ZodType<T>) {
+function listOf<T>(schema: z.ZodType<T, unknown>) {
   return z
     .array(z.unknown())
     .catch([])
@@ -28,17 +28,26 @@ function listOf<T>(schema: z.ZodType<T>) {
     );
 }
 
+/** List item text. A non-string item from the agent is kept, as its JSON. */
+const itemText = z
+  .unknown()
+  .transform((value) => (typeof value === "string" ? value : String(JSON.stringify(value))));
+
 /** The parts of an agent's clarity assessment that the Jira comment renders. */
 const clarityAssessmentSchema = z.object({
-  clarityScore: z.unknown(),
-  isImplementable: z.unknown(),
+  clarityScore: z.unknown().optional(),
+  isImplementable: z.unknown().optional(),
   summary: optionalText,
   issues: listOf(
-    z.object({ severity: z.unknown(), category: optionalText, description: z.unknown() }),
+    z.object({
+      severity: z.unknown().optional(),
+      category: optionalText,
+      description: z.unknown().optional(),
+    }),
   ),
-  recommendations: listOf(z.string()),
-  assumptions: listOf(z.string()),
-  outOfScope: listOf(z.string()),
+  recommendations: listOf(itemText),
+  assumptions: listOf(itemText),
+  outOfScope: listOf(itemText),
 });
 
 /** A one-paragraph ADF body holding plain text. */

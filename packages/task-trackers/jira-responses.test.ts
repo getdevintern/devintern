@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { JiraClient } from "./src/clients/jira.ts";
+import { findEstimationComment } from "./src/clients/jira-estimation.ts";
 import {
   parseJiraComments,
   parseJiraIssue,
@@ -63,6 +64,19 @@ describe("parseJiraIssue", () => {
     });
   });
 
+  test("skips non-object attachments and links, and drops only their malformed keys", () => {
+    const issue = parseJiraIssue({
+      fields: {
+        attachment: [null, { id: "1", filename: 5, size: 12 }, "x"],
+        issuelinks: [null, { id: "2", inwardIssue: "broken", outwardIssue: { key: "A-2" } }],
+      },
+    });
+    expect(issue?.fields as unknown).toEqual({
+      attachment: [{ id: "1", size: 12 }],
+      issuelinks: [{ id: "2", outwardIssue: { key: "A-2" } }],
+    });
+  });
+
   test("returns null for a payload that is not an object", () => {
     expect(parseJiraIssue(null)).toBeNull();
     expect(parseJiraIssue("oops")).toBeNull();
@@ -100,6 +114,42 @@ describe("Jira list parsing", () => {
         updated: "",
       },
     ]);
+  });
+});
+
+describe("Jira comments without a body", () => {
+  const response = {
+    comments: [
+      {
+        id: "1",
+        renderedBody: "Automated Story Points Estimation",
+        created: "a",
+        updated: "b",
+      },
+    ],
+  };
+
+  test("are kept by parseJiraComments", () => {
+    expect(parseJiraComments(response)).toEqual([
+      {
+        id: "1",
+        renderedBody: "Automated Story Points Estimation",
+        author: { displayName: "" },
+        created: "a",
+        updated: "b",
+      },
+    ]);
+  });
+
+  test("are found by findEstimationComment", async () => {
+    const { client } = clientReturning({
+      "/rest/api/3/issue/ACME-1/comment?expand=renderedBody": response,
+    });
+    expect(await findEstimationComment(client, "ACME-1")).toEqual({
+      commentId: "1",
+      created: "a",
+      updated: "b",
+    });
   });
 });
 
