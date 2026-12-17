@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import { Utils } from "../../utils";
 import { PRClient } from "../base-client";
+import { cancelledPrResult } from "../shared";
 import type { PRInfo, PRResult, RepositoryVisibility } from "../shared";
 
 /** Error body Bitbucket returns for a rejected API request. */
@@ -59,6 +60,7 @@ export class BitbucketPRClient extends PRClient {
     try {
       const url = `${this.baseUrl}/repositories/${this.workspace}/${prInfo.repository}/pullrequests`;
 
+      if (prInfo.isCancelled?.()) return cancelledPrResult();
       const response = await Utils.fetchWithRetry(url, {
         method: "POST",
         headers: {

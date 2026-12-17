@@ -10,6 +10,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { publishImplementation } from "../src/lib/agent/run-harness-finalize";
+import { createGitHelpers } from "../src/lib/agent/run-harness-git";
+import { PRManager } from "../src/lib/code-host";
+import { Utils } from "../src/lib/utils";
 import { runContext } from "../src/lib/cli/context";
 import { beginShutdown, resetShutdownState } from "../src/lib/cli/shutdown-state";
 import { RUN_ORIGIN_ENV } from "../src/lib/observability/analytics";
@@ -166,6 +169,92 @@ describe("stopped run", () => {
 
     const refs = git(repo, "ls-remote", "origin", "refs/heads/feature/*");
     expect(refs.trim().split("\t")[1] ?? "").toBe(pushed);
+  });
+
+  test.each([
+    { stopped: true, creates: 0 },
+    { stopped: false, creates: 1 },
+  ])("a stop after the pre-PR check is honored before the create request: %p", async (row) => {
+    const originalFetch = globalThis.fetch;
+    const originalToken = process.env.GITHUB_TOKEN;
+    const creates: string[] = [];
+    process.env.GITHUB_TOKEN = "test-token";
+    globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+      if (init?.method === "POST") creates.push(String(input));
+      return Response.json({ message: "stub" }, { status: 400 });
+    }) as typeof fetch;
+    spyOn(Utils, "getCurrentBranch").mockResolvedValue("feature/eng-late");
+    spyOn(Utils, "isProtectedBranch").mockResolvedValue(false);
+    // The last thing awaited before the create request.
+    spyOn(Utils, "remoteBranchExists").mockImplementation(async () => {
+      if (row.stopped) beginShutdown();
+      return true;
+    });
+    spyOn(PRManager.prototype, "detectRepository").mockResolvedValue({
+      platform: "github",
+      provider: "github",
+      instanceUrl: "https://github.com",
+      projectPath: "acme/api",
+      repository: "acme/api",
+    });
+    beginRun({ origin: "task", taskKey: "ENG-LATE" });
+    const runId = getActiveRunContext()!.id;
+    try {
+      const { createPrAndTransition } = createGitHelpers({
+        task: { key: "ENG-LATE", summary: "Add search" },
+        prTargetBranch: "main",
+        prTargetBranchExplicit: true,
+        skipComments: true,
+      } as unknown as Parameters<typeof createGitHelpers>[0]);
+      await createPrAndTransition("done");
+    } finally {
+      globalThis.fetch = originalFetch;
+      if (originalToken === undefined) delete process.env.GITHUB_TOKEN;
+      else process.env.GITHUB_TOKEN = originalToken;
+    }
+
+    expect(creates).toHaveLength(row.creates);
+    const store = new RunStore();
+    try {
+      // A called-off create is not a PR failure; a rejected one is.
+      expect(store.getRun(runId)?.prFailure !== undefined).toBe(!row.stopped);
+    } finally {
+      store.close();
+    }
+  });
+
+  test.each([
+    { succeeds: true, after: { confirmed: true } },
+    { succeeds: false, after: {} },
+  ])("the push is recorded before it starts and confirmed after: %p", async (row) => {
+    beginRun({ origin: "task", taskKey: "ENG-PUSH" });
+    const runId = getActiveRunContext()!.id;
+    const read = () => {
+      const store = new RunStore();
+      try {
+        return store.getRun(runId)?.push;
+      } finally {
+        store.close();
+      }
+    };
+    let during: unknown;
+    spyOn(Utils, "getCurrentBranch").mockResolvedValue("feature/eng-push");
+    spyOn(Utils, "pushCurrentBranch").mockImplementation(async () => {
+      during = read();
+      return { success: row.succeeds, message: "stub" };
+    });
+    const { pushWithHookRetry } = createGitHelpers({
+      hookRetries: 0,
+    } as unknown as Parameters<typeof createGitHelpers>[0]);
+
+    await pushWithHookRetry();
+
+    const sha = execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: import.meta.dir,
+      encoding: "utf8",
+    }).trim();
+    expect(during).toEqual({ branch: "feature/eng-push", sha });
+    expect(read()).toEqual({ branch: "feature/eng-push", sha, ...row.after });
   });
 
   test("a stop that arrives during the push opens no pull request", async () => {

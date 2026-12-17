@@ -43,7 +43,10 @@ export function initRunsSchema(db: Database): void {
       failure_stage TEXT,
       failure_cause TEXT,
       work_status TEXT,
-      work_ref TEXT
+      work_ref TEXT,
+      push_branch TEXT,
+      push_sha TEXT,
+      push_confirmed INTEGER
     )
   `);
 
@@ -105,9 +108,17 @@ export function initRunsSchema(db: Database): void {
   db.run(
     "CREATE INDEX IF NOT EXISTS idx_runs_dashboard_proposal ON runs(dashboard_proposal_id) WHERE dashboard_proposal_id IS NOT NULL",
   );
-  for (const column of ["failure_stage", "failure_cause", "work_status", "work_ref"]) {
-    if (!columns.some((c) => c.name === column)) {
-      db.run(`ALTER TABLE runs ADD COLUMN ${column} TEXT`);
+  for (const column of [
+    "failure_stage TEXT",
+    "failure_cause TEXT",
+    "work_status TEXT",
+    "work_ref TEXT",
+    "push_branch TEXT",
+    "push_sha TEXT",
+    "push_confirmed INTEGER",
+  ]) {
+    if (!columns.some((c) => c.name === column.split(" ")[0])) {
+      db.run(`ALTER TABLE runs ADD COLUMN ${column}`);
     }
   }
   // Not unique: one queue claim can produce several runs when the worker changes harnesses.

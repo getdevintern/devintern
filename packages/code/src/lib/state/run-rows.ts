@@ -33,6 +33,13 @@ function numberColumn(value: unknown): number | undefined {
 }
 
 /** Map a `runs` row to a {@link RunRecord}. */
+function pushFromRow(row: Record<string, unknown>): Pick<RunRecord, "push"> {
+  const branch = stringColumn(row.push_branch);
+  const sha = stringColumn(row.push_sha);
+  if (!branch || !sha) return {};
+  return { push: { branch, sha, ...(row.push_confirmed === 1 ? { confirmed: true } : {}) } };
+}
+
 export function runFromRow(row: Record<string, unknown>): RunRecord {
   return {
     id: row.id as number,
@@ -63,6 +70,7 @@ export function runFromRow(row: Record<string, unknown>): RunRecord {
     stepActive: row.status === "in_progress" && row.step_active === 1,
     cleanStop: (row.clean_stop as number | null) === 1 ? true : undefined,
     prFailure: stringColumn(row.pr_failure),
+    ...pushFromRow(row),
     outcomeClass: isRunOutcomeClass(row.outcome_class) ? row.outcome_class : undefined,
     failureStage: stringColumn(row.failure_stage),
     failureCause: stringColumn(row.failure_cause),

@@ -11,6 +11,8 @@ export interface PRInfo {
   labels?: string[];
   /** Selected artifact summary for a managed comment, separate from the PR body. */
   artifactComment?: string;
+  /** Asked right before the create request; `true` means do not send it. */
+  isCancelled?: () => boolean;
 }
 
 /**
@@ -60,6 +62,13 @@ export interface PRResult {
    * config, a 4xx validation error), so the worker should not re-run the ticket.
    */
   permanent?: boolean;
+  /** The create request was never sent because {@link PRInfo.isCancelled} said so. */
+  cancelled?: boolean;
+}
+
+/** Result of a create that {@link PRInfo.isCancelled} called off. */
+export function cancelledPrResult(): PRResult {
+  return { success: false, cancelled: true, message: "Pull request creation was cancelled" };
 }
 
 /** Who can see a repository. `private` includes organization-internal ones. */

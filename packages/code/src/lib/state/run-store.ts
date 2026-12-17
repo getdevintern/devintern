@@ -41,6 +41,7 @@ import type {
   RunFilter,
   RunMeta,
   RunOutcomeDetail,
+  RunPush,
   RunRecord,
   RunStage,
   RunStageRecord,
@@ -248,6 +249,22 @@ export class RunStore {
   setRunPrFailure(runId: number, message: string): void {
     this.db.run(`UPDATE runs SET pr_failure = ? WHERE id = ?`, [
       redactText(message).slice(0, 2_000),
+      runId,
+    ]);
+  }
+
+  /**
+   * Record a push of the run's work branch: without `confirmed` before the push
+   * starts, with it once git reported success.
+   *
+   * @param runId - Run id
+   * @param push - Branch, commit, and whether the push is known to have landed
+   */
+  setRunPush(runId: number, push: RunPush): void {
+    this.db.run(`UPDATE runs SET push_branch = ?, push_sha = ?, push_confirmed = ? WHERE id = ?`, [
+      push.branch,
+      push.sha,
+      push.confirmed ? 1 : 0,
       runId,
     ]);
   }

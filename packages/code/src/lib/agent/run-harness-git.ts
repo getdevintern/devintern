@@ -6,7 +6,9 @@ import { isFinalPrDeliveryAttempt, MAX_PR_DELIVERY_ATTEMPTS } from "../task/acti
 import { loadProjectSettings } from "../config/project-settings";
 import { applyActionedTransition } from "../task/actioned-transition";
 import { linkPullRequestToTask } from "../task/link-pull-request";
-import { recordRunPr, recordRunPrFailure } from "../state/run-recorder";
+import { recordRunPr, recordRunPrFailure, recordRunPush } from "../state/run-recorder";
+import { isShuttingDown } from "../cli/shutdown-state";
+import { readHeadSha } from "../utils/git-head";
 import { reportAgentSessionPullRequest } from "../task/agent-session-report";
 import { markPullRequestOpened } from "../observability/setup-funnel";
 import { parseGitHubPrUrl, recordAgentPrFromUrl } from "../state/worker-state";
@@ -304,11 +306,17 @@ export function createGitHelpers(ctx: FinalizeContext) {
         const neutral = await neutralizeTaskCommits({ taskKey, baseBranch: ctx.prTargetBranch });
         if (!neutral.success) return { success: false, result: { message: neutral.error } };
       }
+      // Recorded before the push: a stop can kill this process after the remote
+      // took the commits and before git returns here.
+      const branch = await Utils.getCurrentBranch();
+      const sha = readHeadSha();
+      if (branch && sha) recordRunPush({ branch, sha });
       const pushResult = await Utils.pushCurrentBranch({
         verbose: runContext.options.verbose,
         ...publishTarget(),
       });
       if (pushResult.success) {
+        if (branch && sha) recordRunPush({ branch, sha, confirmed: true });
         console.log(`✅ ${pushResult.message}`);
         return { success: true, result: pushResult };
       }
@@ -448,8 +456,14 @@ export function createGitHelpers(ctx: FinalizeContext) {
           requestedTargetBranch: requestedPrTargetBranch,
           artifactComment,
           openReviewFindings: autoReviewOutcome?.openFindings,
+          isCancelled: isShuttingDown,
         },
       );
+
+      if (prResult.cancelled) {
+        console.log("⏹️  Stopping: no pull request was requested");
+        return;
+      }
 
       if (prResult.success) {
         const changeLabel =

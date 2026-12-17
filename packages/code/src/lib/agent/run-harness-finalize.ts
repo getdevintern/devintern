@@ -601,24 +601,28 @@ export async function publishImplementation(state: DeliveryState): Promise<TaskS
   }
 
   await postDeliverySummary(ctx, state);
-  if (ctx.createPr && ctx.task) {
-    if (isShuttingDown()) return INTERRUPTED_BEFORE_PUBLISH;
-    const comment = await prepareArtifactPublication(state);
-    const result = await state.helpers.createPrAndTransition(
-      state.briefing.render(state.output),
-      state.autoReviewOutcome,
-      comment?.body,
+  if (ctx.createPr && ctx.task) return openPullRequest(state);
+}
+
+/** Create the pull request for a pushed branch, unless the run is being stopped. */
+async function openPullRequest(state: DeliveryState): Promise<TaskStepResult | void> {
+  if (isShuttingDown()) return INTERRUPTED_BEFORE_PUBLISH;
+  const comment = await prepareArtifactPublication(state);
+  const result = await state.helpers.createPrAndTransition(
+    state.briefing.render(state.output),
+    state.autoReviewOutcome,
+    comment?.body,
+  );
+  if (comment && state.artifacts instanceof RunArtifactRegistry) {
+    state.artifacts.recordPublication(
+      comment.ids,
+      result?.artifactPublication ?? {
+        status: "failed",
+        message: "Pull request or artifact publication did not complete",
+      },
     );
-    if (comment && state.artifacts instanceof RunArtifactRegistry) {
-      state.artifacts.recordPublication(
-        comment.ids,
-        result?.artifactPublication ?? {
-          status: "failed",
-          message: "Pull request or artifact publication did not complete",
-        },
-      );
-    }
   }
+  if (!result && isShuttingDown()) return INTERRUPTED_BEFORE_PUBLISH;
 }
 async function repairImplementation(state: DeliveryState) {
   const feedback = state.pendingFeedback;
