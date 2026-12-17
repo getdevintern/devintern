@@ -10,7 +10,7 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 
 - Surface: External dependency: agent harnesses and failover
 - Status: `default`
-- Evidence: `tests/local/harness-invocation.test.ts`
+- Evidence: `tests/local/harness-invocation.test.ts`, `tests/local/harness-probe-safety.test.ts`
 - Missing: Full agent task per harness.
 - Last reviewed: 2026-11-17
 
@@ -114,6 +114,18 @@ excludes ambient provider keys and harness configuration.
 Set `E2E_HARNESS_PROBE_TIMEOUT_MS` to tune the per-harness timeout (default
 `10000`). These checks do not run full agent tasks; the deterministic fake agent
 continues to cover the implementation, git, and pull-request lifecycle.
+
+Version-manager shims are resolved to the real installed executable under the
+developer's normal environment (`mise which <cmd>`) and that executable runs
+directly; an unresolved shim marks the harness not installed. The isolated
+probe environment drops shim directories from `PATH` and resolves a script
+CLI's `env` interpreter the same way, so an interpreter shim (such as `node`)
+cannot trigger an install either. Leftover `devintern-harness-probe-*`
+directories older than an hour, owned by the current user and real directories
+(not symlinks) are removed when the suite starts; cleanup failures are ignored.
+`tests/local/harness-probe-safety.test.ts` covers shim resolution, missing
+tools, interpreter shebangs, and stale-directory cleanup with a fake `mise`
+and no network access.
 
 ### Worker harness failover (usage limit)
 

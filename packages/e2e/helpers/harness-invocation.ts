@@ -18,14 +18,12 @@ import {
   buildHarnessInvocation,
   buildPromptArgs,
   getHarnessCliCommand,
-  isHarnessInstalled,
   listHarnesses,
   reapTree,
-  resolveExecutablePath,
   spawnReapable,
 } from "@devintern/agent-harness";
 import type { AgentHarness } from "@devintern/agent-harness";
-import { isolatedEnvironment } from "./environment";
+import { buildProbeEnvironment, resolveProbeExecutable } from "./harness-probe-safety";
 
 /** Harmless prompt: enough to enter non-interactive mode, never a real task. */
 export const HARNESS_PROBE_PROMPT =
@@ -78,11 +76,13 @@ const HELP_SECTION = /\b(?:FLAGS|OPTIONS|Options:|Commands:)\b/;
  */
 export function discoverHarnesses(): DiscoveredHarness[] {
   return listHarnesses().map((harness) => {
-    const installed = isHarnessInstalled(harness);
+    // Resolve version-manager shims under the developer's normal environment
+    // so a missing tool is skipped instead of installing into a fresh home.
+    const path = resolveProbeExecutable(getHarnessCliCommand(harness));
     return {
       harness,
-      installed,
-      path: installed ? resolveExecutablePath(getHarnessCliCommand(harness)) : "",
+      installed: path !== undefined,
+      path: path ?? "",
     };
   });
 }
@@ -116,7 +116,7 @@ export async function probeHarnessInvocation(
   try {
     const workingDir = join(root, "repo");
     mkdirSync(workingDir, { recursive: true });
-    const environment = isolatedEnvironment(root);
+    const environment = buildProbeEnvironment(root, entry.path);
     const invocation = await buildHarnessInvocation(
       entry.harness,
       entry.path,
