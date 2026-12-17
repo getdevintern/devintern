@@ -79,6 +79,7 @@ export type {
 } from "./trello.ts";
 
 export { JiraClient, JIRA_SEARCH_ISSUE_FIELDS } from "./jira.ts";
+export { parseJiraIssue } from "./jira-responses.ts";
 export type {
   JiraAttachment,
   JiraClientConfig,

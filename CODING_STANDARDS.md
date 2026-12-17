@@ -18,6 +18,5 @@ file contents — is `unknown`, not a domain type.
 
 - `.oxlintrc.json` enables `typescript/no-explicit-any` and
   `typescript/ban-types`.
-- Tests are exempt (fixtures build malformed inputs on purpose).
-- A ratchet-baseline override lists files whose `any` predates the rule; type
-  each boundary and delete its entry rather than growing the list.
+- Tests are exempt (fixtures build malformed inputs on purpose). Product code
+  has no exemptions; do not add an override for a file.
