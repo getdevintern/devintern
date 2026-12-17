@@ -92,6 +92,8 @@ const SIMPLE: Record<string, (event: PlanEvent) => string> = {
       : `${event.actor} accepted ${subject(event.detail) || "the result"} as it is`,
   question_asked: (event) => `Question: ${text(event.detail.question)}`,
   question_answered: (event) => `Answered by ${event.actor}: ${text(event.detail.answer)}`,
+  question_dismissed: (event) =>
+    `Question #${text(event.detail.questionId) || String(event.detail.questionId)} dismissed by ${event.actor}${because(event.detail)}`,
 };
 
 /** One-line text of a plan event for the timeline. */

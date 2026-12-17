@@ -77,6 +77,7 @@ Each MCP tool has a command under `devintern worker plans`. Add `--json` for one
 | `wait_for_plan` | `wait <planId> [--timeout <seconds>] [--after-question-id <id>]` | Wait for the end, a question, or the timeout (default and maximum 600 seconds). `--after-question-id` skips questions you have already seen, up to that id. |
 | `list_plan_questions` | `questions <planId>` | Open questions (`--status answered\|all` for others). |
 | `answer_plan_question` | `answer <planId> <questionId> --answer <text>` | Answer one. |
+| `dismiss_plan_question` | `dismiss <planId> <questionId> [--reason <text>]` | Close one without answering it (see [Questions](#questions)). |
 
 A plan is **completed** once every task has settled, whether it succeeded, failed, or was cancelled, and nothing is waiting for an answer. Completion is done by the worker's supervisor, so a plan stays `active` while no worker runs. A paused plan stays open too, until you resume it and the supervisor has handled its pending task events.
 
@@ -167,6 +168,10 @@ To leave a review gap, or something the supervisor looked at and did not change,
 
 A question can be answered from the dashboard, through MCP, or with `devintern worker plans answer`; whichever comes first closes it everywhere, and the plan records who answered (for example `dashboard:…`, `mcp`, or `cli`).
 
+If a question no longer matters, dismiss it instead: **Dismiss** on its card, `dismiss_plan_question`, or `devintern worker plans dismiss <planId> <questionId> [--reason <text>]`. It stops blocking the plan, no supervisor turn runs for it, and later turns see it as dismissed.
+
+Questions DevIntern itself raised about a task also close on their own when that task starts again, its run is cancelled, or a fix-up task supersedes it (unless other tasks still wait on it). This includes the question raised when the supervisor does not act on an instruction about one task, for example one that names the task's key. Plan-wide questions and questions the supervisor wrote itself stay open until you answer or dismiss them.
+
 ## Attach from a terminal agent
 
 A coding agent connected to [`devintern mcp`](agent-skills.md#delegate-tasks-through-mcp) can follow a plan and relay its questions to you, so you do not need the dashboard open:
@@ -176,7 +181,7 @@ A coding agent connected to [`devintern mcp`](agent-skills.md#delegate-tasks-thr
 3. The supervisor acts on the answer right away, and the agent waits again.
 4. When you want to change the running plan, the agent calls `instruct_plan_supervisor` with your words instead of editing tasks itself.
 
-An agent without MCP runs the same loop with `worker plans wait`, `questions`, `answer`, and `instruct`. `wait` exits `0` on timeout too, so read `reason`.
+An agent without MCP runs the same loop with `worker plans wait`, `questions`, `answer`, `dismiss`, and `instruct`. `wait` exits `0` on timeout too, so read `reason`.
 
 The `devintern-delegate` [skill](agent-skills.md) teaches an agent when to use a plan instead of single tasks (three or more related tasks, or a shared contract), how to write the contract, and this loop.
 

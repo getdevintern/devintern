@@ -1,4 +1,5 @@
 import { CodeAndLinks, MarkdownText } from "@/lib/markdown";
+import { closedByLabel } from "@/lib/plans";
 import type { PlanQuestion, PlanTaskDecision } from "@/lib/plans";
 import { formatPastTime } from "@/lib/utils";
 
@@ -21,11 +22,13 @@ function AnsweredQuestion({ question }: { question: PlanQuestion }) {
         <MarkdownText className="text-muted-foreground">{asked}</MarkdownText>
       )}
       <div className="flex gap-1">
-        <span className="font-medium">Answer:</span>
+        <span className="font-medium">
+          {question.answeredBy?.startsWith("dismissed:") ? "Dismissed" : "Answer:"}
+        </span>
         <MarkdownText className="min-w-0">{question.answer ?? ""}</MarkdownText>
       </div>
       <span className="block text-subtle-foreground">
-        answered by {question.answeredBy ?? "a person"}
+        {closedByLabel(question)}
         {question.answeredAt !== undefined ? ` ${formatPastTime(question.answeredAt)}` : ""}
       </span>
     </li>

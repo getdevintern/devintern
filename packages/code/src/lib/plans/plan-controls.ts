@@ -5,7 +5,8 @@
  */
 
 import { InjectedTaskStore } from "../state/injected-tasks";
-import type { PlanQuestion } from "../state/plan-supervision";
+import { isDismissedQuestion } from "../state/plan-supervision";
+import type { PlanQuestion, PlanSupervisionStore } from "../state/plan-supervision";
 import { PlanStore } from "../state/plans";
 import type { Plan, PlanStatus } from "../state/plans";
 import { workspaceDbPath } from "../workspace/paths";
@@ -114,7 +115,7 @@ export function answerPlanQuestion(
       turn: !accepted,
     });
     if (!answered) {
-      return { ok: false, code: "not_open", error: `question ${questionId} was already answered` };
+      return { ok: false, code: "not_open", error: closedMessage(supervision, questionId) };
     }
     plans.appendEvent(planId, "question_answered", actor, { questionId, answer: text });
     if (accepted) {
@@ -124,10 +125,13 @@ export function answerPlanQuestion(
         .eventsOfKind(planId, "question_asked")
         .find((event) => event.detail.questionId === questionId);
       const pair = parsePair(asked?.detail.pair);
-      // A mismatch is accepted for its pair, not for the conformance gaps of one task.
+      // A mismatch is accepted for its pair, and an unacted instruction for no
+      // task at all: neither accepts the conformance gaps of one task.
       const subject = pair
         ? { pair }
-        : { ...(taskKey ? { taskKey } : {}), ...(localId ? { localId } : {}) };
+        : asked?.detail.instruction === true
+          ? {}
+          : { ...(taskKey ? { taskKey } : {}), ...(localId ? { localId } : {}) };
       plans.appendEvent(planId, ACCEPT_VERDICT_EVENT, actor, { questionId, ...subject });
     }
     queue.immediateTransactionOn((db) => {
@@ -141,6 +145,74 @@ export function answerPlanQuestion(
       ok: true,
       question: { ...answered, status: "answered", answer: text, answeredBy: actor },
     };
+  } finally {
+    plans.close();
+    queue.close();
+  }
+}
+
+/** Why a question that is no longer open cannot be answered or dismissed. */
+function closedMessage(supervision: PlanSupervisionStore, questionId: number): string {
+  const question = supervision.getQuestion(questionId);
+  const how = question && isDismissedQuestion(question) ? "dismissed" : "answered";
+  return `question ${questionId} was already ${how}`;
+}
+
+/** Result of {@link dismissPlanQuestion}. */
+export type DismissOutcome = AnswerOutcome;
+
+/**
+ * Dismiss an open question: it stops blocking the supervisor, no turn runs
+ * for it, and the next turn sees it as dismissed.
+ *
+ * @param reason - Optional explanation, recorded with the question
+ * @param actor - Audit identity
+ */
+export function dismissPlanQuestion(
+  workspaceDir: string,
+  planId: string,
+  questionId: number,
+  reason: string | undefined,
+  actor: string,
+): DismissOutcome {
+  const text = reason?.trim() ?? "";
+  if (text.length > MAX_ANSWER_CHARS) {
+    return {
+      ok: false,
+      code: "invalid",
+      error: `the reason is over ${MAX_ANSWER_CHARS} characters`,
+    };
+  }
+  const dbPath = workspaceDbPath(workspaceDir);
+  const plans = new PlanStore(dbPath);
+  const queue = new InjectedTaskStore(dbPath);
+  try {
+    const supervision = plans.supervision();
+    const existing = supervision.getQuestion(questionId);
+    if (!existing || existing.planId !== planId) {
+      return {
+        ok: false,
+        code: "not_found",
+        error: `question ${questionId} not found on ${planId}`,
+        questionMissing: plans.get(planId) !== null,
+      };
+    }
+    const dismissed = supervision.dismissQuestion(questionId, text, actor);
+    if (!dismissed) {
+      return { ok: false, code: "not_open", error: closedMessage(supervision, questionId) };
+    }
+    plans.appendEvent(planId, "question_dismissed", actor, {
+      questionId,
+      ...(text ? { reason: text } : {}),
+    });
+    queue.immediateTransactionOn((db) => {
+      resolvePlanQuestionNotification(db, questionId);
+      if (supervision.questions(planId, "open").length === 0) {
+        resolvePlanBlockedNotification(db, planId);
+      }
+    });
+    getPlanSupervisor()?.kick();
+    return { ok: true, question: dismissed };
   } finally {
     plans.close();
     queue.close();

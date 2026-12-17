@@ -11,11 +11,12 @@
  * | POST   | `/api/plans/:id/pause`     | act   | pause the supervisor (no retries or turns)   |
  * | POST   | `/api/plans/:id/resume`    | act   | resume it                                    |
  * | POST   | `/api/plans/:id/questions/:qid/answer` | act | answer a question: `{ answer }`; the next supervisor turn starts at once |
+ * | POST   | `/api/plans/:id/questions/:qid/dismiss` | act | close a question without answering: optional `{ reason }` |
  * | POST   | `/api/plans/:id/instruct`  | act   | instruct the supervisor: `{ message }`; 409 on a draft, ended or paused plan |
  */
 
 import { cancelPlan } from "../plans/cancel-plan";
-import { answerPlanQuestion, setPlanPaused } from "../plans/plan-controls";
+import { answerPlanQuestion, dismissPlanQuestion, setPlanPaused } from "../plans/plan-controls";
 import { instructPlanSupervisor } from "../plans/plan-instruct";
 import { enqueuePlan } from "../plans/enqueue-plan";
 import { listPlanSummaries, readPlanView } from "../plans/plan-view";
@@ -24,7 +25,7 @@ import type { PlanStatus } from "../state/plans";
 import type { ApiResponse } from "./dashboard-api";
 
 const PLAN_PATH =
-  /^\/api\/plans\/(plan_[0-9a-f]{1,64})(\/enqueue|\/cancel|\/pause|\/resume|\/instruct|\/questions\/(\d{1,12})\/answer)?$/;
+  /^\/api\/plans\/(plan_[0-9a-f]{1,64})(\/enqueue|\/cancel|\/pause|\/resume|\/instruct|\/questions\/(\d{1,12})\/(answer|dismiss))?$/;
 
 /** `POST /api/plans/:id/enqueue` success body. */
 export interface PlanEnqueueResponse {
@@ -66,6 +67,14 @@ export interface PlanAnswerResponse {
   planId: string;
   questionId: number;
   status: "answered";
+}
+
+/** `POST /api/plans/:id/questions/:qid/dismiss` success body. */
+export interface PlanDismissResponse {
+  planId: string;
+  questionId: number;
+  status: "answered";
+  dismissed: true;
 }
 
 function answerText(body: unknown): string {
@@ -127,8 +136,31 @@ export class DashboardPlans {
       case "/cancel":
         return this.cancel(planId, actor, await readBody());
       default:
-        return this.answer(planId, Number(match[3]), actor, await readBody());
+        return match[4] === "dismiss"
+          ? this.dismiss(planId, Number(match[3]), actor, await readBody())
+          : this.answer(planId, Number(match[3]), actor, await readBody());
     }
+  }
+
+  private dismiss(
+    planId: string,
+    questionId: number,
+    actor: string,
+    requestBody: unknown,
+  ): ApiResponse {
+    const outcome = dismissPlanQuestion(
+      this.workspaceDir,
+      planId,
+      questionId,
+      reason(requestBody),
+      actor,
+    );
+    if (!outcome.ok) {
+      const status = { not_found: 404, not_open: 409, invalid: 422 }[outcome.code];
+      return { status, body: { error: outcome.error } };
+    }
+    const body: PlanDismissResponse = { planId, questionId, status: "answered", dismissed: true };
+    return { status: 200, body };
   }
 
   private pause(planId: string, actor: string, paused: boolean): ApiResponse {

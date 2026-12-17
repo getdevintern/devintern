@@ -22,6 +22,24 @@ import {
 export const QUESTION_STATUSES = ["open", "answered"] as const;
 export type QuestionStatus = (typeof QUESTION_STATUSES)[number];
 
+/**
+ * Prefix of `answered_by` on a question a person dismissed: it is closed like
+ * an answered one, but nobody answered it. The rest is the actor.
+ */
+const DISMISSED_BY_PREFIX = "dismissed:";
+
+/** Whether a person closed the question without answering it. */
+export function isDismissedQuestion(question: Pick<PlanQuestion, "answeredBy">): boolean {
+  return question.answeredBy?.startsWith(DISMISSED_BY_PREFIX) ?? false;
+}
+
+/** Who dismissed the question, or undefined when it was not dismissed. */
+export function dismissedBy(question: Pick<PlanQuestion, "answeredBy">): string | undefined {
+  return isDismissedQuestion(question)
+    ? question.answeredBy?.slice(DISMISSED_BY_PREFIX.length)
+    : undefined;
+}
+
 /** A question the supervisor (or a rule) put to a person. */
 export interface PlanQuestion {
   id: number;
@@ -453,6 +471,26 @@ export class PlanSupervisionStore {
   }
 
   /**
+   * Close an open question without answering it: no supervisor turn is asked
+   * for. `answer` keeps the person's reason (empty without one). Returns null
+   * when the question is unknown or no longer open.
+   */
+  dismissQuestion(
+    id: number,
+    reason: string,
+    actor: string,
+    now: number = Date.now(),
+  ): PlanQuestion | null {
+    const row = this.write()
+      .query(
+        `UPDATE plan_questions SET status = 'answered', answer = ?, answered_by = ?, answered_at = ?
+         WHERE id = ? AND status = 'open' RETURNING *`,
+      )
+      .get(reason, `${DISMISSED_BY_PREFIX}${actor}`, now, id);
+    return row ? parseQuestionRow(row) : null;
+  }
+
+  /**
    * Ask for a supervisor turn or a review. An identical unhandled trigger is not
    * repeated, unless `replace` is set: then the new one takes its place, because
    * the old one may belong to a review that is already running on older commits.
@@ -496,7 +534,8 @@ export class PlanSupervisionStore {
 
   /**
    * Close the open questions a rule asked about a task that has since moved on
-   * (it was retried or resumed), without asking the supervisor to react.
+   * (it was retried or resumed, cancelled, superseded, or removed from the
+   * plan), without asking the supervisor to react.
    *
    * @returns The questions closed
    */

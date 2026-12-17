@@ -141,6 +141,30 @@ test("free text is sent as the answer, and an empty box cannot be sent", async (
   ]);
 });
 
+test("Dismiss closes the question without sending an answer", async () => {
+  page = new AssistantHarness(server(() => plan()));
+  await page.render(createElement(PlanDetailView, { planId: "plan_1" }));
+  await page.click(page.button("Dismiss"));
+  expect(page.writes()).toEqual([
+    { url: "/api/plans/plan_1/questions/7/dismiss", method: "POST", body: {} },
+  ]);
+});
+
+test("a dismissed question is shown as dismissed, not answered", async () => {
+  page = new AssistantHarness(
+    server(() =>
+      plan({
+        questions: [question({ status: "answered", answer: "", answeredBy: "dismissed:cli" })],
+      }),
+    ),
+  );
+  await page.render(createElement(PlanDetailView, { planId: "plan_1" }));
+  const closed = page.body.querySelector("[data-answered='7']")!;
+  expect(closed.textContent).toContain("dismissed by cli");
+  expect(closed.textContent).not.toContain("answered by");
+  expect(page.body.textContent).toContain("Closed (1)");
+});
+
 test("a refused answer shows the server's error on the card", async () => {
   page = new AssistantHarness(
     server(
