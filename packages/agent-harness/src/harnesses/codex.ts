@@ -42,7 +42,9 @@
  * @see https://platform.openai.com/docs/codex
  */
 
+import { classifyEventHarnessLimit } from "../classify-limit.js";
 import { effectiveSkipPermissions, isConstrainedMode, assertModeSupported } from "../modes.js";
+import { codexTaskEvents } from "../task-events/codex.js";
 import { createCodexStreamParser } from "../stream-parsers/codex-json.js";
 import type {
   AgentEffort,
@@ -178,6 +180,8 @@ export class CodexHarness implements AgentHarness {
    */
   readonly endOfOptionsMarker = "--";
   readonly supportsStreamEvents = true;
+  readonly taskEvents = codexTaskEvents;
+  readonly classifyLimit = classifyEventHarnessLimit;
   readonly supportsResume = true;
   /**
    * `codex exec` picks the id and prints it in the startup header on stderr

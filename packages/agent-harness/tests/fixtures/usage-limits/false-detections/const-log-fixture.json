@@ -1,0 +1,4 @@
+{
+  "description": "b0cbcb4e: the same fixture as a constant declaration.",
+  "text": "const OPENCODE_LIMIT_LOG = 'timestamp=2026-08-26T14:10:30.957Z level=ERROR message=\"stream error\" error.error=\"AI_APICallError: 5-hour usage limit reached. Resets in 4hr 9min.\"';"
+}

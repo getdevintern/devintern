@@ -1,0 +1,12 @@
+{
+  "description": "Credit exhaustion reported only as the text of an API error result. Message from the CLI binary; envelope assumed.",
+  "provenance": "assumed",
+  "exitCode": 1,
+  "stdout": "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"api_error_status\":400,\"result\":\"You're out of usage credits\",\"session_id\":\"00000000-0000-4000-8000-000000000000\"}\n",
+  "stderr": "",
+  "expect": {
+    "limited": true,
+    "source": "event"
+  },
+  "events": true
+}

@@ -1,0 +1,13 @@
+{
+  "description": "Subscription window rejected. Captured from Claude Code 2.1.351 run against a local mock API; ids replaced, unrelated fields dropped.",
+  "provenance": "captured",
+  "exitCode": 1,
+  "stdout": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"00000000-0000-4000-8000-000000000000\"}\n{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\",\"resetsAt\":4102444800,\"rateLimitType\":\"five_hour\",\"overageStatus\":\"rejected\",\"overageDisabledReason\":\"out_of_credits\",\"unifiedWindows\":{\"five_hour\":{\"utilization\":1,\"resetsAt\":4102444800,\"status\":\"rejected\"},\"seven_day\":{\"utilization\":0.4,\"resetsAt\":4102444800,\"status\":\"allowed\"}},\"isUsingOverage\":false},\"session_id\":\"00000000-0000-4000-8000-000000000000\"}\n{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"You've hit your 5-hour limit · resets 10:50pm (Asia/Ho_Chi_Minh)\"}]},\"session_id\":\"00000000-0000-4000-8000-000000000000\"}\n{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"api_error_status\":429,\"api_error_type\":\"rate_limit_error\",\"api_error\":\"usage_limit_reached\",\"terminal_reason\":\"api_error\",\"result\":\"You've hit your 5-hour limit · resets 10:50pm (Asia/Ho_Chi_Minh)\",\"session_id\":\"00000000-0000-4000-8000-000000000000\"}\n",
+  "stderr": "",
+  "expect": {
+    "limited": true,
+    "source": "event",
+    "resetsAt": "2100-01-01T00:00:00.000Z"
+  },
+  "events": true
+}

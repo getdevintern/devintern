@@ -1,0 +1,12 @@
+{
+  "description": "insufficient_quota from the Responses stream. Captured from Codex 0.178.0 run against a local mock API; ids replaced.",
+  "provenance": "captured",
+  "exitCode": 1,
+  "stdout": "{\"type\":\"thread.started\",\"thread_id\":\"00000000-0000-4000-8000-000000000000\"}\n{\"type\":\"error\",\"message\":\"Quota exceeded. Check your plan and billing details.\"}\n{\"type\":\"turn.failed\",\"error\":{\"message\":\"Quota exceeded. Check your plan and billing details.\"}}\n",
+  "stderr": "",
+  "expect": {
+    "limited": true,
+    "source": "event"
+  },
+  "events": true
+}

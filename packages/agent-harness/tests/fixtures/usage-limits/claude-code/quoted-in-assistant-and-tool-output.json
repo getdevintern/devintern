@@ -1,0 +1,11 @@
+{
+  "description": "Limit messages in assistant text and in a tool result of a run that succeeded. Captured from Claude Code 2.1.351 run against a local mock API; ids replaced, unrelated fields dropped.",
+  "provenance": "captured",
+  "exitCode": 0,
+  "stdout": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"00000000-0000-4000-8000-000000000000\"}\n{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Let me check. You've hit your session limit · resets 7pm\"}]},\"session_id\":\"00000000-0000-4000-8000-000000000000\"}\n{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_1\",\"content\":\"You've hit your usage limit.\\nline two\",\"is_error\":false}]},\"session_id\":\"00000000-0000-4000-8000-000000000000\"}\n{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"allowed\",\"isUsingOverage\":false},\"session_id\":\"00000000-0000-4000-8000-000000000000\"}\n{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"api_error_status\":null,\"result\":\"All done.\",\"session_id\":\"00000000-0000-4000-8000-000000000000\"}\n",
+  "stderr": "",
+  "expect": {
+    "limited": false
+  },
+  "events": true
+}

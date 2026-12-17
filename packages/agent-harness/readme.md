@@ -212,13 +212,24 @@ open-question detectors) working exactly as before.
 
 ## Usage-limit detection (required review)
 
-[`src/detect-usage-limit.ts`](src/detect-usage-limit.ts) classifies agent
-output so callers don't retry pointlessly on rate limits — a usage limit must
-NOT be retried until the reset window passes (see the module header for the
-Claude Code messages like
-`You've hit your session limit · resets 7:20pm (...)` and the opencode/Vercel
-AI SDK examples like `AI_RetryError: ... Too Many Requests`). It also extracts
-reset hints ("resets in 2h 15m") via `resetHintToMs`.
+A usage limit must NOT be retried until the reset window passes, and a false
+positive parks a healthy run for hours. Runners decide once, after the agent
+exits, through [`classifyHarnessLimit`](src/classify-limit.ts):
+
+- **Claude Code and Codex** run tasks with their event output
+  ([`taskEvents`](src/limit-types.ts), decoded back into plain text in
+  [`spawnAgent`](src/spawn-agent.ts)) and are classified from typed events and
+  error results only, never from assistant text or tool output.
+  `AGENT_HARNESS_PLAIN_OUTPUT=claude-code,codex` (or `all`) turns this off.
+- **opencode** is classified from its JSON error events or its error log lines.
+- **Grok and agy** match only their own messages in the final output lines.
+- **A harness without `classifyLimit`** uses the shared text detector in
+  [`src/detect-usage-limit.ts`](src/detect-usage-limit.ts).
+
+**Every detector or classifier change needs a fixture** in
+[`tests/fixtures/usage-limits/`](tests/fixtures/usage-limits/): the real limit
+it should catch, or the false detection it should stop catching, redacted. See
+the [fixture README](tests/fixtures/usage-limits/README.md).
 
 When adding a harness:
 
@@ -241,7 +252,9 @@ When adding a harness:
   single-quoted and template literals that embed double quotes — as transcript
   text. A fixture such as this package's own `OPENCODE_LIMIT_LOG` must never be
   read as live output: doing so killed a healthy run with a fake limit window.
-- Add cases to [`tests/detect-usage-limit.test.ts`](tests/detect-usage-limit.test.ts).
+- Add a fixture for the new harness, and unit cases to
+  [`tests/detect-usage-limit.test.ts`](tests/detect-usage-limit.test.ts) when
+  the shared patterns change.
 
 ## Related diagnostics to review
 

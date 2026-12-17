@@ -1,0 +1,11 @@
+{
+  "description": "Limit messages in assistant text and command output of a turn that completed. Captured from Codex 0.178.0 run against a local mock API; ids replaced.",
+  "provenance": "captured",
+  "exitCode": 0,
+  "stdout": "{\"type\":\"thread.started\",\"thread_id\":\"00000000-0000-4000-8000-000000000000\"}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"item_1\",\"type\":\"agent_message\",\"text\":\"Let me look. You've hit your usage limit. Try again later.\"}}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"item_2\",\"type\":\"command_execution\",\"command\":\"echo\",\"aggregated_output\":\"You've hit your usage limit.\\nline two\\n\",\"exit_code\":0,\"status\":\"completed\"}}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"item_1\",\"type\":\"agent_message\",\"text\":\"You've hit your usage limit.\"}}\n{\"type\":\"turn.completed\",\"usage\":{}}\n",
+  "stderr": "",
+  "expect": {
+    "limited": false
+  },
+  "events": true
+}

@@ -1,0 +1,13 @@
+{
+  "description": "usage_limit_reached on the first request. Captured from Codex 0.178.0 run against a local mock API; ids replaced.",
+  "provenance": "captured",
+  "exitCode": 1,
+  "stdout": "{\"type\":\"thread.started\",\"thread_id\":\"00000000-0000-4000-8000-000000000000\"}\n{\"type\":\"turn.started\"}\n{\"type\":\"error\",\"message\":\"You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 10:51 PM.\"}\n{\"type\":\"turn.failed\",\"error\":{\"message\":\"You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 10:51 PM.\"}}\n",
+  "stderr": "",
+  "expect": {
+    "limited": true,
+    "source": "event",
+    "resetsAt": "10:51 PM"
+  },
+  "events": true
+}

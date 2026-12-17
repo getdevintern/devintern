@@ -38,6 +38,7 @@
  * @see https://opencode.ai/v2/docs/migrate-v1
  */
 
+import { classifyOpencodeLimit } from "../classify-limit.js";
 import { effectiveSkipPermissions, isConstrainedMode, assertModeSupported } from "../modes.js";
 import { parseMajorVersion, probeCliVersion } from "../probe.js";
 import type { AgentHarness, AgentRunOptions, HarnessProbe, HarnessProbeOptions } from "../types.js";
@@ -51,6 +52,7 @@ export class OpencodeHarness implements AgentHarness {
   readonly supportsStructuredOutput = true;
   /** `opencode run` can keep running after a provider error. */
   readonly hangsAfterUsageLimit = true;
+  readonly classifyLimit = classifyOpencodeLimit;
   /**
    * The prompt is a positional argument parsed by yargs; without this marker a
    * prompt starting with `-` (e.g. markdown frontmatter) fails with a usage

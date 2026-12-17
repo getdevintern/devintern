@@ -1,0 +1,12 @@
+{
+  "description": "The same run without event output. Captured from Claude Code 2.1.351 run against a local mock API; ids replaced, unrelated fields dropped.",
+  "provenance": "captured",
+  "exitCode": 1,
+  "stdout": "You've hit your 5-hour limit · resets 10:50pm (Asia/Ho_Chi_Minh)\n",
+  "stderr": "",
+  "expect": {
+    "limited": true,
+    "source": "text",
+    "resetsAt": "10:50pm (Asia/Ho_Chi_Minh)"
+  }
+}

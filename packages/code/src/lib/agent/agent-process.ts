@@ -1,7 +1,6 @@
 import {
-  classifyUsageLimitAtExit,
+  classifyHarnessLimit,
   createUsageLimitIdleWatch,
-  detectFinalUsageLimit,
   finalLines,
   reapTree,
   spawnAgent,
@@ -10,6 +9,7 @@ import {
 import { shouldEchoAgentOutput } from "../observability/child-output";
 import type {
   AgentHarness,
+  AgentQuotaSnapshot,
   SpawnAgentOptions,
   UsageLimitResult,
   UsageLimitTimers,
@@ -29,15 +29,33 @@ type UsageLimit = UsageLimitResult;
  * process has exited (`classifyUsageLimitAtExit`), and output the caller
  * recognizes as complete before the limit is returned as a clean exit
  * ({@link RunAgentProcessOptions.completedOutput}).
+ *
+ * `quota` is the account quota the CLI reported during the run, for harnesses
+ * whose event output carries it.
  */
 export type AgentProcessExit =
   | { kind: "spawn_error"; error: NodeJS.ErrnoException }
   | { kind: "timed_out"; timeoutMinutes: number; stdout: string; stderr: string }
-  | { kind: "usage_limited"; usage: UsageLimit; stdout: string; stderr: string }
-  | { kind: "exited"; code: number | null; stdout: string; stderr: string };
+  | {
+      kind: "usage_limited";
+      usage: UsageLimit;
+      stdout: string;
+      stderr: string;
+      quota?: AgentQuotaSnapshot;
+    }
+  | {
+      kind: "exited";
+      code: number | null;
+      stdout: string;
+      stderr: string;
+      quota?: AgentQuotaSnapshot;
+    };
 
 interface RunAgentProcessOptions {
-  harness: Pick<AgentHarness, "name" | "displayName" | "hangsAfterUsageLimit">;
+  harness: Pick<
+    AgentHarness,
+    "name" | "displayName" | "hangsAfterUsageLimit" | "classifyLimit" | "taskEvents"
+  >;
   /** Kill the process tree after this many minutes. */
   timeoutMinutes: number;
   /** What the timeout message says timed out. Default `process`. */
@@ -95,9 +113,11 @@ export async function runAgentProcess(
   // A session that finished on this harness's last quota left it limited.
   const held = heldUsageLimit(harness);
   if (held) return { kind: "usage_limited", usage: held, stdout: "", stderr: "" };
-  const { child, cleanup: sandboxCleanup } = await spawnAgent(
-    await withAgentGitHubToken(spawnOptions),
-  );
+  const {
+    child,
+    cleanup: sandboxCleanup,
+    run,
+  } = await spawnAgent(await withAgentGitHubToken({ ...spawnOptions, taskEvents: harness }));
 
   return new Promise<AgentProcessExit>((resolve) => {
     let settled = false;
@@ -168,21 +188,29 @@ export async function runAgentProcess(
         settle({ kind: "timed_out", timeoutMinutes, stdout, stderr });
         return;
       }
-      const final = detectFinalUsageLimit(stdout, stderr);
+      const events = run?.events();
+      const snapshot = run?.quota();
+      const quota = snapshot ? { quota: snapshot } : {};
+      const output = { stdout, stderr, ...(events ? { events } : {}) };
+      // Typed events say how the run ended. Text can show a limit whatever the
+      // exit code, so a finished result is looked for before the exit decides.
+      const final = classifyHarnessLimit(harness, {
+        ...output,
+        exitCode: events ? code : null,
+      });
       // A result finished before the message is kept, whatever the exit code.
       // Only the end of stderr is offered: a message further up is a quote.
       const completed = final.limited
         ? options.completedOutput?.(stdout, finalLines(stderr), stderrAfter)
         : undefined;
       if (completed === undefined) {
-        const usage = classifyUsageLimitAtExit({
+        const usage = classifyHarnessLimit(harness, {
+          ...output,
           exitCode: code,
-          stdout,
-          stderr,
           isComplete: options.completeResult,
         });
         if (usage.limited) {
-          settle({ kind: "usage_limited", usage, stdout, stderr });
+          settle({ kind: "usage_limited", usage, stdout, stderr, ...quota });
           return;
         }
       } else {
@@ -191,10 +219,10 @@ export async function runAgentProcess(
           `\n⏳ ${harness.displayName} hit a usage limit after finishing its output; ` +
             "keeping the output and starting no more agent work on it",
         );
-        settle({ kind: "exited", code: 0, stdout: completed, stderr: "" });
+        settle({ kind: "exited", code: 0, stdout: completed, stderr: "", ...quota });
         return;
       }
-      settle({ kind: "exited", code, stdout, stderr });
+      settle({ kind: "exited", code, stdout, stderr, ...quota });
     });
   });
 }

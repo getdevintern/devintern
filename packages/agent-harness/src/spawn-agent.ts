@@ -14,7 +14,11 @@ import { existsSync } from "fs";
 import { tmpdir } from "os";
 import { dirname, isAbsolute, join, resolve } from "path";
 import { StringDecoder } from "string_decoder";
+import type { AgentTaskEvents, TaskEventSupport } from "./limit-types.js";
 import { spawnReapable } from "./process-reaper.js";
+import { decodeChildOutput, taskEventSupport } from "./task-events/decode-child.js";
+import type { DecodedRun } from "./task-events/decode-child.js";
+import type { AgentHarness } from "./types.js";
 import {
   defaultMuseCredentialPath,
   museCredentialPath,
@@ -41,6 +45,13 @@ export interface SpawnAgentOptions {
    * events so no execution path can silently skip persistence.
    */
   sink?: AgentOutputSink;
+  /**
+   * Run the agent with this harness's typed event output when it has one (see
+   * `AgentHarness.taskEvents`). The child's `stdout` and `stderr`, and so the
+   * sink, still carry plain text; the events come back as
+   * {@link SpawnedAgent.run}. `AGENT_HARNESS_PLAIN_OUTPUT` turns this off.
+   */
+  taskEvents?: Pick<AgentHarness, "name" | "taskEvents">;
 }
 
 /** Terminal outcome of a spawned agent process, as seen by the sink. */
@@ -51,6 +62,8 @@ export interface AgentRunOutcome {
   signal: NodeJS.Signals | null;
   /** Spawn failure message (e.g. ENOENT); absent on a normal exit. */
   error?: string;
+  /** Typed events of a run with event output, for usage-limit classification. */
+  events?: AgentTaskEvents;
 }
 
 /**
@@ -75,6 +88,8 @@ export interface SpawnedAgent {
    * `reapTree`). No-op when unsandboxed.
    */
   cleanup: () => Promise<void>;
+  /** Present when the run uses {@link SpawnAgentOptions.taskEvents}. */
+  run?: DecodedRun;
 }
 
 /**
@@ -335,13 +350,26 @@ export function museCredentialGuard(
 }
 
 export async function spawnAgent(options: SpawnAgentOptions): Promise<SpawnedAgent> {
-  const { resolvedPath, args, spawnOptions = {}, sandbox, sink } = options;
+  const { resolvedPath, spawnOptions = {}, sandbox, sink } = options;
+  const events = eventRun(options);
+  const args = events?.args ?? options.args;
+  /** Spawn, decode event output when requested, then attach the sink to the result. */
+  const start = (path: string, argv: readonly string[], opts: SpawnOptions) => {
+    const child = spawnReapable(path, argv, opts);
+    const run =
+      events &&
+      decodeChildOutput(child, events.support, {
+        args: options.args,
+        cwd: typeof opts.cwd === "string" ? opts.cwd : process.cwd(),
+        now: Date.now,
+      });
+    attachOutputSink(child, sink, run);
+    return { child, ...(run ? { run } : {}) };
+  };
 
   try {
     if (!sandbox) {
-      const child = spawnReapable(resolvedPath, args, spawnOptions);
-      attachOutputSink(child, sink);
-      return { child, cleanup: async () => {} };
+      return { ...start(resolvedPath, args, spawnOptions), cleanup: async () => {} };
     }
 
     const workingDir =
@@ -383,10 +411,8 @@ export async function spawnAgent(options: SpawnAgentOptions): Promise<SpawnedAge
       ? { ...(spawnOptions.env ?? process.env), ...wrapped.env }
       : spawnOptions.env;
 
-    const child = spawnReapable(wrapped.path, wrapped.args, { ...spawnOptions, env });
-    attachOutputSink(child, sink);
     return {
-      child,
+      ...start(wrapped.path, wrapped.args, { ...spawnOptions, env }),
       cleanup: wrapped.cleanup ?? (async () => {}),
     };
   } catch (error) {
@@ -401,13 +427,27 @@ export async function spawnAgent(options: SpawnAgentOptions): Promise<SpawnedAge
   }
 }
 
+/** Event support and argv for this spawn, when it runs with typed event output. */
+function eventRun(
+  options: SpawnAgentOptions,
+): { support: TaskEventSupport; args: readonly string[] } | undefined {
+  if (!options.taskEvents) return undefined;
+  const support = taskEventSupport(options.taskEvents, options.spawnOptions?.env ?? process.env);
+  const args = support?.withEventArgs(options.args);
+  return support && args ? { support, args } : undefined;
+}
+
 /**
  * Forward a child's output and terminal outcome to an optional sink. The sink
  * receives the same chunks the caller streams to the terminal; `close` fires
  * exactly once (streams `close` after `error`, and kill paths still emit
  * `close`), so a log always gets its footer.
  */
-function attachOutputSink(child: ChildProcess, sink: AgentOutputSink | undefined): void {
+function attachOutputSink(
+  child: ChildProcess,
+  sink: AgentOutputSink | undefined,
+  run: DecodedRun | undefined,
+): void {
   if (!sink) {
     return;
   }
@@ -443,7 +483,8 @@ function attachOutputSink(child: ChildProcess, sink: AgentOutputSink | undefined
     if (stderrRest) {
       sink.stderr(stderrRest);
     }
-    sink.close(outcome);
+    const events = run?.events();
+    sink.close(events ? { ...outcome, events } : outcome);
   };
   child.once("error", (error: Error) => {
     finish({ exitCode: -1, signal: null, error: error.message });

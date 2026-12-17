@@ -1,0 +1,11 @@
+{
+  "description": "No limit of this CLI has been captured; a provider error in the form the shared detector matches.",
+  "provenance": "assumed",
+  "exitCode": 1,
+  "stdout": "",
+  "stderr": "Error: Insufficient balance. Please add credits to continue.\n",
+  "expect": {
+    "limited": true,
+    "source": "text"
+  }
+}

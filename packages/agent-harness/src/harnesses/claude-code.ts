@@ -43,6 +43,8 @@
  */
 
 import { randomUUID } from "crypto";
+import { classifyEventHarnessLimit } from "../classify-limit.js";
+import { claudeTaskEvents } from "../task-events/claude-code.js";
 import { effectiveSkipPermissions, isConstrainedMode, assertModeSupported } from "../modes.js";
 import { createClaudeStreamParser } from "../stream-parsers/claude-stream-json.js";
 import type {
@@ -106,6 +108,8 @@ export class ClaudeCodeHarness implements AgentHarness {
    */
   readonly supportsEffort = true;
   readonly supportsStreamEvents = true;
+  readonly taskEvents = claudeTaskEvents;
+  readonly classifyLimit = classifyEventHarnessLimit;
   readonly supportsResume = true;
   /**
    * Print mode does not report its session id, so the caller picks it.

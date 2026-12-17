@@ -432,6 +432,12 @@ export function resetHintToMs(hint: string | undefined, nowMs: number): number |
   if (!hint) {
     return null;
   }
+  // Absolute time from a typed event: "2026-12-17T15:50:26.000Z".
+  if (/^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(hint)) {
+    const at = Date.parse(hint);
+    return Number.isNaN(at) || at <= nowMs ? null : at;
+  }
+
   const text = hint.toLowerCase();
 
   // Relative duration: "2h 15m", "in 30 minutes", "45m", "2 hours", "30s", "1 day"

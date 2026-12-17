@@ -49,6 +49,53 @@ function limitAndExit(resetHint: string): string[] {
   return ["cat >&2 <<'E2E_USAGE_LIMIT'", ...limitLines(resetHint), "E2E_USAGE_LIMIT", "exit 1"];
 }
 
+/**
+ * Shell lines that report a usage limit the way Claude Code does with
+ * stream-json output: a rejected rate-limit event, then a failed result, both
+ * on stdout. The wording is deliberately not a known limit message, so only
+ * the typed events can classify the run as limited.
+ */
+function eventLimitAndExit(resetsAt: Date): string[] {
+  const session = "00000000-0000-4000-8000-000000000000";
+  const events = [
+    {
+      type: "rate_limit_event",
+      session_id: session,
+      rate_limit_info: {
+        status: "rejected",
+        rateLimitType: "five_hour",
+        resetsAt: Math.floor(resetsAt.getTime() / 1000),
+      },
+    },
+    {
+      type: "result",
+      subtype: "success",
+      is_error: true,
+      api_error_status: 429,
+      api_error: "usage_limit_reached",
+      result: "Request refused by the fixture",
+      session_id: session,
+    },
+  ];
+  return [
+    "cat <<'E2E_USAGE_LIMIT'",
+    ...events.map((event) => JSON.stringify(event)),
+    "E2E_USAGE_LIMIT",
+    "exit 1",
+  ];
+}
+
+/** Stub that reports a usage limit through typed events and exits non-zero. */
+function createEventLimitStub(dir: string, name: string, invocations: string): string {
+  const path = join(dir, name);
+  writeStub(path, [
+    "#!/bin/sh",
+    recordInvocation(invocations),
+    ...eventLimitAndExit(new Date(Date.now() + 60 * 60_000)),
+  ]);
+  return path;
+}
+
 /** Shell line that hands the original argv to the fixture agent. */
 function delegateTo(agentPath: string): string {
   return `exec "${process.execPath}" "${agentPath}" "$@"`;
@@ -147,10 +194,12 @@ export interface ConfigureFailoverOptions {
   /** Reset hint a `limit` fallback prints; defaults to {@link ONE_HOUR_RESET}. */
   fallbackResetHint?: string;
   /**
-   * Primary (`claude-code`) behavior: `limit` on every spawn (default) or
-   * `limit-once`, which delegates after the first spawn.
+   * Primary (`claude-code`) behavior: `limit` on every spawn (default, a text
+   * message), `limit-once`, which delegates after the first spawn, or
+   * `event-limit`, which reports the limit as stream-json events with a reset
+   * an hour away.
    */
-  primary?: "limit" | "limit-once";
+  primary?: "event-limit" | "limit" | "limit-once";
   /** Reset hint the primary prints; defaults to {@link ONE_HOUR_RESET}. */
   primaryResetHint?: string;
   /**
@@ -192,7 +241,9 @@ export function configureFailover(
           agentPath,
           resetHint,
         )
-      : createLimitStub(dir, "claude-code-limit.sh", primaryInvocations, resetHint);
+      : options.primary === "event-limit"
+        ? createEventLimitStub(dir, "claude-code-event-limit.sh", primaryInvocations)
+        : createLimitStub(dir, "claude-code-limit.sh", primaryInvocations, resetHint);
   const fallback =
     options.fallback === "limit"
       ? createLimitStub(
