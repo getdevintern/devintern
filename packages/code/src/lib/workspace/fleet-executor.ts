@@ -761,6 +761,47 @@ function interruptedSessionWorktree(
   };
 }
 
+/** Fetch a routed run's repository and create the worktree it runs in. */
+async function prepareTaskWorktree(
+  deps: FleetExecutorDeps,
+  options: FleetExecutorOptions,
+  run: {
+    taskKey: string;
+    repo: RepoConfig;
+    pinnedHarness: string | undefined;
+    env: ReturnType<typeof buildTaskChildEnv>;
+  },
+): Promise<string> {
+  const { workspaceDir, repoManager } = deps;
+  const { taskKey, repo, pinnedHarness, env } = run;
+  try {
+    await assertGitHubConnectionUsable(repo.remote, env);
+    await repoManager.ensureBareClone(repo, { runEnv: env });
+    await repoManager.fetch(repo.name, { runEnv: env });
+    return await repoManager.createTaskWorktree(
+      repo,
+      taskKey,
+      interruptedSessionWorktree(workspaceDir, taskKey, pinnedHarness, env),
+    );
+  } catch (error) {
+    // The task subprocess records the run, so a failure before it spawns
+    // would otherwise leave no run: the task would be invisible in the
+    // dashboard and its queue row would keep only a generic reason. Record
+    // the attempt here instead.
+    recordSetupFailedRun({
+      dbPath: workspaceDbPath(workspaceDir),
+      env,
+      taskKey,
+      repo: repo.name,
+      queueClaim: options.queueClaim,
+      descriptionFile: options.runOrigin === "local" ? options.taskRef : undefined,
+      reason: `Worktree setup failed: ${(error as Error).message}`,
+      error,
+    });
+    throw error;
+  }
+}
+
 /**
  * {@link createFleetTaskExecutor} with an optional native-blocker gate
  * (`options.dependencyGate`): a held-back ticket resolves to `"waiting"`.
@@ -871,33 +912,12 @@ export function createGatedFleetTaskExecutor(
           if (options.isCancelled?.()) return "interrupted";
           const childEnv = buildTaskChildEnv(deps, options, { repo, team, stackedOn });
 
-          let worktree: string;
-          try {
-            await assertGitHubConnectionUsable(repo.remote, childEnv);
-            await repoManager.ensureBareClone(repo, { runEnv: childEnv });
-            await repoManager.fetch(repo.name, { runEnv: childEnv });
-            worktree = await repoManager.createTaskWorktree(
-              repo,
-              taskKey,
-              interruptedSessionWorktree(workspaceDir, taskKey, pinnedHarness, childEnv),
-            );
-          } catch (error) {
-            // The task subprocess records the run, so a failure before it
-            // spawns would otherwise leave no run: the task would be invisible
-            // in the dashboard and its queue row would keep only a generic
-            // reason. Record the attempt here instead.
-            recordSetupFailedRun({
-              dbPath: workspaceDbPath(workspaceDir),
-              env: childEnv,
-              taskKey,
-              repo: repo.name,
-              queueClaim: options.queueClaim,
-              descriptionFile: options.runOrigin === "local" ? options.taskRef : undefined,
-              reason: `Worktree setup failed: ${(error as Error).message}`,
-              error,
-            });
-            throw error;
-          }
+          const worktree = await prepareTaskWorktree(deps, options, {
+            taskKey,
+            repo,
+            pinnedHarness,
+            env: childEnv,
+          });
           if (options.isCancelled?.()) {
             // A taken-over worktree still holds a deferred run's uncommitted work.
             if (!(await worktreeKeepReason(worktree))) {
