@@ -202,7 +202,7 @@ export class GitHubReviewsClient {
    * @param etag - ETag from the previous response, if any
    * @returns `notModified: true` on 304; otherwise the parsed body and new ETag
    */
-  async conditionalGet<T>(
+  async conditionalGet<T = unknown>(
     path: string,
     owner: string,
     repo: string,
@@ -535,7 +535,7 @@ export class GitHubReviewsClient {
     Array<{
       id: number;
       body: string;
-      user: { login: string };
+      user: { login: string } | null;
       created_at: string;
       updated_at: string;
     }>

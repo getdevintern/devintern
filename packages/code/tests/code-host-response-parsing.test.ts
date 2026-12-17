@@ -148,19 +148,6 @@ describe("GitHubReviewsClient", () => {
   });
 
   test.each([
-    { head: { repo: { full_name: null } } },
-    { head: { repo: { full_name: "" } } },
-    { head: { repo: {} } },
-    { head: { repo: "junk" } },
-    { head: null },
-    { head: "junk" },
-    {},
-  ])("an unreadable head repository never reaches the fork guard: %p", async (body) => {
-    respond(() => json({ state: "open", ...body }));
-    await expect(client().getPullRequest("o", "r", 1)).rejects.toThrow("unexpected response");
-  });
-
-  test.each([
     [null, "an unavailable fork"],
     [{ full_name: "evil/r" }, "evil/r"],
     [{ full_name: "o/r" }, undefined],
@@ -189,12 +176,58 @@ describe("GitHubReviewsClient", () => {
     },
   );
 
-  test("unreadable safety fields fail closed", async () => {
-    const head = { ref: "f", sha: "abc" };
-    respond(() => json({ state: "open", draft: "yes", head }));
+  test("an unreadable draft flag counts as a draft", async () => {
+    respond(() => json({ state: "open", draft: "yes", head: { ref: "f", sha: "abc" } }));
     expect((await client().getPullRequest("o", "r", 1)).draft).toBe(true);
-    respond(() => json({ state: "open", head, changed_files: "many" }));
-    await expect(client().getPullRequest("o", "r", 1)).rejects.toThrow("unexpected response");
+  });
+
+  test.each(["many", "3", {}])(
+    "changed_files %p keeps the rest of the PR and exceeds any file list",
+    async (count) => {
+      respond(() =>
+        json({ number: 1, state: "open", head: { ref: "f", sha: "abc" }, changed_files: count }),
+      );
+      const pr = await client().getPullRequest("o", "r", 1);
+      expect(pr.number).toBe(1);
+      expect(pr.head.sha).toBe("abc");
+      // Auto-merge refuses when `files.length < changed_files`.
+      expect(3000 < (pr.changed_files ?? 0)).toBe(true);
+    },
+  );
+
+  test.each([{}, { full_name: null }, { full_name: "" }, "o/r", 7])(
+    "head repository %p keeps the rest of the PR and reads as a fork",
+    async (repo) => {
+      respond(() => json({ number: 1, state: "open", head: { ref: "f", sha: "abc", repo } }));
+      const pr = await client().getPullRequest("o", "r", 1);
+      expect(pr.number).toBe(1);
+      expect(pr.head.ref).toBe("f");
+      expect(pr.head.sha).toBe("abc");
+      expect(forkHeadRepoName(pr.head.repo, "o/r")).toBeDefined();
+      // Auto-merge and conflict resolution guard with `repo && full_name !== base`.
+      expect(pr.head.repo?.full_name).toBeTruthy();
+      expect(pr.head.repo?.full_name).not.toBe("o/r");
+    },
+  );
+
+  test.each([null, undefined, "main"])("head %p keeps the PR and reads as a fork", async (head) => {
+    respond(() => json({ number: 1, state: "open", head }));
+    const pr = await client().getPullRequest("o", "r", 1);
+    expect(pr.number).toBe(1);
+    expect(forkHeadRepoName(pr.head.repo, "o/r")).toBeDefined();
+  });
+
+  test("a null head repository stays null", async () => {
+    respond(() => json({ state: "open", head: { ref: "f", sha: "abc", repo: null } }));
+    expect((await client().getPullRequest("o", "r", 1)).head.repo).toBeNull();
+  });
+
+  test("issue comments keep a null-author marker comment", async () => {
+    respond(() => json([{ id: 1, body: "<!-- marker -->", user: null }, null]));
+    const comments = await client().getIssueComments("o", "r", 1);
+    expect(comments.map(({ body, user }) => ({ body, user }))).toEqual([
+      { body: "<!-- marker -->", user: null },
+    ]);
   });
 
   test("changed files keep a slot for an unreadable entry", async () => {

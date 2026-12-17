@@ -368,7 +368,8 @@ async function collectConversationCandidates(
     const reviewSubmittedAt = new Date(review.submittedAt);
     candidates.push(
       ...rawIssueComments.filter(
-        (c) => c.user.login === review.reviewer && new Date(c.created_at) >= reviewSubmittedAt,
+        (c): c is typeof c & { user: { login: string } } =>
+          c.user?.login === review.reviewer && new Date(c.created_at) >= reviewSubmittedAt,
       ),
     );
   }

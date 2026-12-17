@@ -78,6 +78,13 @@ const userSchema: z.ZodType<GitHubUser> = z.looseObject({
   type: z.enum(["User", "Bot", "Organization"]).catch("User"),
 });
 
+/**
+ * Head repository of a PR whose payload named none that can be read. Never
+ * equal to a real `owner/repo`, so every fork guard treats the PR as a fork.
+ * A null or missing value is not enough: some guards read those as same-repository.
+ */
+const unreadableHeadRepo = { full_name: "an unreadable head repository" };
+
 export const pullRequestInfoSchema: z.ZodType<PullRequestInfo> = z.looseObject({
   number: id,
   title: text,
@@ -85,14 +92,18 @@ export const pullRequestInfoSchema: z.ZodType<PullRequestInfo> = z.looseObject({
   state: z.enum(["open", "closed"]),
   merged: z.boolean().optional().catch(undefined),
   merged_at: z.string().nullish().catch(undefined),
-  // No fallback for `head` or a present `repo`: the fork guards read a missing
-  // repository or an empty name as "same repository", and the run would then
-  // push the head branch name to the base repository. Unreadable fails the parse.
-  head: z.looseObject({
-    ref: text,
-    sha: text,
-    repo: z.looseObject({ full_name: z.string().min(1) }).nullish(),
-  }),
+  // An unreadable head or head repository must not pass for "same repository":
+  // the run would then push the head branch name to the base repository.
+  head: z
+    .looseObject({
+      ref: text,
+      sha: text,
+      repo: z
+        .looseObject({ full_name: z.string().min(1) })
+        .nullish()
+        .catch(unreadableHeadRepo),
+    })
+    .catch({ ref: "", sha: "", repo: unreadableHeadRepo }),
   base: z.looseObject({ ref: text, sha: text }).catch({ ref: "", sha: "" }),
   html_url: text,
   maintainer_can_modify: z.boolean().optional().catch(undefined),
@@ -103,10 +114,12 @@ export const pullRequestInfoSchema: z.ZodType<PullRequestInfo> = z.looseObject({
     .nullish()
     .catch(true)
     .transform((draft) => draft ?? undefined),
-  // No fallback for a mistyped count: auto-merge compares it with the listed files.
+  // Auto-merge refuses a PR that lists fewer files than this, so an unreadable
+  // count becomes one that no file list can reach.
   changed_files: z
     .number()
     .nullish()
+    .catch(Number.POSITIVE_INFINITY)
     .transform((count) => count ?? undefined),
 });
 
@@ -157,7 +170,8 @@ export const reviewStateSchema = z.looseObject({
 export const issueCommentSchema = z.looseObject({
   id: z.number(),
   body: text,
-  user: loginSchema,
+  // Null for a deleted author. The comment stays: refusal dedup reads only `body`.
+  user: loginSchema.nullable().catch(null),
   created_at: text,
   updated_at: text,
 });
