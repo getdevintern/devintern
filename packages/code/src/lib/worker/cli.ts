@@ -9,7 +9,7 @@ import {
   loadSupabaseConfig,
 } from "../cli/bootstrap";
 import { isPromptAbort } from "../cli/prompt-abort";
-import { exitAfterFlush, writeStdout } from "../cli/stdio";
+import { exitAfterFlush, redirectConsoleToStderr, writeStdout } from "../cli/stdio";
 import { flushAnalytics, trackWorkerConnect } from "../observability/analytics";
 import { initSentryOnce } from "../observability/sentry-init";
 import { beginSetupFunnel } from "../observability/setup-funnel";
@@ -381,11 +381,7 @@ async function runWorkerInitNonInteractive(args: string[]): Promise<never> {
   const { json } = parsed.args;
   if (json) {
     // stdout carries only the JSON document; route library chatter to stderr.
-    const toStderr = (...parts: unknown[]) => console.error(...parts);
-    console.log = toStderr;
-    console.info = toStderr;
-    console.warn = toStderr;
-    console.debug = toStderr;
+    redirectConsoleToStderr(["log", "info", "warn", "debug"]);
   }
   const { trackWorkerInitCompleted, trackWorkerInitFailed, trackWorkerInitStarted } =
     await import("../observability/analytics");
@@ -863,7 +859,7 @@ async function runWorkerDashboardSubcommand(subcommand: string, args: string[]):
     if (route.kind === "action") {
       if (route.args.includes("--json")) {
         // stdout carries only the JSON object; route library chatter to stderr.
-        console.log = console.info = console.debug = console.error;
+        redirectConsoleToStderr(["log", "info", "debug"]);
       }
       return exitAfterFlush(await plans.runWorkerPlanAction(route.name, route.args));
     }
