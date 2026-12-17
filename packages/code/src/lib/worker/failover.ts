@@ -196,14 +196,13 @@ export class WorkerFailover {
    */
   refreshQuotas(): void {
     if (!this.queue) return;
-    let snapshots: Record<string, PersistedQuotaSnapshot>;
+    let snapshots: Record<string, PersistedQuotaSnapshot> | null = null;
     try {
       snapshots = this.queue.getAllQuotaSnapshots();
     } catch {
       // A busy or unreadable queue must not block routing; keep in-memory state.
-      return;
     }
-    if (!this.manager.restoreQuotas(snapshots)) return;
+    if (snapshots) this.manager.restoreQuotas(snapshots);
     const previous = this.manager.activeName;
     this.manager.ensureAvailableActive();
     if (this.manager.activeName !== previous && this.manager.quotaBlockedUntil(previous) !== null) {

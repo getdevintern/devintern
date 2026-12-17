@@ -453,6 +453,55 @@ describe("quota-aware routing", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("a live reserve change re-selects and pauses/resumes from cached snapshots", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "quota-live-reserve-"));
+    const queue = new WebhookQueue({ dbPath: join(dir, "queue.db") });
+    let reserve = 0;
+    let resumes = 0;
+    const pauses: unknown[] = [];
+    const now = Date.now();
+    const failover = await startWorkerFailover({
+      queue,
+      checkInstalled: false,
+      sandboxName: "none",
+      raw: "claude-code,codex",
+      quotaReservePercent: () => reserve,
+      onPause: (info) => pauses.push(info),
+      onResume: () => {
+        resumes += 1;
+      },
+      log: () => {},
+    });
+    try {
+      failover.recordQuota("claude-code", {
+        windows: { five_hour: { utilization: 0.92, resetsAtMs: now + HOUR } },
+      });
+      failover.recordQuota("codex", {
+        windows: { five_hour: { utilization: 0.5, resetsAtMs: now + HOUR } },
+      });
+      expect(failover.activeName).toBe("claude-code");
+
+      reserve = 10;
+      failover.refreshQuotas();
+      expect(failover.activeName).toBe("codex");
+      expect(pauses).toHaveLength(0);
+
+      reserve = 60;
+      failover.refreshQuotas();
+      expect(pauses).toHaveLength(1);
+      expect(failover.allExhausted()).toBe(true);
+
+      reserve = 0;
+      failover.refreshQuotas();
+      expect(resumes).toBe(1);
+      expect(failover.allExhausted()).toBe(false);
+    } finally {
+      failover.stop();
+      queue.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("quota in usage status and dashboard", () => {

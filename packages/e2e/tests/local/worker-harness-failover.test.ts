@@ -192,6 +192,43 @@ cliTest(
       const status = await worker.runCli(["worker", "status"]);
       expect(status.exitCode).toBe(0);
       expect(status.stdout).toContain("claude-code: 92% of 5h window, resets ");
+
+      const statusJson = await worker.runCli(["worker", "status", "--json"]);
+      expect(statusJson.exitCode).toBe(0);
+      const body = JSON.parse(statusJson.stdout) as {
+        usage: {
+          harnesses: Array<{
+            name: string;
+            limited: boolean;
+            limitedUntil?: string;
+            quota?: {
+              summary: string;
+              reserveReached?: boolean;
+              blockedUntil?: string;
+              windows: Array<{
+                window: string;
+                label: string;
+                utilization?: number;
+                usedPercent?: number;
+                resetsAt?: string;
+              }>;
+            };
+          }>;
+        };
+      };
+      const primary = body.usage.harnesses.find((harness) => harness.name === "claude-code");
+      expect(primary?.limited).toBe(true);
+      expect(primary?.quota?.reserveReached).toBe(true);
+      expect(primary?.quota?.summary).toMatch(/^92% of 5h window, resets /);
+      expect(primary?.quota?.windows[0]).toMatchObject({
+        window: "five_hour",
+        label: "5h",
+        utilization: 0.92,
+        usedPercent: 92,
+      });
+      expect(typeof primary?.quota?.blockedUntil).toBe("string");
+      expect(primary?.limitedUntil).toBe(primary?.quota?.blockedUntil);
+      expect(primary?.limitedUntil).toBe(primary?.quota?.windows[0]?.resetsAt);
     } finally {
       await worker.dispose();
     }

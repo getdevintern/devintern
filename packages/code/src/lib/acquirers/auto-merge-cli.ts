@@ -305,6 +305,8 @@ async function runPinned(
   args: string[],
   opts: AutoMergeCliOptions & { harnessPin: string },
 ): Promise<AutoMergeResult> {
+  const blockedUntil = getWorkerFailover()?.limitedUntil(opts.harnessPin) ?? null;
+  if (blockedUntil !== null) return quotaDeferral(blockedUntil);
   const hintDir = mkdtempSync(join(tmpdir(), "devintern-auto-merge-limit-"));
   const hintPath = join(hintDir, "hint.json");
   try {
