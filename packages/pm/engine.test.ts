@@ -803,6 +803,41 @@ describe("createEngine", () => {
     expect(applied).toEqual([]);
   });
 
+  test("createTask resolves unique label names to catalog ids", async () => {
+    const applied: string[][] = [];
+    const engine = await createEngine(
+      stubConfig(),
+      { promptsDir: PROMPTS_DIR },
+      {
+        backend: stubBackend({
+          getLabels: async () => ({
+            labels: [
+              { id: "uuid-1", name: "site" },
+              { id: "uuid-2", name: "dup" },
+              { id: "uuid-3", name: "dup" },
+            ],
+            truncated: false,
+          }),
+          applyLabels: async (_key, labels) => {
+            applied.push(labels);
+          },
+        }),
+      },
+    );
+    const draft = { summary: "S", description: "D" };
+
+    const result = await engine.createTask(draft, {
+      issueType: "Task",
+      labels: ["site", "uuid-1"],
+    });
+    expect(result.labelsApplied).toBe(true);
+    expect(applied).toEqual([["uuid-1"]]);
+
+    const ambiguous = await engine.createTask(draft, { issueType: "Task", labels: ["dup"] });
+    expect(ambiguous.labelsApplyError).toBe("Unknown label(s): dup");
+    expect(applied).toHaveLength(1);
+  });
+
   test("createTask allows unknown labels when supportsFreeformLabels", async () => {
     const applied: string[][] = [];
     const engine = await createEngine(

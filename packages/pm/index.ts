@@ -18,6 +18,7 @@ import { initializeProject } from "./lib/init";
 import { isInteractive, runPmInitWizard } from "./lib/init-wizard";
 import {
   extractHarnessFlags,
+  extractLabelFlags,
   parseArgs,
   parseEffortValue,
   validateHarnessName,
@@ -181,7 +182,7 @@ async function main() {
     });
 
     if (taskArgs === null) {
-      await runInteractiveSession(engine, configForInteractive);
+      await runInteractiveSession(engine, configForInteractive, extractLabelFlags(args));
       return;
     }
 
@@ -217,6 +218,7 @@ async function main() {
       issueType,
       projectKey,
       attachments,
+      labels: cliArgs.labels,
       interactiveHandle: null,
       config,
       engine,
@@ -313,7 +315,11 @@ type LoadedConfig = Awaited<ReturnType<typeof loadConfig>>;
  * Run the interactive wizard, reusing one Ink session across create-another
  * cycles. Resolves when the user finishes; exits the process on cancel.
  */
-async function runInteractiveSession(engine: PmEngine, config: LoadedConfig): Promise<void> {
+async function runInteractiveSession(
+  engine: PmEngine,
+  config: LoadedConfig,
+  labels: string[] | undefined,
+): Promise<void> {
   console.clear();
 
   // Fetch projects user has access to
@@ -440,6 +446,7 @@ async function runInteractiveSession(engine: PmEngine, config: LoadedConfig): Pr
       model: undefined,
       issueType: interactiveConfig.issueType,
       projectKey: interactiveConfig.projectKey,
+      labels,
       interactiveHandle,
       config,
       engine,
